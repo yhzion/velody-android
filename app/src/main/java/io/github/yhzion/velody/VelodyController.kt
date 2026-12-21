@@ -118,6 +118,11 @@ data class VelodyUiState(
     val tokensSinceCompact: Int = 0,
     val summaryText: String = "",
     val languageTag: String = "",
+    val currentVersionName: String = "",
+    val updateState: UpdateState = UpdateState.IDLE,
+    val updateInfo: UpdateInfo? = null,
+    val updateProgress: Int = 0,
+    val updateError: String? = null,
 )
 
 object VelodyController {
@@ -202,6 +207,13 @@ object VelodyController {
     private var compactTurnThreshold = DEFAULT_COMPACT_TURN_THRESHOLD
     private var compactTokenThreshold = DEFAULT_COMPACT_TOKEN_THRESHOLD
     private var compactIntervalTurns = DEFAULT_COMPACT_INTERVAL_TURNS
+    private var currentVersionName = ""
+    private var currentVersionCode = 0L
+    private var updateState = UpdateState.IDLE
+    private var updateInfo: UpdateInfo? = null
+    private var updateProgress = 0
+    private var updateError: String? = null
+    private var updateFile: File? = null
     private val corrections = mutableListOf<CorrectionEntry>()
 
     private data class AudioItem(
@@ -236,6 +248,8 @@ object VelodyController {
         loadSummary()
         loadCorrections()
         loadVoiceprint()
+        currentVersionName = AppUpdater.versionName(ctx)
+        currentVersionCode = AppUpdater.versionCode(ctx)
         updateCameraActive()
         refreshPermissions()
     }
@@ -290,6 +304,11 @@ object VelodyController {
             tokensSinceCompact = tokensSinceCompact,
             summaryText = summary?.optString("text")?.take(600) ?: "",
             languageTag = "",
+            currentVersionName = currentVersionName,
+            updateState = updateState,
+            updateInfo = updateInfo,
+            updateProgress = updateProgress,
+            updateError = updateError,
         )
     }
 
@@ -674,6 +693,85 @@ object VelodyController {
                 main.post { enrollmentError = "등록 서버 오류: ${e.message}"; enrollmentRecording = false; emit() }
             }
         }
+    }
+
+    fun checkForUpdate() {
+        if (updateState == UpdateState.CHECKING || updateState == UpdateState.DOWNLOADING || updateState == UpdateState.INSTALLING) return
+        updateState = UpdateState.CHECKING
+        updateError = null
+        emit()
+        io.execute {
+            try {
+                val info = AppUpdater.fetchLatest()
+                main.post {
+                    updateInfo = info
+                    updateState = if (info != null && AppUpdater.hasUpdate(
+                            info,
+                            currentVersionCode
+                        )
+                    ) UpdateState.AVAILABLE else UpdateState.UP_TO_DATE
+                    emit()
+                }
+            } catch (e: Exception) {
+                main.post {
+                    updateState = UpdateState.ERROR
+                    updateError = "업데이트 확인 실패: ${e.message}"
+                    emit()
+                }
+            }
+        }
+    }
+
+    fun downloadUpdate() {
+        val info = updateInfo ?: return
+        if (updateState == UpdateState.DOWNLOADING) return
+        val ctx = appContext ?: return
+        updateState = UpdateState.DOWNLOADING
+        updateProgress = 0
+        updateError = null
+        emit()
+        io.execute {
+            try {
+                val file = AppUpdater.download(ctx, info) { read, total ->
+                    if (total > 0) {
+                        main.post {
+                            updateProgress = (read * 100 / total).toInt().coerceIn(0, 100)
+                            emit()
+                        }
+                    }
+                }
+                main.post {
+                    updateFile = file
+                    updateProgress = 100
+                    updateState = UpdateState.READY
+                    emit()
+                }
+            } catch (e: Exception) {
+                main.post {
+                    updateState = UpdateState.ERROR
+                    updateError = "다운로드 실패: ${e.message}"
+                    emit()
+                }
+            }
+        }
+    }
+
+    fun installUpdate() {
+        val file = updateFile ?: return
+        val ctx = appContext ?: return
+        if (!AppUpdater.install(ctx, file)) {
+            updateState = UpdateState.ERROR
+            updateError = "알 수 없는 앱 설치 권한이 필요합니다."
+            AppUpdater.openInstallSettings(ctx)
+            emit()
+            return
+        }
+        updateState = UpdateState.INSTALLING
+        emit()
+    }
+
+    fun openInstallSettings() {
+        appContext?.let(AppUpdater::openInstallSettings)
     }
 
     fun setSilenceFlushMs(value: Int) {

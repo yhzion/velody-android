@@ -38,6 +38,7 @@ jobs:
           }
           test "${GITHUB_REF_NAME}" = "v${VERSION}"
           echo "VELODY_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "VELODY_VERSION_CODE=$(sed -n 's/^VELODY_VERSION_CODE=//p' gradle.properties)" >> "$GITHUB_ENV"
 
       - name: Restore release keystore
         env:
@@ -71,6 +72,26 @@ jobs:
           set -euo pipefail
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
           "$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk
+      - name: Write update manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/release/app-release.apk
+          ASSET="velody-${VELODY_VERSION}.apk"
+          cp "$APK" "$ASSET"
+          SHA="$(sha256sum "$ASSET" | awk '{print $1}')"
+          APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/${ASSET}"
+          NOTES_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}"
+          NOTES="$(awk -v v="${VELODY_VERSION}" '$0 ~ "^## \\[" v "\\]" {found=1; next} found && /^## \[/ {exit} found {print}' CHANGELOG.md)"
+          jq -n \
+            --arg tag "$GITHUB_REF_NAME" \
+            --arg versionName "$VELODY_VERSION" \
+            --argjson versionCode "$VELODY_VERSION_CODE" \
+            --arg apkUrl "$APK_URL" \
+            --arg sha256 "$SHA" \
+            --arg notesUrl "$NOTES_URL" \
+            --arg notes "$NOTES" \
+            '{tag:$tag,versionName:$versionName,versionCode:$versionCode,apkUrl:$apkUrl,sha256:$sha256,notesUrl:$notesUrl,notes:$notes}' > velody-update.json
 
       - name: Create GitHub Release
         shell: bash
@@ -80,11 +101,10 @@ jobs:
           set -euo pipefail
           APK=app/build/outputs/apk/release/app-release.apk
           ASSET="velody-${VELODY_VERSION}.apk"
-          cp "$APK" "$ASSET"
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "$ASSET" --clobber
+            gh release upload "$GITHUB_REF_NAME" "$ASSET" velody-update.json --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "$ASSET" \
+            gh release create "$GITHUB_REF_NAME" "$ASSET" velody-update.json \
               --title "Velody $GITHUB_REF_NAME" \
               --notes-file CHANGELOG.md
           fi
