@@ -242,35 +242,42 @@ fun ActiveCard(
             }
             Spacer(Modifier.height(16.dp))
 
+            val perRow = if (cardWidthPx > 0 && with(LocalDensity.current) { cardWidthPx.toDp() } >= 640.dp) 4 else 2
+            val rows = remember(card.blocks, perRow) { blockRows(card.blocks, perRow) }
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                 val elapsed = elapsedState.longValue
                 val visible = visibleBlockCount(card.blocks.size, elapsed, CARD_STAGGER_MS)
-                for (index in 0 until visible) {
-                    val block = card.blocks[index]
-                    val blockElapsed = elapsed - index * CARD_STAGGER_MS
-                    val fraction = blockRevealFraction(
-                        index,
-                        elapsed,
-                        CARD_STAGGER_MS,
-                        CARD_BLOCK_DURATION_MS,
-                    )
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .graphicsLayer {
-                                alpha = fraction
-                                translationY = (1f - fraction) * 18.dp.toPx()
-                            },
-                    ) {
-                        BlockContent(
-                            block = block,
-                            fraction = fraction,
-                            blockElapsedMs = blockElapsed,
-                            accent = accent,
-                            textColor = textColor,
-                            scene = scene,
-                            onAction = { actionId -> currentOnAction(card.id, actionId) },
-                        )
+                for (row in rows) {
+                    if (row.first() >= visible) break
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        for (index in row) {
+                            val fraction = if (index < visible) {
+                                blockRevealFraction(index, elapsed, CARD_STAGGER_MS, CARD_BLOCK_DURATION_MS)
+                            } else {
+                                0f
+                            }
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .graphicsLayer {
+                                        alpha = fraction
+                                        translationY = (1f - fraction) * 18.dp.toPx()
+                                    },
+                            ) {
+                                BlockContent(
+                                    block = card.blocks[index],
+                                    fraction = fraction,
+                                    blockElapsedMs = elapsed - index * CARD_STAGGER_MS,
+                                    accent = accent,
+                                    textColor = textColor,
+                                    scene = scene,
+                                    onAction = { actionId -> currentOnAction(card.id, actionId) },
+                                )
+                            }
+                        }
+                        if (row.size < perRow && card.blocks[row.first()] is Block.Metric) {
+                            repeat(perRow - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
                     }
                     Spacer(Modifier.height(14.dp))
                 }
@@ -498,26 +505,17 @@ private fun BlockLineChart(block: Block.LineChart, fraction: Float, accent: Colo
                 )
             }
         }
-        if (block.points.size > 1) {
+        if (block.points.isNotEmpty()) {
+            val labels = remember(block.points, block.unit) { lineChartLabels(block.points, block.unit) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(
-                    text = block.points.first().first,
-                    color = textColor.copy(alpha = 0.7f),
-                    fontSize = 20.sp,
-                )
-                Text(
-                    text = block.points.last().first,
-                    color = textColor.copy(alpha = 0.7f),
-                    fontSize = 20.sp,
-                )
+                Text(text = labels.start, color = textColor.copy(alpha = 0.85f), fontSize = 20.sp)
+                if (block.points.size > 2) {
+                    Text(text = labels.range, color = textColor.copy(alpha = 0.6f), fontSize = 20.sp)
+                }
+                if (block.points.size > 1) {
+                    Text(text = labels.end, color = textColor.copy(alpha = 0.85f), fontSize = 20.sp)
+                }
             }
-        }
-        block.unit?.takeIf { it.isNotBlank() }?.let { unit ->
-            Text(
-                text = unit,
-                color = textColor.copy(alpha = 0.65f),
-                fontSize = 20.sp,
-            )
         }
     }
 }

@@ -285,12 +285,15 @@ def weather_card(w: Weather, place: str | None) -> dict:
             "points": [{"x": point.hour, "y": float(point.temp_c)} for point in w.hourly],
             "unit": "°C",
         },
-        {
+    ]
+    if any(point.precip_prob > 0 for point in w.hourly):
+        blocks.append({
             "type": "bar_chart",
             "items": [{"label": point.hour, "value": float(point.precip_prob)} for point in w.hourly],
             "unit": "%",
-        },
-    ]
+        })
+    elif w.hourly:
+        blocks.append({"type": "text", "text": f"앞으로 {len(w.hourly)}시간 비 소식 없어요", "size": "m"})
     return {
         "id": "weather",
         "kind": "weather",

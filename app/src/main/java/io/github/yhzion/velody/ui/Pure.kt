@@ -1,5 +1,6 @@
 package io.github.yhzion.velody.ui
 
+import io.github.yhzion.velody.voice.Block
 import io.github.yhzion.velody.voice.LyricLine
 import io.github.yhzion.velody.voice.Settings
 import java.util.Locale
@@ -15,6 +16,44 @@ const val LIST_ITEM_STAGGER_MS = 90L
 const val LIST_ITEM_DURATION_MS = 320L
 
 /** Number of blocks that have started revealing at [elapsedMs]; block i starts at i * [staggerMs]. */
+data class LineChartLabels(val start: String, val range: String, val end: String)
+
+private fun chartNumber(value: Double, fractional: Boolean): String =
+    if (fractional) String.format(Locale.ROOT, "%.1f", value) else Math.round(value).toString()
+
+/** Labels under a line chart: first point, min/max, last point, each with its value. */
+fun lineChartLabels(points: List<Pair<String, Double>>, unit: String?): LineChartLabels {
+    if (points.isEmpty()) return LineChartLabels("", "", "")
+    val values = points.map { it.second }
+    val fractional = values.all { kotlin.math.abs(it) < 10 } && values.any { it != Math.rint(it) } &&
+        (values.max() - values.min()) < 5
+    val suffix = unit?.takeIf { it.isNotBlank() } ?: ""
+    fun at(p: Pair<String, Double>) = "${p.first} ${chartNumber(p.second, fractional)}$suffix".trim()
+    val range = "최저 ${chartNumber(values.min(), fractional)} · 최고 ${chartNumber(values.max(), fractional)}"
+    return LineChartLabels(at(points.first()), range, at(points.last()))
+}
+
+/**
+ * Card layout rows: runs of metrics are packed [perRow] to a row (a glanceable grid),
+ * every other block keeps a full-width row. Returns block indices in display order.
+ */
+fun blockRows(blocks: List<Block>, perRow: Int): List<List<Int>> {
+    val rows = mutableListOf<List<Int>>()
+    var run = mutableListOf<Int>()
+    fun flush() {
+        if (run.isNotEmpty()) rows += run.chunked(perRow.coerceAtLeast(1))
+        run = mutableListOf()
+    }
+    blocks.forEachIndexed { index, block ->
+        if (block is Block.Metric) run += index else {
+            flush()
+            rows += listOf(index)
+        }
+    }
+    flush()
+    return rows
+}
+
 fun visibleBlockCount(blockCount: Int, elapsedMs: Long, staggerMs: Long = CARD_STAGGER_MS): Int {
     if (blockCount <= 0 || elapsedMs < 0L) return 0
     if (staggerMs <= 0L) return blockCount

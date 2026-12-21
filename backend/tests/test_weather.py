@@ -249,6 +249,13 @@ class WeatherCardTest(unittest.TestCase):
         self.assertEqual(bars[0]["items"][0]["value"], 56.0)
         self.assertEqual(bars[0]["unit"], "%")
 
+    def test_dry_day_says_so_instead_of_an_empty_chart(self) -> None:
+        dry = Weather(**{**self.w.__dict__, "hourly": [HourPoint(p.hour, p.temp_c, 0.0) for p in self.w.hourly]})
+        card = weather_card(dry, "성남시 분당구")
+        self.assertEqual([b for b in card["blocks"] if b["type"] == "bar_chart"], [])
+        self.assertIn({"type": "text", "text": "앞으로 12시간 비 소식 없어요", "size": "m"}, card["blocks"])
+        self.assertEqual(protocol.validate_card(card), [])
+
     def test_card_without_place(self) -> None:
         card = weather_card(self.w, None)
         self.assertEqual(protocol.validate_card(card), [])
