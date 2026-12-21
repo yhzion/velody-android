@@ -16,6 +16,7 @@ import math
 import os
 import re
 import secrets
+import sys
 import threading
 import time
 import urllib.error
@@ -290,6 +291,9 @@ def voiceprint_verify(req: dict) -> dict:
         "voice_score": round(voice_score, 4),
         "voice_threshold": voice_threshold,
     }
+    sys.stderr.write(
+        f"VERIFY accepted={accepted} score={out['voice_score']} threshold={voice_threshold}\n"
+    )
     if accepted:
         out["gate_token"] = _issue_gate_token(_audio_sha(audio_b64))
         out["expires_in"] = int(GATE_TOKEN_TTL)
@@ -312,6 +316,9 @@ def stt(req: dict) -> dict:
         return {"ok": False, "error": "voice_service", "speech": "음성 인식 서버에 문제가 있습니다.", "detail": str(e)[:300]}
     result["ok"] = True
     result["gate_used"] = require_gate
+    sys.stderr.write(
+        f"STT lang={result.get('language')} gate={require_gate} text={str(result.get('text'))[:120]!r}\n"
+    )
     return result
 
 

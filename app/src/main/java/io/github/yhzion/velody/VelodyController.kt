@@ -241,6 +241,7 @@ object VelodyController {
         val id: String,
         val isFinal: Boolean,
         val onDone: (() -> Unit)? = null,
+        val text: String = "",
     )
 
     private val audioQueue = ArrayDeque<AudioItem>()
@@ -848,6 +849,7 @@ object VelodyController {
     }
 
     fun setContinuous(enabled: Boolean) {
+        logEvent("continuous", "enabled" to enabled)
         if (enabled && !micGrantedNow()) {
             error = "마이크 권한을 먼저 허용해 주세요."
             emit()
@@ -952,6 +954,7 @@ object VelodyController {
     }
 
     fun onMicPressed() {
+        logEvent("mic_toggle", "continuous" to continuous)
         if (!micGrantedNow()) {
             error = "마이크 권한이 필요합니다."
             emit()
@@ -1202,9 +1205,16 @@ object VelodyController {
 
     private fun handleSpeechStarted() {
         lipMotionSeen = false
+        logEvent(
+            "speech_start",
+            "state" to state.name,
+            "bargeIn" to bargeInActive,
+            "lipSeen" to lipMotionSeen,
+            "player" to (player != null),
+            "spoken" to currentSpokenText.take(80)
+        )
         when (state) {
             VoiceState.SPEAKING -> {
-                pauseAudio()
                 bargeInActive = true
                 state = VoiceState.LISTENING
                 partial = "끼어들기 듣는 중…"
@@ -1212,7 +1222,6 @@ object VelodyController {
             }
 
             VoiceState.THINKING -> {
-                if (player != null) pauseAudio()
                 bargeInActive = true
                 state = VoiceState.LISTENING
                 partial = "끼어들기 듣는 중…"
@@ -1235,6 +1244,14 @@ object VelodyController {
 
     private fun handleUtterance(wav: ByteArray, wasBargeIn: Boolean) {
         partial = ""
+        logEvent(
+            "utterance_end",
+            "bytes" to wav.size,
+            "lipSeen" to lipMotionSeen,
+            "state" to state.name,
+            "player" to (player != null),
+            "bargeIn" to wasBargeIn
+        )
         if (wav.size < 8000) {
             if (wasBargeIn) resumeAudio()
             emit()
@@ -1242,8 +1259,9 @@ object VelodyController {
         }
         if (lipGateEnabled && !lipMotionSeen) {
             bargeInActive = false
-            if (wasBargeIn) resumeAudio()
-            state = if (continuous) VoiceState.LISTENING else VoiceState.IDLE
+            logEvent("lip_reject", "player" to (player != null), "bargeIn" to wasBargeIn)
+            state =
+                if (player != null) VoiceState.SPEAKING else if (continuous) VoiceState.LISTENING else VoiceState.IDLE
             emit()
             return
         }
@@ -1269,6 +1287,13 @@ object VelodyController {
                         .put("profile", profile)
                         .put("audio_wav_b64", audioB64),
                     30000,
+                )
+                logEvent(
+                    "voice_verify",
+                    "accepted" to verify.optBoolean("accepted"),
+                    "reason" to verify.optString("reason"),
+                    "score" to verify.optDouble("voice_score"),
+                    "threshold" to verify.optDouble("voice_threshold")
                 )
                 if (!verify.optBoolean("accepted")) {
                     main.post { rejectVoice(verify.optString("reason", "rejected"), wasBargeIn) }
@@ -1308,6 +1333,7 @@ object VelodyController {
 
     private fun onSttResult(stt: JSONObject, wasBargeIn: Boolean) {
         val text = stt.optString("text").trim()
+        logEvent("stt_result", "text" to text.take(120), "echo" to isEcho(text), "wasBargeIn" to wasBargeIn)
         if (!stt.optBoolean("ok") || text.isEmpty()) {
             rejectVoice(stt.optString("error", "empty"), wasBargeIn)
             return
@@ -1361,6 +1387,7 @@ object VelodyController {
     }
 
     private fun sendCommand(text: String, source: String, stt: JSONObject?, rawText: String) {
+        logEvent("command", "source" to source, "text" to text.take(120))
         val base = serverUrl.trimEnd('/')
         val reqId = UUID.randomUUID().toString()
         currentRequestId = reqId
@@ -1371,11 +1398,11 @@ object VelodyController {
         val quick = isQuickCommand(text)
         val ackPath = if (quick) "/audio/ack.wav" else "/audio/investigate.wav"
         currentSpokenText = if (quick) "네, 확인할게요." else "조사해보겠습니다."
-        enqueueAudio(base + ackPath, "ack-$reqId", isFinal = false)
+        enqueueAudio(base + ackPath, "ack-$reqId", isFinal = false, text = currentSpokenText)
         val waitRunnable = Runnable {
             if (processing && currentRequestId == reqId) {
                 currentSpokenText = (currentSpokenText + " 잠시만요, 확인하고 있습니다.").trim()
-                enqueueAudio(base + "/audio/wait.wav", "wait-$reqId", isFinal = false)
+                enqueueAudio(base + "/audio/wait.wav", "wait-$reqId", isFinal = false, text = currentSpokenText)
             }
         }
         pendingWaiting?.let { main.removeCallbacks(it) }
@@ -1477,7 +1504,7 @@ object VelodyController {
         if (audioUrl.isNotEmpty()) {
             currentSpokenText = speech
             val fullUrl = if (audioUrl.startsWith("http")) audioUrl else serverUrl.trimEnd('/') + audioUrl
-            enqueueAudio(fullUrl, "final-$reqId", isFinal = true) { finishResponse(reqId, openVelo) }
+            enqueueAudio(fullUrl, "final-$reqId", isFinal = true, text = speech) { finishResponse(reqId, openVelo) }
         } else {
             error = "음성 합성 결과가 없습니다."
             main.postDelayed({ finishResponse(reqId, openVelo) }, 300)
@@ -1553,11 +1580,18 @@ object VelodyController {
         }
     }
 
-    private fun enqueueAudio(url: String, id: String, isFinal: Boolean = false, onDone: (() -> Unit)? = null) {
+    private fun enqueueAudio(
+        url: String,
+        id: String,
+        isFinal: Boolean = false,
+        text: String = "",
+        onDone: (() -> Unit)? = null,
+    ) {
         if (url.isBlank()) {
             onDone?.invoke(); return
         }
-        audioQueue.addLast(AudioItem(url, id, isFinal, onDone))
+        audioQueue.addLast(AudioItem(url, id, isFinal, onDone, text))
+        logEvent("audio_enqueue", "id" to id, "text" to text.take(80))
         if (player == null) playNextAudio()
     }
 
@@ -1567,6 +1601,8 @@ object VelodyController {
         val mp = MediaPlayer()
         player = mp
         currentAudio = item
+        logEvent("audio_start", "id" to item.id, "text" to item.text.take(80))
+        if (item.text.isNotBlank()) currentSpokenText = item.text
         try {
             mp.setAudioAttributes(
                 AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT)
@@ -1616,6 +1652,7 @@ object VelodyController {
     }
 
     private fun stopAudio() {
+        logEvent("audio_stop", "player" to (player != null))
         pendingWaiting?.let { main.removeCallbacks(it) }
         pendingWaiting = null
         audioQueue.clear()
@@ -1640,6 +1677,25 @@ object VelodyController {
         pendingWaiting = null
         stopAudio()
         bargeInActive = false
+    }
+
+    private fun logEvent(event: String, vararg kv: Pair<String, Any?>) {
+        val ctx = appContext ?: return
+        val obj = JSONObject().put("ts", System.currentTimeMillis()).put("event", event)
+        for ((k, v) in kv) obj.put(k, v ?: JSONObject.NULL)
+        val line = obj.toString()
+        Log.i("VelodyEvent", line)
+        io.execute {
+            try {
+                val file = File(ctx.filesDir, "velody_events.jsonl")
+                if (file.length() > 2_000_000L) {
+                    File(ctx.filesDir, "velody_events.1.jsonl").delete()
+                    file.renameTo(File(ctx.filesDir, "velody_events.1.jsonl"))
+                }
+                file.appendText(line + "\n")
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun isQuickCommand(text: String): Boolean {
@@ -1697,7 +1753,7 @@ object VelodyController {
         val a = cand.windowed(2).toSet()
         val b = spoken.windowed(2).toSet()
         if (a.isEmpty()) return false
-        return a.count { it in b }.toFloat() / a.size >= 0.7f
+        return a.count { it in b }.toFloat() / a.size >= 0.5f
     }
 
     private fun launchVelo() {

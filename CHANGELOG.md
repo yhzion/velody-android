@@ -2,6 +2,13 @@
 
 이 파일의 형식은 [Keep a Changelog](https://keepachangelog.com/)를 따르고, 버전은 [Semantic Versioning](https://semver.org/)을 따릅니다.
 
+## [0.2.1] - 2026-12-21
+
+### Fixed
+
+- 앱 자신의 TTS가 마이크로 다시 들어가 "끼어들기"를 반복하던 문제를 고쳤습니다. 재생 중인 오디오의 실제 텍스트를 기준으로 에코를 판정하고, 에코가 확정되기 전에는 TTS를 끊지 않습니다.
+- 음성 지문·입 모양·STT 상태 전이를 앱 `velody_events.jsonl`과 logcat `VelodyEvent`로 남깁니다. 서버도 `VERIFY`/`STT` 결과를 브리지 로그에 기록합니다.
+
 ## [0.2.0] - 2026-12-21
 
 ### Changed
