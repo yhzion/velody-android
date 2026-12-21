@@ -23,6 +23,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -52,6 +54,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -338,22 +344,28 @@ private fun BlockMetric(block: Block.Metric, fraction: Float, textColor: Color) 
         )
         Spacer(Modifier.height(4.dp))
         Row(verticalAlignment = Alignment.Bottom) {
-            Text(
-                text = countUpDisplay(block.value, fraction),
-                color = textColor,
-                fontSize = 48.sp,
-                lineHeight = 52.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            block.unit?.takeIf { it.isNotBlank() }?.let { unit ->
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = unit,
-                    color = textColor.copy(alpha = 0.8f),
-                    fontSize = 24.sp,
-                    modifier = Modifier.padding(bottom = 6.dp),
-                )
+            val unit = block.unit?.takeIf { it.isNotBlank() }
+            val value = buildAnnotatedString {
+                append(countUpDisplay(block.value, fraction))
+                if (unit != null) {
+                    withStyle(
+                        SpanStyle(
+                            fontSize = 22.sp,
+                            color = textColor.copy(alpha = 0.8f)
+                        )
+                    ) { append("\u00A0$unit") }
+                }
             }
+            // One autosizing line: long values ("3.2 m/s") shrink to fit instead of being clipped.
+            BasicText(
+                text = value,
+                style = LocalTextStyle.current.copy(
+                    color = textColor, fontSize = 48.sp, lineHeight = 52.sp, fontWeight = FontWeight.Bold,
+                ),
+                maxLines = 1,
+                autoSize = TextAutoSize.StepBased(minFontSize = 18.sp, maxFontSize = 48.sp, stepSize = 2.sp),
+                modifier = Modifier.weight(1f, fill = false),
+            )
             when (block.trend) {
                 "up" -> TrendGlyph("▲", Color(0xFF7BE3A1))
                 "down" -> TrendGlyph("▼", Color(0xFFFF9B9B))
@@ -438,13 +450,17 @@ private fun BarColumn(
 ) {
     val fraction = if (maxValue > 0.0) (shownValue / maxValue).coerceIn(0.0, 1.0).toFloat() else 0f
     Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            text = formatNumberShort(shownValue),
-            color = textColor.copy(alpha = 0.7f),
-            fontSize = 20.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Box(Modifier.fillMaxWidth().height(26.dp), contentAlignment = Alignment.TopCenter) {
+            if (shownValue > 0.0) {
+                Text(
+                    text = formatNumberShort(shownValue),
+                    color = textColor.copy(alpha = 0.7f),
+                    fontSize = 20.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         Spacer(Modifier.height(4.dp))
         Box(
             modifier = Modifier.width(28.dp).height(120.dp),
