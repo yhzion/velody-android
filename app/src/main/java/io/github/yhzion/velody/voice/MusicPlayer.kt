@@ -39,6 +39,28 @@ fun resolveMediaUrl(url: String?, baseUrl: String): String? {
     return if (raw.startsWith("/")) base + raw else "$base/$raw"
 }
 
+enum class MusicCommand { PAUSE, RESUME, NEXT }
+
+/** Maps a gateway server `music` action to a local playback command, or null when not a transport action. */
+fun serverMusicAction(action: String): MusicCommand? = when (action) {
+    "pause" -> MusicCommand.PAUSE
+    "resume" -> MusicCommand.RESUME
+    "next" -> MusicCommand.NEXT
+    else -> null
+}
+
+/** Tracks to enqueue from one `queue` message: `track` and `tracks` may repeat the same song. */
+fun musicQueueAdditions(track: Track?, tracks: List<Track>): List<Track> {
+    val additions = ArrayList<Track>(1 + tracks.size)
+    track?.let { additions.add(it) }
+    additions.addAll(tracks)
+    return additions.distinctBy { it.id }
+}
+
+/** Whether a `play` message starts a new playlist and must drop the old queue. */
+fun startsNewPlaylist(offerPending: Boolean, hasCurrent: Boolean): Boolean =
+    offerPending || !hasCurrent
+
 /**
  * Plays gateway music tracks with audio focus, ducks to 25% while the assistant speaks,
  * reports playback every 250 ms, and auto-advances through the queue.
@@ -64,11 +86,16 @@ class MusicPlayer(
     private var positionMs = 0L
     private var ducked = false
     private var focusRequest: AudioFocusRequest? = null
+    private var hasFocus = false
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         runOnMain {
             when (change) {
-                AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> if (playing) pauseInternal()
+                AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    hasFocus = false
+                    if (playing) pauseInternal()
+                }
+
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> applyVolume(true)
                 AudioManager.AUDIOFOCUS_GAIN -> applyVolume(voiceLevel() > DUCK_THRESHOLD)
             }
@@ -93,6 +120,16 @@ class MusicPlayer(
 
     fun onServerMusic(action: String, track: Track?, tracks: List<Track>) {
         runOnMain {
+            val command = serverMusicAction(action)
+            if (command != null) {
+                Log.i(TAG, "handled music action $action")
+                when (command) {
+                    MusicCommand.PAUSE -> pause()
+                    MusicCommand.RESUME -> resume()
+                    MusicCommand.NEXT -> next()
+                }
+                return@runOnMain
+            }
             when (action) {
                 "offer" -> {
                     offer = tracks
@@ -100,6 +137,9 @@ class MusicPlayer(
                 }
 
                 "play" -> {
+                    if (startsNewPlaylist(offer.isNotEmpty(), current != null)) {
+                        queue.clear()
+                    }
                     offer = emptyList()
                     val chosen = track ?: tracks.firstOrNull()
                     if (track == null && tracks.size > 1) queue.addAll(tracks.drop(1))
@@ -111,8 +151,7 @@ class MusicPlayer(
                 }
 
                 "queue" -> {
-                    track?.let { queue.addLast(it) }
-                    queue.addAll(tracks)
+                    for (item in musicQueueAdditions(track, tracks)) queue.addLast(item)
                     emit()
                 }
 
@@ -156,7 +195,8 @@ class MusicPlayer(
         playing = false
         prepared = false
         pendingPlay = true
-        val resolved = resolveMediaUrl(track.url, baseUrl())
+        val base = baseUrl()
+        val resolved = if (base.isBlank()) null else resolveMediaUrl(track.url, base)
         if (resolved == null) {
             sendPlayback()
             emit()
@@ -240,7 +280,7 @@ class MusicPlayer(
     private fun resumeInternal() {
         val mp = player ?: return
         if (!prepared || playing) return
-        if (!requestFocus()) return
+        if (!hasFocus && !requestFocus()) return
         try {
             mp.start()
             playing = true
@@ -330,7 +370,14 @@ class MusicPlayer(
     }
 
     private fun requestFocus(): Boolean {
-        if (focusRequest != null) return true
+        if (hasFocus) return true
+        focusRequest?.let { previous ->
+            focusRequest = null
+            try {
+                audioManager.abandonAudioFocusRequest(previous)
+            } catch (_: Exception) {
+            }
+        }
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
@@ -346,12 +393,14 @@ class MusicPlayer(
         }
         if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
             focusRequest = request
+            hasFocus = true
             return true
         }
         return false
     }
 
     private fun abandonFocus() {
+        hasFocus = false
         val request = focusRequest ?: return
         focusRequest = null
         try {

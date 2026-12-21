@@ -1,6 +1,6 @@
 package io.github.yhzion.velody.voice
 
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -12,9 +12,11 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
+const val INVALID_ADDRESS_MESSAGE = "서버 주소가 올바르지 않아요"
+
 object VoiceEndpoint {
-    fun buildUrl(host: String, token: String): String {
-        val parsed = parseBase(host)
+    fun buildUrl(host: String, token: String): String? {
+        val parsed = parseBase(host) ?: return null
         val http = parsed.newBuilder()
             .encodedPath(WireCodec.VOICE_PATH)
             .query(null)
@@ -29,8 +31,8 @@ object VoiceEndpoint {
         }
     }
 
-    fun httpBase(host: String): String {
-        val parsed = parseBase(host)
+    fun httpBase(host: String): String? {
+        val parsed = parseBase(host) ?: return null
         return parsed.newBuilder().encodedPath("/").query(null).fragment(null).build().toString().trimEnd('/')
     }
 
@@ -41,7 +43,7 @@ object VoiceEndpoint {
         else -> 10_000L
     }
 
-    private fun parseBase(host: String): okhttp3.HttpUrl {
+    private fun parseBase(host: String): okhttp3.HttpUrl? {
         val raw = host.trim().trimEnd('/')
         val secure = raw.startsWith("wss://") || raw.startsWith("https://")
         val stripped = raw
@@ -49,14 +51,21 @@ object VoiceEndpoint {
             .removePrefix("ws://")
             .removePrefix("https://")
             .removePrefix("http://")
+        if (stripped.endsWith(":")) return null
         val withScheme = when {
             stripped.isEmpty() -> "http://127.0.0.1"
             secure -> "https://$stripped"
             else -> "http://$stripped"
         }
-        val parsed = withScheme.toHttpUrl()
-        val port = if (parsed.port == okhttp3.HttpUrl.defaultPort(parsed.scheme)) WireCodec.SERVER_PORT else parsed.port
+        val parsed = withScheme.toHttpUrlOrNull() ?: return null
+        val port = if (hasExplicitPort(stripped)) parsed.port else WireCodec.SERVER_PORT
         return parsed.newBuilder().port(port).build()
+    }
+
+    private fun hasExplicitPort(stripped: String): Boolean {
+        val v6End = if (stripped.startsWith("[")) stripped.indexOf(']') else -1
+        val colon = stripped.lastIndexOf(':')
+        return colon >= 0 && colon > v6End
     }
 }
 
@@ -88,6 +97,21 @@ class VoiceSocket(
 
     fun connect(host: String, token: String) {
         val target = VoiceEndpoint.buildUrl(host, token)
+        if (target == null) {
+            synchronized(lock) {
+                wanted = false
+                url = ""
+                attempt = 0
+                generation++
+                reconnectFuture?.cancel(false)
+                reconnectFuture = null
+                webSocket?.cancel()
+                webSocket = null
+            }
+            onConnection(Connection.OFFLINE)
+            onFailure(INVALID_ADDRESS_MESSAGE)
+            return
+        }
         synchronized(lock) {
             if (wanted && target == url && (webSocket != null || reconnectFuture != null)) return
             wanted = true
@@ -201,7 +225,7 @@ class VoiceSocket(
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .pingInterval(20, TimeUnit.SECONDS)
             .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .readTimeout(40, TimeUnit.SECONDS)
             .retryOnConnectionFailure(false)
             .build()
     }

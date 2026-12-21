@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -105,6 +107,7 @@ fun VelodyRoot(
                 label = "orb-cards",
             )
             val layout = orbLayout(widthPx, heightPx, cardsFraction)
+            val maxOfferListHeight = minOf(360.dp, with(density) { (constraints.maxHeight * 0.4f).toDp() })
             val orbSize = with(density) { (layout.radius * 2f).toDp() }
             val orbX = with(density) { (layout.centerX - layout.radius).toDp() }
             val orbY = with(density) { (layout.centerY - layout.radius).toDp() }
@@ -192,6 +195,7 @@ fun VelodyRoot(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
                     .padding(top = orbBottom + 4.dp)
                     .padding(horizontal = 18.dp)
                     .padding(bottom = musicReserve),
@@ -203,6 +207,7 @@ fun VelodyRoot(
                     fontSize = 24.sp,
                     lineHeight = 31.sp,
                     maxLines = 3,
+                    seq = ui.userTextSeq,
                 )
                 if (ui.userText.isNotBlank()) Spacer(Modifier.height(6.dp))
                 CaptionText(
@@ -218,7 +223,7 @@ fun VelodyRoot(
                 val showOffer = ui.music.offer.isNotEmpty()
                 if (showOffer || ui.cards.isNotEmpty()) {
                     Column(
-                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (showOffer) {
@@ -227,6 +232,7 @@ fun VelodyRoot(
                                 scene = scene,
                                 onAction = { cardId, actionId -> controller.onCardAction(cardId, actionId) },
                                 modifier = Modifier.fillMaxWidth(),
+                                maxListHeight = maxOfferListHeight,
                             )
                         }
                         val card = ui.cards.firstOrNull()
@@ -359,8 +365,9 @@ private fun CaptionText(
     lineHeight: TextUnit,
     maxLines: Int,
     fontWeight: FontWeight? = null,
+    seq: Long = 0L,
 ) {
-    val alpha = rememberCaptionAlpha(text)
+    val alpha = rememberCaptionAlpha(text, seq)
     if (text.isBlank() || alpha <= 0.01f) return
     Text(
         text = text,
@@ -380,11 +387,12 @@ private fun CaptionText(
 @Composable
 private fun rememberCaptionAlpha(
     text: String,
+    seq: Long = 0L,
     holdMs: Long = 6_000L,
     fadeMs: Long = 1_200L,
 ): Float {
-    val shownAt = remember(text) { SystemClock.uptimeMillis() }
-    val now by produceState(initialValue = shownAt, key1 = text) {
+    val shownAt = remember(text, seq) { SystemClock.uptimeMillis() }
+    val now by produceState(initialValue = shownAt, key1 = text, key2 = seq) {
         if (text.isBlank()) return@produceState
         val fadeEnd = shownAt + holdMs + fadeMs
         while (true) {

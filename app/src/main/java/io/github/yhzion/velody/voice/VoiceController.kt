@@ -22,8 +22,21 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import io.github.yhzion.velody.ui.removeCardInstance
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+
+/** Process-wide guard so the voice and settings updaters never write the same temp file. */
+object UpdateLock {
+    private val active = AtomicBoolean(false)
+
+    fun tryAcquire(): Boolean = active.compareAndSet(false, true)
+
+    fun release() {
+        active.set(false)
+    }
+}
 
 /** Native full-duplex voice controller: owns socket, audio, interaction machine and music. */
 class VoiceController(context: Context) : VoiceControllerApi {
@@ -74,7 +87,7 @@ class VoiceController(context: Context) : VoiceControllerApi {
 
         musicPlayer = MusicPlayer(
             context = appContext,
-            baseUrl = { VoiceEndpoint.httpBase(settings.serverHost.ifBlank { DEFAULT_HOST }) },
+            baseUrl = { VoiceEndpoint.httpBase(settings.serverHost.ifBlank { DEFAULT_HOST }) ?: "" },
             sendMessage = { json -> socket.sendText(json) },
             voiceLevel = { audio.voiceLevel },
             onState = { musicState -> _ui.update { it.copy(music = musicState) } },
@@ -144,6 +157,12 @@ class VoiceController(context: Context) : VoiceControllerApi {
     }
 
     override fun updateSettings(settings: Settings) {
+        if (settings.serverHost.isNotBlank() &&
+            VoiceEndpoint.buildUrl(settings.serverHost, settings.token) == null
+        ) {
+            _ui.update { it.copy(error = INVALID_ADDRESS_MESSAGE) }
+            return
+        }
         val old = this.settings
         this.settings = settings
         prefs.edit()
@@ -153,7 +172,7 @@ class VoiceController(context: Context) : VoiceControllerApi {
             .putBoolean(KEY_KEEP_SCREEN, settings.keepScreenOn)
             .putBoolean(KEY_SHOW_CLOCK, settings.showClock)
             .apply()
-        _ui.update { it.copy(settings = settings) }
+        _ui.update { it.copy(settings = settings, error = null) }
         if (settings.wakeEnabled != machine.wakeEnabled) {
             applyMachine(machine.onEvent(InteractionMachine.Event.WakeToggle(settings.wakeEnabled)))
         }
@@ -262,7 +281,12 @@ class VoiceController(context: Context) : VoiceControllerApi {
 
             is ServerEvent.AssistantText -> appendAssistantText(event.delta)
 
-            is ServerEvent.UserText -> _ui.update { it.copy(userText = event.text) }
+            is ServerEvent.UserText -> _ui.update {
+                it.copy(
+                    userText = event.text,
+                    userTextSeq = if (event.text.isNotEmpty()) it.userTextSeq + 1 else it.userTextSeq,
+                )
+            }
 
             is ServerEvent.CardReceived -> addCard(event.card)
 
@@ -297,6 +321,10 @@ class VoiceController(context: Context) : VoiceControllerApi {
                     ttlSeconds = if (progress == null) 8 else null,
                 ),
             )
+            if (!UpdateLock.tryAcquire()) {
+                show("업데이트가 이미 진행 중이에요", null)
+                return@launch
+            }
             try {
                 show("새 버전을 확인하고 있어요", 0.05)
                 val info = AppUpdater.fetchLatest()
@@ -321,6 +349,8 @@ class VoiceController(context: Context) : VoiceControllerApi {
             } catch (e: Exception) {
                 Log.w(TAG, "update failed", e)
                 show("업데이트하지 못했어요: ${e.message ?: e.javaClass.simpleName}", null)
+            } finally {
+                UpdateLock.release()
             }
         }
     }
@@ -362,7 +392,7 @@ class VoiceController(context: Context) : VoiceControllerApi {
             state.copy(cards = next)
         }
         for (id in evicted) cardTimers.remove(id)?.cancel()
-        scheduleCardTtl(card.id, card.ttlSeconds)
+        scheduleCardTtl(card)
     }
 
     private fun patchCard(patch: CardPatch) {
@@ -375,15 +405,16 @@ class VoiceController(context: Context) : VoiceControllerApi {
         if (removed) cardTimers.remove(patch.id)?.cancel()
     }
 
-    private fun scheduleCardTtl(cardId: String, ttlSeconds: Int?) {
-        if (ttlSeconds == null || ttlSeconds <= 0) return
-        cardTimers.remove(cardId)?.cancel()
+    private fun scheduleCardTtl(card: Card) {
+        val ttlSeconds = card.ttlSeconds ?: return
+        if (ttlSeconds <= 0) return
+        cardTimers.remove(card.id)?.cancel()
         val job = scope.launch {
             delay(ttlSeconds * 1000L)
-            _ui.update { state -> state.copy(cards = state.cards.filterNot { it.id == cardId }) }
-            cardTimers.remove(cardId)
+            _ui.update { state -> state.copy(cards = removeCardInstance(state.cards, card)) }
+            cardTimers.remove(card.id)
         }
-        cardTimers[cardId] = job
+        cardTimers[card.id] = job
     }
 
     // ---- Location ----

@@ -109,6 +109,7 @@ data class UiState(
     val voiceWave: FloatArray = FloatArray(32),
     val assistantText: String = "",
     val userText: String = "",
+    val userTextSeq: Long = 0,
     val cards: List<Card> = emptyList(),
     val scene: Scene = Scene(),
     val music: MusicState = MusicState(),
