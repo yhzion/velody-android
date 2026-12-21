@@ -49,6 +49,23 @@ class ContextMonitorTest(unittest.TestCase):
         with sqlite3.connect(self.db) as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM captures").fetchone()[0], 1)
 
+    def test_capture_skips_omp_panels_with_session_log(self) -> None:
+        self.snapshot = [{
+            "session_id": "s",
+            "label": "session",
+            "blocks": [
+                {"block_id": "omp", "state": "working", "title": "agent", "session_file": "/x.jsonl"},
+                {"block_id": "sheet", "state": "working", "title": "agent", "sheet_source": "briefing"},
+                {"block_id": "shell", "state": "working", "title": "shell"},
+            ],
+        }]
+        for bid in ("omp", "sheet", "shell"):
+            self.captures[("s", bid)] = f"text-{bid}"
+        self.assertEqual(self.monitor.capture_once(), 1)
+        with sqlite3.connect(self.db) as conn:
+            captured = {row[0] for row in conn.execute("SELECT block_id FROM captures")}
+        self.assertEqual(captured, {"shell"})
+
     def test_capture_retention_limit(self) -> None:
         self.add_block("s", "b")
         from context_monitor import MAX_CAPTURES_PER_BLOCK

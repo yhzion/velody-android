@@ -92,10 +92,6 @@ class ContextMonitor:
                 );
                 """
             )
-            try:
-                conn.execute("ALTER TABLE docs ADD COLUMN last_capture_id INTEGER NOT NULL DEFAULT 0")
-            except sqlite3.OperationalError:
-                pass
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
