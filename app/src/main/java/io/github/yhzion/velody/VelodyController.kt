@@ -190,7 +190,6 @@ object VelodyController {
     private var processing = false
     private var speakingFinal = false
     private var currentRequestId: String? = null
-    private var pendingWaiting: Runnable? = null
     private var currentSpokenText = ""
     private var bargeInActive = false
     private var audioPaused = false
@@ -257,7 +256,7 @@ object VelodyController {
         continuous = prefs?.getBoolean(KEY_CONTINUOUS, false) ?: false
         voiceprintEnabled = prefs?.getBoolean(KEY_VOICEPRINT, false) ?: false
         gazeEnabled = prefs?.getBoolean(KEY_GAZE, false) ?: false
-        lipGateEnabled = prefs?.getBoolean(KEY_LIP_GATE, true) ?: true
+        lipGateEnabled = prefs?.getBoolean(KEY_LIP_GATE, false) ?: false
         micMode = MicMode.entries.getOrElse(
             prefs?.getInt(KEY_MIC_MODE, MicMode.DIRECTIONAL.ordinal) ?: 0
         ) { MicMode.DIRECTIONAL }
@@ -1420,15 +1419,6 @@ object VelodyController {
         val ackPath = if (quick) "/audio/ack.wav" else "/audio/investigate.wav"
         currentSpokenText = if (quick) "네, 확인할게요." else "조사해보겠습니다."
         enqueueAudio(base + ackPath, "ack-$reqId", isFinal = false, text = currentSpokenText)
-        val waitRunnable = Runnable {
-            if (processing && currentRequestId == reqId) {
-                currentSpokenText = (currentSpokenText + " 잠시만요, 확인하고 있습니다.").trim()
-                enqueueAudio(base + "/audio/wait.wav", "wait-$reqId", isFinal = false, text = currentSpokenText)
-            }
-        }
-        pendingWaiting?.let { main.removeCallbacks(it) }
-        pendingWaiting = waitRunnable
-        main.postDelayed(waitRunnable, 3000L)
         io.execute {
             try {
                 val payload = JSONObject()
@@ -1462,8 +1452,6 @@ object VelodyController {
                 main.post {
                     if (currentRequestId != reqId) return@post
                     processing = false
-                    pendingWaiting?.let { main.removeCallbacks(it) }
-                    pendingWaiting = null
                     state = VoiceState.IDLE
                     error = "백엔드 연결 실패: ${e.message ?: e.javaClass.simpleName}"
                     emit()
@@ -1476,8 +1464,6 @@ object VelodyController {
     private fun handleResponse(reqId: String, fallbackUserText: String, json: JSONObject) {
         if (currentRequestId != reqId) return
         processing = false
-        pendingWaiting?.let { main.removeCallbacks(it) }
-        pendingWaiting = null
         if (json.optBoolean("cancelled")) {
             bargeInActive = false
             state = VoiceState.IDLE
@@ -1675,8 +1661,6 @@ object VelodyController {
 
     private fun stopAudio() {
         logEvent("audio_stop", "player" to (player != null))
-        pendingWaiting?.let { main.removeCallbacks(it) }
-        pendingWaiting = null
         audioQueue.clear()
         currentAudio = null
         audioPaused = false
@@ -1695,8 +1679,6 @@ object VelodyController {
         currentRequestId = null
         processing = false
         speakingFinal = false
-        pendingWaiting?.let { main.removeCallbacks(it) }
-        pendingWaiting = null
         stopAudio()
         bargeInActive = false
     }

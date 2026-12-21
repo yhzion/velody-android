@@ -1,5 +1,9 @@
 package io.github.yhzion.velody
 
+import android.webkit.PermissionRequest
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.Manifest
 import android.os.Build
 import android.os.Bundle
@@ -146,6 +150,7 @@ private fun VelodyApp(onRequestPermissions: (Boolean) -> Unit) {
     var compactTurnsText by remember { mutableStateOf(ui.compactTurnThreshold.toString()) }
     var compactTokensText by remember { mutableStateOf(ui.compactTokenThreshold.toString()) }
     var compactIntervalText by remember { mutableStateOf(ui.compactIntervalTurns.toString()) }
+    var showHaru by remember { mutableStateOf(false) }
     LaunchedEffect(ui.silenceFlushMs, ui.compactTurnThreshold, ui.compactTokenThreshold, ui.compactIntervalTurns) {
         silenceText = ui.silenceFlushMs.toString()
         compactTurnsText = ui.compactTurnThreshold.toString()
@@ -154,6 +159,10 @@ private fun VelodyApp(onRequestPermissions: (Boolean) -> Unit) {
     }
 
     MaterialTheme(colorScheme = VelodyColors) {
+        if (showHaru) {
+            HaruScreen(onBack = { showHaru = false })
+            return@MaterialTheme
+        }
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Box(
                 modifier = Modifier.fillMaxSize().imePadding(),
@@ -204,6 +213,23 @@ private fun VelodyApp(onRequestPermissions: (Boolean) -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
+                    Spacer(Modifier.height(10.dp))
+                    FilledTonalButton(
+                        onClick = {
+                            VelodyController.setContinuous(false)
+                            showHaru = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = ui.micGranted,
+                    ) {
+                        Text("Haru 음성 대화 (PoC)")
+                    }
+                    Text(
+                        "카메라·입 모양 확인 없이 Haru 전이중 음성으로 대화합니다.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
 
                     if (!ui.micGranted || !ui.locationGranted || !ui.cameraGranted) {
                         Spacer(Modifier.height(10.dp))
@@ -222,8 +248,6 @@ private fun VelodyApp(onRequestPermissions: (Boolean) -> Unit) {
                     VoiceprintCard(ui, onRequestPermissions)
                     Spacer(Modifier.height(14.dp))
                     if (ui.continuous) {
-                        LipGateCard(ui)
-                        Spacer(Modifier.height(14.dp))
                         MicModeCard(ui)
                     }
                     Spacer(Modifier.height(14.dp))
@@ -952,4 +976,47 @@ private fun buttonTextColor(state: VoiceState): Color = when (state) {
     VoiceState.LISTENING -> MaterialTheme.colorScheme.onPrimary
     VoiceState.THINKING -> MaterialTheme.colorScheme.onSecondary
     VoiceState.SPEAKING -> MaterialTheme.colorScheme.onPrimaryContainer
+}
+
+internal fun haruUrl(serverUrl: String): String {
+    require(serverUrl.isNotBlank()) { "serverUrl must not be blank" }
+    return "http://localhost:8111/"
+}
+
+@Composable
+private fun HaruScreen(onBack: () -> Unit) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = onBack) { Text("← velody") }
+            Text(
+                "Haru 음성 대화",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        AndroidView(
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.mediaPlaybackRequiresUserGesture = false
+                    webViewClient = WebViewClient()
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onPermissionRequest(request: PermissionRequest) {
+                            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in request.resources) {
+                                request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                            } else {
+                                request.deny()
+                            }
+                        }
+                    }
+                    loadUrl(haruUrl(VelodyController.snapshot().serverUrl))
+                }
+            },
+            modifier = Modifier.fillMaxWidth().weight(1f),
+        )
+    }
 }

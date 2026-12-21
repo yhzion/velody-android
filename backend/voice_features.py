@@ -25,7 +25,7 @@ from typing import Any
 
 VOICE_URL = os.environ.get("VELODY_VOICE_URL", "http://127.0.0.1:8130").rstrip("/")
 LLM_URL = os.environ.get("VELODY_LLM_URL", "http://127.0.0.1:10100/v1/chat/completions")
-LLM_MODEL = os.environ.get("VELODY_LLM_MODEL", "coralbricks/deepseek-v4.1-flash-value")
+LLM_MODEL = os.environ.get("VELODY_LLM_MODEL", "local/dmvm-flash")
 LLM_API_KEY = os.environ.get("VELODY_LLM_API_KEY", "opencodex-loopback")
 LLM_REASONING = os.environ.get("VELODY_LLM_REASONING", "low")
 GATE_TOKEN_TTL = float(os.environ.get("VELODY_GATE_TOKEN_TTL", "120"))
