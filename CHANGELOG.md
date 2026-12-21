@@ -2,6 +2,12 @@
 
 이 파일의 형식은 [Keep a Changelog](https://keepachangelog.com/)를 따르고, 버전은 [Semantic Versioning](https://semver.org/)을 따릅니다.
 
+## [1.0.3] - 2026-12-22
+
+### Added
+
+- PR을 승인하면 병합 전에 CI 검사가 모두 통과했는지 확인합니다. 통과할 때까지 최대 10분 기다리고, 통과했을 때만 병합합니다. 실패하거나 시간이 지나면 병합하지 않고 실패한 검사 이름을 알려 줍니다.
+
 ## [1.0.2] - 2026-12-22
 
 ### Added

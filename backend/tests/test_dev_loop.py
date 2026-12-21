@@ -36,7 +36,20 @@ class FakeRunner:
 GRADLE = "org.gradle.caching=true\nVELODY_VERSION_NAME=0.2.4\nVELODY_VERSION_CODE=6\n"
 
 
-def make_loop(tmp: Path, runner: FakeRunner, rex: FakeRunner, now=lambda: 1000.0):
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+        self.sleeps: list[float] = []
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.t += seconds
+
+
+def make_loop(tmp: Path, runner: FakeRunner, rex: FakeRunner, now=lambda: 1000.0, sleep=None):
     checkout = tmp / "velody-android"
     checkout.mkdir(exist_ok=True)
     state_dir = tmp / "state"
@@ -49,6 +62,7 @@ def make_loop(tmp: Path, runner: FakeRunner, rex: FakeRunner, now=lambda: 1000.0
         state_dir=state_dir,
         checkout=checkout,
         wt_root=wt_root,
+        **({"sleep": sleep} if sleep is not None else {}),
     )
     return loop, checkout, state_dir, wt_root
 
@@ -58,7 +72,9 @@ class HappyPathTest(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.runner = FakeRunner()
         self.rex = FakeRunner()
-        self.loop, self.checkout, self.state_dir, self.wt_root = make_loop(self.tmp, self.runner, self.rex)
+        self.clock = Clock()
+        self.loop, self.checkout, self.state_dir, self.wt_root = make_loop(
+            self.tmp, self.runner, self.rex, now=self.clock, sleep=self.clock.sleep)
         # Route checkout-specific git commands before the generic worktree route.
         self.runner.on(["gh", "issue", "create"], (0, "https://github.com/yhzion/velody-android/issues/42\n", ""))
         self.runner.on(["git", "-C", str(self.checkout), "fetch"], (0, "", ""))
@@ -178,6 +194,10 @@ class HappyPathTest(unittest.TestCase):
     def test_approve_merges_reads_version_tags_and_release_status(self):
         task = self._ready_task()
         merge_call = ["gh", "pr", "merge", "77", "--squash", "--delete-branch", "-R", "yhzion/velody-android"]
+        self.runner.on(["gh", "pr", "checks"], (0, json.dumps([
+            {"name": "Backend unit tests", "bucket": "pass"},
+            {"name": "Android unit tests and debug build", "bucket": "pass"},
+        ]), ""))
         self.runner.on(merge_call, (0, "", ""))
         self.runner.on(["git", "-C", str(self.checkout), "fetch", "origin", "main", "--tags"], (0, "", ""))
         self.runner.on(["git", "-C", str(self.checkout), "show", "origin/main:gradle.properties"], (0, GRADLE, ""))
@@ -227,6 +247,7 @@ class HappyPathTest(unittest.TestCase):
 
     def test_release_status_waits_while_run_in_progress(self):
         task = self._ready_task()
+        self.runner.on(["gh", "pr", "checks"], (0, json.dumps([{"name": "test", "bucket": "pass"}]), ""))
         self.runner.on(["gh", "pr", "merge"], (0, "", ""))
         self.runner.on(["git", "-C", str(self.checkout), "fetch", "origin", "main", "--tags"], (0, "", ""))
         self.runner.on(["git", "-C", str(self.checkout), "show", "origin/main:gradle.properties"], (0, GRADLE, ""))
@@ -236,6 +257,77 @@ class HappyPathTest(unittest.TestCase):
             {"headBranch": "v0.2.4", "status": "in_progress", "conclusion": ""},
         ]), ""))
         self.assertEqual(self.loop.release_status(task).stage, "merged")
+
+    def test_approve_waits_for_pending_checks_then_merges(self):
+        task = self._ready_task()
+        pending = [{"name": "Backend unit tests", "bucket": "pending"},
+                   {"name": "Android unit tests and debug build", "bucket": "pass"}]
+        passed = [{"name": "Backend unit tests", "bucket": "pass"},
+                  {"name": "Android unit tests and debug build", "bucket": "pass"}]
+        responses = [(8, json.dumps(pending), ""), (0, json.dumps(passed), "")]
+        calls = []
+
+        def checks(argv, cwd=None, timeout=None):
+            calls.append(len(calls))
+            return responses[min(len(calls) - 1, len(responses) - 1)]
+
+        # Route every gh pr checks invocation through a sequential responder.
+        loop = DevLoop(
+            runner=lambda argv, cwd=None, timeout=None: (
+                checks(argv) if argv[:3] == ["gh", "pr", "checks"] else self.runner(argv, cwd, timeout)
+            ),
+            rex=self.rex,
+            now=self.clock,
+            sleep=self.clock.sleep,
+            state_dir=self.state_dir,
+            checkout=self.checkout,
+            wt_root=self.wt_root,
+        )
+        self.runner.on(["gh", "pr", "merge"], (0, "", ""))
+        self.runner.on(["git", "-C", str(self.checkout), "fetch", "origin", "main", "--tags"], (0, "", ""))
+        self.runner.on(["git", "-C", str(self.checkout), "show", "origin/main:gradle.properties"], (0, GRADLE, ""))
+        self.runner.on(["git", "-C", str(self.checkout), "rev-parse", "origin/main"], (0, "deadbeef\n", ""))
+        self.runner.on(["git", "-C", str(self.checkout), "tag"], (0, "", ""))
+        self.runner.on(["git", "-C", str(self.checkout), "push", "origin", "v0.2.4"], (0, "", ""))
+
+        task = loop.approve(task)
+        self.assertEqual(task.stage, "merged")
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(self.clock.sleeps, "waited between pending check polls")
+        self.assertGreater(self.clock.sleeps[0], 0)
+        self.assertLessEqual(sum(self.clock.sleeps), 600)
+        merge = next(a for a in self.runner.args() if a[:3] == ["gh", "pr", "merge"])
+        self.assertEqual(merge[3], "77")
+
+    def test_approve_refuses_to_merge_when_checks_fail_and_names_them(self):
+        task = self._ready_task()
+        self.runner.on(["gh", "pr", "checks"], (1, json.dumps([
+            {"name": "Backend unit tests", "bucket": "fail"},
+            {"name": "Android unit tests and debug build", "bucket": "pass"},
+        ]), ""))
+        self.runner.on(["gh", "pr", "merge"], (0, "", ""))
+
+        task = self.loop.approve(task)
+        self.assertEqual(task.stage, "failed")
+        self.assertIn("Backend unit tests", task.error)
+        self.assertNotIn("Android unit tests", task.error)
+        self.assertFalse(any(a[:3] == ["gh", "pr", "merge"] for a in self.runner.args()))
+        self.assertIn("Backend unit tests", self.loop.speech(task))
+        self.assertEqual(protocol.validate_card(self.loop.card(task)), [])
+
+    def test_approve_gives_up_after_ten_minutes_of_pending_checks(self):
+        task = self._ready_task()
+        self.runner.on(["gh", "pr", "checks"], (8, json.dumps([
+            {"name": "Android unit tests and debug build", "bucket": "pending"},
+        ]), ""))
+        self.runner.on(["gh", "pr", "merge"], (0, "", ""))
+
+        task = self.loop.approve(task)
+        self.assertEqual(task.stage, "failed")
+        self.assertIn("10분", task.error)
+        self.assertIn("Android unit tests and debug build", task.error)
+        self.assertFalse(any(a[:3] == ["gh", "pr", "merge"] for a in self.runner.args()))
+        self.assertEqual(self.clock() - 1000.0, 600.0)
 
     def test_reject_closes_pr_with_comment_and_fails(self):
         task = self._ready_task()
@@ -314,6 +406,7 @@ class FailureAndPersistenceTest(unittest.TestCase):
             "pr_number": 12, "summary": "버그를 고쳤어요.", "tests": "ok",
         }, ensure_ascii=False))
         task = self.loop.poll(task)
+        self.runner.on(["gh", "pr", "checks"], (0, json.dumps([{"name": "test", "bucket": "pass"}]), ""))
         self.runner.on(["gh", "pr", "merge"], (1, "", "GraphQL: Pull Request is not mergeable (merge conflict)"))
         task = self.loop.approve(task)
         self.assertEqual(task.stage, "failed")
