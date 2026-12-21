@@ -213,8 +213,10 @@ class HappyPathTest(unittest.TestCase):
         )
         released_card = self.loop.card(task)
         self.assertEqual(protocol.validate_card(released_card), [])
-        self.assertEqual(released_card["kind"], "briefing")
-        self.assertIn("릴리즈", self.loop.speech(task))
+        self.assertEqual(released_card["kind"], "approval")
+        actions = [a for b in released_card["blocks"] if b["type"] == "actions" for a in b["actions"]]
+        self.assertEqual([a["id"] for a in actions], ["install_update", "later"])
+        self.assertIn("업데이트할까요", self.loop.speech(task))
         self.assertEqual(self.loop.active(), [])
 
     def test_release_status_waits_while_run_in_progress(self):

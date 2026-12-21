@@ -342,6 +342,13 @@ class Actions:
         if offer.get("kind") == "dev":
             await self.dev_decision(session, offer["task_id"], approved)
             return
+        if offer.get("kind") == "update":
+            if approved:
+                await session.send_json(protocol.msg("app_update", version=offer.get("version", "")))
+                await session.report("업데이트를 받을게요. 설치 화면이 뜨면 설치를 눌러 주세요.")
+            else:
+                await session.report("알겠어요. 업데이트는 설정에서 언제든 받을 수 있어요.")
+            return
         if not approved:
             await session.send_json(protocol.msg("music", action="offer", track=None, tracks=[]))
             await session.report("알겠어요. 어떤 느낌으로 다시 찾아볼까요?")
@@ -453,6 +460,8 @@ class Actions:
                 await self.card(session, self.devloop.card(task))
                 if task.stage == "awaiting_approval":
                     session.context["pending"] = {"kind": "dev", "task_id": task.id}
+                elif task.stage == "released" and task.version:
+                    session.context["pending"] = {"kind": "update", "version": task.version}
                 if task.stage in ("awaiting_approval", "released", "failed"):
                     await session.report(self.devloop.speech(task))
 
@@ -473,7 +482,14 @@ class Actions:
         kind = data.get("type")
         if kind == "card_action":
             card_id, action = str(data.get("card_id") or ""), str(data.get("action") or "")
-            if card_id == "music-offer" or card_id.startswith("dev-"):
+            if action in ("install_update", "later"):
+                # The phone installs whatever the latest release manifest says, so a
+                # button pressed after another offer replaced this one still works.
+                pending = session.context.get("pending") or {}
+                if pending.get("kind") != "update":
+                    session.context["pending"] = {"kind": "update", "version": ""}
+                await self.busy(session, self.resolve_offer(session, action == "install_update"))
+            elif card_id == "music-offer" or card_id.startswith("dev-"):
                 if card_id.startswith("dev-"):
                     session.context["pending"] = {"kind": "dev", "task_id": card_id[4:]}
                 await self.busy(session, self.resolve_offer(session, action == "approve"))

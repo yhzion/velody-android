@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
+import io.github.yhzion.velody.AppUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -233,7 +234,7 @@ class VoiceController(context: Context) : VoiceControllerApi {
         socket.sendText(
             WireCodec.hello(
                 device = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
-                appVersion = io.github.yhzion.velody.AppUpdater.versionName(appContext).ifEmpty { "unknown" },
+                appVersion = AppUpdater.versionName(appContext).ifEmpty { "unknown" },
                 mode = machine.mode,
                 wake = machine.wakeEnabled,
                 location = payload,
@@ -276,6 +277,51 @@ class VoiceController(context: Context) : VoiceControllerApi {
             }
 
             is ServerEvent.Pong -> Unit
+
+            is ServerEvent.AppUpdate -> installUpdate()
+        }
+    }
+
+    /** Voice-approved self update: fetch the release manifest, verify the APK, open the installer. */
+    private fun installUpdate() {
+        scope.launch(Dispatchers.IO) {
+            fun show(text: String, progress: Double?) = addCard(
+                Card(
+                    id = UPDATE_CARD_ID,
+                    kind = "briefing",
+                    title = "벨로디 업데이트",
+                    blocks = listOfNotNull(
+                        progress?.let { Block.Progress(it, text) },
+                        if (progress == null) Block.Text(text) else null,
+                    ),
+                    ttlSeconds = if (progress == null) 8 else null,
+                ),
+            )
+            try {
+                show("새 버전을 확인하고 있어요", 0.05)
+                val info = AppUpdater.fetchLatest()
+                if (info == null || !AppUpdater.hasUpdate(info, AppUpdater.versionCode(appContext))) {
+                    show("이미 최신 버전이에요", null)
+                    return@launch
+                }
+                var lastShown = 0L
+                val file = AppUpdater.download(appContext, info) { read, total ->
+                    if (total > 0 && read - lastShown > total / 20) {
+                        lastShown = read
+                        show("v${info.versionName} 받는 중", 0.1 + 0.85 * read / total)
+                    }
+                }
+                if (!AppUpdater.canInstall(appContext)) {
+                    show("설치 권한을 켜 주시면 바로 설치할게요", null)
+                    AppUpdater.openInstallSettings(appContext)
+                    return@launch
+                }
+                show("v${info.versionName} 설치 화면을 열었어요", 1.0)
+                AppUpdater.install(appContext, file)
+            } catch (e: Exception) {
+                Log.w(TAG, "update failed", e)
+                show("업데이트하지 못했어요: ${e.message ?: e.javaClass.simpleName}", null)
+            }
         }
     }
 
@@ -439,6 +485,7 @@ class VoiceController(context: Context) : VoiceControllerApi {
         private const val KEY_KEEP_SCREEN = "keep_screen_on"
         private const val KEY_SHOW_CLOCK = "show_clock"
         private const val MAX_CARDS = 4
+        private const val UPDATE_CARD_ID = "app-update"
         private const val MAX_ASSISTANT_TEXT = 120
         private const val ASSISTANT_TEXT_TTL_MS = 6_000L
         private const val LOCATION_INTERVAL_MS = 10 * 60_000L

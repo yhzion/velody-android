@@ -464,7 +464,7 @@ class DevLoop:
         if task.stage == "merged":
             return f"v{task.version} 병합하고 태그를 푸시했어요. 릴리즈를 기다리고 있어요."
         if task.stage == "released":
-            return f"v{task.version} 릴리즈가 끝났어요. 폰 업데이트에서 새 버전을 받을 수 있어요."
+            return f"v{task.version} 릴리즈가 끝났어요. 지금 폰에 업데이트할까요?"
         if task.stage == "failed":
             return f"작업이 실패했어요: {task.error or '알 수 없는 오류'}"
         return "작업 상태를 확인하고 있어요."
@@ -506,6 +506,20 @@ class DevLoop:
             blocks.append({"type": "text", "text": task.request[:200], "size": "m"})
         if task.stage == "released" and task.version:
             blocks.append({"type": "metric", "label": "버전", "value": task.version})
+            blocks.append({
+                "type": "actions",
+                "actions": [
+                    {"id": "install_update", "label": "지금 업데이트", "style": "primary"},
+                    {"id": "later", "label": "나중에", "style": "secondary"},
+                ],
+            })
+            return {
+                "id": card_id,
+                "kind": "approval",
+                "title": f"v{task.version} 릴리즈 완료",
+                "subtitle": f"#{task.issue_number} {task.request}"[:80],
+                "blocks": blocks,
+            }
         return {
             "id": card_id,
             "kind": "briefing",

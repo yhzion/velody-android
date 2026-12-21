@@ -31,6 +31,7 @@ Gateway -> phone
   music    {"type":"music","action":"offer"|"play"|"queue"|"stop","track":Track|null,"tracks":[Track]}
   error    {"type":"error","code":str,"message":str}
   pong     {"type":"pong","t":int}
+  app_update {"type":"app_update","version":str}           phone fetches, verifies and installs the release
 
 Mode: "idle" (nothing streams; wake listening when wake is on),
       "tap" (one exchange; the gateway returns to idle after the answer and

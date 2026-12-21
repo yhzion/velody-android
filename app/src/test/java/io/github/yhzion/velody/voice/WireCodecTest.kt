@@ -116,6 +116,8 @@ class WireCodecTest {
 
         val pong = WireCodec.decodeServerEvent("""{"type":"pong","t":123456}""") as ServerEvent.Pong
         assertEquals(123456L, pong.t)
+        val update = WireCodec.decodeServerEvent("""{"type":"app_update","version":"1.0.1"}""") as ServerEvent.AppUpdate
+        assertEquals("1.0.1", update.version)
     }
 
     @Test

@@ -233,6 +233,18 @@ class ActionsTest(unittest.TestCase):
         run(a.on_user_text(session, "다른 거"))
         self.assertEqual(session.of("music")[-1], {"type": "music", "action": "offer", "track": None, "tracks": []})
 
+    def test_release_offer_installs_on_the_phone_by_voice_or_button(self):
+        for answer in ("voice", "button"):
+            session = FakeSession()
+            a = self.make(Intent("approve"))
+            session.context["pending"] = {"kind": "update", "version": "1.0.1"}
+            if answer == "voice":
+                run(a.on_user_text(session, "응 업데이트해"))
+            else:
+                run(a.on_control(session, {"type": "card_action", "card_id": "dev-abc", "action": "install_update"}))
+            self.assertEqual(session.of("app_update"), [{"type": "app_update", "version": "1.0.1"}], answer)
+            self.assertIn("업데이트", session.reports[-1])
+
     def test_reject_without_offer_says_nothing_pending(self):
         session = FakeSession()
         run(self.make(Intent("reject")).on_user_text(session, "아니"))

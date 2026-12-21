@@ -27,6 +27,7 @@ sealed interface ServerEvent {
     data class Music(val action: String, val track: Track?, val tracks: List<Track>) : ServerEvent
     data class Error(val code: String, val message: String) : ServerEvent
     data class Pong(val t: Long) : ServerEvent
+    data class AppUpdate(val version: String) : ServerEvent
 }
 
 /** Phone <-> gateway JSON wire codec. Mirrors backend/protocol.py. */
@@ -130,6 +131,8 @@ object WireCodec {
             )
 
             "pong" -> ServerEvent.Pong(obj.optLong("t", 0L))
+
+            "app_update" -> ServerEvent.AppUpdate(obj.optText("version"))
 
             else -> null
         }
