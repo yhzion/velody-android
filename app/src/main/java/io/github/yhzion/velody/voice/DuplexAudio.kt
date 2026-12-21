@@ -1,0 +1,535 @@
+package io.github.yhzion.velody.voice
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
+import android.os.Build
+import android.os.Process
+import android.util.Log
+import androidx.core.content.ContextCompat
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+
+/**
+ * PCM jitter buffer: playback starts once 2 frames have arrived, and backlog beyond
+ * maxBacklogSamples (1.2 s at 24 kHz) drops the oldest audio.
+ */
+class PcmJitterBuffer(
+    private val maxBacklogSamples: Int = AudioMath.SAMPLE_RATE * 6 / 5,
+    private val startFrames: Int = 2,
+) {
+    private val lock = ReentrantLock()
+    private val dataAvailable = lock.newCondition()
+    private val queue = ArrayDeque<ShortArray>()
+    private var queuedSamples = 0
+    private var receivedFrames = 0
+    private var started = false
+
+    fun offer(samples: ShortArray) {
+        if (samples.isEmpty()) return
+        lock.withLock {
+            queue.addLast(samples.copyOf())
+            queuedSamples += samples.size
+            receivedFrames++
+            if (!started && receivedFrames >= startFrames) started = true
+            while (queuedSamples > maxBacklogSamples && queue.isNotEmpty()) {
+                val oldest = queue.removeFirst()
+                val excess = queuedSamples - maxBacklogSamples
+                if (oldest.size <= excess) {
+                    queuedSamples -= oldest.size
+                } else {
+                    queue.addFirst(oldest.copyOfRange(excess, oldest.size))
+                    queuedSamples -= excess
+                }
+            }
+            dataAvailable.signalAll()
+        }
+    }
+
+    fun poll(out: ShortArray, waitMs: Long = 10L): Int = lock.withLock {
+        if (!started) {
+            if (waitMs > 0) await(waitMs)
+            if (!started) return 0
+        }
+        if (queue.isEmpty()) {
+            started = false
+            receivedFrames = 0
+            if (waitMs > 0) await(waitMs)
+            return 0
+        }
+        var copied = 0
+        while (copied < out.size && queue.isNotEmpty()) {
+            val head = queue.first()
+            val take = minOf(head.size, out.size - copied)
+            System.arraycopy(head, 0, out, copied, take)
+            copied += take
+            if (take == head.size) queue.removeFirst() else queue.addFirst(head.copyOfRange(take, head.size))
+        }
+        queuedSamples -= copied
+        if (queuedSamples <= 0) {
+            queuedSamples = 0
+            started = false
+            receivedFrames = 0
+        }
+        copied
+    }
+
+    fun clear() {
+        lock.withLock {
+            queue.clear()
+            queuedSamples = 0
+            receivedFrames = 0
+            started = false
+            dataAvailable.signalAll()
+        }
+    }
+
+    fun backlogSamples(): Int = lock.withLock { queuedSamples }
+
+    fun isStarted(): Boolean = lock.withLock { started }
+
+    fun wake() {
+        lock.withLock { dataAvailable.signalAll() }
+    }
+
+    private fun await(ms: Long) {
+        try {
+            dataAvailable.await(ms, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+    }
+}
+
+/**
+ * Full-duplex voice audio: 24 kHz mono PCM16 capture with platform AEC/NS/AGC and a
+ * voice-communication AudioTrack fed from [PcmJitterBuffer]. Capture and playback run on
+ * their own threads.
+ */
+class DuplexAudio(private val context: Context) {
+    interface Listener {
+        fun onCapture(samples: ShortArray)
+        fun onLevels(micLevel: Float, micWave: FloatArray, voiceLevel: Float, voiceWave: FloatArray)
+    }
+
+    private val appContext = context.applicationContext
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val jitter = PcmJitterBuffer()
+    private val micSmoother = AudioMath.LevelSmoother()
+    private val voiceSmoother = AudioMath.LevelSmoother()
+    private val micWaveform = AudioMath.WaveformHistory()
+    private val voiceWaveform = AudioMath.WaveformHistory()
+    private val gate = EnergyGate()
+
+    @Volatile
+    var listener: Listener? = null
+
+    @Volatile
+    private var captureMode = CaptureMode.OFF
+    @Volatile
+    private var sessionActive = false
+    @Volatile
+    private var audioRecord: AudioRecord? = null
+    @Volatile
+    private var audioTrack: AudioTrack? = null
+    @Volatile
+    var micLevel: Float = 0f
+        private set
+    @Volatile
+    var voiceLevel: Float = 0f
+        private set
+
+    private var echoCanceler: AcousticEchoCanceler? = null
+    private var noiseSuppressor: NoiseSuppressor? = null
+    private var gainControl: AutomaticGainControl? = null
+    private var captureThread: Thread? = null
+    private var playbackThread: Thread? = null
+    private var savedAudioMode = AudioManager.MODE_NORMAL
+    private var savedSpeakerphone = false
+    private var communicationDeviceSet = false
+
+    @Synchronized
+    fun setCaptureMode(mode: CaptureMode) {
+        if (mode == captureMode) return
+        val previous = captureMode
+        captureMode = mode
+        if (mode == CaptureMode.OFF) {
+            stopSessionLocked()
+        } else if (!sessionActive) {
+            startSessionLocked()
+        } else {
+            gate.reset()
+        }
+        if (previous != mode) Log.d(TAG, "capture mode $previous -> $mode (active=$sessionActive)")
+    }
+
+    fun micWave(): FloatArray = micWaveform.snapshot()
+    fun voiceWave(): FloatArray = voiceWaveform.snapshot()
+
+    fun enqueuePlayback(pcm16le: ByteArray) {
+        if (!sessionActive) return
+        if (pcm16le.size < 2) return
+        jitter.offer(AudioMath.bytesToShorts(pcm16le))
+    }
+
+    fun flushPlayback() {
+        jitter.clear()
+    }
+
+    @Synchronized
+    fun release() {
+        captureMode = CaptureMode.OFF
+        stopSessionLocked()
+    }
+
+    private fun hasMicPermission(): Boolean =
+        ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+
+    @SuppressLint("MissingPermission")
+    private fun startSessionLocked() {
+        if (sessionActive) return
+        if (!hasMicPermission()) {
+            Log.w(TAG, "RECORD_AUDIO not granted; audio session not started")
+            return
+        }
+        try {
+            savedAudioMode = audioManager.mode
+            @Suppress("DEPRECATION")
+            savedSpeakerphone = audioManager.isSpeakerphoneOn
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            routeAudio()
+
+            val minRec = AudioRecord.getMinBufferSize(
+                AudioMath.SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+            val recBufferBytes = maxOf(minRec, AudioMath.SAMPLE_RATE * 2 * 2 / 5)
+            val record = AudioRecord(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                AudioMath.SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                recBufferBytes,
+            )
+            if (record.state != AudioRecord.STATE_INITIALIZED) {
+                record.release()
+                restoreAudio()
+                captureMode = CaptureMode.OFF
+                Log.e(TAG, "AudioRecord not initialized")
+                return
+            }
+            audioRecord = record
+            attachEffects(record.audioSessionId)
+
+            val minTrack = AudioTrack.getMinBufferSize(
+                AudioMath.SAMPLE_RATE,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(AudioMath.SAMPLE_RATE)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build(),
+                )
+                .setBufferSizeInBytes(maxOf(minTrack, AudioMath.SAMPLE_RATE * 2 * 2 / 5))
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+            audioTrack = track
+            track.play()
+
+            gate.reset()
+            jitter.clear()
+            micSmoother.reset()
+            voiceSmoother.reset()
+            micWaveform.reset()
+            voiceWaveform.reset()
+            sessionActive = true
+            captureThread = Thread({ captureLoop() }, "velody-capture").apply {
+                priority = Process.THREAD_PRIORITY_URGENT_AUDIO
+                start()
+            }
+            playbackThread = Thread({ playbackLoop() }, "velody-playback").apply {
+                priority = Process.THREAD_PRIORITY_URGENT_AUDIO
+                start()
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "audio session start failed", e)
+            captureMode = CaptureMode.OFF
+            stopSessionLocked()
+        }
+    }
+
+    private fun attachEffects(sessionId: Int) {
+        try {
+            if (AcousticEchoCanceler.isAvailable()) {
+                echoCanceler = AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "AEC unavailable", e)
+        }
+        try {
+            if (NoiseSuppressor.isAvailable()) {
+                noiseSuppressor = NoiseSuppressor.create(sessionId)?.apply { enabled = true }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "NS unavailable", e)
+        }
+        try {
+            if (AutomaticGainControl.isAvailable()) {
+                gainControl = AutomaticGainControl.create(sessionId)?.apply { enabled = true }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "AGC unavailable", e)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun routeAudio() {
+        val headsetTypes = setOf(
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+            AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_USB_HEADSET,
+        )
+        if (Build.VERSION.SDK_INT >= 31) {
+            val devices = try {
+                audioManager.availableCommunicationDevices
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val preferredTypes = listOf(
+                AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                AudioDeviceInfo.TYPE_BLE_HEADSET,
+                AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                AudioDeviceInfo.TYPE_USB_HEADSET,
+            )
+            val headset = preferredTypes.firstNotNullOfOrNull { type -> devices.firstOrNull { it.type == type } }
+            val speaker = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            val target = headset ?: speaker
+            if (target != null) {
+                communicationDeviceSet = trySetCommunicationDevice(target)
+                if (!communicationDeviceSet && headset != null && speaker != null) {
+                    communicationDeviceSet = trySetCommunicationDevice(speaker)
+                }
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val outputs = try {
+                audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val hasHeadset = outputs.any { it.type in headsetTypes }
+            @Suppress("DEPRECATION")
+            audioManager.isSpeakerphoneOn = !hasHeadset
+            communicationDeviceSet = true
+        }
+    }
+
+    private fun trySetCommunicationDevice(device: AudioDeviceInfo): Boolean = try {
+        audioManager.setCommunicationDevice(device)
+    } catch (e: Exception) {
+        Log.w(TAG, "setCommunicationDevice failed", e)
+        false
+    }
+
+    private fun restoreAudio() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            if (communicationDeviceSet) {
+                try {
+                    audioManager.clearCommunicationDevice()
+                } catch (_: Exception) {
+                }
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            try {
+                audioManager.isSpeakerphoneOn = savedSpeakerphone
+            } catch (_: Exception) {
+            }
+        }
+        communicationDeviceSet = false
+        try {
+            audioManager.mode = savedAudioMode
+        } catch (_: Exception) {
+        }
+    }
+
+    @Synchronized
+    private fun stopSessionLocked() {
+        if (!sessionActive && audioRecord == null && audioTrack == null) return
+        sessionActive = false
+        val rec = audioRecord
+        val track = audioTrack
+        try {
+            rec?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            track?.pause()
+            track?.flush()
+        } catch (_: Exception) {
+        }
+        jitter.clear()
+        jitter.wake()
+        joinThread(captureThread)
+        joinThread(playbackThread)
+        captureThread = null
+        playbackThread = null
+
+        releaseEffect(echoCanceler)
+        releaseEffect(noiseSuppressor)
+        releaseEffect(gainControl)
+        echoCanceler = null
+        noiseSuppressor = null
+        gainControl = null
+        try {
+            rec?.release()
+        } catch (_: Exception) {
+        }
+        try {
+            track?.stop()
+            track?.release()
+        } catch (_: Exception) {
+        }
+        audioRecord = null
+        audioTrack = null
+        restoreAudio()
+
+        micLevel = 0f
+        voiceLevel = 0f
+        micSmoother.reset()
+        voiceSmoother.reset()
+        micWaveform.reset()
+        voiceWaveform.reset()
+        emitLevels()
+    }
+
+    private fun releaseEffect(effect: android.media.audiofx.AudioEffect?) {
+        try {
+            effect?.enabled = false
+            effect?.release()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun joinThread(thread: Thread?) {
+        val t = thread ?: return
+        try {
+            t.join(800)
+            if (t.isAlive) t.interrupt()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun captureLoop() {
+        val buf = ShortArray(AudioMath.SAMPLE_RATE / 10) // 100 ms reads
+        var chunker = AudioMath.Chunker()
+        var lastMode: CaptureMode? = null
+        try {
+            audioRecord?.startRecording()
+        } catch (e: Exception) {
+            Log.e(TAG, "startRecording failed", e)
+            return
+        }
+        try {
+            while (sessionActive && captureMode != CaptureMode.OFF) {
+                val mode = captureMode
+                if (mode != lastMode) {
+                    chunker = AudioMath.Chunker()
+                    if (mode == CaptureMode.GATED) gate.reset()
+                    lastMode = mode
+                }
+                val rec = audioRecord ?: break
+                val n = try {
+                    rec.read(buf, 0, buf.size)
+                } catch (_: Exception) {
+                    -1
+                }
+                if (n <= 0) {
+                    if (n < 0) break else continue
+                }
+                val level = micSmoother.next(AudioMath.dbLevel(AudioMath.rms(buf, 0, n)))
+                micLevel = level
+                micWaveform.push(level)
+                emitLevels()
+
+                val l = listener
+                when (mode) {
+                    CaptureMode.FULL -> chunker.push(buf, 0, n) { chunk -> l?.onCapture(chunk) }
+                    CaptureMode.GATED -> {
+                        val frames = gate.process(buf, 0, n)
+                        for (frame in frames) chunker.push(frame) { chunk -> l?.onCapture(chunk) }
+                    }
+
+                    CaptureMode.OFF -> Unit
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "capture loop failed", e)
+        }
+    }
+
+    private fun playbackLoop() {
+        val out = ShortArray(AudioMath.SAMPLE_RATE * 2 / 50) // 40 ms writes
+        try {
+            while (sessionActive) {
+                val n = jitter.poll(out, waitMs = 10L)
+                if (!sessionActive) break
+                if (n <= 0) {
+                    if (voiceLevel > 0f) {
+                        val decayed = voiceSmoother.next(0f)
+                        voiceLevel = if (decayed < 0.01f) 0f else decayed
+                        if (voiceLevel == 0f) voiceSmoother.reset()
+                        emitLevels()
+                    }
+                    continue
+                }
+                val level = voiceSmoother.next(AudioMath.dbLevel(AudioMath.rms(out, 0, n)))
+                voiceLevel = level
+                voiceWaveform.push(level)
+                emitLevels()
+                try {
+                    audioTrack?.write(out, 0, n)
+                } catch (_: Exception) {
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "playback loop failed", e)
+        }
+    }
+
+    private fun emitLevels() {
+        listener?.onLevels(micLevel, micWaveform.snapshot(), voiceLevel, voiceWaveform.snapshot())
+    }
+
+    companion object {
+        private const val TAG = "DuplexAudio"
+    }
+}
