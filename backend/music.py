@@ -1,0 +1,537 @@
+"""Music search, playlist building, caching and synced lyrics."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import urllib.request
+from pathlib import Path
+from urllib.parse import urlencode
+
+DEFAULT_CACHE_DIR = Path.home() / ".local/share/velody/music"
+CACHE_CAP_BYTES = 2 * 1024**3
+USER_AGENT = "velody/1.0"
+TIMEOUT_S = 120
+
+_TRACK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_HANGUL_RE = re.compile(r"[가-힣]")
+_LRC_LINE_RE = re.compile(r"^((?:\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\])+)\s*(.*)$")
+_LRC_TAG_RE = re.compile(r"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]")
+_TOPIC_RE = re.compile(r"\s*-\s*topic\s*$", re.IGNORECASE)
+
+
+class MusicError(RuntimeError):
+    """Raised when yt-dlp or an audio conversion fails."""
+
+
+def _ytdlp_bin() -> str:
+    # The user-site (pip) build is kept current; the distro package goes stale
+    # and YouTube then answers 403. systemd units do not put ~/.local/bin on PATH.
+    user_build = Path.home() / ".local/bin/yt-dlp"
+    if user_build.exists():
+        return str(user_build)
+    return shutil.which("yt-dlp") or "yt-dlp"
+
+
+def _run_ytdlp(args: list[str], runner) -> str:
+    if runner is not None:
+        try:
+            result = runner(list(args))
+        except MusicError:
+            raise
+        except Exception as exc:
+            raise MusicError(f"yt-dlp failed: {exc}") from exc
+    else:
+        try:
+            proc = subprocess.run(
+                [_ytdlp_bin(), *args],
+                capture_output=True,
+                text=True,
+                timeout=TIMEOUT_S,
+            )
+        except Exception as exc:
+            raise MusicError(f"yt-dlp could not run: {exc}") from exc
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()[:500]
+            raise MusicError(f"yt-dlp failed ({proc.returncode}): {detail}")
+        result = proc.stdout
+    if hasattr(result, "stdout"):
+        result = result.stdout
+    if isinstance(result, bytes):
+        result = result.decode("utf-8", "replace")
+    if not isinstance(result, str):
+        raise MusicError("yt-dlp runner returned no output")
+    return result
+
+
+def _clean_artist(name: str) -> str:
+    cleaned = _TOPIC_RE.sub("", (name or "").strip()).strip()
+    return cleaned or "Unknown"
+
+
+def _rank_entry(entry: dict) -> float:
+    title = str(entry.get("title") or "").lower()
+    score = 0.0
+    if "official audio" in title:
+        score += 5
+    elif "audio" in title:
+        score += 3
+    if "가사" in title:
+        score += 4
+    if "lyrics" in title or "lyric" in title:
+        score += 4
+    if "music video" in title:
+        score -= 4
+    if "m/v" in title:
+        score -= 4
+    if re.search(r"\bmv\b", title):
+        score -= 3
+    if re.search(r"\blive\b", title):
+        score -= 2
+    if "reaction" in title:
+        score -= 4
+    if "official" in title and "official audio" not in title:
+        score += 1
+    duration = entry.get("duration")
+    if isinstance(duration, (int, float)) and duration > 0:
+        score += 2 if 90 <= duration <= 480 else -2
+    uploader = str(entry.get("uploader") or entry.get("channel") or "")
+    if uploader.lower().rstrip().endswith("- topic"):
+        score += 1
+    return score
+
+
+def _thumbnail(entry: dict, video_id: str) -> str:
+    thumb = entry.get("thumbnail")
+    if isinstance(thumb, str) and thumb.startswith("http"):
+        return thumb
+    thumbs = entry.get("thumbnails")
+    if isinstance(thumbs, list):
+        for item in reversed(thumbs):
+            if isinstance(item, dict):
+                url = item.get("url")
+                if isinstance(url, str) and url.startswith("http"):
+                    return url
+    return f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+
+
+def _to_track(entry: dict) -> dict | None:
+    video_id = str(entry.get("id") or "").strip()
+    title = str(entry.get("title") or "").strip()
+    if not video_id or not title:
+        return None
+    raw_artist = entry.get("uploader") or entry.get("channel") or entry.get("artist") or ""
+    duration = entry.get("duration")
+    duration_ms = int(round(float(duration) * 1000)) if isinstance(duration, (int, float)) and duration > 0 else 0
+    return {
+        "id": video_id,
+        "title": title,
+        "artist": _clean_artist(str(raw_artist)),
+        "duration_ms": duration_ms,
+        "thumbnail": _thumbnail(entry, video_id),
+    }
+
+
+def _parse_entries(raw: str) -> list[dict]:
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise MusicError(f"yt-dlp returned invalid JSON: {exc}") from exc
+    entries = data.get("entries") if isinstance(data, dict) else data
+    if not isinstance(entries, list):
+        return []
+    return [entry for entry in entries if isinstance(entry, dict)]
+
+
+MAX_SONG_SECONDS = 600
+_COMPILATION_RE = re.compile(
+    r"playlist|플레이리스트|플리|\bmix\b|mixtape|compilation|nonstop|non-stop|모음|연속\s*듣기|"
+    r"\d+\s*(?:시간|hours?|hrs?)\b|\d+\s*곡|top\s*\d+|best\s*\d+",
+    re.IGNORECASE,
+)
+
+
+def is_single_song(entry: dict) -> bool:
+    """False for compilations, loops and long mixes: Velody offers songs, not hour-long videos."""
+    duration = entry.get("duration")
+    if isinstance(duration, (int, float)) and duration > MAX_SONG_SECONDS:
+        return False
+    return not _COMPILATION_RE.search(str(entry.get("title") or ""))
+
+
+def search(query: str, limit: int = 5, runner=None) -> list[dict]:
+    query = (query or "").strip()
+    if not query or limit <= 0:
+        return []
+    raw = _run_ytdlp(["--flat-playlist", "--dump-single-json", f"ytsearch{limit}:{query}"], runner)
+    ranked = []
+    for index, entry in enumerate(_parse_entries(raw)):
+        track = _to_track(entry)
+        if track is None or not is_single_song(entry):
+            continue
+        ranked.append((-_rank_entry(entry), index, track))
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    return [track for _, _, track in ranked[:limit]]
+
+
+_KO_EN = {
+    "신나는": "upbeat",
+    "신남": "upbeat",
+    "흥겨운": "upbeat",
+    "경쾌한": "upbeat",
+    "잔잔한": "calm",
+    "조용한": "calm",
+    "차분한": "calm",
+    "겨울": "winter",
+    "봄": "spring",
+    "여름": "summer",
+    "가을": "autumn",
+    "노래": "songs",
+    "곡": "songs",
+    "음악": "music",
+    "크리스마스": "christmas",
+    "카페": "cafe",
+    "비": "rainy",
+    "비오는": "rainy",
+    "드라이브": "drive",
+    "밤": "night",
+    "새벽": "late night",
+    "공부": "study",
+    "집중": "focus",
+    "운동": "workout",
+    "행복한": "happy",
+    "슬픈": "sad",
+    "로맨틱": "romantic",
+    "재즈": "jazz",
+    "발라드": "ballad",
+    "힙합": "hip hop",
+    "팝": "pop",
+    "락": "rock",
+    "인디": "indie",
+    "클래식": "classical",
+    "플레이리스트": "",
+    "모음": "",
+}
+
+_TOKEN_ORDER = {
+    "winter": 0,
+    "spring": 0,
+    "summer": 0,
+    "autumn": 0,
+    "christmas": 0,
+    "rainy": 0,
+    "night": 0,
+    "late night": 0,
+    "cafe": 0,
+    "drive": 0,
+    "study": 0,
+    "focus": 0,
+    "workout": 0,
+    "upbeat": 1,
+    "calm": 1,
+    "happy": 1,
+    "sad": 1,
+    "romantic": 1,
+    "songs": 2,
+    "music": 2,
+    "jazz": 2,
+    "ballad": 2,
+    "hip hop": 2,
+    "pop": 2,
+    "rock": 2,
+    "indie": 2,
+    "classical": 2,
+}
+
+
+def _english_mood(mood: str) -> str | None:
+    text = mood.replace("비 오는", "비오는")
+    mapped: list[tuple[int, int, str]] = []
+    for index, word in enumerate(text.split()):
+        word = word.strip(".,!?~")
+        if not word:
+            continue
+        if _HANGUL_RE.search(word):
+            english = _KO_EN.get(word)
+            if english is None:
+                stem = re.sub(r"(한|은|는|의|에|를|이|가|도|와|과|로)$", "", word)
+                english = _KO_EN.get(stem)
+            if not english:
+                continue
+            mapped.append((_TOKEN_ORDER.get(english, 1), index, english))
+        else:
+            mapped.append((_TOKEN_ORDER.get(word.lower(), 1), index, word))
+    if not mapped:
+        return None
+    tokens = [token for _, _, token in sorted(mapped, key=lambda item: (item[0], item[1]))]
+    if not any(token in ("songs", "music") or _TOKEN_ORDER.get(token) == 2 for token in tokens):
+        tokens.append("songs")
+    return " ".join(tokens)
+
+
+def _build_queries(mood: str) -> list[str]:
+    mood = (mood or "").strip()
+    if not mood:
+        return []
+    if _HANGUL_RE.search(mood):
+        first = f"{mood} 노래" if "노래" not in mood else mood
+        english = _english_mood(mood)
+        second = f"{english} official audio" if english else f"{mood} official audio"
+        return [first, second]
+    return [f"{mood} songs", f"{mood} official audio"]
+
+
+def _normalize_title(title: str) -> str:
+    normalized = (title or "").lower()
+    normalized = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", normalized)
+    normalized = re.sub(r"\b(?:feat|ft)\.?\s+.*$", " ", normalized)
+    normalized = re.sub(r"[^0-9a-z가-힣]+", " ", normalized)
+    return re.sub(r"\s+", " ", normalized).strip()
+
+
+def playlist(mood_query: str, count: int = 6, runner=None) -> list[dict]:
+    if count <= 0:
+        return []
+    queries = _build_queries(mood_query)
+    if not queries:
+        return []
+    per_query = max(count * 2, 8)
+    candidates: list[dict] = []
+    seen_ids: set[str] = set()
+    for query in queries:
+        for track in search(query, limit=per_query, runner=runner):
+            if track["id"] in seen_ids:
+                continue
+            seen_ids.add(track["id"])
+            candidates.append(track)
+
+    seen_titles: set[str] = set()
+    unique: list[dict] = []
+    for track in candidates:
+        key = _normalize_title(track["title"]) or track["id"]
+        if key in seen_titles:
+            continue
+        seen_titles.add(key)
+        unique.append(track)
+
+    picked: list[dict] = []
+    used_artists: set[str] = set()
+    for track in unique:
+        if len(picked) >= count:
+            break
+        artist = track["artist"].lower()
+        if artist in used_artists:
+            continue
+        picked.append(track)
+        used_artists.add(artist)
+    if len(picked) < count:
+        picked_ids = {track["id"] for track in picked}
+        for track in unique:
+            if len(picked) >= count:
+                break
+            if track["id"] in picked_ids:
+                continue
+            picked.append(track)
+            picked_ids.add(track["id"])
+    return picked
+
+
+def _trim_cache(cache: Path, keep: Path) -> None:
+    cap = CACHE_CAP_BYTES
+    entries: list[tuple[float, int, Path]] = []
+    total = 0
+    for path in cache.iterdir():
+        try:
+            if not path.is_file():
+                continue
+            stat = path.stat()
+        except OSError:
+            continue
+        entries.append((stat.st_mtime, stat.st_size, path))
+        total += stat.st_size
+    if total <= cap:
+        return
+    entries.sort(key=lambda item: item[0])
+    for _, size, path in entries:
+        if total <= cap:
+            break
+        if path == keep:
+            continue
+        try:
+            path.unlink()
+        except OSError:
+            continue
+        total -= size
+
+
+def prepare(track_id: str, cache_dir: str | Path = DEFAULT_CACHE_DIR, runner=None) -> Path:
+    if not isinstance(track_id, str) or not _TRACK_ID_RE.fullmatch(track_id):
+        raise ValueError(f"invalid track id: {track_id!r}")
+    cache = Path(cache_dir)
+    cache.mkdir(parents=True, exist_ok=True)
+    target = cache / f"{track_id}.m4a"
+    if target.exists():
+        os.utime(target, None)
+        _trim_cache(cache, keep=target)
+        return target
+    pattern = str(cache / f"{track_id}.%(ext)s")
+    args = [
+        "-x",
+        "--audio-format",
+        "m4a",
+        "-o",
+        pattern,
+        f"https://www.youtube.com/watch?v={track_id}",
+    ]
+    _run_ytdlp(args, runner)
+    if not target.exists():
+        raise MusicError(f"yt-dlp did not produce {target.name}")
+    os.utime(target, None)
+    _trim_cache(cache, keep=target)
+    return target
+
+
+def _clean_title(title: str) -> str:
+    cleaned = title or ""
+    cleaned = re.sub(r"\(\s*(?:feat|ft)\.?[^)]*\)", " ", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\[\s*(?:feat|ft)\.?[^\]]*\]", " ", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b(?:feat|ft)\.?\s+.*$", " ", cleaned, flags=re.IGNORECASE)
+    noise = (
+        r"official|audio|video|m/v|\bmv\b|lyrics?|가사|performance|dance|practice|"
+        r"choreography|teaser|color coded|\blive\b|han/rom/eng|rom/eng|kor/eng"
+    )
+    cleaned = re.sub(rf"[\(\[][^\)\]]*(?:{noise})[^\)\]]*[\)\]]", " ", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(
+        r"\b(?:official audio|official video|official mv|music video|lyrics?|m/v|mv)\b",
+        " ",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"가사", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned.strip(" -–—|").strip()
+
+
+def _lrclib_get_url(title: str, artist: str, duration_ms: int) -> str:
+    params = {"track_name": title, "artist_name": artist}
+    if isinstance(duration_ms, (int, float)) and duration_ms > 0:
+        params["duration"] = str(int(round(duration_ms / 1000)))
+    return "https://lrclib.net/api/get?" + urlencode(params)
+
+
+def _pick_search_result(results: list, duration_ms: int) -> dict | None:
+    target_s = duration_ms / 1000.0 if isinstance(duration_ms, (int, float)) and duration_ms > 0 else None
+    best: tuple[float, dict] | None = None
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        lrc = item.get("syncedLyrics")
+        if not isinstance(lrc, str) or not lrc.strip():
+            continue
+        duration = item.get("duration")
+        if target_s is not None and isinstance(duration, (int, float)):
+            distance = abs(float(duration) - target_s)
+        else:
+            distance = float("inf")
+        if best is None or distance < best[0]:
+            best = (distance, item)
+    return best[1] if best else None
+
+
+def parse_lrc(text: str) -> list[dict]:
+    lines: list[dict] = []
+    for raw in (text or "").splitlines():
+        raw = raw.strip()
+        if not raw:
+            continue
+        match = _LRC_LINE_RE.match(raw)
+        if not match:
+            continue
+        tags, lyric = match.group(1), match.group(2).strip()
+        if not lyric:
+            continue
+        for tag in _LRC_TAG_RE.finditer(tags):
+            minutes = int(tag.group(1))
+            seconds = int(tag.group(2))
+            fraction = tag.group(3)
+            if fraction:
+                frac_seconds = int(fraction) / (10 ** len(fraction))
+            else:
+                frac_seconds = 0.0
+            t_ms = int(round((minutes * 60 + seconds + frac_seconds) * 1000))
+            lines.append({"t_ms": t_ms, "text": lyric})
+    lines.sort(key=lambda item: item["t_ms"])
+    return lines
+
+
+def _lyrics_fetch(url: str):
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def _search_synced(fetch, query: str, duration_ms: int) -> str | None:
+    url = "https://lrclib.net/api/search?" + urlencode({"q": query})
+    try:
+        results = fetch(url)
+    except Exception:
+        return None
+    if not isinstance(results, list):
+        return None
+    chosen = _pick_search_result(results, duration_ms)
+    if chosen is None:
+        return None
+    lrc = chosen.get("syncedLyrics")
+    return lrc if isinstance(lrc, str) and lrc else None
+
+
+def _lyric_candidates(title: str, artist: str) -> list[tuple[str, str]]:
+    """(title, artist) pairs to try: the upload's own, then "Artist - Title" splits."""
+    clean_title = _clean_title(title) or (title or "").strip()
+    clean_artist = _clean_artist(artist)
+    pairs = [(clean_title, clean_artist)]
+    if " - " in clean_title:
+        left, right = (part.strip() for part in clean_title.split(" - ", 1))
+        if left and right:
+            pairs.append((right, left))
+            inner = re.findall(r"\(([^)]+)\)", left)
+            outer = re.sub(r"\s*\(.*?\)\s*", "", left).strip()
+            pairs += [(right, name.strip()) for name in inner if name.strip()]
+            if outer:
+                pairs.append((right, outer))
+            pairs.append((left, right))
+    seen, out = set(), []
+    for pair in pairs:
+        if pair[0] and pair not in seen:
+            seen.add(pair)
+            out.append(pair)
+    return out
+
+
+def lyrics(title: str, artist: str, duration_ms: int, fetch=None) -> list[dict] | None:
+    if fetch is None:
+        fetch = _lyrics_fetch
+    candidates = _lyric_candidates(title, artist)
+    if not candidates:
+        return None
+    synced = None
+    for clean_title, clean_artist in candidates:
+        try:
+            data = fetch(_lrclib_get_url(clean_title, clean_artist, duration_ms))
+        except Exception:
+            data = None
+        if isinstance(data, dict) and data.get("syncedLyrics"):
+            synced = data["syncedLyrics"]
+            break
+    if not synced:
+        for clean_title, clean_artist in candidates:
+            synced = _search_synced(fetch, f"{clean_title} {clean_artist}".strip(), duration_ms)
+            if synced:
+                break
+    if not isinstance(synced, str):
+        return None
+    lines = parse_lrc(synced)
+    return lines or None

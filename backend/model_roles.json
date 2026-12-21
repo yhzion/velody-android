@@ -1,0 +1,7 @@
+{
+  "classify": [{"model": "local/dmvm-flash", "reasoning_effort": "low", "timeout": 8}],
+  "quick": [{"model": "local/dmvm-flash", "reasoning_effort": "low", "timeout": 20}, {"model": "datamaker/bunker-flash", "reasoning_effort": "low", "timeout": 30}],
+  "deep": [{"model": "datamaker/bunker-flash", "reasoning_effort": "high", "timeout": 120}, {"model": "coralbricks/deepseek-v4.1-flash-value", "reasoning_effort": "high", "timeout": 120}],
+  "hard": [{"model": "anthropic/claude-sonnet-5-5", "reasoning_effort": "high", "timeout": 180}, {"model": "datamaker/bunker-flash", "reasoning_effort": "max", "timeout": 240}],
+  "creative": [{"model": "local/dmvm-flash", "reasoning_effort": "low", "timeout": 10}, {"model": "datamaker/bunker-flash", "reasoning_effort": "low", "timeout": 30}]
+}

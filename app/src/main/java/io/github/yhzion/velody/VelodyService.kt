@@ -5,49 +5,82 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
+import io.github.yhzion.velody.voice.VoiceController
 
 class VelodyService : Service() {
+    private var wakeLock: PowerManager.WakeLock? = null
+
     override fun onCreate() {
         super.onCreate()
-        VelodyController.init(applicationContext)
         createChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            VelodyController.stopContinuousFromService()
+            (VelodyRuntime.controller(applicationContext) as? VoiceController)?.stopFromService()
             stopForeground(STOP_FOREGROUND_REMOVE)
+            releaseWakeLock()
             stopSelf()
             return START_NOT_STICKY
         }
         try {
             val notification = buildNotification()
-            if (Build.VERSION.SDK_INT >= 34) {
+            if (Build.VERSION.SDK_INT >= 29) {
                 startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
             } else {
                 startForeground(NOTIF_ID, notification)
             }
         } catch (e: Exception) {
             Log.w(TAG, "startForeground failed", e)
+            releaseWakeLock()
             stopSelf()
             return START_NOT_STICKY
         }
-        VelodyController.resumeIfNeeded()
+        acquireWakeLock()
         return START_STICKY
+    }
+
+    override fun onDestroy() {
+        releaseWakeLock()
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "velody:stream").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "wake lock failed", e)
+        }
+    }
+
+    private fun releaseWakeLock() {
+        val lock = wakeLock
+        wakeLock = null
+        try {
+            if (lock?.isHeld == true) lock.release()
+        } catch (_: Exception) {
+        }
+    }
+
     private fun createChannel() {
         val nm = getSystemService(NotificationManager::class.java)
-        val channel = NotificationChannel(CHANNEL_ID, "velody 상주 매니저", NotificationManager.IMPORTANCE_LOW)
-        channel.description = "velody가 음성 대화를 듣고 응답하는 동안 표시됩니다."
+        val channel = NotificationChannel(CHANNEL_ID, "벨로디 듣기", NotificationManager.IMPORTANCE_LOW)
+        channel.description = "벨로디가 듣고 있는 동안 표시됩니다."
         nm.createNotificationChannel(channel)
     }
 
@@ -73,8 +106,8 @@ class VelodyService : Service() {
         ).build()
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_velody_notify)
-            .setContentTitle("velody")
-            .setContentText("음성 매니저가 상주 중입니다")
+            .setContentTitle("벨로디가 듣고 있어요")
+            .setContentText("탭하거나 길게 눌러 대화를 시작하세요")
             .setContentIntent(openPending)
             .setOngoing(true)
             .addAction(stopAction)
@@ -85,7 +118,7 @@ class VelodyService : Service() {
         const val ACTION_START = "io.github.yhzion.velody.START"
         const val ACTION_STOP = "io.github.yhzion.velody.STOP"
         private const val TAG = "VelodyService"
-        private const val CHANNEL_ID = "velody_resident"
+        private const val CHANNEL_ID = "velody_listening"
         private const val NOTIF_ID = 1001
     }
 }

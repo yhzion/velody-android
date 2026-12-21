@@ -1,0 +1,16 @@
+[Unit]
+Description=Velody voice gateway (phone <-> Haru full-duplex, intents, memory on 0.0.0.0:8121)
+After=network-online.target haru-122b.service velody-stt.service tts-serve.service
+Wants=network-online.target velody-stt.service velody-bridge.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/yhzion/velody-android/backend
+Environment=PYTHONUNBUFFERED=1
+Environment=PATH=%h/.local/bin:%h/bin:%h/.deno/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 %h/yhzion/velody-android/backend/voice_gateway.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

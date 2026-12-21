@@ -22,8 +22,9 @@ from pathlib import Path
 TMUX = shutil.which("tmux") or "/usr/bin/tmux"
 OMP = shutil.which("omp") or "/home/feel_so_good/.local/bin/omp"
 SESSION = os.environ.get("VELODY_TMUX_SESSION", "velody-agent")
-CWD = os.environ.get("VELODY_AGENT_CWD", "/home/feel_so_good/tmp")
-MODEL = os.environ.get("VELODY_AGENT_MODEL", "opencodex/coralbricks/deepseek-v4.1-flash-value")
+CWD = os.environ.get("VELODY_AGENT_CWD", str(Path.home() / ".local/share/velody/agent-home"))
+MODEL = os.environ.get("VELODY_AGENT_MODEL", "opencodex/datamaker/bunker-flash")
+THINKING = os.environ.get("VELODY_AGENT_THINKING", "high")
 SYSTEM_PROMPT = Path(__file__).with_name("agent_system_prompt.md")
 
 _lock = threading.Lock()
@@ -70,8 +71,9 @@ def ensure_session() -> None:
     if _alive():
         return
     _kill()
+    Path(CWD).mkdir(parents=True, exist_ok=True)
     command = (
-        f"VELODY_AGENT=1 {OMP} --model {MODEL} --thinking low --auto-approve "
+        f"VELODY_AGENT=1 {OMP} --model {MODEL} --thinking {THINKING} --auto-approve "
         f"--no-title --hide-thinking --motion none --append-system-prompt {SYSTEM_PROMPT}"
     )
     _tmux(["new-session", "-d", "-s", SESSION, "-x", "160", "-y", "50", "-c", CWD, command], timeout=10)

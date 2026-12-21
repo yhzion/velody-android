@@ -1,0 +1,240 @@
+import io
+import json
+import sys
+import time
+import unittest
+import urllib.error
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import roles
+
+
+def ok(content):
+    return {"choices": [{"message": {"content": content}}]}
+
+
+def http_error(url, code, message):
+    error = urllib.error.HTTPError(url, code, message, {}, io.BytesIO(b""))
+    error.close()
+    return error
+
+
+class ModelRolesFileTest(unittest.TestCase):
+    def test_model_roles_file_defines_all_pools_in_order(self):
+        data = roles.load_roles()
+        self.assertEqual(
+            set(data),
+            {"classify", "quick", "deep", "hard", "creative"},
+        )
+        self.assertEqual(data["classify"][0]["model"], "local/dmvm-flash")
+        self.assertEqual(
+            [e["model"] for e in data["quick"]],
+            ["local/dmvm-flash", "datamaker/bunker-flash"],
+        )
+        self.assertEqual(
+            [e["model"] for e in data["deep"]],
+            ["datamaker/bunker-flash", "coralbricks/deepseek-v4.1-flash-value"],
+        )
+        self.assertEqual(
+            [e["model"] for e in data["hard"]],
+            ["anthropic/claude-sonnet-5-5", "datamaker/bunker-flash"],
+        )
+        self.assertEqual(data["quick"][1]["reasoning_effort"], "low")
+        self.assertEqual(data["hard"][1]["reasoning_effort"], "max")
+
+
+class CallRoleTest(unittest.TestCase):
+    def test_quick_role_falls_back_to_second_model_on_timeout(self):
+        calls = []
+        input_messages = [{"role": "user", "content": "안녕"}]
+
+        def transport(url, payload, headers, timeout):
+            calls.append((url, payload, headers, timeout))
+            if payload["model"] == "local/dmvm-flash":
+                raise TimeoutError("timed out")
+            return ok("  안녕하세요 보스  ")
+
+        result = roles.call_role("quick", input_messages, max_tokens=123, transport=transport)
+        self.assertIsInstance(result, roles.RoleResult)
+        self.assertEqual(result.model, "datamaker/bunker-flash")
+        self.assertEqual(result.text, "안녕하세요 보스")
+        self.assertIsInstance(result.elapsed_ms, int)
+        self.assertGreaterEqual(result.elapsed_ms, 0)
+        self.assertEqual(
+            [c[1]["model"] for c in calls],
+            ["local/dmvm-flash", "datamaker/bunker-flash"],
+        )
+        url, payload, headers, timeout = calls[0]
+        self.assertEqual(url, "http://127.0.0.1:10100/v1/chat/completions")
+        self.assertEqual(headers["Authorization"], "Bearer opencodex-loopback")
+        self.assertEqual(headers["Content-Type"], "application/json")
+        self.assertEqual(payload["messages"], input_messages)
+        self.assertEqual(payload["max_tokens"], 123 + roles.REASONING_HEADROOM["low"])
+        self.assertEqual(payload["reasoning_effort"], "low")
+        self.assertEqual(timeout, 20)
+        self.assertEqual(calls[1][3], 30)
+
+    def test_http_error_and_empty_content_are_tried_in_order(self):
+        calls = []
+
+        def transport(url, payload, headers, timeout):
+            calls.append(payload["model"])
+            if payload["model"] == "datamaker/bunker-flash":
+                raise http_error(url, 503, "unavailable")
+            return ok("   \n")
+
+        with self.assertRaises(roles.RoleError) as cm:
+            roles.call_role("deep", [{"role": "user", "content": "x"}], transport=transport)
+        self.assertEqual(
+            calls,
+            ["datamaker/bunker-flash", "coralbricks/deepseek-v4.1-flash-value"],
+        )
+        message = str(cm.exception)
+        self.assertIn("datamaker/bunker-flash", message)
+        self.assertIn("503", message)
+        self.assertIn("coralbricks/deepseek-v4.1-flash-value", message)
+        self.assertIn("empty", message)
+        self.assertEqual(len(cm.exception.attempts), 2)
+
+    def test_all_fail_error_aggregates_every_reason(self):
+        def transport(url, payload, headers, timeout):
+            if payload["model"] == "anthropic/claude-sonnet-5-5":
+                raise http_error(url, 429, "rate limited")
+            raise TimeoutError("timed out")
+
+        with self.assertRaises(roles.RoleError) as cm:
+            roles.call_role("hard", [{"role": "user", "content": "x"}], transport=transport)
+        message = str(cm.exception)
+        self.assertIn("anthropic/claude-sonnet-5-5", message)
+        self.assertIn("429", message)
+        self.assertIn("datamaker/bunker-flash", message)
+        self.assertIn("timeout", message)
+        self.assertEqual(len(cm.exception.attempts), 2)
+        self.assertIn(";", message)
+
+    def test_empty_content_moves_to_next_entry(self):
+        calls = []
+
+        first, second = (e["model"] for e in roles.load_roles()["creative"][:2])
+
+        def transport(url, payload, headers, timeout):
+            calls.append(payload["model"])
+            if payload["model"] == first:
+                return ok("  \n ")
+            return ok("두 번째 모델 응답")
+
+        result = roles.call_role("creative", [{"role": "user", "content": "x"}], transport=transport)
+        self.assertEqual(result.model, second)
+        self.assertEqual(result.text, "두 번째 모델 응답")
+        self.assertEqual(calls, [first, second])
+
+    def test_malformed_response_is_treated_as_failure(self):
+        first, second = (e["model"] for e in roles.load_roles()["creative"][:2])
+
+        def transport(url, payload, headers, timeout):
+            if payload["model"] == first:
+                return {"choices": []}
+            return ok("ok")
+
+        result = roles.call_role("creative", [{"role": "user", "content": "x"}], transport=transport)
+        self.assertEqual(result.model, second)
+        self.assertEqual(result.text, "ok")
+
+    def test_unknown_role_raises_role_error(self):
+        with self.assertRaises(roles.RoleError) as cm:
+            roles.call_role("does-not-exist", [{"role": "user", "content": "x"}], transport=lambda *a: ok("x"))
+        self.assertIn("does-not-exist", str(cm.exception))
+
+    def test_json_mode_adds_system_hint_and_extracts_first_json_object(self):
+        calls = []
+        original = [{"role": "user", "content": "분류해줘"}]
+
+        def transport(url, payload, headers, timeout):
+            calls.append(payload)
+            return ok('설명입니다.\n```json\n{"kind": "weather", "args": {"when": "내일"}, "nested": {"x": 1}}\n```\n끝 {"ignored": true}')
+
+        result = roles.call_role("classify", original, json_mode=True, transport=transport)
+        parsed = json.loads(result.text)
+        self.assertEqual(parsed["kind"], "weather")
+        self.assertEqual(parsed["nested"], {"x": 1})
+        self.assertNotIn("ignored", parsed)
+        self.assertEqual(result.model, "local/dmvm-flash")
+
+        sent = calls[0]["messages"]
+        self.assertEqual(sent[0]["role"], "system")
+        self.assertIn("json", sent[0]["content"].lower())
+        self.assertEqual(sent[1], {"role": "user", "content": "분류해줘"})
+        self.assertEqual(original, [{"role": "user", "content": "분류해줘"}])
+
+    def test_json_mode_invalid_json_retries_next_model(self):
+        calls = []
+
+        def transport(url, payload, headers, timeout):
+            calls.append(payload["model"])
+            if payload["model"] == "anthropic/claude-sonnet-5-5":
+                return ok("죄송합니다. JSON으로 답할 수 없습니다.")
+            return ok('앞말 {"ok": true} 뒤말')
+
+        result = roles.call_role("hard", [{"role": "user", "content": "x"}], json_mode=True, transport=transport)
+        self.assertEqual(result.model, "datamaker/bunker-flash")
+        self.assertEqual(json.loads(result.text), {"ok": True})
+        self.assertEqual(calls, ["anthropic/claude-sonnet-5-5", "datamaker/bunker-flash"])
+
+    def test_json_mode_all_invalid_raises_with_invalid_json_reasons(self):
+        def transport(url, payload, headers, timeout):
+            return ok("not json at all")
+
+        with self.assertRaises(roles.RoleError) as cm:
+            roles.call_role("hard", [{"role": "user", "content": "x"}], json_mode=True, transport=transport)
+        message = str(cm.exception)
+        self.assertIn("anthropic/claude-sonnet-5-5", message)
+        self.assertIn("datamaker/bunker-flash", message)
+        self.assertIn("invalid json", message)
+        self.assertEqual(len(cm.exception.attempts), 2)
+
+    def test_elapsed_ms_measures_call_duration(self):
+        def transport(url, payload, headers, timeout):
+            time.sleep(0.02)
+            return ok("ok")
+
+        result = roles.call_role("classify", [{"role": "user", "content": "x"}], transport=transport)
+        self.assertGreaterEqual(result.elapsed_ms, 15)
+
+    def test_default_transport_posts_json_to_opencodex_endpoint(self):
+        captured = {}
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return json.dumps(ok("hello")).encode("utf-8")
+
+        def fake_urlopen(request, timeout=None):
+            captured["url"] = request.full_url
+            captured["headers"] = {k.lower(): v for k, v in request.header_items()}
+            captured["payload"] = json.loads(request.data.decode("utf-8"))
+            captured["timeout"] = timeout
+            return FakeResponse()
+
+        with mock.patch.object(roles.urllib.request, "urlopen", side_effect=fake_urlopen):
+            result = roles.call_role("classify", [{"role": "user", "content": "hi"}])
+        self.assertEqual(result.text, "hello")
+        self.assertEqual(result.model, "local/dmvm-flash")
+        self.assertEqual(captured["url"], "http://127.0.0.1:10100/v1/chat/completions")
+        self.assertEqual(captured["headers"]["authorization"], "Bearer opencodex-loopback")
+        self.assertEqual(captured["headers"]["content-type"], "application/json")
+        self.assertEqual(captured["payload"]["model"], "local/dmvm-flash")
+        self.assertEqual(captured["payload"]["reasoning_effort"], "low")
+        self.assertEqual(captured["payload"]["messages"], [{"role": "user", "content": "hi"}])
+        self.assertEqual(captured["timeout"], 8)
+
+
+if __name__ == "__main__":
+    unittest.main()
