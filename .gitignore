@@ -1,0 +1,33 @@
+# Gradle / build output
+.gradle/
+build/
+app/build/
+.kotlin/
+*.log
+
+# Android local config and artifacts
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.iml
+.idea/
+
+# Release signing material (never commit)
+*.jks
+*.keystore
+*.p12
+keystore.properties
+release.env
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# OS / editor
+.DS_Store
+Thumbs.db

@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Fixed singleton OMP interactive session for velody.
+
+One tmux session (`velody-agent`) runs one interactive `omp` process for the
+whole life of the bridge. Prompts are pasted into that session and the final
+assistant answer is read back from the pane. This keeps the agent's own
+conversation context and OMP auto-compaction, and avoids creating a new Rex
+tab for every voice request.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+TMUX = shutil.which("tmux") or "/usr/bin/tmux"
+OMP = shutil.which("omp") or "/home/feel_so_good/.local/bin/omp"
+SESSION = os.environ.get("VELODY_TMUX_SESSION", "velody-agent")
+CWD = os.environ.get("VELODY_AGENT_CWD", "/home/feel_so_good/tmp")
+MODEL = os.environ.get("VELODY_AGENT_MODEL", "opencodex/coralbricks/deepseek-v4.1-flash-value")
+SYSTEM_PROMPT = Path(__file__).with_name("agent_system_prompt.md")
+
+_lock = threading.Lock()
+_cancel_epoch = 0
+
+
+def _tmux(args: list[str], input_text: str | None = None, timeout: float = 12.0) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [TMUX, *args],
+        input=input_text,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def _capture(history: int = 400) -> str:
+    try:
+        p = _tmux(["capture-pane", "-p", "-t", SESSION, "-S", f"-{history}"])
+        return p.stdout or ""
+    except Exception:
+        return ""
+
+
+def _alive() -> bool:
+    try:
+        p = _tmux(["list-panes", "-t", SESSION, "-F", "#{pane_dead} #{pane_current_command}"])
+        if p.returncode != 0:
+            return False
+        fields = (p.stdout or "").strip().split()
+        return bool(fields) and fields[0] == "0"
+    except Exception:
+        return False
+
+
+def _kill() -> None:
+    try:
+        _tmux(["kill-session", "-t", SESSION], timeout=5)
+    except Exception:
+        pass
+
+
+def ensure_session() -> None:
+    if _alive():
+        return
+    _kill()
+    command = (
+        f"VELODY_AGENT=1 {OMP} --model {MODEL} --thinking low --auto-approve "
+        f"--no-title --hide-thinking --motion none --append-system-prompt {SYSTEM_PROMPT}"
+    )
+    _tmux(["new-session", "-d", "-s", SESSION, "-x", "160", "-y", "50", "-c", CWD, command], timeout=10)
+    deadline = time.time() + 35
+    while time.time() < deadline:
+        cap = _capture(120)
+        if "╰─" in cap or "DeepSeek" in cap or "Claude" in cap or "GPT" in cap:
+            return
+        time.sleep(0.4)
+
+
+def interrupt() -> dict:
+    global _cancel_epoch
+    _cancel_epoch += 1
+    if _alive():
+        try:
+            _tmux(["send-keys", "-t", SESSION, "C-c"], timeout=5)
+        except Exception:
+            pass
+    return {"ok": True, "interrupted": True, "epoch": _cancel_epoch}
+
+
+def _clean_answer(raw: str) -> str:
+    blocks = []
+    current = []
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s:
+            if current:
+                blocks.append(current)
+                current = []
+            continue
+        if re.match(r"^\d+(\.\d+)?s\s*·\s*.*tok this turn", s):
+            break
+        if any(ch in s for ch in "├┤│╭╰─┌└┐┘"):
+            continue
+        if re.match(r"^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]", s):
+            continue
+        if s.startswith(("●", "○", "✦", "⏺", "›", "❯")):
+            continue
+        if "tok this turn" in s or "tok/s" in s:
+            continue
+        if s.startswith(("VELODYEND", "VELODYREQ")):
+            continue
+        if re.search(r"\b(web_search|bash|rex_\w+|velody_\w+)\s*\(", s):
+            continue
+        if s.startswith(("{", "}", "[", "]")):
+            continue
+        current.append(s)
+    if current:
+        blocks.append(current)
+    if not blocks:
+        return ""
+    return "\n".join(blocks[-1]).strip()
+
+
+def ask(prompt: str, timeout: float = 150.0) -> dict:
+    global _cancel_epoch
+    with _lock:
+        ensure_session()
+        epoch = _cancel_epoch
+        marker_start = f"VELODYREQ{secrets.token_hex(4)}"
+        marker_end = f"VELODYEND{secrets.token_hex(4)}"
+        full = f"[{marker_start}]\n{prompt}\n[{marker_end}]"
+        try:
+            _tmux(["load-buffer", "-"], input_text=full, timeout=10)
+            _tmux(["paste-buffer", "-p", "-t", SESSION], timeout=5)
+            _tmux(["send-keys", "-t", SESSION, "Enter"], timeout=5)
+        except Exception as e:
+            return {"ok": False, "error": f"tmux send failed: {e}"}
+        deadline = time.time() + timeout
+        last = ""
+        while time.time() < deadline:
+            if _cancel_epoch != epoch:
+                return {"ok": False, "interrupted": True, "error": "cancelled"}
+            cap = _capture(400)
+            last = cap
+            marker_line = f"[{marker_end}]"
+            idx = cap.rfind(marker_line)
+            if idx >= 0:
+                tail = cap[idx + len(marker_line) :]
+                if re.search(r"\n\s*\d+(\.\d+)?s\s*·\s*[^\n]*tok this turn", tail) or "tok this turn" in tail:
+                    answer = _clean_answer(tail)
+                    if answer:
+                        return {"ok": True, "answer": answer, "session": SESSION}
+            time.sleep(0.5)
+        interrupt()
+        return {"ok": False, "error": "agent timeout", "session": SESSION, "tail": last[-500:]}

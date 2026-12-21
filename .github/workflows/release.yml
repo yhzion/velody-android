@@ -1,0 +1,90 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: [self-hosted, linux, x64, velody]
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Verify tag matches SemVer
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/^VELODY_VERSION_NAME=//p' gradle.properties)"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || {
+            echo "Invalid SemVer: $VERSION" >&2
+            exit 1
+          }
+          test "${GITHUB_REF_NAME}" = "v${VERSION}"
+          echo "VELODY_VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Restore release keystore
+        env:
+          VELODY_KEYSTORE_BASE64: ${{ secrets.VELODY_KEYSTORE_BASE64 }}
+          VELODY_KEYSTORE_PASSWORD: ${{ secrets.VELODY_KEYSTORE_PASSWORD }}
+          VELODY_KEY_ALIAS: ${{ secrets.VELODY_KEY_ALIAS }}
+          VELODY_KEY_PASSWORD: ${{ secrets.VELODY_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$VELODY_KEYSTORE_BASE64"
+          test -n "$VELODY_KEYSTORE_PASSWORD"
+          test -n "$VELODY_KEY_ALIAS"
+          test -n "$VELODY_KEY_PASSWORD"
+          KEYSTORE="$RUNNER_TEMP/velody-release.jks"
+          printf '%s' "$VELODY_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
+          {
+            echo "VELODY_KEYSTORE_PATH=$KEYSTORE"
+            echo "VELODY_KEYSTORE_PASSWORD=$VELODY_KEYSTORE_PASSWORD"
+            echo "VELODY_KEY_ALIAS=$VELODY_KEY_ALIAS"
+            echo "VELODY_KEY_PASSWORD=$VELODY_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+
+      - name: Build signed release APK
+        shell: bash
+        run: ./gradlew :app:assembleRelease --no-daemon --console=plain
+
+      - name: Verify APK signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
+          "$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk
+
+      - name: Create GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/release/app-release.apk
+          ASSET="velody-${VELODY_VERSION}.apk"
+          cp "$APK" "$ASSET"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$ASSET" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$ASSET" \
+              --title "Velody $GITHUB_REF_NAME" \
+              --notes-file CHANGELOG.md
+          fi
