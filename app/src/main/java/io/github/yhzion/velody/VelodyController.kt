@@ -256,7 +256,7 @@ object VelodyController {
         continuous = prefs?.getBoolean(KEY_CONTINUOUS, false) ?: false
         voiceprintEnabled = prefs?.getBoolean(KEY_VOICEPRINT, false) ?: false
         gazeEnabled = prefs?.getBoolean(KEY_GAZE, false) ?: false
-        lipGateEnabled = prefs?.getBoolean(KEY_LIP_GATE, false) ?: false
+        lipGateEnabled = prefs?.getBoolean(KEY_LIP_GATE, true) ?: true
         micMode = MicMode.entries.getOrElse(
             prefs?.getInt(KEY_MIC_MODE, MicMode.DIRECTIONAL.ordinal) ?: 0
         ) { MicMode.DIRECTIONAL }
@@ -583,11 +583,6 @@ object VelodyController {
             emit()
             return
         }
-        if (enabled && !cameraGrantedNow()) {
-            error = "음성 지문 확인에는 카메라 권한이 필요합니다."
-            emit()
-            return
-        }
         voiceprintEnabled = enabled
         prefs?.edit()?.putBoolean(KEY_VOICEPRINT, enabled)?.apply()
         updateCameraActive()
@@ -855,6 +850,11 @@ object VelodyController {
     fun setContinuous(enabled: Boolean) {
         if (enabled && !micGrantedNow()) {
             error = "마이크 권한을 먼저 허용해 주세요."
+            emit()
+            return
+        }
+        if (enabled && lipGateEnabled && !cameraGrantedNow()) {
+            error = "입 모양 확인을 위해 카메라 권한이 필요합니다."
             emit()
             return
         }
@@ -1241,7 +1241,10 @@ object VelodyController {
             return
         }
         if (lipGateEnabled && !lipMotionSeen) {
-            rejectLip(wasBargeIn)
+            bargeInActive = false
+            if (wasBargeIn) resumeAudio()
+            state = if (continuous) VoiceState.LISTENING else VoiceState.IDLE
+            emit()
             return
         }
         lipMotionSeen = false
@@ -1249,15 +1252,6 @@ object VelodyController {
         partial = if (voiceprintEnabled) "화자 확인 중…" else "음성 인식 중…"
         emit()
         if (voiceprintEnabled) verifyThenStt(wav, wasBargeIn) else sttAndProcess(wav, null, wasBargeIn)
-    }
-
-    private fun rejectLip(wasBargeIn: Boolean) {
-        bargeInActive = false
-        if (wasBargeIn) resumeAudio() else stopAudio()
-        error = "입 모양이 움직이지 않았습니다. 화면을 보고 말씀해 주세요."
-        enqueueAudio(serverUrl.trimEnd('/') + "/audio/lip_reject.wav", "lip-reject-${System.currentTimeMillis()}")
-        if (!wasBargeIn) state = VoiceState.IDLE
-        emit()
     }
 
     private fun verifyThenStt(wav: ByteArray, wasBargeIn: Boolean) {
@@ -1344,18 +1338,11 @@ object VelodyController {
     }
 
     private fun rejectVoice(reason: String, wasBargeIn: Boolean) {
+        Log.d(TAG, "voice rejected: $reason")
         bargeInActive = false
         if (wasBargeIn) resumeAudio() else stopAudio()
-        error = when (reason) {
-            "no_face", "multiple_faces" -> "전면 카메라에서 얼굴을 확인하지 못했습니다."
-            "voice_mismatch" -> "등록된 목소리와 일치하지 않습니다."
-            "face_mismatch" -> "등록된 얼굴과 일치하지 않습니다."
-            "profile_missing" -> "음성 지문을 먼저 등록해 주세요."
-            "empty" -> "음성을 인식하지 못했습니다."
-            else -> "화자 확인에 실패했습니다."
-        }
-        enqueueAudio(serverUrl.trimEnd('/') + "/audio/reject.wav", "reject-${System.currentTimeMillis()}")
-        if (!wasBargeIn) state = VoiceState.IDLE
+        error = null
+        if (!wasBargeIn) state = if (continuous) VoiceState.LISTENING else VoiceState.IDLE
         emit()
     }
 
@@ -1498,7 +1485,12 @@ object VelodyController {
         maybeCompact()
     }
 
-    private fun appendAudit(userText: String, assistantText: String, transcript: JSONObject?, correction: JSONObject?) {
+    private fun appendAudit(
+        userText: String,
+        assistantText: String,
+        transcript: JSONObject?,
+        correction: JSONObject?
+    ) {
         val ctx = appContext ?: return
         val obj = JSONObject()
             .put("ts", System.currentTimeMillis())
@@ -1652,7 +1644,24 @@ object VelodyController {
 
     private fun isQuickCommand(text: String): Boolean {
         val deep =
-            listOf("왜", "어떻게", "자세히", "전체", "맥락", "설명", "분석", "조사", "찾아", "검색", "알아봐", "가르쳐", "추천", "비교", "판단", "원인")
+            listOf(
+                "왜",
+                "어떻게",
+                "자세히",
+                "전체",
+                "맥락",
+                "설명",
+                "분석",
+                "조사",
+                "찾아",
+                "검색",
+                "알아봐",
+                "가르쳐",
+                "추천",
+                "비교",
+                "판단",
+                "원인"
+            )
         if (deep.any { text.contains(it) }) return false
         val quick = listOf(
             "세션 목록",
