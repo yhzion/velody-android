@@ -2,234 +2,390 @@
 
 Runs off the audio path: every recognised utterance is classified by the
 router; intents that need hands are executed here while Haru keeps talking.
-Results are delivered as cards to the phone and as a spoken ``report`` to the
-boss through a Haru session rollover.
+Results reach the phone as cards/scenes/music and the boss's ears as an exact
+spoken report (``PhoneSession.report``).
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
-import re
-import subprocess
+import os
 import time
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import protocol
-from voice_gateway import PhoneSession
 
 log = logging.getLogger("velody.actions")
 
-MUSIC_MEDIA_URL = "http://100.97.34.29:8120/media/"
+PUBLIC_HOST = os.environ.get("VELODY_PUBLIC_HOST", "100.97.34.29")
+MEDIA_BASE = f"http://{PUBLIC_HOST}:8120/media/"
+STATE_FILE = Path.home() / ".local/share/velody/state.json"
 
 
-def _summarize_sessions(snapshot: list[dict], limit: int = 6) -> str:
-    if not snapshot:
-        return "열린 Rex 세션이 없다."
-    parts = []
-    for session in snapshot[:limit]:
-        label = session.get("label") or session.get("session_id", "")[:8]
-        blocks = session.get("blocks") or []
-        if not blocks:
-            parts.append(f"{label}(탭 없음)")
-            continue
-        states = [str(b.get("state") or "idle") for b in blocks]
-        working = sum(1 for s in states if s in ("working", "waiting_user", "waiting_external", "blocked", "failed"))
-        waiting = [b for b in blocks if b.get("waiting_user")]
-        detail = f"작업 중 {working}개" if working else "대기"
-        if waiting:
-            question = str(waiting[0].get("pending_question") or "")[:120]
-            detail += f", 보스 결정 대기: {question}"
-        parts.append(f"{label}({detail})")
-    return "; ".join(parts)
+def load_state() -> dict:
+    with contextlib.suppress(Exception):
+        return json.loads(STATE_FILE.read_text())
+    return {}
 
 
-def session_card(snapshot: list[dict]) -> dict:
-    blocks = []
-    if not snapshot:
-        blocks.append(protocol_block_text("열린 Rex 세션이 없어요."))
-    for session in snapshot[:4]:
-        label = session.get("label") or session.get("session_id", "")[:8]
-        items = []
-        for b in (session.get("blocks") or [])[:5]:
-            title = b.get("flow_title") or b.get("title") or b.get("block_label") or "탭"
-            items.append({"title": title[:60], "subtitle": str(b.get("pending_question") or b.get("last_activity") or "")[:80],
-                          "status": str(b.get("state") or "idle")})
-        blocks.append({"type": "list", "title": label, "items": items} if False else
-                      {"type": "text", "text": f"{label}: " + ", ".join(i["title"] for i in items)[:200], "size": "m"})
-    return {"id": "sessions", "kind": "briefing", "title": "Rex 세션", "blocks": blocks}
+def save_state(state: dict) -> None:
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STATE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False))
+    tmp.chmod(0o600)
+    tmp.replace(STATE_FILE)
 
 
-def protocol_block_text(text: str, size: str = "m") -> dict:
-    return {"type": "text", "text": text, "size": size}
+def speech_brief(text: str, limit: int = 160) -> str:
+    """First sentences of ``text`` that fit ``limit`` characters, for speaking."""
+    text = " ".join((text or "").split())
+    if len(text) <= limit:
+        return text
+    out = ""
+    for part in text.replace("다. ", "다.|").replace("요. ", "요.|").split("|"):
+        if len(out) + len(part) > limit:
+            break
+        out += part + " "
+    return (out.strip() or text[:limit]).strip()
 
 
-async def _rex(command: list[str], timeout: float = 25.0) -> Any:
-    def call():
-        out = subprocess.run(["rex", *command], capture_output=True, text=True, timeout=timeout)
-        return out.stdout
+class Actions:
+    """Executes intents for one gateway; one instance shared by all phones."""
 
-    return await asyncio.to_thread(call)
+    def __init__(self, deps, *, router=None, roles=None, music=None, weather=None, scenes=None, observer=None,
+                 devloop=None, agent=None):
+        self.deps = deps
+        self.router = router
+        self.roles = roles
+        self.music = music
+        self.weather = weather
+        self.scenes = scenes
+        self.observer = observer
+        self.devloop = devloop
+        self.agent = agent
+        self.state = load_state()
+        self._dev_watch: asyncio.Task | None = None
 
+    # ------------------------------------------------------------ helpers
 
-async def rex_snapshot() -> list[dict]:
-    try:
-        raw = await _rex(["ls", "--json"], 12)
-        data = json.loads(raw)
-    except Exception as exc:
-        log.warning("rex ls failed: %s", exc)
-        return []
-    out = []
-    for s in data.get("sessions", []):
-        entry = {"session_id": s.get("session_id"), "label": s.get("label") or ""}
-        try:
-            blocks = json.loads(await _rex(["block", "ls", "-s", entry["session_id"], "--json"], 12))
-            entry["blocks"] = [{"block_id": b.get("block_id"), "block_label": b.get("label"), "state": b.get("state") or "idle",
-                                "title": b.get("title") or ""} for b in blocks.get("blocks", [])]
-        except Exception:
-            entry["blocks"] = []
-        out.append(entry)
-    return out
-
-
-async def run_omp(prompt: str, timeout: float = 240.0) -> str:
-    def call():
-        out = subprocess.run(
-            ["omp", "-p", "--no-session", "--no-title", "--auto-approve", "--model", "opencodex/local/dmvm-flash",
-             "--thinking", "low", prompt],
-            capture_output=True, text=True, timeout=timeout, cwd="/home/feel_so_good/yhzion/velody-android")
-        return (out.stdout or "").strip()
-
-    return await asyncio.to_thread(call)
-
-
-def install(deps) -> None:
-    from datetime import datetime
-
-    import router
-    import scenes
-    import weather as weather_mod
-
-    async def on_user_text(session: PhoneSession, text: str) -> None:
-        intent = await asyncio.to_thread(
-            router.classify, text, {"transcript": session.transcript[-6:], "pending": bool(session.context.get("pending"))})
-        log.info("intent %s for %r", intent.kind, text[:60])
-        if intent.kind == "chat":
+    async def card(self, session, card: dict) -> None:
+        errors = protocol.validate_card(card)
+        if errors:
+            log.warning("invalid card %s: %s", card.get("id"), errors)
             return
-        if intent.kind in ("approve", "reject"):
-            await resolve_offer(session, intent.kind == "approve")
-            return
-        if intent.kind == "memory":
-            found = deps.memory.detect_correction(text) if deps.memory is not None else None
-            if found:
-                wrong, right = found
-                deps.memory.learn_correction(wrong, right)
-                await session.report(f"앞으로 '{wrong}'을(를) '{right}'으로 알아듣겠다.")
-            return
-        if intent.kind == "rex_status":
-            session.busy_actions += 1
-            try:
-                snap = await rex_snapshot()
-                await session.send_json(protocol.msg("card", card=session_card(snap)))
-                await session.report("Rex 세션 조회 결과: " + _summarize_sessions(snap))
-            finally:
-                session.busy_actions -= 1
-            return
-        if intent.kind == "weather":
-            session.busy_actions += 1
-            try:
-                loc = session.location or {"lat": 36.3272, "lon": 127.4453}
-                w = await asyncio.to_thread(weather_mod.current, loc["lat"], loc["lon"])
-                place = await asyncio.to_thread(weather_mod.place_name, loc["lat"], loc["lon"])
-                card = weather_mod.weather_card(w, place)
-                await session.send_json(protocol.msg("card", card=card))
-                scene = scenes.scene_for({"weather": w, "now": datetime.now()}, history=session.context.setdefault("scenes", []))
-                session.context["scenes"].append(scene)
-                await session.send_json(protocol.msg("scene", scene=scene))
-                await session.report(f"{place or '현재 위치'} 날씨: {w.label_ko}, 기온 {w.temp_c:.0f}도, 체감 {w.feels_c:.0f}도.")
-            finally:
-                session.busy_actions -= 1
-            return
-        if intent.kind == "music":
-            await handle_music(session, intent.args.get("action") or "play", intent.args.get("query") or intent.query)
-            return
-        if intent.kind == "scene":
-            scene = scenes.scene_for({"request": intent.query, "now": datetime.now()}, history=session.context.setdefault("scenes", []))
-            session.context["scenes"].append(scene)
-            await session.send_json(protocol.msg("scene", scene=scene))
-            await session.report(f"'{intent.query}' 분위기로 화면을 바꿨다.")
-            return
-        if intent.kind in ("rex_command", "dev", "research"):
-            session.busy_actions += 1
-            try:
-                await session.send_json(protocol.msg("assistant_text", delta="확인하고 있어요. "))
-                answer = await run_omp(text)
-                await session.report(answer[:500])
-            finally:
-                session.busy_actions -= 1
-            return
+        await session.send_json(protocol.msg("card", card=card))
 
-    async def resolve_offer(session: PhoneSession, approved: bool) -> None:
-        offer = session.context.pop("pending", None)
-        if not offer:
-            await session.report("승인을 기다리는 제안이 없다.")
+    async def scene(self, session, ctx: dict) -> None:
+        if self.scenes is None:
             return
-        if not approved:
-            await session.send_json(protocol.msg("music", action="stop"))
-            await session.report("알겠어요. 다른 노래를 찾아볼게요.")
-            return
-        await session.send_json(protocol.msg("music", action="play", track=offer["track"], tracks=offer["tracks"]))
-        await session.report(f"{offer['track']['title']}부터 틀게요.")
+        history = session.context.setdefault("scenes", [])
+        ctx.setdefault("now", datetime.now())
+        scene = await asyncio.to_thread(self.scenes.scene_for, ctx, list(history[-6:]), None, self.creative)
+        history.append(scene)
+        await session.send_json(protocol.msg("scene", scene=scene))
 
-    async def handle_music(session: PhoneSession, action: str, query: str) -> None:
-        import music as music_mod
+    def creative(self, prompt: str) -> str:
+        return self.roles.call_role("creative", [{"role": "user", "content": prompt}], max_tokens=300).text
 
+    def location(self, session) -> dict | None:
+        loc = session.location
+        if loc and loc.get("lat") is not None:
+            self.state["location"] = {"lat": loc["lat"], "lon": loc["lon"], "ts": time.time()}
+            save_state(self.state)
+            return loc
+        return self.state.get("location")
+
+    async def busy(self, session, coro):
         session.busy_actions += 1
         try:
-            if action == "stop":
-                session.context.pop("pending", None)
-                await session.send_json(protocol.msg("music", action="stop"))
-                await session.report("노래를 멈췄어요.")
-                return
-            if action == "next":
-                await session.send_json(protocol.msg("music", action="next"))
-                await session.report("다음 곡으로 넘어갈게요.")
-                return
-            tracks = await asyncio.to_thread(music_mod.search, query or "신나는 노래", 5)
-            if not tracks:
-                await session.report("그런 노래를 찾지 못했어요. 다른 걸로 볼까요?")
-                return
-            lyrics = await asyncio.to_thread(music_mod.lyrics, tracks[0]["title"], tracks[0]["artist"], tracks[0]["duration_ms"])
-            if lyrics:
-                tracks[0]["lyrics"] = lyrics
-            if len(tracks) > 1:
-                offer = {"track": tracks[0], "tracks": tracks[:4]}
-                session.context["pending"] = offer
-                await session.send_json(protocol.msg("music", action="offer", tracks=tracks[:4]))
-                await session.send_json(protocol.msg("card", card={
-                    "id": "music-offer", "kind": "approval", "title": "이 노래들로 틀어드릴까요?",
-                    "blocks": [{"type": "list", "items": [{"title": f"{t['title']} — {t['artist']}"} for t in tracks[:4]]},
-                               {"type": "actions", "actions": [{"id": "approve", "label": "이걸로 틀어줘", "style": "primary"},
-                                                                 {"id": "reject", "label": "다른 노래", "style": "secondary"}]}]}))
-                await session.report(f"'{tracks[0]['title']}' 포함 {min(4, len(tracks))}곡을 찾았어요. 이 중에 틀어드릴까요?")
-            else:
-                await session.send_json(protocol.msg("music", action="play", track=tracks[0], tracks=[tracks[0]]))
-                await session.report(f"'{tracks[0]['title']}' 틀게요.")
+            return await coro
         finally:
             session.busy_actions -= 1
 
-    async def on_control(session: PhoneSession, data: dict) -> None:
+    # ------------------------------------------------------------- intents
+
+    async def on_user_text(self, session, text: str) -> None:
+        ctx = {"transcript": session.transcript[-6:], "pending": session.context.get("pending", {}).get("kind")}
+        intent = await asyncio.to_thread(self.router.classify, text, ctx)
+        log.info("intent %s (%s %.2f) for %r", intent.kind, intent.source, intent.confidence, text[:80])
+        handler = getattr(self, f"do_{intent.kind}", None)
+        if handler is None:
+            return
+        try:
+            await self.busy(session, handler(session, intent, text))
+        except Exception as exc:
+            log.exception("action %s failed", intent.kind)
+            await session.report("앗, 그건 처리하다가 문제가 생겼어요. 다시 한 번 말씀해 주실래요?")
+
+    async def do_approve(self, session, intent, text):
+        await self.resolve_offer(session, True)
+
+    async def do_reject(self, session, intent, text):
+        await self.resolve_offer(session, False)
+
+    async def do_memory(self, session, intent, text):
+        memory = self.deps.memory
+        found = memory.detect_correction(text) if memory is not None else None
+        if found:
+            wrong, right = found
+            memory.learn_correction(wrong, right)
+            await session.report(f"알겠어요. 앞으로 {wrong}은 {right}로 알아들을게요.")
+            return
+        if memory is not None:
+            memory.record("user", text, session.id, source="remember")
+        await session.report("기억해 둘게요.")
+
+    async def do_rex_status(self, session, intent, text):
+        lines: list[str] = []
+        waiting: list[dict] = []
+        if self.observer is not None:
+            lines = await asyncio.to_thread(self.observer.tab_brief, 8)
+            waiting = await asyncio.to_thread(self.observer.waiting_decisions)
+        items = [{"title": line.lstrip("- ")[:90], "status": ""} for line in lines[:8]]
+        card = {"id": "rex-status", "kind": "briefing", "title": "Rex 작업 현황",
+                "subtitle": f"탭 {len(lines)}개 · 결정 대기 {len(waiting)}개",
+                "blocks": [{"type": "metric", "label": "결정 대기", "value": str(len(waiting)), "unit": "개"},
+                           {"type": "list", "items": items or [{"title": "관찰된 탭이 아직 없어요"}]}]}
+        await self.card(session, card)
+        if not lines:
+            await session.report("아직 관찰된 Rex 탭이 없어요.")
+            return
+        summary = await asyncio.to_thread(self.summarize_for_speech, "Rex 탭 현황", "\n".join(lines), text)
+        await session.report(summary)
+
+    def summarize_for_speech(self, topic: str, facts: str, question: str) -> str:
+        prompt = (
+            f"보스의 질문: {question}\n\n{topic} 원자료:\n{facts[:6000]}\n\n"
+            "벨로디가 보스에게 소리 내어 말할 답을 한국어 해요체 2~3문장, 140자 이내로 써라. "
+            "결정이 필요한 것이 있으면 그것부터 말한다. 숫자와 이름은 원자료 그대로. 원자료에 없는 내용은 쓰지 않는다. 답만 출력."
+        )
+        try:
+            return speech_brief(self.roles.call_role("quick", [{"role": "user", "content": prompt}], max_tokens=300).text, 200)
+        except Exception as exc:
+            log.warning("speech summary failed: %s", exc)
+            return speech_brief(facts, 160)
+
+    async def do_weather(self, session, intent, text):
+        loc = self.location(session)
+        if not loc:
+            await session.report("아직 위치를 못 받았어요. 휴대폰 위치 권한을 켜 주시면 바로 알려 드릴게요.")
+            return
+        w = await asyncio.to_thread(self.weather.current, loc["lat"], loc["lon"])
+        place = await asyncio.to_thread(self.weather.place_name, loc["lat"], loc["lon"])
+        await self.card(session, self.weather.weather_card(w, place))
+        await self.scene(session, {"weather": w})
+        rain = max((h.get("precip_prob", 0) for h in (w.hourly or [])), default=0) if isinstance(w.hourly, list) else 0
+        tail = f" 오늘 강수 확률은 최대 {rain:.0f}퍼센트예요." if rain else ""
+        await session.report(f"{place or '지금 계신 곳'}은 {w.label_ko}, {w.temp_c:.0f}도예요. 체감은 {w.feels_c:.0f}도고요.{tail}")
+
+    async def do_scene(self, session, intent, text):
+        ctx: dict[str, Any] = {"request": intent.query or text}
+        if "날씨" in text:
+            loc = self.location(session)
+            if loc:
+                ctx["weather"] = await asyncio.to_thread(self.weather.current, loc["lat"], loc["lon"])
+        await self.scene(session, ctx)
+        await session.report("이런 분위기 어때요?")
+
+    async def do_music(self, session, intent, text):
+        action = (intent.args or {}).get("action") or "play"
+        if action in ("stop", "pause", "resume", "next"):
+            await session.send_json(protocol.msg("music", action="stop" if action == "stop" else action, track=None, tracks=[]))
+            if action == "stop":
+                await session.report("음악을 멈췄어요.")
+            return
+        query = (intent.args or {}).get("query") or intent.query or text
+        tracks = await asyncio.to_thread(self.music.playlist, query, 6)
+        if not tracks:
+            await session.report("딱 맞는 노래를 못 찾았어요. 다른 느낌으로 말씀해 주실래요?")
+            return
+        session.context["pending"] = {"kind": "music", "tracks": tracks, "query": query}
+        asyncio.create_task(self.ready(tracks[0]))
+        await session.send_json(protocol.msg("music", action="offer", track=None, tracks=tracks))
+        await self.card(session, {
+            "id": "music-offer", "kind": "approval", "title": "이 노래들로 틀어 드릴까요?", "subtitle": query[:40],
+            "blocks": [{"type": "list", "items": [{"title": t["title"][:60], "subtitle": t.get("artist", "")} for t in tracks]},
+                       {"type": "actions", "actions": [{"id": "approve", "label": "좋아, 틀어줘", "style": "primary"},
+                                                         {"id": "reject", "label": "다른 노래", "style": "secondary"}]}]})
+        await session.report(f"{len(tracks)}곡을 골라 봤어요. 첫 곡은 {tracks[0]['title']}이에요. 이대로 틀어 드릴까요?")
+
+    async def ready(self, track: dict) -> dict:
+        if track.get("url"):
+            return track
+        path = await asyncio.to_thread(self.music.prepare, track["id"])
+        track["url"] = MEDIA_BASE + Path(path).name
+        with contextlib.suppress(Exception):
+            lyrics = await asyncio.to_thread(self.music.lyrics, track["title"], track.get("artist", ""), track.get("duration_ms", 0))
+            track["lyrics"] = lyrics or []
+        return track
+
+    async def resolve_offer(self, session, approved: bool) -> None:
+        offer = session.context.pop("pending", None)
+        if not offer:
+            await session.report("지금 기다리고 있는 제안은 없어요.")
+            return
+        if offer.get("kind") == "dev":
+            await self.dev_decision(session, offer["task_id"], approved)
+            return
+        if not approved:
+            await self.card(session, {"id": "music-offer", "kind": "text", "title": "다른 노래를 찾을게요", "blocks": [], "ttl_s": 3})
+            await session.report("알겠어요. 어떤 느낌으로 다시 찾아볼까요?")
+            return
+        tracks = offer["tracks"]
+        first = await self.ready(tracks[0])
+        await session.send_json(protocol.msg("music", action="play", track=first, tracks=[first]))
+        await self.scene(session, {"music": {"title": first["title"], "artist": first.get("artist", ""), "mood": offer.get("query", "")}})
+        session.context["playlist"] = {"tracks": tracks, "query": offer.get("query", "")}
+        asyncio.create_task(self.prefetch(session, tracks[1:]))
+
+    async def prefetch(self, session, tracks: list[dict]) -> None:
+        for track in tracks:
+            try:
+                ready = await self.ready(track)
+            except Exception as exc:
+                log.warning("prefetch %s failed: %s", track.get("id"), exc)
+                continue
+            await session.send_json(protocol.msg("music", action="queue", track=ready, tracks=[ready]))
+
+    async def on_playback(self, session, data: dict) -> None:
+        track_id = data.get("track_id")
+        if not track_id or track_id == session.context.get("now_playing"):
+            return
+        session.context["now_playing"] = track_id
+        playlist = session.context.get("playlist") or {}
+        track = next((t for t in playlist.get("tracks", []) if t.get("id") == track_id), None)
+        if track:
+            await self.scene(session, {"music": {"title": track["title"], "artist": track.get("artist", ""),
+                                                 "mood": playlist.get("query", "")}})
+
+    async def do_research(self, session, intent, text):
+        await self.ask_agent(session, text, "조사")
+
+    async def do_rex_command(self, session, intent, text):
+        await self.ask_agent(session, text, "Rex 작업")
+
+    async def ask_agent(self, session, text: str, topic: str) -> None:
+        card_id = f"agent-{int(time.time())}"
+        await self.card(session, {"id": card_id, "kind": "briefing", "title": f"{topic} 중", "subtitle": text[:60],
+                                  "blocks": [{"type": "progress", "value": 0.2, "label": "벨로디가 확인하고 있어요"}]})
+        context = []
+        if self.observer is not None:
+            with contextlib.suppress(Exception):
+                context.append("Rex 탭 현황:\n" + "\n".join(await asyncio.to_thread(self.observer.tab_brief, 12)))
+        if self.deps.memory is not None:
+            with contextlib.suppress(Exception):
+                context.append("보스에 대해 아는 것:\n" + self.deps.memory.agent_context(2000))
+        loc = self.location(session)
+        if loc:
+            context.append(f"휴대폰 위치: 위도 {loc['lat']}, 경도 {loc['lon']}")
+        context.append(f"현재 시각: {datetime.now():%Y-%m-%d %H:%M}")
+        prompt = "\n\n".join(context) + f"\n\n보스의 요청(음성): {text}\n최종 답은 소리 내어 읽기 좋은 한국어 2~4문장으로."
+        result = await asyncio.to_thread(self.agent.ask, prompt, 300.0)
+        answer = str(result.get("answer") or "").strip() if result.get("ok") else ""
+        if not answer:
+            await session.send_json(protocol.msg("card_patch", id=card_id, ops=[{"op": "remove"}]))
+            await session.report("이번 건은 답을 못 만들었어요. 조금 다르게 말씀해 주실래요?")
+            return
+        await session.send_json(protocol.msg("card_patch", id=card_id, ops=[
+            {"op": "set", "key": "title", "value": topic},
+            {"op": "set_block", "index": 0, "block": {"type": "text", "text": answer[:1200], "size": "m"}}]))
+        await session.report(speech_brief(answer, 220))
+
+    # ------------------------------------------------------------ dev loop
+
+    async def do_dev(self, session, intent, text):
+        if self.devloop is None:
+            await session.report("개발 루프가 아직 준비되지 않았어요.")
+            return
+        title = text
+        with contextlib.suppress(Exception):
+            title = self.roles.call_role("quick", [{"role": "user", "content":
+                    f"Write a concise English GitHub issue title (max 70 chars) for this Korean request. Title only.\n\n{text}"}],
+                    max_tokens=60).text.strip().strip('"')[:80]
+        task = await asyncio.to_thread(self.devloop.start, text, title)
+        await self.card(session, self.devloop.card(task))
+        await session.report(self.devloop.speech(task))
+        self.watch_dev(session)
+
+    def watch_dev(self, session) -> None:
+        if self._dev_watch is None or self._dev_watch.done():
+            self._dev_watch = asyncio.create_task(self._dev_loop(session))
+
+    async def _dev_loop(self, session) -> None:
+        seen: dict[str, str] = {}
+        while True:
+            await asyncio.sleep(15)
+            tasks = await asyncio.to_thread(self.devloop.active)
+            if not tasks:
+                return
+            for task in tasks:
+                if task.stage == "merged":
+                    task = await asyncio.to_thread(self.devloop.release_status, task)
+                else:
+                    task = await asyncio.to_thread(self.devloop.poll, task)
+                if seen.get(task.id) == task.stage:
+                    continue
+                seen[task.id] = task.stage
+                await self.card(session, self.devloop.card(task))
+                if task.stage == "awaiting_approval":
+                    session.context["pending"] = {"kind": "dev", "task_id": task.id}
+                if task.stage in ("awaiting_approval", "released", "failed"):
+                    await session.report(self.devloop.speech(task))
+
+    async def dev_decision(self, session, task_id: str, approved: bool) -> None:
+        task = next((t for t in await asyncio.to_thread(self.devloop.active) if t.id == task_id), None)
+        if task is None:
+            await session.report("그 개발 건을 찾지 못했어요.")
+            return
+        task = await asyncio.to_thread(self.devloop.approve if approved else self.devloop.reject, task,
+                                       *(() if approved else ("보스가 음성으로 반려",)))
+        await self.card(session, self.devloop.card(task))
+        await session.report(self.devloop.speech(task))
+        self.watch_dev(session)
+
+    # ------------------------------------------------------------- control
+
+    async def on_control(self, session, data: dict) -> None:
         kind = data.get("type")
         if kind == "card_action":
             card_id, action = str(data.get("card_id") or ""), str(data.get("action") or "")
-            if card_id == "music-offer":
-                await resolve_offer(session, action == "approve")
-            elif card_id == "sessions" and action.startswith("open:"):
-                await session.send_json(protocol.msg("card", card={"id": "detail", "kind": "text", "title": action[5:],
-                                                                   "blocks": [{"type": "text", "text": "탭 상세는 다음 단계에서 연결됩니다."}]}))
-        elif kind == "music":
-            await handle_music(session, str(data.get("action") or ""), "")
+            if card_id == "music-offer" or card_id.startswith("dev-"):
+                if card_id.startswith("dev-"):
+                    session.context["pending"] = {"kind": "dev", "task_id": card_id[4:]}
+                await self.busy(session, self.resolve_offer(session, action == "approve"))
+        elif kind == "playback":
+            await self.on_playback(session, data)
 
-    deps.on_user_text = on_user_text
-    deps.on_control = on_control
+
+def install(deps) -> Actions:
+    import agent_tmux
+    import music
+    import roles
+    import router
+    import scenes
+    import weather
+
+    observer = None
+    with contextlib.suppress(Exception):
+        import rex_observer
+
+        def llm(messages, json_mode=False):
+            return roles.call_role("quick", messages, max_tokens=900, json_mode=json_mode).text
+
+        observer = rex_observer.RexObserver(llm=llm)
+        observer.run_forever(30)
+    devloop = None
+    with contextlib.suppress(Exception):
+        import dev_loop
+
+        devloop = dev_loop.DevLoop()
+    actions = Actions(deps, router=router, roles=roles, music=music, weather=weather, scenes=scenes,
+                      observer=observer, devloop=devloop, agent=agent_tmux)
+    deps.on_user_text = actions.on_user_text
+    deps.on_control = actions.on_control
+    return actions
