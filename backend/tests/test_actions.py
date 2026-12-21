@@ -38,6 +38,9 @@ class FakeSession:
         self.held = 0
         self.released = 0
         self.early_held = False
+        self.mode = "continuous"
+        self.music_playing = False
+        self.called = False
 
     async def hold_haru(self):
         self.held += 1
@@ -47,6 +50,13 @@ class FakeSession:
 
     async def release_haru(self):
         self.released += 1
+
+    async def music_requested(self):
+        self.sent.append({"type": "music_requested"})
+        self.music_playing = True
+
+    def addressed(self):
+        return self.mode == "tap" or self.called
 
     async def send_json(self, payload):
         self.sent.append(json.loads(payload))
@@ -356,6 +366,39 @@ class ActionsTest(unittest.TestCase):
         queued = [m["track"]["id"] for m in session.of("music") if m["action"] == "queue"]
         self.assertEqual(queued, ["vid1aaaa", "vid2aaaa"])
         self.assertTrue(session.of("scene"))
+        order = [m["action"] if m["type"] == "music" else m["type"] for m in session.sent]
+        self.assertLess(order.index("music_requested"), order.index("play"), "the conversation closes before the song is sent")
+
+    def test_small_talk_during_music_is_answered_by_a_clip_only_when_meant_for_velody(self):
+        a = self.make(Intent("chat"))
+        session = FakeSession()
+        run(a.on_user_text(session, "오늘 기분 어때?"))
+        self.assertEqual(session.reports, [], "without music the conversation answers small talk itself")
+
+        session = FakeSession()
+        session.music_playing = True
+        run(a.on_user_text(session, "하얀 눈이 내리네"))
+        self.assertEqual(session.reports, [], "lyrics heard in continuous mode are not answered")
+        self.assertEqual(a.roles.prompts, [])
+
+        session.called = True
+        session.transcript = [("user", "벨로디, 오늘 기분 어때?")]
+        run(a.on_user_text(session, "벨로디, 오늘 기분 어때?"))
+        self.assertEqual(session.reports, ["요약된 답이에요."])
+        self.assertIn("보스가 방금 한 말: 벨로디, 오늘 기분 어때?", a.roles.prompts[0])
+
+        session = FakeSession()
+        session.music_playing = True
+        session.mode = "tap"
+        run(a.on_user_text(session, "이 노래 좋다"))
+        self.assertEqual(session.reports, ["요약된 답이에요."], "pushing to talk is talking to Velody")
+
+    def test_resuming_or_skipping_music_closes_the_conversation_before_the_command(self):
+        for action in ("resume", "next"):
+            session = FakeSession()
+            run(self.make(Intent("music", args={"action": action})).on_user_text(session, "다시 틀어줘"))
+            order = [m["action"] if m["type"] == "music" else m["type"] for m in session.sent]
+            self.assertEqual(order, ["music_requested", action], action)
 
     def test_question_about_what_was_said_is_left_to_the_conversation(self):
         memory = FakeMemory()

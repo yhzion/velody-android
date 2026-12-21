@@ -274,6 +274,26 @@ class Actions:
         else:
             await session.report("지금 기다리고 있는 제안은 없어요.")
 
+    async def do_chat(self, session, intent, text):
+        """Small talk belongs to the conversation, which answers on its own. While a song plays the
+        conversation is closed (it would answer the song), so Velody answers with a short clip, and
+        only when the boss is talking to it: the microphone hears the lyrics too."""
+        if not session.music_playing:
+            return
+        if not session.addressed():
+            log.info("ignored while music plays (Velody not called): %r", text[:60])
+            return
+        history = "\n".join(f"{'보스' if role == 'user' else '벨로디'}: {line}" for role, line in session.transcript[-8:])
+        prompt = (
+            "너는 벨로디, 보스의 Rex 세션 관리자이자 다정한 개인 비서다. 보스는 지금 음악을 듣고 있다.\n"
+            f"대화 기록:\n{history or '(없음)'}\n\n보스가 방금 한 말: {text}\n"
+            "보스에게 말하듯 한국어 한두 문장으로 짧게 답한다. 확인하지 않은 사실, 작업 결과, 숫자는 지어내지 않고 "
+            "모르면 확인해 보겠다고 한다. 답만 쓴다."
+        )
+        reply = await asyncio.to_thread(self.roles.call_role, "quick", [{"role": "user", "content": prompt}], 200)
+        if reply.text.strip():
+            await session.report(reply.text.strip())
+
     async def do_memory(self, session, intent, text):
         memory = self.deps.memory
         found = memory.detect_correction(text) if memory is not None else None
@@ -396,6 +416,8 @@ class Actions:
     async def do_music(self, session, intent, text):
         action = (intent.args or {}).get("action") or "play"
         if action in ("stop", "pause", "resume", "next"):
+            if action in ("resume", "next"):
+                await session.music_requested()
             await session.send_json(protocol.msg("music", action="stop" if action == "stop" else action, track=None, tracks=[]))
             if action == "stop":
                 await session.report("음악을 멈췄어요.")
@@ -512,6 +534,7 @@ class Actions:
             return
         offers.pop("music", None)
         play = {k: v for k, v in first.items() if not k.startswith("_")}
+        await session.music_requested()
         await session.send_json(protocol.msg("music", action="play", track=play, tracks=[play]))
         self.remember_played(first)
         await self.scene(session, {"music": {"title": first["title"], "artist": first.get("artist", ""), "mood": offer.get("query", "")}})

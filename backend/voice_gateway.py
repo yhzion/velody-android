@@ -39,6 +39,7 @@ from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 
 from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, FrameAssembler, HaruError, HaruSession, f32_to_pcm16, pcm16_to_f32
+import phrases
 from protocol import FEATURES, GATEWAY_PORT, SERVER_VERSION, TAP_IDLE_SECONDS, msg
 
 log = logging.getLogger("velody.gateway")
@@ -53,6 +54,9 @@ ROLLOVER_FRAMES = int(os.environ.get("VELODY_ROLLOVER_FRAMES", "24000"))
 TAP_NO_SPEECH_SECONDS = 10.0
 ASSISTANT_TURN_GAP = 1.2
 EARLY_HOLD_S = 5.0  # an early stop that no request follows is lifted after this
+MUSIC_GAP_S = 3.0  # between two songs the phone reports a stop; the conversation reopens only after this
+MUSIC_START_S = 15.0  # a song sent to the phone that never plays gives the conversation back after this
+CALL_WINDOW_S = 15.0  # while music plays, small talk is answered this long after the boss calls Velody by name
 VOICE_RMS = 0.012
 DISTILL_EVERY = 6
 
@@ -382,6 +386,9 @@ class PhoneSession:
         self._speech_frames = 0
         self._early_task: asyncio.Task | None = None
         self._tasks: list[asyncio.Task] = []
+        self.music_playing = False
+        self.called_at = -math.inf
+        self._music_reopen: asyncio.Task | None = None
 
     # ------------------------------------------------------------- sending
 
@@ -434,6 +441,19 @@ class PhoneSession:
     async def open_haru(self, report: str | None = None, greeting: bool = False, farewell: bool = False) -> None:
         async with self.haru_lock:
             await self._close_haru_locked()
+            if self.music_playing:
+                self.held = True
+                if report:
+                    # Speech synthesis failed: show the words rather than open the conversation.
+                    await self.send_json(msg("assistant_text", delta=report + " "))
+                    self.transcript.append(("assistant", report))
+                if farewell or self.close_after_speech:
+                    self.close_after_speech = False  # the goodbye could not be spoken: end the conversation now
+                    self._spawn(self.set_mode("idle", "stop_phrase"))
+                elif greeting and not self.wake_request and self.deps.synthesize is not None:
+                    self._spawn(self.speak("네, 보스."))
+                await self.set_state("listening")
+                return
             request = self.wake_request if greeting else ""
             extra = f"보스가 부르면서 이어서 이렇게 말했다: '{request}' 벨로디는 짧게 인사한 뒤 바로 그 말에 답한다." if request else ""
             card = build_card(boss_context=self.boss_context(), transcript="" if farewell else self.transcript_text(),
@@ -470,6 +490,50 @@ class PhoneSession:
         """Resume the conversation when an action ends without having spoken."""
         if self.held and self.mode != "idle":
             await self.open_haru()
+
+    def addressed(self) -> bool:
+        """Whether the boss is talking to Velody: pushed to talk, or called it by name lately."""
+        return self.mode == "tap" or self.deps.clock() - self.called_at < CALL_WINDOW_S
+
+    # -------------------------------------------------------------- music
+    #
+    # The conversation hears a song through the microphone and answers it. While music plays
+    # it stays closed and Velody speaks only through clips (``report``).
+
+    async def music_requested(self) -> None:
+        """A song was just sent to the phone: close the conversation before the song starts.
+        A song the phone never reports playing gives the conversation back after MUSIC_START_S."""
+        await self._music(True, MUSIC_START_S)
+
+    async def music_reported(self, playing: bool) -> None:
+        """The phone reports playback every 250 ms while a song plays and once when it stops.
+        It also reports a stop between two songs, so the conversation waits MUSIC_GAP_S."""
+        await self._music(playing, None if playing else MUSIC_GAP_S)
+
+    async def _music(self, playing: bool, reopen_after: float | None) -> None:
+        if self._music_reopen is not None:
+            self._music_reopen.cancel()
+            self._music_reopen = None
+        if playing and not self.music_playing:
+            self.music_playing = True
+            log.info("session %s music playing: conversation closed", self.id)
+            await self.hold_haru()
+        if self.music_playing and reopen_after is not None:
+            self._music_reopen = self._spawn(self._music_ended(reopen_after))
+
+    async def _music_ended(self, delay: float) -> None:
+        await asyncio.sleep(delay)
+        async with self._speak_lock:  # a clip still being spoken finishes first
+            self._music_reopen = None  # from here on a later report must not cancel the reopening
+            self.music_playing = False
+        log.info("session %s music stopped: conversation resumes", self.id)
+        await self.release_haru()
+
+    def _spawn(self, coro) -> asyncio.Task:
+        task = asyncio.create_task(coro)
+        self._tasks.append(task)
+        task.add_done_callback(lambda t: t in self._tasks and self._tasks.remove(t))
+        return task
 
     async def ack(self, text: str) -> None:
         """Short spoken acknowledgement while the action is still running."""
@@ -618,9 +682,7 @@ class PhoneSession:
         log.info("session %s early hold on %r", self.id, text[:60])
         self.early_held = True
         await self.hold_haru()
-        task = asyncio.create_task(self.early_watchdog())
-        self._tasks.append(task)
-        task.add_done_callback(lambda t: t in self._tasks and self._tasks.remove(t))
+        self._spawn(self.early_watchdog())
 
     async def early_watchdog(self) -> None:
         await asyncio.sleep(EARLY_HOLD_S)
@@ -721,6 +783,8 @@ class PhoneSession:
         if self.deps.memory is not None:
             with contextlib.suppress(Exception):
                 text = self.deps.memory.apply_corrections(text)
+        if self.deps.match_wake(text) or "벨로디" in text:  # not normalized: "멜로디" in a lyric is no call
+            self.called_at = self.deps.clock()
         request = text
         if self.mode == "idle":
             if not (self.wake and self.deps.match_wake(text)):
@@ -786,8 +850,11 @@ class PhoneSession:
             self.location = {k: data.get(k) for k in ("lat", "lon", "accuracy")}
         elif kind == "ping":
             await self.send_json(msg("pong", t=data.get("t")))
-        elif kind in ("card_action", "music", "playback") and self.deps.on_control is not None:
-            await self.deps.on_control(self, data)
+        elif kind in ("card_action", "music", "playback"):
+            if kind == "playback":
+                await self.music_reported(bool(data.get("playing")))
+            if self.deps.on_control is not None:
+                await self.deps.on_control(self, data)
 
     async def guarded(self, name: str) -> None:
         """Keep a worker alive for the whole phone link: a dead worker means a phone that hears
@@ -939,8 +1006,6 @@ async def tts_synthesize(text: str, base: str = "http://127.0.0.1:18765") -> np.
 
 
 def make_deps() -> Deps:
-    import phrases
-
     memory = None
     with contextlib.suppress(Exception):
         import memory as memory_mod
