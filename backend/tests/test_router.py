@@ -379,6 +379,27 @@ class LlmStageTest(unittest.TestCase):
                 self.assertEqual(intent.source, "rules")
                 self.assertGreaterEqual(intent.confidence, 0.9)
 
+    def test_pull_request_words_count_only_while_a_pull_request_waits(self):
+        dev = {"pending_offer": {"kind": "dev", "kinds": ["dev", "music"]}}
+        for text, kind in (("승인해", "approve"), ("머지해 줘", "approve"), ("반려해", "reject")):
+            intent = router.classify(text, context=dev, transport=forbidden_transport)
+            self.assertEqual((intent.kind, intent.args.get("target")), (kind, "dev"), text)
+        for text in ("벨로디 승인해", "PR 병합하고 릴리즈해", "승인"):
+            intent = router.classify(text, context=dev, transport=forbidden_transport)
+            self.assertEqual((intent.kind, intent.args.get("target")), ("approve", "dev"), text)
+        questions = ["머지하지 마", "승인은 나중에", "응", "좋아 틀어줘", "내가 승인해야 하는 거 있어?",
+                     "승인 대기 중인 거 뭐야?", "머지하면 뭐가 바뀌어?", "병합 충돌 없어?", "승인 안 할래",
+                     "승인 기다리는 거 브리핑해 줘", "내가 승인할 거 있어?", "PR 반려하면 어떻게 돼?",
+                     "릴리즈 언제 돼?", "승인해야 할 게 몇 개야"]
+        questions += [f"{t} 알려줘" for t in router._STATUS_TRIGGERS]
+        for text in questions:
+            intent = router.classify(text, context=dev, transport=lambda *a: ok('{"kind": "chat"}'))
+            self.assertNotEqual(intent.args.get("target"), "dev", text)
+        music_only = {"pending_offer": {"kind": "music", "kinds": ["music"]}}
+        intent = router.classify("승인해", context=music_only,
+                                 transport=lambda *a: ok('{"kind": "approve", "args": {"target": "dev"}}'))
+        self.assertNotEqual(intent.args.get("target"), "dev")
+
     def test_new_song_request_with_pending_offer_is_not_approval(self):
         context = {"pending_offer": {"kind": "music", "query": "신나는 겨울"}}
         intent = router.classify("아이유 노래 틀어줘", context=context, transport=forbidden_transport)

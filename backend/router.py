@@ -48,6 +48,16 @@ def _is_present(value) -> bool:
     return True
 
 
+def _offer_kinds(offer) -> set[str]:
+    if isinstance(offer, dict):
+        kinds = offer.get("kinds")
+        if isinstance(kinds, (list, tuple, set)):
+            return {str(k) for k in kinds}
+        if offer.get("kind"):
+            return {str(offer["kind"])}
+    return set()
+
+
 def _context_parts(context) -> tuple[list, object]:
     if context is None:
         return [], None
@@ -152,6 +162,28 @@ _APPROVE_RE = re.compile(
     r"^(?:응|웅|용|어|네|넵|예|좋아|조아|좋습니다|그래|오케이|ㅇㅋ|콜|그걸로|그렇게|그거|이걸로|이거|바로|"
     r"틀어|틀어줘|틀어주세요|재생|재생해|재생해줘|해|해줘|하자|할게|보여줘|보내줘|줘|요){1,6}$"
 )
+
+
+# A pull request is merged or closed only by a short imperative that is the whole
+# utterance ("승인해", "PR 머지해 줘", "반려해"). Questions and status requests that
+# merely mention 승인/머지 ("내가 승인해야 하는 거 있어?") never match.
+_PR_SUBJECT = r"(?:(?:응|네|그래|좋아|오케이)?(?:pr|피알|이거|그거|이pr|그pr)?)"
+_PR_DO = r"(?:해|해줘|해주세요|하자|할게|합니다)?"
+_PR_APPROVE_RE = re.compile(
+    rf"^{_PR_SUBJECT}(?:(?:승인|머지|병합){_PR_DO}(?:하고릴리즈{_PR_DO})?|릴리즈(?:해|해줘|하자|진행해))$"
+)
+_PR_REJECT_RE = re.compile(rf"^{_PR_SUBJECT}(?:반려{_PR_DO}|닫아|닫아줘|닫자)$")
+
+
+def _rule_pr_decision(text: str, n: str, kinds: set[str]) -> Intent | None:
+    if "dev" not in kinds:
+        return None
+    n = phrases.normalize(_strip_wake(text))
+    if _PR_REJECT_RE.match(n):
+        return _intent("reject", text, {"target": "dev"}, confidence=0.96)
+    if _PR_APPROVE_RE.match(n):
+        return _intent("approve", text, {"target": "dev"}, confidence=0.96)
+    return None
 
 
 def _rule_offer(text: str, n: str, has_offer: bool) -> Intent | None:
@@ -714,9 +746,10 @@ def _rule_chat(text: str, n: str) -> Intent | None:
     return None
 
 
-def _match_rules(text: str, has_offer: bool) -> Intent | None:
+def _match_rules(text: str, has_offer: bool, kinds: set[str] = frozenset()) -> Intent | None:
     n = phrases.normalize(text)
     checks = (
+        lambda: _rule_pr_decision(text, n, kinds),
         lambda: _rule_offer(text, n, has_offer),
         lambda: _rule_rex_command(text, n),
         lambda: _rule_dev(text, n),
@@ -815,7 +848,7 @@ def classify(text: str, context=None, transport=None) -> Intent:
     if not isinstance(text, str) or not text.strip():
         return Intent(kind="chat", query="", args={}, confidence=0.0, source="fallback")
     turns, offer = _context_parts(context)
-    rule_intent = _match_rules(text, _is_present(offer))
+    rule_intent = _match_rules(text, _is_present(offer), _offer_kinds(offer))
     if rule_intent is not None:
         return rule_intent
     messages = _build_llm_messages(text, turns, offer)
@@ -832,4 +865,6 @@ def classify(text: str, context=None, transport=None) -> Intent:
     intent = _parse_llm_intent(text, result.text)
     if intent is None:
         return _fallback_chat(text)
+    if intent.kind in ("approve", "reject"):
+        intent.args.pop("target", None)  # only the explicit rules may address a pull request
     return intent

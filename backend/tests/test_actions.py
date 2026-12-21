@@ -2,6 +2,7 @@ import asyncio
 import json
 import sys
 import tempfile
+import time
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
@@ -124,6 +125,29 @@ class FakeMemory:
         return ""
 
 
+class FakeDevLoop:
+    def __init__(self):
+        self.decisions = []
+        self.task = SimpleNamespace(id="t1", stage="awaiting_approval", issue_number=40, pr_number=41, version="")
+
+    def active(self):
+        return [self.task]
+
+    def approve(self, task):
+        self.decisions.append(("approve", task.id))
+        return task
+
+    def reject(self, task, reason):
+        self.decisions.append(("reject", task.id))
+        return task
+
+    def card(self, task):
+        return {"id": f"dev-{task.id}", "kind": "briefing", "title": "PR", "blocks": []}
+
+    def speech(self, task):
+        return "PR 상태예요."
+
+
 def run(coro):
     return asyncio.run(coro)
 
@@ -191,7 +215,7 @@ class ActionsTest(unittest.TestCase):
 
         async def flow():
             await a.on_user_text(session, "신나는 겨울 노래 틀어줘")
-            self.assertEqual(session.context["pending"]["kind"], "music")
+            self.assertIn("music", session.context["offers"])
             self.assertEqual(session.of("music")[0]["action"], "offer")
             self.assertIn("틀어 드릴까요", session.reports[-1])
             import router as real_router
@@ -237,13 +261,64 @@ class ActionsTest(unittest.TestCase):
         for answer in ("voice", "button"):
             session = FakeSession()
             a = self.make(Intent("approve"))
-            session.context["pending"] = {"kind": "update", "version": "1.0.1"}
+            session.context["offers"] = {"update": {"version": "1.0.1", "at": time.time()}}
             if answer == "voice":
                 run(a.on_user_text(session, "응 업데이트해"))
             else:
                 run(a.on_control(session, {"type": "card_action", "card_id": "dev-abc", "action": "install_update"}))
             self.assertEqual(session.of("app_update"), [{"type": "app_update", "version": "1.0.1"}], answer)
             self.assertIn("업데이트", session.reports[-1])
+
+    def pr_pending(self, devloop, extra=None):
+        import router as real_router
+
+        session = FakeSession()
+        session.context["offers"] = {"dev": {"task_id": "t1", "at": time.time()}, **(extra or {})}
+        a = self.make(Intent("chat"), devloop=devloop)
+        a.router = real_router
+        return a, session
+
+    def test_casual_yes_never_merges_a_pull_request(self):
+        for utterance in ("네", "응", "좋아", "좋아 틀어줘", "그래 해줘", "아니", "다른 거"):
+            devloop = FakeDevLoop()
+            a, session = self.pr_pending(devloop)
+            run(a.on_user_text(session, utterance))
+            self.assertEqual(devloop.decisions, [], utterance)
+            self.assertIn("dev", session.context["offers"], utterance)
+
+    def test_explicit_phrase_or_card_tap_decides_the_pull_request(self):
+        for utterance, decision in (("승인해", "approve"), ("PR 머지해 줘", "approve"), ("병합하고 릴리즈해", "approve"),
+                                    ("반려해", "reject")):
+            devloop = FakeDevLoop()
+            a, session = self.pr_pending(devloop)
+            run(a.on_user_text(session, utterance))
+            self.assertEqual(devloop.decisions, [(decision, "t1")], utterance)
+        devloop = FakeDevLoop()
+        a, session = self.pr_pending(devloop)
+        run(a.on_control(session, {"type": "card_action", "card_id": "dev-t1", "action": "approve"}))
+        self.assertEqual(devloop.decisions, [("approve", "t1")])
+
+    def test_music_yes_goes_to_the_music_offer_even_with_a_pull_request_waiting(self):
+        devloop = FakeDevLoop()
+        tracks = [{"id": "vid0aaaa", "title": "곡0", "artist": "가수0", "duration_ms": 200000}]
+        a, session = self.pr_pending(devloop, {"music": {"tracks": tracks, "query": "겨울", "at": time.time()}})
+
+        async def flow():
+            await a.on_user_text(session, "응 틀어줘")
+            await asyncio.sleep(0.05)
+
+        run(flow())
+        self.assertEqual(devloop.decisions, [])
+        self.assertEqual([m["action"] for m in session.of("music")][:1], ["play"])
+        self.assertIn("dev", session.context["offers"])
+
+    def test_stale_offers_expire(self):
+        session = FakeSession()
+        session.context["offers"] = {"music": {"tracks": [{"id": "x", "title": "t"}], "query": "q",
+                                               "at": time.time() - 3600}}
+        run(self.make(Intent("approve")).on_user_text(session, "응"))
+        self.assertEqual(session.of("music"), [])
+        self.assertIn("없어요", session.reports[0])
 
     def test_reject_without_offer_says_nothing_pending(self):
         session = FakeSession()

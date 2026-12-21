@@ -25,6 +25,7 @@ log = logging.getLogger("velody.actions")
 
 PUBLIC_HOST = os.environ.get("VELODY_PUBLIC_HOST", "100.97.34.29")
 MEDIA_BASE = f"http://{PUBLIC_HOST}:8120/media/"
+OFFER_TTL_S = {"music": 180, "update": 900, "dev": 6 * 3600}
 STATE_FILE = Path.home() / ".local/share/velody/state.json"
 
 
@@ -166,8 +167,9 @@ class Actions:
     # ------------------------------------------------------------- intents
 
     async def on_user_text(self, session, text: str) -> None:
-        pending = session.context.get("pending")
-        offer = {"kind": pending.get("kind"), "query": pending.get("query", "")} if pending else None
+        offers = self.live_offers(session)
+        newest = max(offers, key=lambda kind: offers[kind]["at"]) if offers else None
+        offer = {"kind": newest, "kinds": sorted(offers), "query": offers[newest].get("query", "")} if newest else None
         ctx = {"turns": session.transcript[-6:], "pending_offer": offer}
         intent = await asyncio.to_thread(self.router.classify, text, ctx)
         log.info("intent %s (%s %.2f) for %r", intent.kind, intent.source, intent.confidence, text[:80])
@@ -180,11 +182,43 @@ class Actions:
             log.exception("action %s failed", intent.kind)
             await session.report("앗, 그건 처리하다가 문제가 생겼어요. 다시 한 번 말씀해 주실래요?")
 
+    # ------------------------------------------------------------ offers
+    #
+    # One slot per kind. A casual "응"/"좋아 틀어줘" answers the newest music or
+    # update offer; a pull request is merged or closed only by an explicit phrase
+    # ("승인", "머지", "반려" -> intent.args.target == "dev") or the card button.
+
+    def offer(self, session, kind: str, **data) -> None:
+        session.context.setdefault("offers", {})[kind] = {**data, "at": time.time()}
+
+    def live_offers(self, session) -> dict[str, dict]:
+        offers = session.context.setdefault("offers", {})
+        now = time.time()
+        for kind in [k for k, o in offers.items() if now - o.get("at", 0) > OFFER_TTL_S.get(k, 300)]:
+            offers.pop(kind)
+        return offers
+
     async def do_approve(self, session, intent, text):
-        await self.resolve_offer(session, True)
+        await self.answer_offer(session, intent, True)
 
     async def do_reject(self, session, intent, text):
-        await self.resolve_offer(session, False)
+        await self.answer_offer(session, intent, False)
+
+    async def answer_offer(self, session, intent, approved: bool) -> None:
+        offers = self.live_offers(session)
+        if (intent.args or {}).get("target") == "dev":
+            if "dev" in offers:
+                await self.resolve_offer(session, "dev", approved)
+            else:
+                await session.report("지금 승인을 기다리는 PR은 없어요.")
+            return
+        casual = [kind for kind in ("music", "update") if kind in offers]
+        if casual:
+            await self.resolve_offer(session, max(casual, key=lambda k: offers[k]["at"]), approved)
+        elif "dev" in offers:
+            await session.report("PR은 '승인' 또는 '반려'라고 분명히 말씀하시거나 카드의 버튼을 눌러 주세요.")
+        else:
+            await session.report("지금 기다리고 있는 제안은 없어요.")
 
     async def do_memory(self, session, intent, text):
         memory = self.deps.memory
@@ -267,7 +301,7 @@ class Actions:
         if not tracks:
             await session.report("딱 맞는 노래를 못 찾았어요. 다른 느낌으로 말씀해 주실래요?")
             return
-        session.context["pending"] = {"kind": "music", "tracks": tracks, "query": query}
+        self.offer(session, "music", tracks=tracks, query=query)
         self.ready(tracks[0])
         await session.send_json(protocol.msg("music", action="offer", track=None, tracks=tracks))
         await session.report(f"{len(tracks)}곡을 골라 봤어요. 첫 곡은 {josa(short_title(tracks[0]), '이에요', '예요')}. "
@@ -334,15 +368,15 @@ class Actions:
         track["url"] = MEDIA_BASE + Path(path).name
         return track
 
-    async def resolve_offer(self, session, approved: bool) -> None:
-        offer = session.context.pop("pending", None)
+    async def resolve_offer(self, session, kind: str, approved: bool) -> None:
+        offer = self.live_offers(session).pop(kind, None)
         if not offer:
             await session.report("지금 기다리고 있는 제안은 없어요.")
             return
-        if offer.get("kind") == "dev":
+        if kind == "dev":
             await self.dev_decision(session, offer["task_id"], approved)
             return
-        if offer.get("kind") == "update":
+        if kind == "update":
             if approved:
                 await session.send_json(protocol.msg("app_update", version=offer.get("version", "")))
                 await session.report("업데이트를 받을게요. 설치 화면이 뜨면 설치를 눌러 주세요.")
@@ -459,9 +493,9 @@ class Actions:
                 seen[task.id] = task.stage
                 await self.card(session, self.devloop.card(task))
                 if task.stage == "awaiting_approval":
-                    session.context["pending"] = {"kind": "dev", "task_id": task.id}
+                    self.offer(session, "dev", task_id=task.id)
                 elif task.stage == "released" and task.version:
-                    session.context["pending"] = {"kind": "update", "version": task.version}
+                    self.offer(session, "update", version=task.version)
                 if task.stage in ("awaiting_approval", "released", "failed"):
                     await session.report(self.devloop.speech(task))
 
@@ -483,16 +517,16 @@ class Actions:
         if kind == "card_action":
             card_id, action = str(data.get("card_id") or ""), str(data.get("action") or "")
             if action in ("install_update", "later"):
-                # The phone installs whatever the latest release manifest says, so a
-                # button pressed after another offer replaced this one still works.
-                pending = session.context.get("pending") or {}
-                if pending.get("kind") != "update":
-                    session.context["pending"] = {"kind": "update", "version": ""}
-                await self.busy(session, self.resolve_offer(session, action == "install_update"))
-            elif card_id == "music-offer" or card_id.startswith("dev-"):
-                if card_id.startswith("dev-"):
-                    session.context["pending"] = {"kind": "dev", "task_id": card_id[4:]}
-                await self.busy(session, self.resolve_offer(session, action == "approve"))
+                # The phone installs whatever the latest release manifest says, so the
+                # button works even after the spoken offer expired.
+                if "update" not in self.live_offers(session):
+                    self.offer(session, "update", version="")
+                await self.busy(session, self.resolve_offer(session, "update", action == "install_update"))
+            elif card_id.startswith("dev-") and action in ("approve", "reject"):
+                self.offer(session, "dev", task_id=card_id[4:])
+                await self.busy(session, self.resolve_offer(session, "dev", action == "approve"))
+            elif card_id == "music-offer":
+                await self.busy(session, self.resolve_offer(session, "music", action == "approve"))
         elif kind == "playback":
             await self.on_playback(session, data)
 
