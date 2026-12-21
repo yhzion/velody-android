@@ -221,7 +221,7 @@ class AudioMathTest {
         val explicitPort = VoiceEndpoint.buildUrl("10.0.0.2:9000", "t")
         assertEquals("ws://10.0.0.2:9000/v1/voice?token=t", explicitPort)
         val encoded = VoiceEndpoint.buildUrl("host", "a b/c")
-        assertTrue(encoded.contains("token=a%20b%2Fc") || encoded.contains("token=a+b%2Fc"))
+        assertTrue(encoded != null && (encoded.contains("token=a%20b%2Fc") || encoded.contains("token=a+b%2Fc")))
 
         assertEquals("http://100.97.34.29:8121", VoiceEndpoint.httpBase("100.97.34.29"))
         assertEquals(1000L, VoiceEndpoint.backoffMs(0))

@@ -34,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.yhzion.velody.voice.MusicState
@@ -47,6 +48,7 @@ fun MusicOfferCard(
     scene: Scene,
     onAction: (String, String) -> Unit,
     modifier: Modifier = Modifier,
+    maxListHeight: Dp = 360.dp,
 ) {
     val accent = argbColor(scene.accent)
     val textColor = argbColor(scene.text)
@@ -71,7 +73,7 @@ fun MusicOfferCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 360.dp)
+                .heightIn(max = maxListHeight)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {

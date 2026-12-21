@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
@@ -141,7 +140,13 @@ fun ActiveCard(
     LaunchedEffect(card.id, blockCount) {
         if (blockCount <= 0) return@LaunchedEffect
         val base = elapsedState.longValue
-        val total = totalRevealMs(blockCount, CARD_STAGGER_MS, CARD_BLOCK_DURATION_MS)
+        val total = totalCardRevealMs(
+            card.blocks,
+            CARD_STAGGER_MS,
+            CARD_BLOCK_DURATION_MS,
+            LIST_ITEM_STAGGER_MS,
+            LIST_ITEM_DURATION_MS,
+        )
         if (base >= total) return@LaunchedEffect
         var start = 0L
         while (true) {
@@ -250,7 +255,7 @@ fun ActiveCard(
 
             val perRow = if (cardWidthPx > 0 && with(LocalDensity.current) { cardWidthPx.toDp() } >= 640.dp) 4 else 2
             val rows = remember(card.blocks, perRow) { blockRows(card.blocks, perRow) }
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+            Column(Modifier.fillMaxWidth()) {
                 val elapsed = elapsedState.longValue
                 val visible = visibleBlockCount(card.blocks.size, elapsed, CARD_STAGGER_MS)
                 for (row in rows) {

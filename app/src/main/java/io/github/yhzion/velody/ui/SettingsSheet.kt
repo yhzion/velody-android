@@ -40,6 +40,7 @@ import io.github.yhzion.velody.AppUpdater
 import io.github.yhzion.velody.UpdateInfo
 import io.github.yhzion.velody.UpdateState
 import io.github.yhzion.velody.voice.Connection
+import io.github.yhzion.velody.voice.UpdateLock
 import io.github.yhzion.velody.voice.UiState
 import io.github.yhzion.velody.voice.VoiceControllerApi
 import java.io.File
@@ -97,26 +98,32 @@ fun SettingsSheet(
     val downloadUpdate: () -> Unit = {
         val info = updateInfo
         if (info != null && updateState == UpdateState.AVAILABLE) {
-            updateState = UpdateState.DOWNLOADING
-            updateProgress = 0
-            updateMessage = null
-            scope.launch {
-                try {
-                    var lastPercent = -1
-                    val file = withContext(Dispatchers.IO) {
-                        AppUpdater.download(context, info) { read, total ->
-                            val percent = if (total > 0L) ((read * 100L) / total).toInt().coerceIn(0, 100) else 0
-                            if (percent != lastPercent) {
-                                lastPercent = percent
-                                scope.launch { updateProgress = percent }
+            if (!UpdateLock.tryAcquire()) {
+                updateMessage = "업데이트가 이미 진행 중이에요"
+            } else {
+                updateState = UpdateState.DOWNLOADING
+                updateProgress = 0
+                updateMessage = null
+                scope.launch {
+                    try {
+                        var lastPercent = -1
+                        val file = withContext(Dispatchers.IO) {
+                            AppUpdater.download(context, info) { read, total ->
+                                val percent = if (total > 0L) ((read * 100L) / total).toInt().coerceIn(0, 100) else 0
+                                if (percent != lastPercent) {
+                                    lastPercent = percent
+                                    scope.launch { updateProgress = percent }
+                                }
                             }
                         }
+                        downloadedFile = file
+                        updateState = UpdateState.READY
+                    } catch (e: Exception) {
+                        updateState = UpdateState.ERROR
+                        updateMessage = e.message?.takeIf { it.isNotBlank() } ?: "다운로드하지 못했어요."
+                    } finally {
+                        UpdateLock.release()
                     }
-                    downloadedFile = file
-                    updateState = UpdateState.READY
-                } catch (e: Exception) {
-                    updateState = UpdateState.ERROR
-                    updateMessage = e.message?.takeIf { it.isNotBlank() } ?: "다운로드하지 못했어요."
                 }
             }
         }
