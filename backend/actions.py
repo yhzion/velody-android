@@ -200,7 +200,8 @@ class Actions:
             if action == "stop":
                 await session.report("음악을 멈췄어요.")
             return
-        query = (intent.args or {}).get("query") or intent.query or text
+        args = intent.args or {}
+        query = " ".join(part for part in (args.get("mood"), args.get("query") or intent.query or text) if part)
         tracks = await asyncio.to_thread(self.music.playlist, query, 6)
         if not tracks:
             await session.report("딱 맞는 노래를 못 찾았어요. 다른 느낌으로 말씀해 주실래요?")

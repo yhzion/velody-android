@@ -80,6 +80,7 @@ class FakeMusic:
         self.prepared = []
 
     def playlist(self, query, count=6):
+        self.queries = getattr(self, "queries", []) + [query]
         return [{"id": f"vid{i}aaaa", "title": f"곡{i}", "artist": f"가수{i}", "duration_ms": 200000} for i in range(3)]
 
     def prepare(self, track_id):
@@ -150,7 +151,7 @@ class ActionsTest(unittest.TestCase):
     def test_music_offer_then_approval_plays_prepared_track_and_queues_rest(self):
         music = FakeMusic()
         session = FakeSession()
-        a = self.make(Intent("music", query="겨울 노래", args={"action": "play", "query": "신나는 겨울 노래"}), music=music)
+        a = self.make(Intent("music", query="겨울", args={"action": "play", "query": "겨울", "mood": "신나는"}), music=music)
 
         async def flow():
             await a.on_user_text(session, "신나는 겨울 노래 틀어줘")
@@ -162,6 +163,7 @@ class ActionsTest(unittest.TestCase):
             await asyncio.sleep(0.1)
 
         run(flow())
+        self.assertEqual(music.queries, ["신나는 겨울"])
         plays = [m for m in session.of("music") if m["action"] == "play"]
         self.assertEqual(len(plays), 1)
         self.assertTrue(plays[0]["track"]["url"].endswith("/media/vid0aaaa.m4a"))
