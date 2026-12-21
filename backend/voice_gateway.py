@@ -428,7 +428,7 @@ class PhoneSession:
         if self.deps.memory is None:
             return ""
         with contextlib.suppress(Exception):
-            return self.deps.memory.card_context(900)
+            return self.deps.memory.card_context(900, topics=False)
         return ""
 
     async def open_haru(self, report: str | None = None, greeting: bool = False, farewell: bool = False) -> None:

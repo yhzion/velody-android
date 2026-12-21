@@ -102,6 +102,10 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             permissions.add(Manifest.permission.BLUETOOTH_CONNECT)
         }
+        if (Build.VERSION.SDK_INT >= 37) {
+            // Android 17 asks before an app may reach devices on the local network.
+            permissions.add(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        }
         return permissions.toTypedArray()
     }
 

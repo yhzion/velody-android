@@ -406,6 +406,17 @@ class ContextAndExportTest(MemoryTestBase):
         self.assertLess(card.index("프로젝트:"), card.index("자주 쓰는 용어:"))
         self.assertLess(card.index("자주 쓰는 용어:"), card.index("최근 대화 주제:"))
 
+    def test_card_context_can_leave_out_recent_topics(self) -> None:
+        d = tempfile.mkdtemp()
+        m = Memory(db_path=os.path.join(d, "m.db"))
+        m.record("user", "오늘 날씨 어때?", "s1")
+        m.record("user", "겨울 노래 틀어줘", "s1")
+        with_topics = m.card_context(900)
+        without = m.card_context(900, topics=False)
+        self.assertIn("최근 대화 주제:", with_topics)
+        self.assertNotIn("대화 주제", without)
+        self.assertNotIn("오늘 날씨 어때?", without)
+
     def test_card_context_strict_max_chars(self) -> None:
         m = Memory(self.db)
         self.seed(m)

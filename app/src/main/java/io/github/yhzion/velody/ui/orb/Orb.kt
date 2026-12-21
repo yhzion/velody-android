@@ -22,6 +22,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import io.github.yhzion.velody.voice.Mode
 import io.github.yhzion.velody.voice.UiState
 import io.github.yhzion.velody.voice.VoiceState
@@ -138,7 +144,20 @@ fun Orb(
     val voiceWave = state.voiceWave
     val energy = state.scene.energy.toFloat()
 
-    Canvas(modifier.fillMaxSize().then(gestures)) {
+    // Screen readers and switch access get the same two actions the gestures offer.
+    val access = Modifier.semantics {
+        role = Role.Button
+        contentDescription = "벨로디. 누르면 한 번 묻고 답하고, 길게 누르면 연속 대화를 시작해요"
+        onClick {
+            currentOnTap()
+            true
+        }
+        onLongClick {
+            currentOnLongPress()
+            true
+        }
+    }
+    Canvas(modifier.fillMaxSize().then(gestures).then(access)) {
         val minDim = min(size.width, size.height)
         if (minDim <= 0f) return@Canvas
         val t = timeState.floatValue

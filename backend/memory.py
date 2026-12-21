@@ -461,7 +461,9 @@ class Memory:
 
     # -- context building ------------------------------------------------
 
-    def card_context(self, max_chars: int = 900) -> str:
+    def card_context(self, max_chars: int = 900, topics: bool = True) -> str:
+        """What Velody knows about the boss. ``topics=False`` leaves out the last requests: the
+        gateway carries those itself, labelled as already handled."""
         with self._connect() as conn:
             facts = conn.execute(
                 "SELECT key, value, kind, confidence, evidence FROM facts "
@@ -518,7 +520,7 @@ class Memory:
         if vocab_rows:
             lines.append("자주 쓰는 용어: " + ", ".join(r["term"] for r in vocab_rows))
 
-        if topic_rows:
+        if topic_rows and topics:
             topics = []
             for r in reversed(topic_rows):
                 snippet = " ".join(r["text"].split())
