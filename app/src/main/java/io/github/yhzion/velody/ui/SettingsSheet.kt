@@ -1,0 +1,328 @@
+package io.github.yhzion.velody.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.yhzion.velody.AppUpdater
+import io.github.yhzion.velody.UpdateInfo
+import io.github.yhzion.velody.UpdateState
+import io.github.yhzion.velody.voice.Connection
+import io.github.yhzion.velody.voice.UiState
+import io.github.yhzion.velody.voice.VoiceControllerApi
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsSheet(
+    ui: UiState,
+    controller: VoiceControllerApi,
+    onDismiss: () -> Unit,
+    onRequestPermissions: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var hostText by remember(ui.settings.serverHost) { mutableStateOf(ui.settings.serverHost) }
+    var tokenText by remember(ui.settings.token) { mutableStateOf(ui.settings.token) }
+    val versionName = remember(context) { AppUpdater.versionName(context) }
+
+    var updateState by remember { mutableStateOf(UpdateState.IDLE) }
+    var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+    var updateMessage by remember { mutableStateOf<String?>(null) }
+    var updateProgress by remember { mutableIntStateOf(0) }
+    var downloadedFile by remember { mutableStateOf<File?>(null) }
+
+    val checkUpdate: () -> Unit = {
+        if (updateState != UpdateState.CHECKING && updateState != UpdateState.DOWNLOADING) {
+            scope.launch {
+                updateState = UpdateState.CHECKING
+                updateMessage = null
+                try {
+                    val info = withContext(Dispatchers.IO) { AppUpdater.fetchLatest() }
+                    if (info == null) {
+                        updateInfo = null
+                        updateState = UpdateState.ERROR
+                        updateMessage = "업데이트 정보를 찾지 못했어요."
+                    } else {
+                        updateInfo = info
+                        updateState = if (AppUpdater.hasUpdate(info, AppUpdater.versionCode(context))) {
+                            UpdateState.AVAILABLE
+                        } else {
+                            UpdateState.UP_TO_DATE
+                        }
+                    }
+                } catch (e: Exception) {
+                    updateState = UpdateState.ERROR
+                    updateMessage = e.message?.takeIf { it.isNotBlank() } ?: "업데이트를 확인하지 못했어요."
+                }
+            }
+        }
+    }
+
+    val downloadUpdate: () -> Unit = {
+        val info = updateInfo
+        if (info != null && updateState == UpdateState.AVAILABLE) {
+            updateState = UpdateState.DOWNLOADING
+            updateProgress = 0
+            updateMessage = null
+            scope.launch {
+                try {
+                    var lastPercent = -1
+                    val file = withContext(Dispatchers.IO) {
+                        AppUpdater.download(context, info) { read, total ->
+                            val percent = if (total > 0L) ((read * 100L) / total).toInt().coerceIn(0, 100) else 0
+                            if (percent != lastPercent) {
+                                lastPercent = percent
+                                scope.launch { updateProgress = percent }
+                            }
+                        }
+                    }
+                    downloadedFile = file
+                    updateState = UpdateState.READY
+                } catch (e: Exception) {
+                    updateState = UpdateState.ERROR
+                    updateMessage = e.message?.takeIf { it.isNotBlank() } ?: "다운로드하지 못했어요."
+                }
+            }
+        }
+    }
+
+    val installUpdate: () -> Unit = {
+        val file = downloadedFile
+        if (file != null) {
+            if (!AppUpdater.canInstall(context)) {
+                AppUpdater.openInstallSettings(context)
+                updateMessage = "설치 권한을 허용한 뒤 다시 눌러 주세요."
+            } else {
+                val opened = try {
+                    AppUpdater.install(context, file)
+                } catch (e: Exception) {
+                    false
+                }
+                if (opened) {
+                    updateState = UpdateState.INSTALLING
+                    updateMessage = "설치 관리자를 열었어요."
+                } else {
+                    updateState = UpdateState.ERROR
+                    updateMessage = "설치 관리자를 열지 못했어요."
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) { checkUpdate() }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF0E121C),
+        contentColor = Color(0xFFF2F4FF),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("설정", fontSize = 28.sp, fontWeight = FontWeight.Bold)
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("연결 상태", fontSize = 20.sp, modifier = Modifier.weight(1f))
+                val (label, color) = when (ui.connection) {
+                    Connection.ONLINE -> "연결됨" to Color(0xFF7BE3A1)
+                    Connection.CONNECTING -> "연결 중…" to Color(0xFFFFD166)
+                    Connection.OFFLINE -> "연결 안 됨" to Color(0xFFFF9B9B)
+                }
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(color.copy(alpha = 0.16f))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    Text(label, color = color, fontSize = 18.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+            ui.error?.takeIf { it.isNotBlank() }?.let { error ->
+                Text(error, color = Color(0xFFFF9B9B), fontSize = 18.sp)
+            }
+
+            Text("서버", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+            OutlinedTextField(
+                value = hostText,
+                onValueChange = { hostText = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("서버 주소") },
+                singleLine = true,
+            )
+            OutlinedTextField(
+                value = tokenText,
+                onValueChange = { tokenText = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("토큰") },
+                singleLine = true,
+            )
+            Button(
+                onClick = {
+                    controller.updateSettings(
+                        ui.settings.copy(serverHost = hostText.trim(), token = tokenText.trim())
+                    )
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("저장", fontSize = 20.sp)
+            }
+
+            SettingsToggle(
+                title = "헤이 벨로디로 깨우기",
+                subtitle = "말로 깨워서 대화를 시작해요",
+                checked = ui.settings.wakeEnabled,
+                onCheckedChange = { controller.updateSettings(ui.settings.copy(wakeEnabled = it)) },
+            )
+            SettingsToggle(
+                title = "화면 켜 둔 채 유지",
+                subtitle = "대화 중에 화면이 꺼지지 않아요",
+                checked = ui.settings.keepScreenOn,
+                onCheckedChange = { controller.updateSettings(ui.settings.copy(keepScreenOn = it)) },
+            )
+            SettingsToggle(
+                title = "시계 표시",
+                subtitle = "왼쪽 위에 시간과 배터리를 보여 줘요",
+                checked = ui.settings.showClock,
+                onCheckedChange = { controller.updateSettings(ui.settings.copy(showClock = it)) },
+            )
+
+            OutlinedButton(onClick = onRequestPermissions, modifier = Modifier.fillMaxWidth()) {
+                Text("권한 다시 요청", fontSize = 20.sp)
+            }
+
+            Text("앱 업데이트", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "현재 버전 v${versionName.ifBlank { "?" }}",
+                fontSize = 20.sp,
+                color = Color(0xFFB7BED3),
+            )
+            val statusText = when (updateState) {
+                UpdateState.IDLE -> "업데이트를 확인해 보세요."
+                UpdateState.CHECKING -> "새 버전을 확인하고 있어요."
+                UpdateState.UP_TO_DATE -> "최신 버전을 쓰고 있어요."
+                UpdateState.AVAILABLE -> "새 버전 ${updateInfo?.versionName.orEmpty()}을 설치할 수 있어요."
+                UpdateState.DOWNLOADING -> "다운로드 중 ${updateProgress}%"
+                UpdateState.READY -> "다운로드가 끝났어요. 설치를 눌러 주세요."
+                UpdateState.INSTALLING -> "설치 관리자를 열었어요."
+                UpdateState.ERROR -> updateMessage ?: "업데이트를 처리하지 못했어요."
+            }
+            Text(
+                text = statusText,
+                fontSize = 18.sp,
+                color = if (updateState == UpdateState.ERROR) Color(0xFFFF9B9B) else Color(0xFFB7BED3),
+            )
+            if (updateState == UpdateState.DOWNLOADING) {
+                LinearProgressIndicator(
+                    progress = { updateProgress / 100f },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            updateMessage?.takeIf { it.isNotBlank() && updateState != UpdateState.ERROR }?.let { note ->
+                Text(note, fontSize = 18.sp, color = Color(0xFFFFD166))
+            }
+            updateInfo?.takeIf { updateState == UpdateState.AVAILABLE || updateState == UpdateState.READY }
+                ?.let { info ->
+                    if (info.notes.isNotBlank()) {
+                        Text(
+                            text = info.notes.take(500),
+                            fontSize = 16.sp,
+                            color = Color(0xFFB7BED3),
+                        )
+                    }
+                }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                when (updateState) {
+                    UpdateState.AVAILABLE -> {
+                        Button(onClick = downloadUpdate) { Text("다운로드", fontSize = 18.sp) }
+                        OutlinedButton(onClick = checkUpdate) { Text("다시 확인", fontSize = 18.sp) }
+                    }
+
+                    UpdateState.READY -> {
+                        Button(onClick = installUpdate) { Text("설치", fontSize = 18.sp) }
+                        OutlinedButton(onClick = checkUpdate) { Text("다시 확인", fontSize = 18.sp) }
+                    }
+
+                    UpdateState.DOWNLOADING, UpdateState.INSTALLING -> {
+                        OutlinedButton(onClick = {}, enabled = false) {
+                            Text(
+                                if (updateState == UpdateState.DOWNLOADING) "다운로드 중…" else "설치 중…",
+                                fontSize = 18.sp,
+                            )
+                        }
+                    }
+
+                    else -> {
+                        OutlinedButton(onClick = checkUpdate, enabled = updateState != UpdateState.CHECKING) {
+                            Text(if (updateState == UpdateState.CHECKING) "확인 중…" else "업데이트 확인", fontSize = 18.sp)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+    }
+}
+
+@Composable
+private fun SettingsToggle(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, fontSize = 16.sp, color = Color(0xFFB7BED3))
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
