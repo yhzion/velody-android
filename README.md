@@ -115,6 +115,19 @@ python3 phone_sim.py --mode tap --say question.wav --listen 15   # 24kHz 16-bit 
 python3 phone_sim.py --inject "오늘 날씨 어때?"                   # 연결된 폰 세션에 말한 것처럼 입력
 ```
 
+디버그 빌드에서는 폰 안의 오디오 경로까지 시험할 수 있습니다. 녹음 파일을 마이크 입력으로 넣고, 폰의 음성 트랙이 재생하는 내용을 파일로 받습니다(재생은 무음 처리).
+
+```bash
+P=io.github.yhzion.velody.debug
+adb shell run-as $P mkdir -p files
+adb shell "run-as $P sh -c 'cat > files/in.wav'" < question.wav
+adb shell am start -S -n $P/io.github.yhzion.velody.LoopbackActivity \
+  --es host HOST --es token TOKEN --es mic_file in.wav --es play_out out.pcm --es mode tap
+adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bit mono
+```
+
+`--es mode`는 `tap`, `continuous`, `idle`(호출어 대기) 중 하나입니다.
+
 ## 버전 규칙
 
 [Semantic Versioning 2.0.0](https://semver.org/)을 따릅니다.
@@ -175,5 +188,7 @@ systemctl --user status actions-runner-velody.service
 ## 알려진 제한
 
 - 대기 중 호출어 인식은 마이크를 계속 쓰므로 배터리를 소모합니다. 필요 없으면 설정에서 호출어를 끕니다.
+- 화자를 가리지 않습니다. 연속 대화 중에는 주변 사람의 말도 들릴 수 있습니다. 일정한 잡음은 폰과 게이트웨이의 잡음 문이 걸러냅니다.
 - 음성 보고는 워크스테이션 TTS로 읽고, 이후 대화는 새 Haru 세션이 이어 받습니다. 보고와 대화 사이에 0.5초 정도 전환 간격이 있습니다.
+- Haru 서버는 동시에 두 세션까지 받습니다. 폰 두 대 이상이 동시에 대화하면 나중 세션은 대화 없이 음성 보고만 듣습니다.
 - 앱 설치는 Android 설치 확인 화면에서 보스가 직접 눌러야 끝납니다.
