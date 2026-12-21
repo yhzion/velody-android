@@ -191,12 +191,13 @@ fun VelodyRoot(
                 else -> 112.dp
             }
 
-
+            // The scroll area takes every touch inside its bounds and hands none to what lies
+            // beneath, so it starts below the orb and never covers the orb or the settings button.
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
                     .padding(top = orbBottom + 4.dp)
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 18.dp)
                     .padding(bottom = musicReserve),
                 horizontalAlignment = Alignment.CenterHorizontally,
