@@ -1,5 +1,6 @@
 package io.github.yhzion.velody
 
+import androidx.compose.foundation.layout.statusBarsPadding
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -985,7 +986,7 @@ internal fun haruUrl(serverUrl: String): String {
 
 @Composable
 private fun HaruScreen(onBack: () -> Unit) {
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
