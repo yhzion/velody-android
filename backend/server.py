@@ -34,6 +34,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import voice_features as vf
 import agent_tmux as atm
+import media_route
 
 REX = shutil.which("rex") or "/home/feel_so_good/.local/bin/rex"
 OMP = shutil.which("omp") or "/home/feel_so_good/.local/bin/omp"
@@ -1252,6 +1253,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path.startswith("/audio/"):
             self._send_audio(self.path[len("/audio/") :].split("?", 1)[0])
+            return
+        if media_route.handle(self, self.path):
             return
         if self.path == "/sessions":
             try:
