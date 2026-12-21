@@ -2,6 +2,13 @@
 
 이 파일의 형식은 [Keep a Changelog](https://keepachangelog.com/)를 따르고, 버전은 [Semantic Versioning](https://semver.org/)을 따릅니다.
 
+## [0.2.2] - 2026-12-21
+
+### Fixed
+
+- 최종 TTS가 끝난 직후 꼬리 에코가 화자 확인에서 거부되면 상태가 "확인 중"에 고착되던 문제를 고쳤습니다. 오디오가 끝났으면 LISTENING/IDLE, 처리 중이면 THINKING으로 복원합니다.
+- 응답 완료 시 `bargeInActive`를 정리해 다음 정상 명령이 끼어들기로 처리되지 않게 합니다.
+
 ## [0.2.1] - 2026-12-21
 
 ### Fixed
