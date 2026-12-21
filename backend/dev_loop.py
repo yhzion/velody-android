@@ -371,7 +371,7 @@ class DevLoop:
     def _ci_checks(self, task: DevTask) -> tuple[list[dict] | None, str]:
         code, out, err = self.runner(
             ["gh", "pr", "checks", str(task.pr_number), "-R", self.repo,
-             "--json", "name,bucket"],
+             "--json", "name,bucket,workflow"],
             cwd=str(self.checkout), timeout=60,
         )
         try:
@@ -380,10 +380,13 @@ class DevLoop:
             return None, _detail(code, out, err)
         if not isinstance(checks, list):
             return None, _detail(code, out, err)
-        return checks, ""
+        # Only GitHub Actions check runs carry a workflow name; review bots and
+        # other status contexts have an empty one and must not gate the merge.
+        actions = [c for c in checks if isinstance(c, dict) and str(c.get("workflow") or "").strip()]
+        return actions, ""
 
     def _wait_for_ci(self, task: DevTask) -> str | None:
-        """Wait for every PR check to pass; return a Korean failure reason or None."""
+        """Wait for every GitHub Actions PR check to pass; return a Korean failure reason or None."""
         deadline = self.now() + self.ci_timeout
         while True:
             checks, detail = self._ci_checks(task)

@@ -2,6 +2,12 @@
 
 이 파일의 형식은 [Keep a Changelog](https://keepachangelog.com/)를 따르고, 버전은 [Semantic Versioning](https://semver.org/)을 따릅니다.
 
+## [1.0.5] - 2026-12-22
+
+### Fixed
+
+- PR을 승인하면 GitHub Actions 검사만 기다리고 CodeRabbit 같은 봇 리뷰 검사는 무시합니다.
+
 ## [1.0.4] - 2026-12-22
 
 ### Added
