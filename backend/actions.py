@@ -70,6 +70,7 @@ class Actions:
         self.agent = agent
         self.state = load_state()
         self._dev_watch: asyncio.Task | None = None
+        self._ready: dict[str, asyncio.Future] = {}
 
     # ------------------------------------------------------------ helpers
 
@@ -179,7 +180,7 @@ class Actions:
         place = await asyncio.to_thread(self.weather.place_name, loc["lat"], loc["lon"])
         await self.card(session, self.weather.weather_card(w, place))
         await self.scene(session, {"weather": w})
-        rain = max((h.get("precip_prob", 0) for h in (w.hourly or [])), default=0) if isinstance(w.hourly, list) else 0
+        rain = max((h.precip_prob for h in w.hourly), default=0)
         tail = f" 오늘 강수 확률은 최대 {rain:.0f}퍼센트예요." if rain else ""
         await session.report(f"{place or '지금 계신 곳'}은 {w.label_ko}, {w.temp_c:.0f}도예요. 체감은 {w.feels_c:.0f}도고요.{tail}")
 
@@ -205,7 +206,7 @@ class Actions:
             await session.report("딱 맞는 노래를 못 찾았어요. 다른 느낌으로 말씀해 주실래요?")
             return
         session.context["pending"] = {"kind": "music", "tracks": tracks, "query": query}
-        asyncio.create_task(self.ready(tracks[0]))
+        self.ready(tracks[0])
         await session.send_json(protocol.msg("music", action="offer", track=None, tracks=tracks))
         await self.card(session, {
             "id": "music-offer", "kind": "approval", "title": "이 노래들로 틀어 드릴까요?", "subtitle": query[:40],
@@ -214,14 +215,26 @@ class Actions:
                                                          {"id": "reject", "label": "다른 노래", "style": "secondary"}]}]})
         await session.report(f"{len(tracks)}곡을 골라 봤어요. 첫 곡은 {tracks[0]['title']}이에요. 이대로 틀어 드릴까요?")
 
-    async def ready(self, track: dict) -> dict:
-        if track.get("url"):
-            return track
-        path = await asyncio.to_thread(self.music.prepare, track["id"])
-        track["url"] = MEDIA_BASE + Path(path).name
+    def ready(self, track: dict) -> asyncio.Future:
+        """Download + lyrics once per track; concurrent callers share the work."""
+        task = self._ready.get(track["id"])
+        if task is None:
+            task = asyncio.ensure_future(self._prepare(track))
+            self._ready[track["id"]] = task
+        return task
+
+    async def _prepare(self, track: dict) -> dict:
+        try:
+            path = await asyncio.to_thread(self.music.prepare, track["id"])
+        except Exception:
+            self._ready.pop(track["id"], None)
+            raise
+        lyrics = None
         with contextlib.suppress(Exception):
-            lyrics = await asyncio.to_thread(self.music.lyrics, track["title"], track.get("artist", ""), track.get("duration_ms", 0))
-            track["lyrics"] = lyrics or []
+            lyrics = await asyncio.to_thread(self.music.lyrics, track["title"], track.get("artist", ""),
+                                             track.get("duration_ms", 0))
+        track["lyrics"] = lyrics or []
+        track["url"] = MEDIA_BASE + Path(path).name
         return track
 
     async def resolve_offer(self, session, approved: bool) -> None:

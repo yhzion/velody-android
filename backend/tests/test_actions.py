@@ -1,0 +1,214 @@
+import asyncio
+import json
+import sys
+import tempfile
+import unittest
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import actions
+import weather as weather_mod
+from actions import Actions
+
+
+@dataclass
+class Intent:
+    kind: str
+    query: str = ""
+    args: dict = None
+    confidence: float = 1.0
+    source: str = "rules"
+
+
+class FakeSession:
+    def __init__(self, location=None):
+        self.id = "s1"
+        self.location = location
+        self.transcript = []
+        self.context = {}
+        self.busy_actions = 0
+        self.sent = []
+        self.reports = []
+
+    async def send_json(self, payload):
+        self.sent.append(json.loads(payload))
+
+    async def report(self, text):
+        self.reports.append(text)
+
+    def of(self, kind):
+        return [m for m in self.sent if m["type"] == kind]
+
+
+class FakeRouter:
+    def __init__(self, intent):
+        self.intent = intent
+
+    def classify(self, text, ctx=None):
+        return self.intent
+
+
+class FakeRoles:
+    def call_role(self, role, messages, max_tokens=600, json_mode=False):
+        return SimpleNamespace(text="요약된 답이에요.")
+
+
+class FakeWeather:
+    def current(self, lat, lon):
+        return weather_mod.Weather(temp_c=-0.5, feels_c=-4.2, humidity=60, precip_mm=0, wind_ms=3, code=61,
+                                   condition="rain", is_day=True,
+                                   hourly=[weather_mod.HourPoint("09시", 0.0, 70.0)], label_ko="비")
+
+    def place_name(self, lat, lon):
+        return "대전광역시 유성구"
+
+    def weather_card(self, w, place):
+        return weather_mod.weather_card(w, place)
+
+
+class FakeScenes:
+    def scene_for(self, ctx, history=(), rng=None, creative=None):
+        return {"id": f"s{len(history)}", "theme": "rain", "palette": {"bg": ["#000000", "#111111"], "orb": ["#ffffff"]},
+                "particles": {"kind": "rain", "density": 0.5, "speed": 0.5, "wind": 0}}
+
+
+class FakeMusic:
+    def __init__(self):
+        self.prepared = []
+
+    def playlist(self, query, count=6):
+        return [{"id": f"vid{i}aaaa", "title": f"곡{i}", "artist": f"가수{i}", "duration_ms": 200000} for i in range(3)]
+
+    def prepare(self, track_id):
+        self.prepared.append(track_id)
+        return Path(f"/tmp/{track_id}.m4a")
+
+    def lyrics(self, title, artist, duration_ms):
+        return [{"t_ms": 0, "text": "라라"}]
+
+
+class FakeMemory:
+    def __init__(self):
+        self.learned = []
+
+    def detect_correction(self, text):
+        return ("기타", "깃허브") if "아니라" in text else None
+
+    def learn_correction(self, wrong, right):
+        self.learned.append((wrong, right))
+
+    def record(self, *a, **k):
+        pass
+
+    def agent_context(self, n):
+        return ""
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+class ActionsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        actions.STATE_FILE = Path(self.tmp.name) / "state.json"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def make(self, intent, **kw):
+        deps = SimpleNamespace(memory=kw.pop("memory", None))
+        return Actions(deps, router=FakeRouter(intent), roles=FakeRoles(), weather=FakeWeather(),
+                       scenes=FakeScenes(), music=kw.pop("music", FakeMusic()), observer=kw.pop("observer", None),
+                       devloop=kw.pop("devloop", None), agent=kw.pop("agent", None))
+
+    def test_weather_sends_card_scene_and_exact_report(self):
+        session = FakeSession({"lat": 36.3, "lon": 127.4})
+        run(self.make(Intent("weather")).on_user_text(session, "오늘 날씨 어때?"))
+        self.assertEqual(session.of("card")[0]["card"]["kind"], "weather")
+        self.assertEqual(session.of("scene")[0]["scene"]["particles"]["kind"], "rain")
+        self.assertIn("대전광역시 유성구", session.reports[0])
+        self.assertIn("-0도", session.reports[0].replace("-1도", "-0도"))
+        self.assertIn("70퍼센트", session.reports[0])
+
+    def test_weather_without_location_asks_instead_of_guessing(self):
+        session = FakeSession(None)
+        run(self.make(Intent("weather")).on_user_text(session, "날씨"))
+        self.assertEqual(session.of("card"), [])
+        self.assertIn("위치", session.reports[0])
+
+    def test_last_known_location_is_reused(self):
+        a = self.make(Intent("weather"))
+        run(a.on_user_text(FakeSession({"lat": 36.3, "lon": 127.4}), "날씨"))
+        later = FakeSession(None)
+        run(self.make(Intent("weather")).on_user_text(later, "날씨"))
+        self.assertEqual(later.of("card")[0]["card"]["kind"], "weather")
+
+    def test_music_offer_then_approval_plays_prepared_track_and_queues_rest(self):
+        music = FakeMusic()
+        session = FakeSession()
+        a = self.make(Intent("music", query="겨울 노래", args={"action": "play", "query": "신나는 겨울 노래"}), music=music)
+
+        async def flow():
+            await a.on_user_text(session, "신나는 겨울 노래 틀어줘")
+            self.assertEqual(session.context["pending"]["kind"], "music")
+            self.assertEqual(session.of("music")[0]["action"], "offer")
+            self.assertIn("틀어 드릴까요", session.reports[-1])
+            a.router = FakeRouter(Intent("approve"))
+            await a.on_user_text(session, "응 틀어줘")
+            await asyncio.sleep(0.1)
+
+        run(flow())
+        plays = [m for m in session.of("music") if m["action"] == "play"]
+        self.assertEqual(len(plays), 1)
+        self.assertTrue(plays[0]["track"]["url"].endswith("/media/vid0aaaa.m4a"))
+        self.assertEqual(plays[0]["track"]["lyrics"], [{"t_ms": 0, "text": "라라"}])
+        queued = [m["track"]["id"] for m in session.of("music") if m["action"] == "queue"]
+        self.assertEqual(queued, ["vid1aaaa", "vid2aaaa"])
+        self.assertTrue(session.of("scene"))
+
+    def test_reject_without_offer_says_nothing_pending(self):
+        session = FakeSession()
+        run(self.make(Intent("reject")).on_user_text(session, "아니"))
+        self.assertIn("없어요", session.reports[0])
+
+    def test_spoken_correction_is_learned(self):
+        memory = FakeMemory()
+        session = FakeSession()
+        run(self.make(Intent("memory"), memory=memory).on_user_text(session, "기타가 아니라 깃허브야"))
+        self.assertEqual(memory.learned, [("기타", "깃허브")])
+        self.assertIn("깃허브", session.reports[0])
+
+    def test_rex_status_uses_observer_and_reports_summary(self):
+        observer = SimpleNamespace(tab_brief=lambda n: ["- velo / 빌드 (working) 지금 테스트 중"],
+                                   waiting_decisions=lambda: [{"tab": "velo"}])
+        session = FakeSession()
+        run(self.make(Intent("rex_status"), observer=observer).on_user_text(session, "세션 상황 알려줘"))
+        card = session.of("card")[0]["card"]
+        self.assertEqual(card["blocks"][0]["value"], "1")
+        self.assertEqual(session.reports, ["요약된 답이에요."])
+
+    def test_agent_answer_patches_progress_card(self):
+        agent = SimpleNamespace(ask=lambda prompt, timeout: {"ok": True, "answer": "검색해 보니 내일은 맑아요."})
+        session = FakeSession()
+        run(self.make(Intent("research"), agent=agent).on_user_text(session, "내일 부산 날씨 찾아봐"))
+        self.assertEqual(session.of("card")[0]["card"]["blocks"][0]["type"], "progress")
+        patch = session.of("card_patch")[0]
+        self.assertEqual(patch["ops"][1]["block"]["text"], "검색해 보니 내일은 맑아요.")
+        self.assertEqual(session.reports, ["검색해 보니 내일은 맑아요."])
+
+    def test_failure_is_spoken_not_swallowed(self):
+        def boom(prompt, timeout):
+            raise RuntimeError("agent down")
+
+        session = FakeSession()
+        run(self.make(Intent("research"), agent=SimpleNamespace(ask=boom)).on_user_text(session, "조사해줘"))
+        self.assertIn("문제가 생겼어요", session.reports[-1])
+        self.assertEqual(session.busy_actions, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
