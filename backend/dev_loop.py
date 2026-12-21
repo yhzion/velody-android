@@ -490,8 +490,26 @@ class DevLoop:
                 task.stage = "released"
                 task.error = ""
                 self._save(task)
+                self._cleanup_released(task)
                 return task
         return task
+
+    def _cleanup_released(self, task: DevTask) -> None:
+        if task.worktree:
+            self.runner(
+                ["git", "-C", str(self.checkout), "worktree", "remove", "--force", task.worktree],
+                cwd=str(self.checkout), timeout=120,
+            )
+        if task.branch:
+            self.runner(
+                ["git", "-C", str(self.checkout), "branch", "-D", task.branch],
+                cwd=str(self.checkout), timeout=60,
+            )
+        if task.issue_number:
+            self.runner(
+                ["gh", "issue", "close", str(task.issue_number), "-R", self.repo],
+                cwd=str(self.checkout), timeout=60,
+            )
 
     def reject(self, task: DevTask, reason: str) -> DevTask:
         if task.pr_number:
