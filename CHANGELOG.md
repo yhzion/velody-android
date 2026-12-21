@@ -2,6 +2,12 @@
 
 이 파일의 형식은 [Keep a Changelog](https://keepachangelog.com/)를 따르고, 버전은 [Semantic Versioning](https://semver.org/)을 따릅니다.
 
+## [1.0.1] - 2026-12-22
+
+### Fixed
+
+- 음성 개발 루프가 새 작업 트리를 만들 때 SDK 경로가 든 `local.properties`를 함께 복사합니다. git에 올라가지 않는 이 파일이 없으면 구현 에이전트가 빌드를 시작할 수 없었습니다.
+
 ## [1.0.0] - 2026-12-22
 
 벨로디를 Haru 전이중 음성 비서로 다시 만들었습니다. 0.x의 녹음 업로드·음성 지문·얼굴·입 모양 게이트 구조는 모두 걷어냈습니다.

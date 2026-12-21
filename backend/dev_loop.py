@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 import uuid
@@ -138,6 +139,17 @@ Do not touch files outside this worktree and do not merge or tag anything.
 """
 
 
+def copy_sdk_path(checkout: str, worktree: str) -> None:
+    """Gradle reads the SDK location from ``local.properties``, which is ignored by git: without
+    it in the fresh worktree the implementer cannot build at all."""
+    source = Path(checkout) / "local.properties"
+    if not source.is_file():
+        return
+    target = Path(worktree) / "local.properties"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target)
+
+
 def _default_rex(argv):
     return _subprocess_runner(argv, timeout=30)
 
@@ -255,6 +267,7 @@ class DevLoop:
         if code != 0:
             return self._fail(task, f"작업 트리를 만들지 못했어요: {_detail(code, out, err)}")
 
+        copy_sdk_path(self.checkout, task.worktree)  # local.properties is ignored by git
         try:
             self._write_brief_and_exclude(task, title)
         except OSError as exc:
