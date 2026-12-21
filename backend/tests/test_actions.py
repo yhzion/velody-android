@@ -393,6 +393,13 @@ class ActionsTest(unittest.TestCase):
         run(a.on_user_text(session, "이 노래 좋다"))
         self.assertEqual(session.reports, ["요약된 답이에요."], "pushing to talk is talking to Velody")
 
+    def test_resuming_or_skipping_music_closes_the_conversation_before_the_command(self):
+        for action in ("resume", "next"):
+            session = FakeSession()
+            run(self.make(Intent("music", args={"action": action})).on_user_text(session, "다시 틀어줘"))
+            order = [m["action"] if m["type"] == "music" else m["type"] for m in session.sent]
+            self.assertEqual(order, ["music_requested", action], action)
+
     def test_question_about_what_was_said_is_left_to_the_conversation(self):
         memory = FakeMemory()
         session = FakeSession()

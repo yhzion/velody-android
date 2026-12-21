@@ -444,9 +444,14 @@ class PhoneSession:
             if self.music_playing:
                 self.held = True
                 if report:
-                    log.warning("session %s report not spoken while music plays: %s", self.id, report[:80])
-                if greeting and not self.wake_request and self.deps.synthesize is not None:
-                    self._spawn(self.speak("네, 보스.", reopen=False))
+                    # Speech synthesis failed: show the words rather than open the conversation.
+                    await self.send_json(msg("assistant_text", delta=report + " "))
+                    self.transcript.append(("assistant", report))
+                if farewell or self.close_after_speech:
+                    self.close_after_speech = False  # the goodbye could not be spoken: end the conversation now
+                    self._spawn(self.set_mode("idle", "stop_phrase"))
+                elif greeting and not self.wake_request and self.deps.synthesize is not None:
+                    self._spawn(self.speak("네, 보스."))
                 await self.set_state("listening")
                 return
             request = self.wake_request if greeting else ""
@@ -518,8 +523,9 @@ class PhoneSession:
 
     async def _music_ended(self, delay: float) -> None:
         await asyncio.sleep(delay)
-        self._music_reopen = None  # a later report must not cancel the reopening half way
-        self.music_playing = False
+        async with self._speak_lock:  # a clip still being spoken finishes first
+            self._music_reopen = None  # from here on a later report must not cancel the reopening
+            self.music_playing = False
         log.info("session %s music stopped: conversation resumes", self.id)
         await self.release_haru()
 
@@ -777,7 +783,7 @@ class PhoneSession:
         if self.deps.memory is not None:
             with contextlib.suppress(Exception):
                 text = self.deps.memory.apply_corrections(text)
-        if self.deps.match_wake(text) or "벨로디" in phrases.normalize(text):
+        if self.deps.match_wake(text) or "벨로디" in text:  # not normalized: "멜로디" in a lyric is no call
             self.called_at = self.deps.clock()
         request = text
         if self.mode == "idle":

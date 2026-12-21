@@ -416,6 +416,8 @@ class Actions:
     async def do_music(self, session, intent, text):
         action = (intent.args or {}).get("action") or "play"
         if action in ("stop", "pause", "resume", "next"):
+            if action in ("resume", "next"):
+                await session.music_requested()
             await session.send_json(protocol.msg("music", action="stop" if action == "stop" else action, track=None, tracks=[]))
             if action == "stop":
                 await session.report("음악을 멈췄어요.")

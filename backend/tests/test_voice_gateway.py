@@ -630,11 +630,71 @@ class LoopbackTest(unittest.TestCase):
             holder["state"] = (session.mode, session.haru is None, session.addressed())
 
         FakeHaru.opened = []
-        self.run_gateway_with_holder(script, synthesize, holder, scripted=["헤이 벨로디"],
-                                     match_wake=lambda t: "벨로디" in t)
+        events = self.run_gateway_with_holder(script, synthesize, holder, scripted=["헤이 벨로디"],
+                                              match_wake=lambda t: "벨로디" in t)
         self.assertEqual(holder["state"], ("continuous", True, True))
         self.assertEqual(FakeHaru.opened, [], "no conversation is opened while the song plays")
         self.assertEqual(spoken, ["네, 보스."])
+        states = [e["state"] for e in events if isinstance(e, dict) and e.get("type") == "state"]
+        self.assertEqual(states[-1], "listening", "after the greeting clip Velody listens again")
+
+    def test_a_lyric_with_melody_in_it_does_not_count_as_calling_velody(self):
+        holder = {}
+
+        async def script(ws):
+            await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
+            await asyncio.sleep(0.3)
+            session = next(iter(holder["gw"].sessions.values()))
+            await session.on_user_text("멜로디가 흐르는 밤")
+            holder["lyric"] = session.addressed()
+            await session.on_user_text("벨로디, 오늘 어때?")
+            holder["call"] = session.addressed()
+
+        self.run_gateway_with_holder(script, None, holder, match_wake=phrases.match_wake)
+        self.assertEqual((holder["lyric"], holder["call"]), (False, True))
+
+    def test_a_goodbye_that_cannot_be_spoken_during_music_still_ends_the_conversation(self):
+        async def synthesize(text):
+            raise RuntimeError("tts down")
+
+        async def script(ws):
+            await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
+            await asyncio.sleep(0.2)
+            await ws.send(self.playback(True))
+            await asyncio.sleep(0.1)
+            await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 2, np.float32)]))
+            await asyncio.sleep(1.5)
+
+        events = self.run_session(["그만하자"], script, synthesize=synthesize)
+        reasons = [e.get("reason") for e in events if isinstance(e, dict) and e.get("type") == "mode"]
+        self.assertEqual(reasons[-1], "stop_phrase")
+        texts = "".join(e.get("delta", "") for e in events if isinstance(e, dict) and e.get("type") == "assistant_text")
+        self.assertIn("이따 또 불러 주세요", texts, "the unspoken goodbye is still shown")
+
+    def test_the_conversation_does_not_reopen_over_a_clip_when_the_music_stops(self):
+        async def synthesize(text):
+            return tone(1.2, 0.1)
+
+        holder = {}
+
+        async def script(ws):
+            await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
+            await asyncio.sleep(0.3)
+            session = next(iter(holder["gw"].sessions.values()))
+            await ws.send(self.playback(True))
+            await asyncio.sleep(0.2)
+            speaking = asyncio.create_task(session.report("오늘은 맑고 영하 3도예요."))
+            await asyncio.sleep(0.05)
+            await ws.send(self.playback(False))
+            await asyncio.sleep(voice_gateway.MUSIC_GAP_S + 0.3)
+            self.assertTrue(session.clip_playing)
+            self.assertIsNone(session.haru, "the conversation waits for the clip to end")
+            await speaking
+            await asyncio.sleep(0.2)
+            self.assertIsNotNone(session.haru)
+
+        with mock.patch.object(voice_gateway, "MUSIC_GAP_S", 0.3):
+            self.run_gateway_with_holder(script, synthesize, holder)
 
     def test_bad_token_is_rejected(self):
         async def main():
