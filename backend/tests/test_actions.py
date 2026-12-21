@@ -224,6 +224,15 @@ class ActionsTest(unittest.TestCase):
         self.assertIn("Wham! - Last Christmas", roles.prompts[0])
         self.assertEqual(session.reports[-1], "2곡을 골라 봤어요. 첫 곡은 Snowman이에요. 이대로 틀어 드릴까요?")
 
+    def test_offer_is_shown_once_and_cleared_when_declined(self):
+        session = FakeSession()
+        a = self.make(Intent("music", query="겨울", args={"action": "play", "query": "겨울"}))
+        run(a.on_user_text(session, "겨울 노래 틀어줘"))
+        self.assertEqual([c["card"]["id"] for c in session.of("card")], [], "the phone draws the offer itself")
+        a.router = FakeRouter(Intent("reject"))
+        run(a.on_user_text(session, "다른 거"))
+        self.assertEqual(session.of("music")[-1], {"type": "music", "action": "offer", "track": None, "tracks": []})
+
     def test_reject_without_offer_says_nothing_pending(self):
         session = FakeSession()
         run(self.make(Intent("reject")).on_user_text(session, "아니"))

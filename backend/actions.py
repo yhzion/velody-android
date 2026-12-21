@@ -270,11 +270,6 @@ class Actions:
         session.context["pending"] = {"kind": "music", "tracks": tracks, "query": query}
         self.ready(tracks[0])
         await session.send_json(protocol.msg("music", action="offer", track=None, tracks=tracks))
-        await self.card(session, {
-            "id": "music-offer", "kind": "approval", "title": "이 노래들로 틀어 드릴까요?", "subtitle": query[:40],
-            "blocks": [{"type": "list", "items": [{"title": t["title"][:60], "subtitle": t.get("artist", "")} for t in tracks]},
-                       {"type": "actions", "actions": [{"id": "approve", "label": "좋아, 틀어줘", "style": "primary"},
-                                                         {"id": "reject", "label": "다른 노래", "style": "secondary"}]}]})
         await session.report(f"{len(tracks)}곡을 골라 봤어요. 첫 곡은 {josa(short_title(tracks[0]), '이에요', '예요')}. "
                              "이대로 틀어 드릴까요?")
 
@@ -348,7 +343,7 @@ class Actions:
             await self.dev_decision(session, offer["task_id"], approved)
             return
         if not approved:
-            await self.card(session, {"id": "music-offer", "kind": "text", "title": "다른 노래를 찾을게요", "blocks": [], "ttl_s": 3})
+            await session.send_json(protocol.msg("music", action="offer", track=None, tracks=[]))
             await session.report("알겠어요. 어떤 느낌으로 다시 찾아볼까요?")
             return
         tracks = offer["tracks"]

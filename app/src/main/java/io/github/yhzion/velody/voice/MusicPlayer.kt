@@ -100,6 +100,7 @@ class MusicPlayer(
                 }
 
                 "play" -> {
+                    offer = emptyList()
                     val chosen = track ?: tracks.firstOrNull()
                     if (track == null && tracks.size > 1) queue.addAll(tracks.drop(1))
                     if (chosen != null) {

@@ -60,7 +60,7 @@ fun MusicOfferCard(
             )
             Spacer(Modifier.width(12.dp))
             Text(
-                text = "이 곡을 재생할까요?",
+                text = if (offer.size > 1) "이 노래들로 틀어 드릴까요?" else "이 곡을 틀어 드릴까요?",
                 color = textColor,
                 fontSize = 28.sp,
                 lineHeight = 34.sp,
@@ -71,7 +71,7 @@ fun MusicOfferCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 180.dp)
+                .heightIn(max = 360.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
