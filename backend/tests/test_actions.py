@@ -36,6 +36,7 @@ class FakeSession:
         self.acks = []
         self.held = 0
         self.released = 0
+        self.early_held = False
 
     async def hold_haru(self):
         self.held += 1
@@ -233,6 +234,17 @@ class ActionsTest(unittest.TestCase):
         run(self.make(Intent("chat")).on_user_text(session, "오늘 기분 어때?"))
         self.assertEqual((session.held, session.released), (0, 0), "small talk stays with the conversation")
 
+    def test_an_early_stop_is_kept_for_checked_requests_and_lifted_for_small_talk(self):
+        session = FakeSession()
+        session.early_held = True
+        run(self.make(Intent("weather")).on_user_text(session, "오늘 날씨 어때?"))
+        self.assertEqual((session.early_held, session.held), (False, 1))
+
+        session = FakeSession()
+        session.early_held = True
+        run(self.make(Intent("chat")).on_user_text(session, "날씨 얘기는 됐고, 오늘 기분 어때?"))
+        self.assertEqual((session.early_held, session.held, session.released), (False, 0, 1))
+
     def test_recall_is_answered_from_what_was_actually_said(self):
         roles = FakeRoles()
         roles.json_text = json.dumps({"found": True, "answer": "체감 온도는 영하 7도라고 했어요."}, ensure_ascii=False)
@@ -271,6 +283,7 @@ class ActionsTest(unittest.TestCase):
 
         async def flow():
             await a.on_user_text(session, "신나는 겨울 노래 틀어줘")
+            self.assertEqual((session.held, session.released), (1, 1))
             self.assertIn("music", session.context["offers"])
             self.assertEqual(session.of("music")[0]["action"], "offer")
             self.assertIn("틀어 드릴까요", session.reports[-1])
@@ -278,6 +291,7 @@ class ActionsTest(unittest.TestCase):
 
             a.router = real_router  # the real router must see the offer this lane keeps
             await a.on_user_text(session, "응 좋아, 틀어줘")
+            self.assertEqual((session.held, session.released), (2, 2), "an approval is answered by the music, not by talk")
             await asyncio.sleep(0.1)
 
         run(flow())

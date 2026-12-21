@@ -198,7 +198,7 @@ class FakeHaru:
 
 
 class LoopbackTest(unittest.TestCase):
-    def run_session(self, scripted_texts, script, synthesize=None, on_user_text=None, holder=None):
+    def run_session(self, scripted_texts, script, synthesize=None, on_user_text=None, holder=None, is_check=None):
         async def main():
             FakeHaru.opened = []
             texts = list(scripted_texts)
@@ -215,6 +215,7 @@ class LoopbackTest(unittest.TestCase):
                 synthesize=synthesize,
                 on_user_text=on_user_text,
                 strip_wake=phrases.strip_wake,
+                is_check=is_check,
             )
             if holder is not None:
                 holder["deps"] = deps
@@ -272,6 +273,37 @@ class LoopbackTest(unittest.TestCase):
         self.assertTrue(any(isinstance(e, dict) and e.get("type") == "mode" and e.get("mode") == "continuous"
                             and e.get("reason") == "wake" for e in events))
         self.assertTrue(FakeHaru.opened and FakeHaru.opened[0]["speak_first"])
+
+    def test_the_conversation_is_stopped_while_the_boss_is_still_asking_for_something_checked(self):
+        seen = []
+
+        async def on_user_text(session, text):
+            seen.append((text, session.held, session.haru is None))
+
+        async def script(ws):
+            await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
+            await asyncio.sleep(0.2)
+            await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 5, np.float32)]))
+            await asyncio.sleep(1.0)
+
+        self.run_session(["오늘 날씨", "오늘 날씨 어때?"], script, on_user_text=on_user_text,
+                         is_check=lambda text: "날씨" in text)
+        self.assertEqual(seen, [("오늘 날씨 어때?", True, True)], "Haru is closed before the request is dispatched")
+
+    def test_an_early_stop_is_released_when_nothing_follows(self):
+        holder = {}
+
+        async def script(ws):
+            await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
+            await asyncio.sleep(0.2)
+            await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 4, np.float32)]))
+            await asyncio.sleep(6.5)
+            session = next(iter(holder["gw"].sessions.values()))
+            holder["held"] = (session.held, session.early_held, session.haru is not None)
+
+        self.run_gateway_with_holder(script, None, holder, is_check=lambda text: "날씨" in text,
+                                     scripted=["오늘 날씨", ""])
+        self.assertEqual(holder["held"], (False, False, True), "the conversation resumes")
 
     def test_request_spoken_with_the_wake_call_is_routed(self):
         heard = []
@@ -349,10 +381,15 @@ class LoopbackTest(unittest.TestCase):
         texts = "".join(e.get("delta", "") for e in events if isinstance(e, dict) and e.get("type") == "assistant_text")
         self.assertIn("세션은 세 개예요.", texts)
 
-    def run_gateway_with_holder(self, script, synthesize, holder):
+    def run_gateway_with_holder(self, script, synthesize, holder, is_check=None, scripted=None):
         async def main():
-            deps = Deps(haru_factory=FakeHaru, reference_wav=lambda: b"", transcribe=lambda wav: asyncio.sleep(0, ""),
-                        match_wake=lambda t: False, match_stop=lambda t: False, synthesize=synthesize)
+            texts = list(scripted or [])
+
+            async def transcribe(wav):
+                return texts.pop(0) if texts else ""
+
+            deps = Deps(haru_factory=FakeHaru, reference_wav=lambda: b"", transcribe=transcribe,
+                        match_wake=lambda t: False, match_stop=lambda t: False, synthesize=synthesize, is_check=is_check)
             gw = Gateway(deps, "secret")
             holder["gw"] = gw
             server = await websockets.serve(gw.handler, "127.0.0.1", 0, process_request=gw.process_request)

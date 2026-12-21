@@ -409,6 +409,11 @@ class LlmStageTest(unittest.TestCase):
         fresh = router.classify("오늘 날씨 어때?", transport=lambda *a: (_ for _ in ()).throw(AssertionError("llm called")))
         self.assertEqual((fresh.kind, fresh.source), ("weather", "rules"))
 
+    def test_rule_kind_runs_the_rules_only(self):
+        self.assertEqual(router.rule_kind("오늘 날씨 어때?"), "weather")
+        self.assertEqual(router.rule_kind("오늘 기분 어때?"), "chat")
+        self.assertIsNone(router.rule_kind("음 그거 있잖아 아까 말한 거 어떻게 됐어"))
+
     def test_pull_request_words_count_only_while_a_pull_request_waits(self):
         dev = {"pending_offer": {"kind": "dev", "kinds": ["dev", "music"]}}
         for text, kind in (("승인해", "approve"), ("머지해 줘", "approve"), ("반려해", "reject")):

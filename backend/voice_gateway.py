@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 import numpy as np
+import websockets
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 
@@ -45,12 +46,13 @@ log = logging.getLogger("velody.gateway")
 HOME = Path.home()
 STATE_DIR = HOME / ".local/share/velody"
 REF_VOICE = STATE_DIR / "voice/ref.wav"
-TOKEN_FILE = HOME / ".config/velody/gateway.token"
+TOKEN_FILE = Path(os.environ.get("VELODY_GATEWAY_TOKEN_FILE") or HOME / ".config/velody/gateway.token")
 HARU_URL = os.environ.get("VELODY_HARU_WS", "ws://127.0.0.1:8110/v1/realtime?duplex=1")
 FRAME_SECONDS = FRAME_SAMPLES / SAMPLE_RATE
 ROLLOVER_FRAMES = int(os.environ.get("VELODY_ROLLOVER_FRAMES", "24000"))
 TAP_NO_SPEECH_SECONDS = 10.0
 ASSISTANT_TURN_GAP = 1.2
+EARLY_HOLD_S = 5.0  # an early stop that no request follows is lifted after this
 VOICE_RMS = 0.012
 DISTILL_EVERY = 6
 
@@ -338,6 +340,7 @@ class Deps:
     on_control: Callable[["PhoneSession", dict], Awaitable[None]] | None = None
     synthesize: Callable[[str], Awaitable[np.ndarray]] | None = None
     strip_wake: Callable[[str], str | None] = lambda text: None
+    is_check: Callable[[str], bool] | None = None
     memory: Any = None
     clock: Callable[[], float] = time.monotonic
 
@@ -374,6 +377,10 @@ class PhoneSession:
         self._speak_lock = asyncio.Lock()
         self.held = False
         self.wake_request = ""
+        self.early_held = False
+        self._speech: list[np.ndarray] = []
+        self._speech_frames = 0
+        self._early_task: asyncio.Task | None = None
         self._tasks: list[asyncio.Task] = []
 
     # ------------------------------------------------------------- sending
@@ -577,6 +584,49 @@ class PhoneSession:
                     if self.frames.full():
                         self.frames.get_nowait()
                     self.frames.put_nowait(item)
+            self.track_speech(frame)
+
+    def track_speech(self, frame: np.ndarray) -> None:
+        """While the boss is still speaking, keep the utterance and look ahead for requests
+        that must be checked (see ``early_check``)."""
+        if not self.vad.active:
+            self._speech = []
+            self._speech_frames = 0
+            return
+        self._speech.append(frame)
+        self._speech_frames += 1
+        if self.deps.is_check is None or self.mode == "idle" or self.early_held or len(self._speech) < 6:
+            return
+        if self._speech_frames % 3 or (self._early_task is not None and not self._early_task.done()):
+            return
+        self._early_task = asyncio.create_task(self.early_check(np.concatenate(self._speech[-45:])))
+
+    async def early_check(self, audio: np.ndarray) -> None:
+        """Transcribe what has been said so far; a check request stops the conversation at once.
+
+        The conversation answers well before the utterance is over, so waiting for the final
+        transcript lets it guess at facts that are still being looked up."""
+        try:
+            text = (await self.deps.transcribe(wav_bytes(audio))).strip()
+        except Exception as exc:
+            log.debug("early check failed: %s", exc)
+            return
+        if not text or self.early_held or not self.vad.active or self.deps.is_check is None:
+            return
+        if not self.deps.is_check(text):
+            return
+        log.info("session %s early hold on %r", self.id, text[:60])
+        self.early_held = True
+        await self.hold_haru()
+        task = asyncio.create_task(self.early_watchdog())
+        self._tasks.append(task)
+        task.add_done_callback(lambda t: t in self._tasks and self._tasks.remove(t))
+
+    async def early_watchdog(self) -> None:
+        await asyncio.sleep(EARLY_HOLD_S)
+        if self.early_held:
+            self.early_held = False
+            await self.release_haru()
 
     def enqueue_segment(self, seg: np.ndarray) -> None:
         if self.segments.full():
@@ -651,6 +701,7 @@ class PhoneSession:
     async def hearing(self) -> None:
         while True:
             seg = await self.segments.get()
+            heard_at = self.deps.clock()
             try:
                 text = (await self.deps.transcribe(wav_bytes(seg))).strip()
             except Exception as exc:
@@ -659,6 +710,7 @@ class PhoneSession:
             if not text:
                 continue
             seconds = len(seg) / SAMPLE_RATE
+            log.info("session %s heard %.1fs in %.2fs: %r", self.id, seconds, self.deps.clock() - heard_at, text[:80])
             overlapped = self.deps.clock() - self.assistant_last_voice < seconds + 1.0
             if overlapped and is_echo(text, self.assistant_recent + " " + self.assistant_text):
                 log.info("session %s dropped echo: %s", self.id, text)
@@ -735,7 +787,14 @@ class PhoneSession:
         self._tasks = [asyncio.create_task(self.pump()), asyncio.create_task(self.ticker()),
                        asyncio.create_task(self.hearing())]
         try:
-            async for message in self.ws:
+            while True:
+                try:
+                    message = await self.ws.recv()
+                except websockets.exceptions.ConnectionClosed as exc:
+                    # Which side closed first, with which code: the first thing to look at when a
+                    # phone "drops" (a close sent by us means the conversation crashed it).
+                    log.info("session %s phone link closed: received=%s sent=%s", self.id, exc.rcvd, exc.sent)
+                    break
                 if isinstance(message, bytes):
                     await self.on_audio(message)
                 else:
@@ -889,8 +948,11 @@ def make_deps() -> Deps:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    if os.environ.get("VELODY_DEBUG_LOG") == "1":
+        logging.getLogger().setLevel(logging.DEBUG)  # protocol-level traces of the phone and Haru sockets
     gateway = Gateway(make_deps(), load_token())
-    asyncio.run(gateway.serve())
+    port = int(os.environ.get("VELODY_GATEWAY_PORT", GATEWAY_PORT))
+    asyncio.run(gateway.serve(port=port))
 
 
 if __name__ == "__main__":

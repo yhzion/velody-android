@@ -75,7 +75,7 @@ class LoopbackActivity : ComponentActivity() {
             val size = java.nio.ByteBuffer.wrap(data, pos + 4, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
             if (id == "fmt ") {
                 val rate = java.nio.ByteBuffer.wrap(data, pos + 12, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
-                val channels = java.nio.ByteBuffer.wrap(data, pos + 22, 2).order(java.nio.ByteOrder.LITTLE_ENDIAN).short.toInt()
+                val channels = java.nio.ByteBuffer.wrap(data, pos + 10, 2).order(java.nio.ByteOrder.LITTLE_ENDIAN).short.toInt()
                 require(rate == 24_000 && channels == 1) { "need 24 kHz mono WAV, got $rate Hz / $channels ch" }
             } else if (id == "data") {
                 val buffer = java.nio.ByteBuffer.wrap(data, pos + 8, size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
@@ -89,22 +89,27 @@ class LoopbackActivity : ComponentActivity() {
     }
 }
 
-/** Plays a recording into the capture path in real time: [leadMs] of silence, the recording, then silence. */
+/**
+ * Plays a recording into the capture path in real time: [leadMs] of silence, the recording, then silence.
+ * The block is chosen from the clock, so it stays right even when the capture thread is restarted
+ * (the audio session restarts when the phone switches between wake listening and a conversation).
+ */
 class WavMicSource(private val samples: ShortArray, leadMs: Long) : () -> ShortArray? {
     private val block = 2400 // 100 ms at 24 kHz
-    private var nextAt = SystemClock.elapsedRealtime() + leadMs
+    private val start = SystemClock.elapsedRealtime() + leadMs
     private val silence = ShortArray(block)
-    private var index = 0
 
     override fun invoke(): ShortArray {
-        val wait = nextAt - SystemClock.elapsedRealtime()
+        val index = ((SystemClock.elapsedRealtime() - start) / 100).toInt() // negative during the lead
+        val until = start + (index + 1) * 100 // this block's 100 ms slot ends here
+        val wait = until - SystemClock.elapsedRealtime()
         if (wait > 0) SystemClock.sleep(wait)
-        nextAt += 100
-        val start = index++ * block
-        if (start >= samples.size) return silence
+        if (index < 0) return silence
+        val offset = index * block
+        if (offset >= samples.size) return silence
         val out = ShortArray(block)
-        val take = minOf(block, samples.size - start)
-        System.arraycopy(samples, start, out, 0, take)
+        val take = minOf(block, samples.size - offset)
+        System.arraycopy(samples, offset, out, 0, take)
         return out
     }
 }

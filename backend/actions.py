@@ -186,14 +186,22 @@ class Actions:
         ctx = {"turns": session.transcript[-6:], "pending_offer": offer}
         intent = await asyncio.to_thread(self.router.classify, text, ctx)
         log.info("intent %s (%s %.2f) for %r", intent.kind, intent.source, intent.confidence, text[:80])
+        if session.early_held:
+            # The look-ahead stopped the conversation; keep it stopped only for checked requests.
+            session.early_held = False
+            if intent.kind not in ACK_TEXT:
+                await session.release_haru()
         handler = getattr(self, f"do_{intent.kind}", None)
         if handler is None:
             return
         ack = None
+        # The conversation must not guess at facts being checked, nor comment on an approval: the
+        # action speaks for itself (a result, or music starting).
+        stop_haru = intent.kind in ACK_TEXT or intent.kind in ("approve", "reject")
         try:
-            if intent.kind in ACK_TEXT:
-                # The conversation must not guess at facts being checked: stop it and answer ourselves.
+            if stop_haru:
                 await session.hold_haru()
+            if intent.kind in ACK_TEXT:
                 ack = asyncio.create_task(self.acknowledge(session, intent.kind))
             await self.busy(session, handler(session, intent, text))
         except Exception as exc:
@@ -202,6 +210,7 @@ class Actions:
         finally:
             if ack is not None:
                 ack.cancel()
+            if stop_haru:
                 await session.release_haru()
 
     async def acknowledge(self, session, kind: str) -> None:
@@ -604,5 +613,6 @@ def install(deps) -> Actions:
     actions = Actions(deps, router=router, roles=roles, music=music, weather=weather, scenes=scenes,
                       observer=observer, devloop=devloop, agent=agent_tmux)
     deps.on_user_text = actions.on_user_text
+    deps.is_check = lambda text: router.rule_kind(text) in ACK_TEXT
     deps.on_control = actions.on_control
     return actions

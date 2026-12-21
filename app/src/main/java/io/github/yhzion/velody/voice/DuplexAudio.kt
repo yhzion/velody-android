@@ -485,7 +485,8 @@ class DuplexAudio(private val context: Context) {
             return
         }
         try {
-            while (sessionActive && captureMode != CaptureMode.OFF) {
+            // A restarted session owns the new thread; an old one that was still blocked exits here.
+            while (sessionActive && captureMode != CaptureMode.OFF && Thread.currentThread() === captureThread) {
                 val mode = captureMode
                 if (mode != lastMode) {
                     chunker = AudioMath.Chunker()
@@ -528,7 +529,7 @@ class DuplexAudio(private val context: Context) {
     private fun playbackLoop() {
         val out = ShortArray(AudioMath.SAMPLE_RATE * 2 / 50) // 40 ms writes
         try {
-            while (sessionActive) {
+            while (sessionActive && Thread.currentThread() === playbackThread) {
                 val n = jitter.poll(out, waitMs = 10L)
                 if (!sessionActive) break
                 if (n <= 0) {

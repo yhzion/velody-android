@@ -760,6 +760,12 @@ def _is_past_question(n: str) -> bool:
     return match is not None and (ord(match.group(1)) - 0xAC00) % 28 == 20
 
 
+def rule_kind(text: str) -> str | None:
+    """Kind decided by the fast rules alone (no pending offer, no model call)."""
+    intent = _match_rules(text, False, frozenset())
+    return intent.kind if intent is not None else None
+
+
 def is_recall(text: str) -> bool:
     """True for utterances that ask again about something already said or reported."""
     n = phrases.normalize(text)

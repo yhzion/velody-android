@@ -1,5 +1,7 @@
 package io.github.yhzion.velody.voice
 
+import android.util.Log
+
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -150,6 +152,7 @@ class VoiceSocket(
                     webSocket.close(1000, null)
                     return
                 }
+                Log.i(TAG, "socket open attempt=$attempt")
                 onConnection(Connection.ONLINE)
                 onOpen()
             }
@@ -165,6 +168,7 @@ class VoiceSocket(
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                Log.i(TAG, "socket closing from server: $code $reason")
                 webSocket.close(1000, null)
             }
 
@@ -173,6 +177,7 @@ class VoiceSocket(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                Log.i(TAG, "socket failed: ${t.javaClass.simpleName}: ${t.message} http=${response?.code}")
                 handleLost(gen, t.message ?: t.javaClass.simpleName)
             }
         })
@@ -198,6 +203,8 @@ class VoiceSocket(
     }
 
     companion object {
+        private const val TAG = "VoiceSocket"
+
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .pingInterval(20, TimeUnit.SECONDS)
             .connectTimeout(5, TimeUnit.SECONDS)
