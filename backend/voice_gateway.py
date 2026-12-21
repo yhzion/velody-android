@@ -203,12 +203,13 @@ MANAGER_PERSONA = (
 CHECK_RULE = (
     " 보스가 날씨, 음악, Rex 세션 상황, 조사, 개발 작업처럼 확인이나 실행이 필요한 것을 말하면 답을 지어내지 말고 "
     "'네, 확인해 볼게요'처럼 한마디만 하고 기다린다. 결과는 벨로디가 확인한 뒤 곧바로 따로 말한다. "
-    "대화 기록에 있는 예전 결과를 지금 결과처럼 다시 말하지 않는다. 보스의 말을 따라 하지 않는다."
+    "보스가 묻지 않은 결과를 먼저 다시 말하지 않는다. 보스의 말을 따라 하지 않는다. "
+    "보스가 방금 보고받은 내용을 다시 물으면 대화 기록에 있는 그대로 짧게 답한다."
 )
 
 
 def build_card(*, boss_context: str = "", transcript: str = "", report: str | None = None,
-               situation_extra: str = "", greeting: bool = False, farewell: bool = False) -> str:
+               situation_extra: str = "", greeting: bool = False, farewell: bool = False, past: bool = False) -> str:
     """Haru character card for Velody within Haru's 4000-character limit."""
     from haru_realtime import SYSTEM_PROMPT_MAX_CHARS, render_card
 
@@ -240,9 +241,14 @@ def build_card(*, boss_context: str = "", transcript: str = "", report: str | No
         piece = boss_context[: min(len(boss_context), budget // 2)]
         extra.append(f"보스에 대해 아는 것: {piece}")
         budget -= len(piece) + 20
+    if past:
+        # Earlier sessions: keep what the boss asked, drop Velody's old reports. Numbers go
+        # stale and the speech model tends to repeat whatever sits in front of it.
+        transcript = "\n".join(line for line in transcript.splitlines() if line.startswith("보스:"))
     if transcript and budget > 120:
         piece = transcript[-budget:]
-        extra.append(f"지금까지의 대화:\n{piece}")
+        label = "보스가 오늘까지 부탁하신 것(이미 처리했습니다. 다시 말하지 않습니다)" if past else "지금까지의 대화"
+        extra.append(f"{label}:\n{piece}")
     if extra:
         card["situation"] = card["situation"] + "\n" + "\n".join(extra)
     text = render_card(card)
@@ -293,6 +299,8 @@ class PhoneSession:
         self.state = "idle"
         self.context: dict[str, Any] = {}
         self._send_lock = asyncio.Lock()
+        self._speak_lock = asyncio.Lock()
+        self.held = False
         self._tasks: list[asyncio.Task] = []
 
     # ------------------------------------------------------------- sending
@@ -347,7 +355,7 @@ class PhoneSession:
         async with self.haru_lock:
             await self._close_haru_locked()
             card = build_card(boss_context=self.boss_context(), transcript="" if farewell else self.transcript_text(),
-                              report=report, greeting=greeting, farewell=farewell)
+                              past=not (self.user_turns or self.transcript), report=report, greeting=greeting, farewell=farewell)
             session = self.deps.haru_factory()
             if report:
                 session.temperature = 0.6
@@ -360,11 +368,29 @@ class PhoneSession:
                 return
             self.haru = session
             self.drain_frames()
+        self.held = False
         await self.set_state("listening")
 
     async def close_haru(self) -> None:
         async with self.haru_lock:
             await self._close_haru_locked()
+
+    async def hold_haru(self) -> None:
+        """Stop the conversation while an action checks facts, so it cannot guess them.
+
+        The action lane answers with spoken clips (``ack`` then ``report``) and the
+        conversation resumes with the result in its transcript."""
+        await self.close_haru()
+        self.held = True
+
+    async def release_haru(self) -> None:
+        """Resume the conversation when an action ends without having spoken."""
+        if self.held and self.mode != "idle":
+            await self.open_haru()
+
+    async def ack(self, text: str) -> None:
+        """Short spoken acknowledgement while the action is still running."""
+        await self.speak(text, reopen=False)
 
     async def _close_haru_locked(self) -> None:
         if self.haru is not None:
@@ -404,10 +430,16 @@ class PhoneSession:
                 return
             await asyncio.sleep(0.05)
 
-    async def speak(self, text: str, then_idle: bool = False) -> None:
+    async def speak(self, text: str, then_idle: bool = False, reopen: bool = True) -> None:
         if self.deps.synthesize is None:
             await self.open_haru(report=text)
             return
+        async with self._speak_lock:
+            await self._speak_locked(text, then_idle)
+        if reopen and self.mode != "idle":
+            await self.open_haru()
+
+    async def _speak_locked(self, text: str, then_idle: bool) -> None:
         try:
             audio = await self.deps.synthesize(text)
         except Exception as exc:
@@ -447,9 +479,7 @@ class PhoneSession:
             if remaining > 0:
                 await asyncio.sleep(remaining)
             await self.set_mode("idle", "stop_phrase")
-            return
-        if self.mode != "idle":
-            await self.open_haru()
+        # Reopening (when wanted) happens in ``speak`` after the speech lock is released.
 
     # -------------------------------------------------------------- audio
 

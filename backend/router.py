@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import re
@@ -12,6 +13,7 @@ import roles
 
 KINDS = (
     "chat",
+    "recall",
     "rex_status",
     "rex_command",
     "music",
@@ -746,21 +748,44 @@ def _rule_chat(text: str, n: str) -> Intent | None:
     return None
 
 
+# Asking again about something already said or reported ("아까 날씨 뭐라고 했어?", "방금 말한
+# 노래 다시 말해 줘") is not a new request: the action rules must not run again for it.
+_RECALL_RE = re.compile(r"(?:뭐라고|몇도|몇명|누가|언제|어디서)(?:라고|이라고)?했|방금(?:말한|보고한)|아까(?:말한|보고한)|다시말해")
+_PAST_TAG_RE = re.compile(r"([가-힣])(?:지요|지|죠|잖아)$")
+
+
+def _is_past_question(n: str) -> bool:
+    """'불렀지', '틀어줬잖아', '했죠': a past-tense verb (final ㅆ) followed by a question tag."""
+    match = _PAST_TAG_RE.search(n)
+    return match is not None and (ord(match.group(1)) - 0xAC00) % 28 == 20
+
+
+def is_recall(text: str) -> bool:
+    """True for utterances that ask again about something already said or reported."""
+    n = phrases.normalize(text)
+    return bool(_RECALL_RE.search(n)) or _is_past_question(n)
+
+
 def _match_rules(text: str, has_offer: bool, kinds: set[str] = frozenset()) -> Intent | None:
     n = phrases.normalize(text)
-    checks = (
+    checks = [
         lambda: _rule_pr_decision(text, n, kinds),
         lambda: _rule_offer(text, n, has_offer),
-        lambda: _rule_rex_command(text, n),
-        lambda: _rule_dev(text, n),
-        lambda: _rule_rex_status(text, n),
-        lambda: _rule_memory(text, n),
-        lambda: _rule_music(text, n),
-        lambda: _rule_scene(text, n),
-        lambda: _rule_weather(text, n),
-        lambda: _rule_research(text, n),
-        lambda: _rule_chat(text, n),
-    )
+    ]
+    if is_recall(text):
+        checks.append(lambda: _rule_chat(text, n))
+    else:
+        checks += [
+            lambda: _rule_rex_command(text, n),
+            lambda: _rule_dev(text, n),
+            lambda: _rule_rex_status(text, n),
+            lambda: _rule_memory(text, n),
+            lambda: _rule_music(text, n),
+            lambda: _rule_scene(text, n),
+            lambda: _rule_weather(text, n),
+            lambda: _rule_research(text, n),
+            lambda: _rule_chat(text, n),
+        ]
     for check in checks:
         intent = check()
         if intent is not None:
@@ -773,15 +798,16 @@ def _match_rules(text: str, has_offer: bool, kinds: set[str] = frozenset()) -> I
 
 _CLASSIFY_SYSTEM = (
     "너는 한국어 음성 비서 'Velody'의 발화 의도 분류기다.\n"
-    "다음 kind 중 정확히 하나를 고른다: chat, rex_status, rex_command, music, weather, scene, dev, memory, research, approve, reject.\n"
-    "- chat: 잡담, 인사, 감정 표현 (Haru가 직접 답한다)\n"
+    "다음 kind 중 정확히 하나를 고른다: chat, recall, rex_status, rex_command, music, weather, scene, dev, memory, research, approve, reject.\n"
+    "- chat: 잡담, 인사, 감정 표현, 농담 (Haru가 직접 답한다)\n"
+    "- recall: 방금 대화하거나 보고한 내용을 다시 묻는 후속 질문(예: '아까 말한 체감 온도는 몇 도야?', '그 노래 누가 불러?')\n"
     "- rex_status: 세션/탭 목록, 브리핑, 결정·승인 대기 조회\n"
     "- rex_command: 세션이나 탭에 지시 전달(args.action=send, target, instruction), 새 탭/세션 생성(args.action=create_tab|create_session)\n"
     "- music: 노래 재생/검색/정지/다음 곡(args.action=play|search|stop|next, query, mood)\n"
-    "- weather: 날씨·기온 질문(args.when)\n"
     "- scene: 화면 분위기·테마 변경(args.theme)\n"
     "- dev: Velody나 다른 저장소의 기능 추가, 버그 수정, 빌드, 릴리즈\n"
-    "- memory: 인식 오류 정정, 사실 기억 요청\n"
+    "- weather: 지금 날씨를 새로 확인해야 하는 질문(args.when). 방금 보고한 수치를 되묻는 말은 weather가 아니라 recall이다\n"
+    "- memory: 보스가 '기억해', '잊지마'로 사실 저장을 부탁하거나 'X가 아니라 Y야'로 잘못 알아들은 말을 바로잡을 때만. 방금 한 말을 되묻는 질문은 memory가 아니라 recall이다\n"
     "- research: 웹 검색이나 분석이 필요한 질문\n"
     "- approve / reject: 대기 중인 제안에 대한 승인/거절. pending_offer가 있을 때만 고른다.\n"
     'JSON 객체 하나만 출력한다: {"kind":"...","query":"...","args":{},"confidence":0.0}'
@@ -865,6 +891,8 @@ def classify(text: str, context=None, transport=None) -> Intent:
     intent = _parse_llm_intent(text, result.text)
     if intent is None:
         return _fallback_chat(text)
+    if is_recall(text) and intent.kind == "chat":
+        intent = dataclasses.replace(intent, kind="recall")
     if intent.kind in ("approve", "reject"):
         intent.args.pop("target", None)  # only the explicit rules may address a pull request
     return intent

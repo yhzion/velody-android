@@ -33,6 +33,18 @@ class FakeSession:
         self.busy_actions = 0
         self.sent = []
         self.reports = []
+        self.acks = []
+        self.held = 0
+        self.released = 0
+
+    async def hold_haru(self):
+        self.held += 1
+
+    async def ack(self, text):
+        self.acks.append(text)
+
+    async def release_haru(self):
+        self.released += 1
 
     async def send_json(self, payload):
         self.sent.append(json.loads(payload))
@@ -55,17 +67,23 @@ class FakeRouter:
 class FakeRoles:
     def __init__(self, songs=None):
         self.songs = songs
+        self.json_text = None
         self.prompts = []
 
     def call_role(self, role, messages, max_tokens=600, json_mode=False):
         self.prompts.append(messages[-1]["content"])
+        if json_mode and self.json_text is not None:
+            return SimpleNamespace(text=self.json_text)
         if json_mode and self.songs is not None:
             return SimpleNamespace(text=json.dumps({"songs": self.songs}, ensure_ascii=False))
         return SimpleNamespace(text="요약된 답이에요.")
 
 
 class FakeWeather:
+    delay = 0.0
+
     def current(self, lat, lon):
+        time.sleep(self.delay)
         return weather_mod.Weather(temp_c=-0.5, feels_c=-4.2, humidity=60, precip_mm=0, wind_ms=3, code=61,
                                    condition="rain", is_day=True,
                                    hourly=[weather_mod.HourPoint("09시", 0.0, 70.0)], label_ko="비")
@@ -111,6 +129,7 @@ class FakeMusic:
 class FakeMemory:
     def __init__(self):
         self.learned = []
+        self.recorded = []
 
     def detect_correction(self, text):
         return ("기타", "깃허브") if "아니라" in text else None
@@ -119,7 +138,7 @@ class FakeMemory:
         self.learned.append((wrong, right))
 
     def record(self, *a, **k):
-        pass
+        self.recorded.append((a, k))
 
     def agent_context(self, n):
         return ""
@@ -195,6 +214,43 @@ class ActionsTest(unittest.TestCase):
         self.assertEqual(session.reports[0],
                          "대전광역시 유성구는 비고, 0도예요. 체감은 영하 4도고요. 오늘 강수 확률은 최대 70퍼센트예요.")
 
+    def test_checked_requests_stop_the_conversation_and_are_answered_by_spoken_clips(self):
+        FakeWeather.delay = 0.0
+        session = FakeSession({"lat": 36.3, "lon": 127.4})
+        run(self.make(Intent("weather")).on_user_text(session, "오늘 날씨 어때?"))
+        self.assertEqual((session.held, session.released), (1, 1))
+        self.assertEqual(session.acks, [], "a fast answer needs no acknowledgement")
+
+        FakeWeather.delay = 0.15
+        actions.ACK_DELAY_S = 0.05
+        session = FakeSession({"lat": 36.3, "lon": 127.4})
+        run(self.make(Intent("weather")).on_user_text(session, "오늘 날씨 어때?"))
+        self.assertEqual(session.acks, ["네, 확인해 볼게요."])
+        self.assertEqual(session.reports[0].startswith("대전광역시 유성구는"), True)
+
+        FakeWeather.delay = 0.0
+        session = FakeSession({"lat": 36.3, "lon": 127.4})
+        run(self.make(Intent("chat")).on_user_text(session, "오늘 기분 어때?"))
+        self.assertEqual((session.held, session.released), (0, 0), "small talk stays with the conversation")
+
+    def test_recall_is_answered_from_what_was_actually_said(self):
+        roles = FakeRoles()
+        roles.json_text = json.dumps({"found": True, "answer": "체감 온도는 영하 7도라고 했어요."}, ensure_ascii=False)
+        session = FakeSession()
+        session.transcript = [("user", "오늘 날씨 어때?"), ("assistant", "대전광역시 동구는 맑음이고, 영하 3도예요. 체감은 영하 7도고요.")]
+        a = self.make(Intent("recall"))
+        a.roles = roles
+        run(a.on_user_text(session, "체감 온도는 몇 도라고 했지?"))
+        self.assertIn("벨로디: 대전광역시 동구는 맑음이고, 영하 3도예요. 체감은 영하 7도고요.", roles.prompts[0])
+        self.assertIn("보스의 후속 질문: 체감 온도는 몇 도라고 했지?", roles.prompts[0])
+        self.assertEqual(session.reports, ["체감 온도는 영하 7도라고 했어요."])
+        self.assertEqual((session.held, session.released), (1, 1))
+
+        roles.json_text = json.dumps({"found": False, "answer": ""})
+        session = FakeSession()
+        run(a.on_user_text(session, "내일 날씨는 뭐라고 했지?"))
+        self.assertEqual(session.reports, ["그건 제가 방금 말하지 않았어요. 새로 확인해 볼까요?"])
+
     def test_weather_without_location_asks_instead_of_guessing(self):
         session = FakeSession(None)
         run(self.make(Intent("weather")).on_user_text(session, "날씨"))
@@ -233,6 +289,18 @@ class ActionsTest(unittest.TestCase):
         queued = [m["track"]["id"] for m in session.of("music") if m["action"] == "queue"]
         self.assertEqual(queued, ["vid1aaaa", "vid2aaaa"])
         self.assertTrue(session.of("scene"))
+
+    def test_question_about_what_was_said_is_left_to_the_conversation(self):
+        memory = FakeMemory()
+        session = FakeSession()
+        question = Intent("memory", "체감 온도는 몇 도라고 했지?", {"action": "remember", "fact": "체감 온도는 몇 도라고 했지?"}, 0.7, "llm")
+        run(self.make(question, memory=memory).on_user_text(session, question.query))
+        self.assertEqual(session.reports, [])
+        self.assertEqual(memory.recorded, [])
+        statement = Intent("memory", "내가 아침에 커피 마시는 거 좋아한다는 거 기억해", {"action": "remember"}, 0.8, "llm")
+        run(self.make(statement, memory=memory).on_user_text(session, statement.query))
+        self.assertEqual(session.reports, ["기억해 둘게요."])
+        self.assertEqual(len(memory.recorded), 1)
 
     def test_curated_songs_keep_canonical_names_and_skip_unmatched_uploads(self):
         roles = FakeRoles(songs=[{"title": "Snowman", "artist": "Sia"}, {"title": "겨울잠", "artist": "아이유"},

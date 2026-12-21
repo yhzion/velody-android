@@ -379,6 +379,36 @@ class LlmStageTest(unittest.TestCase):
                 self.assertEqual(intent.source, "rules")
                 self.assertGreaterEqual(intent.confidence, 0.9)
 
+    def test_past_tense_question_tags_cover_every_past_allomorph(self):
+        yes = ["아까틀어달라고한노래누가불렀지", "날씨좋았지", "틀어줬잖아", "내가말했지", "그거확인했죠", "누가왔지요"]
+        no = ["오늘날씨어때", "노래틀어줘", "기억해", "마셨다는거기억해줘", "좋지않아", "틀어줘지"]
+        for text in yes:
+            self.assertTrue(router._is_past_question(text), text)
+        for text in no:
+            self.assertFalse(router._is_past_question(text), text)
+
+    def test_classifier_may_name_a_follow_up_question_as_recall(self):
+        def transport(url, payload, headers, timeout):
+            return ok('{"kind": "recall", "query": "그 노래 누가 불러?", "args": {}, "confidence": 0.9}')
+
+        intent = router.classify("그 노래 누가 불러?", transport=transport)
+        self.assertEqual((intent.kind, intent.query), ("recall", "그 노래 누가 불러?"))
+
+    def test_asking_again_about_what_was_said_is_not_a_new_request(self):
+        def transport(url, payload, headers, timeout):
+            calls.append(payload)
+            return ok('{"kind": "chat"}')
+
+        calls = []
+        for text in ("아까 날씨 뭐라고 했어?", "방금 말한 체감 온도 다시 말해 줘", "아까 틀어 달라고 한 노래 누가 불렀지?"):
+            intent = router.classify(text, transport=transport)
+            self.assertEqual(intent.kind, "recall", text)
+            self.assertEqual(intent.source, "llm", text)
+        self.assertEqual(len(calls), 3)
+        self.assertIn("recall", "\n".join(m["content"] for m in calls[0]["messages"]))
+        fresh = router.classify("오늘 날씨 어때?", transport=lambda *a: (_ for _ in ()).throw(AssertionError("llm called")))
+        self.assertEqual((fresh.kind, fresh.source), ("weather", "rules"))
+
     def test_pull_request_words_count_only_while_a_pull_request_waits(self):
         dev = {"pending_offer": {"kind": "dev", "kinds": ["dev", "music"]}}
         for text, kind in (("승인해", "approve"), ("머지해 줘", "approve"), ("반려해", "reject")):

@@ -81,6 +81,15 @@ class CardTest(unittest.TestCase):
         self.assertIn("세션은 세 개다", card)
         self.assertIn("[당신의 이름]\n벨로디", card)
 
+    def test_earlier_sessions_keep_only_what_the_boss_asked(self) -> None:
+        history = "보스: 겨울 노래 틀어줘\n벨로디: 6곡을 골라 봤어요.\n보스: 날씨 어때?\n벨로디: 대전은 맑고 영하 2도예요."
+        fresh = build_card(transcript=history, greeting=True, past=True)
+        ongoing = build_card(transcript=history)
+        self.assertIn("보스: 겨울 노래 틀어줘", fresh)
+        self.assertNotIn("영하 2도", fresh)
+        self.assertIn("영하 2도", ongoing)
+        self.assertIn("지금까지의 대화", ongoing)
+
     def test_echo_detection(self) -> None:
         self.assertTrue(is_echo("세션은 세 개예요", "보스, 세션은 세 개예요. 모두 작업 중이에요."))
         self.assertFalse(is_echo("날씨 어때", "보스, 세션은 세 개예요."))
@@ -307,6 +316,34 @@ class LoopbackTest(unittest.TestCase):
         self.assertTrue(reply["ok"])
         self.assertEqual(heard, [("tap", "오늘 날씨 어때?")])
         self.assertIn({"type": "user_text", "text": "오늘 날씨 어때?", "final": True}, events)
+
+    def test_held_conversation_is_answered_by_spoken_clips_then_resumed(self):
+        spoken = []
+
+        async def synthesize(text):
+            spoken.append(text)
+            return tone(1.0, 0.1)
+
+        holder = {}
+
+        async def script(ws):
+            await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
+            await asyncio.sleep(0.3)
+            session = next(iter(holder["gw"].sessions.values()))
+            first = session.haru
+            await session.hold_haru()
+            self.assertIsNone(session.haru)
+            self.assertTrue(first.closed)
+            await session.ack("네, 확인해 볼게요.")
+            self.assertIsNone(session.haru, "the acknowledgement must not resume the conversation before the result")
+            await session.report("결과는 세 개예요.")
+            self.assertIsNotNone(session.haru, "the result is followed by a listening conversation")
+            await asyncio.sleep(0.3)
+
+        events = self.run_gateway_with_holder(script, synthesize, holder)
+        self.assertEqual(spoken, ["네, 확인해 볼게요.", "결과는 세 개예요."])
+        texts = "".join(e.get("delta", "") for e in events if isinstance(e, dict) and e.get("type") == "assistant_text")
+        self.assertIn("결과는 세 개예요.", texts)
 
     def test_bad_token_is_rejected(self):
         async def main():

@@ -26,6 +26,19 @@ log = logging.getLogger("velody.actions")
 PUBLIC_HOST = os.environ.get("VELODY_PUBLIC_HOST", "100.97.34.29")
 MEDIA_BASE = f"http://{PUBLIC_HOST}:8120/media/"
 OFFER_TTL_S = {"music": 180, "update": 900, "dev": 6 * 3600}
+# Requests whose answer must be checked first: the conversation is held while the action runs.
+ACK_TEXT = {
+    "weather": "네, 확인해 볼게요.",
+    "rex_status": "네, 확인해 볼게요.",
+    "research": "알겠어요. 찾아 볼게요.",
+    "rex_command": "네, 전달해 볼게요.",
+    "dev": "알겠어요. 시작할게요.",
+    "music": "네, 찾아 볼게요.",
+    "recall": "잠시만요.",
+}
+ACK_DELAY_S = 0.6  # answer faster than this and no acknowledgement is spoken
+# Questions about what was just said or known; a "memory" intent on these is a classifier mistake.
+RECALL_QUESTION_RE = re.compile(r"(?:했지|했잖아|뭐라고|몇\s*도|무슨 말|어떤 노래|누가|언제|어디서|알았어)\??$|[?？]$")
 STATE_FILE = Path.home() / ".local/share/velody/state.json"
 
 
@@ -176,11 +189,25 @@ class Actions:
         handler = getattr(self, f"do_{intent.kind}", None)
         if handler is None:
             return
+        ack = None
         try:
+            if intent.kind in ACK_TEXT:
+                # The conversation must not guess at facts being checked: stop it and answer ourselves.
+                await session.hold_haru()
+                ack = asyncio.create_task(self.acknowledge(session, intent.kind))
             await self.busy(session, handler(session, intent, text))
         except Exception as exc:
             log.exception("action %s failed", intent.kind)
             await session.report("앗, 그건 처리하다가 문제가 생겼어요. 다시 한 번 말씀해 주실래요?")
+        finally:
+            if ack is not None:
+                ack.cancel()
+                await session.release_haru()
+
+    async def acknowledge(self, session, kind: str) -> None:
+        await asyncio.sleep(ACK_DELAY_S)
+        if session.held:
+            await session.ack(ACK_TEXT[kind])
 
     # ------------------------------------------------------------ offers
     #
@@ -228,9 +255,33 @@ class Actions:
             memory.learn_correction(wrong, right)
             await session.report(f"알겠어요. 앞으로 {josa(wrong, '은', '는')} {josa(right, '으로', '로')} 알아들을게요.")
             return
+        if intent.source != "rules" and RECALL_QUESTION_RE.search(text):
+            # The classifier mistook a question about what was just said for a remember request.
+            # Nothing to store: the conversation answers it from the transcript.
+            return
         if memory is not None:
             memory.record("user", text, session.id, source="remember")
         await session.report("기억해 둘게요.")
+
+    async def do_recall(self, session, intent, text):
+        """Answer a question about what was just said from the transcript itself (exact numbers)."""
+        history = "\n".join(f"{'보스' if role == 'user' else '벨로디'}: {line}" for role, line in session.transcript[-12:])
+        prompt = (
+            f"대화 기록:\n{history or '(없음)'}\n\n보스의 후속 질문: {text}\n"
+            "기록에만 근거해 보스에게 말하듯 한두 문장으로 답한다. 기록에 없는 내용은 보충하지 않는다. "
+            '답이 기록에 없으면 found를 false로 둔다. 반드시 JSON 하나만: {"found": true, "answer": "..."}'
+        )
+        found, answer = False, ""
+        try:
+            raw = await asyncio.to_thread(self.roles.call_role, "quick", [{"role": "user", "content": prompt}], 400, True)
+            data = json.loads(raw.text)
+            found, answer = bool(data.get("found")), str(data.get("answer") or "").strip()
+        except Exception as exc:
+            log.warning("recall failed: %s", exc)
+        if not found or not answer:
+            await session.report("그건 제가 방금 말하지 않았어요. 새로 확인해 볼까요?")
+            return
+        await session.report(answer)
 
     async def do_rex_status(self, session, intent, text):
         lines: list[str] = []
