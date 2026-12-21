@@ -245,6 +245,31 @@ class HappyPathTest(unittest.TestCase):
         self.assertIn("업데이트할까요", self.loop.speech(task))
         self.assertEqual(self.loop.active(), [])
 
+    def test_release_cleans_up_merged_worktree_branch_and_closes_issue(self):
+        task = self._ready_task()
+        self.runner.on(["gh", "pr", "checks"], (0, json.dumps([{"name": "test", "bucket": "pass"}]), ""))
+        self.runner.on(["gh", "pr", "merge"], (0, "", ""))
+        self.runner.on(["git", "-C", str(self.checkout), "fetch", "origin", "main", "--tags"], (0, "", ""))
+        self.runner.on(["git", "-C", str(self.checkout), "show", "origin/main:gradle.properties"], (0, GRADLE, ""))
+        self.runner.on(["git", "-C", str(self.checkout), "rev-parse", "origin/main"], (0, "abc\n", ""))
+        self.runner.on(["git", "-C", str(self.checkout), "tag"], (0, "", ""))
+        self.runner.on(["git", "-C", str(self.checkout), "push", "origin", "v0.2.4"], (0, "", ""))
+        task = self.loop.approve(task)
+        self.assertEqual(task.stage, "merged")
+        self.runner.on(["gh", "run", "list"], (0, json.dumps([
+            {"headBranch": "v0.2.4", "status": "completed", "conclusion": "success"},
+        ]), ""))
+
+        task = self.loop.release_status(task)
+
+        self.assertEqual(task.stage, "released")
+        args = self.runner.args()
+        self.assertIn(
+            ["git", "-C", str(self.checkout), "worktree", "remove", "--force", task.worktree], args)
+        self.assertIn(["git", "-C", str(self.checkout), "branch", "-D", task.branch], args)
+        self.assertIn(
+            ["gh", "issue", "close", str(task.issue_number), "-R", "yhzion/velody-android"], args)
+
     def test_release_status_waits_while_run_in_progress(self):
         task = self._ready_task()
         self.runner.on(["gh", "pr", "checks"], (0, json.dumps([{"name": "test", "bucket": "pass"}]), ""))

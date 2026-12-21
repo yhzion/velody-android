@@ -631,6 +631,8 @@ class Actions:
         if task is None:
             await session.report("그 개발 건을 찾지 못했어요.")
             return
+        if approved:
+            await session.report("CI 통과를 기다리고 있어요.")
         task = await asyncio.to_thread(self.devloop.approve if approved else self.devloop.reject, task,
                                        *(() if approved else ("보스가 음성으로 반려",)))
         await self.card(session, self.devloop.card(task))

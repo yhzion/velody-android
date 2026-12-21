@@ -2,6 +2,13 @@
 
 이 파일의 형식은 [Keep a Changelog](https://keepachangelog.com/)를 따르고, 버전은 [Semantic Versioning](https://semver.org/)을 따릅니다.
 
+## [1.0.4] - 2026-12-22
+
+### Added
+
+- 릴리즈가 끝나면 병합된 작업 트리와 로컬 브랜치를 지우고 해당 이슈를 닫습니다.
+- PR을 승인하면 CI 통과를 기다리는 동안 "CI 통과를 기다리고 있어요"라고 먼저 알려 줍니다.
+
 ## [1.0.3] - 2026-12-22
 
 ### Added

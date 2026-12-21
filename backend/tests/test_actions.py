@@ -451,6 +451,14 @@ class ActionsTest(unittest.TestCase):
         run(a.on_control(session, {"type": "card_action", "card_id": "dev-t1", "action": "approve"}))
         self.assertEqual(devloop.decisions, [("approve", "t1")])
 
+    def test_approval_announces_ci_wait_before_waiting(self):
+        devloop = FakeDevLoop()
+        a, session = self.pr_pending(devloop)
+        run(a.on_user_text(session, "승인해"))
+        self.assertEqual(devloop.decisions, [("approve", "t1")])
+        self.assertEqual(session.reports[0], "CI 통과를 기다리고 있어요.")
+        self.assertEqual(session.reports[-1], "PR 상태예요.")
+
     def test_music_yes_goes_to_the_music_offer_even_with_a_pull_request_waiting(self):
         devloop = FakeDevLoop()
         tracks = [{"id": "vid0aaaa", "title": "곡0", "artist": "가수0", "duration_ms": 200000}]
