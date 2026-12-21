@@ -13,8 +13,9 @@ import re
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 ACTIVE_STATES = ("working", "waiting_user", "waiting_external", "blocked", "failed")
 CAPTURE_INTERVAL_S = 30.0
@@ -64,8 +65,20 @@ class ContextMonitor:
         conn.row_factory = sqlite3.Row
         return conn
 
+    @contextmanager
+    def _db(self) -> Iterator[sqlite3.Connection]:
+        conn = self._connect()
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
     def _init_db(self) -> None:
-        with self._connect() as conn:
+        with self._db() as conn:
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS captures (
@@ -120,7 +133,7 @@ class ContextMonitor:
         snapshot = self.snapshot_fn()
         now = int(time.time())
         count = 0
-        with self._lock, self._connect() as conn:
+        with self._lock, self._db() as conn:
             for session in snapshot:
                 sid = str(session.get("session_id") or "")
                 label = str(session.get("label") or "")
@@ -171,7 +184,7 @@ class ContextMonitor:
     def compact_once(self) -> int:
         now = int(time.time())
         docs = 0
-        with self._connect() as conn:
+        with self._db() as conn:
             rows = conn.execute(
                 "SELECT c.session_id, c.block_id, c.session_label, c.title,"
                 " MAX(c.id) AS last_capture_id, d.last_capture_id AS doc_capture_id"
@@ -184,7 +197,7 @@ class ContextMonitor:
             doc = self._build_doc(row)
             if not doc:
                 continue
-            with self._connect() as conn:
+            with self._db() as conn:
                 conn.execute(
                     "INSERT INTO docs (session_id, block_id, session_label, title, updated_at, content, last_capture_id)"
                     " VALUES (?, ?, ?, ?, ?, ?, ?)"
@@ -198,7 +211,7 @@ class ContextMonitor:
         return docs
 
     def _build_doc(self, row: sqlite3.Row) -> str:
-        with self._connect() as conn:
+        with self._db() as conn:
             captures = conn.execute(
                 "SELECT captured_at, state, text FROM captures WHERE session_id=? AND block_id=?"
                 " ORDER BY captured_at DESC, id DESC LIMIT ?",
@@ -244,7 +257,7 @@ class ContextMonitor:
         return _doc_text(content, int(time.time()), row["session_label"], row["title"])
 
     def status(self) -> dict:
-        with self._connect() as conn:
+        with self._db() as conn:
             docs = conn.execute(
                 "SELECT session_id, block_id, session_label, title, updated_at, LENGTH(content) AS chars"
                 " FROM docs ORDER BY updated_at DESC"
@@ -259,7 +272,7 @@ class ContextMonitor:
         }
 
     def doc(self, session_id: str, block_id: str) -> dict:
-        with self._connect() as conn:
+        with self._db() as conn:
             row = conn.execute(
                 "SELECT * FROM docs WHERE session_id=? AND block_id=?",
                 (session_id, block_id),
@@ -267,7 +280,7 @@ class ContextMonitor:
         return {"ok": bool(row), "doc": dict(row) if row else None}
 
     def brief_lines(self, limit: int = 12) -> list[str]:
-        with self._connect() as conn:
+        with self._db() as conn:
             rows = conn.execute(
                 "SELECT session_label, title, updated_at, content FROM docs ORDER BY updated_at DESC LIMIT ?",
                 (limit,),

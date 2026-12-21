@@ -388,10 +388,7 @@ def install(deps) -> Actions:
     with contextlib.suppress(Exception):
         import rex_observer
 
-        def llm(messages, json_mode=False):
-            return roles.call_role("quick", messages, max_tokens=900, json_mode=json_mode).text
-
-        observer = rex_observer.RexObserver(llm=llm)
+        observer = rex_observer.RexObserver()
         observer.run_forever(30)
     devloop = None
     with contextlib.suppress(Exception):
