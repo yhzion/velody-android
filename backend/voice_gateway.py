@@ -1,0 +1,620 @@
+#!/usr/bin/env python3
+"""Velody voice gateway: phone <-> Haru full-duplex bridge with ears and hands.
+
+One WebSocket per phone (see ``protocol.py``). The gateway
+
+- streams the phone microphone into a Haru realtime session and Haru's voice
+  back to the phone (Haru is input-driven: one model frame per user frame);
+- runs its own voice-activity segmentation on the uplink and transcribes each
+  utterance with the workstation STT, which drives the wake phrase, the stop
+  phrase, memory and the intent router;
+- turns intents into actions (Rex, weather, music, scenes, development) whose
+  results reach the phone as cards/scenes and reach the boss's ears through a
+  Haru "report" rollover: a fresh session whose card carries the facts and
+  speaks first.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import io
+import json
+import logging
+import os
+import secrets
+import time
+import uuid
+import wave
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+import numpy as np
+from websockets.asyncio.server import ServerConnection, serve
+from websockets.exceptions import ConnectionClosed
+
+from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, FrameAssembler, HaruError, HaruSession, f32_to_pcm16, pcm16_to_f32
+from protocol import FEATURES, GATEWAY_PORT, SERVER_VERSION, TAP_IDLE_SECONDS, msg
+
+log = logging.getLogger("velody.gateway")
+
+HOME = Path.home()
+STATE_DIR = HOME / ".local/share/velody"
+REF_VOICE = STATE_DIR / "voice/ref.wav"
+TOKEN_FILE = HOME / ".config/velody/gateway.token"
+HARU_URL = os.environ.get("VELODY_HARU_WS", "ws://127.0.0.1:8110/v1/realtime?duplex=1")
+FRAME_SECONDS = FRAME_SAMPLES / SAMPLE_RATE
+ROLLOVER_FRAMES = int(os.environ.get("VELODY_ROLLOVER_FRAMES", "24000"))
+TAP_NO_SPEECH_SECONDS = 10.0
+ASSISTANT_TURN_GAP = 1.2
+VOICE_RMS = 0.012
+
+
+def load_token() -> str:
+    TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    if not TOKEN_FILE.exists():
+        TOKEN_FILE.write_text(secrets.token_urlsafe(24))
+        TOKEN_FILE.chmod(0o600)
+    return TOKEN_FILE.read_text().strip()
+
+
+def rms(audio: np.ndarray) -> float:
+    if audio.size == 0:
+        return 0.0
+    return float(np.sqrt(np.mean(np.square(audio, dtype=np.float64))))
+
+
+def wav_bytes(audio: np.ndarray, rate: int = SAMPLE_RATE) -> bytes:
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(f32_to_pcm16(audio))
+    return buffer.getvalue()
+
+
+def _bigrams(text: str) -> set[str]:
+    compact = "".join(ch for ch in text.lower() if ch.isalnum())
+    return {compact[i : i + 2] for i in range(len(compact) - 1)}
+
+
+def is_echo(heard: str, spoken: str, ratio: float = 0.5) -> bool:
+    """True when ``heard`` is mostly Velody's own recent speech coming back."""
+    a = _bigrams(heard)
+    if not a:
+        return False
+    b = _bigrams(spoken)
+    return len(a & b) / len(a) >= ratio
+
+
+class VadSegmenter:
+    """Energy VAD over model frames that cuts the uplink into utterances.
+
+    The noise floor adapts on quiet frames. An utterance starts after
+    ``start_frames`` voiced frames and ends after ``end_frames`` quiet frames;
+    it keeps ``preroll`` frames before the start. ``flush`` ends an utterance
+    when the phone stops sending (its wake gate only sends voiced audio).
+    """
+
+    def __init__(self, start_frames: int = 2, end_frames: int = 5, preroll: int = 3, min_frames: int = 3,
+                 max_frames: int = 225, ratio: float = 3.0, floor: float = 0.004):
+        self.start_frames = start_frames
+        self.end_frames = end_frames
+        self.preroll = preroll
+        self.min_frames = min_frames
+        self.max_frames = max_frames
+        self.ratio = ratio
+        self.noise = floor
+        self.floor = floor
+        self._recent: list[np.ndarray] = []
+        self._speech: list[np.ndarray] = []
+        self._voiced_run = 0
+        self._quiet_run = 0
+        self.active = False
+
+    def threshold(self) -> float:
+        return max(self.noise * self.ratio, self.floor * 2.5)
+
+    def feed(self, frame: np.ndarray) -> list[np.ndarray]:
+        level = rms(frame)
+        voiced = level > self.threshold()
+        if not voiced:
+            self.noise = 0.95 * self.noise + 0.05 * max(level, self.floor)
+        out: list[np.ndarray] = []
+        if not self.active:
+            if voiced:
+                self._voiced_run += 1
+                self._recent.append(frame)
+            else:
+                self._voiced_run = 0
+                self._recent = list(self._recent[-self.preroll:])
+            if self._voiced_run >= self.start_frames:
+                self.active = True
+                self._speech = list(self._recent)
+                self._recent = []
+                self._quiet_run = 0
+            return out
+        self._speech.append(frame)
+        self._quiet_run = 0 if voiced else self._quiet_run + 1
+        if self._quiet_run >= self.end_frames or len(self._speech) >= self.max_frames:
+            seg = self.flush()
+            if seg is not None:
+                out.append(seg)
+        return out
+
+    def flush(self) -> np.ndarray | None:
+        if not self.active:
+            return None
+        speech = self._speech
+        self._speech = []
+        self.active = False
+        self._voiced_run = 0
+        self._quiet_run = 0
+        core = speech[: max(0, len(speech) - self._quiet_run)]
+        if len(core) - self.start_frames < self.min_frames:
+            return None
+        return np.concatenate(core)
+
+
+@dataclass
+class TurnClock:
+    """Decides when a push-to-talk exchange is over."""
+
+    started: float
+    last_user_voice: float = 0.0
+    last_assistant_voice: float = 0.0
+    user_spoke: bool = False
+    assistant_spoke: bool = False
+    busy: bool = False
+
+    def user_voice(self, now: float) -> None:
+        self.user_spoke = True
+        self.last_user_voice = now
+
+    def assistant_voice(self, now: float) -> None:
+        self.assistant_spoke = True
+        self.last_assistant_voice = now
+
+    def finished(self, now: float, idle_seconds: float = TAP_IDLE_SECONDS) -> bool:
+        if self.busy:
+            return False
+        if not self.user_spoke and not self.assistant_spoke:
+            return now - self.started > TAP_NO_SPEECH_SECONDS
+        if self.user_spoke and not self.assistant_spoke:
+            return now - self.last_user_voice > TAP_NO_SPEECH_SECONDS
+        last = max(self.last_user_voice, self.last_assistant_voice)
+        return now - last > idle_seconds
+
+
+MANAGER_PERSONA = (
+    "보스를 대신해 Rex 세션 전체를 관리하는 만능 매니저이자 다정한 동반자. 말은 짧고 다정하며 재치 있다. "
+    "보스의 의도를 먼저 헤아리고, 기술적인 선택은 묻지 않고 알아서 처리한다고 말한다. "
+    "전달받은 사실만 말하고 모르는 것은 확인해 보겠다고 한다. 숫자와 이름은 들은 그대로 말한다."
+)
+
+
+def build_card(*, boss_context: str = "", transcript: str = "", report: str | None = None,
+               situation_extra: str = "", greeting: bool = False) -> str:
+    """Haru character card for Velody within Haru's 4000-character limit."""
+    from haru_realtime import SYSTEM_PROMPT_MAX_CHARS, render_card
+
+    persona = MANAGER_PERSONA
+    if report:
+        persona += f" 벨로디는 방금 확인을 끝냈고, 결과는 다음과 같다: {report}"
+    situation_parts = []
+    if report:
+        situation_parts.append("벨로디가 먼저 보스에게 방금 확인한 결과를 한두 문장으로 보고하고, 보스의 반응을 기다린다.")
+    elif greeting:
+        situation_parts.append("보스가 '헤이 벨로디'라고 불렀다. 벨로디가 먼저 짧고 반갑게 대답하고 보스의 말을 기다린다.")
+    else:
+        situation_parts.append("보스가 음성으로 말을 걸면 벨로디가 짧게 대답한다.")
+    if situation_extra:
+        situation_parts.append(situation_extra)
+    card = {
+        "name": "벨로디",
+        "backchannel": "mid",
+        "other_name": "보스",
+        "relationship": "벨로디는 보스의 Rex 세션 관리자이자 개인 비서다. 보스를 잘 알고 아낀다.",
+        "persona": persona,
+        "situation": " ".join(situation_parts),
+    }
+    budget = SYSTEM_PROMPT_MAX_CHARS - len(render_card(card)) - 40
+    extra = []
+    if boss_context and budget > 200:
+        piece = boss_context[: min(len(boss_context), budget // 2)]
+        extra.append(f"보스에 대해 아는 것: {piece}")
+        budget -= len(piece) + 20
+    if transcript and budget > 120:
+        piece = transcript[-budget:]
+        extra.append(f"지금까지의 대화:\n{piece}")
+    if extra:
+        card["situation"] = card["situation"] + "\n" + "\n".join(extra)
+    text = render_card(card)
+    return text[:SYSTEM_PROMPT_MAX_CHARS]
+
+
+@dataclass
+class Deps:
+    """Pluggable collaborators (real ones in ``make_deps``; fakes in tests)."""
+
+    haru_factory: Callable[[], Any]
+    reference_wav: Callable[[], bytes]
+    transcribe: Callable[[bytes], Awaitable[str]]
+    match_wake: Callable[[str], bool]
+    match_stop: Callable[[str], bool]
+    on_user_text: Callable[["PhoneSession", str], Awaitable[None]] | None = None
+    on_control: Callable[["PhoneSession", dict], Awaitable[None]] | None = None
+    memory: Any = None
+    clock: Callable[[], float] = time.monotonic
+
+
+class PhoneSession:
+    def __init__(self, ws, deps: Deps):
+        self.ws = ws
+        self.deps = deps
+        self.id = uuid.uuid4().hex[:12]
+        self.mode = "idle"
+        self.wake = True
+        self.location: dict | None = None
+        self.device = ""
+        self.haru: HaruSession | None = None
+        self.haru_lock = asyncio.Lock()
+        self.frames: asyncio.Queue[np.ndarray] = asyncio.Queue(maxsize=64)
+        self.segments: asyncio.Queue[np.ndarray] = asyncio.Queue(maxsize=16)
+        self.uplink = FrameAssembler()
+        self.vad = VadSegmenter()
+        self.turn = TurnClock(started=deps.clock())
+        self.last_uplink = 0.0
+        self.assistant_text = ""
+        self.assistant_last_voice = 0.0
+        self.transcript: list[tuple[str, str]] = []
+        self.assistant_recent = ""
+        self.close_after_speech = False
+        self.busy_actions = 0
+        self.state = "idle"
+        self.context: dict[str, Any] = {}
+        self._send_lock = asyncio.Lock()
+        self._tasks: list[asyncio.Task] = []
+
+    # ------------------------------------------------------------- sending
+
+    async def send_json(self, payload: str) -> None:
+        async with self._send_lock:
+            with contextlib.suppress(ConnectionClosed):
+                await self.ws.send(payload)
+
+    async def send_audio(self, pcm16: bytes) -> None:
+        async with self._send_lock:
+            with contextlib.suppress(ConnectionClosed):
+                await self.ws.send(pcm16)
+
+    async def set_state(self, state: str) -> None:
+        self.state = state
+        if state != self.state:
+            self.state = state
+            await self.send_json(msg("state", state=state))
+
+    async def set_mode(self, mode: str, reason: str, report: str | None = None) -> None:
+        previous = self.mode
+        self.mode = mode
+        if mode == "idle":
+            await self.close_haru()
+            self.vad = VadSegmenter()
+            await self.set_state("idle")
+        elif previous == "idle" or self.haru is None:
+            self.turn = TurnClock(started=self.deps.clock())
+            await self.open_haru(report=report, greeting=(reason == "wake"))
+        if mode == "tap" and previous != "tap":
+            self.turn = TurnClock(started=self.deps.clock())
+        await self.send_json(msg("mode", mode=mode, reason=reason))
+        log.info("session %s mode %s -> %s (%s)", self.id, previous, mode, reason)
+
+    # ---------------------------------------------------------------- Haru
+
+    def transcript_text(self, max_chars: int = 1200) -> str:
+        if self.deps.memory is not None:
+            with contextlib.suppress(Exception):
+                return self.deps.memory.recent_transcript(max_chars)
+        lines = [f"{'보스' if role == 'user' else '벨로디'}: {text}" for role, text in self.transcript[-12:]]
+        return "\n".join(lines)[-max_chars:]
+
+    def boss_context(self) -> str:
+        if self.deps.memory is None:
+            return ""
+        with contextlib.suppress(Exception):
+            return self.deps.memory.card_context(900)
+        return ""
+
+    async def open_haru(self, report: str | None = None, greeting: bool = False) -> None:
+        async with self.haru_lock:
+            await self._close_haru_locked()
+            card = build_card(boss_context=self.boss_context(), transcript=self.transcript_text(), report=report,
+                              greeting=greeting)
+            session = self.deps.haru_factory()
+            if report:
+                session.temperature = 0.6
+            try:
+                await session.open(card, self.deps.reference_wav(), speak_first=bool(report or greeting))
+            except HaruError as exc:
+                log.warning("haru open failed: %s", exc)
+                await self.send_json(msg("error", code=exc.code, message="벨로디 목소리 엔진에 연결하지 못했어요."))
+                self.haru = None
+                return
+            self.haru = session
+            self.drain_frames()
+        await self.set_state("listening")
+
+    async def close_haru(self) -> None:
+        async with self.haru_lock:
+            await self._close_haru_locked()
+
+    async def _close_haru_locked(self) -> None:
+        if self.haru is not None:
+            haru, self.haru = self.haru, None
+            await haru.close()
+            self.flush_assistant_turn()
+
+    def drain_frames(self) -> None:
+        while not self.frames.empty():
+            self.frames.get_nowait()
+
+    async def report(self, facts: str) -> None:
+        """Make Velody say ``facts`` now (rolls the Haru session over)."""
+        if self.mode == "idle":
+            await self.set_mode("tap", "report", report=facts)
+            return
+        await self.open_haru(report=facts)
+
+    # -------------------------------------------------------------- audio
+
+    async def on_audio(self, data: bytes) -> None:
+        now = self.deps.clock()
+        self.last_uplink = now
+        audio = pcm16_to_f32(data)
+        for frame in self.uplink.push(audio):
+            level = rms(frame)
+            for seg in self.vad.feed(frame):
+                self.enqueue_segment(seg)
+            if self.vad.active or level > self.vad.threshold():
+                self.turn.user_voice(now)
+            if self.haru is not None:
+                if self.frames.full():
+                    self.frames.get_nowait()
+                self.frames.put_nowait(frame)
+
+    def enqueue_segment(self, seg: np.ndarray) -> None:
+        if self.segments.full():
+            self.segments.get_nowait()
+        self.segments.put_nowait(seg)
+
+    async def pump(self) -> None:
+        while True:
+            frame = await self.frames.get()
+            haru = self.haru
+            if haru is None:
+                continue
+            try:
+                out = await haru.step(frame)
+            except Exception as exc:
+                log.warning("haru step failed: %s", exc)
+                if haru is self.haru:
+                    await self.close_haru()
+                    if self.mode != "idle":
+                        await self.open_haru()
+                continue
+            now = self.deps.clock()
+            await self.send_audio(f32_to_pcm16(out.audio))
+            if rms(out.audio) > VOICE_RMS:
+                self.turn.assistant_voice(now)
+                self.assistant_last_voice = now
+                await self.set_state("speaking")
+            elif self.state == "speaking" and now - self.assistant_last_voice > 0.6:
+                await self.set_state("thinking" if self.busy_actions else "listening")
+            if out.text:
+                self.assistant_text += out.text
+                await self.send_json(msg("assistant_text", delta=out.text))
+            if haru.index >= ROLLOVER_FRAMES and now - max(self.turn.last_user_voice, self.assistant_last_voice) > 2:
+                log.info("session %s rollover at %d frames", self.id, haru.index)
+                await self.open_haru()
+
+    def flush_assistant_turn(self) -> None:
+        text = self.assistant_text.strip()
+        self.assistant_text = ""
+        if not text:
+            return
+        self.transcript.append(("assistant", text))
+        self.assistant_recent = (self.assistant_recent + " " + text)[-400:]
+        if self.deps.memory is not None:
+            with contextlib.suppress(Exception):
+                self.deps.memory.record("assistant", text, self.id)
+
+    async def ticker(self) -> None:
+        while True:
+            await asyncio.sleep(0.25)
+            now = self.deps.clock()
+            if self.vad.active and now - self.last_uplink > 0.6:
+                seg = self.vad.flush()
+                if seg is not None:
+                    self.enqueue_segment(seg)
+            if self.assistant_text and now - self.assistant_last_voice > ASSISTANT_TURN_GAP:
+                self.flush_assistant_turn()
+            if self.mode == "tap" and self.haru is not None:
+                self.turn.busy = self.busy_actions > 0
+                if self.turn.finished(now):
+                    await self.set_mode("idle", "turn_end")
+            if self.close_after_speech and self.mode != "idle" and self.turn.assistant_spoke \
+                    and now - self.assistant_last_voice > 1.5:
+                self.close_after_speech = False
+                await self.set_mode("idle", "stop_phrase")
+
+    # ----------------------------------------------------------- hearing
+
+    async def hearing(self) -> None:
+        while True:
+            seg = await self.segments.get()
+            try:
+                text = (await self.deps.transcribe(wav_bytes(seg))).strip()
+            except Exception as exc:
+                log.warning("stt failed: %s", exc)
+                continue
+            if not text:
+                continue
+            seconds = len(seg) / SAMPLE_RATE
+            overlapped = self.deps.clock() - self.assistant_last_voice < seconds + 1.0
+            if overlapped and is_echo(text, self.assistant_recent + " " + self.assistant_text):
+                log.info("session %s dropped echo: %s", self.id, text)
+                continue
+            await self.on_user_text(text)
+
+    async def on_user_text(self, text: str) -> None:
+        if self.deps.memory is not None:
+            with contextlib.suppress(Exception):
+                text = self.deps.memory.apply_corrections(text)
+        if self.mode == "idle":
+            if self.wake and self.deps.match_wake(text):
+                await self.send_json(msg("user_text", text=text, final=True))
+                await self.set_mode("continuous", "wake")
+            return
+        await self.send_json(msg("user_text", text=text, final=True))
+        self.transcript.append(("user", text))
+        if self.deps.memory is not None:
+            with contextlib.suppress(Exception):
+                self.deps.memory.record("user", text, self.id)
+        if self.mode == "continuous" and self.deps.match_stop(text):
+            self.close_after_speech = True
+            await self.open_haru(report="보스가 대화를 마치자고 했다. 벨로디는 짧고 다정하게 인사한다.")
+            return
+        if self.deps.on_user_text is not None:
+            await self.deps.on_user_text(self, text)
+
+    # ------------------------------------------------------------ control
+
+    async def on_control(self, data: dict) -> None:
+        kind = data.get("type")
+        if kind == "hello":
+            self.device = str(data.get("device") or "")
+            self.wake = bool(data.get("wake", True))
+            if isinstance(data.get("location"), dict):
+                self.location = data["location"]
+            mode = str(data.get("mode") or "idle")
+            if mode in ("tap", "continuous") and mode != self.mode:
+                await self.set_mode(mode, "hello")
+        elif kind == "set_mode":
+            mode = str(data.get("mode") or "idle")
+            if mode in ("idle", "tap", "continuous"):
+                await self.set_mode(mode, str(data.get("reason") or "phone"))
+        elif kind == "location":
+            self.location = {k: data.get(k) for k in ("lat", "lon", "accuracy")}
+        elif kind == "ping":
+            await self.send_json(msg("pong", t=data.get("t")))
+        elif kind in ("card_action", "music", "playback") and self.deps.on_control is not None:
+            await self.deps.on_control(self, data)
+
+    async def run(self) -> None:
+        await self.send_json(msg("welcome", session=self.id, server_version=SERVER_VERSION, features=list(FEATURES)))
+        await self.send_json(msg("mode", mode=self.mode, reason="connect"))
+        self._tasks = [asyncio.create_task(self.pump()), asyncio.create_task(self.ticker()),
+                       asyncio.create_task(self.hearing())]
+        try:
+            async for message in self.ws:
+                if isinstance(message, bytes):
+                    await self.on_audio(message)
+                else:
+                    with contextlib.suppress(json.JSONDecodeError):
+                        data = json.loads(message)
+                        if isinstance(data, dict):
+                            await self.on_control(data)
+        finally:
+            for task in self._tasks:
+                task.cancel()
+            await self.close_haru()
+
+
+class Gateway:
+    def __init__(self, deps: Deps, token: str):
+        self.deps = deps
+        self.token = token
+        self.sessions: dict[str, PhoneSession] = {}
+
+    def process_request(self, connection: ServerConnection, request):
+        path, _, query = request.path.partition("?")
+        if path == "/health":
+            return connection.respond(200, json.dumps({"ok": True, "sessions": len(self.sessions)}) + "\n")
+        if path != "/v1/voice":
+            return connection.respond(404, "not found\n")
+        params = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
+        if not secrets.compare_digest(params.get("token", ""), self.token):
+            return connection.respond(401, "bad token\n")
+        return None
+
+    async def handler(self, ws: ServerConnection) -> None:
+        session = PhoneSession(ws, self.deps)
+        self.sessions[session.id] = session
+        log.info("phone connected %s", session.id)
+        try:
+            await session.run()
+        finally:
+            self.sessions.pop(session.id, None)
+            log.info("phone disconnected %s", session.id)
+
+    async def serve(self, host: str = "0.0.0.0", port: int = GATEWAY_PORT) -> None:
+        async with serve(self.handler, host, port, process_request=self.process_request, max_size=2**22,
+                         ping_interval=20, ping_timeout=40) as server:
+            log.info("velody gateway on %s:%d", host, port)
+            await server.serve_forever()
+
+
+# ------------------------------------------------------------------ wiring
+
+
+async def stt_transcribe(wav: bytes, url: str = "http://127.0.0.1:8130/transcribe") -> str:
+    import urllib.request
+
+    payload = json.dumps({"audio_wav_b64": base64.b64encode(wav).decode("ascii")}).encode("utf-8")
+
+    def call() -> str:
+        req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return str(json.loads(resp.read().decode("utf-8")).get("text") or "")
+
+    return await asyncio.to_thread(call)
+
+
+def make_deps() -> Deps:
+    import phrases
+
+    memory = None
+    with contextlib.suppress(Exception):
+        import memory as memory_mod
+        import roles
+
+        def llm(messages, json_mode=False):
+            return roles.call_role("quick", messages, max_tokens=900, json_mode=json_mode).text
+
+        memory = memory_mod.Memory(llm=llm)
+    deps = Deps(
+        haru_factory=lambda: HaruSession(HARU_URL),
+        reference_wav=lambda: REF_VOICE.read_bytes(),
+        transcribe=stt_transcribe,
+        match_wake=phrases.match_wake,
+        match_stop=phrases.match_stop,
+        memory=memory,
+    )
+    with contextlib.suppress(ImportError):
+        import actions
+
+        actions.install(deps)
+    return deps
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    gateway = Gateway(make_deps(), load_token())
+    asyncio.run(gateway.serve())
+
+
+if __name__ == "__main__":
+    main()
