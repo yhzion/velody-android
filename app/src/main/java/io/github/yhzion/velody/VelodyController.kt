@@ -1253,7 +1253,13 @@ object VelodyController {
             "bargeIn" to wasBargeIn
         )
         if (wav.size < 8000) {
-            if (wasBargeIn) resumeAudio()
+            if (wasBargeIn) {
+                if (player != null) resumeAudio()
+                else state =
+                    if (processing) VoiceState.THINKING else if (continuous) VoiceState.LISTENING else VoiceState.IDLE
+            } else {
+                state = if (continuous) VoiceState.LISTENING else VoiceState.IDLE
+            }
             emit()
             return
         }
@@ -1322,9 +1328,15 @@ object VelodyController {
             } catch (e: Exception) {
                 main.post {
                     bargeInActive = false
-                    if (wasBargeIn) resumeAudio() else stopAudio()
+                    if (wasBargeIn) {
+                        if (player != null) resumeAudio()
+                        else state =
+                            if (processing) VoiceState.THINKING else if (continuous) VoiceState.LISTENING else VoiceState.IDLE
+                    } else {
+                        stopAudio()
+                        state = if (continuous) VoiceState.LISTENING else VoiceState.IDLE
+                    }
                     error = "음성 인식 오류: ${e.message}"
-                    state = VoiceState.IDLE
                     emit()
                 }
             }
@@ -1366,9 +1378,18 @@ object VelodyController {
     private fun rejectVoice(reason: String, wasBargeIn: Boolean) {
         Log.d(TAG, "voice rejected: $reason")
         bargeInActive = false
-        if (wasBargeIn) resumeAudio() else stopAudio()
+        if (wasBargeIn) {
+            if (player != null) {
+                resumeAudio()
+            } else {
+                state =
+                    if (processing) VoiceState.THINKING else if (continuous) VoiceState.LISTENING else VoiceState.IDLE
+            }
+        } else {
+            stopAudio()
+            state = if (continuous) VoiceState.LISTENING else VoiceState.IDLE
+        }
         error = null
-        if (!wasBargeIn) state = if (continuous) VoiceState.LISTENING else VoiceState.IDLE
         emit()
     }
 
@@ -1540,6 +1561,7 @@ object VelodyController {
     private fun finishResponse(reqId: String, openVelo: Boolean) {
         if (currentRequestId != reqId) return
         speakingFinal = false
+        bargeInActive = false
         if (openVelo) launchVelo()
         if (continuous && micGrantedNow()) {
             state = VoiceState.LISTENING
