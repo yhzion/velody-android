@@ -134,6 +134,12 @@ class HappyPathTest(unittest.TestCase):
         self.rex.on(["rex", "block", "call"], (0, json.dumps({"records": [{"state": "working", "app": "omp"}]}), ""))
         self.assertEqual(self.loop.poll(task).stage, "implementing")
 
+    def test_new_worktree_gets_the_ignored_sdk_path_file(self):
+        (self.checkout / "local.properties").write_text("sdk.dir=/opt/android-sdk\n")
+        task = self.loop.start("알람 기능 넣어줘", title="Add alarm feature")
+        self.assertEqual((Path(task.worktree) / "local.properties").read_text(), "sdk.dir=/opt/android-sdk\n",
+                         "the implementer's Gradle build needs it and git never carries it")
+
     def _ready_task(self) -> DevTask:
         task = self.loop.start("알람 기능 넣어줘", title="Add alarm feature")
         wt = Path(task.worktree)
