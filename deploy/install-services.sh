@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Install or refresh Velody's workstation services (systemd --user).
+# Haru (haru-122b.service) and the TTS server (tts-serve.service) are managed outside this repo.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+dest="$HOME/.config/systemd/user"
+mkdir -p "$dest"
+for unit in velody-stt velody-bridge velody-gateway; do
+  install -m 0644 "$here/systemd/$unit.service" "$dest/$unit.service"
+done
+# velody-voiceprint.service was the 0.x STT + voiceprint server; velody-stt replaces it.
+if [ -f "$dest/velody-voiceprint.service" ]; then
+  systemctl --user disable --now velody-voiceprint.service || true
+  rm -f "$dest/velody-voiceprint.service"
+fi
+systemctl --user daemon-reload
+systemctl --user enable velody-stt.service velody-bridge.service velody-gateway.service
+systemctl --user restart velody-stt.service velody-bridge.service velody-gateway.service
+systemctl --user --no-pager --lines=0 status velody-stt.service velody-bridge.service velody-gateway.service

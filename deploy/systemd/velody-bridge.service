@@ -1,0 +1,16 @@
+[Unit]
+Description=Velody bridge (health, Rex sessions, music media on 0.0.0.0:8120)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/yhzion/velody-android/backend
+Environment=PYTHONUNBUFFERED=1
+Environment=PATH=%h/.local/bin:%h/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 %h/yhzion/velody-android/backend/server.py 0.0.0.0 8120
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

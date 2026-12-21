@@ -1,0 +1,17 @@
+[Unit]
+Description=Velody speech-to-text (faster-whisper, 127.0.0.1:8130)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/yhzion/velody-android/backend
+Environment=CUDA_VISIBLE_DEVICES=0
+Environment=PYTHONUNBUFFERED=1
+Environment=HF_HUB_OFFLINE=1
+Environment=OMP_NUM_THREADS=8
+ExecStart=%h/yhzion/velody-voiceprint/.venv/bin/python %h/yhzion/velody-android/backend/voice_service.py 127.0.0.1 8130
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
