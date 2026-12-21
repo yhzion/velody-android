@@ -1,0 +1,296 @@
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import music
+from music import MusicError, lyrics, playlist, prepare, search
+
+
+def search_json(entries):
+    return json.dumps({"entries": entries}, ensure_ascii=False)
+
+
+SEARCH_ENTRIES = [
+    {"id": "mv1", "title": "아이유 - 좋은 날 M/V", "duration": 221, "channel": "1theK", "uploader": "1theK"},
+    {"id": "audio1", "title": "IU - 좋은 날 (Official Audio)", "duration": 220, "channel": "IU - Topic", "uploader": "IU - Topic"},
+    {"id": "lyr1", "title": "아이유 좋은 날 가사", "duration": 225, "channel": "가사채널", "uploader": "가사채널", "thumbnail": "https://img/lyr1.jpg"},
+    {"id": "live1", "title": "IU Good Day Live", "duration": 300, "channel": "Stage", "uploader": "Stage"},
+    {"id": "react1", "title": "좋은 날 Reaction", "duration": 500, "channel": "Reactor", "uploader": "Reactor"},
+    {"id": "short1", "title": "좋은 날 teaser", "duration": 30, "channel": "x", "uploader": "x"},
+    {"id": "long1", "title": "좋은 날 1 hour loop", "duration": 3600, "channel": "loop", "uploader": "loop"},
+]
+
+
+class SearchTest(unittest.TestCase):
+    def test_command_and_track_fields(self) -> None:
+        seen = []
+
+        def runner(args):
+            seen.append(list(args))
+            return search_json(SEARCH_ENTRIES)
+
+        tracks = search("아이유 좋은 날", limit=5, runner=runner)
+        self.assertEqual(len(seen), 1)
+        args = seen[0]
+        self.assertIn("--flat-playlist", args)
+        self.assertIn("--dump-single-json", args)
+        self.assertEqual(args[-1], "ytsearch5:아이유 좋은 날")
+        self.assertEqual(len(tracks), 5)
+        for t in tracks:
+            self.assertIsInstance(t["id"], str)
+            self.assertIsInstance(t["title"], str)
+            self.assertIsInstance(t["artist"], str)
+            self.assertIsInstance(t["duration_ms"], int)
+            self.assertIsInstance(t["thumbnail"], str)
+            self.assertTrue(t["thumbnail"].startswith("https://"))
+
+        top = {t["id"]: t for t in tracks}
+        self.assertEqual(top["audio1"]["artist"], "IU")
+        self.assertEqual(top["audio1"]["duration_ms"], 220000)
+        self.assertEqual(top["audio1"]["thumbnail"], "https://i.ytimg.com/vi/audio1/hqdefault.jpg")
+        self.assertEqual(top["lyr1"]["thumbnail"], "https://img/lyr1.jpg")
+
+    def test_prefers_audio_and_lyrics_over_mv_live_reaction(self) -> None:
+        tracks = search("아이유 좋은 날", limit=7, runner=lambda args: search_json(SEARCH_ENTRIES))
+        ids = [t["id"] for t in tracks]
+        self.assertEqual(set(ids[:2]), {"audio1", "lyr1"})
+        self.assertLess(ids.index("mv1"), ids.index("react1"))
+        self.assertLess(ids.index("audio1"), ids.index("live1"))
+        self.assertLess(ids.index("audio1"), ids.index("short1"))
+        self.assertLess(ids.index("audio1"), ids.index("long1"))
+
+    def test_limit_is_passed_to_ytsearch(self) -> None:
+        seen = []
+
+        def runner(args):
+            seen.append(args)
+            return search_json(SEARCH_ENTRIES)
+
+        tracks = search("q", limit=3, runner=runner)
+        self.assertEqual(len(tracks), 3)
+        self.assertEqual(seen[0][-1], "ytsearch3:q")
+
+    def test_runner_failure_raises_clear_error(self) -> None:
+        def runner(args):
+            raise RuntimeError("yt-dlp exploded")
+
+        with self.assertRaises(MusicError):
+            search("q", runner=runner)
+
+    def test_empty_result(self) -> None:
+        self.assertEqual(search("q", runner=lambda args: json.dumps({"entries": []})), [])
+
+
+class PlaylistTest(unittest.TestCase):
+    def test_builds_queries_dedups_and_varies_artists(self) -> None:
+        queries = []
+
+        def runner(args):
+            target = args[-1]
+            query = target.split(":", 1)[1]
+            queries.append(query)
+            if "플레이리스트" in query:
+                entries = [
+                    {"id": "a1", "title": "Jingle Bell Rock (Official Audio)", "duration": 125, "uploader": "Bobby - Topic"},
+                    {"id": "dup1", "title": "Winter Wonderland (Official Audio)", "duration": 150, "uploader": "Michael Buble"},
+                    {"id": "dup2", "title": "Winter Wonderland [Lyrics]", "duration": 151, "uploader": "Some Cover"},
+                    {"id": "b1", "title": "Sleigh Ride", "duration": 180, "uploader": "The Ronettes"},
+                ]
+            else:
+                entries = [
+                    {"id": "a2", "title": "Frosty the Snowman", "duration": 170, "uploader": "Bobby"},
+                    {"id": "c1", "title": "Let It Snow", "duration": 190, "uploader": "Dean Martin"},
+                    {"id": "d1", "title": "Rockin Around the Christmas Tree", "duration": 130, "uploader": "Brenda Lee"},
+                    {"id": "e1", "title": "Happy Holiday", "duration": 140, "uploader": "Andy Williams"},
+                    {"id": "a3", "title": "Holly Jolly Christmas", "duration": 120, "uploader": "Bobby"},
+                ]
+            return search_json(entries)
+
+        tracks = playlist("신나는 겨울 노래", count=5, runner=runner)
+        self.assertTrue(2 <= len(queries) <= 3)
+        self.assertIn("신나는 겨울 노래 플레이리스트", queries)
+        self.assertIn("winter upbeat songs official audio", queries)
+        self.assertEqual(len(tracks), 5)
+        ids = [t["id"] for t in tracks]
+        self.assertNotIn("dup2", ids)
+        self.assertEqual(ids.count("dup1"), 1)
+        artists = [t["artist"] for t in tracks]
+        self.assertEqual(len(set(artists)), len(artists))
+
+    def test_english_mood_also_works(self) -> None:
+        queries = []
+
+        def runner(args):
+            queries.append(args[-1].split(":", 1)[1])
+            return search_json([{"id": f"t{len(queries)}", "title": f"Song {len(queries)}", "duration": 200, "uploader": f"Artist {len(queries)}"}])
+
+        tracks = playlist("calm rainy jazz", count=4, runner=runner)
+        self.assertTrue(2 <= len(queries) <= 3)
+        self.assertTrue(all("calm rainy jazz" in q for q in queries))
+        self.assertLessEqual(len(tracks), 4)
+
+
+class PrepareTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cache = Path(self.tmp.name)
+        self._cap = music.CACHE_CAP_BYTES
+
+    def tearDown(self) -> None:
+        music.CACHE_CAP_BYTES = self._cap
+        self.tmp.cleanup()
+
+    def _runner(self, calls):
+        def runner(args):
+            calls.append(list(args))
+            pattern = args[args.index("-o") + 1]
+            out = Path(pattern.replace("%(ext)s", "m4a"))
+            out.write_bytes(b"x" * 400)
+            return ""
+
+        return runner
+
+    def test_downloads_and_converts_to_m4a(self) -> None:
+        calls = []
+        path = prepare("abc123", cache_dir=self.cache, runner=self._runner(calls))
+        self.assertEqual(path, self.cache / "abc123.m4a")
+        self.assertTrue(path.exists())
+        args = calls[0]
+        self.assertIn("-x", args)
+        self.assertEqual(args[args.index("--audio-format") + 1], "m4a")
+        self.assertEqual(args[args.index("-o") + 1], str(self.cache / "abc123.%(ext)s"))
+        self.assertEqual(args[-1], "https://www.youtube.com/watch?v=abc123")
+
+    def test_returns_cached_file_without_running_ytdlp(self) -> None:
+        cached = self.cache / "cached1.m4a"
+        cached.write_bytes(b"audio")
+
+        def runner(args):
+            raise AssertionError("should not download when cached")
+
+        path = prepare("cached1", cache_dir=self.cache, runner=runner)
+        self.assertEqual(path, cached)
+
+    def test_missing_output_after_download_is_an_error(self) -> None:
+        with self.assertRaises(MusicError):
+            prepare("nofile", cache_dir=self.cache, runner=lambda args: "")
+
+    def test_rejects_unsafe_track_id(self) -> None:
+        with self.assertRaises(ValueError):
+            prepare("../escape", cache_dir=self.cache, runner=lambda args: "")
+
+    def test_lru_cache_trim(self) -> None:
+        old1 = self.cache / "old1.m4a"
+        old2 = self.cache / "old2.m4a"
+        recent = self.cache / "recent.m4a"
+        for p in (old1, old2, recent):
+            p.write_bytes(b"x" * 400)
+        now = time.time()
+        os.utime(old1, (now - 3000, now - 3000))
+        os.utime(old2, (now - 2000, now - 2000))
+        os.utime(recent, (now - 100, now - 100))
+        music.CACHE_CAP_BYTES = 900
+        calls = []
+        path = prepare("new1", cache_dir=self.cache, runner=self._runner(calls))
+        self.assertTrue(path.exists())
+        self.assertFalse(old1.exists())
+        self.assertFalse(old2.exists())
+        self.assertTrue(recent.exists())
+        total = sum(p.stat().st_size for p in self.cache.iterdir())
+        self.assertLessEqual(total, 900)
+
+
+LRC = """[ar:아이유]
+[ti:좋은 날]
+[00:12.34] 좋은 날이야
+[00:15.00]
+[00:17.50]첫 줄
+[01:02.10] 둘째 줄
+"""
+
+
+class LyricsTest(unittest.TestCase):
+    def test_get_synced_lyrics_and_clean_query(self) -> None:
+        seen = []
+
+        def fetch(url):
+            seen.append(url)
+            return {"syncedLyrics": LRC}
+
+        lines = lyrics("IU - 좋은 날 (Official Audio) [MV] Lyrics feat. Someone", "아이유 - Topic", 220000, fetch=fetch)
+        self.assertEqual(
+            lines,
+            [
+                {"t_ms": 12340, "text": "좋은 날이야"},
+                {"t_ms": 17500, "text": "첫 줄"},
+                {"t_ms": 62100, "text": "둘째 줄"},
+            ],
+        )
+        url = seen[0]
+        self.assertTrue(url.startswith("https://lrclib.net/api/get?"))
+        q = parse_qs(urlparse(url).query)
+        self.assertEqual(q["track_name"], ["IU - 좋은 날"])
+        self.assertEqual(q["artist_name"], ["아이유"])
+        self.assertEqual(q["duration"], ["220"])
+
+    def test_falls_back_to_search_when_get_fails(self) -> None:
+        seen = []
+
+        def fetch(url):
+            seen.append(url)
+            if "/api/get" in url:
+                raise RuntimeError("404")
+            return [
+                {"trackName": "x", "duration": 220, "syncedLyrics": None},
+                {"trackName": "y", "duration": 220, "syncedLyrics": "[00:01.50] 반짝\n[00:03.00] 반짝"},
+            ]
+
+        lines = lyrics("반짝반짝", "아이유", 220000, fetch=fetch)
+        self.assertEqual(lines, [{"t_ms": 1500, "text": "반짝"}, {"t_ms": 3000, "text": "반짝"}])
+        self.assertEqual(len(seen), 2)
+        self.assertIn("https://lrclib.net/api/search?q=", seen[1])
+
+    def test_search_prefers_duration_match(self) -> None:
+        def fetch(url):
+            if "/api/get" in url:
+                return {}
+            return [
+                {"duration": 100, "syncedLyrics": "[00:01.00] wrong"},
+                {"duration": 221, "syncedLyrics": "[00:02.00] right"},
+            ]
+
+        lines = lyrics("제목", "가수", 220500, fetch=fetch)
+        self.assertEqual(lines, [{"t_ms": 2000, "text": "right"}])
+
+    def test_none_when_no_synced_lyrics(self) -> None:
+        def fetch(url):
+            if "/api/get" in url:
+                return {"syncedLyrics": None, "plainLyrics": "no timing"}
+            return []
+
+        self.assertIsNone(lyrics("제목", "가수", 100000, fetch=fetch))
+
+    def test_multiple_timestamps_and_milliseconds(self) -> None:
+        def fetch(url):
+            return {"syncedLyrics": "[00:10.00][00:20.000] 반복\n[00:30] 짧은"}
+
+        lines = lyrics("t", "a", 60000, fetch=fetch)
+        self.assertEqual(
+            lines,
+            [
+                {"t_ms": 10000, "text": "반복"},
+                {"t_ms": 20000, "text": "반복"},
+                {"t_ms": 30000, "text": "짧은"},
+            ],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
