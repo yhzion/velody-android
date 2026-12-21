@@ -4,6 +4,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -263,6 +264,32 @@ class ActionsTest(unittest.TestCase):
         session = FakeSession()
         run(a.on_user_text(session, "내일 날씨는 뭐라고 했지?"))
         self.assertEqual(session.reports, ["그건 제가 방금 말하지 않았어요. 새로 확인해 볼까요?"])
+
+    def test_time_is_answered_with_the_real_clock(self):
+        from datetime import datetime
+
+        cases = [
+            (datetime(2026, 12, 22, 15, 7), "지금은 오후 3시 7분이에요."),
+            (datetime(2026, 12, 22, 9, 0), "지금은 오전 9시예요."),
+            (datetime(2026, 12, 22, 0, 5), "지금은 오전 12시 5분이에요."),
+            (datetime(2026, 12, 22, 12, 0), "지금은 오후 12시예요."),
+        ]
+        for now, expected in cases:
+            with self.subTest(now=now):
+                session = FakeSession()
+                with mock.patch.object(actions, "datetime") as dt:
+                    dt.now.return_value = now
+                    run(self.make(Intent("time")).on_user_text(session, "지금 몇 시야?"))
+                self.assertEqual(session.reports, [expected])
+                self.assertEqual((session.held, session.released), (1, 1))
+
+    def test_time_rule_does_not_steal_weather_or_questions_about_elapsed_time(self):
+        import router as real_router
+
+        for text, kind in (("오늘 날씨 어때?", "weather"), ("그 영화 몇 시간 걸려?", None)):
+            with self.subTest(text=text):
+                intent = real_router._match_rules(text, False, frozenset())
+                self.assertEqual(intent.kind if intent else None, kind)
 
     def test_weather_without_location_asks_instead_of_guessing(self):
         session = FakeSession(None)

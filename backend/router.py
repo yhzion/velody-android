@@ -18,6 +18,7 @@ KINDS = (
     "rex_command",
     "music",
     "weather",
+    "time",
     "scene",
     "dev",
     "memory",
@@ -676,6 +677,17 @@ def _rule_weather(text: str, n: str) -> Intent | None:
     return _intent("weather", text, {"when": when}, confidence=0.94)
 
 
+# --- time ---
+
+_TIME_WORD_RE = re.compile(r"몇시(?!간|에(?!요))|(?:지금|현재)(?:시각|시간)")
+
+
+def _rule_time(text: str, n: str) -> Intent | None:
+    if _TIME_WORD_RE.search(n) is None:
+        return None
+    return _intent("time", text, {}, confidence=0.95)
+
+
 # --- research ---
 
 _RESEARCH_TRIGGERS = (
@@ -790,6 +802,7 @@ def _match_rules(text: str, has_offer: bool, kinds: set[str] = frozenset(), offe
             lambda: _rule_music(text, n),
             lambda: _rule_scene(text, n),
             lambda: _rule_weather(text, n),
+            lambda: _rule_time(text, n),
             lambda: _rule_research(text, n),
             lambda: _rule_chat(text, n),
         ]
@@ -805,7 +818,7 @@ def _match_rules(text: str, has_offer: bool, kinds: set[str] = frozenset(), offe
 
 _CLASSIFY_SYSTEM = (
     "너는 한국어 음성 비서 'Velody'의 발화 의도 분류기다.\n"
-    "다음 kind 중 정확히 하나를 고른다: chat, recall, rex_status, rex_command, music, weather, scene, dev, memory, research, approve, reject.\n"
+    "다음 kind 중 정확히 하나를 고른다: chat, recall, rex_status, rex_command, music, weather, time, scene, dev, memory, research, approve, reject.\n"
     "- chat: 잡담, 인사, 감정 표현, 농담 (Haru가 직접 답한다)\n"
     "- recall: 방금 대화하거나 보고한 내용을 다시 묻는 후속 질문(예: '아까 말한 체감 온도는 몇 도야?', '그 노래 누가 불러?')\n"
     "- rex_status: 세션/탭 목록, 브리핑, 결정·승인 대기 조회\n"
@@ -814,6 +827,7 @@ _CLASSIFY_SYSTEM = (
     "- scene: 화면 분위기·테마 변경(args.theme)\n"
     "- dev: Velody나 다른 저장소의 기능 추가, 버그 수정, 빌드, 릴리즈\n"
     "- weather: 지금 날씨를 새로 확인해야 하는 질문(args.when). 방금 보고한 수치를 되묻는 말은 weather가 아니라 recall이다\n"
+    "- time: 지금 몇 시인지, 현재 시각을 묻는 질문\n"
     "- memory: 보스가 '기억해', '잊지마'로 사실 저장을 부탁하거나 'X가 아니라 Y야'로 잘못 알아들은 말을 바로잡을 때만. 방금 한 말을 되묻는 질문은 memory가 아니라 recall이다\n"
     "- research: 웹 검색이나 분석이 필요한 질문\n"
     "- approve / reject: 대기 중인 제안에 대한 승인/거절. pending_offer가 있을 때만 고른다.\n"
