@@ -30,6 +30,7 @@ OFFER_TTL_S = {"music": 180, "update": 900, "dev": 6 * 3600}
 # Requests whose answer must be checked first: the conversation is held while the action runs.
 ACK_TEXT = {
     "weather": "네, 확인해 볼게요.",
+    "time": "네, 알려 드릴게요.",
     "rex_status": "네, 확인해 볼게요.",
     "research": "알겠어요. 찾아 볼게요.",
     "rex_command": "네, 전달해 볼게요.",
@@ -88,6 +89,15 @@ def _norm(text: str) -> str:
 def temp_ko(celsius: float) -> str:
     value = round(celsius)
     return f"영하 {-value}도" if value < 0 else f"{value}도"
+
+
+def time_ko(now: datetime) -> str:
+    """Spoken Korean clock time: '오후 3시 7분'."""
+    period = "오전" if now.hour < 12 else "오후"
+    hour = now.hour % 12 or 12
+    if now.minute == 0:
+        return f"{period} {hour}시"
+    return f"{period} {hour}시 {now.minute}분"
 
 
 def short_title(track: dict) -> str:
@@ -370,6 +380,9 @@ class Actions:
                 f"{josa(where, '은', '는')} {period} {josa(f.label_ko, '이고', '고')}, 최고 {temp_ko(f.temp_max)}예요. "
                 f"최저는 {temp_ko(f.temp_min)}고요.{rain}"
             )
+
+    async def do_time(self, session, intent, text):
+        await session.report(f"지금은 {josa(time_ko(datetime.now()), '이에요', '예요')}.")
 
     async def do_scene(self, session, intent, text):
         ctx: dict[str, Any] = {"request": intent.query or text}

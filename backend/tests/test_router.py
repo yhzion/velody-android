@@ -177,6 +177,10 @@ RULE_CASES = [
     {"text": "모레 기온 어때", "kind": "weather", "args": {"when": "모레"}},
     {"text": "지금 미세먼지 어때?", "kind": "weather", "args": {"when": "지금"}},
     {"text": "우산 챙겨야 할까?", "kind": "weather", "args": {"when": "오늘"}},
+    # time
+    {"text": "지금 몇 시야?", "kind": "time", "args": {}},
+    {"text": "현재 시각 알려줘", "kind": "time", "args": {}},
+    {"text": "지금 시간이 몇 시야", "kind": "time", "args": {}},
     # scene
     {"text": "화면 분위기 바꿔줘", "kind": "scene", "args": {"theme": ""}},
     {"text": "크리스마스 분위기로 바꿔줘", "kind": "scene", "args": {"theme": "christmas"}},
@@ -227,6 +231,7 @@ class RuleStageTest(unittest.TestCase):
                 "rex_command",
                 "music",
                 "weather",
+                "time",
                 "scene",
                 "dev",
                 "memory",

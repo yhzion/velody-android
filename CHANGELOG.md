@@ -2,6 +2,12 @@
 
 이 파일의 형식은 [Keep a Changelog](https://keepachangelog.com/)를 따르고, 버전은 [Semantic Versioning](https://semver.org/)을 따릅니다.
 
+## [1.0.2] - 2026-12-22
+
+### Added
+
+- "지금 몇 시야?" 같은 현재 시각 질문에 실제 시각을 오전·오후 시와 분으로 말해 줍니다.
+
 ## [1.0.1] - 2026-12-22
 
 ### Fixed
