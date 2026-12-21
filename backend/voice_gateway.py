@@ -50,6 +50,7 @@ ROLLOVER_FRAMES = int(os.environ.get("VELODY_ROLLOVER_FRAMES", "24000"))
 TAP_NO_SPEECH_SECONDS = 10.0
 ASSISTANT_TURN_GAP = 1.2
 VOICE_RMS = 0.012
+DISTILL_EVERY = 6
 
 
 def load_token() -> str:
@@ -279,6 +280,7 @@ class PhoneSession:
         self.assistant_recent = ""
         self.close_after_speech = False
         self.clip_playing = False
+        self.user_turns = 0
         self.busy_actions = 0
         self.state = "idle"
         self.context: dict[str, Any] = {}
@@ -361,6 +363,13 @@ class PhoneSession:
             haru, self.haru = self.haru, None
             await haru.close()
             self.flush_assistant_turn()
+
+    async def distill(self) -> None:
+        try:
+            result = await asyncio.to_thread(self.deps.memory.distill)
+            log.info("session %s distilled memory: %s", self.id, result)
+        except Exception as exc:
+            log.warning("distill failed: %s", exc)
 
     def drain_frames(self) -> None:
         while not self.frames.empty():
@@ -540,6 +549,9 @@ class PhoneSession:
         if self.deps.memory is not None:
             with contextlib.suppress(Exception):
                 self.deps.memory.record("user", text, self.id)
+            self.user_turns += 1
+            if self.user_turns % DISTILL_EVERY == 0:
+                asyncio.create_task(self.distill())
         if self.mode == "continuous" and self.deps.match_stop(text):
             if self.deps.synthesize is not None:
                 await self.speak("네, 보스. 이따 또 불러 주세요.", then_idle=True)
