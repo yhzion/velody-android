@@ -108,6 +108,9 @@ class Frame:
     index: int
 
 
+HARU_OPEN_TIMEOUT_S = 120.0  # a busy server may queue a new session behind running ones
+
+
 class HaruError(RuntimeError):
     def __init__(self, message: str, code: str = "haru_error"):
         super().__init__(message)
@@ -154,15 +157,23 @@ class HaruSession:
             self._socket = await websockets.connect(self.url, max_size=None, ping_interval=20, open_timeout=15)
         except OSError as exc:
             raise HaruError(f"cannot reach Haru: {exc}", "haru_down") from exc
-        await self._socket.send(json.dumps({"type": "session.update", "session": session}))
-        while True:
-            event = json.loads(await asyncio.wait_for(self._socket.recv(), timeout=120))
-            kind = event.get("type")
-            if kind == "session.created":
-                break
-            if kind == "error":
-                await self._socket.close()
-                raise HaruError(_error_message(event), _error_code(event))
+        try:
+            await self._socket.send(json.dumps({"type": "session.update", "session": session}))
+            while True:
+                event = json.loads(await asyncio.wait_for(self._socket.recv(), timeout=HARU_OPEN_TIMEOUT_S))
+                kind = event.get("type")
+                if kind == "session.created":
+                    break
+                if kind == "error":
+                    raise HaruError(_error_message(event), _error_code(event))
+        except HaruError:
+            await self.close()
+            raise
+        except (websockets.exceptions.WebSocketException, asyncio.TimeoutError, OSError, ValueError) as exc:
+            # A dropped socket or a silent server must not escape as a raw ConnectionClosed: callers
+            # catch HaruError, and the phone link uses the same exception class.
+            await self.close()
+            raise HaruError(f"Haru session did not start: {exc}", "haru_unavailable") from exc
         self._reader = asyncio.create_task(self._read())
         return await self.step(np.zeros(FRAME_SAMPLES, dtype=np.float32))
 

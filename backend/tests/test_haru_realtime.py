@@ -1,4 +1,5 @@
 import asyncio
+import io
 import os
 import sys
 import unittest
@@ -12,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from haru_realtime import (
     FRAME_SAMPLES,
     FrameAssembler,
+    HaruError,
     HaruSession,
     pcm16_to_f32,
     render_card,
@@ -21,6 +23,16 @@ from haru_realtime import (
 HARU_URL = os.environ.get("VELODY_HARU_WS", "ws://127.0.0.1:8110/v1/realtime?duplex=1")
 LIVE = os.environ.get("VELODY_LIVE_HARU") == "1"
 REF = Path.home() / ".local/share/velody/voice/ref.wav"
+
+
+def reference_wav() -> bytes:
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(24000)
+        w.writeframes(np.zeros(24000, np.int16).tobytes())
+    return buffer.getvalue()
 
 
 class FramingTest(unittest.TestCase):
@@ -53,6 +65,51 @@ class FramingTest(unittest.TestCase):
     def test_wav_data_uri_header(self) -> None:
         uri = wav_data_uri(np.zeros(24000, dtype=np.float32))
         self.assertTrue(uri.startswith("data:audio/wav;base64,"))
+
+
+class HandshakeFailureTest(unittest.TestCase):
+    """A Haru server that drops the socket while a session is being created must surface as
+    HaruError: the gateway catches that, while a raw ConnectionClosed would kill the phone session."""
+
+    def open_against(self, behaviour) -> None:
+        async def handler(ws):
+            await ws.recv()  # session.update
+            await behaviour(ws)
+
+        async def main():
+            import websockets
+
+            server = await websockets.serve(handler, "127.0.0.1", 0)
+            port = server.sockets[0].getsockname()[1]
+            session = HaruSession(url=f"ws://127.0.0.1:{port}/v1/realtime?duplex=1")
+            import haru_realtime
+
+            saved = haru_realtime.HARU_OPEN_TIMEOUT_S
+            haru_realtime.HARU_OPEN_TIMEOUT_S = 0.5  # the product waits two minutes
+            try:
+                await session.open("[당신의 이름]\n벨로디", reference_wav())
+            finally:
+                haru_realtime.HARU_OPEN_TIMEOUT_S = saved
+                server.close()
+                await server.wait_closed()
+
+        asyncio.run(main())
+
+    def test_server_closing_during_the_handshake_is_a_haru_error(self) -> None:
+        async def drop(ws):
+            await ws.close(code=1013, reason="try again later")
+
+        with self.assertRaises(HaruError) as raised:
+            self.open_against(drop)
+        self.assertEqual(raised.exception.code, "haru_unavailable")
+
+    def test_server_silence_during_the_handshake_is_a_haru_error(self) -> None:
+        async def stall(ws):
+            await asyncio.sleep(10)
+
+        with self.assertRaises(HaruError) as raised:
+            self.open_against(stall)
+        self.assertEqual(raised.exception.code, "haru_unavailable")
 
 
 @unittest.skipUnless(LIVE and REF.exists(), "set VELODY_LIVE_HARU=1 with a reference voice")

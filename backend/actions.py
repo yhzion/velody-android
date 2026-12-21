@@ -132,6 +132,7 @@ class Actions:
         self.state = load_state()
         self._dev_watch: asyncio.Task | None = None
         self._ready: dict[str, asyncio.Future] = {}
+        self._playlist = 0  # which playlist prefetch work belongs to
         self._background: set[asyncio.Task] = set()
 
     # ------------------------------------------------------------ helpers
@@ -183,6 +184,8 @@ class Actions:
         offers = self.live_offers(session)
         newest = max(offers, key=lambda kind: offers[kind]["at"]) if offers else None
         offer = {"kind": newest, "kinds": sorted(offers), "query": offers[newest].get("query", "")} if newest else None
+        if offer and newest == "dev":
+            offer["id"] = offers["dev"].get("task_id")
         ctx = {"turns": session.transcript[-6:], "pending_offer": offer}
         intent = await asyncio.to_thread(self.router.classify, text, ctx)
         log.info("intent %s (%s %.2f) for %r", intent.kind, intent.source, intent.confidence, text[:80])
@@ -243,10 +246,14 @@ class Actions:
     async def answer_offer(self, session, intent, approved: bool) -> None:
         offers = self.live_offers(session)
         if (intent.args or {}).get("target") == "dev":
-            if "dev" in offers:
-                await self.resolve_offer(session, "dev", approved)
-            else:
+            said_for = (intent.args or {}).get("task_id")
+            if "dev" not in offers:
                 await session.report("지금 승인을 기다리는 PR은 없어요.")
+            elif said_for and offers["dev"].get("task_id") != said_for:
+                # Another PR took the slot while the boss was speaking: never let the decision land on it.
+                await session.report("확인하려던 PR이 방금 바뀌었어요. 카드를 보고 다시 말씀해 주세요.")
+            else:
+                await self.resolve_offer(session, "dev", approved)
             return
         casual = [kind for kind in ("music", "update") if kind in offers]
         if casual:
@@ -409,6 +416,10 @@ class Actions:
     def ready(self, track: dict) -> asyncio.Future:
         """Download + lyrics once per track; concurrent callers share the work."""
         task = self._ready.get(track["id"])
+        if task is not None and task.done() and not task.cancelled() and task.exception() is None \
+                and not Path(track.get("_path", "")).is_file():
+            task = None  # the media file was evicted from the cache: download again
+            self._ready.pop(track["id"], None)
         if task is None:
             task = asyncio.ensure_future(self._prepare(track))
             self._ready[track["id"]] = task
@@ -426,10 +437,13 @@ class Actions:
                                              track.get("duration_ms", 0))
         track["lyrics"] = lyrics or []
         track["url"] = MEDIA_BASE + Path(path).name
+        track["_path"] = str(path)
         return track
 
     async def resolve_offer(self, session, kind: str, approved: bool) -> None:
-        offer = self.live_offers(session).pop(kind, None)
+        offers = self.live_offers(session)
+        # A music offer is only consumed once its first song is actually ready (see below).
+        offer = offers.get(kind) if kind == "music" else offers.pop(kind, None)
         if not offer:
             await session.report("지금 기다리고 있는 제안은 없어요.")
             return
@@ -444,24 +458,37 @@ class Actions:
                 await session.report("알겠어요. 업데이트는 설정에서 언제든 받을 수 있어요.")
             return
         if not approved:
+            offers.pop("music", None)
             await session.send_json(protocol.msg("music", action="offer", track=None, tracks=[]))
             await session.report("알겠어요. 어떤 느낌으로 다시 찾아볼까요?")
             return
         tracks = offer["tracks"]
-        first = await self.ready(tracks[0])
-        await session.send_json(protocol.msg("music", action="play", track=first, tracks=[first]))
+        try:
+            first = await self.ready(tracks[0])
+        except Exception as exc:
+            # Keep the offer: the boss can say "틀어줘" again (or tap the card) once the download works.
+            log.warning("music prepare failed for %s: %s", tracks[0].get("id"), exc)
+            await session.report("그 곡을 받아 오다가 문제가 생겼어요. 다시 말씀해 주시면 한 번 더 해 볼게요.")
+            return
+        offers.pop("music", None)
+        play = {k: v for k, v in first.items() if not k.startswith("_")}
+        await session.send_json(protocol.msg("music", action="play", track=play, tracks=[play]))
         self.remember_played(first)
         await self.scene(session, {"music": {"title": first["title"], "artist": first.get("artist", ""), "mood": offer.get("query", "")}})
         session.context["playlist"] = {"tracks": tracks, "query": offer.get("query", "")}
-        self.spawn(self.prefetch(session, tracks[1:]))
+        self._playlist += 1
+        self.spawn(self.prefetch(session, tracks[1:], self._playlist))
 
-    async def prefetch(self, session, tracks: list[dict]) -> None:
+    async def prefetch(self, session, tracks: list[dict], playlist: int) -> None:
         for track in tracks:
             try:
                 ready = await self.ready(track)
             except Exception as exc:
                 log.warning("prefetch %s failed: %s", track.get("id"), exc)
                 continue
+            if playlist != self._playlist:
+                return  # another playlist took over while this song was downloading
+            ready = {k: v for k, v in ready.items() if not k.startswith("_")}
             await session.send_json(protocol.msg("music", action="queue", track=ready, tracks=[ready]))
 
     def remember_played(self, track: dict) -> None:
@@ -524,9 +551,9 @@ class Actions:
             return
         title = text
         with contextlib.suppress(Exception):
-            title = self.roles.call_role("quick", [{"role": "user", "content":
-                    f"Write a concise English GitHub issue title (max 70 chars) for this Korean request. Title only.\n\n{text}"}],
-                    max_tokens=60).text.strip().strip('"')[:80]
+            raw = await asyncio.to_thread(self.roles.call_role, "quick", [{"role": "user", "content":
+                f"Write a concise English GitHub issue title (max 70 chars) for this Korean request. Title only.\n\n{text}"}], 60)
+            title = raw.text.strip().strip('"')[:80]
         task = await asyncio.to_thread(self.devloop.start, text, title)
         await self.card(session, self.devloop.card(task))
         await session.report(self.devloop.speech(task))

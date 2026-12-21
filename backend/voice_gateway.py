@@ -755,7 +755,15 @@ class PhoneSession:
             # (barge-in, follow-ups) while weather/music/Rex work proceeds.
             task = asyncio.create_task(self.deps.on_user_text(self, text))
             self._tasks.append(task)
-            task.add_done_callback(lambda t: t in self._tasks and self._tasks.remove(t))
+            task.add_done_callback(self.action_finished)
+
+    def action_finished(self, task: asyncio.Task) -> None:
+        if task in self._tasks:
+            self._tasks.remove(task)
+        error = None if task.cancelled() else task.exception()
+        if error is not None:
+            log.error("session %s action failed", self.id, exc_info=error)
+            asyncio.create_task(self.report("앗, 그건 처리하지 못했어요. 다시 말씀해 주실래요?"))
 
     # ------------------------------------------------------------ control
 
@@ -781,11 +789,24 @@ class PhoneSession:
         elif kind in ("card_action", "music", "playback") and self.deps.on_control is not None:
             await self.deps.on_control(self, data)
 
+    async def guarded(self, name: str) -> None:
+        """Keep a worker alive for the whole phone link: a dead worker means a phone that hears
+        nothing, answers nothing or never ends a turn."""
+        while True:
+            try:
+                await getattr(self, name)()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("session %s worker %s crashed; restarting", self.id, name)
+                await asyncio.sleep(0.5)
+            else:
+                return
+
     async def run(self) -> None:
         await self.send_json(msg("welcome", session=self.id, server_version=SERVER_VERSION, features=list(FEATURES)))
         await self.send_json(msg("mode", mode=self.mode, reason="connect"))
-        self._tasks = [asyncio.create_task(self.pump()), asyncio.create_task(self.ticker()),
-                       asyncio.create_task(self.hearing())]
+        self._tasks = [asyncio.create_task(self.guarded(name)) for name in ("pump", "ticker", "hearing")]
         try:
             while True:
                 try:

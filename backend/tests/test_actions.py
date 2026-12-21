@@ -360,6 +360,24 @@ class ActionsTest(unittest.TestCase):
         a.router = real_router
         return a, session
 
+    def test_a_decision_names_the_pull_request_that_was_pending_when_the_boss_started_speaking(self):
+        devloop = FakeDevLoop()
+        a, session = self.pr_pending(devloop)
+        # The boss said "승인해" while PR t1 was pending; before the words were classified, PR t2 took the slot.
+        a.router = SimpleNamespace(classify=lambda text, ctx=None: Intent(
+            "approve", args={"target": "dev", "task_id": "t1"}, confidence=0.96, source="rules"))
+        session.context["offers"]["dev"] = {"task_id": "t2", "at": time.time()}
+        run(a.on_user_text(session, "승인해"))
+        self.assertEqual(devloop.decisions, [], "the approval must not land on a different PR")
+        self.assertIn("바뀌었어요", session.reports[-1])
+        self.assertIn("dev", session.context["offers"])
+        import router as real_router
+
+        a.router = real_router
+        devloop.task.id = "t2"
+        run(a.on_user_text(session, "승인해"))  # said again: now it is about the PR on screen
+        self.assertEqual(devloop.decisions, [("approve", "t2")])
+
     def test_casual_yes_never_merges_a_pull_request(self):
         for utterance in ("네", "응", "좋아", "좋아 틀어줘", "그래 해줘", "아니", "다른 거"):
             devloop = FakeDevLoop()
@@ -401,6 +419,67 @@ class ActionsTest(unittest.TestCase):
         run(self.make(Intent("approve")).on_user_text(session, "응"))
         self.assertEqual(session.of("music"), [])
         self.assertIn("없어요", session.reports[0])
+
+    def test_a_failed_download_keeps_the_offer_so_the_boss_can_approve_again(self):
+        class FlakyMusic(FakeMusic):
+            attempts = 0
+
+            def prepare(self, track_id):
+                FlakyMusic.attempts += 1
+                if FlakyMusic.attempts == 1:
+                    raise RuntimeError("network blip")
+                return super().prepare(track_id)
+
+        session = FakeSession()
+        a = self.make(Intent("approve"), music=FlakyMusic())
+        tracks = [{"id": "vid0aaaa", "title": "곡0", "artist": "가수0", "duration_ms": 200000}]
+        session.context["offers"] = {"music": {"tracks": tracks, "query": "겨울", "at": time.time()}}
+        run(a.on_user_text(session, "틀어줘"))
+        self.assertIn("문제가 생겼어요", session.reports[-1])
+        self.assertIn("music", session.context["offers"], "the offer survives a failed preparation")
+        run(a.on_user_text(session, "틀어줘"))
+        self.assertEqual([m["action"] for m in session.of("music")], ["play"])
+        self.assertNotIn("music", session.context["offers"])
+
+    def test_tracks_evicted_from_the_cache_are_downloaded_again(self):
+        music = FakeMusic()
+        session = FakeSession()
+        a = self.make(Intent("approve"), music=music)
+        track = {"id": "vid0aaaa", "title": "곡0", "artist": "가수0", "duration_ms": 200000}
+
+        async def twice():
+            first = await a.ready(track)
+            first["url"] = first["url"].replace("/media/", "/missing/")
+            second = await a.ready(track)
+
+        run(twice())
+        self.assertEqual(music.prepared, ["vid0aaaa", "vid0aaaa"], "a prepared track whose file is gone is fetched again")
+        self.assertIn("/media/", track["url"])
+
+    def test_prefetch_of_a_replaced_playlist_does_not_leak_into_the_new_one(self):
+        class SlowMusic(FakeMusic):
+            def prepare(self, track_id):
+                if track_id == "old1aaaa":
+                    time.sleep(0.2)
+                return super().prepare(track_id)
+
+        session = FakeSession()
+        a = self.make(Intent("approve"), music=SlowMusic())
+        old = [{"id": "old0aaaa", "title": "옛곡", "artist": "가수", "duration_ms": 200000},
+               {"id": "old1aaaa", "title": "옛곡2", "artist": "가수", "duration_ms": 200000}]
+        new = [{"id": "new0aaaa", "title": "새곡", "artist": "가수", "duration_ms": 200000},
+               {"id": "new1aaaa", "title": "새곡2", "artist": "가수", "duration_ms": 200000}]
+
+        async def flow():
+            a.offer(session, "music", tracks=old, query="옛날")
+            await a.on_user_text(session, "틀어줘")  # the old playlist's second song starts downloading slowly
+            a.offer(session, "music", tracks=new, query="새것")
+            await a.on_user_text(session, "틀어줘")  # a new playlist replaces it right away
+            await asyncio.sleep(0.4)
+
+        run(flow())
+        queued = [m["track"]["id"] for m in session.of("music") if m["action"] == "queue"]
+        self.assertEqual(queued, ["new1aaaa"])
 
     def test_reject_without_offer_says_nothing_pending(self):
         session = FakeSession()

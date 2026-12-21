@@ -323,6 +323,62 @@ class LoopbackTest(unittest.TestCase):
         users = [e["text"] for e in events if isinstance(e, dict) and e.get("type") == "user_text"]
         self.assertEqual(users, ["헤이 벨로디, 날씨 알려줘"])
 
+    def test_a_crashed_worker_is_restarted_and_later_utterances_still_work(self):
+        seen = []
+
+        def match_stop(text):
+            if text == "첫째":
+                raise RuntimeError("worker bug")
+            return False
+
+        async def on_user_text(session, text):
+            seen.append(text)
+
+        async def main():
+            texts = ["첫째", "둘째"]
+
+            async def transcribe(wav):
+                return texts.pop(0) if texts else ""
+
+            deps = Deps(haru_factory=FakeHaru, reference_wav=lambda: b"", transcribe=transcribe, match_wake=lambda t: False,
+                        match_stop=match_stop, on_user_text=on_user_text)
+            gw = Gateway(deps, "secret")
+            server = await websockets.serve(gw.handler, "127.0.0.1", 0, process_request=gw.process_request)
+            port = server.sockets[0].getsockname()[1]
+            try:
+                async with websockets.connect(f"ws://127.0.0.1:{port}/v1/voice?token=secret") as ws:
+                    await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
+                    await asyncio.sleep(0.2)
+                    await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE, np.float32)]))
+                    await asyncio.sleep(2.0)
+                    await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE, np.float32)]))
+                    await asyncio.sleep(2.0)
+            finally:
+                server.close()
+                await server.wait_closed()
+
+        asyncio.run(main())
+        self.assertEqual(seen, ["둘째"], "the worker comes back after the crash")
+
+    def test_an_action_that_crashes_is_still_answered(self):
+        spoken = []
+
+        async def synthesize(text):
+            spoken.append(text)
+            return tone(0.2, 0.1)
+
+        async def on_user_text(session, text):
+            raise RuntimeError("action lane bug")
+
+        async def script(ws):
+            await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
+            await asyncio.sleep(0.2)
+            await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 3, np.float32)]))
+            await asyncio.sleep(2.0)
+
+        self.run_session(["검색해 줘"], script, synthesize=synthesize, on_user_text=on_user_text)
+        self.assertEqual(spoken, ["앗, 그건 처리하지 못했어요. 다시 말씀해 주실래요?"])
+
     def test_stop_phrase_returns_to_idle_after_goodbye(self):
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))

@@ -422,6 +422,9 @@ class LlmStageTest(unittest.TestCase):
         for text in ("벨로디 승인해", "PR 병합하고 릴리즈해", "승인"):
             intent = router.classify(text, context=dev, transport=forbidden_transport)
             self.assertEqual((intent.kind, intent.args.get("target")), ("approve", "dev"), text)
+        named = router.classify("승인해", context={"pending_offer": {"kind": "dev", "kinds": ["dev"], "id": "task-7"}},
+                                transport=forbidden_transport)
+        self.assertEqual(named.args.get("task_id"), "task-7", "the decision names the offer it was made for")
         questions = ["머지하지 마", "승인은 나중에", "응", "좋아 틀어줘", "내가 승인해야 하는 거 있어?",
                      "승인 대기 중인 거 뭐야?", "머지하면 뭐가 바뀌어?", "병합 충돌 없어?", "승인 안 할래",
                      "승인 기다리는 거 브리핑해 줘", "내가 승인할 거 있어?", "PR 반려하면 어떻게 돼?",

@@ -177,14 +177,15 @@ _PR_APPROVE_RE = re.compile(
 _PR_REJECT_RE = re.compile(rf"^{_PR_SUBJECT}(?:반려{_PR_DO}|닫아|닫아줘|닫자)$")
 
 
-def _rule_pr_decision(text: str, n: str, kinds: set[str]) -> Intent | None:
+def _rule_pr_decision(text: str, n: str, kinds: set[str], offer_id: str | None = None) -> Intent | None:
     if "dev" not in kinds:
         return None
     n = phrases.normalize(_strip_wake(text))
+    args = {"target": "dev", "task_id": offer_id}
     if _PR_REJECT_RE.match(n):
-        return _intent("reject", text, {"target": "dev"}, confidence=0.96)
+        return _intent("reject", text, args, confidence=0.96)
     if _PR_APPROVE_RE.match(n):
-        return _intent("approve", text, {"target": "dev"}, confidence=0.96)
+        return _intent("approve", text, args, confidence=0.96)
     return None
 
 
@@ -772,10 +773,10 @@ def is_recall(text: str) -> bool:
     return bool(_RECALL_RE.search(n)) or _is_past_question(n)
 
 
-def _match_rules(text: str, has_offer: bool, kinds: set[str] = frozenset()) -> Intent | None:
+def _match_rules(text: str, has_offer: bool, kinds: set[str] = frozenset(), offer_id: str | None = None) -> Intent | None:
     n = phrases.normalize(text)
     checks = [
-        lambda: _rule_pr_decision(text, n, kinds),
+        lambda: _rule_pr_decision(text, n, kinds, offer_id),
         lambda: _rule_offer(text, n, has_offer),
     ]
     if is_recall(text):
@@ -880,7 +881,8 @@ def classify(text: str, context=None, transport=None) -> Intent:
     if not isinstance(text, str) or not text.strip():
         return Intent(kind="chat", query="", args={}, confidence=0.0, source="fallback")
     turns, offer = _context_parts(context)
-    rule_intent = _match_rules(text, _is_present(offer), _offer_kinds(offer))
+    offer_id = offer.get("id") if isinstance(offer, dict) else None
+    rule_intent = _match_rules(text, _is_present(offer), _offer_kinds(offer), offer_id)
     if rule_intent is not None:
         return rule_intent
     messages = _build_llm_messages(text, turns, offer)
