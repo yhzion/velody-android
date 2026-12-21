@@ -91,11 +91,29 @@ def _stop_core(core: str) -> bool:
     return False
 
 
+_WAKE_LEAD_RE = re.compile(
+    r"^\s*(?:(?:헤이|에이|hey|해이|헤에)\s*)?(?:벨로디|멜로디|밸로디|베로디|velody|melody)(?:야|아)?(?=\s|[,!.?]|$)[\s,!.?]*",
+    re.IGNORECASE,
+)
+
+
+def strip_wake(text: str) -> str | None:
+    """The request spoken together with the wake call ("헤이 벨로디, 날씨 알려줘" -> "날씨 알려줘").
+
+    Returns "" when the wake call was the whole utterance and None when there was no wake call."""
+    rest = _WAKE_LEAD_RE.sub("", text, count=1).lstrip(" ,!.?").rstrip()
+    if rest == text.strip():
+        return None
+    return rest
+
+
 def match_stop(text: str) -> bool:
     """True when the utterance asks to end continuous conversation."""
     n = normalize(text)
     if not n:
         return False
+    if re.search(r"하지마|하지말|마세요|말아줘|하지않", n):
+        return False  # "중지하지 마": the boss wants the conversation to continue
     if _is_session_instruction(n):
         return False
     if re.search(r"수고했어(?:요)?벨로디", n):

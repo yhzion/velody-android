@@ -100,9 +100,10 @@ def decode_wav_b64(b64: str) -> tuple[np.ndarray, float]:
     duration = float(len(data)) / 16000.0
     if duration < 0.25:
         raise ValueError("audio too short")
-    if duration > 20.0:
-        data = data[: 16000 * 20]
-        duration = 20.0
+    # One spoken request is cut at 30 s, the gateway's longest utterance (and Whisper's window).
+    if duration > 30.0:
+        data = data[: 16000 * 30]
+        duration = 30.0
     return data, duration
 
 

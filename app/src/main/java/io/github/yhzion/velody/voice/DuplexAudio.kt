@@ -12,7 +12,6 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
-import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.Process
@@ -75,7 +74,9 @@ class PcmJitterBuffer(
             val take = minOf(head.size, out.size - copied)
             System.arraycopy(head, 0, out, copied, take)
             copied += take
-            if (take == head.size) queue.removeFirst() else queue.addFirst(head.copyOfRange(take, head.size))
+            // Always drop the consumed head; only an unconsumed suffix goes back to the front.
+            queue.removeFirst()
+            if (take < head.size) queue.addFirst(head.copyOfRange(take, head.size))
         }
         queuedSamples -= copied
         if (queuedSamples <= 0) {
@@ -138,27 +139,32 @@ class DuplexAudio(private val context: Context) {
 
     @Volatile
     private var captureMode = CaptureMode.OFF
+
     @Volatile
     private var sessionActive = false
+
     @Volatile
     private var audioRecord: AudioRecord? = null
+
     @Volatile
     private var audioTrack: AudioTrack? = null
+
     @Volatile
     var micLevel: Float = 0f
         private set
+
     @Volatile
     var voiceLevel: Float = 0f
         private set
 
     private var echoCanceler: AcousticEchoCanceler? = null
     private var noiseSuppressor: NoiseSuppressor? = null
-    private var gainControl: AutomaticGainControl? = null
     private var captureThread: Thread? = null
     private var playbackThread: Thread? = null
     private var savedAudioMode = AudioManager.MODE_NORMAL
     private var savedSpeakerphone = false
     private var communicationDeviceSet = false
+
     @Volatile
     private var sessionDuplex = false
 
@@ -181,10 +187,15 @@ class DuplexAudio(private val context: Context) {
                 stopSessionLocked()
                 startSessionLocked(duplex)
             }
+
             else -> gate.reset()
         }
         Log.d(TAG, "capture mode $previous -> $mode (active=$sessionActive, duplex=$sessionDuplex)")
     }
+
+    /** Noise floor of the last two seconds (RMS 0..1); null while no capture session is active. */
+    val micNoiseFloor: Float?
+        get() = if (sessionActive) gate.noiseFloorLevel else null
 
     fun micWave(): FloatArray = micWaveform.snapshot()
     fun voiceWave(): FloatArray = voiceWaveform.snapshot()
@@ -255,10 +266,8 @@ class DuplexAudio(private val context: Context) {
             micWaveform.reset()
             voiceWaveform.reset()
             sessionActive = true
-            captureThread = Thread({ captureLoop() }, "velody-capture").apply {
-                priority = Process.THREAD_PRIORITY_URGENT_AUDIO
-                start()
-            }
+            captureThread =
+                Thread({ audioThread("velody-capture") { captureLoop() } }, "velody-capture").apply { start() }
             if (!duplex) return
 
             val minTrack = AudioTrack.getMinBufferSize(
@@ -284,11 +293,10 @@ class DuplexAudio(private val context: Context) {
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
             audioTrack = track
+            if (debugMute) track.setVolume(0f)
             track.play()
-            playbackThread = Thread({ playbackLoop() }, "velody-playback").apply {
-                priority = Process.THREAD_PRIORITY_URGENT_AUDIO
-                start()
-            }
+            playbackThread =
+                Thread({ audioThread("velody-playback") { playbackLoop() } }, "velody-playback").apply { start() }
         } catch (e: Exception) {
             Log.e(TAG, "audio session start failed", e)
             captureMode = CaptureMode.OFF
@@ -311,13 +319,8 @@ class DuplexAudio(private val context: Context) {
         } catch (e: Exception) {
             Log.w(TAG, "NS unavailable", e)
         }
-        try {
-            if (AutomaticGainControl.isAvailable()) {
-                gainControl = AutomaticGainControl.create(sessionId)?.apply { enabled = true }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "AGC unavailable", e)
-        }
+        // No automatic gain: it lifts room noise to the level where the conversation model
+        // starts answering the noise. Echo cancellation and noise suppression stay on.
     }
 
     @SuppressLint("MissingPermission")
@@ -417,10 +420,8 @@ class DuplexAudio(private val context: Context) {
 
         releaseEffect(echoCanceler)
         releaseEffect(noiseSuppressor)
-        releaseEffect(gainControl)
         echoCanceler = null
         noiseSuppressor = null
-        gainControl = null
         try {
             rec?.release()
         } catch (_: Exception) {
@@ -452,6 +453,16 @@ class DuplexAudio(private val context: Context) {
         }
     }
 
+    /** Audio threads take the Linux audio priority for their own thread (Java's 1..10 scale cannot express it). */
+    private inline fun audioThread(name: String, body: () -> Unit) {
+        try {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+        } catch (e: Exception) {
+            Log.w(TAG, "audio priority not set for $name", e)
+        }
+        body()
+    }
+
     private fun joinThread(thread: Thread?) {
         val t = thread ?: return
         try {
@@ -468,7 +479,7 @@ class DuplexAudio(private val context: Context) {
         var chunker = AudioMath.Chunker()
         var lastMode: CaptureMode? = null
         try {
-            audioRecord?.startRecording()
+            if (debugCapture == null) audioRecord?.startRecording()
         } catch (e: Exception) {
             Log.e(TAG, "startRecording failed", e)
             return
@@ -481,9 +492,12 @@ class DuplexAudio(private val context: Context) {
                     if (mode == CaptureMode.GATED) gate.reset()
                     lastMode = mode
                 }
-                val rec = audioRecord ?: break
-                val n = try {
-                    rec.read(buf, 0, buf.size)
+                val source = debugCapture
+                val n = if (source != null) {
+                    val block = source()
+                    if (block == null || block.isEmpty()) 0 else minOf(block.size, buf.size).also { System.arraycopy(block, 0, buf, 0, it) }
+                } else try {
+                    audioRecord?.read(buf, 0, buf.size) ?: -1
                 } catch (_: Exception) {
                     -1
                 }
@@ -530,6 +544,7 @@ class DuplexAudio(private val context: Context) {
                 voiceLevel = level
                 voiceWaveform.push(level)
                 emitLevels()
+                debugPlaybackTap?.invoke(out, n)
                 try {
                     audioTrack?.write(out, 0, n)
                 } catch (_: Exception) {
@@ -546,5 +561,19 @@ class DuplexAudio(private val context: Context) {
 
     companion object {
         private const val TAG = "DuplexAudio"
+
+        /**
+         * Loopback test hooks (debug builds only, see `LoopbackActivity`); all null/false in normal use.
+         * [debugCapture] returns the next 100 ms block in real time instead of the microphone,
+         * [debugPlaybackTap] receives everything Velody's voice track plays, [debugMute] silences that track.
+         */
+        @Volatile
+        var debugCapture: (() -> ShortArray?)? = null
+
+        @Volatile
+        var debugPlaybackTap: ((ShortArray, Int) -> Unit)? = null
+
+        @Volatile
+        var debugMute: Boolean = false
     }
 }

@@ -11,7 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import websockets
 
 from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, Frame, f32_to_pcm16
-from voice_gateway import Deps, Gateway, TurnClock, VadSegmenter, build_card, is_echo
+import phrases
+from voice_gateway import Deps, Gateway, HearingGate, TurnClock, VadSegmenter, build_card, is_echo, rms
 
 
 def tone(seconds: float, amp: float = 0.2) -> np.ndarray:
@@ -53,6 +54,79 @@ class VadTest(unittest.TestCase):
         self.assertEqual(out, [])
 
 
+class HearingGateTest(unittest.TestCase):
+    def noise(self, db, seconds):
+        rng = np.random.default_rng(5)
+        return (rng.standard_normal(int(seconds * SAMPLE_RATE)) * 10 ** (db / 20)).astype(np.float32)
+
+    def frames_of(self, stream):
+        return [stream[i:i + FRAME_SAMPLES] for i in range(0, len(stream) - FRAME_SAMPLES + 1, FRAME_SAMPLES)]
+
+    def test_silence_and_quiet_noise_reach_haru_as_true_zeros(self):
+        gate = HearingGate()
+        for frame in self.frames_of(self.noise(-50, 3)):
+            out = gate.feed(frame)
+            self.assertEqual(len(out), 1)
+            self.assertEqual(float(np.abs(out[0]).max()), 0.0)
+
+    def test_floor_measured_by_the_phone_applies_from_the_first_frame(self):
+        gate = HearingGate()
+        gate.set_floor(0.05)
+        heard = [gate.feed(frame)[0] for frame in self.frames_of(self.noise(-25, 3))]
+        self.assertTrue(all(float(np.abs(item).max()) == 0 for item in heard), "steady noise at the phone's floor is silence")
+        gate.set_floor("bad")
+        self.assertEqual(gate.floor, 0.05, "a malformed value leaves the floor alone")
+        speech = self.frames_of(self.noise(-14, 0.3))
+        self.assertGreater(sum(float(np.abs(gate.feed(frame)[0]).max()) for frame in speech), 0.0, "loud speech still opens it")
+
+    def test_speech_that_starts_the_moment_the_session_opens_is_heard(self):
+        gate = HearingGate()
+        heard = []
+        for frame in self.frames_of(self.noise(-18, 0.5)):
+            heard += gate.feed(frame)
+        self.assertTrue(all(float(np.abs(item).max()) > 0 for item in heard[1:]), "every speech frame reaches Haru")
+
+    def test_speech_passes_with_its_onset(self):
+        gate = HearingGate()
+        for frame in self.frames_of(np.zeros(SAMPLE_RATE, np.float32)):
+            gate.feed(frame)
+        words = self.noise(-18, 1.0)
+        heard = []
+        for frame in self.frames_of(words):
+            heard += gate.feed(frame)
+        sent = np.concatenate(heard)
+        self.assertGreaterEqual(len(sent), len(words) - 2 * FRAME_SAMPLES, "the onset must not be clipped")
+        self.assertGreater(rms(sent), 0.05)
+
+    def test_steady_loud_noise_is_cut_off_within_three_seconds_and_speech_still_opens_the_gate(self):
+        gate = HearingGate()
+        loud = self.frames_of(self.noise(-25, 6))
+        voiced = [i * FRAME_SAMPLES / SAMPLE_RATE for i, frame in enumerate(loud) if float(np.abs(gate.feed(frame)[0]).max()) > 0]
+        self.assertTrue(0.04 < gate.noise_floor() < 0.07, "the floor follows the steady noise")
+        self.assertLess(max(voiced), 2.5, "noise must be silenced within a few seconds")
+        speech = np.zeros(SAMPLE_RATE, np.float32)
+        speech[1200:1200 + 9600] += self.noise(-12, 0.4)
+        opened = any(float(np.abs(gate.feed(frame)[0]).max()) > 0 for frame in self.frames_of(speech))
+        self.assertTrue(opened)
+
+    def test_hang_time_keeps_the_gate_open_through_short_pauses(self):
+        gate = HearingGate()
+        stream = np.zeros(int(2.2 * SAMPLE_RATE), np.float32)
+        stream[4800:9600] = self.noise(-15, 0.2)
+        opened_at = None
+        closed_at = None
+        for i, frame in enumerate(self.frames_of(stream)):
+            gate.feed(frame)
+            if gate.is_open and opened_at is None:
+                opened_at = i
+            if not gate.is_open and opened_at is not None and closed_at is None:
+                closed_at = i
+        self.assertIsNotNone(opened_at)
+        open_ms = (closed_at - opened_at) * FRAME_SAMPLES / SAMPLE_RATE * 1000
+        self.assertGreaterEqual(open_ms, 750, "the gate stays open through the hang time after speech")
+        self.assertLess(open_ms, 1400, "and shuts after the hang time")
+
+
 class TurnClockTest(unittest.TestCase):
     def test_waits_for_speech_then_times_out(self) -> None:
         clock = TurnClock(started=0)
@@ -83,9 +157,10 @@ class CardTest(unittest.TestCase):
 
     def test_earlier_sessions_keep_only_what_the_boss_asked(self) -> None:
         history = "보스: 겨울 노래 틀어줘\n벨로디: 6곡을 골라 봤어요.\n보스: 날씨 어때?\n벨로디: 대전은 맑고 영하 2도예요."
-        fresh = build_card(transcript=history, greeting=True, past=True)
+        fresh = build_card(transcript=history, past=True)
         ongoing = build_card(transcript=history)
         self.assertIn("보스: 겨울 노래 틀어줘", fresh)
+        self.assertNotIn("겨울 노래", build_card(transcript=history, greeting=True, past=True), "a wake greeting carries no history")
         self.assertNotIn("영하 2도", fresh)
         self.assertIn("영하 2도", ongoing)
         self.assertIn("지금까지의 대화", ongoing)
@@ -139,6 +214,7 @@ class LoopbackTest(unittest.TestCase):
                 match_stop=lambda t: "그만" in t,
                 synthesize=synthesize,
                 on_user_text=on_user_text,
+                strip_wake=phrases.strip_wake,
             )
             if holder is not None:
                 holder["deps"] = deps
@@ -196,6 +272,24 @@ class LoopbackTest(unittest.TestCase):
         self.assertTrue(any(isinstance(e, dict) and e.get("type") == "mode" and e.get("mode") == "continuous"
                             and e.get("reason") == "wake" for e in events))
         self.assertTrue(FakeHaru.opened and FakeHaru.opened[0]["speak_first"])
+
+    def test_request_spoken_with_the_wake_call_is_routed(self):
+        heard = []
+
+        async def on_user_text(session, text):
+            heard.append((session.mode, text))
+
+        async def script(ws):
+            await ws.send(json.dumps({"type": "hello", "device": "test", "mode": "idle", "wake": True}))
+            await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE, np.float32)]))
+            await asyncio.sleep(0.8)
+
+        events = self.run_session(["헤이 벨로디, 날씨 알려줘"], script, on_user_text=on_user_text)
+        self.assertTrue(FakeHaru.opened and FakeHaru.opened[0]["speak_first"])
+        self.assertIn("날씨 알려줘", FakeHaru.opened[0]["card"], "the greeting session knows what was asked")
+        self.assertEqual(heard, [("continuous", "날씨 알려줘")])
+        users = [e["text"] for e in events if isinstance(e, dict) and e.get("type") == "user_text"]
+        self.assertEqual(users, ["헤이 벨로디, 날씨 알려줘"])
 
     def test_stop_phrase_returns_to_idle_after_goodbye(self):
         async def script(ws):
@@ -316,6 +410,23 @@ class LoopbackTest(unittest.TestCase):
         self.assertTrue(reply["ok"])
         self.assertEqual(heard, [("tap", "오늘 날씨 어때?")])
         self.assertIn({"type": "user_text", "text": "오늘 날씨 어때?", "final": True}, events)
+
+    def test_stop_phrase_still_ends_the_conversation_when_synthesis_fails(self):
+        calls = []
+
+        async def synthesize(text):
+            calls.append(text)
+            raise RuntimeError("tts down")
+
+        async def script(ws):
+            await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
+            await asyncio.sleep(0.2)
+            await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 2, np.float32)]))
+            await asyncio.sleep(5.0)
+
+        events = self.run_session(["그만하자"], script, synthesize=synthesize)
+        reasons = [e.get("reason") for e in events if isinstance(e, dict) and e.get("type") == "mode"]
+        self.assertEqual(reasons[-1], "stop_phrase")
 
     def test_held_conversation_is_answered_by_spoken_clips_then_resumed(self):
         spoken = []

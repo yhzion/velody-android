@@ -22,6 +22,8 @@ import contextlib
 import io
 import json
 import logging
+import math
+from collections import deque
 import os
 import secrets
 import time
@@ -161,6 +163,72 @@ class VadSegmenter:
         return np.concatenate(core)
 
 
+class HearingGate:
+    """What the conversation is allowed to hear.
+
+    Haru starts talking by itself when its input carries steady noise (measured: white noise
+    at -25 dBFS). The noise floor is the quiet fifth of the last two seconds of input: for
+    steady noise that is the noise itself, so the gate shuts and Haru receives true silence;
+    while the boss speaks, the pauses between words keep the floor low and the speech passes.
+    Speech opens the gate with a short pre-roll so onsets are not clipped, and a hang time
+    keeps it open through the pauses inside a sentence. All durations are in seconds.
+    """
+
+    def __init__(self, ratio: float = 2.2, absolute: float = 0.012, floor: float = 0.004,
+                 window_s: float = 2.0, open_s: float = 0.12, hang_s: float = 0.8, preroll_s: float = 0.4):
+        self.ratio = ratio
+        self.absolute = absolute
+        self.floor = floor
+        self.window = max(3, round(window_s / FRAME_SECONDS))
+        self.open_frames = max(1, round(open_s / FRAME_SECONDS))
+        self.hang_frames = max(1, round(hang_s / FRAME_SECONDS))
+        self.preroll = max(1, round(preroll_s / FRAME_SECONDS))
+        self._levels: deque[float] = deque(maxlen=self.window)
+        self._recent: list[np.ndarray] = []
+        self._voiced_run = 0
+        self._quiet_run = 0
+        self.is_open = False
+
+    def noise_floor(self) -> float:
+        # History shorter than the window counts as quiet: speech that starts the moment a
+        # session opens must not become its own noise floor.
+        ordered = sorted(self._levels) + [self.floor] * (self.window - len(self._levels))
+        return max(ordered[int(0.2 * (len(ordered) - 1))], self.floor)
+
+    def threshold(self) -> float:
+        return max(self.noise_floor() * self.ratio, self.absolute)
+
+    def set_floor(self, floor: float) -> None:
+        """Start from the floor the phone measured while it was listening for the wake call."""
+        if isinstance(floor, (int, float)) and math.isfinite(floor):
+            self.floor = max(float(floor), 0.004)
+            self._levels.clear()
+
+    def feed(self, frame: np.ndarray) -> list[np.ndarray]:
+        level = rms(frame)
+        self._levels.append(level)
+        voiced = level > self.threshold()
+        silent = np.zeros_like(frame)
+        if not self.is_open:
+            self._recent = [*self._recent, frame][-self.preroll:]
+            self._voiced_run = self._voiced_run + 1 if voiced else 0
+            if self._voiced_run >= self.open_frames:
+                self.is_open = True
+                self._quiet_run = 0
+                out = list(self._recent)
+                self._recent = []
+                return out
+            return [silent]
+        self._quiet_run = 0 if voiced else self._quiet_run + 1
+        if self._quiet_run >= self.hang_frames:
+            self.is_open = False
+            self._voiced_run = 0
+            self._quiet_run = 0
+            self._recent = []
+            return [silent]
+        return [frame]
+
+
 @dataclass
 class TurnClock:
     """Decides when a push-to-talk exchange is over."""
@@ -241,7 +309,9 @@ def build_card(*, boss_context: str = "", transcript: str = "", report: str | No
         piece = boss_context[: min(len(boss_context), budget // 2)]
         extra.append(f"보스에 대해 아는 것: {piece}")
         budget -= len(piece) + 20
-    if past:
+    if greeting:
+        transcript = ""  # "헤이 벨로디" needs no history: the model would start acting on old requests
+    elif past:
         # Earlier sessions: keep what the boss asked, drop Velody's old reports. Numbers go
         # stale and the speech model tends to repeat whatever sits in front of it.
         transcript = "\n".join(line for line in transcript.splitlines() if line.startswith("보스:"))
@@ -267,6 +337,7 @@ class Deps:
     on_user_text: Callable[["PhoneSession", str], Awaitable[None]] | None = None
     on_control: Callable[["PhoneSession", dict], Awaitable[None]] | None = None
     synthesize: Callable[[str], Awaitable[np.ndarray]] | None = None
+    strip_wake: Callable[[str], str | None] = lambda text: None
     memory: Any = None
     clock: Callable[[], float] = time.monotonic
 
@@ -286,6 +357,7 @@ class PhoneSession:
         self.segments: asyncio.Queue[np.ndarray] = asyncio.Queue(maxsize=16)
         self.uplink = FrameAssembler()
         self.vad = VadSegmenter()
+        self.ear = HearingGate()
         self.turn = TurnClock(started=deps.clock())
         self.last_uplink = 0.0
         self.assistant_text = ""
@@ -301,6 +373,7 @@ class PhoneSession:
         self._send_lock = asyncio.Lock()
         self._speak_lock = asyncio.Lock()
         self.held = False
+        self.wake_request = ""
         self._tasks: list[asyncio.Task] = []
 
     # ------------------------------------------------------------- sending
@@ -354,8 +427,11 @@ class PhoneSession:
     async def open_haru(self, report: str | None = None, greeting: bool = False, farewell: bool = False) -> None:
         async with self.haru_lock:
             await self._close_haru_locked()
+            request = self.wake_request if greeting else ""
+            extra = f"보스가 부르면서 이어서 이렇게 말했다: '{request}' 벨로디는 짧게 인사한 뒤 바로 그 말에 답한다." if request else ""
             card = build_card(boss_context=self.boss_context(), transcript="" if farewell else self.transcript_text(),
-                              past=not (self.user_turns or self.transcript), report=report, greeting=greeting, farewell=farewell)
+                              past=not (self.user_turns or self.transcript), report=report, greeting=greeting, farewell=farewell,
+                              situation_extra=extra)
             session = self.deps.haru_factory()
             if report:
                 session.temperature = 0.6
@@ -444,6 +520,8 @@ class PhoneSession:
             audio = await self.deps.synthesize(text)
         except Exception as exc:
             log.warning("tts failed: %s", exc)
+            if then_idle:
+                self.close_after_speech = True
             await self.open_haru(report=text)
             return
         await self.let_haru_finish()
@@ -493,10 +571,12 @@ class PhoneSession:
                 self.enqueue_segment(seg)
             if self.vad.active or level > self.vad.threshold():
                 self.turn.user_voice(now)
+            heard = self.ear.feed(frame)
             if self.haru is not None:
-                if self.frames.full():
-                    self.frames.get_nowait()
-                self.frames.put_nowait(frame)
+                for item in heard:
+                    if self.frames.full():
+                        self.frames.get_nowait()
+                    self.frames.put_nowait(item)
 
     def enqueue_segment(self, seg: np.ndarray) -> None:
         if self.segments.full():
@@ -528,7 +608,8 @@ class PhoneSession:
                 await self.set_state("speaking")
             elif self.state == "speaking" and now - self.assistant_last_voice > 0.6:
                 await self.set_state("thinking" if self.busy_actions else "listening")
-            if out.text:
+            # Text counts only when Haru is actually speaking: on silence it can emit phantom words.
+            if out.text and now - self.assistant_last_voice < 0.8:
                 self.assistant_text += out.text
                 await self.send_json(msg("assistant_text", delta=out.text))
             if haru.index >= ROLLOVER_FRAMES and now - max(self.turn.last_user_voice, self.assistant_last_voice) > 2:
@@ -588,12 +669,20 @@ class PhoneSession:
         if self.deps.memory is not None:
             with contextlib.suppress(Exception):
                 text = self.deps.memory.apply_corrections(text)
+        request = text
         if self.mode == "idle":
-            if self.wake and self.deps.match_wake(text):
-                await self.send_json(msg("user_text", text=text, final=True))
-                await self.set_mode("continuous", "wake")
-            return
-        await self.send_json(msg("user_text", text=text, final=True))
+            if not (self.wake and self.deps.match_wake(text)):
+                return
+            # "헤이 벨로디, 날씨 알려줘": wake, then handle what was asked as if said next.
+            request = self.deps.strip_wake(text) or ""
+            await self.send_json(msg("user_text", text=text, final=True))
+            self.wake_request = request
+            await self.set_mode("continuous", "wake")
+            self.wake_request = ""
+            if not request:
+                return
+        else:
+            await self.send_json(msg("user_text", text=text, final=True))
         self.transcript.append(("user", text))
         if self.deps.memory is not None:
             with contextlib.suppress(Exception):
@@ -608,6 +697,7 @@ class PhoneSession:
                 self.close_after_speech = True
                 await self.open_haru(farewell=True)
             return
+        text = request
         if self.deps.on_user_text is not None:
             # Actions run beside the conversation: hearing keeps transcribing
             # (barge-in, follow-ups) while weather/music/Rex work proceeds.
@@ -630,6 +720,7 @@ class PhoneSession:
         elif kind == "set_mode":
             mode = str(data.get("mode") or "idle")
             if mode in ("idle", "tap", "continuous"):
+                self.ear.set_floor(data.get("mic_noise"))
                 await self.set_mode(mode, str(data.get("reason") or "phone"))
         elif kind == "location":
             self.location = {k: data.get(k) for k in ("lat", "lon", "accuracy")}
@@ -786,6 +877,7 @@ def make_deps() -> Deps:
         transcribe=stt_transcribe,
         match_wake=phrases.match_wake,
         match_stop=phrases.match_stop,
+        strip_wake=phrases.strip_wake,
         memory=memory,
     )
     with contextlib.suppress(ImportError):

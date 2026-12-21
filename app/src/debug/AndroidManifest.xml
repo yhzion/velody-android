@@ -6,5 +6,9 @@
             android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|density|uiMode"
             android:theme="@style/Theme.Velody" />
+        <activity
+            android:name=".LoopbackActivity"
+            android:exported="true"
+            android:theme="@style/Theme.Velody" />
     </application>
 </manifest>

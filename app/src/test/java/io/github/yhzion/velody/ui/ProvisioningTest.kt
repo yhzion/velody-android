@@ -14,27 +14,21 @@ class ProvisioningTest {
     }
 
     @Test
-    fun `host and token extras are trimmed and merged`() {
-        val settings = Settings(
-            serverHost = "old",
-            token = "old-token",
-            wakeEnabled = false,
-            keepScreenOn = false,
-            showClock = false
-        )
+    fun `a fresh install takes host and token extras trimmed`() {
+        val settings = Settings(wakeEnabled = false, keepScreenOn = false, showClock = false)
         val both = mergeProvisioning(settings, " 192.168.0.5 ", " tok123 ")
         assertEquals("192.168.0.5", both.serverHost)
         assertEquals("tok123", both.token)
         assertEquals(false, both.wakeEnabled)
         assertEquals(false, both.keepScreenOn)
         assertEquals(false, both.showClock)
+    }
 
-        val onlyHost = mergeProvisioning(settings, "host.local", null)
-        assertEquals("host.local", onlyHost.serverHost)
-        assertEquals("old-token", onlyHost.token)
-
-        val onlyToken = mergeProvisioning(settings, " ", "new-token")
-        assertEquals("old", onlyToken.serverHost)
-        assertEquals("new-token", onlyToken.token)
+    @Test
+    fun `a provisioned phone ignores extras so another app cannot redirect its token or voice`() {
+        val settings = Settings(serverHost = "mine", token = "secret")
+        assertEquals(settings, mergeProvisioning(settings, "attacker.example", null))
+        assertEquals(settings, mergeProvisioning(settings, "attacker.example", "theirs"))
+        assertEquals(settings, mergeProvisioning(settings, null, "theirs"))
     }
 }

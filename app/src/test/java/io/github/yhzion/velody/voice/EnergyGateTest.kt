@@ -14,7 +14,6 @@ class EnergyGateTest {
         hangTimeMs = 800,
         thresholdRatio = 3f,
         minThreshold = 0.004f,
-        floorAdapt = 0.05f,
         floorInitial = 0.002f,
     )
 
@@ -107,6 +106,19 @@ class EnergyGateTest {
         val out = g.process(frame(0.02f))
         assertTrue(g.isOpen)
         assertEquals(16, out.size)
+    }
+
+    @Test
+    fun steadyNoiseBecomesItsOwnFloorAndStopsStreaming() {
+        val g = gate()
+        val hum = frame(0.08f)
+        val streamed = (0 until 200).count { g.process(hum).isNotEmpty() }
+        assertFalse("steady noise is silenced once it is the floor", g.isOpen)
+        assertTrue("but not before the two-second window knows about it", streamed >= 100)
+        assertTrue(streamed < 150)
+        assertEquals(0.08f, g.noiseFloorLevel, 0.01f)
+        assertTrue("a voice well above the hum is still heard", g.process(frame(0.5f)).isNotEmpty())
+        assertTrue(g.isOpen)
     }
 
     @Test

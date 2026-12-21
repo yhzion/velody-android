@@ -2,8 +2,11 @@ package io.github.yhzion.velody.voice
 
 /**
  * Wake-listening gate: while closed it keeps the last 300 ms of audio as pre-roll and stays silent.
- * When a 20 ms frame exceeds an adaptive noise floor threshold it opens, emits the pre-roll and
- * voiced audio, then keeps streaming for 800 ms of hang time after speech stops.
+ * When a 20 ms frame exceeds a noise floor threshold it opens, emits the pre-roll and voiced
+ * audio, then keeps streaming for 800 ms of hang time after speech stops. The floor is the quiet
+ * fifth of the last two seconds: steady noise (a fan, traffic) becomes its own floor, while the
+ * pauses between words keep the floor low while the boss speaks. [noiseFloorLevel] is shared with
+ * the gateway so its own gate starts from the same floor.
  */
 class EnergyGate(
     val sampleRate: Int = AudioMath.SAMPLE_RATE,
@@ -12,7 +15,7 @@ class EnergyGate(
     val hangTimeMs: Int = AudioMath.HANG_TIME_MS,
     val thresholdRatio: Float = 3.0f,
     val minThreshold: Float = 0.004f,
-    private val floorAdapt: Float = 0.05f,
+    private val windowMs: Int = 2000,
     private val floorInitial: Float = 0.002f,
 ) {
     val frameSamples: Int = sampleRate * frameMs / 1000
@@ -22,12 +25,25 @@ class EnergyGate(
     private val frame = ShortArray(frameSamples)
     private var frameCount = 0
     private val preRoll = ArrayDeque<ShortArray>(preRollFrames + 1)
-    private var noiseFloor = floorInitial
+    private val window = (windowMs / frameMs).coerceAtLeast(3)
+    private val levels = FloatArray(window)
+    private val scratch = FloatArray(window)
+    private var levelCount = 0
+    private var levelNext = 0
     private var open = false
     private var silenceFrames = 0
 
     val isOpen: Boolean get() = open
-    val noiseFloorLevel: Float get() = noiseFloor
+
+    /** Quiet fifth of the recent input (history shorter than the window counts as quiet). */
+    val noiseFloorLevel: Float
+        get() {
+            if (levelCount == 0) return floorInitial
+            System.arraycopy(levels, 0, scratch, 0, levelCount)
+            scratch.fill(floorInitial, levelCount, window)
+            java.util.Arrays.sort(scratch, 0, window)
+            return maxOf(scratch[(0.2f * (window - 1)).toInt()], floorInitial)
+        }
 
     fun process(samples: ShortArray, offset: Int = 0, count: Int = samples.size - offset): List<ShortArray> {
         val out = ArrayList<ShortArray>()
@@ -47,7 +63,10 @@ class EnergyGate(
 
     private fun handleFrame(current: ShortArray, out: MutableList<ShortArray>) {
         val rms = AudioMath.rms(current)
-        val threshold = maxOf(noiseFloor * thresholdRatio, minThreshold)
+        levels[levelNext] = rms
+        levelNext = (levelNext + 1) % window
+        if (levelCount < window) levelCount++
+        val threshold = maxOf(noiseFloorLevel * thresholdRatio, minThreshold)
         val voiced = rms > threshold
 
         if (!open) {
@@ -58,7 +77,6 @@ class EnergyGate(
                 silenceFrames = 0
                 preRoll.clear()
             } else {
-                adaptFloor(rms)
                 pushPreRoll(current)
             }
             return
@@ -74,14 +92,9 @@ class EnergyGate(
             } else {
                 open = false
                 silenceFrames = 0
-                adaptFloor(rms)
                 pushPreRoll(current)
             }
         }
-    }
-
-    private fun adaptFloor(rms: Float) {
-        noiseFloor += (rms - noiseFloor) * floorAdapt
     }
 
     private fun pushPreRoll(frameCopy: ShortArray) {
@@ -93,7 +106,8 @@ class EnergyGate(
     fun reset() {
         frameCount = 0
         preRoll.clear()
-        noiseFloor = floorInitial
+        levelCount = 0
+        levelNext = 0
         open = false
         silenceFrames = 0
     }

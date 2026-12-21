@@ -373,10 +373,17 @@ fun contrastTextOn(argb: Long): Long = if (relativeLuminance(argb) > 0.179) 0xFF
 
 // ---- Provisioning via intent extras ----
 
+/**
+ * First-run provisioning through intent extras (`adb shell am start ... --es host --es token`).
+ * Once a token is saved, extras are ignored: the activity is exported, so another app could
+ * otherwise point a provisioned phone at its own gateway (the saved token rides along in the
+ * URL). Changing the gateway later goes through the settings screen.
+ */
 fun mergeProvisioning(settings: Settings, host: String?, token: String?): Settings {
     val cleanHost = host?.trim().orEmpty()
     val cleanToken = token?.trim().orEmpty()
     if (cleanHost.isEmpty() && cleanToken.isEmpty()) return settings
+    if (settings.token.isNotBlank()) return settings
     return settings.copy(
         serverHost = if (cleanHost.isNotEmpty()) cleanHost else settings.serverHost,
         token = if (cleanToken.isNotEmpty()) cleanToken else settings.token,

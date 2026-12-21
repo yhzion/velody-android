@@ -61,8 +61,10 @@ object WireCodec {
         return obj.toString()
     }
 
-    fun setMode(mode: Mode, reason: String): String =
-        JSONObject().put("type", "set_mode").put("mode", mode.wire).put("reason", reason).toString()
+    /** [micNoise] (RMS 0..1) is the noise floor the phone measured while listening for the wake call. */
+    fun setMode(mode: Mode, reason: String, micNoise: Float? = null): String =
+        JSONObject().put("type", "set_mode").put("mode", mode.wire).put("reason", mode.let { reason })
+            .apply { if (micNoise != null) put("mic_noise", micNoise.toDouble()) }.toString()
 
     fun location(lat: Double, lon: Double, accuracy: Double): String =
         JSONObject().put("type", "location").put("lat", lat).put("lon", lon).put("accuracy", accuracy).toString()

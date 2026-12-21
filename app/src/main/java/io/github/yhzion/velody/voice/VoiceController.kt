@@ -188,7 +188,7 @@ class VoiceController(context: Context) : VoiceControllerApi {
     private fun applyMachine(transition: InteractionMachine.Transition) {
         _ui.update { it.copy(mode = transition.mode) }
         if (transition.sendSetMode) {
-            socket.sendText(WireCodec.setMode(transition.mode, transition.reason))
+            socket.sendText(WireCodec.setMode(transition.mode, transition.reason, audio.micNoiseFloor))
         }
         applyCapture(transition.capture)
     }

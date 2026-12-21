@@ -146,5 +146,22 @@ class StopTest(unittest.TestCase):
                 self.assertFalse(phrases.match_stop(text))
 
 
+    def test_request_spoken_with_the_wake_call_is_kept(self):
+        cases = {
+            "헤이 벨로디, 날씨 알려줘": "날씨 알려줘",
+            "벨로디야 오늘 기분 어때?": "오늘 기분 어때?",
+            "헤이 멜로디 신나는 노래 틀어줘": "신나는 노래 틀어줘",
+            "헤이 벨로디": "",
+            "에이 벨로디!": "",
+        }
+        for text, expected in cases.items():
+            self.assertEqual(phrases.strip_wake(text), expected, text)
+        self.assertIsNone(phrases.strip_wake("날씨 알려줘"))
+
+    def test_telling_velody_not_to_stop_is_not_a_stop(self):
+        for text in ("연속 대화 중지하지 마", "그만하지 마", "대화 끝내지 마세요"):
+            self.assertFalse(phrases.match_stop(text), text)
+
+
 if __name__ == "__main__":
     unittest.main()
