@@ -193,12 +193,13 @@ class TurnClock:
 MANAGER_PERSONA = (
     "보스를 대신해 Rex 세션 전체를 관리하는 만능 매니저이자 다정한 동반자. 말은 짧고 다정하며 재치 있다. "
     "보스의 의도를 먼저 헤아리고, 기술적인 선택은 묻지 않고 알아서 처리한다고 말한다. "
-    "전달받은 사실만 말하고 모르는 것은 확인해 보겠다고 한다. 숫자와 이름은 들은 그대로 말한다."
+    "전달받은 사실만 말하고, 확인하지 않은 작업 결과나 세션 상태는 절대 지어내지 않는다. 모르는 것은 확인해 보겠다고 한다. "
+    "숫자와 이름은 들은 그대로 말한다."
 )
 
 
 def build_card(*, boss_context: str = "", transcript: str = "", report: str | None = None,
-               situation_extra: str = "", greeting: bool = False) -> str:
+               situation_extra: str = "", greeting: bool = False, farewell: bool = False) -> str:
     """Haru character card for Velody within Haru's 4000-character limit."""
     from haru_realtime import SYSTEM_PROMPT_MAX_CHARS, render_card
 
@@ -206,10 +207,12 @@ def build_card(*, boss_context: str = "", transcript: str = "", report: str | No
     if report:
         persona += f" 벨로디는 방금 확인을 끝냈고, 결과는 다음과 같다: {report}"
     situation_parts = []
-    if report:
+    if farewell:
+        situation_parts.append("보스가 대화를 마치자고 했다. 벨로디는 '네, 보스. 이따 또 불러 주세요!'처럼 한마디로 다정하게 인사만 하고 다른 말은 하지 않는다.")
+    elif report:
         situation_parts.append("벨로디가 먼저 보스에게 방금 확인한 결과를 한두 문장으로 보고하고, 보스의 반응을 기다린다.")
     elif greeting:
-        situation_parts.append("보스가 '헤이 벨로디'라고 불렀다. 벨로디가 먼저 짧고 반갑게 대답하고 보스의 말을 기다린다.")
+        situation_parts.append("보스가 '헤이 벨로디'라고 불렀다. 벨로디는 '네, 보스!'처럼 한마디로 반갑게 대답만 하고, 보고나 다른 이야기 없이 보스의 말을 기다린다.")
     else:
         situation_parts.append("보스가 음성으로 말을 걸면 벨로디가 짧게 대답한다.")
     if situation_extra:
@@ -248,6 +251,7 @@ class Deps:
     match_stop: Callable[[str], bool]
     on_user_text: Callable[["PhoneSession", str], Awaitable[None]] | None = None
     on_control: Callable[["PhoneSession", dict], Awaitable[None]] | None = None
+    synthesize: Callable[[str], Awaitable[np.ndarray]] | None = None
     memory: Any = None
     clock: Callable[[], float] = time.monotonic
 
@@ -274,6 +278,7 @@ class PhoneSession:
         self.transcript: list[tuple[str, str]] = []
         self.assistant_recent = ""
         self.close_after_speech = False
+        self.clip_playing = False
         self.busy_actions = 0
         self.state = "idle"
         self.context: dict[str, Any] = {}
@@ -293,7 +298,6 @@ class PhoneSession:
                 await self.ws.send(pcm16)
 
     async def set_state(self, state: str) -> None:
-        self.state = state
         if state != self.state:
             self.state = state
             await self.send_json(msg("state", state=state))
@@ -329,16 +333,16 @@ class PhoneSession:
             return self.deps.memory.card_context(900)
         return ""
 
-    async def open_haru(self, report: str | None = None, greeting: bool = False) -> None:
+    async def open_haru(self, report: str | None = None, greeting: bool = False, farewell: bool = False) -> None:
         async with self.haru_lock:
             await self._close_haru_locked()
-            card = build_card(boss_context=self.boss_context(), transcript=self.transcript_text(), report=report,
-                              greeting=greeting)
+            card = build_card(boss_context=self.boss_context(), transcript="" if farewell else self.transcript_text(),
+                              report=report, greeting=greeting, farewell=farewell)
             session = self.deps.haru_factory()
             if report:
                 session.temperature = 0.6
             try:
-                await session.open(card, self.deps.reference_wav(), speak_first=bool(report or greeting))
+                await session.open(card, self.deps.reference_wav(), speak_first=bool(report or greeting or farewell))
             except HaruError as exc:
                 log.warning("haru open failed: %s", exc)
                 await self.send_json(msg("error", code=exc.code, message="벨로디 목소리 엔진에 연결하지 못했어요."))
@@ -362,12 +366,64 @@ class PhoneSession:
         while not self.frames.empty():
             self.frames.get_nowait()
 
-    async def report(self, facts: str) -> None:
-        """Make Velody say ``facts`` now (rolls the Haru session over)."""
+    async def report(self, speech: str) -> None:
+        """Make Velody say ``speech`` exactly, then keep the conversation going.
+
+        Facts go through the workstation TTS (the same voice Haru clones) so
+        numbers and names are never paraphrased; a fresh Haru session that
+        knows what was just said picks up the follow-up conversation.
+        """
         if self.mode == "idle":
-            await self.set_mode("tap", "report", report=facts)
+            self.mode = "tap"
+            self.turn = TurnClock(started=self.deps.clock())
+            await self.send_json(msg("mode", mode="tap", reason="report"))
+        await self.speak(speech)
+
+    async def speak(self, text: str, then_idle: bool = False) -> None:
+        if self.deps.synthesize is None:
+            await self.open_haru(report=text)
             return
-        await self.open_haru(report=facts)
+        try:
+            audio = await self.deps.synthesize(text)
+        except Exception as exc:
+            log.warning("tts failed: %s", exc)
+            await self.open_haru(report=text)
+            return
+        await self.close_haru()
+        self.clip_playing = True
+        await self.set_state("speaking")
+        await self.send_json(msg("assistant_text", delta=text + " "))
+        start = self.deps.clock()
+        barged = False
+        total = len(audio) // FRAME_SAMPLES + (1 if len(audio) % FRAME_SAMPLES else 0)
+        for i in range(total):
+            if self.vad.active and i > 3:
+                barged = True
+                break
+            chunk = audio[i * FRAME_SAMPLES:(i + 1) * FRAME_SAMPLES]
+            if len(chunk) < FRAME_SAMPLES:
+                chunk = np.pad(chunk, (0, FRAME_SAMPLES - len(chunk)))
+            await self.send_audio(f32_to_pcm16(chunk))
+            now = self.deps.clock()
+            self.turn.assistant_voice(now)
+            self.assistant_last_voice = now
+            ahead = start + (i - 1) * FRAME_SECONDS - self.deps.clock()
+            if ahead > 0:
+                await asyncio.sleep(ahead)
+        self.clip_playing = False
+        self.transcript.append(("assistant", text))
+        self.assistant_recent = (self.assistant_recent + " " + text)[-400:]
+        if self.deps.memory is not None:
+            with contextlib.suppress(Exception):
+                self.deps.memory.record("assistant", text, self.id)
+        if then_idle and not barged:
+            remaining = start + total * FRAME_SECONDS - self.deps.clock()
+            if remaining > 0:
+                await asyncio.sleep(remaining)
+            await self.set_mode("idle", "stop_phrase")
+            return
+        if self.mode != "idle":
+            await self.open_haru()
 
     # -------------------------------------------------------------- audio
 
@@ -442,7 +498,7 @@ class PhoneSession:
                     self.enqueue_segment(seg)
             if self.assistant_text and now - self.assistant_last_voice > ASSISTANT_TURN_GAP:
                 self.flush_assistant_turn()
-            if self.mode == "tap" and self.haru is not None:
+            if self.mode == "tap" and (self.haru is not None or not self.clip_playing):
                 self.turn.busy = self.busy_actions > 0
                 if self.turn.finished(now):
                     await self.set_mode("idle", "turn_end")
@@ -485,8 +541,11 @@ class PhoneSession:
             with contextlib.suppress(Exception):
                 self.deps.memory.record("user", text, self.id)
         if self.mode == "continuous" and self.deps.match_stop(text):
-            self.close_after_speech = True
-            await self.open_haru(report="보스가 대화를 마치자고 했다. 벨로디는 짧고 다정하게 인사한다.")
+            if self.deps.synthesize is not None:
+                await self.speak("네, 보스. 이따 또 불러 주세요.", then_idle=True)
+            else:
+                self.close_after_speech = True
+                await self.open_haru(farewell=True)
             return
         if self.deps.on_user_text is not None:
             await self.deps.on_user_text(self, text)
@@ -584,6 +643,38 @@ async def stt_transcribe(wav: bytes, url: str = "http://127.0.0.1:8130/transcrib
     return await asyncio.to_thread(call)
 
 
+_tts_cache: dict[str, np.ndarray] = {}
+
+
+async def tts_synthesize(text: str, base: str = "http://127.0.0.1:18765") -> np.ndarray:
+    """Workstation TTS (Libra) in the same voice as Haru's reference."""
+    import urllib.request
+
+    if text in _tts_cache:
+        return _tts_cache[text]
+
+    def call() -> np.ndarray:
+        req = urllib.request.Request(base + "/synth", data=json.dumps({"text": text}).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            url = json.loads(resp.read().decode("utf-8"))["url"]
+        with urllib.request.urlopen(base + url, timeout=30) as resp:
+            data = resp.read()
+        with wave.open(io.BytesIO(data), "rb") as w:
+            pcm = pcm16_to_f32(w.readframes(w.getnframes()))
+            rate = w.getframerate()
+        if rate != SAMPLE_RATE:
+            idx = np.linspace(0, len(pcm) - 1, int(len(pcm) * SAMPLE_RATE / rate))
+            pcm = np.interp(idx, np.arange(len(pcm)), pcm).astype(np.float32)
+        return pcm
+
+    audio = await asyncio.to_thread(call)
+    if len(_tts_cache) > 64:
+        _tts_cache.clear()
+    _tts_cache[text] = audio
+    return audio
+
+
 def make_deps() -> Deps:
     import phrases
 
@@ -597,6 +688,7 @@ def make_deps() -> Deps:
 
         memory = memory_mod.Memory(llm=llm)
     deps = Deps(
+        synthesize=tts_synthesize,
         haru_factory=lambda: HaruSession(HARU_URL),
         reference_wav=lambda: REF_VOICE.read_bytes(),
         transcribe=stt_transcribe,

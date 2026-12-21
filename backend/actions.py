@@ -104,15 +104,16 @@ async def run_omp(prompt: str, timeout: float = 240.0) -> str:
     return await asyncio.to_thread(call)
 
 
-async def install(deps) -> None:
-    import memory as memory_mod
-    import phrases
+def install(deps) -> None:
+    from datetime import datetime
+
     import router
     import scenes
     import weather as weather_mod
 
     async def on_user_text(session: PhoneSession, text: str) -> None:
-        intent = router.classify(text, context={"transcript": session.transcript[-6:], "pending": session.context.get("pending")})
+        intent = await asyncio.to_thread(
+            router.classify, text, {"transcript": session.transcript[-6:], "pending": bool(session.context.get("pending"))})
         log.info("intent %s for %r", intent.kind, text[:60])
         if intent.kind == "chat":
             return
@@ -120,8 +121,9 @@ async def install(deps) -> None:
             await resolve_offer(session, intent.kind == "approve")
             return
         if intent.kind == "memory":
-            wrong, right = memory_mod.detect_correction(text)
-            if wrong and right:
+            found = deps.memory.detect_correction(text) if deps.memory is not None else None
+            if found:
+                wrong, right = found
                 deps.memory.learn_correction(wrong, right)
                 await session.report(f"앞으로 '{wrong}'을(를) '{right}'으로 알아듣겠다.")
             return
@@ -142,7 +144,8 @@ async def install(deps) -> None:
                 place = await asyncio.to_thread(weather_mod.place_name, loc["lat"], loc["lon"])
                 card = weather_mod.weather_card(w, place)
                 await session.send_json(protocol.msg("card", card=card))
-                scene = scenes.scene_for({"weather": w, "now": None})
+                scene = scenes.scene_for({"weather": w, "now": datetime.now()}, history=session.context.setdefault("scenes", []))
+                session.context["scenes"].append(scene)
                 await session.send_json(protocol.msg("scene", scene=scene))
                 await session.report(f"{place or '현재 위치'} 날씨: {w.label_ko}, 기온 {w.temp_c:.0f}도, 체감 {w.feels_c:.0f}도.")
             finally:
@@ -152,7 +155,8 @@ async def install(deps) -> None:
             await handle_music(session, intent.args.get("action") or "play", intent.args.get("query") or intent.query)
             return
         if intent.kind == "scene":
-            scene = scenes.scene_for({"request": intent.query})
+            scene = scenes.scene_for({"request": intent.query, "now": datetime.now()}, history=session.context.setdefault("scenes", []))
+            session.context["scenes"].append(scene)
             await session.send_json(protocol.msg("scene", scene=scene))
             await session.report(f"'{intent.query}' 분위기로 화면을 바꿨다.")
             return

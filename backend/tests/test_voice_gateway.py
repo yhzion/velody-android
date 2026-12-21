@@ -114,7 +114,7 @@ class FakeHaru:
 
 
 class LoopbackTest(unittest.TestCase):
-    def run_session(self, scripted_texts, script):
+    def run_session(self, scripted_texts, script, synthesize=None, on_user_text=None, holder=None):
         async def main():
             FakeHaru.opened = []
             texts = list(scripted_texts)
@@ -128,7 +128,11 @@ class LoopbackTest(unittest.TestCase):
                 transcribe=transcribe,
                 match_wake=lambda t: "벨로디" in t,
                 match_stop=lambda t: "그만" in t,
+                synthesize=synthesize,
+                on_user_text=on_user_text,
             )
+            if holder is not None:
+                holder["deps"] = deps
             gw = Gateway(deps, "secret")
             server = await websockets.serve(gw.handler, "127.0.0.1", 0, process_request=gw.process_request)
             port = server.sockets[0].getsockname()[1]
@@ -169,6 +173,9 @@ class LoopbackTest(unittest.TestCase):
         self.assertIn("idle", modes[2:])
         self.assertTrue(any(isinstance(e, bytes) and len(e) == FRAME_SAMPLES * 2 for e in events))
         self.assertIn({"type": "user_text", "text": "오늘 뭐해", "final": True}, events)
+        states = [e["state"] for e in events if isinstance(e, dict) and e.get("type") == "state"]
+        self.assertIn("speaking", states)
+        self.assertEqual(states[-1], "idle")
 
     def test_wake_phrase_enters_continuous_with_greeting(self):
         async def script(ws):
@@ -191,6 +198,78 @@ class LoopbackTest(unittest.TestCase):
         events = self.run_session(["그만하자"], script)
         reasons = [e.get("reason") for e in events if isinstance(e, dict) and e.get("type") == "mode"]
         self.assertIn("stop_phrase", reasons)
+
+    def test_stop_phrase_with_tts_says_goodbye_then_idles(self):
+        spoken = []
+
+        async def synthesize(text):
+            spoken.append(text)
+            return tone(1.0, 0.1)
+
+        async def script(ws):
+            await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
+            await asyncio.sleep(0.2)
+            await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 2, np.float32)]))
+            await asyncio.sleep(2.5)
+
+        events = self.run_session(["그만하자"], script, synthesize=synthesize)
+        reasons = [e.get("reason") for e in events if isinstance(e, dict) and e.get("type") == "mode"]
+        self.assertEqual(reasons[-1], "stop_phrase")
+        self.assertEqual(len(spoken), 1)
+        texts = "".join(e.get("delta", "") for e in events if isinstance(e, dict) and e.get("type") == "assistant_text")
+        self.assertIn(spoken[0], texts)
+
+    def test_report_from_idle_speaks_exact_text_then_returns_to_idle(self):
+        async def synthesize(text):
+            return tone(1.0, 0.1)
+
+        async def on_user_text(session, text):
+            pass
+
+        holder = {}
+
+        async def script(ws):
+            await ws.send(json.dumps({"type": "hello", "device": "t", "mode": "idle", "wake": False}))
+            await asyncio.sleep(0.3)
+            from voice_gateway import PhoneSession  # noqa: F401
+            # trigger a proactive report on the server side
+            gw_sessions = holder["gw"].sessions
+            session = next(iter(gw_sessions.values()))
+            await session.report("세션은 세 개예요.")
+            await self.stream(ws, np.zeros(SAMPLE_RATE * 5, np.float32))
+            await asyncio.sleep(3.5)
+
+        events = self.run_gateway_with_holder(script, synthesize, holder)
+        modes = [(e.get("mode"), e.get("reason")) for e in events if isinstance(e, dict) and e.get("type") == "mode"]
+        self.assertIn(("tap", "report"), modes)
+        self.assertEqual(modes[-1][0], "idle")
+        texts = "".join(e.get("delta", "") for e in events if isinstance(e, dict) and e.get("type") == "assistant_text")
+        self.assertIn("세션은 세 개예요.", texts)
+
+    def run_gateway_with_holder(self, script, synthesize, holder):
+        async def main():
+            deps = Deps(haru_factory=FakeHaru, reference_wav=lambda: b"", transcribe=lambda wav: asyncio.sleep(0, ""),
+                        match_wake=lambda t: False, match_stop=lambda t: False, synthesize=synthesize)
+            gw = Gateway(deps, "secret")
+            holder["gw"] = gw
+            server = await websockets.serve(gw.handler, "127.0.0.1", 0, process_request=gw.process_request)
+            port = server.sockets[0].getsockname()[1]
+            events = []
+            try:
+                async with websockets.connect(f"ws://127.0.0.1:{port}/v1/voice?token=secret") as ws:
+                    async def reader():
+                        async for m in ws:
+                            events.append(m if isinstance(m, bytes) else json.loads(m))
+
+                    task = asyncio.create_task(reader())
+                    await script(ws)
+                    task.cancel()
+            finally:
+                server.close()
+                await server.wait_closed()
+            return events
+
+        return asyncio.run(main())
 
     def test_bad_token_is_rejected(self):
         async def main():
