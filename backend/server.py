@@ -26,6 +26,7 @@ import threading
 import time
 import traceback
 import urllib.error
+
 import urllib.request
 from collections import OrderedDict
 from datetime import datetime
@@ -33,6 +34,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import voice_features as vf
+from context_monitor import ContextMonitor
 import agent_tmux as atm
 
 REX = shutil.which("rex") or "/home/feel_so_good/.local/bin/rex"
@@ -52,6 +54,9 @@ GAZE_REJECT_TEXT = "화면을 보고 말씀해 주세요."
 LIP_REJECT_TEXT = "입 모양이 움직이지 않았습니다. 화면을 보고 말씀해 주세요."
 DEFAULT_HOST = os.environ.get("VELODY_HOST", "127.0.0.1")
 DEFAULT_PORT = int(os.environ.get("VELODY_PORT", "8120"))
+
+CONTEXT_MONITOR: ContextMonitor | None = None
+CONTEXT_DB = Path.home() / ".local/state/velody/context/context.db"
 
 
 class RexError(RuntimeError):
@@ -979,6 +984,11 @@ def build_agent_prompt(text: str, history: list[dict], location: dict | None, sn
     if active_lines:
         lines.append("- 현재 Rex 탭 요약 (rex-flow-pane 전체 맥락 요약):")
         lines.extend("  " + line for line in active_lines[:20])
+    if CONTEXT_MONITOR is not None:
+        context_lines = CONTEXT_MONITOR.brief_lines(12)
+        if context_lines:
+            lines.append("- 서버가 계속 갱신하는 Rex 컨텍스트 문서:")
+            lines.extend("  " + line for line in context_lines)
 
     if matched:
         lines.append("- 사용자가 언급한 탭 후보:")
@@ -1029,6 +1039,11 @@ def build_agent_turn_prompt(text: str, history: list[dict], location: dict | Non
     if active_lines:
         lines.append("- 현재 Rex 탭 요약 (rex-flow-pane 전체 맥락 요약):")
         lines.extend("  " + line for line in active_lines[:20])
+    if CONTEXT_MONITOR is not None:
+        context_lines = CONTEXT_MONITOR.brief_lines(12)
+        if context_lines:
+            lines.append("- 서버가 계속 갱신하는 Rex 컨텍스트 문서:")
+            lines.extend("  " + line for line in context_lines)
     if matched:
         lines.append("- 사용자가 언급한 탭 후보:")
         for s, b in matched[:4]:
@@ -1258,6 +1273,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"ok": True, "snapshot": compact_snapshot(get_sessions_snapshot())})
             except Exception as e:
                 self._send(500, {"ok": False, "error": str(e)})
+            return
+        if self.path == "/context/status":
+            if CONTEXT_MONITOR is None:
+                self._send(503, {"ok": False, "error": "context monitor not started"})
+            else:
+                self._send(200, CONTEXT_MONITOR.status())
             return
         self._send(404, {"ok": False, "error": "not found"})
 
