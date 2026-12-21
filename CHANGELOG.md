@@ -16,6 +16,7 @@
 - tmux 고정 싱글톤 OMP 에이전트(`velody-agent`)로 Rex 탭 증식 방지.
 - coralbricks `deepseek-v4.1-flash-value` 모델 사용.
 - GitHub Actions 셀프호스티드 러너 릴리즈 워크플로와 서명 APK 빌드.
+- Velo 스타일 인앱 업데이트 카드: GitHub Releases 확인, 릴리즈 노트, APK 다운로드 진행률, SHA-256 검증, 설치 프롬프트.
 
 ### Known limitations
 

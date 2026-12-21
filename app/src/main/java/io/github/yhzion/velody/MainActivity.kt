@@ -32,6 +32,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -53,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -134,6 +136,7 @@ private fun VelodyApp(onRequestPermissions: (Boolean) -> Unit) {
         VelodyController.addListener(listener)
         onDispose { VelodyController.removeListener(listener) }
     }
+    LaunchedEffect(Unit) { VelodyController.checkForUpdate() }
     var serverText by remember { mutableStateOf(ui.serverUrl) }
     LaunchedEffect(ui.serverUrl) { serverText = ui.serverUrl }
     var logExpanded by remember { mutableStateOf(false) }
@@ -339,6 +342,8 @@ private fun VelodyApp(onRequestPermissions: (Boolean) -> Unit) {
                         }
                     }
 
+                    UpdateCard(ui)
+                    Spacer(Modifier.height(14.dp))
                     Spacer(Modifier.height(12.dp))
                     Text(
                         "음성은 워크스테이션에서 faster-whisper로 전사되고, 화자·얼굴 확인도 서버에서 처리됩니다. 시선 추적은 폰의 NNAPI(Hexagon) 우선, 실패 시 CPU로 동작합니다.",
@@ -716,6 +721,104 @@ private fun SettingsCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+@Composable
+private fun UpdateCard(ui: VelodyUiState) {
+    val uriHandler = LocalUriHandler.current
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("앱 업데이트", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "현재 v${ui.currentVersionName.ifBlank { "?" }}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)) {
+                    Text(
+                        when (ui.updateState) {
+                            UpdateState.CHECKING -> "확인 중"
+                            UpdateState.AVAILABLE -> "새 버전"
+                            UpdateState.DOWNLOADING -> "다운로드 중"
+                            UpdateState.READY -> "설치 가능"
+                            UpdateState.INSTALLING -> "설치 중"
+                            UpdateState.ERROR -> "오류"
+                            UpdateState.UP_TO_DATE -> "최신"
+                            UpdateState.IDLE -> "미확인"
+                        },
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                when (ui.updateState) {
+                    UpdateState.CHECKING -> "GitHub Releases를 확인하고 있습니다."
+                    UpdateState.UP_TO_DATE -> "최신 버전을 사용 중입니다."
+                    UpdateState.AVAILABLE -> "새 버전 ${ui.updateInfo?.versionName.orEmpty()}을 설치할 수 있습니다."
+                    UpdateState.DOWNLOADING -> "APK 다운로드 중 ${ui.updateProgress}%"
+                    UpdateState.READY -> "다운로드가 끝났습니다. 설치를 눌러 주세요."
+                    UpdateState.INSTALLING -> "설치 관리자를 열었습니다."
+                    UpdateState.ERROR -> ui.updateError ?: "업데이트를 확인하지 못했습니다."
+                    UpdateState.IDLE -> "업데이트를 확인해 주세요."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (ui.updateState == UpdateState.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            ui.updateInfo?.let { info ->
+                if (ui.updateState == UpdateState.AVAILABLE || ui.updateState == UpdateState.READY) {
+                    Spacer(Modifier.height(6.dp))
+                    if (info.notes.isNotBlank()) {
+                        Text(
+                            info.notes.take(600),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (info.notesUrl.isNotBlank()) {
+                        TextButton(onClick = { uriHandler.openUri(info.notesUrl) }) { Text("릴리즈 노트 보기") }
+                    }
+                }
+            }
+            if (ui.updateState == UpdateState.DOWNLOADING) {
+                Spacer(Modifier.height(8.dp))
+                LinearProgressIndicator(
+                    progress = { ui.updateProgress / 100f },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                when (ui.updateState) {
+                    UpdateState.AVAILABLE -> {
+                        Button(onClick = { VelodyController.downloadUpdate() }) { Text("다운로드") }
+                        OutlinedButton(onClick = { VelodyController.checkForUpdate() }) { Text("다시 확인") }
+                    }
+
+                    UpdateState.READY -> {
+                        Button(onClick = { VelodyController.installUpdate() }) { Text("설치") }
+                        OutlinedButton(onClick = { VelodyController.checkForUpdate() }) { Text("다시 확인") }
+                    }
+
+                    UpdateState.DOWNLOADING, UpdateState.INSTALLING -> {
+                        OutlinedButton(onClick = {}) { Text(if (ui.updateState == UpdateState.DOWNLOADING) "다운로드 중…" else "설치 중…") }
+                    }
+
+                    else -> {
+                        OutlinedButton(onClick = { VelodyController.checkForUpdate() }) { Text("업데이트 확인") }
+                    }
+                }
+            }
         }
     }
 }
