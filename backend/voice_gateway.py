@@ -149,11 +149,12 @@ class VadSegmenter:
         if not self.active:
             return None
         speech = self._speech
+        quiet = self._quiet_run
         self._speech = []
         self.active = False
         self._voiced_run = 0
         self._quiet_run = 0
-        core = speech[: max(0, len(speech) - self._quiet_run)]
+        core = speech[: max(0, len(speech) - quiet)]
         if len(core) - self.start_frames < self.min_frames:
             return None
         return np.concatenate(core)

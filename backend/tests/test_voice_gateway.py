@@ -46,9 +46,9 @@ class VadTest(unittest.TestCase):
         self.assertIsNotNone(seg)
         self.assertFalse(vad.active)
 
-    def test_short_burst_is_not_an_utterance(self) -> None:
+    def test_click_is_not_an_utterance(self) -> None:
         vad = VadSegmenter()
-        audio = np.concatenate([tone(FRAME_SAMPLES / SAMPLE_RATE * 0.5), np.zeros(SAMPLE_RATE, np.float32)])
+        audio = np.concatenate([tone(0.3), np.zeros(SAMPLE_RATE, np.float32)])
         out = [s for f in frames(audio) for s in vad.feed(f)]
         self.assertEqual(out, [])
 
