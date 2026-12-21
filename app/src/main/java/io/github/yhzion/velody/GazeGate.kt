@@ -27,6 +27,8 @@ class GazeAnalyzer(
     private var nnapi: NnApiDelegate? = null
     private var accelerator = "cpu"
     private var lastTs = 0L
+    private var lastMouthOpen = 0f
+    private var lipMotionUntil = 0L
     private val input = ByteBuffer.allocateDirect(1 * 192 * 192 * 3 * 4).order(ByteOrder.nativeOrder())
     private val output = Array(1) { Array(1) { Array(1) { FloatArray(1404) } } }
 
@@ -121,7 +123,18 @@ class GazeAnalyzer(
         val looking = abs(yaw) < 0.38f && abs(pitch) < 0.38f && abs(roll) < 0.30f && eyeOpen > 0.12f && eyeDist > 0.08f
         val confidence =
             (1f - min(1f, abs(yaw) / 0.55f)) * (1f - min(1f, abs(pitch) / 0.55f)) * min(1f, eyeOpen / 0.25f)
-        return GazeState(looking = looking, confidence = confidence, accelerator = accelerator)
+        val mouthOpen = dist(p(13), p(14)) / (dist(p(61), p(291)) + 1e-6f)
+        val now = System.currentTimeMillis()
+        if (abs(mouthOpen - lastMouthOpen) > 0.02f || mouthOpen > 0.35f) lipMotionUntil = now + 1500L
+        lastMouthOpen = mouthOpen
+        val lipMotion = now < lipMotionUntil
+        return GazeState(
+            looking = looking,
+            confidence = confidence,
+            accelerator = accelerator,
+            mouthOpen = mouthOpen,
+            lipMotion = lipMotion,
+        )
     }
 
     private fun rotate(bitmap: Bitmap, degrees: Int): Bitmap {

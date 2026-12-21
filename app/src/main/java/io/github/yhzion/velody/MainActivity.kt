@@ -199,7 +199,7 @@ private fun VelodyApp(onRequestPermissions: (Boolean) -> Unit) {
                     Spacer(Modifier.height(14.dp))
                     MicButton(ui)
                     Text(
-                        hintFor(ui.state),
+                        hintFor(ui.state, ui.continuous),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -221,7 +221,11 @@ private fun VelodyApp(onRequestPermissions: (Boolean) -> Unit) {
                     Spacer(Modifier.height(14.dp))
                     VoiceprintCard(ui, onRequestPermissions)
                     Spacer(Modifier.height(14.dp))
-                    GazeCard(ui)
+                    if (ui.continuous) {
+                        LipGateCard(ui)
+                        Spacer(Modifier.height(14.dp))
+                        MicModeCard(ui)
+                    }
                     Spacer(Modifier.height(14.dp))
                     CorrectionCard(ui, wrongText, rightText, { wrongText = it }, { rightText = it }, {
                         VelodyController.addManualCorrection(wrongText, rightText)
@@ -449,7 +453,7 @@ private fun MicButton(ui: VelodyUiState) {
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                buttonLabel(ui.state),
+                buttonLabel(ui.state, ui.continuous),
                 color = buttonTextColor(ui.state),
                 fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,
@@ -499,24 +503,17 @@ private fun VoiceprintCard(ui: VelodyUiState, onRequestPermissions: (Boolean) ->
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("음성 지문 + 얼굴 확인", fontWeight = FontWeight.SemiBold)
+                    Text("음성 지문", fontWeight = FontWeight.SemiBold)
                     Text(
-                        if (ui.voiceprintProfile) "등록됨 · 전면 카메라 얼굴 확인 포함" else "미등록 · 등록 후 켤 수 있습니다",
+                        if (ui.voiceprintProfile) "등록됨 · 음성만으로 확인" else "미등록 · 서로 다른 문장 3개로 등록",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Switch(
-                    checked = ui.voiceprintEnabled,
-                    onCheckedChange = { checked ->
-                        if (checked && !ui.cameraGranted) onRequestPermissions(false) else VelodyController.setVoiceprintEnabled(
-                            checked
-                        )
-                    },
-                )
+                Switch(checked = ui.voiceprintEnabled, onCheckedChange = { VelodyController.setVoiceprintEnabled(it) })
             }
             Text(
-                "임베딩·비교는 워크스테이션에서 백그라운드로 처리합니다. 폰은 녹음·전송·결과 확인만 합니다.",
+                "얼굴이나 카메라는 쓰지 않습니다. 임베딩·비교는 워크스테이션에서 처리하고 폰은 녹음·전송만 합니다.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -528,7 +525,7 @@ private fun VoiceprintCard(ui: VelodyUiState, onRequestPermissions: (Boolean) ->
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "전면 카메라에 얼굴이 보이는 상태에서 3.5초씩 녹음합니다.",
+                    "표시된 문장을 3.5초씩 소리 내어 읽어 주세요. 음성이 작거나 서로 다르면 다시 녹음해 달라고 요청합니다.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -540,12 +537,12 @@ private fun VoiceprintCard(ui: VelodyUiState, onRequestPermissions: (Boolean) ->
                     OutlinedButton(onClick = { VelodyController.cancelEnrollment() }) { Text("취소") }
                 }
             } else {
-                Button(onClick = { VelodyController.startEnrollment() }, enabled = ui.cameraGranted) {
+                Button(onClick = { VelodyController.startEnrollment() }, enabled = ui.micGranted) {
                     Text(if (ui.voiceprintProfile) "다시 등록" else "음성 지문 등록")
                 }
-                if (!ui.cameraGranted) {
+                if (!ui.micGranted) {
                     Spacer(Modifier.height(6.dp))
-                    TextButton(onClick = { onRequestPermissions(false) }) { Text("카메라 권한 허용") }
+                    TextButton(onClick = { onRequestPermissions(false) }) { Text("마이크 권한 허용") }
                 }
             }
             ui.enrollmentError?.let {
@@ -557,7 +554,7 @@ private fun VoiceprintCard(ui: VelodyUiState, onRequestPermissions: (Boolean) ->
 }
 
 @Composable
-private fun GazeCard(ui: VelodyUiState) {
+private fun LipGateCard(ui: VelodyUiState) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -565,22 +562,23 @@ private fun GazeCard(ui: VelodyUiState) {
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("화면 주시 시에만 음성 입력", fontWeight = FontWeight.SemiBold)
+                    Text("입 모양 확인(활성 화자)", fontWeight = FontWeight.SemiBold)
                     Text(
-                        if (ui.gazeLooking) "화면을 보는 중" else "화면을 보지 않음",
+                        if (ui.lipMotion) "입술 움직임 감지" else "입술 움직임 없음",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (ui.gazeLooking) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (ui.lipMotion) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Switch(checked = ui.gazeEnabled, onCheckedChange = { VelodyController.setGazeEnabled(it) })
+                Switch(checked = ui.lipGateEnabled, onCheckedChange = { VelodyController.setLipGateEnabled(it) })
             }
             Text(
-                "MediaPipe face-mesh ${
-                    String.format(
-                        java.util.Locale.US,
-                        "%.0f",
-                        ui.gazeConfidence * 100
-                    )
+                "카메라 위치·화면과의 시차와 무관하게 입술 움직임만 봅니다. 주변 소리가 있어도 입술이 움직이지 않으면 받지 않습니다.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "입 모양 ${
+                    String.format(java.util.Locale.US, "%.0f", ui.mouthOpen * 100)
                 }% · 가속기 ${if (ui.gazeAccelerator == "nnapi") "NNAPI(Hexagon) 우선" else "CPU"}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -591,6 +589,36 @@ private fun GazeCard(ui: VelodyUiState) {
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MicModeCard(ui: VelodyUiState) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            Text("녹음 모드", fontWeight = FontWeight.SemiBold)
+            Text(
+                "지향성 집중은 통신 음성 처리(AEC/NS/AGC)로 화자에 집중하는 빔포밍 유사 모드입니다. 단말에 따라 효과가 다릅니다.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (mode in MicMode.entries) {
+                    if (mode == ui.micMode) {
+                        Button(onClick = { VelodyController.setMicMode(mode) }) { Text(mode.label) }
+                    } else {
+                        OutlinedButton(onClick = { VelodyController.setMicMode(mode) }) { Text(mode.label) }
+                    }
+                }
             }
         }
     }
@@ -890,18 +918,24 @@ private fun stateColor(state: VoiceState): Color = when (state) {
     VoiceState.SPEAKING -> MaterialTheme.colorScheme.primary
 }
 
-private fun buttonLabel(state: VoiceState): String = when (state) {
-    VoiceState.IDLE -> "말하기"
-    VoiceState.LISTENING -> "듣는 중\n탭해서 중지"
-    VoiceState.THINKING -> "확인 중"
-    VoiceState.SPEAKING -> "말하는 중\n탭해서 끊기"
+private fun buttonLabel(state: VoiceState, continuous: Boolean): String {
+    if (!continuous) return "연속 대화 켜기"
+    return when (state) {
+        VoiceState.IDLE -> "말하기"
+        VoiceState.LISTENING -> "듣는 중\n탭해서 끄기"
+        VoiceState.THINKING -> "확인 중"
+        VoiceState.SPEAKING -> "말하는 중\n탭해서 끄기"
+    }
 }
 
-private fun hintFor(state: VoiceState): String = when (state) {
-    VoiceState.IDLE -> "탭하고 말씀하세요. 이어폰 마이크로도 들을 수 있습니다."
-    VoiceState.LISTENING -> "말씀을 마치면 자동으로 인식합니다."
-    VoiceState.THINKING -> "확인하고 있습니다. 응답 중에도 말씀하시면 끼어들 수 있습니다."
-    VoiceState.SPEAKING -> "응답을 읽고 있습니다. 말씀하시면 끊고 바로 들을게요."
+private fun hintFor(state: VoiceState, continuous: Boolean): String {
+    if (!continuous) return "연속 대화를 켜면 음성을 듣습니다. 텍스트 명령은 그대로 쓸 수 있습니다."
+    return when (state) {
+        VoiceState.IDLE -> "말씀하세요. 이어폰 마이크로도 들을 수 있습니다."
+        VoiceState.LISTENING -> "말씀을 마치면 자동으로 인식합니다."
+        VoiceState.THINKING -> "확인하고 있습니다. 응답 중에도 말씀하시면 끼어들 수 있습니다."
+        VoiceState.SPEAKING -> "응답을 읽고 있습니다. 말씀하시면 끊고 바로 들을게요."
+    }
 }
 
 @Composable

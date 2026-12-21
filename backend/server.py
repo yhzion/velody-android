@@ -50,6 +50,7 @@ INVESTIGATE_TEXT = "조사해보겠습니다."
 WAIT_TEXT = "잠시만요, 확인하고 있습니다."
 REJECT_TEXT = "화자 확인에 실패했습니다. 다시 말씀해 주세요."
 GAZE_REJECT_TEXT = "화면을 보고 말씀해 주세요."
+LIP_REJECT_TEXT = "입 모양이 움직이지 않았습니다. 화면을 보고 말씀해 주세요."
 DEFAULT_HOST = os.environ.get("VELODY_HOST", "127.0.0.1")
 DEFAULT_PORT = int(os.environ.get("VELODY_PORT", "8120"))
 
@@ -179,7 +180,7 @@ def tts_synth(text: str) -> str | None:
 
 
 def ensure_special_audio() -> None:
-    for name, text in (("ack.wav", ACK_TEXT), ("investigate.wav", INVESTIGATE_TEXT), ("wait.wav", WAIT_TEXT), ("reject.wav", REJECT_TEXT), ("gaze_reject.wav", GAZE_REJECT_TEXT)):
+    for name, text in (("ack.wav", ACK_TEXT), ("investigate.wav", INVESTIGATE_TEXT), ("wait.wav", WAIT_TEXT), ("reject.wav", REJECT_TEXT), ("gaze_reject.wav", GAZE_REJECT_TEXT), ("lip_reject.wav", LIP_REJECT_TEXT)):
         if name in _special_audio:
             continue
         try:
@@ -1188,7 +1189,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send_audio(self, name: str):
         ensure_special_audio()
-        if name in ("ack.wav", "investigate.wav", "wait.wav", "reject.wav", "gaze_reject.wav"):
+        if name in ("ack.wav", "investigate.wav", "wait.wav", "reject.wav", "gaze_reject.wav", "lip_reject.wav"):
             target = _special_audio.get(name)
             if not target:
                 self._send(503, {"ok": False, "error": "special audio not ready"})
