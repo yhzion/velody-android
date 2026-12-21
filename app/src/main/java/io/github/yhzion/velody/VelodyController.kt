@@ -15,6 +15,7 @@ import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
+import android.media.audiofx.AutomaticGainControl
 import android.os.Build
 import android.os.CancellationSignal
 import android.os.Handler
@@ -72,11 +73,19 @@ data class CorrectionEntry(
 )
 
 enum class VoiceState { IDLE, LISTENING, THINKING, SPEAKING }
+enum class MicMode(val label: String, val source: Int, val directional: Boolean) {
+    GENERAL("일반 마이크", MediaRecorder.AudioSource.MIC, false),
+    RECOGNITION("음성 인식", MediaRecorder.AudioSource.VOICE_RECOGNITION, false),
+    COMMUNICATION("음성 통신", MediaRecorder.AudioSource.VOICE_COMMUNICATION, false),
+    DIRECTIONAL("지향성 집중(빔포밍 유사)", MediaRecorder.AudioSource.VOICE_COMMUNICATION, true),
+}
 
 data class GazeState(
     val looking: Boolean = false,
     val confidence: Float = 0f,
     val accelerator: String = "cpu",
+    val mouthOpen: Float = 0f,
+    val lipMotion: Boolean = false,
     val error: String? = null,
 )
 
@@ -123,6 +132,10 @@ data class VelodyUiState(
     val updateInfo: UpdateInfo? = null,
     val updateProgress: Int = 0,
     val updateError: String? = null,
+    val lipGateEnabled: Boolean = false,
+    val lipMotion: Boolean = false,
+    val mouthOpen: Float = 0f,
+    val micMode: MicMode = MicMode.DIRECTIONAL,
 )
 
 object VelodyController {
@@ -134,6 +147,8 @@ object VelodyController {
     private const val KEY_SUMMARY = "conversation_summary"
     private const val KEY_VOICEPRINT = "voiceprint_enabled"
     private const val KEY_GAZE = "gaze_enabled"
+    private const val KEY_LIP_GATE = "lip_gate_enabled"
+    private const val KEY_MIC_MODE = "mic_mode"
     private const val KEY_SILENCE_FLUSH = "silence_flush_ms"
     private const val KEY_COMPACT_TURNS = "compact_turn_threshold"
     private const val KEY_COMPACT_TOKENS = "compact_token_threshold"
@@ -214,6 +229,11 @@ object VelodyController {
     private var updateProgress = 0
     private var updateError: String? = null
     private var updateFile: File? = null
+    private var lipGateEnabled = false
+    private var lipMotionSeen = false
+    private var lipMotion = false
+    private var mouthOpen = 0f
+    private var micMode = MicMode.DIRECTIONAL
     private val corrections = mutableListOf<CorrectionEntry>()
 
     private data class AudioItem(
@@ -236,6 +256,10 @@ object VelodyController {
         continuous = prefs?.getBoolean(KEY_CONTINUOUS, false) ?: false
         voiceprintEnabled = prefs?.getBoolean(KEY_VOICEPRINT, false) ?: false
         gazeEnabled = prefs?.getBoolean(KEY_GAZE, false) ?: false
+        lipGateEnabled = prefs?.getBoolean(KEY_LIP_GATE, false) ?: false
+        micMode = MicMode.entries.getOrElse(
+            prefs?.getInt(KEY_MIC_MODE, MicMode.DIRECTIONAL.ordinal) ?: 0
+        ) { MicMode.DIRECTIONAL }
         silenceFlushMs = prefs?.getInt(KEY_SILENCE_FLUSH, DEFAULT_SILENCE_FLUSH_MS) ?: DEFAULT_SILENCE_FLUSH_MS
         compactTurnThreshold =
             prefs?.getInt(KEY_COMPACT_TURNS, DEFAULT_COMPACT_TURN_THRESHOLD) ?: DEFAULT_COMPACT_TURN_THRESHOLD
@@ -309,6 +333,10 @@ object VelodyController {
             updateInfo = updateInfo,
             updateProgress = updateProgress,
             updateError = updateError,
+            lipGateEnabled = lipGateEnabled,
+            lipMotion = lipMotion,
+            mouthOpen = mouthOpen,
+            micMode = micMode,
         )
     }
 
@@ -566,14 +594,20 @@ object VelodyController {
         emit()
     }
 
-    fun setGazeEnabled(enabled: Boolean) {
+    fun setMicMode(mode: MicMode) {
+        micMode = mode
+        prefs?.edit()?.putInt(KEY_MIC_MODE, mode.ordinal)?.apply()
+        emit()
+    }
+
+    fun setLipGateEnabled(enabled: Boolean) {
         if (enabled && !cameraGrantedNow()) {
-            error = "화면 주시 확인에는 카메라 권한이 필요합니다."
+            error = "입 모양 확인에는 카메라 권한이 필요합니다."
             emit()
             return
         }
-        gazeEnabled = enabled
-        prefs?.edit()?.putBoolean(KEY_GAZE, enabled)?.apply()
+        lipGateEnabled = enabled
+        prefs?.edit()?.putBoolean(KEY_LIP_GATE, enabled)?.apply()
         updateCameraActive()
         emit()
     }
@@ -584,20 +618,18 @@ object VelodyController {
             gazeConfidence = gaze.confidence
             gazeAccelerator = gaze.accelerator
             gazeError = gaze.error
+            lipMotion = gaze.lipMotion
+            mouthOpen = gaze.mouthOpen
+            if (state == VoiceState.LISTENING && gaze.lipMotion) lipMotionSeen = true
             emit()
         }
     }
 
     private fun updateCameraActive() {
-        cameraActive = voiceprintEnabled || gazeEnabled || enrollmentActive
+        cameraActive = continuous && lipGateEnabled
     }
 
     fun startEnrollment() {
-        if (!cameraGrantedNow()) {
-            error = "음성 지문 등록에는 전면 카메라 권한이 필요합니다."
-            emit()
-            return
-        }
         stopCapture()
         enrollmentActive = true
         enrollmentStep = 0
@@ -619,37 +651,21 @@ object VelodyController {
 
     fun recordEnrollmentSample() {
         if (enrollmentRecording) return
-        if (!FaceCamera.isReady()) {
-            enrollmentError = "전면 카메라가 아직 준비되지 않았습니다. 잠시 후 다시 눌러 주세요."
-            emit()
-            return
-        }
         enrollmentRecording = true
         enrollmentError = null
         emit()
-        val faceFuture = CompletableFuture<Pair<ByteArray, Int>?>()
-        main.postDelayed({
-            FaceCamera.captureJpeg { bytes, rotation -> faceFuture.complete(bytes?.let { it to rotation }) }
-        }, 1200L)
         enrollmentExecutor.execute {
             val audio = recordPcmWav(3500)
-            val face = try {
-                faceFuture.get(6, TimeUnit.SECONDS)
-            } catch (_: Exception) {
-                null
-            }
-            if (audio == null || face == null) {
+            if (audio == null) {
                 main.post {
                     enrollmentRecording = false
-                    enrollmentError = if (face == null) "얼굴이 감지되지 않았습니다. 화면을 보고 다시 녹음해 주세요." else "녹음에 실패했습니다."
+                    enrollmentError = "녹음에 실패했습니다. 마이크 권한을 확인해 주세요."
                     emit()
                 }
                 return@execute
             }
             val sample = JSONObject()
                 .put("audio_wav_b64", Base64.encodeToString(audio, Base64.NO_WRAP))
-                .put("face_jpeg_b64", Base64.encodeToString(face.first, Base64.NO_WRAP))
-                .put("rotation", face.second)
             main.post {
                 enrollmentSamples.add(sample)
                 enrollmentRecording = false
@@ -668,10 +684,16 @@ object VelodyController {
                 val res = postJson("/voiceprint/enroll", payload, 60000)
                 val profile = res.optJSONObject("profile")
                 if (!res.optBoolean("ok") || profile == null) {
+                    val err = res.optString("error")
                     main.post {
                         enrollmentError = res.optString("detail").ifBlank { "음성 지문 등록에 실패했습니다." }
-                        if (enrollmentSamples.isNotEmpty()) enrollmentSamples.removeAt(enrollmentSamples.lastIndex)
-                        enrollmentStep = ENROLL_SAMPLES - 1
+                        if (err == "low_similarity") {
+                            enrollmentSamples.clear()
+                            enrollmentStep = 0
+                        } else if (enrollmentSamples.isNotEmpty()) {
+                            enrollmentSamples.removeAt(enrollmentSamples.lastIndex)
+                            enrollmentStep = (enrollmentSamples.size - 1).coerceAtLeast(0)
+                        }
                         emit()
                     }
                     return@execute
@@ -837,6 +859,7 @@ object VelodyController {
             return
         }
         continuous = enabled
+        updateCameraActive()
         prefs?.edit()?.putBoolean(KEY_CONTINUOUS, enabled)?.apply()
         if (enabled) {
             startService()
@@ -934,28 +957,10 @@ object VelodyController {
             emit()
             return
         }
-        when (state) {
-            VoiceState.LISTENING -> {
-                manualListening = false
-                stopCapture()
-                state = VoiceState.IDLE
-                emit()
-            }
-
-            VoiceState.SPEAKING, VoiceState.THINKING -> {
-                cancelCurrentResponse()
-                manualListening = true
-                startCapture()
-                state = VoiceState.LISTENING
-                emit()
-            }
-
-            VoiceState.IDLE -> {
-                manualListening = true
-                startCapture()
-                state = VoiceState.LISTENING
-                emit()
-            }
+        if (!continuous) {
+            setContinuous(true)
+        } else {
+            setContinuous(false)
         }
     }
 
@@ -987,13 +992,14 @@ object VelodyController {
     }
 
     private fun startCapture() {
+        if (!continuous) return
         if (captureThread != null) return
         if (!micGrantedNow()) {
             error = "마이크 권한이 필요합니다."
             emit()
             return
         }
-        val rec = createRecord(MediaRecorder.AudioSource.MIC, true)
+        val rec = createRecord(micMode.source, micMode.source == MediaRecorder.AudioSource.VOICE_COMMUNICATION)
         if (rec == null) {
             error = "마이크를 시작하지 못했습니다."
             emit()
@@ -1004,7 +1010,7 @@ object VelodyController {
         val t = Thread({ captureLoop(rec, gen) }, "velody-capture")
         captureThread = t
         t.start()
-        if (state == VoiceState.IDLE && (continuous || manualListening)) state = VoiceState.LISTENING
+        if (state == VoiceState.IDLE) state = VoiceState.LISTENING
         emit()
     }
 
@@ -1045,6 +1051,12 @@ object VelodyController {
             try {
                 NoiseSuppressor.create(rec.audioSessionId)?.enabled = true
             } catch (_: Exception) {
+            }
+            if (micMode.directional) {
+                try {
+                    AutomaticGainControl.create(rec.audioSessionId)?.enabled = true
+                } catch (_: Exception) {
+                }
             }
         }
         rec.startRecording()
@@ -1164,7 +1176,8 @@ object VelodyController {
     private fun short(v: Int): ByteArray = byteArrayOf((v and 0xff).toByte(), ((v shr 8) and 0xff).toByte())
 
     private fun recordPcmWav(durationMs: Int): ByteArray? {
-        val rec = createRecord(MediaRecorder.AudioSource.MIC, false) ?: return null
+        val rec =
+            createRecord(micMode.source, micMode.source == MediaRecorder.AudioSource.VOICE_COMMUNICATION) ?: return null
         val frame = ShortArray(320)
         val out = ByteArrayOutputStream()
         val deadline = System.currentTimeMillis() + durationMs
@@ -1188,6 +1201,7 @@ object VelodyController {
     }
 
     private fun handleSpeechStarted() {
+        lipMotionSeen = false
         when (state) {
             VoiceState.SPEAKING -> {
                 pauseAudio()
@@ -1226,21 +1240,22 @@ object VelodyController {
             emit()
             return
         }
-        if (gazeEnabled && !gazeLooking) {
-            rejectGaze(wasBargeIn)
+        if (lipGateEnabled && !lipMotionSeen) {
+            rejectLip(wasBargeIn)
             return
         }
+        lipMotionSeen = false
         state = VoiceState.THINKING
-        partial = if (voiceprintEnabled) "화자·얼굴 확인 중…" else "음성 인식 중…"
+        partial = if (voiceprintEnabled) "화자 확인 중…" else "음성 인식 중…"
         emit()
         if (voiceprintEnabled) verifyThenStt(wav, wasBargeIn) else sttAndProcess(wav, null, wasBargeIn)
     }
 
-    private fun rejectGaze(wasBargeIn: Boolean) {
+    private fun rejectLip(wasBargeIn: Boolean) {
         bargeInActive = false
         if (wasBargeIn) resumeAudio() else stopAudio()
-        error = "화면을 보고 말씀해 주세요."
-        enqueueAudio(serverUrl.trimEnd('/') + "/audio/gaze_reject.wav", "gaze-reject-${System.currentTimeMillis()}")
+        error = "입 모양이 움직이지 않았습니다. 화면을 보고 말씀해 주세요."
+        enqueueAudio(serverUrl.trimEnd('/') + "/audio/lip_reject.wav", "lip-reject-${System.currentTimeMillis()}")
         if (!wasBargeIn) state = VoiceState.IDLE
         emit()
     }
@@ -1253,19 +1268,12 @@ object VelodyController {
         }
         val audioB64 = Base64.encodeToString(wav, Base64.NO_WRAP)
         io.execute {
-            val face = FaceCamera.captureJpegBlocking(3000)
-            if (face == null) {
-                main.post { rejectVoice("no_face", wasBargeIn) }
-                return@execute
-            }
             try {
                 val verify = postJson(
                     "/voiceprint/verify",
                     JSONObject()
                         .put("profile", profile)
-                        .put("audio_wav_b64", audioB64)
-                        .put("face_jpeg_b64", Base64.encodeToString(face.first, Base64.NO_WRAP))
-                        .put("rotation", face.second),
+                        .put("audio_wav_b64", audioB64),
                     30000,
                 )
                 if (!verify.optBoolean("accepted")) {

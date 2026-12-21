@@ -290,6 +290,7 @@ class Handler(BaseHTTPRequestHandler):
                         "embedding": emb,
                         "dim": len(emb),
                         "duration_s": round(duration, 3),
+                        "rms": round(float(np.sqrt(np.mean(data.astype(np.float64) ** 2))), 5),
                         "latency_ms": int((time.time() - t0) * 1000),
                         "model": EMBED_MODEL_NAME,
                     },

@@ -208,55 +208,53 @@ def _profile_embeddings(profile: dict) -> tuple[list[float], list[float], float,
 def voiceprint_enroll(req: dict) -> dict:
     samples = req.get("samples")
     if not isinstance(samples, list) or not samples:
-        return {"ok": False, "error": "no_samples", "detail": "등록할 음성·얼굴 샘플이 없습니다."}
+        return {"ok": False, "error": "no_samples", "detail": "등록할 음성 샘플이 없습니다."}
+    if len(samples) < 3:
+        return {"ok": False, "error": "need_more_samples", "detail": "목소리 등록에는 서로 다른 문장 3개가 필요합니다."}
     samples = samples[:5]
     voice_embeddings: list[list[float]] = []
-    face_embeddings: list[list[float]] = []
     for idx, sample in enumerate(samples, 1):
         if not isinstance(sample, dict):
             return {"ok": False, "error": "invalid_sample", "detail": f"{idx}번째 샘플이 올바르지 않습니다."}
         audio_b64 = str(sample.get("audio_wav_b64") or sample.get("audio_b64") or "")
-        face_b64 = str(sample.get("face_jpeg_b64") or sample.get("face_b64") or "")
         if not audio_b64:
             return {"ok": False, "error": "no_audio", "detail": f"{idx}번째 음성 샘플이 없습니다."}
-        if not face_b64:
-            return {"ok": False, "error": "no_face", "detail": "얼굴 이미지가 없습니다. 전면 카메라에 얼굴이 보여야 등록됩니다."}
         try:
             voice = voice_call("/embed", {"audio_wav_b64": audio_b64})
         except Exception as e:
             return {"ok": False, "error": "voice_service", "detail": str(e)[:300]}
         if not voice.get("ok"):
             return {"ok": False, "error": "voice_service", "detail": str(voice.get("error") or "embedding failed")[:300]}
-        try:
-            face = voice_call("/face_embed", {"face_jpeg_b64": face_b64, "rotation": int(sample.get("rotation") or 0)})
-        except Exception as e:
-            return {"ok": False, "error": "voice_service", "detail": str(e)[:300]}
-        if not face.get("ok"):
-            reason = face.get("error") or "no_face"
-            detail = "얼굴이 여러 명 감지되었습니다. 혼자 다시 촬영해 주세요." if reason == "multiple_faces" else "전면 카메라에서 얼굴을 찾지 못했습니다. 얼굴이 화면에 잘 보이도록 해 주세요."
-            return {"ok": False, "error": reason, "detail": detail, "face_count": face.get("face_count", 0)}
+        duration = float(voice.get("duration_s") or 0)
+        rms = float(voice.get("rms") or 0)
+        if duration < 1.2 or rms < 0.0015:
+            return {
+                "ok": False,
+                "error": "low_audio",
+                "detail": "녹음이 너무 짧거나 작습니다. 마이크에 가까이에서 다시 녹음해 주세요.",
+                "duration_s": round(duration, 2),
+                "rms": round(rms, 5),
+            }
         voice_embeddings.append(normalize_embedding(voice.get("embedding"), VOICE_EMBED_DIM))
-        face_embeddings.append(normalize_embedding(face.get("embedding"), FACE_EMBED_DIM))
     voice_mean = mean_embedding(voice_embeddings)
-    face_mean = mean_embedding(face_embeddings)
     voice_self = mean_pairwise(voice_embeddings)
-    face_self = mean_pairwise(face_embeddings)
+    if voice_self < 0.45:
+        return {
+            "ok": False,
+            "error": "low_similarity",
+            "detail": "음성 샘플이 서로 다릅니다. 조용한 곳에서 같은 목소리로 다시 녹음해 주세요.",
+            "voice_self_similarity": round(voice_self, 3),
+        }
     voice_threshold = round(_clamp(voice_self - 0.15, 0.55, 0.70), 3)
-    face_threshold = round(_clamp(face_self - 0.25, 0.40, 0.55), 3)
     now = int(time.time())
     profile = {
-        "version": 2,
+        "version": 3,
         "voice_model": VOICE_MODEL,
-        "face_model": FACE_MODEL,
         "voice_embedding": voice_mean,
-        "face_embedding": face_mean,
         "voice_dim": VOICE_EMBED_DIM,
-        "face_dim": FACE_EMBED_DIM,
         "voice_threshold": voice_threshold,
-        "face_threshold": face_threshold,
         "sample_count": len(samples),
         "voice_self_similarity": round(voice_self, 3),
-        "face_self_similarity": round(face_self, 3),
         "created_at": now,
         "updated_at": now,
     }
@@ -265,51 +263,32 @@ def voiceprint_enroll(req: dict) -> dict:
         "profile": profile,
         "sample_count": len(samples),
         "voice_self_similarity": round(voice_self, 3),
-        "face_self_similarity": round(face_self, 3),
     }
 
 
 def voiceprint_verify(req: dict) -> dict:
     profile = req.get("profile")
     audio_b64 = str(req.get("audio_wav_b64") or req.get("audio_b64") or "")
-    face_b64 = str(req.get("face_jpeg_b64") or req.get("face_b64") or "")
     if not audio_b64:
         return {"ok": False, "error": "no_audio", "accepted": False, "reason": "no_audio"}
-    if not face_b64:
-        return {"ok": True, "accepted": False, "reason": "no_face", "detail": "전면 카메라 얼굴 확인이 필요합니다."}
+    if not isinstance(profile, dict):
+        return {"ok": False, "error": "invalid_profile", "accepted": False}
     try:
-        profile_voice, profile_face, voice_threshold, face_threshold = _profile_embeddings(profile)
-    except Exception as e:
-        return {"ok": False, "error": "invalid_profile", "accepted": False, "detail": str(e)[:300]}
-    try:
+        profile_voice = normalize_embedding(profile.get("voice_embedding"), int(profile.get("voice_dim") or VOICE_EMBED_DIM))
+        voice_threshold = float(profile.get("voice_threshold") or 0.60)
         voice = voice_call("/embed", {"audio_wav_b64": audio_b64})
-        face = voice_call("/face_embed", {"face_jpeg_b64": face_b64, "rotation": int(req.get("rotation") or 0)})
     except Exception as e:
         return {"ok": False, "error": "voice_service", "accepted": False, "detail": str(e)[:300]}
     if not voice.get("ok"):
         return {"ok": True, "accepted": False, "reason": "bad_audio", "detail": "음성을 인식하지 못했습니다."}
-    if not face.get("ok"):
-        reason = face.get("error") or "no_face"
-        detail = "얼굴이 여러 명 감지되었습니다." if reason == "multiple_faces" else "전면 카메라에서 얼굴을 찾지 못했습니다."
-        return {"ok": True, "accepted": False, "reason": reason, "detail": detail, "face_count": face.get("face_count", 0)}
     voice_score = cosine(profile_voice, normalize_embedding(voice.get("embedding"), VOICE_EMBED_DIM))
-    face_score = cosine(profile_face, normalize_embedding(face.get("embedding"), FACE_EMBED_DIM))
-    accepted = bool(voice_score >= voice_threshold and face_score >= face_threshold)
-    reason = "ok"
-    if not accepted:
-        if face_score < face_threshold:
-            reason = "face_mismatch"
-        elif voice_score < voice_threshold:
-            reason = "voice_mismatch"
+    accepted = bool(voice_score >= voice_threshold)
     out = {
         "ok": True,
         "accepted": accepted,
-        "reason": reason,
+        "reason": "ok" if accepted else "voice_mismatch",
         "voice_score": round(voice_score, 4),
-        "face_score": round(face_score, 4),
         "voice_threshold": voice_threshold,
-        "face_threshold": face_threshold,
-        "face_count": face.get("face_count", 1),
     }
     if accepted:
         out["gate_token"] = _issue_gate_token(_audio_sha(audio_b64))
