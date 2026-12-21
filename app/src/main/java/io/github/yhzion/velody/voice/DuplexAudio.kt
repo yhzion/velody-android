@@ -159,27 +159,39 @@ class DuplexAudio(private val context: Context) {
     private var savedAudioMode = AudioManager.MODE_NORMAL
     private var savedSpeakerphone = false
     private var communicationDeviceSet = false
+    @Volatile
+    private var sessionDuplex = false
 
+    /**
+     * OFF releases the microphone. GATED (idle, waiting for "헤이 벨로디") records with the
+     * plain recognition source and leaves the phone's audio mode alone, so music and videos
+     * keep playing normally. FULL (a conversation) switches to the voice-communication
+     * session with echo cancellation and Velody's voice track.
+     */
     @Synchronized
     fun setCaptureMode(mode: CaptureMode) {
         if (mode == captureMode) return
         val previous = captureMode
         captureMode = mode
-        if (mode == CaptureMode.OFF) {
-            stopSessionLocked()
-        } else if (!sessionActive) {
-            startSessionLocked()
-        } else {
-            gate.reset()
+        val duplex = mode == CaptureMode.FULL
+        when {
+            mode == CaptureMode.OFF -> stopSessionLocked()
+            !sessionActive -> startSessionLocked(duplex)
+            sessionDuplex != duplex -> {
+                stopSessionLocked()
+                startSessionLocked(duplex)
+            }
+            else -> gate.reset()
         }
-        if (previous != mode) Log.d(TAG, "capture mode $previous -> $mode (active=$sessionActive)")
+        Log.d(TAG, "capture mode $previous -> $mode (active=$sessionActive, duplex=$sessionDuplex)")
     }
 
     fun micWave(): FloatArray = micWaveform.snapshot()
     fun voiceWave(): FloatArray = voiceWaveform.snapshot()
 
     fun enqueuePlayback(pcm16le: ByteArray) {
-        if (!sessionActive) return
+        // Accept voice while a GATED -> FULL switch is still opening the duplex session.
+        if (captureMode != CaptureMode.FULL) return
         if (pcm16le.size < 2) return
         jitter.offer(AudioMath.bytesToShorts(pcm16le))
     }
@@ -199,18 +211,21 @@ class DuplexAudio(private val context: Context) {
                 PackageManager.PERMISSION_GRANTED
 
     @SuppressLint("MissingPermission")
-    private fun startSessionLocked() {
+    private fun startSessionLocked(duplex: Boolean) {
         if (sessionActive) return
         if (!hasMicPermission()) {
             Log.w(TAG, "RECORD_AUDIO not granted; audio session not started")
             return
         }
         try {
-            savedAudioMode = audioManager.mode
-            @Suppress("DEPRECATION")
-            savedSpeakerphone = audioManager.isSpeakerphoneOn
-            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-            routeAudio()
+            sessionDuplex = duplex
+            if (duplex) {
+                savedAudioMode = audioManager.mode
+                @Suppress("DEPRECATION")
+                savedSpeakerphone = audioManager.isSpeakerphoneOn
+                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+                routeAudio()
+            }
 
             val minRec = AudioRecord.getMinBufferSize(
                 AudioMath.SAMPLE_RATE,
@@ -219,7 +234,7 @@ class DuplexAudio(private val context: Context) {
             )
             val recBufferBytes = maxOf(minRec, AudioMath.SAMPLE_RATE * 2 * 2 / 5)
             val record = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                if (duplex) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION,
                 AudioMath.SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
@@ -227,13 +242,24 @@ class DuplexAudio(private val context: Context) {
             )
             if (record.state != AudioRecord.STATE_INITIALIZED) {
                 record.release()
-                restoreAudio()
+                if (duplex) restoreAudio()
                 captureMode = CaptureMode.OFF
                 Log.e(TAG, "AudioRecord not initialized")
                 return
             }
             audioRecord = record
-            attachEffects(record.audioSessionId)
+            if (duplex) attachEffects(record.audioSessionId)
+            gate.reset()
+            micSmoother.reset()
+            voiceSmoother.reset()
+            micWaveform.reset()
+            voiceWaveform.reset()
+            sessionActive = true
+            captureThread = Thread({ captureLoop() }, "velody-capture").apply {
+                priority = Process.THREAD_PRIORITY_URGENT_AUDIO
+                start()
+            }
+            if (!duplex) return
 
             val minTrack = AudioTrack.getMinBufferSize(
                 AudioMath.SAMPLE_RATE,
@@ -259,18 +285,6 @@ class DuplexAudio(private val context: Context) {
                 .build()
             audioTrack = track
             track.play()
-
-            gate.reset()
-            jitter.clear()
-            micSmoother.reset()
-            voiceSmoother.reset()
-            micWaveform.reset()
-            voiceWaveform.reset()
-            sessionActive = true
-            captureThread = Thread({ captureLoop() }, "velody-capture").apply {
-                priority = Process.THREAD_PRIORITY_URGENT_AUDIO
-                start()
-            }
             playbackThread = Thread({ playbackLoop() }, "velody-playback").apply {
                 priority = Process.THREAD_PRIORITY_URGENT_AUDIO
                 start()
@@ -394,7 +408,7 @@ class DuplexAudio(private val context: Context) {
             track?.flush()
         } catch (_: Exception) {
         }
-        jitter.clear()
+        if (sessionDuplex || captureMode == CaptureMode.OFF) jitter.clear()
         jitter.wake()
         joinThread(captureThread)
         joinThread(playbackThread)
@@ -418,7 +432,8 @@ class DuplexAudio(private val context: Context) {
         }
         audioRecord = null
         audioTrack = null
-        restoreAudio()
+        if (sessionDuplex) restoreAudio()
+        sessionDuplex = false
 
         micLevel = 0f
         voiceLevel = 0f
