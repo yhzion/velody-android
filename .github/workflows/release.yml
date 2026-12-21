@@ -62,6 +62,13 @@ jobs:
             echo "VELODY_KEY_PASSWORD=$VELODY_KEY_PASSWORD"
           } >> "$GITHUB_ENV"
 
+      - name: Unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd backend && python3 -m unittest discover -s tests)
+          ./gradlew :app:testDebugUnitTest --no-daemon --console=plain
+
       - name: Build signed release APK
         shell: bash
         run: ./gradlew :app:assembleRelease --no-daemon --console=plain
@@ -104,7 +111,8 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "$ASSET" velody-update.json --clobber
           else
+            jq -r .notes velody-update.json > release-notes.md
             gh release create "$GITHUB_REF_NAME" "$ASSET" velody-update.json \
               --title "Velody $GITHUB_REF_NAME" \
-              --notes-file CHANGELOG.md
+              --notes-file release-notes.md
           fi
