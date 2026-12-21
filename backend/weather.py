@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from urllib.parse import urlencode
 
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
@@ -118,7 +119,7 @@ def _forecast_url(lat: float, lon: float) -> str:
         "&current=temperature_2m,apparent_temperature,relative_humidity_2m,"
         "precipitation,weather_code,wind_speed_10m,is_day"
         "&hourly=temperature_2m,precipitation_probability,weather_code"
-        "&forecast_days=2&timezone=Asia%2FSeoul&wind_speed_unit=ms"
+        "&forecast_days=7&timezone=Asia%2FSeoul&wind_speed_unit=ms"
     )
 
 
@@ -218,6 +219,110 @@ def current(lat: float, lon: float, fetch=None) -> Weather:
         hourly=hourly,
         label_ko=LABELS_KO[condition],
     )
+
+
+WEEKDAYS = {"월요일": 0, "화요일": 1, "수요일": 2, "목요일": 3, "금요일": 4, "토요일": 5, "일요일": 6}
+
+
+def day_offsets(when: str | None, today: date) -> list[int]:
+    """Days from ``today`` that a spoken period refers to; [0] means "now / today" (also when unknown)."""
+    when = (when or "").replace(" ", "")
+    if when in ("내일", "나일"):
+        return [1]
+    if when in ("모레", "모래"):
+        return [2]
+    if when == "글피":
+        return [3]
+    if "주말" in when:
+        to_saturday = (5 - today.weekday()) % 7
+        if today.weekday() == 6:
+            to_saturday = 6  # on Sunday "the weekend" is the coming one
+        return [to_saturday, to_saturday + 1]
+    for name, index in WEEKDAYS.items():
+        if when.startswith(name):
+            return [(index - today.weekday()) % 7 or 7]
+    return [0]
+
+
+@dataclass(frozen=True)
+class DayForecast:
+    label: str
+    date: str
+    temp_max: float
+    temp_min: float
+    precip_max: float
+    peak_hour: str
+    code: int
+    condition: str
+    is_snow: bool
+    hourly: list[HourPoint] = field(default_factory=list)
+    label_ko: str = ""
+
+
+def forecast(lat: float, lon: float, day: int, fetch=None, today: date | None = None, label: str | None = None) -> DayForecast:
+    """One day of the hourly forecast (``day`` days after ``today``), named as the boss named it."""
+    url = _forecast_url(lat, lon)
+    if fetch is None:
+        def fetch(u):
+            return _http_get_json(u, timeout=TIMEOUT_S)
+    try:
+        data = fetch(url)
+    except WeatherError:
+        raise
+    except Exception as exc:
+        raise WeatherError(f"weather request failed: {exc}") from exc
+    hourly = data.get("hourly") if isinstance(data, dict) else None
+    if not isinstance(hourly, dict):
+        raise WeatherError("weather response missing hourly data")
+    today = today or date.today()
+    target = (today + timedelta(days=day)).isoformat()
+    times = hourly.get("time") if isinstance(hourly.get("time"), list) else []
+    rows = [i for i, stamp in enumerate(times) if str(stamp)[:10] == target]
+    if not rows:
+        raise WeatherError(f"no forecast for {target}")
+    temps = hourly.get("temperature_2m") or []
+    probs = hourly.get("precipitation_probability") or []
+    codes = hourly.get("weather_code") or []
+    points, day_codes = [], []
+    for i in rows:
+        points.append(HourPoint(
+            hour=f"{int(str(times[i])[11:13]):02d}시",
+            temp_c=_as_float(temps[i] if i < len(temps) and temps[i] is not None else 0.0, "hourly temperature"),
+            precip_prob=_as_float(probs[i] if i < len(probs) and probs[i] is not None else 0.0, "hourly precipitation probability"),
+        ))
+        if i < len(codes) and codes[i] is not None:
+            day_codes.append(int(codes[i]))
+    peak = max(points, key=lambda point: point.precip_prob)
+    code = max(set(day_codes), key=day_codes.count) if day_codes else 0
+    condition = condition_from_code(code)
+    labels = {1: "내일", 2: "모레", 3: "글피"}
+    weekday = "월화수목금토일"[date.fromisoformat(target).weekday()]
+    label = label or labels.get(day) or f"{target[5:7]}/{target[8:10]} ({weekday})"
+    return DayForecast(
+        label=label, date=target,
+        temp_max=max(point.temp_c for point in points), temp_min=min(point.temp_c for point in points),
+        precip_max=peak.precip_prob, peak_hour=peak.hour, code=code, condition=condition,
+        is_snow=condition == "snow", hourly=points, label_ko=LABELS_KO[condition],
+    )
+
+
+def day_card(f: DayForecast, place: str | None) -> dict:
+    every_third = f.hourly[::3] or f.hourly
+    blocks = [
+        {"type": "metric", "label": "최고", "value": f"{round(f.temp_max)}", "unit": "°C"},
+        {"type": "metric", "label": "최저", "value": f"{round(f.temp_min)}", "unit": "°C"},
+        {"type": "metric", "label": "강수 확률", "value": f"{round(f.precip_max)}", "unit": "%"},
+        {"type": "line_chart", "points": [{"x": p.hour, "y": p.temp_c} for p in every_third], "unit": "°C"},
+    ]
+    if f.precip_max > 0:
+        blocks.append({"type": "bar_chart", "items": [{"label": p.hour, "value": p.precip_prob} for p in every_third], "unit": "%"})
+    else:
+        blocks.append({"type": "text", "text": "비 소식 없어요", "size": "m"})
+    return {
+        "id": "forecast", "kind": "weather",
+        "title": f"{place} {f.label} 날씨" if place else f"{f.label} 날씨",
+        "subtitle": f.label_ko, "accent": "#7cd6f4", "blocks": blocks, "ttl_s": 600,
+    }
 
 
 def _reverse_url(lat: float, lon: float) -> str:

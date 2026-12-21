@@ -82,6 +82,7 @@ class FakeRoles:
 
 class FakeWeather:
     delay = 0.0
+    day_offsets = staticmethod(weather_mod.day_offsets)
 
     def current(self, lat, lon):
         time.sleep(self.delay)
@@ -268,6 +269,31 @@ class ActionsTest(unittest.TestCase):
         run(self.make(Intent("weather")).on_user_text(session, "날씨"))
         self.assertEqual(session.of("card"), [])
         self.assertIn("위치", session.reports[0])
+
+    def test_tomorrow_is_answered_with_tomorrows_forecast_not_todays_weather(self):
+        class ForecastWeather(FakeWeather):
+            def forecast(self, lat, lon, day, fetch=None, today=None, label=None):
+                return weather_mod.DayForecast(
+                    label=label or {1: "내일", 2: "모레"}[day], date="2026-12-23", temp_max=5.4, temp_min=-2.2, precip_max=70.0,
+                    peak_hour="14시", code=61, condition="rain", is_snow=False, label_ko="비",
+                    hourly=[weather_mod.HourPoint("14시", 4.0, 70.0)],
+                )
+
+            def day_offsets(self, when, today):
+                return weather_mod.day_offsets(when, today)
+
+            def day_card(self, f, place):
+                return weather_mod.day_card(f, place)
+
+        session = FakeSession({"lat": 36.3, "lon": 127.4})
+        intent = Intent("weather", "내일 비 와?", {"when": "내일"})
+        a = self.make(intent)
+        a.weather = ForecastWeather()
+        run(a.on_user_text(session, intent.query))
+        card = session.of("card")[0]["card"]
+        self.assertEqual(card["title"], "대전광역시 유성구 내일 날씨")
+        self.assertEqual(session.reports[0], "대전광역시 유성구는 내일 비고, 최고 5도예요. 최저는 영하 2도고요. 14시쯤 비 올 확률이 70퍼센트예요.")
+        self.assertNotIn("오늘 강수 확률", session.reports[0])
 
     def test_last_known_location_is_reused(self):
         a = self.make(Intent("weather"))

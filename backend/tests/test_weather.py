@@ -1,5 +1,6 @@
 import sys
 import unittest
+from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -8,6 +9,10 @@ import protocol
 from weather import (
     HourPoint,
     Weather,
+    WeatherError,
+    day_card,
+    day_offsets,
+    forecast,
     WeatherError,
     condition_from_code,
     current,
@@ -215,6 +220,60 @@ class PlaceNameTest(unittest.TestCase):
 
         self.assertIsNone(place_name(37.5, 127.0, fetch=fetch))
         self.assertIsNone(place_name(37.5, 127.0, fetch=lambda url: {}))
+
+
+class DayOffsetTest(unittest.TestCase):
+    def test_relative_days_and_weekday_names(self) -> None:
+        today = date(2026, 12, 22)  # a Tuesday
+        self.assertEqual(day_offsets("내일", today), [1])
+        self.assertEqual(day_offsets("모레", today), [2])
+        self.assertEqual(day_offsets("금요일", today), [3])
+        self.assertEqual(day_offsets("화요일", today), [7], "next Tuesday, not today")
+        self.assertEqual(day_offsets("오늘", today), [0])
+        self.assertEqual(day_offsets("지금", today), [0])
+        self.assertEqual(day_offsets(None, today), [0])
+        self.assertEqual(day_offsets("올겨울", today), [0])
+
+    def test_weekend_is_saturday_and_sunday(self) -> None:
+        self.assertEqual(day_offsets("주말", date(2026, 12, 22)), [4, 5])
+        self.assertEqual(day_offsets("이번 주말", date(2026, 12, 26)), [0, 1])
+        self.assertEqual(day_offsets("주말", date(2026, 12, 27)), [6, 7], "on Sunday the weekend means next weekend")
+
+
+class ForecastTest(unittest.TestCase):
+    def test_a_day_summary_comes_from_that_days_hourly_data(self) -> None:
+        seen = []
+
+        def fetch(url):
+            seen.append(url)
+            return payload()
+
+        f = forecast(37.5, 127.0, 1, fetch=fetch, today=date(2026, 12, 22))
+        self.assertIn("forecast_days=7", seen[0])
+        self.assertEqual(f.label, "내일")
+        self.assertEqual(f.date, "2026-12-23")
+        self.assertEqual(f.temp_max, 16.5)
+        self.assertEqual(f.temp_min, 5.0)
+        self.assertEqual(f.precip_max, 92.0)
+        self.assertEqual(f.peak_hour, "23시")
+        self.assertEqual(f.condition, "rain")
+        self.assertEqual(len(f.hourly), 24)
+
+    def test_a_day_without_forecast_data_is_an_error(self) -> None:
+        data = payload()
+        data["hourly"] = {k: v[:24] for k, v in data["hourly"].items()}
+        with self.assertRaises(WeatherError):
+            forecast(37.5, 127.0, 3, fetch=lambda url: data, today=date(2026, 12, 22))
+
+    def test_day_card_is_a_valid_weather_card(self) -> None:
+        f = forecast(37.5, 127.0, 1, fetch=lambda url: payload(), today=date(2026, 12, 22))
+        card = day_card(f, "성남시 분당구")
+        self.assertEqual(protocol.validate_card(card), [])
+        self.assertEqual(card["title"], "성남시 분당구 내일 날씨")
+        metrics = {b["label"]: b["value"] for b in card["blocks"] if b["type"] == "metric"}
+        self.assertEqual(metrics, {"최고": "16", "최저": "5", "강수 확률": "92"})  # 16.5 rounds like current() does
+        dry = forecast(37.5, 127.0, 1, fetch=lambda url: {**payload(), "hourly": {**payload()["hourly"], "precipitation_probability": [0] * 48}}, today=date(2026, 12, 22))
+        self.assertIn("비 소식 없어요", [b.get("text") for b in day_card(dry, None)["blocks"]])
 
 
 class WeatherCardTest(unittest.TestCase):

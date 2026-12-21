@@ -15,11 +15,12 @@ import logging
 import os
 import re
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 import protocol
+from weather import WEEKDAYS
 
 log = logging.getLogger("velody.actions")
 
@@ -334,6 +335,11 @@ class Actions:
         if not loc:
             await session.report("아직 위치를 못 받았어요. 휴대폰 위치 권한을 켜 주시면 바로 알려 드릴게요.")
             return
+        when = (intent.args or {}).get("when")
+        days = self.weather.day_offsets(when, date.today())
+        if days != [0]:
+            await self.forecast_days(session, loc, days, when)
+            return
         w = await asyncio.to_thread(self.weather.current, loc["lat"], loc["lon"])
         place = await asyncio.to_thread(self.weather.place_name, loc["lat"], loc["lon"])
         await self.card(session, self.weather.weather_card(w, place))
@@ -343,6 +349,27 @@ class Actions:
         await session.report(f"{josa(where, '은', '는')} {josa(w.label_ko, '이고', '고')}, {temp_ko(w.temp_c)}예요. "
                              f"체감은 {temp_ko(w.feels_c)}고요.{tail}")
         self.spawn(self.scene(session, {"weather": w}))
+
+    async def forecast_days(self, session, loc, days: list[int], when: str | None = None) -> None:
+        """"내일 비 와?", "금요일 날씨", "주말 날씨": that day's forecast, never today's weather relabelled."""
+        asked = (when or "").replace(" ", "")
+        spoken = next((name for name in WEEKDAYS if name in asked), None)  # "금요일" stays "금요일", not "글피"
+        place = await asyncio.to_thread(self.weather.place_name, loc["lat"], loc["lon"])
+        where = place or "지금 계신 곳"
+        for day in days[:2]:
+            f = await asyncio.to_thread(self.weather.forecast, loc["lat"], loc["lon"], day, label=spoken)
+            await self.card(session, self.weather.day_card(f, place))
+            period = f.label
+            if len(days) > 1:
+                period = "월화수목금토일"[date.fromisoformat(f.date).weekday()] + "요일"
+            if f.precip_max >= 30:
+                rain = f" {f.peak_hour}쯤 {'눈' if f.is_snow else '비'} 올 확률이 {f.precip_max:.0f}퍼센트예요."
+            else:
+                rain = " 비 소식은 없어요."
+            await session.report(
+                f"{josa(where, '은', '는')} {period} {josa(f.label_ko, '이고', '고')}, 최고 {temp_ko(f.temp_max)}예요. "
+                f"최저는 {temp_ko(f.temp_min)}고요.{rain}"
+            )
 
     async def do_scene(self, session, intent, text):
         ctx: dict[str, Any] = {"request": intent.query or text}
