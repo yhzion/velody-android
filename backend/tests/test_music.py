@@ -269,6 +269,18 @@ class LyricsTest(unittest.TestCase):
         lines = lyrics("제목", "가수", 220500, fetch=fetch)
         self.assertEqual(lines, [{"t_ms": 2000, "text": "right"}])
 
+    def test_artist_dash_title_from_fan_upload(self) -> None:
+        from urllib.parse import parse_qs, urlparse
+
+        def fetch(url):
+            q = parse_qs(urlparse(url).query)
+            if "/api/get" in url and q.get("track_name") == ["좋은 날"] and q.get("artist_name", [""])[0].startswith("아이유"):
+                return {"syncedLyrics": "[00:15.97] 어쩜 이렇게 하늘은 더 파란 건지"}
+            return [] if "/api/search" in url else None
+
+        lines = music.lyrics("아이유(IU) - 좋은 날 [가사/Lyrics]", "웅키", 236000, fetch=fetch)
+        self.assertEqual(lines, [{"t_ms": 15970, "text": "어쩜 이렇게 하늘은 더 파란 건지"}])
+
     def test_none_when_no_synced_lyrics(self) -> None:
         def fetch(url):
             if "/api/get" in url:

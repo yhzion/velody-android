@@ -473,26 +473,49 @@ def _search_synced(fetch, query: str, duration_ms: int) -> str | None:
     return lrc if isinstance(lrc, str) and lrc else None
 
 
+def _lyric_candidates(title: str, artist: str) -> list[tuple[str, str]]:
+    """(title, artist) pairs to try: the upload's own, then "Artist - Title" splits."""
+    clean_title = _clean_title(title) or (title or "").strip()
+    clean_artist = _clean_artist(artist)
+    pairs = [(clean_title, clean_artist)]
+    if " - " in clean_title:
+        left, right = (part.strip() for part in clean_title.split(" - ", 1))
+        if left and right:
+            pairs.append((right, left))
+            inner = re.findall(r"\(([^)]+)\)", left)
+            outer = re.sub(r"\s*\(.*?\)\s*", "", left).strip()
+            pairs += [(right, name.strip()) for name in inner if name.strip()]
+            if outer:
+                pairs.append((right, outer))
+            pairs.append((left, right))
+    seen, out = set(), []
+    for pair in pairs:
+        if pair[0] and pair not in seen:
+            seen.add(pair)
+            out.append(pair)
+    return out
+
+
 def lyrics(title: str, artist: str, duration_ms: int, fetch=None) -> list[dict] | None:
     if fetch is None:
         fetch = _lyrics_fetch
-    clean_title = _clean_title(title) or (title or "").strip()
-    clean_artist = _clean_artist(artist)
-    if not clean_title:
+    candidates = _lyric_candidates(title, artist)
+    if not candidates:
         return None
-
     synced = None
-    try:
-        data = fetch(_lrclib_get_url(clean_title, clean_artist, duration_ms))
-    except Exception:
-        data = None
-    if isinstance(data, dict):
-        synced = data.get("syncedLyrics")
-
+    for clean_title, clean_artist in candidates:
+        try:
+            data = fetch(_lrclib_get_url(clean_title, clean_artist, duration_ms))
+        except Exception:
+            data = None
+        if isinstance(data, dict) and data.get("syncedLyrics"):
+            synced = data["syncedLyrics"]
+            break
     if not synced:
-        query = f"{clean_title} {clean_artist}".strip()
-        synced = _search_synced(fetch, query, duration_ms)
-
+        for clean_title, clean_artist in candidates:
+            synced = _search_synced(fetch, f"{clean_title} {clean_artist}".strip(), duration_ms)
+            if synced:
+                break
     if not isinstance(synced, str):
         return None
     lines = parse_lrc(synced)
