@@ -156,11 +156,15 @@ def _default_rex(argv):
 
 class DevLoop:
     def __init__(self, runner=None, rex=None, now=time.time, state_dir=DEFAULT_STATE_DIR,
-                 checkout=DEFAULT_CHECKOUT, wt_root=DEFAULT_WT_ROOT, repo=DEFAULT_REPO):
+                 checkout=DEFAULT_CHECKOUT, wt_root=DEFAULT_WT_ROOT, repo=DEFAULT_REPO,
+                 sleep=time.sleep, ci_timeout: float = 600.0, ci_poll_interval: float = 10.0):
         self.runner = runner or _subprocess_runner
         self.rex = rex or _default_rex
         self.now = now
         self.state_dir = Path(os.path.expanduser(str(state_dir)))
+        self.sleep = sleep
+        self.ci_timeout = ci_timeout
+        self.ci_poll_interval = ci_poll_interval
         self.checkout = Path(os.path.expanduser(str(checkout)))
         self.wt_root = Path(os.path.expanduser(str(wt_root)))
         self.repo = repo
@@ -364,6 +368,45 @@ class DevLoop:
             return self._fail(task, "구현 에이전트가 결과 파일 없이 종료했어요.")
         return task
 
+    def _ci_checks(self, task: DevTask) -> tuple[list[dict] | None, str]:
+        code, out, err = self.runner(
+            ["gh", "pr", "checks", str(task.pr_number), "-R", self.repo,
+             "--json", "name,bucket"],
+            cwd=str(self.checkout), timeout=60,
+        )
+        try:
+            checks = json.loads(out or "[]")
+        except ValueError:
+            return None, _detail(code, out, err)
+        if not isinstance(checks, list):
+            return None, _detail(code, out, err)
+        return checks, ""
+
+    def _wait_for_ci(self, task: DevTask) -> str | None:
+        """Wait for every PR check to pass; return a Korean failure reason or None."""
+        deadline = self.now() + self.ci_timeout
+        while True:
+            checks, detail = self._ci_checks(task)
+            pending_names: list[str] = []
+            if checks is not None:
+                failed = [c for c in checks if str(c.get("bucket") or "").lower() in ("fail", "cancel")]
+                if failed:
+                    names = ", ".join(str(c.get("name") or "?") for c in failed)
+                    return f"CI 검사가 실패했어요: {names}"
+                pending = [c for c in checks if str(c.get("bucket") or "").lower() not in ("pass", "skipping")]
+                if not pending:
+                    return None
+                pending_names = [str(c.get("name") or "?") for c in pending]
+            if self.now() >= deadline:
+                minutes = int(self.ci_timeout // 60)
+                reason = f"CI 검사가 {minutes}분 안에 통과하지 못했어요"
+                if pending_names:
+                    reason += ": " + ", ".join(pending_names)
+                elif detail:
+                    reason += f": {detail}"
+                return reason
+            self.sleep(min(self.ci_poll_interval, max(0.0, deadline - self.now())))
+
     # -- approve / release -------------------------------------------------
 
     def approve(self, task: DevTask) -> DevTask:
@@ -371,6 +414,9 @@ class DevLoop:
             return task
         if not task.pr_number:
             return self._fail(task, "병합할 PR 번호가 없어요.")
+        ci_error = self._wait_for_ci(task)
+        if ci_error:
+            return self._fail(task, ci_error)
         code, out, err = self.runner(
             ["gh", "pr", "merge", str(task.pr_number), "--squash", "--delete-branch", "-R", self.repo],
             cwd=str(self.checkout), timeout=180,
