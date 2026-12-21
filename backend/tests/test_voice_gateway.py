@@ -271,6 +271,43 @@ class LoopbackTest(unittest.TestCase):
 
         return asyncio.run(main())
 
+    def test_operator_text_is_handled_as_the_boss_speaking_on_the_phone(self):
+        heard = []
+
+        async def on_user_text(session, text):
+            heard.append((session.mode, text))
+
+        async def main():
+            deps = Deps(haru_factory=FakeHaru, reference_wav=lambda: b"", transcribe=lambda wav: asyncio.sleep(0, ""),
+                        match_wake=lambda t: False, match_stop=lambda t: False, on_user_text=on_user_text)
+            gw = Gateway(deps, "secret")
+            server = await websockets.serve(gw.handler, "127.0.0.1", 0, process_request=gw.process_request)
+            port = server.sockets[0].getsockname()[1]
+            events = []
+            try:
+                async with websockets.connect(f"ws://127.0.0.1:{port}/v1/voice?token=secret") as phone:
+                    async def reader():
+                        async for m in phone:
+                            events.append(m if isinstance(m, bytes) else json.loads(m))
+
+                    task = asyncio.create_task(reader())
+                    await phone.send(json.dumps({"type": "hello", "device": "t", "mode": "idle", "wake": False}))
+                    await asyncio.sleep(0.2)
+                    async with websockets.connect(f"ws://127.0.0.1:{port}/v1/operator?token=secret") as op:
+                        await op.send(json.dumps({"type": "inject", "text": "오늘 날씨 어때?"}))
+                        reply = json.loads(await op.recv())
+                    await asyncio.sleep(0.2)
+                    task.cancel()
+            finally:
+                server.close()
+                await server.wait_closed()
+            return reply, events
+
+        reply, events = asyncio.run(main())
+        self.assertTrue(reply["ok"])
+        self.assertEqual(heard, [("tap", "오늘 날씨 어때?")])
+        self.assertIn({"type": "user_text", "text": "오늘 날씨 어때?", "final": True}, events)
+
     def test_bad_token_is_rejected(self):
         async def main():
             deps = Deps(haru_factory=FakeHaru, reference_wav=lambda: b"", transcribe=None,

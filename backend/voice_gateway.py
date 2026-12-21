@@ -638,14 +638,41 @@ class Gateway:
         path, _, query = request.path.partition("?")
         if path == "/health":
             return connection.respond(200, json.dumps({"ok": True, "sessions": len(self.sessions)}) + "\n")
-        if path != "/v1/voice":
+        if path == "/v1/operator":
+            host = (connection.remote_address or ("",))[0]
+            if host not in ("127.0.0.1", "::1"):
+                return connection.respond(403, "operator is local only\n")
+        elif path != "/v1/voice":
             return connection.respond(404, "not found\n")
         params = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
         if not secrets.compare_digest(params.get("token", ""), self.token):
             return connection.respond(401, "bad token\n")
         return None
 
+    async def operator(self, ws: ServerConnection) -> None:
+        """Workstation-side typed input into the newest phone session.
+
+        ``{"type": "inject", "text": "..."}`` is handled exactly as if the boss had
+        said it on the phone (memory, router, actions, spoken report). Local only."""
+        async for raw in ws:
+            try:
+                data = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            target = next(reversed(self.sessions.values()), None)
+            if data.get("type") != "inject" or target is None:
+                await ws.send(json.dumps({"ok": False, "error": "no phone session" if target is None else "bad message"}))
+                continue
+            text = str(data.get("text") or "").strip()
+            if target.mode == "idle":
+                await target.set_mode("tap", "operator")
+            await target.on_user_text(text)
+            await ws.send(json.dumps({"ok": True, "session": target.id}))
+
     async def handler(self, ws: ServerConnection) -> None:
+        if ws.request is not None and ws.request.path.startswith("/v1/operator"):
+            await self.operator(ws)
+            return
         session = PhoneSession(ws, self.deps)
         self.sessions[session.id] = session
         log.info("phone connected %s", session.id)

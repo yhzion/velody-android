@@ -31,6 +31,16 @@ def read_wav(path: str) -> np.ndarray:
         return pcm16_to_f32(w.readframes(w.getnframes()))
 
 
+async def inject(args) -> int:
+    """Type a line into the newest real phone session (as if the boss said it)."""
+    token = args.token or TOKEN_FILE.read_text().strip()
+    async with websockets.connect(f"ws://127.0.0.1:{args.port}/v1/operator?token={token}") as ws:
+        for text in args.inject:
+            await ws.send(json.dumps({"type": "inject", "text": text}))
+            print(await ws.recv())
+    return 0
+
+
 async def run(args) -> int:
     token = args.token or TOKEN_FILE.read_text().strip()
     url = f"ws://{args.host}:{args.port}/v1/voice?token={token}"
@@ -96,7 +106,9 @@ def main() -> None:
     ap.add_argument("--listen", type=float, default=10.0)
     ap.add_argument("--gap", type=float, default=0.0, help="seconds of silence between --say clips")
     ap.add_argument("--out")
-    raise SystemExit(asyncio.run(run(ap.parse_args())))
+    ap.add_argument("--inject", nargs="*", help="type these lines into the newest phone session instead of simulating one")
+    args = ap.parse_args()
+    raise SystemExit(asyncio.run(inject(args) if args.inject else run(args)))
 
 
 if __name__ == "__main__":
