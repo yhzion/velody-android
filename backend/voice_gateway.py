@@ -191,6 +191,8 @@ class TurnClock:
         return now - last > idle_seconds
 
 
+HANDOFF_PAUSE = 0.45  # seconds of Haru silence before a spoken report takes over
+
 MANAGER_PERSONA = (
     "보스를 대신해 Rex 세션 전체를 관리하는 만능 매니저이자 다정한 동반자. 말은 짧고 다정하며 재치 있다. "
     "보스의 의도를 먼저 헤아리고, 기술적인 선택은 묻지 않고 알아서 처리한다고 말한다. "
@@ -394,6 +396,14 @@ class PhoneSession:
             await self.send_json(msg("mode", mode="tap", reason="report"))
         await self.speak(speech)
 
+    async def let_haru_finish(self, limit: float = 4.0) -> None:
+        """Do not cut Haru mid-sentence: wait for a short pause in its voice."""
+        deadline = self.deps.clock() + limit
+        while self.haru is not None and self.deps.clock() < deadline:
+            if self.deps.clock() - self.assistant_last_voice > HANDOFF_PAUSE:
+                return
+            await asyncio.sleep(0.05)
+
     async def speak(self, text: str, then_idle: bool = False) -> None:
         if self.deps.synthesize is None:
             await self.open_haru(report=text)
@@ -404,6 +414,7 @@ class PhoneSession:
             log.warning("tts failed: %s", exc)
             await self.open_haru(report=text)
             return
+        await self.let_haru_finish()
         await self.close_haru()
         self.clip_playing = True
         await self.set_state("speaking")

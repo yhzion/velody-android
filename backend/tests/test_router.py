@@ -366,6 +366,9 @@ class LlmStageTest(unittest.TestCase):
             ("응 그걸로 해", "approve"),
             ("좋아 틀어줘", "approve"),
             ("네 그렇게 해줘", "approve"),
+            ("응 좋아, 틀어줘", "approve"),
+            ("용조아 틀어줘", "approve"),
+            ("틀어줘", "approve"),
             ("아니 다른 거", "reject"),
             ("그거 말고", "reject"),
             ("아니야 다른 거 보여줘", "reject"),
@@ -375,6 +378,11 @@ class LlmStageTest(unittest.TestCase):
                 self.assertEqual(intent.kind, kind)
                 self.assertEqual(intent.source, "rules")
                 self.assertGreaterEqual(intent.confidence, 0.9)
+
+    def test_new_song_request_with_pending_offer_is_not_approval(self):
+        context = {"pending_offer": {"kind": "music", "query": "신나는 겨울"}}
+        intent = router.classify("아이유 노래 틀어줘", context=context, transport=forbidden_transport)
+        self.assertEqual(intent.kind, "music")
 
     def test_approval_without_pending_offer_goes_to_llm(self):
         calls = []

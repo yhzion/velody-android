@@ -13,6 +13,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import time
 from datetime import datetime
 from pathlib import Path
@@ -63,6 +64,10 @@ def josa(word: str, with_batchim: str, without: str) -> str:
     if with_batchim == "으로" and word and "가" <= word[-1] <= "힣" and (ord(word[-1]) - 0xAC00) % 28 == 8:
         return word + without
     return word + (with_batchim if _has_batchim(word) else without)
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"[^0-9a-z가-힣]+", "", (text or "").lower())
 
 
 def temp_ko(celsius: float) -> str:
@@ -161,7 +166,9 @@ class Actions:
     # ------------------------------------------------------------- intents
 
     async def on_user_text(self, session, text: str) -> None:
-        ctx = {"transcript": session.transcript[-6:], "pending": session.context.get("pending", {}).get("kind")}
+        pending = session.context.get("pending")
+        offer = {"kind": pending.get("kind"), "query": pending.get("query", "")} if pending else None
+        ctx = {"turns": session.transcript[-6:], "pending_offer": offer}
         intent = await asyncio.to_thread(self.router.classify, text, ctx)
         log.info("intent %s (%s %.2f) for %r", intent.kind, intent.source, intent.confidence, text[:80])
         handler = getattr(self, f"do_{intent.kind}", None)
@@ -254,7 +261,9 @@ class Actions:
             return
         args = intent.args or {}
         query = " ".join(part for part in (args.get("mood"), args.get("query") or intent.query or text) if part)
-        tracks = await asyncio.to_thread(self.music.playlist, query, 6)
+        tracks = await self.curate(session, query, text)
+        if len(tracks) < 2:
+            tracks = await asyncio.to_thread(self.music.playlist, query, 6)
         if not tracks:
             await session.report("딱 맞는 노래를 못 찾았어요. 다른 느낌으로 말씀해 주실래요?")
             return
@@ -268,6 +277,45 @@ class Actions:
                                                          {"id": "reject", "label": "다른 노래", "style": "secondary"}]}]})
         await session.report(f"{len(tracks)}곡을 골라 봤어요. 첫 곡은 {josa(short_title(tracks[0]), '이에요', '예요')}. "
                              "이대로 틀어 드릴까요?")
+
+    async def curate(self, session, query: str, text: str, count: int = 6) -> list[dict]:
+        """Pick real songs like a DJ (LLM), then find one clean upload per song.
+
+        The boss's taste and recent plays steer the pick so every request sounds
+        a little different; titles/artists stay canonical for lyrics and speech."""
+        played = [f"{t['artist']} - {t['title']}" for t in self.state.get("played", [])[-30:]]
+        taste = ""
+        if self.deps.memory is not None:
+            with contextlib.suppress(Exception):
+                taste = self.deps.memory.card_context(400)
+        prompt = (
+            f"보스가 음악을 요청했다: \"{text}\" (핵심: {query}).\n"
+            f"보스에 대해 아는 것: {taste or '아직 없음'}\n"
+            f"최근에 들은 곡(겹치지 않게): {', '.join(played) or '없음'}\n"
+            f"특정 곡을 말했으면 그 곡을 첫 번째로 넣고 어울리는 곡을 잇는다. 분위기 요청이면 실제로 존재하는 곡 {count + 2}개를 "
+            "다양한 가수로 고른다. 지난번과 똑같은 선곡은 피한다. 원곡 제목과 원곡 가수를 정확히 쓴다.\n"
+            '반드시 JSON 하나만: {"songs": [{"title": "...", "artist": "..."}]}'
+        )
+        try:
+            raw = await asyncio.to_thread(self.roles.call_role, "quick", [{"role": "user", "content": prompt}], 700, True)
+            songs = [s for s in json.loads(raw.text).get("songs", []) if s.get("title") and s.get("artist")]
+        except Exception as exc:
+            log.warning("music curation failed: %s", exc)
+            return []
+        songs = songs[: count + 2]
+        found = await asyncio.gather(*(asyncio.to_thread(self.music.search, f"{s['artist']} {s['title']} 가사", 4)
+                                       for s in songs), return_exceptions=True)
+        tracks, seen = [], set()
+        for song, hits in zip(songs, found):
+            if isinstance(hits, BaseException) or not hits:
+                continue
+            key = _norm(song["title"])
+            hit = next((h for h in hits if key and key in _norm(h["title"]) and h["id"] not in seen), None)
+            if hit is None:
+                continue
+            seen.add(hit["id"])
+            tracks.append({**hit, "title": song["title"].strip(), "artist": song["artist"].strip()})
+        return tracks[:count]
 
     def ready(self, track: dict) -> asyncio.Future:
         """Download + lyrics once per track; concurrent callers share the work."""
@@ -306,6 +354,7 @@ class Actions:
         tracks = offer["tracks"]
         first = await self.ready(tracks[0])
         await session.send_json(protocol.msg("music", action="play", track=first, tracks=[first]))
+        self.remember_played(first)
         await self.scene(session, {"music": {"title": first["title"], "artist": first.get("artist", ""), "mood": offer.get("query", "")}})
         session.context["playlist"] = {"tracks": tracks, "query": offer.get("query", "")}
         self.spawn(self.prefetch(session, tracks[1:]))
@@ -319,6 +368,13 @@ class Actions:
                 continue
             await session.send_json(protocol.msg("music", action="queue", track=ready, tracks=[ready]))
 
+    def remember_played(self, track: dict) -> None:
+        played = [t for t in self.state.get("played", []) if t.get("id") != track.get("id")]
+        played.append({"id": track.get("id"), "title": track.get("title", ""), "artist": track.get("artist", ""),
+                       "ts": time.time()})
+        self.state["played"] = played[-100:]
+        save_state(self.state)
+
     async def on_playback(self, session, data: dict) -> None:
         track_id = data.get("track_id")
         if not track_id or track_id == session.context.get("now_playing"):
@@ -327,6 +383,7 @@ class Actions:
         playlist = session.context.get("playlist") or {}
         track = next((t for t in playlist.get("tracks", []) if t.get("id") == track_id), None)
         if track:
+            self.remember_played(track)
             await self.scene(session, {"music": {"title": track["title"], "artist": track.get("artist", ""),
                                                  "mood": playlist.get("query", "")}})
 

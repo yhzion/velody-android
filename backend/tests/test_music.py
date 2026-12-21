@@ -64,7 +64,18 @@ class SearchTest(unittest.TestCase):
         self.assertLess(ids.index("mv1"), ids.index("react1"))
         self.assertLess(ids.index("audio1"), ids.index("live1"))
         self.assertLess(ids.index("audio1"), ids.index("short1"))
-        self.assertLess(ids.index("audio1"), ids.index("long1"))
+        self.assertNotIn("long1", ids)
+
+    def test_compilations_are_never_offered_as_songs(self) -> None:
+        entries = [
+            {"id": "comp1", "title": "[Playlist] Iconic K-POP Christmas Songs | Winter Mix", "uploader": "x", "duration": 3600},
+            {"id": "comp2", "title": "겨울 노래 모음 1시간 연속듣기", "uploader": "x", "duration": 200},
+            {"id": "comp3", "title": "신나는 캐롤 플레이리스트", "uploader": "x", "duration": 240},
+            {"id": "long2", "title": "Snowman (Official Audio)", "uploader": "Sia", "duration": 1500},
+            {"id": "song1", "title": "Snowman (Official Audio)", "uploader": "Sia - Topic", "duration": 165},
+        ]
+        tracks = search("winter", limit=5, runner=lambda args: search_json(entries))
+        self.assertEqual([t["id"] for t in tracks], ["song1"])
 
     def test_limit_is_passed_to_ytsearch(self) -> None:
         seen = []
@@ -96,7 +107,7 @@ class PlaylistTest(unittest.TestCase):
             target = args[-1]
             query = target.split(":", 1)[1]
             queries.append(query)
-            if "플레이리스트" in query:
+            if query == "신나는 겨울 노래":
                 entries = [
                     {"id": "a1", "title": "Jingle Bell Rock (Official Audio)", "duration": 125, "uploader": "Bobby - Topic"},
                     {"id": "dup1", "title": "Winter Wonderland (Official Audio)", "duration": 150, "uploader": "Michael Buble"},
@@ -115,7 +126,7 @@ class PlaylistTest(unittest.TestCase):
 
         tracks = playlist("신나는 겨울 노래", count=5, runner=runner)
         self.assertTrue(2 <= len(queries) <= 3)
-        self.assertIn("신나는 겨울 노래 플레이리스트", queries)
+        self.assertIn("신나는 겨울 노래", queries)
         self.assertIn("winter upbeat songs official audio", queries)
         self.assertEqual(len(tracks), 5)
         ids = [t["id"] for t in tracks]

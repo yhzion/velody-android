@@ -52,7 +52,14 @@ class FakeRouter:
 
 
 class FakeRoles:
+    def __init__(self, songs=None):
+        self.songs = songs
+        self.prompts = []
+
     def call_role(self, role, messages, max_tokens=600, json_mode=False):
+        self.prompts.append(messages[-1]["content"])
+        if json_mode and self.songs is not None:
+            return SimpleNamespace(text=json.dumps({"songs": self.songs}, ensure_ascii=False))
         return SimpleNamespace(text="요약된 답이에요.")
 
 
@@ -78,6 +85,15 @@ class FakeScenes:
 class FakeMusic:
     def __init__(self):
         self.prepared = []
+
+    def search(self, query, limit=5):
+        catalog = {
+            "Sia Snowman 가사": [{"id": "snow1aaa", "title": "Sia - Snowman (Lyrics)", "artist": "Lyric Ch", "duration_ms": 165000}],
+            "아이유 겨울잠 가사": [{"id": "wrong1aa", "title": "다른 노래 (Lyrics)", "artist": "x", "duration_ms": 200000},
+                              {"id": "iu1aaaaa", "title": "IU 겨울잠 가사", "artist": "fan", "duration_ms": 240000}],
+            "Nobody 없는노래 가사": [],
+        }
+        return catalog.get(query, [])
 
     def playlist(self, query, count=6):
         self.queries = getattr(self, "queries", []) + [query]
@@ -178,8 +194,10 @@ class ActionsTest(unittest.TestCase):
             self.assertEqual(session.context["pending"]["kind"], "music")
             self.assertEqual(session.of("music")[0]["action"], "offer")
             self.assertIn("틀어 드릴까요", session.reports[-1])
-            a.router = FakeRouter(Intent("approve"))
-            await a.on_user_text(session, "응 틀어줘")
+            import router as real_router
+
+            a.router = real_router  # the real router must see the offer this lane keeps
+            await a.on_user_text(session, "응 좋아, 틀어줘")
             await asyncio.sleep(0.1)
 
         run(flow())
@@ -191,6 +209,20 @@ class ActionsTest(unittest.TestCase):
         queued = [m["track"]["id"] for m in session.of("music") if m["action"] == "queue"]
         self.assertEqual(queued, ["vid1aaaa", "vid2aaaa"])
         self.assertTrue(session.of("scene"))
+
+    def test_curated_songs_keep_canonical_names_and_skip_unmatched_uploads(self):
+        roles = FakeRoles(songs=[{"title": "Snowman", "artist": "Sia"}, {"title": "겨울잠", "artist": "아이유"},
+                                 {"title": "없는노래", "artist": "Nobody"}])
+        a = self.make(Intent("music", query="겨울", args={"action": "play", "query": "겨울", "mood": "신나는"}))
+        a.roles = roles
+        a.state["played"] = [{"id": "old", "title": "Last Christmas", "artist": "Wham!"}]
+        session = FakeSession()
+        run(a.on_user_text(session, "신나는 겨울 노래 틀어줘"))
+        offer = session.of("music")[0]
+        self.assertEqual([(t["id"], t["title"], t["artist"]) for t in offer["tracks"]],
+                         [("snow1aaa", "Snowman", "Sia"), ("iu1aaaaa", "겨울잠", "아이유")])
+        self.assertIn("Wham! - Last Christmas", roles.prompts[0])
+        self.assertEqual(session.reports[-1], "2곡을 골라 봤어요. 첫 곡은 Snowman이에요. 이대로 틀어 드릴까요?")
 
     def test_reject_without_offer_says_nothing_pending(self):
         session = FakeSession()

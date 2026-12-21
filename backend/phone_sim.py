@@ -60,7 +60,9 @@ async def run(args) -> int:
             await ws.send(json.dumps({"type": "set_mode", "mode": args.mode, "reason": "sim"}))
         audio = [read_wav(p) for p in args.say]
         silence = np.zeros(int(args.listen * SAMPLE_RATE), np.float32)
-        stream = np.concatenate(audio + [silence]) if audio else silence
+        gap = np.zeros(int(args.gap * SAMPLE_RATE), np.float32)
+        parts = [piece for clip in audio for piece in (clip, gap)][:-1] if audio else []
+        stream = np.concatenate(parts + [silence]) if parts else silence
         frame_s = FRAME_SAMPLES / SAMPLE_RATE
         start = time.monotonic()
         for i in range(len(stream) // FRAME_SAMPLES):
@@ -92,6 +94,7 @@ def main() -> None:
     ap.add_argument("--wake", action="store_true")
     ap.add_argument("--say", nargs="*", default=[])
     ap.add_argument("--listen", type=float, default=10.0)
+    ap.add_argument("--gap", type=float, default=0.0, help="seconds of silence between --say clips")
     ap.add_argument("--out")
     raise SystemExit(asyncio.run(run(ap.parse_args())))
 

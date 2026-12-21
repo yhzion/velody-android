@@ -28,13 +28,12 @@ class MusicError(RuntimeError):
 
 
 def _ytdlp_bin() -> str:
-    found = shutil.which("yt-dlp")
-    if found:
-        return found
-    fallback = Path.home() / ".local/bin/yt-dlp"
-    if fallback.exists():
-        return str(fallback)
-    return "yt-dlp"
+    # The user-site (pip) build is kept current; the distro package goes stale
+    # and YouTube then answers 403. systemd units do not put ~/.local/bin on PATH.
+    user_build = Path.home() / ".local/bin/yt-dlp"
+    if user_build.exists():
+        return str(user_build)
+    return shutil.which("yt-dlp") or "yt-dlp"
 
 
 def _run_ytdlp(args: list[str], runner) -> str:
@@ -147,6 +146,22 @@ def _parse_entries(raw: str) -> list[dict]:
     return [entry for entry in entries if isinstance(entry, dict)]
 
 
+MAX_SONG_SECONDS = 600
+_COMPILATION_RE = re.compile(
+    r"playlist|플레이리스트|플리|\bmix\b|mixtape|compilation|nonstop|non-stop|모음|연속\s*듣기|"
+    r"\d+\s*(?:시간|hours?|hrs?)\b|\d+\s*곡|top\s*\d+|best\s*\d+",
+    re.IGNORECASE,
+)
+
+
+def is_single_song(entry: dict) -> bool:
+    """False for compilations, loops and long mixes: Velody offers songs, not hour-long videos."""
+    duration = entry.get("duration")
+    if isinstance(duration, (int, float)) and duration > MAX_SONG_SECONDS:
+        return False
+    return not _COMPILATION_RE.search(str(entry.get("title") or ""))
+
+
 def search(query: str, limit: int = 5, runner=None) -> list[dict]:
     query = (query or "").strip()
     if not query or limit <= 0:
@@ -155,7 +170,7 @@ def search(query: str, limit: int = 5, runner=None) -> list[dict]:
     ranked = []
     for index, entry in enumerate(_parse_entries(raw)):
         track = _to_track(entry)
-        if track is None:
+        if track is None or not is_single_song(entry):
             continue
         ranked.append((-_rank_entry(entry), index, track))
     ranked.sort(key=lambda item: (item[0], item[1]))
@@ -262,11 +277,11 @@ def _build_queries(mood: str) -> list[str]:
     if not mood:
         return []
     if _HANGUL_RE.search(mood):
-        first = mood if "플레이리스트" in mood else f"{mood} 플레이리스트"
+        first = f"{mood} 노래" if "노래" not in mood else mood
         english = _english_mood(mood)
         second = f"{english} official audio" if english else f"{mood} official audio"
         return [first, second]
-    return [f"{mood} playlist", f"{mood} official audio"]
+    return [f"{mood} songs", f"{mood} official audio"]
 
 
 def _normalize_title(title: str) -> str:
