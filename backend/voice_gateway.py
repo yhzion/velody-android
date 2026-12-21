@@ -198,13 +198,19 @@ MANAGER_PERSONA = (
     "숫자와 이름은 들은 그대로 말한다."
 )
 
+CHECK_RULE = (
+    " 보스가 날씨, 음악, Rex 세션 상황, 조사, 개발 작업처럼 확인이나 실행이 필요한 것을 말하면 답을 지어내지 말고 "
+    "'네, 확인해 볼게요'처럼 한마디만 하고 기다린다. 결과는 벨로디가 확인한 뒤 곧바로 따로 말한다. "
+    "대화 기록에 있는 예전 결과를 지금 결과처럼 다시 말하지 않는다. 보스의 말을 따라 하지 않는다."
+)
+
 
 def build_card(*, boss_context: str = "", transcript: str = "", report: str | None = None,
                situation_extra: str = "", greeting: bool = False, farewell: bool = False) -> str:
     """Haru character card for Velody within Haru's 4000-character limit."""
     from haru_realtime import SYSTEM_PROMPT_MAX_CHARS, render_card
 
-    persona = MANAGER_PERSONA
+    persona = MANAGER_PERSONA + CHECK_RULE
     if report:
         persona += f" 벨로디는 방금 확인을 끝냈고, 결과는 다음과 같다: {report}"
     situation_parts = []
@@ -465,6 +471,8 @@ class PhoneSession:
             try:
                 out = await haru.step(frame)
             except Exception as exc:
+                if haru is not self.haru:
+                    continue  # closed on purpose (report, rollover, idle)
                 log.warning("haru step failed: %s", exc)
                 if haru is self.haru:
                     await self.close_haru()
@@ -560,7 +568,11 @@ class PhoneSession:
                 await self.open_haru(farewell=True)
             return
         if self.deps.on_user_text is not None:
-            await self.deps.on_user_text(self, text)
+            # Actions run beside the conversation: hearing keeps transcribing
+            # (barge-in, follow-ups) while weather/music/Rex work proceeds.
+            task = asyncio.create_task(self.deps.on_user_text(self, text))
+            self._tasks.append(task)
+            task.add_done_callback(lambda t: t in self._tasks and self._tasks.remove(t))
 
     # ------------------------------------------------------------ control
 

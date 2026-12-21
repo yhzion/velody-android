@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-DEFAULT_DB_PATH = Path.home() / ".local/share/velody/memory.db"
+DEFAULT_DB_PATH = Path(os.environ.get("VELODY_MEMORY_DB") or Path.home() / ".local/share/velody/memory.db")
 
 ROLES = ("user", "assistant", "system")
 FACT_KINDS = ("identity", "preference", "habit", "relationship", "project", "schedule")

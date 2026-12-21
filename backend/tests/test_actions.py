@@ -112,6 +112,21 @@ def run(coro):
     return asyncio.run(coro)
 
 
+class SpeechTextTest(unittest.TestCase):
+    def test_particles_follow_final_sound(self):
+        cases = [("대전광역시 동구", "은", "는", "대전광역시 동구는"), ("서울특별시 중구", "은", "는", "서울특별시 중구는"),
+                 ("맑음", "이고", "고", "맑음이고"), ("GitHub", "으로", "로", "GitHub로"), ("Rex 세션", "을", "를", "Rex 세션을"), ("서울", "으로", "로", "서울로"),
+                 ("좋은 날", "이에요", "예요", "좋은 날이에요"), ("나비야", "이에요", "예요", "나비야예요"),
+                 ("Snow", "이에요", "예요", "Snow예요"), ("버전 3", "은", "는", "버전 3은")]
+        for word, a, b, expected in cases:
+            self.assertEqual(actions.josa(word, a, b), expected)
+
+    def test_temperatures_are_spoken_in_korean(self):
+        self.assertEqual(actions.temp_ko(-2.4), "영하 2도")
+        self.assertEqual(actions.temp_ko(-0.4), "0도")
+        self.assertEqual(actions.temp_ko(12.6), "13도")
+
+
 class ActionsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -128,12 +143,17 @@ class ActionsTest(unittest.TestCase):
 
     def test_weather_sends_card_scene_and_exact_report(self):
         session = FakeSession({"lat": 36.3, "lon": 127.4})
-        run(self.make(Intent("weather")).on_user_text(session, "오늘 날씨 어때?"))
+
+        async def flow():
+            await self.make(Intent("weather")).on_user_text(session, "오늘 날씨 어때?")
+            self.assertEqual(session.of("scene"), [], "speech must not wait for the scene")
+            await asyncio.sleep(0.05)
+
+        run(flow())
         self.assertEqual(session.of("card")[0]["card"]["kind"], "weather")
         self.assertEqual(session.of("scene")[0]["scene"]["particles"]["kind"], "rain")
-        self.assertIn("대전광역시 유성구", session.reports[0])
-        self.assertIn("-0도", session.reports[0].replace("-1도", "-0도"))
-        self.assertIn("70퍼센트", session.reports[0])
+        self.assertEqual(session.reports[0],
+                         "대전광역시 유성구는 비고, 0도예요. 체감은 영하 4도고요. 오늘 강수 확률은 최대 70퍼센트예요.")
 
     def test_weather_without_location_asks_instead_of_guessing(self):
         session = FakeSession(None)
@@ -182,7 +202,7 @@ class ActionsTest(unittest.TestCase):
         session = FakeSession()
         run(self.make(Intent("memory"), memory=memory).on_user_text(session, "기타가 아니라 깃허브야"))
         self.assertEqual(memory.learned, [("기타", "깃허브")])
-        self.assertIn("깃허브", session.reports[0])
+        self.assertEqual(session.reports[0], "알겠어요. 앞으로 기타는 깃허브로 알아들을게요.")
 
     def test_rex_status_uses_observer_and_reports_summary(self):
         observer = SimpleNamespace(tab_brief=lambda n: ["- velo / 빌드 (working) 지금 테스트 중"],

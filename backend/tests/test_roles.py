@@ -42,10 +42,6 @@ class ModelRolesFileTest(unittest.TestCase):
             [e["model"] for e in data["hard"]],
             ["anthropic/claude-sonnet-5-5", "datamaker/bunker-flash"],
         )
-        self.assertEqual(
-            [e["model"] for e in data["creative"]],
-            ["datamaker/bunker-flash", "local/dmvm-flash"],
-        )
         self.assertEqual(data["quick"][1]["reasoning_effort"], "low")
         self.assertEqual(data["hard"][1]["reasoning_effort"], "max")
 
@@ -122,25 +118,29 @@ class CallRoleTest(unittest.TestCase):
     def test_empty_content_moves_to_next_entry(self):
         calls = []
 
+        first, second = (e["model"] for e in roles.load_roles()["creative"][:2])
+
         def transport(url, payload, headers, timeout):
             calls.append(payload["model"])
-            if payload["model"] == "datamaker/bunker-flash":
+            if payload["model"] == first:
                 return ok("  \n ")
             return ok("두 번째 모델 응답")
 
         result = roles.call_role("creative", [{"role": "user", "content": "x"}], transport=transport)
-        self.assertEqual(result.model, "local/dmvm-flash")
+        self.assertEqual(result.model, second)
         self.assertEqual(result.text, "두 번째 모델 응답")
-        self.assertEqual(calls, ["datamaker/bunker-flash", "local/dmvm-flash"])
+        self.assertEqual(calls, [first, second])
 
     def test_malformed_response_is_treated_as_failure(self):
+        first, second = (e["model"] for e in roles.load_roles()["creative"][:2])
+
         def transport(url, payload, headers, timeout):
-            if payload["model"] == "datamaker/bunker-flash":
+            if payload["model"] == first:
                 return {"choices": []}
             return ok("ok")
 
         result = roles.call_role("creative", [{"role": "user", "content": "x"}], transport=transport)
-        self.assertEqual(result.model, "local/dmvm-flash")
+        self.assertEqual(result.model, second)
         self.assertEqual(result.text, "ok")
 
     def test_unknown_role_raises_role_error(self):

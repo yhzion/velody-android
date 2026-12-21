@@ -41,6 +41,48 @@ def save_state(state: dict) -> None:
     tmp.replace(STATE_FILE)
 
 
+def _has_batchim(word: str) -> bool:
+    """True when the last spoken syllable ends in a consonant (받침).
+
+    Hangul uses the jamo; digits and Latin letters use their Korean reading."""
+    for ch in reversed(word.strip()):
+        if "가" <= ch <= "힣":
+            return (ord(ch) - 0xAC00) % 28 != 0
+        if ch.isdigit():
+            return ch in "013678"
+        if ch.isalpha():
+            return ch.lower() in "lmnr"
+        if ch in ")]}\"'」』":
+            continue
+        return False
+    return False
+
+
+def josa(word: str, with_batchim: str, without: str) -> str:
+    """Attach the particle that fits ``word`` (은/는, 이/가, 으로/로, 이에요/예요)."""
+    if with_batchim == "으로" and word and "가" <= word[-1] <= "힣" and (ord(word[-1]) - 0xAC00) % 28 == 8:
+        return word + without
+    return word + (with_batchim if _has_batchim(word) else without)
+
+
+def temp_ko(celsius: float) -> str:
+    value = round(celsius)
+    return f"영하 {-value}도" if value < 0 else f"{value}도"
+
+
+def short_title(track: dict) -> str:
+    title = str(track.get("title") or "")
+    try:
+        import music
+
+        title = music._clean_title(title) or title
+    except Exception:
+        pass
+    if " - " in title:
+        title = title.split(" - ", 1)[1].strip() or title
+    return title[:40]
+
+
 def speech_brief(text: str, limit: int = 160) -> str:
     """First sentences of ``text`` that fit ``limit`` characters, for speaking."""
     text = " ".join((text or "").split())
@@ -71,8 +113,16 @@ class Actions:
         self.state = load_state()
         self._dev_watch: asyncio.Task | None = None
         self._ready: dict[str, asyncio.Future] = {}
+        self._background: set[asyncio.Task] = set()
 
     # ------------------------------------------------------------ helpers
+
+    def spawn(self, coro) -> asyncio.Task:
+        """Fire-and-forget work (scenes, prefetch) that must not delay speech."""
+        task = asyncio.ensure_future(coro)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+        return task
 
     async def card(self, session, card: dict) -> None:
         errors = protocol.validate_card(card)
@@ -135,7 +185,7 @@ class Actions:
         if found:
             wrong, right = found
             memory.learn_correction(wrong, right)
-            await session.report(f"알겠어요. 앞으로 {wrong}은 {right}로 알아들을게요.")
+            await session.report(f"알겠어요. 앞으로 {josa(wrong, '은', '는')} {josa(right, '으로', '로')} 알아들을게요.")
             return
         if memory is not None:
             memory.record("user", text, session.id, source="remember")
@@ -179,10 +229,12 @@ class Actions:
         w = await asyncio.to_thread(self.weather.current, loc["lat"], loc["lon"])
         place = await asyncio.to_thread(self.weather.place_name, loc["lat"], loc["lon"])
         await self.card(session, self.weather.weather_card(w, place))
-        await self.scene(session, {"weather": w})
         rain = max((h.precip_prob for h in w.hourly), default=0)
         tail = f" 오늘 강수 확률은 최대 {rain:.0f}퍼센트예요." if rain else ""
-        await session.report(f"{place or '지금 계신 곳'}은 {w.label_ko}, {w.temp_c:.0f}도예요. 체감은 {w.feels_c:.0f}도고요.{tail}")
+        where = place or "지금 계신 곳"
+        await session.report(f"{josa(where, '은', '는')} {josa(w.label_ko, '이고', '고')}, {temp_ko(w.temp_c)}예요. "
+                             f"체감은 {temp_ko(w.feels_c)}고요.{tail}")
+        self.spawn(self.scene(session, {"weather": w}))
 
     async def do_scene(self, session, intent, text):
         ctx: dict[str, Any] = {"request": intent.query or text}
@@ -214,7 +266,8 @@ class Actions:
             "blocks": [{"type": "list", "items": [{"title": t["title"][:60], "subtitle": t.get("artist", "")} for t in tracks]},
                        {"type": "actions", "actions": [{"id": "approve", "label": "좋아, 틀어줘", "style": "primary"},
                                                          {"id": "reject", "label": "다른 노래", "style": "secondary"}]}]})
-        await session.report(f"{len(tracks)}곡을 골라 봤어요. 첫 곡은 {tracks[0]['title']}이에요. 이대로 틀어 드릴까요?")
+        await session.report(f"{len(tracks)}곡을 골라 봤어요. 첫 곡은 {josa(short_title(tracks[0]), '이에요', '예요')}. "
+                             "이대로 틀어 드릴까요?")
 
     def ready(self, track: dict) -> asyncio.Future:
         """Download + lyrics once per track; concurrent callers share the work."""
@@ -255,7 +308,7 @@ class Actions:
         await session.send_json(protocol.msg("music", action="play", track=first, tracks=[first]))
         await self.scene(session, {"music": {"title": first["title"], "artist": first.get("artist", ""), "mood": offer.get("query", "")}})
         session.context["playlist"] = {"tracks": tracks, "query": offer.get("query", "")}
-        asyncio.create_task(self.prefetch(session, tracks[1:]))
+        self.spawn(self.prefetch(session, tracks[1:]))
 
     async def prefetch(self, session, tracks: list[dict]) -> None:
         for track in tracks:
