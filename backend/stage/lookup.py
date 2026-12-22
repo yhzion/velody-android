@@ -1289,6 +1289,14 @@ PUBLIC = {"now", "asked", "not_found", "web", "news", "encyclopedia", "encyclope
           "materials"}  # what came from the world; everything else at hand is the boss's own
 
 
+def _still_meant(materials: list[dict], see: dict) -> list[dict]:
+    """What may stay of the pictures of the moment before when this thing is to be seen now. The screen shows the first thing it
+    is given, so another one from before would stand in the place of the one he asked for."""
+    import finder
+    names = list(see.values())
+    return [m for m in materials if m["kind"] == "map" or m["of"] in names or m["kind"] == "video" and any(finder.alike(n, m["of"]) for n in names)]
+
+
 def _discreet(plan: dict, ask: str, have: dict) -> dict:
     """The plan without what must not leave the house: long numbers of his, and words that only his own data can have told."""
     own = json.dumps({k: v for k, v in have.items() if k not in PUBLIC}, ensure_ascii=False).lower()
@@ -1394,6 +1402,8 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
     data = {k: v for k, v in have.items() if keep and k not in ("not_found", "web" if queries else "")}
     if "map" in plan and data.pop("map", None):  # another one is on its way
         data["materials"] = [m for m in data.get("materials", []) if m["kind"] != "map"]
+    if plan["see"] and (kept := _still_meant(data.pop("materials", []), plan["see"])):
+        data["materials"] = kept
     data.update({"now": f"{datetime.now(SEOUL):%Y-%m-%d %H:%M (%a)}", "asked": [*(have.get("asked") or [])[-2:], ask] if keep else [ask]})
     answered: set[str] = set()
     lock = threading.Lock()

@@ -163,6 +163,30 @@ class LookUpTest(Staged):
         for self.plan in {"wiki": {"ko": "남산서울타워"}}, {"nothing": True}:
             self.assertNotIn("price", self.look_up({"price": "만 이천 원"}))
 
+    def test_a_follow_up_about_another_thing_never_shows_the_one_before(self) -> None:
+        self.patch("solid", lambda ko, en: time.sleep(0.2) or [{"key": "3d-charmander.glb", "kind": "solid", "of": ko}])
+        self.patch("photos", lambda ko, en: [{"key": "charmander.jpg", "kind": "photo", "of": ko}])
+        self.plan = {"follows": True, "wiki": {"ko": "파이리"}, "see": {"ko": "파이리", "en": "Charmander"}}
+        have = {"materials": [{"key": "3d-snorlax.glb", "kind": "solid", "of": "잠만보"}, {"key": "snorlax.jpg", "kind": "photo", "of": "Snorlax"},
+                              {"key": "yt-1", "kind": "video", "of": "잠만보 노래"}]}
+        shown: list[dict] = []
+        data = lookup._look("이번에는 파이리 3D 모형을 화면에 띄워줘", "some/model", have, None, "", shown.append)
+        for state in (*shown, data):
+            self.assertLessEqual({m["key"] for m in state.get("materials", [])}, {"3d-charmander.glb", "charmander.jpg"})
+        self.assertEqual({m["key"] for m in data["materials"]}, {"3d-charmander.glb", "charmander.jpg"})
+        self.patch("solid", lambda ko, en: [])
+        self.patch("photos", lambda ko, en: [])
+        self.plan = {"follows": True, "see": {"ko": "파이리", "en": "Charmander"}}
+        self.assertNotIn("materials", self.look_up(have))  # an empty list would count as something found
+
+    def test_a_follow_up_about_the_same_thing_keeps_its_pictures(self) -> None:
+        have = {"materials": [{"key": "3d-1.glb", "kind": "solid", "of": "파이리"}, {"key": "yt-1", "kind": "video", "of": "포켓몬 파이리 노래"},
+                              {"key": "map-1.webp", "kind": "map", "of": "부산역"}]}
+        self.patch("photos", lambda ko, en: [])
+        for see in {"ko": "파이리", "en": "Charmander"}, {}:
+            self.plan = {"follows": True, "see": see}
+            self.assertEqual(self.look_up(have)["materials"], have["materials"])
+
     def test_the_data_of_the_moment_before_is_never_changed(self) -> None:
         self.internet.side_effect = lambda request, timeout=None: (_ for _ in ()).throw(urllib.error.URLError("no article"))
         self.patch("wikipedia", lambda *_: None)

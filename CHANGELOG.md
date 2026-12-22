@@ -2,6 +2,12 @@
 
 이 파일의 형식은 [Keep a Changelog](https://keepachangelog.com/)를 따르고, 버전은 [Semantic Versioning](https://semver.org/)을 따릅니다.
 
+## [1.1.3] - 2026-12-22
+
+### Fixed
+
+- 잠만보를 본 뒤 "이번에는 파이리 보여 줘"처럼 이어서 다른 것을 보여 달라고 하면, 새로 찾은 것이 보이지 않고 앞에서 본 것이 계속 나오던 문제를 고쳤습니다.
+
 ## [1.1.2] - 2026-12-22
 
 ### Fixed
