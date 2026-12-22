@@ -189,6 +189,7 @@ class FakeHaru:
         self.index = 0
         self.closed = False
         self.speak_frames = 0
+        self.fed = []  # every frame the gateway gave Haru, in order
 
     async def open(self, card, ref, speak_first=False):
         FakeHaru.opened.append({"card": card, "speak_first": speak_first})
@@ -197,6 +198,7 @@ class FakeHaru:
 
     async def step(self, frame):
         self.index += 1
+        self.fed.append(frame)
         if np.sqrt(np.mean(frame ** 2)) > 0.05:
             self.speak_frames = 8
         if self.speak_frames > 0:
@@ -294,11 +296,11 @@ class LoopbackTest(unittest.TestCase):
                             and e.get("reason") == "wake" for e in events))
         self.assertTrue(FakeHaru.opened and FakeHaru.opened[0]["speak_first"])
 
-    def test_the_conversation_is_stopped_while_the_boss_is_still_asking_for_something_checked(self):
+    def test_the_conversation_is_muted_while_the_boss_is_still_asking_for_something_checked(self):
         seen = []
 
         async def on_user_text(session, text):
-            seen.append((text, session.held, session.haru is None))
+            seen.append((text, session.held, session.quiet, session.haru is not None))
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "tap", "reason": "tap"}))
@@ -308,7 +310,8 @@ class LoopbackTest(unittest.TestCase):
 
         self.run_session(["오늘 날씨", "오늘 날씨 어때?"], script, on_user_text=on_user_text,
                          is_check=lambda text: "날씨" in text)
-        self.assertEqual(seen, [("오늘 날씨 어때?", True, True)], "Haru is closed before the request is dispatched")
+        self.assertEqual(seen, [("오늘 날씨 어때?", True, True, True)], "Haru is muted, not closed, before the request is dispatched")
+        self.assertEqual(len(FakeHaru.opened), 1, "the early hold keeps the one session")
 
     def test_an_early_stop_is_released_when_nothing_follows(self):
         holder = {}
@@ -609,6 +612,7 @@ class LoopbackTest(unittest.TestCase):
             server = await websockets.serve(gw.handler, "127.0.0.1", 0, process_request=gw.process_request)
             port = server.sockets[0].getsockname()[1]
             events = []
+            FakeHaru.opened = []
             try:
                 async with websockets.connect(f"ws://127.0.0.1:{port}/v1/voice?token=secret") as ws:
                     async def reader():
@@ -694,12 +698,18 @@ class LoopbackTest(unittest.TestCase):
             session = next(iter(holder["gw"].sessions.values()))
             first = session.haru
             await session.hold_haru()
-            self.assertIsNone(session.haru)
-            self.assertTrue(first.closed)
+            self.assertIs(session.haru, first)
+            self.assertFalse(first.closed, "a hold mutes the conversation, it does not close it")
+            self.assertTrue(session.quiet)
+            session.busy_actions += 1
             await session.ack("네, 확인해 볼게요.")
-            self.assertIsNone(session.haru, "the acknowledgement must not resume the conversation before the result")
+            session.busy_actions -= 1
+            self.assertIs(session.haru, first, "the acknowledgement must not resume the conversation before the result")
+            self.assertTrue(session.quiet)
             await session.report("결과는 세 개예요.")
-            self.assertIsNotNone(session.haru, "the result is followed by a listening conversation")
+            self.assertIs(session.haru, first, "the result is followed by the same conversation, listening again")
+            self.assertFalse(session.quiet)
+            self.assertEqual(len(FakeHaru.opened), 1, "hold, clips and release keep the one session")
             await asyncio.sleep(0.3)
 
         events = self.run_gateway_with_holder(script, synthesize, holder)
@@ -711,7 +721,7 @@ class LoopbackTest(unittest.TestCase):
     def playback(playing, track="a"):
         return json.dumps({"type": "playback", "track_id": track, "position_ms": 0, "playing": playing})
 
-    def test_the_conversation_stays_closed_while_music_plays(self):
+    def test_the_conversation_is_muted_while_music_plays(self):
         spoken = []
 
         async def synthesize(text):
@@ -728,41 +738,49 @@ class LoopbackTest(unittest.TestCase):
             self.assertIsNotNone(first)
             await ws.send(self.playback(True))
             await asyncio.sleep(0.2)
-            self.assertIsNone(session.haru)
-            self.assertTrue(first.closed)
+            self.assertIs(session.haru, first)
+            self.assertFalse(first.closed)
+            self.assertTrue(session.quiet)
             await session.report("음악을 틀었어요.")
-            self.assertIsNone(session.haru, "a spoken clip does not reopen the conversation while music plays")
-            opens = len(FakeHaru.opened)
+            self.assertTrue(session.quiet, "a spoken clip does not unmute the conversation while music plays")
+            self.assertEqual(len(FakeHaru.opened), 1)
             await ws.send(self.playback(False))  # between two songs the phone reports a stop
             await asyncio.sleep(0.1)
             await ws.send(self.playback(True, "b"))
             await asyncio.sleep(voice_gateway.MUSIC_GAP_S + 0.2)
-            self.assertIsNone(session.haru)
-            self.assertEqual(len(FakeHaru.opened), opens, "the gap between two songs does not reopen the conversation")
+            self.assertIs(session.haru, first)
+            self.assertTrue(session.quiet)
+            self.assertEqual(len(FakeHaru.opened), 1, "the gap between two songs does not unmute the conversation")
             await ws.send(self.playback(False, "b"))
             await asyncio.sleep(voice_gateway.MUSIC_GAP_S + 0.3)
-            self.assertIsNotNone(session.haru, "the conversation comes back once the music has stopped")
+            self.assertIs(session.haru, first, "the conversation comes back once the music has stopped")
+            self.assertFalse(session.quiet)
+            self.assertEqual(len(FakeHaru.opened), 1)
             self.assertFalse(session.music_playing)
 
         with mock.patch.object(voice_gateway, "MUSIC_GAP_S", 0.3):
             self.run_gateway_with_holder(script, synthesize, holder)
         self.assertEqual(spoken, ["음악을 틀었어요."])
 
-    def test_a_video_with_sound_keeps_the_conversation_closed_like_music(self):
+    def test_a_video_with_sound_keeps_the_conversation_muted_like_music(self):
         holder = {}
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
             await asyncio.sleep(0.3)
             session = next(iter(holder["gw"].sessions.values()))
+            first = session.haru
             await ws.send(json.dumps({"type": "video", "playing": True}))
             await ws.send(self.playback(True))
             await ws.send(self.playback(False))
             await asyncio.sleep(voice_gateway.MUSIC_GAP_S + 0.2)
-            self.assertIsNone(session.haru, "the song has ended, the video has not")
+            self.assertTrue(session.quiet, "the song has ended, the video has not")
+            self.assertIs(session.haru, first)
             await ws.send(json.dumps({"type": "video", "playing": False}))
             await asyncio.sleep(0.2)
-            self.assertIsNotNone(session.haru)
+            self.assertIs(session.haru, first)
+            self.assertFalse(session.quiet)
+            self.assertEqual(len(FakeHaru.opened), 1)
 
         with mock.patch.object(voice_gateway, "MUSIC_GAP_S", 0.2):
             self.run_gateway_with_holder(script, None, holder)
@@ -774,15 +792,68 @@ class LoopbackTest(unittest.TestCase):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
             await asyncio.sleep(0.3)
             session = next(iter(holder["gw"].sessions.values()))
+            first = session.haru
             await session.music_requested()
-            self.assertIsNone(session.haru)
+            self.assertTrue(session.quiet)
+            self.assertIs(session.haru, first)
             await session.release_haru()  # the approval action ends before the phone reports the song
-            self.assertIsNone(session.haru, "the conversation stays closed while the song is starting")
+            self.assertTrue(session.quiet, "the conversation stays muted while the song is starting")
             await asyncio.sleep(voice_gateway.MUSIC_START_S + 0.3)
-            self.assertIsNotNone(session.haru)
+            self.assertIs(session.haru, first)
+            self.assertFalse(session.quiet)
+            self.assertEqual(len(FakeHaru.opened), 1)
 
         with mock.patch.object(voice_gateway, "MUSIC_START_S", 0.4):
             self.run_gateway_with_holder(script, None, holder)
+
+    def test_the_rollover_still_rebuilds_the_session(self):
+        holder = {}
+
+        async def script(ws):
+            await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
+            await asyncio.sleep(0.3)
+            session = next(iter(holder["gw"].sessions.values()))
+            first = session.haru
+            await self.listen(ws, 6.5)  # a frame is FRAME_SECONDS long; the rollover needs 40 of them
+            await asyncio.sleep(0.2)
+            holder["rolled"] = (first.closed, first.index, session.haru is not first, session.haru is not None)
+
+        with mock.patch.object(voice_gateway, "ROLLOVER_FRAMES", 40):
+            self.run_gateway_with_holder(script, None, holder)
+        closed, index, other, alive = holder["rolled"]
+        self.assertGreaterEqual(index, 40)
+        self.assertEqual((closed, other, alive), (True, True, True), "a long conversation is moved to a fresh session")
+        self.assertEqual(len(FakeHaru.opened), 2)
+
+    def test_haru_is_fed_nothing_but_silence_while_the_conversation_is_muted(self):
+        holder = {}
+
+        async def script(ws):
+            await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
+            await asyncio.sleep(0.3)
+            session = next(iter(holder["gw"].sessions.values()))
+            haru = session.haru
+
+            async def boss_speaks(fed_from):
+                await self.stream(ws, tone(0.5))
+                await asyncio.sleep(0.1)
+                fed = haru.fed[fed_from:]
+                return len(fed), sum(1 for f in fed if float(np.abs(f).max()) > 0)
+
+            holder["live"] = await boss_speaks(len(haru.fed))
+            await session.hold_haru()
+            holder["muted"] = await boss_speaks(len(haru.fed))
+            await session.release_haru()
+            holder["again"] = await boss_speaks(len(haru.fed))
+            holder["same"] = session.haru is haru
+
+        self.run_gateway_with_holder(script, None, holder)
+        self.assertGreater(holder["live"][1], 0, "the boss's voice reaches Haru while the conversation listens")
+        self.assertGreater(holder["muted"][0], 0, "Haru is still being fed while muted")
+        self.assertEqual(holder["muted"][1], 0, "and every frame it is fed is silence")
+        self.assertGreater(holder["again"][1], 0, "his voice reaches it again once the hold ends")
+        self.assertTrue(holder["same"])
+        self.assertEqual(len(FakeHaru.opened), 1)
 
     def test_a_wake_call_during_music_is_greeted_by_a_clip_and_opens_a_talk_window(self):
         spoken = []
@@ -845,7 +916,7 @@ class LoopbackTest(unittest.TestCase):
         texts = "".join(e.get("delta", "") for e in events if isinstance(e, dict) and e.get("type") == "assistant_text")
         self.assertIn("이따 또 불러 주세요", texts, "the unspoken goodbye is still shown")
 
-    def test_the_conversation_does_not_reopen_over_a_clip_when_the_music_stops(self):
+    def test_the_conversation_stays_muted_until_the_clip_ends_when_the_music_stops(self):
         async def synthesize(text):
             return tone(1.2, 0.1)
 
@@ -862,10 +933,11 @@ class LoopbackTest(unittest.TestCase):
             await ws.send(self.playback(False))
             await asyncio.sleep(voice_gateway.MUSIC_GAP_S + 0.3)
             self.assertTrue(session.clip_playing)
-            self.assertIsNone(session.haru, "the conversation waits for the clip to end")
+            self.assertTrue(session.quiet, "the conversation waits for the clip to end")
             await speaking
             await asyncio.sleep(0.2)
-            self.assertIsNotNone(session.haru)
+            self.assertFalse(session.quiet)
+            self.assertEqual(len(FakeHaru.opened), 1, "the song and the clip did not rebuild the session")
 
         with mock.patch.object(voice_gateway, "MUSIC_GAP_S", 0.3):
             self.run_gateway_with_holder(script, synthesize, holder)

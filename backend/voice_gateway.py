@@ -528,7 +528,22 @@ class PhoneSession:
         now = time.time()
         return "\n".join(text for at, text in self.steering if now - at < STEER_S)
 
+    @property
+    def quiet(self) -> bool:
+        """Whether the live conversation is muted: Haru hears silence and nothing it says reaches the phone."""
+        return self.held or self.clip_playing
+
     async def open_haru(self, report: str | None = None, greeting: bool = False, farewell: bool = False) -> None:
+        if self.haru is not None and not (report or greeting or farewell):
+            # One session for the whole conversation (#87): resuming only lifts the mute. A session is rebuilt
+            # only when its card must change (a spoken report, a greeting, a farewell) or at the rollover.
+            if self.music_playing or self.waiting_for_order_answer():
+                await self.rest()  # nothing to hear yet: the song, or the boss's answer, comes first
+                return
+            self.held = False
+            self.drain_frames()
+            await self.set_state("listening")
+            return
         async with self.haru_lock:
             if self.waiting_for_order_answer() and report is None:
                 self.held = True
@@ -582,9 +597,13 @@ class PhoneSession:
         """Stop the conversation while an action checks facts, so it cannot guess them.
 
         The action lane answers with spoken clips (``ack`` then ``report``) and the
-        conversation resumes with the result in its transcript."""
-        await self.close_haru()
+        conversation resumes when the work is done.
+
+        The Haru session stays open (#87): it is muted meanwhile, so it hears silence and nothing it
+        says reaches the phone, and it resumes with the same memory of the talk."""
         self.held = True
+        self.drain_frames()
+        self.flush_assistant_turn()
         await self.rest()
 
     async def rest(self) -> None:
@@ -607,14 +626,14 @@ class PhoneSession:
 
     def waiting_for_order_answer(self) -> bool:
         """Whether a fresh order confirmation question still waits for the boss's answer:
-        the conversation must stay closed so Haru cannot talk over the question or his yes."""
+        the conversation stays muted so Haru cannot talk over the question or his yes."""
         offer = self.context.get("offers", {}).get("order")
         return offer is not None and time.time() - offer.get("at", 0) <= 180
 
     # -------------------------------------------------------------- music
     #
     # The conversation hears a song through the microphone and answers it. While music plays
-    # it stays closed and Velody speaks only through clips (``report``).
+    # it stays muted (one Haru session, #87) and Velody speaks only through clips (``report``).
 
     async def music_requested(self) -> None:
         """A song was just sent to the phone: close the conversation before the song starts.
@@ -638,7 +657,7 @@ class PhoneSession:
             quiet = not self.sounds
             self.sounds.add(source)
             if quiet:
-                log.info("session %s %s playing: conversation closed", self.id, source)
+                log.info("session %s %s playing: conversation muted", self.id, source)
                 await self.hold_haru()
         if source in self.sounds and ends_after is not None:
             self._sound_ends[source] = self._spawn(self._sound_ended(source, ends_after))
@@ -746,7 +765,7 @@ class PhoneSession:
             return not self.closed
         await self.let_boss_finish()
         await self.let_haru_finish()
-        await self.close_haru()
+        self.drain_frames()  # the live session stays open and muted while the clip plays (#87)
         self.held = True
         self.clip_playing = True
         await self.set_state("speaking")
@@ -834,6 +853,8 @@ class PhoneSession:
                 self.turn.user_voice(now)
             heard = self.ear.feed(frame)
             if self.haru is not None:
+                if self.quiet:
+                    heard = [np.zeros_like(frame)]  # muted: the conversation hears true silence
                 for item in heard:
                     if self.frames.full():
                         self.frames.get_nowait()
@@ -918,6 +939,7 @@ class PhoneSession:
                 await self.rest()
             if haru.index >= ROLLOVER_FRAMES and now - max(self.turn.last_user_voice, self.assistant_last_voice) > 2:
                 log.info("session %s rollover at %d frames", self.id, haru.index)
+                await self.close_haru()
                 await self.open_haru()
 
     def heard_from_haru(self, frame, now: float) -> list:
@@ -925,6 +947,8 @@ class PhoneSession:
         it says is held back until recognition has found words of the boss's, and dropped when it
         found none (seen 2026-12-22: "완료했어요" and invented weather to an empty room). The boss's
         words give it one turn: left alone it goes on asking the same."""
+        if self.quiet:
+            return []  # muted while a clip plays or an action checks facts
         voiced = rms(frame.audio) > VOICE_RMS
         if self._hushed:
             self._quiet_frames = 0 if voiced else self._quiet_frames + 1
@@ -1062,7 +1086,7 @@ class PhoneSession:
 
     async def unheard(self, text: str, touched: bool = False) -> None:
         """Words that did not come through the microphone, handled as if the boss had said them. The conversation did
-        not hear them, so it stays closed and Velody answers. ``touched``: he touched a button the screen's model wrote."""
+        not hear them, so it is muted and Velody answers. ``touched``: he touched a button the screen's model wrote."""
         if self.mode == "idle":
             self.mode = "tap"
             self.turn = TurnClock(started=self.deps.clock())
