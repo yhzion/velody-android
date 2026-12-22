@@ -34,8 +34,10 @@ async def main():
     voiced = total = 0
     i = 0
     end = time.time() + secs
+    while len(audio) < int(secs * SAMPLE_RATE) + FRAME_SAMPLES:  # Haru must be driven for the whole run: repeat the speech
+        audio = np.concatenate([audio, audio])
     while time.time() < end:
-        frame = audio[i * FRAME_SAMPLES:(i + 1) * FRAME_SAMPLES]
+        frame = audio[(i * FRAME_SAMPLES) % len(audio):((i * FRAME_SAMPLES) % len(audio)) + FRAME_SAMPLES]
         i += 1
         out = await asyncio.wait_for(session.step(frame), 20)
         total += 1
