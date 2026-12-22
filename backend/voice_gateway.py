@@ -549,7 +549,8 @@ class PhoneSession:
         async with self.haru_lock:
             if self.haru is not None and not (report or greeting or farewell):
                 # The rollover rebuilt the session while this call waited for the lock: use it, open no third one
-                self.held = self.holding or self.music_playing or self.waiting_for_order_answer()
+                self.held = ((self.holding or self.music_playing or self.waiting_for_order_answer())
+                            and not (report or farewell))
                 self.drain_frames()
                 await self.set_state("listening")
                 return

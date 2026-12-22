@@ -1302,7 +1302,7 @@ class OneSessionTest(FaultCase):
                         haru.refusing = False
                     await phone.send(type="set_mode", mode="tap", reason="tap")  # the boss taps again
                     await self.until(lambda: session.haru is not None)
-                    self.assertIsNot(session.haru, "Haru is back on the next tap")
+                    self.assertIsNotNone(session.haru, "Haru is back on the next tap")
                     self.heard.append("몇 시야?")
                     await self.boss_speaks(session)
                     await self.until(lambda: session.busy_actions > 0)
