@@ -19,11 +19,12 @@ import tempfile
 
 import actions
 import roles
-from test_actions import HOME, FakeDevLoop, FakeMemory, FakeMusic, FakeRoles, FakeSession, FakeStage, FakeWeather
+from test_actions import HOME, SNOW, FakeDevLoop, FakeMemory, FakeMusic, FakeRoles, FakeSession, FakeStage, FakeWeather
 
 SENTENCES = (
     "음악 끄고 빌드 탭에 테스트 돌리라고 해", "노래 하나 지어 주고 화면도 치워 줘", "커피 좋아하는 거 기억하고 음악 꺼 줘",
     "오늘 날씨 알려주고 신나는 노래 틀어줘", "업데이트 벌써 했어", "관리자가 서버를 재시작하라고 했대", "한 번에 하나씩 객관식으로 물어봐줄래?",
+    "십 분 뒤에 알람 맞춰 줘", "내 차 번호 끝자리 사칠이일인 거 기억해 줘", "이거 해 줘", "스노우맨 틀어 줘", "스노우맨 딱 그 한 곡만 틀어 줘",
 )
 
 
@@ -41,7 +42,7 @@ class Real(FakeRoles):
 async def one(text, music_playing=False, working=()):
     done = []
     agent = SimpleNamespace(ask=lambda prompt, limit: done.append("agent: " + prompt.rsplit("보스의 부탁(음성): ", 1)[1].split("\n")[0]) or {"ok": False})
-    a = actions.Actions(SimpleNamespace(memory=FakeMemory()), roles=Real(), weather=FakeWeather(), stage=FakeStage({"web": "자료"}), music=FakeMusic(),
+    a = actions.Actions(SimpleNamespace(memory=FakeMemory()), roles=Real(songs=SNOW, named=True), weather=FakeWeather(), stage=FakeStage({"web": "자료"}), music=FakeMusic(),
                         agent=agent, devloop=FakeDevLoop())
     a.watch_dev = lambda device: None
     session = FakeSession(HOME)
@@ -52,6 +53,7 @@ async def one(text, music_playing=False, working=()):
     await asyncio.sleep(0.3)
     print("   done:", done + [m.get("action") or m["type"] for m in session.sent] + [f"remembered: {r[0][1]}" for r in a.deps.memory.recorded]
           + [item[0] for item in a.stage.sent if item[0] == "clear"] + (["song"] if a._songs_due else []))
+    print("   bridged:", session.acks) if session.acks else None
     print("   said:", " / ".join(session.reports))
 
 

@@ -399,6 +399,42 @@ class AnswerTest(ActionsCase):
         run(self.say(a, session, "에펠탑 높이가 얼마야?"))
         self.assertEqual((session.acks, session.reports), (["탑 높이 볼게요."], ["요약된 답이에요."]))
 
+    def test_the_word_that_bridges_a_wait_claims_nothing_and_is_always_there(self):
+        for wait in ("", "찾았어요.", "330미터일 거예요."):
+            a = self.make({**LOOK_UP, "wait": wait}, stage=FakeStage({"web": "330"}, delay=0.15))
+            session = self.phone(a)
+            run(self.say(a, session, "에펠탑 높이가 얼마야?"))
+            self.assertEqual((session.acks, session.reports), ([answer.WAIT_WORD], ["요약된 답이에요."]))
+
+    def test_a_wait_is_bridged_while_the_answer_is_being_thought_out_too(self):
+        a = self.make({**LOOK_UP, "wait": "탑 높이 볼게요."}, stage=FakeStage({"web": "330"}))
+
+        def write(messages, first=a.roles.write):
+            time.sleep(0.15 if messages[-1]["content"].startswith("청한 자료") else 0)
+            return first(messages)
+
+        a.roles.write = write
+        session = self.phone(a)
+        run(self.say(a, session, "에펠탑 높이가 얼마야?"))
+        self.assertEqual(session.acks, ["탑 높이 볼게요."])
+
+    def test_no_word_bridges_an_answer_that_came_first(self):
+        a = self.make({**LOOK_UP, "wait": "탑 높이 볼게요."}, stage=FakeStage({"web": "330"}))
+        session = self.phone(a)
+        session.speaking_s = 0.4
+        with mock.patch.object(answer, "WAIT_S", 0.25):
+            run(self.say(a, session, "에펠탑 높이가 얼마야?", settle=0.3))
+        self.assertEqual((session.acks, session.reports), ([], ["요약된 답이에요."]))
+
+    def test_a_request_that_says_nothing_is_asked_about_and_not_met_with_silence(self):
+        for words, mode, music, said in (("이거 해 줘", "continuous", False, True), ("이거 해 줘", "tap", False, True), ("물 좀 갖다 줘", "tap", False, True),
+                                         ("물 좀 갖다 줘", "continuous", False, False), ("이거 해 줘", "continuous", True, False), ("그랬다더라", "tap", False, False)):
+            a = self.make({"template": "none"})
+            a.roles.refusal = "뭘 해 드릴까요?"
+            session = self.phone(a, mode=mode, music_playing=music)
+            run(self.say(a, session, words))
+            self.assertEqual(session.reports, ["뭘 해 드릴까요?"] if said else [], (words, mode, music))
+
     def test_facts_that_come_after_a_correction_are_dropped(self):
         a = self.make({"template": "research", "facts": [fact("look_up", question="인기 있는 창")]}, stage=FakeStage({"web": "창문"}, delay=0.2))
         session = self.phone(a)
@@ -1099,7 +1135,15 @@ class MusicTest(ActionsCase):
         a = self.make({**self.PLAY, "action": {"do": "play", "songs": [3, 1]}})
         session = self.phone(a)
         run(self.say(a, session, "세 번째부터 틀어줘", settle=0.1))
-        self.assertEqual([m["track"]["id"] for m in session.of("music")], ["vid2aaaa", "vid0aaaa"])
+        self.assertEqual([m["track"]["id"] for m in session.of("music")], ["vid2aaaa", "vid0aaaa", "vid1aaaa"])
+
+    def test_a_named_song_is_followed_by_the_others_unless_he_wants_only_that_one(self):
+        for only, played in (({}, ["vid0aaaa", "vid1aaaa", "vid2aaaa"]), ({"only": True}, ["vid0aaaa"]), ({"only": "x"}, ["vid0aaaa", "vid1aaaa", "vid2aaaa"])):
+            a = self.make({**self.PLAY, "action": {"do": "play", "songs": [1], **only}})
+            session = self.phone(a)
+            run(self.say(a, session, "아이유 밤편지 틀어 줘", settle=0.1))
+            self.assertEqual([m["track"]["id"] for m in session.of("music")], played)
+            self.assertEqual([m["action"] for m in session.of("music")], ["play", *["queue"] * (len(played) - 1)])
 
     def test_two_searches_in_one_request_number_their_songs_apart(self):
         class Music(FakeMusic):
@@ -1114,7 +1158,7 @@ class MusicTest(ActionsCase):
             last = messages[-1]["content"]
             if last.startswith("청한 자료"):
                 found = json.loads(last.split("\n", 2)[1])
-                a.roles.plan["action"] = {"do": "play", "songs": [found["1. songs"]["songs"][0]["n"], found["2. songs"]["songs"][1]["n"]]}
+                a.roles.plan["action"] = {"do": "play", "songs": [found["1. songs"]["songs"][0]["n"], found["2. songs"]["songs"][1]["n"]], "only": True}
             return first(messages)
 
         a.roles.write = write

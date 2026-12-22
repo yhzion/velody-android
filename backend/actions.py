@@ -253,6 +253,8 @@ class Actions:
         if turn.template == "none":
             if turn.reply_to and turn.touched:
                 return False, f"보스가 \"{turn.heard}\" 버튼을 눌러 대답했는데 답하지 않았다. 그 대답에 답한다"
+            if self.asks_her(session, turn):
+                return False, f"보스가 \"{turn.heard}\"라고 부탁했는데 대답하지 않았다. 무엇을 하면 되는지 한 문장으로 묻는다"
             return True, ""
         turn.overheard = session.music_playing and not session.addressed() and not turn.reply_to and not turn.touched
         if turn.overheard and turn.template in ("chat", "recall", "memory"):
@@ -273,6 +275,13 @@ class Actions:
             self.show(session, turn.ask, optional=True)
             return True, ""  # small talk stays with the conversation, which has heard it and answers
         return False, ""
+
+    def asks_her(self, session, turn: Turn) -> bool:
+        """Whether words the mind took for somebody else's are a request to Velody all the same: she was called or tapped,
+        or they only point at something ("이거 해 줘"). Haru answers what it has heard, and lyrics are nobody's request."""
+        if self.live(session) or turn.reply_to or not phrases.requests(turn.words):
+            return False
+        return session.addressed() or not session.music_playing and not names_something(turn.words)
 
     @staticmethod
     def live(session) -> bool:
@@ -593,6 +602,8 @@ class Actions:
             raise Refused("찾은 노래에 없는 번호라서 틀 수 없었다")
         if not numbers:
             raise Refused("틀 수 있는 노래를 찾지 못했다")
+        if turn.songs and raw.get("only") is not True:
+            numbers = [*numbers, *known]  # the song he named, then what goes with it
         tracks = [known[n] for n in dict.fromkeys(numbers)]
         self.spawn(self.get_ready(session, tracks[0]))  # downloads while the answer is spoken
 

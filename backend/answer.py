@@ -36,7 +36,8 @@ TEMPLATES = {
 }
 FACTS_AT_ONCE = 4
 SAY_CHARS = 320  # a longer answer is on the screen, not in his ears
-WAIT_S = 1.0  # facts that come sooner need no word in between
+WAIT_S = 1.5  # an answer that needs facts and has not begun by then is bridged by a word
+WAIT_WORD = "잠시만요."  # when the mind has written none that can be said
 QUESTION_TTL_S = 180.0
 BUTTONS = 4
 STEPS = 4  # requests in one utterance
@@ -50,7 +51,7 @@ SYSTEM = """너는 슬라임, 보스의 다정하고 재치 있는 개인 음성
 - ask: 음성 인식이 틀렸거나 앞 대화에서 이어진 말일 때만, 혼자 들어도 뜻이 통하게 바로잡은 한 문장. 하지 않은 말을 보태지 않는다.
 - instead: 아래 처리 중인 요청 하나를 고쳐 말했을 때만 그 번호. 다른 일을 더 시킨 것이면 쓰지 않는다.
 - facts: 답에 필요한데 아래에 아직 없는 자료. 한 부탁에 여러 가지가 필요하면 모두 한꺼번에 청한다. facts를 쓴 부탁은 첫째 객체만 쓰고 멈춘다. 자료를 받은 뒤 둘째 객체를 쓴다.
-- wait: facts를 청할 때만, 기다리는 보스에게 할 아주 짧은 한마디.
+- wait: facts를 청할 때만, 기다리는 보스에게 할 아주 짧은 한마디. 무엇을 보는지만 말하고 결과나 숫자는 말하지 않는다.
 둘째 객체: {"action": {}, "say": "...", "screen": {"ask": "...", "data": {}}, "question": {"text": "...", "buttons": [{"label": "...", "answer": "..."}]}}
 - say만 꼭 쓴다. action은 say보다 먼저 쓴다. action이 있으면 say는 그 action에 대한 한 문장이다. 다른 일은 말하지 않고 그 일의 객체를 따로 쓴다. screen은 화면에 더할 것이 있을 때만 쓴다: ask는 무엇을 보일지 한 문장, data는 확인된 사실.
 - question: 보스가 고르거나 허락해야 할 때만 쓴다. 화면에 버튼으로 뜬다. label은 짧게, answer는 그 버튼이 대신할 보스의 말. 버튼은 2개에서 4개. action이 있으면 첫 버튼이 그것을 하라는 대답이고, 보스가 누른 뒤에만 실행된다. 이때 say 끝에서 한 번만 묻는다.
@@ -64,14 +65,14 @@ template:
 - rex_status: 보스의 작업 탭과 세션이 무엇을 하는지, 보스의 결정을 기다리는 것. facts tabs.
 - rex_command: 작업 탭이나 세션에 지시를 전하기, 새로 만들기, 닫기. action {"order": "보스의 지시"}.
 - dev: 슬라임 앱이나 프로그램을 만들거나 고치기, 슬라임 화면과 동작을 바꿔 달라는 요구("그 카드는 이제 없어도 돼"). action {"order": "보스의 요구"}.
-- music: 있는 노래 틀기와 멈추기. 틀 때는 facts songs를 청하고, 찾은 뒤 action {"do": "play", "songs": [번호]}. 보스가 곡, 가수, 목록을 말했으면(named) 바로 틀고, 분위기만 말했으면 question으로 이대로 들을지 묻는다. 멈춤과 넘김은 facts 없이 action {"do": "stop"}, pause, resume, next.
+- music: 있는 노래 틀기와 멈추기. 틀 때는 facts songs를 청하고, 찾은 뒤 action {"do": "play", "songs": [번호]}. 고른 노래 뒤에 찾은 나머지가 이어서 나온다. 보스가 한 곡만, 그 노래만처럼 고른 것만 틀라고 했을 때만 "only": true를 넣는다. 보스가 곡, 가수, 목록을 말했으면(named) 바로 틀고, 분위기만 말했으면 question으로 이대로 들을지 묻는다. 멈춤과 넘김은 facts 없이 action {"do": "stop"}, pause, resume, next.
 - song: 슬라임이 새 노래를 지어 부르기. action {"about": "노래 내용"}. 몇 분 걸린다.
 - screen: 화면에 그리기, 꾸미기, 지도, 3D, 분위기 바꾸기. facts look_up. 찾은 것은 이미 화면에 펼쳐진다. not_found에 적힌 것은 화면에 없다.
 - clear: 화면 치우기. action {"do": "clear"}.
 - memory: 기억해 달라는 부탁은 action {"remember": "기억할 것"}, 잘못 알아들은 낱말을 바로잡는 말은 action {"correct": true}.
 - approve, reject: 아래 '기다리는 것'에 대한 승낙과 거절. action {"target": "pending"}, "dev", "update" 중 하나. 기다리는 것이 없어도 앱을 업데이트하라는 말은 approve에 "update"다. 다른 노래를 골라 달라는 말은 music이다.
 - unable: 슬라임에게 없는 기능을 써 달라는 부탁. 슬라임이 할 수 있는 일은 위의 것이 전부다. 알람, 타이머, 일정, 전화, 문자, 메일, 주문, 결제, 휴대폰이나 집 안 기기 조작은 없다. 지금은 할 수 없다고 말한다. 없는 기능을 써 달라는 것은 dev도 rex_command도 아니다. dev는 슬라임을 고치거나 기능을 만들어 달라고 했을 때만이다.
-- none: 슬라임에게 한 말이 아니다. 옆 사람과의 대화, 방송, 노래 가사, 뜻이 통하지 않는 조각. 둘째 객체를 쓰지 않는다.
+- none: 슬라임에게 한 말이 아니다. 옆 사람과의 대화, 방송, 노래 가사, 뜻이 통하지 않는 조각. 둘째 객체를 쓰지 않는다. "이거 해 줘"처럼 부탁인데 무엇인지 알 수 없으면 none이 아니라 chat이고, 무엇을 할지 묻는다.
 
 tool:
 - weather {"when": "오늘|내일|모레|요일|주말|이번 주", "place": "보스가 다른 곳을 말했을 때만 지명"}
@@ -435,8 +436,17 @@ class Answer:
         self.misread = False  # something was done, but its words had another number in them than the boss's
         self.settled = False  # only words are taken from this call
         self._raw = ""
+        self._started = time.monotonic()
+        self._word: asyncio.Task | None = None  # bridges a long wait, once
 
     async def run(self) -> None:
+        try:
+            await self._run_calls()
+        finally:
+            if self._word is not None:
+                self._word.cancel()
+
+    async def _run_calls(self) -> None:
         turn = self.turn
         self.messages = [{"role": "system", "content": SYSTEM},
                          {"role": "user", "content": situation(turn, await self.actions.on_hand(self.session, turn))}]
@@ -682,11 +692,9 @@ class Answer:
     async def _look_up(self, waiting: list[Turn]) -> None:
         """The facts asked for, side by side."""
         asked = [(step, fact) for step in waiting for fact in step.facts]
-        word = asyncio.create_task(self._wait_word(" ".join(step.wait for step in waiting)))
-        try:
-            found = await asyncio.gather(*(self.actions.find(self.session, step, fact) for step, fact in asked))
-        finally:
-            word.cancel()
+        if self._word is None:
+            self._word = asyncio.create_task(self._wait_word(" ".join(step.wait for step in waiting)))
+        found = await asyncio.gather(*(self.actions.find(self.session, step, fact) for step, fact in asked))
         text = as_facts({f"{n}. {fact['tool']}": data for n, ((_, fact), data) in enumerate(zip(asked, found), 1)})
         for step in waiting:
             step.found = True
@@ -698,9 +706,15 @@ class Answer:
         self._say_to_mind(WITH_FACTS.format(facts=text))
 
     async def _wait_word(self, word: str) -> None:
-        await asyncio.sleep(WAIT_S)
-        word = phrases.spoken(word)
-        if word and self.session.held:
+        """One short word when the first sentence is late. It says that she is looking, never what comes of it."""
+        await asyncio.sleep(self._started + WAIT_S - time.monotonic())
+        steps = self.turn.steps
+        if any(step.voice.said for step in steps) or not any(step.facts and not step.answered for step in steps):
+            return  # the answer has begun, or is not wanted any more
+        word = first_sentence(phrases.spoken(word))
+        if not word or claims_done(word) or re.search(r"\d", word):
+            word = WAIT_WORD
+        if self.session.held:
             await asyncio.shield(self.actions.spawn(self.actions.phone(self.session).ack(word[:40])))
 
     async def _finish(self) -> None:
