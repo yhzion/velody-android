@@ -191,30 +191,6 @@ def match_stop(text: str) -> bool:
 # ------------------------------------------------------------- Velody's words
 
 
-def _has_batchim(word: str) -> bool:
-    """True when the last spoken syllable ends in a consonant (받침).
-
-    Hangul uses the jamo; digits and Latin letters use their Korean reading."""
-    for ch in reversed(word.strip()):
-        if "가" <= ch <= "힣":
-            return (ord(ch) - 0xAC00) % 28 != 0
-        if ch.isdigit():
-            return ch in "013678"
-        if ch.isalpha():
-            return ch.lower() in "lmnr"
-        if ch in ")]}\"'」』":
-            continue
-        return False
-    return False
-
-
-def josa(word: str, with_batchim: str, without: str) -> str:
-    """Attach the particle that fits ``word`` (은/는, 이/가, 으로/로, 이에요/예요)."""
-    if with_batchim == "으로" and word and "가" <= word[-1] <= "힣" and (ord(word[-1]) - 0xAC00) % 28 == 8:
-        return word + without
-    return word + (with_batchim if _has_batchim(word) else without)
-
-
 def hour_ko(hour: int) -> str:
     return f"{'오전' if hour < 12 else '오후'} {hour % 12 or 12}시"
 

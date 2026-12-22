@@ -145,13 +145,6 @@ class PhantomTest(unittest.TestCase):
 
 
 class SpokenTest(unittest.TestCase):
-    def test_particles_follow_final_sound(self):
-        cases = [("서울 중구", "은", "는", "서울 중구는"), ("서울", "은", "는", "서울은"), ("GitHub", "으로", "로", "GitHub로"),
-                 ("Rex 세션", "을", "를", "Rex 세션을"), ("서울", "으로", "로", "서울로"), ("좋은 날", "이에요", "예요", "좋은 날이에요"),
-                 ("나비야", "이에요", "예요", "나비야예요"), ("Snow", "이에요", "예요", "Snow예요"), ("버전 3", "은", "는", "버전 3은")]
-        for word, a, b, expected in cases:
-            self.assertEqual(phrases.josa(word, a, b), expected)
-
     def test_identifiers_are_never_said(self):
         """All of these were said aloud on 2026-12-22, or stood in the facts Velody speaks from."""
         cases = {

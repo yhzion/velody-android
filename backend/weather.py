@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from urllib.parse import urlencode
 
-from phrases import hour_ko, josa
+from phrases import hour_ko
 
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
 AIR_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
@@ -32,11 +32,6 @@ LABELS_KO = {
     "snow": "눈",
     "thunderstorm": "천둥번개",
 }
-_SKY_NOW = {
-    "clear": "맑고", "partly_cloudy": "구름이 조금 있고", "cloudy": "흐리고", "fog": "안개가 끼었고", "drizzle": "이슬비가 내리고",
-    "rain": "비가 오고", "heavy_rain": "비가 세게 오고", "snow": "눈이 오고", "thunderstorm": "천둥번개가 치고",
-}
-_WET = {"drizzle": "비", "rain": "비", "heavy_rain": "비", "thunderstorm": "비", "snow": "눈"}
 
 _WMO_CONDITIONS = {
     0: "clear",
@@ -445,38 +440,3 @@ def look(lat: float, lon: float, place: str | None = None, fetch=None) -> dict:
     if "air" in data:
         facts["air"] = data["air"]
     return facts
-
-
-def temp_ko(celsius: float) -> str:
-    value = round(celsius)
-    return f"영하 {-value}도" if value < 0 else f"{value}도"
-
-
-def tell_now(facts: dict) -> str:
-    """The weather now in one or two spoken sentences."""
-    now = facts["now"]
-    said = f"지금 {josa(facts['place'], '은', '는')} {_SKY_NOW[now['condition']]} {temp_ko(now['temp'])}예요."
-    feels = f"체감은 {temp_ko(now['feels'])}" if abs(now["feels"] - now["temp"]) >= 2 else ""
-    wettest = max(facts["next_hours"], key=lambda hour: hour["rain_chance"], default=None)
-    rain = ""
-    if now["condition"] not in _WET and wettest and wettest["rain_chance"] >= 30:
-        rain = f"{wettest['time']}쯤 {'눈이나 비가' if wettest['temp'] <= 1 else '비가'} 올 확률이 {wettest['rain_chance']}퍼센트예요."
-    if feels and rain:
-        return f"{said} {feels}고, {rain}"
-    return " ".join(part for part in (said, feels and f"{feels}예요.", rain) if part)
-
-
-def tell_days(facts: dict, offsets: list[int]) -> str:
-    """The weather of one or two coming days in spoken sentences."""
-    out, rains = [], []
-    for offset in offsets:
-        day = facts["days"][offset]
-        name = day["day"] if len(offsets) == 1 and offset <= 3 else day["weekday"]
-        where = "" if out else facts["place"] + " "
-        sky = re.sub(r"(오|내리|치)고$", r"\1겠고", _SKY_NOW[day["condition"]])
-        out.append(f"{where}{josa(name, '은', '는')} {sky} {temp_ko(day['low'])}에서 {temp_ko(day['high'])} 사이예요.")
-        if day["rain_chance"] >= 30:
-            wet = _WET.get(day["condition"]) or ("눈이나 비" if day["low"] <= 0 else "비")
-            when = day["rain_peak"] if len(offsets) == 1 else f"{day['weekday']} {day['rain_peak']}"
-            rains.append(f"{when}쯤 {josa(wet, '이', '가')} 올 확률이 {day['rain_chance']}퍼센트예요.")
-    return " ".join([*out, *(rains or ["비 소식은 없어요."])])

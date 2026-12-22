@@ -96,11 +96,6 @@ class StageLink:
         self._lookups.pop(moment, None)
         return data
 
-    def looking(self, moment: str) -> bool:
-        """Whether facts for ``moment`` can still arrive."""
-        found = self._lookups.get(moment)
-        return found is not None and not found.done()
-
     # ------------------------------------------------------------ the line
 
     def _send(self, message: dict) -> None:

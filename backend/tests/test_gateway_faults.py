@@ -304,7 +304,7 @@ class SpeakingTest(FaultCase):
             await asyncio.sleep(0.5)
         self.assertEqual(phone.said(), ["기억해 둘게요.", "기억해 둘게요."])
 
-    async def test_what_the_boss_did_not_hear_is_not_called_unchanged(self):
+    async def test_what_the_boss_did_not_hear_is_said_again(self):
         self.clip_s = 1.0
         self.mind(template="weather", facts=[fact("weather")])
         self.actions.state["location"] = {"lat": 37.6, "lon": 127.0}

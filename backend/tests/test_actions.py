@@ -66,7 +66,7 @@ class FakeSession:
     async def send_json(self, payload):
         self.sent.append(json.loads(payload))
 
-    async def report(self, text, again=False, unchanged=False):
+    async def report(self, text, again=False):
         self.reports.append(text)
         self.transcript.append(("assistant", text))
         await asyncio.sleep(self.speaking_s)

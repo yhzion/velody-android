@@ -85,7 +85,6 @@ class StageLinkTest(unittest.IsolatedAsyncioTestCase):
     async def test_facts_come_back_to_whoever_asked_even_after_the_first_limit(self):
         moment = self.link.show("fold", "에펠탑 높이", look_up=True)
         self.assertIsNone(await self.link.looked_up(moment, 0.05))
-        self.assertTrue(self.link.looking(moment), "they can still arrive")
         await self.stage.say(type="facts", id=moment, data={"height": 330}, empty=False)
         self.assertEqual(await self.link.looked_up(moment, 1.0), {"height": 330})
         nothing = self.link.show("fold", "없는 것", look_up=True)
@@ -104,7 +103,7 @@ class StageLinkTest(unittest.IsolatedAsyncioTestCase):
         waiting = asyncio.create_task(self.link.looked_up(moment, 30))
         await self.stage.down()
         self.assertIsNone(await asyncio.wait_for(waiting, 2), "the stage forgot its work: look elsewhere at once")
-        self.assertFalse(self.link.looking(moment))
+        self.assertIsNone(await asyncio.wait_for(self.link.looked_up(moment, 30), 1), "nothing can arrive any more")
         fresh = self.link.show("fold", "다시", look_up=True)
         await self.stage.up()
         await until(lambda: any(message.get("id") == fresh for message in self.stage.heard))
@@ -148,7 +147,7 @@ class StageLinkTest(unittest.IsolatedAsyncioTestCase):
             opened.set()
             await until(lambda: link.connected)
             await asyncio.sleep(0.05)
-            self.assertFalse(link.looking(stale))
+            self.assertIsNone(await asyncio.wait_for(link.looked_up(stale, 30), 1), "it was never asked")
         await link.close()
 
 

@@ -67,7 +67,6 @@ WITHHELD_FRAMES = 15  # two seconds of Haru's voice wait for recognition, no mor
 INVITATION_S = 6.0  # Haru may start to speak this long after the boss's words
 REPEAT_S = 120.0  # within this time Velody does not say the same sentence again
 STEER_S = 90.0  # how long a background fact ("the song is starting") is news for the conversation
-UNCHANGED = ("아까와 같아요.", "여전히 그대로예요.")
 GOODBYES = ("네, 보스. 이따 또 불러 주세요.", "네, 쉬고 있을게요. 언제든 부르세요.")
 GREETINGS = ("네, 보스.", "네, 듣고 있어요.")
 
@@ -842,7 +841,7 @@ class PhoneSession:
         while not self.frames.empty():
             self.frames.get_nowait()
 
-    async def report(self, speech: str, again: bool = False, unchanged: bool = False) -> bool:
+    async def report(self, speech: str, again: bool = False) -> bool:
         """Make Velody say ``speech`` exactly, then keep the conversation going. False when the phone
         went away before all of it was said.
 
@@ -850,13 +849,13 @@ class PhoneSession:
         numbers and names are never paraphrased; a fresh Haru session that
         knows what was just said picks up the follow-up conversation. Sentences she
         has just said are left out, unless the boss asked for them ``again``. When all of it was just
-        said, it is said again, or, for the state of something (``unchanged``), that it is still so.
+        said, it is said again.
         """
         if self.closed:
             return False
         speech = phrases.spoken(speech)
         if not again and self.deps.clock() - self.said_at < REPEAT_S:
-            speech = phrases.not_yet_said(speech, self.said) or (phrases.another(UNCHANGED, self.said) if unchanged else speech)
+            speech = phrases.not_yet_said(speech, self.said) or speech
         if self.mode == "idle":
             self.mode = "tap"
             self.turn = TurnClock(started=self.deps.clock())
