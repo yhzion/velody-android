@@ -136,20 +136,31 @@ class DuplexAudio(private val context: Context) {
     private val micWaveform = AudioMath.WaveformHistory()
     private val voiceWaveform = AudioMath.WaveformHistory()
 
-    /** Another app has the microphone now: this stream let go of it and opens it again when that app is done. */
+    /** Another app has the microphone now: this stream let go of it and opens it again after that app is done. */
     @Volatile
     private var yielded = false
     private val recordingThread = HandlerThread("velody-mic-watch").apply { start() }
     private val recordingHandler = Handler(recordingThread.looper)
+    private var lastRecordingsLogged = ""
     private val recordingCallback = object : AudioManager.AudioRecordingCallback() {
         override fun onRecordingConfigChanged(configurations: List<AudioRecordingConfiguration>) {
             onRecordings(configurations)
         }
     }
+    private val reopenLater = Runnable { reopenAfterOtherApps() }
+    private var reopenScheduled = false
+
+    /** The remote conversation is on (a reply or report is being spoken): its voice plays even while the microphone stays closed. */
+    @Volatile
+    private var playbackActive = false
+    @Volatile
+    private var playbackOnlyTrack: AudioTrack? = null
+    @Volatile
+    private var playbackOnlyThread: Thread? = null
 
     init {
-        // Android silences a recording that another app takes the microphone from; watching the recordings lets this
-        // stream release the microphone, so a dictation app can use it while a conversation is on.
+        // Another app starting to record takes the microphone from this stream: watching the recordings lets the stream
+        // release the microphone while that app records, so a dictation keyboard can use it during a conversation.
         try {
             audioManager.registerAudioRecordingCallback(recordingCallback, recordingHandler)
         } catch (e: Exception) {
@@ -194,34 +205,52 @@ class DuplexAudio(private val context: Context) {
     /**
      * OFF releases the microphone and keeps it closed. FULL (a conversation the person started by
      * tapping or long-pressing the orb) opens it with echo cancellation and Velody's voice track.
-     * The microphone is never held while Velody is idle.
+     * The microphone is never held while Velody is idle or while another app records.
      */
     @Synchronized
     fun setCaptureMode(mode: CaptureMode) {
         if (mode == captureMode) return
         val previous = captureMode
         captureMode = mode
-        val duplex = mode == CaptureMode.FULL
-        when {
-            mode == CaptureMode.OFF -> {
+        when (mode) {
+            CaptureMode.OFF -> {
                 yielded = false
+                recordingHandler.removeCallbacks(reopenLater)
+                reopenScheduled = false
                 stopSessionLocked()
             }
-            !sessionActive -> startSessionLocked(duplex)
-            sessionDuplex != duplex -> {
-                stopSessionLocked()
-                startSessionLocked(duplex)
+
+            CaptureMode.FULL -> if (!sessionActive) {
+                val others = otherApps(activeRecordings(), audioRecord?.audioSessionId)
+                if (others.isNotEmpty()) {
+                    // Another app already records: the conversation's microphone waits until that app is done.
+                    yielded = true
+                    Log.d(TAG, "microphone held back: another app records (${others.size})")
+                } else if (!yielded) startSessionLocked()
             }
         }
-        Log.d(TAG, "capture mode $previous -> $mode (active=$sessionActive, duplex=$sessionDuplex)")
+        syncPlaybackOnlyLocked()
+        Log.d(TAG, "capture mode $previous -> $mode (active=$sessionActive, yielded=$yielded)")
+    }
+
+    /**
+     * Whether the remote conversation is on. While it is, the remote's voice is played: through the duplex session
+     * when the microphone is open, and through an output-only track while the microphone is closed or held by another app.
+     */
+    @Synchronized
+    fun setPlaybackActive(active: Boolean) {
+        if (playbackActive == active) return
+        playbackActive = active
+        if (!active && !sessionActive) jitter.clear()
+        syncPlaybackOnlyLocked()
     }
 
     fun micWave(): FloatArray = micWaveform.snapshot()
     fun voiceWave(): FloatArray = voiceWaveform.snapshot()
 
     fun enqueuePlayback(pcm16le: ByteArray) {
-        // Voice for a conversation is played; an idle phone keeps its speaker for other apps.
-        if (captureMode != CaptureMode.FULL) return
+        // Voice is played while the remote conversation is on; an idle phone keeps its speaker for other apps.
+        if (!playbackActive) return
         if (pcm16le.size < 2) return
         jitter.offer(AudioMath.bytesToShorts(pcm16le))
     }
@@ -233,7 +262,12 @@ class DuplexAudio(private val context: Context) {
     @Synchronized
     fun release() {
         captureMode = CaptureMode.OFF
+        playbackActive = false
+        yielded = false
+        recordingHandler.removeCallbacks(reopenLater)
+        reopenScheduled = false
         stopSessionLocked()
+        stopPlaybackOnlyLocked()
     }
 
     private fun hasMicPermission(): Boolean =
@@ -241,21 +275,20 @@ class DuplexAudio(private val context: Context) {
                 PackageManager.PERMISSION_GRANTED
 
     @SuppressLint("MissingPermission")
-    private fun startSessionLocked(duplex: Boolean) {
+    private fun startSessionLocked() {
         if (sessionActive) return
         if (!hasMicPermission()) {
             Log.w(TAG, "RECORD_AUDIO not granted; audio session not started")
             return
         }
         try {
-            sessionDuplex = duplex
-            if (duplex) {
-                savedAudioMode = audioManager.mode
-                @Suppress("DEPRECATION")
-                savedSpeakerphone = audioManager.isSpeakerphoneOn
-                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-                routeAudio()
-            }
+            stopPlaybackOnlyLocked()
+            sessionDuplex = true
+            savedAudioMode = audioManager.mode
+            @Suppress("DEPRECATION")
+            savedSpeakerphone = audioManager.isSpeakerphoneOn
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            routeAudio()
 
             val minRec = AudioRecord.getMinBufferSize(
                 AudioMath.SAMPLE_RATE,
@@ -264,7 +297,7 @@ class DuplexAudio(private val context: Context) {
             )
             val recBufferBytes = maxOf(minRec, AudioMath.SAMPLE_RATE * 2 * 2 / 5)
             val record = AudioRecord(
-                if (duplex) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                 AudioMath.SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
@@ -272,13 +305,15 @@ class DuplexAudio(private val context: Context) {
             )
             if (record.state != AudioRecord.STATE_INITIALIZED) {
                 record.release()
-                if (duplex) restoreAudio()
+                restoreAudio()
+                sessionDuplex = false
                 captureMode = CaptureMode.OFF
                 Log.e(TAG, "AudioRecord not initialized")
+                syncPlaybackOnlyLocked()
                 return
             }
             audioRecord = record
-            if (duplex) attachEffects(record.audioSessionId)
+            attachEffects(record.audioSessionId)
             micSmoother.reset()
             voiceSmoother.reset()
             micWaveform.reset()
@@ -286,7 +321,6 @@ class DuplexAudio(private val context: Context) {
             sessionActive = true
             captureThread =
                 Thread({ audioThread("velody-capture") { captureLoop() } }, "velody-capture").apply { start() }
-            if (!duplex) return
 
             val minTrack = AudioTrack.getMinBufferSize(
                 AudioMath.SAMPLE_RATE,
@@ -461,35 +495,161 @@ class DuplexAudio(private val context: Context) {
         micWaveform.reset()
         voiceWaveform.reset()
         emitLevels()
+        syncPlaybackOnlyLocked()
+    }
+
+    /** Android's hotword detectors (always-listening assistants) are not an app a person is talking to. */
+    private fun otherApps(configurations: List<AudioRecordingConfiguration>, mine: Int?): List<AudioRecordingConfiguration> =
+        configurations.filter { it.clientAudioSessionId != mine && it.clientAudioSource != HotwordSource }
+
+    private fun activeRecordings(): List<AudioRecordingConfiguration> = try {
+        audioManager.activeRecordingConfigurations
+    } catch (_: Exception) {
+        emptyList()
     }
 
     /**
-     * Watches who records. Another app holding the microphone (a dictation keyboard, say) silences this stream:
-     * the stream then releases the microphone until no app records, and opens it again for the conversation that
-     * is still on. A silence with no other recording app beside it (a privacy switch, a call) leaves the stream
-     * where it is, so the stream is not stopped and started again on every change.
+     * Watches who records. When another app starts recording, the stream releases the microphone and waits until no
+     * other app records for a moment, then opens it again for the conversation that is still on. Hotword detectors
+     * are ignored: they are on all the time. Each change of the list is logged for on-device checks.
      */
     @Synchronized
     private fun onRecordings(configurations: List<AudioRecordingConfiguration>) {
-        if (captureMode == CaptureMode.OFF) {
-            yielded = false
-            return
-        }
+        if (captureMode != CaptureMode.FULL) return
         val mine = audioRecord?.audioSessionId
-        val ours = if (mine == null) null else configurations.firstOrNull { it.clientAudioSessionId == mine }
-        val other = configurations.any { it.clientAudioSessionId != mine }
-        if (ours?.isClientSilenced == true && other) {
+        val signature = configurations.joinToString { "src=${it.clientAudioSource} session=${it.clientAudioSessionId} " +
+            "silenced=${it.isClientSilenced}${if (it.clientAudioSessionId == mine) " ours" else ""}" }
+        if (signature != lastRecordingsLogged) {
+            lastRecordingsLogged = signature
+            Log.d(TAG, "recordings: $signature")
+        }
+        val others = otherApps(configurations, mine)
+        if (others.isNotEmpty()) {
+            recordingHandler.removeCallbacks(reopenLater)
+            reopenScheduled = false
             if (!yielded) {
                 yielded = true
-                Log.d(TAG, "microphone yielded to another app")
-                stopSessionLocked()
+                Log.d(TAG, "microphone yielded to another app (${others.size})")
+                if (sessionActive) stopSessionLocked() else syncPlaybackOnlyLocked()
             }
             return
         }
-        if (yielded && configurations.isEmpty()) {
-            yielded = false
-            Log.d(TAG, "microphone open again after another app")
-            if (!sessionActive) startSessionLocked(captureMode == CaptureMode.FULL)
+        if (yielded && !reopenScheduled) {
+            // The other app stopped recording: wait a moment so a dictation app that starts again can take the phone.
+            reopenScheduled = true
+            recordingHandler.postDelayed(reopenLater, ReopenDelay)
+        }
+    }
+
+    @Synchronized
+    private fun reopenAfterOtherApps() {
+        reopenScheduled = false
+        if (captureMode != CaptureMode.FULL || !yielded) return
+        if (otherApps(activeRecordings(), audioRecord?.audioSessionId).isNotEmpty()) return
+        yielded = false
+        Log.d(TAG, "microphone open again after another app")
+        if (!sessionActive) startSessionLocked()
+        syncPlaybackOnlyLocked()
+    }
+
+    /** An output-only track plays the remote's voice while no duplex session is open. */
+    private fun syncPlaybackOnlyLocked() {
+        if (sessionActive) {
+            stopPlaybackOnlyLocked()
+        } else if (playbackActive) {
+            startPlaybackOnlyLocked()
+        } else {
+            stopPlaybackOnlyLocked()
+        }
+    }
+
+    private fun startPlaybackOnlyLocked() {
+        if (playbackOnlyTrack != null) return
+        try {
+            val minTrack = AudioTrack.getMinBufferSize(
+                AudioMath.SAMPLE_RATE,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(AudioMath.SAMPLE_RATE)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build(),
+                )
+                .setBufferSizeInBytes(maxOf(minTrack, AudioMath.SAMPLE_RATE * 2 * 2 / 5))
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+            if (debugMute) track.setVolume(0f)
+            track.play()
+            playbackOnlyTrack = track
+            playbackOnlyThread =
+                Thread({ audioThread("velody-playback-only") { playbackOnlyLoop() } }, "velody-playback-only").apply { start() }
+        } catch (e: Exception) {
+            Log.e(TAG, "playback session start failed", e)
+            stopPlaybackOnlyLocked()
+        }
+    }
+
+    private fun stopPlaybackOnlyLocked() {
+        val track = playbackOnlyTrack
+        val thread = playbackOnlyThread
+        playbackOnlyTrack = null
+        playbackOnlyThread = null
+        if (track == null && thread == null) return
+        try {
+            track?.pause()
+            track?.flush()
+        } catch (_: Exception) {
+        }
+        jitter.wake()
+        if (thread != null && thread !== Thread.currentThread()) joinThread(thread)
+        try {
+            track?.stop()
+            track?.release()
+        } catch (_: Exception) {
+        }
+        voiceLevel = 0f
+        voiceSmoother.reset()
+        voiceWaveform.reset()
+        emitLevels()
+    }
+
+    private fun playbackOnlyLoop() {
+        val out = ShortArray(AudioMath.SAMPLE_RATE * 2 / 50) // 40 ms writes
+        val thread = Thread.currentThread()
+        try {
+            while (playbackOnlyThread === thread && playbackOnlyTrack != null) {
+                val n = jitter.poll(out, waitMs = 10L)
+                if (n <= 0) {
+                    if (voiceLevel > 0f) {
+                        val decayed = voiceSmoother.next(0f)
+                        voiceLevel = if (decayed < 0.01f) 0f else decayed
+                        if (voiceLevel == 0f) voiceSmoother.reset()
+                        emitLevels()
+                    }
+                    continue
+                }
+                val level = voiceSmoother.next(AudioMath.dbLevel(AudioMath.rms(out, 0, n)))
+                voiceLevel = level
+                voiceWaveform.push(level)
+                emitLevels()
+                debugPlaybackTap?.invoke(out, n)
+                try {
+                    playbackOnlyTrack?.write(out, 0, n)
+                } catch (_: Exception) {
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "playback loop failed", e)
         }
     }
 
@@ -604,6 +764,12 @@ class DuplexAudio(private val context: Context) {
 
     companion object {
         private const val TAG = "DuplexAudio"
+
+        /** Androids's AUDIO_SOURCE_HOTWORD (1999): an assistant's always-on wake detector. */
+        private const val HotwordSource = 1999
+
+        /** How long the microphone stays closed after another app's recording ends, so that app can start again. */
+        private const val ReopenDelay = 3_000L
 
         /**
          * Loopback test hooks (debug builds only, see `LoopbackActivity`); all null/false in normal use.

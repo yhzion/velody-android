@@ -31,9 +31,14 @@ class VelodyService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        // A conversation gets the microphone type; while idle the service keeps the connection alive without it.
+        val mic = intent?.getBooleanExtra(EXTRA_MIC, false) ?: false
         try {
-            val notification = buildNotification()
-            if (Build.VERSION.SDK_INT >= 29) {
+            val notification = buildNotification(mic)
+            if (Build.VERSION.SDK_INT >= 34) {
+                val type = if (mic) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                startForeground(NOTIF_ID, notification, type)
+            } else if (Build.VERSION.SDK_INT >= 29 && mic) {
                 startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
             } else {
                 startForeground(NOTIF_ID, notification)
@@ -79,12 +84,14 @@ class VelodyService : Service() {
 
     private fun createChannel() {
         val nm = getSystemService(NotificationManager::class.java)
-        val channel = NotificationChannel(CHANNEL_ID, "벨로디 듣기", NotificationManager.IMPORTANCE_LOW)
-        channel.description = "벨로디가 듣고 있는 동안 표시됩니다."
+        // The 1.0.6 channel said Velody was listening; it only listens during a conversation now.
+        nm.deleteNotificationChannel(LEGACY_CHANNEL_ID)
+        val channel = NotificationChannel(CHANNEL_ID, "벨로디 상태", NotificationManager.IMPORTANCE_LOW)
+        channel.description = "벨로디가 연결되어 있는 동안 표시됩니다."
         nm.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(mic: Boolean): Notification {
         val openIntent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val openPending = PendingIntent.getActivity(
             this,
@@ -106,8 +113,8 @@ class VelodyService : Service() {
         ).build()
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_velody_notify)
-            .setContentTitle("벨로디가 듣고 있어요")
-            .setContentText("탭하거나 길게 눌러 대화를 시작하세요")
+            .setContentTitle(if (mic) "벨로디가 듣고 있어요" else "벨로디가 연결되어 있어요")
+            .setContentText(if (mic) "오브를 누르면 대화를 멈춥니다" else "대화는 벨로디를 열고 오브를 눌러 시작합니다")
             .setContentIntent(openPending)
             .setOngoing(true)
             .addAction(stopAction)
@@ -117,8 +124,10 @@ class VelodyService : Service() {
     companion object {
         const val ACTION_START = "io.github.yhzion.velody.START"
         const val ACTION_STOP = "io.github.yhzion.velody.STOP"
+        const val EXTRA_MIC = "mic"
         private const val TAG = "VelodyService"
-        private const val CHANNEL_ID = "velody_listening"
+        private const val CHANNEL_ID = "velody_status"
+        private const val LEGACY_CHANNEL_ID = "velody_listening"
         private const val NOTIF_ID = 1001
     }
 }

@@ -61,6 +61,12 @@ class VoiceController(context: Context) : VoiceControllerApi {
 
     @Volatile
     private var serviceRunning = false
+    @Volatile
+    private var serviceMic = false
+
+    /** The person stopped Velody from its notification: the service stays off until they use the orb again. */
+    @Volatile
+    private var stoppedByUser = false
 
     init {
         _ui.value = UiState(
@@ -76,7 +82,7 @@ class VoiceController(context: Context) : VoiceControllerApi {
             onOpen = { handleConnected() },
             onConnection = { connection ->
                 _ui.update { it.copy(connection = connection) }
-                if (connection != Connection.ONLINE) machine.onEvent(InteractionMachine.Event.Disconnected)
+                if (connection != Connection.ONLINE) applyMachine(machine.onEvent(InteractionMachine.Event.Disconnected))
             },
             onFailure = { message ->
                 if (message != null && message.isNotBlank()) {
@@ -129,10 +135,12 @@ class VoiceController(context: Context) : VoiceControllerApi {
     }
 
     override fun onOrbTap() {
+        stoppedByUser = false
         applyMachine(machine.onEvent(InteractionMachine.Event.OrbTap))
     }
 
     override fun onOrbLongPress() {
+        stoppedByUser = false
         applyMachine(machine.onEvent(InteractionMachine.Event.OrbLongPress))
     }
 
@@ -186,16 +194,19 @@ class VoiceController(context: Context) : VoiceControllerApi {
 
     /** Called by the foreground service stop action: stop listening and return to idle. */
     fun stopFromService() {
+        stoppedByUser = true
         if (machine.mode != Mode.IDLE) {
             socket.sendText(WireCodec.setMode(Mode.IDLE, "service_stop"))
             applyMachine(machine.onEvent(InteractionMachine.Event.ServerMode(Mode.IDLE, "service_stop")))
         }
-        syncService(false)
         audio.setCaptureMode(CaptureMode.OFF)
+        audio.setPlaybackActive(false)
+        syncService(shouldRun = false, mic = false)
     }
 
     private fun applyMachine(transition: InteractionMachine.Transition) {
         _ui.update { it.copy(mode = transition.mode) }
+        audio.setPlaybackActive(machine.connected && transition.mode != Mode.IDLE)
         if (transition.sendSetMode) {
             socket.sendText(WireCodec.setMode(transition.mode, transition.reason))
         }
@@ -208,35 +219,49 @@ class VoiceController(context: Context) : VoiceControllerApi {
         _ui.update { if (it.needsPermission == needed) it else it.copy(needsPermission = needed) }
         if (!granted) {
             audio.setCaptureMode(CaptureMode.OFF)
-            syncService(false)
+            syncService(shouldRun = !stoppedByUser, mic = false)
             return
         }
         audio.setCaptureMode(policy)
-        syncService(policy != CaptureMode.OFF)
+        val mic = policy == CaptureMode.FULL
+        syncService(shouldRun = mic || !stoppedByUser, mic = mic)
     }
 
     @Synchronized
-    private fun syncService(shouldRun: Boolean) {
-        if (shouldRun == serviceRunning) return
-        serviceRunning = shouldRun
-        try {
-            if (shouldRun) {
-                val intent = Intent(appContext, io.github.yhzion.velody.VelodyService::class.java)
-                    .setAction(io.github.yhzion.velody.VelodyService.ACTION_START)
-                ContextCompat.startForegroundService(appContext, intent)
-            } else {
+    private fun syncService(shouldRun: Boolean, mic: Boolean) {
+        if (!shouldRun) {
+            if (!serviceRunning) return
+            serviceRunning = false
+            serviceMic = false
+            try {
                 appContext.stopService(Intent(appContext, io.github.yhzion.velody.VelodyService::class.java))
+            } catch (e: Exception) {
+                Log.w(TAG, "foreground service stop failed", e)
             }
+            return
+        }
+        val targetMic = mic
+        if (serviceRunning && serviceMic == targetMic) return
+        val wasRunning = serviceRunning
+        val previousMic = serviceMic
+        serviceRunning = true
+        serviceMic = targetMic
+        try {
+            val intent = Intent(appContext, io.github.yhzion.velody.VelodyService::class.java)
+                .setAction(io.github.yhzion.velody.VelodyService.ACTION_START)
+                .putExtra(io.github.yhzion.velody.VelodyService.EXTRA_MIC, targetMic)
+            if (wasRunning) appContext.startService(intent)
+            else ContextCompat.startForegroundService(appContext, intent)
         } catch (e: Exception) {
             Log.w(TAG, "foreground service update failed", e)
-            if (shouldRun) serviceRunning = false
+            serviceRunning = wasRunning
+            serviceMic = if (wasRunning) previousMic else false
         }
     }
 
     private fun handleConnected() {
         _ui.update { it.copy(connection = Connection.ONLINE, error = null) }
-        val transition = machine.onEvent(InteractionMachine.Event.Connected)
-        applyCapture(transition.capture)
+        applyMachine(machine.onEvent(InteractionMachine.Event.Connected))
 
         val loc = lastKnownLocation ?: lastKnownLocationNow()
         val payload = loc?.let { LocationPayload(it.latitude, it.longitude, it.accuracy.toDouble()) }

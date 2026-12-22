@@ -35,7 +35,8 @@ class InteractionMachine {
     var listening: Boolean = false
         private set
 
-    fun capturePolicy(): CaptureMode = if (listening) CaptureMode.FULL else CaptureMode.OFF
+    /** The microphone is open only for a conversation the person opened while the server is connected. */
+    fun capturePolicy(): CaptureMode = if (listening && connected) CaptureMode.FULL else CaptureMode.OFF
 
     fun onEvent(event: Event): Transition {
         var sendSetMode = false

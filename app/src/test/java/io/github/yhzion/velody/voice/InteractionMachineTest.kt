@@ -9,9 +9,15 @@ class InteractionMachineTest {
     private val tap = InteractionMachine.Event.OrbTap
     private val long = InteractionMachine.Event.OrbLongPress
 
+    private fun connected(): InteractionMachine {
+        val m = InteractionMachine()
+        m.onEvent(InteractionMachine.Event.Connected)
+        return m
+    }
+
     @Test
     fun idleTapRequestsTapAndStreamsFull() {
-        val m = InteractionMachine()
+        val m = connected()
         assertEquals(Mode.IDLE, m.mode)
         // Idle Velody keeps the microphone closed: another app can use it.
         assertEquals(CaptureMode.OFF, m.capturePolicy())
@@ -24,7 +30,7 @@ class InteractionMachineTest {
 
     @Test
     fun idleLongPressRequestsContinuous() {
-        val m = InteractionMachine()
+        val m = connected()
         val t = m.onEvent(long)
         assertEquals(Mode.CONTINUOUS, t.mode)
         assertTrue(t.sendSetMode)
@@ -33,7 +39,7 @@ class InteractionMachineTest {
 
     @Test
     fun tapLongPressEscalatesToContinuous() {
-        val m = InteractionMachine()
+        val m = connected()
         m.onEvent(tap)
         val t = m.onEvent(long)
         assertEquals(Mode.CONTINUOUS, t.mode)
@@ -43,7 +49,7 @@ class InteractionMachineTest {
 
     @Test
     fun continuousLongPressStaysContinuousWithoutSetMode() {
-        val m = InteractionMachine()
+        val m = connected()
         m.onEvent(long)
         val t = m.onEvent(long)
         assertEquals(Mode.CONTINUOUS, t.mode)
@@ -53,7 +59,7 @@ class InteractionMachineTest {
 
     @Test
     fun continuousTapRequestsTap() {
-        val m = InteractionMachine()
+        val m = connected()
         m.onEvent(long)
         val t = m.onEvent(tap)
         assertEquals(Mode.TAP, t.mode)
@@ -64,7 +70,7 @@ class InteractionMachineTest {
 
     @Test
     fun tapTapCancelsToIdle() {
-        val m = InteractionMachine()
+        val m = connected()
         m.onEvent(tap)
         val t = m.onEvent(tap)
         assertEquals(Mode.IDLE, t.mode)
@@ -75,7 +81,7 @@ class InteractionMachineTest {
 
     @Test
     fun serverModeIsAuthoritative() {
-        val m = InteractionMachine()
+        val m = connected()
         m.onEvent(tap)
         val toContinuous = m.onEvent(InteractionMachine.Event.ServerMode(Mode.CONTINUOUS, "wake_phrase"))
         assertEquals(Mode.CONTINUOUS, toContinuous.mode)
@@ -92,7 +98,7 @@ class InteractionMachineTest {
 
     @Test
     fun serverModeIdleClosesTheMicrophone() {
-        val m = InteractionMachine()
+        val m = connected()
         m.onEvent(tap)
         val t = m.onEvent(InteractionMachine.Event.ServerMode(Mode.IDLE, "tap_idle"))
         assertEquals(Mode.IDLE, t.mode)
@@ -102,7 +108,7 @@ class InteractionMachineTest {
 
     @Test
     fun aLongPressFromIdleOpensTheMicrophone() {
-        val m = InteractionMachine()
+        val m = connected()
         assertEquals(CaptureMode.OFF, m.capturePolicy())
         val long = m.onEvent(long)
         assertEquals(Mode.CONTINUOUS, long.mode)
@@ -112,7 +118,7 @@ class InteractionMachineTest {
 
     @Test
     fun serverModeFromIdleKeepsTheMicrophoneClosedUntilThePersonTapsTheOrb() {
-        val m = InteractionMachine()
+        val m = connected()
         // A report or a workstation message moves the server to tap while the person did nothing on the phone.
         val report = m.onEvent(InteractionMachine.Event.ServerMode(Mode.TAP, "report"))
         assertEquals(Mode.TAP, report.mode)
@@ -138,7 +144,7 @@ class InteractionMachineTest {
 
     @Test
     fun aLongPressAfterAServerTapOpensTheMicrophone() {
-        val m = InteractionMachine()
+        val m = connected()
         m.onEvent(InteractionMachine.Event.ServerMode(Mode.TAP, "report"))
         val t = m.onEvent(long)
         assertEquals(Mode.CONTINUOUS, t.mode)
@@ -148,19 +154,34 @@ class InteractionMachineTest {
     }
 
     @Test
-    fun connectedAndDisconnectedKeepMode() {
-        val m = InteractionMachine()
+    fun disconnectingClosesTheMicrophoneUntilTheServerIsBack() {
+        val m = connected()
         m.onEvent(tap)
-        val connected = m.onEvent(InteractionMachine.Event.Connected)
-        assertTrue(m.connected)
-        assertEquals(Mode.TAP, connected.mode)
-        assertFalse(connected.sendSetMode)
-        assertEquals(CaptureMode.FULL, connected.capture)
+        assertEquals(CaptureMode.FULL, m.capturePolicy())
 
+        // The server drops the link: nothing would carry the sound, so the microphone closes at once.
         val disconnected = m.onEvent(InteractionMachine.Event.Disconnected)
         assertFalse(m.connected)
         assertEquals(Mode.TAP, disconnected.mode)
         assertFalse(disconnected.sendSetMode)
-        assertEquals(CaptureMode.FULL, disconnected.capture)
+        assertEquals(CaptureMode.OFF, disconnected.capture)
+
+        // The person's conversation is still on when the server is back.
+        val back = m.onEvent(InteractionMachine.Event.Connected)
+        assertTrue(m.connected)
+        assertEquals(Mode.TAP, back.mode)
+        assertFalse(back.sendSetMode)
+        assertEquals(CaptureMode.FULL, back.capture)
+    }
+
+    @Test
+    fun aTapBeforeTheConnectionOpensTheMicrophoneOnceConnected() {
+        val m = InteractionMachine()
+        val t = m.onEvent(tap)
+        assertEquals(Mode.TAP, t.mode)
+        assertTrue(t.sendSetMode)
+        assertEquals(CaptureMode.OFF, t.capture)
+        val back = m.onEvent(InteractionMachine.Event.Connected)
+        assertEquals(CaptureMode.FULL, back.capture)
     }
 }
