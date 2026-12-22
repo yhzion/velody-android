@@ -56,7 +56,7 @@ words only ask and show; what approves, changes or orders something counts only 
 ## Phone <-> gateway (additions to `backend/protocol.py`; `card`, `card_patch`, `scene`, `card_action` are removed)
 
 - phone -> gateway: `{"type":"say","text"}` is handled as if the boss had said it; `{"type":"video","playing":bool}` is
-  treated like music playing (Haru stays closed meanwhile); `{"type":"models"}`; `{"type":"set_model","slot":"mind"|"screen","id":str}`
+  treated like music playing (the Haru session stays open and muted meanwhile); `{"type":"models"}`; `{"type":"set_model","slot":"mind"|"screen","id":str}`
 - gateway -> phone: `{"type":"models","items":[{"id","name","provider"}],"current":{"mind":id,"screen":id},"error":str|null}` as the answer to both; `error` is the Korean reason why a choice was refused
 - `user_text` carries `"seq"`: a correction of the same words keeps its number
 

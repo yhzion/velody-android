@@ -16,7 +16,7 @@ Phone -> gateway
   say      {"type":"say","text":str}                      the boss touched words that speak for him; handled as if he said them
   music    {"type":"music","action":"pause"|"resume"|"next"|"stop"}
   playback {"type":"playback","track_id":str,"position_ms":int,"playing":bool}
-  video    {"type":"video","playing":bool}                a video with sound started or stopped; the conversation stays closed meanwhile
+  video    {"type":"video","playing":bool}                a video with sound started or stopped; the conversation stays open and muted meanwhile
   models   {"type":"models"}
   set_model {"type":"set_model","slot":"mind"|"screen","id":str}
   ping     {"type":"ping","t":int}
