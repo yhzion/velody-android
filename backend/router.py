@@ -99,7 +99,7 @@ def own_order(intent: Intent) -> str:
     if intent.part and not added and phrases.normalize(intent.ask) in phrases.normalize(intent.words):
         return intent.ask  # one of several requests, letter for letter: the others are not this agent's
     whole = all(_sounds_like(word, read) for word in said)
-    return intent.ask if whole and not added else intent.words
+    return intent.ask if whole and not added and not phrases.misquotes(intent.ask, intent.words) else intent.words
 
 
 _ORDER_YES = (

@@ -109,6 +109,7 @@ Reasoning strength: 1."""
 WITH_FACTS = "청한 자료다:\n{facts}\n\n이 자료로 아직 답하지 않은 부탁의 둘째 객체를 쓴다. 둘 이상이면 저마다 {{\"template\": ...}} 뒤에 쓴다. 같은 facts를 다시 청하지 않는다."
 REST = "보스의 부탁은 {requests}가지인데 {done}가지만 답했다. 남은 부탁을 같은 방식으로 이어서 쓴다."
 REFUSED = "하지 않은 일이 있다.\n{why}\n그것에 대해 보스에게 할 말을 둘째 객체 하나로, say만 쓴다. 이미 한 말은 되풀이하지 않는다."
+MISREAD = "부탁한 일은 했다. 그런데 say에 적은 숫자가 보스의 말과 다르다. 그 일을 했다고 숫자 없이 다시 말한다. 둘째 객체 하나로, say만 쓴다."
 CALLS = 5  # of the mind for one utterance
 EVENT = "보스의 말이 아니라 맡겼던 일의 소식이다.\n맡긴 일: {ask}\n소식:\n{facts}\n\n보스에게 먼저 알리는 말을 둘째 객체로, say만 쓴다. {note}"
 
@@ -431,6 +432,7 @@ class Answer:
         self.refusals: list[str] = []
         self.questions: list[tuple[Turn, Question]] = []
         self.messages: list[dict] = []
+        self.misread = False  # something was done, but its words had another number in them than the boss's
         self.settled = False  # only words are taken from this call
         self._raw = ""
 
@@ -452,10 +454,10 @@ class Answer:
             elif len(turn.steps) < turn.requests and not rested and not self._ends():
                 rested = True
                 self._say_to_mind(REST.format(requests=turn.requests, done=len(turn.steps)))
-            elif self.refusals and not self.settled:
+            elif (self.refusals or self.misread) and not self.settled:
                 log.info("%r: refused: %s", turn.heard[:60], self.refusals)
                 self.settled = True
-                self._say_to_mind(REFUSED.format(why="\n".join(f"- {why}" for why in self.refusals)))
+                self._say_to_mind(REFUSED.format(why="\n".join(f"- {why}" for why in self.refusals)) if self.refusals else MISREAD)
             else:
                 break
             await self._read()
@@ -497,8 +499,12 @@ class Answer:
 
     async def _settle(self, key: str, value: Any) -> bool:
         """What is said about the things that were not done; no action is taken from it."""
-        if key == "" and self.step is not None:
-            await self._words(self.step)
+        if key == "" and (step := self.step) is not None:
+            if not self.refusals:
+                step.action = {}  # it was done
+                if phrases.misquotes(step.say, self.turn.heard):
+                    step.say = self.turn.heard
+            await self._words(step)
             return False
         if key == "say" and isinstance(value, str):
             step = self.step or self._open("chat")
@@ -608,6 +614,8 @@ class Answer:
                                       "지금 된 것은 없고, 맡기지도 않았다. 슬라임에게 없는 기능이면 없어서 못 한다고 말한다")
         if isinstance(ready, Question):
             ready.say = first_sentence(step.say)
+            if step.template in OWN_WORDS and phrases.misquotes(ready.say, f"{step.heard} {ready.text}"):
+                ready.say = ready.text.split("'")[1]  # what he agreed to, as it was put to him
             self.questions.append((step, ready))
         elif (question := read_question(step.question, ready.run)) is not None:
             self.questions.append((step, question))
@@ -623,6 +631,9 @@ class Answer:
         else:
             if not await self._run(step, ready):
                 return
+            if step.template in OWN_WORDS and phrases.misquotes(first_sentence(step.say), step.heard):
+                self.misread = step.answered = True
+                return step.voice.close()
             step.voice.add(first_sentence(step.say))
         self._done(step)
 
@@ -651,6 +662,8 @@ class Answer:
         step.answered = True
         step.voice.close()
         if not self.settled:
+            if step.template in OWN_WORDS and phrases.misquotes(step.ask, step.heard):
+                step.ask = step.heard
             self.actions.present(self.session, step, step.screen, step.say.strip())
 
     @staticmethod
@@ -713,6 +726,7 @@ def promises(sentence: str) -> bool:
 
 # What somebody else does later: the answer can say that it was handed over, not that it is done.
 DELEGATED = {"dev": "dev는 슬라임의 코드를 고치는 일이라", "rex_command": "rex_command는 작업 탭에 맡기는 일이라", "research": "조사는 에이전트가 하는 일이라"}
+OWN_WORDS = {"memory", *DELEGATED}  # what is kept or handed over is what the boss said, to the digit
 _HANDED_RE = re.compile(r"전했|전달했|맡겼|시켰|알렸|보냈|부탁했|부탁드렸|넘겼|시작했|말했|적어")
 _DONE_RE = re.compile(r"([가-힣])(?:어요|습니다|죠|네요|답니다|어)$")
 

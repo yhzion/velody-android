@@ -212,5 +212,17 @@ class StopTest(unittest.TestCase):
             self.assertFalse(phrases.match_stop(text), text)
 
 
+class NumbersTest(unittest.TestCase):
+    def test_a_number_said_in_another_way_is_the_same_number(self):
+        for said, words in (("끝자리 4721이요.", "끝자리 사칠이일이야"), ("4721", "사칠 이일"), ("사칠이일이에요", "4721"), ("6시 10분", "여섯 시 십 분"),
+                            ("2만 5천 원", "이만 오천 원"), ("25,000원", "2만 5천원"), ("12시", "열두 시"), ("120개", "백이십 개"), ("010 1234", "공일공 일이삼사"),
+                            ("네, 이 일은 기억할게요.", "이거 기억해")):
+            self.assertFalse(phrases.misquotes(said, words), (said, words))
+
+    def test_another_number_is_noticed(self):
+        for said, words in (("5711으로요", "사칠이일인 거"), ("4711", "4721"), ("사칠일일", "사칠이일"), ("끝자리 사칠인 거", "사칠이일인 거"), ("472", "사칠이일"), ("7시", "여섯 시"), ("3만 원", "이만 원"), ("4721", "내 차 번호")):
+            self.assertTrue(phrases.misquotes(said, words), (said, words))
+
+
 if __name__ == "__main__":
     unittest.main()

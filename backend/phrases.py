@@ -264,3 +264,48 @@ def not_yet_said(text: str, before: str) -> str:
 def another(ways: tuple[str, ...], before: str) -> str:
     """One of several ways to say the same, not the one just used."""
     return next(way for way in ways if way != before)
+
+
+_DIGITS = {**{c: n for n, c in enumerate("0123456789")}, **{c: n for n, c in enumerate("영일이삼사오육칠팔구")}, "공": 0, "륙": 6}
+_UNITS = {"십": 10, "백": 100, "천": 1000, "만": 10**4, "억": 10**8}
+_COUNTS = (("한", 1), ("하나", 1), ("두", 2), ("둘", 2), ("세", 3), ("셋", 3), ("네", 4), ("넷", 4), ("다섯", 5), ("여섯", 6), ("일곱", 7), ("여덟", 8),
+           ("아홉", 9), ("열", 10), ("스물", 20), ("스무", 20), ("서른", 30), ("마흔", 40), ("쉰", 50))
+_NUMBER_RE = re.compile(r"\d[\d,]*(?:[십백천만억][\d,십백천만억]*)?|[영공일이삼사오육륙칠팔구십백천만억]+")
+_COUNT_RE = re.compile("(열|스물|서른|마흔|쉰)?(" + "|".join(sorted((w for w, _ in _COUNTS), key=len, reverse=True)) + ")")
+
+
+def _value(digits: str) -> int:
+    """"4721", "사칠이일", "2만5천" and "이만 오천" as numbers."""
+    total = part = last = 0
+    for char in digits:
+        if char in _DIGITS:
+            last = last * 10 + _DIGITS[char]
+        elif (unit := _UNITS.get(char, 0)) >= 10**4:
+            total, part, last = total + (part + last or 1) * unit, 0, 0
+        elif unit:
+            part, last = part + (last or 1) * unit, 0
+    return total + part + last
+
+
+def _numbers_that_may_be_in(text: str) -> set[int]:
+    """Every reading of the numbers in ``text``: "사칠 이일이야" is 4721 as well as 47 and 47212."""
+    found = set()
+    for way in (text, re.sub(r"\s+", "", text)):
+        for match in _NUMBER_RE.finditer(way):
+            run = match[0]
+            found |= {_value(run[:end]) for end in range(len(run) - (len(run) > 1 and run[-1] in "이만"), len(run) + 1)}
+        counts = dict(_COUNTS)
+        found |= {counts.get(m[1], 0) + counts[m[2]] for m in _COUNT_RE.finditer(way)}
+    return found
+
+
+def misquotes(said: str, words: str) -> bool:
+    """Whether ``said`` has a number in it that ``words`` do not: "5711" for "사칠이일". Of the numbers written in Hangul only
+    long ones, and pieces of his, are looked at; "이" and "일" are words, too."""
+    known = _numbers_that_may_be_in(words)
+    for run in _NUMBER_RE.findall(re.sub(r"(?<=[만억천])\s+(?=\d)", "", said)):
+        read = {_value(run)} | ({_value(run[:-1])} if len(run) > 2 and run[-1] in "이만" else set())
+        piece = len(run) == 2 and any(str(_value(run)) in str(number) for number in known if number > 99)
+        if (run[0].isdigit() or len(run) > 2 or piece) and not read & known:
+            return True
+    return False

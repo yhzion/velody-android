@@ -119,6 +119,7 @@ class FakeRoles:
         self.named = named
         self.text = text
         self.plan = {"template": "chat", **plan}
+        self.reworded = "네, 기억해 둘게요."
         self.refusal = "그건 할 수 없어요."
         self.prompts = []  # what the helpers were asked (music, titles)
         self.minds = []  # the last message of every call of the mind
@@ -134,6 +135,8 @@ class FakeRoles:
         last = messages[-1]["content"]
         whole = {key: self.plan[key] for key in ("action", "say", "screen", "question") if key in self.plan}
         whole.setdefault("say", self.text)
+        if last == answer.MISREAD:
+            return [{"say": self.reworded}]
         if last.startswith("하지 않은 일이 있다"):
             return [{"say": self.refusal}]
         if "맡겼던 일의 소식" in last:
@@ -590,6 +593,22 @@ class ConversationTest(ActionsCase):
                 self.assertEqual(len(a.deps.memory.recorded) + agent.ask.call_count, called)
                 if template == "rex_command" and not called:
                     self.assertTrue(session.reports[0].endswith("이렇게 할까요?"), "an order may be meant: he is asked")
+
+    def test_a_number_is_kept_and_said_as_he_said_it(self):
+        """Real mind, 2026-12-23: 4721 was kept and "5711으로요" was said."""
+        words = "내 차 번호 끝자리 사칠이일인 거 기억해 줘"
+        for ordered, say, reworded, said in (
+                (words, "차 번호 끝자리 4721로 기억할게요.", "", "차 번호 끝자리 4721로 기억할게요."),
+                (words, "차 번호 끝자리 5711로 기억할게요.", "네, 기억해 둘게요.", "네, 기억해 둘게요."),
+                (words.replace("사칠이일", "4711"), "네, 기억할게요.", "", "네, 기억할게요."),
+                (words, "끝자리 5711이요.", "끝자리 4711이요.", words)):
+            memory = FakeMemory()
+            a = self.make({"template": "memory", "action": {"remember": ordered}, "say": say}, memory=memory)
+            a.roles.reworded = reworded
+            session = self.phone(a)
+            run(self.say(a, session, words))
+            self.assertEqual([r[0][1] for r in memory.recorded], [words])
+            self.assertEqual(session.reports, [said])
 
     def test_a_function_velody_does_not_have_is_neither_claimed_nor_built(self):
         """Real mind, 2026-12-23: "네, 6시 10분에 알람 맞췄어요." beside an action that changed the code of the app."""
