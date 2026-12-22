@@ -20,6 +20,7 @@
 |---|---|
 | "저녁에 나가는데 뭐 입을까?" | 예보를 확인해 옷차림으로 답합니다. 벨로디가 그 옷을 입고 나타납니다 |
 | "해파리는 왜 빛나?" | 자료를 찾아 한 문장으로 답하고, 원리를 그림과 짧은 영상으로 보여 줍니다 |
+| "배경화면을 지도로 띄우고 내 위치를 보여 줘" | 실제 지도를 화면 전체에 깔고 지금 있는 곳을 가운데에 표시합니다 |
 | "유튜브에서 한옥 짓는 영상 틀어 줘" | 재생이 허용된 영상을 찾아 화면 안에서 틉니다 |
 | "비 오는 날 퇴근길에 힘이 나는 노래를 만들어서 불러 줘" | 가사를 쓰고 노래를 녹음한 뒤, 가사와 배경을 박자에 맞춰 공연합니다 |
 | "신나는 겨울 노래 틀어줘" | 곡을 골라 보여 주고, 승인하면 재생합니다 |
@@ -153,6 +154,7 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 | `backend/rex_observer.py`, `context_monitor.py`, `agent_tmux.py`, `dev_loop.py` | 작업 세션 관찰, 상주 에이전트, 음성 개발 루프 |
 | `backend/stage/director.py`, `streams.py`, `prompts.py`, `cues.py` | 화면을 쓰는 스트림, 프롬프트, 조각 해석, 서버 |
 | `backend/stage/lookup.py`, `finder.py` | 사실, 사진, 영상, 3D 자료 찾기 |
+| `backend/stage/maps.py` | 위치를 표시한 실제 지도 |
 | `backend/stage/painter.py`, `solids.py`, `vectors.py` | 그림과 영상, 3D, 벡터 그림 만들기 |
 | `backend/stage/songs.py`, `performance.py`, `analyze.py`, `align.py` | 노래 쓰기와 녹음, 박자 분석, 공연 |
 | `backend/stage/foresight.py` | 물어보기 전에 준비하기 |

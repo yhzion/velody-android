@@ -69,7 +69,7 @@ def store():
 
 def says(cue: str) -> bool:
     """Whether there is something in a cue to be read or seen: the words, or the thing itself."""
-    return attr(cue, "id") in ("lead", "thing") and attr(cue, "op") in (None, "add")
+    return (attr(cue, "id") in ("lead", "thing") or 'data-material="map-' in cue) and attr(cue, "op") in (None, "add")
 
 
 class Session:
@@ -538,7 +538,7 @@ async def produce(ask: str, hello: dict) -> Answer | None:
     from lookup import look_up
     s = present()[0]
     data = await asyncio.to_thread(look_up, ask, screen_model(), s.data, s.location, s.said)
-    if data.get("song"):
+    if data.get("song") or prompts.the_map(data):  # where he is, is true only at the moment he asks
         return None
     s.n += 1
     a = Answer(f"p{s.n}", screen_model(), ask, data, hello, past=s.past, rank=AHEAD)

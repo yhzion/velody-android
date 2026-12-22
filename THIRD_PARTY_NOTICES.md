@@ -15,7 +15,7 @@ Server-side dependencies (not bundled in the APK):
 - Haru (higurashi-ai) model and runtime — see the model card for its license.
 
 Online services queried at runtime: Open-Meteo (weather), OpenStreetMap Nominatim
-(place names), LRCLIB (synced lyrics), YouTube (music search and audio).
+(place names), OpenStreetMap tiles (maps, © OpenStreetMap contributors, ODbL), LRCLIB (synced lyrics), YouTube (music search and audio).
 
 These packages and services remain under their respective licenses and terms. No
 endorsement by the copyright holders is implied.

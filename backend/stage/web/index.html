@@ -42,7 +42,7 @@
   .cue [data-material] > video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; overflow: visible; }
   .cue [data-material] > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
   .cue [data-material^="yt-"] { pointer-events: auto; aspect-ratio: 16 / 9; }
-  .cue [data-material]:is([data-material^="yt-"], [data-material^="pic-"]) > img { object-fit: cover; }
+  .cue [data-material]:is([data-material^="yt-"], [data-material^="pic-"], [data-material^="map-"]) > img { object-fit: cover; }
   .cue [data-material$=".glb"] { pointer-events: auto; touch-action: none; overflow: visible; cursor: grab; }
   .cue [data-material$=".glb"].solid > img { opacity: 0 !important; }
   [data-material$=".glb"] > [data-at] { position: absolute; visibility: hidden; }

@@ -325,6 +325,9 @@ SCENE_AGAIN = """The light {LIGHT}. Words are var(--ink) or as light against it,
 NAMER = """You help an artist who draws the screen of a voice assistant while it speaks. You never draw and never write HTML or CSS: you only name, in
 plain words, what is asked for, in exactly the cues you are shown and nothing else. Use only facts you are given."""
 
+ON_MAP = """The true map of the place is the whole screen behind your words, with the place itself marked by a blue dot in the middle; both are drawn already.
+You draw no map, no pin and no direction. Say where this is in one short line, or whatever else he asked, in var(--ink) alone."""
+
 MORE = """{ASIDE}Then two cues <cue op="next" ask="..."></cue>: what he will probably say to you next, in his own short Korean words."""
 
 ASIDE = """Name what belongs around the answer; another hand of yours draws it. In at most 18 English words, the picture itself, as you would tell it to a
@@ -351,6 +354,8 @@ def opening_prompt(ask: str, data, hello: dict, *, light: str = "", lead: str = 
     if optional:
         parts.append("Your voice answers this already. Show something only if it gives him more than the voice does; a small gesture "
                      "of yourself can be enough. Otherwise write nothing at all.")
+    if the_map(data):
+        parts.append(ON_MAP)
     parts.append(LEAD.replace("{SCENE}", SCENE_FIRST if optional else SCENE_AGAIN.replace("{LIGHT}", f"is up: {light}" if light else "for it goes up this moment").replace(
         "{LEAD}", lead and f', at place="{lead}"')))
     return "\n\n".join([*parts, AT_ONCE])
@@ -391,6 +396,21 @@ def thing_cue(material: dict, place: str, hello: dict) -> str:
         return f'<cue id="thing" layer="art" place="{place}">{figure(material)}</cue>'
     return (f'<cue id="thing" layer="art" place="{place}"><div style="width:{size_of(place, hello)[0]}px;text-align:center">{thing_figure(material, place, hello)}'
             f'<div style="font-size:15px;line-height:26px">{escape(credit(material))}</div></div></cue>')
+
+
+def the_map(data: dict) -> dict | None:
+    return next((m for m in data.get("materials") or () if m["kind"] == "map"), None)
+
+
+def map_cues(material: dict, lead: Box, hello: dict) -> list[str]:
+    """The true map as the world of the whole screen, calm below the words of the answer, and whose map it is."""
+    top = (hello.get("safe") or {}).get("y", 0)
+    foot = (top + (lead[1] + lead[3]) * safe_size(hello)[1]) / hello["h"] * 100
+    return [f'<cue id="world" layer="back" place="full">{figure(material)}</cue>',
+            '<cue id="veil" layer="art" place="full"><svg viewBox="0 0 1 1" style="background:var(--ground);opacity:.86;'
+            f'mask-image:linear-gradient(#000 {foot:.0f}%,#0000 {foot + 9:.0f}%)"></svg></cue>',
+            '<cue id="credit" place="0 0.97 1 0.03" align="end end"><span style="padding:0 .4em;color:var(--ink);'
+            f'background:color-mix(in srgb,var(--ground) 80%,transparent)">{escape(material["source"])}</span></cue>']
 
 
 def thing_brief(material: dict, brief: str, place: str, hello: dict) -> str:

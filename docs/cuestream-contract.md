@@ -92,7 +92,8 @@ stage -> gateway
 | `painter.py` | `order_pictures(cue)`, `job(path)`, `stop_filming()` |
 | `solids.py` | `order(photo_key) -> "3d-<hash>.glb"` returns at once and starts the work; `job(path) -> Future or None`. The poster `3d-<hash>.png` (the thing cut out, transparent) exists as early as possible |
 | `finder.py` | `solid(name_en, name_ko) -> {"key":"3d-....glb","of","by","license","source"} or None` a ready public 3D model, with poster; `photos(name_en, name_ko, n) -> [{"key","of","source"}]` true photos, best first |
-| `lookup.py` | `look_up(ask, model, have) -> data`; `data["materials"]` is a list of `{"key","kind":"photo"|"video"|"solid","of","source",...}` |
+| `lookup.py` | `look_up(ask, model, have) -> data`; `data["materials"]` is a list of `{"key","kind":"photo"|"video"|"solid"|"map","of","source",...}` |
+| `maps.py` | `paint(lat, lon, zoom) -> "map-<hash>.webp"` a true map with the place marked in its middle; the stage lays it behind everything |
 | `vectors.py` | `trace(key, parts=()) -> svg text or None`, `order_drawings(cue)`, `job(path)` |
 | `songs.py`, `song_prompts.py`, `performance.py`, `analyze.py`, `align.py` | songs and their staging |
 | `foresight.py` | `ambient(...)`, `foresee(...)`: what to have ready before the boss asks |
