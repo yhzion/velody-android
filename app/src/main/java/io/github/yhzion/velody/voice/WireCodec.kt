@@ -19,7 +19,6 @@ sealed interface ServerEvent {
     data class Welcome(val session: String, val serverVersion: String, val features: List<String>) : ServerEvent
     data class ModeChanged(val mode: Mode, val reason: String) : ServerEvent
     data class StateChanged(val state: VoiceState) : ServerEvent
-    data class AssistantText(val delta: String) : ServerEvent
     data class UserText(val text: String, val final: Boolean) : ServerEvent
     data class CardReceived(val card: Card) : ServerEvent
     data class CardPatched(val patch: CardPatch) : ServerEvent
@@ -107,8 +106,6 @@ object WireCodec {
             )
 
             "state" -> ServerEvent.StateChanged(VoiceState.of(obj.optText("state")))
-
-            "assistant_text" -> ServerEvent.AssistantText(obj.optText("delta"))
 
             "user_text" -> ServerEvent.UserText(
                 text = obj.optText("text"),

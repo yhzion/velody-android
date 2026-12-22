@@ -28,6 +28,7 @@ _CONFUSIONS = (
 _NON_TEXT_RE = re.compile(r"[^0-9a-z가-힣]")
 _ADDRESS_LEAD_RE = re.compile(r"^(?:헤이|에이)벨로디(?:야)?|^벨로디(?:야)?")
 _ADDRESS_TAIL_RE = re.compile(r"(?:벨로디|야)$")
+_QUESTION_WORD_RE = re.compile(r"뭐|무엇|무슨|누가|누구|언제|어디|몇|왜|어떻게|어땠|어때")
 
 _SESSION_INSTRUCTION_MARKERS = ("세션에", "탭에", "세션에게", "탭에게")
 _SESSION_SEND_VERBS = ("전해", "보내", "말해", "전달", "지시", "명령")
@@ -57,6 +58,23 @@ def match_wake(text: str) -> bool:
     if "벨로디안녕" in n:
         return True
     return False
+
+
+def asks(text: str) -> bool:
+    """True when the utterance asks something: a question mark or a question word."""
+    return (text or "").rstrip().endswith("?") or bool(_QUESTION_WORD_RE.search(normalize(text)))
+
+
+# Whisper writes these on silence, music and noise; said alone they are almost never the boss.
+_PHANTOMS = frozenset(normalize(t) for t in (
+    "Thank you.", "Thank you for watching.", "you", "Okay.", "Whew.", "Bye.", "Bye. Bye.",
+    "감사합니다.", "시청해 주셔서 감사합니다.", "다음 영상에서 만나요!", "구독과 좋아요 부탁드립니다.",
+))
+
+
+def is_hallucination(text: str) -> bool:
+    """True when the whole transcript is one of the phrases speech recognition invents from noise."""
+    return normalize(text) in _PHANTOMS
 
 
 def _is_session_instruction(n: str) -> bool:

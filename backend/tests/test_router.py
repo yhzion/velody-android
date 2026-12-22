@@ -399,6 +399,13 @@ class LlmStageTest(unittest.TestCase):
         intent = router.classify("그 노래 누가 불러?", transport=transport)
         self.assertEqual((intent.kind, intent.query), ("recall", "그 노래 누가 불러?"))
 
+    def test_a_fragment_that_asks_nothing_is_not_a_recall(self):
+        def transport(url, payload, headers, timeout):
+            return ok('{"kind": "recall", "query": "설정해야 되는 것", "args": {}, "confidence": 0.7}')
+
+        for text, kind in (("설정해야 되는 것", "chat"), ("그 노래 제목이 뭐였더라", "recall"), ("그거 다시 알려줄래?", "recall")):
+            self.assertEqual(router.classify(text, transport=transport).kind, kind, text)
+
     def test_asking_again_about_what_was_said_is_not_a_new_request(self):
         def transport(url, payload, headers, timeout):
             calls.append(payload)

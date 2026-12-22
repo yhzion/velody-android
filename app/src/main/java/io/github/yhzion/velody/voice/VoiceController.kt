@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import io.github.yhzion.velody.ui.cardTtlSeconds
+import io.github.yhzion.velody.ui.cardsKeptForMusic
 import io.github.yhzion.velody.ui.removeCardInstance
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -54,8 +56,6 @@ class VoiceController(context: Context) : VoiceControllerApi {
     override val ui: StateFlow<UiState> = _ui
 
     private val cardTimers = ConcurrentHashMap<String, Job>()
-    private val textClearLock = Any()
-    private var textClearJob: Job? = null
     private val lastLevelUiAt = AtomicLong(0L)
     private var lastKnownLocation: Location? = null
 
@@ -269,17 +269,7 @@ class VoiceController(context: Context) : VoiceControllerApi {
             is ServerEvent.ModeChanged ->
                 applyMachine(machine.onEvent(InteractionMachine.Event.ServerMode(event.mode, event.reason)))
 
-            is ServerEvent.StateChanged -> {
-                val previous = _ui.value.state
-                _ui.update { it.copy(state = event.state) }
-                if (event.state == VoiceState.SPEAKING) {
-                    cancelTextClear()
-                } else if (previous == VoiceState.SPEAKING) {
-                    scheduleTextClear()
-                }
-            }
-
-            is ServerEvent.AssistantText -> appendAssistantText(event.delta)
+            is ServerEvent.StateChanged -> _ui.update { it.copy(state = event.state) }
 
             is ServerEvent.UserText -> _ui.update {
                 it.copy(
@@ -294,7 +284,10 @@ class VoiceController(context: Context) : VoiceControllerApi {
 
             is ServerEvent.SceneChanged -> _ui.update { it.copy(scene = event.scene) }
 
-            is ServerEvent.Music -> musicPlayer.onServerMusic(event.action, event.track, event.tracks)
+            is ServerEvent.Music -> {
+                if (event.action == "play") clearInfoCards()
+                musicPlayer.onServerMusic(event.action, event.track, event.tracks)
+            }
 
             is ServerEvent.Error -> _ui.update {
                 it.copy(error = event.message.ifBlank { "오류 (${event.code})" })
@@ -355,30 +348,15 @@ class VoiceController(context: Context) : VoiceControllerApi {
         }
     }
 
-    private fun appendAssistantText(delta: String) {
-        if (delta.isEmpty()) return
+    /** A song starting takes the screen for its lyrics: information cards step aside. */
+    private fun clearInfoCards() {
+        var dropped: List<String> = emptyList()
         _ui.update { state ->
-            val combined = state.assistantText + delta
-            state.copy(assistantText = if (combined.length > MAX_ASSISTANT_TEXT) combined.takeLast(MAX_ASSISTANT_TEXT) else combined)
+            val kept = cardsKeptForMusic(state.cards)
+            dropped = state.cards.map { it.id }.filterNot { id -> kept.any { it.id == id } }
+            state.copy(cards = kept)
         }
-        if (_ui.value.state == VoiceState.SPEAKING) cancelTextClear() else scheduleTextClear()
-    }
-
-    private fun cancelTextClear() {
-        synchronized(textClearLock) {
-            textClearJob?.cancel()
-            textClearJob = null
-        }
-    }
-
-    private fun scheduleTextClear() {
-        synchronized(textClearLock) {
-            textClearJob?.cancel()
-            textClearJob = scope.launch {
-                delay(ASSISTANT_TEXT_TTL_MS)
-                _ui.update { it.copy(assistantText = "") }
-            }
-        }
+        for (id in dropped) cardTimers.remove(id)?.cancel()
     }
 
     private fun addCard(card: Card) {
@@ -406,7 +384,7 @@ class VoiceController(context: Context) : VoiceControllerApi {
     }
 
     private fun scheduleCardTtl(card: Card) {
-        val ttlSeconds = card.ttlSeconds ?: return
+        val ttlSeconds = cardTtlSeconds(card) ?: return
         if (ttlSeconds <= 0) return
         cardTimers.remove(card.id)?.cancel()
         val job = scope.launch {
@@ -517,8 +495,6 @@ class VoiceController(context: Context) : VoiceControllerApi {
         private const val KEY_SHOW_CLOCK = "show_clock"
         private const val MAX_CARDS = 4
         private const val UPDATE_CARD_ID = "app-update"
-        private const val MAX_ASSISTANT_TEXT = 120
-        private const val ASSISTANT_TEXT_TTL_MS = 6_000L
         private const val LOCATION_INTERVAL_MS = 10 * 60_000L
         private const val LEVEL_UI_INTERVAL_MS = 40L
         private val MUSIC_ACTIONS = setOf("pause", "resume", "next", "stop")

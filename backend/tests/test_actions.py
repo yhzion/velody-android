@@ -243,8 +243,17 @@ class ActionsTest(unittest.TestCase):
 
         FakeWeather.delay = 0.0
         session = FakeSession({"lat": 36.3, "lon": 127.4})
-        run(self.make(Intent("chat")).on_user_text(session, "오늘 기분 어때?"))
+        run(self.make(Intent("chat")).on_user_text(session, "좋은 아침이야"))
         self.assertEqual((session.held, session.released), (0, 0), "small talk stays with the conversation")
+        self.assertEqual(session.reports, [])
+
+    def test_a_question_is_answered_by_a_clip_from_the_conversation_record(self):
+        session = FakeSession()
+        session.transcript = [("user", "작업 현황 보고해 줘"), ("assistant", "두 탭이 작업 중이에요.")]
+        a = self.make(Intent("chat"))
+        run(a.on_user_text(session, "그럼 이제 뭐 하면 돼?"))
+        self.assertEqual((session.held, session.released), (1, 1), "the conversation cannot guess the answer")
+        self.assertEqual(session.reports, ["요약된 답이에요."])
 
     def test_an_early_stop_is_kept_for_checked_requests_and_lifted_for_small_talk(self):
         session = FakeSession()
@@ -254,7 +263,7 @@ class ActionsTest(unittest.TestCase):
 
         session = FakeSession()
         session.early_held = True
-        run(self.make(Intent("chat")).on_user_text(session, "날씨 얘기는 됐고, 오늘 기분 어때?"))
+        run(self.make(Intent("chat")).on_user_text(session, "날씨 얘기는 됐고, 오늘 기분 좋다"))
         self.assertEqual((session.early_held, session.held, session.released), (False, 0, 1))
 
     def test_recall_is_answered_from_what_was_actually_said(self):
@@ -372,7 +381,7 @@ class ActionsTest(unittest.TestCase):
     def test_small_talk_during_music_is_answered_by_a_clip_only_when_meant_for_velody(self):
         a = self.make(Intent("chat"))
         session = FakeSession()
-        run(a.on_user_text(session, "오늘 기분 어때?"))
+        run(a.on_user_text(session, "오늘 기분 좋다"))
         self.assertEqual(session.reports, [], "without music the conversation answers small talk itself")
 
         session = FakeSession()
@@ -424,7 +433,61 @@ class ActionsTest(unittest.TestCase):
         self.assertEqual([(t["id"], t["title"], t["artist"]) for t in offer["tracks"]],
                          [("snow1aaa", "Snowman", "Sia"), ("iu1aaaaa", "겨울잠", "아이유")])
         self.assertIn("Wham! - Last Christmas", roles.prompts[0])
-        self.assertEqual(session.reports[-1], "2곡을 골라 봤어요. 첫 곡은 Snowman이에요. 이대로 틀어 드릴까요?")
+        self.assertEqual(session.reports[-1], "2곡을 준비했어요. 첫 곡은 Sia의 Snowman이에요. 이대로 틀어 드릴까요?")
+
+    def test_a_chart_not_yet_in_the_conversation_is_looked_up_before_songs_are_offered(self):
+        class ChartRoles(FakeRoles):
+            def call_role(self, role, messages, max_tokens=600, json_mode=False):
+                self.prompts.append(messages[-1]["content"])
+                if not json_mode:
+                    return SimpleNamespace(text="")
+                found = "10. 아이유 - 겨울잠" in self.prompts[-1]  # the last rank: only the full answer has it
+                if not found:
+                    return SimpleNamespace(text='{"need_list": true, "songs": []}')
+                return SimpleNamespace(text=json.dumps({"count": 2, "songs": [
+                    {"title": "Snowman", "artist": "Sia"}, {"title": "겨울잠", "artist": "아이유"}]}, ensure_ascii=False))
+
+        asked = []
+
+        def ask(prompt, timeout):
+            asked.append(prompt)
+            ranks = [f"{i}. 가수{i} - 노래 제목이 꽤 긴 곡 {i}" for i in range(1, 10)] + ["10. 아이유 - 겨울잠"]
+            return {"ok": True, "answer": "멜론 톱100, 오전 9시 기준\n" + "\n".join(ranks)}
+
+        a = self.make(Intent("music", query="차트", args={"action": "play", "query": "최신 차트"}),
+                      agent=SimpleNamespace(ask=ask))
+        a.roles = ChartRoles()
+        session = FakeSession()
+        run(a.on_user_text(session, "최신 차트 1위부터 틀어줘"))
+        self.assertEqual(session.reports[0], "먼저 그 목록부터 확인해 볼게요.")
+        self.assertEqual(len(asked), 1, "the chart is looked up once")
+        self.assertEqual([(t["title"], t["artist"]) for t in session.of("music")[0]["tracks"]],
+                         [("Snowman", "Sia"), ("겨울잠", "아이유")])
+
+    def test_a_newer_music_request_replaces_one_still_being_prepared(self):
+        class SlowFirst(FakeMusic):
+            def playlist(self, query, count=6):
+                if "느린" in query:
+                    time.sleep(0.3)
+                return [{"id": f"{query[:2]}{i}aaaaa", "title": f"{query} {i}", "artist": "가수", "duration_ms": 200000}
+                        for i in range(3)]
+
+        session = FakeSession()
+        slow = self.make(Intent("music", args={"action": "play", "query": "느린 노래"}), music=SlowFirst())
+        fast = self.make(Intent("music", args={"action": "play", "query": "빠른 노래"}), music=SlowFirst())
+        fast._ready, fast.state = slow._ready, slow.state
+
+        async def both():
+            first = asyncio.create_task(slow.on_user_text(session, "느린 노래 틀어줘"))
+            await asyncio.sleep(0.05)
+            await fast.on_user_text(session, "아니 빠른 노래 틀어줘")
+            await first
+
+        run(both())
+        offers = [m for m in session.of("music") if m["action"] == "offer"]
+        self.assertEqual(len(offers), 1, "only the newest request is offered")
+        self.assertEqual(offers[0]["tracks"][0]["title"], "빠른 노래 0")
+        self.assertEqual(len([r for r in session.reports if "준비했어요" in r]), 1)
 
     def test_offer_is_shown_once_and_cleared_when_declined(self):
         session = FakeSession()
@@ -434,6 +497,17 @@ class ActionsTest(unittest.TestCase):
         a.router = FakeRouter(Intent("reject"))
         run(a.on_user_text(session, "다른 거"))
         self.assertEqual(session.of("music")[-1], {"type": "music", "action": "offer", "track": None, "tracks": []})
+
+    def test_a_reject_that_says_how_to_pick_picks_again_with_the_correction(self):
+        session = FakeSession()
+        a = self.make(Intent("music", query="최신 차트", args={"action": "play", "query": "최신 차트"}))
+        run(a.on_user_text(session, "최신 차트 틀어줘"))
+        a.roles = FakeRoles(songs=[{"title": "Snowman", "artist": "Sia"}, {"title": "겨울잠", "artist": "아이유"}])
+        a.router = FakeRouter(Intent("reject", source="llm"))
+        run(a.on_user_text(session, "여섯 곡을 고르면 안 돼"))
+        self.assertIn("여섯 곡을 고르면 안 돼 (앞서 요청: 최신 차트)", a.roles.prompts[0])
+        self.assertEqual(len(session.of("music")[-1]["tracks"]), 2, "a new list is offered, not just cleared")
+        self.assertNotIn("어떤 느낌으로 다시 찾아볼까요?", session.reports)
 
     def test_release_offer_installs_on_the_phone_by_voice_or_button(self):
         for answer in ("voice", "button"):

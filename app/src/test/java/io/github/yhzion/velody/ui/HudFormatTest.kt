@@ -1,7 +1,6 @@
 package io.github.yhzion.velody.ui
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HudFormatTest {
@@ -40,13 +39,5 @@ class HudFormatTest {
         assertEquals("0:07", formatDurationMs(7_000L))
         assertEquals("1:05", formatDurationMs(65_000L))
         assertEquals("3:20", formatDurationMs(200_000L))
-    }
-
-    @Test
-    fun `rolling assistant tail keeps the newest text within the limit`() {
-        assertEquals("짧은 문장", rollingTail("짧은 문장", 20))
-        assertEquals("…마바사", rollingTail("가나다라마바사", 4))
-        assertEquals("", rollingTail("anything", 0))
-        assertTrue(rollingTail("가나다라마바사", 4).length <= 4)
     }
 }

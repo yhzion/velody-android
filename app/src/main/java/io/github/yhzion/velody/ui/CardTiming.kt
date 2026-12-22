@@ -41,3 +41,18 @@ fun totalCardRevealMs(
 /** Removes only the exact card instance [target] (a replacement with the same id stays). */
 fun removeCardInstance(cards: List<Card>, target: Card): List<Card> =
     cards.filterNot { it === target }
+
+/** Seconds an information card stays up when the gateway sets no lifetime of its own. */
+const val INFO_CARD_TTL_S = 15
+
+/** Whether the card asks the boss to decide something (it has buttons). */
+fun Card.awaitsAnswer(): Boolean = blocks.any { it is Block.Actions && it.actions.isNotEmpty() }
+
+/**
+ * Seconds a card stays on screen: the gateway's own lifetime, else an information card goes away
+ * by itself after [INFO_CARD_TTL_S] while a card waiting for an answer stays until answered.
+ */
+fun cardTtlSeconds(card: Card): Int? = card.ttlSeconds ?: if (card.awaitsAnswer()) null else INFO_CARD_TTL_S
+
+/** The cards that stay when a song starts: only those still waiting for an answer. */
+fun cardsKeptForMusic(cards: List<Card>): List<Card> = cards.filter { it.awaitsAnswer() }
