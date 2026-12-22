@@ -63,8 +63,11 @@ words only ask and show; what approves, changes or orders something counts only 
 - gateway -> phone: `{"type":"models","items":[{"id","name","provider"}],"current":{"mind":id,"screen":id},"error":str|null}` as the answer to both; `error` is the Korean reason why a choice was refused
 - `user_text` carries `"seq"`: a correction of the same words keeps its number
 - `hello` and `set_mode` carry `"aecho": bool`: whether the phone cancels Velody's own voice with its playback reference
-  (the call audio mode's echo canceller, fed by her voice track; #90). With it the gateway drops nothing by timing; without it it drops only
-  words that end while Velody is still speaking. Nothing is ever dropped for sharing words with her last sentence
+  (the call audio mode's echo canceller, fed by her voice track; #90). With it the gateway drops nothing by timing. Without it the gateway drops
+  words whose last voiced frame of the boss lies within the second before Velody's own voice, or the 0.13 s after it, i.e. what was still
+  being heard while she spoke: her echo, and on such a phone a barge-in too. When her reply begins while his segment is still open, his segment
+  is closed at his own last voiced frame, so her echo cannot be counted as his last words. Nothing is ever dropped for sharing words with her
+  last sentence
 - phone -> gateway `{"type":"aecho","aecho":bool}`: what the phone's conversation audio really has now, sent whenever its audio session starts or ends
   (the echo canceller attached for it, or not). `hello` declares the reference a conversation would have (`aecho` for the FULL capture mode),
   whichever mode the phone is in when it says hello, because the gateway may open the conversation itself (a wake call, a report)
@@ -72,7 +75,10 @@ words only ask and show; what approves, changes or orders something counts only 
   phone -> gateway `{"type":"answer","id":str,"answer":str}` (#86). One question waits at a time; it ends by an answer, by expiry (180 s), by a stop
   phrase, by idle, by a phone drop or by a newer question. An answer that names an ended question, or is not one of its buttons, is dropped.
   Gateway code asks with `await session.ask(text, buttons, ttl_s=180.0) -> str | None`: Haru stays open on the same session, muted; the result is the
-  pressed button's `answer`, or what the boss himself said in reply (words a page wrote for him do not count), or `None`
+  pressed button's `answer`, or what the boss himself said in reply, or `None`. His reply counts only if he began it after the question was
+  posted, it is not a bare call of her name, and no music or video was playing on the phone while it was heard (then only a button answers:
+  the microphone carries the song, not him; it goes to the router as ordinary words instead). Words a page wrote for him never count. A bare
+  "그만" drops the question
 
 ## Gateway <-> stage server: WebSocket `ws://127.0.0.1:8122/control`, one JSON object per message
 
