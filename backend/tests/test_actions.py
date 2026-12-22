@@ -749,6 +749,26 @@ class MusicTest(ActionsCase):
         run(self.say(a, session, "세 번째부터 틀어줘", settle=0.1))
         self.assertEqual([m["track"]["id"] for m in session.of("music")], ["vid2aaaa", "vid0aaaa"])
 
+    def test_two_searches_in_one_request_number_their_songs_apart(self):
+        class Music(FakeMusic):
+            def playlist(self, query, count=6):
+                time.sleep(0.1 if query == "아이유" else 0)  # the first asked for is found last
+                return [{"id": f"{query}{i}", "title": f"{query} 곡{i}", "artist": query, "duration_ms": 1} for i in range(3)]
+
+        a = self.make({**self.PLAY, "facts": [fact("songs", query="아이유"), fact("songs", query="방탄")]}, music=Music())
+        session = self.phone(a)
+
+        def write(messages, first=a.roles.write):
+            last = messages[-1]["content"]
+            if last.startswith("청한 자료"):
+                found = json.loads(last.split("\n", 2)[1])
+                a.roles.plan["action"] = {"do": "play", "songs": [found["1. songs"]["songs"][0]["n"], found["2. songs"]["songs"][1]["n"]]}
+            return first(messages)
+
+        a.roles.write = write
+        run(self.say(a, session, "아이유랑 방탄 노래 틀어줘", settle=0.1))
+        self.assertEqual([m["track"]["title"] for m in session.of("music")], ["아이유 곡0", "방탄 곡1"])
+
     def test_a_chart_not_yet_in_the_conversation_is_looked_up_and_fetched_whole_but_never_made_up(self):
         for web, listed, known in (("1. Sia - Snowman", "", True), ("1위는 스노우맨", "1. Sia - Snowman", True), ("1위는 스노우맨", "", False)):
             class Roles(FakeRoles):

@@ -449,13 +449,14 @@ class Actions:
             named, tracks = False, await asyncio.to_thread(self.music.playlist, query, 6)
         log.info("music %r -> named=%s %d tracks in %.1fs: %s", query[:60], named, len(tracks), time.monotonic() - started,
                  [t.get("id") for t in tracks])
-        turn.songs = dict(enumerate(tracks, 1))
+        first = len(turn.songs) + 1  # another search of the same request may have numbered its songs already
+        turn.songs.update(enumerate(tracks, first))
         if not tracks:
             return {"not_found": query}
         songs = [{"title": t["title"], "artist": t.get("artist", ""), "minutes": round(t.get("duration_ms", 0) / 60000, 1)} for t in tracks]
         if not named and self.wanted(session, turn):
             turn.moment = self.show(session, turn.ask, data={"songs": songs})
-        return {"named": named, "songs": [{"n": n, **song} for n, song in enumerate(songs, 1)]}
+        return {"named": named, "songs": [{"n": n, **song} for n, song in enumerate(songs, first)]}
 
     # -------------------------------------------------------------- actions
     #
