@@ -184,6 +184,7 @@ class DuplexAudio(private val context: Context) {
             savedSpeakerphone = audioManager.isSpeakerphoneOn
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
             audioManager.registerAudioDeviceCallback(outputs, main)
+            audioManager.addOnModeChangedListener(appContext.mainExecutor, modes)
             routeAudio()
             Log.d(TAG, "call audio mode on")
         }
@@ -192,10 +193,39 @@ class DuplexAudio(private val context: Context) {
 
         override fun leave() {
             audioManager.unregisterAudioDeviceCallback(outputs)
+            audioManager.removeOnModeChangedListener(modes)
             restoreAudio()
             Log.d(TAG, "call audio mode off")
         }
+
+        override fun suspend() {
+            audioManager.unregisterAudioDeviceCallback(outputs)
+            audioManager.removeOnModeChangedListener(modes)
+            communicationDeviceSet = false  // the call's own routing decides now; nothing of ours is put back
+            Log.d(TAG, "call audio mode given up: a phone call has the audio")
+        }
     })
+
+    /** A phone call takes the audio mode from Velody: while it lasts nothing is routed and nothing is put back; when the
+     * phone is idle again a conversation that is still open gets the call audio mode back. */
+    private var phoneCall = false
+
+    @Synchronized
+    internal fun onAudioModeChanged(mode: Int) {
+        when {
+            call.on && mode != AudioManager.MODE_IN_COMMUNICATION && mode != AudioManager.MODE_NORMAL -> {
+                phoneCall = true
+                call.suspend()
+            }
+            phoneCall && mode == AudioManager.MODE_NORMAL && sessionActive && sessionDuplex && captureMode == CaptureMode.FULL -> {
+                phoneCall = false
+                call.enter()
+            }
+            mode == AudioManager.MODE_NORMAL || mode == AudioManager.MODE_IN_COMMUNICATION -> phoneCall = false
+        }
+    }
+
+    private val modes = AudioManager.OnModeChangedListener { mode -> onAudioModeChanged(mode) }
 
     private var echoCanceler: AcousticEchoCanceler? = null
     private var noiseSuppressor: NoiseSuppressor? = null
@@ -220,11 +250,11 @@ class DuplexAudio(private val context: Context) {
     private val takeMicBack = Runnable { resumeAfterHandover() }
 
     /**
-     * Velody hands the microphone over when another app starts recording. A voice keyboard such as
-     * Typeless gives up when another app records or the audio mode is a call, so going quiet is not
-     * enough: Velody releases its capture and the voice-communication mode, and takes the microphone
-     * back [HANDOVER_GRACE_MS] after the other app is done. A keyboard that gave up on its first try
-     * works on the next tap within that time. Wake-word listeners record all the time and are ignored.
+     * Velody hands the microphone over when another app starts recording: it releases its capture and the call audio
+     * mode, and takes the microphone back [HANDOVER_GRACE_MS] after the other app is done. A voice keyboard that
+     * refused to start in the call audio mode works on the next tap within that time. Wake-word listeners record all
+     * the time and are ignored. On the speaker this can only begin once the other app records at all (#90 keeps
+     * the call audio mode for the whole conversation).
      */
     private val recordingWatch = object : AudioManager.AudioRecordingCallback() {
         override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>) {

@@ -98,4 +98,20 @@ class DuplexAudioTest {
         assertFalse(audio.cancelsEcho)
         assertEquals(listOf(true, false), told)
     }
+
+    @Test
+    fun aPhoneCallTakesTheAudioModeAndAGivingConversationGetsItBackAfterwards() {
+        val audio = audio()
+        audio.setCaptureMode(CaptureMode.FULL)
+        manager.mode = AudioManager.MODE_RINGTONE // as telephony does it: it takes the audio mode from Velody
+        audio.onAudioModeChanged(AudioManager.MODE_RINGTONE)
+        manager.mode = AudioManager.MODE_IN_CALL
+        audio.onAudioModeChanged(AudioManager.MODE_IN_CALL)
+        assertEquals(AudioManager.MODE_IN_CALL, manager.mode) // Velody puts nothing of its own back over the call
+        manager.mode = AudioManager.MODE_NORMAL // the call is over
+        audio.onAudioModeChanged(AudioManager.MODE_NORMAL)
+        assertEquals("the conversation that is still open is a call again", AudioManager.MODE_IN_COMMUNICATION, manager.mode)
+        audio.setCaptureMode(CaptureMode.OFF)
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+    }
 }

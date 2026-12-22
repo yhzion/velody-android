@@ -14,6 +14,9 @@ internal class CallMode(private val port: Port) {
         fun reroute()
 
         fun leave()
+
+        /** Something else (a phone call) took the audio mode: step back without putting anything back. */
+        fun suspend()
     }
 
     var on: Boolean = false
@@ -41,5 +44,12 @@ internal class CallMode(private val port: Port) {
         if (!on) return
         on = false
         port.leave()
+    }
+
+    /** The phone's audio mode was taken by someone else (a call): nothing is routed or put back until it is given back. */
+    fun suspend() {
+        if (!on) return
+        on = false
+        port.suspend()
     }
 }

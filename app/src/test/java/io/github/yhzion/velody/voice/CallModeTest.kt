@@ -12,6 +12,7 @@ class CallModeTest {
         var modes = 0 // how often the call audio mode was set
         var routes = 0
         var left = 0
+        var suspended = 0
 
         override fun enter() {
             on = true
@@ -26,6 +27,11 @@ class CallModeTest {
         override fun leave() {
             on = false
             left++
+        }
+
+        override fun suspend() {
+            on = false
+            suspended++
         }
     }
 
@@ -63,5 +69,22 @@ class CallModeTest {
         call.leave()
         call.outputChanged()
         assertEquals(3, phone.routes)
+    }
+
+    @Test
+    fun `a phone call suspends the call mode without leaving it, and it comes back without entering twice`() {
+        val phone = Phone()
+        val call = CallMode(phone)
+        call.suspend()
+        assertEquals(0, phone.suspended)
+        call.enter()
+        call.suspend() // a phone call takes the audio mode
+        call.suspend()
+        call.leave() // the conversation ends during the call: nothing is put back over the call's own mode
+        assertEquals(1, phone.suspended)
+        assertEquals(1, phone.modes)
+        assertEquals(0, phone.left)
+        call.enter() // a new conversation after the call
+        assertEquals(2, phone.modes)
     }
 }

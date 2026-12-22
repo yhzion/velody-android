@@ -82,5 +82,7 @@ val robolectricSdkDir = tasks.register<Sync>("robolectricSdkDir") {
 }
 tasks.withType<Test>().configureEach {
     dependsOn(robolectricSdkDir)
-    systemProperty("robolectricSdkDir", layout.buildDirectory.dir("robolectric").get().asFile.path)
+    // Robolectric's own names: it looks for <artifact>-<version>.jar in this one directory and downloads nothing.
+    systemProperty("robolectric.offline", "true")
+    systemProperty("robolectric.dependency.dir", layout.buildDirectory.dir("robolectric").get().asFile.path)
 }

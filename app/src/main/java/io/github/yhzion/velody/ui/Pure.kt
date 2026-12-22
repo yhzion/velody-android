@@ -1,5 +1,7 @@
 package io.github.yhzion.velody.ui
 
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import io.github.yhzion.velody.ui.orb.ORB_BODY
 import io.github.yhzion.velody.voice.Settings
 import java.util.Locale
@@ -13,21 +15,22 @@ data class OrbLayout(val centerX: Float, val centerY: Float, val radius: Float)
 fun orbLayout(width: Float, height: Float): OrbLayout =
     OrbLayout(width / 2f, height * 0.46f, min(width, height) * 0.13f / ORB_BODY)
 
-/** Where the native question card goes, in pixels: the same rule as the page's (`questionPlace` in stage.js). */
-data class CardPlace(val x: Float, val y: Float, val maxWidth: Float, val side: Boolean)
+/** Where the native question card goes, in dp: the same rule as the page's (`questionPlace` in stage.js). */
+data class CardPlace(val x: Dp, val y: Dp, val maxWidth: Dp, val side: Boolean)
 
 /** A waiting question takes a place of its own so nothing it covers is blocked: under a portrait screen it sits above the
  * mode switch, clear of the orb and of the caption; on a wide screen it is a column at the right, away from Velody
  * (centre of the width, 46 % of the height) and her touch area. */
-fun questionPlace(width: Float, height: Float, cardWidth: Float, cardHeight: Float, lift: Float = 110f): CardPlace {
+fun questionPlace(width: Dp, height: Dp, cardWidth: Dp, cardHeight: Dp, lift: Dp = 110.dp): CardPlace = run {
+    fun least(a: Dp, b: Dp): Dp = if (a < b) a else b
+    fun floor(value: Dp): Dp = if (value < 0.dp) 0.dp else value
     val side = width > height
-    val maxWidth = if (side) min(300f, width * 0.34f) else width - 24f
-    return if (side) {
-        val w = min(cardWidth, maxWidth)
-        CardPlace(width - w - 12f, ((height - cardHeight) / 2f).coerceAtLeast(0f), maxWidth, true)
+    val maxWidth = if (side) least(300.dp, width * 0.34f) else width - 24.dp
+    val w = least(cardWidth, maxWidth)
+    if (side) {
+        CardPlace(width - w - 12.dp, floor((height - cardHeight) / 2f), maxWidth, true)
     } else {
-        val w = min(cardWidth, maxWidth)
-        CardPlace((width - w) / 2f, (height - lift - cardHeight).coerceAtLeast(0f), maxWidth, false)
+        CardPlace((width - w) / 2f, floor(height - lift - cardHeight), maxWidth, false)
     }
 }
 

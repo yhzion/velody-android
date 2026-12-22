@@ -90,7 +90,6 @@ import io.github.yhzion.velody.voice.UpdateNotice
 import io.github.yhzion.velody.voice.VoiceController
 import io.github.yhzion.velody.voice.VoiceControllerApi
 import java.time.LocalTime
-import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -362,13 +361,15 @@ internal fun QuestionCard(question: Question?, controller: VoiceControllerApi, m
     BoxWithConstraints(modifier) {
         var cardSize by remember { mutableStateOf(IntSize.Zero) }
         var pressed by remember(question.id) { mutableStateOf(false) }
-        val width = constraints.maxWidth.toFloat()
-        val height = constraints.maxHeight.toFloat()
-        val place = questionPlace(width, height, cardSize.width.toFloat(), cardSize.height.toFloat())
-        val limit = with(LocalDensity.current) { place.maxWidth.toDp() }
+        val density = LocalDensity.current
+        val w = with(density) { constraints.maxWidth.toDp() }
+        val h = with(density) { constraints.maxHeight.toDp() }
+        // In dp, as the phone draws them whatever its density (420 dpi on the Fold8: 2.6 px to a dp).
+        val place = questionPlace(w, h, with(LocalDensity.current) { cardSize.width.toDp() }, with(LocalDensity.current) { cardSize.height.toDp() })
+        val limit = place.maxWidth
         Column(
             modifier = Modifier
-                .offset { IntOffset(place.x.roundToInt(), place.y.roundToInt()) }
+                .offset { IntOffset(with(density) { place.x.roundToPx() }, with(density) { place.y.roundToPx() }) }
                 .width(limit)
                 .onSizeChanged { cardSize = it }
                 .testTag("question")

@@ -38,8 +38,13 @@ object UpdateLock {
     }
 }
 
-/** Native full-duplex voice controller: owns socket, audio, interaction machine and music. */
-class VoiceController(context: Context) : VoiceControllerApi {
+/** Native full-duplex voice controller: owns the gateway link, audio, interaction machine and music. */
+class VoiceController(
+    context: Context,
+    private val linkFactory: (VoiceLinkHooks) -> VoiceLink = { hooks ->
+        VoiceSocket(hooks.onEvent, hooks.onAudio, hooks.onOpen, hooks.onConnection, hooks.onFailure)
+    },
+) : VoiceControllerApi {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -47,7 +52,7 @@ class VoiceController(context: Context) : VoiceControllerApi {
     private var settings: Settings = loadSettings()
     private val machine = InteractionMachine(settings.wakeEnabled)
     private val audio = DuplexAudio(appContext)
-    private lateinit var socket: VoiceSocket
+    private lateinit var socket: VoiceLink
     private lateinit var musicPlayer: MusicPlayer
 
     private val _ui = MutableStateFlow(UiState(settings = settings))
@@ -71,22 +76,23 @@ class VoiceController(context: Context) : VoiceControllerApi {
             needsPermission = !hasMicPermission(),
         )
 
-        socket = VoiceSocket(
-            onEvent = { event -> handleServerEvent(event) },
-            onAudio = { bytes -> audio.enqueuePlayback(bytes) },
-            onOpen = { handleConnected() },
-            onConnection = { connection ->
-                _ui.update { it.linked(connection) }
-                if (connection != Connection.ONLINE) {
-                    machine.onEvent(InteractionMachine.Event.Disconnected)
-                    applyCapture(machine.captureWhile(connection)) // the call audio mode ends with the link (#90)
-                }
-            },
-            onFailure = { message ->
-                if (message != null && message.isNotBlank()) {
-                    _ui.update { it.copy(error = "음성 서버 연결 오류: $message") }
-                }
-            },
+        socket = linkFactory(
+            VoiceLinkHooks(
+                onEvent = { event -> handleServerEvent(event) },
+                onAudio = { bytes -> audio.enqueuePlayback(bytes) },
+                onOpen = { handleConnected() },
+                onConnection = { connection ->
+                    _ui.update { it.linked(connection) }
+                    if (connection != Connection.ONLINE) machine.onEvent(InteractionMachine.Event.Disconnected)
+                    // The conversation ends with the link: the call audio mode and the microphone go with it (#90).
+                    applyCapture(machine.capturePolicy())
+                },
+                onFailure = { message ->
+                    if (message != null && message.isNotBlank()) {
+                        _ui.update { it.copy(error = "음성 서버 연결 오류: $message") }
+                    }
+                },
+            ),
         )
 
         musicPlayer = MusicPlayer(
@@ -258,8 +264,16 @@ class VoiceController(context: Context) : VoiceControllerApi {
             syncService(false)
             return
         }
-        audio.setCaptureMode(policy)
-        syncService(policy != CaptureMode.OFF)
+        val effective = machine.captureWhile(if (socket.isOnline) Connection.ONLINE else Connection.OFFLINE, policy)
+        if (effective == CaptureMode.OFF && policy != CaptureMode.OFF) {
+            // Without the gateway link there is no conversation, whoever asks for one (the link that dropped, the app
+            // resuming, the orb, the wake setting). The microphone and the call audio mode go; the foreground
+            // service stays, because Android lets only a foreground app start a microphone service again (#90).
+            audio.setCaptureMode(CaptureMode.OFF)
+            return
+        }
+        audio.setCaptureMode(effective)
+        syncService(effective != CaptureMode.OFF)
     }
 
     /** The service runs while Velody listens or a song is on: without it Android mutes the song once the app is left. */
