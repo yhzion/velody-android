@@ -50,7 +50,7 @@
   #players > div { position: absolute; left: 0; top: 0; transform-origin: 0 0; opacity: 0; transition: opacity .6s; border-radius: 14px; overflow: hidden; background: #000; }
   #players > div.on { opacity: 1; pointer-events: auto; }
   #players iframe { width: 100%; height: 100%; border: 0; display: block; }
-  #solids { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  #solids { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; visibility: hidden; } /* without a picture of its own it would be a white sheet over all */
 
   /* Something that speaks for the boss: it looks as the stream wrote it, a finger finds it, and it answers at once. */
   :where(.cue button) { appearance: none; margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: inherit; }
