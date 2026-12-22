@@ -23,7 +23,7 @@ TMUX = shutil.which("tmux") or "/usr/bin/tmux"
 OMP = shutil.which("omp") or "/home/feel_so_good/.local/bin/omp"
 SESSION = os.environ.get("VELODY_TMUX_SESSION", "velody-agent")
 CWD = os.environ.get("VELODY_AGENT_CWD", str(Path.home() / ".local/share/velody/agent-home"))
-MODEL = os.environ.get("VELODY_AGENT_MODEL", "opencodex/datamaker/bunker-flash")
+MODEL = os.environ.get("VELODY_AGENT_MODEL", "opencodex/anthropic/claude-opus-5-6")
 THINKING = os.environ.get("VELODY_AGENT_THINKING", "high")
 SYSTEM_PROMPT = Path(__file__).with_name("agent_system_prompt.md")
 

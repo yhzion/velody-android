@@ -2,7 +2,7 @@
 
 Continuously captures active Rex terminal blocks, stores the raw captures in
 SQLite, and periodically compacts them into per-block context documents with
-dmvm-flash. The documents are the long-lived memory the voice manager can cite
+the "quick" role model. The documents are the long-lived memory the voice manager can cite
 even when nobody asked a question at the moment the work happened.
 """
 
