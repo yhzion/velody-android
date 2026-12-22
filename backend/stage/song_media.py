@@ -14,11 +14,10 @@ import common
 import cues
 import finder
 import painter
-import solids
 
 log = logging.getLogger("song_media")
 
-KINDS = {"photo", "meme", "picture", "film", "cutout", "solid"}
+KINDS = {"photo", "meme", "picture", "cutout", "solid"}
 EFFECTS = {"cutin", "punch", "fullbleed", "split", "sticker", "portal"}
 SHAPES = {"tall", "wide", "square"}
 KEY = re.compile(r"^[\w.-]+$")
@@ -33,7 +32,6 @@ class Beat:
     en: str = ""
     query: str = ""
     prompt: str = ""
-    motion: str = ""
     shape: str = "tall"
     effect: str = "cutin"
     place: str = ""
@@ -48,7 +46,6 @@ class Asset:
     kind: str
     source: str = ""
     of: str = ""
-    film: str = ""
 
 
 def _place_box(place: str | None) -> tuple[float, float, float, float] | None:
@@ -100,20 +97,17 @@ def parse_beat(cue: str, text: dict[int, str] | None = None) -> Beat | None:
         en = html.unescape(cues.attr(raw, "en") or "").strip()
         query = html.unescape(cues.attr(raw, "query") or "").strip()
         prompt = html.unescape(cues.attr(raw, "prompt") or "").strip()
-        motion = html.unescape(cues.attr(raw, "motion") or "").strip()
         caption = html.unescape(cues.attr(raw, "caption") or "").strip()[:30]
         on = html.unescape(cues.attr(raw, "on") or "").strip()
         if on != "velody":
             on = ""
         if kind in {"photo", "meme"} and not (name or en or query):
             return None
-        if kind == "solid" and not (name or en or query or prompt):
+        if kind == "solid" and not (name or en):
             return None
-        if kind in {"picture", "cutout", "film"} and not prompt:
+        if kind in {"picture", "cutout"} and not prompt:
             return None
-        if kind == "film" and not motion:
-            return None
-        return Beat(line=line, kind=kind, name=name, en=en, query=query, prompt=prompt, motion=motion,
+        return Beat(line=line, kind=kind, name=name, en=en, query=query, prompt=prompt,
                     shape=shape, effect=effect, place=place, caption=caption, on=on, raw=raw)
     except Exception:  # noqa: BLE001  an unreadable line is never a beat
         return None
@@ -162,7 +156,7 @@ def _attr(text: str, name: str) -> str:
 
 
 def collect(beat: Beat, timeout: float = 45.0) -> Asset | None:
-    """Brings the asset of a beat from the internet, the painter or the 3D maker; None if it does not arrive in time."""
+    """Brings the asset of a beat from the internet, the painter or the 3D model library; None if it does not arrive in time."""
     try:
         deadline = time.monotonic() + max(0.0, float(timeout))
         if beat.kind == "photo":
@@ -187,43 +181,13 @@ def collect(beat: Beat, timeout: float = 45.0) -> Asset | None:
             if not _key_ok(key) or not _wait((common.MATERIALS / key,), deadline):
                 return None
             return Asset(key=key, kind=beat.kind)
-        if beat.kind == "film":
-            if not beat.prompt or not beat.motion:
-                return None
-            raw = (f'<figure data-picture="{html.escape(beat.prompt, quote=True)}" data-shape="{html.escape(beat.shape, quote=True)}"'
-                   f' data-motion="{html.escape(beat.motion, quote=True)}"></figure>')
-            ordered = painter.order_pictures(raw)
-            picture_key = _attr(ordered, "data-material")
-            film_key = _attr(ordered, "data-film")
-            if not _key_ok(picture_key) or not _wait((common.MATERIALS / picture_key,), deadline):
-                return None
-            if not _key_ok(film_key):
-                film_key = ""
-            if film_key:
-                painter.job(common.MATERIALS / film_key)  # the film needs its still already on disk
-                if _wait((common.MATERIALS / film_key,), deadline):
-                    return Asset(key=picture_key, kind="film", film=film_key)
-            return Asset(key=picture_key, kind="film", film="")
         if beat.kind == "solid":
-            generated = bool(beat.prompt)
-            source = of = ""
-            if generated:
-                photo_key = painter.picture(beat.prompt, beat.shape, None, cut=True)
-                if not _key_ok(photo_key) or not _wait((common.MATERIALS / photo_key,), deadline):
-                    return None
-            else:
-                found = _existing(finder.photos(beat.en or beat.name, beat.name, 1))
-                if found is None:
-                    return None
-                photo_key = found["key"]
-                source, of = found.get("source", ""), found.get("of", "")
-            glb_key = solids.order(photo_key)
-            if _key_ok(glb_key):
-                poster = Path(glb_key).stem + ".png"
-                if _wait((common.MATERIALS / glb_key, common.MATERIALS / poster), deadline):
-                    return Asset(key=glb_key, kind="solid", source=source, of=of)
-            if (common.MATERIALS / photo_key).is_file():
-                return Asset(key=photo_key, kind="cutout" if generated else "photo")
+            found = finder.solid(beat.en, beat.name)
+            if not found or not _key_ok(found.get("key")) or not found["key"].endswith(".glb"):
+                return None
+            poster = Path(found["key"]).stem + ".png"
+            if _wait((common.MATERIALS / found["key"], common.MATERIALS / poster), deadline):
+                return Asset(key=found["key"], kind="solid", source=found.get("source", ""), of=found.get("of", ""))
             return None
     except Exception as exc:  # noqa: BLE001  collecting never stops the song
         log.warning("media %s for line %s failed: %s", beat.kind, beat.line, str(exc)[:200])
@@ -328,7 +292,6 @@ _CSS: dict[str, tuple[str, ...]] = {
         ".m figure{position:absolute;inset:0;margin:0;width:100%;height:100%;overflow:hidden;"
         "transform:rotateY(-3deg) rotateX(1deg) translateZ(12px);animation:m-full .3s ease-out both}",
         ".m figure img{object-fit: cover !important}",
-        ".m figure video{object-fit: cover !important}",
         ".m .cap{position:absolute;left:8%;bottom:7%;max-width:84%;padding:6px 14px;border-radius:8px;background:#000c;color:#fff;"
         "font-weight:700;font-size:clamp(16px,4.4vw,32px);line-height:1.2;letter-spacing:0;animation:m-full-cap .25s .06s ease-out both}",
         "@keyframes m-full{from{opacity:0;transform:rotateY(-3deg) rotateX(1deg) translateZ(12px) scale(1.12)}"
@@ -378,7 +341,7 @@ def _css(effect: str, solid: bool) -> str:
     if solid:
         extra = ""
         if effect == "fullbleed":
-            extra = ".m figure img{object-fit: cover !important}.m figure video{object-fit: cover}"
+            extra = ".m figure img{object-fit: cover !important}"
         elif effect == "sticker":
             extra = ".m figure img{object-fit: contain}"
         return (
@@ -399,8 +362,6 @@ def build_cue(beat: Beat, asset: Asset, *, start: float, until: float, place: st
     """The stage cue for a collected asset, in the spirit of a film recap: 3D stage, fast effect, short caption."""
     if not _key_ok(asset.key):
         raise ValueError(f"bad material key: {asset.key!r}")
-    if asset.film and not _key_ok(asset.film):
-        raise ValueError(f"bad film key: {asset.film!r}")
     if not _key_ok(cue_id):
         raise ValueError(f"bad cue id: {cue_id!r}")
     if not re.fullmatch(r"[\w-]+", layer or ""):
@@ -408,8 +369,7 @@ def build_cue(beat: Beat, asset: Asset, *, start: float, until: float, place: st
     solid = asset.key.endswith(".glb")
     caption = beat.caption.strip()
     cap = f'<div class="cap">{html.escape(caption)}</div>' if caption else ""
-    figure = f'<figure data-material="{html.escape(asset.key)}"' + (
-        f' data-film="{html.escape(asset.film)}"' if asset.film else "") + "></figure>"
+    figure = f'<figure data-material="{html.escape(asset.key)}"></figure>'
     css = _css(beat.effect, solid)
     return (
         f'<cue id="{html.escape(cue_id)}" layer="{html.escape(layer)}" place="{html.escape(place.strip(), quote=True)}"'

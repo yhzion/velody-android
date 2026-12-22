@@ -19,7 +19,7 @@
 | 이렇게 말하면 | 이렇게 합니다 |
 |---|---|
 | "저녁에 나가는데 뭐 입을까?" | 예보를 확인해 옷차림으로 답합니다. 벨로디가 그 옷을 입고 나타납니다 |
-| "해파리는 왜 빛나?" | 자료를 찾아 한 문장으로 답하고, 원리를 그림과 짧은 영상으로 보여 줍니다 |
+| "해파리는 왜 빛나?" | 자료를 찾아 한 문장으로 답하고, 원리를 그림으로 보여 줍니다 |
 | "배경화면을 지도로 띄우고 내 위치를 보여 줘" | 실제 지도를 화면 전체에 깔고 지금 있는 곳을 가운데에 표시합니다 |
 | "유튜브에서 한옥 짓는 영상 틀어 줘" | 재생이 허용된 영상을 찾아 화면 안에서 틉니다 |
 | "비 오는 날 퇴근길에 힘이 나는 노래를 만들어서 불러 줘" | 가사를 쓰고 노래를 녹음한 뒤, 가사와 배경을 박자에 맞춰 공연합니다 |
@@ -55,15 +55,14 @@ flowchart LR
   gw --> tts[보고 음성 18765]
   stage --> llm[언어 모델\nOpenCodeX 10100]
   gw --> llm
-  stage --> paint[그림과 영상\nComfyUI 8188]
-  stage --> solid[사진을 3D로\n8189]
+  stage --> paint[그림\nComfyUI 8188]
   stage --> song[노래 모델\nacemusic]
 ```
 
 - **폰**은 소리와 화면만 맡습니다. 듣기, 판단, 조사, 그리기, 기억은 모두 워크스테이션에서 합니다.
 - **게이트웨이**는 말을 알아듣고 무엇을 할지 정합니다. 화면이 필요하면 스테이지 서버에 요청하고, 찾은 사실을 돌려받아 같은 내용을 말합니다.
-- **스테이지 서버**는 사실을 찾고, 언어 모델이 쓰는 화면 조각을 폰으로 흘려보냅니다. 그림, 영상, 3D, 노래도 여기서 주문합니다.
-- GPU 0은 전사와 그림·영상·3D·노래 모델이 함께 씁니다. GPU 1은 Haru 전용이므로 다른 모델을 올리지 않습니다.
+- **스테이지 서버**는 사실을 찾고, 언어 모델이 쓰는 화면 조각을 폰으로 흘려보냅니다. 그림, 3D, 노래도 여기서 주문합니다.
+- GPU 0은 전사와 그림·노래 모델이 함께 씁니다. GPU 1은 Haru 전용이므로 다른 모델을 올리지 않습니다.
 
 ## 실행하기
 
@@ -82,9 +81,8 @@ python3 tools/stage/health.py           # 모든 부분이 답하는지 한눈�
 | `velody-stage` | `0.0.0.0:8122` | 생성 화면 |
 | `velody-bridge` | `0.0.0.0:8120` | 상태 확인, 음악 파일 |
 | `velody-stt` | `127.0.0.1:8130` | 음성 전사 (faster-whisper) |
-| `velody-images` | `127.0.0.1:8188` | 그림(FLUX.2-klein-4B)과 영상(Wan2.2). ComfyUI |
+| `velody-images` | `127.0.0.1:8188` | 그림(FLUX.2-klein-4B)과 오려낸 그림. ComfyUI |
 | `velody-vectors` | `127.0.0.1:8192` | 그림을 부분마다 움직이는 삽화로 (SAM 3.1) |
-| `velody-solids` | `127.0.0.1:8189` | 사진을 3D로 (FLiTo). 기본으로 꺼져 있음: 애플이 가중치를 비상업적 과학 연구용으로만 허용하므로, 용도가 맞을 때만 켭니다 |
 | `velody-songs` | `127.0.0.1:23765` | 노래 모델 |
 
 Haru(`haru-122b`), 보고용 TTS(`tts-serve`, `127.0.0.1:18765`), 언어 모델 연결(OpenCodeX, `127.0.0.1:10100`)은 저장소 밖에서 관리합니다. 화면 쪽에는 `ffmpeg`, `yt-dlp`, `uv`, `omp`, `acemusic` 명령도 필요합니다. 기록은 `journalctl --user -u velody-stage -f`처럼 봅니다.
@@ -155,7 +153,7 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 | `backend/stage/director.py`, `streams.py`, `prompts.py`, `cues.py` | 화면을 쓰는 스트림, 프롬프트, 조각 해석, 서버 |
 | `backend/stage/lookup.py`, `finder.py` | 사실, 사진, 영상, 3D 자료 찾기 |
 | `backend/stage/maps.py` | 위치를 표시한 실제 지도 |
-| `backend/stage/painter.py`, `solids.py`, `vectors.py` | 그림과 영상, 3D, 벡터 그림 만들기 |
+| `backend/stage/painter.py`, `vectors.py` | 그림, 벡터 그림 만들기 |
 | `backend/stage/songs.py`, `performance.py`, `analyze.py`, `align.py` | 노래 쓰기와 녹음, 박자 분석, 공연 |
 | `backend/stage/foresight.py` | 물어보기 전에 준비하기 |
 | `backend/stage/web/` | 폰에서 도는 스테이지: 조각 공연(`stage.js`), 벨로디(`velody.js`), 3D(`solids.js`) |
@@ -228,7 +226,7 @@ systemctl --user status actions-runner-velody.service
 
 - 화면을 매번 새로 만들기 때문에 같은 질문도 매번 다르게 보입니다. 가끔 글자가 배경에 묻히거나 배치가 어색할 수 있습니다.
 - 조회한 자료만 쓰도록 지시하지만, 모델이 틀릴 가능성은 남습니다. 중요한 숫자는 함께 표시되는 출처를 확인하세요.
-- 그림과 영상은 상상으로 만든 것입니다. 실제 모습은 사진, 영상, 3D 자료로만 보여 줍니다.
+- 그림은 상상으로 만든 것입니다. 실제 모습은 사진, 영상, 3D 자료로만 보여 줍니다.
 - 더 작은 모델을 고르면 빠르거나 저렴할 수 있지만 화면의 완성도가 떨어질 수 있습니다.
 
 **필요한 환경**

@@ -49,11 +49,14 @@ class OrderPicturesTest(StageTest):
         self.assertEqual(cue.count("data-material="), 3)
         self.assertIn('<p>달과 <b>별</b></p><figure data-material="yt-abc"></figure>', cue)
 
-    def test_a_film_waits_until_somebody_wants_to_see_it(self) -> None:
-        cue = ordered('<figure data-picture="a calm sea" data-motion="waves roll in"></figure>')
+    def test_motion_text_is_dropped_and_nothing_is_filmed(self) -> None:
+        cue = ordered('<figure data-picture="a calm sea" data-motion="waves roll in"></figure>'
+                      '<figure data-material="yt-abc" data-motion="waves roll in"></figure>')
         self.assertNotIn("data-motion", cue)
-        reel = cue.split('data-film="')[1].split('"')[0]
-        self.assertNotIn(reel, painter.painting)
+        self.assertEqual(cue.count("data-"), cue.count("data-material="))  # material keys only, nothing else
+        self.assertNotIn("waves roll in", cue)
+        self.assertIn('<figure data-material="yt-abc"></figure>', cue)
+        self.assertTrue(all(not k.endswith(".webm") for k in painter.painting))
 
     def test_cleaning_a_cue_orders_its_pictures(self) -> None:
         with mock.patch.object(painter, "order_pictures", return_value="ordered") as order:

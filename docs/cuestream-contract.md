@@ -17,8 +17,7 @@ mention ids, file names, issue numbers or tool names.
 |---|---|---|
 | Gateway (phone voice link, intents, memory) | `backend/voice_gateway.py`, `backend/actions.py` | `:8121` |
 | Stage server (screens) | `backend/stage/director.py` | `:8122` |
-| Pictures and films (ComfyUI, NVFP4 FLUX.2-klein-4B and Wan2.2) | `backend/stage/painter.py` is its client | `127.0.0.1:8188` |
-| Photo to 3D (FLiTo) | `backend/stage/solidmaker/` server, `backend/stage/solids.py` client | `127.0.0.1:8189` |
+| Pictures (ComfyUI, NVFP4 FLUX.2-klein-4B) | `backend/stage/painter.py` is its client | `127.0.0.1:8188` |
 | Pictures to living vectors (SAM 3.1) | `tools/stage/vectors/server.py`, `backend/stage/vectors.py` client | `127.0.0.1:8192` |
 | Song model (`acemusic` CLI), speech `:18765`, transcription `:8130`, language models `127.0.0.1:10100/v1` | | |
 
@@ -89,8 +88,7 @@ stage -> gateway
 | `models.py` | `complete()`, `stream_model()`, per-provider limits |
 | `cues.py` | cue parser, `clean`, `attr`, `outline` |
 | `streams.py`, `prompts.py`, `director.py` | streams, prompts, sessions and server |
-| `painter.py` | `order_pictures(cue)`, `job(path)`, `stop_filming()` |
-| `solids.py` | `order(photo_key) -> "3d-<hash>.glb"` returns at once and starts the work; `job(path) -> Future or None`. The poster `3d-<hash>.png` (the thing cut out, transparent) exists as early as possible |
+| `painter.py` | `order_pictures(cue)`, `job(path)` |
 | `finder.py` | `solid(name_en, name_ko) -> {"key":"3d-....glb","of","by","license","source"} or None` a ready public 3D model, with poster; `photos(name_en, name_ko, n) -> [{"key","of","source"}]` true photos, best first |
 | `lookup.py` | `look_up(ask, model, have) -> data`; `data["materials"]` is a list of `{"key","kind":"photo"|"video"|"solid"|"map","of","source",...}` |
 | `maps.py` | `paint(lat, lon, zoom) -> "map-<hash>.webp"` a true map with the place marked in its middle; the stage lays it behind everything |

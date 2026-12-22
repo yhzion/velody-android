@@ -84,7 +84,7 @@ def _text(response: dict) -> str:
 # The gateway lists every model as text in, text out, so what a model really is shows only in its name.
 NOT_FOR_TALK = re.compile(
     r"embed|bge-|rerank|whisper|transcri|tts|voice|speech|kokoro|sonic|realtime"  # vectors, ears, mouths
-    r"|image|banana|seedream|flux\b|imagen|video|veo-|sora|minimax-h"  # pictures and films
+    r"|image|banana|seedream|flux\b|imagen|video|veo-|sora|minimax-h"  # pictures
     r"|decision|\bjev|\bclef|guard|moderation"  # judges: they grade, they do not talk
     r"|dmvm-flash"  # the boss does not want this one
 )

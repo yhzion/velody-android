@@ -129,16 +129,6 @@ class ShowMediaTest(StageTest):
             asyncio.run(p._show_media(beat, "m1"))
         self.assertEqual(session.got, [])
 
-    def test_collection_waits_longer_for_films_and_solids(self) -> None:
-        for kind, timeout in (("picture", 60.0), ("film", 120.0), ("solid", 120.0)):
-            with self.subTest(kind=kind):
-                p = made()
-                p.session = Screen()
-                beat = SimpleNamespace(line=0, kind=kind)
-                with mock.patch.object(performance.song_media, "collect", return_value=None) as collect:
-                    asyncio.run(p._show_media(beat, "m1"))
-                collect.assert_called_once_with(beat, timeout)
-
     def test_an_asset_ready_before_the_stage_waits_for_the_page(self) -> None:
         p = made(seen=asyncio.Event())
         asset = SimpleNamespace(key="pic-abc.webp", kind="picture")

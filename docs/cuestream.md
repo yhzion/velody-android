@@ -104,7 +104,7 @@ with more output tokens, with variation from run to run, and with a runtime that
 - **Hand**: one of several model replies that draw parts of the same moment at the same time.
 - **Creature**: a living figure drawn by the receiver and directed by the sender. In this implementation it is Velody. Its operation
   is therefore named `velody`.
-- **Material**: a photo, painted picture, film, video or 3D thing, referred to by key and never by address.
+- **Material**: a photo, painted picture, video or 3D thing, referred to by key and never by address.
 
 ## 4. The cue
 
@@ -317,12 +317,9 @@ thing arrives softly when it is ready. The rest of the cue does not wait.
 |---|---|
 | `data-picture="..."` | Paint this. The description is in English: subject, style, light, composition, no lettering |
 | `data-shape="tall"`, `wide` or `square` | Its proportions. The default is `tall` |
-| `data-motion="..."` | Later the same picture comes alive as an endless film. At most one per screen |
-| `data-solid="photo key"` | Make a 3D thing from this photo of a single object |
 
-The server replaces the request by `data-material` before the cue reaches the receiver, and adds `data-film` for a film. The key is
-derived from the request, so the same request never costs twice. A film is only made when a receiver first asks for it. Prepared answers
-that nobody opens therefore cost no filming.
+The server replaces the request by `data-material` before the cue reaches the receiver. The key is
+derived from the request, so the same request never costs twice.
 
 A painted picture is imagination. It MUST NOT be used to show how a real person, place or product looks.
 
@@ -616,8 +613,8 @@ wrong number in beautiful type is worse than no screen.
 | A hand fails or never answers | Its place stays empty. The answer is complete without it, because the lead carries it |
 | A cue is broken, too large or forbidden | That cue is lost. The stream goes on |
 | Two hands overlap | A server SHOULD give the later one the free part of its place |
-| A picture, film or 3D thing is late | It arrives softly later. A film starts over its own first frame; a solid takes shape out of its poster |
-| A picture, film or 3D thing fails | The figure is removed, a film leaves its still picture, a solid leaves its poster |
+| A picture or 3D thing is late | It arrives softly later. A solid takes shape out of its poster |
+| A picture or 3D thing fails | The figure is removed; a solid leaves its poster |
 | A video may not be played here | Its still remains. A touch opens it where it can be played |
 | No 3D graphics | The poster remains |
 | A font is missing | The default family; places are fitted again when a font arrives |
@@ -719,13 +716,13 @@ also shows an error to learn from: `align="left top"` is not in the grammar, so 
         <small>모든 해파리가 빛나는 건 아니에요</small> … </cue>
 10.6  <cue id="deepsea" layer="back" place="full"><style>.d{position:absolute;inset:0;background:radial-gradient(circle at 50% 56%,
         #1fb6c966,#061a31 38%,#020a14 75%)}.d figure{position:absolute;inset:0;margin:0}</style><div class="d">
-        <figure data-material="pic-00f1b4dced7c.webp" data-shape="tall" data-film="pic-00f1b4dced7c.webm"></figure></div></cue>
+        <figure data-material="pic-00f1b4dced7c.webp" data-shape="tall"></figure></div></cue>
 16.4  <cue op="velody" id="velody" …> … </cue>                               the creature grows tentacles
 17.5  <cue id="deepsea" …> … </cue>                                          veil for the words, plankton, "상상으로 그린 그림"
 23.7  <cue id="reason" …> … </cue>                                           a fish that flees, a shrimp that is drawn in
 ```
 
-The hand asked for a painted picture and a film with `data-picture` and `data-motion`. What the stage received is shown: the server had
+The hand asked for a painted picture with `data-picture`. What the stage received is shown: the server had
 already replaced the request by keys. The sender labelled the picture as imagination by itself.
 
 ### 16.3 A song: "비 오는 날 퇴근길에 힘이 나는 노래를 하나 만들어서 불러 줘"
@@ -813,7 +810,7 @@ As of commit `bdac4b7`. Several of these points are being worked on for Velody 1
 | `fit="width"` | Not defined | The first draft had it; the code treats it as `contain` |
 | Pictures (7.1) | Cover their place | Shown whole. A tall picture leaves empty sides on a wide screen, because a later style rule of equal weight wins |
 | `button data-say` (7.4) | Allowed | Removed |
-| `data-at`, `data-solid` (7) | Defined | Not implemented |
+| `data-at` (7) | Defined | Not implemented |
 | Solids in the looked-up facts (7.1) | Offered | The stage can show them; the look-up does not find them yet |
 | `moment` (9.1) | Sent by a server that starts a moment | Sent before a song only. Otherwise the page acts on its own `open` |
 | Several requests (9.3) | Share the screen | A new request cancels the one before it. A fixed demonstration shows three at once |

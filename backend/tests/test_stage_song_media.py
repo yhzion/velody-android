@@ -8,7 +8,6 @@ from unittest import mock
 from test_stage_sandbox import StageTest, common, cues, painter
 
 import finder
-import solids
 import song_media
 
 
@@ -27,7 +26,7 @@ class ParseBeatTest(unittest.TestCase):
 
     def test_a_planner_line_becomes_a_beat(self) -> None:
         cue = ('<cue op="media" line="3" kind="meme" name="강동원" en="Kang Dong-won" query="강동원 짤" prompt="" '
-               'motion="" shape="wide" effect="punch" place="" caption="강동원?!"> </cue>')
+               'shape="wide" effect="punch" place="" caption="강동원?!"> </cue>')
         beat = song_media.parse_beat(cue, self.TEXT)
         self.assertIsNotNone(beat)
         self.assertEqual((beat.line, beat.kind, beat.name, beat.en, beat.query),
@@ -39,7 +38,7 @@ class ParseBeatTest(unittest.TestCase):
         beat = song_media.parse_beat('<cue line="0" kind="picture" prompt="a red fox"></cue>', self.TEXT)
         self.assertIsNotNone(beat)
         self.assertEqual((beat.shape, beat.effect, beat.place, beat.caption), ("tall", "cutin", "", ""))
-        self.assertEqual((beat.name, beat.en, beat.query, beat.motion), ("", "", "", ""))
+        self.assertEqual((beat.name, beat.en, beat.query), ("", "", ""))
 
 
     def test_on_is_kept_only_for_velody(self) -> None:
@@ -68,12 +67,12 @@ class ParseBeatTest(unittest.TestCase):
 
     def test_escaped_planner_values_are_unescaped_once(self) -> None:
         cue = ('<cue op="media" line="0" kind="photo" name="A &amp; B" en="C &amp; D" query="x &amp; y" '
-               'prompt="p &amp; q" motion="m &amp; n" place="0.1 0.2 0.3 0.4" '
+               'prompt="p &amp; q" place="0.1 0.2 0.3 0.4" '
                'caption="강동원 &amp; 친구"></cue>')
         beat = song_media.parse_beat(cue, self.TEXT)
         self.assertIsNotNone(beat)
         self.assertEqual((beat.name, beat.en, beat.query), ("A & B", "C & D", "x & y"))
-        self.assertEqual((beat.prompt, beat.motion), ("p & q", "m & n"))
+        self.assertEqual(beat.prompt, "p & q")
         self.assertEqual((beat.place, beat.caption), ("0.1 0.2 0.3 0.4", "강동원 & 친구"))
         asset = song_media.Asset(key="x.jpg", kind="photo")
         out = song_media.build_cue(beat, asset, start=0, until=1, place="full", cue_id="m1")
@@ -89,29 +88,26 @@ class ParseBeatTest(unittest.TestCase):
             with self.subTest(kind=kind, missing=True):
                 self.assertIsNone(song_media.parse_beat(f'<cue op="media" line="0" kind="{kind}"></cue>', self.TEXT))
 
-    def test_solid_accepts_a_name_or_a_prompt_but_not_neither(self) -> None:
-        for attr in ("name", "en", "query", "prompt"):
+    def test_a_solid_needs_a_name_or_an_english_name(self) -> None:
+        for attr in ("name", "en"):
             with self.subTest(attr=attr):
                 cue = f'<cue op="media" line="0" kind="solid" {attr}="a brass teapot"></cue>'
                 beat = song_media.parse_beat(cue, self.TEXT)
                 self.assertIsNotNone(beat)
                 self.assertEqual(beat.kind, "solid")
         for cue in ('<cue op="media" line="0" kind="solid"></cue>',
-                    '<cue op="media" line="0" kind="solid" caption="no source"></cue>'):
+                    '<cue op="media" line="0" kind="solid" caption="no source"></cue>',
+                    '<cue op="media" line="0" kind="solid" prompt="a brass teapot"></cue>',
+                    '<cue op="media" line="0" kind="solid" query="a brass teapot"></cue>',
+                    '<cue op="media" line="0" kind="film" prompt="x" motion="waves roll"></cue>'):
             with self.subTest(cue=cue):
                 self.assertIsNone(song_media.parse_beat(cue, self.TEXT))
 
-    def test_generated_kinds_need_a_prompt_and_a_film_a_motion(self) -> None:
+    def test_generated_kinds_need_a_prompt(self) -> None:
         for kind in ("picture", "cutout"):
             with self.subTest(kind=kind):
                 self.assertIsNotNone(song_media.parse_beat(f'<cue op="media" line="0" kind="{kind}" prompt="x"></cue>', self.TEXT))
                 self.assertIsNone(song_media.parse_beat(f'<cue op="media" line="0" kind="{kind}"></cue>', self.TEXT))
-        self.assertIsNotNone(song_media.parse_beat(
-            '<cue op="media" line="0" kind="film" prompt="x" motion="waves roll"></cue>', self.TEXT))
-        self.assertIsNone(song_media.parse_beat(
-            '<cue op="media" line="0" kind="film" prompt="x"></cue>', self.TEXT))
-        self.assertIsNone(song_media.parse_beat(
-            '<cue op="media" line="0" kind="film" motion="waves roll"></cue>', self.TEXT))
 
     def test_bad_cues_are_not_beats(self) -> None:
         bad = [
@@ -233,12 +229,12 @@ class BuildCueTest(unittest.TestCase):
         self.assertIn("drop-shadow", styles["sticker"])
         self.assertIn("4s", styles["portal"])
 
-    def test_film_asset_carries_data_film_and_custom_layer(self) -> None:
-        beat = song_media.Beat(line=1, kind="film", effect="portal")
-        asset = song_media.Asset(key="pic-abc123.webp", kind="film", film="pic-abc123.webm")
+    def test_a_solid_asset_takes_a_custom_layer_and_its_time(self) -> None:
+        beat = song_media.Beat(line=1, kind="solid", effect="portal")
+        asset = song_media.Asset(key="3d-abc123.glb", kind="solid")
         cue = song_media.build_cue(beat, asset, start=1.5, until=4, place="0.1 0.1 0.5 0.5", cue_id="m2", layer="front")
         self.assertTrue(cue.startswith('<cue id="m2" layer="front" place="0.1 0.1 0.5 0.5"'))
-        self.assertIn('<figure data-material="pic-abc123.webp" data-film="pic-abc123.webm"></figure>', cue)
+        self.assertIn('<figure data-material="3d-abc123.glb"></figure>', cue)
         self.assertIn('at="t:1.50" until="t:4.00"', cue)
         self.assertNotIn('<div class="cap">', cue)
 
@@ -314,7 +310,6 @@ class BuildCueTest(unittest.TestCase):
     def test_unsafe_keys_ids_and_layers_are_refused(self) -> None:
         beat = song_media.Beat(line=0, kind="photo")
         for asset in (song_media.Asset(key="../etc/passwd", kind="photo"),
-                      song_media.Asset(key="x.jpg", kind="film", film='a"b'),
                       song_media.Asset(key="", kind="photo")):
             with self.subTest(asset=asset), self.assertRaises(ValueError):
                 song_media.build_cue(beat, asset, start=0, until=1, place="full", cue_id="m1")
@@ -445,152 +440,35 @@ class CollectTest(StageTest):
         self.patch(painter, "picture", side_effect=ConnectionError("refused"))
         self.assertIsNone(song_media.collect(beat, timeout=0))
 
-    def test_film_waits_for_the_picture_before_starting_and_returns_the_film(self) -> None:
-        pic, reel = "pic-abc123.webp", "pic-abc123.webm"
-        beat = song_media.Beat(line=0, kind="film", prompt='a "red" fox & <snow>', motion="the fox runs", shape="wide")
-        ordered = f'<figure data-material="{pic}" data-film="{reel}"></figure>'
-        order = self.patch(painter, "order_pictures", return_value=ordered)
-        seen = []
-
-        def start(path):
-            seen.append((path, (self.materials / pic).is_file(), (self.materials / reel).is_file()))
-            (self.materials / reel).write_bytes(b"film")
-
-        job = self.patch(painter, "job", side_effect=start)
+    def test_a_solid_waits_for_the_library_model_and_its_poster(self) -> None:
+        glb, poster = "3d-abc123.glb", "3d-abc123.png"
+        (self.materials / glb).write_bytes(b"glb")
+        beat = song_media.Beat(line=0, kind="solid", name="강동원", en="Kang Dong-won")
+        solid = self.patch(finder, "solid", return_value={"key": glb, "source": "sketchfab", "of": "강동원"})
+        self.assertIsNone(song_media.collect(beat, timeout=0))
 
         def appears(_):
-            (self.materials / pic).write_bytes(b"picture")
+            (self.materials / poster).write_bytes(b"png")
 
         with mock.patch.object(song_media.time, "sleep", side_effect=appears) as sleep:
             asset = song_media.collect(beat, timeout=5)
         sleep.assert_called_once_with(song_media.POLL)
-        order.assert_called_once()
-        raw = order.call_args.args[0]
-        self.assertTrue(raw.startswith("<figure ") and raw.endswith("></figure>"), raw)
-        self.assertIn('data-shape="wide"', raw)
-        self.assertIn('data-motion="the fox runs"', raw)
-        self.assertIn("&quot;red&quot;", raw)
-        self.assertIn("&lt;snow&gt;", raw)
-        self.assertIn("&amp;", raw)
-        job.assert_called_once_with(self.materials / reel)
-        self.assertEqual(seen, [(self.materials / reel, True, False)])
-        self.assertEqual(asset, song_media.Asset(key=pic, kind="film", film=reel))
+        self.assertEqual(asset, song_media.Asset(key=glb, kind="solid", source="sketchfab", of="강동원"))
 
-    def test_film_falls_back_to_the_picture_when_the_film_is_late(self) -> None:
-        pic, reel = "pic-abc123.webp", "pic-abc123.webm"
-        (self.materials / pic).write_bytes(b"picture")
-        beat = song_media.Beat(line=0, kind="film", prompt="a calm sea", motion="waves roll in")
-        ordered = f'<figure data-material="{pic}" data-film="{reel}"></figure>'
-        self.patch(painter, "order_pictures", return_value=ordered)
-        job = self.patch(painter, "job")
-        asset = song_media.collect(beat, timeout=0)
-        job.assert_called_once_with(self.materials / reel)
-        self.assertEqual(asset, song_media.Asset(key=pic, kind="film", film=""))
-
-    def test_film_with_nothing_ready_returns_none(self) -> None:
-        pic, reel = "pic-abc123.webp", "pic-abc123.webm"
-        beat = song_media.Beat(line=0, kind="film", prompt="a calm sea", motion="waves roll in")
-        ordered = f'<figure data-material="{pic}" data-film="{reel}"></figure>'
-        self.patch(painter, "order_pictures", return_value=ordered)
-        job = self.patch(painter, "job")
-        self.assertIsNone(song_media.collect(beat, timeout=0))
-        job.assert_not_called()
-
-    def test_film_without_prompt_or_motion_is_refused(self) -> None:
-        order = self.patch(painter, "order_pictures")
-        self.assertIsNone(song_media.collect(song_media.Beat(line=0, kind="film", prompt="sea"), timeout=0))
-        self.assertIsNone(song_media.collect(song_media.Beat(line=0, kind="film", motion="roll"), timeout=0))
-        order.assert_not_called()
-
-    def test_film_failure_returns_none(self) -> None:
-        beat = song_media.Beat(line=0, kind="film", prompt="sea", motion="waves")
-        self.patch(painter, "order_pictures", side_effect=RuntimeError("no painter"))
-        self.assertIsNone(song_media.collect(beat, timeout=0))
-
-    def test_solid_waits_for_glb_and_poster(self) -> None:
-        (self.materials / "photo.jpg").write_bytes(b"photo")
-        glb, poster = "3d-abc123.glb", "3d-abc123.png"
-        (self.materials / glb).write_bytes(b"glb")
-        (self.materials / poster).write_bytes(b"png")
-        beat = song_media.Beat(line=0, kind="solid", name="강동원", en="Kang Dong-won")
-        photos = self.patch(finder, "photos", return_value=[{"key": "photo.jpg", "source": "wiki", "of": "강동원"}])
-        order = self.patch(solids, "order", return_value=glb)
-        asset = song_media.collect(beat, timeout=0)
-        photos.assert_called_once_with("Kang Dong-won", "강동원", 1)
-        order.assert_called_once_with("photo.jpg")
-        self.assertEqual(asset, song_media.Asset(key=glb, kind="solid", source="wiki", of="강동원"))
-
-    def test_solid_falls_back_to_the_photo_when_3d_is_not_ready(self) -> None:
-        (self.materials / "photo.jpg").write_bytes(b"photo")
-        glb, poster = "3d-abc123.glb", "3d-abc123.png"
-        beat = song_media.Beat(line=0, kind="solid", name="강동원", en="Kang Dong-won")
-        self.patch(finder, "photos", return_value=[{"key": "photo.jpg", "source": "wiki", "of": "강동원"}])
-        self.patch(solids, "order", return_value=glb)
-        self.assertEqual(song_media.collect(beat, timeout=0), song_media.Asset(key="photo.jpg", kind="photo"))
-        (self.materials / glb).write_bytes(b"glb")  # the glb alone is not a solid while its poster is missing
-        self.assertEqual(song_media.collect(beat, timeout=0), song_media.Asset(key="photo.jpg", kind="photo"))
-        self.assertFalse((self.materials / poster).exists())
-
-    def test_solid_without_a_photo_returns_none(self) -> None:
-        order = self.patch(solids, "order")
-        self.patch(finder, "photos", return_value=[])
+    def test_a_solid_the_library_lacks_returns_none(self) -> None:
+        solid = self.patch(finder, "solid", return_value=None)
         self.assertIsNone(song_media.collect(song_media.Beat(line=0, kind="solid", en="Nobody"), timeout=0))
-        order.assert_not_called()
+        solid.assert_called_once_with("Nobody", "")
 
-    def test_solid_maker_failure_returns_none(self) -> None:
-        (self.materials / "photo.jpg").write_bytes(b"photo")
-        self.patch(finder, "photos", return_value=[{"key": "photo.jpg", "source": "wiki", "of": "강동원"}])
-        self.patch(solids, "order", side_effect=OSError("maker down"))
-        self.assertIsNone(song_media.collect(song_media.Beat(line=0, kind="solid", en="Kang"), timeout=0))
-
-    def test_solid_from_a_prompt_paints_a_cutout_and_turns_it_into_a_solid(self) -> None:
-        cut_key, glb, poster = "cut-0123456789ab.webp", "3d-abc123.glb", "3d-abc123.png"
-        beat = song_media.Beat(line=0, kind="solid", prompt="a small brass teapot", shape="wide")
-
-        def paint(prompt, shape, world, cut=False):
-            self.assertEqual((prompt, shape, world, cut), ("a small brass teapot", "wide", None, True))
-            (self.materials / cut_key).write_bytes(b"cut")
-            return cut_key
-
-        def make(photo_key):
-            self.assertTrue((self.materials / photo_key).is_file())
-            (self.materials / glb).write_bytes(b"glb")
-            (self.materials / poster).write_bytes(b"png")
-            return glb
-
-        picture = self.patch(painter, "picture", side_effect=paint)
-        photos = self.patch(finder, "photos")
-        order = self.patch(solids, "order", side_effect=make)
-        asset = song_media.collect(beat, timeout=0)
-        picture.assert_called_once_with("a small brass teapot", "wide", None, cut=True)
-        photos.assert_not_called()
-        order.assert_called_once_with(cut_key)
-        self.assertEqual(asset, song_media.Asset(key=glb, kind="solid"))
-
-    def test_solid_from_a_prompt_falls_back_to_the_cutout_when_3d_is_not_ready(self) -> None:
-        cut_key, glb, poster = "cut-0123456789ab.webp", "3d-abc123.glb", "3d-abc123.png"
-        beat = song_media.Beat(line=0, kind="solid", prompt="a small brass teapot")
-
-        def paint(prompt, shape, world, cut=False):
-            (self.materials / cut_key).write_bytes(b"cut")
-            return cut_key
-
-        self.patch(painter, "picture", side_effect=paint)
-        order = self.patch(solids, "order", return_value=glb)
-        self.assertEqual(song_media.collect(beat, timeout=0),
-                         song_media.Asset(key=cut_key, kind="cutout"))
-        (self.materials / glb).write_bytes(b"glb")  # the glb alone is not a solid while its poster is missing
-        self.assertEqual(song_media.collect(beat, timeout=0),
-                         song_media.Asset(key=cut_key, kind="cutout"))
-        order.assert_called_with(cut_key)
-        self.assertFalse((self.materials / poster).exists())
-
-    def test_solid_from_a_prompt_returns_none_when_the_cutout_never_arrives(self) -> None:
-        beat = song_media.Beat(line=0, kind="solid", prompt="never")
-        self.patch(painter, "picture", return_value="cut-never.webp")
-        order = self.patch(solids, "order")
+    def test_a_solid_whose_key_is_not_a_glb_returns_none(self) -> None:
+        self.patch(finder, "solid", return_value={"key": "photo.jpg", "of": "x"})
+        beat = song_media.Beat(line=0, kind="solid", en="Kang")
         self.assertIsNone(song_media.collect(beat, timeout=0))
-        order.assert_not_called()
+
+    def test_library_failure_returns_none(self) -> None:
+        self.patch(finder, "solid", side_effect=OSError("library down"))
+        beat = song_media.Beat(line=0, kind="solid", en="Kang")
+        self.assertIsNone(song_media.collect(beat, timeout=0))
 
     def test_an_unknown_kind_returns_none(self) -> None:
         self.assertIsNone(song_media.collect(song_media.Beat(line=0, kind="dance"), timeout=0))
