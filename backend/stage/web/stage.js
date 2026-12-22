@@ -2192,11 +2192,7 @@ function hear(text, seq) {
   }
   heardEl.querySelector('p:not(.gone)')?.remove();
   heardEl.append(line);
-  const room = alone ? V.h * 0.26 : dock.offsetHeight + 18;
-  for (let size = alone ? 38 : 24; size >= 15; size -= 1) {
-    line.style.fontSize = `${size}px`;
-    if (line.offsetHeight <= room) break;
-  }
+  fitCaption(line);
   const to = letters.map((l) => l.el.getBoundingClientRect());
   const size = parseFloat(line.style.fontSize);
   let n = 0;
@@ -2341,11 +2337,29 @@ function questionPlace(w, h, cardW, cardH, app) {
   if (w > h) return { side: true, x: w - cardW - 12, y: Math.max(52, Math.round((h - cardH) / 2)), w: cardW, h: cardH, lift: 0 }; // under the strip of the clock and the gear
   return { side: false, x: Math.round((w - cardW) / 2), y: h - lift - cardH, w: cardW, h: cardH, lift };
 }
-/** Where Velody's touch area ends (her body and a little around it): a card or a caption stays below it. */
+/** The room a waiting question leaves on a portrait screen, from Velody's touch area down to what lies under it:
+ * the boss's caption first (he must be able to read his own words), then the card, which scrolls in what is left. */
 function questionRoom(w, h, app) {
   const lift = app ? 120 : 92;
   const orbBottom = h * 0.46 + Math.min(w, h) * 0.13 * 1.15;
-  return { lift, orbBottom, maxHeight: w > h ? h - 52 - 8 : Math.max(0, h - lift - 8 - orbBottom) };
+  if (w > h) return { lift: 0, orbBottom, caption: 0, maxHeight: h - 52 - 8 }; // a column at the right takes no room here
+  const free = Math.max(0, h - lift - 8 - orbBottom);
+  const caption = Math.min(CAPTION_ROOM, Math.round(free * 0.5));
+  return { lift, orbBottom, caption, maxHeight: Math.max(0, free - caption) };
+}
+const CAPTION_ROOM = 112; // about three lines of caption, its 26 px bottom margin included
+/** The caption's letters are made to fit the room they have; asked again when that room changes. */
+function fitCaption(line) {
+  if (!line) return;
+  const askedRoom = document.body.classList.contains('asked') && !document.body.classList.contains('asked-side')
+    ? parseFloat(document.body.style.getPropertyValue('--heard-max')) || 0 : null;
+  const alone = heardEl.classList.contains('alone');
+  // Asked: the room less the caption's own 26 px bottom margin and a breath above Velody's touch area.
+  const room = askedRoom != null ? askedRoom - 34 : alone ? V.h * 0.26 : dock.offsetHeight + 18;
+  for (let size = alone ? 38 : 24; size >= (askedRoom != null ? 12 : 15); size -= 1) {
+    line.style.fontSize = `${size}px`;
+    if (line.offsetHeight <= room) break;
+  }
 }
 let placedHeight = -1;
 function place() {
@@ -2368,14 +2382,17 @@ function place() {
     if (p.side) {
       document.body.style.setProperty('--ask-side', `${cardW + 12}px`); // the caption keeps clear of the column
     } else {
-      // A caption above the card must stay below Velody too: it is cut to what is left there.
-      document.body.style.setProperty('--heard-max', `${Math.max(0, p.y - 8 - room.orbBottom)}px`);
+      // The caption stands between Velody's touch area and the card, in the room kept for it (its bottom margin included).
+      document.body.style.setProperty('--heard-max', `${room.caption}px`);
     }
+    fitCaption(heardEl.querySelector('p:not(.gone)'));
     Object.assign(box.style, { left: `${p.x}px`, top: `${p.y}px` });
     placedHeight = box.offsetHeight;
   } else {
     placedHeight = -1;
   }
+  if (side) document.body.style.removeProperty('--heard-max'); // a column takes nothing from the caption
+  fitCaption(heardEl.querySelector('p:not(.gone)'));
   refold(); // what stands on the screen takes the safe area that is left
 }
 // The card's own height can change after it was placed (text that wraps once its font is there): place it again then.

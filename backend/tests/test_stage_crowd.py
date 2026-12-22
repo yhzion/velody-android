@@ -474,7 +474,11 @@ const box = { hidden: true, chosen: false, style: {}, text: '', buttons: [], off
   classList: { add(c) { box.chosen = box.chosen || c === 'chosen'; }, remove() { box.chosen = false; } },
   handlers: {}, addEventListener(name, fn) { box.handlers[name] = fn; },
   querySelector(s) { return s === 'p' ? { set textContent(t) { box.text = t; } } : { replaceChildren(...b) { box.buttons = b; } }; } };
-const byId = (id) => box;
+const caption = { style: {}, lines: 1, get offsetHeight() { return Math.round(this.lines * 1.35 * (parseFloat(this.style.fontSize) || 24)); } }; // a line is 1.35 times its letters
+const heardEl = { classes: new Set(['alone']), querySelector(s) { return s.includes(':not(.gone)') ? caption : null; },
+  classList: { contains(c) { return heardEl.classes.has(c); }, add(c) { heardEl.classes.add(c); }, remove(c) { heardEl.classes.delete(c); } } };
+const dockEl = { offsetHeight: 78 };
+const byId = (id) => (id === 'heard' ? heardEl : id === 'dock' ? dockEl : box);
 const open = (r) => {};
 const style = { values: {}, setProperty(k, v) { this.values[k] = v; }, getPropertyValue(k) { return this.values[k] || ''; }, removeProperty(k) { delete this.values[k]; } };
 const document = { body: { style, classList: {
@@ -560,19 +564,36 @@ const press = (label) => { const b = box.buttons.find((x) => x.textContent === l
         state = self.page("innerWidth = 475; innerHeight = 751; box.offsetHeight = 500; ask({ id: 'b', text: 'q', buttons: [] });"
                           " const tall = { top: box.style.top, maxHeight: box.style.maxHeight, ask: style.values['--ask'], heardMax: style.values['--heard-max'] };"
                           " innerWidth = 960; innerHeight = 411; box.offsetHeight = 500; pageListeners.resize();"
-                          " const wide = { top: box.style.top, left: box.style.left, maxHeight: box.style.maxHeight, side: style.values['--ask-side'] };"
+                          " const wide = { top: box.style.top, left: box.style.left, maxHeight: box.style.maxHeight, side: style.values['--ask-side'], heardMax: style.values['--heard-max'] };"
                           " box.offsetHeight = 120; resized();"
                           " console.log(JSON.stringify({ tall, wide, after: box.style.top }));")
         tall, wide = state["tall"], state["wide"]
         orbBottom = 751 * 0.46 + 475 * 0.13 * 1.15
-        self.assertAlmostEqual(float(tall["maxHeight"][:-2]), 751 - 120 - 8 - orbBottom, delta=0.01)
-        self.assertGreaterEqual(float(tall["top"][:-2]) - 8, orbBottom, "the card stays below Velody and her touch area")
+        free = 751 - 120 - 8 - orbBottom
+        caption = min(112, round(free * 0.5))
+        self.assertAlmostEqual(float(tall["maxHeight"][:-2]), free - caption, delta=0.01, msg="the card scrolls in what the caption leaves")
+        self.assertGreaterEqual(float(tall["top"][:-2]) - caption - 8, orbBottom, "card and caption together stay below Velody and her touch area")
         self.assertAlmostEqual(float(tall["ask"][:-2]), float(tall["maxHeight"][:-2]) + 120, delta=0.01)
-        self.assertEqual(float(tall["heardMax"][:-2]), 0.0, "no caption fits between: none is shown over her")
+        self.assertEqual(float(tall["heardMax"][:-2]), float(caption), "the caption keeps its room, its bottom margin included")
         self.assertEqual(float(wide["maxHeight"][:-2]), 411 - 60)
         self.assertGreaterEqual(float(wide["top"][:-2]), 52, "under the clock and the gear")
         self.assertEqual(float(wide["side"][:-2]), 300 + 12, "the caption keeps clear of the column")
+        self.assertNotIn("heardMax", wide, "and a column takes nothing from the caption: its limit is gone after a turn")
         self.assertEqual(float(state["after"][:-2]), 146, "placed again, centred, when its own height changes")
+
+    def test_the_caption_is_made_to_fit_the_room_left_to_it_and_takes_its_old_room_back(self):
+        sized = self.page("heardEl.classes.add('alone'); caption.lines = 4; innerWidth = 475; innerHeight = 751; box.offsetHeight = 500; measure();"
+                          " fitCaption(caption); const before = caption.style.fontSize;"
+                          " ask({ id: 'b', text: 'q', buttons: [] }); const during = caption.style.fontSize;"
+                          " caption.lines = 9; fitCaption(caption); const long = caption.style.fontSize;"
+                          " caption.lines = 4; ask({ id: 'b', done: true }); const after = caption.style.fontSize;"
+                          " console.log(JSON.stringify({ before, during, long, after }));")
+        # Alone, the caption may be 26 % of the height: four lines step from 38 to 36 px before and after. Asked, its room on the
+        # cover is 103 px less its margin: four lines step down, and nine lines go as small as the loop allows.
+        self.assertEqual(sized["before"], "36px")
+        self.assertTrue(0 < int(sized["during"][:-2]) < int(sized["before"][:-2]), "it steps down into the room the question leaves")
+        self.assertEqual(sized["long"], "12px", "as far as it goes; what is beyond is cut, not pushed over Velody")
+        self.assertEqual(sized["after"], "36px", "and it takes its old room back when the question is over")
 
     def test_the_same_question_told_twice_keeps_his_touch_and_sends_one_answer(self):
         told = self.page("ask({ id: 'b', text: 'q2', buttons: [{ label: 'Yes', answer: 'yes' }] }); press('Yes');"
