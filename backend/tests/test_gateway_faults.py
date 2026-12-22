@@ -26,12 +26,17 @@ import phrases
 import router as real_router
 import voice_gateway
 from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, Frame, f32_to_pcm16
-from test_actions import FakeDevLoop, FakeMusic, FakeRoles, FakeRouter, FakeStage, FakeWeather, Intent
+from test_actions import SNOW, FakeDevLoop, FakeMusic, FakeRoles, FakeRouter, FakeStage, FakeWeather, Intent
 from voice_gateway import Deps, Gateway
 
 
 def tone(seconds: float, amp: float = 0.1) -> np.ndarray:
     return (amp * np.sin(2 * np.pi * 220 * np.arange(int(seconds * SAMPLE_RATE)) / SAMPLE_RATE)).astype(np.float32)
+
+
+TWO_PIECES = "부탁하신 정리가 다 끝났어요. 이제 남은 일은 하나뿐이에요."
+CLIP_HEARD_S = 3 * FRAME_SAMPLES / SAMPLE_RATE  # a 0.3 s clip is sent as three packets of a frame each
+PIECES = ["부탁하신 정리가 다 끝났어요.", "이제 남은 일은 하나뿐이에요."]
 
 
 class Haru:
@@ -405,6 +410,8 @@ class OneSessionTest(FaultCase):
     @staticmethod
     async def talks(haru, frame):
         haru.index += 1
+        if haru.index % 11 >= 6:  # like speech: a sentence, then a pause before the next one
+            return Frame(np.zeros(FRAME_SAMPLES, np.float32), "", haru.index)
         return Frame(tone(FRAME_SAMPLES / SAMPLE_RATE, 0.3), "네", haru.index)
 
     def haru_heard(self, phone, since):
@@ -507,6 +514,268 @@ class OneSessionTest(FaultCase):
         self.assertIs(session.haru, first)
         self.assertFalse(session.quiet)
         self.assertEqual(Haru.open_now, 1, "the song did not rebuild the session")
+        await phone.drop()
+
+    # ---- review round one of PR #93: what happened when the mute lifted or a session was rebuilt
+
+    class Voice:
+        """A played Haru that can be told to talk on without a pause (``guess``) or to be silent (``still``).
+        Otherwise it says a sentence and pauses, like ``talks``. ``silent_run`` counts its silent frames in a row."""
+
+        def __init__(self, pause: int = 5):
+            self.guess, self.still, self.silent_run = False, False, 99
+            self.pause = pause  # silent frames after each six-frame sentence
+            self.fail_now = False
+            voice = self
+
+            async def step(haru, frame):
+                haru.index += 1
+                if voice.fail_now:
+                    voice.fail_now = False
+                    raise RuntimeError("the speech model dropped a frame")
+                voiced = not voice.still and (voice.guess or haru.index % (6 + voice.pause) < 6)
+                voice.silent_run = 0 if voiced else voice.silent_run + 1
+                if not voiced:
+                    return Frame(np.zeros(FRAME_SAMPLES, np.float32), "", haru.index)
+                return Frame(tone(FRAME_SAMPLES / SAMPLE_RATE, 0.3), "추측" if voice.guess else "네", haru.index)
+
+            self.step = step
+
+    async def stream_mic(self, phone):
+        if getattr(self, "mic", None) is None:
+            self.mic = asyncio.create_task(phone.sound(np.zeros(SAMPLE_RATE * 60, np.float32)))
+
+    async def wait_frames(self, haru, count):
+        end = haru.index + count
+        await self.until(lambda: haru.index >= end)
+
+    async def test_the_rollover_keeps_the_mute_an_action_asked_for(self):
+        phone = await self.phone()
+        session = self.session()
+        first = session.haru
+        voice = self.Voice()
+        with mock.patch.object(Haru, "step", voice.step):
+            await self.hears_haru_again(phone, session)
+            await session.hold_haru()
+            session.busy_actions += 1
+            try:
+                with mock.patch.object(voice_gateway, "ROLLOVER_FRAMES", first.index + 3):
+                    await self.until(lambda: session.haru is not first)
+                before = len(phone.loud)
+                await self.wait_frames(session.haru, 8)
+                self.assertTrue(first.closed, "the conversation was moved to a fresh session")
+                self.assertTrue(session.held, "the action still runs: the fresh session must stay muted")
+                self.assertTrue(session.quiet)
+                self.assertEqual(self.haru_heard(phone, before), 0, "Haru is not heard while the action runs")
+            finally:
+                session.busy_actions -= 1
+            await session.release_haru()
+            await self.hears_haru_again(phone, session)
+        self.assertEqual(Haru.open_now, 1, "one conversation is open afterwards, and nothing else rebuilt the session")
+        await phone.drop()
+
+    async def test_a_failed_haru_step_keeps_the_mute_an_action_asked_for(self):
+        phone = await self.phone()
+        session = self.session()
+        first = session.haru
+        voice = self.Voice()
+        with mock.patch.object(Haru, "step", voice.step):
+            await self.hears_haru_again(phone, session)
+            await session.hold_haru()
+            session.busy_actions += 1
+            try:
+                voice.fail_now = True
+                await self.until(lambda: session.haru is not first)
+                before = len(phone.loud)
+                await self.wait_frames(session.haru, 8)
+                self.assertTrue(session.held, "the action still runs: the replacement session must stay muted")
+                self.assertTrue(session.quiet)
+                self.assertEqual(self.haru_heard(phone, before), 0, "Haru is not heard while the action runs")
+            finally:
+                session.busy_actions -= 1
+            await session.release_haru()
+            await self.hears_haru_again(phone, session)
+        self.assertEqual(Haru.open_now, 1, "one conversation is open afterwards, and nothing else rebuilt the session")
+        await phone.drop()
+
+    async def test_a_hold_that_arrives_while_the_session_is_still_opening_stays_in_force(self):
+        async def slow_open(haru, card, ref, speak_first=False):
+            await asyncio.sleep(0.4)
+
+        with mock.patch.object(Haru, "open", slow_open), mock.patch.object(voice_gateway, "MUSIC_START_S", 30), \
+                mock.patch.object(voice_gateway, "MUSIC_GAP_S", 0.2):
+            phone = await self.phone()
+            session = self.session()
+            await asyncio.sleep(0.1)
+            self.assertIsNone(session.haru, "the conversation is still opening")
+            await session.music_requested()
+            await self.until(lambda: session.haru is not None)
+            await asyncio.sleep(0.05)
+            self.assertTrue(session.music_playing)
+            self.assertTrue(session.held, "the song started before the conversation was open: it must not be answered")
+            self.assertTrue(session.quiet)
+            await session.music_reported(False)
+            await self.until(lambda: not session.quiet)
+            self.assertIsNotNone(session.haru, "the song is over: the conversation is heard again")
+
+            await session.set_mode("idle", "stop_phrase")
+            opening = asyncio.create_task(session.set_mode("continuous", "wake"))
+            await asyncio.sleep(0.1)
+            await session.hold_haru()
+            await opening
+            self.assertTrue(session.held, "a fact check that began during the open must still have the conversation muted")
+            self.assertTrue(session.quiet)
+            await session.release_haru()
+            self.assertFalse(session.quiet)
+        await phone.drop()
+
+    async def test_a_guess_haru_began_while_muted_is_not_heard_from_its_middle_once_the_mute_lifts(self):
+        phone = await self.phone()
+        session = self.session()
+        first = session.haru
+        voice = self.Voice()
+        with mock.patch.object(Haru, "step", voice.step):
+            await self.hears_haru_again(phone, session)
+            session.invited_at = session.deps.clock()  # he asked for something a moment ago, so the guess is invited
+            voice.guess = True  # Haru starts to guess while muted and goes on
+            await session.hold_haru()
+            shown = phone.said()
+            session.busy_actions += 1
+            await self.wait_frames(first, 10)
+            session.busy_actions -= 1
+            await session.release_haru()
+            before = len(phone.loud)
+            await self.wait_frames(first, 8)
+            self.assertEqual(self.haru_heard(phone, before), 0, "the boss must not hear the guess from its middle")
+            self.assertEqual(phone.said(), shown, "nor read it")
+            voice.guess = False  # Haru pauses
+            await self.until(lambda: voice.silent_run >= 5)
+            await self.hears_haru_again(phone, session)
+        self.assertIs(session.haru, first, "the same conversation goes on")
+        self.assertEqual(Haru.open_now, 1)
+        await phone.drop()
+
+    async def test_haru_voice_withheld_before_a_clip_is_not_played_nor_shown_after_it(self):
+        voice = self.Voice(pause=4)  # Haru's pause is just long enough for it to be heard again at once
+        voice.guess = True  # Haru talks although nobody asked; its voice waits for recognition to find words
+        with mock.patch.object(Haru, "step", voice.step):
+            phone = await self.phone()
+            session = self.session()
+            first = session.haru
+            await phone.sound(tone(0.6, 0.3))  # a sound without words: the microphone is open, so Haru's voice is withheld
+            await self.until(lambda: len(session._withheld) >= 3)
+            await session.hold_haru()
+            session.invited_at = session.deps.clock()  # his words were recognised just before the release
+            session.busy_actions += 1
+            await session.ack("네, 확인해 볼게요.")
+            session.busy_actions -= 1
+            await self.stream_mic(phone)
+            await session.release_haru()
+            before = len(phone.loud)
+            await self.wait_frames(first, 8)
+            self.assertEqual(self.haru_heard(phone, before), 0, "what was held back before the clip is not played after it")
+            self.assertEqual(phone.said(), ["네, 확인해 볼게요."], "nor shown after the clip")
+            voice.guess = False
+            await self.until(lambda: voice.silent_run >= 4)  # Haru has paused: it may be heard again
+            await self.wait_frames(first, 3)  # its next sentence, still invited
+            self.assertGreaterEqual(self.haru_heard(phone, before), 3, "Haru is heard again once it has paused")
+            self.assertFalse(any("추측" in line for line in phone.said()), "the words held back before the clip are not shown after it")
+        self.assertIs(session.haru, first)
+        self.assertEqual(Haru.open_now, 1)
+        await phone.drop()
+
+    async def test_haru_s_words_are_recorded_before_the_clip_and_a_yes_still_answers_the_question(self):
+        phone = await self.phone()
+        session = self.session()
+        voice = self.Voice()
+        self.actions.router = FakeRouter(Intent("rex_command", ask="음악 유지해"))
+        with mock.patch.object(Haru, "step", voice.step):
+            await self.hears_haru_again(phone, session)
+            voice.still = True  # Haru has said its piece
+            await self.until(lambda: voice.silent_run >= 1)
+            await session.unheard("그거 해 줘")
+            await self.until(lambda: phone.said() and session.busy_actions == 0)
+        question = session.context["offers"]["order"]["question"]
+        self.assertEqual(phone.said()[-1], question)
+        said = [line for role, line in session.transcript if role == "assistant"]
+        self.assertEqual(said[-1], question, "Haru's words come first in the transcript, the question last")
+        self.assertTrue(said[:-1] and all("네" in line for line in said[:-1]), "what Haru said is recorded too")
+        await asyncio.sleep(1.5)  # long enough for the ticker to record whatever is still pending
+        self.assertTrue(self.actions.asked(session, question), "a bare yes must still answer the question just asked")
+        self.assertEqual(self.actions.last_words(session), question)
+        await phone.drop()
+
+    async def test_a_song_named_while_another_plays_is_announced_by_a_clip(self):
+        phone = await self.phone()
+        session = self.session()
+        self.actions.router = FakeRouter(Intent("music", "스노우맨 틀어줘", args={"action": "play", "query": "스노우맨"}))
+        self.actions.roles = FakeRoles(songs=SNOW[:1], named=True)
+        with mock.patch.object(voice_gateway, "MUSIC_START_S", 30):
+            await session.music_requested()
+            await session.unheard("스노우맨 틀어줘")
+            await self.until(lambda: phone.music("play"))
+            self.assertIn("Sia의 Snowman 들려 드릴게요.", phone.said(), "the conversation is muted by the song, so the words must be spoken")
+            self.assertEqual(phone.music("play"), ["snow1aaa"])
+        await phone.drop()
+
+    async def test_in_tap_mode_a_report_whose_second_piece_is_slow_to_synthesise_is_played_whole(self):
+        calls = []
+
+        async def synthesize(text):
+            calls.append(text)
+            if text == PIECES[1]:
+                await asyncio.sleep(voice_gateway.TAP_IDLE_SECONDS + 0.7)  # longer than a tap turn stays open
+            return tone(self.clip_s)
+
+        self.deps.synthesize = synthesize
+        phone = await self.phone(mode="tap")
+        telling = asyncio.create_task(self.session().report(TWO_PIECES))
+        await asyncio.wait_for(telling, 12)
+        await asyncio.sleep(0.1)
+        self.assertEqual(calls, PIECES, "the report was played in two pieces, not cut")
+        self.assertGreaterEqual(phone.voice_s, 2 * CLIP_HEARD_S - 0.05, "both pieces are heard")
+        self.assertEqual(self.session().mode, "tap", "the turn does not end inside the report")
+        await phone.drop()
+
+    async def test_the_phone_stays_on_speaking_through_the_gap_between_two_pieces_of_one_clip(self):
+        async def synthesize(text):
+            if text == PIECES[1]:
+                await asyncio.sleep(1.2)  # the next piece is still being made
+            return tone(self.clip_s)
+
+        self.deps.synthesize = synthesize
+        phone = await self.phone()
+        session = self.session()
+        await self.stream_mic(phone)
+        telling = asyncio.create_task(session.report(TWO_PIECES))
+        await self.until(lambda: phone.voice_s > CLIP_HEARD_S + 0.1)  # the second piece has begun
+        states = [event["state"] for event in phone.events if event["type"] == "state"]
+        self.assertEqual(states[states.index("speaking"):], ["speaking"], "the phone never showed listening while the clip went on")
+        await asyncio.wait_for(telling, 8)
+        await self.until(lambda: [e["state"] for e in phone.events if e["type"] == "state"][-1] == "listening")
+        await phone.drop()
+
+    async def test_a_clip_mutes_the_conversation_whatever_the_hold_flag_says(self):
+        phone = await self.phone()
+        session = self.session()
+        telling = asyncio.create_task(session.report("결과는 세 개예요."))
+        await self.until(lambda: session.clip_playing)
+        session.held = False
+        self.assertTrue(session.quiet, "a clip that plays always mutes Haru")
+        await asyncio.wait_for(telling, 5)
+        await phone.drop()
+
+    async def test_a_hold_records_haru_s_words_at_once(self):
+        phone = await self.phone()
+        session = self.session()
+        voice = self.Voice()
+        with mock.patch.object(Haru, "step", voice.step):
+            await self.hears_haru_again(phone, session)
+            self.assertEqual(session.transcript, [], "Haru's sentence is still being spoken")
+            await session.hold_haru()
+            self.assertEqual(session.transcript[-1][0], "assistant", "what Haru said is recorded before the action speaks")
+            self.assertIn("네", session.transcript[-1][1])
+            self.assertEqual(session.assistant_text, "")
         await phone.drop()
 
 class DecisionTest(FaultCase):
