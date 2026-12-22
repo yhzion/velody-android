@@ -64,20 +64,12 @@ def load_models() -> None:
     # The wanted GPU first (recognition has it to itself beside Haru, #89); the other GPU when that
     # one is full or fails; the CPU last (measured 2026-12-23: 5 s per utterance, int8, 16 threads).
     for kwargs, compute, label in _places(WHISPER_DEVICE, WHISPER_COMPUTE):
+        whisper = None
         try:
             print(f"loading Whisper {WHISPER_DIR} {kwargs} compute={compute}", flush=True)
-            _whisper = WhisperModel(str(WHISPER_DIR), **kwargs, compute_type=compute, cpu_threads=WHISPER_THREADS)
-            _whisper_runtime = f"{kwargs['device']}:{kwargs.get('device_index', '')}:{compute}".replace("::", ":")
-            break
-        except Exception as e:
-            print(f"Whisper on {label} unavailable ({e})", flush=True)
-    if _whisper is None:
-        raise RuntimeError("no device left for Whisper")
-
-    # Warm up the Whisper CUDA kernels so the first user request is fast.
-    try:
-        with _whisper_lock:
-            segs, _ = _whisper.transcribe(
+            whisper = WhisperModel(str(WHISPER_DIR), **kwargs, compute_type=compute, cpu_threads=WHISPER_THREADS)
+            # Warm up here, inside the fallback: loading fits and the first inference may not.
+            segs, _ = whisper.transcribe(
                 np.zeros(16000, dtype=np.float32),
                 language="ko",
                 beam_size=1,
@@ -86,8 +78,13 @@ def load_models() -> None:
                 without_timestamps=True,
             )
             list(segs)
-    except Exception as e:
-        print(f"Whisper warmup warning: {e}", flush=True)
+            _whisper, _whisper_runtime = whisper, f"{kwargs['device']}:{kwargs.get('device_index', '')}:{compute}".replace("::", ":")
+            break
+        except Exception as e:
+            print(f"Whisper on {label} unavailable ({e})", flush=True)
+            del whisper
+    if _whisper is None:
+        raise RuntimeError("no device left for Whisper")
 
     _loaded_at = time.time()
     print(f"voice service models loaded in {_loaded_at - t0:.2f}s (stt={_whisper_runtime})", flush=True)

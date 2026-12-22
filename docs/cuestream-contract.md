@@ -23,7 +23,7 @@ mention ids, file names, issue numbers or tool names.
 
 Both servers require the token in `~/.config/velody/gateway.token` (`?token=`). The stage server asks this machine itself for none, as long as it is called
 `127.0.0.1` or `localhost`: a tunnel or proxy that ends here brings another name. `/control` opens only from here, and never for a page in a browser.
-GPU 0 holds the generators (about 60 GB free before 3D). GPU 1 belongs to Haru: never load anything there.
+GPU 0 holds the generators (about 60 GB free before 3D) and the mind model. GPU 1 belongs to Haru; speech recognition is the only other tenant (about 2.3 GB of 11 GB free, #89).
 
 ## Phone page (stage web) <-> native app
 

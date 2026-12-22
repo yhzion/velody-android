@@ -2,6 +2,7 @@
 
 import asyncio
 import sys
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -104,7 +105,7 @@ class EarlyCheckBudgetTest(unittest.TestCase):
             return len(sent), (10.0 - EARLY_FIRST_FRAMES / FPS) / (EARLY_EVERY_FRAMES / FPS)
 
         sent, due = asyncio.run(main())
-        self.assertLessEqual(sent, due + 1, "a slow recognition is not piled on")
+        self.assertLess(sent, due, "a slow recognition is not piled on")  # without the guard about twice as many go out
 
     def test_a_request_that_must_be_checked_still_stops_the_conversation_early(self) -> None:
         holds: list[tuple[int, bool]] = []
@@ -144,6 +145,26 @@ class VoiceServiceTest(unittest.TestCase):
         self.assertEqual([compute for _, compute, _ in places], ["float16", "float16", "int8"])
         self.assertEqual(voice_service._places("cpu", "float16"), [({"device": "cpu"}, "int8", "the CPU")])
         self.assertEqual(voice_service._places("cuda", "float16")[0][0], {"device": "cuda", "device_index": 0})
+
+    def test_a_gpu_whose_first_inference_fails_is_left_for_the_next_one(self) -> None:
+        """Loading fits and the first inference may not: the warm-up belongs to the fallback (#89)."""
+        opened = []
+
+        class Model:
+            def __init__(self, _dir, device, device_index=0, **_):
+                opened.append(device_index)
+
+            def transcribe(self, audio, **_):
+                if opened[-1] == 1:
+                    raise RuntimeError("CUDA out of memory")
+                return iter([]), None
+
+        fake = types.SimpleNamespace(WhisperModel=Model)
+        with mock.patch.dict(sys.modules, {"faster_whisper": fake}), \
+                mock.patch.object(voice_service, "WHISPER_DEVICE", "cuda:1"):
+            voice_service.load_models()
+        self.assertEqual(opened, [1, 0])
+        self.assertEqual(voice_service._whisper_runtime, "cuda:0:float16")
 
     def test_a_confident_korean_pass_is_not_repeated_when_it_heard_nothing(self) -> None:
         calls: list[str | None] = []
