@@ -529,15 +529,14 @@ class DevLoop:
     # -- speech / card -----------------------------------------------------
 
     def speech(self, task: DevTask) -> str:
-        issue = task.issue_number
         if task.stage == "planned":
             return "요청을 접수했어요."
         if task.stage == "issue_opened":
-            return f"이슈 #{issue}를 열었어요."
+            return "할 일로 등록했어요."
         if task.stage == "implementing":
-            return f"이슈 #{issue} 구현을 시작했어요. 렉스 탭에서 진행 상황을 볼 수 있어요."
+            return "구현을 시작했어요. 렉스 탭에서 진행 상황을 볼 수 있어요."
         if task.stage == "pr_opened":
-            return f"PR #{task.pr_number}을 만들었어요."
+            return "변경을 올려 두었어요."
         if task.stage == "awaiting_approval":
             summary = task.summary or task.request
             return f"PR이 준비됐어요: {summary} 병합하고 릴리즈할까요?"
@@ -564,12 +563,11 @@ class DevLoop:
                     {"id": "reject", "label": "반려", "style": "secondary"},
                 ],
             })
-            title = f"PR #{task.pr_number} 승인" if task.pr_number else "PR 승인"
             return {
                 "id": card_id,
                 "kind": "approval",
-                "title": title,
-                "subtitle": f"#{task.issue_number} {task.request}"[:80],
+                "title": "PR 승인",
+                "subtitle": task.request[:80],
                 "blocks": blocks,
             }
 
@@ -597,13 +595,13 @@ class DevLoop:
                 "id": card_id,
                 "kind": "approval",
                 "title": f"v{task.version} 릴리즈 완료",
-                "subtitle": f"#{task.issue_number} {task.request}"[:80],
+                "subtitle": task.request[:80],
                 "blocks": blocks,
             }
         return {
             "id": card_id,
             "kind": "briefing",
-            "title": f"벨로디 개발 #{task.issue_number}" if task.issue_number else "벨로디 개발",
+            "title": "벨로디 개발",
             "subtitle": STAGE_LABELS.get(task.stage, task.stage),
             "blocks": blocks,
         }

@@ -185,51 +185,18 @@ fun lyricLineIndex(lyrics: List<LyricLine>, positionMs: Long): Int {
     return result
 }
 
-/** 0..1 reveal progress for the characters of line [index] at [positionMs]. */
-fun lyricRevealFraction(
-    lyrics: List<LyricLine>,
-    index: Int,
-    positionMs: Long,
-    maxRevealMs: Long = 3_000L,
-): Float {
-    if (index !in lyrics.indices) return 0f
-    val start = lyrics[index].timeMs
-    if (positionMs <= start) return 0f
-    val nextStart = lyrics.getOrNull(index + 1)?.timeMs
-    val maxWindow = maxRevealMs.coerceAtLeast(1L)
-    val window = if (nextStart != null && nextStart > start) min(nextStart - start, maxWindow) else maxWindow
-    return ((positionMs - start).toFloat() / window.toFloat()).coerceIn(0f, 1f)
-}
-
-fun revealedCharCount(textLength: Int, fraction: Float): Int {
-    if (textLength <= 0) return 0
-    return (textLength * fraction.coerceIn(0f, 1f)).toInt().coerceIn(0, textLength)
-}
-
 data class LyricFrame(
     val currentIndex: Int,
     val currentText: String,
     val nextText: String?,
-    val revealFraction: Float,
-    val revealedChars: Int,
 )
 
-/** What the kinetic lyric view should show at [positionMs]. Null when the track has no lyrics. */
-fun lyricFrame(lyrics: List<LyricLine>, positionMs: Long, maxRevealMs: Long = 3_000L): LyricFrame? {
+/** The sung line and the one after it at [positionMs]. Null when the track has no lyrics. */
+fun lyricFrame(lyrics: List<LyricLine>, positionMs: Long): LyricFrame? {
     if (lyrics.isEmpty()) return null
     val index = lyricLineIndex(lyrics, positionMs)
-    if (index < 0) {
-        return LyricFrame(-1, "", lyrics.first().text, 0f, 0)
-    }
-    val reveal = lyricRevealFraction(lyrics, index, positionMs, maxRevealMs)
-    val text = lyrics[index].text
-    return LyricFrame(
-        currentIndex = index,
-        currentText = text,
-        nextText = lyrics.getOrNull(index + 1)?.text,
-        revealFraction = reveal,
-        revealedChars = revealedCharCount(text.length, reveal),
-    )
+    if (index < 0) return LyricFrame(-1, "", lyrics.first().text)
+    return LyricFrame(index, lyrics[index].text, lyrics.getOrNull(index + 1)?.text)
 }
 
 // ---- Scene particles ----
@@ -316,14 +283,6 @@ fun formatDurationMs(ms: Long): String {
     val minutes = totalSeconds / 60L
     val seconds = totalSeconds % 60L
     return String.format(Locale.US, "%d:%02d", minutes, seconds)
-}
-
-/** Keeps the newest characters of a growing transcript so the tail stays visible. */
-fun rollingTail(text: String, maxChars: Int = 220): String {
-    if (maxChars <= 0) return ""
-    if (text.length <= maxChars) return text
-    if (maxChars == 1) return "…"
-    return "…" + text.takeLast(maxChars - 1)
 }
 
 // ---- Colors ----

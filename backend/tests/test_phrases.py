@@ -134,6 +134,14 @@ class WakeTest(unittest.TestCase):
                 self.assertFalse(phrases.match_wake(text))
 
 
+class PhantomTest(unittest.TestCase):
+    def test_phrases_recognition_invents_from_noise_are_dropped_only_when_said_alone(self):
+        for text in ("Thank you.", "감사합니다.", "Okay.", "Whew.", "you", "다음 영상에서 만나요!"):
+            self.assertTrue(phrases.is_hallucination(text), text)
+        for text in ("감사합니다 벨로디, 음악 꺼 줘", "오늘 날씨 어때?", "Thank you so much for the music"):
+            self.assertFalse(phrases.is_hallucination(text), text)
+
+
 class StopTest(unittest.TestCase):
     def test_stop_positives(self):
         for text in STOP_POSITIVES:

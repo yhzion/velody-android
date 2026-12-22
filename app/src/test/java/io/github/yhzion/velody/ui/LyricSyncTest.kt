@@ -25,52 +25,56 @@ class LyricSyncTest {
     }
 
     @Test
-    fun `reveal fraction runs across the line window capped by max reveal`() {
-        assertEquals(0f, lyricRevealFraction(lyrics, 0, 500L), 0.0001f)
-        assertEquals(0f, lyricRevealFraction(lyrics, 0, 1_000L), 0.0001f)
-        // line 0 lasts 1000ms until line 1
-        assertEquals(0.5f, lyricRevealFraction(lyrics, 0, 1_500L), 0.0001f)
-        assertEquals(1f, lyricRevealFraction(lyrics, 0, 2_000L), 0.0001f)
-        // line 1 would be 4000ms, capped at 3000ms
-        assertEquals(3_000f / 3_000f, lyricRevealFraction(lyrics, 1, 5_999L), 0.0001f)
-        // last line uses the cap as its window
-        assertEquals(1000f / 3000f, lyricRevealFraction(lyrics, 2, 7_000L), 0.0001f)
-        assertEquals(0f, lyricRevealFraction(lyrics, 9, 7_000L), 0.0001f)
-    }
-
-    @Test
-    fun `characters reveal progressively across a line`() {
-        assertEquals(0, revealedCharCount(10, 0f))
-        assertEquals(5, revealedCharCount(10, 0.55f))
-        assertEquals(10, revealedCharCount(10, 1f))
-        assertEquals(10, revealedCharCount(10, 2f))
-        assertEquals(0, revealedCharCount(10, -0.5f))
-        assertEquals(0, revealedCharCount(0, 0.5f))
-    }
-
-    @Test
-    fun `lyric frame exposes current line, next line and revealed chars`() {
+    fun `lyric frame exposes the current line and the next line`() {
         val pre = lyricFrame(lyrics, 500L)!!
         assertEquals(-1, pre.currentIndex)
         assertEquals("", pre.currentText)
         assertEquals("첫 줄", pre.nextText)
-        assertEquals(0f, pre.revealFraction, 0.0001f)
-        assertEquals(0, pre.revealedChars)
 
         val current = lyricFrame(lyrics, 1_500L)!!
         assertEquals(0, current.currentIndex)
         assertEquals("첫 줄", current.currentText)
         assertEquals("둘째 줄", current.nextText)
-        assertEquals(0.5f, current.revealFraction, 0.0001f)
-        assertEquals(1, current.revealedChars)
 
         val last = lyricFrame(lyrics, 9_500L)!!
         assertEquals(2, last.currentIndex)
-        assertEquals("셋째 줄", last.currentText)
         assertNull(last.nextText)
-        assertEquals(1f, last.revealFraction, 0.0001f)
-        assertEquals(4, last.revealedChars)
 
         assertNull(lyricFrame(emptyList(), 1_000L))
+    }
+
+    @Test
+    fun `words of a line enter in sung order, spread by length within the line`() {
+        val song = listOf(LyricLine(0L, "눈이 오잖아 우리"), LyricLine(5_000L, "다음"))
+        val words = lyricWords(song, 0)
+        assertEquals(listOf("눈이", "오잖아", "우리"), words.map { it.text })
+        // 5 s line -> 3 s, capped at 2.4 s, shared by letters: 0, 2/7, 5/7 of the spread
+        assertEquals(listOf(0L, 685L, 1_714L), words.map { it.atMs })
+        assertEquals(listOf(false, true, false), words.map { it.stressed })
+    }
+
+    @Test
+    fun `a short line spreads its words over most of the line, and a lone word is not stressed`() {
+        val song = listOf(LyricLine(0L, "하나 둘"), LyricLine(1_000L, "셋"))
+        assertEquals(listOf(0L, 400L), lyricWords(song, 0).map { it.atMs })
+        val lone = lyricWords(song, 1)
+        assertEquals(listOf(LyricWord("셋", 0L, false)), lone)
+        assertEquals(emptyList<LyricWord>(), lyricWords(song, -1))
+    }
+
+    @Test
+    fun `a word eases in over its entrance and stays`() {
+        assertEquals(0f, wordEntrance(-50L), 0.0001f)
+        assertEquals(0f, wordEntrance(0L), 0.0001f)
+        assertEquals(0.875f, wordEntrance(210L), 0.0001f)
+        assertEquals(1f, wordEntrance(420L), 0.0001f)
+        assertEquals(1f, wordEntrance(9_000L), 0.0001f)
+    }
+
+    @Test
+    fun `each song keeps one motion`() {
+        assertEquals(lyricMotionFor("abc123"), lyricMotionFor("abc123"))
+        val motions = (0 until 40).map { lyricMotionFor("track-$it") }.toSet()
+        assertEquals(LyricMotion.entries.toSet(), motions)
     }
 }

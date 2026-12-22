@@ -96,10 +96,6 @@ class WireCodecTest {
         val state = WireCodec.decodeServerEvent("""{"type":"state","state":"speaking"}""") as ServerEvent.StateChanged
         assertEquals(VoiceState.SPEAKING, state.state)
 
-        val delta = WireCodec.decodeServerEvent("""{"type":"assistant_text","delta":"안녕하세요"}""")
-                as ServerEvent.AssistantText
-        assertEquals("안녕하세요", delta.delta)
-
         val user = WireCodec.decodeServerEvent("""{"type":"user_text","text":"브리핑 해줘","final":true}""")
                 as ServerEvent.UserText
         assertEquals("브리핑 해줘", user.text)
