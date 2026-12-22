@@ -600,7 +600,8 @@ class PhoneSession:
             self.drain_frames()
         # A session opened by the rollover or after a failure keeps the mute an action asked for. A spoken report or
         # a farewell is the answer itself and is heard whatever an action asked for.
-        self.held = self.holding and not (report or farewell)
+        self.held = ((self.holding or self.music_playing or self.waiting_for_order_answer())
+                    and not (report or farewell))
         self._opening = False
         await self.set_state("listening")
 
@@ -973,7 +974,8 @@ class PhoneSession:
             if haru.index >= ROLLOVER_FRAMES and not self.clip_playing and (self.quiet or now - max(self.turn.last_user_voice, self.assistant_last_voice) > 2):
                 log.info("session %s rollover at %d frames", self.id, haru.index)
                 await self.close_haru()
-                await self.open_haru()
+                if self.mode != "idle":  # the tap turn ended while the old session was closing
+                    await self.open_haru()
 
     def heard_from_haru(self, frame, now: float) -> list:
         """The frames the boss may hear now. Haru answers whatever reaches the microphone, so what
