@@ -364,6 +364,7 @@ async def ask(actions, session, text: str, buttons: list[dict], ttl_s: float = Q
             del session.context["asking"]
         if offers.get("order") is offer:
             del offers["order"]
+            await session.release_haru()  # the question was what kept Haru muted; nothing may be said after it
 
 
 def read_question(raw: Any, run: Callable[[Any], Awaitable[Any]] | None) -> Question | None:

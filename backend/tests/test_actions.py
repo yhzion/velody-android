@@ -42,6 +42,9 @@ class FakeSession:
     async def hold_haru(self):
         self.held = True
 
+    async def release_haru(self):
+        self.held = self.busy_actions > 0 or self.music_playing
+
     def steer(self, text):
         self.steered = getattr(self, "steered", []) + [text]
 

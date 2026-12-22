@@ -647,7 +647,7 @@ class Actions:
 
     async def _put(self, session, question: Question, offer: dict | None = None) -> None:
         phone = self.phone(session)
-        reply = await answer.ask(self, phone, question.text, question.buttons)
+        reply = await answer.ask(self, phone, question.text, question.buttons, answer.QUESTION_TTL_S)
         offers = phone.context.setdefault("offers", {})
         phone = self.phone(phone)
         if reply is None:  # expired, stopped or replaced by a newer question: never acted on
