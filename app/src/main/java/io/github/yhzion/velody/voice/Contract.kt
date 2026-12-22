@@ -89,7 +89,6 @@ data class MusicState(
 data class Settings(
     val serverHost: String = "",
     val token: String = "",
-    val wakeEnabled: Boolean = true,
     val keepScreenOn: Boolean = true,
     val showClock: Boolean = true,
 )

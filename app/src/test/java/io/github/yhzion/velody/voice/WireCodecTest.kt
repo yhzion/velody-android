@@ -16,7 +16,6 @@ class WireCodecTest {
                 device = "samsung SM-F971N",
                 appVersion = "1.0.0",
                 mode = Mode.TAP,
-                wake = true,
                 location = LocationPayload(37.5, 127.0, 12.5),
             ),
         )
@@ -24,13 +23,14 @@ class WireCodecTest {
         assertEquals("samsung SM-F971N", json.getString("device"))
         assertEquals("1.0.0", json.getString("app_version"))
         assertEquals("tap", json.getString("mode"))
-        assertTrue(json.getBoolean("wake"))
+        // The phone never listens for a wake phrase: the hello still names the wake feature as off.
+        assertFalse(json.getBoolean("wake"))
         val loc = json.getJSONObject("location")
         assertEquals(37.5, loc.getDouble("lat"), 1e-9)
         assertEquals(127.0, loc.getDouble("lon"), 1e-9)
         assertEquals(12.5, loc.getDouble("accuracy"), 1e-9)
 
-        val noLoc = JSONObject(WireCodec.hello("d", "1", Mode.IDLE, false, null))
+        val noLoc = JSONObject(WireCodec.hello("d", "1", Mode.IDLE, null))
         assertEquals("idle", noLoc.getString("mode"))
         assertFalse(noLoc.getBoolean("wake"))
         assertTrue(noLoc.isNull("location"))

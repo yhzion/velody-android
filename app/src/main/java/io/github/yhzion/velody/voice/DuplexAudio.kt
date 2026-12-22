@@ -9,11 +9,14 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.Process
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -132,7 +135,27 @@ class DuplexAudio(private val context: Context) {
     private val voiceSmoother = AudioMath.LevelSmoother()
     private val micWaveform = AudioMath.WaveformHistory()
     private val voiceWaveform = AudioMath.WaveformHistory()
-    private val gate = EnergyGate()
+
+    /** Another app has the microphone now: this stream let go of it and opens it again when that app is done. */
+    @Volatile
+    private var yielded = false
+    private val recordingThread = HandlerThread("velody-mic-watch").apply { start() }
+    private val recordingHandler = Handler(recordingThread.looper)
+    private val recordingCallback = object : AudioManager.AudioRecordingCallback() {
+        override fun onRecordingConfigChanged(configurations: List<AudioRecordingConfiguration>) {
+            onRecordings(configurations)
+        }
+    }
+
+    init {
+        // Android silences a recording that another app takes the microphone from; watching the recordings lets this
+        // stream release the microphone, so a dictation app can use it while a conversation is on.
+        try {
+            audioManager.registerAudioRecordingCallback(recordingCallback, recordingHandler)
+        } catch (e: Exception) {
+            Log.w(TAG, "microphone watch not registered", e)
+        }
+    }
 
     @Volatile
     var listener: Listener? = null
@@ -169,10 +192,9 @@ class DuplexAudio(private val context: Context) {
     private var sessionDuplex = false
 
     /**
-     * OFF releases the microphone. GATED (idle, waiting for "헤이 벨로디") records with the
-     * plain recognition source and leaves the phone's audio mode alone, so music and videos
-     * keep playing normally. FULL (a conversation) switches to the voice-communication
-     * session with echo cancellation and Velody's voice track.
+     * OFF releases the microphone and keeps it closed. FULL (a conversation the person started by
+     * tapping or long-pressing the orb) opens it with echo cancellation and Velody's voice track.
+     * The microphone is never held while Velody is idle.
      */
     @Synchronized
     fun setCaptureMode(mode: CaptureMode) {
@@ -181,27 +203,24 @@ class DuplexAudio(private val context: Context) {
         captureMode = mode
         val duplex = mode == CaptureMode.FULL
         when {
-            mode == CaptureMode.OFF -> stopSessionLocked()
+            mode == CaptureMode.OFF -> {
+                yielded = false
+                stopSessionLocked()
+            }
             !sessionActive -> startSessionLocked(duplex)
             sessionDuplex != duplex -> {
                 stopSessionLocked()
                 startSessionLocked(duplex)
             }
-
-            else -> gate.reset()
         }
         Log.d(TAG, "capture mode $previous -> $mode (active=$sessionActive, duplex=$sessionDuplex)")
     }
-
-    /** Noise floor of the last two seconds (RMS 0..1); null while no capture session is active. */
-    val micNoiseFloor: Float?
-        get() = if (sessionActive) gate.noiseFloorLevel else null
 
     fun micWave(): FloatArray = micWaveform.snapshot()
     fun voiceWave(): FloatArray = voiceWaveform.snapshot()
 
     fun enqueuePlayback(pcm16le: ByteArray) {
-        // Accept voice while a GATED -> FULL switch is still opening the duplex session.
+        // Voice for a conversation is played; an idle phone keeps its speaker for other apps.
         if (captureMode != CaptureMode.FULL) return
         if (pcm16le.size < 2) return
         jitter.offer(AudioMath.bytesToShorts(pcm16le))
@@ -260,7 +279,6 @@ class DuplexAudio(private val context: Context) {
             }
             audioRecord = record
             if (duplex) attachEffects(record.audioSessionId)
-            gate.reset()
             micSmoother.reset()
             voiceSmoother.reset()
             micWaveform.reset()
@@ -445,6 +463,36 @@ class DuplexAudio(private val context: Context) {
         emitLevels()
     }
 
+    /**
+     * Watches who records. Another app holding the microphone (a dictation keyboard, say) silences this stream:
+     * the stream then releases the microphone until no app records, and opens it again for the conversation that
+     * is still on. A silence with no other recording app beside it (a privacy switch, a call) leaves the stream
+     * where it is, so the stream is not stopped and started again on every change.
+     */
+    @Synchronized
+    private fun onRecordings(configurations: List<AudioRecordingConfiguration>) {
+        if (captureMode == CaptureMode.OFF) {
+            yielded = false
+            return
+        }
+        val mine = audioRecord?.audioSessionId
+        val ours = if (mine == null) null else configurations.firstOrNull { it.clientAudioSessionId == mine }
+        val other = configurations.any { it.clientAudioSessionId != mine }
+        if (ours?.isClientSilenced == true && other) {
+            if (!yielded) {
+                yielded = true
+                Log.d(TAG, "microphone yielded to another app")
+                stopSessionLocked()
+            }
+            return
+        }
+        if (yielded && configurations.isEmpty()) {
+            yielded = false
+            Log.d(TAG, "microphone open again after another app")
+            if (!sessionActive) startSessionLocked(captureMode == CaptureMode.FULL)
+        }
+    }
+
     private fun releaseEffect(effect: android.media.audiofx.AudioEffect?) {
         try {
             effect?.enabled = false
@@ -490,7 +538,6 @@ class DuplexAudio(private val context: Context) {
                 val mode = captureMode
                 if (mode != lastMode) {
                     chunker = AudioMath.Chunker()
-                    if (mode == CaptureMode.GATED) gate.reset()
                     lastMode = mode
                 }
                 val source = debugCapture
@@ -513,11 +560,6 @@ class DuplexAudio(private val context: Context) {
                 val l = listener
                 when (mode) {
                     CaptureMode.FULL -> chunker.push(buf, 0, n) { chunk -> l?.onCapture(chunk) }
-                    CaptureMode.GATED -> {
-                        val frames = gate.process(buf, 0, n)
-                        for (frame in frames) chunker.push(frame) { chunk -> l?.onCapture(chunk) }
-                    }
-
                     CaptureMode.OFF -> Unit
                 }
             }

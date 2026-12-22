@@ -11,9 +11,10 @@ class InteractionMachineTest {
 
     @Test
     fun idleTapRequestsTapAndStreamsFull() {
-        val m = InteractionMachine(wakeEnabled = true)
+        val m = InteractionMachine()
         assertEquals(Mode.IDLE, m.mode)
-        assertEquals(CaptureMode.GATED, m.capturePolicy())
+        // Idle Velody keeps the microphone closed: another app can use it.
+        assertEquals(CaptureMode.OFF, m.capturePolicy())
         val t = m.onEvent(tap)
         assertEquals(Mode.TAP, t.mode)
         assertTrue(t.sendSetMode)
@@ -23,7 +24,7 @@ class InteractionMachineTest {
 
     @Test
     fun idleLongPressRequestsContinuous() {
-        val m = InteractionMachine(wakeEnabled = true)
+        val m = InteractionMachine()
         val t = m.onEvent(long)
         assertEquals(Mode.CONTINUOUS, t.mode)
         assertTrue(t.sendSetMode)
@@ -32,7 +33,7 @@ class InteractionMachineTest {
 
     @Test
     fun tapLongPressEscalatesToContinuous() {
-        val m = InteractionMachine(wakeEnabled = true)
+        val m = InteractionMachine()
         m.onEvent(tap)
         val t = m.onEvent(long)
         assertEquals(Mode.CONTINUOUS, t.mode)
@@ -42,7 +43,7 @@ class InteractionMachineTest {
 
     @Test
     fun continuousLongPressStaysContinuousWithoutSetMode() {
-        val m = InteractionMachine(wakeEnabled = true)
+        val m = InteractionMachine()
         m.onEvent(long)
         val t = m.onEvent(long)
         assertEquals(Mode.CONTINUOUS, t.mode)
@@ -52,7 +53,7 @@ class InteractionMachineTest {
 
     @Test
     fun continuousTapRequestsTap() {
-        val m = InteractionMachine(wakeEnabled = true)
+        val m = InteractionMachine()
         m.onEvent(long)
         val t = m.onEvent(tap)
         assertEquals(Mode.TAP, t.mode)
@@ -63,30 +64,18 @@ class InteractionMachineTest {
 
     @Test
     fun tapTapCancelsToIdle() {
-        val m = InteractionMachine(wakeEnabled = true)
+        val m = InteractionMachine()
         m.onEvent(tap)
         val t = m.onEvent(tap)
         assertEquals(Mode.IDLE, t.mode)
         assertTrue(t.sendSetMode)
-        assertEquals(CaptureMode.GATED, t.capture)
+        assertEquals(CaptureMode.OFF, t.capture)
         assertEquals(Mode.IDLE, m.mode)
     }
 
     @Test
-    fun tapTapWithWakeOffStopsCapture() {
-        val m = InteractionMachine(wakeEnabled = false)
-        val started = m.onEvent(tap)
-        assertEquals(Mode.TAP, started.mode)
-        assertEquals(CaptureMode.FULL, started.capture)
-        val cancelled = m.onEvent(tap)
-        assertEquals(Mode.IDLE, cancelled.mode)
-        assertTrue(cancelled.sendSetMode)
-        assertEquals(CaptureMode.OFF, cancelled.capture)
-    }
-
-    @Test
     fun serverModeIsAuthoritative() {
-        val m = InteractionMachine(wakeEnabled = true)
+        val m = InteractionMachine()
         m.onEvent(tap)
         val toContinuous = m.onEvent(InteractionMachine.Event.ServerMode(Mode.CONTINUOUS, "wake_phrase"))
         assertEquals(Mode.CONTINUOUS, toContinuous.mode)
@@ -97,49 +86,65 @@ class InteractionMachineTest {
         val toIdle = m.onEvent(InteractionMachine.Event.ServerMode(Mode.IDLE, "stop_phrase"))
         assertEquals(Mode.IDLE, toIdle.mode)
         assertFalse(toIdle.sendSetMode)
-        assertEquals(CaptureMode.GATED, toIdle.capture)
+        assertEquals(CaptureMode.OFF, toIdle.capture)
         assertEquals(Mode.IDLE, m.mode)
     }
 
     @Test
-    fun serverModeIdleReturnsTapExchangeToWakeListening() {
-        val m = InteractionMachine(wakeEnabled = true)
+    fun serverModeIdleClosesTheMicrophone() {
+        val m = InteractionMachine()
         m.onEvent(tap)
         val t = m.onEvent(InteractionMachine.Event.ServerMode(Mode.IDLE, "tap_idle"))
         assertEquals(Mode.IDLE, t.mode)
         assertFalse(t.sendSetMode)
-        assertEquals(CaptureMode.GATED, t.capture)
+        assertEquals(CaptureMode.OFF, t.capture)
     }
 
     @Test
-    fun wakeToggleChangesIdleCaptureOnly() {
-        val m = InteractionMachine(wakeEnabled = true)
-        val off = m.onEvent(InteractionMachine.Event.WakeToggle(false))
-        assertEquals(Mode.IDLE, off.mode)
-        assertFalse(off.sendSetMode)
-        assertEquals(CaptureMode.OFF, off.capture)
-        assertFalse(m.wakeEnabled)
-
-        val on = m.onEvent(InteractionMachine.Event.WakeToggle(true))
-        assertEquals(Mode.IDLE, on.mode)
-        assertFalse(on.sendSetMode)
-        assertEquals(CaptureMode.GATED, on.capture)
-
-        m.onEvent(tap)
-        val tapOff = m.onEvent(InteractionMachine.Event.WakeToggle(false))
-        assertEquals(Mode.TAP, tapOff.mode)
-        assertFalse(tapOff.sendSetMode)
-        assertEquals(CaptureMode.FULL, tapOff.capture)
-    }
-
-    @Test
-    fun wakeDisabledAtStartStartsWithoutCapture() {
-        val m = InteractionMachine(wakeEnabled = false)
+    fun aLongPressFromIdleOpensTheMicrophone() {
+        val m = InteractionMachine()
         assertEquals(CaptureMode.OFF, m.capturePolicy())
         val long = m.onEvent(long)
         assertEquals(Mode.CONTINUOUS, long.mode)
         assertTrue(long.sendSetMode)
         assertEquals(CaptureMode.FULL, long.capture)
+    }
+
+    @Test
+    fun serverModeFromIdleKeepsTheMicrophoneClosedUntilThePersonTapsTheOrb() {
+        val m = InteractionMachine()
+        // A report or a workstation message moves the server to tap while the person did nothing on the phone.
+        val report = m.onEvent(InteractionMachine.Event.ServerMode(Mode.TAP, "report"))
+        assertEquals(Mode.TAP, report.mode)
+        assertFalse(report.sendSetMode)
+        assertEquals(CaptureMode.OFF, report.capture)
+        assertFalse(m.listening)
+
+        // The tap opens the microphone and tells the server, which is already in tap.
+        val t = m.onEvent(tap)
+        assertEquals(Mode.TAP, t.mode)
+        assertTrue(t.sendSetMode)
+        assertEquals("orb_tap", t.reason)
+        assertEquals(CaptureMode.FULL, t.capture)
+        assertTrue(m.listening)
+
+        // The server ends the mode: the microphone closes, and the next server tap keeps it closed.
+        val idle = m.onEvent(InteractionMachine.Event.ServerMode(Mode.IDLE, "turn_end"))
+        assertEquals(CaptureMode.OFF, idle.capture)
+        assertFalse(m.listening)
+        val again = m.onEvent(InteractionMachine.Event.ServerMode(Mode.TAP, "operator"))
+        assertEquals(CaptureMode.OFF, again.capture)
+    }
+
+    @Test
+    fun aLongPressAfterAServerTapOpensTheMicrophone() {
+        val m = InteractionMachine()
+        m.onEvent(InteractionMachine.Event.ServerMode(Mode.TAP, "report"))
+        val t = m.onEvent(long)
+        assertEquals(Mode.CONTINUOUS, t.mode)
+        assertTrue(t.sendSetMode)
+        assertEquals("orb_long_press", t.reason)
+        assertEquals(CaptureMode.FULL, t.capture)
     }
 
     @Test

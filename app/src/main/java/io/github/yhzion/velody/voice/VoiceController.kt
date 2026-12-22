@@ -45,7 +45,7 @@ class VoiceController(context: Context) : VoiceControllerApi {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private var settings: Settings = loadSettings()
-    private val machine = InteractionMachine(settings.wakeEnabled)
+    private val machine = InteractionMachine()
     private val audio = DuplexAudio(appContext)
     private lateinit var socket: VoiceSocket
     private lateinit var musicPlayer: MusicPlayer
@@ -168,14 +168,10 @@ class VoiceController(context: Context) : VoiceControllerApi {
         prefs.edit()
             .putString(KEY_HOST, settings.serverHost)
             .putString(KEY_TOKEN, settings.token)
-            .putBoolean(KEY_WAKE, settings.wakeEnabled)
             .putBoolean(KEY_KEEP_SCREEN, settings.keepScreenOn)
             .putBoolean(KEY_SHOW_CLOCK, settings.showClock)
             .apply()
         _ui.update { it.copy(settings = settings, error = null) }
-        if (settings.wakeEnabled != machine.wakeEnabled) {
-            applyMachine(machine.onEvent(InteractionMachine.Event.WakeToggle(settings.wakeEnabled)))
-        }
         if (settings.serverHost != old.serverHost || settings.token != old.token) {
             socket.connect(settings.serverHost.ifBlank { DEFAULT_HOST }, settings.token)
         }
@@ -190,12 +186,6 @@ class VoiceController(context: Context) : VoiceControllerApi {
 
     /** Called by the foreground service stop action: stop listening and return to idle. */
     fun stopFromService() {
-        if (settings.wakeEnabled) {
-            settings = settings.copy(wakeEnabled = false)
-            prefs.edit().putBoolean(KEY_WAKE, false).apply()
-            _ui.update { it.copy(settings = settings) }
-        }
-        applyMachine(machine.onEvent(InteractionMachine.Event.WakeToggle(false)))
         if (machine.mode != Mode.IDLE) {
             socket.sendText(WireCodec.setMode(Mode.IDLE, "service_stop"))
             applyMachine(machine.onEvent(InteractionMachine.Event.ServerMode(Mode.IDLE, "service_stop")))
@@ -207,7 +197,7 @@ class VoiceController(context: Context) : VoiceControllerApi {
     private fun applyMachine(transition: InteractionMachine.Transition) {
         _ui.update { it.copy(mode = transition.mode) }
         if (transition.sendSetMode) {
-            socket.sendText(WireCodec.setMode(transition.mode, transition.reason, audio.micNoiseFloor))
+            socket.sendText(WireCodec.setMode(transition.mode, transition.reason))
         }
         applyCapture(transition.capture)
     }
@@ -255,7 +245,6 @@ class VoiceController(context: Context) : VoiceControllerApi {
                 device = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
                 appVersion = AppUpdater.versionName(appContext).ifEmpty { "unknown" },
                 mode = machine.mode,
-                wake = machine.wakeEnabled,
                 location = payload,
             ),
         )
@@ -501,7 +490,6 @@ class VoiceController(context: Context) : VoiceControllerApi {
     private fun loadSettings(): Settings = Settings(
         serverHost = prefs.getString(KEY_HOST, DEFAULT_HOST) ?: DEFAULT_HOST,
         token = prefs.getString(KEY_TOKEN, "") ?: "",
-        wakeEnabled = prefs.getBoolean(KEY_WAKE, true),
         keepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN, true),
         showClock = prefs.getBoolean(KEY_SHOW_CLOCK, true),
     )
@@ -512,7 +500,6 @@ class VoiceController(context: Context) : VoiceControllerApi {
         private const val TAG = "VoiceController"
         private const val KEY_HOST = "server_host"
         private const val KEY_TOKEN = "token"
-        private const val KEY_WAKE = "wake_enabled"
         private const val KEY_KEEP_SCREEN = "keep_screen_on"
         private const val KEY_SHOW_CLOCK = "show_clock"
         private const val MAX_CARDS = 4

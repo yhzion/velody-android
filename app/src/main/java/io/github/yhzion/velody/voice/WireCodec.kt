@@ -41,7 +41,6 @@ object WireCodec {
         device: String,
         appVersion: String,
         mode: Mode,
-        wake: Boolean,
         location: LocationPayload?,
     ): String {
         val obj = JSONObject()
@@ -49,7 +48,7 @@ object WireCodec {
             .put("device", device)
             .put("app_version", appVersion)
             .put("mode", mode.wire)
-            .put("wake", wake)
+            .put("wake", false)
             .put(
                 "location",
                 if (location == null) JSONObject.NULL
@@ -61,10 +60,8 @@ object WireCodec {
         return obj.toString()
     }
 
-    /** [micNoise] (RMS 0..1) is the noise floor the phone measured while listening for the wake call. */
-    fun setMode(mode: Mode, reason: String, micNoise: Float? = null): String =
-        JSONObject().put("type", "set_mode").put("mode", mode.wire).put("reason", mode.let { reason })
-            .apply { if (micNoise != null) put("mic_noise", micNoise.toDouble()) }.toString()
+    fun setMode(mode: Mode, reason: String): String =
+        JSONObject().put("type", "set_mode").put("mode", mode.wire).put("reason", mode.let { reason }).toString()
 
     fun location(lat: Double, lon: Double, accuracy: Double): String =
         JSONObject().put("type", "location").put("lat", lat).put("lon", lon).put("accuracy", accuracy).toString()
