@@ -134,7 +134,7 @@ class FakeRoles:
         last = messages[-1]["content"]
         whole = {key: self.plan[key] for key in ("action", "say", "screen", "question") if key in self.plan}
         whole.setdefault("say", self.text)
-        if last.startswith("그 action은"):
+        if last.startswith("하지 않은 일이 있다"):
             return [{"say": self.refusal}]
         if "맡겼던 일의 소식" in last:
             return [{"say": self.text}]
@@ -614,6 +614,92 @@ class QuestionTest(ActionsCase):
         run(expires())
 
 
+class SeveralRequestsTest(ActionsCase):
+    """Main split "음악 끄고 빌드 탭에 테스트 돌리라고 해" into two requests; one action for the whole utterance lost the first."""
+
+    STOP = [{"template": "music"}, {"action": {"do": "stop"}, "say": "네, 음악 껐어요."}]
+    ORDER = [{"template": "rex_command"}, {"action": {"order": "빌드 탭에 테스트 돌리라고 해"}, "say": "테스트 돌리라고 전할게요."}]
+    WORDS = "음악 끄고 빌드 탭에 테스트 돌리라고 해"
+
+    def scripted(self, *calls, **parts):
+        """The mind writes these objects, call by call."""
+        self.agent = SimpleNamespace(ask=mock.Mock(return_value={"ok": True, "answer": "끝"}))
+        a = self.make(agent=self.agent, **parts)
+        left = list(calls)
+        a.roles.write = lambda messages: [{"say": "소식이에요."}] if "맡겼던 일의 소식" in messages[-1]["content"] else left.pop(0)
+        return a, self.phone(a, speaking_s=0.02)
+
+    def ordered(self):
+        return [call[0][0].rsplit("보스의 부탁(음성): ", 1)[1].split("\n")[0] for call in self.agent.ask.call_args_list]
+
+    def test_every_request_has_its_action_done_and_its_words_said_in_order(self):
+        for first in ([{"requests": 2, **self.STOP[0]}, self.STOP[1]], self.STOP, [{**self.STOP[0], **self.STOP[1]}]):
+            a, session = self.scripted([*first, *self.ORDER])
+            run(self.say(a, session, self.WORDS))
+            self.assertEqual([m["action"] for m in session.of("music")], ["stop"])
+            self.assertEqual(self.ordered(), ["빌드 탭에 테스트 돌리라고 해"], "the agent gets its own part")
+            self.assertEqual(" ".join(session.reports[:2]), "네, 음악 껐어요. 테스트 돌리라고 전할게요.")
+
+    def test_one_refused_action_leaves_the_other_done_and_is_told(self):
+        for order, objects in (("first", lambda bad: [*bad, *self.STOP]), ("last", lambda bad: [*self.STOP, *bad])):
+            a, session = self.scripted(objects([{"template": "rex_command"}, {"action": {"order": 3}, "say": "네, 전할게요."}]), [{"say": "전하지는 못했어요."}])
+            run(self.say(a, session, self.WORDS))
+            self.assertEqual([m["action"] for m in session.of("music")], ["stop"], order)
+            self.assertEqual(" ".join(session.reports), "네, 음악 껐어요. 전하지는 못했어요.")
+
+    def test_a_request_the_mind_counted_and_left_out_is_asked_for(self):
+        a, session = self.scripted([{"requests": 2, **self.STOP[0]}, {**self.STOP[1], "say": "네, 음악 껐어요. 테스트도 돌리라고 할게요."}], self.ORDER)
+        run(self.say(a, session, self.WORDS))
+        self.assertIn("2가지인데 1가지만", a.roles.minds[1])
+        self.assertEqual(self.ordered(), ["빌드 탭에 테스트 돌리라고 해"])
+        self.assertEqual(" ".join(session.reports[:2]), "네, 음악 껐어요. 테스트 돌리라고 전할게요.")
+
+    def test_an_action_vouches_for_one_sentence_only(self):
+        """Real mind, 2026-12-23: one song action, and "화면도 같이 치워둘게요." beside it."""
+        a, session = self.scripted([self.STOP[0], {**self.STOP[1], "say": "네, 껐어요. 화면도 같이 치워둘게요."}])
+        run(self.say(a, session, "노래 끄고 화면도 치워 줘"))
+        self.assertEqual(session.reports, ["네, 껐어요."])
+
+    def test_the_second_request_is_guarded_like_the_first(self):
+        a, session = self.scripted([{"template": "chat"}, {"say": "네."}, {"template": "approve"}, {"action": {"target": "dev"}, "say": "적용할게요."}],
+                                   [{"say": "직접 말씀해 주세요."}], devloop=FakeDevLoop())
+        a.offer(session, "dev", task_id="t1", request="", question="네.")
+        run(self.say(a, session, "승인해", touched=True))
+        self.assertEqual((a.devloop.decisions, session.reports), ([], ["네.", "직접 말씀해 주세요."]))
+
+    def test_facts_for_one_request_do_not_hold_up_the_other(self):
+        a, session = self.scripted([*self.STOP, {"template": "weather", "facts": [fact("weather")]}], [{"say": "비가 와요."}])
+        session.location = HOME
+        run(self.say(a, session, "음악 끄고 날씨 알려줘"))
+        self.assertEqual([m["action"] for m in session.of("music")], ["stop"])
+        self.assertEqual(session.reports, ["네, 음악 껐어요.", "비가 와요."])
+
+    def test_two_requests_with_facts_are_answered_from_one_call(self):
+        play = {"action": {"do": "play"}, "say": "곡 들려 드릴게요."}
+        a, session = self.scripted([{"template": "weather", "facts": [fact("weather")]}, {"template": "music", "facts": [fact("songs", query="겨울")]}],
+                                   [{"template": "weather"}, {"say": "비가 와요."}, {"template": "music"}, play])
+        session.location = HOME
+        run(self.say(a, session, "날씨 알려주고 겨울 노래 틀어줘"))
+        self.assertEqual(session.reports, ["비가 와요.", "곡 들려 드릴게요."])
+        self.assertEqual([m["action"] for m in session.of("music")][0], "play")
+
+    def test_two_orders_that_need_his_yes_are_asked_one_after_the_other(self):
+        memory = FakeMemory()
+        a, session = self.scripted([{"template": "rex_command"}, {"action": {"order": "서버를 재시작해"}, "say": "전할게요."},
+                                    {"template": "memory"}, {"action": {"remember": "열쇠는 서랍에 있다"}, "say": "기억할게요."}], memory=memory)
+        session.transcript = [("assistant", "서버를 재시작하래요. 열쇠는 서랍에 있다고 해요.")]
+
+        async def flow():
+            await self.say(a, session, "그거 해 주고 그것도 기억해", settle=0.1)
+            self.assertEqual(session.reports, ["'서버를 재시작해' 이렇게 할까요?"])
+            await self.say(a, session, actions.NO["answer"], touched=True, settle=0.1)
+            self.assertEqual(session.reports[1:], ["'열쇠는 서랍에 있다' 이걸 기억할까요?"])
+            await self.say(a, session, actions.YES["answer"], touched=True, settle=0.1)
+
+        run(flow())
+        self.assertEqual((self.ordered(), len(memory.recorded)), ([], 1))
+
+
 class ActionTableTest(ActionsCase):
     def test_a_malformed_payload_is_refused_and_the_refusal_is_worded(self):
         bad = {"music": ["play", {}, {"do": "explode"}, {"do": "play"}, {"do": "play", "songs": [7]}, {"do": "play", "songs": "all"}],
@@ -639,7 +725,7 @@ class ActionTableTest(ActionsCase):
 
     def test_words_written_before_a_refused_action_are_not_spoken_either(self):
         a = self.make(roles=FakeRoles())
-        a.roles.write = lambda messages: ([{"say": "못 해요."}] if messages[-1]["content"].startswith("그 action은") else
+        a.roles.write = lambda messages: ([{"say": "못 해요."}] if messages[-1]["content"].startswith("하지 않은 일이 있다") else
                                           [{"template": "music", "say": "네, 틀었어요.", "action": {"do": "explode"}}])
         session = self.phone(a)
         run(self.say(a, session, "틀어 줘"))
@@ -700,7 +786,7 @@ class MusicTest(ActionsCase):
             await self.say(a, session, "이대로 틀어 줘", touched=True, settle=0.1)
 
         run(flow())
-        self.assertEqual(session.reports, ["세 곡 골랐어요.", "들어 볼까요?"])
+        self.assertEqual(" ".join(session.reports), "세 곡 골랐어요. 들어 볼까요?")
         play, = [m for m in session.of("music") if m["action"] == "play"]
         self.assertTrue(play["track"]["url"].endswith("/media/vid0aaaa.m4a"))
         self.assertEqual((play["track"]["lyrics"], play["track"]["path"]), ([{"t_ms": 0, "text": "라라"}], "/tmp/vid0aaaa.m4a"))

@@ -18,7 +18,7 @@ import re
 import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
@@ -38,18 +38,20 @@ SAY_CHARS = 320  # a longer answer is on the screen, not in his ears
 WAIT_S = 1.0  # facts that come sooner need no word in between
 QUESTION_TTL_S = 180.0
 BUTTONS = 4
+STEPS = 4  # requests in one utterance
 
 SYSTEM = """너는 슬라임, 보스의 다정하고 재치 있는 개인 음성 비서다. 보스의 말에 맞는 틀(template)을 고르고 답 전체를 직접 쓴다.
-길게 생각하지 말고 바로 JSON을 쓴다. JSON 객체 두 개를 이어서 쓴다. 다른 글은 쓰지 않는다.
+길게 생각하지 말고 바로 JSON을 쓴다. 부탁 하나에 JSON 객체 두 개를 이어서 쓴다. 다른 글은 쓰지 않는다.
 
-첫째 객체: {"template": "...", "ask": "...", "instead": true, "facts": [{"tool": "...", "args": {}}], "wait": "..."}
+첫째 객체: {"requests": 2, "template": "...", "ask": "...", "instead": 1, "facts": [{"tool": "...", "args": {}}], "wait": "..."}
 - template만 꼭 쓴다. 나머지는 필요할 때만 쓴다.
+- requests: 한 번에 서로 다른 일을 둘 이상 부탁했을 때만, 맨 처음에 그 수를 쓴다. 부탁마다 첫째 객체와 둘째 객체를 따로, 말한 순서대로 쓴다.
 - ask: 음성 인식이 틀렸거나 앞 대화에서 이어진 말일 때만, 혼자 들어도 뜻이 통하게 바로잡은 한 문장. 하지 않은 말을 보태지 않는다.
-- instead: 처리 중인 요청을 고쳐 말했을 때만 true.
-- facts: 답에 필요한데 아래에 아직 없는 자료. 여러 가지를 물었으면 모두 한꺼번에 청한다. facts를 쓰면 첫째 객체에서 멈춘다. 자료를 받은 뒤 둘째 객체를 쓴다.
+- instead: 아래 처리 중인 요청 하나를 고쳐 말했을 때만 그 번호. 다른 일을 더 시킨 것이면 쓰지 않는다.
+- facts: 답에 필요한데 아래에 아직 없는 자료. 한 부탁에 여러 가지가 필요하면 모두 한꺼번에 청한다. facts를 쓴 부탁은 첫째 객체만 쓰고 멈춘다. 자료를 받은 뒤 둘째 객체를 쓴다.
 - wait: facts를 청할 때만, 기다리는 보스에게 할 아주 짧은 한마디.
 둘째 객체: {"action": {}, "say": "...", "screen": {"ask": "...", "data": {}}, "question": {"text": "...", "buttons": [{"label": "...", "answer": "..."}]}}
-- say만 꼭 쓴다. action은 say보다 먼저 쓴다. screen은 화면에 더할 것이 있을 때만 쓴다: ask는 무엇을 보일지 한 문장, data는 확인된 사실.
+- say만 꼭 쓴다. action은 say보다 먼저 쓴다. action이 있으면 say는 그 action에 대한 한 문장이다. 다른 일은 말하지 않고 그 일의 객체를 따로 쓴다. screen은 화면에 더할 것이 있을 때만 쓴다: ask는 무엇을 보일지 한 문장, data는 확인된 사실.
 - question: 보스가 고르거나 허락해야 할 때만 쓴다. 화면에 버튼으로 뜬다. label은 짧게, answer는 그 버튼이 대신할 보스의 말. 버튼은 2개에서 4개. action이 있으면 첫 버튼이 그것을 하라는 대답이고, 보스가 누른 뒤에만 실행된다. 이때 say 끝에서 한 번만 묻는다.
 
 template:
@@ -57,7 +59,7 @@ template:
 - recall: 이 대화에서 이미 말한 것을 다시 묻는다. 최근 대화에서 답한다. 거기 없으면 look_up.
 - time: 지금 시각과 날짜, 보스가 있는 곳. 아래에 있는 만큼만 바로 답한다.
 - weather: 날씨, 기온, 비, 미세먼지, 옷차림. facts weather.
-- research: 세상에 관한 물음(인물, 장소, 물건, 사건, 뉴스, 가격, 순위, 방법, 추천). facts look_up. 확실히 아는 상식은 바로 답한다. 보고서처럼 몇 분 걸리는 깊은 조사를 원하거나 look_up이 못 찾았으면 action {"order": "조사할 것"}으로 에이전트에게 맡기고, 알아보고 말하겠다고 한다.
+- research: 세상에 관한 물음(인물, 장소, 물건, 사건, 뉴스, 가격, 순위, 방법, 추천). facts look_up. 보고서처럼 몇 분 걸리는 깊은 조사를 원하거나 look_up이 못 찾았으면 action {"order": "조사할 것"}으로 에이전트에게 맡기고, 알아보고 말하겠다고 한다.
 - rex_status: 보스의 작업 탭과 세션이 무엇을 하는지, 보스의 결정을 기다리는 것. facts tabs.
 - rex_command: 작업 탭이나 세션에 지시를 전하기, 새로 만들기, 닫기. action {"order": "보스의 지시"}.
 - dev: 슬라임 앱이나 프로그램을 만들거나 고치기, 슬라임 화면과 동작을 바꿔 달라는 요구("그 카드는 이제 없어도 돼"). action {"order": "보스의 요구"}.
@@ -92,14 +94,18 @@ say 쓰는 법:
 보스의 말: 음악 꺼 줘
 {"template": "music"} {"action": {"do": "stop"}, "say": "네, 껐어요."}
 보스의 말: 빌드 탭에 테스트 돌리라고 해
-{"template": "rex_command"} {"action": {"order": "빌드 탭에 테스트 돌리라고 해"}, "say": "네, 전할게요. 끝나면 말씀드릴게요."}
+{"template": "rex_command"} {"action": {"order": "빌드 탭에 테스트 돌리라고 해"}, "say": "네, 전하고 끝나면 말씀드릴게요."}
+보스의 말: 음악 끄고 화면도 치워 줘
+{"requests": 2, "template": "music"} {"action": {"do": "stop"}, "say": "네, 음악 껐어요."} {"template": "clear"} {"action": {"do": "clear"}, "say": "화면도 치웠어요."}
 
 Reasoning strength: 1."""
 # The last line is read by the chat template of Muse Glimmer 1.5, which writes it itself when it is missing: 8 for the
 # effort "low", the least a request can ask for. At 1 it thinks about a quarter less.
 
-WITH_FACTS = "청한 자료다:\n{facts}\n\n이 자료로 둘째 객체만 쓴다. facts를 다시 청하지 않는다."
-REFUSED = "그 action은 하지 않았다. 까닭: {why}\n보스에게 할 말을 둘째 객체로 다시 쓴다. action과 question은 쓰지 않는다."
+WITH_FACTS = "청한 자료다:\n{facts}\n\n이 자료로 아직 답하지 않은 부탁의 둘째 객체를 쓴다. 둘 이상이면 저마다 {{\"template\": ...}} 뒤에 쓴다. 같은 facts를 다시 청하지 않는다."
+REST = "보스의 부탁은 {requests}가지인데 {done}가지만 답했다. 남은 부탁을 같은 방식으로 이어서 쓴다."
+REFUSED = "하지 않은 일이 있다.\n{why}\n그것에 대해 보스에게 할 말을 둘째 객체 하나로, say만 쓴다. 이미 한 말은 되풀이하지 않는다."
+CALLS = 5  # of the mind for one utterance
 EVENT = "보스의 말이 아니라 맡겼던 일의 소식이다.\n맡긴 일: {ask}\n소식:\n{facts}\n\n보스에게 먼저 알리는 말을 둘째 객체로, say만 쓴다. {note}"
 
 
@@ -130,14 +136,16 @@ class Question:
 
 @dataclass
 class Turn(Intent):
-    """One utterance of the boss on its way to an answer."""
+    """One utterance of the boss on its way to an answer, and each request in it (``steps``)."""
 
     template: str = ""
     heard: str = ""  # his words as they came, touched or spoken
     touched: bool = False
     strange: bool = False  # touched, and not offered by the gateway itself
     unheard: bool = False  # Haru did not hear them, so it cannot answer them
-    instead: bool = False  # said to correct the request still being worked on
+    instead: int = 0  # which of the requests still being worked on it corrects, from 1
+    requests: int = 1  # how many requests the mind counts in it
+    steps: list = field(default_factory=list)  # one ``Turn`` for each
     wait: str = ""  # what to say while the facts are looked for
     facts: list = field(default_factory=list)
     songs: dict = field(default_factory=dict)  # number -> track, what ``songs`` found
@@ -146,7 +154,15 @@ class Turn(Intent):
     task: asyncio.Task | None = None
     voice: Any = None
     began: bool = False
+    dropped: bool = False  # not for Velody, or not wanted any more
+    found: bool = False  # the facts it asked for are here
     answered: bool = False
+    action: Any = None  # the answer as the mind wrote it
+    say: str = ""
+    whole: bool = False  # ``say`` is complete
+    taken: int = 0  # how much of ``say`` has gone to the voice
+    screen: Any = None
+    question: Any = None
 
 
 # ------------------------------------------------------- reading a stream
@@ -383,186 +399,268 @@ def read_question(raw: Any, run: Callable[[Any], Awaitable[Any]] | None) -> Ques
 
 
 class Answer:
-    """Carries one turn from the boss's words to the end of its answer."""
+    """Carries one utterance from the boss's words to the end of its answer.
+
+    The mind writes request after request: what it is, then its answer. Each is finished before the next is looked at:
+    its action is checked and run, and only then are its words said, so nothing is said to be done that was not."""
 
     def __init__(self, actions, session, turn: Turn):
         self.actions = actions
         self.session = session
         self.turn = turn
-        self.voice = turn.voice = Voice(actions, session, passing=True)
+        self.step: Turn | None = None  # the request being written
+        self.refusals: list[str] = []
+        self.questions: list[tuple[Turn, Question]] = []
         self.messages: list[dict] = []
-        self.dropped = False
-        self._reset()
-
-    def _reset(self) -> None:
-        self.ready: Ready | Question | None = None
-        self.refused = ""
-        self.screen: Any = None
-        self.question: Any = None
-        self._say = ""
-        self._taken = 0  # how much of ``_say`` has gone to the voice
-        self._whole = False  # ``_say`` is complete
-        self._acted = False
-        self._settled = False  # no action is taken from this call
+        self.settled = False  # only words are taken from this call
+        self._raw = ""
 
     async def run(self) -> None:
-        turn, actions = self.turn, self.actions
+        turn = self.turn
         self.messages = [{"role": "system", "content": SYSTEM},
-                         {"role": "user", "content": situation(turn, await actions.on_hand(self.session, turn))}]
-        if turn.facts:
-            await self._begin()  # the stage has prepared this very question: what it needs is known
+                         {"role": "user", "content": situation(turn, await self.actions.on_hand(self.session, turn))}]
+        if turn.facts:  # the stage has prepared this very question: what it needs is known
+            self._open(turn.template).facts = turn.facts
+            await self._begin(self.step)
         else:
             await self._read()
-        if self.dropped:
-            return self.voice.drop()
-        if turn.facts and not self.refused:
-            facts = await self._find()
-            if facts is None:
-                return self.voice.drop()  # a newer request took over: what was found is stale
-            found = as_facts(facts)
-            turn.read += "\n" + found
-            asked = json.dumps({"template": turn.template, "facts": turn.facts}, ensure_ascii=False)
-            self.messages += [{"role": "assistant", "content": asked},
-                              {"role": "user", "content": WITH_FACTS.format(facts=found)}]
-            self._reset()
-            await self._read(answering=True)
-        if self.refused:
-            log.info("%r: %s refused: %s", turn.heard[:60], turn.template, self.refused)
-            self.messages.append({"role": "user", "content": REFUSED.format(why=self.refused)})
-            self._reset()
-            self._settled = True
-            await self._read(answering=True)
+        rested = False
+        for _ in range(CALLS - 1):
+            if waiting := [step for step in turn.steps if step.facts and not step.found and not step.dropped]:
+                await self._look_up(waiting)
+                if not any(step.found and not step.answered for step in turn.steps):
+                    continue  # a newer request took over: what was found is stale
+            elif len(turn.steps) < turn.requests and not rested and not self._ends():
+                rested = True
+                self._say_to_mind(REST.format(requests=turn.requests, done=len(turn.steps)))
+            elif self.refusals and not self.settled:
+                log.info("%r: refused: %s", turn.heard[:60], self.refusals)
+                self.settled = True
+                self._say_to_mind(REFUSED.format(why="\n".join(f"- {why}" for why in self.refusals)))
+            else:
+                break
+            await self._read()
         await self._finish()
 
-    async def _read(self, answering: bool = False) -> None:
-        turn, reader = self.turn, ObjectReader()
+    def _ends(self) -> bool:
+        """Whether the only request read is none for Velody."""
+        return bool(self.turn.steps) and all(step.dropped for step in self.turn.steps)
+
+    def _say_to_mind(self, text: str) -> None:
+        if self._raw:
+            self.messages.append({"role": "assistant", "content": self._raw})
+        self.messages.append({"role": "user", "content": text})
+
+    def _open(self, template: str = "") -> Turn:
+        """A new request of the utterance."""
+        turn = self.turn
+        self.step = replace(turn, template=template, ask=turn.ask if not turn.steps else turn.heard, facts=[], songs={}, steps=[], began=False)
+        self.step.voice = Voice(self.actions, self.session, passing=True)
+        turn.steps.append(self.step)
+        return self.step
+
+    async def _read(self) -> None:
+        """One call of the mind, read while it is written."""
+        reader, self.step, self._raw = ObjectReader(), None, ""
         stream = written(self.actions.roles, self.messages)
         try:
             async for piece in stream:
+                self._raw += piece
                 for key, value, complete in reader.feed(piece):
-                    if not answering:
-                        if key == "template":
-                            turn.template = value if value in TEMPLATES else "chat"
-                        elif key == "ask" and isinstance(value, str) and value.strip():
-                            turn.ask = value.strip()
-                        elif key == "instead":
-                            turn.instead = value is True
-                        elif key == "facts" and isinstance(value, list):
-                            turn.facts = [f for f in value if isinstance(f, dict) and f.get("tool")][:FACTS_AT_ONCE]
-                        elif key == "wait" and isinstance(value, str):
-                            turn.wait = value
-                        elif turn.template and not turn.began:
-                            await self._begin()
-                        if key == "" and turn.facts:
-                            return
-                    if self.dropped or self.refused:
-                        return
-                    if not turn.template:
-                        continue  # words before a template are no answer
-                    await self._take(key, value, complete)
-                    if self.refused:
+                    if not (await self._settle(key, value) if self.settled else await self._take(key, value, complete)):
                         return
         finally:
             await stream.aclose()
-        if not turn.template:
-            raise ValueError("the mind chose no template")
-        if not turn.began:
-            await self._begin()
-        nothing_to_play = turn.template == "music" and turn.facts and not turn.songs
-        asks_back = read_question(self.question, None) is not None
-        if not (self.dropped or self.refused or self._acted or asks_back or nothing_to_play) and self._must_act():
-            self.refused = "action이 없어서 아무 일도 하지 않았다. 한 것처럼 말하지 않는다"
 
-    async def _begin(self) -> None:
+    async def _settle(self, key: str, value: Any) -> bool:
+        """What is said about the things that were not done; no action is taken from it."""
+        if key == "" and self.step is not None:
+            await self._words(self.step)
+            return False
+        if key == "say" and isinstance(value, str):
+            step = self.step or self._open("chat")
+            step.say, step.whole, step.began = value, True, True
+        return True
+
+    async def _take(self, key: str, value: Any, complete: bool) -> bool:
+        """One thing the mind wrote. False when nothing more is needed from this call."""
+        turn = self.turn
+        if key == "requests":
+            turn.requests = min(max(value, 1), STEPS) if isinstance(value, int) else 1
+        elif key == "instead":
+            turn.instead = value if isinstance(value, int) else 0  # ``True`` is the first
+        elif key == "template":
+            value = value if isinstance(value, str) and value in TEMPLATES else "chat"
+            waiting = next((step for step in turn.steps if step.template == value and step.found and not step.answered), None)
+            if waiting is not None:
+                self.step = waiting
+            elif self.step is None or self.step.template:
+                self._open(value)
+            else:
+                self.step.template = value
+        elif key == "":
+            return await self._object_ends()
+        else:
+            step = self.step or next((step for step in turn.steps if step.found and not step.answered), None)
+            if key in ("ask", "facts", "wait"):
+                step = self.step or self._open()
+                if key == "facts":
+                    step.facts = [f for f in value if isinstance(f, dict) and f.get("tool")][:FACTS_AT_ONCE] if isinstance(value, list) else []
+                elif isinstance(value, str) and value.strip():
+                    setattr(step, key, value.strip())
+                return True
+            if step is None or not step.template:
+                return True  # words before a template are no answer
+            self.step = step
+            if not step.began:
+                await self._begin(step)
+            if step.dropped or step.facts and not step.found:
+                return step.dropped and turn.requests > len(turn.steps)  # an answer before its facts is a guess
+            if key == "say" and isinstance(value, str):
+                step.say, step.whole = value, complete
+                if self._talks(step):
+                    self._speak(step)
+            elif key in ("action", "screen", "question"):
+                setattr(step, key, value)
+        return True
+
+    async def _object_ends(self) -> bool:
+        step = self.step
+        if step is None or not step.template:
+            return True
+        if not step.began:
+            await self._begin(step)
+        if step.dropped:
+            self.step = None
+            return self.turn.requests > len(self.turn.steps)
+        if step.facts and not step.found:
+            self.step = None
+        elif step.say or step.action is not None or step.question is not None:
+            await self._complete(step)
+            self.step = None
+        return True
+
+    async def _begin(self, step: Turn) -> None:
         """The template is known: is this for Velody at all, and does the conversation wait for it?"""
-        self.turn.began = True
-        self.voice.passing = self.turn.template in ("chat", "recall", "time", "weather", "rex_status")
-        self.dropped, self.refused = await self.actions.begin(self.session, self.turn)
+        step.began = self.turn.began = True
+        self.turn.template = self.turn.template or step.template
+        step.instead = self.turn.instead
+        step.part = self.turn.requests > 1 or len(self.turn.steps) > 1
+        step.voice.passing = step.template in ("chat", "recall", "time", "weather", "rex_status")
+        step.dropped, refused = await self.actions.begin(self.session, step)
+        if refused:
+            self.refusals.append(refused)
+            step.dropped = step.answered = True
 
-    async def _take(self, key: str, value: Any, complete: bool) -> None:
-        if key == "action" and not self._settled and TEMPLATES[self.turn.template]:
-            await self._act(value)
-        elif key == "say" and isinstance(value, str):
-            self._say, self._whole = value, complete
-            if self._acted or not self._must_act():
-                self._speak()
-        elif key == "screen":
-            self.screen = value
-        elif key == "question" and not self._settled:
-            self.question = value
+    @staticmethod
+    def _talks(step: Turn) -> bool:
+        """Whether its words may be said while they are written: no action of its own stands behind them."""
+        return not TEMPLATES[step.template] or step.template == "research" and step.found and step.action is None
 
-    def _must_act(self) -> bool:
-        """What the answer says is done must not be heard before it is known that it may be done."""
-        return not self._settled and TEMPLATES[self.turn.template] and self.turn.template != "research"
+    async def _complete(self, step: Turn) -> None:
+        """The answer to one request is written: do what it says, then say it."""
+        if step.template == "research" and step.action is None and not step.found:
+            step.facts, step.say, step.question = [{"tool": "look_up", "args": {"question": step.ask}}], "", None
+            return  # what nobody has looked up is not told as a fact
+        if step.action is not None and TEMPLATES[step.template]:
+            await self._act(step)
+        elif self._talks(step) or step.facts and not step.songs or read_question(step.question, None) is not None:
+            await self._words(step)
+        else:
+            self._refuse(step, "action이 없어서 아무 일도 하지 않았다")
 
-    async def _act(self, raw: Any) -> None:
+    def _refuse(self, step: Turn, why: str) -> None:
+        self.refusals.append(f"{step.template} ({step.ask[:80]}): {why}")
+        step.answered = True
+        step.voice.close()
+
+    async def _act(self, step: Turn) -> None:
+        actions, session = self.actions, self.session
         try:
-            self.ready = await self.actions.check(self.session, self.turn, raw)
+            ready = await actions.check(session, step, step.action)
         except Refused as exc:
-            self.refused = str(exc)
-            return
-        self._acted = True
-        if self._say:
-            self._speak()
+            return self._refuse(step, str(exc))
+        if isinstance(ready, Question):
+            ready.say = first_sentence(step.say)
+            self.questions.append((step, ready))
+        elif (question := read_question(step.question, ready.run)) is not None:
+            self.questions.append((step, question))
+            self._speak(step)
+        elif ready.after_words:
+            if actions.live(session):
+                session.steer(step.say.strip())  # the song itself is the answer; the talk is not cut for announcing it
+            else:
+                step.voice.add(first_sentence(step.say))
+            await step.voice.done()
+            await ready.run(session)
+        else:
+            await ready.run(session)
+            step.voice.add(first_sentence(step.say))
+        self._done(step)
 
-    def _speak(self, now: bool = False) -> None:
-        """Hand every finished sentence over, unless the boss has to agree first or the live conversation goes on
-        until the song starts."""
-        if isinstance(self.ready, Question):
-            return
-        if not now and self.ready is not None and self.ready.after_words and self.actions.live(self.session):
-            return
-        fresh = self._say[self._taken:]
-        end = len(fresh) if self._whole else max((m.end() for m in re.finditer(r"[.!?…]\s+", fresh)), default=0)
+    async def _words(self, step: Turn) -> None:
+        if not step.say.strip():
+            raise ValueError("the mind wrote no answer")
+        self._speak(step)
+        if (question := read_question(step.question, None)) is not None:
+            self.questions.append((step, question))
+        self._done(step)
+
+    def _done(self, step: Turn) -> None:
+        step.answered = True
+        step.voice.close()
+        if not self.settled:
+            self.actions.present(self.session, step, step.screen, step.say.strip())
+
+    @staticmethod
+    def _speak(step: Turn) -> None:
+        """Hand every finished sentence over."""
+        fresh = step.say[step.taken:]
+        end = len(fresh) if step.whole else max((m.end() for m in re.finditer(r"[.!?…]\s+", fresh)), default=0)
         if end:
-            self._taken += end
+            step.taken += end
             for sentence in phrases.sentences(fresh[:end]):
-                self.voice.add(sentence)
+                step.voice.add(sentence)
 
-    async def _find(self) -> dict | None:
-        """The facts asked for, side by side. None when a newer request has made them stale."""
-        waiting = asyncio.create_task(self._wait_word())
+    async def _look_up(self, waiting: list[Turn]) -> None:
+        """The facts asked for, side by side."""
+        asked = [(step, fact) for step in waiting for fact in step.facts]
+        word = asyncio.create_task(self._wait_word(" ".join(step.wait for step in waiting)))
         try:
-            found = await asyncio.gather(*(self.actions.find(self.session, self.turn, fact) for fact in self.turn.facts))
+            found = await asyncio.gather(*(self.actions.find(self.session, step, fact) for step, fact in asked))
         finally:
-            waiting.cancel()
-        if not self.actions.wanted(self.session, self.turn):
-            return None
-        return {f"{n}. {fact['tool']}": data for n, (fact, data) in enumerate(zip(self.turn.facts, found), 1)}
+            word.cancel()
+        text = as_facts({f"{n}. {fact['tool']}": data for n, ((_, fact), data) in enumerate(zip(asked, found), 1)})
+        for step in waiting:
+            step.found = True
+            step.read += "\n" + text
+            if not self.actions.wanted(self.session, step):
+                step.dropped = step.answered = True
+                step.voice.drop()
+        self._raw = self._raw or json.dumps({"template": waiting[0].template, "facts": waiting[0].facts}, ensure_ascii=False)
+        self._say_to_mind(WITH_FACTS.format(facts=text))
 
-    async def _wait_word(self) -> None:
+    async def _wait_word(self, word: str) -> None:
         await asyncio.sleep(WAIT_S)
-        word = phrases.spoken(self.turn.wait)
+        word = phrases.spoken(word)
         if word and self.session.held:
             await asyncio.shield(self.actions.spawn(self.actions.phone(self.session).ack(word[:40])))
 
     async def _finish(self) -> None:
-        """The answer is written: show it, do what it says, and put its question."""
-        turn, session, actions = self.turn, self.session, self.actions
-        if not self._say.strip() and self.ready is None:
-            raise ValueError("the mind wrote no answer")
+        """Everything is written. What the boss has to settle comes last, so that it is the last thing he hears."""
+        turn = self.turn
+        if not turn.steps or any(not step.answered and not step.dropped for step in turn.steps):
+            raise ValueError("the mind left a request without an answer")
         turn.answered = True
-        if not self._acted and self._must_act():
-            self._acted = True  # a question back, or that there is nothing to play
-        actions.present(session, turn, self.screen, self._say.strip())
-        ready = self.ready
-        question = ready if isinstance(ready, Question) else read_question(self.question, ready.run if ready else None)
-        if isinstance(ready, Question):
-            ready.say = self._say.strip()
-            self.voice.add(ready.text)
-        self._whole = True
-        if question is None and ready is not None and ready.after_words and actions.live(session):
-            session.steer(self._say.strip())  # the song itself is the answer; the talk is not cut for announcing it
-        else:
-            self._speak(now=True)
-        if question is not None:
-            await self.voice.done()
-            return actions.put(session, turn, question)
-        if ready is not None and not ready.after_words:
-            await ready.run(session)
-        await self.voice.done()
-        if ready is not None and ready.after_words:
-            await ready.run(session)
+        for step in turn.steps:
+            await step.voice.done()
+        if self.questions:
+            await self.actions.put(self.session, self.questions)
+
+
+def first_sentence(say: str) -> str:
+    """One action, one sentence: what else is claimed beside it has no action behind it."""
+    return next(iter(phrases.sentences(say)), "")
 
 
 async def tell_about(actions, session, about: str, facts: Any, note: str = "", plain: str = "", keep: bool = True) -> bool:

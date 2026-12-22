@@ -22,6 +22,7 @@ class Intent:
     ask: str = ""  # the request, or the order in it, in words that make sense on their own; written by the model
     words: str = ""  # what the boss himself said; "" when he touched words somebody else wrote
     turns: list = field(default_factory=list)  # the conversation before it
+    part: bool = False  # ``words`` hold other requests too
     agreed: bool = False  # he was shown what ``ask`` is and said yes
     read: str = ""  # the facts the model had before it when it wrote ``ask``
 
@@ -86,6 +87,8 @@ def own_order(intent: Intent) -> str:
     if any(_DOING_RE.fullmatch(word) and word[:2] in talk and not word.startswith(("전해", "전달"))
            for word in added):
         return ""
+    if intent.part and not added and phrases.normalize(intent.ask) in phrases.normalize(intent.words):
+        return intent.ask  # one of several requests, letter for letter: the others are not this agent's
     whole = all(_sounds_like(word, read) for word in said)
     return intent.ask if whole and not added else intent.words
 

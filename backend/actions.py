@@ -234,12 +234,13 @@ class Actions:
             await Answer(self, session, turn).run()
         except (role_pool.RoleError, ValueError) as exc:
             log.warning("no answer to %r: %s", text[:80], exc)
-            if not turn.voice.said and (turn.began or unheard or not self.live(session)):
+            if not any(step.voice.said for step in turn.steps) and (turn.began or unheard or not self.live(session)):
                 await self.tell(session, NO_MODEL, passing=True)
-            await turn.voice.done()
+            for step in turn.steps:
+                await step.voice.done()
         finally:
             working.remove(turn)
-            log.info("%r -> %s %s in %.1fs", text[:80], turn.template, [fact.get("tool") for fact in turn.facts],
+            log.info("%r -> %s %s in %.1fs", text[:80], [step.template for step in turn.steps], [fact.get("tool") for step in turn.steps for fact in step.facts],
                      time.monotonic() - started)
 
     async def begin(self, session, turn: Turn) -> tuple[bool, str]:
@@ -249,11 +250,11 @@ class Actions:
         if session.music_playing and not session.addressed() and turn.template in ("chat", "recall"):
             return True, ""  # the microphone hears lyrics too
         working = session.context.get("working", [])
-        if any(other is not turn and not other.answered and other.template == turn.template and _norm(other.ask) == _norm(turn.ask)
-               for other in working):
+        if any(other.task is not turn.task and not step.answered and step.template == turn.template and _norm(step.ask) == _norm(turn.ask)
+               for other in working for step in other.steps):
             return True, ""
         if turn.instead:
-            self.drop_unfinished(session, but=turn)
+            self.drop_unfinished(session, but=turn.task)
         if turn.strange and turn.template not in TOUCHABLE:
             return False, "화면의 버튼만으로는 할 수 없는 일이다. 보스가 직접 말해야 한다."
         if not self.live(session) and (turn.template != "chat" or needs_checking(turn.heard)):
@@ -273,12 +274,12 @@ class Actions:
         """False when what was found for ``turn`` is stale: he has asked for other music meanwhile."""
         return not turn.request or turn.request == session.context.get("music_request")
 
-    def drop_unfinished(self, session, but: Turn | None = None) -> None:
+    def drop_unfinished(self, session, but: asyncio.Task | None = None) -> None:
         """The boss said it again, better: what he corrected must not be answered as well."""
         for turn in session.context.get("working", []):
-            if turn is not but and turn.template not in ORDERS:
-                if turn.voice is not None:
-                    turn.voice.drop()
+            if turn.task is not but and turn.template not in ORDERS:
+                for step in turn.steps:
+                    step.voice.drop()
                 turn.task.cancel()
 
     async def on_hand(self, session, turn: Turn) -> dict[str, str]:
@@ -481,7 +482,7 @@ class Actions:
             raise Refused("보스는 물었을 뿐 시키지 않았다. 그 물음에 답한다")
         if turn.strange:
             raise Refused("화면의 버튼만으로는 할 수 없는 일이다. 보스가 직접 말해야 한다")
-        intent = Intent(turn.template, raw.strip(), turn.words, turn.turns, read=turn.read)
+        intent = Intent(turn.template, raw.strip(), turn.words, turn.turns, part=turn.part, read=turn.read)
         if order := own_order(intent):
             return Ready(partial(run, order=order, agreed=False))
         told = phrases.spoken(intent.ask).rstrip(" .!")
@@ -633,8 +634,22 @@ class Actions:
     # One slot per kind: "action" is what the last question with buttons is about, "dev" a change of the app, "update" a new
     # version. A button is bound to its question; words are read by the mind like any others, with what waits beside them.
 
-    def put(self, session, turn: Turn, question: Question) -> None:
-        """Show the question. It waits beside the conversation: the request that led to it is done with."""
+    async def put(self, session, questions: list[tuple[Turn, Question]]) -> None:
+        """Show the questions one after the other. They wait beside the conversation: what led to them is done with."""
+        turn, question = questions[0]
+        if question.order:
+            await self.tell(session, question.text)
+        offer = self.offer_for(session, turn, question)
+
+        async def in_turn() -> None:
+            await self._put(session, question, offer)
+            if questions[1:]:
+                await self.put(self.phone(session), questions[1:])
+
+        self.spawn(in_turn())
+
+    def offer_for(self, session, turn: Turn, question: Question) -> dict | None:
+        """What waits for his yes, so that he may also give it in words."""
         run = question.pressed[0]
         offer = None
         if run is not None and question.waits == "action":
@@ -643,7 +658,7 @@ class Actions:
                                again=question, tracks=tracks)
             if tracks:
                 self.spawn(self.send(session, protocol.msg("music", action="offer", track=None, tracks=tracks)))
-        self.spawn(self._put(session, question, offer))
+        return offer
 
     async def _put(self, session, question: Question, offer: dict | None = None) -> None:
         phone = self.phone(session)
