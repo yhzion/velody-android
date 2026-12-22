@@ -57,6 +57,7 @@ EARLY_HOLD_S = 5.0  # an early stop that no request follows is lifted after this
 MUSIC_GAP_S = 3.0  # between two songs the phone reports a stop; the conversation reopens only after this
 MUSIC_START_S = 15.0  # a song sent to the phone that never plays gives the conversation back after this
 CALL_WINDOW_S = 15.0  # while music plays, small talk is answered this long after the boss calls Velody by name
+MERGE_GAP_S = 0.8  # a pause shorter than this keeps the boss's words in one request
 VOICE_RMS = 0.012
 DISTILL_EVERY = 6
 
@@ -282,6 +283,31 @@ CHECK_RULE = (
 )
 
 
+SAID_MARK = "벨로디: (대답함)"
+
+
+def without_velody_words(transcript: str) -> str:
+    """The conversation so far with every Velody answer reduced to ``SAID_MARK``.
+
+    The speech model re-speaks whatever text of Velody's sits in its card, even the latest
+    report alone (measured 2026-12-22: 2 of 3 runs read it out again). It needs only to know
+    the boss was answered; questions about an answer go to the recall lane, which reads the
+    real transcript."""
+    out: list[str] = []
+    velody = None
+    for line in transcript.splitlines():
+        if line.startswith("보스:"):
+            velody = False
+        elif line.startswith("벨로디:"):
+            velody = True
+            if not out or out[-1] != SAID_MARK:
+                out.append(SAID_MARK)
+            continue
+        if velody is False:
+            out.append(line)  # the boss's line, or the next line of a multi-line boss turn
+    return "\n".join(out)
+
+
 def build_card(*, boss_context: str = "", transcript: str = "", report: str | None = None,
                situation_extra: str = "", greeting: bool = False, farewell: bool = False, past: bool = False) -> str:
     """Haru character card for Velody within Haru's 4000-character limit."""
@@ -321,6 +347,8 @@ def build_card(*, boss_context: str = "", transcript: str = "", report: str | No
         # Earlier sessions: keep what the boss asked, drop Velody's old reports. Numbers go
         # stale and the speech model tends to repeat whatever sits in front of it.
         transcript = "\n".join(line for line in transcript.splitlines() if line.startswith("보스:"))
+    else:
+        transcript = without_velody_words(transcript)
     if transcript and budget > 120:
         piece = transcript[-budget:]
         label = "보스가 오늘까지 부탁하신 것(이미 처리했습니다. 다시 말하지 않습니다)" if past else "지금까지의 대화"
@@ -342,6 +370,7 @@ class Deps:
     match_stop: Callable[[str], bool]
     on_user_text: Callable[["PhoneSession", str], Awaitable[None]] | None = None
     on_control: Callable[["PhoneSession", dict], Awaitable[None]] | None = None
+    polish: Callable[[str, list], Awaitable[str]] | None = None
     synthesize: Callable[[str], Awaitable[np.ndarray]] | None = None
     strip_wake: Callable[[str], str | None] = lambda text: None
     is_check: Callable[[str], bool] | None = None
@@ -382,6 +411,11 @@ class PhoneSession:
         self.held = False
         self.wake_request = ""
         self.early_held = False
+        self._heard: list[str] = []
+        self._last_heard = 0.0
+        self._transcribing = False
+        self._merge: asyncio.Task | None = None
+        self._said_seq = 0
         self._speech: list[np.ndarray] = []
         self._speech_frames = 0
         self._early_task: asyncio.Task | None = None
@@ -675,9 +709,14 @@ class PhoneSession:
         except Exception as exc:
             log.debug("early check failed: %s", exc)
             return
-        if not text or self.early_held or not self.vad.active or self.deps.is_check is None:
+        if not text or not self.vad.active:
             return
-        if not self.deps.is_check(text):
+        await self.hold_if_checked(text)
+
+    async def hold_if_checked(self, text: str) -> None:
+        """Stop the conversation the moment what the boss is saying needs checking or asks
+        something, so it cannot answer first with a guess."""
+        if self.early_held or self.mode == "idle" or self.deps.is_check is None or not self.deps.is_check(text):
             return
         log.info("session %s early hold on %r", self.id, text[:60])
         self.early_held = True
@@ -764,20 +803,62 @@ class PhoneSession:
         while True:
             seg = await self.segments.get()
             heard_at = self.deps.clock()
+            self._transcribing = True
             try:
                 text = (await self.deps.transcribe(wav_bytes(seg))).strip()
             except Exception as exc:
                 log.warning("stt failed: %s", exc)
                 continue
+            finally:
+                self._transcribing = False
             if not text:
                 continue
             seconds = len(seg) / SAMPLE_RATE
             log.info("session %s heard %.1fs in %.2fs: %r", self.id, seconds, self.deps.clock() - heard_at, text[:80])
+            if phrases.is_hallucination(text):
+                log.info("session %s dropped a speech recognition phantom: %r", self.id, text)
+                continue
             overlapped = self.deps.clock() - self.assistant_last_voice < seconds + 1.0
             if overlapped and is_echo(text, self.assistant_recent + " " + self.assistant_text):
                 log.info("session %s dropped echo: %s", self.id, text)
                 continue
-            await self.on_user_text(text)
+            self._heard.append(text)
+            self._last_heard = self.deps.clock()
+            await self.hold_if_checked(" ".join(self._heard))
+            if self._merge is None or self._merge.done():
+                self._merge = self._spawn(self.merge_heard())
+
+    async def merge_heard(self) -> None:
+        """Hand what the boss said over as one utterance once he has stopped: a pause in the
+        middle of a sentence cuts it into segments, and each piece alone makes a wrong request."""
+        while True:
+            while (self.vad.active or self._transcribing or not self.segments.empty()
+                   or self.deps.clock() - self._last_heard < MERGE_GAP_S):
+                await asyncio.sleep(0.1)
+            if not self._heard:
+                return
+            text = " ".join(self._heard)
+            self._heard.clear()
+            try:
+                await self.on_user_text(text)
+            except Exception:
+                log.exception("session %s failed to handle %r", self.id, text[:60])
+
+    async def show_said(self, text: str) -> None:
+        """Show the boss's words at once, then swap in the corrected sentence when it is ready."""
+        self._said_seq += 1
+        await self.send_json(msg("user_text", text=text, final=True))
+        if self.deps.polish is not None:
+            self._spawn(self.show_polished(text, self._said_seq))
+
+    async def show_polished(self, text: str, seq: int) -> None:
+        try:
+            polished = (await self.deps.polish(text, list(self.transcript[-6:]))).strip()
+        except Exception as exc:
+            log.warning("caption correction failed: %s", exc)
+            return
+        if polished and polished != text and seq == self._said_seq:  # a newer sentence may be on screen
+            await self.send_json(msg("user_text", text=polished, final=True))
 
     async def on_user_text(self, text: str) -> None:
         if self.deps.memory is not None:
@@ -791,14 +872,14 @@ class PhoneSession:
                 return
             # "헤이 벨로디, 날씨 알려줘": wake, then handle what was asked as if said next.
             request = self.deps.strip_wake(text) or ""
-            await self.send_json(msg("user_text", text=text, final=True))
+            await self.show_said(text)
             self.wake_request = request
             await self.set_mode("continuous", "wake")
             self.wake_request = ""
             if not request:
                 return
         else:
-            await self.send_json(msg("user_text", text=text, final=True))
+            await self.show_said(text)
         self.transcript.append(("user", text))
         if self.deps.memory is not None:
             with contextlib.suppress(Exception):

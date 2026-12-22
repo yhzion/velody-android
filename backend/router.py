@@ -766,7 +766,6 @@ def _rule_chat(text: str, n: str) -> Intent | None:
 _RECALL_RE = re.compile(r"(?:뭐라고|몇도|몇명|누가|언제|어디서)(?:라고|이라고)?했|방금(?:말한|보고한)|아까(?:말한|보고한)|다시말해")
 _PAST_TAG_RE = re.compile(r"([가-힣])(?:지요|지|죠|잖아)$")
 
-
 def _is_past_question(n: str) -> bool:
     """'불렀지', '틀어줬잖아', '했죠': a past-tense verb (final ㅆ) followed by a question tag."""
     match = _PAST_TAG_RE.search(n)
@@ -915,6 +914,10 @@ def classify(text: str, context=None, transport=None) -> Intent:
         return _fallback_chat(text)
     if is_recall(text) and intent.kind == "chat":
         intent = dataclasses.replace(intent, kind="recall")
+    if intent.kind == "recall" and not (is_recall(text) or phrases.asks(text)):
+        # A recall answers a question about what was said; a fragment such as "설정해야 되는 것"
+        # asks nothing and belongs to the conversation.
+        intent = dataclasses.replace(intent, kind="chat")
     if intent.kind in ("approve", "reject"):
         intent.args.pop("target", None)  # only the explicit rules may address a pull request
     return intent

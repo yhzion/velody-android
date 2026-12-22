@@ -71,7 +71,6 @@ class OrbDemoActivity : ComponentActivity() {
                             voiceLevel = voiceLevel,
                             micWave = bins(bossLevel, random),
                             voiceWave = bins(voiceLevel, random),
-                            assistantText = if (velody) "오후 두 시까지 강수 확률이 68퍼센트예요." else "",
                             userText = if (boss) "오늘 오후에 비 와?" else "",
                             cards = if (withCards) listOf(weatherCard, rexCard) else emptyList(),
                             scene = scene,

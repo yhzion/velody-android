@@ -61,6 +61,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import io.github.yhzion.velody.voice.Block
 import io.github.yhzion.velody.voice.Card
 import io.github.yhzion.velody.voice.CardAction
@@ -240,7 +244,26 @@ fun ActiveCard(
                     fontSize = 30.sp,
                     lineHeight = 36.sp,
                     fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
                 )
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .clickable { currentOnDismiss() }
+                        .semantics {
+                            contentDescription = "카드 닫기"
+                            role = Role.Button
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(Modifier.size(16.dp)) {
+                        val ink = textColor.copy(alpha = 0.6f)
+                        val stroke = 2.dp.toPx()
+                        drawLine(ink, Offset.Zero, Offset(size.width, size.height), stroke, StrokeCap.Round)
+                        drawLine(ink, Offset(size.width, 0f), Offset(0f, size.height), stroke, StrokeCap.Round)
+                    }
+                }
             }
             card.subtitle?.takeIf { it.isNotBlank() }?.let { subtitle ->
                 Spacer(Modifier.height(6.dp))

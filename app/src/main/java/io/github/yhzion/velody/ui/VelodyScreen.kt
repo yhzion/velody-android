@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.SystemClock
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -101,8 +102,10 @@ fun VelodyRoot(
             val density = LocalDensity.current
             val widthPx = constraints.maxWidth.toFloat()
             val heightPx = constraints.maxHeight.toFloat()
+            val currentTrack = ui.music.current
+            val hasLyrics = currentTrack?.lyrics?.isNotEmpty() == true
             val cardsFraction by animateFloatAsState(
-                targetValue = if (ui.cards.isNotEmpty() || ui.music.offer.isNotEmpty()) 1f else 0f,
+                targetValue = if (ui.cards.isNotEmpty() || ui.music.offer.isNotEmpty() || hasLyrics) 1f else 0f,
                 animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
                 label = "orb-cards",
             )
@@ -183,23 +186,21 @@ fun VelodyRoot(
                 }
             }
 
-            val currentTrack = ui.music.current
-            val hasLyrics = currentTrack?.lyrics?.isNotEmpty() == true
             val musicReserve = when {
                 currentTrack == null -> 14.dp
-                hasLyrics -> 230.dp
+                hasLyrics -> LYRIC_STAGE_HEIGHT + 140.dp
                 else -> 112.dp
             }
 
-            // The scroll area takes every touch inside its bounds and hands none to what lies
-            // beneath, so it starts below the orb and never covers the orb or the settings button.
+            // A scroll area takes every touch inside its bounds and hands none to what lies
+            // beneath, so it sits between the orb and the music strip and covers neither.
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(top = orbBottom + 4.dp)
+                    .padding(bottom = musicReserve)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 18.dp)
-                    .padding(bottom = musicReserve),
+                    .padding(horizontal = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 CaptionText(
@@ -210,16 +211,7 @@ fun VelodyRoot(
                     maxLines = 3,
                     seq = ui.userTextSeq,
                 )
-                if (ui.userText.isNotBlank()) Spacer(Modifier.height(6.dp))
-                CaptionText(
-                    text = rollingTail(ui.assistantText),
-                    color = textColor,
-                    fontSize = 28.sp,
-                    lineHeight = 36.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 4,
-                )
-                if (ui.assistantText.isNotBlank()) Spacer(Modifier.height(8.dp))
+                if (ui.userText.isNotBlank()) Spacer(Modifier.height(8.dp))
 
                 val showOffer = ui.music.offer.isNotEmpty()
                 if (showOffer || ui.cards.isNotEmpty()) {
@@ -269,7 +261,7 @@ fun VelodyRoot(
                         .padding(bottom = 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    KineticLyrics(music = ui.music, scene = scene)
+                    LyricStage(music = ui.music, scene = scene)
                     if (hasLyrics) Spacer(Modifier.height(10.dp))
                     NowPlayingStrip(
                         music = ui.music,
@@ -370,19 +362,22 @@ private fun CaptionText(
 ) {
     val alpha = rememberCaptionAlpha(text, seq)
     if (text.isBlank() || alpha <= 0.01f) return
-    Text(
-        text = text,
-        color = color.copy(alpha = color.alpha * alpha),
-        fontSize = fontSize,
-        lineHeight = lineHeight,
-        fontWeight = fontWeight,
-        textAlign = TextAlign.Center,
-        maxLines = maxLines,
-        overflow = TextOverflow.Ellipsis,
-        style = TextStyle(
-            shadow = Shadow(Color.Black.copy(alpha = 0.55f), Offset(0f, 2f), blurRadius = 8f)
-        ),
-    )
+    // The corrected sentence replaces what speech recognition heard in place, so the boss sees it being fixed.
+    Crossfade(targetState = text, animationSpec = tween(durationMillis = 320), label = "caption") { shown ->
+        Text(
+            text = shown,
+            color = color.copy(alpha = color.alpha * alpha),
+            fontSize = fontSize,
+            lineHeight = lineHeight,
+            fontWeight = fontWeight,
+            textAlign = TextAlign.Center,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+            style = TextStyle(
+                shadow = Shadow(Color.Black.copy(alpha = 0.55f), Offset(0f, 2f), blurRadius = 8f)
+            ),
+        )
+    }
 }
 
 @Composable

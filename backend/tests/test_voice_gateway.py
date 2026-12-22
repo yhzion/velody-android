@@ -14,7 +14,7 @@ import websockets
 import voice_gateway
 from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, Frame, f32_to_pcm16
 import phrases
-from voice_gateway import Deps, Gateway, HearingGate, TurnClock, VadSegmenter, build_card, is_echo, rms
+from voice_gateway import Deps, Gateway, HearingGate, TurnClock, VadSegmenter, build_card, is_echo, rms, without_velody_words
 
 
 def tone(seconds: float, amp: float = 0.2) -> np.ndarray:
@@ -164,8 +164,17 @@ class CardTest(unittest.TestCase):
         self.assertIn("보스: 겨울 노래 틀어줘", fresh)
         self.assertNotIn("겨울 노래", build_card(transcript=history, greeting=True, past=True), "a wake greeting carries no history")
         self.assertNotIn("영하 2도", fresh)
-        self.assertIn("영하 2도", ongoing)
         self.assertIn("지금까지의 대화", ongoing)
+        self.assertIn("보스: 날씨 어때?", ongoing)
+        self.assertNotIn("6곡을 골라 봤어요", ongoing)
+        self.assertNotIn("영하 2도", ongoing, "the conversation never re-reads Velody's own answers")
+
+    def test_each_velody_answer_becomes_one_mark(self) -> None:
+        history = ("이전 대화에서 잘린 조각\n보스: 작업 현황 보고해 줘\n벨로디: 네, 확인해 볼게요.\n"
+                   "벨로디: 세 탭이 작업 중이에요.\n보고서는 두 줄이었어요.\n보스: 날씨 어때?\n"
+                   "벨로디: 맑고 영하 2도예요.\n보스: 고마워")
+        self.assertEqual(without_velody_words(history),
+                         "보스: 작업 현황 보고해 줘\n벨로디: (대답함)\n보스: 날씨 어때?\n벨로디: (대답함)\n보스: 고마워")
 
     def test_echo_detection(self) -> None:
         self.assertTrue(is_echo("세션은 세 개예요", "보스, 세션은 세 개예요. 모두 작업 중이에요."))
@@ -200,7 +209,8 @@ class FakeHaru:
 
 
 class LoopbackTest(unittest.TestCase):
-    def run_session(self, scripted_texts, script, synthesize=None, on_user_text=None, holder=None, is_check=None):
+    def run_session(self, scripted_texts, script, synthesize=None, on_user_text=None, holder=None, is_check=None,
+                    polish=None):
         async def main():
             FakeHaru.opened = []
             texts = list(scripted_texts)
@@ -218,6 +228,7 @@ class LoopbackTest(unittest.TestCase):
                 on_user_text=on_user_text,
                 strip_wake=phrases.strip_wake,
                 is_check=is_check,
+                polish=polish,
             )
             if holder is not None:
                 holder["deps"] = deps
@@ -324,6 +335,37 @@ class LoopbackTest(unittest.TestCase):
         self.assertEqual(heard, [("continuous", "날씨 알려줘")])
         users = [e["text"] for e in events if isinstance(e, dict) and e.get("type") == "user_text"]
         self.assertEqual(users, ["헤이 벨로디, 날씨 알려줘"])
+
+    def test_a_sentence_cut_by_a_pause_reaches_the_actions_as_one_request(self):
+        heard = []
+
+        async def on_user_text(session, text):
+            heard.append(text)
+
+        async def script(ws):
+            await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
+            await asyncio.sleep(0.2)
+            pause = np.zeros(int(SAMPLE_RATE * 0.8), np.float32)
+            await self.stream(ws, np.concatenate([tone(1.0), pause, tone(1.0), np.zeros(SAMPLE_RATE * 2, np.float32)]))
+            await asyncio.sleep(2.0)
+
+        self.run_session(["최신 차트 1위부터", "10위까지 틀어줘"], script, on_user_text=on_user_text)
+        self.assertEqual(heard, ["최신 차트 1위부터 10위까지 틀어줘"])
+
+    def test_the_caption_shows_the_words_at_once_then_the_corrected_sentence(self):
+        async def polish(text, turns):
+            await asyncio.sleep(0.1)
+            return "리센느 노래 틀어 줘."
+
+        async def script(ws):
+            await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
+            await asyncio.sleep(0.2)
+            await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 2, np.float32)]))
+            await asyncio.sleep(2.0)
+
+        events = self.run_session(["리셋느 노래 틀어줘"], script, polish=polish)
+        captions = [e["text"] for e in events if isinstance(e, dict) and e.get("type") == "user_text"]
+        self.assertEqual(captions, ["리셋느 노래 틀어줘", "리센느 노래 틀어 줘."])
 
     def test_a_crashed_worker_is_restarted_and_later_utterances_still_work(self):
         seen = []

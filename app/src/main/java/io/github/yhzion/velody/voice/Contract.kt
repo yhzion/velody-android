@@ -107,7 +107,6 @@ data class UiState(
     val micWave: FloatArray = FloatArray(32),
     /** 32 recent magnitude bins 0..1 of the assistant's voice. */
     val voiceWave: FloatArray = FloatArray(32),
-    val assistantText: String = "",
     val userText: String = "",
     val userTextSeq: Long = 0,
     val cards: List<Card> = emptyList(),

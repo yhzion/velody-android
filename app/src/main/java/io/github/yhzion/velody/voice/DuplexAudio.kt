@@ -9,6 +9,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
@@ -168,6 +169,33 @@ class DuplexAudio(private val context: Context) {
     @Volatile
     private var sessionDuplex = false
 
+    @Volatile
+    private var micHandedOver = false
+
+    /**
+     * Velody steps aside while another app records (a voice keyboard such as Typeless): Android may
+     * give that app the microphone and Velody silence, or, during a voice-communication session, give
+     * both the audio. Either way nothing is sent to the gateway until the other app is done, so dictation
+     * is never heard as a request. Wake-word listeners are ignored: they run all the time.
+     */
+    private val recordingWatch = object : AudioManager.AudioRecordingCallback() {
+        override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>) {
+            val own = audioRecord?.audioSessionId ?: return
+            val other = configs.firstOrNull {
+                it.clientAudioSessionId != own && it.clientAudioSource != HOTWORD_SOURCE && !it.isClientSilenced
+            }
+            val silenced = configs.firstOrNull { it.clientAudioSessionId == own }?.isClientSilenced ?: false
+            val handedOver = other != null || silenced
+            if (handedOver == micHandedOver) return
+            micHandedOver = handedOver
+            Log.i(
+                TAG,
+                if (handedOver) "microphone handed to another app (source ${other?.clientAudioSource}, silenced=$silenced)"
+                else "microphone back",
+            )
+        }
+    }
+
     /**
      * OFF releases the microphone. GATED (idle, waiting for "헤이 벨로디") records with the
      * plain recognition source and leaves the phone's audio mode alone, so music and videos
@@ -244,13 +272,22 @@ class DuplexAudio(private val context: Context) {
                 AudioFormat.ENCODING_PCM_16BIT,
             )
             val recBufferBytes = maxOf(minRec, AudioMath.SAMPLE_RATE * 2 * 2 / 5)
-            val record = AudioRecord(
-                if (duplex) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                AudioMath.SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                recBufferBytes,
-            )
+            // Not privacy sensitive: another app (a voice keyboard such as Typeless) can start recording
+            // while Velody listens. Android then gives that app the microphone and Velody silence until
+            // it is done, so dictation is never heard as a request. A privacy-sensitive voice-call
+            // capture would keep the microphone from every other app instead.
+            val record = AudioRecord.Builder()
+                .setAudioSource(if (duplex) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(AudioMath.SAMPLE_RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .build(),
+                )
+                .setBufferSizeInBytes(recBufferBytes)
+                .setPrivacySensitive(false)
+                .build()
             if (record.state != AudioRecord.STATE_INITIALIZED) {
                 record.release()
                 if (duplex) restoreAudio()
@@ -259,6 +296,8 @@ class DuplexAudio(private val context: Context) {
                 return
             }
             audioRecord = record
+            micHandedOver = false
+            audioManager.registerAudioRecordingCallback(recordingWatch, null)
             if (duplex) attachEffects(record.audioSessionId)
             gate.reset()
             micSmoother.reset()
@@ -400,6 +439,7 @@ class DuplexAudio(private val context: Context) {
     private fun stopSessionLocked() {
         if (!sessionActive && audioRecord == null && audioTrack == null) return
         sessionActive = false
+        audioManager.unregisterAudioRecordingCallback(recordingWatch)
         val rec = audioRecord
         val track = audioTrack
         try {
@@ -509,6 +549,7 @@ class DuplexAudio(private val context: Context) {
                 micLevel = level
                 micWaveform.push(level)
                 emitLevels()
+                if (micHandedOver) continue
 
                 val l = listener
                 when (mode) {
@@ -562,6 +603,8 @@ class DuplexAudio(private val context: Context) {
 
     companion object {
         private const val TAG = "DuplexAudio"
+        /** MediaRecorder.AudioSource.HOTWORD, a system API: always-on wake-word listeners record with it. */
+        private const val HOTWORD_SOURCE = 1999
 
         /**
          * Loopback test hooks (debug builds only, see `LoopbackActivity`); all null/false in normal use.

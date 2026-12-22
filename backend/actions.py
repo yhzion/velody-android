@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import json
 import logging
 import os
@@ -19,6 +20,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+import phrases
 import protocol
 from weather import WEEKDAYS
 
@@ -27,6 +29,8 @@ log = logging.getLogger("velody.actions")
 PUBLIC_HOST = os.environ.get("VELODY_PUBLIC_HOST", "100.97.34.29")
 MEDIA_BASE = f"http://{PUBLIC_HOST}:8120/media/"
 OFFER_TTL_S = {"music": 180, "update": 900, "dev": 6 * 3600}
+# "#41·#39·#37", "PR #36", "이슈 #35": numbers the boss never sees, so Velody never says them.
+ISSUE_REF_RE = re.compile(r"(?:(?:PR|이슈)\s*)?#\d+(?:\s*[·,/]\s*#\d+)*")
 # Requests whose answer must be checked first: the conversation is held while the action runs.
 ACK_TEXT = {
     "weather": "네, 확인해 볼게요.",
@@ -126,6 +130,17 @@ def speech_brief(text: str, limit: int = 160) -> str:
     return (out.strip() or text[:limit]).strip()
 
 
+def without_issue_refs(text: str) -> str:
+    """``text`` without issue and PR numbers, which mean nothing to the boss when spoken."""
+    return re.sub(r"[ \t]{2,}", " ", ISSUE_REF_RE.sub("", text or ""))
+
+
+def answers_by_clip(session, intent, text: str) -> bool:
+    """Chat that Velody answers with a spoken clip instead of the conversation: any question, and
+    anything said while a song plays (the conversation is closed then)."""
+    return intent.kind == "chat" and (session.music_playing or phrases.asks(text))
+
+
 class Actions:
     """Executes intents for one gateway; one instance shared by all phones."""
 
@@ -211,7 +226,7 @@ class Actions:
         ack = None
         # The conversation must not guess at facts being checked, nor comment on an approval: the
         # action speaks for itself (a result, or music starting).
-        stop_haru = intent.kind in ACK_TEXT or intent.kind in ("approve", "reject")
+        stop_haru = intent.kind in ACK_TEXT or intent.kind in ("approve", "reject") or answers_by_clip(session, intent, text)
         try:
             if stop_haru:
                 await session.hold_haru()
@@ -249,12 +264,12 @@ class Actions:
         return offers
 
     async def do_approve(self, session, intent, text):
-        await self.answer_offer(session, intent, True)
+        await self.answer_offer(session, intent, True, text)
 
     async def do_reject(self, session, intent, text):
-        await self.answer_offer(session, intent, False)
+        await self.answer_offer(session, intent, False, text)
 
-    async def answer_offer(self, session, intent, approved: bool) -> None:
+    async def answer_offer(self, session, intent, approved: bool, text: str = "") -> None:
         offers = self.live_offers(session)
         if (intent.args or {}).get("target") == "dev":
             said_for = (intent.args or {}).get("task_id")
@@ -268,31 +283,42 @@ class Actions:
             return
         casual = [kind for kind in ("music", "update") if kind in offers]
         if casual:
-            await self.resolve_offer(session, max(casual, key=lambda k: offers[k]["at"]), approved)
+            kind = max(casual, key=lambda k: offers[k]["at"])
+            if kind == "music" and not approved and intent.source != "rules":
+                # "여섯 곡을 고르면 안 돼", "고르지 말고 차트대로": not a plain no but how to pick again.
+                query = offers["music"].get("query", "")
+                again = dataclasses.replace(intent, kind="music", query=query, args={"action": "play", "query": query})
+                await self.do_music(session, again, f"{text} (앞서 요청: {query})")
+                return
+            await self.resolve_offer(session, kind, approved)
         elif "dev" in offers:
             await session.report("PR은 '승인' 또는 '반려'라고 분명히 말씀하시거나 카드의 버튼을 눌러 주세요.")
         else:
             await session.report("지금 기다리고 있는 제안은 없어요.")
 
     async def do_chat(self, session, intent, text):
-        """Small talk belongs to the conversation, which answers on its own. While a song plays the
-        conversation is closed (it would answer the song), so Velody answers with a short clip, and
-        only when the boss is talking to it: the microphone hears the lyrics too."""
-        if not session.music_playing:
+        """Small talk stays with the conversation, which answers on its own. Questions are answered
+        here with a clip written from the conversation record: the speech model guesses their
+        answers or re-reads old reports (measured 2026-12-22). While a song plays the conversation is
+        closed, so Velody answers whenever the boss is talking to it; the microphone hears lyrics too."""
+        if not answers_by_clip(session, intent, text):
             return
-        if not session.addressed():
+        if session.music_playing and not session.addressed():
             log.info("ignored while music plays (Velody not called): %r", text[:60])
             return
-        history = "\n".join(f"{'보스' if role == 'user' else '벨로디'}: {line}" for role, line in session.transcript[-8:])
+        history = "\n".join(f"{'보스' if role == 'user' else '벨로디'}: {line}" for role, line in session.transcript[-12:])
+        listening = " 보스는 지금 음악을 듣고 있다." if session.music_playing else ""
         prompt = (
-            "너는 벨로디, 보스의 Rex 세션 관리자이자 다정한 개인 비서다. 보스는 지금 음악을 듣고 있다.\n"
-            f"대화 기록:\n{history or '(없음)'}\n\n보스가 방금 한 말: {text}\n"
-            "보스에게 말하듯 한국어 한두 문장으로 짧게 답한다. 확인하지 않은 사실, 작업 결과, 숫자는 지어내지 않고 "
-            "모르면 확인해 보겠다고 한다. 답만 쓴다."
+            f"너는 벨로디, 보스의 Rex 세션 관리자이자 다정한 개인 비서다.{listening}\n"
+            f"대화 기록:\n{without_issue_refs(history) or '(없음)'}\n\n보스가 방금 한 말: {text}\n"
+            "보스에게 말하듯 한국어 해요체 한두 문장으로 짧게 답한다. 대화 기록에 근거해 답하고, 확인하지 않은 사실, "
+            "작업 결과, 숫자는 지어내지 않으며 모르면 확인해 보겠다고 한다. 이슈나 PR 번호 같은 식별자는 말하지 않는다. "
+            "답만 쓴다."
         )
         reply = await asyncio.to_thread(self.roles.call_role, "quick", [{"role": "user", "content": prompt}], 200)
-        if reply.text.strip():
-            await session.report(reply.text.strip())
+        answer = speech_brief(without_issue_refs(reply.text), 200)
+        if answer:
+            await session.report(answer)
 
     async def do_memory(self, session, intent, text):
         memory = self.deps.memory
@@ -345,17 +371,25 @@ class Actions:
         if not lines:
             await session.report("아직 관찰된 Rex 탭이 없어요.")
             return
-        summary = await asyncio.to_thread(self.summarize_for_speech, "Rex 탭 현황", "\n".join(lines), text)
+        said = "\n".join(line for role, line in session.transcript[-12:] if role == "assistant")[-1200:]
+        summary = await asyncio.to_thread(self.summarize_for_speech, "Rex 탭 현황", "\n".join(lines), text, said)
         await session.report(summary)
 
-    def summarize_for_speech(self, topic: str, facts: str, question: str) -> str:
+    def summarize_for_speech(self, topic: str, facts: str, question: str, said: str = "") -> str:
+        facts, said = without_issue_refs(facts), without_issue_refs(said)
+        earlier = f"벨로디가 이 대화에서 이미 한 말:\n{said}\n\n" if said else ""
         prompt = (
-            f"보스의 질문: {question}\n\n{topic} 원자료:\n{facts[:6000]}\n\n"
+            f"보스의 질문: {question}\n\n{earlier}{topic} 원자료:\n{facts[:6000]}\n\n"
             "벨로디가 보스에게 소리 내어 말할 답을 한국어 해요체 2~3문장, 140자 이내로 써라. "
-            "결정이 필요한 것이 있으면 그것부터 말한다. 숫자와 이름은 원자료 그대로. 원자료에 없는 내용은 쓰지 않는다. 답만 출력."
+            "보스의 질문에 곧바로 답한다. 결정이 필요한 것이 있으면 그것부터 말하되, 이미 한 말과 같은 내용이면 "
+            "'아까 말씀드린 그대로예요'처럼 짧게 줄이고 되풀이하지 않는다. 결정 대기는 그 탭의 에이전트가 탭에서 "
+            "보스의 답을 기다린다는 뜻이고, 벨로디와 나눈 대화는 그 탭에 전달되지 않는다. "
+            "이슈나 PR 번호, 해시 같은 식별자는 말하지 않고 무슨 작업인지 쉬운 말로 말한다. "
+            "이름은 원자료 그대로. 원자료에 없는 내용은 쓰지 않는다. 답만 출력."
         )
         try:
-            return speech_brief(self.roles.call_role("quick", [{"role": "user", "content": prompt}], max_tokens=300).text, 200)
+            answer = self.roles.call_role("quick", [{"role": "user", "content": prompt}], max_tokens=300).text
+            return speech_brief(without_issue_refs(answer), 200)
         except Exception as exc:
             log.warning("speech summary failed: %s", exc)
             return speech_brief(facts, 160)
@@ -424,39 +458,69 @@ class Actions:
             return
         args = intent.args or {}
         query = " ".join(part for part in (args.get("mood"), args.get("query") or intent.query or text) if part)
+        request = session.context["music_request"] = session.context.get("music_request", 0) + 1
         tracks = await self.curate(session, query, text)
+        if tracks is None:
+            # The boss named a chart or list the conversation has not covered yet: look it up first,
+            # then pick from what was found.
+            await session.report("먼저 그 목록부터 확인해 볼게요.")
+            tracks = (await self.curate(session, query, text) or []) if await self.research_list(session, text) else []
         if len(tracks) < 2:
             tracks = await asyncio.to_thread(self.music.playlist, query, 6)
+        if request != session.context.get("music_request"):
+            return  # a newer music request took over while this one was being prepared
         if not tracks:
             await session.report("딱 맞는 노래를 못 찾았어요. 다른 느낌으로 말씀해 주실래요?")
             return
         self.offer(session, "music", tracks=tracks, query=query)
         self.ready(tracks[0])
         await session.send_json(protocol.msg("music", action="offer", track=None, tracks=tracks))
-        await session.report(f"{len(tracks)}곡을 골라 봤어요. 첫 곡은 {josa(short_title(tracks[0]), '이에요', '예요')}. "
-                             "이대로 틀어 드릴까요?")
+        first = tracks[0]
+        name = f"{first['artist']}의 {short_title(first)}" if first.get("artist") else short_title(first)
+        await session.report(f"{len(tracks)}곡을 준비했어요. 첫 곡은 {josa(name, '이에요', '예요')}. 이대로 틀어 드릴까요?")
 
-    async def curate(self, session, query: str, text: str, count: int = 6) -> list[dict]:
+    async def curate(self, session, query: str, text: str, count: int = 6) -> list[dict] | None:
         """Pick real songs like a DJ (LLM), then find one clean upload per song.
 
-        The boss's taste and recent plays steer the pick so every request sounds
-        a little different; titles/artists stay canonical for lyrics and speech."""
+        A chart or list from the conversation is played as it is, in its order and length; None
+        means the boss named one the conversation has not covered yet. Otherwise the boss's taste
+        and recent plays steer the pick so every request sounds a little different."""
         played = [f"{t['artist']} - {t['title']}" for t in self.state.get("played", [])[-30:]]
         taste = ""
         if self.deps.memory is not None:
             with contextlib.suppress(Exception):
                 taste = self.deps.memory.card_context(400)
+        hits: list[dict] = []
+        with contextlib.suppress(Exception):
+            hits = await asyncio.to_thread(self.music.search, query, 8)
+        heard = "\n".join(f"- {h['title']} ({h.get('artist', '')})" for h in hits) or "(없음)"
+        history = "\n".join(f"{'보스' if role == 'user' else '벨로디'}: {line}" for role, line in session.transcript[-10:])
+        research = without_issue_refs(session.context.get("research", ""))[:2500]
         prompt = (
             f"보스가 음악을 요청했다: \"{text}\" (핵심: {query}).\n"
+            f"최근 대화:\n{without_issue_refs(history) or '(없음)'}\n"
+            f"최근 조사 결과(전문):\n{research or '(없음)'}\n"
+            f"유튜브에서 같은 말로 찾은 영상:\n{heard}\n"
+            "말은 음성 인식을 거쳤으니 가수나 곡 이름의 철자가 틀렸을 수 있다(예: '리셋느'는 '리센느'). 가수나 곡을 "
+            "말했으면 위 검색 결과에서 그 가수와 곡을 찾아 정확한 이름으로 쓴다.\n"
+            "보스가 대화나 조사 결과에 나온 차트나 목록을 말하면('아까 그 차트', '1위부터 10위까지', '탑텐') 새로 고르지 "
+            "말고 그 곡을 그 순서 그대로, 말한 수만큼 쓴다. 차트나 순위를 말했는데 최근 대화와 조사 결과에 그 목록이 "
+            "없으면 songs를 비우고 need_list를 true로 둔다.\n"
             f"보스에 대해 아는 것: {taste or '아직 없음'}\n"
             f"최근에 들은 곡(겹치지 않게): {', '.join(played) or '없음'}\n"
-            f"특정 곡을 말했으면 그 곡을 첫 번째로 넣고 어울리는 곡을 잇는다. 분위기 요청이면 실제로 존재하는 곡 {count + 2}개를 "
-            "다양한 가수로 고른다. 지난번과 똑같은 선곡은 피한다. 원곡 제목과 원곡 가수를 정확히 쓴다.\n"
-            '반드시 JSON 하나만: {"songs": [{"title": "...", "artist": "..."}]}'
+            f"특정 곡을 말했으면 그 곡을 첫 번째로 넣고 어울리는 곡을 잇는다. 가수를 말했으면 그 가수의 곡으로 고른다. "
+            f"분위기 요청이면 실제로 존재하는 곡 {count + 2}개를 다양한 가수로 고른다. 지난번과 똑같은 선곡은 피한다. "
+            "원곡 제목과 원곡 가수를 정확히 쓴다. count에는 틀 곡 수를 쓴다(목록이면 그 길이, 아니면 "
+            f"{count}).\n"
+            '반드시 JSON 하나만: {"need_list": false, "count": 6, "songs": [{"title": "...", "artist": "..."}]}'
         )
         try:
-            raw = await asyncio.to_thread(self.roles.call_role, "quick", [{"role": "user", "content": prompt}], 700, True)
-            songs = [s for s in json.loads(raw.text).get("songs", []) if s.get("title") and s.get("artist")]
+            raw = await asyncio.to_thread(self.roles.call_role, "quick", [{"role": "user", "content": prompt}], 900, True)
+            data = json.loads(raw.text)
+            if data.get("need_list"):
+                return None
+            songs = [s for s in data.get("songs", []) if s.get("title") and s.get("artist")]
+            count = max(1, min(int(data.get("count") or count), 12))
         except Exception as exc:
             log.warning("music curation failed: %s", exc)
             return []
@@ -601,12 +665,36 @@ class Actions:
             await session.send_json(protocol.msg("card_patch", id=card_id, ops=[{"op": "remove"}]))
             await session.report("이번 건은 답을 못 만들었어요. 조금 다르게 말씀해 주실래요?")
             return
+        session.context["research"] = answer  # in full: speech keeps only the first sentences
         await session.send_json(protocol.msg("card_patch", id=card_id, ops=[
             {"op": "set", "key": "title", "value": topic},
             {"op": "set_block", "index": 0, "block": {"type": "text", "text": answer[:1200], "size": "m"}}]))
         await session.report(speech_brief(answer, 220))
 
+    async def research_list(self, session, text: str) -> bool:
+        """Look up the whole chart or ranking the boss named, to pick songs from it; speaks nothing."""
+        prompt = (
+            f"현재 시각: {datetime.now():%Y-%m-%d %H:%M}\n\n보스의 요청(음성): {text}\n"
+            "요청한 차트나 순위의 곡을 하나도 빠짐없이 순위 순서대로 '순위. 가수 - 제목' 한 줄씩 쓴다. 기준(차트 이름, 시각)을 첫 줄에 쓴다."
+        )
+        result = await asyncio.to_thread(self.agent.ask, prompt, 300.0)
+        answer = str(result.get("answer") or "").strip() if result.get("ok") else ""
+        if answer:
+            session.context["research"] = answer
+        return bool(answer)
+
     # ------------------------------------------------------------ dev loop
+
+    async def polish(self, text: str, turns: list) -> str:
+        """The boss's words as he meant them, for the caption: spacing, spelling and misheard names fixed."""
+        history = "\n".join(f"{'보스' if role == 'user' else '벨로디'}: {line}" for role, line in turns)
+        prompt = (
+            f"최근 대화:\n{without_issue_refs(history) or '(없음)'}\n\n음성 인식이 받아 적은 보스의 말: {text}\n"
+            "보스가 실제로 한 말로 다듬어라. 띄어쓰기, 맞춤법, 문장부호를 고치고 앞뒤 대화와 가수·곡·앱·탭 이름에 비추어 "
+            "잘못 들린 단어만 바로잡는다. 뜻을 바꾸거나 말을 보태거나 빼지 않는다. 다듬은 문장 하나만 쓴다."
+        )
+        result = await asyncio.to_thread(self.roles.call_role, "quick", [{"role": "user", "content": prompt}], 120)
+        return result.text.strip().strip('"')
 
     async def do_dev(self, session, intent, text):
         if self.devloop is None:
@@ -705,6 +793,7 @@ def install(deps) -> Actions:
     actions = Actions(deps, router=router, roles=roles, music=music, weather=weather, scenes=scenes,
                       observer=observer, devloop=devloop, agent=agent_tmux)
     deps.on_user_text = actions.on_user_text
-    deps.is_check = lambda text: router.rule_kind(text) in ACK_TEXT
+    deps.polish = actions.polish
+    deps.is_check = lambda text: router.rule_kind(text) in ACK_TEXT or phrases.asks(text)
     deps.on_control = actions.on_control
     return actions
