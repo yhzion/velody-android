@@ -206,6 +206,13 @@ class AlignHearTest(unittest.TestCase):
         ear.overhear.assert_not_called()
         self.assertEqual(parts[-1], {"lines": aligned, "match": 0.55})
 
+    def test_known_lines_never_fall_back_to_heard_text(self) -> None:
+        request = {"audio": "a.wav", "lines": [{"text": "첫 줄"}], "transcribe": True}
+        parts, ear = self.listen(request, follow=([], 0.18))
+        ear.follow.assert_called_once()
+        ear.overhear.assert_not_called()
+        self.assertEqual(parts[-1], {"lines": [], "match": 0.18})
+
 
 if __name__ == "__main__":
     unittest.main()

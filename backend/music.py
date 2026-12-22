@@ -606,9 +606,9 @@ def _search_lyrics(query: str) -> str:
 
 
 def _mend_lyrics(title: str, artist: str, lines: list[str], reference: str) -> list[str]:
-    """Ask the quick role to fix lyric lines against web excerpts. Never raises."""
+    """Ask the fast model to fix lyric lines against web excerpts. Never raises."""
     try:
-        import roles
+        import model_choice
 
         song = f"{title} - {artist}".strip(" -")
         if lines:
@@ -626,16 +626,25 @@ def _mend_lyrics(title: str, artist: str, lines: list[str], reference: str) -> l
                 "Use ONLY the excerpts as evidence. Return JSON {\"lines\": [...]} with one lyric line per string."
             )
             user = f"{instruction}\n\nWeb search excerpts:\n{reference}"
-        result = roles.call_role(
-            "quick",
+        result = model_choice.ask(
+            "datamaker/bunker-flash",
             [
-                {"role": "system", "content": "You correct song lyrics against web evidence and reply with JSON only."},
+                {
+                    "role": "system",
+                    "content": (
+                        "You correct song lyrics against web evidence. "
+                        "Respond with exactly one JSON object {\"lines\": [...]} and nothing else."
+                    ),
+                },
                 {"role": "user", "content": user},
             ],
-            max_tokens=max(600, min(4000, len(lines) * 80 + 400)),
-            json_mode=True,
+            max(600, min(4000, len(lines) * 80 + 400)),
+            "low",
+            timeout=8,
         )
-        payload = json.loads(result.text)
+        if not isinstance(result, str) or not result.strip():
+            return list(lines)
+        payload = json.loads(result)
         if not isinstance(payload, dict) or not isinstance(payload.get("lines"), list):
             return list(lines)
         fixed = [item.strip() for item in payload["lines"] if isinstance(item, str)]

@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import music
 from music import MusicError, lyrics, playlist, prepare, search
+from unittest import mock
 
 
 def search_json(entries):
@@ -466,6 +467,57 @@ class LyricsWebCorrectionTest(unittest.TestCase):
         self.assertEqual(result, [{"text": "첫 줄"}, {"text": "둘째 줄"}])
         self.assertEqual(queries, ["제목 가수 가사", "제목 가수 lyrics"])
         self.assertEqual(seen, [([], "reference with lyrics")])
+
+    def test_mend_lyrics_uses_fast_model_and_applies_json(self) -> None:
+        seen = []
+        reply = json.dumps({"lines": [" 고친 가사 ", "둘째 줄"]}, ensure_ascii=False)
+
+        def ask(*args, **kwargs):
+            seen.append((args, kwargs))
+            return reply
+
+        import model_choice
+
+        with mock.patch.object(model_choice, "ask", side_effect=ask):
+            result = music._mend_lyrics("좋은 날", "아이유", ["잘못된 가사", "둘째 줄"], "web reference text")
+        self.assertEqual(result, ["고친 가사", "둘째 줄"])
+        self.assertEqual(len(seen), 1)
+        args, kwargs = seen[0]
+        self.assertEqual(args[0], "datamaker/bunker-flash")
+        messages = args[1]
+        self.assertTrue(any(
+            message["role"] == "system" and "{\"lines\": [...]}" in message["content"]
+            and "exactly one JSON object" in message["content"]
+            for message in messages
+        ))
+        user = next(message["content"] for message in messages if message["role"] == "user")
+        self.assertIn("잘못된 가사", user)
+        self.assertIn("web reference text", user)
+        self.assertEqual(args[2], max(600, min(4000, 2 * 80 + 400)))
+        self.assertEqual(args[3], "low")
+        self.assertEqual(kwargs, {"timeout": 8})
+
+    def test_mend_lyrics_timeout_returns_original_lines(self) -> None:
+        import model_choice
+
+        original = ["잘못된 가사", "둘째 줄"]
+        with mock.patch.object(model_choice, "ask", side_effect=TimeoutError("slow")):
+            self.assertEqual(music._mend_lyrics("좋은 날", "아이유", original, "ref"), original)
+        with mock.patch.object(model_choice, "ask", side_effect=TimeoutError("slow")):
+            self.assertEqual(music._mend_lyrics("좋은 날", "아이유", [], "ref"), [])
+
+    def test_mend_lyrics_bad_json_returns_original_lines(self) -> None:
+        import model_choice
+
+        original = ["잘못된 가사", "둘째 줄"]
+        bad_replies = ["", "not json", "{}", '{"lines": "nope"}']
+        for reply in bad_replies:
+            with self.subTest(reply=reply), mock.patch.object(model_choice, "ask", return_value=reply):
+                self.assertEqual(music._mend_lyrics("좋은 날", "아이유", original, "ref"), original)
+                self.assertEqual(music._mend_lyrics("좋은 날", "아이유", [], "ref"), [])
+        with self.subTest(reply="extraction"), mock.patch.object(model_choice, "ask", return_value='{"lines": ["only one"]}'):
+            self.assertEqual(music._mend_lyrics("좋은 날", "아이유", original, "ref"), original)
+            self.assertEqual(music._mend_lyrics("좋은 날", "아이유", [], "ref"), ["only one"])
 
 
 if __name__ == "__main__":
