@@ -26,7 +26,7 @@ import phrases
 import protocol
 import roles as role_pool
 from answer import Answer, Question, Ready, Refused, Turn, as_facts, history, merged, tell_about
-from router import Intent, agrees_to_order, decides_change, names_something, needs_checking, own_order
+from router import Intent, agrees_to_order, decides_change, names_something, needs_checking, own_order, wants_update
 
 log = logging.getLogger("velody.actions")
 
@@ -599,8 +599,7 @@ class Actions:
             if not approved:
                 return Ready(partial(self.update, version=None))
             offer = offers.get("update", {})
-            if not ("업데이트" in phrases.normalize(turn.words) and not phrases.asks(turn.words)
-                    or agrees_to_order(turn.words) and self.asked(session, offer.get("question"))):
+            if not (wants_update(turn.words) or agrees_to_order(turn.words) and self.asked(session, offer.get("question"))):
                 raise Refused("보스가 업데이트하라고 분명히 말하지 않았다")
             return Ready(partial(self.update, version=offer.get("version", "")))
         if target != "pending":

@@ -22,8 +22,14 @@ class ConsentTest(unittest.TestCase):
                       "물어보지 말고 알아서 해줘", "확인하지 말고 알아서 해줘"):
             self.assertTrue(router.agrees_to_order(words), words)
         for words in ("", "그게 무슨 뜻이야?", "그게 무슨 뜻이야", "그렇게 하지 마", "그렇게 하지 말고 그대로 둬", "그거 말고",
-                      "고마워 재밌네", "됐어", "하지 마"):
+                      "고마워 재밌네", "됐어", "하지 마", "진행 상황 알려 줘", "음 글쎄 전달은 좀 이따", "실행 결과가 궁금하네"):
             self.assertFalse(router.agrees_to_order(words), words)
+
+    def test_only_a_plain_imperative_takes_an_update(self):
+        for words in ("지금 업데이트해", "슬라임, 업데이트해 줘", "응 업데이트하자", "앱 업데이트 받아 줘"):
+            self.assertTrue(router.wants_update(words), words)
+        for words in ("", "업데이트", "업데이트 벌써 했어", "업데이트 하지 마", "업데이트는 나중에 할게", "업데이트 언제 나와?", "업데이트하면 뭐가 좋아져"):
+            self.assertFalse(router.wants_update(words), words)
 
     def test_a_change_is_decided_only_by_an_explicit_phrase(self):
         for words in ("승인해", "PR 머지해 줘", "병합하고 릴리즈해", "슬라임, 승인해", "응 승인할게"):

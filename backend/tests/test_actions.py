@@ -1071,7 +1071,9 @@ class DecisionTest(ActionsCase):
 
 
     def test_an_update_is_taken_on_his_word_with_or_without_an_offer(self):
-        for offered, words, version in ((True, "지금 업데이트해", "1.0.8"), (False, "지금 업데이트해", ""), (False, "고마워 재밌네", None)):
+        for offered, words, version in ((True, "지금 업데이트해", "1.0.8"), (False, "지금 업데이트해", ""), (False, "고마워 재밌네", None),
+                                        (True, "업데이트 벌써 했어", None), (True, "업데이트 하지 마", None), (True, "업데이트는 나중에 할게", None),
+                                        (False, "업데이트가 자꾸 실패하네", None), (True, "응", None)):
             a = self.make({"template": "approve", "action": {"target": "update"}})
             session = self.phone(a)
             if offered:

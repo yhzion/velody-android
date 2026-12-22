@@ -91,10 +91,10 @@ def own_order(intent: Intent) -> str:
 
 
 _ORDER_YES = (
-    "맞아", "맞아요", "맞습니다", "그렇게", "그걸로", "그대로", "알아서", "전해", "전달", "실행",
-    "진행", "승인", "하면돼", "하면돼요", "쓰겠다", "쓸게", "해줘", "해주세요", "해라", "당연",
+    "맞아", "맞아요", "맞습니다", "그렇게", "그걸로", "그대로", "알아서", "전해", "하면돼", "하면돼요", "쓰겠다", "쓸게", "해줘", "해주세요", "해라", "당연",
     "오케이", "할게", "하자",
 )
+_ORDER_YES_DO = re.compile(r"(?:전달|실행|진행|승인)(?:해(?!도)|하(?:자|세요|면돼|십시오)|시켜|부탁|$)")  # not "진행 상황 알려 줘"
 _ORDER_YES_WORDS = frozenset({"네", "응", "어", "그래", "좋아", "콜"})
 _ORDER_NO = (
     "하지마", "하지말", "그만", "됐어", "됐습니다", "아니", "아뇨", "안돼", "안되", "취소",
@@ -111,7 +111,7 @@ def agrees_to_order(words: str) -> bool:
     refusal = any(cue in normalized for cue in _ORDER_NO if not cue.startswith("하지")) or _ORDER_NO_HAJI.search(words)
     if refusal:
         return False
-    if any(cue in normalized for cue in _ORDER_YES):
+    if any(cue in normalized for cue in _ORDER_YES) or _ORDER_YES_DO.search(normalized):
         return True
     tokens = (phrases.normalize(token) for token in re.findall(r"[0-9A-Za-z가-힣]+", words))
     return any(token in _ORDER_YES_WORDS for token in tokens)
@@ -130,3 +130,12 @@ def decides_change(words: str) -> bool | None:
     """True for a plain "승인해", False for a plain "반려해", None for anything else."""
     said = phrases.normalize(phrases.without_call(words))
     return True if _APPLY_RE.match(said) else False if _SEND_BACK_RE.match(said) else None
+
+
+_UPDATE_RE = re.compile(r"^(?:응|네|그래|좋아)?(?:지금|바로)?(?:앱|슬라임)?(?:을|를)?(?:지금|바로)?업데이트(?:를)?(?:좀)?"
+                        r"(?:해|해라|해줘|해주세요|하자|할게|받을게|받아줘|설치해|설치해줘|진행해|진행해줘|부탁해)$")
+
+
+def wants_update(words: str) -> bool:
+    """Whether he plainly tells her to take the new version ("지금 업데이트해"). "업데이트 벌써 했어" and "업데이트 하지 마" do not."""
+    return _UPDATE_RE.match(phrases.normalize(phrases.without_call(words))) is not None
