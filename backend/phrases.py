@@ -22,9 +22,10 @@ _CONFUSIONS = (
 )
 
 _NON_TEXT_RE = re.compile(r"[^0-9a-z가-힣]")
-_ADDRESS_LEAD_RE = re.compile(r"^(?:(?:헤이|에이)슬라임(?:야)?|슬라임(?:야)?)")
-_ADDRESS_TAIL_RE = re.compile(r"(?:슬라임|야)$")
+_ADDRESS_LEAD_RE = re.compile(r"^(?:(?:헤이|에이)슬라임(?:야|아)?|슬라임(?:야|아)?)")
+_ADDRESS_TAIL_RE = re.compile(r"(?:슬라임(?:야|아)?|야)$")
 _QUESTION_WORD_RE = re.compile(r"뭐|무엇|무슨|누가|누구|언제|어디|몇|왜|어떻게|어땠|어때")
+_CALL_RE = re.compile(r"(?:(?<![가-힣a-z0-9])|(?<=헤이)|(?<=에이)|(?<=안녕)|(?<=안녕하세요)|(?<=야))슬라임")
 
 _SESSION_INSTRUCTION_MARKERS = ("세션에", "탭에", "세션에게", "탭에게")
 _SESSION_SEND_VERBS = ("전해", "보내", "말해", "전달", "지시", "명령")
@@ -44,8 +45,14 @@ def normalize(text: str) -> str:
 
 def match_wake(text: str) -> bool:
     """True when the utterance calls the assistant by its name, 슬라임."""
+    return called(text)
+
+
+def called(text: str) -> bool:
+    """Whether the boss addresses Slime by name. The name must stand at the start of a word
+    ("헤이 슬라임", "슬라임아"): "베이스라인" and "서비스 라인" are other words that recognition folds onto it."""
     n = normalize(text)
-    return bool(n) and "슬라임" in n
+    return bool(_CALL_RE.search(n)) if n else False
 
 
 def asks(text: str) -> bool:
@@ -125,7 +132,7 @@ def _stop_core(core: str) -> bool:
 
 
 _WAKE_LEAD_RE = re.compile(
-    r"^\s*(?:(?:야|헤이|에이|hey|해이|헤에)\s*)?(?:슬라임|스라임|스라인|슬라인|슬라잉|slime)(?:야|아)?(?=\s|[,!.?]|$)[\s,!.?]*",
+    r"^\s*(?:(?:야|헤이|에이|hey|해이|헤에)\s*)?(?:슬라임|스라임|스라인|슬라인|슬라잉|slime)(?:야|아|은|이|이란|라는)?(?=\s|[,!.?]|$)[\s,!.?]*",
     re.IGNORECASE,
 )
 

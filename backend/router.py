@@ -66,7 +66,7 @@ def _intent(kind: str, text: str, args: dict | None = None, query: str | None = 
 
 
 _WAKE_PREFIX_RE = re.compile(
-    r"^\s*(?:(?:야|헤이|에이|hey|해이|헤에)\s*)?(?:슬라임|스라임|스라인|슬라인|슬라잉|slime)(?:야)?(?=\s|[,!.?]|$)\s*[,!.?]*\s*",
+    r"^\s*(?:(?:야|헤이|에이|hey|해이|헤에)\s*)?(?:슬라임|스라임|스라인|슬라인|슬라잉|slime)(?:야|아|은|이|이란|라는)?(?=\s|[,!.?]|$)\s*[,!.?]*\s*",
     re.IGNORECASE,
 )
 
@@ -281,7 +281,7 @@ def _rule_dev(text: str, n: str) -> Intent | None:
         return None  # "릴리즈 언제 돼?" asks about the work, it does not start any
     n = phrases.normalize(_strip_wake(text))  # "슬라임, 하나 추가해 줘" calls her, it is not about her
     strong = any(keyword in n for keyword in _DEV_STRONG)
-    addressed = "슬라임" in n and any(verb in n for verb in _DEV_TARGET_VERBS)
+    addressed = phrases.called(_strip_wake(text)) and any(verb in n for verb in _DEV_TARGET_VERBS)
     if not (strong or addressed):
         return None
     if any(keyword in n for keyword in ("릴리즈", "배포")):
@@ -298,7 +298,7 @@ def _rule_dev(text: str, n: str) -> Intent | None:
         action = "feature"
     else:
         action = "dev"
-    target = "velody" if "슬라임" in n else "repo"
+    target = "velody" if phrases.called(_strip_wake(text)) else "repo"
     return _intent("dev", text, {"action": action, "target": target}, confidence=0.93)
 
 
@@ -476,6 +476,12 @@ _MUSIC_REMOVE_RE = re.compile(
 _MUSIC_PLAY_RE = re.compile(r"틀어|재생(?:해|시작|$)|들려(?:줘|줄|$)|듣고싶|듣자|플레이(?:해|$)|(?:노래|음악|곡)(?:좀)?켜|"
                             r"(?<!비)켜(?:줘|봐|$)|시작해|들어(?:줘|보|볼|봐)")
 
+_NOUNLESS_PLAY_RE = re.compile(r"틀어|재생|플레이|들려줘|들려주세요")
+_NOT_A_SONG_RE = re.compile(
+    r"(?:에어컨|난로|히터|선풍기|공기청정기|티비|디스플레이|모니터|화면|밝기|전원|컴퓨터|노트북|키보드|마이크|카메라|"
+    r"와이파이|블루투스|전등|조명|웹캠|프로젝터|프린터|자동차|엔진|파일|영상|동영상|유튜브)"
+)
+
 
 def _clean_music_query(text: str) -> str:
     stripped = _strip_wake(text)
@@ -511,7 +517,8 @@ def _rule_music(text: str, n: str) -> Intent | None:
     elif has_noun and any(keyword in n for keyword in ("검색", "찾아")):
         action = "search"
     elif ((has_noun and _MUSIC_PLAY_RE.search(n)) or n in {"틀어줘", "틀어", "재생해줘"}
-          or any(word in n for word in ("틀어", "들려", "재생", "플레이")) and len(n) > 3):
+          # "밤편지 틀어 줘" names no music noun; a machine, a light or a screen is not a song
+          or _NOUNLESS_PLAY_RE.search(n) and not _NOT_A_SONG_RE.search(n)):
         action = "play"
     else:
         return None

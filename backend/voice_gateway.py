@@ -64,6 +64,7 @@ DISTILL_EVERY = 6
 WITHHELD_FRAMES = 15  # two seconds of Haru's voice wait for recognition, no more
 INVITATION_S = 6.0  # Haru may start to speak this long after the boss's words
 REPEAT_S = 120.0  # within this time Velody does not say the same sentence again
+STEER_S = 90.0  # how long a background fact ("the song is starting") is news for the conversation
 UNCHANGED = ("아까와 같아요.", "여전히 그대로예요.")
 GOODBYES = ("네, 보스. 이따 또 불러 주세요.", "네, 쉬고 있을게요. 언제든 부르세요.")
 GREETINGS = ("네, 보스.", "네, 듣고 있어요.")
@@ -448,11 +449,11 @@ class PhoneSession:
         self._early_words: deque[str] = deque(maxlen=5)  # Haru's text runs a little ahead of its voice
         self.called_at = -math.inf
         self._sound_ends: dict[str, asyncio.Task] = {}
-        self.steering: list[str] = []
+        self.steering: list[tuple[float, str]] = []
 
     @staticmethod
     def _new_vad() -> VadSegmenter:
-        return VadSegmenter(start_frames=3, end_frames=5, preroll=3, min_frames=3)
+        return VadSegmenter()
 
     @property
     def music_playing(self) -> bool:
@@ -510,12 +511,17 @@ class PhoneSession:
         return ""
 
     def steer(self, text: str) -> None:
-        """Remember a background fact so the next Omni card carries it as context."""
+        """Remember a background fact for a while, so the next Omni card carries it as context."""
         text = (text or "").strip()
         if not text:
             return
-        self.steering.append(text)
+        self.steering.append((time.time(), text))
         self.steering = self.steering[-6:]
+
+    def steered(self) -> str:
+        """What was learned lately: a song said to be starting is no news once it has played."""
+        now = time.time()
+        return "\n".join(text for at, text in self.steering if now - at < STEER_S)
 
     async def open_haru(self, report: str | None = None, greeting: bool = False, farewell: bool = False) -> None:
         async with self.haru_lock:
@@ -543,7 +549,7 @@ class PhoneSession:
             extra = f"보스가 부르면서 이어서 이렇게 말했다: '{request}' 슬라임은 짧게 인사한 뒤 바로 그 말에 답한다." if request else ""
             card = build_card(boss_context=self.boss_context(), transcript="" if farewell else self.transcript_text(),
                               past=not (self.user_turns or self.transcript), report=report, greeting=greeting, farewell=farewell,
-                              situation_extra=extra, steering="\n".join(self.steering[-4:]))
+                              situation_extra=extra, steering=self.steered())
             session = self.deps.haru_factory()
             if report:
                 session.temperature = 0.6
@@ -1057,6 +1063,7 @@ class PhoneSession:
             self.turn = TurnClock(started=self.deps.clock())
             await self.send_json(msg("mode", mode="tap", reason="say"))
         self._cut = True
+        self.context["unheard"] = text
         self.busy_actions += 1
         try:
             if touched or self.mode != "continuous":
@@ -1070,7 +1077,7 @@ class PhoneSession:
         if self.deps.memory is not None:
             with contextlib.suppress(Exception):
                 text = self.deps.memory.apply_corrections(text)
-        if self.deps.match_wake(text) or "슬라임" in text:  # not normalized: "슬라임" in a lyric is no call
+        if self.deps.match_wake(text) or phrases.called(text):
             self.called_at = self.deps.clock()
         request = text
         if self.mode == "idle":
