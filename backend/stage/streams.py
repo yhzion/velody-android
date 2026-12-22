@@ -21,8 +21,11 @@ ABOUT_IT = {"now", "asked", "not_found", "pending", "materials", "encyclopedia",
 LOOKS = ("영상", "사진")  # what the looks of a thing are called while they are still being searched for
 QUICK = "datamaker/bunker-flash"  # names what is small: it never reasons, and nobody waits for it at the provider of the great parts
 LIGHT_S = 5  # how long the words of an answer wait for the light they stand in
+WORDS_S = 4  # how long what is small waits for the words, so as not to say them again
 # In a room next to other answers there is nothing to compose: the words above, below them the picture and Velody or her child
 WORDS, MAIN, HER = (0.0, 0.0, 1.0, 0.38), (0.0, 0.42, 0.7, 0.58), (0.73, 0.42, 0.27, 0.58)
+# Where the great picture and Velody stand below the words if the light, which would have settled it, is late: on a tall screen, on a wide one
+LATE = ((0.05, 0.31, 0.9, 0.46), (0.25, 0.79, 0.5, 0.2)), ((0.42, 0.32, 0.54, 0.64), (0.05, 0.36, 0.32, 0.58))
 
 
 @functools.cache
@@ -42,6 +45,7 @@ class Stream:
         self.id, self.model, self.user, self.situation = sid, model, user, situation
         self.system = system or system_text()
         self.rank, self.limit = rank, limit
+        self.eager = False  # he waits for its first word
         self.cues: list[str] = []
         self.nexts: list[dict] = []
         self.subs: list[asyncio.Queue] = []
@@ -124,6 +128,7 @@ class Answer(Stream):
         self.host: Answer | None = None  # whose light it stands in
         self.scene = ""  # the light it stands in
         self.lit = asyncio.Event()
+        self.told = asyncio.Event()  # the words of the answer are up
         self.idea = ""  # what its first part shows
         self.plan: asyncio.Task | None = None  # settles light, places and names
         self.named: dict[str, str] = {}  # what the great picture and Velody are to show
@@ -263,14 +268,15 @@ class Answer(Stream):
         def planned(name: str) -> Box | None:
             return box(attr(self.scene, name)) if self.scene else None
         waiting = self.now.get("velody")
+        main, her = LATE[self.hello["w"] > self.hello["h"]]
         if not shared and self.great == "main" and prompts.entries(self.data):  # a list needs all the room there is
             x, y, w, h = free_room([lead])
             self.taken["main"], self.taken["velody"] = (x, y + h * 0.02, w, h * 0.78), (x, y + h * 0.82, w, h * 0.18)
         else:
-            place(self.great, MAIN if shared else planned("main"))
+            place(self.great, MAIN if shared else planned("main") if self.scene else main)
             if not shared and (area := planned("aside")):
                 place("aside", area)
-            place("velody", HER if shared else waiting and box(attr(waiting, "place")))
+            place("velody", HER if shared else waiting and box(attr(waiting, "place")) if self.scene else her)
         self._show(with_attr(waiting or '<cue op="velody" id="velody"></cue>', "place", spot(self.taken["velody"])))
         if self.great != "thing":
             self.thing = None
@@ -297,8 +303,10 @@ class Answer(Stream):
 
     async def _more(self):
         """One more small part, and what he may say next."""
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self.told.wait(), WORDS_S)
         area = self.taken.get("aside")
-        world = [self._light_here(), *(f'- "{n}" at {spot(b)}' for n, b in self.taken.items() if n != "aside")]
+        world = [self._light_here(), *filter(None, [self.now.get("lead")]), *(f'- "{n}" at {spot(b)}' for n, b in self.taken.items() if n != "aside")]
         namer = self._child("more", prompts.more_prompt(self.ask, self.data, self._space(), world, spot(area) if area else ""))
         namer.model, namer.system = QUICK, prompts.NAMER
         async for cue in self._read(namer):
@@ -432,6 +440,7 @@ class Answer(Stream):
     def _child(self, name: str, user: str, rank: int | None = None) -> Stream:
         s = Stream(f"{self.id}-{name}", self.model, user, self.situation, rank=self.rank if rank is None else rank)
         s.stop = self.stop
+        s.eager = name in ("light", "open") and s.rank != AHEAD
         return s
 
     async def _read(self, child: Stream):
@@ -460,4 +469,6 @@ class Answer(Stream):
             if op == "velody" and self.kid:  # inside its own answer a child is simply Velody
                 name, cue = "velody", with_attr(with_attr(cue, "parent", "velody"), "id", "kid")
             self.now[name] = cue
+            if name == "lead":
+                self.told.set()
         self._emit(cue)

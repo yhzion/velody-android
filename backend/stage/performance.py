@@ -727,21 +727,29 @@ def _hush(session) -> None:
 
 
 async def sing(session, wish: str, model: str) -> None:
-    """Writes, sings and performs a new song. It is directed while it is being sung, and begins long before its end is."""
+    """Writes, sings and performs a new song. It is directed while it is being sung, and begins long before its end is. He may ask
+    for other things meanwhile: they are on the screen until the song is ready and they are drawn."""
+    asked = list(session.answers)
     with contextlib.suppress(OSError):
         await songs.ear.wake()  # it takes as long to get ready as the song to be written
     song = await asyncio.to_thread(songs.write_song, wish, model)
     track = songs.new_track(song)
     p = _performance({**track, "style": song["style"], "_sung": songs.sing(song, track)}, session.hello, model)
     try:
-        _hush(session)
-        await session.answer("overture", wish, {
-            "your_new_song": {"title": song["title"], "style": song["style"], "first_lines": [l["text"] for l in track["lyrics"][:4]]},
-            "moment": "You have just written this song and are about to sing it. It begins in a few seconds."}, model, "music")
+        if session.answers == asked:
+            _hush(session)
+            await session.answer("overture", wish, {
+                "your_new_song": {"title": song["title"], "style": song["style"], "first_lines": [l["text"] for l in track["lyrics"][:4]]},
+                "moment": "You have just written this song and are about to sing it. It begins in a few seconds."}, model, "music")
         await p.heard.wait()
+        if not p.beats:
+            raise RuntimeError(f"{song['title']} was not sung")
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(p.ready.wait(), CURTAIN_S)
-        _hush(session)
+        while drawn := [a.task for a in session.answers if a.id != "overture" and not a.task.done()]:
+            await asyncio.wait(drawn)
+        session.leave()
+        session.play = asyncio.current_task()  # from here on another question ends it
         await session.tell({"type": "song", "device": session.device, "track": {
             **track, "lyrics": [{"t_ms": round(l["t"] * 1000), "text": l["text"]} for l in p.lines]}})
     except BaseException:

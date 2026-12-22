@@ -28,10 +28,19 @@ class MusicPureTest {
     }
 
     @Test
-    fun `starts new playlist when offer pending or no current track`() {
-        assertTrue(startsNewPlaylist(offerPending = true, hasCurrent = true))
-        assertTrue(startsNewPlaylist(offerPending = false, hasCurrent = false))
-        assertTrue(startsNewPlaylist(offerPending = true, hasCurrent = false))
-        assertFalse(startsNewPlaylist(offerPending = false, hasCurrent = true))
+    fun `a song silenced by a call goes on after it unless the boss paused it`() {
+        val interruption = Interruption()
+        assertFalse("nothing was silenced", interruption.end())
+        interruption.begin(playing = true, passing = true)
+        interruption.begin(playing = false, passing = true) // it rings, then it is answered
+        assertTrue(interruption.end())
+        assertFalse("only once", interruption.end())
+        interruption.begin(playing = true, passing = true)
+        interruption.forget()
+        assertFalse("paused by the boss", interruption.end())
+        interruption.begin(playing = false, passing = true)
+        assertFalse("it was paused before the call", interruption.end())
+        interruption.begin(playing = true, passing = false)
+        assertFalse("another player took over for good", interruption.end())
     }
 }

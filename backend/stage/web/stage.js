@@ -806,7 +806,7 @@ class Cue {
   frame(t) {
     const w = wall();
     if (this.leaving != null) {
-      if (w - this.leaving >= this.out) {
+      if (w - this.leaving >= this.out && this.fade?.playState !== 'running') { // a slow frame can start a fade late
         this.gone();
         return false;
       }
@@ -869,12 +869,13 @@ class Cue {
     if (this.leaving != null) return;
     this.leaving = wall();
     this.root.classList.add('is-out');
-    this.root.animate([{}, { opacity: 0 }], { duration: this.out * 1000, easing: 'ease-in', fill: 'forwards' });
+    this.fade = this.root.animate([{}, { opacity: 0 }], { duration: this.out * 1000, easing: 'ease-in', fill: 'forwards' });
   }
 
   gone() {
     this.sheets.forEach(disown);
     for (const e of this.watched ?? []) edge.unobserve(e);
+    for (const x of this.root.getAnimations({ subtree: true })) x.cancel(); // one that was paused would keep all of it in memory
     this.root.remove();
   }
 }
@@ -947,7 +948,7 @@ function thingState(f, memo) {
   const { o, m } = stance(f, memo);
   const img = f.querySelector(':scope > img');
   return {
-    f, r: f.getBoundingClientRect(), o: cs.visibility === 'hidden' ? 0 : o, s: strength(m), filter: cs.filter, img,
+    f, r: f.getBoundingClientRect(), o: cs.visibility === 'hidden' ? 0 : o, s: strength(m), filter: cs.filter, img, come: img ? +getComputedStyle(img).opacity : 1,
     fit: img ? getComputedStyle(img).objectFit : 'cover',
     radii: ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft'].map((c) => {
       const v = cs[`border${c}Radius`];
@@ -994,6 +995,7 @@ function travel(from, to, ms) {
   const timing = { duration: ms, easing: 'linear' };
   to.f.animate(outer, timing);
   if (!to.f.dataset.material.endsWith('.glb')) for (const c of to.f.querySelectorAll(':scope > img, :scope > video, :scope > svg')) c.animate(inner, timing);
+  if (from.come < 0.98 && !to.f.dataset.material.endsWith('.glb')) to.img?.animate([{ opacity: from.come }, {}], { duration: 1100 * (1 - from.come), easing: 'ease-out' }); // still arriving
   if (from.o < 0.98) to.f.animate([{ opacity: from.o }, {}], { duration: ms * 0.6, easing: 'ease-out' });
   if (from.filter !== to.filter) to.f.animate([{ filter: from.filter }, { filter: to.filter }], { duration: ms, easing: EASE });
   const masks = [from.mask && { ...from.mask, maskImage: from.mask.maskImage.replace(/rgba?\([^)]*\)|color\([^)]*\)/g, (c) => `color-mix(in srgb, #000 calc(var(--vx) * 100%), ${c})`) }, to.mask && { ...to.mask, maskImage: veil(to.mask.maskImage, '#000') }].filter(Boolean);
@@ -1055,7 +1057,8 @@ const looks = (el) => {
   const cs = getComputedStyle(el);
   return LOOKS.map((p) => cs[p]).join('|');
 };
-const inPlace = (a, b) => (Math.abs(a.left - b.left) < 3 && Math.abs(a.top - b.top) < 3 && Math.abs(a.right - b.right) < 3 && Math.abs(a.bottom - b.bottom) < 3)
+const same = (a, b, within = 3) => ['left', 'top', 'right', 'bottom'].every((k) => Math.abs(a[k] - b[k]) < within);
+const inPlace = (a, b) => same(a, b)
   || (b.left <= 0 && b.top <= 0 && b.right >= V.w && b.bottom >= V.h);
 
 /** Matter that both versions of a cue have, unchanged and in the same place: it simply stays, in the middle of its movement. */
@@ -1145,7 +1148,7 @@ function letGo(cue, kept, ms, late, whole = false) {
   depart(cue.body);
   cue.leaving = wall();
   cue.out = ms / 1000;
-  cue.root.animate([{}, { opacity: 0 }], { duration: whole ? ms : ms * 0.55, delay: ms * late, easing: whole ? 'ease-in' : 'ease-in-out', fill: 'both' });
+  cue.fade = cue.root.animate([{}, { opacity: 0 }], { duration: whole ? ms : ms * 0.55, delay: ms * late, easing: whole ? 'ease-in' : 'ease-in-out', fill: 'both' });
 }
 
 const shares = (a, b) => materials(a.body).some((f) => materials(b.body).some((g) => g.dataset.material === f.dataset.material));
@@ -1211,10 +1214,16 @@ function transform(before, past, to) {
   const going = words.filter((w) => !w.used).map((w) => w.r);
   for (const [o, w] of pairs) carryWord(o, w, memo, ms);
   for (const [o, f] of moves) {
-    travel(o, f, ms);
-    hide(o.f);
+    // Caught half arrived and staying where it is, it goes on arriving over itself: two halves would cover more than one.
+    const over = o.o < 0.98 && same(o.r, f.r, 20); // an entrance begins that far away
+    travel(over ? { ...o, o: 0 } : o, f, ms);
+    if (!over) hide(o.f);
   }
-  const moving = pairs.filter(([o, w]) => !meets(o.r, w.r)).map(([o]) => o.r);
+  // A word that changes its place sweeps over everything between: new words come up there after it has passed.
+  const moving = pairs.filter(([o, w]) => !meets(o.r, w.r)).map(([{ r: a }, { r: b }]) => {
+    const [x, y] = [Math.min(a.left, b.left), Math.min(a.top, b.top)];
+    return new DOMRect(x, y, Math.max(a.right, b.right) - x, Math.max(a.bottom, b.bottom) - y);
+  });
   const grounds = before ? [...pathTo(used, before.body)].filter((e) => e instanceof HTMLElement && stance(e, memo).o > 0.95) : [];
   arrive(to.body, kept, pathTo(kept, to.body), grounds, going, moving, ms);
   for (const [o, n] of staying) stay(o, n);
@@ -1470,7 +1479,7 @@ function applyScene(el) {
     if (!heir) for (const c of cues.values()) if (c.stale && c.box.full && c.leaving == null) {
       c.leaving = wall();
       c.out = 1.3;
-      c.root.animate([{}, { opacity: 0 }], { duration: 1300, easing: 'ease-in-out', fill: 'forwards' });
+      c.fade = c.root.animate([{}, { opacity: 0 }], { duration: 1300, easing: 'ease-in-out', fill: 'forwards' });
     }
   }
   // The old picture recedes behind the new light until it is used or let go.
@@ -1770,17 +1779,19 @@ function marks(c) {
 }
 /** Of the moment before, too: as long as it stands there, somebody reads it. */
 const allMarks = () => [...cues.values()].filter((c) => c.leaving == null && !c.enterAt).flatMap(marks);
+/** What waits to be performed and is measured already. */
+const ahead = () => queue.flatMap((q) => q.marks ?? []);
 /** Whether she stands on something that is to be read or seen; what is only a breath of ink does not count. */
 const covers = (list, spot) => list.some((m) => inTheWay(m, spot, 0.92) && (m.el.checkVisibility() && stance(m.el, new Map()).o > 0.3 || m.coming));
 
 /** Velody makes room: she stays in the place she was given if there is a free spot in it, smaller if she must, and
  *  otherwise goes to the freest spot on the screen. */
-function giveWay(coming = []) {
+function giveWay() {
   visitAt = wall() + 1.4;
   gaveWay = wall();
   const waiting = queue.filter((q) => q.room && !q.marks).map((q) => q.room);
   const hands = [...pending.values()].filter((h) => h.place !== 'full').map((h) => box(h.place, 'info'));
-  const rooms = [...coming, ...allMarks(), ...waiting, ...hands].filter((b) => b.w * b.h < 0.7 * V.safe.w * V.safe.h);
+  const rooms = [...ahead(), ...allMarks(), ...waiting, ...hands].filter((b) => b.w * b.h < 0.7 * V.safe.w * V.safe.h);
   const search = (area, r, from) => {
     let best = null;
     const [w, h] = [Math.max(0, area.w - r * 2.2), Math.max(0, area.h - r * 2.2)];
@@ -1815,13 +1826,28 @@ function giveWay(coming = []) {
 let ownPlace = null; // announced for her, before she is drawn there
 let gaveWay = 0;
 let watched = 0;
+const FORESIGHT = 1.4; // s
+/** A sung line cannot wait for her: it is set once for measure before its time, so that she is out of its way when it comes. */
+function foresee() {
+  const next = queue.find((q) => q.op === 'add' && q.ready && !q.marks && ofSong(q.at) && due(q) < FORESIGHT);
+  if (!next) return;
+  const trial = new Cue(`${next.stream}/${next.id}`, next.stream, next.el.cloneNode(true), next.xml);
+  trial.root.classList.add('is-in', 'is-now'); // as large and as far as singing makes it
+  for (const u of trial.units) u.classList.add('on');
+  for (const x of finite(trial.root)) x.finish();
+  next.marks = marks(trial).map((m) => ({ ...m, coming: true }));
+  trial.gone();
+}
+
 /** Words may wander, wrap differently, grow or go: she keeps an eye on them, and on the place she was given. */
 function mindWords() {
   if (wall() - watched < 0.25) return;
   watched = wall();
-  if (wall() - gaveWay < 0.8 || base.parent) return;
-  const list = allMarks();
-  if (covers(list, base.target) || (base.moved && base.moved === base.placeExpr && !covers(list, given(base.moved)))) giveWay();
+  foresee();
+  if (base.parent) return;
+  const list = [...allMarks(), ...ahead()];
+  // Out of the way at once, back without haste.
+  if (covers(list, base.target) || (wall() - gaveWay > 0.8 && base.moved && base.moved === base.placeExpr && !covers(list, given(base.moved)))) giveWay();
 }
 
 let grounded = 0;
@@ -1977,7 +2003,7 @@ function pump() {
       if (item.op === 'add' && !item.set && !alike(item, name)) { // set out of sight in one frame, performed in the next
         item.set = new Cue(name, item.stream, item.el, item.xml);
         item.marks = marks(item.set).map((m) => ({ ...m, coming: true }));
-        if (covers(item.marks, base.target) || (!base.home && covers(item.marks, base.pos))) giveWay(item.marks);
+        if (covers(item.marks, base.target) || (!base.home && covers(item.marks, base.pos))) giveWay();
         return;
       }
       const when = dueOf(item);
@@ -2323,11 +2349,17 @@ stageEl.addEventListener('click', (e) => {
 
 let ws = null;
 let got = {}; // stream -> the last cue received, so that a lost link continues where it broke
+let screenId = null; // which of the server's screens this is
 const send = (m) => ws?.readyState === 1 && ws.send(JSON.stringify(m));
-const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get('device') || 'browser', app: APP, w: V.w, h: V.h, safe: V.safe, dpr: devicePixelRatio, have: got });
+const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get('device') || 'browser', app: APP, w: V.w, h: V.h, safe: V.safe, dpr: devicePixelRatio, have: got, moment: screenId, seen: leftAt == null });
 
-function connect() {
-  if (ws && ws.readyState < 2) return;
+let unlinked = false; // the app lost its link
+function connect(anew = false) {
+  if (ws && ws.readyState < 2) {
+    if (!anew || !ws.readyState) return;
+    ws.onclose = ws.onmessage = null; // the link was away: this socket may be dead without knowing it
+    ws.close();
+  }
   ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws${location.search}`);
   ws.onopen = () => {
     greet();
@@ -2343,15 +2375,15 @@ function handle(msg) {
     if (msg.seq) got[msg.stream] = Math.max(got[msg.stream] ?? 0, msg.seq);
     receiveCue(msg.stream, msg.xml);
   } else if (msg.type === 'moment') {
+    screenId = msg.id;
     carry();
     mood('think');
   } else if (msg.type === 'stream') {
+    if (!streams.has(msg.id)) streams.set(msg.id, { start: wall() }); // a page that comes late hears only of its end
+    streams.get(msg.id).open = msg.state === 'start';
     if (msg.state === 'start') {
-      if (!streams.has(msg.id)) streams.set(msg.id, { start: wall() });
-      streams.get(msg.id).open = true;
       if (!base.home) mood('think');
     } else {
-      if (streams.has(msg.id)) streams.get(msg.id).open = false;
       later(() => [...streams.values()].some((s) => s.open) || settle(), 600);
     }
   } else if (msg.type === 'data' && msg.key === 'music') {
@@ -2389,6 +2421,7 @@ let asleep = null;
 /** While nobody can see the screen it does no work at all; when it returns, everything goes on from where it was. */
 function present(on) {
   if (on === (leftAt == null)) return;
+  send({ type: 'signal', seen: on });
   const films = document.querySelectorAll('video[data-reel]');
   if (!on) {
     leftAt = performance.now();
@@ -2428,7 +2461,8 @@ window.velody = {
     else if (m.type === 'visible') present(m.on);
     else if (m.type === 'link') {
       mood(m.online ? 'calm' : 'sleepy');
-      if (m.online) connect();
+      if (m.online) connect(unlinked);
+      unlinked = !m.online;
     }
   },
   /** The back gesture: true when the page had something to go back from. */

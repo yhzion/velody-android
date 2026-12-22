@@ -138,7 +138,14 @@ function wear(el, ink, now = false) {
       : `0 0 .06em ${c}, 0 0 .14em ${c}, 0 0 .3em ${c}, 0 0 .3em ${c}, 0 0 .7em ${c}${own.css === 'none' ? '' : `, ${own.css}`}`;
   if (ink) halos.set(el, { ink, own });
   else halos.delete(el);
-  if (!now) el.animate([{ [prop]: was }, {}], { duration: 450, easing: 'ease-out' });
+  if (!now) el.animate([{ [prop]: was }, {}], { duration: 400, easing: 'ease-in-out' });
+}
+
+/** Nothing of it can be seen yet, so it may change at once. */
+function unseen(el) {
+  let o = 1;
+  for (let e = el; e && o > 0.06; e = e.parentElement) o *= getComputedStyle(e).opacity;
+  return o <= 0.06;
 }
 
 const bearer = (el) => (el instanceof SVGElement ? el : el.parentElement);
@@ -176,7 +183,7 @@ export async function mindGround(stage, words, W, H, fresh) {
     const has = halos.get(el);
     if (g.worst.low < need) {
       const ink = shade(g.worst, g.ink, need);
-      if (!has || ratio(light(...has.ink), g.ink) < need) wear(el, ink, g.fresh);
+      if (!has || ratio(light(...has.ink), g.ink) < need) wear(el, ink, g.fresh && unseen(el));
     } else if (has && g.worst.low > need * 1.35) wear(el, null);
   }
 }

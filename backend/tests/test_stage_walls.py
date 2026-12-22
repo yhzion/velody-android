@@ -104,7 +104,9 @@ HELLO = {"w": 475, "h": 751}
 DRAWN = ('<cue id="scene" op="scene" idea="i" lead="0 0 1 .4" palette="#111 #222" bg="#111"></cue>', '<cue id="lead"><h1>답</h1></cue>')
 
 
-class SessionTest(StageTest):
+class SessionCase(StageTest):
+    """A device whose models write DRAWN at once."""
+
     def setUp(self) -> None:
         super().setUp()
 
@@ -124,6 +126,8 @@ class SessionTest(StageTest):
         s.hello = HELLO
         return s
 
+
+class SessionTest(SessionCase):
     def test_a_phone_that_is_gone_does_not_hold_up_the_answer_or_the_gateway(self) -> None:
         async def day() -> float:
             s = self.session(Page(gone=True))
@@ -205,7 +209,28 @@ class SessionTest(StageTest):
             page.got.clear()
             await s.arrive(page, {**HELLO, "have": {"song": 40, "q1": 14}})  # numbers of the server before this one
             return [m["type"] for m in page.got]
-        self.assertEqual(asyncio.run(day()), ["cue"])
+        self.assertEqual(asyncio.run(day()), ["moment", "cue"])
+
+    def test_a_late_light_leaves_velody_and_the_picture_room(self) -> None:
+        async def speak(who):
+            if who.id.endswith("-light"):
+                await asyncio.sleep(30)
+            if who.id.endswith("-open"):
+                yield DRAWN[1]
+
+        async def day(hello: dict) -> dict:
+            a = streams.Answer("q1", "fake/one", "점심 뭐 먹을까?", {}, hello)
+            run = asyncio.create_task(a.run())
+            await asyncio.wait_for(a.told.wait(), 5)
+            run.cancel()
+            return a.taken
+        with mock.patch.object(streams.models, "speak", speak), mock.patch.object(streams, "LIGHT_S", 0.05):
+            for hello in (HELLO, {"w": 880, "h": 660}):
+                with self.subTest(hello):
+                    taken = asyncio.run(day(hello))
+                    self.assertGreater(min(taken["velody"][2] * hello["w"], taken["velody"][3] * hello["h"]), 140)
+                    boxes = [taken[n] for n in ("lead", "main", "velody")]
+                    self.assertFalse(any(cues.touch(a, b) for i, a in enumerate(boxes) for b in boxes[:i]), taken)
 
     def test_no_model_can_raise_an_army_of_hands(self) -> None:
         async def day() -> int:

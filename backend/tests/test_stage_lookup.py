@@ -160,8 +160,8 @@ class LookUpTest(Staged):
         self.plan = {"follows": True, "wiki": {"ko": "남산서울타워"}}
         self.assertEqual(self.look_up({"price": "만 이천 원"})["price"], "만 이천 원")
         self.assertIn("만 이천 원", self.asked[0])
-        self.plan = {"wiki": {"ko": "남산서울타워"}}
-        self.assertNotIn("price", self.look_up({"price": "만 이천 원"}))
+        for self.plan in {"wiki": {"ko": "남산서울타워"}}, {"nothing": True}:
+            self.assertNotIn("price", self.look_up({"price": "만 이천 원"}))
 
     def test_the_data_of_the_moment_before_is_never_changed(self) -> None:
         self.internet.side_effect = lambda request, timeout=None: (_ for _ in ()).throw(urllib.error.URLError("no article"))
@@ -313,6 +313,14 @@ class SpentSearchTest(Staged):
         self.patch("_json", refused)
         for _ in range(3):
             with self.assertRaises((urllib.error.HTTPError, RuntimeError)):
+                lookup._search("에펠탑")
+        self.assertEqual(refused.call_count, 1)
+
+    def test_a_limit_told_in_words_counts_as_one(self) -> None:
+        refused = mock.Mock(return_value={"error": {"code": -32000, "message": "You've hit the free-tier rate limit"}})
+        self.patch("_json", refused)
+        for _ in range(3):
+            with self.assertRaises(RuntimeError):
                 lookup._search("에펠탑")
         self.assertEqual(refused.call_count, 1)
 

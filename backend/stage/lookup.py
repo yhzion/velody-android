@@ -57,20 +57,21 @@ LEAVES = ThreadPoolExecutor(32, "fetch")  # work that waits for nothing but its 
 PLAN = """You decide what has to be fetched so that a spoken Korean question can be answered with true, current facts. You do not
 answer it. Decide by what the person means, not by single words. Output one JSON object with only the keys that are needed.
 
-"nothing": true  alone, for small talk, feelings and opinions, or when the data at hand already holds the answer. Never when a
-  fact is asked for that is not at hand.
+"nothing": true  for small talk, feelings and opinions, or, together with "follows": true, when the data at hand already holds the
+  answer. Never when a fact is asked for that is not at hand.
 
 Whatever you write for "wiki", "see", "web", "news", "near" and "video" is read by strangers. Never put into it the person's
   own affairs: names of their family, clients, projects or sessions, their own amounts, numbers or illnesses as theirs, or
   where they are (unless they ask about that place). Ask only for the general matter behind it.
 
-"follows": true  if the question continues what was said before or is about the data at hand. Then everything below must name
+"follows": true  if the question continues what was said before, picks from what was offered or is about the data at hand. Then everything below must name
   the thing meant in full, because the fetchers know nothing of the conversation.
 "wiki": {"ko": exact Korean Wikipedia title, "en": exact English title, "of": "korea"|"elsewhere"}  lasting knowledge about a person, thing, place, work,
   event or idea. Give both titles when both exist; "of" says where the subject itself belongs.
 "see": {"ko": name, "en": name}  the one real thing the question is about whenever it can be seen: a person, animal, plant, place,
   building, dish, product, artwork, planet. Whoever asks about it is shown its true photo, so it goes along with nearly every
-  "wiki"; not for ideas, laws, sums or firms.
+  "wiki"; not for ideas, laws, sums or firms. It also brings the thing itself in three dimensions, to be turned by hand: whoever
+  wants to see something in 3D, from all sides or turning ("3D로 보여 줘", "돌려 보고 싶어") gets it by "see" and "wiki", never by "web" or "video".
 "web": ["search query", ...]  whatever changes, is recent, or is too special for an encyclopedia: prices of goods, results,
   schedules, rankings, office holders, releases, opening hours, health, law. One full query, and a second or third only for a
   separate matter, never the same in other words; in Korean, or in English when the good sources are English. Write it the way people type it:
@@ -331,6 +332,8 @@ def _search(query: str) -> list[dict]:
             _spent_until = time.monotonic() + (min(int(after), 600) if after.isdecimal() else 60)
         raise
     if "error" in found or found["result"].get("isError"):
+        if "limit" in str(found).lower():
+            _spent_until = time.monotonic() + 60
         raise RuntimeError(f"search refused: {str(found)[:200]}")
     pages = json.loads(found["result"]["content"][0]["text"])["results"]
     return [{"name": _site(p["url"]), "title": p.get("title") or "",
@@ -1357,14 +1360,14 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
             lost.append(ask)
     except Exception as exc:  # noqa: BLE001 - nobody understood the question: that is said, and nothing that is known is lost
         log.warning("no plan for %r: %r", ask, exc)
-        plan = _shaped({})
+        plan = _shaped({"follows": True})
         lost.append(ask)
     planned = time.monotonic() - t0
     if plan.get("song"):
         return {"song": plan["song"]}
     jobs = _jobs(plan, here, ask, model, location, have, said, lambda part: merge(part, ""), lambda kind, found: report(kind, found))
     queries = plan["web"]
-    keep = plan.get("follows") or not (jobs or queries)
+    keep = plan.get("follows")
     data = {k: v for k, v in have.items() if keep and k not in ("not_found", "web" if queries else "")}
     data.update({"now": f"{datetime.now(SEOUL):%Y-%m-%d %H:%M (%a)}", "asked": [*(have.get("asked") or [])[-2:], ask] if keep else [ask]})
     answered: set[str] = set()

@@ -3,7 +3,6 @@ package io.github.yhzion.velody.voice
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
@@ -12,6 +11,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import io.github.yhzion.velody.AppUpdater
+import io.github.yhzion.velody.VelodyService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -59,8 +59,9 @@ class VoiceController(context: Context) : VoiceControllerApi {
     private val lastLevelUiAt = AtomicLong(0L)
     private var lastKnownLocation: Location? = null
 
-    @Volatile
-    private var serviceRunning = false
+    private var listening = false
+    private var songOn = false
+    private var serviceFor: Pair<Boolean, Boolean>? = null
 
     init {
         _ui.value = UiState(
@@ -90,7 +91,10 @@ class VoiceController(context: Context) : VoiceControllerApi {
             baseUrl = { VoiceEndpoint.httpBase(settings.serverHost.ifBlank { DEFAULT_HOST }) ?: "" },
             sendMessage = { json -> socket.sendText(json) },
             voiceLevel = { audio.voiceLevel },
-            onState = { musicState -> _ui.update { it.copy(music = musicState) } },
+            onState = { musicState ->
+                _ui.update { it.copy(music = musicState) }
+                (musicState.current != null).let { if (it != songOn) syncService(songOn = it) }
+            },
         )
 
         audio.listener = object : DuplexAudio.Listener {
@@ -220,7 +224,8 @@ class VoiceController(context: Context) : VoiceControllerApi {
             socket.sendText(WireCodec.setMode(Mode.IDLE, "service_stop"))
             applyMachine(machine.onEvent(InteractionMachine.Event.ServerMode(Mode.IDLE, "service_stop")))
         }
-        syncService(false)
+        musicPlayer.stop()
+        syncService(listening = false, songOn = false)
         audio.setCaptureMode(CaptureMode.OFF)
     }
 
@@ -245,21 +250,19 @@ class VoiceController(context: Context) : VoiceControllerApi {
         syncService(policy != CaptureMode.OFF)
     }
 
+    /** The service runs while Velody listens or a song is on: without it Android mutes the song once the app is left. */
     @Synchronized
-    private fun syncService(shouldRun: Boolean) {
-        if (shouldRun == serviceRunning) return
-        serviceRunning = shouldRun
+    private fun syncService(listening: Boolean = this.listening, songOn: Boolean = this.songOn) {
+        this.listening = listening
+        this.songOn = songOn
+        val purpose = if (listening || songOn) listening to songOn else null
+        if (purpose == serviceFor) return
+        serviceFor = purpose
         try {
-            if (shouldRun) {
-                val intent = Intent(appContext, io.github.yhzion.velody.VelodyService::class.java)
-                    .setAction(io.github.yhzion.velody.VelodyService.ACTION_START)
-                ContextCompat.startForegroundService(appContext, intent)
-            } else {
-                appContext.stopService(Intent(appContext, io.github.yhzion.velody.VelodyService::class.java))
-            }
+            if (purpose != null) VelodyService.start(appContext, listening, songOn) else VelodyService.stop(appContext)
         } catch (e: Exception) {
             Log.w(TAG, "foreground service update failed", e)
-            if (shouldRun) serviceRunning = false
+            serviceFor = null
         }
     }
 

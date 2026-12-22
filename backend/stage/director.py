@@ -42,7 +42,7 @@ log = logging.getLogger("director")
 TOGETHER_S = 8  # requests this close together are answered side by side
 ROOMS = 4
 NEARLY_S = 2.5  # the drawing begins with the facts there are when nothing has been added for this long
-KEPT_S = 900  # a page that is opened anew finds the last screen for this long
+KEPT_S = 900  # whoever looks again, on a new page or after a while, finds the last screen for this long
 LOOPBACK = ("127.0.0.1", "::1")
 PAGE_S = 8  # a phone that is just opening its page has a screen by then
 LINE_S = 3  # a socket that takes nothing for so long belongs to nobody any more
@@ -83,10 +83,12 @@ class Session:
         self.location: dict | None = None
         self.answers: list[Answer] = []
         self.play: asyncio.Task | None = None  # the song that is performed, or was last
+        self.making: asyncio.Task | None = None  # a song of her own, from the wish on; questions do not end it before it is on the stage
         self.tasks: set[asyncio.Task] = set()
         self.board: dict[tuple, dict] = {}  # the messages that make up the present screen
         self.screen: dict[str, str] = {}  # the same for a model: id -> one line
         self.seqs: dict[str, int] = {}
+        self.moment = START  # the number of the present screen: a page that comes back tells which one it still shows
         self.past = ""  # what the last screen was like
         self.data: dict = {}  # the facts of the last answer, which a follow-up is about
         self.said = ""
@@ -94,6 +96,7 @@ class Session:
         self.at = 0.0
         self.resting = True
         self.sending = asyncio.Lock()  # what several answers put up reaches the page in order
+        self.line = asyncio.Lock()  # what a page has missed reaches it before anything newer
         self.quiet: asyncio.Event | None = None
         self.ready: dict[str, str] = {}  # key of a predicted follow-up -> its question
         self.rec = None
@@ -109,25 +112,28 @@ class Session:
     # -- the board
 
     async def send(self, msg: dict):
-        kind = msg["type"]
-        if kind == "moment":
-            self.board.clear()
-            self.screen = {}
-        elif kind == "stream":
-            self.board[("stream", msg["id"])] = msg
-        elif kind in ("data", "play"):
-            self.board[(kind, msg.get("key"))] = msg
-        elif kind == "cue":
-            sid = msg["stream"]
-            msg["seq"] = self.seqs[sid] = self.seqs.get(sid, START) + 1
-            self._pin(sid, msg)
-        self.at = time.monotonic()
-        if self.rec:
-            with contextlib.suppress(OSError):  # a full disk costs the recording, not the screen
-                self.rec.write(json.dumps({"dt": round(time.monotonic() - self.t0, 3), **msg}, ensure_ascii=False) + "\n")
-                self.rec.flush()
-        if self.pages:
-            await self._pass_on(self.pages[-1], msg)
+        async with self.line:
+            kind = msg["type"]
+            if kind == "moment":
+                self.board.clear()
+                self.screen = {}
+                self.moment += 1
+                msg["id"] = self.moment
+            elif kind == "stream":
+                self.board[("stream", msg["id"])] = msg
+            elif kind in ("data", "play"):
+                self.board[(kind, msg.get("key"))] = msg
+            elif kind == "cue":
+                sid = msg["stream"]
+                msg["seq"] = self.seqs[sid] = self.seqs.get(sid, START) + 1
+                self._pin(sid, msg)
+            self.at = time.monotonic()
+            if self.rec:
+                with contextlib.suppress(OSError):  # a full disk costs the recording, not the screen
+                    self.rec.write(json.dumps({"dt": round(time.monotonic() - self.t0, 3), **msg}, ensure_ascii=False) + "\n")
+                    self.rec.flush()
+            if self.pages:
+                await self._pass_on(self.pages[-1], msg)
 
     def _pin(self, sid: str, msg: dict):
         """The board holds the last form of every cue."""
@@ -137,6 +143,8 @@ class Session:
         old = self.board.pop(key, None)
         if op == "remove":
             self.screen.pop(cid, None)
+            if old:
+                self.board[key] = msg  # a page that is away just now still has to take it off
             return
         if old and op in ("patch", "velody") and TAG.sub("", cue, 1).startswith("</cue>") and attr(old["xml"], "op") != "hand":  # only some of its attributes change
             for name in ("place", "mood", "palette", "shape", "align", "until"):
@@ -167,26 +175,41 @@ class Session:
         """A page says how large it is. If it is new or was away, it gets what it has missed."""
         if page is not self.pages[-1]:
             return
+        again = hello.get("seen") and not self.hello.get("seen", True)
         self.hello = hello
         self.there.set()
         have = hello.get("have") or {}
+        if again and self.over() and not self.resting:
+            return await self.clear()
         if not self.at and have.keys() - {"rest"}:  # this server is new, the answer on the page is not over
             self.resting = False
-        if not have and self.board and time.monotonic() - self.at > KEPT_S and not self.busy():
+        if not have and self.over():
             self.board.clear()
             self.resting = True
         if self.board:
-            for msg in list(self.board.values()):
-                if msg["type"] != "cue" or msg["seq"] > have.get(msg["stream"], 0):
-                    await self._pass_on(page, msg)
+            async with self.line:
+                if have and hello.get("moment") != self.moment:  # what it shows is the past of the present screen
+                    have = {}
+                    await self._pass_on(page, {"type": "moment", "id": self.moment})
+                for msg in list(self.board.values()):
+                    if msg["type"] != "cue" or msg["seq"] > have.get(msg["stream"], 0):
+                        await self._pass_on(page, msg)
         elif self.resting and (world := store().world(hello)):
             await self.rest(world)
+
+    def over(self) -> bool:
+        """What stands on the screen is an answer of long ago: "now" in it is not now any more."""
+        return bool(self.board) and time.monotonic() - self.at > KEPT_S and not self.busy()
 
     def busy(self) -> bool:
         return self.singing() or any(not a.done.is_set() for a in self.answers)
 
     def singing(self) -> bool:
-        return self.play is not None and not self.play.done()
+        return any(song and not song.done() for song in (self.play, self.making))
+
+    def watched(self) -> bool:
+        """Whether somebody can see it: a page lives on in a pocket and through the night."""
+        return bool(self.pages) and self.hello.get("seen", True)
 
     def record(self, name: str, model: str):
         old, self.rec = self.rec, None
@@ -242,7 +265,11 @@ class Session:
                     from lookup import look_up
                     data = await asyncio.to_thread(look_up, ask, screen_model(), self.data, self.location, self.said)
                     await self.tell({"type": "facts", "id": req.get("id"), "data": data, "empty": not known(data)})
+                    if data.get("song"):
+                        self._sing(data["song"], screen_model())
                 return
+        if req.get("optional") and (self.singing() or any(not (x.done.is_set() or x.optional) for x in self.answers)):
+            return  # the voice says it; he is looking at what he asked for
         model = req.get("model") or screen_model()
         self.n += 1
         a = Answer(f"q{self.n}", model, ask, req.get("data"), self.hello, choices=req.get("choices"), optional=bool(req.get("optional")),
@@ -265,6 +292,7 @@ class Session:
             a.looking = self.spawn(self._look(a, a.facts))  # beside the search for a prepared answer, which takes a second
         else:
             await asyncio.sleep(0.12)  # what was said in one breath arrives together, and then shares the screen from the start
+        store().tidy(self.location)  # what was prepared elsewhere is not true here
         async with store().answering(ask if req.get("look_up") and a.room == FULL else "", self.hello) as ready:
             if ready:
                 a = await self._instead(a, ready)
@@ -312,10 +340,7 @@ class Session:
             await self.tell({"type": "facts", "id": a.req, "data": found, "empty": False})
             if not first.done():
                 first.set_result(None)
-            if a not in self.answers:
-                return  # he has asked for something else meanwhile
-            import performance
-            self.play = self.spawn(performance.sing(self, found["song"], a.model))
+            self._sing(found["song"], a.model)
             return
         if not told:
             await self._tell_facts(a, found)
@@ -330,15 +355,16 @@ class Session:
     async def _instead(self, a: Answer, ready) -> Answer:
         """What he asks has been prepared: that is his answer, or at least its facts are."""
         a.looking.cancel()
+        await self._tell_facts(a, ready.data)
+        if not (ready.fits(self.hello) and a.room == FULL):  # drawn for another screen, or he has asked for something more meanwhile
+            ready.stream.stop.set()
+            a.data, a.facts = ready.data, None
+            return a
         b = ready.stream
-        if ready.fits(self.hello):
-            b.wanted()
-            b.before = a.before
-        else:
-            b = Answer(a.id, a.model, a.ask, ready.data, self.hello, before=a.before, past=a.past)
+        b.wanted()
+        b.before = a.before
         b.id, b.req, b.begun, b.held, b.task, b.asked = a.id, a.req, False, deque(), a.task, a.asked
         self.answers = [b if x is a else x for x in self.answers]
-        await self._tell_facts(b, b.data)
         return b
 
     async def _perform(self, a: Answer):
@@ -364,7 +390,7 @@ class Session:
             if not (a.begun or a.optional or any(x.begun for x in self.answers)) and not says(cue):
                 continue  # the old answer stays until something of the new one is there to be read or seen
             await self._put_up(a)
-        if a.held and a.opened:  # it has no words
+        if a.held and a.opened and a.now.keys() - {"velody"}:  # it has no words; when nobody could draw anything the old answer stays
             await self._put_up(a)
         if a.begun:
             await self.send({"type": "stream", "id": a.id, "state": "error" if a.error else "end"})
@@ -440,6 +466,20 @@ class Session:
 
     # -- songs
 
+    def _sing(self, wish: str, model: str):
+        """A new song of her own. The gateway has promised it to him and has to know when it does not come."""
+        import performance
+
+        async def sing():
+            try:
+                await performance.sing(self, wish, model)
+            except Exception:
+                await self.tell({"type": "song", "device": self.device, "track": None})
+                raise
+        if self.making:
+            self.making.cancel()
+        self.making = self.spawn(sing())
+
     async def answer(self, sid: str, ask: str, data: dict, model: str, situation: str):
         """One answer in the course of something else, a song that is being recorded for instance."""
         a = Answer(sid, model, ask, data, self.hello, situation, list(self.screen.values()), past=self.past)
@@ -451,6 +491,8 @@ class Session:
         import performance
         if performance.performs(self, track["id"]):  # her own new song, which began as soon as it was recorded
             return
+        if self.making:
+            self.making.cancel()
         self.leave()
         self.resting = False
         self.record("music", screen_model())
@@ -515,7 +557,7 @@ async def inner_life():
             if s.pages and s.resting and store().world(s.hello) is world:
                 await s.rest(world)
     await foresight.live(store(), lambda: [s.hello for s in present()], lambda: next((s.location for s in present()), None), produce, show,
-                         lambda: any(s.pages for s in SESSIONS.values()), screen_model)
+                         lambda: any(s.watched() for s in SESSIONS.values()), screen_model)
 
 
 # ------------------------------------------------------------------ the two sockets
@@ -533,7 +575,14 @@ async def page_link(ws, device: str):
             elif kind == "open":  # a page of its own (no app): the key of a predicted follow-up is its question
                 s.spawn(s.ask({"look_up": True, **msg}))
             elif kind == "signal":
-                s.signal(msg.get("voice"))
+                if "seen" not in msg:
+                    s.signal(msg.get("voice"))
+                elif ws is s.pages[-1]:
+                    s.hello = {**s.hello, "seen": msg["seen"]}
+                    if msg["seen"]:
+                        store().seen.set()
+                        if s.over() and not s.resting:
+                            await s.clear()
             elif kind in ("rest", "cleared"):
                 await s.clear()
             elif kind == "clock":
@@ -563,7 +612,10 @@ async def control_link(ws):
                 s = session(device)
                 s.spawn(performance.prepare(s.hello, msg["track"], screen_model()))
             elif kind == "clear":
-                await session(device).clear()
+                s = session(device)
+                if s.making:
+                    s.making.cancel()
+                await s.clear()
     finally:
         CONTROLS.discard(ws)
 

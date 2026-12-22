@@ -70,7 +70,7 @@ anywhere else give it a size. A photo keeps its proportions, and can be masked, 
 A "video" plays there by itself with its own controls: it needs a wide 16:9 place that nothing else enters. Further videos
 appear as still pictures that start when touched.
 A "solid" is the thing itself in three dimensions. He turns it with his finger and pulls it closer, so it wants room and to be
-the heart of the screen. Its poster stands there at once. Inside its figure <span data-at="x y z">word</span> points at a
+the heart of the screen; no photo or video takes its place. Its poster stands there at once. Inside its figure <span data-at="x y z">word</span> points at a
 part of it (x right, y up, z towards him; the thing fills a ball of radius 1) and stays on that part while it turns.
 A photo of one single object, creature or building can become such a solid: <figure data-solid="photo key"></figure>.
 A picture painted for you in a second: <figure data-picture="subject, style, light, viewpoint, in English" data-shape="tall|wide|square"></figure>,
@@ -329,7 +329,7 @@ MORE = """{ASIDE}Then two cues <cue op="next" ask="..."></cue>: what he will pro
 
 ASIDE = """Name what belongs around the answer; another hand of yours draws it. In at most 18 English words, the picture itself, as you would tell it to a
 painter: the thing, its matter and light, its one movement, and the few words it carries. Amounts are words in a picture.
-It is something that belongs to the answer, never the thing he asks about once more.
+It is something that belongs to the answer, never the thing he asks about once more, and no number or phrase that stands on the screen already.
 <cue op="hand" id="aside" place="{PLACE}">...</cue>
 """
 

@@ -217,7 +217,7 @@ class Actions:
         self._dev_watch: asyncio.Task | None = None
         self._dev_announced: set[tuple[str, str]] = set()  # told, or waiting for the phone to be back
         self._dev_applying: set[str] = set()
-        self._songs_due: dict[str, asyncio.Task] = {}
+        self._songs_due: dict[str, asyncio.Event] = {}  # set when the song will not come
         self._ready: dict[str, asyncio.Future] = {}
         self._playlist = 0  # which playlist prefetch work belongs to
         self._background: set[asyncio.Task] = set()
@@ -524,7 +524,7 @@ class Actions:
         return f"지금 {josa(time_ko(now), '이에요', '예요')}."
 
     async def do_clear(self, session, intent):
-        self.stage.clear(session.device)
+        self.clear_stage(session)
         return "네, 치웠어요."
 
     # ---------------------------------------------------------- the world
@@ -760,7 +760,7 @@ class Actions:
         self._playlist += 1
         session.context.pop("playlist", None)
         session.context.pop("now_playing", None)
-        self.stage.clear(session.device)
+        self.clear_stage(session)
 
     async def pick_music(self, session, intent, text: str, query: str, declined: list[dict] = ()) -> str | None:
         """Songs the boss named are played; for a mood Velody proposes a list and lets him decide."""
@@ -918,6 +918,7 @@ class Actions:
             await phone.send_json(protocol.msg("music", action="play", track=first, tracks=[first]))
 
         await self.hand(session, start)
+        self._songs_due.pop(session.device, None)  # he hears this instead of the one she was making
         self.stage.perform(session.device, first)
         self.remember_played(first)
         self.spawn(self.prefetch(session, tracks[1:], playlist))
@@ -952,7 +953,8 @@ class Actions:
         at = next((i for i, track in enumerate(tracks) if track["id"] == track_id), None)
         if at is None:
             return
-        self.stage.perform(session.device, tracks[at])
+        if session.device not in self._songs_due:  # her own song is being made, and the next stage is for that
+            self.stage.perform(session.device, tracks[at])
         self.remember_played(tracks[at])
         if at + 1 < len(tracks):
             self.spawn(self.get_ready(session, tracks[at + 1]))
@@ -967,19 +969,30 @@ class Actions:
 
     def song_promised(self, session, intent) -> str:
         """The stage says nothing when a song fails, so Velody must notice that it never came."""
-        async def overdue() -> None:
-            await asyncio.sleep(SONG_S)
-            await self.tell(session, intent, "노래를 짓다가 막혔어요. 한 번 더 말씀해 주시면 다시 지어 볼게요.")
+        failed = self._songs_due[session.device] = asyncio.Event()
 
-        if session.device in self._songs_due:
-            self._songs_due[session.device].cancel()
-        self._songs_due[session.device] = self.spawn(overdue())
+        async def overdue() -> None:
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(failed.wait(), SONG_S)
+            if self._songs_due.get(session.device) is failed:
+                del self._songs_due[session.device]
+                await self.tell(session, intent, "노래를 짓다가 막혔어요. 한 번 더 말씀해 주시면 다시 지어 볼게요.")
+
+        self.spawn(overdue())
         return SINGING
 
-    async def on_song(self, device: str, track: dict) -> None:
-        """Her song is recorded: play it like any other."""
-        if due := self._songs_due.pop(device, None):
-            due.cancel()
+    def clear_stage(self, session) -> None:
+        """What was on the screen, and a song that was still to come, are not wanted any more."""
+        self._songs_due.pop(session.device, None)
+        self.stage.clear(session.device)
+
+    async def on_song(self, device: str, track: dict | None) -> None:
+        """Her song is recorded: play it like any other. Without a track it has failed."""
+        if track is None:
+            if device in self._songs_due:
+                self._songs_due[device].set()
+            return
+        self._songs_due.pop(device, None)
         if not str(track.get("url") or "").startswith("http"):
             source = Path(track["path"])
             media = MEDIA_DIR / f"song-{hashlib.sha1(track['path'].encode()).hexdigest()[:12]}{source.suffix}"
@@ -1119,7 +1132,7 @@ class Actions:
         elif kind == "playback":
             self.on_playback(session, data.get("track_id"))
         elif kind == "goodbye":
-            self.stage.clear(session.device)
+            self.clear_stage(session)
         elif kind == "cancel":
             self.drop_unfinished(session)
         elif kind == "music" and data.get("action") == "stop":

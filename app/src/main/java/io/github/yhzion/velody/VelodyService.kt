@@ -9,11 +9,38 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
-import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
 import io.github.yhzion.velody.voice.VoiceController
+
+/**
+ * Whether the service is to run. The system ends the app when a service it is still starting is stopped
+ * before it has shown its notification, so one called off that early is let in and leaves by itself.
+ */
+class ServiceGate {
+    private var wanted = false
+    private var shown = false
+
+    @Synchronized
+    fun open() {
+        wanted = true
+    }
+
+    /** Returns whether the service can be stopped from outside now. */
+    @Synchronized
+    fun close(): Boolean {
+        wanted = false
+        return shown.also { shown = false }
+    }
+
+    /** The service shows its notification. Returns whether it is still wanted. */
+    @Synchronized
+    fun enter(): Boolean {
+        shown = wanted
+        return wanted
+    }
+}
 
 class VelodyService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
@@ -31,17 +58,24 @@ class VelodyService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        val listening = intent?.getBooleanExtra(EXTRA_LISTENING, true) ?: true
+        val songOn = intent?.getBooleanExtra(EXTRA_SONG, false) ?: false
         try {
-            val notification = buildNotification()
-            if (Build.VERSION.SDK_INT >= 29) {
-                startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-            } else {
-                startForeground(NOTIF_ID, notification)
-            }
+            startForeground(
+                NOTIF_ID,
+                buildNotification(listening),
+                (if (listening) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
+                    (if (songOn) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0),
+            )
         } catch (e: Exception) {
             Log.w(TAG, "startForeground failed", e)
             releaseWakeLock()
             stopSelf()
+            return START_NOT_STICKY
+        }
+        if (!gate.enter()) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(startId) // a newer start is already on its way otherwise
             return START_NOT_STICKY
         }
         acquireWakeLock()
@@ -84,7 +118,7 @@ class VelodyService : Service() {
         nm.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(listening: Boolean): Notification {
         val openIntent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val openPending = PendingIntent.getActivity(
             this,
@@ -106,7 +140,7 @@ class VelodyService : Service() {
         ).build()
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_velody_notify)
-            .setContentTitle("벨로디가 듣고 있어요")
+            .setContentTitle(if (listening) "벨로디가 듣고 있어요" else "벨로디가 노래를 들려주고 있어요")
             .setContentText("탭하거나 길게 눌러 대화를 시작하세요")
             .setContentIntent(openPending)
             .setOngoing(true)
@@ -115,8 +149,25 @@ class VelodyService : Service() {
     }
 
     companion object {
-        const val ACTION_START = "io.github.yhzion.velody.START"
-        const val ACTION_STOP = "io.github.yhzion.velody.STOP"
+        private val gate = ServiceGate()
+
+        /** Again with another purpose, it changes to that one. */
+        fun start(context: Context, listening: Boolean, songOn: Boolean) {
+            gate.open()
+            context.startForegroundService(
+                Intent(context, VelodyService::class.java).setAction(ACTION_START)
+                    .putExtra(EXTRA_LISTENING, listening).putExtra(EXTRA_SONG, songOn),
+            )
+        }
+
+        fun stop(context: Context) {
+            if (gate.close()) context.stopService(Intent(context, VelodyService::class.java))
+        }
+
+        private const val ACTION_START = "io.github.yhzion.velody.START"
+        private const val EXTRA_LISTENING = "listening"
+        private const val EXTRA_SONG = "song"
+        private const val ACTION_STOP = "io.github.yhzion.velody.STOP"
         private const val TAG = "VelodyService"
         private const val CHANNEL_ID = "velody_listening"
         private const val NOTIF_ID = 1001

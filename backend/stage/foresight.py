@@ -198,6 +198,7 @@ class Store:
         self.free = asyncio.Event()
         self.free.set()
         self.changed = asyncio.Event()
+        self.seen = asyncio.Event()  # somebody has just begun to look
         self.work = asyncio.Lock()  # one thing is prepared at a time
         self.drawing: Stream | None = None
 
@@ -233,6 +234,8 @@ class Store:
         self.free.clear()
         try:
             found = await match(ask, self, hello or {}) if ask else None
+            if found not in self.ready:  # it went while the judge was thinking: too old now, or taken by the same question asked twice
+                found = None
             if self.drawing and not (found and found.stream is self.drawing):
                 self.drawing.stop.set()
             self.drawing = None  # one that is his answer now belongs to the screen
@@ -515,7 +518,8 @@ async def live(store: Store, screens, location, produce, show, awake, model) -> 
     """Runs for as long as the server does. `screens()` are the hellos of the boss's screens, the present one first;
     `awake()` whether somebody can see it; `show(world)` puts a new world on a screen that is at rest."""
     async def worlds() -> None:
-        for hello in screens():
+        store.seen.clear()
+        for hello in screens() if awake() or store.expected() else ():
             if world := await ambient(hello, location(), store, model(), awake()):
                 await show(world)
 
@@ -533,4 +537,4 @@ async def live(store: Store, screens, location, produce, show, awake, model) -> 
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(sooner.wait(), MINUTE)
 
-    await asyncio.gather(again(answers, store.changed), again(worlds, asyncio.Event()))
+    await asyncio.gather(again(answers, store.changed), again(worlds, store.seen))

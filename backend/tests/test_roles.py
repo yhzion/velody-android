@@ -58,6 +58,24 @@ class ModelRolesFileTest(unittest.TestCase):
 
 
 class CallRoleTest(unittest.TestCase):
+    def setUp(self):
+        resting = mock.patch.object(roles, "_resting", {})
+        resting.start()
+        self.addCleanup(resting.stop)
+
+    def test_a_silent_model_costs_him_its_patience_only_once(self):
+        asked = []
+
+        def transport(url, payload, headers, timeout):
+            asked.append(payload["model"])
+            if payload["model"] == roles.model_choice.DEFAULTS["mind"]:
+                raise TimeoutError("timed out")
+            return ok("네")
+
+        for role in ("classify", "quick"):  # what one spoken question takes
+            self.assertEqual(roles.call_role(role, [{"role": "user", "content": "날씨"}], transport=transport).text, "네")
+        self.assertEqual(asked, ["anthropic/claude-opus-5-6", "datamaker/bunker-flash", "datamaker/bunker-flash"])
+
     def test_every_role_asks_the_chosen_model_first_and_bunker_flash_last(self):
         model_choice.PATH.write_text('{"mind": "zai/glm-5.4"}', encoding="utf-8")
         self.addCleanup(model_choice.PATH.unlink)

@@ -392,11 +392,12 @@ One JSON object per message over an ordered, reliable connection. The reference 
 
 | Direction | Message | Meaning |
 |---|---|---|
-| stage to server | `{"type":"hello","version":"cuestream/1","w","h","safe":{"x","y","w","h"},"dpr"}` | First message. Sizes in CSS pixels |
+| stage to server | `{"type":"hello","version":"cuestream/1","w","h","safe":{"x","y","w","h"},"dpr","have":{stream:seq},"moment":int,"seen":bool}` | First message. Sizes in CSS pixels. `have` and `moment` say what it still shows after a lost connection |
+| stage to server | `{"type":"signal","seen":bool}` | Whether somebody can see the stage. Nothing is prepared for one that nobody sees |
 | stage to server | `{"type":"open","ask":str}` | A request |
 | stage to server | `{"type":"open","key":str,"ask":str}` | A predicted request, 11.2. `ask` is used when nothing is prepared |
 | server to stage | `{"type":"say","text":str}` | The request in the person's words, shown briefly |
-| server to stage | `{"type":"moment"}` | A new moment begins: what is on screen becomes the past, chapter 10 |
+| server to stage | `{"type":"moment","id":int}` | A new moment begins: what is on screen becomes the past, chapter 10 |
 | server to stage | `{"type":"data","key":str,"value":any}` | Timing data that cues refer to, 12.1 |
 | server to stage | `{"type":"stream","id":str,"state":str}` | Life of a stream: `start`, then `end` or `error`. It may carry `model` for diagnosis |
 | server to stage | `{"type":"cue","stream":str,"seq":int,"xml":str}` | One cue as text |

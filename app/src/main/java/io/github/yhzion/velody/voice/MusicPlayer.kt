@@ -1,6 +1,9 @@
 package io.github.yhzion.velody.voice
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -8,6 +11,7 @@ import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import androidx.core.content.ContextCompat
 import java.util.ArrayDeque
 
 fun resolveMediaUrl(url: String?, baseUrl: String): String? {
@@ -36,9 +40,23 @@ fun musicQueueAdditions(track: Track?, tracks: List<Track>): List<Track> {
     return additions.distinctBy { it.id }
 }
 
-/** Whether a `play` message starts a new playlist and must drop the old queue. */
-fun startsNewPlaylist(offerPending: Boolean, hasCurrent: Boolean): Boolean =
-    offerPending || !hasCurrent
+/** Remembers that a call or another app silenced a song, so that it goes on afterwards, and only then. */
+class Interruption {
+    private var waiting = false
+
+    /** The sound was taken; [passing] when it will be given back. */
+    fun begin(playing: Boolean, passing: Boolean) {
+        waiting = passing && (playing || waiting)
+    }
+
+    /** The boss decided about the song himself meanwhile. */
+    fun forget() {
+        waiting = false
+    }
+
+    /** The sound is back. Returns whether the song goes on. */
+    fun end(): Boolean = waiting.also { waiting = false }
+}
 
 /**
  * Plays gateway music tracks with audio focus, ducks to 25% while the assistant speaks,
@@ -59,7 +77,7 @@ class MusicPlayer(
     private var player: MediaPlayer? = null
     private var prepared = false
     private var pendingPlay = false
-    private var offer: List<Track> = emptyList()
+    private val interruption = Interruption()
     private var current: Track? = null
     private val queue = ArrayDeque<Track>()
     private var playing = false
@@ -73,11 +91,16 @@ class MusicPlayer(
             when (change) {
                 AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                     hasFocus = false
+                    interruption.begin(playing, passing = change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
                     if (playing) pauseInternal()
                 }
 
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> applyVolume(true)
-                AudioManager.AUDIOFOCUS_GAIN -> applyVolume(voiceLevel() > DUCK_THRESHOLD)
+                AudioManager.AUDIOFOCUS_GAIN -> {
+                    hasFocus = true
+                    applyVolume(voiceLevel() > DUCK_THRESHOLD)
+                    if (interruption.end()) resumeInternal()
+                }
             }
         }
     }
@@ -98,6 +121,19 @@ class MusicPlayer(
         }
     }
 
+    init {
+        // Earphones pulled out or switched off: the song must not go on aloud from the phone.
+        val unplugged = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) = pause()
+        }
+        ContextCompat.registerReceiver(
+            appContext,
+            unplugged,
+            IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+    }
+
     fun onServerMusic(action: String, track: Track?, tracks: List<Track>) {
         runOnMain {
             val command = serverMusicAction(action)
@@ -111,16 +147,10 @@ class MusicPlayer(
                 return@runOnMain
             }
             when (action) {
-                "offer" -> {
-                    offer = tracks
-                    emit()
-                }
+                "offer" -> Unit // spoken, and shown by the page
 
-                "play" -> {
-                    if (startsNewPlaylist(offer.isNotEmpty(), current != null)) {
-                        queue.clear()
-                    }
-                    offer = emptyList()
+                "play" -> { // always a new playlist: nothing of the old one may follow it
+                    queue.clear()
                     val chosen = track ?: tracks.firstOrNull()
                     if (track == null && tracks.size > 1) queue.addAll(tracks.drop(1))
                     if (chosen != null) {
@@ -135,7 +165,7 @@ class MusicPlayer(
                     emit()
                 }
 
-                "stop" -> stopInternal(clearOffer = false)
+                "stop" -> stopInternal()
                 else -> Log.w(TAG, "unknown music action $action")
             }
         }
@@ -144,6 +174,7 @@ class MusicPlayer(
     fun pause() {
         runOnMain {
             pendingPlay = false // a song that is still loading waits as well
+            interruption.forget()
             if (playing) pauseInternal()
         }
     }
@@ -157,7 +188,7 @@ class MusicPlayer(
     }
 
     fun stop() {
-        runOnMain { stopInternal(clearOffer = false) }
+        runOnMain { stopInternal() }
     }
 
     /** Comes thirty times a second, day and night: without a song it wakes nobody. */
@@ -165,12 +196,9 @@ class MusicPlayer(
         if (player != null) runOnMain { applyVolume(level > DUCK_THRESHOLD) }
     }
 
-    fun release() {
-        runOnMain { stopInternal(clearOffer = true) }
-    }
-
     private fun playTrack(track: Track) {
         releasePlayer()
+        interruption.forget()
         current = track
         positionMs = 0L
         playing = false
@@ -313,7 +341,7 @@ class MusicPlayer(
         }
     }
 
-    private fun stopInternal(clearOffer: Boolean) {
+    private fun stopInternal() {
         val old = current
         if (old != null) {
             val pos = try {
@@ -331,7 +359,7 @@ class MusicPlayer(
         current = null
         positionMs = 0L
         queue.clear()
-        if (clearOffer) offer = emptyList()
+        interruption.forget()
         abandonFocus()
         emit()
     }

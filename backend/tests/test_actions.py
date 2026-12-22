@@ -752,7 +752,7 @@ class MusicTest(ActionsCase):
         self.assertEqual([m["track"]["id"] for m in session.of("music") if m["action"] == "queue"], ["new1aaaa"])
 
     def test_a_song_that_never_comes_is_not_kept_quiet(self):
-        """The stage only logs a song that fails: the boss was promised one and heard nothing more."""
+        """The stage may be gone before it can say so: the boss was promised one and heard nothing more."""
         async def flow(comes):
             await a.on_user_text(session, "고래 노래 하나 만들어 줘")
             if comes:
@@ -766,6 +766,38 @@ class MusicTest(ActionsCase):
             with mock.patch.object(actions, "SONG_S", 0.1):
                 run(flow(comes))
             self.assertEqual("막혔어요" in session.reports[-1], not comes, session.reports)
+
+    def test_a_song_that_failed_is_told_at_once_unless_he_has_moved_on(self):
+        async def flow(moved_on):
+            await a.on_user_text(session, "고래 노래 하나 만들어 줘")
+            if moved_on == "cleared":
+                a.clear_stage(session)
+            elif moved_on:
+                await a.play(session, [{"id": "vid0aaaa", "title": "다른 노래"}], "다른 노래")
+            await a.on_song("fold", None)
+            await asyncio.sleep(0.05)
+
+        for moved_on in ("", "cleared", "playing"):
+            session = FakeSession()
+            a = self.make(Intent("song"))
+            a.phone_arrived(session)
+            run(flow(moved_on))
+            self.assertEqual("막혔어요" in session.reports[-1], not moved_on, session.reports)
+
+    def test_the_next_song_of_a_list_does_not_take_the_stage_from_the_one_she_is_making(self):
+        session = FakeSession()
+        a = self.make(Intent("song"))
+        a.phone_arrived(session)
+
+        async def flow():
+            await a.play(session, [{"id": f"vid{i}aaaa", "title": "노래"} for i in range(3)], "노래")
+            await a.on_user_text(session, "고래 노래 하나 만들어 줘")
+            a.on_playback(session, "vid1aaaa")
+            await a.on_song("fold", None)
+            await asyncio.sleep(0.05)
+            a.on_playback(session, "vid2aaaa")
+        run(flow())
+        self.assertEqual([track for _, track in a.stage.of("perform")], ["vid0aaaa", "vid2aaaa"])
 
     def test_her_own_song_is_announced_and_played_like_any_other(self):
         source = Path(self.tmp.name) / "song.m4a"

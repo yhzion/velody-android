@@ -27,6 +27,7 @@ HANDS, RICHER, AHEAD = range(3)  # who goes first: what the person waits for, wh
 BACKGROUND = 2  # streams at once that prepare something nobody has asked for
 ANSWER_S = 8.0  # a model that has not even taken the call after so long gets a rival
 THINK_S = 14.0  # one that has may think for so long before its first word
+EAGER_S = 1.3  # where he waits for the first word: a model that begins at once has begun by now, so it is asked a second time
 SILENCE_S = 9.0  # one that stops in the middle for so long is gone
 UNHURRIED_S = 90.0  # what is prepared ahead may be thought about
 
@@ -147,6 +148,7 @@ def stream_model(model: str, system: str, user: str, on_text, stop: threading.Ev
             raise Refused(r.status, text, float(after) if after.isdigit() else None)
         if taken:
             taken()
+        ended = False
         for raw in r:
             if stop.is_set():
                 return
@@ -161,9 +163,12 @@ def stream_model(model: str, system: str, user: str, on_text, stop: threading.Ev
             choice = (j.get("choices") or [{}])[0]
             if choice.get("finish_reason") == "content_filter":
                 raise Declined(f"{model} declined")
+            ended = ended or bool(choice.get("finish_reason"))
             text = (choice.get("delta") or {}).get("content")
             if text:
                 on_text(text)
+        if not ended and not stop.is_set():  # a line that is cut between two pieces looks just like the end
+            raise ConnectionResetError(f"{model} was cut off")
     finally:
         conn.close()
 
@@ -188,6 +193,8 @@ class _Voice:
 
     def __init__(self, model: str, who, prompt: str, heard: asyncio.Queue):
         self.model, self.sock = model, None
+        self.place: Gate | None = None  # where it is one of those inside
+        self.who = who
         self.task = asyncio.create_task(self._run(who, prompt, heard))
 
     async def _run(self, who, prompt: str, heard: asyncio.Queue) -> None:
@@ -195,6 +202,7 @@ class _Voice:
         g = gate(self.model)
         asked = time.monotonic()
         await g.enter(who)
+        self.place = g
         who.queued += time.monotonic() - asked
         try:
             heard.put_nowait((self, self.SENT))
@@ -205,7 +213,12 @@ class _Voice:
         except Exception as exc:  # noqa: BLE001 - whatever ends a model, the next one has to know
             heard.put_nowait((self, exc))
         finally:
-            g.leave(who)
+            self.give_way()
+
+    def give_way(self) -> None:
+        if self.place:
+            self.place.leave(self.who)
+            self.place = None
 
     def close(self) -> None:
         self.task.cancel()
@@ -217,13 +230,14 @@ class _Voice:
 
 
 async def speak(who):
-    """Yields what a model says to `who` (model, system, prompt(), rank, stop, limit). None means: another model has taken
+    """Yields what a model says to `who` (model, system, prompt(), rank, stop, limit, eager). None means: another model has taken
     over and starts anew from who.prompt()."""
     heard: asyncio.Queue = asyncio.Queue()
     chain = line_up(who.model)
     voices: list[_Voice] = []
     speaking: _Voice | None = None
     patience: float | None = None  # nobody is late before his turn has come
+    eager = who.eager
 
     def call_next(why: Exception | None = None) -> None:
         if chain:
@@ -240,6 +254,10 @@ async def speak(who):
             except TimeoutError:
                 if who.stop.is_set():
                     return
+                if patience == EAGER_S:  # it reasons; the same model asked once more often does not, and whoever speaks first wins
+                    voices.append(_Voice(voices[-1].model, who, who.prompt(), heard))
+                    eager, patience = False, THINK_S
+                    continue
                 if speaking:  # gone in the middle of a sentence
                     rest(speaking.model, "fell silent")
                     speaking.close()
@@ -248,8 +266,11 @@ async def speak(who):
                     yield None
                 elif not chain:
                     raise TimeoutError("no model answers") from None
-                elif patience == ANSWER_S:
-                    rest(voices[-1].model, "does not take the call")
+                else:
+                    if patience == ANSWER_S:
+                        rest(voices[-1].model, "does not take the call")
+                    for silent in voices:  # their rival may be of the same provider and must not stand in line behind them
+                        silent.give_way()
                 patience = None
                 call_next()  # if the first one is only slow, whoever speaks first wins
                 continue
@@ -258,7 +279,7 @@ async def speak(who):
             if what is _Voice.SENT:
                 patience = ANSWER_S
             elif what is _Voice.TAKEN:
-                patience = THINK_S
+                patience = EAGER_S if eager and len(voices) == 1 else THINK_S
             elif what is _Voice.END:
                 return
             elif isinstance(what, Declined):

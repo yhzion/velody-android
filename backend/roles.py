@@ -13,6 +13,8 @@ from pathlib import Path
 import model_choice
 
 ROLES_PATH = Path(__file__).with_name("model_roles.json")
+REST_S = 60.0  # a model that was silent or refused is asked last for this long: he waits for it once, not at every step
+_resting: dict[str, float] = {}
 JSON_HINT = "Respond with exactly one JSON object and nothing else. No markdown fences."
 
 
@@ -100,7 +102,7 @@ def call_role(
         request_messages = [{"role": "system", "content": JSON_HINT}, *request_messages]
     attempts: list[str] = []
 
-    for entry in entries:
+    for entry in sorted(entries, key=lambda e: isinstance(e, dict) and _resting.get(e.get("model"), 0.0) > started):
         if not isinstance(entry, dict) or not entry.get("model"):
             attempts.append(f"invalid role entry: {entry!r}")
             continue
@@ -122,6 +124,8 @@ def call_role(
             return RoleResult(text=text, model=model, elapsed_ms=elapsed_ms)
         except Exception as exc:
             attempts.append(f"{model}: {_reason_for(exc)}")
+            if isinstance(exc, OSError) and getattr(exc, "code", None) not in (400, 422):  # else it is the request that was wrong
+                _resting[model] = time.monotonic() + REST_S
 
     raise RoleError(
         f"all attempts failed for role {role}: " + "; ".join(attempts),

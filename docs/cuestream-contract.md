@@ -76,7 +76,7 @@ gateway -> stage
 stage -> gateway
 
 - `{"type":"facts","id":str,"data":obj,"empty":bool}` what was looked up, so that the voice says the same thing
-- `{"type":"song","device":str,"track":Track}` Velody's own new song is recorded and ready to be played
+- `{"type":"song","device":str,"track":Track|null}` Velody's own new song is recorded and ready to be played; `null`: it could not be made
 - `{"type":"next","device":str,"asks":[str]}` what is prepared to be answered at once
 
 `Track` is the one in `backend/protocol.py`, plus optional `"path"`: the audio file on the workstation.
