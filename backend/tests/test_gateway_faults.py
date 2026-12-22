@@ -429,6 +429,22 @@ class OrderQuestionTest(FaultCase):
                 self.assertIs(session.haru, first)
                 await phone.drop()
 
+    async def test_a_question_refused_after_a_reconnect_gives_the_new_line_its_conversation(self):
+        self.mind(template="rex_command", action={"order": "음악 유지해"})
+        phone = await self.phone()
+        await self.session().unheard("그거 해 줘")
+        await self.until(lambda: phone.said() and self.session().busy_actions == 0)
+        await phone.drop()
+        back = await self.phone()
+        session = self.session()
+        await asyncio.sleep(0.1)
+        self.assertIsNone(session.haru, "the question still waits")
+        await back.send(type="say", text=actions.NO["answer"])
+        await self.until(lambda: session.haru is not None and not session.quiet)
+        self.assertIsNotNone(session.haru)
+        self.assertFalse(session.quiet)
+        await back.drop()
+
     async def test_direct_opens_do_not_unmute_the_conversation_while_an_order_waits_for_an_answer(self):
         phone = await self.phone()
         session = self.session()
