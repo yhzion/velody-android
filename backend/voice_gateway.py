@@ -561,7 +561,9 @@ class PhoneSession:
                 self.drain_frames()
                 await self.set_state("listening")
                 return
-            if self.question_waits() and report is None:
+            if self.question is None and self.question_waits() and report is None:
+                # Only the actions' own order question keeps Haru closed. A question of ``ask`` keeps it open and
+                # muted (#86), also when the rollover or a failure rebuilds the session under it.
                 self.held = True
                 await self.rest()
                 return

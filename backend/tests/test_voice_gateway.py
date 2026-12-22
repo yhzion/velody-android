@@ -1170,6 +1170,90 @@ class QuestionTest(GatewayCase, unittest.TestCase):
         events = self.run_gateway_with_holder(script, None, holder)
         self.assertEqual([q.get("done") for q in self.questions(events)][:3], [None, True, None])
 
+    def test_a_rollover_while_a_question_waits_rebuilds_the_session_muted_not_closed(self):
+        holder = {}
+
+        async def script(ws):
+            session = await self.continuous(ws, holder)
+            first = session.haru
+            task = asyncio.create_task(self.ask(session))
+            await asyncio.sleep(0.2)
+            await self.listen(ws, 3.0)  # the rollover needs ROLLOVER_FRAMES of a quiet conversation
+            await asyncio.sleep(0.2)
+            second = session.haru
+            self.assertTrue(first.closed, "the rollover moved the conversation")
+            self.assertIsNotNone(second, "a waiting question must not leave Haru closed for good")
+            self.assertIsNot(second, first)
+            self.assertTrue(session.quiet, "and the new session is muted as long as the question waits")
+            await ws.send(json.dumps({"type": "answer", "id": session.question.id, "answer": "네 하세요"}))
+            self.assertEqual(await asyncio.wait_for(task, 1.0), "네 하세요")
+            self.assertIs(session.haru, second, "the answer frees the same rebuilt session")
+            self.assertFalse(session.quiet)
+            holder["opened"] = len(FakeHaru.opened)
+
+        with mock.patch.object(voice_gateway, "ROLLOVER_FRAMES", 12):
+            self.run_gateway_with_holder(script, None, holder)
+        self.assertEqual(holder["opened"], 2)
+
+    def test_nothing_but_the_question_s_end_frees_the_conversation(self):
+        holder = {}
+
+        async def script(ws):
+            session = await self.continuous(ws, holder)
+            first = session.haru
+            task = asyncio.create_task(self.ask(session, ttl_s=5.0))
+            await asyncio.sleep(0.2)
+            playback = lambda playing: json.dumps({"type": "playback", "track_id": "a", "position_ms": 0, "playing": playing})
+            await ws.send(playback(True))
+            await ws.send(playback(False))
+            await asyncio.sleep(0.6)  # the song's end releases its own hold
+            await session.ack("네, 보스.")
+            await session.release_haru(action_done=False)  # an acknowledgement after a clip
+            await asyncio.sleep(0.2)
+            self.assertIs(session.haru, first)
+            self.assertTrue(session.quiet, "a song ending, an acknowledgement and another action's release leave the mute")
+            await ws.send(json.dumps({"type": "answer", "id": session.question.id, "answer": "네 하세요"}))
+            self.assertEqual(await asyncio.wait_for(task, 1.0), "네 하세요")
+            self.assertFalse(session.quiet, "the question's end frees it")
+
+        with mock.patch.object(voice_gateway, "MUSIC_GAP_S", 0.2):
+            self.run_gateway_with_holder(script, lambda text: asyncio.sleep(0, tone(0.2)), holder)
+
+    def test_a_question_that_ends_while_a_session_is_being_opened_leaves_it_free(self):
+        holder = {}
+        gate = asyncio.Event()
+
+        class Slow(FakeHaru):
+            async def open(self, card, ref, speak_first=False):
+                await gate.wait()
+                await super().open(card, ref, speak_first)
+                self.speak_frames = 0
+
+        async def script(ws):
+            await ws.send(json.dumps({"type": "hello", "device": "test", "mode": "continuous", "wake": False}))
+            await asyncio.sleep(0.3)
+            session = next(iter(holder["gw"].sessions.values()))
+            first = session.haru
+            task = asyncio.create_task(self.ask(session))
+            await asyncio.sleep(0.2)
+            # A report spoken by Haru itself rebuilds the session while the question waits.
+            holder["gw"].deps.haru_factory = Slow
+            telling = asyncio.create_task(session.report("확인해 봤어요."))
+            await asyncio.sleep(0.2)
+            self.assertTrue(session._opening, "a session is being opened under the question")
+            self.assertTrue(first.closed)
+            await ws.send(json.dumps({"type": "answer", "id": session.question.id, "answer": "네 하세요"}))
+            self.assertEqual(await asyncio.wait_for(task, 1.0), "네 하세요")
+            self.assertTrue(session._opening, "its release waits for the opening")
+            gate.set()
+            await asyncio.wait_for(telling, 3.0)
+            await asyncio.sleep(0.3)
+            self.assertFalse(session._opening)
+            self.assertFalse(session.quiet, "nothing holds the conversation any more once both are over")
+            self.assertIsNot(session.haru, first)
+
+        self.run_gateway_with_holder(script, None, holder)
+
     def test_what_the_boss_says_in_reply_is_the_answer(self):
         handled = []
 
