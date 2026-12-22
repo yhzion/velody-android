@@ -104,9 +104,11 @@ class Question:
     text: str
     buttons: list[dict]  # [{"label": str, "answer": str}]
     future: asyncio.Future
+    posted_at: float  # only speech that begins after this may answer
 
 
 QUESTION_TTL_S = 180.0  # a question nobody answers expires quietly
+BARE_STOPS = ("그만", "그만해", "그만해요", "그만하세요", "그만해줘", "대화종료")  # to a waiting question: no, and stop
 ECHO_TAIL_S = 1.0  # without a playback reference: words that end this close to Velody's own voice are it coming back
 
 
@@ -457,6 +459,11 @@ class PhoneSession:
         self._sound_ends: dict[str, asyncio.Task] = {}
         self.steering: list[tuple[float, str]] = []
         self.question: Question | None = None
+        self._heard_began = 0.0  # when the words waiting in ``_heard`` began
+        self._began: deque[float] = deque()  # of the segments waiting in ``segments``, in step with them
+        self._ended: deque[float] = deque()  # when each of them stopped speaking (its last voiced frame)
+        self._voice_marks: deque[float] = deque()  # when Velody's voice was last heard, frame by frame (3 s)
+        self._voiced_since = 0.0
         self.aecho = False  # the phone cancels Velody's own voice with its playback reference
 
     @staticmethod
@@ -685,17 +692,29 @@ class PhoneSession:
         conversation goes idle, the phone drops or a newer question replaces it."""
         if self.closed or self.mode == "idle":
             return None
-        await self.end_question(None)  # a newer question ends the one before it
-        buttons = [{"label": str(b.get("label") or b.get("answer") or ""), "answer": str(b.get("answer") or "")}
-                   for b in buttons if b.get("answer")]
-        question = Question(uuid.uuid4().hex[:12], text, buttons, asyncio.get_running_loop().create_future())
-        self.question = question
+        buttons = [{"label": str(b.get("label") or b.get("answer") or "").strip(),
+                    "answer": str(b.get("answer") or "").strip()} for b in buttons if str(b.get("answer") or "").strip()]
+        question = Question(uuid.uuid4().hex[:12], text, buttons, asyncio.get_running_loop().create_future(),
+                            self.deps.clock())
+        # The new question takes the place of the old one before anything is awaited: nothing may end up waiting
+        # that nobody holds (an older ``end_question`` still sending its ``done`` would otherwise overwrite it).
+        older, self.question = self.question, question
         self._spawn(self._question_expires(question.id, ttl_s))
         log.info("session %s asks %r with %d buttons", self.id, text[:60], len(buttons))
-        await self.send_json(msg("question", id=question.id, text=text, buttons=buttons))
-        self._to_stage({"type": "question", "device": self.device, "id": question.id, "text": text, "buttons": buttons})
-        await self.hold_haru()
-        return await question.future
+        try:
+            if older is not None:
+                await self.end_question(None, older)
+            await self.send_json(msg("question", id=question.id, text=text, buttons=buttons))
+            self._to_stage({"type": "question", "device": self.device, "id": question.id, "text": text,
+                            "buttons": buttons, "ttl_s": ttl_s})
+            if self.closed or self.mode == "idle":  # the phone or the conversation went meanwhile
+                await self.end_question(None)
+                return None
+            await self.hold_haru()
+            return await question.future
+        except asyncio.CancelledError:
+            await self.end_question(None)  # whoever asked is gone: the question must not stay up
+            raise
 
     def _to_stage(self, message: dict) -> None:
         if self.deps.to_stage is not None:
@@ -708,11 +727,13 @@ class PhoneSession:
             log.info("session %s question %s expired", self.id, question_id)
             await self.end_question(None)
 
-    async def end_question(self, answer: str | None) -> None:
-        """End the pending question with ``answer`` (None: it is over without one) and clear the screens."""
-        question, self.question = self.question, None
+    async def end_question(self, answer: str | None, question: Question | None = None) -> None:
+        """End the pending question with ``answer`` (None: it is over without one) and clear the screens.
+        ``question``: the one to end when it is not (or no longer) the pending one."""
         if question is None:
-            return
+            question, self.question = self.question, None
+            if question is None:
+                return
         if not question.future.done():
             question.future.set_result(answer)
         await self.send_json(msg("question", id=question.id, done=True))
@@ -848,6 +869,7 @@ class PhoneSession:
         """False when the phone went away before all of ``text`` was said."""
         if self.deps.synthesize is None:
             await self.open_haru(report=text)
+            self._spawn(self.mute_under_question())
             return not self.closed
         async with self._speak_lock:
             told = await self._speak_locked(text, then_idle)
@@ -858,6 +880,20 @@ class PhoneSession:
                 await self.open_haru()
         return told
 
+    async def mute_under_question(self, limit: float = 30.0) -> None:
+        """A report Haru speaks itself (no synthesis) is heard whatever is asked for. Once it has been said,
+        a question that still waits mutes the conversation again."""
+        start = self.deps.clock()
+        await asyncio.sleep(HANDOFF_PAUSE)
+        while self.deps.clock() - start < limit:
+            if self.deps.clock() - self.assistant_last_voice > HANDOFF_PAUSE and not self._early_words:
+                break
+            await asyncio.sleep(0.1)
+        if self.question is not None and self.mode != "idle" and not self.clip_playing and not self.music_playing:
+            self.held = True
+            self.drain_frames()
+            await self.rest()
+
     async def _speak_locked(self, text: str, then_idle: bool) -> bool:
         pieces = phrases.breaths(text)
         try:
@@ -867,6 +903,7 @@ class PhoneSession:
             if then_idle:
                 self.close_after_speech = True
             await self.open_haru(report=text)
+            self._spawn(self.mute_under_question())
             return not self.closed
         await self.let_boss_finish()
         await self.let_haru_finish()
@@ -928,6 +965,7 @@ class PhoneSession:
             now = self.deps.clock()
             self.turn.assistant_voice(now)
             self.assistant_last_voice = now
+            self._voice_marks.append(now)
             ahead = start + (i - 1) * FRAME_SECONDS - self.deps.clock()
             if ahead > 0:
                 await asyncio.sleep(ahead)
@@ -954,8 +992,11 @@ class PhoneSession:
         audio = pcm16_to_f32(data)
         for frame in self.uplink.push(audio):
             level = rms(frame)
+            was_active = self.vad.active
             for seg in self.vad.feed(frame):
                 self.enqueue_segment(seg)
+            if self.vad.active and not was_active:
+                self._voiced_since = now
             if self.vad.active or level > self.vad.threshold():
                 self.turn.user_voice(now)
             heard = self.ear.feed(frame)
@@ -1024,7 +1065,12 @@ class PhoneSession:
     def enqueue_segment(self, seg: np.ndarray) -> None:
         if self.segments.full():
             self.segments.get_nowait()
+            if self._began:
+                self._began.popleft()
+                self._ended.popleft()
         self.segments.put_nowait(seg)
+        self._began.append(self._voiced_since or self.deps.clock() - len(seg) / SAMPLE_RATE)
+        self._ended.append(self.deps.clock())
 
     async def pump(self) -> None:
         while True:
@@ -1090,6 +1136,7 @@ class PhoneSession:
         if voiced:
             self.turn.assistant_voice(now)
             self.assistant_last_voice = self._haru_voice_at = now
+            self._voice_marks.append(now)
             await self.set_state("speaking")
         # Text counts only when Haru is actually speaking (not a clip just before): on silence it can emit phantom words.
         if now - self._haru_voice_at < 0.8:
@@ -1137,6 +1184,8 @@ class PhoneSession:
         while True:
             seg = await self.segments.get()
             heard_at = self.deps.clock()
+            began = self._began.popleft() if self._began else heard_at
+            ended = self._ended.popleft() if self._ended else heard_at
             self._transcribing = True
             try:
                 text = (await self.deps.transcribe(wav_bytes(seg))).strip()
@@ -1153,16 +1202,19 @@ class PhoneSession:
             if phrases.is_hallucination(text):
                 log.info("session %s dropped a speech recognition phantom: %r", self.id, text)
                 continue
-            # Her own voice coming back through the microphone is told by timing alone: words that end while
-            # she is still speaking. A phone with a playback reference cancels it there (``aecho``), and
-            # what shares words with her last sentence is never dropped for that (measured 2026-12-22:
-            # the text rule caught no echo and dropped 5 real utterances).
-            if not self.aecho and self.deps.clock() - self.assistant_last_voice < ECHO_TAIL_S:
+            # Her own voice coming back through the microphone is told by timing alone: she was speaking in the
+            # second before he stopped, so what was heard while he "spoke" was her. Judged by when he stopped
+            # speaking, not by when recognition finished: words he finished before she replied are his, however
+            # long recognition took, and a slow recognition does not let her voice pass as his. A phone with a
+            # playback reference cancels it there (``aecho``), and what shares words with her last sentence is never
+            # dropped for that (measured 2026-12-22: the text rule caught no echo and dropped 5 real utterances).
+            if not self.aecho and self.velody_spoke_around(ended):
                 log.info("session %s dropped words heard while Velody speaks: %s", self.id, text)
                 continue
             self.invited_at = self.deps.clock()
             self._heard.append(text)
             self._last_heard = self.deps.clock()
+            self._heard_began = min(began, self._heard_began) if self._heard_began and len(self._heard) > 1 else began
             await self.hold_if_checked(" ".join(self._heard))
             if self._merge is None or self._merge.done():
                 self._merge = self._spawn(self.merge_heard())
@@ -1176,12 +1228,19 @@ class PhoneSession:
                 await asyncio.sleep(0.1)
             if not self._heard:
                 return
-            text = " ".join(self._heard)
+            text, began = " ".join(self._heard), self._heard_began
             self._heard.clear()
+            self._heard_began = 0.0
             try:
-                await self.on_user_text(text)
+                await self.on_user_text(text, began=began)
             except Exception:
                 log.exception("session %s failed to handle %r", self.id, text[:60])
+
+    def velody_spoke_around(self, ended: float) -> bool:
+        """Whether Velody's own voice was heard in the ECHO_TAIL_S before ``ended`` (the moment the boss stopped speaking)."""
+        while self._voice_marks and self._voice_marks[0] < ended - 3.0:
+            self._voice_marks.popleft()
+        return any(ended - ECHO_TAIL_S <= at <= ended + FRAME_SECONDS for at in self._voice_marks)
 
     async def show_said(self, text: str) -> None:
         """Show the boss's words at once, then swap in the corrected sentence when it is ready."""
@@ -1212,12 +1271,13 @@ class PhoneSession:
         try:
             if touched or self.mode != "continuous":
                 await self.hold_haru()
-            await self.on_user_text(text, touched)
+            await self.on_user_text(text, touched, began=self.deps.clock())
         finally:
             self.busy_actions -= 1
         await self.release_haru()
 
-    async def on_user_text(self, text: str, touched: bool = False) -> None:
+    async def on_user_text(self, text: str, touched: bool = False, began: float | None = None) -> None:
+        """``began``: when he started to say ``text`` (None: unknown, counted as now)."""
         if self.deps.memory is not None:
             with contextlib.suppress(Exception):
                 text = self.deps.memory.apply_corrections(text)
@@ -1257,10 +1317,19 @@ class PhoneSession:
                 await self.open_haru(farewell=True)
             return
         if self.question is not None and not touched:
+            bare_call = self.deps.strip_wake(text) == "" or (phrases.called(text) and not phrases.without_call(text).strip())
+            if self.deps.match_stop(text) or phrases.normalize(text) in BARE_STOPS:
+                await self.end_question(None)  # "그만" to a question is not its answer: the question is dropped
+                if self.mode == "tap" and phrases.normalize(text) in BARE_STOPS:
+                    return
             # What the boss himself says in reply is the answer; whoever asked decides what it means. Words a page
-            # wrote for him are not his answer: they go on as any touched words do.
-            await self.end_question(text)
-            return
+            # wrote for him are not his answer, nor is a call of her name alone, nor words he began before the
+            # question was asked: they go on as any other words do.
+            elif ((began is None or began >= self.question.posted_at) and not bare_call
+                  and not (self.music_playing and not self.addressed())):
+                # While music plays and he has not called her, the microphone hears lyrics: only a button answers then.
+                await self.end_question(text)
+                return
         text = request
         if self.deps.on_user_text is not None:
             # Actions run beside the conversation: hearing keeps transcribing
@@ -1311,6 +1380,9 @@ class PhoneSession:
             await self.send_json(msg("pong", t=data.get("t")))
         elif kind == "answer":
             await self.on_answer(data)
+        elif kind == "aecho":
+            # What the phone's conversation audio really has now (its echo canceller attached, or not).
+            self.aecho = bool(data.get("aecho"))
         elif kind == "say":
             if text := str(data.get("text") or "").strip():
                 await self.unheard(text, touched=True)

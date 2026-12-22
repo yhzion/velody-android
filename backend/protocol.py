@@ -16,6 +16,8 @@ Phone -> gateway
   set_mode {"type":"set_mode","mode":Mode,"reason":str,"aecho":bool}   aecho: for the mode asked for
   location {"type":"location","lat":float,"lon":float,"accuracy":float}
   say      {"type":"say","text":str}                      the boss touched words that speak for him; handled as if he said them
+  aecho    {"type":"aecho","aecho":bool}                 whether the phone's conversation audio cancels Velody's own voice right now
+           (its echo canceller attached for the session that just started, or not); sent whenever that changes
   answer   {"type":"answer","id":str,"answer":str}         the boss touched a button of the question with that id; it is not speech.
            An answer that names a question already ended, or words that are not one of its buttons, is dropped
   music    {"type":"music","action":"pause"|"resume"|"next"|"stop"}

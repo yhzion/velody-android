@@ -208,10 +208,61 @@ class FakeHaru:
         self.closed = True
 
 
+YES = [{"label": "네", "answer": "네 하세요"}, {"label": "아니요", "answer": "아니요 하지 마세요"}]
+
+
 class GatewayCase:
     """Helpers to drive a real gateway over a WebSocket; no tests of its own."""
 
     __test__ = False
+
+    @staticmethod
+    async def ask(session, text="정말 할까요?", buttons=YES, ttl_s=180.0):
+        """An action asks: it counts as work, so the conversation is not given back before the answer."""
+        session.busy_actions += 1
+        try:
+            return await session.ask(text, buttons, ttl_s)
+        finally:
+            session.busy_actions -= 1
+            await session.release_haru()
+
+    @staticmethod
+    def questions(events):
+        return [e for e in events if isinstance(e, dict) and e.get("type") == "question"]
+
+    async def overlapping(self, session, ws, holder):
+        """A waits; B and C are asked at once while a send is slow. Returns the three tasks."""
+        slow = session.send_json
+
+        async def send_json(payload):
+            await asyncio.sleep(0.01)
+            await slow(payload)
+
+        session.send_json = send_json
+        a = asyncio.create_task(self.ask(session, "A?"))
+        await asyncio.sleep(0.2)
+        b = asyncio.create_task(self.ask(session, "B?", ttl_s=0.8))
+        c = asyncio.create_task(self.ask(session, "C?", ttl_s=0.8))
+        return a, b, c
+
+
+
+    @staticmethod
+    def velody_speaks(session, seconds_ago=0.0):
+        """Her voice was last heard [secondsAgo] seconds ago (and at that moment only)."""
+        at = session.deps.clock() - seconds_ago
+        session.assistant_last_voice = at
+        session._voice_marks.clear()
+        session._voice_marks.append(at)
+
+    playback = staticmethod(lambda playing, track="a": json.dumps({"type": "playback", "track_id": track, "position_ms": 0, "playing": playing}))
+
+    async def continuous(self, ws, holder):
+        await ws.send(json.dumps({"type": "hello", "device": "test", "mode": "continuous", "wake": False}))
+        await asyncio.sleep(0.3)
+        session = next(iter(holder["gw"].sessions.values()))
+        self.assertIsNotNone(session.haru)
+        return session
 
     def run_session(self, scripted_texts, script, synthesize=None, on_user_text=None, holder=None, is_check=None,
                     polish=None):
@@ -605,7 +656,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
         self.assertIn("세션은 세 개예요.", texts)
 
     def run_gateway_with_holder(self, script, synthesize, holder, is_check=None, scripted=None, match_wake=None,
-                                match_stop=None, on_user_text=None, to_stage=None):
+                                match_stop=None, on_user_text=None, to_stage=None, strip_wake=None):
         async def main():
             texts = list(scripted or [])
 
@@ -614,7 +665,8 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
             deps = Deps(haru_factory=FakeHaru, reference_wav=lambda: b"", transcribe=transcribe,
                         match_wake=match_wake or (lambda t: False), match_stop=match_stop or (lambda t: False),
-                        synthesize=synthesize, is_check=is_check, on_user_text=on_user_text, to_stage=to_stage)
+                        synthesize=synthesize, is_check=is_check, on_user_text=on_user_text, to_stage=to_stage,
+                        strip_wake=strip_wake or (lambda text: None))
             gw = Gateway(deps, "secret")
             holder["gw"] = gw
             server = await websockets.serve(gw.handler, "127.0.0.1", 0, process_request=gw.process_request)
@@ -1003,29 +1055,6 @@ class QuestionTest(GatewayCase, unittest.TestCase):
 
     """A question with buttons (#86): Haru stays open and muted on the same session while it waits."""
 
-    YES = [{"label": "네", "answer": "네 하세요"}, {"label": "아니요", "answer": "아니요 하지 마세요"}]
-
-    @staticmethod
-    async def ask(session, text="정말 할까요?", buttons=YES, ttl_s=180.0):
-        """An action asks: it counts as work, so the conversation is not given back before the answer."""
-        session.busy_actions += 1
-        try:
-            return await session.ask(text, buttons, ttl_s)
-        finally:
-            session.busy_actions -= 1
-            await session.release_haru()
-
-    @staticmethod
-    def questions(events):
-        return [e for e in events if isinstance(e, dict) and e.get("type") == "question"]
-
-    async def continuous(self, ws, holder):
-        await ws.send(json.dumps({"type": "hello", "device": "test", "mode": "continuous", "wake": False}))
-        await asyncio.sleep(0.3)
-        session = next(iter(holder["gw"].sessions.values()))
-        self.assertIsNotNone(session.haru)
-        return session
-
     def test_a_question_keeps_the_same_haru_session_muted_and_resolves_with_the_pressed_answer(self):
         holder, stage = {}, []
 
@@ -1048,7 +1077,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
         events = self.run_gateway_with_holder(script, None, holder, to_stage=stage.append)
         shown = self.questions(events)
         self.assertEqual([q.get("done") for q in shown], [None, True], "the question, then its end")
-        self.assertEqual(shown[0]["buttons"], self.YES)
+        self.assertEqual(shown[0]["buttons"], YES)
         self.assertEqual(shown[1]["id"], shown[0]["id"])
         self.assertEqual([m["type"] for m in stage], ["question", "question"])
         self.assertTrue(stage[0]["buttons"] and stage[1]["done"])
@@ -1254,6 +1283,162 @@ class QuestionTest(GatewayCase, unittest.TestCase):
 
         self.run_gateway_with_holder(script, None, holder)
 
+    def test_overlapping_questions_all_end_and_none_is_left_waiting(self):
+        holder = {}
+
+        async def script(ws):
+            session = await self.continuous(ws, holder)
+            a, b, c = await self.overlapping(session, ws, holder)
+            self.assertIsNone(await asyncio.wait_for(a, 1.0))
+            done = await asyncio.wait_for(asyncio.gather(b, c), 3.0)
+            self.assertEqual(sorted(str(x) for x in done), ["None", "None"], "the replaced one and the expired one both end")
+            await asyncio.sleep(0.2)
+            self.assertIsNone(session.question, "no question is left that nobody holds")
+            self.assertFalse(session.quiet, "and the conversation is not left muted")
+            self.assertEqual(session.busy_actions, 0)
+
+        events = self.run_gateway_with_holder(script, None, holder)
+        shown = self.questions(events)
+        asked = [q["id"] for q in shown if not q.get("done")]
+        ended = [q["id"] for q in shown if q.get("done")]
+        self.assertEqual(len(asked), 3)
+        self.assertEqual(len(set(asked)), 3)
+        self.assertTrue(set(ended) <= set(asked) and len(ended) >= 2, "each end names a question that was asked")
+
+    def test_a_question_asked_as_the_conversation_goes_idle_ends_at_once(self):
+        holder = {}
+
+        async def script(ws):
+            session = await self.continuous(ws, holder)
+            slow = session.send_json
+
+            async def send_json(payload):  # the phone is slow just as the conversation ends
+                await asyncio.sleep(0.03)
+                await slow(payload)
+
+            session.send_json = send_json
+            a = asyncio.create_task(self.ask(session, "A?"))
+            await asyncio.sleep(0.2)
+            b = asyncio.create_task(self.ask(session, "B?", ttl_s=5.0))
+            await asyncio.sleep(0.005)  # B is still ending A
+            await ws.send(json.dumps({"type": "set_mode", "mode": "idle", "reason": "orb_tap"}))
+            self.assertIsNone(await asyncio.wait_for(a, 1.0))
+            self.assertIsNone(await asyncio.wait_for(b, 1.0), "nothing waits on in an idle conversation")
+            await asyncio.sleep(0.1)
+            self.assertIsNone(session.question)
+            self.assertIsNone(session.haru)
+
+        events = self.run_gateway_with_holder(script, None, holder)
+        self.assertEqual([q.get("done") for q in self.questions(events)][:2], [None, True], "B was put to the phone, then taken off")
+
+    def test_cancelling_whoever_asks_takes_the_question_down(self):
+        holder = {}
+
+        async def script(ws):
+            session = await self.continuous(ws, holder)
+            task = asyncio.create_task(self.ask(session))
+            await asyncio.sleep(0.2)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            await asyncio.sleep(0.2)
+            self.assertIsNone(session.question)
+            self.assertFalse(session.quiet)
+
+        events = self.run_gateway_with_holder(script, None, holder)
+        self.assertEqual(self.questions(events)[-1].get("done"), True)
+
+    def test_words_said_before_the_question_do_not_answer_it(self):
+        handled = []
+
+        async def on_user_text(session, text):
+            handled.append(text)
+
+        holder = {}
+
+        async def script(ws):
+            session = await self.continuous(ws, holder)
+            session.assistant_last_voice = -math.inf
+            session.enqueue_segment(tone(1.0))  # "네 좋아요" is said, and still waits to be handed over
+            await asyncio.sleep(0.35)  # recognised, not yet 0.8 s quiet
+            self.assertEqual(session._heard, ["네 좋아요"])
+            task = asyncio.create_task(self.ask(session, "전부 삭제할까요?"))
+            await asyncio.sleep(0.3)
+            self.assertFalse(task.done(), "a yes said before the question was asked is not its answer")
+            await asyncio.sleep(1.2)
+            self.assertEqual(handled, ["네 좋아요"], "it goes on as what it was: words with no question")
+            await ws.send(json.dumps({"type": "set_mode", "mode": "idle", "reason": "orb_tap"}))
+            await asyncio.wait_for(task, 1.0)
+
+        self.run_gateway_with_holder(script, None, holder, scripted=["네 좋아요"], on_user_text=on_user_text)
+
+    def test_a_lyric_does_not_answer_a_question_while_music_plays(self):
+        handled = []
+
+        async def on_user_text(session, text):
+            handled.append(text)
+
+        holder = {}
+
+        async def script(ws):
+            session = await self.continuous(ws, holder)
+            session.aecho = True
+            await ws.send(self.playback(True))
+            await asyncio.sleep(0.1)
+            task = asyncio.create_task(self.ask(session))
+            await asyncio.sleep(0.2)
+            session._voiced_since = session.deps.clock()
+            session.enqueue_segment(tone(1.0))  # the microphone hears the song
+            await asyncio.sleep(1.3)
+            self.assertFalse(task.done(), "a lyric is not the boss's answer")
+            await ws.send(json.dumps({"type": "answer", "id": session.question.id, "answer": "네 하세요"}))
+            self.assertEqual(await asyncio.wait_for(task, 1.0), "네 하세요", "a button is")
+
+        with mock.patch.object(voice_gateway, "MUSIC_GAP_S", 0.2):
+            self.run_gateway_with_holder(script, lambda text: asyncio.sleep(0, tone(0.2)), holder, scripted=["네 좋아요"],
+                                         on_user_text=on_user_text)
+
+    def test_words_begun_after_the_question_answer_it(self):
+        holder = {}
+
+        async def script(ws):
+            session = await self.continuous(ws, holder)
+            task = asyncio.create_task(self.ask(session))
+            await asyncio.sleep(0.2)
+            session.assistant_last_voice = -math.inf
+            session._voiced_since = session.deps.clock()
+            session.enqueue_segment(tone(1.0))
+            self.assertEqual(await asyncio.wait_for(task, 1.5), "네 좋아요")
+
+        self.run_gateway_with_holder(script, None, holder, scripted=["네 좋아요"])
+
+    def test_a_bare_call_of_her_name_does_not_answer_and_a_bare_stop_drops_the_question(self):
+        handled = []
+
+        async def on_user_text(session, text):
+            handled.append(text)
+
+        holder = {}
+
+        async def script(ws):
+            session = await self.continuous(ws, holder)
+            session.aecho = True
+            task = asyncio.create_task(self.ask(session))
+            await asyncio.sleep(0.2)
+            session._voiced_since = session.deps.clock()
+            session.enqueue_segment(tone(1.0))
+            await asyncio.sleep(1.3)
+            self.assertFalse(task.done(), "a call of her name alone is not an answer")
+            session._voiced_since = session.deps.clock()
+            session.enqueue_segment(tone(1.0))
+            self.assertIsNone(await asyncio.wait_for(task, 2.0), "a bare stop drops the question")
+            await asyncio.sleep(0.8)
+            self.assertEqual(handled, ["헤이 슬라임", "그만"], "both go on as ordinary words, not as answers")
+            self.assertIsNone(session.question)
+            self.assertFalse(session.quiet)
+
+        self.run_gateway_with_holder(script, None, holder, scripted=["헤이 슬라임", "그만"], on_user_text=on_user_text,
+                                     match_stop=lambda t: False, match_wake=lambda t: "슬라임" in t, strip_wake=phrases.strip_wake)
     def test_what_the_boss_says_in_reply_is_the_answer(self):
         handled = []
 
@@ -1267,6 +1452,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
             task = asyncio.create_task(self.ask(session))
             await asyncio.sleep(0.2)
             session.assistant_last_voice = -math.inf
+            session._voiced_since = session.deps.clock()  # he begins after the question was posted
             session.enqueue_segment(tone(1.0))
             self.assertEqual(await asyncio.wait_for(task, 1.5), "음, 내일 하자")
             await asyncio.sleep(0.3)
@@ -1292,6 +1478,8 @@ class EchoRuleTest(GatewayCase, unittest.TestCase):
             session.assistant_recent = "보스, 세션은 세 개예요. 모두 작업 중이에요."
             session.assistant_text = "보스, 세션은 세 개예요."
             session.assistant_last_voice = session.deps.clock() if velody_speaks else -math.inf
+            if velody_speaks:
+                self.velody_speaks(session)
             session.enqueue_segment(tone(1.0))
             await asyncio.sleep(1.5)  # words are handed over once he has stopped
 
@@ -1311,6 +1499,98 @@ class EchoRuleTest(GatewayCase, unittest.TestCase):
         handled = []
         self.say_while_velody_speaks({}, False, handled, velody_speaks=False)
         self.assertEqual(handled, ["보스, 세션은 세 개예요"])
+
+    def test_a_conversation_the_gateway_opens_keeps_the_reference_the_phone_declared(self):
+        handled = []
+
+        async def script(ws):
+            await ws.send(json.dumps({"type": "hello", "device": "test", "mode": "idle", "wake": True, "aecho": True}))
+            await asyncio.sleep(0.2)
+            session = next(iter(holder["gw"].sessions.values()))
+            holder["gw"].deps.match_wake = lambda t: "슬라임" in t
+            await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "wake"}))  # as the gateway does on "헤이 슬라임"
+            await asyncio.sleep(0.3)
+            self.assertEqual(session.mode, "continuous")
+            self.assertTrue(session.aecho, "the phone's reference does not depend on who opened the conversation")
+            session.assistant_recent = "보스, 세션은 세 개예요."
+            self.velody_speaks(session)
+            session.enqueue_segment(tone(1.0))
+            await asyncio.sleep(1.5)
+
+        holder = {}
+        self.run_gateway_with_holder(script, None, holder, scripted=["보스, 세션은 세 개예요"],
+                                     on_user_text=lambda session, text: handled.append(text))
+        self.assertEqual(handled, ["보스, 세션은 세 개예요"], "nothing is dropped by timing on a phone with the reference")
+
+    def test_a_report_haru_speaks_itself_mutes_the_conversation_again_under_a_question(self):
+        holder = {}
+
+        async def script(ws):
+            session = await self.continuous(ws, holder)
+            task = asyncio.create_task(self.ask(session))
+            await asyncio.sleep(0.2)
+            holder["gw"].deps.synthesize = None  # no synthesis: Haru says the report itself
+            await session.report("확인해 봤어요. 결과는 세 개예요.")
+            await asyncio.sleep(2.5)
+            self.assertTrue(session.question_waits())
+            self.assertTrue(session.quiet, "the question still waits: Haru is muted again after the report")
+            await ws.send(json.dumps({"type": "answer", "id": session.question.id, "answer": "네 하세요"}))
+            self.assertEqual(await asyncio.wait_for(task, 1.0), "네 하세요")
+            self.assertFalse(session.quiet)
+
+        self.run_gateway_with_holder(script, lambda text: asyncio.sleep(0, tone(0.2)), holder)
+
+    def test_the_timing_is_judged_by_when_he_stopped_speaking_not_by_when_recognition_finished(self):
+        heard = []
+
+        async def on_user_text(session, text):
+            heard.append(text)
+
+        holder = {}
+
+        async def script(ws):
+            await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
+            await asyncio.sleep(0.3)
+            session = next(iter(holder["gw"].sessions.values()))
+            self.assertFalse(session.aecho)
+
+            async def slow(wav):  # recognition takes 1.2 s
+                await asyncio.sleep(1.2)
+                return "네 좋아요"
+
+            holder["gw"].deps.transcribe = slow
+            # He finishes his words; Haru answers 0.3 s later; recognition of his words comes back 0.9 s after that.
+            session.assistant_last_voice = -math.inf
+            session._voiced_since = session.deps.clock()
+            session.enqueue_segment(tone(1.0))
+            await asyncio.sleep(0.3)
+            session.assistant_last_voice = session.deps.clock()
+            await asyncio.sleep(2.5)
+            self.assertEqual(heard, ["네 좋아요"], "words he finished before she replied are his, however long recognition took")
+            heard.clear()
+            # Her own voice is in the microphone the whole time and recognition takes 1.2 s: it is still her.
+            self.velody_speaks(session)
+            session.enqueue_segment(tone(1.0))
+            await asyncio.sleep(2.5)
+            self.assertEqual(heard, [], "a slow recognition does not let her voice pass as his")
+
+        self.run_gateway_with_holder(script, None, holder, on_user_text=on_user_text)
+
+    def test_a_message_from_the_phone_about_its_reference_counts(self):
+        holder = {}
+
+        async def script(ws):
+            await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
+            await asyncio.sleep(0.3)
+            session = next(iter(holder["gw"].sessions.values()))
+            await ws.send(json.dumps({"type": "aecho", "aecho": True}))
+            await asyncio.sleep(0.1)
+            self.assertTrue(session.aecho, "the gateway believes what the phone's audio session really has")
+            await ws.send(json.dumps({"type": "aecho", "aecho": False}))
+            await asyncio.sleep(0.1)
+            self.assertFalse(session.aecho)
+
+        self.run_gateway_with_holder(script, None, holder)
 
     def test_no_text_similarity_rule_remains(self):
         self.assertFalse(hasattr(voice_gateway, "is_echo"))
