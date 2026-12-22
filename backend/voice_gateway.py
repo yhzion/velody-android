@@ -547,6 +547,12 @@ class PhoneSession:
             await self.set_state("listening")
             return
         async with self.haru_lock:
+            if self.haru is not None and not (report or greeting or farewell):
+                # The rollover rebuilt the session while this call waited for the lock: use it, open no third one
+                self.held = self.holding or self.music_playing or self.waiting_for_order_answer()
+                self.drain_frames()
+                await self.set_state("listening")
+                return
             if self.waiting_for_order_answer() and report is None:
                 self.held = True
                 await self.rest()
@@ -963,7 +969,7 @@ class PhoneSession:
                 await self.play_haru(item, now)
             if self.state == "speaking" and not self.clip_playing and now - self.assistant_last_voice > 0.6:
                 await self.rest()
-            if haru.index >= ROLLOVER_FRAMES and (self.quiet and not self.clip_playing or now - max(self.turn.last_user_voice, self.assistant_last_voice) > 2):
+            if haru.index >= ROLLOVER_FRAMES and not self.clip_playing and (self.quiet or now - max(self.turn.last_user_voice, self.assistant_last_voice) > 2):
                 log.info("session %s rollover at %d frames", self.id, haru.index)
                 await self.close_haru()
                 await self.open_haru()
