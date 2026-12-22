@@ -15,7 +15,7 @@ mention ids, file names, issue numbers or tool names.
 
 | Process | Code | Address |
 |---|---|---|
-| Gateway (phone voice link, intents, memory) | `backend/voice_gateway.py`, `backend/actions.py` | `:8121` |
+| Gateway (phone voice link, answers, memory) | `backend/voice_gateway.py`, `backend/answer.py`, `backend/actions.py` | `:8121` |
 | Stage server (screens) | `backend/stage/director.py` | `:8122` |
 | Pictures (ComfyUI, NVFP4 FLUX.2-klein-4B) | `backend/stage/painter.py` is its client | `127.0.0.1:8188` |
 | Pictures to living vectors (SAM 3.1) | `tools/stage/vectors/server.py`, `backend/stage/vectors.py` client | `127.0.0.1:8192` |

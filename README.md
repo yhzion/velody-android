@@ -145,7 +145,9 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 |---|---|
 | `app/` | 안드로이드 앱: 소리, 음악 재생, 스테이지 화면을 담는 창, 설정 |
 | `backend/voice_gateway.py`, `haru_realtime.py` | 폰 연결, 발화 구분, 호출어와 종료어, Haru 대화 |
-| `backend/router.py`, `phrases.py`, `actions.py` | 의도 분류와 실행 |
+| `backend/answer.py` | 모델이 답의 틀을 고르고 자료를 청해 답 전체를 쓰는 한 번의 흐름, 문장마다 바로 말하기 |
+| `backend/actions.py` | 모델이 청할 수 있는 자료와 할 수 있는 일, 기다리는 질문 |
+| `backend/router.py`, `phrases.py` | 보스가 직접 한 지시와 승낙인지 확인하는 장치, 호출어와 말 다듬기 |
 | `backend/protocol.py` | 폰과 게이트웨이 사이의 메시지 |
 | `backend/roles.py`, `model_roles.json`, `model_choice.py` | 역할별 모델과 대체 순서, 보스가 고른 모델 |
 | `backend/memory.py` | 대화 기록, 사실, 교정 사전, 말투 (SQLite) |
