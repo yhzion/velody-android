@@ -2264,7 +2264,7 @@ function light(x, y) {
 
 let press = null;
 addEventListener('pointerdown', (e) => {
-  if (e.target.closest('#sheet, #gear')) return;
+  if (e.target.closest('#sheet, #gear, #question')) return;
   const say = e.target.closest('button[data-say]');
   const thing = e.target.closest('#dock button, [data-material]');
   const { x, y, r } = base.pos;
@@ -2302,6 +2302,37 @@ addEventListener('pointerup', (e) => {
   }
 });
 addEventListener('contextmenu', (e) => e.preventDefault());
+
+/** A question with buttons that waits for the boss (#86), from the stage server or from the app. It stays
+ * above whatever the screen shows; a button's touch is an answer bound to that question, never speech. */
+let question = null;
+function ask(m) {
+  const box = byId('question');
+  if (m.done) {
+    if (question && question.id === m.id) question = null;
+    box.hidden = true;
+    return;
+  }
+  question = m;
+  box.querySelector('p').textContent = m.text || '';
+  box.querySelector('div').replaceChildren(...(m.buttons || []).map((b) => {
+    const el = document.createElement('button');
+    el.textContent = b.label;
+    el.dataset.answer = b.answer;
+    return el;
+  }));
+  box.classList.remove('chosen');
+  box.hidden = false;
+}
+byId('question').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-answer]');
+  if (!b || !question) return;
+  const box = byId('question');
+  box.classList.add('chosen'); // his touch is lit at once; the others step back until the question ends
+  b.classList.add('v-said');
+  tell({ type: 'answer', id: question.id, answer: b.dataset.answer });
+  if (!APP) open({ ask: b.dataset.answer });
+});
 
 stageEl.addEventListener('click', (e) => {
   const say = e.target.closest('button[data-say]');
@@ -2380,7 +2411,8 @@ function handle(msg) {
     media.audio.play().catch(() => {});
   } else if (msg.type === 'say') {
     if (!APP) hear(msg.text, `said ${++serial}`);
-  } else if (msg.type === 'clear') rest();
+  } else if (msg.type === 'question') ask(msg);
+  else if (msg.type === 'clear') rest();
   else if (msg.type === 'models') {
     modelSel.replaceChildren(...msg.models.map((m) => Object.assign(document.createElement('option'), { value: m, textContent: m })));
     if (msg.default) modelSel.value = msg.default;
@@ -2433,6 +2465,7 @@ window.velody = {
       }
       base.voice(m);
     } else if (m.type === 'heard') hear(m.text, m.seq);
+    else if (m.type === 'question') ask(m);
     else if (m.type === 'music') followSong(m);
     else if (m.type === 'visible') present(m.on);
     else if (m.type === 'link') {

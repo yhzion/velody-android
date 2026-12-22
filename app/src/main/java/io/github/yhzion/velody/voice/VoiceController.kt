@@ -144,6 +144,10 @@ class VoiceController(context: Context) : VoiceControllerApi {
         socket.sendText(WireCodec.say(text))
     }
 
+    override fun answer(id: String, answer: String) {
+        socket.sendText(WireCodec.answer(id, answer))
+    }
+
     override fun video(playing: Boolean) {
         if (playing == videoPlaying) return
         videoPlaying = playing
@@ -232,7 +236,7 @@ class VoiceController(context: Context) : VoiceControllerApi {
     private fun applyMachine(transition: InteractionMachine.Transition) {
         _ui.update { it.copy(mode = transition.mode) }
         if (transition.sendSetMode) {
-            socket.sendText(WireCodec.setMode(transition.mode, transition.reason, audio.micNoiseFloor))
+            socket.sendText(WireCodec.setMode(transition.mode, transition.reason, audio.micNoiseFloor, audio.echoReference(transition.capture)))
         }
         applyCapture(transition.capture)
     }
@@ -279,6 +283,7 @@ class VoiceController(context: Context) : VoiceControllerApi {
                 mode = machine.mode,
                 wake = machine.wakeEnabled,
                 location = payload,
+                aecho = audio.echoReference(transition.capture),
             ),
         )
         // The new session knows nothing of a video that is already playing.

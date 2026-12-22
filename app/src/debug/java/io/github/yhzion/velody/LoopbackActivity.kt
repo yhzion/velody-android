@@ -38,7 +38,6 @@ class LoopbackActivity : ComponentActivity() {
         val extra = intent.extras
         val controller = VelodyRuntime.controller(applicationContext)
         DuplexAudio.debugMute = extra?.getBoolean("mute", true) ?: true
-        DuplexAudio.debugAlwaysCommunication = extra?.getBoolean("always_comm", false) ?: false
         DuplexAudio.debugNoAec = extra?.getBoolean("no_aec", false) ?: false
         DuplexAudio.debugNeverCommunication = extra?.getBoolean("never_comm", false) ?: false
         DuplexAudio.debugDropGatewayPlayback = extra?.getString("say_file") != null

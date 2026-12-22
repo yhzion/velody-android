@@ -1,9 +1,11 @@
 package io.github.yhzion.velody.ui
 
+import io.github.yhzion.velody.voice.Choice
 import io.github.yhzion.velody.voice.Connection
 import io.github.yhzion.velody.voice.Heard
 import io.github.yhzion.velody.voice.Mode
 import io.github.yhzion.velody.voice.MusicState
+import io.github.yhzion.velody.voice.Question
 import io.github.yhzion.velody.voice.Settings
 import io.github.yhzion.velody.voice.Track
 import io.github.yhzion.velody.voice.UiState
@@ -104,6 +106,7 @@ class StageLinkTest {
         assertEquals(PageMessage.Music("next"), PageMessage.parse("""{"type":"music","action":"next"}"""))
         assertEquals(PageMessage.Video(true), PageMessage.parse("""{"type":"video","playing":true}"""))
         assertEquals(PageMessage.Ink(0xFF102030L), PageMessage.parse("""{"type":"ink","color":"#102030"}"""))
+        assertEquals(PageMessage.Answer("q1", "네 하세요"), PageMessage.parse("""{"type":"answer","id":"q1","answer":" 네 하세요 "}"""))
         for (bad in listOf(
             "", "null", "{", """{"type":"say","text":"  "}""", """{"type":"video"}""", """{"type":"ink","color":"red"}""", """{"type":"eval"}""",
         )) assertNull(bad, PageMessage.parse(bad))
@@ -195,5 +198,27 @@ class StageLinkTest {
         delay(100)
         assertEquals("out of sight nothing listens", 0, states.subscriptionCount.value)
         following.cancelAndJoin()
+    }
+
+    @Test
+    fun `the page gets a waiting question above its screen, and the end of it`() {
+        val buttons = listOf(Choice("네", "네 하세요"), Choice("아니요", "아니요 하지 마세요"))
+        val asked = UiState(connection = Connection.ONLINE, mode = Mode.CONTINUOUS).copy(
+            question = Question("q7", "정말 \"할까요\"?", buttons),
+        )
+        // A page that arrives while the question waits gets it; one that arrives with none hears nothing of it.
+        val late = StageFeed()
+        val put = messages(late.next(asked, visible = true)).single { it.getString("type") == "question" }
+        assertEquals("q7", put.getString("id"))
+        assertEquals("정말 \"할까요\"?", put.getString("text"))
+        val shown = put.getJSONArray("buttons")
+        assertEquals(buttons, (0 until shown.length()).map { Choice(shown.getJSONObject(it).getString("label"), shown.getJSONObject(it).getString("answer")) })
+        assertFalse("the same question is not told twice", types(late.next(asked, visible = true)).contains("question"))
+        val over = messages(late.next(asked.copy(question = null), visible = true)).single { it.getString("type") == "question" }
+        assertTrue(over.getBoolean("done"))
+
+        val none = StageFeed()
+        none.restart(asked.copy(question = null))
+        assertFalse(types(none.next(asked.copy(question = null), visible = true)).contains("question"))
     }
 }

@@ -34,6 +34,36 @@ class WireCodecTest {
         assertEquals("idle", noLoc.getString("mode"))
         assertFalse(noLoc.getBoolean("wake"))
         assertTrue(noLoc.isNull("location"))
+        assertFalse("no playback reference is not claimed", noLoc.getBoolean("aecho"))
+    }
+
+    @Test
+    fun encodesQuestionsAndAnswers() {
+        val hello = JSONObject(WireCodec.hello("d", "1", Mode.CONTINUOUS, true, null, aecho = true))
+        assertTrue(hello.getBoolean("aecho"))
+        val mode = JSONObject(WireCodec.setMode(Mode.TAP, "orb_tap", 0.01f, true))
+        assertTrue(mode.getBoolean("aecho"))
+        assertFalse(JSONObject(WireCodec.setMode(Mode.TAP, "orb_tap")).has("aecho"))
+
+        val answer = JSONObject(WireCodec.answer("q7", "네 하세요"))
+        assertEquals("answer", answer.getString("type"))
+        assertEquals("q7", answer.getString("id"))
+        assertEquals("네 하세요", answer.getString("answer"))
+
+        val json = """{"type":"question","id":"q7","text":"할까요?","buttons":[{"label":"네","answer":"네 하세요"},{"label":"아니요"},{"answer":"아니요"}]}"""
+        val asked = WireCodec.decodeServerEvent(json) as ServerEvent.Question
+        assertEquals("q7", asked.id)
+        assertEquals("할까요?", asked.text)
+        assertEquals(listOf(Choice("네", "네 하세요"), Choice("아니요", "아니요")), asked.buttons)
+        assertFalse(asked.done)
+        val over = WireCodec.decodeServerEvent("""{"type":"question","id":"q7","done":true}""") as ServerEvent.Question
+        assertTrue(over.done)
+
+        val state = UiState().after(asked)
+        assertEquals(Question("q7", "할까요?", asked.buttons), state.question)
+        assertEquals("the end of another question leaves it", state.question, state.after(over.copy(id = "old")).question)
+        assertNull(state.after(over).question)
+        assertNull("the conversation ends with the link", state.linked(Connection.OFFLINE).question)
     }
 
     @Test

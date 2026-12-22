@@ -10,10 +10,14 @@ Phone -> gateway
   binary   PCM16 little-endian, mono, 24 kHz microphone audio, any chunk size
            (the app sends 3200-sample chunks).
   hello    {"type":"hello","device":str,"app_version":str,"mode":Mode,
-            "wake":bool,"location":Location|null}
-  set_mode {"type":"set_mode","mode":Mode,"reason":str}
+            "wake":bool,"location":Location|null,"aecho":bool}
+           aecho: the phone cancels Velody's own voice with its playback reference (the call
+           audio mode's echo canceller fed by her voice track); the gateway then drops nothing by timing
+  set_mode {"type":"set_mode","mode":Mode,"reason":str,"aecho":bool}   aecho: for the mode asked for
   location {"type":"location","lat":float,"lon":float,"accuracy":float}
   say      {"type":"say","text":str}                      the boss touched words that speak for him; handled as if he said them
+  answer   {"type":"answer","id":str,"answer":str}         the boss touched a button of the question with that id; it is not speech.
+           An answer that names a question already ended, or words that are not one of its buttons, is dropped
   music    {"type":"music","action":"pause"|"resume"|"next"|"stop"}
   playback {"type":"playback","track_id":str,"position_ms":int,"playing":bool}
   video    {"type":"video","playing":bool}                a video with sound started or stopped; the conversation stays open and muted meanwhile
@@ -30,6 +34,9 @@ Gateway -> phone
   user_text {"type":"user_text","text":str,"final":bool,"seq":int}  the same seq again corrects the words in place
   models   {"type":"models","items":[{"id":str,"name":str,"provider":str}],"current":{"mind":str,"screen":str},"error":str|null}  error: why the choice was refused
   music    {"type":"music","action":"offer"|"play"|"queue"|"stop","track":Track|null,"tracks":[Track]}
+  question {"type":"question","id":str,"text":str,"buttons":[{"label":str,"answer":str}]}
+                                                           a question waits for the boss (#86); Haru stays open, muted
+  question {"type":"question","id":str,"done":true}       the question ended (answered, expired, stopped, replaced): clear it quietly
   error    {"type":"error","code":str,"message":str}
   pong     {"type":"pong","t":int}
   app_update {"type":"app_update","version":str}           phone fetches, verifies and installs the release
@@ -59,7 +66,7 @@ SERVER_VERSION = "1.1.2"
 TAP_IDLE_SECONDS = 2.5
 MODES = ("idle", "tap", "continuous")
 STATES = ("idle", "listening", "thinking", "speaking")
-FEATURES = ("haru", "wake", "stop_phrase", "stage", "music", "memory", "models")
+FEATURES = ("haru", "wake", "stop_phrase", "stage", "music", "memory", "models", "question")
 
 
 def msg(kind: str, **fields) -> str:

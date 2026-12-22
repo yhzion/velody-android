@@ -16,6 +16,9 @@ sealed interface ServerEvent {
     data class Error(val code: String, val message: String) : ServerEvent
     data class Pong(val t: Long) : ServerEvent
     data class AppUpdate(val version: String) : ServerEvent
+
+    /** A question with its buttons, or with [done] the end of the question [id]. */
+    data class Question(val id: String, val text: String, val buttons: List<Choice>, val done: Boolean) : ServerEvent
 }
 
 /** Phone <-> gateway JSON wire codec. Mirrors backend/protocol.py. */
@@ -32,6 +35,7 @@ object WireCodec {
         mode: Mode,
         wake: Boolean,
         location: LocationPayload?,
+        aecho: Boolean = false,
     ): String {
         val obj = JSONObject()
             .put("type", "hello")
@@ -39,6 +43,7 @@ object WireCodec {
             .put("app_version", appVersion)
             .put("mode", mode.wire)
             .put("wake", wake)
+            .put("aecho", aecho)
             .put(
                 "location",
                 if (location == null) JSONObject.NULL
@@ -51,9 +56,16 @@ object WireCodec {
     }
 
     /** [micNoise] (RMS 0..1) is the noise floor the phone measured while listening for the wake call. */
-    fun setMode(mode: Mode, reason: String, micNoise: Float? = null): String =
+    fun setMode(mode: Mode, reason: String, micNoise: Float? = null, aecho: Boolean? = null): String =
         JSONObject().put("type", "set_mode").put("mode", mode.wire).put("reason", mode.let { reason })
-            .apply { if (micNoise != null) put("mic_noise", micNoise.toDouble()) }.toString()
+            .apply {
+                if (micNoise != null) put("mic_noise", micNoise.toDouble())
+                if (aecho != null) put("aecho", aecho)
+            }.toString()
+
+    /** The boss touched a button of the question [id]. */
+    fun answer(id: String, answer: String): String =
+        JSONObject().put("type", "answer").put("id", id).put("answer", answer).toString()
 
     fun location(lat: Double, lon: Double, accuracy: Double): String =
         JSONObject().put("type", "location").put("lat", lat).put("lon", lon).put("accuracy", accuracy).toString()
@@ -115,6 +127,13 @@ object WireCodec {
             )
 
             "pong" -> ServerEvent.Pong(obj.optLong("t", 0L))
+
+            "question" -> ServerEvent.Question(
+                id = obj.optText("id"),
+                text = obj.optText("text"),
+                buttons = obj.optJSONArray("buttons").choiceList(),
+                done = obj.optBoolean("done", false),
+            )
 
             "app_update" -> ServerEvent.AppUpdate(obj.optText("version"))
 
@@ -183,6 +202,17 @@ internal fun JSONArray?.trackList(): List<Track> {
     val arr = this ?: return emptyList()
     val out = ArrayList<Track>(arr.length())
     for (i in 0 until arr.length()) WireCodec.parseTrack(arr.optJSONObject(i))?.let { out.add(it) }
+    return out
+}
+
+internal fun JSONArray?.choiceList(): List<Choice> {
+    val arr = this ?: return emptyList()
+    val out = ArrayList<Choice>(arr.length())
+    for (i in 0 until arr.length()) {
+        val item = arr.optJSONObject(i) ?: continue
+        val answer = item.optText("answer")
+        if (answer.isNotEmpty()) out.add(Choice(item.optText("label").ifEmpty { answer }, answer))
+    }
     return out
 }
 

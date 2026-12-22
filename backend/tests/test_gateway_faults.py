@@ -145,6 +145,7 @@ class Phone:
 
 class FaultCase(unittest.IsolatedAsyncioTestCase):
     clip_s = 0.3
+    aecho = True  # the phone cancels Velody's own voice with its playback reference (#90), as the Fold8 does
 
     async def asyncSetUp(self):
         Haru.open_now = 0
@@ -180,7 +181,7 @@ class FaultCase(unittest.IsolatedAsyncioTestCase):
     async def phone(self, mode="continuous"):
         port = self.server.sockets[0].getsockname()[1]
         phone = Phone(await websockets.connect(f"ws://127.0.0.1:{port}/v1/voice?token=secret"))
-        await phone.send(type="hello", device="fold", mode=mode, wake=False)
+        await phone.send(type="hello", device="fold", mode=mode, wake=False, aecho=self.aecho)
         await asyncio.sleep(0.05)
         return phone
 

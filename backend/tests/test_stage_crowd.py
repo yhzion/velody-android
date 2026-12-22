@@ -357,3 +357,67 @@ class RecordingTest(StageTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AskedTest(ReturnTest):
+    """A question with buttons (#86) is part of no one screen: it lies above every screen and reaches a page that comes back."""
+
+    BUTTONS = [{"label": "네", "answer": "네 하세요"}, {"label": "아니요", "answer": "아니요 하지 마세요"}]
+
+    def test_the_question_stays_above_every_new_screen_and_reaches_a_page_that_comes_back(self) -> None:
+        async def day():
+            first = Page()
+            self.s.pages.append(first)
+            await self.s.arrive(first, HELLO)
+            self.s.question({"id": "a", "text": "정말 할까요?", "buttons": self.BUTTONS})
+            await asyncio.sleep(0.05)
+            asked = list(first.got)
+            first.got.clear()
+            await self.shows("q1", "lead")  # the answer to something else he asked meanwhile
+            meanwhile = self.told(first)
+            self.s.pages.clear()
+            back = Page()
+            self.s.pages.append(back)
+            await self.s.arrive(back, HELLO)  # it comes back and knows nothing
+            returned = self.told(back)
+            self.s.question({"id": "a", "done": True})
+            await asyncio.sleep(0.05)
+            over = back.got[-1]
+            back.got.clear()
+            await self.shows("q2", "lead")
+            after = self.told(back)
+            return asked, meanwhile, returned, over, after
+        asked, meanwhile, returned, over, after = asyncio.run(day())
+        self.assertEqual(asked, [{"type": "question", "id": "a", "text": "정말 할까요?", "buttons": self.BUTTONS}])
+        self.assertEqual(meanwhile, ["moment", "lead"], "a new screen does not put the question up again")
+        self.assertEqual(returned, ["question", "lead"], "a page that comes back gets the question that still waits, then the screen")
+        self.assertEqual(over, {"type": "question", "id": "a", "done": True})
+        self.assertEqual(after, ["moment", "lead"], "and nothing of it once it is over")
+
+    def test_a_newer_question_replaces_the_one_before(self) -> None:
+        async def day():
+            page = Page()
+            self.s.pages.append(page)
+            await self.s.arrive(page, HELLO)
+            self.s.question({"id": "a", "text": "첫 질문", "buttons": self.BUTTONS})
+            self.s.question({"id": "b", "text": "다른 질문", "buttons": []})
+            await asyncio.sleep(0.05)
+            sent, page.got = list(page.got), []
+            await self.shows("q1", "lead")
+            self.s.question({"id": "b", "done": True})
+            await asyncio.sleep(0.05)
+            still = [key for key in self.s.board if key[0] == "question"]
+            return sent, page.got, still, self.s.asked_now
+        sent, after, still, asked = asyncio.run(day())
+        self.assertEqual([(m["id"], m.get("done")) for m in sent], [("a", None), ("b", None)], "the page hears both, the newer last")
+        self.assertEqual([m["type"] for m in after], ["moment", "cue", "question"])
+        self.assertEqual((still, asked), ([], None), "once it is over nothing of it is kept")
+
+    def test_the_end_of_an_unknown_question_is_told_and_changes_nothing(self) -> None:
+        async def day():
+            page = Page()
+            self.s.pages.append(page)
+            self.s.question({"id": "x", "done": True})
+            await asyncio.sleep(0.05)
+            return list(page.got), self.s.asked_now
+        self.assertEqual(asyncio.run(day()), ([{"type": "question", "id": "x", "done": True}], None))

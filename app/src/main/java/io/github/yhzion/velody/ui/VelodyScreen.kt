@@ -18,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -61,6 +62,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -74,6 +76,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.yhzion.velody.ui.orb.Orb
 import io.github.yhzion.velody.voice.Connection
 import io.github.yhzion.velody.voice.Mode
+import io.github.yhzion.velody.voice.Question
 import io.github.yhzion.velody.voice.MusicState
 import io.github.yhzion.velody.voice.UiState
 import io.github.yhzion.velody.voice.UpdateNotice
@@ -100,6 +103,7 @@ fun VelodyRoot(
     val update by controller.part { it.update }
     val online by controller.part { it.connection == Connection.ONLINE }
     val mode by controller.part { it.mode }
+    val question by controller.part { it.question }
     var showPermissionIntro by rememberSaveable { mutableStateOf(startWithPermissionIntro) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     val stage = remember { StageState() }
@@ -123,7 +127,11 @@ fun VelodyRoot(
 
         // Lies over the page until it can be seen, and returns when the page is lost.
         AnimatedVisibility(visible = !stage.ready, enter = fadeIn(tween(250)), exit = fadeOut(tween(900))) {
-            NativeVelody(controller)
+            Box(Modifier.fillMaxSize()) {
+                NativeVelody(controller)
+                // The page is not there: a question that waits is shown natively, above the orb's own switch.
+                QuestionCard(question, controller, Modifier.align(Alignment.BottomCenter).padding(bottom = 110.dp))
+            }
         }
 
         Hud(
@@ -331,6 +339,37 @@ private fun ModeSwitch(continuous: Boolean, onClick: () -> Unit, modifier: Modif
         }
         Spacer(Modifier.height(4.dp))
         Text(label, color = Color.White.copy(alpha = 0.82f), fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
+}
+
+/** A waiting question and its buttons. A touch answers that question; it is never speech. */
+@Composable
+private fun QuestionCard(question: Question?, controller: VoiceControllerApi, modifier: Modifier = Modifier) {
+    if (question == null) return
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(24.dp))
+            .background(Color(0xFF141624).copy(alpha = 0.94f))
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(question.text, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (button in question.buttons) {
+                Text(
+                    button.label,
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color.White.copy(alpha = 0.12f))
+                        .clickable(role = Role.Button) { controller.answer(question.id, button.answer) }
+                        .padding(horizontal = 20.dp, vertical = 11.dp),
+                )
+            }
+        }
     }
 }
 
