@@ -56,13 +56,15 @@ class MusicRuleTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIsNone(self.rule(text), text)
 
-    def test_a_song_named_without_a_music_word_is_played(self):
-        for text in ("밤편지 틀어 줘", "아이유 밤편지 틀어 줘", "다시 재생"):
+    def test_words_without_a_music_noun_are_left_to_the_model(self):
+        # a rule cannot tell a song from a boiler: "밤편지 틀어 줘" and "보일러 틀어 줘" both wait for the model
+        for text in ("밤편지 틀어 줘", "보일러 틀어 줘", "가습기 틀어 줘", "물 틀어 놨어", "뉴스 들려줘", "오늘 일정 들려줘",
+                     "이야기 하나 들려줘", "게임 플레이 방법 알려 줘", "재생 에너지가 뭐야", "플레이스토어 업데이트 확인해 줘"):
             with self.subTest(text=text):
-                intent = self.rule(text)
-                self.assertIsNotNone(intent, text)
-                self.assertEqual(intent.kind, "music")
-                self.assertEqual(intent.args.get("action"), "play")
+                self.assertIsNone(self.rule(text), text)
+        for text in ("틀어줘", "다시 재생해줘", "노래 틀어줘", "신나는 노래 틀어줘"):
+            with self.subTest(text=text):
+                self.assertEqual(self.rule(text).args.get("action"), "play", text)
 
 
 class FastSongTest(unittest.TestCase):
@@ -85,7 +87,7 @@ class FastSongTest(unittest.TestCase):
         self.assertEqual((song["artist"], song["title"]), ("폴킴", "모든 날 모든 순간"))
 
     def test_one_word_is_left_to_the_model(self):
-        for query in ("아이유 노래", "겨울", "밤편지"):
+        for query in ("겨울", "밤편지"):
             with self.subTest(query=query):
                 self.assertIsNone(self.pick(query), query)
 
@@ -97,9 +99,18 @@ class FastSongTest(unittest.TestCase):
     def test_every_word_must_be_in_the_title(self):
         self.assertIsNone(self.pick("밤편지 좋은날"))
 
+    def test_a_singer_and_the_word_song_is_left_to_the_model(self):
+        for query in ("아이유 노래", "볼빨간 사춘기 노래", "빌리 아일리시 노래", "찰리 푸스 곡"):
+            with self.subTest(query=query):
+                self.assertIsNone(self.pick(query), query)
+
+    def test_a_mood_written_with_spaces_is_left_to_the_model(self):
+        hits = [{"id": "rain000001", "title": "비 오는 날 들기 좋은 노래", "artist": "x", "duration_ms": 200000}]
+        self.assertIsNone(real_actions.Actions._explicit_song(None, "비 오는 날 듣기 좋은 노래 틀어 줘", hits, []))
+
     def test_a_song_he_just_refused_does_not_come_back(self):
-        refused = [{"id": "song0000001", "title": "아이유 밤편지", "artist": ""}]
-        self.assertIsNone(self.pick("아이유 밤편지", refused))
+        refused = [{"id": "other00001", "title": "아이유 밤편지", "artist": ""}]
+        self.assertIsNone(self.pick("아이유 밤편지", refused), "another upload of it is the same song")
 
 
 class SteeringTest(unittest.TestCase):
@@ -123,19 +134,28 @@ class LiveConversationTest(ActionsCase):
         return session
 
     def test_small_talk_while_live_stays_with_the_speech_model(self):
-        a = self.make(Intent("chat"), router=real_router)
+        a = self.make(Intent("chat"))
         session = self.live()
         run(a.on_user_text(session, "오늘 기분이 좋네"))
         self.assertFalse(session.held)
         self.assertEqual(session.reports, [])
 
     def test_words_that_did_not_come_through_the_microphone_are_answered(self):
-        a = self.make(Intent("chat"), router=real_router)
+        a = self.make(Intent("chat"))
         session = self.live()
         session.context["touched"] = ["재밌네요"]
         session.context["unheard"] = "재밌네요"
         run(a.on_user_text(session, "재밌네요"))
         self.assertTrue(session.reports, "a touched or injected line is answered, Haru never heard it")
+
+    def test_the_mark_of_typed_words_sticks_to_those_words_only(self):
+        a = self.make(Intent("none"))
+        session = self.live()
+        session.context["unheard"] = "버려진 줄"
+        run(a.on_user_text(session, "버려진 줄"))
+        a = self.make(Intent("chat"))
+        run(a.on_user_text(session, "오늘 기분이 좋네"))
+        self.assertEqual(session.reports, [], "spoken small talk while live stays with the speech model")
 
 
 if __name__ == "__main__":

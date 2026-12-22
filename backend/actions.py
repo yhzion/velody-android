@@ -226,6 +226,12 @@ class Desk:
                         spoken.set_result(told)
 
 
+def real_router_moods():
+    """The mood words of the music rule, with their spaced forms ("비 오는 날")."""
+    import router
+    return tuple((re.sub(r"\s+", "", pattern), label) for pattern, label in router._MUSIC_MOODS)
+
+
 class Actions:
     """Carries out intents for one gateway; one instance shared by all phones."""
 
@@ -392,6 +398,7 @@ class Actions:
 
     async def _handle(self, session, text: str) -> None:
         touched = text in session.context.get("touched", ())
+        unheard = session.context.pop("unheard", None) == text  # typed or injected, and only for these words
         if touched:
             session.context["touched"].remove(text)
         strange = touched and text not in session.context.get("buttons", ())
@@ -416,7 +423,7 @@ class Actions:
                 return await session.report("그건 직접 말씀해 주셔야 할 수 있어요.")
             for intent in intents:
                 intent.words, intent.turns = "" if touched else text, context["turns"]
-                intent.unheard = session.context.pop("unheard", None) is not None  # typed or injected, not spoken
+                intent.unheard = unheard
             if any(intent.instead for intent in intents):
                 self.drop_unfinished(session)
             if not self._live_omni(session) and any(intent.kind != "chat" or self.router.needs_checking(intent.ask) for intent in intents):
@@ -881,23 +888,23 @@ class Actions:
         """A song named plainly, with at least the title and one more word, is the top search hit; no model needed.
 
         A mood, a chart, a list, a time, or a lone word (an artist's name, "겨울") names no one song: the model picks."""
-        with contextlib.suppress(Exception):
-            import router
-            if any(pattern in query for pattern, _ in router._MUSIC_MOODS):
-                return None
+        compact = re.sub(r"\s+", "", query or "")
+        if any(pattern in compact for pattern, _ in real_router_moods()):
+            return None
         stop = {"노래", "음악", "곡", "틀어", "틀어줘", "틀어주세요", "들려줘", "들려", "재생", "재생해줘",
                 "해줘", "주세요", "좀", "please", "play", "song", "the", "a", "an", "가사", "lyrics",
                 # a chart, a list or a time names no song: whether one was covered is for the model to read
                 "최신", "최근", "요즘", "인기", "차트", "순위", "탑", "top", "리스트", "목록", "지금", "바로"}
         words = [w for w in re.split(r"\s+", query.strip()) if w and w.lower() not in stop]
         tokens = [w for w in words if len(w) >= 2 and not re.search(r"[0-9]|위|부터|까지", w)]
-        if len(tokens) < 2:
-            return None
-        refused = {_norm(str(d.get("id") or "")) for d in declined} | {_norm(str(d.get("title") or "")) for d in declined}
+        if len(tokens) < 2 or any(noun in query for noun in ("노래", "곡", "음악")):
+            return None  # a singer and "노래" names the singer's songs: the model offers them
+        refused_ids = {_norm(str(d.get("id") or "")) for d in declined}
+        refused_words = [[_norm(w) for w in re.findall(r"[0-9a-z가-힣]+", str(d.get("title") or ""))] for d in declined]
         for hit in hits[:3]:
             title = _norm(str(hit.get("title") or ""))
-            if title and all(_norm(t) in title for t in tokens) and _norm(str(hit.get("id") or "")) not in refused \
-                    and title not in refused:
+            if title and all(_norm(t) in title for t in tokens) and _norm(str(hit.get("id") or "")) not in refused_ids \
+                    and not any(words and all(w in title for w in words) for words in refused_words):  # another upload is the same song
                 # what the boss said is the song's name, not the upload's title or its uploader: the first words
                 # name the singer, the rest the song ("아이유 모든 날 모든 순간")
                 rest = " ".join(words[1:])

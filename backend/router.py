@@ -476,13 +476,6 @@ _MUSIC_REMOVE_RE = re.compile(
 _MUSIC_PLAY_RE = re.compile(r"틀어|재생(?:해|시작|$)|들려(?:줘|줄|$)|듣고싶|듣자|플레이(?:해|$)|(?:노래|음악|곡)(?:좀)?켜|"
                             r"(?<!비)켜(?:줘|봐|$)|시작해|들어(?:줘|보|볼|봐)")
 
-_NOUNLESS_PLAY_RE = re.compile(
-    r"(?:(?<!안)(?:틀어|재생(?:해)?|플레이(?:해)?)\s*(?:줘|주세요|줄래|주라|줘요|볼래)?|들려\s*(?:줘|주세요|줄래|줘요))(?:요)?\s*[.!?]*$"
-)
-_NOT_A_SONG_RE = re.compile(
-    r"(?:에어컨|난로|히터|선풍기|공기청정기|티비|티브이|tv|라디오|디스플레이|모니터|화면|밝기|전원|컴퓨터|노트북|키보드|"
-    r"마이크|카메라|와이파이|블루투스|전등|조명|웹캠|프로젝터|프린터|자동차|엔진|파일|영상|동영상|유튜브|뉴스|일정)"
-)
 
 
 def _clean_music_query(text: str) -> str:
@@ -518,9 +511,8 @@ def _rule_music(text: str, n: str) -> Intent | None:
         action = "stop"
     elif has_noun and any(keyword in n for keyword in ("검색", "찾아")):
         action = "search"
-    elif ((has_noun and _MUSIC_PLAY_RE.search(n)) or n in {"틀어줘", "틀어", "재생해줘"}
-          # "밤편지 틀어 줘" names no music noun; a machine, a light or a screen is not a song
-          or _NOUNLESS_PLAY_RE.search(n) and not _NOT_A_SONG_RE.search(n)):
+    elif (has_noun and _MUSIC_PLAY_RE.search(n)) or n in {"틀어줘", "틀어", "재생해줘"}:
+        # without a music word a rule cannot tell "밤편지 틀어 줘" from "보일러 틀어 줘": the model reads those
         action = "play"
     else:
         return None
