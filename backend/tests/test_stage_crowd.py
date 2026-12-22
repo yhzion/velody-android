@@ -1,9 +1,12 @@
 """A busy day: questions that come together, songs in between, lines that break, and a phone that lies in a pocket all night."""
 import asyncio
+import json
+import tempfile
 import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from unittest import mock
 
 from test_stage_sandbox import StageTest, cues, director
@@ -337,6 +340,19 @@ class SilentModelTest(StageTest):
             patch.start()
             self.addCleanup(patch.stop)
         self.assertEqual(asyncio.run(day()), ["one/small"] * 2)
+
+
+class RecordingTest(StageTest):
+    def test_a_recording_can_be_replayed_but_opens_no_door(self) -> None:
+        s = director.Session("fold")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(director, "RECORDINGS", Path(d)):
+            s.record("music", "a/b")
+            asyncio.run(s.send({"type": "data", "key": "music", "value": {"url": "http://h:1/songs/x/song.m3u8?token=s3cr-et_1", "title": "밤편지"}}))
+            s.rec.close()
+            text = next(Path(d).iterdir()).read_text()
+        self.assertNotIn("s3cr-et_1", text)
+        self.assertEqual(json.loads(text)["value"], {"url": "http://h:1/songs/x/song.m3u8?token=", "title": "밤편지"})
+        self.assertIn("s3cr-et_1", s.board[("data", "music")]["value"]["url"])  # the page still gets the whole address
 
 
 if __name__ == "__main__":
