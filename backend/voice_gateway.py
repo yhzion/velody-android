@@ -607,7 +607,7 @@ class PhoneSession:
             self.drain_frames()
         # A session opened by the rollover or after a failure keeps the mute an action asked for. A spoken report or
         # a farewell is the answer itself and is heard whatever an action asked for.
-        self.held = ((self.holding or self.music_playing or self.waiting_for_order_answer())
+        self.held = ((self.holding or self.music_playing or self.question_waits())
                     and not (report or farewell))
         self._opening = False
         await self.set_state("listening")

@@ -237,7 +237,8 @@ class GatewayCase:
             if holder is not None:
                 holder["deps"] = deps
             gw = Gateway(deps, "secret")
-            holder["gw"] = gw
+            if holder is not None:
+                holder["gw"] = gw
             server = await websockets.serve(gw.handler, "127.0.0.1", 0, process_request=gw.process_request)
             port = server.sockets[0].getsockname()[1]
             events = []
@@ -605,7 +606,6 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
     def run_gateway_with_holder(self, script, synthesize, holder, is_check=None, scripted=None, match_wake=None,
                                 match_stop=None, on_user_text=None, to_stage=None):
->>>>>>> dbc0db9 (feat(voice): questions with buttons keep Haru open; one call audio mode per conversation (#86, #90))
         async def main():
             texts = list(scripted or [])
 
@@ -615,7 +615,6 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
             deps = Deps(haru_factory=FakeHaru, reference_wav=lambda: b"", transcribe=transcribe,
                         match_wake=match_wake or (lambda t: False), match_stop=match_stop or (lambda t: False),
                         synthesize=synthesize, is_check=is_check, on_user_text=on_user_text, to_stage=to_stage)
->>>>>>> dbc0db9 (feat(voice): questions with buttons keep Haru open; one call audio mode per conversation (#86, #90))
             gw = Gateway(deps, "secret")
             holder["gw"] = gw
             server = await websockets.serve(gw.handler, "127.0.0.1", 0, process_request=gw.process_request)
