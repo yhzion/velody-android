@@ -65,6 +65,9 @@ words only ask and show; what approves, changes or orders something counts only 
 - `hello` and `set_mode` carry `"aecho": bool`: whether the phone cancels Velody's own voice with its playback reference
   (the call audio mode's echo canceller, fed by her voice track; #90). With it the gateway drops nothing by timing; without it it drops only
   words that end while Velody is still speaking. Nothing is ever dropped for sharing words with her last sentence
+- phone -> gateway `{"type":"aecho","aecho":bool}`: what the phone's conversation audio really has now, sent whenever its audio session starts or ends
+  (the echo canceller attached for it, or not). `hello` declares the reference a conversation would have (`aecho` for the FULL capture mode),
+  whichever mode the phone is in when it says hello, because the gateway may open the conversation itself (a wake call, a report)
 - gateway -> phone `{"type":"question","id":str,"text":str,"buttons":[{"label":str,"answer":str}]}` and `{"type":"question","id":str,"done":true}`;
   phone -> gateway `{"type":"answer","id":str,"answer":str}` (#86). One question waits at a time; it ends by an answer, by expiry (180 s), by a stop
   phrase, by idle, by a phone drop or by a newer question. An answer that names an ended question, or is not one of its buttons, is dropped.
