@@ -174,6 +174,7 @@ class DuplexAudio(private val context: Context) {
     private var savedSpeakerphone = false
     private var communicationDeviceSet = false
     private var communicationOn = false
+    private var holdCommunication = false
     @Volatile
     private var lastPlayedAt = 0L
 
@@ -362,7 +363,10 @@ class DuplexAudio(private val context: Context) {
 
     @Synchronized
     private fun leaveCommunication() {
-        if (debugAlwaysCommunication) return
+        // A headset keeps the call mode (and its SCO/route) for the whole conversation; switching it
+        // off would tear the headset down and capture from the phone while listening. On the phone's
+        // own speaker the mode is held only while Velody speaks, so a voice keyboard can record.
+        if (holdCommunication || debugAlwaysCommunication) return
         if (!communicationOn) return
         communicationOn = false
         restoreAudio()
@@ -393,7 +397,13 @@ class DuplexAudio(private val context: Context) {
         }
         try {
             sessionDuplex = duplex
-            // The call audio mode is entered when Velody starts speaking (see enterCommunication).
+            // On a headset the call mode and its route stay for the whole conversation, as before,
+            // so they are set before the audio objects are built. On the speaker it is entered when
+            // Velody starts speaking (see enterCommunication).
+            if (duplex) {
+                holdCommunication = hasHeadsetTarget() || debugAlwaysCommunication
+                if (holdCommunication) enterCommunication()
+            }
             val minRec = AudioRecord.getMinBufferSize(
                 AudioMath.SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
@@ -436,7 +446,7 @@ class DuplexAudio(private val context: Context) {
             sessionActive = true
             captureThread =
                 Thread({ audioThread("velody-capture") { captureLoop() } }, "velody-capture").apply { start() }
-            if (duplex && debugAlwaysCommunication) enterCommunication()
+
             if (!duplex) return
 
             val minTrack = AudioTrack.getMinBufferSize(
@@ -490,6 +500,21 @@ class DuplexAudio(private val context: Context) {
         }
         // No automatic gain: it lifts room noise to the level where the conversation model
         // starts answering the noise. Echo cancellation and noise suppression stay on.
+    }
+
+    private fun hasHeadsetTarget(): Boolean {
+        val devices = try {
+            audioManager.availableCommunicationDevices
+        } catch (_: Exception) {
+            emptyList()
+        }
+        return devices.any {
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -602,7 +627,10 @@ class DuplexAudio(private val context: Context) {
         }
         audioRecord = null
         audioTrack = null
-        if (sessionDuplex) leaveCommunication()
+        if (sessionDuplex) {
+            holdCommunication = false
+            leaveCommunication()
+        }
         sessionDuplex = false
 
         micLevel = 0f
