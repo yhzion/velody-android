@@ -1,5 +1,5 @@
 [Unit]
-Description=Velody tidying: pictures, films, 3D things and recordings nobody has used for long
+Description=Velody tidying: pictures, recordings, songs and song audio nobody has opened for a day
 
 [Service]
 Type=oneshot
