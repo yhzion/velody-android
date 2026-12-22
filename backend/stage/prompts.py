@@ -72,13 +72,11 @@ appear as still pictures that start when touched.
 A "solid" is the thing itself in three dimensions. He turns it with his finger and pulls it closer, so it wants room and to be
 the heart of the screen; no photo or video takes its place. Its poster stands there at once. Inside its figure <span data-at="x y z">word</span> points at a
 part of it (x right, y up, z towards him; the thing fills a ball of radius 1) and stays on that part while it turns.
-A photo of one single object, creature or building can become such a solid: <figure data-solid="photo key"></figure>.
 A picture painted for you in a second: <figure data-picture="subject, style, light, viewpoint, in English" data-shape="tall|wide|square"></figure>,
 for worlds, matter and moods that vectors cannot carry; no subjects made of writing, words belong in HTML above it. With data-cut it is
 one single thing without ground or shadow, to be layered and moved. Pictures that belong together carry the same
 data-world="technique, palette, light", word for word. <figure data-material="key on the screen" data-edit="what changes"></figure> is
-the same picture, changed, lying exactly over the old one. data-motion="what moves and how" brings one picture per screen alive after
-half a minute or more, so the still has to be enough. With data-as="vector" data-parts="fox, pine tree", asked for as a flat
+the same picture, changed, lying exactly over the old one. With data-as="vector" data-parts="fox, pine tree", asked for as a flat
 illustration with large clean areas, it becomes SVG in which every part is a group for this cue's <style>: class .fox, .pine-tree;
 twins carry --i of --n, every part --near 0..1, the rest is .far .middle .near .back. Units are those of the picture (tall 800x1280, wide
 1280x800, square 1024x1024), transform-origin is the middle of the part.

@@ -224,7 +224,6 @@ class Session:
 
     def leave(self, but: Answer | None = None):
         """The hands of everything that was asked before stop."""
-        painter.stop_filming()
         for a in self.answers:
             if a is not but:
                 a.stop.set()
@@ -689,12 +688,8 @@ def squeezed(f: Path, changed: int) -> bytes:
 
 
 async def being_made(f: Path):
-    """A picture, film, drawing or 3D thing that is still being made is worth waiting for."""
-    if f.name.startswith("3d-"):
-        import solids
-        job = solids.job(f)
-    else:
-        job = painter.job(f) or vectors.job(f)
+    """A picture, drawing or 3D thing that is still being made is worth waiting for."""
+    job = painter.job(f) or vectors.job(f)
     if job:
         try:
             await asyncio.wait_for(asyncio.wrap_future(job), 200)

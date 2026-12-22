@@ -49,7 +49,7 @@ const PANEL = (rich) => `<cue id="panel" layer="info" place="0.08 0.4 0.84 0.24"
 const ART = (n) => `<cue id="art" layer="art" place="0.1 0.66 0.8 0.3"><svg viewBox="0 0 300 200">${n
   ? '<circle cx="80" cy="90" r="46" fill="#E9B872"/><rect x="150" y="40" width="110" height="110" rx="24" fill="#D9694A"/><path d="M20 180 Q150 130 280 180" stroke="#F6E7C8" stroke-width="6" fill="none"/>'
   : '<circle cx="150" cy="100" r="70" fill="#E9B872"/><path d="M20 180 L280 180" stroke="#F6E7C8" stroke-width="6" fill="none"/>'}</svg></cue>`;
-const picture = (id, key, place, css = '', film = '') => `<cue id="${id}" layer="art" place="${place}"><style>figure{border-radius:24px;${css}}</style><figure data-material="${key}"${film && ` data-film="${film}"`}></figure></cue>`;
+const picture = (id, key, place, css = '') => `<cue id="${id}" layer="art" place="${place}"><style>figure{border-radius:24px;${css}}</style><figure data-material="${key}"></figure></cue>`;
 const wave = (n, k) => Array.from({ length: 32 }, (_, i) => Math.sin(i * 0.7 + n * 0.5) * k);
 
 const SCENARIOS = {
@@ -103,10 +103,10 @@ const SCENARIOS = {
     await s.wait(2);
   },
   figures: async (s) => {
-    await s.send(cue(SCENE), cue(picture('a', '8f96ab0c5167.jpg', '0.05 0.05 0.5 0.3')), cue(picture('f', 'pic-a5d5078ce49b.webp', '0.05 0.4 0.42 0.5', '', 'pic-a5d5078ce49b.webm')), cue(picture('s', '3d-test-helmet.glb', '0.5 0.4 0.45 0.4')));
+    await s.send(cue(SCENE), cue(picture('a', '8f96ab0c5167.jpg', '0.05 0.05 0.5 0.3')), cue(picture('f', 'pic-a5d5078ce49b.webp', '0.05 0.4 0.42 0.5')), cue(picture('s', '3d-test-helmet.glb', '0.5 0.4 0.45 0.4')));
     await s.wait(4.5);
     s.mark('move');
-    await s.send(MOMENT, cue(SCENE), cue(picture('b', '8f96ab0c5167.jpg', '0.35 0.62 0.6 0.36', 'filter:saturate(.6)')), cue(picture('g', 'pic-a5d5078ce49b.webp', 'full', 'border-radius:0;-webkit-mask:linear-gradient(#000 60%,#0000)', 'pic-a5d5078ce49b.webm').replace('layer="art"', 'layer="back"')), cue(picture('t', '3d-test-helmet.glb', '0.05 0.08 0.4 0.3')));
+    await s.send(MOMENT, cue(SCENE), cue(picture('b', '8f96ab0c5167.jpg', '0.35 0.62 0.6 0.36', 'filter:saturate(.6)')), cue(picture('g', 'pic-a5d5078ce49b.webp', 'full', 'border-radius:0;-webkit-mask:linear-gradient(#000 60%,#0000)', ).replace('layer="art"', 'layer="back"')), cue(picture('t', '3d-test-helmet.glb', '0.05 0.08 0.4 0.3')));
     await s.wait(3);
   },
   fold: async (s) => {
@@ -119,12 +119,12 @@ const SCENARIOS = {
     await s.resize(475, 751);
     await s.wait(2);
   },
-  // what a phone has to carry at once: a painted film, twenty moving drawings and lyrics lighting up letter by letter
+  // what a phone has to carry at once: a painted picture, twenty moving drawings and lyrics lighting up letter by letter
   heavy: async (s) => {
     const lyrics = Array.from({ length: 6 }, (_, i) => ({ t: i * 2.4 + 1, end: i * 2.4 + 3.2, text: '젖은 골목 끝에 켜진 작은 불빛' }));
     const beats = { fps: 30, tempo: 120, downbeatPhase: 0, beats: Array.from({ length: 40 }, (_, i) => i / 2), sections: [0], ...Object.fromEntries(['energy', 'bass', 'mid', 'high', 'onset'].map((k) => [k, Array.from({ length: 600 }, (_, i) => 0.5 + 0.4 * Math.sin(i / 5))])) };
     const drops = Array.from({ length: 20 }, (_, i) => `<g class="d" style="--d:${i * 0.17}s"><circle cx="${(i * 67) % 400}" cy="${(i * 131) % 600}" r="${6 + (i % 5) * 3}" fill="var(--c${(i % 5) + 1})"/></g>`).join('');
-    await s.send(MOMENT, { type: 'data', key: 'music', value: { id: 'h', title: 'h', beats, lyrics } }, cue(SCENE.replace('ink=', 'camera="0.5" ink=')), cue(picture('world', 'pic-a5d5078ce49b.webp', 'full', 'border-radius:0', 'pic-a5d5078ce49b.webm').replace('layer="art"', 'layer="back"')),
+    await s.send(MOMENT, { type: 'data', key: 'music', value: { id: 'h', title: 'h', beats, lyrics } }, cue(SCENE.replace('ink=', 'camera="0.5" ink=')), cue(picture('world', 'pic-a5d5078ce49b.webp', 'full', 'border-radius:0', ).replace('layer="art"', 'layer="back"')),
       cue(`<cue id="rain" layer="art" place="full"><style>.d{animation:f 2.6s ease-in-out var(--d) infinite alternate}@keyframes f{to{transform:translate(18px,60px) scale(1.4)}}svg{opacity:calc(.6 + var(--pulse) * .4)}</style><svg viewBox="0 0 400 640">${drops}</svg></cue>`),
       cue('<cue id="velody" op="velody" place="0.3 0.66 0.4 0.24" mood="dance"></cue>'),
       ...lyrics.map((_, i) => cue(`<cue id="l${i}" line="${i}" at="line:${i}-0.15s" split="chars" layer="text" place="0.06 ${i % 2 ? 0.1 : 0.3} 0.88 0.26"><style>.u{font:900 1em "Black Han Sans";opacity:.35;transition:opacity .2s,transform .3s}.u.on{opacity:1;transform:translateY(-.08em)}</style><p>젖은 골목 끝에 켜진 작은 불빛</p></cue>`)));

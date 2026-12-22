@@ -476,26 +476,6 @@ function prepare(el) {
   return Promise.race([glyphs, new Promise((r) => setTimeout(r, FONTS_WAIT))]);
 }
 
-/** The picture's own film: it lies exactly over its first frame and starts moving when it is ready. One film exists once
- *  and goes on playing wherever its picture goes. */
-function roll(figure, reel) {
-  let v = document.querySelector(`video[data-reel="${reel}"]`);
-  if (v) figure.moveBefore(v, null);
-  else {
-    v = Object.assign(document.createElement('video'), { muted: true, loop: true, playsInline: true, src: `media/materials/${reel}` });
-    v.dataset.reel = reel;
-    v.style.opacity = '0';
-    v.onplaying = () => {
-      v.onplaying = null;
-      v.style.opacity = '';
-      v.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 1200, easing: 'ease-in-out' });
-    };
-    v.onerror = () => v.remove();
-    figure.append(v);
-  }
-  if (leftAt == null) v.play().catch(() => {});
-}
-
 const drawings = new Map(); // key -> the finished drawing, from its first use on
 const load = async (key) => {
   const r = await fetch(`media/materials/${key}`);
@@ -607,7 +587,6 @@ class Cue {
     // A cue whose only content is one drawing or one material is artwork: it fills its box instead of being text-fitted.
     this.isArt = !this.words.some((w) => w.parentElement === this.body) && this.body.children.length === 1 && this.body.firstElementChild.matches('svg, [data-material]');
     this.root.classList.toggle('v-art', this.isArt);
-    for (const f of materials(this.body)) if (/^pic-[0-9a-f]+\.webm$/.test(f.dataset.film ?? '')) roll(f, f.dataset.film);
     this.speaks = this.words.length + drawnWords(this).length > 0; // a drawing with words in it says something, too
     this.listener.write();
     this.sing(now());
@@ -994,7 +973,7 @@ function travel(from, to, ms) {
   }
   const timing = { duration: ms, easing: 'linear' };
   to.f.animate(outer, timing);
-  if (!to.f.dataset.material.endsWith('.glb')) for (const c of to.f.querySelectorAll(':scope > img, :scope > video, :scope > svg')) c.animate(inner, timing);
+  if (!to.f.dataset.material.endsWith('.glb')) for (const c of to.f.querySelectorAll(':scope > img, :scope > svg')) c.animate(inner, timing);
   if (from.come < 0.98 && !to.f.dataset.material.endsWith('.glb')) to.img?.animate([{ opacity: from.come }, {}], { duration: 1100 * (1 - from.come), easing: 'ease-out' }); // still arriving
   if (from.o < 0.98) to.f.animate([{ opacity: from.o }, {}], { duration: ms * 0.6, easing: 'ease-out' });
   if (from.filter !== to.filter) to.f.animate([{ filter: from.filter }, { filter: to.filter }], { duration: ms, easing: EASE });
@@ -2422,20 +2401,17 @@ let asleep = null;
 function present(on) {
   if (on === (leftAt == null)) return;
   send({ type: 'signal', seen: on });
-  const films = document.querySelectorAll('video[data-reel]');
   if (!on) {
     leftAt = performance.now();
     cancelAnimationFrame(frame);
     asleep = { video: video?.state === 1, animations: document.getAnimations().filter((a) => a.playState === 'running') };
     for (const a of asleep.animations) a.pause();
-    for (const f of films) f.pause();
     tellVideo('pauseVideo');
     return;
   }
   away += performance.now() - leftAt;
   leftAt = null;
   for (const a of asleep.animations) if (a.playState === 'paused') a.play();
-  for (const f of films) f.play().catch(() => {});
   if (asleep.video) tellVideo('playVideo');
   last = performance.now();
   frame = requestAnimationFrame(loop);

@@ -220,7 +220,6 @@ function eyes() {
     if (a < 0.6) return null;
     const tag = el.localName;
     if (tag === 'iframe') return 'video';
-    if (tag === 'video') return el.readyState > 1 ? 'film' : null;
     if (tag === 'img') return el.complete && el.naturalWidth && !/\.png$/.test(el.src) ? 'picture' : null;
     const cs = getComputedStyle(el);
     if (GEOMETRY.has(tag)) {
@@ -303,8 +302,7 @@ function eyes() {
   /** Where the picture itself is: inside its box it may be letterboxed. */
   function paintedRect(f, img) {
     const box = rectOf(f);
-    const film = f.querySelector('video');
-    if (!img?.naturalWidth || film?.readyState > 1 || getComputedStyle(img).objectFit !== 'contain') return box;
+    if (!img?.naturalWidth || getComputedStyle(img).objectFit !== 'contain') return box;
     const [x, y, w, h] = rectOf(img);
     const k = Math.min(w / img.naturalWidth, h / img.naturalHeight);
     const [pw, ph] = [img.naturalWidth * k, img.naturalHeight * k];
@@ -929,8 +927,7 @@ function findingsOf(r, ask, song) {
   const finals = S.filter((_, i) => settled(i)).map((s) => s.used).sort((a, b) => a - b);
   const usedShare = finals.length ? finals[finals.length >> 1] : end.used;
   if (textSeen && usedShare < LIMITS.usedShare) say('sparse', 1, end.t, `only ${Math.round(usedShare * 100)}% of the screen is used`, { share: +usedShare.toFixed(2) });
-  // films are made by the server that drew the recording; another one does not know them
-  for (const e of r.errors) if (!args.replay || !/\.webm$/.test(e)) say('error', 2, 0, e);
+  for (const e of r.errors) say('error', 2, 0, e);
   out.sort((a, b) => b.sev - a.sev || a.t - b.t);
   const groups = new Map(); // one fault of one cue is one finding, however many lines of text it hits
   for (const f of out) {

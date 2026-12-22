@@ -316,12 +316,12 @@ able to say why.
 - You float in the middle, large: one velody cue, place="{place}". The world is made for you: it leaves the middle calm
   and gives you depth, its light reaches you, your colours answer it. What you wear or hold, if anything, belongs to today.
 - It is looked at for hours: slow, quiet, endless, no visible repetition, nothing that asks for attention.
-- It runs for hours on a phone's battery. Either one painted picture with data-motion carries the whole world and nothing
+- It runs for hours on a phone's battery. Either one painted picture carries the whole world and nothing
   else moves, or you draw it and at most four elements move. Moving a layer by transform or opacity in a slow CSS animation
   is nearly free; everything else (filters, blend modes and masks on or above something moving, animated paths and
   gradients, --t, --age and the music signals) repaints the screen and is too dear. --voice and --mic are at rest here.
 - A painted world: a full-bleed picture in one cue, layer="back" place="full", data-shape="{form}"; its middle third is where you
-  are, so its subject lives around that. The film only stirs what is already there; the camera stands still.
+  are, so its subject lives around that. The camera stands still.
 - The first idea for such a moment is the one on every wallpaper. Find the one that is yours: another scale, viewpoint,
   material or technique, something small and exactly observed, or something impossible and true.
 
@@ -337,8 +337,8 @@ def _fits_rest(cues: list[str]) -> bool:
 
 
 async def develop(world: World) -> None:
-    """Waits until every picture and film of this world lies ready."""
-    for key in re.findall(r'\bdata-(?:material|film)="([\w.-]+)"', "".join(world.cues)):
+    """Waits until every picture of this world lies ready."""
+    for key in re.findall(r'\bdata-material="([\w.-]+)"', "".join(world.cues)):
         try:
             if job := painter.job(MATERIALS / key):
                 await asyncio.wrap_future(job)

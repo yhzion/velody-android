@@ -309,8 +309,7 @@ class Performance:
 
     async def _show_media(self, beat, cue_id: str) -> None:
         """Collects one beat in a thread and sends its cue only while its line is still on the screen."""
-        timeout = 120.0 if beat.kind in ("film", "solid") else 60.0
-        collect = asyncio.create_task(asyncio.to_thread(song_media.collect, beat, timeout))
+        collect = asyncio.create_task(asyncio.to_thread(song_media.collect, beat, 60.0))
         try:
             if not await self._await_line(beat.line):
                 return
@@ -825,7 +824,6 @@ async def perform(session, track: dict, model: str) -> None:
 
 
 async def _stage(session, p: Performance) -> None:
-    painter.stop_filming()
     try:
         await p.go_on_stage(session)
     finally:

@@ -13,6 +13,11 @@ if [ -f "$dest/velody-voiceprint.service" ]; then
   systemctl --user disable --now velody-voiceprint.service || true
   rm -f "$dest/velody-voiceprint.service"
 fi
+# velody-solids.service turned photographs into 3D things; that is gone, and public 3D models need no service.
+if [ -f "$dest/velody-solids.service" ]; then
+  systemctl --user disable --now velody-solids.service || true
+  rm -f "$dest/velody-solids.service"
+fi
 systemctl --user daemon-reload
 systemctl --user enable velody-stt.service velody-bridge.service velody-gateway.service
 systemctl --user restart velody-stt.service velody-bridge.service velody-gateway.service

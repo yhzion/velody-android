@@ -6,7 +6,6 @@ import re
 
 import painter
 import vectors
-from common import MATERIALS
 
 CUE_OPEN = re.compile(r"<cue\b", re.I)
 CUE_CLOSE = re.compile(r"</cue>", re.I)
@@ -14,7 +13,6 @@ SCRIPT = re.compile(r"<script\b.*?(</script\s*>|$)", re.I | re.S)
 # As a browser reads it: a quote means something only behind "=". One that is not closed yet is no tag yet.
 TAG = re.compile(r"""<[a-z](?:[^>=]|=\s*+(?:"[^"]*"|'[^']*'|(?!["'])))*+>""", re.I)
 ATTR = re.compile(r"""([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?""")
-SOLID = re.compile(r'\sdata-solid="([\w.-]+)"')
 MAX_CUE = 24000
 
 
@@ -55,12 +53,7 @@ def clean(cue: str) -> str | None:
     cue = TAG.sub(lambda tag: ATTR.sub(lambda a: " " if a[1].lower().startswith("on") else a[0], tag[0]), SCRIPT.sub(" ", cue))
     if not TAG.match(cue):  # a script began inside its own tag
         return None
-    return vectors.order_drawings(painter.order_pictures(SOLID.sub(_order_solid, cue)))
-
-
-def _order_solid(m: re.Match) -> str:
-    import solids
-    return f' data-material="{solids.order(m[1]) if (MATERIALS / m[1]).is_file() else m[1]}"'
+    return vectors.order_drawings(painter.order_pictures(cue))
 
 
 def attr(cue: str, name: str) -> str | None:

@@ -32,13 +32,11 @@ for repo in ("unsloth/sam3.1", "depth-anything/Depth-Anything-V2-Small-hf"): get
 # The catalogue of public 3D models takes about three minutes to build, once.
 [ -s "$HOME/.local/share/velody/stage/finder/models.db" ] || /usr/bin/python3 "$stage/finder.py" prepare
 
-install -m 0644 "$here"/../systemd/velody-{stage,solids,vectors,songs,images,tidy}.service "$here/../systemd/velody-tidy.timer" "$units/"
+install -m 0644 "$here"/../systemd/velody-{stage,vectors,songs,images,tidy}.service "$here/../systemd/velody-tidy.timer" "$units/"
 systemctl --user daemon-reload
 
 cat <<'TEXT'
 Ready. To start, now and at every boot:
   systemctl --user enable --now velody-images velody-vectors velody-songs velody-stage velody-tidy.timer
-velody-solids (a photograph becomes a 3D thing) is left out: Apple licenses the FLiTo weights for non-commercial scientific
-research only. Without it public 3D models still appear and photographs stay flat. Enable it only if your use is covered.
 Then: python3 tools/stage/health.py
 TEXT
