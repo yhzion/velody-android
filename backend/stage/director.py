@@ -130,7 +130,8 @@ class Session:
             self.at = time.monotonic()
             if self.rec:
                 with contextlib.suppress(OSError):  # a full disk costs the recording, not the screen
-                    self.rec.write(json.dumps({"dt": round(time.monotonic() - self.t0, 3), **msg}, ensure_ascii=False) + "\n")
+                    line = json.dumps({"dt": round(time.monotonic() - self.t0, 3), **msg}, ensure_ascii=False)
+                    self.rec.write(re.sub(r"([?&]token=)[\w-]+", r"\1", line) + "\n")  # a file is kept and passed on, the key is not
                     self.rec.flush()
             if self.pages:
                 await self._pass_on(self.pages[-1], msg)
