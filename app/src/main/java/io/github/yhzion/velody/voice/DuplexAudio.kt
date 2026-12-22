@@ -15,6 +15,8 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -169,31 +171,103 @@ class DuplexAudio(private val context: Context) {
     @Volatile
     private var sessionDuplex = false
 
+    /** Another app (a voice keyboard such as Typeless) has the microphone; see [recordingWatch]. */
     @Volatile
     private var micHandedOver = false
+    private var watching = false
+
+    @Volatile
+    private var silenceThread: Thread? = null
+    private val ownSessions = ArrayDeque<Int>()
+    private val main = Handler(Looper.getMainLooper())
+    private val takeMicBack = Runnable { resumeAfterHandover() }
 
     /**
-     * Velody steps aside while another app records (a voice keyboard such as Typeless): Android may
-     * give that app the microphone and Velody silence, or, during a voice-communication session, give
-     * both the audio. Either way nothing is sent to the gateway until the other app is done, so dictation
-     * is never heard as a request. Wake-word listeners are ignored: they run all the time.
+     * Velody hands the microphone over when another app starts recording. A voice keyboard such as
+     * Typeless gives up when another app records or the audio mode is a call, so going quiet is not
+     * enough: Velody releases its capture and the voice-communication mode, and takes the microphone
+     * back [HANDOVER_GRACE_MS] after the other app is done. A keyboard that gave up on its first try
+     * works on the next tap within that time. Wake-word listeners record all the time and are ignored.
      */
     private val recordingWatch = object : AudioManager.AudioRecordingCallback() {
         override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>) {
-            val own = audioRecord?.audioSessionId ?: return
-            val other = configs.firstOrNull {
-                it.clientAudioSessionId != own && it.clientAudioSource != HOTWORD_SOURCE && !it.isClientSilenced
-            }
-            val silenced = configs.firstOrNull { it.clientAudioSessionId == own }?.isClientSilenced ?: false
-            val handedOver = other != null || silenced
-            if (handedOver == micHandedOver) return
-            micHandedOver = handedOver
-            Log.i(
-                TAG,
-                if (handedOver) "microphone handed to another app (source ${other?.clientAudioSource}, silenced=$silenced)"
-                else "microphone back",
-            )
+            onRecordings(configs)
         }
+    }
+
+    private fun otherRecorder(configs: List<AudioRecordingConfiguration>): AudioRecordingConfiguration? =
+        synchronized(ownSessions) {
+            configs.firstOrNull {
+                it.clientAudioSessionId !in ownSessions && it.clientAudioSource != HOTWORD_SOURCE && !it.isClientSilenced
+            }
+        }
+
+    @Synchronized
+    private fun onRecordings(configs: List<AudioRecordingConfiguration>) {
+        val other = otherRecorder(configs)
+        if (other != null) {
+            main.removeCallbacks(takeMicBack)
+            if (micHandedOver || captureMode == CaptureMode.OFF) return
+            micHandedOver = true
+            Log.i(TAG, "microphone handed to another app (source ${other.clientAudioSource}, mode $captureMode)")
+            stopSessionLocked()
+            if (captureMode == CaptureMode.FULL) startSilence()
+        } else if (micHandedOver) {
+            main.removeCallbacks(takeMicBack)
+            main.postDelayed(takeMicBack, HANDOVER_GRACE_MS)
+        }
+    }
+
+    @Synchronized
+    private fun resumeAfterHandover() {
+        if (!micHandedOver) return
+        if (otherRecorder(audioManager.activeRecordingConfigurations) != null) return // its stop calls back
+        micHandedOver = false
+        stopSilence()
+        Log.i(TAG, "microphone back (mode $captureMode)")
+        if (captureMode != CaptureMode.OFF) startSessionLocked(captureMode == CaptureMode.FULL)
+    }
+
+    private fun watch() {
+        if (watching) return
+        watching = true
+        audioManager.registerAudioRecordingCallback(recordingWatch, main)
+    }
+
+    private fun endHandover() {
+        micHandedOver = false
+        main.removeCallbacks(takeMicBack)
+        stopSilence()
+        if (!watching) return
+        watching = false
+        audioManager.unregisterAudioRecordingCallback(recordingWatch)
+    }
+
+    /**
+     * While another app has the microphone during a conversation, the gateway gets silence: its
+     * conversation clock advances one step per frame and would otherwise stop mid-sentence.
+     */
+    private fun startSilence() {
+        if (silenceThread != null) return
+        silenceThread = Thread({
+            val chunker = AudioMath.Chunker()
+            val block = ShortArray(AudioMath.SAMPLE_RATE / 10)
+            while (micHandedOver && captureMode == CaptureMode.FULL && Thread.currentThread() === silenceThread) {
+                val l = listener
+                chunker.push(block, 0, block.size) { chunk -> l?.onCapture(chunk) }
+                try {
+                    Thread.sleep(100)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }, "velody-silence").apply { start() }
+    }
+
+    private fun stopSilence() {
+        val t = silenceThread ?: return
+        silenceThread = null
+        t.interrupt()
     }
 
     /**
@@ -207,9 +281,18 @@ class DuplexAudio(private val context: Context) {
         if (mode == captureMode) return
         val previous = captureMode
         captureMode = mode
+        if (micHandedOver && mode != CaptureMode.OFF) {
+            // Another app has the microphone: the new mode starts when Velody takes it back.
+            if (mode == CaptureMode.FULL) startSilence() else stopSilence()
+            Log.d(TAG, "capture mode $previous -> $mode while the microphone is handed over")
+            return
+        }
         val duplex = mode == CaptureMode.FULL
         when {
-            mode == CaptureMode.OFF -> stopSessionLocked()
+            mode == CaptureMode.OFF -> {
+                endHandover()
+                stopSessionLocked()
+            }
             !sessionActive -> startSessionLocked(duplex)
             sessionDuplex != duplex -> {
                 stopSessionLocked()
@@ -231,6 +314,7 @@ class DuplexAudio(private val context: Context) {
     fun enqueuePlayback(pcm16le: ByteArray) {
         // Accept voice while a GATED -> FULL switch is still opening the duplex session.
         if (captureMode != CaptureMode.FULL) return
+        if (micHandedOver) return // nothing plays while another app records
         if (pcm16le.size < 2) return
         jitter.offer(AudioMath.bytesToShorts(pcm16le))
     }
@@ -242,6 +326,7 @@ class DuplexAudio(private val context: Context) {
     @Synchronized
     fun release() {
         captureMode = CaptureMode.OFF
+        endHandover()
         stopSessionLocked()
     }
 
@@ -272,10 +357,8 @@ class DuplexAudio(private val context: Context) {
                 AudioFormat.ENCODING_PCM_16BIT,
             )
             val recBufferBytes = maxOf(minRec, AudioMath.SAMPLE_RATE * 2 * 2 / 5)
-            // Not privacy sensitive: another app (a voice keyboard such as Typeless) can start recording
-            // while Velody listens. Android then gives that app the microphone and Velody silence until
-            // it is done, so dictation is never heard as a request. A privacy-sensitive voice-call
-            // capture would keep the microphone from every other app instead.
+            // Not privacy sensitive: that would keep the microphone from every other app. Velody hands
+            // it over to an app that starts recording instead (see recordingWatch).
             val record = AudioRecord.Builder()
                 .setAudioSource(if (duplex) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION)
                 .setAudioFormat(
@@ -296,8 +379,11 @@ class DuplexAudio(private val context: Context) {
                 return
             }
             audioRecord = record
-            micHandedOver = false
-            audioManager.registerAudioRecordingCallback(recordingWatch, null)
+            synchronized(ownSessions) {
+                ownSessions.addLast(record.audioSessionId)
+                while (ownSessions.size > 8) ownSessions.removeFirst()
+            }
+            watch()
             if (duplex) attachEffects(record.audioSessionId)
             gate.reset()
             micSmoother.reset()
@@ -439,7 +525,6 @@ class DuplexAudio(private val context: Context) {
     private fun stopSessionLocked() {
         if (!sessionActive && audioRecord == null && audioTrack == null) return
         sessionActive = false
-        audioManager.unregisterAudioRecordingCallback(recordingWatch)
         val rec = audioRecord
         val track = audioTrack
         try {
@@ -549,7 +634,6 @@ class DuplexAudio(private val context: Context) {
                 micLevel = level
                 micWaveform.push(level)
                 emitLevels()
-                if (micHandedOver) continue
 
                 val l = listener
                 when (mode) {
@@ -605,6 +689,9 @@ class DuplexAudio(private val context: Context) {
         private const val TAG = "DuplexAudio"
         /** MediaRecorder.AudioSource.HOTWORD, a system API: always-on wake-word listeners record with it. */
         private const val HOTWORD_SOURCE = 1999
+
+        /** How long Velody waits after another app stops recording before it takes the microphone back. */
+        private const val HANDOVER_GRACE_MS = 8_000L
 
         /**
          * Loopback test hooks (debug builds only, see `LoopbackActivity`); all null/false in normal use.

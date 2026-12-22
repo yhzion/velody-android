@@ -1,6 +1,10 @@
 package io.github.yhzion.velody
 
+import android.annotation.SuppressLint
 import android.content.Intent
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
@@ -20,8 +24,13 @@ import kotlin.concurrent.thread
  *   run-as io.github.yhzion.velody.debug sh -c 'cat > files/in.wav'  < in.wav
  *   am start -S -n io.github.yhzion.velody.debug/io.github.yhzion.velody.LoopbackActivity \
  *     --es host HOST --es token TOKEN --es mic_file in.wav --es play_out out.pcm \
- *     --es mode tap|continuous|idle --el lead_ms 6000 --el run_ms 30000
+ *     --es mode tap|continuous|idle --el lead_ms 6000 --el run_ms 30000 \
+ *     --el other_at_ms 4000 --el other_ms 5000
  *   run-as io.github.yhzion.velody.debug cat files/out.pcm > out.pcm
+ *
+ * Without mic_file the real microphone is used. other_at_ms/other_ms record with a second
+ * AudioRecord for other_ms, other_at_ms after the conversation starts, standing in for another app
+ * (a voice keyboard such as Typeless) taking the microphone; Velody logs the handover as DuplexAudio.
  */
 class LoopbackActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -42,6 +51,8 @@ class LoopbackActivity : ComponentActivity() {
         }
         val mode = extra?.getString("mode") ?: "tap"
         val runMs = extra?.getLong("run_ms", 30000L) ?: 30000L
+        val otherAtMs = extra?.getLong("other_at_ms", -1L) ?: -1L
+        val otherMs = extra?.getLong("other_ms", 5000L) ?: 5000L
         startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         thread(name = "loopback") {
             val deadline = SystemClock.elapsedRealtime() + 20_000
@@ -53,6 +64,7 @@ class LoopbackActivity : ComponentActivity() {
                 "tap" -> controller.onOrbTap()
                 "continuous" -> controller.onOrbLongPress()
             }
+            if (otherAtMs >= 0) thread(name = "loopback-other") { SystemClock.sleep(otherAtMs); recordAsAnotherApp(otherMs) }
             SystemClock.sleep(runMs)
             when (mode) {
                 "tap" -> controller.onOrbTap()
@@ -63,6 +75,21 @@ class LoopbackActivity : ComponentActivity() {
             DuplexAudio.debugPlaybackTap = null
             android.util.Log.i("Loopback", "done mode=$mode connection=${controller.ui.value.connection}")
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun recordAsAnotherApp(durationMs: Long) {
+        val rate = 16000
+        val size = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val record = AudioRecord(MediaRecorder.AudioSource.MIC, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size)
+        android.util.Log.i("Loopback", "other recorder start session=${record.audioSessionId}")
+        record.startRecording()
+        val buf = ShortArray(size / 2)
+        val end = SystemClock.elapsedRealtime() + durationMs
+        while (SystemClock.elapsedRealtime() < end) record.read(buf, 0, buf.size)
+        record.stop()
+        record.release()
+        android.util.Log.i("Loopback", "other recorder stop")
     }
 
     private fun readWav(file: File): ShortArray {
