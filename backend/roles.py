@@ -48,6 +48,10 @@ def load_roles(path: str | Path | None = None) -> dict[str, list[dict]]:
     return data
 
 
+class CutShort(ValueError):
+    """The answer ends in the middle."""
+
+
 def extract_json_object(text: str) -> dict | None:
     """Return the first JSON object embedded in text, or None."""
     if not text:
@@ -156,7 +160,7 @@ def _pieces(entry: dict, messages: list[dict], max_tokens: int, connect: Connect
     if effort:
         payload["reasoning_effort"] = effort
     deadline = time.monotonic() + timeout
-    written = False
+    written = finished = False
     with connect(model_choice.CHAT_URL, payload, model_choice.HEADERS, timeout) as lines:
         for line in lines:
             line = line.strip()
@@ -164,21 +168,28 @@ def _pieces(entry: dict, messages: list[dict], max_tokens: int, connect: Connect
                 continue
             line = line[5:].strip()
             if line == b"[DONE]":
-                return
+                break
             event = json.loads(line)
             if event.get("error"):
                 raise ValueError("malformed response")
+            why = next((choice.get("finish_reason") for choice in event.get("choices") or []), None)
+            if why == "length":
+                raise CutShort("the answer ran into the token limit")
+            finished = finished or bool(why)
             text = next((choice.get("delta", {}).get("content") for choice in event.get("choices") or []), None) or ""
             written = written or bool(text)
             if not written and time.monotonic() > deadline:
                 raise TimeoutError("still thinking")
             yield text
+        else:
+            if not finished:
+                raise CutShort("the connection ended before the answer")
 
 
 def stream_role(role: str, messages: list[dict], max_tokens: int = 600, connect: Connect | None = None) -> Iterator[str]:
     """The answer of ``role`` while it is being written. "" means that the model is still thinking, so the caller
     can give up between two pieces. The next model is asked only as long as nothing was written: half an answer
-    may already have been spoken."""
+    may already have been spoken. One that breaks off raises ``RoleError`` after what there was of it."""
     entries = load_roles().get(role) or []
     now = time.monotonic()
     attempts: list[str] = []

@@ -354,6 +354,14 @@ class StreamTest(unittest.TestCase):
         roles._resting.clear()
         self.assertEqual("".join(self.stream(self.lines(), self.lines({"content": "네"}))), "네END")
 
+    def test_an_answer_that_breaks_off_is_no_finished_answer(self):
+        whole = self.lines({"content": "반만"})
+        cut = b'data: {"choices": [{"delta": {"content": ""}, "finish_reason": "length"}]}\n'
+        for name, lines in (("closed early", whole[:3]), ("token limit", [*whole[:3], cut, *whole[3:]])):
+            self.assertNotIn("END", self.stream(lines), name)
+        stop = b'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}\n'
+        self.assertIn("END", self.stream([*whole[:3], stop]), "a server that says it is done may leave out the last line")
+
     def test_a_model_that_refuses_the_effort_is_asked_again_without_it(self):
         out = self.stream(http_error("u", 400, "bad"), self.lines({"content": "네"}))
         self.assertEqual("".join(out), "네END")

@@ -433,6 +433,35 @@ class AnswerTest(ActionsCase):
             run(self.say(a, session, "슬라임 너는 어떻게 생각해?"))
             self.assertEqual(session.reports, told)
 
+    def broken(self, text):
+        """A mind whose stream breaks off after ``text``."""
+        def stream_role(role, messages, max_tokens=600):
+            yield from text
+            raise role_pool.RoleError("cut short")
+        return stream_role
+
+    def test_half_a_sentence_is_not_spoken(self):
+        a = self.make()
+        a.roles.stream_role = self.broken('{"template": "recall"} {"say": "회의는 두 번이에요. 그리고 오늘은 회의가 네')
+        session = self.phone(a)
+        run(self.say(a, session, "회의가 몇 번이랬지?"))
+        self.assertEqual(session.reports[0], "회의는 두 번이에요.")
+        self.assertFalse(any("회의가 네" in said for said in session.reports))
+
+    def test_an_answer_that_was_whole_when_the_stream_broke_is_an_answer(self):
+        a = self.make()
+        a.roles.stream_role = self.broken('{"template": "recall"} {"say": "회의는 두 번이에요."}')
+        session = self.phone(a)
+        run(self.say(a, session, "회의가 몇 번이랬지?"))
+        self.assertEqual(session.reports, ["회의는 두 번이에요."])
+
+    def test_news_that_break_off_are_told_plainly(self):
+        a = self.make()
+        a.roles.stream_role = self.broken('{"say": "정리가 끝났고 이제')
+        session = self.phone(a)
+        run(answer.tell_about(a, session, "정리", {"result": "x"}, plain="정리가 끝났어요."))
+        self.assertEqual(session.reports, ["정리가 끝났어요."])
+
     def test_an_answer_without_words_is_not_silence(self):
         for text in ("", "음...", '{"template": "chat"}', '{"say": "틀이 없어요."}', '{"template": "time"} {"say": 3}'):
             a = self.make()

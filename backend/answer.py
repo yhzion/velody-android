@@ -23,6 +23,7 @@ from datetime import datetime
 from typing import Any
 
 import phrases
+from roles import RoleError
 from router import TURNS_READ, Intent
 
 log = logging.getLogger("velody.answer")
@@ -181,6 +182,11 @@ class ObjectReader:
         self._at = 0
         self._inside = False
         self._decoder = json.JSONDecoder(strict=False)
+
+    @property
+    def inside(self) -> bool:
+        """Whether an object has begun and not ended."""
+        return self._inside
 
     def feed(self, piece: str) -> Iterator[tuple[str, Any, bool]]:
         self._text += piece
@@ -469,6 +475,10 @@ class Answer:
                 for key, value, complete in reader.feed(piece):
                     if not (await self._settle(key, value) if self.settled else await self._take(key, value, complete)):
                         return
+        except RoleError as exc:
+            if reader.inside or not self.turn.steps:
+                raise  # it broke off in the middle of an answer
+            log.warning("the mind's answer ended early: %s", exc)
         finally:
             await stream.aclose()
 
@@ -669,13 +679,14 @@ async def tell_about(actions, session, about: str, facts: Any, note: str = "", p
     voice = Voice(actions, session, passing=False, keep=keep)
     turn = Turn(turns=merged(session.transcript), heard="")
     text = situation(turn, {}).rsplit("\n", 1)[0] + "\n\n" + EVENT.format(ask=about, facts=as_facts(facts), note=note)
-    said = ""
+    said = words = ""
     try:
         reader = ObjectReader()
         async for piece in written(actions.roles, [{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}]):
-            for key, value, _ in reader.feed(piece):
-                if key == "say":
-                    said = value
+            for key, value, complete in reader.feed(piece):
+                if key == "say" and complete and isinstance(value, str):
+                    words = value
+        said = words
     except Exception as exc:
         log.warning("news could not be worded: %s", exc)
     for sentence in phrases.sentences(said or plain):
