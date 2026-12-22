@@ -668,6 +668,65 @@ class QuestionTest(ActionsCase):
         self.assertEqual(session.reports, ["어느 쪽으로 할까요?", "차로 할게요."], "asked once by voice")
         self.assertIn("보스의 말: 차로 해 줘", a.roles.minds[-1])
 
+    def test_a_reply_is_answered_although_the_conversation_is_open_again(self):
+        """The real gateway releases Haru when the question ends, and small talk stays with a Haru that is not on hold;
+        but Haru was muted and heard nothing of it. Real mind, 2026-12-23: 3 of 3 such replies were called chat."""
+        for reply in ("차로 해 줘", "음 그냥 물"):
+            a, session = self.asked(reply)
+            asks = session.ask
+
+            async def ask(text, buttons, ttl_s=180.0):
+                session.held, session.haru = False, object()
+                return await asks(text, buttons, ttl_s)
+
+            session.ask = ask
+            run(self.say(a, session, "뭐 마실까?"))
+            self.assertEqual(session.reports, ["어느 쪽으로 할까요?", "차로 할게요."], reply)
+            self.assertIn('슬라임이 물은 "어느 쪽으로 할까요?"에 대한 보스의 대답', a.roles.minds[-1])
+
+    def test_a_button_the_mind_calls_none_is_still_answered(self):
+        a, session = self.asked("차로 해 줘")
+        asks = session.ask
+
+        async def ask(*args):
+            reply = await asks(*args)
+            a.roles.plan = {"template": "none"}
+            return reply
+
+        session.ask = ask
+        run(self.say(a, session, "뭐 마실까?"))
+        self.assertEqual(session.reports, ["어느 쪽으로 할까요?", a.roles.refusal])
+
+    def test_words_that_were_not_for_velody_leave_the_question_waiting(self):
+        a, session = self.asked(None)
+        replies = ["저쪽 테이블에 놔 주세요", "차로 해 줘"]
+
+        async def ask(text, buttons, ttl_s=180.0):
+            session.questions.append(text)
+            reply = replies.pop(0)
+            a.roles.plan = {"template": "none"} if replies else {"template": "chat", "say": "차로 할게요."}
+            return reply
+
+        session.ask = ask
+        run(self.say(a, session, "뭐 마실까?"))
+        self.assertEqual((len(session.questions), session.reports), (2, ["어느 쪽으로 할까요?", "차로 할게요."]), "asked once by voice")
+
+    def test_noise_does_not_keep_a_question_for_ever(self):
+        a, session = self.asked("저쪽 테이블에 놔 주세요")
+        asks = session.ask
+
+        async def ask(*args):
+            reply = await asks(*args)
+            a.roles.plan = {"template": "none"}
+            await asyncio.sleep(0.05)
+            return reply
+
+        session.ask = ask
+        with mock.patch.object(answer, "QUESTION_TTL_S", 0.3):
+            run(self.say(a, session, "뭐 마실까?", settle=0.8))
+        self.assertLess(len(session.questions), 8)
+        self.assertEqual([t for t in a._background if not t.done()], [], "it has ended")
+
     def test_an_expired_question_does_nothing(self):
         a, session = self.asked(None, template="music", facts=[fact("songs", query="겨울")], action={"do": "play"})
         run(self.say(a, session, "신나는 겨울 노래 틀어줘"))

@@ -132,6 +132,7 @@ class Question:
     waits: str = "action"  # which offer it is about
     order: bool = False  # somebody acts on it: a yes by voice has to be a plain one to this very question
     say: str = ""  # spoken once it is agreed
+    until: float = 0.0  # when it expires, however often other words come in between
     heard: str = ""  # how it was put by voice, when not in the words of ``text``
 
 
@@ -145,6 +146,7 @@ class Turn(Intent):
     strange: bool = False  # touched, and not offered by the gateway itself
     unheard: bool = False  # Haru did not hear them, so it cannot answer them
     instead: int = 0  # which of the requests still being worked on it corrects, from 1
+    reply_to: str = ""  # the question of Velody's that this answers
     others: list = field(default_factory=list)  # those requests, as the mind was shown them
     corrected: bool = False  # he said it again, better, or left; an order in it still counts
     requests: int = 1  # how many requests the mind counts in it
@@ -288,6 +290,8 @@ def situation(turn: Turn, on_hand: dict[str, str]) -> str:
     lines.append("최근 대화:\n" + history(turn.turns[-TURNS_READ:], 300))
     if turn.touched:
         lines.append("(아래 말은 보스가 화면의 버튼을 눌러 한 말이다.)")
+    if turn.reply_to:
+        lines.append(f"아래 말은 슬라임이 물은 \"{turn.reply_to}\"에 대한 보스의 대답이다. 그 대답에 이어서 답한다.")
     lines.append(f"보스의 말: {turn.heard}")
     return "\n".join(lines)
 

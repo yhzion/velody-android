@@ -214,17 +214,19 @@ class Actions:
         self._background.add(task)
         task.add_done_callback(self._background.discard)
         await asyncio.wait({task})
-        if not task.cancelled():
-            task.result()
+        if not task.cancelled() and not task.result() and "meant" in session.context:
+            session.context["meant"] = False
 
-    async def _handle(self, session, text: str, touched: bool, strange: bool) -> None:
+    async def _handle(self, session, text: str, touched: bool, strange: bool) -> bool:
+        """False when the words were not meant for Velody."""
         unheard = session.context.pop("unheard", None) == text  # typed or injected, and only for these words
         session.early_held = False  # from here on this request decides when the conversation resumes
         working = session.context.setdefault("working", [])
         # What is still being looked for and is asked again, impatiently or after a drop, is answered once.
         if any(_norm(turn.heard) == _norm(text) and not turn.answered for turn in working):
             return
-        turn = Turn(ask=text.strip(), words="" if touched else text, turns=merged(session.transcript[:-1]), heard=text.strip(),
+        reply_to = session.context.pop("reply_to", "")
+        turn = Turn(ask=text.strip(), reply_to=reply_to, words="" if touched else text, turns=merged(session.transcript[:-1]), heard=text.strip(),
                     touched=touched, strange=strange, unheard=unheard, task=asyncio.current_task())
         if any(_norm(ask) == _norm(text) for ask in self.prepared.get(session.device, ())):
             turn.template, turn.facts = "research", [{"tool": "look_up", "args": {"question": text}}]
@@ -242,12 +244,15 @@ class Actions:
             working.remove(turn)
             log.info("%r -> %s %s in %.1fs", text[:80], [step.template for step in turn.steps], [fact.get("tool") for step in turn.steps for fact in step.facts],
                      time.monotonic() - started)
+        return turn.template != "none" or touched
 
     async def begin(self, session, turn: Turn) -> tuple[bool, str]:
         """The mind has chosen the template. Returns whether the turn ends here, and why it is refused, if it is."""
         if turn.template == "none":
+            if turn.reply_to and turn.touched:
+                return False, f"보스가 \"{turn.heard}\" 버튼을 눌러 대답했는데 답하지 않았다. 그 대답에 답한다"
             return True, ""
-        if session.music_playing and not session.addressed() and turn.template in ("chat", "recall"):
+        if session.music_playing and not session.addressed() and not turn.reply_to and turn.template in ("chat", "recall"):
             return True, ""  # the microphone hears lyrics too
         working = session.context.get("working", [])
         if any(other.task is not turn.task and not step.answered and step.template == turn.template and _norm(step.ask) == _norm(turn.ask)
@@ -675,7 +680,9 @@ class Actions:
 
     async def _put(self, session, question: Question, offer: dict | None = None) -> None:
         phone = self.phone(session)
-        reply = await answer.ask(self, phone, question.text, question.buttons, answer.QUESTION_TTL_S)
+        question.until = question.until or time.monotonic() + answer.QUESTION_TTL_S
+        left = question.until - time.monotonic()
+        reply = await answer.ask(self, phone, question.text, question.buttons, left) if left > 0 else None
         offers = phone.context.setdefault("offers", {})
         phone = self.phone(phone)
         if reply is None:  # expired, stopped or replaced by a newer question: never acted on
@@ -685,7 +692,9 @@ class Actions:
         answers = [button["answer"] for button in question.buttons]
         nth = answers.index(reply) if reply in answers else phrases.nth_choice(reply) if self.asked(phone, question.heard or question.text) else None
         if nth is None or nth >= len(answers):
-            return await self.go_on(phone, reply)
+            if not await self.go_on(phone, reply, question):  # somebody else's words, or noise: the question still waits
+                await self._put(phone, question, offer)
+            return
         if run := question.pressed[nth]:
             if offer is None:
                 return await run(phone)
@@ -704,13 +713,15 @@ class Actions:
             return
         phone.context.setdefault("touched", []).append(answers[nth])
         phone.context.setdefault("buttons", []).append(answers[nth])
-        await self.go_on(phone, answers[nth])
+        await self.go_on(phone, answers[nth], question)
 
-    @staticmethod
-    async def go_on(session, text: str) -> None:
-        """The boss's reply to a question, handled like anything he says."""
+    async def go_on(self, session, text: str, question: Question) -> bool:
+        """The boss's reply to a question. The conversation was muted while it waited and has not heard the reply, so it is
+        answered here whatever the mind calls it. False when the words were not meant for Velody."""
+        session.context.update(unheard=text, reply_to=question.heard or question.text, meant=True)
         session.busy_actions += 1  # ``act`` takes it back and resumes the conversation
         await session.act(text)
+        return session.context.pop("meant")
 
     async def carry_out(self, session, offer: dict, run: Callable[[Any], Awaitable[Any]]) -> bool:
         """What he agreed to, once. A song that could not be fetched may be approved again."""
