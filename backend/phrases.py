@@ -67,10 +67,14 @@ def without_call(text: str) -> str:
     """The words said with a call that does not lead ("좋아 슬라임, 날씨 알려줘" -> "좋아, 날씨 알려줘").
 
     The name is cut only where it stands as its own word before a pause or the end, so "슬라임에 버튼 추가해 줘"
-    keeps its subject. "" when only the call was said."""
-    out = re.sub(r"(?<![\uac00-\ud7a3a-z0-9])(?:(?:헤이|에이|hey|해이|헤에)[\s,]*)?(?:슬라임|스라임|스라인|슬라잉|slime)(?:야|아)?[,!.?]*(?=\s|$)",
-                 " ", text or "", flags=re.IGNORECASE)
-    return " ".join(out.split()).replace(" ,", ",")
+    keeps its subject. "" when there was no call, or only the call was said."""
+    call = re.compile(r"(?<![\uac00-\ud7a3a-z0-9])(?:(?:헤이|에이|hey|해이|헤에)[\s,]*)?"
+                      r"(?:슬라임|스라임|스라인|슬라인|슬라잉|slime)(?:야|아)?([,.!?]+)?(?=\s|$)", re.IGNORECASE)
+    text = text or ""
+    if call.search(text) is None:
+        return text.strip()  # the name is part of the sentence ("슬라임에 버튼 추가해 줘"): the words stay whole
+    out = call.sub(lambda m: m.group(1) or " ", text)
+    return " ".join(out.split()).replace(" ,", ",").lstrip(" ,;!?").replace(", ?", "?").rstrip(" ,;")
 
 
 def asks(text: str) -> bool:

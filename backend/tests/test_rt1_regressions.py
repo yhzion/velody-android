@@ -40,13 +40,16 @@ class NameTest(unittest.TestCase):
         self.assertTrue(phrases.match_stop("슬라임야 이제 그만 하자"))
         self.assertEqual(real_router._strip_wake("슬라임아 날씨 알려줘"), "날씨 알려줘")
         self.assertEqual(phrases.without_call("날씨 알려줘 슬라임"), "날씨 알려줘")
-        self.assertEqual(phrases.without_call("좋아 슬라임, 날씨 알려줘"), "좋아 날씨 알려줘")
+        self.assertEqual(phrases.without_call("좋아 슬라임, 날씨 알려줘"), "좋아, 날씨 알려줘")
         self.assertEqual(phrases.without_call("슬라임"), "")
         self.assertEqual(phrases.without_call("설정에서 슬라임에 버튼 추가해 줘"), "설정에서 슬라임에 버튼 추가해 줘", "a subject is kept")
         self.assertEqual(phrases.without_call("날씨 알려줘 slime"), "날씨 알려줘")
         self.assertEqual(phrases.without_call("날씨 알려줘 스라임"), "날씨 알려줘")
-        self.assertEqual(phrases.without_call("좋아 스라임, 날씨 알려줘"), "좋아 날씨 알려줘")
+        self.assertEqual(phrases.without_call("좋아 스라임, 날씨 알려줘"), "좋아, 날씨 알려줘")
         self.assertEqual(phrases.without_call("Hey, Slime! 날씨 알려줘"), "날씨 알려줘")
+        self.assertEqual(phrases.without_call("오늘 날씨 어때, 슬라임?"), "오늘 날씨 어때?")
+        self.assertEqual(phrases.without_call("저기 슬라인, 노래 틀어 줘"), "저기, 노래 틀어 줘")
+        self.assertEqual(phrases.without_call("오늘 날씨 어때?"), "오늘 날씨 어때?", "no call: the words stay")
         self.assertEqual(phrases.without_call("초록 슬라임이 나타났다"), "초록 슬라임이 나타났다", "the name inside a sentence is no call")
         self.assertEqual(real_router._strip_wake("슬라임이 뭐야?"), "슬라임이 뭐야?", "a question about her keeps its subject")
         self.assertEqual(real_router._strip_wake("슬라임은 버튼을 추가해 줘"), "슬라임은 버튼을 추가해 줘")
@@ -98,7 +101,7 @@ class SongChoiceTest(ActionsCase):
         model.named = True
         class Music:
             def search(self, query, limit=5):
-                return [{"id": "iu1aaaaaa", "title": "IU 밤편지 [가사/Lyrics]", "artist": "fan", "duration_ms": 200000}] if "밤편지" in query else []
+                return [{"id": "iu1aaaaaa", "title": "아이유 밤편지 [가사/Lyrics]", "artist": "fan", "duration_ms": 200000}] if "밤편지" in query else []
 
         a = self.make(roles=model, music=Music())
         session = FakeSession()
