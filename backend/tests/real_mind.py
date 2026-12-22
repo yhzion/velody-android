@@ -42,7 +42,7 @@ class Real(FakeRoles):
 async def one(text, music_playing=False, working=()):
     done = []
     agent = SimpleNamespace(ask=lambda prompt, limit: done.append("agent: " + prompt.rsplit("보스의 부탁(음성): ", 1)[1].split("\n")[0]) or {"ok": False})
-    a = actions.Actions(SimpleNamespace(memory=FakeMemory()), roles=Real(songs=SNOW, named=True), weather=FakeWeather(), stage=FakeStage({"web": "자료"}), music=FakeMusic(),
+    a = actions.Actions(SimpleNamespace(memory=FakeMemory()), roles=Real(songs=SNOW, named="스노우맨" in text), weather=FakeWeather(), stage=FakeStage({"web": "자료"}), music=FakeMusic(),
                         agent=agent, devloop=FakeDevLoop())
     a.watch_dev = lambda device: None
     session = FakeSession(HOME)
