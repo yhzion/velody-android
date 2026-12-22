@@ -2,6 +2,12 @@
 
 이 파일의 형식은 [Keep a Changelog](https://keepachangelog.com/)를 따르고, 버전은 [Semantic Versioning](https://semver.org/)을 따릅니다.
 
+## [Unreleased]
+
+### Fixed
+
+- 폰의 그래픽 연결이 여러 번 끊겨 벨로디 몸이 사라져도, 약 2분 뒤 스스로 돌아옵니다.
+
 ## [1.1.1] - 2026-12-22
 
 ### Fixed

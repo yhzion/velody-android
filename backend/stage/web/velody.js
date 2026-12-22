@@ -560,6 +560,15 @@ class Painter {
       for (const v of this.crowd) v.formChanged = v.form != null;
     });
     new ResizeObserver(([e]) => this.resize(e.contentRect.width, e.contentRect.height)).observe(this.canvas);
+    this.blind = 0;
+    setInterval(() => this.revive(), 10000);
+  }
+
+  /** After a crash of the graphics the browser refuses them to this page for a while and never offers them again. Once it
+   *  would give them, a new page has everything back: her body, the 3D things, and none of the old memory. */
+  revive() {
+    this.blind = document.hidden || (this.gl && !this.gl.isContextLost()) ? 0 : this.blind + 1;
+    if (this.blind > 1 && document.createElement('canvas').getContext('webgl2')) location.reload(); // a short loss mends itself
   }
 
   /** The browser paints a canvas that has lost its picture white, over everything beneath it. */
