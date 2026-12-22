@@ -66,7 +66,7 @@ def _intent(kind: str, text: str, args: dict | None = None, query: str | None = 
 
 
 _WAKE_PREFIX_RE = re.compile(
-    r"^\s*(?:(?:야|헤이|에이|hey|해이|헤에)\s*)?(?:슬라임|스라임|스라인|슬라인|슬라잉|slime)(?:야|아|은|이|이란|라는|가|를|로|와|과|랑|처럼|에게|께서|는|도|만)?(?=\s|[,!.?]|$)\s*[,!.?]*\s*",
+    r"^\s*(?:(?:야|헤이|에이|hey|해이|헤에)\s*)?(?:슬라임|스라임|스라인|슬라인|슬라잉|slime)(?:야|아)?(?=\s|[,!.?]|$)\s*[,!.?]*\s*",
     re.IGNORECASE,
 )
 

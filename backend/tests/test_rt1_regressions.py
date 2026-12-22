@@ -40,8 +40,16 @@ class NameTest(unittest.TestCase):
         self.assertTrue(phrases.match_stop("슬라임야 이제 그만 하자"))
         self.assertEqual(real_router._strip_wake("슬라임아 날씨 알려줘"), "날씨 알려줘")
         self.assertEqual(phrases.without_call("날씨 알려줘 슬라임"), "날씨 알려줘")
-        self.assertEqual(phrases.without_call("좋아 슬라임, 날씨 알려줘"), "좋아, 날씨 알려줘")
+        self.assertEqual(phrases.without_call("좋아 슬라임, 날씨 알려줘"), "좋아 날씨 알려줘")
         self.assertEqual(phrases.without_call("슬라임"), "")
+        self.assertEqual(phrases.without_call("설정에서 슬라임에 버튼 추가해 줘"), "설정에서 슬라임에 버튼 추가해 줘", "a subject is kept")
+        self.assertEqual(phrases.without_call("날씨 알려줘 slime"), "날씨 알려줘")
+        self.assertEqual(phrases.without_call("날씨 알려줘 스라임"), "날씨 알려줘")
+        self.assertEqual(phrases.without_call("좋아 스라임, 날씨 알려줘"), "좋아 날씨 알려줘")
+        self.assertEqual(phrases.without_call("Hey, Slime! 날씨 알려줘"), "날씨 알려줘")
+        self.assertEqual(phrases.without_call("초록 슬라임이 나타났다"), "초록 슬라임이 나타났다", "the name inside a sentence is no call")
+        self.assertEqual(real_router._strip_wake("슬라임이 뭐야?"), "슬라임이 뭐야?", "a question about her keeps its subject")
+        self.assertEqual(real_router._strip_wake("슬라임은 버튼을 추가해 줘"), "슬라임은 버튼을 추가해 줘")
 
     def test_adding_a_song_is_not_a_request_to_change_the_app(self):
         self.assertIsNone(real_router._rule_dev("슬라임아, 하나 추가해 줘", phrases.normalize("슬라임아, 하나 추가해 줘")))
@@ -96,6 +104,17 @@ class SongChoiceTest(ActionsCase):
         session = FakeSession()
         unknown, named, tracks = run(a.curate(session, "아이유 밤편지", "아이유 밤편지 노래 틀어 줘"))
         self.assertEqual((unknown, named, [t["title"] for t in tracks]), ("", True, ["밤편지"]))
+        self.assertEqual(model.roles, ["quick"], "one model call chooses the song: no path skips it")
+
+
+class EarlyHoldTest(unittest.TestCase):
+    def test_nothing_holds_a_continuous_conversation_while_the_boss_is_still_speaking(self):
+        for text in ("오늘 날씨 어때?", "작업 현황 보고해 줘"):
+            session = PhoneSession.__new__(PhoneSession)
+            session.mode, session.early_held, session.held = "continuous", False, False
+            session.deps = SimpleNamespace(is_check=lambda said: True)
+            run(session.hold_if_checked(text))
+            self.assertFalse(session.early_held, text)
 
 
 class SteeringTest(unittest.TestCase):
