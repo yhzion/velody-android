@@ -116,7 +116,7 @@ _ORDER_NO = (
     "하지마", "하지말", "그만", "됐어", "됐습니다", "아니", "아뇨", "안돼", "안되", "취소",
     "관둬", "하지않", "싫어", "필요없", "그럴필요", "그렇게하지마",
 )
-_ORDER_NO_MALGO = re.compile(r"(?<!묻지)말고")  # "묻지 말고 알아서 해" still approves
+_ORDER_NO_HAJI = re.compile(r"(?<![가-힣])하지\s*(?:마|말|않)")  # "확인하지 말고" is not a refusal
 
 
 def agrees_to_order(words: str) -> bool:
@@ -124,7 +124,8 @@ def agrees_to_order(words: str) -> bool:
     if not words or phrases.asks(words):
         return False
     normalized = phrases.normalize(words)
-    if any(cue in normalized for cue in _ORDER_NO) or _ORDER_NO_MALGO.search(normalized):
+    refusal = any(cue in normalized for cue in _ORDER_NO if not cue.startswith("하지")) or _ORDER_NO_HAJI.search(words)
+    if refusal:
         return False
     if any(cue in normalized for cue in _ORDER_YES):
         return True
@@ -659,6 +660,8 @@ class Actions:
         return question
 
     async def do_rex_command(self, session, intent):
+        if phrases.asks(intent.words) and not phrases.requests(intent.words):
+            return await self.do_chat(session, intent)
         if question := self.unclear(session, intent, self.do_rex_command):
             return question
         moment = self.show(session, intent.ask, data={"state": "전하는 중"})
@@ -1066,6 +1069,8 @@ class Actions:
     async def do_dev(self, session, intent):
         if self.devloop is None:
             return "지금은 고치는 일을 맡을 수가 없어요."
+        if phrases.asks(intent.words) and not phrases.requests(intent.words):
+            return await self.do_chat(session, intent)
         if question := self.unclear(session, intent, self.do_dev):
             return question
         self.show(session, intent.ask, data={"request": intent.ask, "state": "만들기 시작함"})

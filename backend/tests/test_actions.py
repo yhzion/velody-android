@@ -13,6 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import actions
+import phrases
 import router as real_router
 import weather as weather_mod
 from actions import Actions
@@ -1089,20 +1090,39 @@ class OrderOfferTest(ActionsCase):
 
     def test_a_model_approval_needs_a_plain_yes_from_the_boss(self):
         for words in ("전해줘.", "맞아 전달해줘.", "네, 그렇게 하면 돼요. 그렇게 하면 돼요.",
-                      "어 그렇게 해줘 그거는 따로 묻지 말고 니가 알아서 해줘", "그대로 쓸게."):
+                      "어 그렇게 해줘 그거는 따로 묻지 말고 니가 알아서 해줘", "그대로 쓸게.",
+                      "물어보지 말고 알아서 해줘", "확인하지 말고 알아서 해줘"):
             with self.subTest(words=words):
                 a, session, done = self.pending(Intent("approve", source="llm", ask=words))
                 run(a.on_user_text(session, words))
                 self.assertEqual(done, [session])
                 self.assertNotIn("order", session.context["offers"])
         for words in ("그게 무슨 뜻이야?", "그게 무슨 뜻이야", "그렇게 하지 마",
-                      "그렇게 하지 말고 그대로 둬", "고마워 재밌네", "됐어", "하지 마"):
+                      "그렇게 하지 말고 그대로 둬", "그거 말고", "고마워 재밌네", "됐어", "하지 마"):
             with self.subTest(words=words):
                 a, session, done = self.pending(Intent("approve", source="llm", ask=words))
                 run(a.on_user_text(session, words))
                 self.assertEqual(done, [])
                 self.assertEqual(session.reports, [self.QUESTION])
                 self.assertIn("order", session.context["offers"])
+
+    def test_a_complaint_about_repeated_questions_is_answered_not_offered_as_an_order(self):
+        words = "왜 계속 똑같은 말을 묻는 거지"
+        ask = "왜 계속 똑같은 말을 묻는지 알려줘."
+        self.assertTrue(phrases.asks(words) and not phrases.requests(words))
+        for kind in ("dev", "rex_command"):
+            with self.subTest(kind=kind):
+                session = FakeSession()
+                session.held = True
+                devloop = FakeDevLoop()
+                devloop.start = mock.Mock(wraps=devloop.start)
+                a = self.make(Intent(kind, ask=ask, source="llm"), devloop=devloop)
+                run(a.on_user_text(session, words))
+                self.assertEqual(session.reports, ["요약된 답이에요."])
+                self.assertFalse(any("이렇게 하면 될까요?" in report for report in session.reports))
+                self.assertNotIn("order", session.context.get("offers", {}))
+                devloop.start.assert_not_called()
+                self.assertEqual(devloop.task.request, "노래 카드 없애 줘")
 
     def test_a_rejection_pops_the_order_without_running_it(self):
         for source in ("rules", "llm"):
