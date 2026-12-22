@@ -1,45 +1,45 @@
 package io.github.yhzion.velody.ui
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.core.content.ContextCompat
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
-import android.os.SystemClock
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -52,28 +52,37 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.yhzion.velody.ui.orb.Orb
+import io.github.yhzion.velody.voice.Connection
+import io.github.yhzion.velody.voice.MusicState
 import io.github.yhzion.velody.voice.UiState
+import io.github.yhzion.velody.voice.UpdateNotice
+import io.github.yhzion.velody.voice.VoiceController
 import io.github.yhzion.velody.voice.VoiceControllerApi
 import java.time.LocalTime
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
+private val NIGHT = Color(0xFF05060A)
+private val NO_WAVE = FloatArray(0)
 
 @Composable
 fun VelodyRoot(
@@ -82,195 +91,46 @@ fun VelodyRoot(
     onPermissionIntroDismissed: () -> Unit,
     onRequestPermissions: () -> Unit,
 ) {
-    val ui by controller.ui.collectAsState()
+    // The levels in UiState move thirty times a second: only what shows them may collect all of it.
+    val settings by controller.part { it.settings }
+    val needsPermission by controller.part { it.needsPermission }
+    val update by controller.part { it.update }
+    val online by controller.part { it.connection == Connection.ONLINE }
     var showPermissionIntro by rememberSaveable { mutableStateOf(startWithPermissionIntro) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    val stage = remember { StageState() }
 
     val view = LocalView.current
-    DisposableEffect(ui.settings.keepScreenOn) {
-        view.keepScreenOn = ui.settings.keepScreenOn
+    DisposableEffect(settings.keepScreenOn) {
+        view.keepScreenOn = settings.keepScreenOn
         onDispose { view.keepScreenOn = false }
     }
 
-    val scene = ui.scene
-    val textColor = argbColor(scene.text)
+    val activity = LocalActivity.current
+    BackHandler(enabled = stage.ready && !showPermissionIntro) {
+        stage.back(unused = { activity?.moveTaskToBack(true) })
+    }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        SceneLayer(scene, Modifier.fillMaxSize())
-
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val density = LocalDensity.current
-            val widthPx = constraints.maxWidth.toFloat()
-            val heightPx = constraints.maxHeight.toFloat()
-            val currentTrack = ui.music.current
-            val hasLyrics = currentTrack?.lyrics?.isNotEmpty() == true
-            val cardsFraction by animateFloatAsState(
-                targetValue = if (ui.cards.isNotEmpty() || ui.music.offer.isNotEmpty() || hasLyrics) 1f else 0f,
-                animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
-                label = "orb-cards",
-            )
-            val layout = orbLayout(widthPx, heightPx, cardsFraction)
-            val maxOfferListHeight = minOf(360.dp, with(density) { (constraints.maxHeight * 0.4f).toDp() })
-            val orbSize = with(density) { (layout.radius * 2f).toDp() }
-            val orbX = with(density) { (layout.centerX - layout.radius).toDp() }
-            val orbY = with(density) { (layout.centerY - layout.radius).toDp() }
-            val orbBottom = with(density) { (layout.centerY + layout.radius).toDp() }
-
-            Box(Modifier.size(orbSize).offset(x = orbX, y = orbY)) {
-                Orb(
-                    state = ui,
-                    modifier = Modifier.fillMaxSize(),
-                    onTap = { controller.onOrbTap() },
-                    onLongPress = { controller.onOrbLongPress() },
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .statusBarsPadding()
-                    .padding(start = 18.dp, top = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (ui.settings.showClock) {
-                    val clockText = rememberClockText()
-                    val battery = rememberBattery()
-                    Text(
-                        text = clockText,
-                        color = textColor.copy(alpha = 0.55f),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = formatBattery(battery.percent, battery.charging),
-                        color = textColor.copy(alpha = 0.55f),
-                        fontSize = 14.sp,
-                    )
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(end = 10.dp, top = 6.dp)
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .clickable { showSettings = true }
-                    .semantics {
-                        contentDescription = "설정"
-                        role = Role.Button
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                GearIcon(Modifier.size(24.dp), textColor.copy(alpha = 0.55f))
-            }
-
-            if (ui.needsPermission && !showPermissionIntro) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .statusBarsPadding()
-                        .padding(top = 10.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(Color(0xCC1A2030))
-                        .clickable { onRequestPermissions() }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                ) {
-                    Text(
-                        text = "마이크 권한이 필요해요",
-                        color = Color(0xFFFFD166),
-                        fontSize = 16.sp,
-                    )
-                }
-            }
-
-            val musicReserve = when {
-                currentTrack == null -> 14.dp
-                hasLyrics -> LYRIC_STAGE_HEIGHT + 140.dp
-                else -> 112.dp
-            }
-
-            // A scroll area takes every touch inside its bounds and hands none to what lies
-            // beneath, so it sits between the orb and the music strip and covers neither.
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = orbBottom + 4.dp)
-                    .padding(bottom = musicReserve)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 18.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                CaptionText(
-                    text = ui.userText,
-                    color = textColor.copy(alpha = 0.82f),
-                    fontSize = 24.sp,
-                    lineHeight = 31.sp,
-                    maxLines = 3,
-                    seq = ui.userTextSeq,
-                )
-                if (ui.userText.isNotBlank()) Spacer(Modifier.height(8.dp))
-
-                val showOffer = ui.music.offer.isNotEmpty()
-                if (showOffer || ui.cards.isNotEmpty()) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (showOffer) {
-                            MusicOfferCard(
-                                offer = ui.music.offer,
-                                scene = scene,
-                                onAction = { cardId, actionId -> controller.onCardAction(cardId, actionId) },
-                                modifier = Modifier.fillMaxWidth(),
-                                maxListHeight = maxOfferListHeight,
-                            )
-                        }
-                        val card = ui.cards.firstOrNull()
-                        if (card != null) {
-                            key(card.id) {
-                                ActiveCard(
-                                    card = card,
-                                    scene = scene,
-                                    onAction = { cardId, actionId -> controller.onCardAction(cardId, actionId) },
-                                    onDismiss = { controller.dismissCard(card.id) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                            if (ui.cards.size > 1) {
-                                Text(
-                                    text = "외 ${ui.cards.size - 1}장",
-                                    color = textColor.copy(alpha = 0.55f),
-                                    fontSize = 16.sp,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (currentTrack != null) {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp)
-                        .padding(bottom = 14.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    LyricStage(music = ui.music, scene = scene)
-                    if (hasLyrics) Spacer(Modifier.height(10.dp))
-                    NowPlayingStrip(
-                        music = ui.music,
-                        scene = scene,
-                        onMusic = { action -> controller.music(action) },
-                    )
-                }
-            }
+    Box(Modifier.fillMaxSize().background(NIGHT)) {
+        val address = remember(settings.serverHost, settings.token) {
+            StageAddress.of(settings, VoiceController.DEVICE_NAME)
         }
+        if (address != null) StageView(controller, address, stage, Modifier.fillMaxSize())
+
+        // Lies over the page until it can be seen, and returns when the page is lost.
+        AnimatedVisibility(visible = !stage.ready, enter = fadeIn(tween(250)), exit = fadeOut(tween(900))) {
+            NativeVelody(controller)
+        }
+
+        Hud(
+            ink = argbColor(stage.ink),
+            showClock = settings.showClock,
+            needsPermission = needsPermission && !showPermissionIntro,
+            update = update,
+            unreachable = !online && !stage.ready, // the page has its own way to show it
+            onRequestPermissions = onRequestPermissions,
+            onSettings = { showSettings = true },
+        )
 
         if (showPermissionIntro) {
             PermissionIntroScreen(
@@ -287,6 +147,10 @@ fun VelodyRoot(
         }
 
         if (showSettings) {
+            // Without the levels, or the whole sheet would be composed anew thirty times a second while she speaks.
+            val ui by controller.part {
+                it.copy(micLevel = 0f, voiceLevel = 0f, micWave = NO_WAVE, voiceWave = NO_WAVE, music = MusicState())
+            }
             SettingsSheet(
                 ui = ui,
                 controller = controller,
@@ -294,6 +158,129 @@ fun VelodyRoot(
                 onRequestPermissions = onRequestPermissions,
             )
         }
+    }
+}
+
+@Composable
+private fun <T> VoiceControllerApi.part(select: (UiState) -> T): State<T> =
+    remember(this) { ui.map(select).distinctUntilChanged() }.collectAsStateWithLifecycle(select(ui.value))
+
+@Composable
+private fun NativeVelody(controller: VoiceControllerApi) {
+    val ui by controller.ui.collectAsStateWithLifecycle()
+    BoxWithConstraints(Modifier.fillMaxSize().background(NIGHT)) {
+        val layout = orbLayout(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
+        val density = LocalDensity.current
+        Orb(
+            state = ui,
+            modifier = with(density) {
+                Modifier
+                    .offset((layout.centerX - layout.radius).toDp(), (layout.centerY - layout.radius).toDp())
+                    .size((layout.radius * 2f).toDp())
+            },
+            onTap = controller::onOrbTap,
+            onLongPress = controller::onOrbLongPress,
+        )
+    }
+}
+
+/** Room at the left and right end of the strip when the camera sits in a corner of the screen. */
+@Composable
+private fun cameraMargins(): Pair<Dp, Dp> {
+    val density = LocalDensity.current
+    // Reading the inset is what brings this back when the phone is folded or turned.
+    if (WindowInsets.displayCutout.getTop(density) == 0) return 0.dp to 0.dp
+    val camera = LocalView.current.rootWindowInsets?.displayCutout?.boundingRectTop ?: return 0.dp to 0.dp
+    return with(density) {
+        val (start, end) =
+            stripMargins(camera.left, camera.right, LocalWindowInfo.current.containerSize.width, 110.dp.roundToPx())
+        start.toDp() to end.toDp()
+    }
+}
+
+/**
+ * The strip the page leaves free at the top: clock and battery on the left, gear on the right, and
+ * beside the gear one short notice when there is one. The middle stays empty for the camera.
+ */
+@Composable
+private fun Hud(
+    ink: Color,
+    showClock: Boolean,
+    needsPermission: Boolean,
+    update: UpdateNotice?,
+    unreachable: Boolean,
+    onRequestPermissions: () -> Unit,
+    onSettings: () -> Unit,
+) {
+    val lost by produceState(false, unreachable) {
+        if (unreachable) delay(4_000) // an ordinary start is quicker
+        value = unreachable
+    }
+    val color by animateColorAsState(ink, tween(1_400), label = "ink")
+    val quiet = color.copy(alpha = 0.62f)
+    val (start, end) = cameraMargins()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+            .padding(start = start, end = end)
+            .height(44.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(Modifier.weight(1f).padding(start = 18.dp)) {
+            if (showClock) {
+                val battery = rememberBattery()
+                HudText(rememberClockText(), quiet, FontWeight.Medium)
+                Spacer(Modifier.width(8.dp))
+                HudText(formatBattery(battery.percent, battery.charging), quiet)
+            }
+        }
+        Spacer(Modifier.width(36.dp))
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            val (notice, onNotice) = when {
+                update != null -> update.text to null
+                needsPermission -> "마이크를 켜 주세요" to onRequestPermissions
+                lost -> "연결 안 됨" to onSettings
+                else -> null to null
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .then(if (onNotice != null) Modifier.clickable(role = Role.Button, onClick = onNotice) else Modifier),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                if (notice != null) HudText(notice, color.copy(alpha = 0.9f), FontWeight.Medium)
+            }
+            Box(
+                modifier = Modifier
+                    .padding(start = 2.dp, end = 4.dp)
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onSettings)
+                    .semantics { contentDescription = "설정" },
+                contentAlignment = Alignment.Center,
+            ) {
+                GearIcon(Modifier.size(20.dp), quiet)
+                update?.progress?.let { ProgressRing(it, color) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HudText(text: String, color: Color, weight: FontWeight? = null) {
+    Text(text, color = color, fontSize = 13.sp, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
+/** The download drawn as a thin ring closing around the gear. */
+@Composable
+private fun ProgressRing(progress: Float, color: Color) {
+    val shown by animateFloatAsState(progress, tween(300), label = "update")
+    Canvas(Modifier.size(34.dp)) {
+        val line = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+        drawCircle(color.copy(alpha = 0.18f), style = line)
+        drawArc(color, startAngle = -90f, sweepAngle = 360f * shown, useCenter = false, style = line)
     }
 }
 
@@ -348,58 +335,6 @@ private fun rememberClockText(): String {
         }
     }
     return text
-}
-
-@Composable
-private fun CaptionText(
-    text: String,
-    color: Color,
-    fontSize: TextUnit,
-    lineHeight: TextUnit,
-    maxLines: Int,
-    fontWeight: FontWeight? = null,
-    seq: Long = 0L,
-) {
-    val alpha = rememberCaptionAlpha(text, seq)
-    if (text.isBlank() || alpha <= 0.01f) return
-    // The corrected sentence replaces what speech recognition heard in place, so the boss sees it being fixed.
-    Crossfade(targetState = text, animationSpec = tween(durationMillis = 320), label = "caption") { shown ->
-        Text(
-            text = shown,
-            color = color.copy(alpha = color.alpha * alpha),
-            fontSize = fontSize,
-            lineHeight = lineHeight,
-            fontWeight = fontWeight,
-            textAlign = TextAlign.Center,
-            maxLines = maxLines,
-            overflow = TextOverflow.Ellipsis,
-            style = TextStyle(
-                shadow = Shadow(Color.Black.copy(alpha = 0.55f), Offset(0f, 2f), blurRadius = 8f)
-            ),
-        )
-    }
-}
-
-@Composable
-private fun rememberCaptionAlpha(
-    text: String,
-    seq: Long = 0L,
-    holdMs: Long = 6_000L,
-    fadeMs: Long = 1_200L,
-): Float {
-    val shownAt = remember(text, seq) { SystemClock.uptimeMillis() }
-    val now by produceState(initialValue = shownAt, key1 = text, key2 = seq) {
-        if (text.isBlank()) return@produceState
-        val fadeEnd = shownAt + holdMs + fadeMs
-        while (true) {
-            val current = SystemClock.uptimeMillis()
-            value = current
-            if (current >= fadeEnd) break
-            delay(200L)
-        }
-    }
-    if (text.isBlank()) return 0f
-    return captionAlpha((now - shownAt).coerceAtLeast(0L), holdMs, fadeMs)
 }
 
 @Composable

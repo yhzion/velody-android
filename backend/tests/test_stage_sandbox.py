@@ -1,0 +1,67 @@
+"""The stage on a machine that has nothing: an empty home, no fonts, no network, no model, no helper program.
+
+The other test_stage_* files take their modules and their base class from here, so that nothing they do can reach the
+files or services of the workstation the tests happen to run on.
+"""
+import atexit
+import logging
+import os
+import shutil
+import site
+import subprocess
+import sys
+import tempfile
+import unittest
+import urllib.error
+from pathlib import Path
+from unittest import mock
+
+STAGE = Path(__file__).resolve().parents[1] / "stage"
+HOME = Path(tempfile.mkdtemp(prefix="velody-stage-"))
+atexit.register(shutil.rmtree, HOME, ignore_errors=True)
+TOKEN = "the-right-token"
+(HOME / ".config/velody").mkdir(parents=True)
+(HOME / ".config/velody/gateway.token").write_text(TOKEN + "\n")
+ALONE = {"HOME": str(HOME), "CUE_DATA": str(HOME / "stage")}
+SCRIPTS = {"align", "analyze"}  # run by songs.py in environments of their own, never imported
+
+sys.path.insert(0, str(STAGE))
+with mock.patch.dict(os.environ, ALONE):
+    import common  # noqa: F401 (imported here so that it binds to the empty home)
+    import cues  # noqa: F401 (imported here so that it binds to the empty home)
+    import director  # noqa: F401 (imported here so that it binds to the empty home)
+    import lookup  # noqa: F401 (imported here so that it binds to the empty home)
+    import painter  # noqa: F401 (imported here so that it binds to the empty home)
+
+
+class StageTest(unittest.TestCase):
+    """Every way out leads to `internet` and `program`, which answer nothing until a test says otherwise."""
+
+    def setUp(self) -> None:
+        self.internet = mock.Mock(side_effect=urllib.error.URLError("no network in tests"))
+        self.program = mock.Mock(side_effect=FileNotFoundError("no programs in tests"))
+        for patch in (mock.patch.dict(os.environ, ALONE), mock.patch("urllib.request.urlopen", self.internet),
+                      mock.patch("subprocess.run", self.program), mock.patch("subprocess.Popen", self.program)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        logging.disable(logging.CRITICAL)
+        self.addCleanup(logging.disable, logging.NOTSET)
+
+
+class ImportTest(unittest.TestCase):
+    def test_every_module_can_be_imported_with_nothing_around(self) -> None:
+        guard = ("import sys\n"
+                 "def watch(event, args):\n"
+                 "    if event in ('socket.connect', 'subprocess.Popen'): raise SystemExit(f'{event} at import')\n"
+                 "sys.addaudithook(watch)\n"
+                 f"sys.path[:0] = [{str(STAGE)!r}, {str(STAGE.parent)!r}]\n"
+                 "import ")
+        for module in sorted({f.stem for f in STAGE.glob("*.py")} - SCRIPTS):
+            with self.subTest(module), tempfile.TemporaryDirectory() as home:
+                env = {"HOME": home, "PATH": os.environ["PATH"], "PYTHONUSERBASE": site.getuserbase()}
+                done = subprocess.run([sys.executable, "-c", guard + module], env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(done.returncode, 0, done.stderr[-600:])
+
+
+if __name__ == "__main__":
+    unittest.main()

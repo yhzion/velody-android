@@ -1,9 +1,6 @@
 package io.github.yhzion.velody.ui.orb
 
-import kotlin.math.PI
-import kotlin.math.sqrt
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -70,27 +67,5 @@ class OrbFaceTest {
             assertTrue(v in 0f..1f)
         }
         assertTrue("mouth should flutter slightly", hi - lo > 0.02f)
-    }
-
-    @Test
-    fun `confetti sparkles spread outward and fade out`() {
-        val out = FloatArray(4)
-        val out2 = FloatArray(4)
-        confettiParticle(3, 0.1f, out)
-        val early = sqrt(out[0] * out[0] + out[1] * out[1])
-        val earlyAlpha = out[3]
-        confettiParticle(3, 0.6f, out)
-        val late = sqrt(out[0] * out[0] + out[1] * out[1])
-        val lateAlpha = out[3]
-        assertTrue("sparkles move outward: $early -> $late", late > early)
-        assertTrue(lateAlpha < earlyAlpha)
-        confettiParticle(3, 0.6f, out2)
-        assertEquals(out[0], out2[0], 1e-6f)
-        assertTrue(out[2] > 0f)
-        confettiParticle(3, 1f, out)
-        assertEquals(0f, out[3], 1e-6f)
-        confettiParticle(3, 1.5f, out)
-        assertEquals(0f, out[3], 1e-6f)
-        assertFalse(out[3].isNaN())
     }
 }

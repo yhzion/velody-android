@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#05060a">
+<title>Velody</title>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.js","three/addons/":"./vendor/jsm/"}}</script>
+<link rel="modulepreload" href="solids.js"><link rel="modulepreload" href="vendor/three.module.js">
+<style>
+  :root { --ui: 'Noto Sans KR', system-ui, sans-serif; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #05060a; color: #f3f5ff; font-family: var(--ui);
+    -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: manipulation; }
+
+  /* The stage: light at the back, then layers. Each layer and cue is a world of its own, so that a movement never changes
+     how the rest is stacked or blended. */
+  body { transition: --c1 1.4s, --c2 1.4s, --c3 1.4s, --c4 1.4s, --c5 1.4s, --ink 1.4s, --ground 1.4s; } /* the palette of the scene */
+  #stage { position: fixed; inset: 0; overflow: hidden; contain: strict; touch-action: none; background: radial-gradient(120% 90% at 50% 40%, #0d1020 0%, #05060a 70%); color: var(--ink); }
+  #sky, #sky > div { position: absolute; inset: 0; }
+  #stage > .layer { position: absolute; inset: 0; pointer-events: none; isolation: isolate; }
+  #velody { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+  #flash { position: absolute; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(120% 90% at 50% 50%, var(--c1), var(--c2) 45%, transparent 80%); }
+
+  .cue { position: absolute; display: flex; box-sizing: border-box; isolation: isolate; contain: layout style; word-break: keep-all; overflow-wrap: anywhere;
+    transition: scale .4s cubic-bezier(.45,.05,.15,1), translate .4s cubic-bezier(.45,.05,.15,1); }
+  .cue > .v-body { box-sizing: border-box; width: 100%; max-height: 100%; }
+  .cue.v-art > .v-body, .cue.v-art > .v-body > :is(svg, [data-material]) { display: block; width: 100%; height: 100%; }
+  .cue.v-art > .v-body > svg { overflow: visible; }
+  v-w, .cue .u { display: inline-block; white-space: pre; }
+  v-w { text-decoration: inherit; }
+  v-t { display: block; }
+  :where(.cue svg:has(text)) { overflow: visible; } /* a letter wider than planned is not cut */
+  :where(.cue svg:not([fill])) { fill: currentColor; }
+  :where(.cue svg :is(path, polyline, line)[stroke]:not([fill], [fill] *)) { fill: none; }
+  .v-measuring, .v-measuring * { animation: none !important; transition: none !important; transform: none !important; }
+  .v-weighing * { transform: none !important; translate: none !important; scale: none !important; }
+
+  /* Real things inside their figures. */
+  .cue [data-material] { margin: 0; overflow: hidden; }
+  :where(.cue [data-material]) { position: relative; }
+  .cue [data-material] > img { display: block; width: 100%; height: 100%; object-fit: contain; overflow: visible; }
+  .cue [data-material] > video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; overflow: visible; }
+  .cue [data-material] > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .cue [data-material^="yt-"] { pointer-events: auto; aspect-ratio: 16 / 9; }
+  .cue [data-material]:is([data-material^="yt-"], [data-material^="pic-"]) > img { object-fit: cover; }
+  .cue [data-material$=".glb"] { pointer-events: auto; touch-action: none; overflow: visible; cursor: grab; }
+  .cue [data-material$=".glb"].solid > img { opacity: 0 !important; }
+  [data-material$=".glb"] > [data-at] { position: absolute; visibility: hidden; }
+  #players { position: absolute; inset: 0; pointer-events: none; }
+  #players > div { position: absolute; left: 0; top: 0; transform-origin: 0 0; opacity: 0; transition: opacity .6s; border-radius: 14px; overflow: hidden; background: #000; }
+  #players > div.on { opacity: 1; pointer-events: auto; }
+  #players iframe { width: 100%; height: 100%; border: 0; display: block; }
+  #solids { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+
+  /* Something that speaks for the boss: it looks as the stream wrote it, a finger finds it, and it answers at once. */
+  :where(.cue button) { appearance: none; margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: inherit; }
+  .cue button { position: relative; pointer-events: auto; cursor: pointer; touch-action: manipulation; transition: scale .5s cubic-bezier(.2,1.6,.3,1), opacity .5s, filter .3s; }
+  .cue button::after { content: ''; position: absolute; left: 50%; top: 50%; width: max(100%, 48px); height: max(100%, 48px); translate: -50% -50%; }
+  .cue button:active { scale: .94; filter: brightness(1.25); transition-duration: .06s; }
+  .cue button.v-said { scale: 1.05; filter: brightness(1.2); }
+  .cue.v-choosing button:not(.v-said) { opacity: .4; }
+  #touch { position: fixed; inset: 0; z-index: 25; pointer-events: none; }
+  #touch i { position: absolute; width: 190px; height: 190px; margin: -95px; border-radius: 50%; background: radial-gradient(closest-side, #fff, #fff4 40%, #fff0); }
+
+  /* Light that gathers where another hand is still drawing. */
+  /* A place that waits is a light, whatever the palette: a dark one would be a stain on a bright scene. */
+  .v-seed { position: absolute; animation: gather 2.2s ease-out both; }
+  .v-seed i { --glow: oklch(from var(--c3) max(l, .92) max(c, .06) h); position: absolute; inset: -8% 12%; opacity: .26;
+    background: radial-gradient(closest-side, var(--glow), color-mix(in srgb, var(--glow) 38%, transparent) 45%, transparent); animation: drift calc(7s + var(--n) * 1s) ease-in-out calc(var(--n) * -2.3s) infinite alternate; }
+  .v-seed i:nth-child(2) { --glow: oklch(from var(--c4) max(l, .92) max(c, .06) h); background: radial-gradient(closest-side, var(--glow), color-mix(in srgb, var(--glow) 38%, transparent) 45%, transparent); animation-name: drift2; }
+  .v-seed i:nth-child(3) { --glow: oklch(from var(--c5) max(l, .92) max(c, .06) h); background: radial-gradient(closest-side, var(--glow), color-mix(in srgb, var(--glow) 38%, transparent) 45%, transparent); animation-name: drift3; opacity: .2; }
+  @keyframes gather { from { opacity: 0; scale: .7; } }
+  @keyframes drift { from { transform: translate(-22%, 8%) scale(.8); } to { transform: translate(16%, -10%) scale(1.1); } }
+  @keyframes drift2 { from { transform: translate(24%, -12%) scale(1); } to { transform: translate(-18%, 12%) scale(.75); } }
+  @keyframes drift3 { from { transform: translate(0, 14%) scale(.5); } to { transform: translate(6%, -14%) scale(.7); } }
+
+  /* The boss's words: in the ink of the scene, with a glow of its ground around them that has no edge. */
+  #heard { position: fixed; inset: 0; z-index: 22; pointer-events: none; color: var(--ink); }
+  #heard::before { content: ''; position: absolute; left: -20%; right: -20%; bottom: -150px; height: 340px; opacity: 0; transition: opacity .5s;
+    background: radial-gradient(closest-side, color-mix(in srgb, var(--ground) 62%, transparent), color-mix(in srgb, var(--ground) 50%, transparent) 35%, color-mix(in srgb, var(--ground) 24%, transparent) 62%, color-mix(in srgb, var(--ground) 7%, transparent) 84%, transparent); }
+  body.hearing #heard:not(.alone)::before { opacity: 1; }
+  #heard p { position: absolute; left: 6%; right: 6%; bottom: max(26px, env(safe-area-inset-bottom)); margin: 0; text-align: center; text-wrap: balance; line-height: 1.32; word-break: keep-all; letter-spacing: -.01em; }
+  #heard.alone p { bottom: auto; top: 63%; }
+  #heard p span, #heard b { display: inline-block; white-space: pre; }
+  #heard b { font-weight: 600; text-shadow: 0 0 .22em color-mix(in srgb, var(--ground) 80%, transparent), 0 0 .8em color-mix(in srgb, var(--ground) 60%, transparent); }
+  #heard b.loose { position: absolute; margin: 0; line-height: 1.32; }
+
+  /* What the boss may say next: one row above the gesture area, in the ink of the scene on a ground that
+     carries it whatever lies behind. */
+  #dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; box-sizing: border-box; min-height: 78px; display: flex; gap: 8px; justify-content: center; align-items: center;
+    padding: 8px 14px max(20px, env(safe-area-inset-bottom)); pointer-events: none; transition: opacity .4s; }
+  #dock button { pointer-events: auto; flex: 0 1 auto; min-width: 0; min-height: 48px; box-sizing: border-box; padding: 6px 18px; border-radius: 24px; border: 1px solid color-mix(in srgb, var(--ink) 26%, transparent);
+    background: color-mix(in srgb, var(--ground) 76%, transparent); color: var(--ink); font: 500 14px/1.28 var(--ui); word-break: keep-all; text-wrap: balance;
+    opacity: 0; transform: translateY(8px); transition: opacity .5s, transform .6s cubic-bezier(.2,.9,.2,1), scale .4s cubic-bezier(.2,1.6,.3,1), background .3s; }
+  #dock button.on { opacity: 1; transform: none; }
+  #dock button.gone { pointer-events: none; }
+  #dock button:active { scale: .95; background: color-mix(in srgb, var(--ink) 26%, var(--ground)); transition-duration: .06s; }
+  body:is(.performing, .hearing) #dock { opacity: 0; }
+  body:is(.performing, .hearing) #dock button { pointer-events: none; }
+
+  /* Only without the app. */
+  #hud { position: fixed; left: 0; right: 0; top: 0; height: 44px; z-index: 20; pointer-events: none; font: 500 13px/44px var(--ui); color: #f3f5ff; transition: color 1.4s; }
+  #hud > * { opacity: .62; }
+  #clock { position: absolute; left: 18px; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
+  #gear { position: absolute; right: 6px; top: 0; width: 44px; height: 44px; border: 0; background: none; color: inherit; pointer-events: auto; display: grid; place-items: center; }
+  #sheet { position: fixed; inset: 0; z-index: 30; display: none; align-items: flex-end; justify-content: center; background: rgba(3,4,8,.7); }
+  #sheet.open { display: flex; }
+  #sheet .panel { width: min(560px, 100%); margin: 0 10px 10px; padding: 18px; border-radius: 26px; background: #141624; border: 1px solid rgba(255,255,255,.1); }
+  #sheet input, #sheet select { box-sizing: border-box; width: 100%; padding: 14px; border-radius: 14px; background: #11131f; color: #fff; border: 1px solid rgba(255,255,255,.2); font: 17px var(--ui); user-select: text; -webkit-user-select: text; }
+  #sheet input { margin: 0 0 10px; }
+  body.app :is(#hud, #sheet) { display: none; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="sky"></div>
+  <div class="layer" data-layer="back"></div>
+  <div class="layer" data-layer="art"></div>
+  <div class="layer" data-layer="info"></div>
+  <svg id="velody" xmlns="http://www.w3.org/2000/svg"><defs></defs></svg>
+  <div class="layer" data-layer="text"></div>
+  <div class="layer" data-layer="front"></div>
+  <canvas id="solids"></canvas>
+  <div id="flash"></div>
+</div>
+<div id="players"></div>
+<div id="heard"></div>
+<div id="dock"></div>
+<div id="touch"></div>
+<div id="hud"><span id="clock"></span>
+  <button id="gear" aria-label="설정"><svg viewBox="0 0 24 24" width="20" height="20"><path fill="none" stroke="currentColor" stroke-width="1.6" d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Zm8 3.5-.1-1.3 2-1.6-2-3.4-2.4.9a8 8 0 0 0-2.2-1.3L15 2.8h-4l-.4 2.5a8 8 0 0 0-2.2 1.3L6 5.7 4 9.1l2 1.6L6 12l.1 1.3-2 1.6 2 3.4 2.4-.9a8 8 0 0 0 2.2 1.3l.4 2.5h4l.4-2.5a8 8 0 0 0 2.2-1.3l2.4.9 2-3.4-2-1.6.1-1.3Z"/></svg></button>
+</div>
+<div id="sheet"><div class="panel">
+  <form id="ask"><input name="q" autocomplete="off" enterkeyhint="go" placeholder="무엇이든 물어보세요"></form>
+  <select id="model"></select>
+</div></div>
+<script type="module" src="stage.js"></script>
+</body>
+</html>

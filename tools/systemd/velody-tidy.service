@@ -1,0 +1,9 @@
+[Unit]
+Description=Velody tidying: pictures, films, 3D things and recordings nobody has used for long
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/yhzion/velody-android/tools/stage/tidy.py
+Nice=19
+IOSchedulingClass=idle
+CPUWeight=idle

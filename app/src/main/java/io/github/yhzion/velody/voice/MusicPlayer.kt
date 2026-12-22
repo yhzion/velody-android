@@ -10,27 +10,6 @@ import android.os.Looper
 import android.util.Log
 import java.util.ArrayDeque
 
-/** Lyric line lookup by playback position. */
-object Lyrics {
-    /** Index of the last line with timeMs <= positionMs, or -1 before the first line. */
-    fun indexAt(lyrics: List<LyricLine>, positionMs: Long): Int {
-        if (lyrics.isEmpty()) return -1
-        var lo = 0
-        var hi = lyrics.size - 1
-        var answer = -1
-        while (lo <= hi) {
-            val mid = (lo + hi) ushr 1
-            if (lyrics[mid].timeMs <= positionMs) {
-                answer = mid
-                lo = mid + 1
-            } else {
-                hi = mid - 1
-            }
-        }
-        return answer
-    }
-}
-
 fun resolveMediaUrl(url: String?, baseUrl: String): String? {
     val raw = url?.trim().orEmpty()
     if (raw.isEmpty()) return null
@@ -76,6 +55,7 @@ class MusicPlayer(
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val handler = Handler(Looper.getMainLooper())
 
+    @Volatile
     private var player: MediaPlayer? = null
     private var prepared = false
     private var pendingPlay = false
@@ -162,7 +142,10 @@ class MusicPlayer(
     }
 
     fun pause() {
-        runOnMain { if (playing) pauseInternal() }
+        runOnMain {
+            pendingPlay = false // a song that is still loading waits as well
+            if (playing) pauseInternal()
+        }
     }
 
     fun resume() {
@@ -177,12 +160,10 @@ class MusicPlayer(
         runOnMain { stopInternal(clearOffer = false) }
     }
 
+    /** Comes thirty times a second, day and night: without a song it wakes nobody. */
     fun onVoiceLevel(level: Float) {
-        runOnMain { applyVolume(level > DUCK_THRESHOLD) }
+        if (player != null) runOnMain { applyVolume(level > DUCK_THRESHOLD) }
     }
-
-    /** Index of the lyric line at the current playback position, or -1. */
-    fun currentLyricIndex(): Int = Lyrics.indexAt(current?.lyrics.orEmpty(), positionMs)
 
     fun release() {
         runOnMain { stopInternal(clearOffer = true) }
@@ -279,6 +260,7 @@ class MusicPlayer(
 
     private fun resumeInternal() {
         val mp = player ?: return
+        if (!prepared) pendingPlay = true
         if (!prepared || playing) return
         if (!hasFocus && !requestFocus()) return
         try {
@@ -430,15 +412,7 @@ class MusicPlayer(
     }
 
     private fun emit() {
-        onState(
-            MusicState(
-                offer = offer,
-                current = current,
-                queue = queue.toList(),
-                playing = playing,
-                positionMs = positionMs,
-            ),
-        )
+        onState(MusicState(current = current, playing = playing, positionMs = positionMs))
     }
 
     private fun runOnMain(block: () -> Unit) {

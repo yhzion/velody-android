@@ -1,0 +1,2518 @@
+// The stage. Cues arrive over a WebSocket (or from the app, or from a recording), wait on the clock of the scene, and are
+// drawn the moment they are due. Nothing on this stage ever cuts: whatever comes grows out of what is there, by one
+// mechanism (`transform`), and everything that moves is driven by one frame loop that stops when nobody is looking.
+import { Velody, VELODY_MOODS } from './velody.js';
+import { mindGround, ownShadow, pass } from './ground.js';
+
+const Q = new URLSearchParams(location.search);
+const APP = Q.get('app') === '1';
+const LAYERS = ['back', 'art', 'info', 'text', 'front'];
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const byId = (id) => document.getElementById(id);
+
+const stageEl = byId('stage');
+const layerEl = Object.fromEntries(LAYERS.map((l) => [l, stageEl.querySelector(`[data-layer="${l}"]`)]));
+const velodySvg = byId('velody');
+const dock = byId('dock');
+document.body.classList.toggle('app', APP);
+
+/** To the native app; in a plain browser there is nobody to tell. */
+const tell = (m) => window.velodyNative?.postMessage(JSON.stringify(m));
+
+// ------------------------------------------------------------------ geometry
+
+const HUD_H = 44; // the strip of the clock and the gear
+let V = { w: 0, h: 0, safe: { x: 0, y: 0, w: 0, h: 0 } };
+function measure() {
+  const w = innerWidth;
+  const h = innerHeight;
+  const pad = Math.round(clamp(Math.min(w, h) * 0.04, 14, 32));
+  V = { w, h, safe: { x: pad, y: HUD_H + 4, w: w - pad * 2, h: h - HUD_H - 4 - dock.offsetHeight } };
+  velodySvg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+}
+measure();
+
+/** `x y w h` in safe-area fractions, or `full`, to a pixel box clipped to the safe area. */
+function box(place, layer) {
+  const s = V.safe;
+  if (!place || place === 'full') return layer === 'back' || layer === 'art' ? { x: 0, y: 0, w: V.w, h: V.h, full: true } : { ...s };
+  const n = place.trim().split(/[\s,]+/).map(Number);
+  if (n.length !== 4 || n.some((v) => !Number.isFinite(v))) return { ...s };
+  const x = clamp(n[0], 0, 1);
+  const y = clamp(n[1], 0, 1);
+  const w = clamp(n[2], 0.02, 1 - x);
+  const h = clamp(n[3], 0.02, 1 - y);
+  return { x: s.x + x * s.w, y: s.y + y * s.h, w: w * s.w, h: h * s.h };
+}
+
+// ------------------------------------------------------------------ clocks
+
+// The stage's own time in milliseconds. It stands still while the screen is not visible, so everything resumes where it was.
+let away = 0;
+let leftAt = null;
+const tick = () => (leftAt ?? performance.now()) - away;
+const wall = () => tick() / 1000;
+
+const media = { audio: null, data: null }; // the song being staged; `audio` only when no app plays it
+const song = { id: null, at: 0, when: 0, playing: false }; // the app's player, as last heard
+const songTime = () => song.at + (song.playing ? wall() - song.when : 0);
+const staged = () => media.data && (!media.data.id || song.id === media.data.id); // the app plays what is on stage
+const playing = () => (APP ? !!staged() && song.playing : !!media.audio && !media.audio.paused);
+
+/** The clock of the moment, in seconds: the song's position (before it sounds nothing of it is due), or the time since it began. */
+function now() {
+  if (!media.data) return wall() - sceneStart;
+  if (!APP) return media.audio?.currentTime ?? 0;
+  return staged() && song.id != null ? songTime() : -1;
+}
+
+/** The app reports its player about four times a second: small differences are eased away, large ones are a seek. */
+function followSong(m) {
+  if (!m.id) { // the app has no song
+    Object.assign(song, { id: null, at: 0, playing: false });
+    document.body.classList.remove('performing');
+    return;
+  }
+  const target = m.position / 1000;
+  const same = song.id === m.id;
+  const error = target - songTime();
+  const jump = !same || Math.abs(error) > 0.6;
+  const turned = song.playing !== m.playing;
+  song.at = jump || !m.playing ? target : songTime() + error * 0.15;
+  song.when = wall();
+  song.id = m.id;
+  song.playing = m.playing;
+  document.body.classList.toggle('performing', playing());
+  if (!staged()) return;
+  if (jump && same && error < 0) unsing(target);
+  if (jump || turned) sendClock();
+}
+
+let clockSent = 0;
+function sendClock() {
+  clockSent = wall();
+  send({ type: 'clock', id: media.data.id, t: Math.round(now() * 1000) / 1000, playing: playing() });
+}
+
+// ------------------------------------------------------------------ live signals
+
+const sig = { t: 0, beat: -1, phase: 0, pulse: 0, down: 0, bar: 0, energy: 0, bass: 0, mid: 0, high: 0, onset: 0, section: 0, hit: 0, line: -1, lineP: 0, voice: 0, mic: 0 };
+const SIGNALS = { t: 't', beat: 'beat', phase: 'phase', pulse: 'pulse', down: 'down', bar: 'bar', energy: 'energy', bass: 'bass', mid: 'mid', high: 'high', onset: 'onset', section: 'section', hit: 'hit', line: 'line', 'line-p': 'lineP', voice: 'voice', mic: 'mic' };
+const rising = new Set(); // blows on their way up
+const level = { voice: 0, mic: 0, state: 'idle' }; // as the app hears it
+let lastBeat = -1;
+let lastSection = -1;
+
+function sample(name, t) {
+  const m = media.data;
+  const arr = m?.beats?.[name];
+  if (!arr) return 0;
+  const x = clamp(t * m.beats.fps, 0, arr.length - 1);
+  const i = Math.floor(x);
+  return lerp(arr[i], arr[Math.min(arr.length - 1, i + 1)], x - i);
+}
+
+/** The last index whose value is not after `t`, or -1. */
+function lastBefore(n, at, t) {
+  let lo = -1;
+  let hi = n - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (at(mid) <= t) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
+function updateSignals(t, dt) {
+  const m = media.data;
+  const beats = m?.beats;
+  sig.t = Math.max(0, t);
+  if (beats) {
+    const b = beats.beats;
+    const i = lastBefore(b.length, (k) => b[k], t);
+    if (i >= 0) {
+      const down = beats.downbeats;
+      const first = down ? down[lastBefore(down.length, (k) => down[k], i)] ?? 0 : i - ((((i - beats.downbeatPhase) % 4) + 4) % 4);
+      sig.phase = clamp((t - b[i]) / ((b[i + 1] ?? b[i] + 60 / beats.tempo) - b[i]), 0, 1);
+      if (i !== lastBeat && playing()) {
+        const strength = 0.5 + sample('bass', t) * 0.5;
+        rising.add('pulse');
+        if (i === first) rising.add('down');
+        for (const v of velodies.values()) v.beat(strength * (v.mood === 'dance' ? 1 : 0.6), i === first);
+      }
+      lastBeat = i;
+      sig.bar = Math.min(1, (i - first + sig.phase) / 4);
+    }
+    sig.beat = i;
+    for (const k of ['energy', 'bass', 'mid', 'high', 'onset']) sig[k] = playing() ? sample(k, t) : sig[k] * Math.exp(-dt * 4);
+    const s = Math.max(0, lastBefore(beats.sections.length, (k) => beats.sections[k], t));
+    if (s !== lastSection && lastSection >= 0 && playing()) rising.add('hit');
+    sig.section = lastSection = s;
+  } else if (sig.energy > 0.001) for (const k of ['energy', 'bass', 'mid', 'high', 'onset']) sig[k] *= Math.exp(-dt * 4);
+  for (const [name, rate] of [['pulse', 6], ['down', 3.5], ['hit', 3]]) {
+    if (!rising.has(name)) sig[name] *= Math.exp(-dt * rate);
+    else if ((sig[name] += (1 - sig[name]) * (1 - Math.exp(-dt * 60))) > 0.93) { // some three frames up: felt on the beat, never a flash
+      sig[name] = 1;
+      rising.delete(name);
+    }
+  }
+  const L = m?.lyrics;
+  if (L) {
+    const li = (sig.line = lastBefore(L.length, (k) => L[k].t, t + 0.03));
+    if (li >= 0) sig.lineP = clamp((t - L[li].t) / ((L[li].end ?? L[li + 1]?.t ?? L[li].t + 4) - L[li].t), 0, 1);
+  }
+  const k = 1 - Math.exp(-dt * 18);
+  const sung = level.state === 'idle' && playing() ? sample('vocal', t) : 0; // while a song plays she sings along
+  sig.voice += (Math.max(level.voice, sung) - sig.voice) * k;
+  sig.mic += (level.mic - sig.mic) * k;
+}
+
+/** Which live signals a piece of markup listens to; only those are written, and only on that piece. */
+const signalsIn = (text) => Object.keys(SIGNALS).filter((n) => new RegExp(`--${n}(?![\\w-])`).test(text));
+class Listener {
+  constructor(el, text) {
+    this.el = el;
+    this.last = signalsIn(text).map((name) => [name, null]);
+  }
+
+  write() {
+    for (const s of this.last) {
+      const v = sig[SIGNALS[s[0]]];
+      const text = Number.isInteger(v) ? String(v) : v.toFixed(3);
+      if (text !== s[1]) this.el.style.setProperty(`--${s[0]}`, (s[1] = text));
+    }
+  }
+}
+let sceneListener = null;
+let propsListener = null;
+
+// The camera moves with the beat as strongly as the scene asks for.
+const camera = { want: 0, is: 0, flash: byId('flash') };
+function moveCamera(dt) {
+  if (!camera.want && camera.is < 0.002) {
+    if (camera.is) {
+      camera.is = 0;
+      for (const l of ['back', 'art', 'text']) layerEl[l].style.transform = '';
+      camera.flash.style.opacity = '0';
+    }
+    return;
+  }
+  camera.is += (camera.want - camera.is) * (1 - Math.exp(-dt * 2));
+  const c = camera.is;
+  const world = `scale(${(1 + c * (sig.pulse * (0.012 + sig.bass * 0.045) + sig.hit * 0.16)).toFixed(4)}) rotate(${(c * sig.hit * 1.6).toFixed(3)}deg)`;
+  layerEl.back.style.transform = layerEl.art.style.transform = world;
+  layerEl.text.style.transform = `scale(${(1 + c * sig.pulse * sig.bass * 0.022).toFixed(4)})`;
+  camera.flash.style.opacity = (c * sig.hit * 0.4).toFixed(3);
+}
+
+// ------------------------------------------------------------------ time expressions
+
+let sceneStart = wall();
+const applied = new Map(); // key -> { wall, due } when it was performed and when it had been due
+const streams = new Map(); // stream id -> { start, open }
+
+/** What a time expression means, read as generously as it can be: `after:scene + 150ms`, `line:5-.2`, `2s`. Null when it
+ *  cannot be read. */
+const times = new Map();
+function readTime(expr) {
+  let t = times.get(expr);
+  if (t === undefined) times.set(expr, (t = parseTime(expr.trim())));
+  return t;
+}
+function parseTime(expr) {
+  if (/^now$/i.test(expr)) return { kind: 'now', off: 0 };
+  // Without a unit it is seconds, unless nobody could mean that many.
+  const amount = (sign, n, unit) => (sign === '-' ? -1 : 1) * n * (/^m/i.test(unit ?? '') || (!unit && n >= 50) ? 0.001 : 1);
+  const plain = /^([+-]?)\s*(\d*\.?\d+)\s*(ms|msec|s|secs?|seconds?)?$/i.exec(expr);
+  if (plain) return { kind: 'start', off: amount(...plain.slice(1)) };
+  const [, name, rest] = /^([a-z]+)\s*:\s*(.+)$/i.exec(expr) ?? [];
+  if (!name) return null;
+  const kind = name.toLowerCase().replace('lyric', 'line');
+  let base = rest;
+  let off = 0;
+  const m = /^(.*?[^\s+-])\s*([+-]|\s)\s*(\d*\.?\d+)\s*(ms|msec|s|secs?|seconds?)?$/i.exec(rest);
+  // `after:part-2` is a name, `after:part-0.2` and `after:part-2s` are not.
+  if (m && !(kind === 'after' && m[2] === '-' && !m[4] && !m[3].includes('.'))) {
+    base = m[1];
+    off = amount(m[2], m[3], m[4]);
+  }
+  if (kind === 'after') return { kind, name: base.replace(/^[#'"]+|['"]+$/g, ''), off };
+  const n = parseFloat(base);
+  return Number.isFinite(n) && ['t', 'beat', 'bar', 'line', 'section'].includes(kind) ? { kind, n, off } : null;
+}
+const SONG = new Set(['t', 'beat', 'bar', 'line', 'section']);
+const ofSong = (expr) => SONG.has(expr && readTime(expr)?.kind);
+
+const waitsFor = (item) => {
+  const t = item.at && readTime(item.at);
+  return t?.kind === 'after' ? nameIn(t.name, item.stream) : null;
+};
+const nameIn = (name, stream) => (name.includes('/') ? name : `${stream}/${name}`);
+/** Whether the thing of this name may still come: it waits for something that comes, or its stream is still being written. */
+function awaited(name, stream, seen = new Set()) {
+  if (seen.has(name)) return false; // a ring of cues that wait for each other
+  seen.add(name);
+  const item = queue.find((q) => `${q.stream}/${q.id}` === name);
+  if (item) {
+    const next = waitsFor(item);
+    return !next || applied.has(next) || awaited(next, item.stream, seen);
+  }
+  return !!(streams.get(name.split('/')[0]) ?? streams.get(stream))?.open;
+}
+
+/** Seconds until a time expression is due, negative when it has passed; null when it never can be: nobody can read it, or
+ *  what it waits for does not come any more. */
+function left(expr, stream) {
+  const at = readTime(expr);
+  if (!at) return null;
+  const { kind, n, off } = at;
+  if (kind === 'now') return -Infinity;
+  if (kind === 'start') return (streams.get(stream)?.start ?? wall()) + off - wall();
+  if (kind === 'after') {
+    const name = nameIn(at.name, stream);
+    const come = applied.get(name)?.wall;
+    return come != null ? come + off - wall() : awaited(name, stream) ? Infinity : null;
+  }
+  if (kind === 't') return n + off - now();
+  const { beats, lyrics } = media.data ?? {};
+  const of = (list) => list?.[clamp(Math.floor(n), 0, list.length - 1)];
+  const t = kind === 'beat' ? of(beats?.beats) : kind === 'line' ? of(lyrics)?.t : kind === 'section' ? of(beats?.sections)
+    : beats?.beats[clamp(beats.downbeats ? of(beats.downbeats) : (beats.downbeatPhase || 0) + Math.floor(n) * 4, 0, beats.beats.length - 1)];
+  return t != null ? t + off - now() : streams.get(stream)?.open ? Infinity : null;
+}
+/** When a cue comes. Whatever was written, it does come: what cannot be waited for is due now. */
+const due = (item) => (item.at ? left(item.at, item.stream) ?? -Infinity : -Infinity);
+
+// ------------------------------------------------------------------ making markup safe and local
+
+function splitTop(sel) {
+  const parts = [];
+  let depth = 0;
+  let cur = '';
+  for (const ch of sel) {
+    if (ch === '(' || ch === '[') depth++;
+    if (ch === ')' || ch === ']') depth--;
+    if (ch === ',' && depth === 0) {
+      parts.push(cur);
+      cur = '';
+    } else cur += ch;
+  }
+  parts.push(cur);
+  return parts.map((s) => s.trim());
+}
+
+// Every cue is untrusted: a page that was looked up may have spoken through the model. Only what is listed gets in, and
+// styles are judged after the browser has read them, so that no spelling hides an address.
+const HTML_TAGS = new Set('div span p h1 h2 h3 h4 h5 h6 b i em strong small sup sub u s mark time br hr ul ol li dl dt dd figure figcaption table thead tbody tfoot tr td th section article header footer main aside q blockquote cite code pre ruby rt rp button'.split(' '));
+const SVG_TAGS = new Set('svg g defs symbol use path rect circle ellipse line polyline polygon text tspan textPath title desc linearGradient radialGradient stop pattern clipPath mask marker filter animate animateMotion animateTransform set mpath feBlend feColorMatrix feComponentTransfer feComposite feConvolveMatrix feDiffuseLighting feDisplacementMap feDistantLight feDropShadow feFlood feFuncA feFuncB feFuncG feFuncR feGaussianBlur feMerge feMergeNode feMorphology feOffset fePointLight feSpecularLighting feSpotLight feTile feTurbulence'.split(' '));
+const LEADS_OUT = /^(xlink:)?href$/;
+const NEVER = /^(on.*|src.*|xlink:.*|data|action|background|poster|cite|ping|target|is|slot|name|form.*|popover.*|command.*|autofocus|tabindex|contenteditable|accesskey)$/;
+const unescaped = (css) => css.replace(/\\(?:([0-9a-f]{1,6})\s?|(.))/gis, (_, hex, c) => (hex ? String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff)) : c));
+const loads = (css) => /\b(?:url|src)\(\s*(?!["']?#)|\b(?:image-set|image|cross-fade|element|paint)\(/i.test(unescaped(css));
+function disarm(style) {
+  for (const p of [...style]) if (loads(style.getPropertyValue(p))) style.removeProperty(p);
+  if (loads(style.cssText)) style.cssText = ''; // hidden in a shorthand with a variable
+}
+const RULES = [CSSStyleRule, CSSKeyframesRule, CSSKeyframeRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule, CSSLayerBlockRule, CSSNestedDeclarations];
+
+const ROOT = /^(:scope|:root|html|body|#stage)(?![\w-])/;
+
+let scene = null; // { cls, keyframes, css } of the scene style new cues are born under
+/** Confines a style sheet: `select` rewrites one selector (or drops it), own keyframes get `prefix`, the scene's keep the scene's. */
+function confine(text, prefix, select) {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(text);
+  const own = new Set();
+  const names = (rules) => {
+    for (const r of rules) {
+      if (r instanceof CSSKeyframesRule) own.add(r.name);
+      else if (r.cssRules) names(r.cssRules);
+    }
+  };
+  names(sheet.cssRules);
+  const rename = (n) => (own.has(n) ? prefix + n : scene?.keyframes.has(n) ? `${scene.cls}_${n}` : n);
+  const retarget = (style) => {
+    if (style.animationName) style.animationName = style.animationName.split(',').map((n) => rename(n.trim())).join(', ');
+    else if (style.animation) style.animation = style.animation.replace(/(?<![\w-])[a-z_][\w-]*(?![\w(-])/gi, rename); // a shorthand with var() has no parts yet
+  };
+  const visit = (group, inside) => {
+    for (let i = group.cssRules.length - 1; i >= 0; i--) {
+      const r = group.cssRules[i];
+      if (!RULES.some((k) => r instanceof k)) {
+        group.deleteRule(i);
+        continue;
+      }
+      const isStyle = r instanceof CSSStyleRule;
+      if (r instanceof CSSKeyframesRule) {
+        r.name = rename(r.name);
+        for (const k of r.cssRules) disarm(k.style);
+        continue;
+      }
+      if (isStyle && !inside) {
+        const kept = splitTop(r.selectorText).map(select).filter(Boolean);
+        if (!kept.length) {
+          group.deleteRule(i);
+          continue;
+        }
+        r.selectorText = kept.join(', ');
+      }
+      if (r.style) {
+        disarm(r.style);
+        retarget(r.style);
+      }
+      if (r.cssRules) visit(r, inside || isStyle);
+    }
+  };
+  visit(sheet, false);
+  return { sheet, own, retarget };
+}
+
+function sanitize(node) {
+  for (const el of [...node.querySelectorAll('*')]) {
+    const svg = el.namespaceURI === 'http://www.w3.org/2000/svg';
+    const link = el.localName === 'a';
+    if (link) {
+      el.replaceWith(...el.childNodes);
+      continue;
+    }
+    const moves = svg && /^(animate|set)/.test(el.localName);
+    if (!(svg ? SVG_TAGS : HTML_TAGS).has(el.localName) || (el.localName === 'button' && !el.dataset.say) || (moves && !/^(?!on|href|src|style|class|id$)[a-z][\w-]*$/i.test(el.getAttribute('attributeName') ?? 'transform'))) {
+      el.remove();
+      continue;
+    }
+    for (const a of [...el.attributes]) {
+      const n = a.name.toLowerCase();
+      if (n === 'style') disarm(el.style);
+      else if (LEADS_OUT.test(n) ? !a.value.trim().startsWith('#') : NEVER.test(n) || loads(a.value)) el.removeAttribute(a.name);
+    }
+  }
+}
+
+let scopes = 0;
+/** Takes the styles out of a fragment and makes the rest safe and self-contained: no name in it can meet another cue's. */
+function localise(el, cls, id) {
+  const styles = [...el.querySelectorAll('style')];
+  let css = styles.map((s) => s.textContent).join('\n');
+  for (const s of styles) s.remove();
+  sanitize(el);
+  const ids = new Set([...el.querySelectorAll('[id]')].map((n) => n.id));
+  if (ids.size) {
+    const local = (s) => s.replace(/#([\w-]+)/g, (all, n) => (ids.has(n) ? `#${cls}_${n}` : all));
+    css = local(css);
+    for (const n of el.querySelectorAll('*')) for (const a of n.attributes) {
+      if (a.name === 'id') a.value = `${cls}_${a.value}`;
+      else if (a.value.includes('#')) a.value = local(a.value);
+      else if ((a.name === 'begin' || a.name === 'end') && /[a-z]/i.test(a.value)) a.value = a.value.replace(/([\w-]+)\.(begin|end|click)/g, (all, n2, e) => (ids.has(n2) ? `${cls}_${n2}.${e}` : all));
+    }
+  }
+  // A selector does not see out of a <use> copy, so what is copied carries the cue's name itself.
+  const copied = [...el.querySelectorAll('use')].map((u) => (u.getAttribute('href') ?? u.getAttribute('xlink:href') ?? '').slice(1)).filter(Boolean);
+  for (const n of new Set(copied)) for (const c of el.querySelectorAll(`#${CSS.escape(n)}, #${CSS.escape(n)} *`)) c.classList.add(`${cls}_`);
+  const me = new RegExp(`^#${CSS.escape(id)}(?![\\w-])`);
+  const safe = confine(css, `${cls}_`, (s) => {
+    const root = ROOT.test(s) ? ROOT : me.test(s) ? me : null;
+    if (root && /^\s*[+~]/.test(s.replace(root, ''))) return null; // a cue has no neighbours
+    const own = root ? s.replace(root, `.${cls}`) : /^\.is-(in|out|now)\b/.test(s) ? `.${cls}${s}` : `.${cls} ${s}`;
+    const inner = root ? s.replace(root, '').trim() : s;
+    return `${own}${copied.length && inner && !inner.includes('::') ? `, .${cls}_:is(${inner})` : ''}`.replace(/(?<!["'\w])#(?!q\d+_)([a-z_][\w-]*)/gi, `#${cls}_$1`); // parts of a drawing that is still to come
+  });
+  for (const n of el.querySelectorAll('[style*="animation"]')) safe.retarget(n.style);
+  return safe.sheet.cssRules.length ? safe.sheet : null;
+}
+
+// ------------------------------------------------------------------ what a cue needs before it can be shown
+
+// Korean typefaces come in a hundred pieces each. As rules in a style sheet they would make the browser spend some 10 ms on
+// every style that comes or goes, so a face is only made known when a cue asks for its family.
+const faces = fetch('fonts/fonts.css').then((r) => r.text()).then((css) => {
+  const families = new Map();
+  for (const [, body] of css.matchAll(/@font-face\s*{([^}]*)}/g)) {
+    const of = (name) => new RegExp(`${name}:\\s*([^;]+)`).exec(body)?.[1].trim();
+    const family = of('font-family').replace(/['"]/g, '');
+    if (!families.has(family)) families.set(family, []);
+    families.get(family).push([of('src').replace(/url\((['"]?)/, 'url($1fonts/'), { style: of('font-style'), weight: of('font-weight'), unicodeRange: of('unicode-range'), display: 'swap' }]);
+  }
+  return families;
+}).catch(() => new Map()); // without the list there are the fonts of the phone
+const known = new Set();
+async function know(css) {
+  const all = await faces;
+  const used = [...all.keys()].filter((f) => f === 'Noto Sans KR' || css.includes(f));
+  for (const f of used) if (!known.has(f)) {
+    known.add(f);
+    for (const [src, how] of all.get(f)) document.fonts.add(new FontFace(f, src, JSON.parse(JSON.stringify(how))));
+  }
+  return used;
+}
+know('');
+
+const READ = 2.5; // nothing is on the screen for less than these seconds, unless a song says so
+const FONTS_WAIT = 1500; // a slow link shows a stand-in face after this
+const WORLD_WAIT = 12000; // a world is not exchanged before its picture is there
+const pictures = new Map(); // key -> { img, ready }
+const seen = new Set(); // materials that have been on screen, which never fade in twice
+
+const poster = (key) => (key.startsWith('yt-') ? `${key}.jpg` : key.replace(/\.glb$/, '.png'));
+function picture(key) {
+  let p = pictures.get(key);
+  if (!p) {
+    const img = Object.assign(new Image(), { alt: '', decoding: 'sync', src: `media/materials/${poster(key)}` });
+    p = { img, ready: img.decode().then(() => true, () => (pictures.delete(key), false)) };
+    pictures.set(key, p);
+  }
+  return p;
+}
+const materials = (el) => [...el.querySelectorAll('[data-material]')].filter((f) => /^[\w.-]+$/.test(f.dataset.material));
+
+/** Loads the very glyphs a cue uses, so that nothing on it changes after it has appeared. */
+function prepare(el) {
+  const css = [...el.querySelectorAll('style')].map((s) => s.textContent).join(' ') + el.innerHTML;
+  const text = [...new Set(el.textContent)].join('');
+  const weights = new Set(['400', ...(css.match(/\b[1-9]00\b/g) ?? []), ...(/bold|<h\d|<b>|<strong/.test(css) ? ['700'] : [])]);
+  const glyphs = know(css + el.getAttribute('fonts') + (scene?.css ?? ''))
+    .then((families) => Promise.allSettled(families.flatMap((f) => [...weights].map((w) => document.fonts.load(`${w} 20px "${f}"`, text)))));
+  return Promise.race([glyphs, new Promise((r) => setTimeout(r, FONTS_WAIT))]);
+}
+
+/** The picture's own film: it lies exactly over its first frame and starts moving when it is ready. One film exists once
+ *  and goes on playing wherever its picture goes. */
+function roll(figure, reel) {
+  let v = document.querySelector(`video[data-reel="${reel}"]`);
+  if (v) figure.moveBefore(v, null);
+  else {
+    v = Object.assign(document.createElement('video'), { muted: true, loop: true, playsInline: true, src: `media/materials/${reel}` });
+    v.dataset.reel = reel;
+    v.style.opacity = '0';
+    v.onplaying = () => {
+      v.onplaying = null;
+      v.style.opacity = '';
+      v.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 1200, easing: 'ease-in-out' });
+    };
+    v.onerror = () => v.remove();
+    figure.append(v);
+  }
+  if (leftAt == null) v.play().catch(() => {});
+}
+
+const drawings = new Map(); // key -> the finished drawing, from its first use on
+const load = async (key) => {
+  const r = await fetch(`media/materials/${key}`);
+  if (!r.ok) return null;
+  const svg = new DOMParser().parseFromString(await r.text(), 'image/svg+xml').documentElement;
+  drawings.set(key, svg);
+  return svg;
+};
+
+/** The picture redrawn in vectors: it lies exactly over the picture and takes its place; its parts obey the cue's own CSS. */
+async function redraw(figure, key, cue) {
+  const still = figure.querySelector(':scope > img');
+  const known = drawings.get(key);
+  const drawn = known ?? (await load(key).catch(() => null));
+  if (!drawn || drawn.localName !== 'svg') return; // the picture stays
+  const paper = drawn.ownerDocument.createElementNS(drawn.namespaceURI, 'g'); // judged in its own inert document: in the page an image loads even unattached
+  paper.append(drawn.cloneNode(true));
+  const sheet = localise(paper, cue.cls, cue.id);
+  const svg = document.importNode(paper.firstElementChild, true);
+  if (!known) {
+    await still.decode().catch(() => {});
+    if (!cue.root.isConnected) return;
+  }
+  if (sheet) cue.sheets.push(adopt(sheet));
+  svg.setAttribute('preserveAspectRatio', `xMidYMid ${figure.dataset.material.startsWith('pic-') ? 'slice' : 'meet'}`);
+  figure.append(svg);
+  if (!known) await svg.animate([{ opacity: 0 }, {}], { duration: 700, easing: 'ease-in-out' }).finished.catch(() => {});
+  still.style.visibility = 'hidden'; // whatever moves now must not leave its picture behind
+}
+
+// ------------------------------------------------------------------ cues
+
+const cues = new Map(); // key -> Cue
+const queue = []; // cues waiting for their time or their material
+const velodies = new Map();
+let serial = 0;
+
+const base = new Velody(velodySvg, 'velody', {});
+velodies.set('velody', base);
+const middle = () => [V.w / 2, V.h * 0.46, Math.min(V.w, V.h) * 0.13];
+base.place(...middle(), true);
+
+/** Reports pieces that reach over the edge of the screen, without measuring anything as long as none does. */
+const edge = new IntersectionObserver((list) => {
+  for (const e of list) if (e.intersectionRatio < 0.99 && e.boundingClientRect.width > 1) {
+    const c = [...cues.values()].find((q) => q.root.contains(e.target));
+    if (c) c.outside = true;
+  }
+}, { rootMargin: '-5px', threshold: [0.5, 0.8, 0.9, 0.96, 1] });
+
+/** Horizontal, then vertical; `top left` says the same as `left top`. */
+function sides(align) {
+  const [x = 'center', y = 'center'] = (align ?? '').trim().split(/\s+/).filter(Boolean);
+  return /^(top|bottom|middle)$/.test(x) || /^(left|right)$/.test(y) ? [y, x] : [x, y];
+}
+const HALVES = { start: 'flex-start', left: 'flex-start', top: 'flex-start', end: 'flex-end', right: 'flex-end', bottom: 'flex-end' };
+
+/** The checked sheet itself, never its text: written out, Chrome forgets background-clip on every layer but the first. */
+function adopt(sheet) {
+  document.adoptedStyleSheets.push(sheet);
+  return sheet;
+}
+const disown = (sheet) => document.adoptedStyleSheets.splice(document.adoptedStyleSheets.indexOf(sheet), 1);
+
+/** At once, whatever transitions the stream gave it. */
+function hide(el) {
+  el.style.transition = 'none';
+  el.style.visibility = 'hidden';
+}
+function show(el) {
+  el.style.visibility = '';
+  void el.offsetWidth;
+  el.style.transition = '';
+}
+
+class Cue {
+  constructor(key, stream, el, xml) {
+    this.key = key;
+    this.stream = stream;
+    this.xml = xml;
+    this.id = el.getAttribute('id');
+    const layer = el.getAttribute('layer');
+    this.layer = LAYERS.includes(layer) ? layer : 'info';
+    this.read(el);
+    this.split = el.getAttribute('split');
+    this.lyric = el.hasAttribute('line') ? parseInt(el.getAttribute('line'), 10) : null;
+    this.at = el.getAttribute('at');
+    this.cls = `q${++scopes}`;
+    this.root = document.createElement('div');
+    this.root.className = `cue ${this.cls} ${scene?.cls ?? ''}`;
+    this.root.dataset.cue = key;
+    this.body = document.createElement('div');
+    this.body.className = 'v-body';
+    this.counts = /:(nth|first|last|only)-|[+~]/.test([...el.querySelectorAll('style')].map((s) => s.textContent).join());
+    const sheet = localise(el, this.cls, this.id);
+    this.sheets = sheet ? [adopt(sheet)] : [];
+    this.root.append(this.body);
+    this.body.replaceChildren(...el.childNodes);
+    this.born = wall();
+    this.leaving = null;
+    this.listener = new Listener(this.root, xml);
+    this.ages = /--age(?![\w-])/.test(xml);
+    this.lives = /--life(?![\w-])/.test(xml);
+    this.fixed = /(width|height|font|size|padding|margin|gap|inset|left|right|top|bottom)[^;{}"]*\dpx/.test(xml);
+    hide(this.root); // set out of sight; show() when it is performed
+    this.furnish();
+    layerEl[this.layer].append(this.root);
+    this.wrap();
+    // A cue whose only content is one drawing or one material is artwork: it fills its box instead of being text-fitted.
+    this.isArt = !this.words.some((w) => w.parentElement === this.body) && this.body.children.length === 1 && this.body.firstElementChild.matches('svg, [data-material]');
+    this.root.classList.toggle('v-art', this.isArt);
+    for (const f of materials(this.body)) if (/^pic-[0-9a-f]+\.webm$/.test(f.dataset.film ?? '')) roll(f, f.dataset.film);
+    this.speaks = this.words.length + drawnWords(this).length > 0; // a drawing with words in it says something, too
+    this.listener.write();
+    this.sing(now());
+    this.layout();
+  }
+
+  read(el) {
+    if (el.hasAttribute('place') || !this.place) this.place = el.getAttribute('place') || 'full';
+    if (el.hasAttribute('fit') || !this.fit) this.fit = el.getAttribute('fit') || 'contain';
+    if (el.hasAttribute('align') || !this.align) this.align = sides(el.getAttribute('align'));
+    if (el.hasAttribute('out') || !this.out) this.out = parseFloat(el.getAttribute('out')) || 0.35;
+    if (el.hasAttribute('until')) [this.until, this.lasts] = [el.getAttribute('until'), null];
+  }
+
+  /** Puts the real things into their figures. */
+  furnish() {
+    for (const f of materials(this.body)) {
+      const key = f.dataset.material;
+      const { img, ready } = picture(key);
+      const own = img.cloneNode();
+      own.decoding = 'sync';
+      if (document.querySelector(`.solid[data-material="${key}"]`)) f.classList.add('solid'); // the thing itself is there already
+      f.prepend(own);
+      if (/^vec-[0-9a-f]+\.svg$/.test(f.dataset.drawing ?? '')) redraw(f, f.dataset.drawing, this);
+      if (seen.has(key)) continue;
+      own.style.opacity = '0';
+      ready.then((ok) => { // arrives softly whenever it is ready
+        if (!ok) return (key.endsWith('.glb') ? own : f).remove();
+        seen.add(key);
+        own.style.opacity = '';
+        own.animate([{ opacity: 0, scale: 1.05 }, { opacity: 1, scale: 1 }], { duration: 1100, easing: SOFT });
+      });
+    }
+  }
+
+  /** Every word becomes a piece that can travel on its own; `split` gives the stream its units. */
+  wrap() {
+    this.words = [];
+    this.units = [];
+    const walker = document.createTreeWalker(this.body, NodeFilter.SHOW_TEXT);
+    const texts = [];
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) if (n.textContent.trim() && !n.parentElement.closest('svg')) texts.push(n);
+    const styles = new Map(); // read all first, then change
+    const read = (p) => {
+      if (!styles.has(p)) {
+        const cs = getComputedStyle(p);
+        styles.set(p, { whole: cs.webkitBackgroundClip.includes('text') ? p : p === this.body ? null : read(p.parentElement).whole, loose: /flex|grid/.test(cs.display) });
+      }
+      return styles.get(p);
+    };
+    for (const n of texts) read(n.parentElement);
+    for (const n of texts) {
+      const p = n.parentElement;
+      const { whole, loose } = styles.get(p);
+      if (whole) { // letters cut out of a picture stay in one piece with it
+        if (!this.words.includes(whole)) this.words.push(whole);
+        if (!this.split) continue;
+      }
+      const pieces = [];
+      for (const part of this.split === 'chars' ? [...n.textContent] : n.textContent.split(/(\s+)/)) {
+        if (!part) continue;
+        if (!part.trim()) {
+          pieces.push(part);
+          continue;
+        }
+        const w = document.createElement(this.split ? 'span' : 'v-w');
+        w.textContent = part;
+        if (this.split) {
+          w.className = 'u';
+          w.style.setProperty('--i', String(this.units.length));
+          this.units.push(w);
+        }
+        if (!whole) this.words.push(w);
+        pieces.push(w);
+      }
+      if (loose) { // in a flex or grid box a run of text is one item
+        const run = document.createElement('v-t');
+        run.append(...pieces);
+        n.replaceWith(run);
+      } else n.replaceWith(...pieces);
+    }
+    for (const u of this.units) u.style.setProperty('--n', String(this.units.length));
+    this.time();
+  }
+
+  /** When each unit is sung: measured from the voice where the song knows it, estimated otherwise. */
+  time() {
+    const L = media.data?.lyrics;
+    const line = this.lyric != null && this.units.length ? L?.[this.lyric] : null;
+    if (!line) return;
+    const texts = this.units.map((u) => u.textContent.replace(/\s/g, ''));
+    let at;
+    if (line.chars && texts.join('') === line.text.replace(/\s/g, '')) {
+      let k = 0;
+      at = texts.map((s) => {
+        const t = line.chars[k];
+        k += [...s].length;
+        return t;
+      });
+    } else {
+      const dur = clamp((line.end ?? L[this.lyric + 1]?.t ?? line.t + 4) - line.t, 0.6, 7);
+      const weights = texts.map((s) => 1 + s.length * 0.5);
+      const total = weights.reduce((a, b) => a + b, 0);
+      const spread = Math.min(dur * 0.75, 0.38 * texts.length + 0.3);
+      let acc = 0;
+      at = weights.map((w) => {
+        const t = line.t + (acc / total) * spread;
+        acc += w;
+        return t;
+      });
+    }
+    this.sung = this.units.map((u, i) => {
+      u.style.setProperty('--at', (at[i] - line.t).toFixed(3));
+      return { u, t: at[i], on: false };
+    });
+  }
+
+  sing(t) {
+    if (!this.sung) return;
+    for (const s of this.sung) if (s.on !== t >= s.t) s.u.classList.toggle('on', (s.on = !s.on));
+    const is = sig.line === this.lyric;
+    if (this.isNow !== is) this.root.classList.toggle('is-now', (this.isNow = is));
+  }
+
+  layout() {
+    const b = (this.box = box(this.place, this.layer));
+    const [ax, ay] = this.align;
+    Object.assign(this.root.style, { left: `${b.x}px`, top: `${b.y}px`, width: `${b.w}px`, height: `${b.h}px`, justifyContent: HALVES[ax] ?? 'center', alignItems: HALVES[ay] ?? 'center' });
+    const body = this.body.style;
+    body.textAlign = HALVES[ax] === 'flex-start' ? 'left' : HALVES[ax] === 'flex-end' ? 'right' : 'center';
+    if (!this.isArt && this.fit === 'none') body.fontSize = `${Math.round(Math.min(b.h, b.w) * 0.12)}px`;
+    else if (!this.isArt) this.fill(b, body);
+    if (b.full) this.clear();
+  }
+
+  fill(b, body) {
+    // The largest type at which the content fits the box; the stream sizes in em. Setting type anew is slow, so the type
+    // stays as it is while the box shrinks around it; only content with fixed lengths has to be tried at its real size.
+    const how = this.set ? 'v-weighing' : 'v-measuring'; // what is on screen already must not lose the thread of its animations
+    this.set = true;
+    this.root.classList.add(how);
+    body.zoom = '';
+    let lo = 6;
+    let hi = Math.max(8, Math.min(b.h * 1.2, 320));
+    let size = clamp(this.size ?? b.h * 0.3, lo, hi);
+    const real = this.fixed ? 0 : 40;
+    if (real) body.fontSize = `${real}px`;
+    else { // what is too large even in the smallest type does not depend on the type
+      body.fontSize = `${lo}px`;
+      if (this.body.scrollWidth > b.w + 1 || this.body.scrollHeight > b.h + 1) hi = lo;
+    }
+    for (let was = Infinity; hi - lo > lo * 0.015; ) {
+      const k = real ? real / size : 1;
+      if (real) Object.assign(this.root.style, { width: `${b.w * k}px`, height: `${b.h * k}px` });
+      else body.fontSize = `${size}px`;
+      // What hangs over by a fraction of a letter (evened letter-spacing, a glow, a descender) does so at every size.
+      const slack = 0.16 * (real || size);
+      const [w, h] = [(this.body.scrollWidth - slack) / (b.w * k), (this.body.scrollHeight - slack) / (b.h * k)];
+      if (w <= 1.001 && h <= 1.001) lo = size;
+      else hi = size;
+      const guess = size * (w > 1.001 ? 1 / w : 1 / Math.sqrt(h)) * (lo === size ? 1.01 : 0.995);
+      const slow = hi - lo > was / 2; // the guess holds for content that grows with its type
+      was = hi - lo;
+      size = !slow && guess > lo * 1.004 && guess < hi * 0.996 ? guess : (lo + hi) / 2;
+    }
+    if (real) Object.assign(this.root.style, { width: `${b.w}px`, height: `${b.h}px` });
+    if (hi - 6 < 0.2) { // drawn in fixed lengths larger than its place: it is scaled as a whole
+      body.fontSize = '16px';
+      const over = Math.max(this.body.scrollWidth / b.w, this.body.scrollHeight / b.h);
+      lo = 16 / 0.96;
+      body.zoom = String(Math.min(1, 1 / over));
+    }
+    this.root.classList.remove(how);
+    this.size = lo;
+    body.fontSize = `${Math.floor(lo * 9.6) / 10}px`;
+  }
+
+  /** A world reaches to the edges of the screen; the words in it keep clear of the clock and of the follow-ups. */
+  clear() {
+    const { y, h } = V.safe;
+    for (const e of new Set([...this.words.map((w) => (w.localName === 'v-w' || w.className === 'u' ? w.parentElement : w)), ...drawnWords(this)])) {
+      e.style.translate = '';
+      const r = e.getBoundingClientRect();
+      const off = r.height > h / 2 ? 0 : r.bottom > y + h ? y + h - r.bottom : r.top < y ? y - r.top : 0;
+      if (off) e.style.translate = `0 ${(off / (e.getScreenCTM?.().d ?? 1)).toFixed(1)}px`;
+    }
+  }
+
+  /** Keeps watch over the edge of the screen for as long as the cue stays. */
+  guard() {
+    if (this.layer === 'back' || this.isArt) return;
+    this.watched = this.units.length ? this.units : [...this.body.children];
+    for (const e of this.watched) edge.observe(e);
+  }
+
+  frame(t) {
+    const w = wall();
+    if (this.leaving != null) {
+      if (w - this.leaving >= this.out) {
+        this.gone();
+        return false;
+      }
+    } else {
+      if (this.enterAt && w >= this.enterAt) this.enter();
+      if (this.until && this.rest() <= 0) this.leave();
+      if (this.outside && w > (this.settled ?? 0)) this.tuck(w);
+    }
+    this.listener.write();
+    if (this.ages) this.root.style.setProperty('--age', (w - this.born).toFixed(3));
+    if (this.lives && this.until) {
+      const rest = this.rest();
+      this.root.style.setProperty('--life', clamp((w - this.born) / Math.max(0.01, w - this.born + Math.max(0, rest)), 0, 1).toFixed(3));
+    }
+    this.sing(t);
+    return true;
+  }
+
+  /** Seconds it still has on the screen. An end that cannot be read, or that is the beginning, is no end. */
+  rest() {
+    if (this.lasts != null) return this.lasts - wall();
+    const end = this.until ? left(this.until, this.stream) : null;
+    return end === -Infinity ? Infinity : end ?? Infinity;
+  }
+
+  /** Shrinks and shifts the cue into the screen, by a movement of its own. */
+  tuck(w) {
+    this.outside = false;
+    let l = Infinity, r = -Infinity, a = Infinity, b = -Infinity;
+    for (const e of this.watched ?? []) {
+      const q = e.getBoundingClientRect();
+      if (q.width < 1) continue;
+      l = Math.min(l, q.left); r = Math.max(r, q.right); a = Math.min(a, q.top); b = Math.max(b, q.bottom);
+    }
+    const m = 6;
+    if (!(r > l) || (l >= m - 1 && r <= V.w - m + 1 && a >= m - 1 && b <= V.h - m + 1)) return;
+    const f = Math.min(1, (V.w - 2 * m) / (r - l), (V.h - 2 * m) / (b - a));
+    const [hw, hh] = [((r - l) / 2) * f, ((b - a) / 2) * f];
+    const s = (this.shift ??= { k: 1, x: 0, y: 0 });
+    s.k *= f;
+    s.x += clamp((l + r) / 2, m + hw, V.w - m - hw) - (l + r) / 2;
+    s.y += clamp((a + b) / 2, m + hh, V.h - m - hh) - (a + b) / 2;
+    this.root.style.scale = s.k.toFixed(3);
+    this.root.style.translate = `${s.x.toFixed(1)}px ${s.y.toFixed(1)}px`;
+    this.settled = w + 0.4;
+    this.outside = true; // look again when the movement has ended
+  }
+
+  /** Enters on its own: the stream's entrance under a short fade, or a soft one when it wrote none. */
+  enter() {
+    this.enterAt = null;
+    show(this.root); // commits the state before entering, so transitions have a start
+    this.root.classList.add('is-in');
+    const plain = !finite(this.root).length;
+    this.root.animate([plain ? { opacity: 0, translate: '0 14px', scale: 0.985 } : { opacity: 0 }, {}], { duration: plain ? 620 : 420, easing: plain ? SOFT : 'ease-out' });
+    this.guard();
+  }
+
+  leave() {
+    if (this.leaving != null) return;
+    this.leaving = wall();
+    this.root.classList.add('is-out');
+    this.root.animate([{}, { opacity: 0 }], { duration: this.out * 1000, easing: 'ease-in', fill: 'forwards' });
+  }
+
+  gone() {
+    this.sheets.forEach(disown);
+    for (const e of this.watched ?? []) edge.unobserve(e);
+    this.root.remove();
+  }
+}
+
+// ------------------------------------------------------------------ seamless transformation
+// Whatever takes the place of something else is made out of it. The same word, photo, film or thing travels; shapes
+// become shapes; text without a successor is gone before other text arrives in its place; matter crosses over matter.
+
+const STILL = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const MORPH = STILL ? 260 : 900;
+const EASE = 'cubic-bezier(.45,.05,.15,1)';
+const SOFT = 'cubic-bezier(.2,.9,.2,1)';
+const GEOMETRY = 'path,circle,ellipse,rect,polygon,polyline,line';
+const HIDDEN_ART = 'defs,clipPath,mask,pattern,marker,symbol';
+for (const [name, initialValue] of [['--c1', '#9fe8ff'], ['--c2', '#b8a6ff'], ['--c3', '#ff9ec7'], ['--c4', '#ffe08a'], ['--c5', '#ffffff'], ['--ink', '#f3f5ff'], ['--ground', '#0a0c16']]) {
+  CSS.registerProperty({ name, syntax: '<color>', inherits: true, initialValue });
+}
+CSS.registerProperty({ name: '--vx', syntax: '<number>', inherits: false, initialValue: '1' });
+
+const finite = (el) => el.getAnimations({ subtree: true }).filter((a) => a.playState === 'running' && a.effect?.getComputedTiming().iterations !== Infinity);
+const centre = (r) => [r.left + r.width / 2, r.top + r.height / 2];
+const meets = (a, b, m = 2) => a.left < b.right - m && b.left < a.right - m && a.top < b.bottom - m && b.top < a.bottom - m;
+const apart = (a, b) => {
+  const [ax, ay] = centre(a);
+  const [bx, by] = centre(b);
+  return Math.hypot(ax - bx, ay - by) / Math.max(V.w, V.h) + Math.abs(Math.log((a.width * a.height + 60) / (b.width * b.height + 60))) * 0.12;
+};
+
+/** How an element really stands on the screen: the turning and scaling of everything around it, and its true opacity. */
+function stance(el, memo) {
+  if (!el || el === stageEl) return { m: new DOMMatrix(), o: 1 };
+  let s = memo.get(el);
+  if (!s) {
+    const up = stance(el.parentElement, memo);
+    const cs = getComputedStyle(el);
+    let m = up.m;
+    if (cs.zoom !== '1') m = m.scale(+cs.zoom);
+    if (cs.rotate !== 'none') m = m.rotate(parseFloat(cs.rotate) || 0);
+    if (cs.scale !== 'none') {
+      const [x, y = x] = cs.scale.split(' ').map(Number);
+      m = m.scale(x, y);
+    }
+    if (cs.transform !== 'none') {
+      const t = new DOMMatrix(cs.transform);
+      m = m.multiply(new DOMMatrix([t.a, t.b, t.c, t.d, 0, 0]));
+    }
+    s = { m, o: up.o * cs.opacity };
+    memo.set(el, s);
+  }
+  return s;
+}
+const strength = (m) => Math.sqrt(Math.abs(m.a * m.d - m.b * m.c)) || 1;
+const turn = (m) => (Math.atan2(m.b, m.a) * 180) / Math.PI;
+
+function wordState(el, memo) {
+  const r = el.getBoundingClientRect();
+  const cs = getComputedStyle(el);
+  const { m, o } = stance(el, memo);
+  const drawn = el.namespaceURI !== el.ownerDocument.documentElement.namespaceURI;
+  const px = parseFloat(cs.fontSize);
+  return {
+    el, r, m, drawn, text: el.textContent.trim(), o: cs.visibility === 'hidden' ? 0 : o, size: drawn ? r.height : px * strength(m), color: drawn ? cs.fill : cs.color,
+    look: [cs.fontFamily, cs.fontWeight, cs.fontStyle, ownShadow(el, cs), cs.webkitTextStroke, cs.webkitBackgroundClip, (parseFloat(cs.letterSpacing) / px || 0).toFixed(2)].join('|'),
+  };
+}
+const drawnWords = (cue) => [...cue.body.querySelectorAll('svg text')].filter((e) => !e.closest(HIDDEN_ART) && e.textContent.trim());
+
+function thingState(f, memo) {
+  const cs = getComputedStyle(f);
+  const { o, m } = stance(f, memo);
+  const img = f.querySelector(':scope > img');
+  return {
+    f, r: f.getBoundingClientRect(), o: cs.visibility === 'hidden' ? 0 : o, s: strength(m), filter: cs.filter, img,
+    fit: img ? getComputedStyle(img).objectFit : 'cover',
+    radii: ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft'].map((c) => {
+      const v = cs[`border${c}Radius`];
+      return v.includes('%') ? (parseFloat(v) / 100) * Math.min(f.offsetWidth, f.offsetHeight) : parseFloat(v);
+    }),
+    mask: cs.maskImage === 'none' ? null : Object.fromEntries(['maskImage', 'maskSize', 'maskPosition', 'maskRepeat', 'maskOrigin', 'maskClip'].map((p) => [p, cs[p]])),
+  };
+}
+
+/** Every colour in a computed image, brought in (or out) by --vx. */
+const veil = (image, to = 'transparent') => image.replace(/rgba?\([^)]*\)|color\([^)]*\)/g, (c) => `color-mix(in srgb, ${c} calc(var(--vx) * 100%), ${to})`);
+
+/** Wears styles that depend on --vx while --vx goes from 0 to 1. (Inside keyframes a variable would be read only once.) */
+function vary(el, styles, timing) {
+  const own = Object.fromEntries(Object.keys(styles).map((p) => [p, el.style[p]]));
+  Object.assign(el.style, styles);
+  const back = () => Object.assign(el.style, own);
+  el.animate([{ '--vx': 0 }, { '--vx': 1 }], timing).finished.then(back, back);
+}
+
+/** The same photo, film or thing in both moments: one object that moves, and whose picture is never distorted. */
+function travel(from, to, ms) {
+  const [a, b] = [from.r, to.r];
+  const [ac, bc] = [centre(a), centre(b)];
+  const cover = (s) => {
+    const { naturalWidth: w, naturalHeight: h } = to.img ?? {};
+    if (!w) return 1;
+    return (s.fit === 'cover' ? Math.max : Math.min)(s.r.width / w, s.r.height / h);
+  };
+  const [ka, kb] = [cover(from), cover(to)];
+  const outer = [];
+  const inner = [];
+  for (let i = 0; i <= 24; i++) {
+    const p = i / 24;
+    const e = p < 0.5 ? 4 * p * p * p : 1 - (-2 * p + 2) ** 3 / 2;
+    const sx = lerp(a.width, b.width, e) / b.width;
+    const sy = lerp(a.height, b.height, e) / b.height;
+    const k = lerp(ka, kb, e) / kb;
+    const radii = to.radii.map((r, n) => lerp((from.radii[n] * from.s) / to.s, r, e));
+    outer.push({ translate: `${((lerp(ac[0], bc[0], e) - bc[0]) / to.s).toFixed(2)}px ${((lerp(ac[1], bc[1], e) - bc[1]) / to.s).toFixed(2)}px`, scale: `${sx.toFixed(5)} ${sy.toFixed(5)}`,
+      borderRadius: `${radii.map((r) => `${(r / sx).toFixed(2)}px`).join(' ')} / ${radii.map((r) => `${(r / sy).toFixed(2)}px`).join(' ')}` });
+    inner.push({ scale: `${(k / sx).toFixed(5)} ${(k / sy).toFixed(5)}` });
+  }
+  const timing = { duration: ms, easing: 'linear' };
+  to.f.animate(outer, timing);
+  if (!to.f.dataset.material.endsWith('.glb')) for (const c of to.f.querySelectorAll(':scope > img, :scope > video, :scope > svg')) c.animate(inner, timing);
+  if (from.o < 0.98) to.f.animate([{ opacity: from.o }, {}], { duration: ms * 0.6, easing: 'ease-out' });
+  if (from.filter !== to.filter) to.f.animate([{ filter: from.filter }, { filter: to.filter }], { duration: ms, easing: EASE });
+  const masks = [from.mask && { ...from.mask, maskImage: from.mask.maskImage.replace(/rgba?\([^)]*\)|color\([^)]*\)/g, (c) => `color-mix(in srgb, #000 calc(var(--vx) * 100%), ${c})`) }, to.mask && { ...to.mask, maskImage: veil(to.mask.maskImage, '#000') }].filter(Boolean);
+  if (masks.length) {
+    const both = { ...Object.fromEntries(Object.keys(masks[0]).map((p) => [p, masks.map((m) => m[p]).join(', ')])), maskComposite: 'intersect' };
+    vary(to.f, both, { duration: ms, easing: EASE });
+  }
+}
+
+/** What puts the middle of a word on a point of the screen, `k` times as large. Drawn text turns and grows around the origin
+ *  of its drawing, set text around its own middle. */
+function shift(w, [x, y], k, memo) {
+  const [ax, ay] = centre(w.r);
+  let q;
+  if (w.drawn) {
+    const back = DOMMatrix.fromMatrix(w.el.parentNode.getScreenCTM()).inverse();
+    const [a, b] = [back.transformPoint(new DOMPoint(x, y)), back.transformPoint(new DOMPoint(ax, ay))];
+    const own = parseFloat(w.el.style.translate.split(' ')[1]) || 0; // see clear()
+    q = { x: a.x - k * b.x, y: a.y - k * (b.y - own) };
+  } else {
+    const { m } = stance(w.el.parentElement, memo);
+    q = new DOMMatrix([m.a, m.b, m.c, m.d, 0, 0]).inverse().transformPoint(new DOMPoint(x - ax, y - ay));
+  }
+  return { translate: `${q.x.toFixed(2)}px ${q.y.toFixed(2)}px`, scale: k.toFixed(4) };
+}
+
+/** A word that is in both moments goes from where it was to where it will be. Another typeface crosses over on the way. */
+function carryWord(from, to, memo, ms) {
+  pass(from.el, to.el);
+  const k = from.size / to.size;
+  const start = shift(to, centre(from.r), k, memo);
+  const angle = to.drawn || from.drawn ? 0 : turn(from.m) - turn(to.m);
+  if (Math.abs(angle) > 0.1) start.rotate = `${angle.toFixed(2)}deg`;
+  const timing = { duration: ms, easing: EASE };
+  if (from.look === to.look && from.drawn === to.drawn) {
+    if (from.color !== to.color) start[to.drawn ? 'fill' : 'color'] = from.color;
+    to.el.animate([start, {}], timing);
+    if (from.o < to.o - 0.02) to.el.animate([{ opacity: from.o / (to.o || 1) }, {}], { duration: ms * 0.5, easing: 'ease-out' });
+    hide(from.el);
+    return;
+  }
+  const cross = { duration: ms * 0.34, delay: ms * 0.14, easing: 'linear', fill: 'both' };
+  from.el.animate([{}, shift(from, centre(to.r), 1 / k, memo)], { ...timing, fill: 'forwards' });
+  from.el.animate([{}, { opacity: 0 }], cross);
+  to.el.animate([start, {}], timing);
+  to.el.animate([{ opacity: 0 }, {}], { ...cross, fill: 'backwards' });
+}
+
+/** Everything on the way from the kept pieces up to the body. */
+function pathTo(kept, body) {
+  const path = new Set();
+  for (const k of kept) for (let e = k.parentElement; e && e !== body && !path.has(e); e = e.parentElement) path.add(e);
+  return path;
+}
+const drawing = 'svg, [data-material]';
+
+const LOOKS = ['backgroundImage', 'backgroundColor', 'borderColor', 'borderWidth', 'boxShadow', 'maskImage', 'mixBlendMode', 'filter', 'fill', 'stroke'];
+const looks = (el) => {
+  const cs = getComputedStyle(el);
+  return LOOKS.map((p) => cs[p]).join('|');
+};
+const inPlace = (a, b) => (Math.abs(a.left - b.left) < 3 && Math.abs(a.top - b.top) < 3 && Math.abs(a.right - b.right) < 3 && Math.abs(a.bottom - b.bottom) < 3)
+  || (b.left <= 0 && b.top <= 0 && b.right >= V.w && b.bottom >= V.h);
+
+/** Matter that both versions of a cue have, unchanged and in the same place: it simply stays, in the middle of its movement. */
+function twins(from, to, memo) {
+  // With the gradients, masks and shapes it names: the same words can mean another paint.
+  const written = (el, cls) => {
+    const names = [...new Set([...el.outerHTML.matchAll(/#([\w-]+)/g)].map((m) => m[1]))];
+    return [el, ...names.map((n) => el.ownerDocument.getElementById(n)).filter(Boolean)].map((e) => e.outerHTML).join('').replaceAll(cls, '');
+  };
+  const mute = (el) => !el.textContent.trim() && !el.matches('[data-material], img, video, defs') && !el.querySelector('[data-material]');
+  const old = new Map();
+  for (const el of from.body.querySelectorAll('*')) if (mute(el)) {
+    const k = written(el, from.cls);
+    if (!old.has(k)) old.set(k, []);
+    old.get(k).push(el);
+  }
+  const pairs = [];
+  const walk = (node) => {
+    for (const el of node.children) {
+      const list = mute(el) && old.get(written(el, to.cls));
+      const i = list ? list.findIndex((o) => looks(o) === looks(el) && stance(o, memo).o > 0.95 * stance(el, memo).o && inPlace(o.getBoundingClientRect(), el.getBoundingClientRect())) : -1;
+      if (i >= 0) pairs.push([list.splice(i, 1)[0], el]);
+      else walk(el);
+    }
+  };
+  walk(to.body);
+  return pairs;
+}
+function stay(from, to) {
+  const [a, b] = [from, to].map((el) => el.getAnimations({ subtree: true }));
+  if (a.length === b.length) b.forEach((x, i) => (x.currentTime = a[i].currentTime));
+  hide(from);
+}
+
+/** The new matter around the kept pieces arrives: as few large pieces as possible, each fading as one. */
+function arrive(node, kept, path, grounds, going, moving, ms, n = { text: 0 }) {
+  for (const el of node.children) {
+    if (kept.has(el) || el.localName === 'defs') continue;
+    if (path.has(el)) {
+      const r = el.getBoundingClientRect();
+      const same = grounds.find((o) => looks(o) === looks(el) && inPlace(o.getBoundingClientRect(), r));
+      if (same) Object.assign(same.style, { background: 'none', borderColor: 'transparent', boxShadow: 'none' }); // one ground is enough
+      else arriveBox(el, ms);
+      arrive(el, kept, path, grounds, going, moving, ms, n);
+      continue;
+    }
+    const text = el.textContent.trim() && !el.closest('svg') && !el.matches(drawing) && !el.querySelector(drawing);
+    if (text) {
+      const r = el.getBoundingClientRect();
+      const wait = ms * (moving.some((g) => meets(g, r)) ? 0.42 : going.some((g) => meets(g, r)) ? 0.15 : 0.05);
+      // Moving a box makes it the frame of everything placed freely inside it, so only plain runs of words rise.
+      el.animate([el.querySelector(':not(v-w, .u)') ? { opacity: 0 } : { opacity: 0, translate: '0 .3em' }, {}], { duration: ms * 0.5, delay: wait + Math.min(n.text++, 8) * 40, easing: SOFT, fill: 'backwards' });
+    } else el.animate([{ opacity: 0 }, {}], { duration: ms * 0.6, delay: el.localName === 'text' ? ms * 0.24 : ms * 0.05, easing: 'ease-in-out', fill: 'backwards' });
+  }
+}
+
+/** The ground of a box whose content is being kept: its colours, edges, shadow and decorations come in without it. */
+function arriveBox(el, ms) {
+  if (!(el instanceof HTMLElement)) return;
+  const cs = getComputedStyle(el);
+  const timing = { duration: ms * 0.6, easing: 'ease-in-out' };
+  const start = {};
+  if (cs.backgroundColor !== 'rgba(0, 0, 0, 0)') start.backgroundColor = 'transparent';
+  if (cs.borderStyle !== 'none') start.borderColor = 'transparent';
+  if (cs.boxShadow !== 'none') start.boxShadow = 'none';
+  if (Object.keys(start).length) el.animate([start, {}], timing);
+  if (cs.backgroundImage !== 'none' && !cs.webkitBackgroundClip.includes('text')) {
+    vary(el, { backgroundImage: veil(cs.backgroundImage) }, timing);
+  }
+  for (const pseudoElement of ['::before', '::after']) if (getComputedStyle(el, pseudoElement).content !== 'none') el.animate([{ opacity: 0 }, {}], { ...timing, pseudoElement });
+}
+
+/** What has no place in the next moment goes: words at once, matter while the new covers it. */
+function letGo(cue, kept, ms, late, whole = false) {
+  if (cue.leaving != null) return;
+  const path = pathTo(kept, cue.body);
+  const depart = (node) => {
+    if (whole) return; // the cue goes as one
+    for (const el of node.children) {
+      if (kept.has(el) || el.matches('[data-material]')) continue;
+      const mixed = path.has(el) || el.matches('svg') || el.querySelector(drawing);
+      if (mixed) depart(el);
+      else if (el.textContent.trim()) el.animate([{}, { opacity: 0, ...(el.closest('svg') || el.querySelector(':not(v-w, .u)') ? {} : { translate: '0 -.18em' }) }], { duration: ms * 0.18, easing: 'ease-out', fill: 'forwards' });
+      else if (el.closest('svg') && el.children.length) depart(el);
+    }
+  };
+  depart(cue.body);
+  cue.leaving = wall();
+  cue.out = ms / 1000;
+  cue.root.animate([{}, { opacity: 0 }], { duration: whole ? ms : ms * 0.55, delay: ms * late, easing: whole ? 'ease-in' : 'ease-in-out', fill: 'both' });
+}
+
+const shares = (a, b) => materials(a.body).some((f) => materials(b.body).some((g) => g.dataset.material === f.dataset.material));
+/** Cues on their way out that still show a real thing the new one needs. */
+const others = (to, sources) => [...cues.values()].filter((o) => o !== to && !sources.includes(o) && o.leaving != null && shares(o, to));
+
+/** Makes `to` out of what is there. `before` is the cue it replaces, `past` everything else that gives way to it. */
+function transform(before, past, to) {
+  const ms = to.lyric != null ? 450 : MORPH;
+  const memo = new Map();
+  const sources = [...(before ? [before] : []), ...past];
+  const words = sources.flatMap((c) => [...c.words, ...drawnWords(c)]).map((w) => wordState(w, memo)).filter((w) => w.r.width * w.r.height > 0 && w.o > 0.03);
+  const things = sources.concat(others(to, sources)).flatMap((c) => materials(c.body)).map((f) => thingState(f, memo)).filter((f) => f.r.width * f.r.height > 0 && f.o > 0.03);
+  const shapes = before ? drawable(before).map((e) => shapeState(e, memo)) : [];
+  for (const c of sources) for (const a of finite(c.root)) a.pause(); // the past holds the pose it was seen in
+
+  // The new one stands in its final state while it is measured.
+  to.root.classList.add('is-in');
+  for (const a of finite(to.root)) a.finish();
+  const nextWords = [...to.words, ...drawnWords(to)].map((w) => wordState(w, memo)).filter((w) => w.r.width * w.r.height > 0);
+  const nextThings = materials(to.body).map((f) => thingState(f, memo)).filter((f) => f.r.width * f.r.height > 0);
+
+  const pairs = [];
+  for (const w of nextWords) {
+    let best = null;
+    for (const o of words) {
+      if (o.used || o.text !== w.text) continue;
+      const d = apart(o.r, w.r);
+      if ((w.text.length > 1 || d < 0.2) && (!best || d < best.d)) best = { o, d };
+    }
+    if (best) {
+      best.o.used = true;
+      pairs.push([best.o, w]);
+    }
+  }
+  const moves = [];
+  for (const f of nextThings) {
+    const o = things.find((q) => !q.used && q.f.dataset.material === f.f.dataset.material);
+    if (o) {
+      o.used = true;
+      moves.push([o, f]);
+    }
+  }
+  const staying = before ? twins(before, to, memo) : [];
+  const still = new Set(staying.flat());
+  const isStill = (el) => still.has(el) || [...still].some((t) => t.contains(el));
+  const forms = shapes.length ? pairShapes(shapes.filter((q) => !isStill(q.el)), drawable(to).filter((e) => !isStill(e)), before.id === to.id, memo) : [];
+
+  if (!before && !pairs.length && !moves.length) { // nothing to grow out of: it makes its own entrance, once there is room
+    to.root.classList.remove('is-in');
+    const fading = [...cues.values()].filter((c) => c.leaving != null && c.leaving + c.out * 0.7 > wall()).flatMap((c) => c.words.map((w) => ({ r: w.getBoundingClientRect() })));
+    const room = words.concat(fading).some((w) => nextWords.some((n) => meets(w.r, n.r)));
+    for (const c of past) letGo(c, new Set(), 320, 0, true); // gone just as the new words are there
+    if (room) {
+      hide(to.root);
+      to.enterAt = wall() + 0.15;
+    } else to.enter();
+    return;
+  }
+
+  const kept = new Set([...pairs.map(([, w]) => w.el), ...moves.map(([, f]) => f.f), ...forms.map(([, s]) => s.el), ...staying.map(([, n]) => n)]);
+  const used = new Set([...pairs.map(([o]) => o.el), ...moves.map(([o]) => o.f), ...forms.map(([o]) => o.el), ...staying.map(([o]) => o)]);
+  const going = words.filter((w) => !w.used).map((w) => w.r);
+  for (const [o, w] of pairs) carryWord(o, w, memo, ms);
+  for (const [o, f] of moves) {
+    travel(o, f, ms);
+    hide(o.f);
+  }
+  const moving = pairs.filter(([o, w]) => !meets(o.r, w.r)).map(([o]) => o.r);
+  const grounds = before ? [...pathTo(used, before.body)].filter((e) => e instanceof HTMLElement && stance(e, memo).o > 0.95) : [];
+  arrive(to.body, kept, pathTo(kept, to.body), grounds, going, moving, ms);
+  for (const [o, n] of staying) stay(o, n);
+  for (const [o, s] of forms) becomeShape(o, s, ms, to);
+  const covers = to.box.full && (nextThings.length || drawable(to).some((e) => e.getBoundingClientRect().width >= V.w * 0.9));
+  for (const c of sources) letGo(c, used, ms, covers ? 0.45 : 0.08);
+  to.guard();
+}
+
+// ---- shapes that become shapes
+
+const POINTS = 48;
+const ghosts = [];
+const drawable = (cue) => [...cue.body.querySelectorAll(GEOMETRY)].filter((e) => !e.closest(`${HIDDEN_ART},[data-material]`));
+
+function shapeState(el, memo) {
+  const cs = getComputedStyle(el);
+  const filled = cs.fill !== 'none';
+  return { el, r: el.getBoundingClientRect(), filled, paint: filled ? cs.fill : cs.stroke, cs, o: stance(el, memo).o };
+}
+
+/** Evenly spaced points along an outline, in the shape's own coordinates. */
+function outline(el, closed) {
+  const length = el.getTotalLength();
+  if (!(length > 0)) return null;
+  const pts = [];
+  for (let i = 0; i < POINTS; i++) {
+    const p = el.getPointAtLength((length * i) / (closed ? POINTS : POINTS - 1));
+    pts.push([p.x, p.y]);
+  }
+  return pts;
+}
+const placed = (pts, m) => pts.map(([x, y]) => [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f]);
+
+function pairShapes(old, fresh, same, memo) {
+  const most = V.w * V.h * (same ? 1.2 : 0.3);
+  // What a filter or a mask makes of a shape is not in its outline: such a shape fades instead.
+  const bare = (o) => ['filter', 'maskImage', 'clipPath'].every((k) => o.cs[k] === 'none');
+  const object = (o) => bare(o) && Math.max(o.r.width, o.r.height) >= 4 && o.r.width * o.r.height < most;
+  const pool = old.filter((o) => object(o) && (o.o > 0.03 || ghosts.some((g) => g.el === o.el)));
+  const next = fresh.map((e) => shapeState(e, memo)).filter(object).sort((a, b) => b.r.width * b.r.height - a.r.width * a.r.height);
+  const pairs = [];
+  for (const s of next) {
+    if (pairs.length >= 22) break;
+    let best = null;
+    for (const q of pool) {
+      if (q.used || q.filled !== s.filled) continue;
+      const d = apart(q.r, s.r);
+      if (d < 0.5 && (!best || d < best.d)) best = { q, d };
+    }
+    if (!best) continue;
+    best.q.used = true;
+    const ghost = ghosts.find((g) => g.el === best.q.el); // it may itself still be on its way
+    const a = ghost ? ghost.now : outline(best.q.el, s.filled);
+    const b = outline(s.el, s.filled);
+    const m = s.el.getScreenCTM();
+    if (!a || !b || !m || !(m.a * m.d - m.b * m.c)) continue;
+    best.q.outline = ghost ? a : placed(a, best.q.el.getScreenCTM());
+    s.outline = b;
+    s.screen = m;
+    pairs.push([best.q, s]);
+  }
+  return pairs;
+}
+
+function becomeShape(o, s, ms, to) {
+  let start = o.outline;
+  const b = placed(s.outline, s.screen);
+  if (s.filled) { // closed outlines: same winding, and the starting point that travels least
+    const area = (p) => p.reduce((q, c, i) => q + c[0] * p[(i + 1) % POINTS][1] - p[(i + 1) % POINTS][0] * c[1], 0);
+    if (area(start) * area(b) < 0) start = [...start].reverse();
+    let best = Infinity;
+    let shift = 0;
+    for (let k = 0; k < POINTS; k += 2) {
+      let d = 0;
+      for (let i = 0; i < POINTS; i += 4) d += Math.hypot(start[(i + k) % POINTS][0] - b[i][0], start[(i + k) % POINTS][1] - b[i][1]);
+      if (d < best) [best, shift] = [d, k];
+    }
+    start = start.map((_, i) => start[(i + shift) % POINTS]);
+  }
+  const ghost = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  for (const p of ['fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'fill-opacity', 'stroke-opacity', 'mix-blend-mode']) ghost.style.setProperty(p, s.cs.getPropertyValue(p));
+  // Beside the shape, so that it keeps its depth in the drawing; at the end where the drawing counts its children.
+  const svg = s.el.ownerSVGElement;
+  if (to.counts) svg.append(ghost);
+  else s.el.before(ghost);
+  const plain = /^rgb/.test(o.paint) && /^rgb/.test(s.paint);
+  if (plain && o.paint !== s.paint) ghost.animate([{ [s.filled ? 'fill' : 'stroke']: o.paint }, {}], { duration: ms, easing: EASE });
+  o.el.animate([{}, { opacity: 0 }], { duration: ms * (plain ? 0.16 : 0.45), easing: 'linear', fill: 'forwards' });
+  const g = { ghost, el: s.el, a: start, b: s.outline, closed: s.filled, t0: tick(), ms, from: o.o, base: +s.cs.opacity, rise: plain ? 0.12 : 0.4, now: start, moving: to.root.getAnimations({ subtree: true }).some((a) => a.effect?.target.contains(s.el)) };
+  ghosts.push(g);
+  hide(s.el);
+  aim(g);
+  stepGhost(g);
+}
+
+/** Reads where the real shape is right now: it may be moving by itself. */
+function aim(g) {
+  g.to = g.el.isConnected ? g.el.getScreenCTM() : null;
+  g.host = g.to && g.ghost.parentNode.getScreenCTM();
+  if (g.host && !(g.host.a * g.host.d - g.host.b * g.host.c)) g.host = null; // its drawing is folded up to nothing
+}
+
+function stepGhost(g) {
+  const p = clamp((tick() - g.t0) / g.ms, 0, 1);
+  if (p >= 1 || !g.to || !g.host) {
+    g.ghost.remove();
+    show(g.el);
+    g.el.style.removeProperty('opacity');
+    return false;
+  }
+  const e = p < 0.5 ? 4 * p * p * p : 1 - (-2 * p + 2) ** 3 / 2;
+  const b = placed(g.b, g.to);
+  g.now = g.a.map((q, i) => [lerp(q[0], b[i][0], e), lerp(q[1], b[i][1], e)]);
+  const h = g.host;
+  const det = h.a * h.d - h.b * h.c;
+  const pts = g.now.map(([x, y]) => [(h.d * (x - h.e) - h.c * (y - h.f)) / det, (h.a * (y - h.f) - h.b * (x - h.e)) / det]);
+  const n = pts.length;
+  const at = (i) => `${pts[i][0].toFixed(2)} ${pts[i][1].toFixed(2)}`;
+  let d = `M ${at(0)}`;
+  for (let i = 1; i < n; i++) d += `L${at(i)}`;
+  g.ghost.setAttribute('d', g.closed ? `${d}Z` : d);
+  // The sampled outline takes over from the exact one and hands over to the next while both lie on each other.
+  const over = clamp((p - 0.82) / 0.18, 0, 1);
+  g.ghost.style.opacity = String(lerp(g.from, g.base, e) * clamp(p / g.rise, 0, 1) * (1 - over * over));
+  if (over > 0) {
+    show(g.el);
+    g.el.style.opacity = String(g.base * Math.min(1, over * 1.5));
+  }
+  return true;
+}
+
+// ------------------------------------------------------------------ one screen becomes the next
+
+let moment = 0;
+/** Later, unless the screen has moved on to another moment by then. */
+function later(fn, ms) {
+  const at = moment;
+  setTimeout(() => at === moment && fn(), ms);
+}
+
+/** What is on screen becomes the past of the next moment; it stays until the new moment has grown out of it. */
+function carry() {
+  moment++;
+  sceneStart = wall();
+  if (media.audio) fadeOut(media.audio);
+  media.audio = media.data = null;
+  document.body.classList.remove('performing');
+  const past = [...cues.values()];
+  cues.clear();
+  for (const c of past) {
+    c.stale = true;
+    c.until = c.lasts = null;
+    cues.set(`~${++serial}`, c);
+  }
+  while (queue.length) drop(0);
+  applied.clear();
+  streams.clear();
+  got = {};
+  scene = null;
+  camera.want = 0;
+  for (const id of [...pending.keys()]) arrived(id);
+  handsUp = false;
+  ownPlace = base.moved = null;
+  for (const [id, v] of velodies) if (id !== 'velody') v.leave(wall());
+  base.home = false;
+  lastBeat = lastSection = -1;
+  melt();
+  for (const b of dock.children) {
+    b.classList.replace('on', 'gone');
+    setTimeout(() => b.remove(), 520);
+  }
+}
+
+function fadeOut(a) {
+  const v = a.volume;
+  const t0 = performance.now();
+  const step = () => {
+    a.volume = Math.max(0, v * (1 - (performance.now() - t0) / 700));
+    if (a.volume > 0) setTimeout(step, 40);
+    else a.pause();
+  };
+  step();
+}
+
+/** Whatever the new moment did not use dissolves, and a Velody nobody has placed steps aside. */
+function settle() {
+  if (cueMood === 'think') mood('calm');
+  for (const c of cues.values()) if (c.stale) letGo(c, new Set(), MORPH, 0.05);
+  if (!base.home && cues.size) {
+    if (taken().some((b) => inTheWay(b, base.target))) giveWay();
+    base.home = true;
+  }
+}
+
+/** Back to just Velody, by the same continuous movement. */
+function rest() {
+  carry();
+  setSky('radial-gradient(120% 90% at 50% 40%, #0d1020 0%, #05060a 70%)');
+  setPalette(['#9fe8ff', '#b8a6ff', '#ff9ec7', '#ffe08a', '#ffffff'], '#f3f5ff');
+  base.placeExpr = null;
+  base.setProps([]);
+  propsListener = null;
+  mood('calm');
+  base.setPalette(['#9fe8ff', '#b8a6ff', '#ff9ec7']);
+  base.place(...middle());
+  for (const c of cues.values()) letGo(c, new Set(), MORPH, 0.05);
+}
+
+const sky = byId('sky');
+function setSky(background) {
+  const d = document.createElement('div');
+  d.style.background = background;
+  sky.append(d);
+  d.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 1400, easing: 'ease-in-out' }).finished.then(() => {
+    while (sky.contains(d) && sky.firstChild !== d) sky.firstChild.remove();
+  }, () => {});
+}
+
+const paint = { colors: ['#9fe8ff', '#b8a6ff', '#ff9ec7', '#ffe08a', '#ffffff'], ink: '#f3f5ff' };
+/** Relative luminance of a hex colour, 0 to 1. */
+function brightness(color) {
+  const h = color.slice(1);
+  const parts = h.length < 6 ? [...h].slice(0, 3).map((c) => c + c) : h.match(/../g).slice(0, 3);
+  const [r, g, b] = parts.map((c) => (parseInt(c, 16) / 255) ** 2.2);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+function setPalette(colors, ink) {
+  colors.slice(0, 5).forEach((c, i) => document.body.style.setProperty(`--c${i + 1}`, (paint.colors[i] = c)));
+  if (ink && ink !== paint.ink) {
+    paint.ink = ink;
+    document.body.style.setProperty('--ink', ink);
+    document.body.style.setProperty('--ground', brightness(ink) > 0.2 ? '#0a0c16' : '#ffffff');
+    byId('hud').style.color = ink;
+    tell({ type: 'ink', color: ink });
+  }
+  solids?.light(paint.colors, paint.ink);
+}
+
+const oldScenes = new Set();
+function applyScene(el) {
+  undress();
+  const colors = (el.getAttribute('palette') || '').split(/[\s,]+/).filter((c) => /^#[0-9a-f]{3,8}$/i.test(c));
+  const ink = el.getAttribute('ink');
+  setPalette(colors, /^#[0-9a-f]{3,8}$/i.test(ink ?? '') ? ink : null);
+  const cam = parseFloat(el.getAttribute('camera'));
+  if (Number.isFinite(cam) && !STILL) camera.want = clamp(cam, 0, 1);
+  const bg = el.getAttribute('bg');
+  if (bg && !loads(bg)) {
+    setSky(bg);
+    // The old world melts into the new light, unless its successor is here already and will be made out of it.
+    const heir = queue.some((q) => q.op === 'add' && q.el.getAttribute('layer') === 'back' && due(q) <= 0);
+    if (!heir) for (const c of cues.values()) if (c.stale && c.box.full && c.leaving == null) {
+      c.leaving = wall();
+      c.out = 1.3;
+      c.root.animate([{}, { opacity: 0 }], { duration: 1300, easing: 'ease-in-out', fill: 'forwards' });
+    }
+  }
+  // The old picture recedes behind the new light until it is used or let go.
+  for (const c of cues.values()) if (c.stale && c.leaving == null && !c.speaks) c.root.animate([{}, { opacity: 0.55 }], { duration: 900, easing: 'ease-out', fill: 'forwards' });
+  const styles = [...el.querySelectorAll('style')];
+  const css = styles.map((s) => s.textContent).join('\n');
+  for (const s of styles) s.remove();
+  if (css.trim()) {
+    // Cues are styled by the scene they were born under, for as long as they live.
+    const cls = `s${++scopes}`;
+    scene = null;
+    const { sheet, own: keyframes } = confine(css, `${cls}_`, (s) => {
+      if (ROOT.test(s)) return s.replace(ROOT, '#stage');
+      const [, subject, pseudo] = /^(.*?)(::[\w-]+.*)?$/s.exec(s);
+      return `${subject}:where(.${cls}, .${cls} *)${pseudo ?? ''}`;
+    });
+    for (const o of oldScenes) if (!document.querySelector(`.${o.cls}`)) {
+      disown(o.sheet);
+      oldScenes.delete(o);
+    }
+    scene = { cls, keyframes, css, sheet: adopt(sheet) };
+    oldScenes.add(scene);
+    sceneListener = new Listener(stageEl, css);
+  }
+  if (!el.children.length) return null;
+  const art = el.ownerDocument.createElement('cue'); // what else a scene holds is its background; in the live document it would load before it is judged
+  for (const [k, v] of [['id', '__scene_art'], ['layer', 'back'], ['place', 'full']]) art.setAttribute(k, v);
+  art.append(...el.childNodes);
+  return art;
+}
+
+let cueMood = 'calm';
+function mood(m) {
+  base.mood = cueMood = m;
+}
+
+let wornIn = 0;
+/** A costume belongs to its answer: she takes it off when the next one begins. */
+function undress() {
+  if (wornIn === moment) return;
+  wornIn = moment;
+  propsListener = null;
+  base.setProps([]);
+}
+
+function applyVelody(el, stream, xml) {
+  const parentId = el.getAttribute('parent');
+  const childId = `${stream}/${el.getAttribute('id')}`;
+  const id = parentId || velodies.has(childId) ? childId : 'velody';
+  let v = velodies.get(id);
+  if (v?.xml === xml && (v !== base || base.home)) return;
+  const colors = (el.getAttribute('palette') || '').split(/[\s,]+/).filter((c) => /^#[0-9a-f]{6}$/i.test(c));
+  if (!v) {
+    const parent = velodies.get(parentId === 'velody' ? 'velody' : `${stream}/${parentId}`) || base;
+    v = new Velody(velodySvg, id, { palette: colors.length ? colors : undefined, parent });
+    velodies.set(id, v);
+    v.bud(wall());
+  } else if (colors.length) v.setPalette(colors);
+  v.xml = xml;
+  const m = el.getAttribute('mood');
+  if (v === base) {
+    base.home = true;
+    mood(VELODY_MOODS.includes(m) ? m : cueMood === 'focus' || cueMood === 'think' ? 'calm' : cueMood);
+  } else if (VELODY_MOODS.includes(m)) v.mood = m;
+  const shape = parseFloat(el.getAttribute('shape'));
+  if (Number.isFinite(shape)) v.shape = clamp(shape, 0, 1);
+  const place = el.getAttribute('place');
+  if (place) {
+    v.placeExpr = place;
+    if (v === base) ownPlace = null;
+    seat(v);
+    if (v === base && covers(allMarks(), base.target)) giveWay();
+  }
+  if (!el.children.length) return v === base && undress();
+  wornIn = moment;
+  const cls = `q${++scopes}`; // what she wears is styled for her alone
+  const inert = document.implementation.createHTMLDocument('');
+  const worn = inert.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  worn.innerHTML = el.innerHTML.replace(/<\/?svg[^>]*>/g, '');
+  const sheet = localise(worn, cls, el.getAttribute('id'));
+  const holder = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  holder.setAttribute('class', `${cls} is-in`);
+  if (sheet) holder.append(Object.assign(document.createElementNS('http://www.w3.org/2000/svg', 'style'), { textContent: [...sheet.cssRules].map((r) => r.cssText).join('\n') }));
+  holder.append(...worn.childNodes);
+  if (v === base) propsListener = new Listener(holder, xml);
+  v.setProps([holder]);
+}
+
+function seat(v) {
+  if (v.moved && v.moved === v.placeExpr) return; // she has made room there already
+  v.moved = null;
+  const { x, y, r } = given(v.placeExpr);
+  v.place(x, y, r);
+}
+/** Where and how large a place makes a Velody. */
+function given(place) {
+  const b = box(place, 'info');
+  return { x: b.x + b.w / 2, y: b.y + b.h / 2, r: (Math.min(b.w, b.h) / 2) * 0.62 };
+}
+
+const area = (r) => r.width * r.height;
+/** The thing left from the previous moment that a new cue grows out of. */
+function claim(c) {
+  const past = [...cues.values()].filter((o) => o.stale && o.leaving == null);
+  const own = past.find((o) => o.id === c.id) ?? past.find((o) => shares(o, c));
+  if (own) return own;
+  let best = null;
+  const r = c.root.getBoundingClientRect();
+  for (const o of past) {
+    if (o.isArt !== c.isArt || (o.layer === 'back') !== (c.layer === 'back')) continue;
+    const d = apart(o.root.getBoundingClientRect(), r);
+    if (!best || d < best.d) best = { o, d };
+  }
+  return best?.o ?? null;
+}
+
+/** What gives way when a cue comes to its place: old text to new text, and old matter to whatever takes its room. */
+function givesWay(c) {
+  const r = c.root.getBoundingClientRect();
+  return [...cues.values()].filter((o) => {
+    if (o.leaving != null || o === c) return false;
+    if (!o.stale) return c.speaks && o.speaks && o.rest() > 0 && o.rest() < 0.6 && meets(r, o.root.getBoundingClientRect()); // its time is up anyway
+    if ((c.speaks && o.speaks) || shares(o, c)) return true;
+    if (c.box.full || o.box.full) return false;
+    const q = o.root.getBoundingClientRect();
+    const x = Math.min(r.right, q.right) - Math.max(r.left, q.left);
+    const y = Math.min(r.bottom, q.bottom) - Math.max(r.top, q.top);
+    return x > 0 && y > 0 && x * y > 0.2 * Math.min(area(r), area(q));
+  });
+}
+
+function put(c) {
+  show(c.root);
+  c.shown = wall();
+  const before = cues.get(c.key) ?? claim(c);
+  if (before) {
+    for (const [k, o] of cues) if (o === before) cues.delete(k);
+    if (before.stale || before.leaving == null) cues.set(`~${++serial}`, before); // lives on until it has become the new one
+  }
+  const past = givesWay(c).filter((o) => o !== before);
+  cues.set(c.key, c);
+  transform(before?.leaving == null ? before : null, past, c);
+  grounded = 0;
+}
+
+const parse = (xml) => {
+  const t = document.createElement('template');
+  t.innerHTML = xml;
+  return t.content.querySelector('cue');
+};
+
+/** The same cue somewhere else or in another size. If its content only moves and grows as a whole it stays the same
+ *  object; if its lines break differently, the old setting becomes the new one like any other cue. */
+function reshape(c) {
+  if (c.leaving != null) return;
+  const was = [c.root.style.cssText, c.body.style.cssText];
+  const memo = new Map();
+  const marks = () => {
+    if (c.isArt) {
+      const m = c.body.firstElementChild.getScreenCTM?.();
+      return m ? [[m.e, m.f], [m.a * 100 + m.c * 100 + m.e, m.b * 100 + m.d * 100 + m.f]] : [];
+    }
+    return c.words.flatMap((w) => {
+      const r = w.getBoundingClientRect();
+      return [[r.left, r.top], [r.right, r.bottom]];
+    });
+  };
+  const figure = c.isArt && c.body.firstElementChild.dataset.material ? c.body.firstElementChild : null;
+  const old = figure ? thingState(figure, memo) : marks();
+  const calm = finite(c.root).every((a) => a.id === 'place');
+  c.root.style.transform = c.root.style.transformOrigin = '';
+  c.root.getAnimations().filter((a) => a.id === 'place').forEach((a) => a.cancel());
+  c.layout();
+  if (figure) return travel(old, thingState(figure, new Map()), MORPH);
+  const next = marks();
+  const mean = (p) => [p.reduce((s, q) => s + q[0], 0) / p.length, p.reduce((s, q) => s + q[1], 0) / p.length];
+  const spread = (p, m) => Math.sqrt(p.reduce((s, q) => s + (q[0] - m[0]) ** 2 + (q[1] - m[1]) ** 2, 0)) || 1;
+  if (calm && next.length) {
+    const [a, b] = [mean(old), mean(next)];
+    let k = spread(old, a) / spread(next, b);
+    const rigid = next.every((q, i) => Math.hypot(a[0] + (q[0] - b[0]) * k - old[i][0], a[1] + (q[1] - b[1]) * k - old[i][1]) < 3);
+    if (rigid) {
+      const [cx, cy] = centre(c.root.getBoundingClientRect());
+      let [x, y] = [a[0] + (cx - b[0]) * k - cx, a[1] + (cy - b[1]) * k - cy];
+      if (c.box.full) [k, x, y] = [Math.max(1, k), 0, 0]; // a world always fills the screen
+      c.root.animate([{ translate: `${x.toFixed(2)}px ${y.toFixed(2)}px`, scale: k.toFixed(4) }, {}], { id: 'place', duration: MORPH, easing: EASE });
+      return;
+    }
+  }
+  // Not one movement: set it anew and let the old become the new.
+  [c.root.style.cssText, c.body.style.cssText] = was;
+  put(rendition(c));
+}
+
+/** The same cue once more, with other attributes and perhaps other content. */
+function rendition(c, change) {
+  const el = parse(c.xml);
+  el.setAttribute('place', c.place);
+  el.setAttribute('align', c.align.join(' '));
+  if (c.until) el.setAttribute('until', c.until);
+  if (change) {
+    for (const a of change.attributes) if (a.name !== 'op') el.setAttribute(a.name, a.value);
+    if (change.childNodes.length) el.replaceChildren(...change.childNodes);
+  }
+  const n = new Cue(c.key, c.stream, el, el.outerHTML);
+  n.born = c.born;
+  n.stale = c.stale;
+  return n;
+}
+
+function apply(item, key) {
+  const { el, stream, xml, op, id } = item;
+  if (op === 'next') return showAsk(el.getAttribute('key'), el.getAttribute('ask'));
+  if (op === 'hand' && id === 'velody') { // the place she is going to have: free of everything else
+    ownPlace = el.getAttribute('place');
+    if (base.home || taken().some((b) => inTheWay(b, base.target))) giveWay();
+    return;
+  }
+  if (op === 'hand') return announce(id, el.getAttribute('place') || 'full');
+  if (op === 'scene') {
+    const art = applyScene(el);
+    if (art) receiveCue('__scene', art.outerHTML);
+    return;
+  }
+  if (op === 'velody') {
+    applyVelody(el, stream, xml);
+    return;
+  }
+  const c = cues.get(key);
+  if (op === 'remove') {
+    if (id !== 'velody') velodies.get(key)?.leave(wall());
+    if (!item.at || left(item.at, stream) != null) c?.leave(); // a moment nobody can tell takes nothing away
+    arrived(id);
+    return;
+  }
+  if (op !== 'patch' && op !== 'add') return;
+  if (op === 'patch') {
+    if (!c) return;
+    if (el.childNodes.length) put(rendition(c, el));
+    else {
+      c.read(el);
+      reshape(c);
+    }
+    return;
+  }
+  const there = alike(item, key);
+  if (there?.stale) { // it means the same in this moment too
+    for (const [k, o] of cues) if (o === there) cues.delete(k);
+    cues.set(key, Object.assign(there, { key, stream, stale: false }));
+    there.root.animate([{}, { opacity: 1 }], { duration: 700, fill: 'forwards' });
+  } else if (!there) {
+    const n = item.set;
+    n.born = wall();
+    put(n);
+    if (n.until && !ofSong(n.until) && n.rest() < READ) { // written for an earlier moment: it still gets its time
+      const span = n.rest() - due(item);
+      n.lasts = wall() + Math.max(READ, Number.isFinite(span) ? span : 0);
+    }
+    if (n.lyric != null && !n.until && media.data?.lyrics?.[n.lyric + 1]) {
+      n.until = `line:${n.lyric + 1}-0.36s`; // a line lives until the next one unless the stream says otherwise
+      n.out = Math.min(n.out, 0.28);
+    }
+    base.look(...centre(n.root.getBoundingClientRect()));
+  }
+  arrived(id);
+  if (cueMood === 'think') mood('calm');
+}
+
+// ------------------------------------------------------------------ parts that are still being drawn
+
+// Light gathers where something is about to be, and Velody goes from one such place to the next as if she were drawing it.
+const pending = new Map(); // id -> { place, light }
+let handsUp = false;
+let visitAt = 0;
+
+/** Places that are taken or about to be: what is on screen, what waits to be performed, what other hands are drawing. */
+function taken() {
+  const list = [...cues.values()].filter((c) => !c.stale && c.leaving == null).map((c) => c.box);
+  for (const q of queue) if (q.room) list.push(q.room);
+  for (const h of pending.values()) if (h.place !== 'full') list.push(box(h.place, 'info'));
+  return list.filter((b) => b.w * b.h < 0.7 * V.safe.w * V.safe.h);
+}
+/** From a point to a box; negative inside it. */
+const gap = (x, y, b) => {
+  const [dx, dy] = [Math.max(b.x - x, x - b.x - b.w), Math.max(b.y - y, y - b.y - b.h)];
+  return dx < 0 && dy < 0 ? Math.max(dx, dy) : Math.hypot(Math.max(dx, 0), Math.max(dy, 0));
+};
+const inTheWay = (b, { x, y, r }, room = 1.08) => gap(x, y, b) < r * room;
+
+/** Where the words, photos and things of a cue really are. A picture that is the world itself is not in anybody's way. */
+function marks(c) {
+  const things = c.layer === 'back' ? [] : materials(c.body);
+  return [...c.words, ...drawnWords(c), ...things].map((el) => {
+    const r = el.getBoundingClientRect();
+    return { el, x: r.left, y: r.top, w: r.width, h: r.height };
+  }).filter((m) => m.w > 1 && m.h > 1 && m.w * m.h < 0.6 * V.w * V.h);
+}
+/** Of the moment before, too: as long as it stands there, somebody reads it. */
+const allMarks = () => [...cues.values()].filter((c) => c.leaving == null && !c.enterAt).flatMap(marks);
+/** Whether she stands on something that is to be read or seen; what is only a breath of ink does not count. */
+const covers = (list, spot) => list.some((m) => inTheWay(m, spot, 0.92) && (m.el.checkVisibility() && stance(m.el, new Map()).o > 0.3 || m.coming));
+
+/** Velody makes room: she stays in the place she was given if there is a free spot in it, smaller if she must, and
+ *  otherwise goes to the freest spot on the screen. */
+function giveWay(coming = []) {
+  visitAt = wall() + 1.4;
+  gaveWay = wall();
+  const waiting = queue.filter((q) => q.room && !q.marks).map((q) => q.room);
+  const hands = [...pending.values()].filter((h) => h.place !== 'full').map((h) => box(h.place, 'info'));
+  const rooms = [...coming, ...allMarks(), ...waiting, ...hands].filter((b) => b.w * b.h < 0.7 * V.safe.w * V.safe.h);
+  const search = (area, r, from) => {
+    let best = null;
+    const [w, h] = [Math.max(0, area.w - r * 2.2), Math.max(0, area.h - r * 2.2)];
+    for (let i = 0; i <= 12; i++) for (let j = 0; j <= 16; j++) {
+      const x = area.x + (area.w - w) / 2 + (w * i) / 12;
+      const y = area.y + (area.h - h) / 2 + (h * j) / 16;
+      const free = Math.min(r * 2.2, ...rooms.map((b) => gap(x, y, b)));
+      const score = free - Math.hypot(x - from.x, y - from.y) * 0.06;
+      if (!best || score > best.score) best = { x, y, r, free, score };
+    }
+    return best;
+  };
+  const expr = ownPlace ?? base.placeExpr;
+  if (expr) {
+    base.placeExpr = expr;
+    const own = box(expr, 'info');
+    const from = given(expr);
+    base.moved = null;
+    if (!rooms.some((b) => inTheWay(b, from))) return seat(base);
+    base.moved = expr;
+    for (const k of [1, 0.8, 0.64, 0.5]) {
+      const spot = from.r * k >= 20 ? search(own, from.r * k, from) : null;
+      if (spot && spot.free > spot.r * 1.08) return base.place(spot.x, spot.y, spot.r);
+    }
+  }
+  const { x, y } = base.target;
+  const spot = search(V.safe, clamp(Math.min(V.w, V.h) * 0.06, 24, 38), base.pos);
+  if (spot.free > Math.min(...rooms.map((b) => gap(x, y, b))) + 4) base.place(spot.x, spot.y, spot.r);
+  else base.place(x, y, spot.r); // nowhere is better than here
+}
+
+let ownPlace = null; // announced for her, before she is drawn there
+let gaveWay = 0;
+let watched = 0;
+/** Words may wander, wrap differently, grow or go: she keeps an eye on them, and on the place she was given. */
+function mindWords() {
+  if (wall() - watched < 0.25) return;
+  watched = wall();
+  if (wall() - gaveWay < 0.8 || base.parent) return;
+  const list = allMarks();
+  if (covers(list, base.target) || (base.moved && base.moved === base.placeExpr && !covers(list, given(base.moved)))) giveWay();
+}
+
+let grounded = 0;
+/** Often while the screen is changing, now and then while its worlds only drift. */
+let looking = false;
+function mindInk() {
+  if (!cues.size || looking || wall() < grounded) return;
+  looking = true;
+  grounded = Infinity;
+  const here = [...cues.values()].filter((c) => c.leaving == null && !c.enterAt);
+  const changing = here.some((c) => wall() - c.shown < 4);
+  const fresh = new Set(); // just arriving: they come with the ground they need
+  const words = here.flatMap((c) => [...c.words, ...drawnWords(c)].filter((w) => c.root.contains(w) && (wall() - c.shown < 0.6 ? fresh.add(w) : stance(w, new Map()).o > 0.3)));
+  mindGround(stageEl, words, V.w, V.h, fresh).catch((e) => console.warn('ground', e)).then(() => {
+    looking = false;
+    grounded = Math.min(grounded, wall() + (changing ? 0.5 : 2.5));
+  });
+}
+
+function announce(id, place) {
+  if (pending.has(id)) return;
+  handsUp = true;
+  let light = null;
+  if (place !== 'full') {
+    light = document.createElement('div');
+    light.className = 'v-seed';
+    light.append(document.createElement('i'), document.createElement('i'), document.createElement('i'));
+    light.style.setProperty('--n', String(pending.size));
+    layerEl.back.append(light);
+  }
+  const hand = { place, light };
+  pending.set(id, hand);
+  seatLight(hand);
+}
+function seatLight({ place, light }) {
+  if (!light) return;
+  const b = box(place, 'info');
+  Object.assign(light.style, { left: `${b.x}px`, top: `${b.y}px`, width: `${b.w}px`, height: `${b.h}px` });
+}
+
+function arrived(id) {
+  const hand = pending.get(id);
+  if (!hand) return;
+  pending.delete(id);
+  hand.light?.animate([{}, { opacity: 0 }], { duration: 1100, easing: 'ease-in-out', fill: 'forwards' }).finished.then(() => hand.light.remove(), () => {});
+  if (handsUp && !pending.size) later(settle, 300);
+}
+
+function visit() {
+  if (!pending.size || base.home || wall() < visitAt) return;
+  const next = [...pending].find(([id, h]) => h.place !== 'full' && !queue.some((q) => q.id === id));
+  if (!next) return;
+  const [id, hand] = next;
+  pending.delete(id);
+  pending.set(id, hand);
+  const b = box(hand.place, 'info');
+  visitAt = wall() + 1.7;
+  const spot = { x: b.x + b.w * (0.3 + Math.random() * 0.4), y: b.y + b.h * (0.3 + Math.random() * 0.4), r: clamp(Math.min(b.w, b.h) * 0.2, 24, 58) };
+  if (covers(allMarks(), spot)) return;
+  base.place(spot.x, spot.y, spot.r);
+  mood('focus');
+}
+
+// ------------------------------------------------------------------ the queue
+
+/** Entry point for one cue from any transport. A cue sent again replaces the one still waiting under its name. */
+function receiveCue(stream, xml) {
+  const el = parse(xml);
+  if (!el) return;
+  const op = el.getAttribute('op') || 'add';
+  if (op === 'velody' && !el.id) el.id = el.hasAttribute('parent') ? 'child' : 'velody';
+  const { id } = el;
+  if (!id) return;
+  const at = el.getAttribute('at');
+  const item = { el, stream, xml, id, op, at, came: wall(), ready: op !== 'add' && op !== 'patch' && op !== 'scene' };
+  const ready = () => (item.ready = true);
+  if (!item.ready) prepare(el).then(ready, ready);
+  const shown = materials(el).map((f) => picture(f.dataset.material).ready);
+  item.painted = !shown.length || el.getAttribute('layer') !== 'back';
+  if (!item.painted) Promise.all(shown).then(() => (item.painted = true));
+  const layer = el.getAttribute('layer') || 'info';
+  if (op === 'add' && !ofSong(at) && (layer !== 'back' && el.getAttribute('place'))) item.room = box(el.getAttribute('place'), layer);
+  const i = op === 'patch' ? -1 : queue.findIndex((q) => q.id === id && q.stream === stream && q.op === op && q.at === at);
+  if (i >= 0) {
+    queue[i].set?.gone();
+    queue[i] = item;
+  } else queue.push(item);
+  if (item.room && !base.home && item.room.w * item.room.h < 0.7 * V.safe.w * V.safe.h && (inTheWay(item.room, base.target) || inTheWay(item.room, base.pos))) giveWay();
+}
+/** What is to be read or seen waits a moment until she has stepped aside. */
+const blocked = (item) => {
+  const inWay = item.marks ? (spot) => covers(item.marks, spot) : (spot) => !base.home && !!item.room && inTheWay(item.room, spot);
+  return !ofSong(item.at) && wall() - (item.since ??= wall()) < 0.6 && inWay(base.pos) && !inWay(base.target);
+};
+
+/** When a cue that is due had been due: on the song's clock if it belongs to it, and on the wall. */
+function dueOf(item) {
+  const { at, came } = item;
+  const l = due(item);
+  return { song: ofSong(at) && l > -Infinity ? now() + l : null, wall: l === -Infinity ? came : wall() + l };
+}
+const after = (a, b) => (a.song != null && b.song != null ? a.song > b.song + 0.001 : a.wall > b.wall + 0.001);
+
+/** A world that is being replaced stays until the picture of the next one is there. */
+const unpainted = (item) => !item.painted && wall() - item.came < WORLD_WAIT && [...cues.values()].some((c) => c.layer === 'back' && c.leaving == null);
+
+/** Joining late (seek, reconnect, a slow model): what has passed is not shown, and nothing older replaces something newer. */
+function outdated(item, name) {
+  const L = item.el.getAttribute('line');
+  const until = item.el.getAttribute('until') || (L && media.data?.lyrics?.[+L + 1] ? `line:${+L + 1}` : null);
+  if (until && ofSong(until) && left(until, item.stream) < 0) return true;
+  if (!/^(add|scene|velody)$/.test(item.op)) return false;
+  const when = dueOf(item);
+  if (queue.some((q) => q.id === item.id && q.stream === item.stream && q.op === item.op && q.ready && due(q) <= 0 && after(dueOf(q), when))) return true;
+  return applied.has(name) && after(applied.get(name).due, when) && (item.op !== 'add' || cues.get(name)?.leaving === null);
+}
+
+/** The cue on screen that is this very cue already, in this moment or from the last one. */
+const alike = (item, name) => [...cues.values()].find((c) => c.leaving == null && c.xml === item.xml && (c.stale ? c.id === item.id : c.key === name));
+
+function drop(i) {
+  queue[i].set?.gone();
+  queue.splice(i, 1);
+}
+
+/** A transformation went wrong: the new one is simply there, the old one goes. */
+function appear(c, name) {
+  show(c.root);
+  c.root.classList.add('is-in');
+  for (const o of cues.values()) if (o !== c && o.id === c.id) letGo(o, new Set(), MORPH, 0.05);
+  cues.set(name, c);
+}
+
+function pump() {
+  const held = new Set(); // later cues of the same name wait for the earlier one
+  for (let i = 0; i < queue.length; ) {
+    const item = queue[i];
+    const name = `${item.stream}/${item.id}`;
+    if (held.has(name) || due(item) > 0) {
+      i++;
+      continue;
+    }
+    if (!item.ready || unpainted(item) || blocked(item)) {
+      held.add(name);
+      i++;
+      continue;
+    }
+    if (outdated(item, name)) {
+      drop(i);
+      continue;
+    }
+    try {
+      if (item.op === 'add' && !item.set && !alike(item, name)) { // set out of sight in one frame, performed in the next
+        item.set = new Cue(name, item.stream, item.el, item.xml);
+        item.marks = marks(item.set).map((m) => ({ ...m, coming: true }));
+        if (covers(item.marks, base.target) || (!base.home && covers(item.marks, base.pos))) giveWay(item.marks);
+        return;
+      }
+      const when = dueOf(item);
+      queue.splice(i, 1);
+      apply(item, name);
+      if (item.op !== 'hand') applied.set(name, { wall: wall(), due: when });
+    } catch (e) {
+      console.warn('cue failed', name, e);
+      const k = queue.indexOf(item);
+      if (k >= 0) drop(k);
+      else if (item.set?.root.isConnected) appear(item.set, name);
+    }
+    if (item.op === 'add' || item.op === 'patch') return; // one piece of work per frame
+  }
+}
+
+/** The song went back: what belongs to later goes, the performer sends again what is needed now. */
+function unsing(t) {
+  for (const [key, a] of applied) if (a.due.song > t + 0.05) applied.delete(key);
+  for (const c of cues.values()) if (ofSong(c.at) && due(c) > 0.05) c.leave();
+}
+
+// ------------------------------------------------------------------ fold, unfold, rotate
+
+function refold() {
+  const was = V;
+  measure();
+  if (was.w === V.w && was.h === V.h) return;
+  // The first frame on the new screen is the old one, whole and centred; from there everything goes to its new place.
+  const k = Math.min(1, V.w / was.w, V.h / was.h);
+  const [dx, dy] = [(V.w - was.w * k) / 2, (V.h - was.h * k) / 2];
+  for (const c of [...cues.values()]) {
+    if (c.box.full) {
+      if (c.leaving == null) reshape(c);
+      continue;
+    }
+    c.root.style.transformOrigin = `${-c.box.x}px ${-c.box.y}px`;
+    c.root.style.transform = `translate(${dx}px, ${dy}px) scale(${k})`;
+    reshape(c);
+  }
+  for (const q of queue) q.set?.layout();
+  for (const v of velodies.values()) {
+    Object.assign(v.pos, { x: v.pos.x * k + dx, y: v.pos.y * k + dy, r: v.pos.r * k });
+    v.moved = null;
+    if (v.placeExpr) seat(v);
+    else if (v !== base) v.place(v.target.x * k + dx, v.target.y * k + dy, v.target.r * k);
+    else if (cues.size) giveWay();
+    else base.place(...middle());
+  }
+  if (video) Object.assign(video.at, { x: video.at.x * k + dx, y: video.at.y * k + dy, w: video.at.w * k });
+  for (const h of pending.values()) seatLight(h);
+  greet();
+}
+addEventListener('resize', refold);
+
+// ------------------------------------------------------------------ videos and solid things
+
+// Opening the graphics card for 3D things holds the page for a quarter of a second, so it is done before the page is ready.
+let solids = null;
+const engine = import('./solids.js').then((m) => {
+  m.warm();
+  solids = m;
+}).catch(() => {}); // without WebGL the flat pictures stay
+function syncSolids(dt) {
+  const spots = new Map();
+  for (const c of cues.values()) {
+    if (c.leaving != null) continue;
+    for (const f of c.body.querySelectorAll('[data-material$=".glb"]')) if (!spots.has(f.dataset.material) || !c.stale) spots.set(f.dataset.material, f);
+  }
+  if (spots.size || solids?.state().length) solids?.sync(dt, spots, paint.colors[0], sig);
+}
+
+// A video is one lasting object. Cues only say where it is, so it keeps playing while the screen transforms around it.
+const YT = 'https://www.youtube.com';
+let video = null;
+let chosen = null;
+let sounding = false;
+const refused = new Set();
+const tellVideo = (func) => video?.frame.contentWindow?.postMessage(JSON.stringify({ event: 'command', func, args: [] }), YT);
+function sound(on) {
+  if (on !== sounding) tell({ type: 'video', playing: (sounding = on) });
+}
+
+function syncVideo(dt) {
+  const spots = new Map();
+  for (const c of cues.values()) {
+    if (c.leaving != null) continue;
+    for (const f of c.body.querySelectorAll('[data-material^="yt-"]')) {
+      const id = f.dataset.material.slice(3);
+      if (!spots.has(id) || spots.get(id).stale) spots.set(id, { f, stale: c.stale });
+    }
+  }
+  if (!video && !spots.size) return;
+  const fresh = [...spots].filter(([id, s]) => !s.stale && !refused.has(id)).map(([id]) => id);
+  const id = spots.has(chosen) && !refused.has(chosen) ? chosen : video && spots.has(video.id) && (!fresh.length || fresh.includes(video.id)) ? video.id : fresh[0];
+  if (video && video.id !== id) {
+    const old = video;
+    tellVideo('pauseVideo');
+    sound(false);
+    video = null;
+    const gone = () => old.el.remove();
+    old.el.animate([{}, { opacity: 0 }], { duration: 450, fill: 'forwards' }).finished.then(gone, gone);
+  }
+  if (!id) return;
+  const r = spots.get(id).f.getBoundingClientRect();
+  if (r.width < 60 || r.height < 34) return;
+  const w = Math.min(r.width, (r.height * 16) / 9);
+  const to = { x: r.left + (r.width - w) / 2, y: r.top + (r.height - (w * 9) / 16) / 2, w };
+  if (!video) {
+    const el = document.createElement('div');
+    const frame = document.createElement('iframe');
+    frame.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
+    frame.allowFullscreen = true;
+    frame.referrerPolicy = 'strict-origin-when-cross-origin';
+    frame.src = `${YT}/embed/${id}?autoplay=1&playsinline=1&enablejsapi=1&rel=0&origin=${encodeURIComponent(location.origin)}`;
+    frame.onload = () => frame.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1 }), YT);
+    el.append(frame);
+    byId('players').append(el);
+    video = { id, el, frame, at: { ...to }, base: 0, state: null };
+  }
+  const k = 1 - Math.exp(-dt * 14);
+  for (const a of ['x', 'y', 'w']) video.at[a] = Math.abs(to[a] - video.at[a]) < 0.4 ? to[a] : lerp(video.at[a], to[a], k);
+  if (video.at.w === to.w && video.base !== to.w) {
+    video.base = to.w;
+    Object.assign(video.el.style, { width: `${to.w}px`, height: `${(to.w * 9) / 16}px` });
+  }
+  const place = `translate(${video.at.x.toFixed(1)}px, ${video.at.y.toFixed(1)}px) scale(${(video.at.w / (video.base || to.w)).toFixed(4)})`;
+  if (place !== video.place) video.el.style.transform = video.place = place;
+}
+
+addEventListener('message', (e) => {
+  if (e.origin !== YT || !video || e.source !== video.frame.contentWindow) return;
+  const m = JSON.parse(e.data);
+  if (m.event === 'onError') refused.add(video.id);
+  const state = m.event === 'onStateChange' ? m.info : m.info?.playerState;
+  if (state == null) return;
+  if (state === 1) video.el.classList.add('on');
+  video.state = state;
+  if (state !== 3) sound(state === 1); // 3 is a pause for breath in the middle of playing
+});
+
+// ------------------------------------------------------------------ predicted follow-ups
+
+function showAsk(key, ask) {
+  if (!key || !ask) return;
+  const there = [...dock.querySelectorAll('.ask:not(.gone)')];
+  if (there.length >= (V.w < 600 ? 2 : 3) || there.some((b) => b.dataset.key === key)) return;
+  const b = Object.assign(document.createElement('button'), { className: 'ask', textContent: ask });
+  b.dataset.key = key;
+  b.addEventListener('click', () => (APP ? tell({ type: 'say', text: ask }) : open({ key, ask })));
+  dock.append(b);
+  requestAnimationFrame(() => b.classList.add('on'));
+}
+
+// ------------------------------------------------------------------ the boss's words
+
+// Each letter is a thing of its own: it lands as loud as it was spoken, letters that turn out to be others are exchanged
+// where they stand, the rest close ranks, and when the words have been taken in they melt towards Velody.
+const heardEl = byId('heard');
+const heard = { seq: null, letters: [], timer: 0 };
+
+/** Which letters of `a` stay, as index pairs of the longest common subsequence. */
+function common(a, b) {
+  const n = b.length + 1;
+  const T = new Uint16Array((a.length + 1) * n);
+  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) T[i * n + j] = a[i] === b[j] ? T[(i + 1) * n + j + 1] + 1 : Math.max(T[(i + 1) * n + j], T[i * n + j + 1]);
+  const keep = new Map();
+  for (let i = 0, j = 0; i < a.length && j < b.length; ) {
+    if (a[i] === b[j]) keep.set(j++, i++);
+    else if (T[(i + 1) * n + j] >= T[i * n + j + 1]) i++;
+    else j++;
+  }
+  return keep;
+}
+
+function hear(text, seq) {
+  text = text.trim();
+  if (!text) return;
+  if (seq !== heard.seq) melt();
+  heard.seq = seq;
+  const alone = ![...cues.values()].some((c) => c.leaving == null);
+  heardEl.classList.toggle('alone', alone);
+  document.body.classList.add('hearing');
+  const old = heard.letters;
+  const from = old.map((l) => l.el.getBoundingClientRect());
+  const chars = [...text];
+  const keep = common(old.map((l) => l.ch), chars);
+  const stays = new Set(keep.values());
+  const letters = chars.map((ch, j) => {
+    if (keep.has(j)) return old[keep.get(j)];
+    const el = Object.assign(document.createElement('b'), { textContent: ch });
+    el.style.fontWeight = String(Math.round(480 + 420 * clamp(sig.mic * 1.4, 0, 1)));
+    return { ch, el, fresh: true };
+  });
+  const line = document.createElement('p');
+  let word = null;
+  for (const l of letters) {
+    if (!l.ch.trim()) {
+      word = null;
+      line.append(l.el);
+    } else {
+      if (!word) line.append((word = document.createElement('span')));
+      word.append(l.el);
+    }
+  }
+  heardEl.querySelector('p:not(.gone)')?.remove();
+  heardEl.append(line);
+  const room = alone ? V.h * 0.26 : dock.offsetHeight + 18;
+  for (let size = alone ? 38 : 24; size >= 15; size -= 1) {
+    line.style.fontSize = `${size}px`;
+    if (line.offsetHeight <= room) break;
+  }
+  const to = letters.map((l) => l.el.getBoundingClientRect());
+  const size = parseFloat(line.style.fontSize);
+  let n = 0;
+  letters.forEach((l, j) => {
+    if (l.fresh) {
+      l.fresh = false;
+      l.el.animate([{ opacity: 0, translate: '0 .45em', scale: 1.12 + sig.mic * 0.5 }, {}], { duration: 420, delay: Math.min(n++, 14) * 22 + (stays.size < old.length ? 90 : 0), easing: 'cubic-bezier(.25,.4,.2,1)', fill: 'backwards' });
+      return;
+    }
+    const a = from[keep.get(j)];
+    const [dx, dy] = [a.left + a.width / 2 - to[j].left - to[j].width / 2, a.top + a.height / 2 - to[j].top - to[j].height / 2];
+    if (Math.abs(dx) + Math.abs(dy) > 0.5 || Math.abs(l.size - size) > 0.4) {
+      for (const an of l.el.getAnimations()) if (an.id === 'slide') an.cancel();
+      l.el.animate([{ translate: `${dx.toFixed(1)}px ${dy.toFixed(1)}px`, scale: (a.height / to[j].height).toFixed(3) }, {}], { id: 'slide', duration: 420, easing: EASE });
+    }
+  });
+  for (const l of letters) l.size = size;
+  old.forEach((l, i) => !stays.has(i) && l.ch.trim() && dissolve(l, from[i], 150, 0, [0, 0]));
+  heard.letters = letters;
+  clearTimeout(heard.timer);
+  heard.timer = setTimeout(waitToMelt, 2600);
+}
+/** While the boss is still speaking the words stay a little longer. */
+function waitToMelt() {
+  if (level.state !== 'listening' || heard.patient) melt();
+  else {
+    heard.patient = true;
+    heard.timer = setTimeout(waitToMelt, 3000);
+  }
+}
+
+/** A letter leaves the line and fades where it stood. */
+function dissolve(l, r, ms, delay, [x, y]) {
+  const o = getComputedStyle(l.el).opacity;
+  l.el.classList.add('loose');
+  Object.assign(l.el.style, { left: `${r.left}px`, top: `${r.top}px`, fontSize: `${l.size}px` });
+  heardEl.append(l.el);
+  for (const a of l.el.getAnimations()) a.cancel();
+  l.el.animate([{ opacity: o }, { opacity: 0, translate: `${x}px ${y}px`, scale: ms > 200 ? 0.7 : 0.94, filter: ms > 200 ? 'blur(5px)' : 'none' }], { duration: ms, delay, easing: 'ease-in', fill: 'both' }).finished.then(() => l.el.remove(), () => {});
+}
+
+function melt() {
+  clearTimeout(heard.timer);
+  heard.patient = false;
+  if (!heard.letters.length) return;
+  const rects = heard.letters.map((l) => l.el.getBoundingClientRect());
+  const { x, y } = base.pos;
+  heard.letters.forEach((l, i) => {
+    const r = rects[i];
+    if (l.ch.trim()) dissolve(l, r, 520, i * 11, [(x - r.left) * 0.22, (y - r.top) * 0.22]);
+  });
+  heardEl.querySelector('p')?.remove();
+  heard.letters = [];
+  document.body.classList.remove('hearing');
+}
+
+// ------------------------------------------------------------------ touch
+
+const touchEl = byId('touch');
+/** The first answer to a finger is light, in the same frame. */
+function light(x, y) {
+  const d = document.createElement('i');
+  Object.assign(d.style, { left: `${x}px`, top: `${y}px` });
+  touchEl.append(d);
+  d.animate([{ opacity: 0.5, scale: 0.25 }, { opacity: 0 , scale: 1 }], { duration: 620, easing: 'cubic-bezier(.1,.7,.3,1)' }).finished.then(() => d.remove(), () => {});
+}
+
+let press = null;
+addEventListener('pointerdown', (e) => {
+  if (e.target.closest('#sheet, #gear')) return;
+  const say = e.target.closest('button[data-say]');
+  const thing = e.target.closest('#dock button, [data-material]');
+  const { x, y, r } = base.pos;
+  const her = !say && !thing && Math.hypot(e.clientX - x, e.clientY - y) < Math.max(r * 1.15, 34);
+  press = { id: e.pointerId, x: e.clientX, y: e.clientY, her, free: !say && !thing && !her };
+  base.look(e.clientX, e.clientY);
+  if (say || e.target.closest('#dock button')) light(e.clientX, e.clientY);
+  if (her) {
+    base.touch(e.clientX, e.clientY);
+    press.timer = setTimeout(() => {
+      press = null;
+      tell({ type: 'hold' });
+    }, 450);
+  }
+});
+addEventListener('pointermove', (e) => {
+  if (press?.id !== e.pointerId) return;
+  base.look(e.clientX, e.clientY);
+  if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > 14) lift();
+});
+function lift() {
+  clearTimeout(press?.timer);
+  press = null;
+}
+addEventListener('pointercancel', lift);
+addEventListener('pointerup', (e) => {
+  if (press?.id !== e.pointerId) return;
+  const { her, free } = press;
+  lift();
+  if (her) tell({ type: 'tap' });
+  else if (free && media.data) {
+    if (APP) tell({ type: 'music', action: song.playing ? 'pause' : 'resume' });
+    else if (media.audio?.paused) media.audio.play();
+    else media.audio?.pause();
+  }
+});
+addEventListener('contextmenu', (e) => e.preventDefault());
+
+stageEl.addEventListener('click', (e) => {
+  const say = e.target.closest('button[data-say]');
+  if (say && e.isTrusted) {
+    const root = say.closest('.cue');
+    say.classList.add('v-said'); // it stays lit, the others step back, until the answer comes
+    root.classList.add('v-choosing');
+    setTimeout(() => {
+      say.classList.remove('v-said');
+      root.classList.remove('v-choosing');
+    }, 8000);
+    if (APP) tell({ type: 'say', text: say.dataset.say });
+    else open({ ask: say.dataset.say });
+    return;
+  }
+  const f = e.target.closest('[data-material^="yt-"]');
+  if (!f) return;
+  const id = f.dataset.material.slice(3);
+  if (refused.has(id)) window.open(`${YT}/watch?v=${id}`, '_blank');
+  else chosen = id;
+});
+
+// ------------------------------------------------------------------ the server
+
+let ws = null;
+let got = {}; // stream -> the last cue received, so that a lost link continues where it broke
+const send = (m) => ws?.readyState === 1 && ws.send(JSON.stringify(m));
+const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get('device') || 'browser', app: APP, w: V.w, h: V.h, safe: V.safe, dpr: devicePixelRatio, have: got });
+
+function connect() {
+  if (ws && ws.readyState < 2) return;
+  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws${location.search}`);
+  ws.onopen = () => {
+    greet();
+    if (level.state !== 'idle') send({ type: 'signal', voice: level.state });
+  };
+  ws.onmessage = (e) => handle(JSON.parse(e.data));
+  ws.onclose = () => setTimeout(connect, 1500);
+}
+
+const modelSel = byId('model');
+function handle(msg) {
+  if (msg.type === 'cue') {
+    if (msg.seq) got[msg.stream] = Math.max(got[msg.stream] ?? 0, msg.seq);
+    receiveCue(msg.stream, msg.xml);
+  } else if (msg.type === 'moment') {
+    carry();
+    mood('think');
+  } else if (msg.type === 'stream') {
+    if (msg.state === 'start') {
+      if (!streams.has(msg.id)) streams.set(msg.id, { start: wall() });
+      streams.get(msg.id).open = true;
+      if (!base.home) mood('think');
+    } else {
+      if (streams.has(msg.id)) streams.get(msg.id).open = false;
+      later(() => [...streams.values()].some((s) => s.open) || settle(), 600);
+    }
+  } else if (msg.type === 'data' && msg.key === 'music') {
+    if (media.data?.id && media.data.id === msg.value.id) { // measured better meanwhile; the song goes on
+      Object.assign(media.data, msg.value);
+      for (const c of cues.values()) c.time();
+      return;
+    }
+    media.data = msg.value;
+    if (msg.value.url && !APP) media.audio = Object.assign(new Audio(msg.value.url), { preload: 'auto' });
+  } else if (msg.type === 'play') {
+    if (!media.audio) return;
+    media.audio.onplaying = () => document.body.classList.add('performing');
+    media.audio.onended = media.audio.onpause = () => document.body.classList.remove('performing');
+    media.audio.play().catch(() => {});
+  } else if (msg.type === 'say') {
+    if (!APP) hear(msg.text, `said ${++serial}`);
+  } else if (msg.type === 'clear') rest();
+  else if (msg.type === 'models') {
+    modelSel.replaceChildren(...msg.models.map((m) => Object.assign(document.createElement('option'), { value: m, textContent: m })));
+    if (msg.default) modelSel.value = msg.default;
+  }
+}
+
+/** Asks from the page itself, without the app. */
+function open(req) {
+  carry();
+  mood('think');
+  send({ type: 'open', model: Q.get('model') || modelSel.value, ...req });
+}
+
+// ------------------------------------------------------------------ the app
+
+let asleep = null;
+/** While nobody can see the screen it does no work at all; when it returns, everything goes on from where it was. */
+function present(on) {
+  if (on === (leftAt == null)) return;
+  const films = document.querySelectorAll('video[data-reel]');
+  if (!on) {
+    leftAt = performance.now();
+    cancelAnimationFrame(frame);
+    asleep = { video: video?.state === 1, animations: document.getAnimations().filter((a) => a.playState === 'running') };
+    for (const a of asleep.animations) a.pause();
+    for (const f of films) f.pause();
+    tellVideo('pauseVideo');
+    return;
+  }
+  away += performance.now() - leftAt;
+  leftAt = null;
+  for (const a of asleep.animations) if (a.playState === 'paused') a.play();
+  for (const f of films) f.play().catch(() => {});
+  if (asleep.video) tellVideo('playVideo');
+  last = performance.now();
+  frame = requestAnimationFrame(loop);
+}
+document.addEventListener('visibilitychange', () => present(!document.hidden));
+
+window.velody = {
+  receive(m) {
+    if (m.type === 'voice') {
+      level.mic = m.mic;
+      level.voice = m.voice;
+      if (level.state !== m.state) {
+        level.state = m.state;
+        send({ type: 'signal', voice: m.state });
+        if (m.state !== 'listening' && heard.letters.length) {
+          clearTimeout(heard.timer);
+          heard.timer = setTimeout(melt, 1100);
+        }
+      }
+      base.voice(m);
+    } else if (m.type === 'heard') hear(m.text, m.seq);
+    else if (m.type === 'music') followSong(m);
+    else if (m.type === 'visible') present(m.on);
+    else if (m.type === 'link') {
+      mood(m.online ? 'calm' : 'sleepy');
+      if (m.online) connect();
+    }
+  },
+  /** The back gesture: true when the page had something to go back from. */
+  back() {
+    const sheet = byId('sheet');
+    const resting = streams.size > 0 && [...streams.keys()].every((id) => id === 'rest'); // her own world: there is nothing behind it
+    if (sheet.classList.contains('open')) sheet.classList.remove('open');
+    else if (resting) return false;
+    else if (cues.size || queue.length || base.home) {
+      rest();
+      send({ type: 'cleared' });
+    } else return false;
+    return true;
+  },
+};
+
+// ------------------------------------------------------------------ the page's own controls, without the app
+
+if (!APP) {
+  const sheet = byId('sheet');
+  byId('gear').addEventListener('click', () => sheet.classList.toggle('open'));
+  byId('ask').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const q = e.target.elements.q;
+    if (!q.value.trim()) return;
+    sheet.classList.remove('open');
+    open({ ask: q.value.trim() });
+    q.value = '';
+    q.blur();
+  });
+  sheet.addEventListener('click', (e) => e.target === sheet && sheet.classList.remove('open'));
+  const clock = byId('clock');
+  const show = () => (clock.textContent = new Date().toTimeString().slice(0, 5));
+  show();
+  setInterval(show, 10000);
+}
+
+// ------------------------------------------------------------------ the frame loop
+
+let last = performance.now();
+let frame = 0;
+let frames = 0;
+function loop(ts) {
+  frame = requestAnimationFrame(loop);
+  const dt = clamp((ts - last) / 1000, 0.001, 0.05);
+  last = ts;
+  frames++;
+  const t = now();
+  // Everything that measures comes first, while the page is still laid out from the last frame.
+  for (const g of ghosts) if (g.moving || camera.is) aim(g);
+  syncVideo(dt);
+  mindWords();
+  mindInk();
+  updateSignals(t, dt);
+  sceneListener?.write();
+  propsListener?.write();
+  moveCamera(dt);
+  for (const [key, c] of cues) if (!c.frame(t)) cues.delete(key);
+  for (let i = ghosts.length - 1; i >= 0; i--) if (!stepGhost(ghosts[i])) ghosts.splice(i, 1);
+  visit();
+  for (const [id, v] of velodies) {
+    if (!v.frame(wall(), dt, sig) && id !== 'velody') {
+      v.dispose();
+      velodies.delete(id);
+    }
+  }
+  pump();
+  syncSolids(dt); // last: whatever goes wrong in there, the screen goes on
+  if (media.data && playing() && wall() - clockSent > 1) sendClock();
+}
+frame = requestAnimationFrame(loop);
+
+window.__stage = {
+  handle, open, media, cues, queue, velodies, sig, streams, ghosts,
+  get V() { return V; }, get solids() { return solids?.state?.(); }, get video() { return video; }, get frames() { return frames; },
+};
+window.__frames = () => frames;
+
+const replay = Q.get('replay'); // a recorded stream instead of the server
+if (replay) fetch(replay).then((r) => r.text()).then((s) => s.split('\n').filter(Boolean).forEach((l) => handle(JSON.parse(l))));
+else connect();
+const wish = Q.get('ask');
+if (wish) ws.addEventListener('open', () => open({ ask: wish }), { once: true });
+engine.then(() => requestAnimationFrame(() => {
+  tell({ type: 'ready' });
+  tell({ type: 'ink', color: paint.ink });
+}));

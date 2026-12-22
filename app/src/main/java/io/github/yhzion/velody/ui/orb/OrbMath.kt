@@ -1,11 +1,8 @@
 package io.github.yhzion.velody.ui.orb
 
 import kotlin.math.PI
-import kotlin.math.atan2
 import kotlin.math.cos
-import kotlin.math.max
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 /** Number of outer latitude rings that carry the weave shell. */
 const val ORB_OUTER_RINGS = 48
@@ -32,56 +29,6 @@ const val ORB_INNER_RADIUS = 0.62f
 const val ORB_TILT = 0.36f
 
 private const val TWO_PI = 2f * PI.toFloat()
-private const val MORPH_IN = 0.8f
-private const val MORPH_HOLD = 1.2f
-private const val MORPH_OUT = 1.0f
-private const val MORPH_TOTAL = MORPH_IN + MORPH_HOLD + MORPH_OUT
-
-/** Outline silhouettes the orb can morph into. */
-enum class OrbSilhouette { SPHERE, SNOWMAN, DROPLET }
-
-/** Maps a scene theme and decoration to the silhouette it morphs into. */
-fun silhouetteFor(theme: String, decoration: String): OrbSilhouette = when {
-    theme == "christmas" || decoration == "santa_hat" -> OrbSilhouette.SNOWMAN
-    theme == "rain" || theme == "storm" -> OrbSilhouette.DROPLET
-    else -> OrbSilhouette.SPHERE
-}
-
-/**
- * Radial outline factor (1 = sphere) at [theta] for the given [silhouette].
- * The snowman is the radial union of a small head circle and a larger body circle.
- */
-fun silhouetteRadius(silhouette: OrbSilhouette, theta: Float): Float = when (silhouette) {
-    OrbSilhouette.SPHERE -> 1f
-    OrbSilhouette.DROPLET -> 1f + 0.14f * sin(theta) - 0.07f * cos(2f * theta)
-    OrbSilhouette.SNOWMAN -> {
-        val s = sin(theta)
-        val c = cos(theta)
-        val head = rayCircle(s, c, -0.48f, 0.42f)
-        val body = rayCircle(s, c, 0.28f, 0.70f)
-        max(head, body)
-    }
-}
-
-private fun rayCircle(s: Float, c: Float, cy: Float, rho: Float): Float {
-    val disc = rho * rho - cy * cy * c * c
-    if (disc <= 0f) return 0f
-    return cy * s + sqrt(disc)
-}
-
-/**
- * Morph weight over time since a theme change: eases in over 0.8 s, holds for 1.2 s,
- * eases back to the sphere over 1.0 s. Returns 0..1.
- */
-fun morphWeight(elapsed: Float): Float {
-    if (elapsed <= 0f || elapsed >= MORPH_TOTAL) return 0f
-    val raw = when {
-        elapsed < MORPH_IN -> elapsed / MORPH_IN
-        elapsed < MORPH_IN + MORPH_HOLD -> 1f
-        else -> 1f - (elapsed - MORPH_IN - MORPH_HOLD) / MORPH_OUT
-    }.coerceIn(0f, 1f)
-    return raw * raw * (3f - 2f * raw)
-}
 
 /**
  * Pure geometry and per-frame displacement for the woven sphere.
@@ -138,8 +85,7 @@ class OrbThreadField {
 
     /**
      * Projects and displaces every thread point for the given [phase] (seconds), voice levels and
-     * wave bins. [silhouette] with [morphWeight] scales the outer weave outline. Writes into [xy]
-     * (x,y pairs) and [depth] (z for front/back shading) without allocating.
+     * wave bins. Writes into [xy] (x,y pairs) and [depth] (z for front/back shading) without allocating.
      */
     fun compute(
         phase: Float,
@@ -147,12 +93,9 @@ class OrbThreadField {
         micWave: FloatArray,
         voiceLevel: Float,
         voiceWave: FloatArray,
-        silhouette: OrbSilhouette,
-        morphWeight: Float,
     ) {
         val mic = micLevel.coerceIn(0f, 1f)
         val voice = voiceLevel.coerceIn(0f, 1f)
-        val weight = morphWeight.coerceIn(0f, 1f)
         val spin = phase * 0.35f
         val cosS = cos(spin)
         val sinS = sin(spin)
@@ -174,18 +117,13 @@ class OrbThreadField {
                 val z2 = y0 * sinT + z1 * cosT
                 val bin = s * ORB_WAVE_BINS / samples
                 val wave = (if (inner) voiceWave else micWave).getOrElse(bin) { 0f }.coerceIn(0f, 1f)
-                var scale: Float
-                if (inner) {
+                val scale = if (inner) {
                     val ripple = 0.78f + 0.22f * sin(phase * 2.4f + s * 0.8f)
                     val shimmer = 0.010f * sin(phase * 0.9f + lat * 2.2f + s * 0.6f)
-                    scale = ORB_INNER_RADIUS * (1f + voice * (0.08f + 0.42f * wave) * ripple + shimmer)
+                    ORB_INNER_RADIUS * (1f + voice * (0.08f + 0.42f * wave) * ripple + shimmer)
                 } else {
                     val shimmer = 0.006f * sin(phase * 0.8f + lat * 1.7f + s * 0.35f)
-                    scale = 1f + mic * (0.05f + 0.34f * wave) + shimmer
-                    if (weight > 0f) {
-                        val theta = atan2(y2, x1)
-                        scale *= 1f + weight * (silhouetteRadius(silhouette, theta) - 1f)
-                    }
+                    1f + mic * (0.05f + 0.34f * wave) + shimmer
                 }
                 xy[2 * i] = x1 * scale
                 xy[2 * i + 1] = y2 * scale

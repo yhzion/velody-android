@@ -1,0 +1,13 @@
+[Unit]
+Description=Velody image and video generation (ComfyUI, GPU 0, 127.0.0.1:8188)
+After=network-online.target
+
+[Service]
+Environment=CUDA_VISIBLE_DEVICES=0
+WorkingDirectory=%h/llms/comfyui
+ExecStart=%h/llms/comfyui/.venv/bin/python main.py --listen 127.0.0.1 --port 8188 --output-directory %h/.local/share/velody/images --preview-method none
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

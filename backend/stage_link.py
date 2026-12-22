@@ -1,0 +1,177 @@
+"""The gateway's line to the stage server, which writes the phone's screen.
+
+Everything sent here is fire and forget: a stage that is down or slow never delays speech. The
+line reopens by itself; what was asked for while it was down is sent if it is still fresh, since
+a screen that answers an old question is worse than none.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import time
+import uuid
+from collections import deque
+from typing import Awaitable, Callable
+
+import websockets
+
+log = logging.getLogger("velody.stage")
+
+STAGE_URL = os.environ.get("VELODY_STAGE_WS", "ws://127.0.0.1:8122/control")
+FRESH_S = 5.0  # how long a message waits for the line to come back
+RETRY_S = 1.0
+KEPT_LOOKUPS = 64
+
+
+class StageLink:
+    """Start it on the running loop with ``start``; every other call may come from that loop at any time.
+
+    ``on_song(device, track)`` and ``on_next(device, asks)`` receive what the stage offers by itself."""
+
+    def __init__(self, url: str = STAGE_URL, *, on_song: Callable[[str, dict], Awaitable[None]] | None = None,
+                 on_next: Callable[[str, list[str]], None] | None = None, connect=websockets.connect):
+        self.url = url
+        self.on_song = on_song
+        self.on_next = on_next
+        self.connected = False
+        self._connect = connect
+        self._outbox: deque[tuple[float, dict]] = deque()
+        self._wake = asyncio.Event()
+        self._lookups: dict[str, asyncio.Future] = {}
+        self._runner: asyncio.Task | None = None
+        self._songs: set[asyncio.Task] = set()
+
+    def start(self) -> None:
+        if self._runner is None:
+            self._runner = asyncio.get_running_loop().create_task(self._run())
+
+    async def close(self) -> None:
+        if self._runner is not None:
+            self._runner.cancel()
+            await asyncio.gather(self._runner, return_exceptions=True)
+            self._runner = None
+
+    # ------------------------------------------------------- to the stage
+
+    def show(self, device: str, ask: str, *, data: dict | None = None, look_up: bool = False, choices: list[dict] = (),
+             optional: bool = False, location: dict | None = None) -> str:
+        """Put an answer on the phone's screen and return its id. With ``look_up`` the stage finds
+        the facts itself; ``looked_up`` hands them to the voice."""
+        moment = uuid.uuid4().hex[:12]
+        if look_up:
+            while len(self._lookups) >= KEPT_LOOKUPS:
+                self._settle(next(iter(self._lookups)), None)
+            self._lookups[moment] = asyncio.get_running_loop().create_future()
+        where = {"lat": location["lat"], "lon": location["lon"]} if location else None
+        self._send({"type": "show", "id": moment, "device": device, "ask": ask, "data": data, "look_up": look_up,
+                    "choices": list(choices), "optional": optional, "location": where})
+        return moment
+
+    def facts(self, moment: str, data: dict) -> None:
+        """More true data for an answer already on screen."""
+        self._send({"type": "facts", "id": moment, "data": data})
+
+    def perform(self, device: str, track: dict) -> None:
+        self._send({"type": "perform", "device": device, "track": track})
+
+    def prepare(self, device: str, track: dict) -> None:
+        self._send({"type": "prepare", "device": device, "track": track})
+
+    def clear(self, device: str) -> None:
+        self._send({"type": "clear", "device": device})
+
+    async def looked_up(self, moment: str, limit: float) -> dict | None:
+        """The facts found for ``moment``; {} when there are none to find, None when the stage has
+        not answered within ``limit`` seconds (ask again to keep waiting) or cannot."""
+        found = self._lookups.get(moment)
+        if found is None:
+            return None
+        try:
+            data = await asyncio.wait_for(asyncio.shield(found), limit)
+        except asyncio.TimeoutError:
+            return None
+        self._lookups.pop(moment, None)
+        return data
+
+    def looking(self, moment: str) -> bool:
+        """Whether facts for ``moment`` can still arrive."""
+        found = self._lookups.get(moment)
+        return found is not None and not found.done()
+
+    # ------------------------------------------------------------ the line
+
+    def _send(self, message: dict) -> None:
+        self._outbox.append((time.monotonic(), message))
+        self._wake.set()
+
+    def _settle(self, moment: str, data: dict | None) -> None:
+        found = self._lookups.get(moment)
+        if found is not None and not found.done():
+            found.set_result(data)
+        if data is None:
+            self._lookups.pop(moment, None)
+
+    async def _run(self) -> None:
+        away = False
+        while True:
+            try:
+                async with self._connect(self.url, max_size=2**24, open_timeout=5) as ws:
+                    log.info("stage connected")
+                    self.connected, away = True, False
+                    reader = asyncio.ensure_future(self._read(ws))
+                    writer = asyncio.ensure_future(self._write(ws))
+                    try:
+                        done, _ = await asyncio.wait({reader, writer}, return_when=asyncio.FIRST_COMPLETED)
+                        for task in done:
+                            task.result()
+                    finally:
+                        reader.cancel()
+                        writer.cancel()
+                        await asyncio.gather(reader, writer, return_exceptions=True)
+            except Exception as exc:  # whatever goes wrong on this line, the next one starts clean
+                if not away:
+                    log.warning("stage is away: %s", exc or type(exc).__name__)
+                away = True
+            self._lost()
+            await asyncio.sleep(RETRY_S)
+
+    def _lost(self) -> None:
+        """The stage forgets its work when the line drops: whoever waits for facts must look elsewhere."""
+        self.connected = False
+        waiting = {message.get("id") for _, message in self._outbox}
+        now = time.monotonic()
+        while self._outbox and now - self._outbox[0][0] > FRESH_S:
+            waiting.discard(self._outbox.popleft()[1].get("id"))
+        for moment in [m for m in self._lookups if m not in waiting]:
+            self._settle(moment, None)
+
+    async def _write(self, ws) -> None:
+        while True:
+            self._wake.clear()
+            while self._outbox:
+                asked, message = self._outbox[0]
+                if time.monotonic() - asked <= FRESH_S:
+                    await ws.send(json.dumps(message, ensure_ascii=False))
+                else:
+                    self._settle(message.get("id"), None)
+                self._outbox.popleft()
+            await self._wake.wait()
+
+    async def _read(self, ws) -> None:
+        async for raw in ws:
+            try:
+                message = json.loads(raw)
+            except ValueError:
+                continue
+            kind = message.get("type")
+            if kind == "facts":
+                self._settle(str(message.get("id")), {} if message.get("empty") else message.get("data") or {})
+            elif kind == "song" and self.on_song is not None:
+                task = asyncio.ensure_future(self.on_song(str(message.get("device") or ""), message["track"]))
+                self._songs.add(task)
+                task.add_done_callback(self._songs.discard)
+            elif kind == "next" and self.on_next is not None:
+                self.on_next(str(message.get("device") or ""), [str(a) for a in message.get("asks") or []])

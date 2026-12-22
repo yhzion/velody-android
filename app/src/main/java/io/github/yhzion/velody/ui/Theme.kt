@@ -4,16 +4,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
 
 fun argbColor(value: Long): Color = Color(value.toInt())
-
-fun fontFamilyFor(key: String): FontFamily = when (key) {
-    "serif" -> FontFamily.Serif
-    "mono" -> FontFamily.Monospace
-    "rounded" -> FontFamily.SansSerif
-    else -> FontFamily.SansSerif
-}
 
 private val VelodyColorScheme = darkColorScheme(
     primary = Color(0xFF7CD6F4),

@@ -1,0 +1,58 @@
+{
+  "note": "Forty requests as the boss would speak them. Requests of one sequence follow each other on the same screen. A list in `say` is said in one breath. `secs` is how long to watch at most.",
+  "sequences": [
+    {"id": "weather", "asks": [
+      {"id": "today", "kind": "fact", "say": "오늘 날씨 어때?"},
+      {"id": "umbrella", "kind": "follow-up", "say": "우산 챙겨야 돼?"},
+      {"id": "tomorrow", "kind": "follow-up", "say": "그럼 내일은?"},
+      {"id": "busan", "kind": "follow-up", "say": "주말에 부산 가는데 거긴 어때?"}]},
+    {"id": "sea", "asks": [
+      {"id": "jellyfish", "kind": "real thing", "say": "해파리는 왜 빛나?"},
+      {"id": "deep", "kind": "follow-up", "say": "그럼 제일 깊은 바다에는 뭐가 살아?"},
+      {"id": "whale", "kind": "size", "say": "대왕고래는 얼마나 커?"}]},
+    {"id": "people", "asks": [
+      {"id": "sejong", "kind": "person", "say": "세종대왕은 어떤 사람이야?"},
+      {"id": "hangul", "kind": "follow-up", "say": "한글은 어떻게 만들었는데?"},
+      {"id": "son", "kind": "person", "say": "손흥민 요즘 어때?"}]},
+    {"id": "money", "asks": [
+      {"id": "dollar", "kind": "number", "say": "지금 원달러 환율 얼마야?"},
+      {"id": "million", "kind": "follow-up", "say": "그럼 백만 원이면 몇 달러야?"},
+      {"id": "kospi", "kind": "number", "say": "오늘 코스피 어떻게 끝났어?"},
+      {"id": "bitcoin", "kind": "number", "say": "비트코인은?"}]},
+    {"id": "videos", "asks": [
+      {"id": "cat", "kind": "video", "say": "고양이가 피아노 치는 영상 보여 줘"},
+      {"id": "another", "kind": "video", "say": "다른 거 보여 줘"},
+      {"id": "stew", "kind": "video", "say": "김치찌개 맛있게 끓이는 영상 틀어 줘"}]},
+    {"id": "solids", "asks": [
+      {"id": "eiffel", "kind": "solid", "say": "에펠탑 입체로 돌려 보고 싶어"},
+      {"id": "height", "kind": "follow-up", "say": "이거 높이가 얼마나 돼?"},
+      {"id": "trex", "kind": "solid", "say": "티라노사우루스 3D로 보여 줘"},
+      {"id": "motor", "kind": "solid", "say": "전기차 모터는 어떻게 생겼어?"}]},
+    {"id": "places", "asks": [
+      {"id": "sunset", "kind": "mood", "say": "노을 지는 바닷가에 와 있는 기분을 느끼게 해 줘"},
+      {"id": "snow", "kind": "mood", "say": "이번엔 눈 내리는 숲으로 가자"},
+      {"id": "story", "kind": "story", "say": "잠이 안 와. 짧은 이야기 하나 들려줘"}]},
+    {"id": "several", "asks": [
+      {"id": "three", "kind": "several", "say": ["오늘 날씨 어때?", "멜론 차트 탑텐도 알려 줘.", "그리고 내 작업 세션은 지금 뭐가 돌아가?"]},
+      {"id": "two", "kind": "several", "say": ["유로 환율이랑", "파리 날씨도 같이 보여 줘"]}]},
+    {"id": "songs", "asks": [
+      {"id": "rainsong", "kind": "song", "secs": 180, "say": "비 오는 퇴근길에 힘이 나는 노래 하나 만들어서 불러 줘"},
+      {"id": "lullaby", "kind": "song", "secs": 180, "say": "이번엔 조용한 자장가 불러 줘"}]},
+    {"id": "choices", "asks": [
+      {"id": "phones", "kind": "comparison", "say": "아이폰이랑 갤럭시 폴드 중에 뭐가 나아?"},
+      {"id": "battery", "kind": "follow-up", "say": "배터리는 누가 더 오래 가?"},
+      {"id": "lunch", "kind": "decision", "say": "점심 뭐 먹을까? 세 개만 골라 줘"}]},
+    {"id": "counting", "asks": [
+      {"id": "christmas", "kind": "number", "say": "크리스마스까지 며칠 남았어?"},
+      {"id": "walk", "kind": "number", "say": "서울에서 부산까지 걸어가면 얼마나 걸려?"},
+      {"id": "sum", "kind": "number", "say": "일부터 백까지 더하면 얼마야? 왜 그런지도 보여 줘"}]},
+    {"id": "ideas", "asks": [
+      {"id": "blackhole", "kind": "explanation", "say": "블랙홀이 뭐야? 초등학생한테 설명하듯이"},
+      {"id": "warming", "kind": "data", "say": "지구가 얼마나 더워졌어?"},
+      {"id": "quantum", "kind": "explanation", "say": "양자 컴퓨터는 왜 빨라?"}]},
+    {"id": "talk", "asks": [
+      {"id": "tired", "kind": "feeling", "say": "나 요즘 좀 지친다"},
+      {"id": "thanks", "kind": "feeling", "say": "고마워, 힘이 난다"},
+      {"id": "news", "kind": "list", "say": "오늘 뉴스 중요한 거 세 개만 알려 줘"}]}
+  ]
+}

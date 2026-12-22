@@ -19,8 +19,8 @@ class MusicPureTest {
 
     @Test
     fun `queue additions dedupe by id within one message`() {
-        val a = Track("a", "A", "artist")
-        val b = Track("b", "B", "artist")
+        val a = Track("a")
+        val b = Track("b")
         assertEquals(listOf("a", "b"), musicQueueAdditions(a, listOf(a, b)).map { it.id })
         assertEquals(listOf("b"), musicQueueAdditions(null, listOf(b, b)).map { it.id })
         assertEquals(emptyList<Track>(), musicQueueAdditions(null, emptyList()))

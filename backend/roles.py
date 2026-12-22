@@ -1,4 +1,4 @@
-"""Role-based model pool over the local OpenCodeX chat-completions endpoint."""
+"""Role-based model pool: the model the boss chose first, then the fallbacks of `model_roles.json`."""
 
 from __future__ import annotations
 
@@ -9,14 +9,11 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
-CHAT_URL = "http://127.0.0.1:10100/v1/chat/completions"
-API_KEY = "opencodex-loopback"
+import model_choice
+
 ROLES_PATH = Path(__file__).with_name("model_roles.json")
 JSON_HINT = "Respond with exactly one JSON object and nothing else. No markdown fences."
-
-Transport = Callable[[str, dict, dict, float], dict]
 
 
 @dataclass
@@ -33,32 +30,18 @@ class RoleError(Exception):
 
 
 def load_roles(path: str | Path | None = None) -> dict[str, list[dict]]:
+    """The pools, with the entry `{"slot": "mind"}` standing for the model chosen for it."""
     target = ROLES_PATH if path is None else path
     with open(target, "r", encoding="utf-8") as f:
         data = json.load(f)
     if not isinstance(data, dict):
         raise RoleError("model roles file must contain a JSON object")
+    chosen = model_choice.current()
+    for entries in data.values():
+        for entry in entries:
+            if "slot" in entry:
+                entry["model"] = chosen[entry.pop("slot")]
     return data
-
-
-def _default_transport(url: str, payload: dict, headers: dict, timeout: float) -> dict:
-    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    request = urllib.request.Request(url, data=data, headers=headers, method="POST")
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        raw = response.read().decode("utf-8")
-    return json.loads(raw)
-
-
-def _response_text(response: dict) -> str:
-    try:
-        content = response["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError) as exc:
-        raise ValueError("malformed response") from exc
-    if content is None:
-        return ""
-    if not isinstance(content, str):
-        raise ValueError("malformed response")
-    return content
 
 
 def extract_json_object(text: str) -> dict | None:
@@ -96,17 +79,12 @@ def _reason_for(exc: Exception) -> str:
     return f"{type(exc).__name__}: {str(exc)[:120]}"
 
 
-# Reasoning models spend completion tokens on thinking first; without headroom a
-# short answer budget (e.g. a 60-token title) comes back as empty content.
-REASONING_HEADROOM = {"low": 1024, "medium": 2048, "high": 4096, "max": 8192}
-
-
 def call_role(
     role: str,
     messages: list[dict],
     max_tokens: int = 600,
     json_mode: bool = False,
-    transport: Transport | None = None,
+    transport: model_choice.Transport | None = None,
 ) -> RoleResult:
     started = time.monotonic()
     try:
@@ -117,11 +95,9 @@ def call_role(
     if not isinstance(entries, list) or not entries:
         raise RoleError(f"unknown or empty role: {role}", attempts=[])
 
-    send = transport or _default_transport
     request_messages = list(messages)
     if json_mode:
         request_messages = [{"role": "system", "content": JSON_HINT}, *request_messages]
-    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {API_KEY}"}
     attempts: list[str] = []
 
     for entry in entries:
@@ -129,17 +105,10 @@ def call_role(
             attempts.append(f"invalid role entry: {entry!r}")
             continue
         model = entry["model"]
-        timeout = entry.get("timeout", 30)
-        payload: dict = {
-            "model": model,
-            "messages": request_messages,
-            "max_tokens": max_tokens + REASONING_HEADROOM.get(entry.get("reasoning_effort") or "", 0),
-        }
-        if entry.get("reasoning_effort"):
-            payload["reasoning_effort"] = entry["reasoning_effort"]
         try:
-            response = send(CHAT_URL, payload, headers, timeout)
-            text = _response_text(response).strip()
+            text = model_choice.ask(
+                model, request_messages, max_tokens, entry.get("reasoning_effort"), entry.get("timeout", 30), transport
+            )
             if not text:
                 attempts.append(f"{model}: empty content")
                 continue

@@ -208,7 +208,7 @@ class DistillTest(MemoryTestBase):
         m.record("assistant", "반가워요 철수님", "s1")
         result = m.distill()
         self.assertTrue(result["ok"])
-        self.assertEqual(result["turns"], 2)
+        self.assertEqual(result["turns"], 1)
         self.assertEqual(len(llm.calls), 1)
         messages, json_mode = llm.calls[0]
         self.assertTrue(json_mode)
@@ -221,7 +221,6 @@ class DistillTest(MemoryTestBase):
         self.assertEqual(facts["coffee"]["confidence"], 0.7)
         style = {row["key"]: row["value"] for row in export["style"]}
         self.assertEqual(style["speech"], "해요체")
-        self.assertTrue(all(row["processed"] == 1 for row in export["turns"]))
         pending = m.pending_suggestions()
         self.assertEqual(len(pending), 1)
         self.assertIn("아침 브리핑", pending[0]["text"])
@@ -231,6 +230,23 @@ class DistillTest(MemoryTestBase):
         result2 = m.distill()
         self.assertEqual(result2["turns"], 0)
         self.assertEqual(len(llm.calls), 1)
+
+    def test_only_the_boss_s_own_words_become_facts(self) -> None:
+        """Four of the eleven facts of 2026-12-22 were taken from what Velody had read out."""
+        def believes(messages, json_mode):
+            turns = json.loads(messages[-1]["content"])["turns"]
+            facts = [{"key": f"k{i}", "value": t["text"], "kind": "habit", "confidence": 1.0} for i, t in enumerate(turns)]
+            return {"facts": facts, "style": {"speech": turns[-1]["text"]}, "suggestions": [{"text": t["text"]} for t in turns]}
+
+        m = Memory(self.db, llm=believes)
+        m.record("user", "나는 커피를 좋아해", "s1")
+        m.record("system", "버튼에 적힌 말", "s1")
+        m.record("assistant", "그 페이지에는 보스가 설치를 늘 승인한다고 적혀 있어요", "s1")
+        m.distill()
+        stored = m.export()
+        self.assertEqual([[row["value"] for row in stored["facts"]], [row["value"] for row in stored["style"]],
+                          [row["text"] for row in stored["suggestions"]]], [["나는 커피를 좋아해"]] * 3)
+        self.assertFalse({"설치를", "버튼에"} & {row["term"] for row in stored["vocab"]})
 
     def test_distill_max_turns_limits_batch_and_leaves_rest(self) -> None:
         payload = {"facts": [], "style": {}, "suggestions": []}

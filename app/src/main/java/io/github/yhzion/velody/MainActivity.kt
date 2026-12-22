@@ -3,8 +3,10 @@ package io.github.yhzion.velody
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -22,9 +24,18 @@ class MainActivity : ComponentActivity() {
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) {
+    ) { granted ->
         controller.onPermissionsChanged()
+        val mic = Manifest.permission.RECORD_AUDIO
+        // Refused twice, the system no longer asks; only its own settings can still allow it.
+        if (granted[mic] == false && !mayAskAgain && !shouldShowRequestPermissionRationale(mic)) {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
     }
+    private var mayAskAgain = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -87,6 +98,7 @@ class MainActivity : ComponentActivity() {
         requiredPermissions().all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
 
     private fun requestPermissions() {
+        mayAskAgain = shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
         permissionLauncher.launch(requiredPermissions())
     }
 

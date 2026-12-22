@@ -189,6 +189,13 @@ fun SettingsSheet(
                 Text(error, color = Color(0xFFFF9B9B), fontSize = 18.sp)
             }
 
+            ModelSettings(
+                models = ui.models,
+                online = ui.connection == Connection.ONLINE,
+                onRequest = controller::requestModels,
+                onChoose = controller::chooseModel,
+            )
+
             Text("서버", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
             OutlinedTextField(
                 value = hostText,

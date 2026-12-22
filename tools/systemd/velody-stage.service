@@ -1,0 +1,31 @@
+[Unit]
+Description=Velody stage server (the generated screen, 0.0.0.0:8122)
+After=network-online.target velody-gateway.service velody-images.service velody-solids.service velody-vectors.service velody-songs.service opencodex-proxy.service
+Wants=network-online.target
+# The phone waits for this server, so it is never given up: restarts only become slower while something stays broken.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=%h/yhzion/velody-android/backend
+Environment=PYTHONUNBUFFERED=1
+Environment=PATH=%h/.local/bin:%h/bin:%h/.deno/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 %h/yhzion/velody-android/backend/stage/director.py
+Restart=always
+RestartSec=1
+RestartSteps=6
+RestartMaxDelaySec=60
+TimeoutStopSec=10
+# It also starts film encoding, web searches, song timing and song analysis. When the machine is busy those give way to
+# Haru and the gateway (weight 100), and at most half of the 32 cores is ever theirs.
+CPUWeight=50
+CPUQuota=1600%
+MemoryHigh=12G
+MemoryMax=16G
+TasksMax=2048
+# One greedy helper is killed alone; the server and the open screens stay.
+OOMPolicy=continue
+OOMScoreAdjust=400
+
+[Install]
+WantedBy=default.target

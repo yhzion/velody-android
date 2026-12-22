@@ -1,0 +1,219 @@
+"""Bad days: helpers that are down, hang or answer rubbish, and a disk that is full."""
+import asyncio
+import contextlib
+import errno
+import io
+import json
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from test_stage_sandbox import StageTest, common, cues, director, painter
+
+import foresight
+import streams
+import vectors
+
+SVG = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>'
+FIGURE = '<cue id="a"><figure data-material="{}" data-as="vector" data-parts="fox"></figure></cue>'
+
+
+class DrawingTest(StageTest):
+    """What becomes of a picture that is to be redrawn."""
+
+    def order(self, picture: str) -> Path:
+        cue = cues.clean(FIGURE.format(picture))
+        return common.MATERIALS / cue.split('data-drawing="')[1].split('"')[0]
+
+    def over(self, drawing: Path) -> None:
+        if work := vectors.job(drawing):
+            with contextlib.suppress(Exception):
+                work.result(10)
+        vectors.drawers.submit(int).result(10)
+
+    def answers(self, body: bytes) -> None:
+        self.internet.side_effect = lambda *_, **__: io.BytesIO(body)
+
+    def test_a_drawing_is_a_file_and_no_longer_in_memory(self) -> None:
+        self.answers(SVG.encode())
+        drawing = self.order("one.webp")
+        self.over(drawing)
+        self.assertEqual(drawing.read_text(), SVG)
+        self.assertEqual(vectors.drawing, {})
+
+    def test_after_a_failure_the_next_cue_tries_again(self) -> None:
+        for name, trouble in {"service away": lambda: setattr(self.internet, "side_effect", OSError("refused")),
+                              "error page": lambda: self.answers(b"<html>502</html>"), "nothing": lambda: self.answers(b""),
+                              "half": lambda: self.answers(SVG[:40].encode())}.items():
+            with self.subTest(name):
+                trouble()
+                drawing = self.order(f"{name.replace(' ', '-')}.webp")
+                self.over(drawing)
+                self.assertFalse(drawing.exists())
+                self.assertIsNone(vectors.job(drawing))
+                self.answers(SVG.encode())
+                self.assertEqual(self.order(f"{name.replace(' ', '-')}.webp"), drawing)
+                self.over(drawing)
+                self.assertTrue(drawing.exists())
+
+    def test_a_full_disk_leaves_the_picture_a_picture(self) -> None:
+        self.answers(SVG.encode())
+        with mock.patch.object(Path, "write_text", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+            self.assertIsNone(vectors.trace("full.webp"))
+        self.assertEqual(vectors.trace("full.webp"), SVG)
+
+    def test_a_service_that_hangs_does_not_hold_up_the_cues(self) -> None:
+        free = threading.Event()
+        self.addCleanup(free.set)
+        self.internet.side_effect = lambda *_, **__: free.wait(10) and io.BytesIO(SVG.encode())
+        drawings = [self.order(f"slow-{n}.webp") for n in range(8)]
+        self.assertTrue(all(vectors.job(d) for d in drawings))
+        free.set()
+        for d in drawings:
+            self.over(d)
+        self.assertTrue(all(d.exists() for d in drawings))
+
+    def test_a_picture_that_was_tidied_away_is_painted_again(self) -> None:
+        with mock.patch.object(painter, "paint", side_effect=lambda key, *_: (common.MATERIALS / key).write_bytes(b"x")) as paint:
+            for _ in range(2):
+                key = cues.clean('<cue id="a"><figure data-picture="an owl"></figure></cue>').split('data-material="')[1].split('"')[0]
+                painter.painting[key].result(10)
+                (common.MATERIALS / key).unlink()
+        self.assertEqual(paint.call_count, 2)
+
+
+class Page:
+    """The server's end of a socket. A gone one takes nothing any more and does not say so."""
+
+    def __init__(self, gone: bool = False) -> None:
+        self.got: list[dict] = []
+        self.gone = gone
+        self.transport = SimpleNamespace(abort=lambda: setattr(self, "cut", True))
+        self.cut = False
+
+    async def send(self, text: str) -> None:
+        if self.gone and not self.cut:
+            await asyncio.Event().wait()
+        self.got.append(json.loads(text))
+
+
+HELLO = {"w": 475, "h": 751}
+DRAWN = ('<cue id="scene" op="scene" idea="i" lead="0 0 1 .4" palette="#111 #222" bg="#111"></cue>', '<cue id="lead"><h1>답</h1></cue>')
+
+
+class SessionTest(StageTest):
+    def setUp(self) -> None:
+        super().setUp()
+
+        async def speak(who):
+            yield "".join(f'<cue op="hand" id="h{n}" place="0 .5 .5 .4">x</cue>' for n in range(40)) if who.id.endswith("-parts") else "".join(DRAWN)
+
+        self.store = foresight.Store(common.DATA / "none.json")
+        for patch in (mock.patch.object(streams.models, "speak", speak), mock.patch.object(streams, "system_text", lambda: ""),
+                      mock.patch.object(director, "store", lambda: self.store), mock.patch.object(director, "DEFAULT_MODEL", "fake/one"),
+                      mock.patch.object(director, "CONTROLS", set())):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def session(self, page: Page) -> director.Session:
+        s = director.Session("fold")
+        s.pages.append(page)
+        s.hello = HELLO
+        return s
+
+    def test_a_phone_that_is_gone_does_not_hold_up_the_answer_or_the_gateway(self) -> None:
+        async def day() -> float:
+            s = self.session(Page(gone=True))
+            director.CONTROLS.add(Page(gone=True))
+            t = time.monotonic()
+            await s.tell({"type": "facts"})
+            await asyncio.wait_for(s.spawn(s.ask({"ask": "날씨", "data": {"t": 1}})), 5)
+            return time.monotonic() - t
+        with mock.patch.object(director, "LINE_S", 0.1):
+            self.assertLess(asyncio.run(day()), 3)
+
+    def test_a_full_disk_costs_the_recording_and_not_the_screen(self) -> None:
+        async def day() -> list[dict]:
+            page = Page()
+            s = self.session(page)
+            await s.spawn(s.ask({"ask": "날씨", "data": {"t": 1}}))
+            return page.got
+        for name, patch in {"cannot open": mock.patch.object(director, "RECORDINGS", common.DATA / "nowhere"),
+                            "cannot write": mock.patch("builtins.open", lambda *_: io.TextIOWrapper(io.FileIO("/dev/full", "w")))}.items():
+            with self.subTest(name), patch:
+                got = asyncio.run(day())
+                self.assertIn("lead", [cues.attr(m["xml"], "id") for m in got if m["type"] == "cue"])
+
+    def test_what_was_learned_is_not_worth_an_answer(self) -> None:
+        with mock.patch.object(Path, "write_text", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+            self.store.answered("날씨", {}, [])
+
+    def test_a_question_that_is_overtaken_leaves_nothing_behind(self) -> None:
+        async def slow(*_):
+            await asyncio.sleep(5)
+
+        async def looked_up(ask, *_):
+            yield {"asked": ask, "fact": 1}
+
+        async def day() -> tuple[set, list]:
+            s = self.session(Page())
+            gateway = Page()
+            director.CONTROLS.add(gateway)
+            s.spawn(s.ask({"id": "m1", "ask": "하나", "look_up": True}))
+            await asyncio.sleep(0.05)
+            s.leave()
+            await asyncio.sleep(0.05)
+            return set(s.tasks), [m["id"] for m in gateway.got]
+        with mock.patch.object(foresight, "match", slow), mock.patch("lookup.look_up_stream", looked_up):
+            self.assertEqual(asyncio.run(day()), (set(), ["m1"]))
+
+    def test_without_a_screen_the_voice_still_gets_its_facts(self) -> None:
+        async def day() -> list[dict]:
+            gateway = Page()
+            director.CONTROLS.add(gateway)
+            await asyncio.wait_for(director.Session("fold").ask({"id": "m1", "ask": "하나", "look_up": True}), 5)
+            return gateway.got
+        with mock.patch.object(director, "PAGE_S", 0.05), mock.patch("lookup.look_up", lambda ask, *_: {"asked": ask, "fact": 1}):
+            self.assertEqual(asyncio.run(day()), [{"type": "facts", "id": "m1", "data": {"asked": "하나", "fact": 1}, "empty": False}])
+
+    def test_a_page_without_a_size_yet_is_not_measured(self) -> None:
+        async def day() -> dict:
+            async def says():
+                yield json.dumps({"type": "hello", "w": 932, "h": 0})
+            with mock.patch.dict(director.SESSIONS, clear=True):
+                await director.page_link(says(), "new")
+                return director.SESSIONS["new"].hello
+        self.store.worlds = [foresight.World("k", "a", 0.0, 0.0, ["<cue>"])]
+        self.assertEqual(asyncio.run(day()), {})
+
+    def test_an_older_page_does_not_say_how_large_the_screen_is(self) -> None:
+        old, new = Page(), Page()
+        s = self.session(old)
+        s.pages.append(new)
+        asyncio.run(s.arrive(old, {"w": 10, "h": 10}))
+        self.assertEqual(s.hello, HELLO)
+
+    def test_a_page_from_before_a_restart_misses_nothing(self) -> None:
+        async def day() -> list:
+            page = Page()
+            s = self.session(page)
+            await s.send({"type": "moment"})
+            await s.send({"type": "cue", "stream": "song", "xml": DRAWN[1]})
+            page.got.clear()
+            await s.arrive(page, {**HELLO, "have": {"song": 40, "q1": 14}})  # numbers of the server before this one
+            return [m["type"] for m in page.got]
+        self.assertEqual(asyncio.run(day()), ["cue"])
+
+    def test_no_model_can_raise_an_army_of_hands(self) -> None:
+        async def day() -> int:
+            a = streams.Answer("q1", "fake/one", "날씨", {"t": 1}, HELLO)
+            await a.run()
+            return len(a.hands)
+        self.assertLessEqual(asyncio.run(day()), 7)
+
+
+if __name__ == "__main__":
+    unittest.main()

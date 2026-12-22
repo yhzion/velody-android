@@ -334,8 +334,9 @@ class Memory:
             return result
 
         with self._connect() as conn:
+            # Only his own words tell something about him: Velody's lines repeat web pages, titles and other agents.
             rows = conn.execute(
-                "SELECT id, role, text FROM turns WHERE processed = 0 ORDER BY id DESC LIMIT ?",
+                "SELECT id, role, text FROM turns WHERE processed = 0 AND role = 'user' ORDER BY id DESC LIMIT ?",
                 (int(max_turns),),
             ).fetchall()
             rows = list(reversed(rows))

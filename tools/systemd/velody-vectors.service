@@ -1,0 +1,25 @@
+[Unit]
+Description=Velody pictures to living vectors (SAM 3.1, GPU 0, 127.0.0.1:8192)
+After=network-online.target
+# Without it pictures simply stay pictures: a server that keeps failing is given up after a while.
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+Environment=CUDA_VISIBLE_DEVICES=0
+Environment=HF_HUB_OFFLINE=1
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/.local/share/velody/vectors/venv/bin/python %h/yhzion/velody-android/tools/stage/vectors/server.py
+Restart=on-failure
+RestartSec=5
+RestartSteps=4
+RestartMaxDelaySec=60
+CPUWeight=30
+CPUQuota=800%
+MemoryHigh=8G
+MemoryMax=12G
+OOMScoreAdjust=600
+
+[Install]
+WantedBy=default.target

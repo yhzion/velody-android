@@ -1,6 +1,7 @@
 import io
 import json
 import sys
+import tempfile
 import time
 import unittest
 import urllib.error
@@ -9,7 +10,17 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import model_choice
 import roles
+
+
+def setUpModule():
+    """The model the boss has chosen on this machine must not decide these tests."""
+    home = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(home.cleanup)
+    choice = mock.patch.object(model_choice, "PATH", Path(home.name) / "models.json")
+    choice.start()
+    unittest.addModuleCleanup(choice.stop)
 
 
 def ok(content):
@@ -47,6 +58,35 @@ class ModelRolesFileTest(unittest.TestCase):
 
 
 class CallRoleTest(unittest.TestCase):
+    def test_every_role_asks_the_chosen_model_first_and_bunker_flash_last(self):
+        model_choice.PATH.write_text('{"mind": "zai/glm-5.4"}', encoding="utf-8")
+        self.addCleanup(model_choice.PATH.unlink)
+        for role in roles.load_roles():
+            asked = []
+
+            def transport(url, payload, headers, timeout):
+                asked.append(payload["model"])
+                raise TimeoutError("timed out")
+
+            with self.assertRaises(roles.RoleError):
+                roles.call_role(role, [{"role": "user", "content": "x"}], transport=transport)
+            self.assertEqual(asked, ["zai/glm-5.4", "datamaker/bunker-flash"], role)
+
+    def test_a_model_that_refuses_the_effort_still_answers(self):
+        efforts = []
+
+        def transport(url, payload, headers, timeout):
+            efforts.append(payload.get("reasoning_effort"))
+            if "reasoning_effort" in payload:
+                raise http_error(url, 400, "unknown effort")
+            return ok("네")
+
+        with mock.patch.object(model_choice, "_refused_efforts", set()):
+            first = roles.call_role("quick", [{"role": "user", "content": "x"}], transport=transport)
+            second = roles.call_role("quick", [{"role": "user", "content": "x"}], transport=transport)
+        self.assertEqual({first.model, second.model}, {"anthropic/claude-opus-5-6"})
+        self.assertEqual(efforts, ["low", None, None])  # refused once, not asked again
+
     def test_quick_role_falls_back_to_second_model_on_timeout(self):
         calls = []
         input_messages = [{"role": "user", "content": "안녕"}]
@@ -72,7 +112,7 @@ class CallRoleTest(unittest.TestCase):
         self.assertEqual(headers["Authorization"], "Bearer opencodex-loopback")
         self.assertEqual(headers["Content-Type"], "application/json")
         self.assertEqual(payload["messages"], input_messages)
-        self.assertEqual(payload["max_tokens"], 123 + roles.REASONING_HEADROOM["low"])
+        self.assertEqual(payload["max_tokens"], 123 + model_choice.REASONING_HEADROOM["low"])
         self.assertEqual(payload["reasoning_effort"], "low")
         self.assertEqual(timeout, 20)
         self.assertEqual(calls[1][3], 30)

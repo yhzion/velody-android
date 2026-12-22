@@ -1,0 +1,750 @@
+"""A song performed with the whole screen.
+
+First the song is heard, then one hand directs it: a world, four type voices, and a shot for every line and section. From
+then on many hands write at once, each one line or one world, always in the order in which they will be needed and ahead of the
+music. What is not ready in time never appears; its words then stand in the plain voice that the director chose for them.
+The clock is the page's: every cue carries the exact time at which it belongs on the screen."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import functools
+import html
+import json
+import logging
+import math
+import re
+import time
+from collections.abc import AsyncIterator
+
+import models
+import painter
+import song_prompts
+import songs
+from common import DATA
+from cues import attr, box, outline, spot, with_attr, words
+from models import AHEAD, HANDS, RICHER
+from streams import Stream
+
+log = logging.getLogger("performance")
+PAST = DATA / "performances.json"  # the worlds of the last songs, so that the next one is another
+LINES_AHEAD = 14
+WORLDS_AHEAD = 2
+HANDS_AT_ONCE = 10
+UNDERSTUDY = "opencode-go/hy4"  # writes a line in 5 to 7 s without thinking first, where the chosen model may take 20
+UNDERSTUDY_S = 7.0
+SPRINTER = "opencode-go/kimi-k3"  # plainer still, but its first line is there after 4 to 5 s
+SPRINTER_S = 4.5
+WORLD_LEAD = 12.0  # a world is begun so much earlier than a line, because it takes a hand longer
+CURTAIN_S = 6.0  # a new song that can be played waits so long at most for its first lines
+MORPH = 0.45  # how long the stage takes to turn one line into the next
+TIGHT = 0.12  # a line is on the screen at least this long before it is sung
+VOICES = ("1", "2", "3", "4")
+
+
+@functools.cache
+def system_text() -> str:
+    return song_prompts.system_prompt(json.loads((DATA / "fonts/catalog.json").read_text()))
+
+
+class Unwritten(Exception):
+    """No model wrote it, or one declined to; it is not asked again."""
+
+
+class Piece:
+    """One line or one world: what somebody has to write, and by when."""
+
+    def __init__(self, kind: str, index: int):
+        self.kind, self.index = kind, index
+        self.shot: dict = {}
+        self.cues: list[str] = []  # as the page gets them
+        self.work: asyncio.Task | None = None
+        self.understudy: asyncio.Task | None = None
+        self.tries = 0
+        self.at = ""
+        self.sent = self.written = self.plain = False
+
+
+class Performance:
+    def __init__(self, track: dict, hello: dict, model: str):
+        self.track, self.hello, self.model = track, hello, model
+        self.song = {k: track[k] for k in ("title", "artist") if track.get(k)}
+        self.session = None
+        self.beats: dict | None = None
+        self.text = {n: l["text"] for n, l in enumerate(track.get("lyrics") or [])}  # every line by its number, which never changes
+        self.parts = [l.get("part") for l in track.get("lyrics") or []]  # the verse or chorus it belongs to, in a song of our own
+        self.lines: list[dict] = []  # those that are really sung, in order: {n, t, end, text, chars}
+        self.place: dict[int, int] = {}  # number -> position in lines
+        self.sections: list[dict] = []
+        self.sung = track.get("_sung")  # measurements of a song that is being sung right now
+        self.whole = not self.sung  # the recording is complete
+        self.scene = self.lead = self.world = ""
+        self.titled = False  # the title is on the screen, or on its way
+        self.shots: dict[str, dict] = {}
+        self.directed = asyncio.Event()  # the scene and the idea are there; the storyboard goes on arriving
+        self.boarded = False  # the storyboard is complete
+        self.pieces: dict[tuple[str, int], Piece] = {}
+        self.writing: set[Stream] = set()
+        self.changed = asyncio.Event()
+        self.heard = asyncio.Event()
+        self.seen = asyncio.Event()  # somebody is watching
+        self.ready = asyncio.Event()  # the beginning can be performed
+        self.pace = 16.0  # seconds from asking a hand to its first cue, measured
+        self.at, self.since = 0.0, None  # the page's clock: position, and when it was there; None while it stands still
+        self.task = asyncio.create_task(self._run())
+
+    # ------------------------------------------------------------------ the course of it
+
+    async def _run(self) -> None:
+        try:
+            async with asyncio.TaskGroup() as self.group:
+                self.group.create_task(self._listen())
+                self.group.create_task(self._direct())
+                await self._keep_ahead()
+        except* Exception as group:
+            log.exception("performance of %s failed", self.track["title"], exc_info=group)
+        finally:
+            for wait in (self.directed, self.heard, self.ready, self.changed):
+                wait.set()
+
+    async def _listen(self) -> None:
+        if self.sung:
+            self._divide()
+        known = [{"text": l["text"], "t": l["t_ms"] / 1000} for l in self.track.get("lyrics") or [] if l.get("t_ms") is not None]
+        if known and not self.sung and len(known) == len(self.text):  # near enough to begin with the first lines at once
+            self.lines = songs.unheard(self.track, known)["lines"]
+            self.place = {l["n"]: i for i, l in enumerate(self.lines)}
+            self.changed.set()
+        async for part in self.sung or songs.hear(self.track):
+            self.learn(part)
+            await self._tell_music()
+
+    def learn(self, part: dict) -> None:
+        """New measurements; those of a song that is still being sung cover its beginning only."""
+        if "beats" in part:
+            self.beats = part["beats"]
+        if "lines" in part:
+            passed = [l for l in self.lines if l["t"] < self.now() + 2] if self.session else []  # what has been seen does not move
+            self.lines = passed + [l for l in part["lines"] if not passed or l["n"] > passed[-1]["n"]]
+            self.place = {l["n"]: i for i, l in enumerate(self.lines)}
+            self.text |= {l["n"]: l["text"] for l in self.lines}
+            self.whole = not part.get("partial")
+            for (kind, n), p in self.pieces.items():
+                if kind == "l" and n in self.place and self.lines[self.place[n]] not in passed:
+                    p.sent = False  # its end or its number may be another now
+        self._divide()
+        if "lines" in part:
+            self.heard.set()
+        self.changed.set()
+
+    def _divide(self) -> None:
+        """The sections, each with the numbers of its lines. In a song of our own they are its verses and choruses, known before
+        a note is sung; "start" is None until the voice has come to them."""
+        b = self.beats
+        if self.parts and self.parts[0] is not None:
+            groups = [[n for n, part in enumerate(self.parts) if part == k] for k in dict.fromkeys(self.parts)]
+            starts: list[float | None] = [0.0]
+            for before, group in zip(groups, groups[1:]):
+                first = next((self.lines[self.place[n]]["t"] for n in group if n in self.place), None)
+                if first is not None:  # with the last bar that begins between the two voices
+                    last = max((self.lines[self.place[n]]["chars"][-1] for n in before if n in self.place), default=0.0)
+                    first = max((x for i in b["downbeats"] if last < (x := b["beats"][i]) <= first + 0.2), default=first - 0.2)
+                starts.append(first)
+        elif b:
+            starts = b["sections"]
+            ends = [*starts[1:], b["duration"]]
+            # a line that begins a breath before the bar belongs to what follows
+            groups = [[l["n"] for l in self.lines if a - 0.6 <= l["t"] < z - 0.6] for a, z in zip(starts, ends)]
+        else:
+            return
+        self.sections = []
+        for k, (start, group) in enumerate(zip(starts, groups)):
+            section = {"start": start, "end": None, "energy": None, "lines": group}
+            if b and start is not None:
+                section["end"] = end = next((x for x in starts[k + 1:] if x is not None), b["duration"])
+                level = b["energy"][int(start * b["fps"]): int(end * b["fps"])]
+                section["energy"] = sum(level) / len(level) if level else None
+            self.sections.append(section)
+
+    async def _direct(self) -> None:
+        """The curtain first: light, type, title and one idea, from which the hands can begin. Then the storyboard."""
+        if not self.text:
+            await self.heard.wait()
+        past = json.loads(PAST.read_text()) if PAST.is_file() else []
+        t0 = time.monotonic()
+        prompt = song_prompts.curtain_prompt(self._brief(), self.text, self.hello, past)
+        raising = asyncio.create_task(self._raise_curtain(self.model, prompt))
+        watched = asyncio.create_task(self.seen.wait())
+        try:
+            await asyncio.wait([raising, watched], return_when=asyncio.FIRST_COMPLETED)
+            if not self.scene and not self.sung:  # the song is on and the screen still dark: whoever is first
+                racing = {raising, *(asyncio.create_task(self._raise_curtain(m, prompt)) for m in (UNDERSTUDY, SPRINTER))}
+                try:
+                    while racing and not self.scene:
+                        _, racing = await asyncio.wait(racing, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    for task in racing:
+                        task.cancel()
+            else:
+                await raising
+        finally:
+            raising.cancel()
+            watched.cancel()
+        up = time.monotonic() - t0
+        self.directed.set()
+        self.changed.set()
+        if not self.sung:
+            await self.heard.wait()
+        start = next((l["n"] for l in self.lines if self._appears(l["n"]) > self.now() + 2 * self.pace), None) if self.session else None
+        async for cue in self._directions("shots", song_prompts.storyboard_prompt(
+                self._brief(), self.sections, self.text, self.hello, self.scene, self.world, start), self.model):
+            op, name = attr(cue, "op"), attr(cue, "id") or ""
+            if op == "world":
+                self.world = words(cue)
+            elif op == "shot" and re.fullmatch(r"[ls]\d+", name):
+                self.shots[name] = {"brief": words(cue), "place": attr(cue, "place"), "voice": attr(cue, "voice"), "from": attr(cue, "from")}
+                self.changed.set()
+        self.boarded = True
+        self.changed.set()
+        if self.world:
+            PAST.write_text(json.dumps([*past, self.world][-6:], ensure_ascii=False))
+        log.info("%s: curtain up after %.1fs, directed after %.1fs, %d shots: %s", self.track["title"], up, time.monotonic() - t0,
+                 len(self.shots), self.world[:200])
+
+    async def _raise_curtain(self, model: str, prompt: str) -> None:
+        mine = False
+        async for cue in self._directions("curtain", prompt, model):
+            if attr(cue, "op") == "scene" and not self.scene:
+                mine, self.world = True, attr(cue, "idea") or ""
+                self.scene = with_attr(cue, "id", "scene").replace("<style>", f"<style>{_struck(cue)}", 1)
+                await self._tell(self.scene)
+            elif attr(cue, "op") is None and mine:
+                self.lead = with_attr(with_attr(cue, "id", "lead"), "layer", "text")
+                await self._tell_title()
+            elif not mine:
+                return
+
+    async def _directions(self, name: str, prompt: str, model: str) -> AsyncIterator[str]:
+        """However far the director comes, the performance goes on with it."""
+        try:
+            async for cue in self._read(name, prompt, HANDS, model):
+                yield cue
+        except Unwritten as why:
+            log.warning("%s is not fully directed: %s", self.track["title"], why)
+
+    def _brief(self) -> dict:
+        b = self.beats or {}
+        return {**self.song, **({"style": self.track["style"]} if self.track.get("style") else {}),
+                **({"tempo": round(b["tempo"]), "seconds": round(b["duration"])} if b and self.whole else {})}
+
+    # ------------------------------------------------------------------ time
+
+    def now(self) -> float:
+        return self.at + (time.monotonic() - self.since if self.since else 0)
+
+    def clock(self, t: float, playing: bool) -> None:
+        """What the page says. A jump back needs everything again that belongs there; a jump ahead just goes on."""
+        back = t < self.now() - 1.5
+        self.at, self.since = t, time.monotonic() if playing else None
+        if back:
+            for p in self.pieces.values():
+                p.sent = False
+                if p.plain:  # there is time now to write it properly
+                    p.written, p.plain, p.work = False, False, None
+        self.changed.set()
+
+    def _due(self, key: tuple[str, int]) -> float:
+        """When it has to be on the screen; never, as far as is known, when the voice has not come to it yet."""
+        kind, n = key
+        if kind == "s":
+            start = self.sections[n]["start"]
+            return math.inf if start is None else start
+        return self._appears(n) if n in self.place else math.inf
+
+    def _over(self, key: tuple[str, int]) -> float:
+        kind, n = key
+        if self._due(key) == math.inf:
+            return math.inf
+        return self.sections[n]["end"] or math.inf if kind == "s" else self._leaves(n)
+
+    def _appears(self, n: int) -> float:
+        """A line comes on before it is sung, but not while the last word of the one before it still has to be read."""
+        i = self.place[n]
+        t = self.lines[i]["t"]
+        free = self.lines[i - 1]["chars"][-1] + 0.3 if i else 0.0
+        return max(0.0, min(max(t - MORPH - 0.1, free), t - TIGHT))
+
+    def _leaves(self, n: int) -> float:
+        """It makes way for the next one; where that one stands elsewhere, not before its last word has been read."""
+        i = self.place[n]
+        end = self.lines[i]["end"] + 1.2
+        if i + 1 == len(self.lines):
+            return end
+        after = self.lines[i + 1]["n"]
+        way = self._appears(after)
+        here, there = self._shot(Piece("l", n)), self._shot(Piece("l", after))
+        if not there["grows"] and _apart(box(here["place"]), box(there["place"])):
+            way = max(way, self.lines[i]["chars"][-1] + 0.45)
+        return min(end, way)
+
+    def _line(self, n: int) -> dict:
+        return self.lines[self.place[n]] if n in self.place else {"n": n, "text": self.text[n]}
+
+    # ------------------------------------------------------------------ keeping ahead
+
+    def _keys(self) -> list[tuple[str, int]]:
+        """Everything that will still be needed, in the order in which it has to be begun."""
+        now = self.now()
+        order = []
+        for k, s in enumerate(self.sections):
+            order += [("s", k), *(("l", n) for n in s["lines"])]
+        if not order:
+            order = [("l", l["n"]) for l in self.lines]
+        needed = [key for key in order if self._over(key) > now and (self._due(key) < math.inf or not self.whole)]
+        return sorted(needed, key=lambda key: self._due(key) - (WORLD_LEAD if key[0] == "s" else 0))
+
+    async def _keep_ahead(self) -> None:
+        while True:
+            self.changed.clear()
+            now = self.now()
+            if self.session and self.whole and self.heard.is_set() and now > self.beats["duration"] - 0.5:
+                return
+            wait, ahead = 1.0, {"s": 0, "l": 0}
+            busy = sum(1 for p in self.pieces.values() if p.work and not p.work.done())
+            keys = self._keys()
+            for key in keys:
+                kind, n = key
+                p = self.pieces.setdefault(key, Piece(*key))
+                left = self._due(key) - now
+                if self.session and not p.sent and self._settled(key):
+                    if p.written:
+                        await self._send(p)
+                    elif kind == "l" and left < 0.9:
+                        if left > 0.45:
+                            wait = left - 0.4
+                        else:
+                            await self._speak_plainly(p)
+                if kind == "l" and self.session and p.work and not p.written and not p.understudy and UNDERSTUDY_S < left < UNDERSTUDY_S + 4:
+                    p.understudy = self.group.create_task(self._write_line(p, left, UNDERSTUDY))
+                far = ahead[kind] >= (LINES_AHEAD if kind == "l" else WORLDS_AHEAD) and left > 2.5 * self.pace
+                ahead[kind] += 1
+                if far or p.work or p.written or busy >= HANDS_AT_ONCE or not self._can_begin(p, left):
+                    continue
+                if kind == "s" and self.session and self._over(key) - now < 8:
+                    continue  # the next one is what counts
+                if kind == "l" and self.session and left < SPRINTER_S:
+                    continue  # it would come too late
+                hand = (self.model if not self.session or left > 1.2 * self.pace else UNDERSTUDY if left > UNDERSTUDY_S + 1 else SPRINTER)
+                p.work = self.group.create_task(self._write_line(p, left, hand) if kind == "l"
+                                                else self._write_world(p, left - WORLD_LEAD, UNDERSTUDY if self.session and left < 2 * self.pace else self.model))
+                busy += 1
+            if self.heard.is_set() and self.directed.is_set() and all(self.pieces[k].written for k in keys[:5]):
+                self.ready.set()
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(wait):
+                    await self.changed.wait()
+
+    def _settled(self, key: tuple[str, int]) -> bool:
+        """Whether its time is known. In a song that is still being sung, a line ends where the next one begins."""
+        kind, n = key
+        if not self.heard.is_set() and not self.sung:  # its time is only roughly known: not before it must be
+            return kind == "l" and self._due(key) - self.now() < 1.5
+        return self._due(key) < math.inf and (kind == "s" or self.whole or self.place[n] + 1 < len(self.lines))
+
+    def _can_begin(self, p: Piece, left: float) -> bool:
+        """With its shot. Without one, from the idea alone, when the storyboard has none for it or would come to it too late."""
+        if p.kind == "l" and self.session and left < 2 * UNDERSTUDY_S:
+            return True  # the first lines of a song that nobody has prepared do not wait even for the curtain
+        if p.kind == "s" and not self.sung and not self.heard.is_set():
+            return False
+        return self.directed.is_set() and (f"{p.kind}{p.index}" in self.shots or self.boarded or left < 2 * self.pace)
+
+    # ------------------------------------------------------------------ the hands
+
+    async def _read(self, name: str, prompt: str, rank: int, model: str) -> AsyncIterator[str]:
+        if not self.session and not self.sung:
+            rank = AHEAD  # nobody waits for it yet
+        stream = Stream(f"{self.track['id'][-12:]}-{name}", model, f"{prompt}\n\n{song_prompts.AT_ONCE}", "music", system=system_text(), rank=rank)
+        self.writing.add(stream)
+        q = stream.subscribe()
+        work = asyncio.create_task(stream.run())
+        try:
+            while (cue := await q.get()) is not None:
+                yield cue
+            if stream.error:
+                raise Unwritten(stream.error)
+        finally:
+            self.writing.discard(stream)
+            stream.stop.set()
+            work.cancel()
+
+    def _shot(self, p: Piece) -> dict:
+        """The director's shot in numbers that can be relied on."""
+        shot = self.shots.get(f"{p.kind}{p.index}", {})
+        w, h = self.hello.get("w", 475), self.hello.get("h", 751)
+        wide = w > h
+        if p.kind == "s":
+            b = box(shot.get("place")) or (0.3, 0.62, 0.4, 0.3)
+            return {"brief": shot.get("brief", ""), "place": spot(b)}
+        b = box(shot.get("place")) or (0.06, (0.08, 0.4, 0.22)[p.index % 3], 0.88, 0.34)
+        bw, bh = max(b[2], 0.42 if wide else 0.78), max(b[3], 0.28 if wide else 0.17)
+        if wide:  # there is always a room beside, above or below the words in which her body can be
+            bw = min(bw, 0.74) if bh > 0.66 else bw
+        else:
+            bh = min(bh, 0.72)
+        b = min(b[0], 1 - bw), min(b[1], 1 - bh), bw, bh
+        voice = shot.get("voice") if shot.get("voice") in VOICES else VOICES[p.index % 4]
+        i = self.place.get(p.index, p.index)
+        before = self.pieces.get(("l", self.lines[i - 1]["n"] if self.lines and i else i - 1))
+        grows = bool(shot.get("from")) and before is not None and bool(before.shot)
+        return {"brief": shot.get("brief", ""), "place": spot(b), "voice": voice, "grows": grows,
+                "id": before.shot["id"] if grows else f"l{p.index}", "px": f"{b[2] * w:.0f}x{b[3] * h:.0f} px"}
+
+    def _told(self, kind: str, k: int) -> str:
+        """What a neighbour does."""
+        if k not in self.text if kind == "l" else not 0 <= k < len(self.sections):
+            return "nothing"
+        brief = self.shots.get(f"{kind}{k}", {}).get("brief", "not known yet")
+        return f"{json.dumps(self.text[k], ensure_ascii=False)}, {brief}" if kind == "l" else brief
+
+    async def _write_line(self, p: Piece, left: float, model: str) -> None:
+        """One hand at one line; when an understudy writes it too, the line belongs to whoever is first."""
+        t0, n, mine = time.monotonic(), p.index, False
+        p.shot = p.shot or self._shot(p)
+        section = next((f"in section {k}{song_prompts.measured(s)}" for k, s in enumerate(self.sections) if n in s["lines"]), "at the beginning")
+        prompt = song_prompts.line_prompt(self._brief(), self.hello, self.scene, self.world, self._line(n), p.shot,
+                                          self._told("l", n - 1), self._told("l", n + 1), section)
+        async for cue in self._written(f"l{n}", prompt, left, model):
+            if mine:  # what stands beside the words
+                p.cues.append(cue)
+                if p.sent:
+                    await self._tell(self._dress(p, cue, 1))
+                break
+            if p.written:
+                break
+            if not _says(cue, self.text[n]):
+                log.warning("line %d came back with other words: %s", n, words(cue)[:80])
+                break
+            mine, p.cues, p.written = True, [cue], True
+            log.info("line %d is by %s", n, model)
+            if model == self.model:
+                self.pace += (time.monotonic() - t0 - self.pace) * 0.3
+            self.changed.set()
+        self._again(p)
+
+    async def _write_world(self, p: Piece, left: float, model: str) -> None:
+        p.shot, k, s = self._shot(p), p.index, self.sections[p.index]
+        prompt = song_prompts.world_prompt(self._brief(), self.hello, self.scene, self.world, k, s, p.shot, self._told("s", k - 1),
+                                           self._told("s", k + 1), " / ".join(self.text[n] for n in s["lines"]))
+        made = [cue async for cue in self._written(f"s{k}", prompt, left, model)]
+        p.cues, p.written = made, bool(made)
+        self._again(p)
+
+    async def _written(self, name: str, prompt: str, left: float, model: str) -> AsyncIterator[str]:
+        t0, n = time.monotonic(), 0
+        try:
+            async for cue in self._read(name, prompt, RICHER if self.session and left > 25 else HANDS, model):
+                n += 1
+                yield cue
+        except Unwritten as why:
+            log.warning("%s was not written: %s", name, why)
+        log.info("%s: %d cues in %.1fs, begun %.0fs ahead, %s", name, n, time.monotonic() - t0, left, model)
+
+    def _again(self, p: Piece) -> None:
+        """What did not come is tried once more while there is time."""
+        if not p.written and p.tries < 1:
+            p.work, p.tries = None, p.tries + 1
+        self.changed.set()
+
+    # ------------------------------------------------------------------ the page
+
+    def _dress(self, p: Piece, cue: str, n: int = 0) -> str:
+        """The cue with the things the model does not decide: when, for which line, under which name."""
+        cue = re.sub(rf"#{re.escape(attr(cue, 'id') or '-')}(?![\w-])", ":scope", cue)  # its own name in its style
+        if p.kind == "s":
+            start = self.sections[p.index]["start"]
+            if attr(cue, "op") == "velody":
+                there = next((l["n"] for l in self.lines if self._appears(l["n"]) < start < self._leaves(l["n"])), None)
+                if there is not None and (home := box(attr(cue, "place"))):  # a line stands across the change
+                    cue = with_attr(cue, "place", spot(self._beside(home, box(self._shot(Piece("l", there))["place"]))))
+            return with_attr(cue, "at", "now" if start <= self.now() else f"t:{start:.2f}")
+        i = p.index
+        p.at = p.at or f"t:{self._appears(i):.2f}"  # the page knows a cue that comes again by its name and this
+        cue = with_attr(with_attr(cue, "at", p.at), "until", f"t:{self._leaves(i):.2f}")
+        if n:
+            return with_attr(cue, "id", f"l{i}-x")
+        for name, value in (("id", p.shot["id"]), ("line", str(self.place[i])), ("layer", "text"), ("place", p.shot["place"]), ("out", "0.25s")):
+            cue = with_attr(cue, name, value)
+        cue = _readable(cue, *self._light_at(i)[1:])
+        return cue if attr(cue, "split") in ("words", "chars") else with_attr(cue, "split", "words")
+
+    def _light_at(self, n: int) -> tuple[int, str, list[str]]:
+        """The section in which a line is sung, and the ink and the palette that are up there."""
+        k = next((k for k, s in enumerate(self.sections) if n in s["lines"]), 0)
+        scenes = [self.scene, *(c for (kind, i), q in sorted(self.pieces.items()) if kind == "s" and i <= k for c in q.cues if attr(c, "op") == "scene")]
+        ink = next((v for c in reversed(scenes) if _light(v := attr(c, "ink")) is not None), "#ffffff")
+        colors = next((v for c in reversed(scenes) if (v := [x for x in (attr(c, "palette") or "").split() if _light(x) is not None])), [])
+        return k, ink, colors
+
+    def _shade(self, p: Piece) -> str:
+        """The world gives way behind the words: a soft shade of the scene's own colour that is furthest from its ink."""
+        n = p.index
+        k, ink, colors = self._light_at(n)
+        dark = _light(ink) > 0.4
+        color = min(colors, key=lambda c: _light(c) if dark else -_light(c), default="#000000")
+        world = self.pieces.get(("s", k))
+        deep = 0.82 if world and any("data-material" in c for c in world.cues) else 0.4  # a drawn world is calm by itself, a painting is not
+        x, y, w, h = box(p.shot["place"])
+        x0, y0, x1, y1 = max(0.0, x - 0.1), max(0.0, y - 0.07), min(1.0, x + w + 0.1), min(1.0, y + h + 0.07)
+        return (f'<cue id="shade" layer="art" place="{spot((x0, y0, x1 - x0, y1 - y0))}" at="{p.at}" until="t:{self._leaves(n):.2f}" out="0.4s">'
+                f'<style>stop{{stop-color:color-mix(in oklab,{color} 45%,{"#000" if dark else "#fff"})}}</style>'
+                '<svg viewBox="0 0 100 100" preserveAspectRatio="none"><defs><radialGradient id="g">'
+                f'<stop offset="0" stop-opacity="{deep}"/>'
+                f'<stop offset=".62" stop-opacity="{deep * 0.85:.2f}"/><stop offset="1" stop-opacity="0"/></radialGradient></defs>'
+                '<rect width="100" height="100" fill="url(#g)"/></svg></cue>')
+
+    def _step_aside(self, p: Piece) -> str:
+        """Velody never stands behind the words: for every line she moves to where it leaves her room, as near to her own place
+        in this section as she can stay."""
+        k = next((k for k, s in enumerate(self.sections) if p.index in s["lines"]), 0)
+        home = self._beside(box(self._shot(Piece("s", k))["place"]), box(p.shot["place"]))
+        at = self._appears(p.index)
+        start = self.sections[k]["start"] if self.sections else None
+        if start is not None and abs(at - start) < 0.3:
+            at = start + 0.01  # after the section has placed her
+        return f'<cue op="velody" id="velody" place="{spot(home)}" at="t:{at:.2f}"></cue>'
+
+    def _beside(self, home, line):
+        """Her place, or the one nearest to it that keeps a little distance from the words."""
+        x0, y0, x1, y1 = max(0.0, line[0] - 0.03), max(0.0, line[1] - 0.03), min(1.0, line[0] + line[2] + 0.03), min(1.0, line[1] + line[3] + 0.03)
+        if _apart(home, (x0, y0, x1 - x0, y1 - y0)):
+            return home
+        bx, by, bw, bh = home
+        wide, high = self.hello.get("w", 475), self.hello.get("h", 751)
+        best = None
+        for rx, ry, rw, rh in ((0.0, 0.0, 1.0, y0), (0.0, y1, 1.0, 1 - y1), (0.0, 0.0, x0, 1.0), (x1, 0.0, 1 - x1, 1.0)):
+            if rw <= 0 or rh <= 0:
+                continue
+            size = min(1.0, rw / bw, rh / bh)
+            nw, nh = bw * size, bh * size
+            nx = min(max(bx + (bw - nw) / 2, rx), rx + rw - nw)
+            ny = min(max(by + (bh - nh) / 2, ry), ry + rh - nh)
+            way = math.hypot((nx + nw / 2 - bx - bw / 2) * wide, (ny + nh / 2 - by - bh / 2) * high) / max(wide, high)
+            if best is None or size - way * 0.5 > best[0]:
+                best = size - way * 0.5, (nx, ny, nw, nh)
+        return best[1]
+
+    async def _send(self, p: Piece) -> None:
+        p.sent = True
+        if p.kind == "l":
+            if self.titled:  # it may have come before the words were timed: no line is ever sung under it
+                self.titled = False
+                await self._tell(f'<cue op="remove" id="lead" at="t:{self._appears(self.lines[0]["n"]):.2f}"></cue>')
+            await self._tell(self._step_aside(p))
+            await self._tell(self._shade(p))
+        for n, cue in enumerate(p.cues):
+            await self._tell(self._dress(p, cue, n))
+
+    async def _speak_plainly(self, p: Piece) -> None:
+        """Its own form is not ready: the words come back as they were sung before, or stand in the voice that the director gave them."""
+        for hand in (p.work, p.understudy):  # too late now; its place at the provider is needed
+            if hand:
+                hand.cancel()
+        if not self.scene and not self.sung:  # nothing is lit yet: her body and the voice carry the beginning
+            p.sent = True
+            return
+        p.shot = p.shot or self._shot(p)
+        text = self.text[p.index]
+        sung = [q for (kind, n), q in self.pieces.items() if kind == "l" and q.written and not q.plain and self.text[n] == text]
+        p.cues = [sung[-1].cues[0]] if sung else [f'<cue split="words"><p class="v{p.shot["voice"]}" style="margin:0">{html.escape(text)}</p></cue>']
+        p.written = p.plain = True
+        await self._send(p)
+
+    async def _tell(self, cue: str) -> None:
+        if self.session:
+            if attr(cue, "op") != "remove":
+                self.session.screen[attr(cue, "id") or "part"] = outline(cue)
+            await self.session.send({"type": "cue", "stream": "song", "seq": 0, "xml": cue})
+
+    async def _tell_title(self) -> None:
+        """The title bows out as the singing begins, or when it has been seen."""
+        if self.lead and self.now() < 6:
+            first = self._appears(self.lines[0]["n"]) if self.lines else 12.0
+            if first > self.now() + 1.5:
+                await self._tell(with_attr(self.lead, "until", f"t:{min(first, 14.0):.2f}"))
+                self.titled = True
+
+    async def _tell_music(self) -> None:
+        if self.session:
+            beats = self.beats or songs.unheard(self.track, [])["beats"]  # its measurements follow in a moment
+            await self.session.send({"type": "data", "key": "music", "value": {
+                "id": self.track["id"], **self.song, "tempo": beats["tempo"], "duration": beats["duration"],
+                "url": self.track["url"], "beats": beats, "lyrics": self.lines}})
+
+    async def go_on_stage(self, session) -> None:
+        """From here on the page's clock runs, and everything that is ready is on its way to it."""
+        self.hello = session.hello or self.hello
+        session.screen.clear()
+        for stream in self.writing:
+            stream.rank = HANDS
+        models.promoted()
+        self.seen.set()
+        self.session = session  # the music stands still until the page says that it plays
+        await session.send({"type": "moment"})
+        await self._tell_music()
+        await session.send({"type": "stream", "id": "song", "state": "start", "model": self.model})
+        if self.scene:
+            await self._tell(self.scene)
+        else:
+            await self._tell('<cue op="velody" id="velody" place="0.2 0.24 0.6 0.5" mood="dance" shape="0.7"></cue>')
+        await self._tell_title()
+        await session.send({"type": "play"})
+        self.changed.set()
+        await self.task
+        await session.send({"type": "stream", "id": "song", "state": "end"})
+
+
+def _light(color: str | None) -> float | None:
+    """Relative luminance of a hex colour; None for anything else."""
+    if not color or not re.fullmatch(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})", color):
+        return None
+    h = color[1:] if len(color) == 7 else "".join(c * 2 for c in color[1:])
+    return sum(k * (int(h[i: i + 2], 16) / 255) ** 2.2 for k, i in ((0.2126, 0), (0.7152, 2), (0.0722, 4)))
+
+
+def _readable(cue: str, ink: str, colors: list[str]) -> str:
+    """What a line may look like has one limit, that it can be read: its smallest words are at least a third of its largest, its
+    letters differ from the ground in lightness, and a word that is being sung is there. The stage makes the units; where a model wrote them itself, its own would never light up."""
+    style, body = re.split(r"(?i)(?<=</style>)", cue, maxsplit=1) if re.search(r"(?i)</style>", cue) else ("", cue)
+    body = re.sub(r'class="([^"]*)"', lambda m: f'class="{" ".join(c for c in m[1].split() if c not in ("u", "on"))}"', body)
+    style = re.sub(r"(font-size\s*:\s*)(\d*\.?\d+)em", lambda m: f"{m[1]}{min(max(float(m[2]), 0.8), 2.4):g}em", style)
+    style = re.sub(r"([^{}]+)\{([^{}]*background-clip\s*:\s*text[^{}]*)\}", _solid, style)
+    style = re.sub(r"margin-(left|right)\s*:\s*-[^;}]+", r"margin-\1:0", style)  # evens out letter-spacing, but hides from the stage how wide it is
+    if not re.search(r"background(-color|-image)?\s*:", style):  # else the words bring a ground of their own
+        def letters(m: re.Match) -> str:
+            named = re.match(r"var\(--c([1-5])", m[2])
+            value = _light(colors[int(named[1]) - 1] if named and int(named[1]) <= len(colors) else m[2].strip())
+            drowned = value is not None and (value < 0.16 if _light(ink) > 0.4 else value > 0.4)
+            return f"{m[1]}var(--ink)" if drowned else m[0]
+        style = re.sub(r"((?<![-\w])color\s*:\s*)([^;}!]+)", letters, style)
+    head = re.match(r"<[^>]*>", style or body)[0]
+    rest = (style or body)[len(head):] + (body if style else "")
+    return f"{head}<style>.is-in .u.on{{opacity:1!important}}{_struck(style)}</style>{rest}"
+
+
+def _solid(rule: re.Match) -> str:
+    """A gradient in the letters shows only on the units themselves; anywhere above them it would leave the words transparent."""
+    if re.search(r"\.u(?![\w-])[^\s]*\s*$", rule[1]):
+        return rule[0]
+    kept = [d for d in rule[2].split(";") if not re.match(r"\s*(background|-webkit-background|-webkit-text-fill|color\s*:\s*transparent)", d)]
+    return f"{rule[1]}{{{';'.join(kept)}}}"
+
+
+def _struck(css: str) -> str:
+    """For every pose in which words wait, the plain one they strike into; whatever the model wrote for that itself comes later and wins."""
+    out = []
+    for selectors, body in re.findall(r"([^{}]+)\{([^{}]*)\}", re.sub(r"(?s)/\*.*?\*/|</?style[^>]*>", "", css)):
+        poses = set(re.findall(r"(?:^|[;\s])(transform|scale|rotate|translate|clip-path|filter)\s*:", body))
+        waiting = [s.strip() for s in selectors.split(",") if re.search(r"\.u(:[\w-]+(\([^)]*\))?)*\s*$", s) and ".on" not in s]
+        if poses and waiting:
+            struck = ",".join(re.sub(r"[.]u(?=[^.]*$)", ".u.on", s) for s in waiting)
+            out.append(f"{struck}{{{';'.join(f'{p}:none' for p in sorted(poses))}}}")
+    return "".join(out)
+
+
+def _apart(a, b) -> bool:
+    return min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]) < 0.02 or min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]) < 0.02
+
+
+def _says(cue: str, text: str) -> bool:
+    """Whether a cue contains exactly the words of the line, however it cuts them."""
+    tight = functools.partial(re.sub, r"[\s\W]", "")
+    return tight(html.unescape(words(cue))) == tight(text)
+
+
+# ------------------------------------------------------------------ what others call
+
+_known: dict[str, Performance] = {}  # by track: prepared, or on a stage
+
+
+def _performance(track: dict, hello: dict, model: str) -> Performance:
+    p = _known.get(track["id"])
+    if p is None or p.task.done() or p.session:
+        p = _known[track["id"]] = Performance(track, hello, model)
+    waiting = [n for n, q in _known.items() if q.session is None and q is not p]
+    for name in waiting[:-1]:
+        _known.pop(name).task.cancel()
+    return p
+
+
+def _forget(p: Performance) -> None:
+    p.task.cancel()
+    if _known.get(p.track["id"]) is p:
+        del _known[p.track["id"]]
+
+
+async def prepare(hello: dict, track: dict, model: str) -> None:
+    """Gets a song ready to be performed at once: heard, directed, its beginning written."""
+    p = _performance(track, hello, model)
+    try:
+        await p.ready.wait()
+    except asyncio.CancelledError:
+        if p.session is None:
+            _forget(p)
+        raise
+
+
+async def perform(session, track: dict, model: str) -> None:
+    """Performs a track on a session's screen until it ends or this is cancelled."""
+    await _stage(session, _performance(track, session.hello, model))
+
+
+async def _stage(session, p: Performance) -> None:
+    painter.stop_filming()
+    try:
+        await p.go_on_stage(session)
+    finally:
+        _forget(p)
+
+
+def performs(session, track_id: str) -> bool:
+    p = _known.get(track_id)
+    return p is not None and p.session is session
+
+
+def clock(session, msg: dict) -> None:
+    """Where the page is in the song: {"id", "t", "playing"}."""
+    if performs(session, msg.get("id")):
+        _known[msg["id"]].clock(float(msg["t"]), bool(msg["playing"]))
+
+
+def _hush(session) -> None:
+    """Ends every answer that is still being drawn: whatever came of it now would stand over the song."""
+    for answer in session.answers:
+        answer.stop.set()
+        answer.task.cancel()
+    session.answers = []
+
+
+async def sing(session, wish: str, model: str) -> None:
+    """Writes, sings and performs a new song. It is directed while it is being sung, and begins long before its end is."""
+    with contextlib.suppress(OSError):
+        await songs.ear.wake()  # it takes as long to get ready as the song to be written
+    song = await asyncio.to_thread(songs.write_song, wish, model)
+    track = songs.new_track(song)
+    p = _performance({**track, "style": song["style"], "_sung": songs.sing(song, track)}, session.hello, model)
+    try:
+        _hush(session)
+        await session.answer("overture", wish, {
+            "your_new_song": {"title": song["title"], "style": song["style"], "first_lines": [l["text"] for l in track["lyrics"][:4]]},
+            "moment": "You have just written this song and are about to sing it. It begins in a few seconds."}, model, "music")
+        await p.heard.wait()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(p.ready.wait(), CURTAIN_S)
+        _hush(session)
+        await session.tell({"type": "song", "device": session.device, "track": {
+            **track, "lyrics": [{"t_ms": round(l["t"] * 1000), "text": l["text"]} for l in p.lines]}})
+    except BaseException:
+        _forget(p)
+        raise
+    await _stage(session, p)

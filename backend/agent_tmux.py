@@ -137,6 +137,8 @@ def ask(prompt: str, timeout: float = 150.0) -> dict:
         epoch = _cancel_epoch
         marker_start = f"VELODYREQ{secrets.token_hex(4)}"
         marker_end = f"VELODYEND{secrets.token_hex(4)}"
+        # tmux passes control characters on: ESC[201~ would end the paste, and the rest would be typed, Enter included.
+        prompt = re.sub(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]", " ", prompt)
         full = f"[{marker_start}]\n{prompt}\n[{marker_end}]"
         try:
             _tmux(["load-buffer", "-"], input_text=full, timeout=10)

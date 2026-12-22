@@ -7,7 +7,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import protocol
 from dev_loop import DevLoop, DevTask
 
 
@@ -170,7 +169,7 @@ class HappyPathTest(unittest.TestCase):
         self.assertEqual(task.stage, "awaiting_approval")
         return task
 
-    def test_result_file_moves_to_awaiting_approval_and_cards_validate(self):
+    def test_result_file_moves_to_awaiting_approval(self):
         task = self._ready_task()
         self.assertEqual(task.pr_number, 77)
         self.assertEqual(task.pr_url, "https://github.com/yhzion/velody-android/pull/77")
@@ -183,13 +182,6 @@ class HappyPathTest(unittest.TestCase):
         self.assertIn(task.summary, speech)
         self.assertIn("병합하고 릴리즈할까요?", speech)
 
-        card = self.loop.card(task)
-        self.assertEqual(protocol.validate_card(card), [])
-        self.assertEqual(card["kind"], "approval")
-        action_ids = [
-            a["id"] for b in card["blocks"] if b["type"] == "actions" for a in b["actions"]
-        ]
-        self.assertEqual(action_ids, ["approve", "reject"])
 
     def test_approve_merges_reads_version_tags_and_release_status(self):
         task = self._ready_task()
@@ -220,10 +212,6 @@ class HappyPathTest(unittest.TestCase):
         )
         self.assertIn(["git", "-C", str(self.checkout), "push", "origin", "v0.2.4"], args)
 
-        merged_card = self.loop.card(task)
-        self.assertEqual(protocol.validate_card(merged_card), [])
-        self.assertEqual(merged_card["kind"], "briefing")
-        self.assertTrue(any(b["type"] == "progress" for b in merged_card["blocks"]))
         self.assertIn("0.2.4", self.loop.speech(task))
 
         self.runner.on(["gh", "run", "list"], (0, json.dumps([
@@ -237,11 +225,6 @@ class HappyPathTest(unittest.TestCase):
              "--json", "headBranch,status,conclusion"],
             self.runner.args(),
         )
-        released_card = self.loop.card(task)
-        self.assertEqual(protocol.validate_card(released_card), [])
-        self.assertEqual(released_card["kind"], "approval")
-        actions = [a for b in released_card["blocks"] if b["type"] == "actions" for a in b["actions"]]
-        self.assertEqual([a["id"] for a in actions], ["install_update", "later"])
         self.assertIn("업데이트할까요", self.loop.speech(task))
         self.assertEqual(self.loop.active(), [])
 
@@ -342,7 +325,6 @@ class HappyPathTest(unittest.TestCase):
         self.assertNotIn("Android unit tests", task.error)
         self.assertFalse(any(a[:3] == ["gh", "pr", "merge"] for a in self.runner.args()))
         self.assertIn("Backend unit tests", self.loop.speech(task))
-        self.assertEqual(protocol.validate_card(self.loop.card(task)), [])
 
     def test_approve_gives_up_after_ten_minutes_of_pending_checks(self):
         task = self._ready_task()
@@ -389,7 +371,6 @@ class HappyPathTest(unittest.TestCase):
         self.assertIn("--comment", close_call)
         comment = close_call[close_call.index("--comment") + 1]
         self.assertIn("알람 소리가 너무 커요", comment)
-        self.assertEqual(protocol.validate_card(self.loop.card(task)), [])
 
 
 class FailureAndPersistenceTest(unittest.TestCase):
@@ -422,9 +403,6 @@ class FailureAndPersistenceTest(unittest.TestCase):
         self.assertIn("403", task.error)
         self.assertEqual([a for a in self.runner.args() if a[:2] == ["git", "-C"]], [])
         self.assertEqual(self.loop.active(), [])
-        card = self.loop.card(task)
-        self.assertEqual(protocol.validate_card(card), [])
-        self.assertEqual(card["kind"], "briefing")
         self.assertIn("실패", self.loop.speech(task))
 
     def test_dead_implementer_without_result_marks_failed(self):

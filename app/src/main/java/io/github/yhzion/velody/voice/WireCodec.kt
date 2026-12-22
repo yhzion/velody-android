@@ -5,24 +5,13 @@ import org.json.JSONObject
 
 data class LocationPayload(val lat: Double, val lon: Double, val accuracy: Double)
 
-sealed interface CardOp {
-    data class AppendBlock(val block: Block) : CardOp
-    data class SetBlock(val index: Int, val block: Block) : CardOp
-    data class Set(val key: String, val value: String) : CardOp
-    data object Remove : CardOp
-}
-
-data class CardPatch(val id: String, val ops: List<CardOp>)
-
 /** Everything the gateway can send over the text channel. Unknown types are dropped. */
 sealed interface ServerEvent {
     data class Welcome(val session: String, val serverVersion: String, val features: List<String>) : ServerEvent
     data class ModeChanged(val mode: Mode, val reason: String) : ServerEvent
     data class StateChanged(val state: VoiceState) : ServerEvent
-    data class UserText(val text: String, val final: Boolean) : ServerEvent
-    data class CardReceived(val card: Card) : ServerEvent
-    data class CardPatched(val patch: CardPatch) : ServerEvent
-    data class SceneChanged(val scene: Scene) : ServerEvent
+    data class UserText(val text: String, val sentence: Long?) : ServerEvent
+    data class Models(val catalog: ModelCatalog) : ServerEvent
     data class Music(val action: String, val track: Track?, val tracks: List<Track>) : ServerEvent
     data class Error(val code: String, val message: String) : ServerEvent
     data class Pong(val t: Long) : ServerEvent
@@ -32,6 +21,7 @@ sealed interface ServerEvent {
 /** Phone <-> gateway JSON wire codec. Mirrors backend/protocol.py. */
 object WireCodec {
     const val SERVER_PORT = 8121
+    const val STAGE_PORT = 8122
     const val VOICE_PATH = "/v1/voice"
 
     // ---- Phone -> gateway ----
@@ -68,13 +58,14 @@ object WireCodec {
     fun location(lat: Double, lon: Double, accuracy: Double): String =
         JSONObject().put("type", "location").put("lat", lat).put("lon", lon).put("accuracy", accuracy).toString()
 
-    fun cardAction(cardId: String, action: String, value: Any? = null): String =
-        JSONObject()
-            .put("type", "card_action")
-            .put("card_id", cardId)
-            .put("action", action)
-            .put("value", value ?: JSONObject.NULL)
-            .toString()
+    fun say(text: String): String = JSONObject().put("type", "say").put("text", text).toString()
+
+    fun video(playing: Boolean): String = JSONObject().put("type", "video").put("playing", playing).toString()
+
+    fun models(): String = JSONObject().put("type", "models").toString()
+
+    fun setModel(slot: String, id: String): String =
+        JSONObject().put("type", "set_model").put("slot", slot).put("id", id).toString()
 
     fun music(action: String): String =
         JSONObject().put("type", "music").put("action", action).toString()
@@ -109,14 +100,8 @@ object WireCodec {
 
             "user_text" -> ServerEvent.UserText(
                 text = obj.optText("text"),
-                final = obj.optBoolean("final", false),
+                sentence = if (obj.has("seq")) obj.getLong("seq") else null,
             )
-
-            "card" -> parseCard(obj.optJSONObject("card"))?.let { ServerEvent.CardReceived(it) }
-
-            "card_patch" -> parseCardPatch(obj)?.let { ServerEvent.CardPatched(it) }
-
-            "scene" -> parseScene(obj.optJSONObject("scene"))?.let { ServerEvent.SceneChanged(it) }
 
             "music" -> ServerEvent.Music(
                 action = obj.optText("action"),
@@ -133,202 +118,29 @@ object WireCodec {
 
             "app_update" -> ServerEvent.AppUpdate(obj.optText("version"))
 
+            "models" -> {
+                val current = obj.optJSONObject("current")
+                ServerEvent.Models(
+                    ModelCatalog(
+                        items = obj.optJSONArray("items").modelList(),
+                        mind = current?.optText("mind").orEmpty(),
+                        screen = current?.optText("screen").orEmpty(),
+                        error = obj.stringOrNull("error"),
+                    ),
+                )
+            }
+
             else -> null
         }
     } catch (_: Exception) {
         null
     }
 
-    fun parseCard(obj: JSONObject?): Card? {
-        if (obj == null) return null
-        val id = obj.optText("id")
-        if (id.isEmpty()) return null
-        val blocks = ArrayList<Block>()
-        val arr = obj.optJSONArray("blocks")
-        if (arr != null) {
-            for (i in 0 until arr.length()) {
-                parseBlock(arr.optJSONObject(i))?.let { blocks.add(it) }
-            }
-        }
-        val ttl = if (obj.has("ttl_s") && !obj.isNull("ttl_s")) obj.optInt("ttl_s", 0) else null
-        return Card(
-            id = id,
-            kind = obj.optText("kind"),
-            title = obj.optText("title"),
-            subtitle = obj.stringOrNull("subtitle"),
-            accent = obj.stringOrNull("accent"),
-            blocks = blocks,
-            ttlSeconds = ttl,
-        )
-    }
-
-    fun parseBlock(obj: JSONObject?): Block? {
-        if (obj == null) return null
-        return when (obj.optText("type")) {
-            "text" -> Block.Text(
-                text = obj.optText("text"),
-                size = obj.optText("size").ifEmpty { "m" },
-            )
-
-            "metric" -> Block.Metric(
-                label = obj.optText("label"),
-                value = obj.optText("value"),
-                unit = obj.stringOrNull("unit"),
-                trend = obj.stringOrNull("trend"),
-            )
-
-            "bar_chart" -> {
-                val items = ArrayList<Pair<String, Double>>()
-                val arr = obj.optJSONArray("items")
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        val item = arr.optJSONObject(i) ?: continue
-                        items.add(item.optText("label") to item.optDouble("value", 0.0))
-                    }
-                }
-                Block.BarChart(items, obj.stringOrNull("unit"))
-            }
-
-            "line_chart" -> {
-                val points = ArrayList<Pair<String, Double>>()
-                val arr = obj.optJSONArray("points")
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        val point = arr.optJSONObject(i) ?: continue
-                        points.add(point.optText("x") to point.optDouble("y", 0.0))
-                    }
-                }
-                Block.LineChart(points, obj.stringOrNull("unit"))
-            }
-
-            "list" -> {
-                val items = ArrayList<ListItem>()
-                val arr = obj.optJSONArray("items")
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        val item = arr.optJSONObject(i) ?: continue
-                        items.add(
-                            ListItem(
-                                title = item.optText("title"),
-                                subtitle = item.stringOrNull("subtitle"),
-                                status = item.stringOrNull("status"),
-                            ),
-                        )
-                    }
-                }
-                Block.ListBlock(items)
-            }
-
-            "actions" -> {
-                val actions = ArrayList<CardAction>()
-                val arr = obj.optJSONArray("actions")
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        val item = arr.optJSONObject(i) ?: continue
-                        actions.add(
-                            CardAction(
-                                id = item.optText("id"),
-                                label = item.optText("label"),
-                                style = item.optText("style").ifEmpty { "secondary" },
-                            ),
-                        )
-                    }
-                }
-                Block.Actions(actions)
-            }
-
-            "progress" -> Block.Progress(
-                value = obj.optDouble("value", 0.0).finiteOr(0.0),
-                label = obj.optText("label"),
-            )
-
-            else -> null
-        }
-    }
-
-    fun parseCardPatch(obj: JSONObject): CardPatch? {
-        val id = obj.optText("id")
-        if (id.isEmpty()) return null
-        val ops = ArrayList<CardOp>()
-        val arr = obj.optJSONArray("ops")
-        if (arr != null) {
-            for (i in 0 until arr.length()) {
-                val op = arr.optJSONObject(i) ?: continue
-                when (op.optText("op")) {
-                    "append_block" -> parseBlock(op.optJSONObject("block"))?.let { ops.add(CardOp.AppendBlock(it)) }
-                    "set_block" -> {
-                        val index = op.optInt("index", -1)
-                        val block = parseBlock(op.optJSONObject("block"))
-                        if (index >= 0 && block != null) ops.add(CardOp.SetBlock(index, block))
-                    }
-
-                    "set" -> {
-                        val key = op.optText("key")
-                        if (key.isNotEmpty() && op.has("value") && !op.isNull("value")) {
-                            ops.add(CardOp.Set(key, scalarString(op.opt("value"))))
-                        }
-                    }
-
-                    "remove" -> ops.add(CardOp.Remove)
-                }
-            }
-        }
-        return CardPatch(id, ops)
-    }
-
-    fun parseScene(obj: JSONObject?): Scene? {
-        if (obj == null) return null
-        val def = Scene()
-        val palette = obj.optJSONObject("palette")
-        val bg = palette?.optJSONArray("bg").colorList(def.bg)
-        val orb = palette?.optJSONArray("orb").colorList(def.orb)
-        val particles = obj.optJSONObject("particles")
-        val orbObj = obj.optJSONObject("orb")
-        val typography = obj.optJSONObject("typography")
-        val ambient = obj.optJSONObject("ambient")
-        return Scene(
-            id = obj.optText("id").ifEmpty { def.id },
-            theme = obj.optText("theme").ifEmpty { def.theme },
-            bg = bg,
-            orb = orb,
-            text = parseColor(palette?.stringOrNull("text")) ?: def.text,
-            accent = parseColor(palette?.stringOrNull("accent")) ?: def.accent,
-            particles = particles?.optText("kind").orEmpty().ifEmpty { def.particles },
-            density = particles?.optDouble("density", def.density)?.finiteOr(def.density) ?: def.density,
-            speed = particles?.optDouble("speed", def.speed)?.finiteOr(def.speed) ?: def.speed,
-            wind = particles?.optDouble("wind", def.wind)?.finiteOr(def.wind) ?: def.wind,
-            orbShape = orbObj?.optText("shape").orEmpty().ifEmpty { def.orbShape },
-            energy = orbObj?.optDouble("energy", def.energy)?.finiteOr(def.energy) ?: def.energy,
-            font = typography?.optText("font").orEmpty().ifEmpty { def.font },
-            decoration = typography?.optText("decoration").orEmpty().ifEmpty { def.decoration },
-            lightning = ambient?.optBoolean("lightning", def.lightning) ?: def.lightning,
-            vignette = ambient?.optDouble("vignette", def.vignette)?.finiteOr(def.vignette) ?: def.vignette,
-            caption = obj.stringOrNull("caption"),
-        )
-    }
-
     fun parseTrack(obj: JSONObject?): Track? {
         if (obj == null) return null
         val id = obj.optText("id")
         if (id.isEmpty()) return null
-        val lyrics = ArrayList<LyricLine>()
-        val arr = obj.optJSONArray("lyrics")
-        if (arr != null) {
-            for (i in 0 until arr.length()) {
-                val line = arr.optJSONObject(i) ?: continue
-                lyrics.add(LyricLine(line.optLong("t_ms", 0L), line.optText("text")))
-            }
-        }
-        lyrics.sortBy { it.timeMs }
-        return Track(
-            id = id,
-            title = obj.optText("title"),
-            artist = obj.optText("artist"),
-            durationMs = obj.optLong("duration_ms", 0L),
-            url = obj.stringOrNull("url"),
-            thumbnail = obj.stringOrNull("thumbnail"),
-            lyrics = lyrics,
-        )
+        return Track(id = id, durationMs = obj.optLong("duration_ms", 0L), url = obj.stringOrNull("url"))
     }
 
     /** "#rrggbb" (or "#aarrggbb") -> opaque/ARGB Long. Returns null for invalid input. */
@@ -340,12 +152,6 @@ object WireCodec {
         if (!s.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) return null
         val raw = s.toLongOrNull(16) ?: return null
         return if (s.length == 6) 0xFF000000L or raw else raw
-    }
-
-    private fun scalarString(value: Any?): String = when (value) {
-        null, JSONObject.NULL -> ""
-        is String -> value
-        else -> value.toString()
     }
 }
 
@@ -366,8 +172,6 @@ internal fun JSONObject.stringOrNull(key: String): String? {
     return value.ifEmpty { null }
 }
 
-internal fun Double.finiteOr(fallback: Double): Double = if (isFinite()) this else fallback
-
 internal fun JSONArray?.stringList(): List<String> {
     val arr = this ?: return emptyList()
     val out = ArrayList<String>(arr.length())
@@ -382,9 +186,12 @@ internal fun JSONArray?.trackList(): List<Track> {
     return out
 }
 
-internal fun JSONArray?.colorList(fallback: List<Long>): List<Long> {
-    val arr = this ?: return fallback
-    val out = ArrayList<Long>(arr.length())
-    for (i in 0 until arr.length()) WireCodec.parseColor(arr.optText(i))?.let { out.add(it) }
-    return if (out.isEmpty()) fallback else out
+internal fun JSONArray?.modelList(): List<ModelItem> {
+    val arr = this ?: return emptyList()
+    val out = ArrayList<ModelItem>(arr.length())
+    for (i in 0 until arr.length()) {
+        val item = arr.optJSONObject(i) ?: continue
+        out.add(ModelItem(item.optText("id"), item.optText("name"), item.optText("provider")))
+    }
+    return out.distinctBy { it.id }
 }
