@@ -69,15 +69,18 @@ dependencies {
 
 // The Android framework jar Robolectric runs the tests on, for the SDK every test names with @Config(sdk = [34]).
 // Gradle resolves it and Robolectric reads it offline from robolectricSdkDir, so no test JVM downloads anything.
-val robolectricSdk = configurations.create("robolectricSdk") {
+// One configuration per SDK: they are versions of one module, and a configuration keeps only one version of it.
+fun sdkJar(version: String) = configurations.create("robolectricSdk$version") {
     isCanBeConsumed = false
     isTransitive = false
+    defaultDependencies { add(project.dependencies.create("org.robolectric:android-all-instrumented:$version")) }
 }
-dependencies {
-    robolectricSdk("org.robolectric:android-all-instrumented:14-robolectric-10818077-i7")
-}
+val robolectricSdks = listOf(
+    sdkJar("14-robolectric-10818077-i7"), // @Config(sdk = [34])
+    sdkJar("11-robolectric-6757853-i7"), // @Config(sdk = [30])
+)
 val robolectricSdkDir = tasks.register<Sync>("robolectricSdkDir") {
-    from(robolectricSdk)
+    from(robolectricSdks.map { it })
     into(layout.buildDirectory.dir("robolectric"))
 }
 tasks.withType<Test>().configureEach {

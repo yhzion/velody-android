@@ -100,17 +100,63 @@ class DuplexAudioTest {
     }
 
     @Test
-    fun aPhoneCallTakesTheAudioModeAndAGivingConversationGetsItBackAfterwards() {
+    fun aPhoneCallTakesTheAudioModeAndAnOpenConversationGetsItBackAfterwards() {
         val audio = audio()
         audio.setCaptureMode(CaptureMode.FULL)
+        assertTrue(audio.inCallMode)
         manager.mode = AudioManager.MODE_RINGTONE // as telephony does it: it takes the audio mode from Velody
         audio.onAudioModeChanged(AudioManager.MODE_RINGTONE)
         manager.mode = AudioManager.MODE_IN_CALL
         audio.onAudioModeChanged(AudioManager.MODE_IN_CALL)
+        assertFalse("given up for the call", audio.inCallMode)
+        assertTrue("and still listening for the call to end", audio.hearsAudioModes)
         assertEquals(AudioManager.MODE_IN_CALL, manager.mode) // Velody puts nothing of its own back over the call
-        manager.mode = AudioManager.MODE_NORMAL // the call is over
-        audio.onAudioModeChanged(AudioManager.MODE_NORMAL)
-        assertEquals("the conversation that is still open is a call again", AudioManager.MODE_IN_COMMUNICATION, manager.mode)
+        manager.mode = AudioManager.MODE_IN_COMMUNICATION // the call is over; the system returns to our own request
+        audio.onAudioModeChanged(AudioManager.MODE_IN_COMMUNICATION)
+        assertTrue("the conversation that is still open is a call again", audio.inCallMode)
+        audio.setCaptureMode(CaptureMode.OFF)
+        assertFalse("nothing listens once no conversation is open", audio.hearsAudioModes)
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+    }
+
+    @Test
+    fun aConversationThatEndsDuringAPhoneCallLeavesNothingBehindAfterwards() {
+        val audio = audio()
+        audio.setCaptureMode(CaptureMode.FULL)
+        manager.mode = AudioManager.MODE_IN_CALL
+        audio.onAudioModeChanged(AudioManager.MODE_IN_CALL)
+        audio.setCaptureMode(CaptureMode.OFF) // the link drops, or the boss goes idle, while the call lasts
+        assertFalse(audio.inCallMode)
+        manager.mode = AudioManager.MODE_IN_COMMUNICATION // the system would hand the mode back to a session that is gone
+        audio.onAudioModeChanged(AudioManager.MODE_IN_COMMUNICATION)
+        assertFalse(audio.inCallMode)
+        assertEquals("the phone is a normal phone again", AudioManager.MODE_NORMAL, manager.mode)
+    }
+
+    @Test
+    fun aRingingPhoneLeavesAConversationThatBeginsAnywayNormalAtItsEnd() {
+        val audio = audio()
+        manager.mode = AudioManager.MODE_RINGTONE // saved by nobody: the conversation opens during the ring
+        audio.onAudioModeChanged(AudioManager.MODE_RINGTONE)
+        audio.setCaptureMode(CaptureMode.FULL)
+        audio.setCaptureMode(CaptureMode.OFF)
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+    }
+}
+
+/** Android 11: the mode listener exists since API 31 only; a conversation must still open there. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [30], application = android.app.Application::class, shadows = [ShadowEchoCanceler::class, ShadowAudioEffectSwitch::class]) // the app class registers a receiver that Android 11 wants a permission for
+class DuplexAudioOnAndroid11Test {
+    @Test
+    fun aConversationOpensOnAndroid11() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>()).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val audio = DuplexAudio(context)
+        audio.setCaptureMode(CaptureMode.FULL)
+        assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
+        assertTrue(audio.inCallMode)
         audio.setCaptureMode(CaptureMode.OFF)
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
     }

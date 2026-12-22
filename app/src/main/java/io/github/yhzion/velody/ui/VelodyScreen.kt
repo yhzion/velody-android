@@ -16,6 +16,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
@@ -36,6 +38,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
@@ -349,42 +352,46 @@ private fun ModeSwitch(continuous: Boolean, onClick: () -> Unit, modifier: Modif
     }
 }
 
-/** A waiting question and its buttons. A touch answers that question; it is never speech. */
 /**
  * A waiting question and its buttons. A touch answers that question once, until it ends; it is never speech. The card
- * is placed by [questionPlace]: what lies under it (the orb, the caption) stays free, and only its buttons take a touch.
+ * is placed by [questionPlace]: it never covers Velody or her touch area (it scrolls instead), and the whole card takes
+ * a touch, so nothing behind it is reached through it.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun QuestionCard(question: Question?, controller: VoiceControllerApi, modifier: Modifier = Modifier) {
     if (question == null) return
+    val asked = question
     BoxWithConstraints(modifier) {
         var cardSize by remember { mutableStateOf(IntSize.Zero) }
-        var pressed by remember(question.id) { mutableStateOf(false) }
+        var pressed by remember(asked.id) { mutableStateOf(false) }
         val density = LocalDensity.current
         val w = with(density) { constraints.maxWidth.toDp() }
         val h = with(density) { constraints.maxHeight.toDp() }
         // In dp, as the phone draws them whatever its density (420 dpi on the Fold8: 2.6 px to a dp).
-        val place = questionPlace(w, h, with(LocalDensity.current) { cardSize.width.toDp() }, with(LocalDensity.current) { cardSize.height.toDp() })
-        val limit = place.maxWidth
+        val place = questionPlace(w, h, with(density) { cardSize.width.toDp() }, with(density) { cardSize.height.toDp() })
         Column(
             modifier = Modifier
                 .offset { IntOffset(with(density) { place.x.roundToPx() }, with(density) { place.y.roundToPx() }) }
-                .width(limit)
+                .width(place.maxWidth)
+                .heightIn(max = place.maxHeight)
                 .onSizeChanged { cardSize = it }
                 .testTag("question")
                 .clip(RoundedCornerShape(24.dp))
                 .background(Color(0xFF141624).copy(alpha = 0.94f))
+                // Beyond its room it scrolls; the scroll keeps every touch that is not a button's, so the orb
+                // behind the card is never reached through it.
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(question.text, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+            Text(asked.text, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
             Spacer(Modifier.height(8.dp))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                for (button in question.buttons) {
+                for (button in asked.buttons) {
                     Text(
                         button.label,
                         color = if (pressed) Color.White.copy(alpha = 0.5f) else Color.White,
@@ -395,7 +402,7 @@ internal fun QuestionCard(question: Question?, controller: VoiceControllerApi, m
                             .background(Color.White.copy(alpha = 0.12f))
                             .clickable(enabled = !pressed, role = Role.Button) {
                                 pressed = true
-                                controller.answer(question.id, button.answer)
+                                controller.answer(asked.id, button.answer)
                             }
                             .padding(horizontal = 18.dp, vertical = 11.dp)
                             .testTag("answer:${button.answer}"),

@@ -151,7 +151,7 @@ interface VoiceControllerApi {
 }
 
 /** Static controller for previews and UI tests. */
-class PreviewVoiceController(initial: UiState = UiState()) : VoiceControllerApi {
+open class PreviewVoiceController(initial: UiState = UiState()) : VoiceControllerApi {
     private val state = MutableStateFlow(initial)
     override val ui: StateFlow<UiState> = state
     fun set(value: UiState) {

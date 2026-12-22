@@ -77,10 +77,6 @@ object VoiceEndpoint {
     }
 }
 
-/**
- * OkHttp WebSocket to the voice gateway. Owns reconnect with backoff 1 -> 2 -> 5 -> 10 s while
- * the app wants a connection. All callbacks run on background threads.
- */
 /** What the gateway link tells its owner; a test link answers the same calls. */
 class VoiceLinkHooks(
     val onEvent: (ServerEvent) -> Unit,
@@ -101,6 +97,10 @@ interface VoiceLink {
     fun sendBinary(bytes: ByteArray): Boolean
 }
 
+/**
+ * OkHttp WebSocket to the voice gateway. Owns reconnect with backoff 1 -> 2 -> 5 -> 10 s while
+ * the app wants a connection. All callbacks run on background threads.
+ */
 class VoiceSocket(
     private val onEvent: (ServerEvent) -> Unit,
     private val onAudio: (ByteArray) -> Unit,

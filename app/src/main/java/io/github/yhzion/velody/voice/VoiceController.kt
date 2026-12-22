@@ -83,9 +83,12 @@ class VoiceController(
                 onOpen = { handleConnected() },
                 onConnection = { connection ->
                     _ui.update { it.linked(connection) }
-                    if (connection != Connection.ONLINE) machine.onEvent(InteractionMachine.Event.Disconnected)
-                    // The conversation ends with the link: the call audio mode and the microphone go with it (#90).
-                    applyCapture(machine.capturePolicy())
+                    // The link coming back is handled by ``handleConnected``: hello first, then the audio.
+                    if (connection != Connection.ONLINE) {
+                        machine.onEvent(InteractionMachine.Event.Disconnected)
+                        // The conversation ends with the link: the call audio mode and the microphone go with it (#90).
+                        applyCapture(machine.capturePolicy())
+                    }
                 },
                 onFailure = { message ->
                     if (message != null && message.isNotBlank()) {
@@ -255,6 +258,7 @@ class VoiceController(
         applyCapture(transition.capture)
     }
 
+    @Synchronized
     private fun applyCapture(policy: CaptureMode) {
         val granted = hasMicPermission()
         val needed = !granted
@@ -267,9 +271,11 @@ class VoiceController(
         val effective = machine.captureWhile(if (socket.isOnline) Connection.ONLINE else Connection.OFFLINE, policy)
         if (effective == CaptureMode.OFF && policy != CaptureMode.OFF) {
             // Without the gateway link there is no conversation, whoever asks for one (the link that dropped, the app
-            // resuming, the orb, the wake setting). The microphone and the call audio mode go; the foreground
-            // service stays, because Android lets only a foreground app start a microphone service again (#90).
+            // resuming, the orb, the wake setting): the microphone and the call audio mode go. The foreground service
+            // is started all the same, as before the link was watched: Android lets only a foreground app start a
+            // microphone service, so it must already be there when the boss leaves the app (#90).
             audio.setCaptureMode(CaptureMode.OFF)
+            syncService(true)
             return
         }
         audio.setCaptureMode(effective)
@@ -294,10 +300,10 @@ class VoiceController(
 
     private fun handleConnected() {
         val transition = machine.onEvent(InteractionMachine.Event.Connected)
-        applyCapture(transition.capture)
-
         val loc = lastKnownLocation ?: lastKnownLocationNow()
         val payload = loc?.let { LocationPayload(it.latitude, it.longitude, it.accuracy.toDouble()) }
+        // Hello first: it declares the reference a conversation would have. The audio session that starts next
+        // reports what the phone really has, and that must come after the declaration, not before it.
         socket.sendText(
             WireCodec.hello(
                 device = DEVICE_NAME,
@@ -308,6 +314,7 @@ class VoiceController(
                 aecho = audio.declaredEchoReference, // the conversation the gateway may open from here
             ),
         )
+        applyCapture(transition.capture)
         // The new session knows nothing of a video that is already playing.
         if (videoPlaying) socket.sendText(WireCodec.video(true))
         if (hasLocationPermission()) requestLocationAndSend()

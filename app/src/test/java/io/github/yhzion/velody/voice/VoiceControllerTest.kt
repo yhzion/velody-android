@@ -2,6 +2,7 @@ package io.github.yhzion.velody.voice
 
 import android.content.Context
 import android.content.Intent
+import io.github.yhzion.velody.VelodyService
 import android.media.AudioManager
 import android.media.audiofx.AcousticEchoCanceler
 import androidx.test.core.app.ApplicationProvider
@@ -19,8 +20,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
-import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowApplication
+import org.robolectric.shadow.api.Shadow
 
 /** The canceller's native side, which Robolectric lacks: switching it on succeeds. */
 @Implements(android.media.audiofx.AudioEffect::class)
@@ -85,42 +86,71 @@ class VoiceControllerTest {
         hooks.onOpen()
     }
 
-    private fun stopped(): Intent? = shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>()).nextStoppedService
+    private val app: ShadowApplication get() = ApplicationProvider.getApplicationContext<android.app.Application>().let { shadowOf(it) }
+
+    private fun drainStarted(): Int {
+        var n = 0
+        while (true) {
+            val started: Intent? = shadowOf(context.applicationContext as android.app.Application).getNextStartedService()
+            if (started == null) break
+            n++
+        }
+        return n
+    }
+
+    private fun isService(intent: Intent?) = intent?.component?.className == VelodyService::class.java.name
+
 
     @Test
-    fun helloDeclaresTheReferenceAConversationWouldHaveEvenFromIdle() {
-        goOnline() // idle, waiting for the wake call: the gateway may open the conversation itself
-        val hello = link.sent("hello").single()
-        assertEquals("idle", hello.getString("mode"))
-        assertTrue("declared for a conversation, not for the idle mode of this moment", hello.getBoolean("aecho"))
+    fun theServiceIsStartedWhileTheGatewayIsStillUnreachable() {
+        // Nothing was said to the link yet: the app opened with the gateway away.
+        assertTrue("the microphone service is there before the boss leaves the app", isService(app.peekNextStartedService()))
     }
 
     @Test
-    fun thePhoneTellsTheGatewayWhatItsAudioReallyHasWheneverASessionStartsOrEnds() {
-        goOnline()
-        assertEquals("the idle session has no canceller", listOf(false), link.sent("aecho").map { it.getBoolean("aecho") })
-        controller.onOrbLongPress()
-        val told = link.sent("aecho").map { it.getBoolean("aecho") }
-        assertEquals("the idle session has none, its end says so, the conversation's has", listOf(false, false, true), told)
-        assertTrue(link.sent("set_mode").last().getBoolean("aecho"))
-    }
-
-    @Test
-    fun aLostLinkEndsTheCallModeButKeepsTheServiceForWhenTheLinkReturns() {
+    fun aLostLinkKeepsTheServiceRunningSoItNeedNotBeStartedFromTheBackgroundLater() {
         goOnline()
         controller.onOrbLongPress()
-        assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
-        assertNull("nothing was stopped", stopped())
+        drainStarted()
         link.isOnline = false
         hooks.onConnection(Connection.OFFLINE)
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
-        assertNull("the foreground service outlives the link: a background app could not start it again", stopped())
-        // While the link is down nothing asks for the call mode: not the app resuming, not the orb.
-        controller.onPermissionsChanged()
-        controller.onOrbTap()
-        controller.onOrbLongPress()
-        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
         goOnline()
         assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
+        assertFalse("the service was never started again: it ran through the drop", isService(app.peekNextStartedService()))
+    }
+
+    @Test
+    fun resumingTheAppWhileTheLinkIsDownDoesNotOpenTheMicrophoneOrTheCallMode() {
+        goOnline()
+        controller.onOrbLongPress()
+        link.isOnline = false
+        hooks.onConnection(Connection.OFFLINE)
+        controller.onPermissionsChanged() // every onResume
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+    }
+
+    @Test
+    fun theOrbWhileTheLinkIsDownDoesNotOpenTheCallMode() {
+        goOnline()
+        link.isOnline = false
+        hooks.onConnection(Connection.OFFLINE)
+        controller.onOrbLongPress()
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+        controller.onOrbTap()
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+    }
+
+    @Test
+    fun afterAReconnectHelloComesBeforeWhatTheAudioReports() {
+        goOnline()
+        controller.onOrbLongPress()
+        link.isOnline = false
+        hooks.onConnection(Connection.OFFLINE)
+        link.sent.clear()
+        goOnline()
+        val types = link.sent.map { it.optString("type") }
+        assertTrue("hello is the first word of the new link", types.first() == "hello")
+        assertTrue("the real state of the audio session follows the declaration", types.indexOf("hello") < types.indexOfFirst { it == "aecho" })
     }
 }

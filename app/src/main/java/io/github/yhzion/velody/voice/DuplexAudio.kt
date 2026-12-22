@@ -179,12 +179,10 @@ class DuplexAudio(private val context: Context) {
     }
     private val call: CallMode = CallMode(object : CallMode.Port {
         override fun enter() {
-            savedAudioMode = audioManager.mode
-            @Suppress("DEPRECATION")
-            savedSpeakerphone = audioManager.isSpeakerphoneOn
+            phoneCall = false
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
             audioManager.registerAudioDeviceCallback(outputs, main)
-            audioManager.addOnModeChangedListener(appContext.mainExecutor, modes)
+            listenModes()
             routeAudio()
             Log.d(TAG, "call audio mode on")
         }
@@ -193,46 +191,60 @@ class DuplexAudio(private val context: Context) {
 
         override fun leave() {
             audioManager.unregisterAudioDeviceCallback(outputs)
-            audioManager.removeOnModeChangedListener(modes)
+            stopListeningModes()
+            phoneCall = false
             restoreAudio()
             Log.d(TAG, "call audio mode off")
         }
 
         override fun suspend() {
+            // The call's routing decides now. The mode listener stays: it is what hears the call end.
             audioManager.unregisterAudioDeviceCallback(outputs)
-            audioManager.removeOnModeChangedListener(modes)
-            communicationDeviceSet = false  // the call's own routing decides now; nothing of ours is put back
+            communicationDeviceSet = false
             Log.d(TAG, "call audio mode given up: a phone call has the audio")
         }
     })
 
     /** A phone call takes the audio mode from Velody: while it lasts nothing is routed and nothing is put back; when the
-     * phone is idle again a conversation that is still open gets the call audio mode back. */
+     * phone is idle again a conversation that is still open gets the call audio mode back, and one that ended meanwhile
+     * has what it left cleared. */
     private var phoneCall = false
 
     @Synchronized
     internal fun onAudioModeChanged(mode: Int) {
+        val ours = mode == AudioManager.MODE_IN_COMMUNICATION || mode == AudioManager.MODE_NORMAL
         when {
-            call.on && mode != AudioManager.MODE_IN_COMMUNICATION && mode != AudioManager.MODE_NORMAL -> {
+            call.on && !ours -> {
                 phoneCall = true
                 call.suspend()
             }
-            phoneCall && mode == AudioManager.MODE_NORMAL && sessionActive && sessionDuplex && captureMode == CaptureMode.FULL -> {
+            phoneCall && ours -> {
+                // The call is over: the system returns either to our own mode request or to a normal phone.
                 phoneCall = false
-                call.enter()
+                if (sessionActive && sessionDuplex && captureMode == CaptureMode.FULL) call.enter() else restoreAudio()
             }
-            mode == AudioManager.MODE_NORMAL || mode == AudioManager.MODE_IN_COMMUNICATION -> phoneCall = false
         }
     }
 
     private val modes = AudioManager.OnModeChangedListener { mode -> onAudioModeChanged(mode) }
+    private var modesHeard = false  // the listener stays registered through a phone call: it is what hears the call end
+
+    private fun listenModes() {
+        if (Build.VERSION.SDK_INT < 31 || modesHeard) return // the mode listener exists since Android 12
+        audioManager.addOnModeChangedListener(appContext.mainExecutor, modes)
+        modesHeard = true
+    }
+
+    private fun stopListeningModes() {
+        if (Build.VERSION.SDK_INT < 31 || !modesHeard) return
+        audioManager.removeOnModeChangedListener(modes)
+        modesHeard = false
+    }
 
     private var echoCanceler: AcousticEchoCanceler? = null
     private var noiseSuppressor: NoiseSuppressor? = null
     private var captureThread: Thread? = null
     private var playbackThread: Thread? = null
-    private var savedAudioMode = AudioManager.MODE_NORMAL
-    private var savedSpeakerphone = false
     private var communicationDeviceSet = false
 
     @Volatile
@@ -400,6 +412,12 @@ class DuplexAudio(private val context: Context) {
     /** What `hello` declares: the reference a conversation would have, whichever mode the phone is in now. The gateway
      * may open the conversation itself (a wake call, a report), so the mode of this moment must not decide it. */
     val declaredEchoReference: Boolean get() = echoReference(CaptureMode.FULL)
+
+    /** Whether the phone's audio mode is being watched for a call taking it and giving it back. */
+    internal val hearsAudioModes: Boolean get() = modesHeard
+
+    /** Whether the phone is in the call audio mode for Velody right now (not while a phone call has the audio). */
+    internal val inCallMode: Boolean get() = call.on
 
     /** Whether the live session really cancels: its echo canceller was attached for it. */
     val cancelsEcho: Boolean get() = sessionActive && sessionDuplex && echoCanceler != null
@@ -585,6 +603,8 @@ class DuplexAudio(private val context: Context) {
     }
 
     private fun restoreAudio() {
+        // Always back to a normal phone: a mode saved while another app (a ringing call) had the audio would be
+        // put back over it otherwise.
         if (Build.VERSION.SDK_INT >= 31) {
             if (communicationDeviceSet) {
                 try {
@@ -595,13 +615,13 @@ class DuplexAudio(private val context: Context) {
         } else {
             @Suppress("DEPRECATION")
             try {
-                audioManager.isSpeakerphoneOn = savedSpeakerphone
+                audioManager.isSpeakerphoneOn = false
             } catch (_: Exception) {
             }
         }
         communicationDeviceSet = false
         try {
-            audioManager.mode = savedAudioMode
+            audioManager.mode = AudioManager.MODE_NORMAL
         } catch (_: Exception) {
         }
     }
