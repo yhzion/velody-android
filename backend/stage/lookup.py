@@ -99,6 +99,10 @@ Whatever you write for "wiki", "see", "web", "news", "near" and "video" is read 
   and leave "calc" out.
 "route": {"from": "", "to": "부산역"}  distance and way between two places; "" is where the person is.
 "near": "카페"  what to find around the person.
+"map": ""  the true map of where the person is, with the spot marked; "map": "부산역" for another place. Whenever a map is to be seen ("지도 띄워 줘",
+  "배경화면을 지도로", "진짜 지도를 보여 줘") or the person's own spot is ("내 위치 보여 줘", "여기가 어디야"): the map is fetched, so this is never
+  "nothing", and never a matter for "web", "near", "see" or "route". A way between two places is "route".
+  Leave the key out when these very words ask for neither a map nor a spot; another background or mood ("비 오는 배경", "눈 오는 분위기") is none.
   Places, also in "weather": in Korea by the full Korean name (광주광역시, 부산역), abroad as "파리 (Paris, France)".
 "work": true  if about the person's own work: what the sessions, agents or projects on the workstation do, did or are stuck on, and
   what waits for the person's decision or answer.
@@ -507,10 +511,10 @@ def news(topic: str) -> list[dict]:
 
 # ---------------------------------------------------------------- places and weather
 
-def whereabouts(location: dict | None) -> tuple[float, float]:
+def whereabouts(location: dict | None, digits: int = 3) -> tuple[float, float]:
     """Where the phone is, or was when it last said so."""
     spot = location or json.loads(PHONE_STATE.read_text()).get("location") or {}
-    return round(float(spot["lat"]), 3), round(float(spot["lon"]), 3)
+    return round(float(spot["lat"]), digits), round(float(spot["lon"]), digits)
 
 
 KAKAO = {"Referer": "https://map.kakao.com/"}
@@ -611,6 +615,23 @@ def nearby(what: str, location: dict | None) -> dict:
     if not spots:
         raise LookupError(f"no {what} known around {here['name']}")
     return {"around": here, "found": sorted(spots, key=lambda s: s["metres"])[:8], "source": "카카오맵"}
+
+
+def chart(place: str, location: dict | None) -> dict:
+    """The true map around a place, by default around the phone, which is marked in its middle."""
+    import maps
+    if place:
+        spot = find_place(place)
+        name, lat, lon, zoom = spot["name"], round(spot["lat"], 4), round(spot["lon"], 4), 14
+    else:
+        name = _besides(LEAVES.submit(lambda: place_name(*whereabouts(location))), "")
+        (lat, lon), zoom = whereabouts(location, 4), 16  # to ten steps; the streets around
+    about = _full(of=name, source=maps.CREDIT)
+    try:
+        return {"map": about, "materials": [{"key": maps.paint(lat, lon, zoom), "kind": "map", **about}]}
+    except Exception as exc:  # noqa: BLE001  the voice has to know that there is no map on the screen
+        log.warning("no map: %r", exc)
+        return {"map": {"of": name or place or "지금 있는 곳"}, "not_found": ["지도"]}
 
 
 KMA = "https://www.weather.go.kr/w/"
@@ -1239,7 +1260,7 @@ def _shaped(plan: dict) -> dict:
             "weather": [{**r, "day": str(r.get("day") or "")} for r in rows("weather", "place")],
             "money": [{**r, "months": months(r.get("months"))} for r in rows("money", "name") if r["name"]],
             "calc": [r for r in rows("calc", "expr") if r["expr"]],
-            **{k: plan[k] if isinstance(plan[k], str) else "" for k in ("news", "near", "video", "song") if k in plan}}
+            **{k: plan[k] if isinstance(plan[k], str) else "" for k in ("news", "near", "map", "video", "song") if k in plan}}
 
 
 def _plan(ask: str, model: str, have: dict, said: str, here: str) -> dict:
@@ -1264,7 +1285,7 @@ def _plan(ask: str, model: str, have: dict, said: str, here: str) -> dict:
     raise RuntimeError("no plan")
 
 
-PUBLIC = {"now", "asked", "not_found", "web", "news", "encyclopedia", "encyclopedia_en", "weather", "money", "calculated", "route", "nearby",
+PUBLIC = {"now", "asked", "not_found", "web", "news", "encyclopedia", "encyclopedia_en", "weather", "money", "calculated", "route", "nearby", "map",
           "materials"}  # what came from the world; everything else at hand is the boss's own
 
 
@@ -1330,6 +1351,8 @@ def _jobs(plan: dict, here: str, ask: str, model: str, location: dict | None, ha
         add("가는 길", "route", route, there(way.get("from")), there(way.get("to")), location)
     if plan.get("near"):
         add(f"가까운 {plan['near']}", "nearby", nearby, plan["near"], location)
+    if "map" in plan:
+        jobs.append(("지도", lambda: chart(there(plan["map"]), location)))
     if plan.get("work"):
         add("작업 기록", "own_work", rex_sessions, ask, model, lambda part: grow({"own_work": part}))
     if plan.get("video"):
@@ -1369,6 +1392,8 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
     queries = plan["web"]
     keep = plan.get("follows")
     data = {k: v for k, v in have.items() if keep and k not in ("not_found", "web" if queries else "")}
+    if "map" in plan and data.pop("map", None):  # another one is on its way
+        data["materials"] = [m for m in data.get("materials", []) if m["kind"] != "map"]
     data.update({"now": f"{datetime.now(SEOUL):%Y-%m-%d %H:%M (%a)}", "asked": [*(have.get("asked") or [])[-2:], ask] if keep else [ask]})
     answered: set[str] = set()
     lock = threading.Lock()

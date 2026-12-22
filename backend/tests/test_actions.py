@@ -301,6 +301,12 @@ class AnswerTest(ActionsCase):
         self.assertEqual(session.reports, ["요약된 답이에요."])
         self.assertIn("330", session.context["research"])
 
+    def test_what_could_not_be_shown_is_not_said_to_be_on_the_screen(self):
+        for found, there in (({"map": {"of": "서울 중구"}}, True), ({"map": {"of": "서울 중구"}, "not_found": ["지도"]}, False)):
+            a = self.make(Intent("screen"), stage=FakeStage(found))
+            run(a.on_user_text(FakeSession(HOME), "배경화면을 지도로 띄워줘"))
+            self.assertEqual("이미 화면에 펼쳐 두었다" in a.roles.prompts[0], there, found)
+
     def test_a_long_look_up_is_announced_and_still_answered(self):
         session = FakeSession(HOME)
         a = self.make(Intent("research"), stage=FakeStage({"web": "찾음"}, delay=0.15))

@@ -570,7 +570,9 @@ class Actions:
             return self.hand_over(session, intent, moment, "바로는 안 나오네요. 더 알아보고 말씀드릴게요.")
         session.context["research"] = as_facts(facts)
         if intent.kind == "screen":
-            facts = {**facts, "note": "보스가 부탁한 그림이나 분위기는 이미 화면에 펼쳐 두었다. 그에 어울리는 짧은 한마디면 된다."}
+            note = ("not_found에 적힌 것은 구하지 못해 화면에도 없다. 띄웠다고 하지 말고 지금은 안 된다고 짧게 말한다." if facts.get("not_found") else
+                    "보스가 부탁한 그림이나 분위기는 이미 화면에 펼쳐 두었다. 그에 어울리는 짧은 한마디면 된다.")
+            facts = {**facts, "note": note}
         return await self.word(session, intent.ask, facts) or "답은 화면에 적어 뒀어요."
 
     async def found(self, session, moment: str) -> dict | None:

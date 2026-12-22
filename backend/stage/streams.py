@@ -27,6 +27,9 @@ WORDS, MAIN, HER = (0.0, 0.0, 1.0, 0.38), (0.0, 0.42, 0.7, 0.58), (0.73, 0.42, 0
 # Where the great picture and Velody stand below the words if the light, which would have settled it, is late: on a tall screen, on a wide one
 LATE = ((0.05, 0.31, 0.9, 0.46), (0.25, 0.79, 0.5, 0.2)), ((0.42, 0.32, 0.54, 0.64), (0.05, 0.36, 0.32, 0.58))
 
+# With a true map behind everything, its middle, where the place is marked, stays free
+ABOVE, BELOW = (0.05, 0.03, 0.9, 0.14), (0.3, 0.77, 0.4, 0.17)
+
 
 @functools.cache
 def system_text() -> str:
@@ -132,9 +135,10 @@ class Answer(Stream):
         self.idea = ""  # what its first part shows
         self.plan: asyncio.Task | None = None  # settles light, places and names
         self.named: dict[str, str] = {}  # what the great picture and Velody are to show
-        self.great = "main"  # the greatest part of it: "main", "thing" or "choices"
+        self.great = "main"  # the greatest part of it: "main", "thing", "choices", or "world" when that is a true map
         self.thing: dict | None = None  # the material that shows what he asked about
         self.up: dict | None = None  # the one that is on the screen
+        self.ground: dict | None = None  # the true map that lies behind everything
         self.opened = self.running = False
         self.now: dict[str, str] = {}  # what is on the screen, by id
         self.hands: dict[str, tuple[str, str]] = {}  # name -> (place, brief)
@@ -154,6 +158,7 @@ class Answer(Stream):
         self.done.clear()
         try:
             if self.opened:
+                self._lay_ground()
                 self._put_up()
             async with asyncio.TaskGroup() as self.work:
                 if not self.opened:
@@ -236,7 +241,7 @@ class Answer(Stream):
     async def _great_parts(self):
         """The hands of the great picture and of Velody begin as soon as both have a name."""
         await asyncio.wait([self.plan], timeout=LIGHT_S)
-        for part in (self.great, "velody"):
+        for part in ("velody",) if self.great == "world" else (self.great, "velody"):
             self._name(part, spot(self.taken[part]), self.named.get("velody" if part == "velody" else "main") or prompts.UNNAMED[part])
 
     def _main(self) -> str:
@@ -244,6 +249,8 @@ class Answer(Stream):
         self._choose()
         if self.choices:
             return "choices"
+        if prompts.the_map(self.data):
+            return "world"
         only = self.thing and self.thing["kind"] == "video" or self.data.keys() <= ABOUT_IT  # with a price or a sky, it is only one of the parts
         return "thing" if only and (self.thing or any(map(is_look, self.data.get("pending") or ()))) else "main"
 
@@ -254,13 +261,16 @@ class Answer(Stream):
         self._compose(self._words_at())
 
     def _words_at(self) -> Box:
-        return WORDS if self.room != FULL else box(attr(self.scene, "lead") if self.scene else None) or (0.06, 0.05, 0.88, 0.24)
+        if self.room != FULL:
+            return WORDS
+        return ABOVE if prompts.the_map(self.data) else box(attr(self.scene, "lead") if self.scene else None) or (0.06, 0.05, 0.88, 0.24)
 
     def _compose(self, lead: Box):
         """The place of the answer is known, and with it the room for everything else."""
         self.great = self._main()
         shared = self.room != FULL
         self.taken["lead"] = lead
+        self._lay_ground()
 
         def place(name: str, area: Box | None):
             self.taken[name] = yield_room(area, list(self.taken.values())) if area else free_room(list(self.taken.values()))
@@ -269,7 +279,9 @@ class Answer(Stream):
             return box(attr(self.scene, name)) if self.scene else None
         waiting = self.now.get("velody")
         main, her = LATE[self.hello["w"] > self.hello["h"]]
-        if not shared and self.great == "main" and prompts.entries(self.data):  # a list needs all the room there is
+        if self.great == "world":
+            self.taken["velody"] = HER if shared else BELOW
+        elif not shared and self.great == "main" and prompts.entries(self.data):  # a list needs all the room there is
             x, y, w, h = free_room([lead])
             self.taken["main"], self.taken["velody"] = (x, y + h * 0.02, w, h * 0.78), (x, y + h * 0.82, w, h * 0.18)
         else:
@@ -286,14 +298,22 @@ class Answer(Stream):
             self._emit(f'<cue op="hand" id="thing" place="{spot(self.taken["thing"])}"></cue>')
         self.work.create_task(self._great_parts())
         self.work.create_task(self._more())
-        if not shared and self.scene and (world := attr(self.scene, "world")):
+        if not shared and not self.ground and self.scene and (world := attr(self.scene, "world")):
             self._name("world", "full", world)
 
     def _light_here(self) -> str:
         return (self.host or self).scene
 
     def _choose(self):
-        self.thing = min(self.data.get("materials") or (), key=lambda m: KINDS.index(m["kind"]), default=None)
+        self.thing = min((m for m in self.data.get("materials") or () if m["kind"] in KINDS), key=lambda m: KINDS.index(m["kind"]), default=None)
+
+    def _lay_ground(self):
+        """A true map lies behind everything as soon as it is there."""
+        found = prompts.the_map(self.data)
+        if found and found != self.ground and "lead" in self.taken:
+            self.ground = found
+            for cue in prompts.map_cues(found, self.taken["lead"], self._space()):
+                self._show(cue)
 
     def _put_up(self):
         """What he asked about stands on the screen as soon as it is there, and gives way only to what shows it better."""
@@ -413,6 +433,8 @@ class Answer(Stream):
     def see(self, materials: list[dict]):
         """What he asked about can be shown now, or better than before."""
         self.data = {**self.data, "materials": materials}
+        if self.running:
+            self._lay_ground()
         if "thing" in self.taken:
             self._choose()
             if self.running:
@@ -460,6 +482,8 @@ class Answer(Stream):
 
     def _show(self, cue: str):
         op, name = attr(cue, "op") or "add", attr(cue, "id")
+        if name == "world" and self.ground and self.ground["key"] not in cue:  # nothing painted takes the place of the true map
+            return
         if op == "scene":
             self.scene = cue
             self.lit.set()
