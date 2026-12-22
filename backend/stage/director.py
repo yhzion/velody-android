@@ -102,6 +102,7 @@ class Session:
         self.rec = None
         self.t0 = time.monotonic()
         self.asked_now: dict | None = None  # the question with buttons that waits for the boss, above whatever the screen shows
+        self.asked_until = 0.0  # when it expires: the gateway may be gone before it can say so itself
 
     def spawn(self, work) -> asyncio.Task:
         task = asyncio.create_task(work)
@@ -165,19 +166,29 @@ class Session:
 
     def keep_question(self) -> None:
         """The waiting question is not part of any one screen: every new screen and every page that comes
-        back gets it again."""
+        back gets it again, until it has expired."""
+        if self.asked_now and time.monotonic() >= self.asked_until:
+            self.question({"id": self.asked_now["id"], "done": True})
         if self.asked_now:
             self.board[("question", self.asked_now["id"])] = self.asked_now
 
     def question(self, req: dict) -> None:
-        """A question with buttons from the gateway (#86). It stays above the screen until it is done."""
+        """A question with buttons from the gateway (#86). It stays above the screen until it is done: by the
+        gateway's word, which counts only for the question it names, or by its own expiry."""
         if req.get("done"):
-            self.asked_now = None
-            self.board.pop(("question", req.get("id")), None)
-            self.spawn(self.send({"type": "question", "id": req.get("id"), "done": True}))
+            if self.asked_now is not None and self.asked_now.get("id") == req.get("id"):
+                self.asked_now = None
+                self.board.pop(("question", req.get("id")), None)
+                self.spawn(self.send({"type": "question", "id": req.get("id"), "done": True}))
             return
         self.asked_now = {"type": "question", **{k: req[k] for k in ("id", "text", "buttons")}}
+        self.asked_until = time.monotonic() + float(req.get("ttl_s") or 180.0)
         self.spawn(self.send(dict(self.asked_now)))
+        self.spawn(self._question_expires(self.asked_now["id"], self.asked_until))
+
+    async def _question_expires(self, question_id: str, until: float) -> None:
+        await asyncio.sleep(max(0.0, until - time.monotonic()))
+        self.keep_question()
 
     @staticmethod
     async def _pass_on(link, msg: dict):

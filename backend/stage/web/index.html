@@ -86,7 +86,7 @@
 
   /* What the boss may say next: one row above the gesture area, in the ink of the scene on a ground that
      carries it whatever lies behind. */
-  #dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; box-sizing: border-box; min-height: 78px; display: flex; gap: 8px; justify-content: center; align-items: center;
+  #dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; transition: opacity .4s, bottom .4s; box-sizing: border-box; min-height: 78px; display: flex; gap: 8px; justify-content: center; align-items: center;
     padding: 8px 14px max(20px, env(safe-area-inset-bottom)); pointer-events: none; transition: opacity .4s; }
   #dock button { pointer-events: auto; flex: 0 1 auto; min-width: 0; min-height: 48px; box-sizing: border-box; padding: 6px 18px; border-radius: 24px; border: 1px solid color-mix(in srgb, var(--ink) 26%, transparent);
     background: color-mix(in srgb, var(--ground) 76%, transparent); color: var(--ink); font: 500 14px/1.28 var(--ui); word-break: keep-all; text-wrap: balance;
@@ -99,12 +99,18 @@
 
   /* A question that waits for the boss (#86): whatever the screen shows, it and its buttons lie above it.
      A touch on a button answers the question; it is not speech. In the app it clears the native mode switch. */
-  #question { position: fixed; left: 50%; bottom: max(92px, calc(env(safe-area-inset-bottom) + 76px)); translate: -50% 0; z-index: 26; box-sizing: border-box;
+  #question { position: fixed; left: 0; top: 0; z-index: 26; box-sizing: border-box; /* placed by place() */
     width: min(520px, calc(100% - 24px)); padding: 12px 14px 12px; border-radius: 24px; border: 1px solid color-mix(in srgb, var(--ink) 22%, transparent);
-    background: color-mix(in srgb, var(--ground) 82%, transparent); color: var(--ink); backdrop-filter: blur(10px);
-    transition: opacity .35s, translate .5s cubic-bezier(.2,.9,.2,1); }
-  body.app #question { bottom: max(120px, calc(env(safe-area-inset-bottom) + 104px)); }
-  #question[hidden] { display: block; opacity: 0; translate: -50% 12px; pointer-events: none; }
+    background: color-mix(in srgb, var(--ground) 82%, transparent); color: var(--ink); backdrop-filter: blur(10px); pointer-events: none; /* only its buttons take a touch */
+    transition: opacity .35s; }
+  #question button { pointer-events: auto; }
+  #question[hidden] { display: block; opacity: 0; pointer-events: none; }
+  #question[hidden] button { pointer-events: none; }
+  body.asked-side #question { padding: 12px; }
+  body.asked-side #question button { padding: 8px 14px; font-size: 14px; }
+  /* While a question waits, the caption and the follow-ups stand above the room it takes. */
+  body.asked #heard p { bottom: calc(max(26px, env(safe-area-inset-bottom)) + var(--ask, 0px)); }
+  body.asked #dock { bottom: var(--ask, 0px); }
   #question p { margin: 0 0 10px; font: 500 15px/1.36 var(--ui); text-align: center; text-wrap: balance; word-break: keep-all; overflow-wrap: anywhere; }
   #question > div { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
   #question button { appearance: none; min-height: 48px; box-sizing: border-box; padding: 8px 20px; border-radius: 26px; cursor: pointer; touch-action: manipulation;

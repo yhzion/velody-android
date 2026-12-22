@@ -28,7 +28,9 @@ function measure() {
   const w = innerWidth;
   const h = innerHeight;
   const pad = Math.round(clamp(Math.min(w, h) * 0.04, 14, 32));
-  V = { w, h, safe: { x: pad, y: HUD_H + 4, w: w - pad * 2, h: h - HUD_H - 4 - dock.offsetHeight } };
+  const side = document.body.classList.contains('asked-side') ? Math.min(300, Math.round(w * 0.34)) + 12 : 0;
+  const lift = parseFloat(document.body.style.getPropertyValue('--ask')) || 0;
+  V = { w, h, safe: { x: pad, y: HUD_H + 4, w: w - pad * 2 - side, h: h - HUD_H - 4 - dock.offsetHeight - lift } };
   velodySvg.setAttribute('viewBox', `0 0 ${w} ${h}`);
 }
 measure();
@@ -2010,7 +2012,7 @@ function unsing(t) {
 function refold() {
   const was = V;
   measure();
-  if (was.w === V.w && was.h === V.h) return;
+  if (was.w === V.w && was.h === V.h && JSON.stringify(was.safe) === JSON.stringify(V.safe)) return;
   // The first frame on the new screen is the old one, whole and centred; from there everything goes to its new place.
   const k = Math.min(1, V.w / was.w, V.h / was.h);
   const [dx, dy] = [(V.w - was.w * k) / 2, (V.h - was.h * k) / 2];
@@ -2264,12 +2266,12 @@ function light(x, y) {
 
 let press = null;
 addEventListener('pointerdown', (e) => {
-  if (e.target.closest('#sheet, #gear, #question')) return;
+  if (e.target.closest('#sheet, #gear, #question button')) return;
   const say = e.target.closest('button[data-say]');
   const thing = e.target.closest('#dock button, [data-material]');
   const { x, y, r } = base.pos;
   const her = !say && !thing && Math.hypot(e.clientX - x, e.clientY - y) < Math.max(r * 1.15, 34);
-  press = { id: e.pointerId, x: e.clientX, y: e.clientY, her, free: !say && !thing && !her };
+  press = { id: e.pointerId, x: e.clientX, y: e.clientY, her, free: !say && !thing && !her && !e.target.closest('#question') };
   base.look(e.clientX, e.clientY);
   if (say || e.target.closest('#dock button')) light(e.clientX, e.clientY);
   if (her) {
@@ -2309,10 +2311,14 @@ let question = null;
 function ask(m) {
   const box = byId('question');
   if (m.done) {
-    if (question && question.id === m.id) question = null;
+    if (question && question.id !== m.id && m.id) return; // the end of an older question leaves this one
+    question = null;
     box.hidden = true;
+    document.body.classList.remove('asked');
+    place();
     return;
   }
+  if (question && question.id === m.id) return; // told again by the other line: his touch is not undone
   question = m;
   box.querySelector('p').textContent = m.text || '';
   box.querySelector('div').replaceChildren(...(m.buttons || []).map((b) => {
@@ -2323,6 +2329,31 @@ function ask(m) {
   }));
   box.classList.remove('chosen');
   box.hidden = false;
+  document.body.classList.add('asked');
+  place();
+}
+
+/** The card takes a place of its own so nothing it covers is blocked: under a portrait screen it sits above the
+ *  gesture area, and the caption and the follow-ups step above it; on a wide screen it is a column at the right,
+ *  away from Velody and out of the screen's safe area. Pure: `questionPlace(w, h, cardW, cardH, app)`. */
+function questionPlace(w, h, cardW, cardH, app) {
+  const lift = app ? 120 : 92; // the app's own mode switch, or the page's follow-ups
+  if (w > h) return { side: true, x: w - cardW - 12, y: Math.round((h - cardH) / 2), w: cardW, h: cardH, lift: 0 };
+  return { side: false, x: Math.round((w - cardW) / 2), y: h - lift - cardH, w: cardW, h: cardH, lift };
+}
+function place() {
+  const box = byId('question');
+  const side = !!question && innerWidth > innerHeight;
+  if (!question) document.body.style.removeProperty('--ask');
+  document.body.classList.toggle('asked-side', side);
+  const cardW = !question ? 0 : Math.min(side ? 300 : 520, side ? Math.round(innerWidth * 0.34) : innerWidth - 24);
+  if (question) {
+    box.style.width = `${cardW}px`;
+    const p = questionPlace(innerWidth, innerHeight, cardW, box.offsetHeight, APP);
+    document.body.style.setProperty('--ask', `${p.lift}px`);
+    Object.assign(box.style, { left: `${p.x}px`, top: `${p.y}px` });
+  }
+  refold(); // what stands on the screen takes the safe area that is left
 }
 byId('question').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-answer]');

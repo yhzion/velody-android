@@ -1,6 +1,7 @@
 """A busy day: questions that come together, songs in between, lines that break, and a phone that lies in a pocket all night."""
 import asyncio
 import json
+import subprocess
 import tempfile
 import threading
 import time
@@ -413,11 +414,147 @@ class AskedTest(ReturnTest):
         self.assertEqual([m["type"] for m in after], ["moment", "cue", "question"])
         self.assertEqual((still, asked), ([], None), "once it is over nothing of it is kept")
 
-    def test_the_end_of_an_unknown_question_is_told_and_changes_nothing(self) -> None:
+    def test_the_late_end_of_an_older_question_leaves_the_newer_one(self) -> None:
+        async def day():
+            page = Page()
+            self.s.pages.append(page)
+            await self.s.arrive(page, HELLO)
+            self.s.question({"id": "a", "text": "첫 질문", "buttons": self.BUTTONS})
+            self.s.question({"id": "b", "text": "다른 질문", "buttons": self.BUTTONS})
+            await asyncio.sleep(0.05)
+            page.got.clear()
+            self.s.question({"id": "a", "done": True})  # the gateway notices the phone link of the first one died
+            await asyncio.sleep(0.05)
+            sent, page.got = list(page.got), []
+            await self.shows("q1", "lead")
+            return sent, self.s.asked_now["id"], ("question", "b") in self.s.board
+        sent, now, kept = asyncio.run(day())
+        self.assertEqual((sent, now, kept), ([], "b", True), "the newer question waits on and stays on the board")
+
+    def test_a_question_expires_on_its_own_when_the_gateway_is_gone(self) -> None:
+        async def day():
+            page = Page()
+            self.s.pages.append(page)
+            await self.s.arrive(page, HELLO)
+            self.s.question({"id": "a", "text": "질문", "buttons": self.BUTTONS, "ttl_s": 0.05})
+            await asyncio.sleep(0.02)
+            early = [m["type"] for m in page.got]
+            page.got.clear()
+            await asyncio.sleep(0.1)  # the gateway that asked is gone and never says done
+            late = list(page.got)
+            page.got.clear()
+            await self.shows("q1", "lead")
+            after = [m["type"] for m in page.got]
+            back = Page()
+            self.s.pages.clear()
+            self.s.pages.append(back)
+            await self.s.arrive(back, HELLO)
+            return early, late, after, [m["type"] for m in back.got], self.s.asked_now
+        early, late, after, returned, now = asyncio.run(day())
+        self.assertEqual(early, ["question"])
+        self.assertEqual(late, [{"type": "question", "id": "a", "done": True}], "the page is told it is over")
+        self.assertEqual(after, ["moment", "cue"])
+        self.assertEqual((returned, now), (["cue"], None), "a page that comes back later gets the screen and no dead question")
+
+
+    def test_the_end_of_an_unknown_question_changes_nothing_and_is_not_told(self) -> None:
         async def day():
             page = Page()
             self.s.pages.append(page)
             self.s.question({"id": "x", "done": True})
             await asyncio.sleep(0.05)
             return list(page.got), self.s.asked_now
-        self.assertEqual(asyncio.run(day()), ([{"type": "question", "id": "x", "done": True}], None))
+        self.assertEqual(asyncio.run(day()), ([], None), "the page keeps whatever it has: the end names nothing it was asked")
+
+class AskedPageTest(unittest.TestCase):
+    """The page's own handling of a question (``ask`` in stage.js), run in node with the rest of the page faked."""
+
+    HARNESS = """
+const box = { hidden: true, chosen: false, style: {}, text: '', buttons: [], offsetHeight: 100,
+  classList: { add(c) { box.chosen = box.chosen || c === 'chosen'; }, remove() { box.chosen = false; } },
+  handlers: {}, addEventListener(name, fn) { box.handlers[name] = fn; },
+  querySelector(s) { return s === 'p' ? { set textContent(t) { box.text = t; } } : { replaceChildren(...b) { box.buttons = b; } }; } };
+const byId = (id) => box;
+const open = (r) => {};
+const style = { values: {}, setProperty(k, v) { this.values[k] = v; }, getPropertyValue(k) { return this.values[k] || ''; }, removeProperty(k) { delete this.values[k]; } };
+const document = { body: { style, classList: {
+  add(c) { document.body.classes = [...new Set([...(document.body.classes || []), c])]; },
+  remove(c) { document.body.classes = (document.body.classes || []).filter((x) => x !== c); },
+  toggle(c, on) { on ? this.add(c) : this.remove(c); },
+  contains(c) { return (document.body.classes || []).includes(c); } } } };
+document.createElement = () => ({ dataset: {}, textContent: '', classList: { add() {}, remove() {} } });
+const told = [];
+const APP = true;
+const tell = (m) => told.push(m);
+let innerWidth = 411, innerHeight = 960;
+let V = { safe: {} };
+const calls = [];
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const HUD_H = 44;
+const dock = { offsetHeight: 78 };
+const velodySvg = { setAttribute() {} };
+"""
+    CLICK = """
+const press = (label) => { const b = box.buttons.find((x) => x.textContent === label); box.handlers.click({ target: { closest(s) { return s.includes('data-answer') ? b : null; } } }); };
+"""
+
+    def page(self, story: str):
+        source = Path(__file__).resolve().parents[1] / "stage" / "web" / "stage.js"
+        script = source.read_text()
+        start = script.index("let question = null;")
+        end = script.index("byId('question').addEventListener('click'")
+        click_end = script.index("if (!APP) open({ ask: b.dataset.answer });", end)
+        click_end = script.index("\n});", click_end) + 4
+        measured = script[script.index("function measure() {"):]
+        measured = measured[:measured.index("\n}\n") + 3]
+        code = (self.HARNESS + measured + script[start:end] + "const refold = () => { measure(); calls.push('refold'); };\n"
+                + script[end:click_end].replace("const box = byId('question');", "").replace("byId('question')", "box")
+                + self.CLICK + "const ask2 = ask;\n" + story)
+        out = subprocess.run(["node", "-e", code], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout.strip().splitlines()[-1])
+
+    def test_a_late_done_for_an_older_question_does_not_take_the_newer_one_off(self):
+        state = self.page("ask({ id: 'a', text: 'q', buttons: [] }); ask({ id: 'b', text: 'q2', buttons: [] });"
+                          " ask({ id: 'a', done: true });"
+                          " console.log(JSON.stringify({ hidden: box.hidden, text: box.text }));"
+                          " ask({ id: '', done: true });"
+                          " console.log(JSON.stringify({ hidden: box.hidden, text: box.text }));")
+        self.assertEqual(state, {"hidden": True, "text": "q2"})
+        shown = self.page("ask({ id: 'b', text: 'q2', buttons: [] }); ask({ id: 'a', done: true });"
+                          " console.log(JSON.stringify({ hidden: box.hidden, text: box.text }));")
+        self.assertEqual(shown, {"hidden": False, "text": "q2"}, "the newer question stays")
+        gone = self.page("ask({ id: 'b', text: 'q2', buttons: [] }); ask({ id: '', done: true });"
+                         " console.log(JSON.stringify({ hidden: box.hidden }));")
+        self.assertEqual(gone, {"hidden": True}, "the app's own end (no id) still takes it off")
+
+    def test_the_same_question_told_twice_keeps_his_touch_and_sends_one_answer(self):
+        told = self.page("ask({ id: 'b', text: 'q2', buttons: [{ label: 'Yes', answer: 'yes' }] }); press('Yes');"
+                         " ask({ id: 'b', text: 'q2', buttons: [{ label: 'Yes', answer: 'yes' }] });"
+                         " console.log(JSON.stringify({ told, chosen: box.chosen }));")
+        self.assertEqual(told, {"told": [{"type": "answer", "id": "b", "answer": "yes"}], "chosen": True},
+                         "the second telling neither undoes his touch nor asks him again")
+
+    def test_the_card_takes_a_place_of_its_own_and_the_safe_area_gives_way(self):
+        """Portrait: above the gesture area, with the caption and follow-ups lifted over it; landscape: a column at the right."""
+        places = self.page("innerWidth = 411; innerHeight = 960; ask({ id: 'b', text: 'q', buttons: [] });"
+                           " const portrait = { box: { ...box.style }, safe: { ...V.safe }, ask: style.values['--ask'] };"
+                           " innerWidth = 960; innerHeight = 411; ask({ id: 'c', text: 'q', buttons: [] });"
+                           " const land = { box: { ...box.style }, safe: { ...V.safe }, side: document.body.classes };"
+                           " ask({ id: 'c', done: true });"
+                           " console.log(JSON.stringify({ portrait, land, after: { safe: { ...V.safe }, ask: style.values['--ask'], side: document.body.classes }, calls }));")
+        p, l, after = places["portrait"], places["land"], places["after"]
+        orb_bottom = 960 * 0.46 + 411 * 0.13  # where the page's own Velody ends in portrait
+        self.assertGreater(float(p["box"]["top"].removesuffix("px")), orb_bottom, "the card does not cover Velody")
+        self.assertAlmostEqual(float(p["box"]["top"].removesuffix("px")) + 100, 960 - 120, delta=1, msg="above the app's mode switch")
+        self.assertEqual(float(p["ask"].removesuffix("px")), 120)
+        self.assertEqual(p["safe"]["h"], 960 - 44 - 4 - 78 - 120, "the screen keeps clear of the card")
+        # landscape: a column at the right; Velody (centre x 480, radius 53) is not under it
+        self.assertEqual(l["side"], ["asked", "asked-side"])
+        self.assertGreaterEqual(float(l["box"]["left"].removesuffix("px")), 960 - 300 - 12)
+        self.assertGreater(float(l["box"]["left"].removesuffix("px")), 480 + 53, "the card does not cover Velody")
+        self.assertEqual(l["safe"]["w"], 960 - 2 * 16 - (300 + 12))
+        self.assertEqual(after, {"safe": {"x": 16, "y": 48, "w": 960 - 2 * 16, "h": 411 - 48 - 78}, "side": []},
+                         "and the safe area is whole again once it is gone: no lift left, no side column")
+        self.assertIn("refold", places["calls"])
+
