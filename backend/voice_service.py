@@ -4,6 +4,7 @@
 Whisper STT for the voice gateway and bridge:
   POST /transcribe  {audio_wav_b64}  -> faster-whisper STT with ko/en auto-detect
   GET  /health
+One log line per transcription: audio seconds, wait for the model, inference time, passes.
 """
 
 from __future__ import annotations
@@ -29,8 +30,9 @@ WHISPER_DIR = Path(
         HOME / ".cache/hf-whisper/hub/models--mobiuslabsgmbh--faster-whisper-large-v3-turbo/snapshots/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf",
     )
 )
-WHISPER_DEVICE = os.environ.get("VELODY_WHISPER_DEVICE", "cuda")
+WHISPER_DEVICE = os.environ.get("VELODY_WHISPER_DEVICE", "cuda")  # "cuda", "cuda:N" or "cpu"
 WHISPER_COMPUTE = os.environ.get("VELODY_WHISPER_COMPUTE", "float16")
+WHISPER_THREADS = int(os.environ.get("VELODY_WHISPER_THREADS", "16"))  # CPU only
 DEFAULT_HOST = os.environ.get("VELODY_VOICE_HOST", "127.0.0.1")
 DEFAULT_PORT = int(os.environ.get("VELODY_VOICE_PORT", "8130"))
 
@@ -42,29 +44,32 @@ _whisper_runtime = ""
 _loaded_at = 0.0
 
 
+def _places(device: str, compute: str) -> list[tuple[dict, str, str]]:
+    """Where to try the model, in order: (WhisperModel arguments, compute type, name)."""
+    if not device.startswith("cuda"):
+        return [({"device": "cpu"}, "int8", "the CPU")]
+    index = int(device.split(":")[1]) if ":" in device else 0
+    return [
+        ({"device": "cuda", "device_index": index}, compute, f"GPU {index}"),
+        ({"device": "cuda", "device_index": 1 - index}, compute, f"GPU {1 - index}"),
+        ({"device": "cpu"}, "int8", "the CPU"),
+    ]
+
+
 def load_models() -> None:
     global _whisper, _whisper_runtime, _loaded_at
     from faster_whisper import WhisperModel
 
     t0 = time.time()
-    print(f"loading Whisper {WHISPER_DIR} device={WHISPER_DEVICE} compute={WHISPER_COMPUTE}", flush=True)
-    try:
-        _whisper = WhisperModel(
-            str(WHISPER_DIR),
-            device=WHISPER_DEVICE,
-            compute_type=WHISPER_COMPUTE,
-            cpu_threads=8,
-        )
-        _whisper_runtime = f"{WHISPER_DEVICE}:{WHISPER_COMPUTE}"
-    except Exception as e:
-        print(f"GPU Whisper unavailable ({e}); falling back to CPU int8", flush=True)
-        _whisper = WhisperModel(str(WHISPER_DIR), device="cpu", compute_type="int8", cpu_threads=16)
-        _whisper_runtime = "cpu:int8"
-
-    # Warm up the Whisper CUDA kernels so the first user request is fast.
-    try:
-        with _whisper_lock:
-            segs, _ = _whisper.transcribe(
+    # The wanted GPU first (recognition has it to itself beside Haru, #89); the other GPU when that
+    # one is full or fails; the CPU last (measured 2026-12-23: 5 s per utterance, int8, 16 threads).
+    for kwargs, compute, label in _places(WHISPER_DEVICE, WHISPER_COMPUTE):
+        whisper = None
+        try:
+            print(f"loading Whisper {WHISPER_DIR} {kwargs} compute={compute}", flush=True)
+            whisper = WhisperModel(str(WHISPER_DIR), **kwargs, compute_type=compute, cpu_threads=WHISPER_THREADS)
+            # Warm up here, inside the fallback: loading fits and the first inference may not.
+            segs, _ = whisper.transcribe(
                 np.zeros(16000, dtype=np.float32),
                 language="ko",
                 beam_size=1,
@@ -73,8 +78,13 @@ def load_models() -> None:
                 without_timestamps=True,
             )
             list(segs)
-    except Exception as e:
-        print(f"Whisper warmup warning: {e}", flush=True)
+            _whisper, _whisper_runtime = whisper, f"{kwargs['device']}:{kwargs.get('device_index', '')}:{compute}".replace("::", ":")
+            break
+        except Exception as e:
+            print(f"Whisper on {label} unavailable ({e})", flush=True)
+            del whisper
+    if _whisper is None:
+        raise RuntimeError("no device left for Whisper")
 
     _loaded_at = time.time()
     print(f"voice service models loaded in {_loaded_at - t0:.2f}s (stt={_whisper_runtime})", flush=True)
@@ -107,34 +117,37 @@ def decode_wav_b64(b64: str) -> tuple[np.ndarray, float]:
     return data, duration
 
 
+def _run(data: np.ndarray, language: str | None):
+    segs, info = _whisper.transcribe(
+        data,
+        language=language,
+        beam_size=1,
+        vad_filter=False,
+        condition_on_previous_text=False,
+        without_timestamps=True,
+    )
+    text = " ".join(s.text.strip() for s in segs if s.text).strip()
+    detected = str(getattr(info, "language", "") or "")
+    prob = float(getattr(info, "language_probability", 0.0) or 0.0)
+    return text, detected, prob
+
+
 def transcribe_audio(data: np.ndarray) -> dict:
+    """One Whisper pass when the detected language stands; a second, Korean, pass only when the
+    first was not Korean with enough confidence (a short clip is often taken for another language)."""
     t0 = time.time()
     with _whisper_lock:
-        segs, info = _whisper.transcribe(
-            data,
-            language=None,
-            beam_size=1,
-            vad_filter=False,
-            condition_on_previous_text=False,
-            without_timestamps=True,
-        )
-        text = " ".join(s.text.strip() for s in segs if s.text).strip()
-        detected = str(getattr(info, "language", "") or "")
-        prob = float(getattr(info, "language_probability", 0.0) or 0.0)
+        waited = time.time() - t0
+        text, detected, prob = _run(data, None)
         final_lang = detected
         fallback = False
-        if detected not in ("ko", "en") or prob < 0.5 or not text:
+        passes = 1
+        if not (detected == "ko" and prob >= 0.5) and (detected not in ("ko", "en") or prob < 0.5 or not text):
             fallback = True
             final_lang = "ko"
-            segs2, _ = _whisper.transcribe(
-                data,
-                language="ko",
-                beam_size=1,
-                vad_filter=False,
-                condition_on_previous_text=False,
-                without_timestamps=True,
-            )
-            text = " ".join(s.text.strip() for s in segs2 if s.text).strip()
+            text, _, _ = _run(data, "ko")
+            passes = 2
+        infer = time.time() - t0 - waited
     tag = "ko-KR" if final_lang == "ko" else "en-US"
     return {
         "text": text,
@@ -143,15 +156,19 @@ def transcribe_audio(data: np.ndarray) -> dict:
         "language_probability": prob,
         "detected_language": detected,
         "fallback_language": fallback,
+        "passes": passes,
+        "wait_ms": int(waited * 1000),
+        "infer_ms": int(infer * 1000),
         "latency_ms": int((time.time() - t0) * 1000),
     }
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "velody-voice/0.2"
+    server_version = "velody-voice/0.3"
 
     def log_message(self, fmt, *args):
-        sys.stderr.write("%s %s\n" % (time.strftime("%H:%M:%S"), fmt % args))
+        if "200" not in (fmt % args) or self.path != "/transcribe":
+            sys.stderr.write("%s %s\n" % (time.strftime("%H:%M:%S"), fmt % args))
 
     def _send(self, code: int, obj: dict):
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -193,6 +210,12 @@ class Handler(BaseHTTPRequestHandler):
             res["ok"] = True
             res["duration_s"] = round(duration, 3)
             res["model"] = STT_MODEL_NAME
+            print(
+                f"stt dur={duration:.2f}s wait={res['wait_ms']}ms infer={res['infer_ms']}ms "
+                f"passes={res['passes']} lang={res['language']} fb={int(res['fallback_language'])} "
+                f"text={res['text'][:80]!r}",
+                flush=True,
+            )
             self._send(200, res)
         except Exception as e:
             traceback.print_exc()

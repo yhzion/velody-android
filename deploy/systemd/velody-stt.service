@@ -1,11 +1,16 @@
 [Unit]
-Description=Velody speech-to-text (faster-whisper, 127.0.0.1:8130)
+Description=Velody speech-to-text (faster-whisper, 127.0.0.1:8130, GPU 1)
 After=network.target
+
+# GPU 1, beside Haru (#89): the mind model's server holds GPU 0 at 99 % for whole answers, which
+# stretched a transcription to p50 0.45-0.63 s and p90 0.5-0.73 s there; on GPU 1 the same 60
+# utterances took p50 0.19 s and p90 0.21 s while the mind model ran. Haru's own speed beside
+# Whisper was not measured. Whisper takes 2.3 GB of GPU 1's 11 GB free. If GPU 1 is full the service falls back to GPU 0, then to the CPU.
 
 [Service]
 Type=simple
 WorkingDirectory=%h/yhzion/velody-android/backend
-Environment=CUDA_VISIBLE_DEVICES=0
+Environment=VELODY_WHISPER_DEVICE=cuda:1
 Environment=PYTHONUNBUFFERED=1
 Environment=HF_HUB_OFFLINE=1
 Environment=OMP_NUM_THREADS=8
