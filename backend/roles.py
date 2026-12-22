@@ -7,6 +7,8 @@ import socket
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -131,3 +133,79 @@ def call_role(
         f"all attempts failed for role {role}: " + "; ".join(attempts),
         attempts=attempts,
     )
+
+
+# --- An answer as it is written ---
+
+Connect = Callable[[str, dict, dict, float], AbstractContextManager[Iterable[bytes]]]
+
+
+def _connect(url: str, payload: dict, headers: dict, timeout: float) -> AbstractContextManager[Iterable[bytes]]:
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    return urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers, method="POST"), timeout=timeout)
+
+
+def _pieces(entry: dict, messages: list[dict], max_tokens: int, connect: Connect) -> Iterator[str]:
+    """What one model writes, piece by piece; "" whenever it has only been thinking."""
+    model, effort, timeout = entry["model"], entry.get("reasoning_effort"), entry.get("timeout", 30)
+    if effort and (model, effort) in model_choice._refused_efforts:
+        effort = None
+    # Left to itself a model may think at length.
+    room = model_choice.REASONING_HEADROOM.get(effort or "high", 0) if entry.get("reasoning_effort") else 0
+    payload = {"model": model, "messages": messages, "max_tokens": max_tokens + room, "stream": True}
+    if effort:
+        payload["reasoning_effort"] = effort
+    deadline = time.monotonic() + timeout
+    written = False
+    with connect(model_choice.CHAT_URL, payload, model_choice.HEADERS, timeout) as lines:
+        for line in lines:
+            line = line.strip()
+            if not line.startswith(b"data:"):
+                continue
+            line = line[5:].strip()
+            if line == b"[DONE]":
+                return
+            event = json.loads(line)
+            if event.get("error"):
+                raise ValueError("malformed response")
+            text = next((choice.get("delta", {}).get("content") for choice in event.get("choices") or []), None) or ""
+            written = written or bool(text)
+            if not written and time.monotonic() > deadline:
+                raise TimeoutError("still thinking")
+            yield text
+
+
+def stream_role(role: str, messages: list[dict], max_tokens: int = 600, connect: Connect | None = None) -> Iterator[str]:
+    """The answer of ``role`` while it is being written. "" means that the model is still thinking, so the caller
+    can give up between two pieces. The next model is asked only as long as nothing was written: half an answer
+    may already have been spoken."""
+    entries = load_roles().get(role) or []
+    now = time.monotonic()
+    attempts: list[str] = []
+    for entry in sorted(entries, key=lambda e: _resting.get(e["model"], 0.0) > now):
+        model, effort = entry["model"], entry.get("reasoning_effort")
+        written = False
+        for _ in range(2):  # a model that does not know this effort value answers with its own
+            try:
+                for text in _pieces(entry, messages, max_tokens, connect or _connect):
+                    written = written or bool(text)
+                    yield text
+                if written:
+                    return
+                attempts.append(f"{model}: empty content")
+            except Exception as exc:
+                attempts.append(f"{model}: {_reason_for(exc)}")
+                wrong_request = getattr(exc, "code", None) in (400, 422)
+                if isinstance(exc, urllib.error.HTTPError):
+                    exc.close()
+                if isinstance(exc, OSError) and not wrong_request:
+                    _resting[model] = time.monotonic() + REST_S
+                if written:
+                    break
+                if wrong_request and effort and (model, effort) not in model_choice._refused_efforts:
+                    model_choice._refused_efforts.add((model, effort))
+                    continue
+            break
+        if written:
+            break
+    raise RoleError(f"all attempts failed for role {role}: " + "; ".join(attempts), attempts=attempts)

@@ -1,3 +1,4 @@
+import contextlib
 import io
 import json
 import sys
@@ -38,9 +39,9 @@ class ModelRolesFileTest(unittest.TestCase):
         data = roles.load_roles()
         self.assertEqual(
             set(data),
-            {"classify", "quick", "deep", "hard", "creative"},
+            {"mind", "quick", "deep", "hard", "creative"},
         )
-        self.assertEqual(data["classify"][0]["model"], "anthropic/claude-opus-5-6")
+        self.assertEqual(data["mind"][0]["model"], "anthropic/claude-opus-5-6")
         self.assertEqual(
             [e["model"] for e in data["quick"]],
             ["anthropic/claude-opus-5-6", "datamaker/bunker-flash"],
@@ -72,7 +73,7 @@ class CallRoleTest(unittest.TestCase):
                 raise TimeoutError("timed out")
             return ok("네")
 
-        for role in ("classify", "quick"):  # what one spoken question takes
+        for role in ("mind", "quick"):  # what one spoken question takes
             self.assertEqual(roles.call_role(role, [{"role": "user", "content": "날씨"}], transport=transport).text, "네")
         self.assertEqual(asked, ["anthropic/claude-opus-5-6", "datamaker/bunker-flash", "datamaker/bunker-flash"])
 
@@ -214,7 +215,7 @@ class CallRoleTest(unittest.TestCase):
             calls.append(payload)
             return ok('설명입니다.\n```json\n{"kind": "weather", "args": {"when": "내일"}, "nested": {"x": 1}}\n```\n끝 {"ignored": true}')
 
-        result = roles.call_role("classify", original, json_mode=True, transport=transport)
+        result = roles.call_role("mind", original, json_mode=True, transport=transport)
         parsed = json.loads(result.text)
         self.assertEqual(parsed["kind"], "weather")
         self.assertEqual(parsed["nested"], {"x": 1})
@@ -258,7 +259,7 @@ class CallRoleTest(unittest.TestCase):
             time.sleep(0.02)
             return ok("ok")
 
-        result = roles.call_role("classify", [{"role": "user", "content": "x"}], transport=transport)
+        result = roles.call_role("mind", [{"role": "user", "content": "x"}], transport=transport)
         self.assertGreaterEqual(result.elapsed_ms, 15)
 
     def test_default_transport_posts_json_to_opencodex_endpoint(self):
@@ -282,7 +283,7 @@ class CallRoleTest(unittest.TestCase):
             return FakeResponse()
 
         with mock.patch.object(roles.urllib.request, "urlopen", side_effect=fake_urlopen):
-            result = roles.call_role("classify", [{"role": "user", "content": "hi"}])
+            result = roles.call_role("mind", [{"role": "user", "content": "hi"}])
         self.assertEqual(result.text, "hello")
         self.assertEqual(result.model, "anthropic/claude-opus-5-6")
         self.assertEqual(captured["url"], "http://127.0.0.1:10100/v1/chat/completions")
@@ -292,6 +293,72 @@ class CallRoleTest(unittest.TestCase):
         self.assertEqual(captured["payload"]["reasoning_effort"], "low")
         self.assertEqual(captured["payload"]["messages"], [{"role": "user", "content": "hi"}])
         self.assertEqual(captured["timeout"], 8)
+
+
+class StreamTest(unittest.TestCase):
+    def setUp(self):
+        for module, name, value in ((roles, "_resting", {}), (model_choice, "_refused_efforts", set())):
+            patch = mock.patch.object(module, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.asked = []
+
+    def stream(self, *behaviours):
+        """What the caller gets when the models, in the order they are asked, behave like this: an error or lines."""
+        left = list(behaviours)
+
+        @contextlib.contextmanager
+        def connect(url, payload, headers, timeout):
+            self.asked.append(payload)
+            behaviour = left.pop(0)
+            if isinstance(behaviour, Exception):
+                raise behaviour
+            yield behaviour
+
+        out = []
+        with contextlib.suppress(roles.RoleError):
+            for piece in roles.stream_role("mind", [{"role": "user", "content": "안녕"}], 100, connect):
+                out.append(piece)
+            out.append("END")
+        return out
+
+    @staticmethod
+    def lines(*deltas):
+        return [b": ping\n", b"\n", *(f"data: {json.dumps({'choices': [{'delta': delta}]})}\n".encode() for delta in deltas),
+                b'data: {"choices": [], "usage": {}}\n', b"data: [DONE]\n"]
+
+    def test_the_answer_comes_piece_by_piece_and_thinking_as_nothing(self):
+        out = self.stream(self.lines({"reasoning_content": "음"}, {"content": "안"}, {"content": "녕"}))
+        self.assertEqual(out, ["", "안", "녕", "", "END"])
+        self.assertTrue(self.asked[0]["stream"])
+        self.assertEqual(self.asked[0]["reasoning_effort"], "low")
+
+    def test_the_next_model_is_asked_only_as_long_as_nothing_was_written(self):
+        out = self.stream(TimeoutError(), self.lines({"content": "네"}))
+        self.assertEqual("".join(out), "네END")
+        self.assertEqual([p["model"] for p in self.asked], ["anthropic/claude-opus-5-6", "datamaker/bunker-flash"])
+        self.asked.clear()
+        roles._resting.clear()
+
+        def broken():
+            yield from self.lines({"content": "반만"})[:3]
+            raise ConnectionResetError
+
+        self.assertEqual("".join(self.stream(broken(), self.lines({"content": "다시"}))), "반만", "no second beginning, and an error at the end")
+        self.assertEqual(len(self.asked), 1)
+
+    def test_a_model_that_only_thinks_or_says_nothing_is_given_up(self):
+        with mock.patch.object(roles.time, "monotonic", side_effect=iter(range(0, 1000, 5)).__next__):
+            out = self.stream(self.lines(*[{"reasoning_content": "음"}] * 9), self.lines({"content": "네"}))
+        self.assertEqual("".join(out), "네END")
+        roles._resting.clear()
+        self.assertEqual("".join(self.stream(self.lines(), self.lines({"content": "네"}))), "네END")
+
+    def test_a_model_that_refuses_the_effort_is_asked_again_without_it(self):
+        out = self.stream(http_error("u", 400, "bad"), self.lines({"content": "네"}))
+        self.assertEqual("".join(out), "네END")
+        self.assertEqual([(p["model"], p.get("reasoning_effort")) for p in self.asked],
+                         [("anthropic/claude-opus-5-6", "low"), ("anthropic/claude-opus-5-6", None)])
 
 
 if __name__ == "__main__":
