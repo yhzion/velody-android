@@ -55,6 +55,8 @@ App -> page, by `window.velody.receive(obj)`:
 
 A cue may contain `<button data-say="words">...</button>`: touching it says these words for the boss. The model that writes them has read web pages, so such
 words only ask and show; what approves, changes or orders something counts only when the gateway sent it in `choices` of the newest `show`.
+The gateway sends `choices` for a question that waits for the boss (`backend/answer.py`): a touch answers that question, as long as it waits, for 180 s at most.
+The buttons of a finished change ("바로 적용", "돌려보내기") and of a new version ("지금 업데이트", "나중에") count as long as that offer stands.
 
 ## Phone <-> gateway (additions to `backend/protocol.py`; `card`, `card_patch`, `scene`, `card_action` are removed)
 
