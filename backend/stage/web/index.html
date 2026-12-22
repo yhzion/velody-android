@@ -86,7 +86,7 @@
 
   /* What the boss may say next: one row above the gesture area, in the ink of the scene on a ground that
      carries it whatever lies behind. */
-  #dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; transition: opacity .4s, bottom .4s; box-sizing: border-box; min-height: 78px; display: flex; gap: 8px; justify-content: center; align-items: center;
+  #dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; transition: opacity .4s; box-sizing: border-box; min-height: 78px; display: flex; gap: 8px; justify-content: center; align-items: center;
     padding: 8px 14px max(20px, env(safe-area-inset-bottom)); pointer-events: none; transition: opacity .4s; }
   #dock button { pointer-events: auto; flex: 0 1 auto; min-width: 0; min-height: 48px; box-sizing: border-box; padding: 6px 18px; border-radius: 24px; border: 1px solid color-mix(in srgb, var(--ink) 26%, transparent);
     background: color-mix(in srgb, var(--ground) 76%, transparent); color: var(--ink); font: 500 14px/1.28 var(--ui); word-break: keep-all; text-wrap: balance;
@@ -106,24 +106,12 @@
   #question button { pointer-events: auto; }
   #question[hidden] { display: block; opacity: 0; pointer-events: none; } /* gone: it takes no touch */
   #question[hidden] button { pointer-events: none; }
-  body.asked-side #question { padding: 12px; }
-  body.asked-side #question button { padding: 8px 14px; font-size: 14px; }
-  /* While a question waits, the caption and the follow-ups stand above the room it takes. */
-  body.asked #heard p { bottom: calc(max(26px, env(safe-area-inset-bottom)) + var(--ask, 0px));
-    max-height: var(--heard-max, 40vh); overflow: hidden; } /* what does not fit between Velody and the card is cut */
-  body.asked.asked-side #heard p { right: calc(6% + var(--ask-side, 0px)); } /* and it keeps clear of the column */
-  body.asked #heard.alone p { top: auto; } /* a caption that sits at 63 % stands above the card like any other */
-  body.asked #dock { bottom: var(--ask, 0px); }
-  body.asked.asked-side #dock { bottom: 0; }
-  #question p { margin: 0 0 10px; font: 500 15px/1.36 var(--ui); text-align: center; text-wrap: balance; word-break: keep-all; overflow-wrap: anywhere; }
-  #question > div { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
-  #question button { appearance: none; min-height: 48px; box-sizing: border-box; padding: 8px 20px; border-radius: 26px; cursor: pointer; touch-action: manipulation;
-    border: 1px solid color-mix(in srgb, var(--ink) 34%, transparent); background: color-mix(in srgb, var(--ink) 9%, transparent); color: var(--ink); font: 600 15px/1.2 var(--ui);
-    transition: scale .3s cubic-bezier(.2,1.6,.3,1), background .2s, opacity .3s; }
-  #question button:active { scale: .94; background: color-mix(in srgb, var(--ink) 24%, transparent); }
-  #question.chosen button { pointer-events: none; opacity: .5; }
-  #question.chosen button.v-said { opacity: 1; scale: 1.04; }
-
+  body.asked.asked-side #question { padding: 12px; }
+  body.asked.asked-side #question button { padding: 8px 14px; font-size: 14px; }
+  /* The card has more below than it shows: a fade at its lower edge and a small word say so. */
+  #question.more { mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); }
+  #question.more::after { content: '더 보기'; position: sticky; bottom: -12px; display: block; margin: 6px 0 -12px; text-align: center;
+    color: color-mix(in srgb, var(--ink) 82%, transparent); font: 600 12px/1 var(--ui); letter-spacing: .02em; pointer-events: none; }
   /* Only without the app. */
   #hud { position: fixed; left: 0; right: 0; top: 0; height: 44px; z-index: 20; pointer-events: none; font: 500 13px/44px var(--ui); color: #f3f5ff; transition: color 1.4s; }
   #hud > * { opacity: .62; }

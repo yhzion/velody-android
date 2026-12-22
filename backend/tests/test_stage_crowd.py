@@ -471,13 +471,18 @@ class AskedPageTest(unittest.TestCase):
 
     HARNESS = """
 const box = { hidden: true, chosen: false, style: {}, text: '', buttons: [], offsetHeight: 100,
-  classList: { add(c) { box.chosen = box.chosen || c === 'chosen'; }, remove() { box.chosen = false; } },
+  classes: new Set(),
+  get chosen() { return box.classes.has('chosen'); },
+  classList: { add(c) { box.classes.add(c); }, remove(c) { box.classes.delete(c); }, contains(c) { return box.classes.has(c); },
+    toggle(c, on) { if (on) box.classes.add(c); else box.classes.delete(c); } },
   handlers: {}, addEventListener(name, fn) { box.handlers[name] = fn; },
   querySelector(s) { return s === 'p' ? { set textContent(t) { box.text = t; } } : { replaceChildren(...b) { box.buttons = b; } }; } };
 const caption = { style: {}, lines: 1, get offsetHeight() { return Math.round(this.lines * 1.35 * (parseFloat(this.style.fontSize) || 24)); } }; // a line is 1.35 times its letters
 const heardEl = { classes: new Set(['alone']), querySelector(s) { return s.includes(':not(.gone)') ? caption : null; },
   classList: { contains(c) { return heardEl.classes.has(c); }, add(c) { heardEl.classes.add(c); }, remove(c) { heardEl.classes.delete(c); } } };
 const dockEl = { offsetHeight: 78 };
+box.scrollHeight = 0; box.scrollTop = 0; box.clientHeight = 0;
+box.addEventListener = (name, fn) => { box.handlers[name] = fn; pageListeners[name] = fn; };
 const byId = (id) => (id === 'heard' ? heardEl : id === 'dock' ? dockEl : box);
 const open = (r) => {};
 const style = { values: {}, setProperty(k, v) { this.values[k] = v; }, getPropertyValue(k) { return this.values[k] || ''; }, removeProperty(k) { delete this.values[k]; } };
@@ -515,11 +520,13 @@ const press = (label) => { const b = box.buttons.find((x) => x.textContent === l
         click_end = script.index("\n});", click_end) + 4
         resize = script[script.index("addEventListener('resize', "):]
         resize = resize[:resize.index("\n") + 1]
+        scroll_listener = script[script.index("byId('question').addEventListener('scroll', "):]
+        scroll_listener = scroll_listener[:scroll_listener.index("\n") + 1]
         measured = script[script.index("function measure() {"):]
         measured = measured[:measured.index("\n}\n") + 3]
         code = (self.HARNESS + measured + script[start:end] + "const refold = () => { measure(); calls.push('refold'); };\n"
                 + script[end:click_end].replace("const box = byId('question');", "").replace("byId('question')", "box")
-                + self.CLICK + resize + "const ask2 = ask;\n" + story)
+                + self.CLICK + resize + scroll_listener + "const ask2 = ask;\n" + story)
         out = subprocess.run(["node", "-e", code], capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stderr)
         return json.loads(out.stdout.strip().splitlines()[-1])
@@ -538,62 +545,83 @@ const press = (label) => { const b = box.buttons.find((x) => x.textContent === l
                          " console.log(JSON.stringify({ hidden: box.hidden }));")
         self.assertEqual(gone, {"hidden": True}, "the app's own end (no id) still takes it off")
 
+    def test_a_tall_card_is_a_strip_above_the_gesture_area_never_over_velody_and_says_when_it_scrolls(self):
+        """Fold8 cover, 475x751, five long answers: a quarter of the screen at most, over nothing of Velody's body."""
+        state = self.page("innerWidth = 475; innerHeight = 751; box.clientHeight = 100; box.scrollHeight = 500; ask({ id: 'b', text: 'q', buttons: [] });"
+                          " const tall = { top: box.style.top, maxHeight: box.style.maxHeight, more: box.classes.has('more'), lifted: Object.keys(style.values) };"
+                          " box.scrollTop = 400; box.scrollHeight = 480; pageListeners.scroll(); const scrolled = box.classes.has('more');"
+                          " innerWidth = 960; innerHeight = 411; box.offsetHeight = 500; box.scrollHeight = 500; pageListeners.resize();"
+                          " const wide = { top: box.style.top, left: box.style.left, maxHeight: box.style.maxHeight, more: box.classes.has('more') };"
+                          " box.offsetHeight = 120; resized();"
+                          " console.log(JSON.stringify({ tall, scrolled, wide, after: box.style.top }));")
+        tall, wide = state["tall"], state["wide"]
+        orbBody = 751 * 0.46 + 475 * 0.13
+        self.assertAlmostEqual(float(tall["maxHeight"][:-2]), 751 * 0.25, delta=0.01, msg="at most a quarter of the screen")
+        self.assertGreaterEqual(float(tall["top"][:-2]) - 8, orbBody, "the strip stays below Velody's body")
+        self.assertTrue(tall["more"], "what does not fit says so")
+        self.assertFalse(state["scrolled"], "and stops saying it once he is at the end")
+        self.assertEqual(tall["lifted"], [], "nothing of the caption or the follow-ups is moved for it: no CSS variable is set")
+        self.assertEqual(float(wide["maxHeight"][:-2]), 411 - 60)
+        self.assertGreaterEqual(float(wide["top"][:-2]), 52, "under the clock and the gear")
+        self.assertEqual(float(state["after"][:-2]), 146, "placed again, centred, when its own height changes")
+
+    def test_the_caption_does_not_change_for_a_question(self):
+        """The caption stays exactly as without a question; a rule that moves or cuts it for the card is a defect."""
+        sized = self.page("heardEl.classes.add('alone'); caption.lines = 4; innerWidth = 475; innerHeight = 751; box.offsetHeight = 500;"
+                          " measure(); fitCaption(caption); const before = caption.style.fontSize;"
+                          " ask({ id: 'b', text: 'q', buttons: [] }); const during = caption.style.fontSize; const vars = Object.keys(style.values);"
+                          " caption.lines = 9; fitCaption(caption); const long = caption.style.fontSize;"
+                          " ask({ id: 'b', done: true }); const after = caption.style.fontSize;"
+                          " console.log(JSON.stringify({ before, during, long, after, vars }));")
+        self.assertEqual(sized["before"], "36px")
+        self.assertEqual(sized["during"], "36px", "the same size while a question waits")
+        self.assertEqual(sized["after"], "16px", "and after it nothing puts it back for the card's sake either")
+        self.assertEqual(sized["long"], "16px", "a long caption steps down as it always did, by its own rule")
+        self.assertEqual(sized["vars"], [], "and no room is reserved for it")
+        source = (Path(__file__).resolve().parents[1] / "stage" / "web" / "index.html").read_text()
+        self.assertNotIn("body.asked #heard", source, "no rule touches the caption because a question is shown")
+        self.assertNotIn("--heard-max", source)
+
+    def test_the_card_takes_a_place_of_its_own_and_the_safe_area_gives_way(self):
+        """Portrait: a strip above the gesture area; landscape: a column at the right, out of the screen's safe area."""
+        places = self.page("innerWidth = 411; innerHeight = 960; ask({ id: 'b', text: 'q', buttons: [] });"
+                           " const portrait = { box: { ...box.style }, safe: { ...V.safe }, vars: Object.keys(style.values) };"
+                           " innerWidth = 960; innerHeight = 411; ask({ id: 'c', text: 'q', buttons: [] });"
+                           " const land = { box: { ...box.style }, safe: { ...V.safe }, classes: document.body.classes };"
+                           " ask({ id: 'c', done: true });"
+                           " console.log(JSON.stringify({ portrait, land, after: { safe: { ...V.safe }, classes: document.body.classes }, calls }));")
+        p, l, after = places["portrait"], places["land"], places["after"]
+        orb_body = 960 * 0.46 + 411 * 0.13  # where the page's own Velody's body ends in portrait
+        self.assertGreater(float(p["box"]["top"][:-2]), orb_body, "the card does not cover Velody")
+        self.assertAlmostEqual(float(p["box"]["top"][:-2]) + 100, 960 - 120, delta=1, msg="above the app's mode switch")
+        self.assertEqual(p["vars"], [], "the caption and the follow-ups stay where they are")
+        self.assertEqual(p["safe"]["h"], 960 - 44 - 4 - 78, "the screen's safe area is main's")
+        # landscape: a column at the right; Velody (centre x 480, radius 53) is not under it
+        self.assertEqual(l["classes"], ["asked", "asked-side"])
+        self.assertGreaterEqual(float(l["box"]["left"][:-2]), 960 - 300 - 12)
+        self.assertEqual(l["safe"]["w"], 960 - 2 * 16 - (300 + 12))
+        self.assertEqual(after, {"safe": {"x": 16, "y": 48, "w": 960 - 2 * 16, "h": 411 - 48 - 78}, "classes": []},
+                         "and the safe area is whole again once it is gone")
+        self.assertIn("refold", places["calls"])
+
     def test_the_card_takes_its_place_again_when_the_screen_turns_or_folds(self):
         turned = self.page("ask({ id: 'b', text: 'q', buttons: [] });"
                            " const before = { ...box.style };"
                            " innerWidth = 960; innerHeight = 411; pageListeners.resize();"
-                           " const after = { ...box.style }; const lifted = style.values['--ask'];"
+                           " const after = { ...box.style };"
                            " ask({ id: 'b', done: true }); innerWidth = 411; innerHeight = 960; pageListeners.resize();"
-                           " console.log(JSON.stringify({ before, after, classes: document.body.classes, lifted, asked: style.values['--ask'] }));")
-        self.assertEqual(float(turned["before"]["top"].removesuffix("px")), 960 - 120 - 100)
-        self.assertGreater(float(turned["after"]["left"].removesuffix("px")), 480 + 53, "on the wide screen it is the right column")
-        self.assertEqual(float(turned["after"]["top"].removesuffix("px")), 156, "vertically centred, not off the screen")
-        self.assertNotIn("asked", turned, "and nothing is lifted once the question is gone")
+                           " console.log(JSON.stringify({ before, after, classes: document.body.classes }));")
+        self.assertEqual(float(turned["before"]["top"][:-2]), 960 - 120 - 100)
+        self.assertGreater(float(turned["after"]["left"][:-2]), 480 + 53, "on the wide screen it is the right column")
+        self.assertEqual(float(turned["after"]["top"][:-2]), 156, "vertically centred, not off the screen")
         self.assertEqual(turned["classes"], [], "and with no question a turn just refolds")
-        self.assertEqual(turned["lifted"], "0px", "a side column takes nothing from the bottom")
 
-    def test_the_card_is_solid_and_the_caption_stands_above_it_whatever_placed_it(self):
+    def test_the_card_is_solid_so_nothing_under_it_can_be_touched(self):
         source = (Path(__file__).resolve().parents[1] / "stage" / "web" / "index.html").read_text()
         card = source[source.index("#question {"):]
         card = card[:card.index("}")]
         self.assertIn("pointer-events: auto", card, "a touch on the card's empty part cannot reach a follow-up hidden under it")
-        self.assertIn("body.asked #heard.alone p { top: auto; }", source, "a caption placed at 63 % stands above the card too")
-
-    def test_a_tall_card_never_covers_velody_on_the_cover_and_scrolls_instead(self):
-        """Fold8 cover, 475x751, five long answers: the card is cut to the room under Velody's touch area and scrolls."""
-        state = self.page("innerWidth = 475; innerHeight = 751; box.offsetHeight = 500; ask({ id: 'b', text: 'q', buttons: [] });"
-                          " const tall = { top: box.style.top, maxHeight: box.style.maxHeight, ask: style.values['--ask'], heardMax: style.values['--heard-max'] };"
-                          " innerWidth = 960; innerHeight = 411; box.offsetHeight = 500; pageListeners.resize();"
-                          " const wide = { top: box.style.top, left: box.style.left, maxHeight: box.style.maxHeight, side: style.values['--ask-side'], heardMax: style.values['--heard-max'] };"
-                          " box.offsetHeight = 120; resized();"
-                          " console.log(JSON.stringify({ tall, wide, after: box.style.top }));")
-        tall, wide = state["tall"], state["wide"]
-        orbBottom = 751 * 0.46 + 475 * 0.13 * 1.15
-        free = 751 - 120 - 8 - orbBottom
-        caption = min(112, round(free * 0.5))
-        self.assertAlmostEqual(float(tall["maxHeight"][:-2]), free - caption, delta=0.01, msg="the card scrolls in what the caption leaves")
-        self.assertGreaterEqual(float(tall["top"][:-2]) - caption - 8, orbBottom, "card and caption together stay below Velody and her touch area")
-        self.assertAlmostEqual(float(tall["ask"][:-2]), float(tall["maxHeight"][:-2]) + 120, delta=0.01)
-        self.assertEqual(float(tall["heardMax"][:-2]), float(caption), "the caption keeps its room, its bottom margin included")
-        self.assertEqual(float(wide["maxHeight"][:-2]), 411 - 60)
-        self.assertGreaterEqual(float(wide["top"][:-2]), 52, "under the clock and the gear")
-        self.assertEqual(float(wide["side"][:-2]), 300 + 12, "the caption keeps clear of the column")
-        self.assertNotIn("heardMax", wide, "and a column takes nothing from the caption: its limit is gone after a turn")
-        self.assertEqual(float(state["after"][:-2]), 146, "placed again, centred, when its own height changes")
-
-    def test_the_caption_is_made_to_fit_the_room_left_to_it_and_takes_its_old_room_back(self):
-        sized = self.page("heardEl.classes.add('alone'); caption.lines = 4; innerWidth = 475; innerHeight = 751; box.offsetHeight = 500; measure();"
-                          " fitCaption(caption); const before = caption.style.fontSize;"
-                          " ask({ id: 'b', text: 'q', buttons: [] }); const during = caption.style.fontSize;"
-                          " caption.lines = 9; fitCaption(caption); const long = caption.style.fontSize;"
-                          " caption.lines = 4; ask({ id: 'b', done: true }); const after = caption.style.fontSize;"
-                          " console.log(JSON.stringify({ before, during, long, after }));")
-        # Alone, the caption may be 26 % of the height: four lines step from 38 to 36 px before and after. Asked, its room on the
-        # cover is 103 px less its margin: four lines step down, and nine lines go as small as the loop allows.
-        self.assertEqual(sized["before"], "36px")
-        self.assertTrue(0 < int(sized["during"][:-2]) < int(sized["before"][:-2]), "it steps down into the room the question leaves")
-        self.assertEqual(sized["long"], "12px", "as far as it goes; what is beyond is cut, not pushed over Velody")
-        self.assertEqual(sized["after"], "36px", "and it takes its old room back when the question is over")
+        self.assertIn("overflow-y: auto", card, "and what does not fit scrolls")
 
     def test_the_same_question_told_twice_keeps_his_touch_and_sends_one_answer(self):
         told = self.page("ask({ id: 'b', text: 'q2', buttons: [{ label: 'Yes', answer: 'yes' }] }); press('Yes');"
@@ -601,27 +629,3 @@ const press = (label) => { const b = box.buttons.find((x) => x.textContent === l
                          " console.log(JSON.stringify({ told, chosen: box.chosen }));")
         self.assertEqual(told, {"told": [{"type": "answer", "id": "b", "answer": "yes"}], "chosen": True},
                          "the second telling neither undoes his touch nor asks him again")
-
-    def test_the_card_takes_a_place_of_its_own_and_the_safe_area_gives_way(self):
-        """Portrait: above the gesture area, with the caption and follow-ups lifted over it; landscape: a column at the right."""
-        places = self.page("innerWidth = 411; innerHeight = 960; ask({ id: 'b', text: 'q', buttons: [] });"
-                           " const portrait = { box: { ...box.style }, safe: { ...V.safe }, ask: style.values['--ask'] };"
-                           " innerWidth = 960; innerHeight = 411; ask({ id: 'c', text: 'q', buttons: [] });"
-                           " const land = { box: { ...box.style }, safe: { ...V.safe }, side: document.body.classes };"
-                           " ask({ id: 'c', done: true });"
-                           " console.log(JSON.stringify({ portrait, land, after: { safe: { ...V.safe }, ask: style.values['--ask'], side: document.body.classes }, calls }));")
-        p, l, after = places["portrait"], places["land"], places["after"]
-        orb_bottom = 960 * 0.46 + 411 * 0.13  # where the page's own Velody ends in portrait
-        self.assertGreater(float(p["box"]["top"].removesuffix("px")), orb_bottom, "the card does not cover Velody")
-        self.assertAlmostEqual(float(p["box"]["top"].removesuffix("px")) + 100, 960 - 120, delta=1, msg="above the app's mode switch")
-        self.assertEqual(float(p["ask"].removesuffix("px")), 100 + 120, "the caption and follow-ups stand above the card itself")
-        self.assertEqual(p["safe"]["h"], 960 - 44 - 4 - 78 - (100 + 120), "the screen keeps clear of the card")
-        # landscape: a column at the right; Velody (centre x 480, radius 53) is not under it
-        self.assertEqual(l["side"], ["asked", "asked-side"])
-        self.assertGreaterEqual(float(l["box"]["left"].removesuffix("px")), 960 - 300 - 12)
-        self.assertGreater(float(l["box"]["left"].removesuffix("px")), 480 + 53, "the card does not cover Velody")
-        self.assertEqual(l["safe"]["w"], 960 - 2 * 16 - (300 + 12))
-        self.assertEqual(after, {"safe": {"x": 16, "y": 48, "w": 960 - 2 * 16, "h": 411 - 48 - 78}, "side": []},
-                         "and the safe area is whole again once it is gone: no lift left, no side column")
-        self.assertIn("refold", places["calls"])
-
