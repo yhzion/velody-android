@@ -1,5 +1,6 @@
 package io.github.yhzion.velody.ui
 
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -41,5 +42,11 @@ class OrbLayoutTest {
         assertTrue(compact.centerY - compact.radius > 0f)
         assertEquals(OrbLayout(0f, 0f, 0f), orbLayout(0f, 2400f, 0f))
         assertEquals(OrbLayout(0f, 0f, 0f), orbLayout(1080f, 0f, 1f))
+    }
+
+    @Test
+    fun `bottom reserve leaves room only for lyrics, not a song card`() {
+        assertEquals(14.dp, musicBottomReserveDp(hasLyrics = false))
+        assertEquals(LYRIC_STAGE_HEIGHT + 24.dp, musicBottomReserveDp(hasLyrics = true))
     }
 }

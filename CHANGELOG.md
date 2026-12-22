@@ -2,6 +2,12 @@
 
 이 파일의 형식은 [Keep a Changelog](https://keepachangelog.com/)를 따르고, 버전은 [Semantic Versioning](https://semver.org/)을 따릅니다.
 
+## [1.0.8] - 2026-12-22
+
+### Changed
+
+- 화면 아래에 있던 노래 카드를 없앴습니다. 노래가 재생될 때는 가사만 화면 아래에 나옵니다.
+
 ## [1.0.7] - 2026-12-22
 
 ### Changed

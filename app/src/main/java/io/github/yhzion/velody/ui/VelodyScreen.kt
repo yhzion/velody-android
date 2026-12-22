@@ -102,8 +102,7 @@ fun VelodyRoot(
             val density = LocalDensity.current
             val widthPx = constraints.maxWidth.toFloat()
             val heightPx = constraints.maxHeight.toFloat()
-            val currentTrack = ui.music.current
-            val hasLyrics = currentTrack?.lyrics?.isNotEmpty() == true
+            val hasLyrics = ui.music.current?.lyrics?.isNotEmpty() == true
             val cardsFraction by animateFloatAsState(
                 targetValue = if (ui.cards.isNotEmpty() || ui.music.offer.isNotEmpty() || hasLyrics) 1f else 0f,
                 animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
@@ -186,14 +185,11 @@ fun VelodyRoot(
                 }
             }
 
-            val musicReserve = when {
-                currentTrack == null -> 14.dp
-                hasLyrics -> LYRIC_STAGE_HEIGHT + 140.dp
-                else -> 112.dp
-            }
+            // No now-playing card: only the lyric stage takes the bottom.
+            val musicReserve = musicBottomReserveDp(hasLyrics)
 
             // A scroll area takes every touch inside its bounds and hands none to what lies
-            // beneath, so it sits between the orb and the music strip and covers neither.
+            // beneath, so it sits between the orb and the lyrics and covers neither.
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -251,7 +247,7 @@ fun VelodyRoot(
                 }
             }
 
-            if (currentTrack != null) {
+            if (hasLyrics) {
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -262,12 +258,6 @@ fun VelodyRoot(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     LyricStage(music = ui.music, scene = scene)
-                    if (hasLyrics) Spacer(Modifier.height(10.dp))
-                    NowPlayingStrip(
-                        music = ui.music,
-                        scene = scene,
-                        onMusic = { action -> controller.music(action) },
-                    )
                 }
             }
         }

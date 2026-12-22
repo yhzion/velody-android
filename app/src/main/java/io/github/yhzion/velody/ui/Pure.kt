@@ -1,5 +1,7 @@
 package io.github.yhzion.velody.ui
 
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import io.github.yhzion.velody.voice.Block
 import io.github.yhzion.velody.voice.LyricLine
 import io.github.yhzion.velody.voice.Settings
@@ -26,7 +28,7 @@ fun lineChartLabels(points: List<Pair<String, Double>>, unit: String?): LineChar
     if (points.isEmpty()) return LineChartLabels("", "", "")
     val values = points.map { it.second }
     val fractional = values.all { kotlin.math.abs(it) < 10 } && values.any { it != Math.rint(it) } &&
-        (values.max() - values.min()) < 5
+            (values.max() - values.min()) < 5
     val suffix = unit?.takeIf { it.isNotBlank() } ?: ""
     fun at(p: Pair<String, Double>) = "${p.first} ${chartNumber(p.second, fractional)}$suffix".trim()
     val range = "최저 ${chartNumber(values.min(), fractional)} · 최고 ${chartNumber(values.max(), fractional)}"
@@ -257,6 +259,10 @@ fun orbLayout(width: Float, height: Float, cardsFraction: Float): OrbLayout {
     val maxRadius = min(width / 2f, height / 2f)
     return OrbLayout(width / 2f, centerY, min(radius, maxRadius))
 }
+
+/** Space the caption scroll area leaves at the bottom: the lyric stage when a song sings. */
+fun musicBottomReserveDp(hasLyrics: Boolean): Dp =
+    if (hasLyrics) LYRIC_STAGE_HEIGHT + 24.dp else 14.dp
 
 // ---- HUD text, captions, durations ----
 
