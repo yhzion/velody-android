@@ -29,7 +29,7 @@ function measure() {
   const h = innerHeight;
   const pad = Math.round(clamp(Math.min(w, h) * 0.04, 14, 32));
   const side = document.body.classList.contains('asked-side') ? Math.min(300, Math.round(w * 0.34)) + 12 : 0;
-  const lift = parseFloat(document.body.style.getPropertyValue('--ask')) || 0;
+  const lift = parseFloat(document.body.style.getPropertyValue('--ask')) || 0; // the room a waiting question takes under a portrait screen
   V = { w, h, safe: { x: pad, y: HUD_H + 4, w: w - pad * 2 - side, h: h - HUD_H - 4 - dock.offsetHeight - lift } };
   velodySvg.setAttribute('viewBox', `0 0 ${w} ${h}`);
 }
@@ -2038,7 +2038,7 @@ function refold() {
   for (const h of pending.values()) seatLight(h);
   greet();
 }
-addEventListener('resize', refold);
+addEventListener('resize', () => (question ? place() : refold())); // a waiting question takes its place again on the new screen
 
 // ------------------------------------------------------------------ videos and solid things
 
@@ -2266,12 +2266,12 @@ function light(x, y) {
 
 let press = null;
 addEventListener('pointerdown', (e) => {
-  if (e.target.closest('#sheet, #gear, #question button')) return;
+  if (e.target.closest('#sheet, #gear, #question')) return; // the card keeps what lies under it out of reach
   const say = e.target.closest('button[data-say]');
   const thing = e.target.closest('#dock button, [data-material]');
   const { x, y, r } = base.pos;
   const her = !say && !thing && Math.hypot(e.clientX - x, e.clientY - y) < Math.max(r * 1.15, 34);
-  press = { id: e.pointerId, x: e.clientX, y: e.clientY, her, free: !say && !thing && !her && !e.target.closest('#question') };
+  press = { id: e.pointerId, x: e.clientX, y: e.clientY, her, free: !say && !thing && !her };
   base.look(e.clientX, e.clientY);
   if (say || e.target.closest('#dock button')) light(e.clientX, e.clientY);
   if (her) {
@@ -2350,7 +2350,8 @@ function place() {
   if (question) {
     box.style.width = `${cardW}px`;
     const p = questionPlace(innerWidth, innerHeight, cardW, box.offsetHeight, APP);
-    document.body.style.setProperty('--ask', `${p.lift}px`);
+    // The caption and the follow-ups stand above the whole card: the room it takes is its height plus what lies under it.
+    document.body.style.setProperty('--ask', `${p.side ? 0 : box.offsetHeight + p.lift}px`);
     Object.assign(box.style, { left: `${p.x}px`, top: `${p.y}px` });
   }
   refold(); // what stands on the screen takes the safe area that is left

@@ -484,6 +484,8 @@ const document = { body: { style, classList: {
   contains(c) { return (document.body.classes || []).includes(c); } } } };
 document.createElement = () => ({ dataset: {}, textContent: '', classList: { add() {}, remove() {} } });
 const told = [];
+const pageListeners = {};
+globalThis.addEventListener = (name, fn) => { pageListeners[name] = fn; };
 const APP = true;
 const tell = (m) => told.push(m);
 let innerWidth = 411, innerHeight = 960;
@@ -505,11 +507,13 @@ const press = (label) => { const b = box.buttons.find((x) => x.textContent === l
         end = script.index("byId('question').addEventListener('click'")
         click_end = script.index("if (!APP) open({ ask: b.dataset.answer });", end)
         click_end = script.index("\n});", click_end) + 4
+        resize = script[script.index("addEventListener('resize', "):]
+        resize = resize[:resize.index("\n") + 1]
         measured = script[script.index("function measure() {"):]
         measured = measured[:measured.index("\n}\n") + 3]
         code = (self.HARNESS + measured + script[start:end] + "const refold = () => { measure(); calls.push('refold'); };\n"
                 + script[end:click_end].replace("const box = byId('question');", "").replace("byId('question')", "box")
-                + self.CLICK + "const ask2 = ask;\n" + story)
+                + self.CLICK + resize + "const ask2 = ask;\n" + story)
         out = subprocess.run(["node", "-e", code], capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stderr)
         return json.loads(out.stdout.strip().splitlines()[-1])
@@ -527,6 +531,27 @@ const press = (label) => { const b = box.buttons.find((x) => x.textContent === l
         gone = self.page("ask({ id: 'b', text: 'q2', buttons: [] }); ask({ id: '', done: true });"
                          " console.log(JSON.stringify({ hidden: box.hidden }));")
         self.assertEqual(gone, {"hidden": True}, "the app's own end (no id) still takes it off")
+
+    def test_the_card_takes_its_place_again_when_the_screen_turns_or_folds(self):
+        turned = self.page("ask({ id: 'b', text: 'q', buttons: [] });"
+                           " const before = { ...box.style };"
+                           " innerWidth = 960; innerHeight = 411; pageListeners.resize();"
+                           " const after = { ...box.style }; const lifted = style.values['--ask'];"
+                           " ask({ id: 'b', done: true }); innerWidth = 411; innerHeight = 960; pageListeners.resize();"
+                           " console.log(JSON.stringify({ before, after, classes: document.body.classes, lifted, asked: style.values['--ask'] }));")
+        self.assertEqual(float(turned["before"]["top"].removesuffix("px")), 960 - 120 - 100)
+        self.assertGreater(float(turned["after"]["left"].removesuffix("px")), 480 + 53, "on the wide screen it is the right column")
+        self.assertEqual(float(turned["after"]["top"].removesuffix("px")), 156, "vertically centred, not off the screen")
+        self.assertNotIn("asked", turned, "and nothing is lifted once the question is gone")
+        self.assertEqual(turned["classes"], [], "and with no question a turn just refolds")
+        self.assertEqual(turned["lifted"], "0px", "a side column takes nothing from the bottom")
+
+    def test_the_card_is_solid_and_the_caption_stands_above_it_whatever_placed_it(self):
+        source = (Path(__file__).resolve().parents[1] / "stage" / "web" / "index.html").read_text()
+        card = source[source.index("#question {"):]
+        card = card[:card.index("}")]
+        self.assertIn("pointer-events: auto", card, "a touch on the card's empty part cannot reach a follow-up hidden under it")
+        self.assertIn("body.asked #heard.alone p { top: auto; }", source, "a caption placed at 63 % stands above the card too")
 
     def test_the_same_question_told_twice_keeps_his_touch_and_sends_one_answer(self):
         told = self.page("ask({ id: 'b', text: 'q2', buttons: [{ label: 'Yes', answer: 'yes' }] }); press('Yes');"
@@ -547,8 +572,8 @@ const press = (label) => { const b = box.buttons.find((x) => x.textContent === l
         orb_bottom = 960 * 0.46 + 411 * 0.13  # where the page's own Velody ends in portrait
         self.assertGreater(float(p["box"]["top"].removesuffix("px")), orb_bottom, "the card does not cover Velody")
         self.assertAlmostEqual(float(p["box"]["top"].removesuffix("px")) + 100, 960 - 120, delta=1, msg="above the app's mode switch")
-        self.assertEqual(float(p["ask"].removesuffix("px")), 120)
-        self.assertEqual(p["safe"]["h"], 960 - 44 - 4 - 78 - 120, "the screen keeps clear of the card")
+        self.assertEqual(float(p["ask"].removesuffix("px")), 100 + 120, "the caption and follow-ups stand above the card itself")
+        self.assertEqual(p["safe"]["h"], 960 - 44 - 4 - 78 - (100 + 120), "the screen keeps clear of the card")
         # landscape: a column at the right; Velody (centre x 480, radius 53) is not under it
         self.assertEqual(l["side"], ["asked", "asked-side"])
         self.assertGreaterEqual(float(l["box"]["left"].removesuffix("px")), 960 - 300 - 12)
