@@ -294,7 +294,7 @@ class LlmStageTest(unittest.TestCase):
         url, payload, headers, timeout = calls[0]
         self.assertEqual(url, "http://127.0.0.1:10100/v1/chat/completions")
         self.assertEqual(headers["Authorization"], "Bearer opencodex-loopback")
-        self.assertEqual(payload["model"], "local/dmvm-flash")
+        self.assertEqual(payload["model"], "anthropic/claude-opus-5-6")
         self.assertEqual(payload["reasoning_effort"], "low")
         self.assertEqual(timeout, 8)
         messages = payload["messages"]
@@ -311,7 +311,7 @@ class LlmStageTest(unittest.TestCase):
         self.patch_roles(
             {
                 "classify": [
-                    {"model": "local/dmvm-flash", "reasoning_effort": "low", "timeout": 8},
+                    {"model": "anthropic/claude-opus-5-6", "reasoning_effort": "low", "timeout": 8},
                     {"model": "datamaker/bunker-flash", "reasoning_effort": "low", "timeout": 10},
                 ]
             }
@@ -320,7 +320,7 @@ class LlmStageTest(unittest.TestCase):
 
         def transport(url, payload, headers, timeout):
             models.append(payload["model"])
-            if payload["model"] == "local/dmvm-flash":
+            if payload["model"] == "anthropic/claude-opus-5-6":
                 return ok("JSON이 아닙니다")
             return ok(
                 '{"kind": "weather", "query": "서울 날씨", '
@@ -328,7 +328,7 @@ class LlmStageTest(unittest.TestCase):
             )
 
         intent = router.classify("그거 좀 봐줘", transport=transport)
-        self.assertEqual(models, ["local/dmvm-flash", "datamaker/bunker-flash"])
+        self.assertEqual(models, ["anthropic/claude-opus-5-6", "datamaker/bunker-flash"])
         self.assertEqual(intent.kind, "weather")
         self.assertEqual(intent.query, "서울 날씨")
         self.assertEqual(intent.args, {"when": "내일"})
@@ -339,14 +339,14 @@ class LlmStageTest(unittest.TestCase):
         self.patch_roles(
             {
                 "classify": [
-                    {"model": "local/dmvm-flash", "reasoning_effort": "low", "timeout": 8},
+                    {"model": "anthropic/claude-opus-5-6", "reasoning_effort": "low", "timeout": 8},
                     {"model": "datamaker/bunker-flash", "reasoning_effort": "low", "timeout": 10},
                 ]
             }
         )
 
         def transport(url, payload, headers, timeout):
-            if payload["model"] == "local/dmvm-flash":
+            if payload["model"] == "anthropic/claude-opus-5-6":
                 raise TimeoutError("timed out")
             raise RuntimeError("HTTP 502")
 

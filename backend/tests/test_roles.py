@@ -29,18 +29,18 @@ class ModelRolesFileTest(unittest.TestCase):
             set(data),
             {"classify", "quick", "deep", "hard", "creative"},
         )
-        self.assertEqual(data["classify"][0]["model"], "local/dmvm-flash")
+        self.assertEqual(data["classify"][0]["model"], "anthropic/claude-opus-5-6")
         self.assertEqual(
             [e["model"] for e in data["quick"]],
-            ["local/dmvm-flash", "datamaker/bunker-flash"],
+            ["anthropic/claude-opus-5-6", "datamaker/bunker-flash"],
         )
         self.assertEqual(
             [e["model"] for e in data["deep"]],
-            ["datamaker/bunker-flash", "coralbricks/deepseek-v4.1-flash-value"],
+            ["anthropic/claude-opus-5-6", "datamaker/bunker-flash"],
         )
         self.assertEqual(
             [e["model"] for e in data["hard"]],
-            ["anthropic/claude-sonnet-5-5", "datamaker/bunker-flash"],
+            ["anthropic/claude-opus-5-6", "datamaker/bunker-flash"],
         )
         self.assertEqual(data["quick"][1]["reasoning_effort"], "low")
         self.assertEqual(data["hard"][1]["reasoning_effort"], "max")
@@ -53,7 +53,7 @@ class CallRoleTest(unittest.TestCase):
 
         def transport(url, payload, headers, timeout):
             calls.append((url, payload, headers, timeout))
-            if payload["model"] == "local/dmvm-flash":
+            if payload["model"] == "anthropic/claude-opus-5-6":
                 raise TimeoutError("timed out")
             return ok("  안녕하세요 보스  ")
 
@@ -65,7 +65,7 @@ class CallRoleTest(unittest.TestCase):
         self.assertGreaterEqual(result.elapsed_ms, 0)
         self.assertEqual(
             [c[1]["model"] for c in calls],
-            ["local/dmvm-flash", "datamaker/bunker-flash"],
+            ["anthropic/claude-opus-5-6", "datamaker/bunker-flash"],
         )
         url, payload, headers, timeout = calls[0]
         self.assertEqual(url, "http://127.0.0.1:10100/v1/chat/completions")
@@ -90,25 +90,25 @@ class CallRoleTest(unittest.TestCase):
             roles.call_role("deep", [{"role": "user", "content": "x"}], transport=transport)
         self.assertEqual(
             calls,
-            ["datamaker/bunker-flash", "coralbricks/deepseek-v4.1-flash-value"],
+            ["anthropic/claude-opus-5-6", "datamaker/bunker-flash"],
         )
         message = str(cm.exception)
         self.assertIn("datamaker/bunker-flash", message)
         self.assertIn("503", message)
-        self.assertIn("coralbricks/deepseek-v4.1-flash-value", message)
+        self.assertIn("anthropic/claude-opus-5-6", message)
         self.assertIn("empty", message)
         self.assertEqual(len(cm.exception.attempts), 2)
 
     def test_all_fail_error_aggregates_every_reason(self):
         def transport(url, payload, headers, timeout):
-            if payload["model"] == "anthropic/claude-sonnet-5-5":
+            if payload["model"] == "anthropic/claude-opus-5-6":
                 raise http_error(url, 429, "rate limited")
             raise TimeoutError("timed out")
 
         with self.assertRaises(roles.RoleError) as cm:
             roles.call_role("hard", [{"role": "user", "content": "x"}], transport=transport)
         message = str(cm.exception)
-        self.assertIn("anthropic/claude-sonnet-5-5", message)
+        self.assertIn("anthropic/claude-opus-5-6", message)
         self.assertIn("429", message)
         self.assertIn("datamaker/bunker-flash", message)
         self.assertIn("timeout", message)
@@ -161,7 +161,7 @@ class CallRoleTest(unittest.TestCase):
         self.assertEqual(parsed["kind"], "weather")
         self.assertEqual(parsed["nested"], {"x": 1})
         self.assertNotIn("ignored", parsed)
-        self.assertEqual(result.model, "local/dmvm-flash")
+        self.assertEqual(result.model, "anthropic/claude-opus-5-6")
 
         sent = calls[0]["messages"]
         self.assertEqual(sent[0]["role"], "system")
@@ -174,14 +174,14 @@ class CallRoleTest(unittest.TestCase):
 
         def transport(url, payload, headers, timeout):
             calls.append(payload["model"])
-            if payload["model"] == "anthropic/claude-sonnet-5-5":
+            if payload["model"] == "anthropic/claude-opus-5-6":
                 return ok("죄송합니다. JSON으로 답할 수 없습니다.")
             return ok('앞말 {"ok": true} 뒤말')
 
         result = roles.call_role("hard", [{"role": "user", "content": "x"}], json_mode=True, transport=transport)
         self.assertEqual(result.model, "datamaker/bunker-flash")
         self.assertEqual(json.loads(result.text), {"ok": True})
-        self.assertEqual(calls, ["anthropic/claude-sonnet-5-5", "datamaker/bunker-flash"])
+        self.assertEqual(calls, ["anthropic/claude-opus-5-6", "datamaker/bunker-flash"])
 
     def test_json_mode_all_invalid_raises_with_invalid_json_reasons(self):
         def transport(url, payload, headers, timeout):
@@ -190,7 +190,7 @@ class CallRoleTest(unittest.TestCase):
         with self.assertRaises(roles.RoleError) as cm:
             roles.call_role("hard", [{"role": "user", "content": "x"}], json_mode=True, transport=transport)
         message = str(cm.exception)
-        self.assertIn("anthropic/claude-sonnet-5-5", message)
+        self.assertIn("anthropic/claude-opus-5-6", message)
         self.assertIn("datamaker/bunker-flash", message)
         self.assertIn("invalid json", message)
         self.assertEqual(len(cm.exception.attempts), 2)
@@ -226,11 +226,11 @@ class CallRoleTest(unittest.TestCase):
         with mock.patch.object(roles.urllib.request, "urlopen", side_effect=fake_urlopen):
             result = roles.call_role("classify", [{"role": "user", "content": "hi"}])
         self.assertEqual(result.text, "hello")
-        self.assertEqual(result.model, "local/dmvm-flash")
+        self.assertEqual(result.model, "anthropic/claude-opus-5-6")
         self.assertEqual(captured["url"], "http://127.0.0.1:10100/v1/chat/completions")
         self.assertEqual(captured["headers"]["authorization"], "Bearer opencodex-loopback")
         self.assertEqual(captured["headers"]["content-type"], "application/json")
-        self.assertEqual(captured["payload"]["model"], "local/dmvm-flash")
+        self.assertEqual(captured["payload"]["model"], "anthropic/claude-opus-5-6")
         self.assertEqual(captured["payload"]["reasoning_effort"], "low")
         self.assertEqual(captured["payload"]["messages"], [{"role": "user", "content": "hi"}])
         self.assertEqual(captured["timeout"], 8)
