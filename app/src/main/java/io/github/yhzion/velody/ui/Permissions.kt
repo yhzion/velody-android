@@ -51,7 +51,7 @@ fun PermissionIntroScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(
-                text = "벨로디를 시작해 볼까요?",
+                text = "슬라임를 시작해 볼까요?",
                 fontSize = 30.sp,
                 lineHeight = 38.sp,
                 fontWeight = FontWeight.Bold,

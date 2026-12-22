@@ -54,7 +54,7 @@ class FramingTest(unittest.TestCase):
         self.assertLess(float(f[2]), 1.0)
 
     def test_render_card_matches_haru_template(self) -> None:
-        text = render_card({"name": "벨로디", "backchannel": "mid", "relationship": "보스", "persona": "관리자"})
+        text = render_card({"name": "슬라임", "backchannel": "mid", "relationship": "보스", "persona": "관리자"})
         lines = text.splitlines()
         self.assertEqual(lines[0], "당신은 아래에 설명된 인물이며, 상대방과 음성으로 대화합니다.")
         self.assertEqual(lines[1:3], ["[당신의 인물 설정]", "관리자"])
@@ -87,7 +87,7 @@ class HandshakeFailureTest(unittest.TestCase):
             saved = haru_realtime.HARU_OPEN_TIMEOUT_S
             haru_realtime.HARU_OPEN_TIMEOUT_S = 0.5  # the product waits two minutes
             try:
-                await session.open("[당신의 이름]\n벨로디", reference_wav())
+                await session.open("[당신의 이름]\n슬라임", reference_wav())
             finally:
                 haru_realtime.HARU_OPEN_TIMEOUT_S = saved
                 server.close()
@@ -117,7 +117,7 @@ class LiveHaruTest(unittest.TestCase):
     def test_silent_frame_returns_frame_zero_and_audio_frames(self) -> None:
         async def run() -> tuple[int, int]:
             session = HaruSession(HARU_URL)
-            first = await session.open(render_card({"name": "벨로디", "persona": "짧게 답한다."}), REF.read_bytes())
+            first = await session.open(render_card({"name": "슬라임", "persona": "짧게 답한다."}), REF.read_bytes())
             out = await session.step(np.zeros(FRAME_SAMPLES, dtype=np.float32))
             await session.close()
             return len(first.audio), len(out.audio)
@@ -135,7 +135,7 @@ class LiveHaruTest(unittest.TestCase):
 
         async def run() -> str:
             session = HaruSession(HARU_URL)
-            await session.open(render_card({"name": "벨로디", "persona": "한국어로 짧게 답한다."}), REF.read_bytes())
+            await session.open(render_card({"name": "슬라임", "persona": "한국어로 짧게 답한다."}), REF.read_bytes())
             asm = FrameAssembler()
             text = ""
             for frame in asm.push(np.concatenate([pcm, np.zeros(24000 * 5, dtype=np.float32)])):

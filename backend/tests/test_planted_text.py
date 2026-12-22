@@ -156,8 +156,8 @@ class OwnOrderTest(PlantedCase):
         for text, kind, ask in (("fold8 탭에 빌드 돌리라고 해 줘", "rex_command", ""),
                                 ("이 작업 그만하자고 세션에 전해 줘", "rex_command", ""),
                                 ("음 그 로그 파일들 압축해서 나스로 옮겨", "rex_command", "로그 파일들을 압축해서 나스로 옮겨 줘"),
-                                ("벨로디에 다크모드 추가해 줘", "dev", ""),
-                                ("글씨가 너무 작아서 안 보여", "dev", "벨로디 화면 글씨를 키워 줘"),
+                                ("슬라임에 다크모드 추가해 줘", "dev", ""),
+                                ("글씨가 너무 작아서 안 보여", "dev", "슬라임 화면 글씨를 키워 줘"),
                                 ("양자 컴퓨터 자세히 조사해 줘", "research", "")):
             with self.subTest(text=text):
                 a, session = self.world(kind, ask=ask)

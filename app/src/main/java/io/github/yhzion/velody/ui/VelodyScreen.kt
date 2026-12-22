@@ -17,6 +17,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,6 +35,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -71,6 +73,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.yhzion.velody.ui.orb.Orb
 import io.github.yhzion.velody.voice.Connection
+import io.github.yhzion.velody.voice.Mode
 import io.github.yhzion.velody.voice.MusicState
 import io.github.yhzion.velody.voice.UiState
 import io.github.yhzion.velody.voice.UpdateNotice
@@ -96,6 +99,7 @@ fun VelodyRoot(
     val needsPermission by controller.part { it.needsPermission }
     val update by controller.part { it.update }
     val online by controller.part { it.connection == Connection.ONLINE }
+    val mode by controller.part { it.mode }
     var showPermissionIntro by rememberSaveable { mutableStateOf(startWithPermissionIntro) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     val stage = remember { StageState() }
@@ -130,6 +134,13 @@ fun VelodyRoot(
             unreachable = !online && !stage.ready, // the page has its own way to show it
             onRequestPermissions = onRequestPermissions,
             onSettings = { showSettings = true },
+        )
+
+        // Explicit switch between always-listening conversation and push-to-talk.
+        ModeSwitch(
+            continuous = mode == Mode.CONTINUOUS,
+            onClick = { if (mode == Mode.CONTINUOUS) controller.onOrbTap() else controller.onOrbLongPress() },
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp),
         )
 
         if (showPermissionIntro) {
@@ -265,6 +276,61 @@ private fun Hud(
                 update?.progress?.let { ProgressRing(it, color) }
             }
         }
+    }
+}
+
+@Composable
+private fun ModeSwitch(continuous: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val label = if (continuous) "상시 대화" else "푸시 투 톡"
+    val accent = if (continuous) Color(0xFF9CC2FF) else Color.White.copy(alpha = 0.86f)
+    val description = if (continuous) "상시 대화 모드, 누르면 푸시 투 톡으로 전환" else "푸시 투 톡 모드, 누르면 상시 대화로 전환"
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description }
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(46.dp)
+                .clip(CircleShape)
+                .background(Color(0xFF11131A).copy(alpha = 0.66f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(Modifier.size(24.dp)) {
+                val stroke = 2.2.dp.toPx()
+                if (continuous) {
+                    // Sound waves: always listening.
+                    drawCircle(accent, radius = 2.4.dp.toPx(), center = center)
+                    for (r in listOf(6f, 10f)) {
+                        val radius = r.dp.toPx()
+                        drawArc(accent, -52f, 104f, false,
+                            Offset(center.x - radius, center.y - radius), Size(radius * 2, radius * 2),
+                            style = Stroke(stroke, cap = StrokeCap.Round))
+                        drawArc(accent, 128f, 104f, false,
+                            Offset(center.x - radius, center.y - radius), Size(radius * 2, radius * 2),
+                            style = Stroke(stroke, cap = StrokeCap.Round))
+                    }
+                } else {
+                    // Microphone: push to talk.
+                    val top = center.y - 9.dp.toPx()
+                    drawRoundRect(accent, Offset(center.x - 3.4.dp.toPx(), top),
+                        Size(6.8.dp.toPx(), 11.5.dp.toPx()), CornerRadius(3.4.dp.toPx()),
+                        style = Stroke(stroke))
+                    drawArc(accent, 0f, 180f, false,
+                        Offset(center.x - 6.4.dp.toPx(), center.y - 3.5.dp.toPx()),
+                        Size(12.8.dp.toPx(), 12.dp.toPx()), style = Stroke(stroke, cap = StrokeCap.Round))
+                    drawLine(accent, Offset(center.x, center.y + 8.5.dp.toPx()),
+                        Offset(center.x, center.y + 11.dp.toPx()), stroke, StrokeCap.Round)
+                    drawLine(accent, Offset(center.x - 4.dp.toPx(), center.y + 11.dp.toPx()),
+                        Offset(center.x + 4.dp.toPx(), center.y + 11.dp.toPx()), stroke, StrokeCap.Round)
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(label, color = Color.White.copy(alpha = 0.82f), fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 

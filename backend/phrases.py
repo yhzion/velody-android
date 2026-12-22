@@ -8,26 +8,22 @@ import unicodedata
 # Applied in order after punctuation/whitespace removal. Multi-character entries
 # are replaced before their canonical forms so each variant lands on one shape.
 _CONFUSIONS = (
-    ("vellody", "velody"),
-    ("vellodi", "velody"),
-    ("melody", "velody"),
-    ("belody", "velody"),
-    ("velodi", "velody"),
-    ("velody", "벨로디"),
-    ("멜로디", "벨로디"),
-    ("밸로디", "벨로디"),
-    ("베로디", "벨로디"),
-    ("빌로디", "벨로디"),
-    ("벨로지", "벨로디"),
-    ("벨로리", "벨로디"),
+    ("seullaim", "슬라임"),
+    ("slime", "슬라임"),
+    ("스라임", "슬라임"),
+    ("스라인", "슬라임"),
+    ("슬라인", "슬라임"),
+    ("슬라잉", "슬라임"),
+    ("슬라이임", "슬라임"),
+    ("슬라임", "슬라임"),
     ("해이", "헤이"),
     ("헤에", "헤이"),
     ("hey", "헤이"),
 )
 
 _NON_TEXT_RE = re.compile(r"[^0-9a-z가-힣]")
-_ADDRESS_LEAD_RE = re.compile(r"^(?:헤이|에이)벨로디(?:야)?|^벨로디(?:야)?")
-_ADDRESS_TAIL_RE = re.compile(r"(?:벨로디|야)$")
+_ADDRESS_LEAD_RE = re.compile(r"^(?:(?:헤이|에이)슬라임(?:야)?|슬라임(?:야)?)")
+_ADDRESS_TAIL_RE = re.compile(r"(?:슬라임|야)$")
 _QUESTION_WORD_RE = re.compile(r"뭐|무엇|무슨|누가|누구|언제|어디|몇|왜|어떻게|어땠|어때")
 
 _SESSION_INSTRUCTION_MARKERS = ("세션에", "탭에", "세션에게", "탭에게")
@@ -47,17 +43,9 @@ def normalize(text: str) -> str:
 
 
 def match_wake(text: str) -> bool:
-    """True when the utterance calls Velody by a wake phrase."""
+    """True when the utterance calls the assistant by its name, 슬라임."""
     n = normalize(text)
-    if not n:
-        return False
-    if "헤이벨로디" in n or "에이벨로디" in n:
-        return True
-    if n.startswith("벨로디야"):
-        return True
-    if "벨로디안녕" in n:
-        return True
-    return False
+    return bool(n) and "슬라임" in n
 
 
 def asks(text: str) -> bool:
@@ -131,19 +119,19 @@ def _stop_core(core: str) -> bool:
         return True
     if core == "잘자" or core.endswith("잘자"):
         return True
-    if "수고했어벨로디" in core or re.search(r"수고했어(?:요)?벨로디", core):
+    if "수고했어슬라임" in core or re.search(r"수고했어(?:요)?슬라임", core):
         return True
     return False
 
 
 _WAKE_LEAD_RE = re.compile(
-    r"^\s*(?:(?:헤이|에이|hey|해이|헤에)\s*)?(?:벨로디|멜로디|밸로디|베로디|velody|melody)(?:야|아)?(?=\s|[,!.?]|$)[\s,!.?]*",
+    r"^\s*(?:(?:야|헤이|에이|hey|해이|헤에)\s*)?(?:슬라임|스라임|스라인|슬라인|슬라잉|slime)(?:야|아)?(?=\s|[,!.?]|$)[\s,!.?]*",
     re.IGNORECASE,
 )
 
 
 def strip_wake(text: str) -> str | None:
-    """The request spoken together with the wake call ("헤이 벨로디, 날씨 알려줘" -> "날씨 알려줘").
+    """The request spoken together with the wake call ("헤이 슬라임, 날씨 알려줘" -> "날씨 알려줘").
 
     Returns "" when the wake call was the whole utterance and None when there was no wake call."""
     rest = _WAKE_LEAD_RE.sub("", text, count=1).lstrip(" ,!.?").rstrip()
@@ -161,7 +149,7 @@ def match_stop(text: str) -> bool:
         return False  # "중지하지 마": the boss wants the conversation to continue
     if _is_session_instruction(n):
         return False
-    if re.search(r"수고했어(?:요)?벨로디", n):
+    if re.search(r"수고했어(?:요)?슬라임", n):
         return True
     if _stop_core(n):
         return True

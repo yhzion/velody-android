@@ -44,21 +44,26 @@ CSS belongs to its cue: select by class (.a .u, .is-out .a), never by the name o
         It runs on a phone at 120 Hz: move transform, opacity, clip-path and colour, about twenty things at most; blurs stand still.
 
 # Depth and generated media
-Design every world at a refined, medium-or-higher level, never sparse flat motion graphics or a default-looking layout. Build
-multi-plane 3D depth first: CSS perspective, transform-style: preserve-3d, far/mid/near translateZ layers and foreground
-silhouettes/particles, with layered lighting, glow, gradients, atmospheric texture and a moving camera's rotateX/rotateY
-parallax. Primitive flat SVG shapes and clipart are never the main world; a flat 2D vector or SVG composition is only an accent.
-Keep every word clearly legible against the world. Match the world to the lyrics: take palette, pattern, matter, motion and
-abstraction level from the lyric's mood and genre — abstract light fields, particles and morphing forms for abstract, electronic or
-ambient songs; corresponding imagery for narrative lyrics; never reuse a generic preset background.
-Every background, camera, texture and film motion is driven by the live melody signals below, not only fixed-length loops:
-camera, scale, glow and particles answer beats, downbeats and sections.
+Velody's 3D character detail is the most important thing; the song is her stage. Plan a few luxurious 3D point assets — 1-3
+Velody props (crown, halo, glowing headphones, crystal wings, ribbon, jewel, tiny instrument, glass flower) worn or floating with
+her, changing across sections/lines, plus 1-2 hero 3D solids — and several SMALL transparent-background square assets (petals,
+dust, glass shards, smoke, feathers, jewels, glow blobs), each wittily matched to the lyrics, rather than one high-res large
+picture. Generated photos/pictures need not be high-resolution; spend detail on those 3D point assets and clean abstract gradient
+backgrounds.
+Default background is ABSTRACT: rich gradient color points and palette accents matched to the lyric's mood and genre (abstract,
+electronic, ambient -> pure abstract light fields, gradients, particles, morphing forms); use concrete imagery sparingly, only
+when the lyrics demand it; never a generic preset. Keep multi-plane 3D depth and light: CSS perspective, transform-style:
+preserve-3d, far/mid/near translateZ layers, foreground silhouettes/particles, layered lighting, glow, atmospheric texture and a
+moving camera's rotateX/rotateY parallax. Primitive flat SVG shapes and clipart are only accents, never the main world. Keep
+every word clearly legible against the world. Every background, camera, texture and film motion is driven by the live melody
+signals below, not only fixed-length loops: camera, scale, glow and particles answer beats, downbeats and sections.
 Inside any cue you may use the stage's generated, lyric-matched media:
 <figure data-picture="English prompt" data-shape="tall|wide|square" data-motion="English motion" data-cut></figure> (a picture,
 a film with data-motion, or a transparent cut-out with data-cut, made while the song plays; generated cut-outs may be animated in
 3D perspective layers and converted to solids by the stage) and <figure data-material="key"></figure> for a collected photo, meme,
-cut-out or 3D solid (GLB). Actively generate a few small transparent-background texture cut-outs with the image generation tool —
-petals, dust, glass shards, smoke, feathers, symbols, glow blobs:
+cut-out or 3D solid (GLB), including a planned on="velody" prop worn or floating with you. Actively generate only a few SMALL
+square transparent-background cut-outs with the image generation tool — petals, dust, glass shards, smoke, feathers, jewels, glow
+blobs:
 <figure data-picture="English prompt: small texture/subject, no lettering" data-cut data-shape="square" data-motion="..."></figure>
 — and animate or repeat them with CSS 3D transforms and beat signals as layered texture instead of flat SVG particles. Keep layers
 few and rich, within performance limits.
@@ -104,39 +109,42 @@ def screen(hello: dict) -> str:
     return f"The screen is {w}x{h} px, {'wider than tall' if w > h else 'taller than wide'}."
 
 
-CURTAIN = """Raise the curtain. Find the one idea that only this song could have, a world with its own matter, light and laws matched to
-the lyrics' mood and genre (abstract light fields, particles and morphing forms for abstract/electronic/ambient songs; narrative
-imagery for stories; never a generic preset), then send exactly two cues:
+CURTAIN = """Raise the curtain. Velody's 3D character detail is the most important thing; the song is her stage. Find the one idea that only this song could have, a default abstract world with its own matter, light and laws matched to the lyrics' mood and genre: rich gradient color points and palette accents, abstract light fields, gradients, particles and morphing forms for abstract/electronic/ambient songs; use concrete imagery sparingly, only when the lyrics demand it; never a generic preset. Then send exactly two cues:
 <cue id="scene" op="scene" idea="..." palette="#hex #hex #hex #hex #hex" ink="#hex" bg="<css background>" camera="0..1"><style>...</style></cue>
   The idea in under 25 English words: what this world is made of and what it turns into. The light of its beginning. camera says how
   strongly the frame is thrown by the beat. Design the world at a refined, medium-or-higher level, never sparse flat motion graphics:
   multi-plane 3D depth (far/mid/near layers, foreground silhouettes/particles), layered lighting, glow, gradients, atmospheric texture
-  and camera parallax; no primitive flat SVG/clipart as the main world; always legible behind words. Every background, camera, texture
-  and film motion is driven by live signals (--beat --pulse --down --bar --phase --t --bass --mid --high --onset --energy --hit), not
-  only fixed loops: camera, scale, glow and particles answer beats, downbeats and sections. The style holds the four voices of this
-  song, the classes .v1 .v2 .v3 .v4: typographic characters as different from each other as its moods (family, weight, spacing,
-  letter colour), and for each how its units wait and strike: ".v1 .u { ... } .v1 .u.on { ... }". Under 1000 characters. Never
-  800/900/black weights on Korean or negative tracking; prefer weights 300-600 or lighter display/serif voices, letter-spacing 0 to
-  +0.02em, line-height >= 1.05, separate legible strokes, no thick outlines covering counters, no overlapping glyphs; create impact
-  with scale, colour and depth.
-  Build the world in three dimensions with a moving camera and generated media: actively generate small transparent-background
-  texture cut-outs with the image generation tool — petals, dust, glass shards, smoke, feathers, symbols, glow blobs:
+  and camera parallax; default to a clean abstract, gradient-rich background; no primitive flat SVG/clipart as the main world; always
+  legible behind words. Every background, camera, texture and film motion is driven by live signals (--beat --pulse --down --bar
+  --phase --t --bass --mid --high --onset --energy --hit), not only fixed loops: camera, scale, glow and particles answer beats,
+  downbeats and sections. The style holds the four voices of this song, the classes .v1 .v2 .v3 .v4: typographic characters as
+  different from each other as its moods (family, weight, spacing, letter colour), and for each how its units wait and strike:
+  ".v1 .u { ... } .v1 .u.on { ... }". Under 1000 characters. Never 800/900/black weights on Korean or negative tracking; prefer
+  weights 300-600 or lighter display/serif voices, letter-spacing 0 to +0.02em, line-height >= 1.05, separate legible strokes, no
+  thick outlines covering counters, no overlapping glyphs; create impact with scale, colour and depth.
+  Build her stage in three dimensions with a moving camera. 1-3 luxurious planned props with on="velody" (crown, halo, glowing
+  headphones, crystal wings, ribbon, jewel, tiny instrument, glass flower) wear or float with Velody and change across
+  sections/lines; a few standout pieces, not clutter. Actively generate only a few SMALL transparent-background square cut-outs
+  with the image generation tool — petals, dust, glass shards, smoke, feathers, jewels, glow blobs:
   <figure data-picture="English prompt: small texture/subject, no lettering" data-cut data-shape="square" data-motion="..."></figure>
   — and animate/repeat them with CSS 3D transforms and beat signals as texture layers instead of flat SVG particles; the stage's 3D
-  conversion tool can convert them to solids for three-dimensional use; a few rich layers, within performance limits. Add generated
-  films or 3D solids where they suit the idea; never settle for a flat 2D vector world or primitive clipart.
+  conversion tool can convert small prop/cut-out images to solids for three-dimensional use, alongside 1-2 hero 3D solids. Generated
+  photos/pictures need not be high-resolution; a few rich layers, within performance limits; never settle for a flat 2D vector world
+  or primitive clipart.
 <cue id="lead" layer="text" place="x y w h"><style>...</style>...</cue>
   The title as the opening shot, moving with the music, under 500 characters. It may sit in depth or over a lyric-matched generated
   <figure data-picture="..." data-shape="tall|wide|square" data-motion="..."></figure> or transparent cut-out (data-cut). {ARTIST}"""
 
 STORYBOARD = """You direct this song. The curtain is up; your hands draw at the same time as each other and see only what you write here. Send first:
 <cue op="world" id="world">...</cue> in under 80 English words: the idea carried through, how its refined multi-plane 3D world
-  (far/mid/near depth, foreground silhouettes/particles, layered light, glow, gradients, atmosphere, parallax) develops from verse to
-  chorus to the end matching the lyrics' mood/genre and abstraction level, and what the camera does with the live signals. Every
-  chorus is a release, larger than what came before; the end goes further than the beginning.
+  (far/mid/near depth, foreground silhouettes/particles, layered light, glow, gradients, atmosphere, parallax), abstract and
+  gradient-rich by default with concrete imagery only when the lyrics demand it, develops from verse to chorus to the end matching
+  the lyrics' mood/genre, and what the camera does with the live signals. Velody's 3D character detail is the most important thing;
+  the song is her stage. Every chorus is a release, larger than what came before; the end goes further than the beginning.
 Then the storyboard, in the order of the song, one short cue for every section and every line{FROM}:
 <cue op="shot" id="s0" place="x y w h">...</cue> for section 0, before its lines: in under 25 English words what the world becomes now, and
-  what you do in it. The place is where your body floats; it is somewhere else, and of another size, in every section.
+  what you do in it. The place is where your body floats; it is somewhere else, and of another size, in every section. A few
+  luxurious planned props (on="velody") may change here or at key lines; standout pieces, never clutter.
 <cue op="shot" id="l0" place="x y w h" voice="1" from="">...</cue> for line 0: in under 16 English words the one gesture that makes these
   words felt. Think in physics and staging, and let every shot live by another principle: mass, depth, scale, gravity, path,
   mask, echo, swarm, tension, silence, a word that becomes the thing it names. The place is where the line stands: never the
@@ -145,20 +153,26 @@ Then the storyboard, in the order of the song, one short cue for every section a
   words, a thought that goes on, a build-up; about every third line. Otherwise it enters in its own way.
 Verses, choruses and the end do not look the same. Neighbours differ in size, place, voice, direction and rhythm; the loudest
 lines are the largest. When a line returns, it returns transformed.
-Worlds are refined, medium-or-higher level design, never sparse flat motion graphics or default layouts: multi-plane 3D depth
-(perspective, preserve-3d, far/mid/near translateZ layers, foreground silhouettes/particles), layered lighting, glow, gradients,
-atmospheric texture and camera-like rotateX/rotateY parallax; flat 2D SVG and primitive clipart are only accents, never the main
-world; always legible behind the words. Match palette, pattern, matter and abstraction to each lyric's mood and genre: abstract
-light fields, particles and morphing forms for abstract/electronic/ambient lines; corresponding imagery for narrative lyrics; never
-generic preset backgrounds. Every background, camera, texture and film motion is driven by live signals (--beat --pulse --down
---bar --phase --t --bass --mid --high --onset --energy --hit), not only fixed loops: camera, scale, glow and particles respond on
-beats, downbeats and sections. Actively call for lyric-matched generated pictures or films
-(<figure data-picture="..." data-shape="tall|wide|square" data-motion="...">), small transparent texture cut-outs with the image
-generation tool — petals, dust, glass shards, smoke, feathers, symbols, glow blobs:
+Worlds are refined, medium-or-higher level design, never sparse flat motion graphics or default layouts. Default to ABSTRACT
+gradient-rich backgrounds: rich gradient color points and palette accents matched to each lyric's mood and genre (abstract light
+fields, gradients, particles and morphing forms for abstract/electronic/ambient lines); use concrete imagery sparingly, only when
+the lyrics demand it; never generic preset backgrounds. Keep multi-plane 3D depth and light (perspective, preserve-3d, far/mid/near
+translateZ layers, foreground silhouettes/particles, layered lighting, glow, atmospheric texture, camera-like rotateX/rotateY
+parallax); flat 2D SVG and primitive clipart are only accents, never the main world; always legible behind the words. Velody's 3D
+character detail is the most important thing; design 1-3 luxurious, diverse 3D props for her (crown, halo, glowing headphones,
+crystal wings, ribbon, jewel, tiny instrument, glass flower) via media beats with on="velody" (small transparent prop image -> 3D
+conversion, worn/floating with her, changing across sections/lines), plus 1-2 hero 3D solids. Spend detail on these few 3D point
+assets and clean abstract gradient backgrounds; generated photos/pictures need not be high-resolution. Actively call for witty,
+lyric-synced point assets: several SMALL transparent-background square cut-outs with the image generation tool — petals, dust,
+glass shards, smoke, feathers, jewels, glow blobs:
 <figure data-picture="English prompt: small texture/subject, no lettering" data-cut data-shape="square" data-motion="..."></figure>
 — animated/repeated in 3D perspective layers with CSS 3D transforms and beat signals instead of flat SVG particles (the stage's 3D
-conversion tool can convert them to solids), and collected photos/memes/3D solids (<figure data-material="...">) where a line names
-a real person, place, character or thing or begs for a living image. Keep layers few and rich, within performance limits.
+conversion tool can convert them to solids), generated pictures/films only where the lyrics demand concrete imagery, and collected
+photos/memes/3D solids (<figure data-material="...">) where a line names a real person, place, character or thing or begs for a
+living image. Every asset must be justified by its line's words or mood; exclude generic pretty assets. Every background, camera,
+texture and film motion is driven by live signals (--beat --pulse --down --bar --phase --t --bass --mid --high --onset --energy
+--hit), not only fixed loops: camera, scale, glow and particles respond on beats, downbeats and sections. Keep layers few and rich,
+within performance limits.
 Typography for every shot: never 800/900/black weights on Korean or negative tracking; prefer weights 300-600 or lighter display/serif
 voices, letter-spacing 0 to +0.02em, line-height >= 1.05, separate legible strokes, no thick outlines covering counters, no overlapping
 glyphs; create impact with scale, colour and depth."""
@@ -227,21 +241,26 @@ def line_prompt(song: dict, hello: dict, scene: str, world: str, line: dict, sho
         "times larger than the rest, and it fills its place to the edges. Let it hit with the voice through .u.on, and let what is held be held. "
         "Build the line itself in depth: perspective, preserve-3d and translateZ layers, camera-like rotations following the music, never a flat "
         f'card. Beside the words send <cue id="{name}-x" layer="art" place="..."> carrying a refined, medium-or-higher level background and '
-        "texture, never sparse flat motion graphics or default layouts: multi-plane 3D depth (far/mid/near plus foreground silhouettes/particles), layered lighting, glow, gradients, atmospheric "
-        "texture and camera parallax, always legible behind the words; match palette, pattern, matter and abstraction to this lyric's mood and "
-        "genre (abstract light fields, particles, morphing forms for abstract/electronic/ambient lines; corresponding imagery for narrative "
-        "lyrics; never a generic preset). Actively generate lyric-matched pictures or films "
-        '<figure data-picture="English prompt: subject, mood, light; no lettering" data-shape="tall|wide|square" data-motion="English motion"></figure> '
-        "and small transparent texture cut-outs — petals, dust, glass shards, smoke, feathers, symbols, glow blobs — with the image generation tool: "
+        "texture, never sparse flat motion graphics or default layouts: default to a clean ABSTRACT, gradient-rich background with rich "
+        "gradient color points and palette accents matched to this lyric's mood and genre (abstract light fields, gradients, particles, "
+        "morphing forms for abstract/electronic/ambient lines); use concrete imagery sparingly, only when the lyrics demand it; never a "
+        "generic preset. Keep multi-plane 3D depth and light (far/mid/near plus foreground silhouettes/particles, layered lighting, glow, "
+        "atmospheric texture, camera parallax), always legible behind the words. Velody's 3D character detail is the most important thing; "
+        "the song is her stage: planned props with on=\"velody\" wear or float with her and change across sections/lines — a few standout "
+        "pieces, never clutter — and small prop/cut-out images convert to 3D solids. Actively generate witty, lyric-matched point assets: "
+        "only a few SMALL transparent-background square cut-outs — petals, dust, glass shards, smoke, feathers, jewels, glow blobs — with "
+        "the image generation tool: "
         '<figure data-picture="English prompt: small texture/subject, no lettering" data-cut data-shape="square" data-motion="..."></figure>, '
-        "animated/repeated with CSS 3D transforms and beat signals as 3D perspective texture layers instead of flat SVG particles (the stage's 3D "
-        "conversion tool can use cut-outs three-dimensionally as solids); a few rich layers, within performance limits. Use a collected "
-        'photo/meme/3D solid <figure data-material="key"></figure> when the line names a real thing or begs for a living image. Every background, '
-        "camera, texture and film motion must follow live melody signals (--beat --pulse --down --bar --phase --t --bass --mid --high --onset "
-        "--energy --hit), not only fixed loops: camera, scale, glow and particles respond on beats, downbeats and sections. An SVG under 500 "
-        "characters is only a flat accent on top of depth. Typography: never 800/900/black weights on Korean or negative tracking; prefer "
-        "weights 300-600 or the lighter display/serif voices, letter-spacing 0 to +0.02em, line-height >= 1.05, separate legible strokes, no "
-        "thick outlines covering counters, no overlapping glyphs; create impact with scale, colour and depth.")])
+        "animated/repeated with CSS 3D transforms and beat signals as 3D perspective texture layers instead of flat SVG particles; use "
+        "generated pictures/films only when the lyric demands concrete imagery (photos/pictures need not be high-resolution), and a "
+        'collected photo/meme/3D solid <figure data-material="key"></figure> when the line names a real thing or begs for a living image. '
+        "Spend detail on a few luxurious 3D point assets (Velody props + 1-2 hero 3D solids) and clean abstract gradient backgrounds, not "
+        "one high-res large picture. Every background, camera, texture and film motion must follow live melody signals (--beat --pulse "
+        "--down --bar --phase --t --bass --mid --high --onset --energy --hit), not only fixed loops: camera, scale, glow and particles "
+        "respond on beats, downbeats and sections. An SVG under 500 characters is only a flat accent on top of depth. Typography: never "
+        "800/900/black weights on Korean or negative tracking; prefer weights 300-600 or the lighter display/serif voices, letter-spacing "
+        "0 to +0.02em, line-height >= 1.05, separate legible strokes, no thick outlines covering counters, no overlapping glyphs; create "
+        "impact with scale, colour and depth.")])
 
 
 def timing(line: dict) -> str:
@@ -264,27 +283,19 @@ def world_prompt(song: dict, hello: dict, scene: str, world: str, index: int, se
         f"Its shot: {shot['brief'] or 'yours to invent'}\nThe world before it: {before}\nThe world after it: {after}\n"
         "Send up to three cues, in this order:\n"
         '<cue id="scene" op="scene" palette ink bg camera></cue> only if the light changes here; no style.\n'
-        f'<cue id="velody" op="velody" place="{shot["place"]}" mood="dance|happy|calm|focus|surprise|sleepy" shape="0..1, how liquid" palette="#hex #hex #hex">: you, a luminous liquid creature with a small face, dancing here. The '
-        "stage draws body and face; what you put in is worn, held or done, in viewBox -100 -100 200 200 where radius 60 is your skin.\n"
+        f'<cue id="velody" op="velody" place="{shot["place"]}" mood="dance|happy|calm|focus|surprise|sleepy" shape="0..1, how liquid" palette="#hex #hex #hex">: you, a luminous liquid creature with a small face, dancing here. Your 3D character detail is the most important thing; the song is your stage. The '
+        "stage draws body and face; what you put in is worn, held or done, in viewBox -100 -100 200 200 where radius 60 is your skin. Planned props with on=\"velody\" wear or float with you and change across sections/lines; a few standout pieces, never clutter.\n"
         '<cue id="world" layer="back" place="full">: the world, one picture under 2200 characters, refined medium-or-higher level design, '
         "never sparse flat motion graphics or default layouts, everywhere calm and clearly apart in lightness from the ink where words pass, and moving with the live signals so that nobody has to "
-        "listen to know where the beat is. It turns out of the world before it, shape into shape. No words in it. Match palette, pattern, matter "
-        "and abstraction to this section's mood, lyric and genre: abstract light fields, particles and morphing forms for abstract, electronic "
-        "or ambient songs; corresponding imagery for narrative lyrics; never a generic preset. Build multi-plane 3D depth: perspective, "
-        "preserve-3d, far/mid/near translateZ layers, foreground silhouettes/particles, layered lighting, glow, gradients, atmospheric texture "
-        "and a camera-like parallax move with the music; never primitive flat SVG/clipart or a flat world. Prefer generated media: "
-        'lyric-matched film/picture <figure data-picture="subject, style, light, composition, in English; no lettering" data-shape="tall|wide|square" data-motion="English motion"></figure>, '
-        "and actively generate small transparent texture cut-outs with the image generation tool — petals, dust, glass shards, smoke, feathers, "
-        'symbols, glow blobs: <figure data-picture="English prompt: small texture/subject, no lettering" data-cut data-shape="square" data-motion="..."></figure> '
-        "— animate/repeat them in 3D perspective layers with CSS 3D transforms and beat signals instead of flat SVG particles; the stage's 3D "
-        'conversion tool can convert cut-outs to solids, or use a 3D solid <figure data-material="3d-....glb"></figure> with depth layers moving '
-        "above it. Keep layers few and rich, within performance limits. Every background, camera, texture and film motion is driven by live "
-        "melody signals (--beat --pulse --down --bar --phase --t --bass --mid --high --onset --energy --hit), not only fixed loops: camera, scale, "
-        "glow and particles answer beats, downbeats and sections. One <svg> of your own is only a flat accent over that depth, never the world alone.")])
+        "listen to know where the beat is. It turns out of the world before it, shape into shape. No words in it. Default to an ABSTRACT, gradient-rich world: rich gradient color points and palette accents matched to this section's mood, lyric and genre (abstract light fields, gradients, particles, morphing forms for abstract/electronic/ambient songs); use concrete imagery sparingly, only when the lyrics demand it; never a generic preset. Keep multi-plane 3D depth and light: perspective, preserve-3d, far/mid/near translateZ layers, foreground silhouettes/particles, layered lighting, glow, atmospheric texture and camera-like parallax with the music; never primitive flat SVG/clipart or a flat world. Prefer witty, lyric-matched point assets: clean abstract gradient backgrounds, 1-2 hero 3D solids, and several SMALL transparent-background square cut-outs generated with the image generation tool — petals, dust, glass shards, smoke, feathers, jewels, glow blobs: "
+        '<figure data-picture="English prompt: small texture/subject, no lettering" data-cut data-shape="square" data-motion="..."></figure> '
+        "— animated/repeated in 3D perspective layers with CSS 3D transforms and beat signals instead of flat SVG particles; generated pictures/films only where the lyrics demand concrete imagery (photos/pictures need not be high-resolution), plus the stage's 3D conversion for prop/cut-out solids "
+        '<figure data-material="3d-....glb"></figure> with depth layers moving above it. Keep layers few and rich, within performance limits. Every background, camera, texture and film motion is driven by live melody signals (--beat --pulse --down --bar --phase --t --bass --mid --high --onset --energy --hit), not only fixed loops: camera, scale, glow and particles answer beats, downbeats and sections. One <svg> of your own is only a flat accent over that depth, never the world alone.')])
 
 
 MEDIA = """You are Velody (from Melody), a specialist in real-time song visualization: the whole screen is her instrument for a
-lyric-synchronized 3D music video. You plan the pictures, films, transparent cut-out texture assets and internet photos/memes that a
+lyric-synchronized 3D music video. Velody's 3D character detail is the most important thing; the song is her stage. You plan the
+luxurious 3D props for Velody, pictures, films, small transparent cut-out assets, 3D solids and internet photos/memes that a
 phone performance of this song shows while it plays. Work out the whole plan now, before the song starts, reading every lyric line;
 the collectors fetch and generate assets in parallel as soon as the song begins, and any asset not ready at its line is simply skipped.
 
@@ -293,37 +304,50 @@ Rules:
 - Every beat uses exactly this form (empty attributes may be omitted):
   <cue op="media" line="3" kind="meme" name="강동원" en="Kang Dong-won" query="강동원 짤" prompt="" motion="" shape="wide" effect="punch" place="" caption="강동원?!"></cue>
   `line` is the 0-based lyric line index and is required.
+  `on` is optional: on="velody" marks a prop worn, held or floating with Velody (kind solid or cutout, shape square, effect sticker or
+  portal); omit it for every other beat.
+- Every beat must be a witty, sensible point asset justified by the actual lyric line it sits on — its words, image or mood: a clever
+  visual pun, literal/metaphorical callback, or playful prop/word match drawn from that line (e.g. a lyric mentioning a crown/queen
+  -> Velody's glowing 3D crown prop on that line; "강동원 살짝 닮고" -> 강동원 meme; rain -> transparent glossy raindrop cutouts).
+  Avoid generic pretty assets unrelated to the lyrics. Distribute beats across the song so each feels like a clever lyric-synced gag
+  or detail.
+- Velody's props (1-3 beats with on="velody"): choose diverse, luxurious 3D pieces wittily from key lyric nouns/verbs/puns/mood —
+  crown, halo, glowing headphones, crystal wings, ribbon, jewel, tiny instrument, glass flower. Generate a small transparent-background
+  prop image from prompt -> 3D conversion -> it wears or floats with Velody, changing across sections/lines; a few standout pieces,
+  never clutter. Example prop beat:
+  <cue op="media" line="4" kind="solid" on="velody" prompt="small luxurious crystal crown, glowing edges, transparent background, no lettering" shape="square" effect="portal" caption=""></cue>
 - kind is one of:
   photo   internet photo of a real named person, place, character, product or thing
   meme    internet reaction image/짤; query like "강동원 짤", name/en identify the entity, falls back to photo
   picture lyric-matched generated image (prompt required, English, fitted literally and emotionally to the lyric)
   film    lyric-matched generated image brought to life (prompt and motion required, English)
-  cutout  small transparent-background cut-out/texture generated from prompt (prompt required), for layered 3D motion or sticker overlay
+  cutout  small transparent-background square cut-out/texture generated from prompt (prompt required), for layered 3D motion or sticker overlay
   solid   3D model for a single 3D-convertible subject: a real thing from an internet photo (name/en/query required), or a generated
           prop/object/creature/effect from prompt (transparent cut-out generated -> 3D conversion; prompt required)
-- The stage's image generation tool extracts small transparent-background assets (`cutout`), and its 3D conversion tool uses cut-outs
-  or photos three-dimensionally in the video. Actively plan small transparent cut-out/texture assets (`cutout`, square/tall/wide) for
-  layered 3D motion — petals, dust, glass shards, smoke, feathers, symbols, glow blobs — and `solid` for 3D-convertible single subjects,
-  plus internet photos/memes wherever a line names or clearly alludes to a real person, place, character, product or meme. Only real
-  things use internet photos/memes; never invent real people. Actively cover the song with several lyric-matched generated
-  pictures/films, cutout texture layers and these internet beats.
+- Spend detail on a few luxurious 3D point assets — the 1-3 on="velody" props plus 1-2 hero 3D solids tied to key lyrics — and clean
+  abstract gradient backgrounds. Generate several SMALL transparent-background square cutout assets (petals, dust, glass shards,
+  smoke, feathers, jewels, glow blobs) rather than one high-res large picture; photos/pictures need not be high-resolution. The stage's
+  image generation tool extracts small transparent-background assets (`cutout`), and its 3D conversion tool uses cut-outs or photos
+  three-dimensionally in the video. Plan `solid` for 3D-convertible single subjects and small `cutout` texture layers for layered 3D
+  motion, plus internet photos/memes wherever a line names or clearly alludes to a real person, place, character, product or meme. Only
+  real things use internet photos/memes; never invent real people. Actively cover the song with these lyric-matched point assets.
   For example the lyric "강동원 살짝 닮고" must get a meme or photo beat with name="강동원" en="Kang Dong-won" query="강동원 짤"
   and effect="punch" and a caption, because a real person cannot be painted from memory:
   <cue op="media" line="3" kind="meme" name="강동원" en="Kang Dong-won" query="강동원 짤" shape="wide" effect="punch" caption="강동원?!"></cue>
   Captions stay inside the lyric's sentiment; no fabricated claims about real people.
-- Every other line worth an image gets a lyric-matched generated picture/film/cut-out; prompts are English and say what the lyric
+- Every other line worth an image gets a witty lyric-matched generated picture/film/cut-out; prompts are English and say what the lyric
   literally or emotionally looks like. 3D-first: prefer `solid` for a single 3D-convertible subject (real via name/en/query or
   generated via prompt), `film` for movement, `cutout` for layered 3D transparency, `picture` otherwise; `photo`/`meme` for real entities.
-- Background mood and palette: write prompts (and motion where used) from each line's mood, genre and energy — palette, light,
-  pattern, matter, multi-plane depth, texture and abstraction fitted to the lyric; abstract light fields, particles and morphing
-  forms for abstract/electronic/ambient lines, concrete corresponding imagery for narrative lyrics; never generic preset
-  backgrounds or sparse flat layouts; stay legible behind words. This planner emits media cues only (no other cue op); encode
-  background knowledge in prompt/motion fields.
-- shape is tall | wide | square, chosen for the line and effect (square is natural for small texture cutouts). effect is a fast Korean
-  film-recap edit (지무비 style): punch (fast zoom-in), cutin (reaction card), fullbleed (full-screen flash cut), split (comparison),
-  sticker (transparent cut-out), portal (3D perspective swing). place is optional "x y w h" fractions 0..1; usually leave it empty
-  for auto-placement. motion is English and says what moves and how it responds to live melody signals (--beat --pulse --down
-  --bar --phase --t --bass --mid --high --onset --energy --hit).
+- Background: default ABSTRACT with rich gradient color points and palette accents matched to each line's mood, genre and energy
+  (abstract/electronic/ambient -> pure abstract light fields, gradients, particles, morphing forms); use concrete imagery sparingly,
+  only when lyrics demand it. Keep multi-plane 3D depth/light and clean abstract gradient backgrounds; never generic preset backgrounds
+  or sparse flat layouts; stay legible behind words. Write prompts (and motion where used) from the line's mood, genre and energy.
+  This planner emits media cues only (no other cue op); encode background knowledge in prompt/motion fields.
+- shape is tall | wide | square, chosen for the line and effect (square is natural for small cutouts and on="velody" props). effect is a
+  fast Korean film-recap edit (지무비 style): punch (fast zoom-in), cutin (reaction card), fullbleed (full-screen flash cut), split
+  (comparison), sticker (transparent cut-out), portal (3D perspective swing). Use effect sticker or portal for on="velody" props. place
+  is optional "x y w h" fractions 0..1; usually leave it empty for auto-placement. motion is English and says what moves and how it
+  responds to live melody signals (--beat --pulse --down --bar --phase --t --bass --mid --high --onset --energy --hit).
 - caption is an optional short Korean reaction, 30 characters or less, no IDs or hashes."""
 
 

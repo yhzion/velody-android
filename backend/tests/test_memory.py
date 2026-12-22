@@ -49,14 +49,14 @@ class RecordAndTranscriptTest(MemoryTestBase):
 
     def test_recent_transcript_order_and_format(self) -> None:
         m = Memory(self.db)
-        m.record("user", "안녕 벨로디", "s1")
+        m.record("user", "안녕 슬라임", "s1")
         m.record("assistant", "안녕하세요 보스", "s1")
         m.record("user", "레딧 상태 알려줘", "s1")
         text = m.recent_transcript()
         lines = text.splitlines()
         self.assertEqual(
             lines,
-            ["보스: 안녕 벨로디", "벨로디: 안녕하세요 보스", "보스: 레딧 상태 알려줘"],
+            ["보스: 안녕 슬라임", "슬라임: 안녕하세요 보스", "보스: 레딧 상태 알려줘"],
         )
 
     def test_recent_transcript_trims_oldest_side(self) -> None:

@@ -284,13 +284,13 @@ MANAGER_PERSONA = (
 
 CHECK_RULE = (
     " 보스가 날씨, 음악, Rex 세션 상황, 조사, 개발 작업처럼 확인이나 실행이 필요한 것을 말하면 답을 지어내지 말고 "
-    "'네, 확인해 볼게요'처럼 한마디만 하고 기다린다. 결과는 벨로디가 확인한 뒤 곧바로 따로 말한다. "
+    "'네, 확인해 볼게요'처럼 한마디만 하고 기다린다. 결과는 슬라임이 확인한 뒤 곧바로 따로 말한다. "
     "보스가 묻지 않은 결과를 먼저 다시 말하지 않는다. 보스의 말을 따라 하지 않는다. "
     "보스가 방금 보고받은 내용을 다시 물으면 대화 기록에 있는 그대로 짧게 답한다."
 )
 
 
-SAID_MARK = "벨로디: (대답함)"
+SAID_MARK = "슬라임: (대답함)"
 
 
 def without_velody_words(transcript: str) -> str:
@@ -305,7 +305,7 @@ def without_velody_words(transcript: str) -> str:
     for line in transcript.splitlines():
         if line.startswith("보스:"):
             velody = False
-        elif line.startswith("벨로디:"):
+        elif line.startswith(("슬라임:", "벨로디:")):
             velody = True
             if not out or out[-1] != SAID_MARK:
                 out.append(SAID_MARK)
@@ -316,40 +316,45 @@ def without_velody_words(transcript: str) -> str:
 
 
 def build_card(*, boss_context: str = "", transcript: str = "", report: str | None = None,
-               situation_extra: str = "", greeting: bool = False, farewell: bool = False, past: bool = False) -> str:
+               situation_extra: str = "", greeting: bool = False, farewell: bool = False, past: bool = False,
+               steering: str = "") -> str:
     """Haru character card for Velody within Haru's 4000-character limit."""
     from haru_realtime import SYSTEM_PROMPT_MAX_CHARS, render_card
 
     persona = MANAGER_PERSONA + CHECK_RULE
     if report:
-        persona += f" 벨로디는 방금 확인을 끝냈고, 결과는 다음과 같다: {report}"
+        persona += f" 슬라임은 방금 확인을 끝냈고, 결과는 다음과 같다: {report}"
     situation_parts = []
     if farewell:
-        situation_parts.append("보스가 대화를 마치자고 했다. 벨로디는 '네, 보스. 이따 또 불러 주세요!'처럼 한마디로 다정하게 인사만 하고 다른 말은 하지 않는다.")
+        situation_parts.append("보스가 대화를 마치자고 했다. 슬라임은 '네, 보스. 이따 또 불러 주세요!'처럼 한마디로 다정하게 인사만 하고 다른 말은 하지 않는다.")
     elif report:
-        situation_parts.append("벨로디가 먼저 보스에게 방금 확인한 결과를 한두 문장으로 보고하고, 보스의 반응을 기다린다.")
+        situation_parts.append("슬라임이 먼저 보스에게 방금 확인한 결과를 한두 문장으로 보고하고, 보스의 반응을 기다린다.")
     elif greeting:
-        situation_parts.append("보스가 '헤이 벨로디'라고 불렀다. 벨로디는 '네, 보스!'처럼 한마디로 반갑게 대답만 하고, 보고나 다른 이야기 없이 보스의 말을 기다린다.")
+        situation_parts.append("보스가 '헤이 슬라임'라고 불렀다. 슬라임은 '네, 보스!'처럼 한마디로 반갑게 대답만 하고, 보고나 다른 이야기 없이 보스의 말을 기다린다.")
     else:
-        situation_parts.append("보스가 음성으로 말을 걸면 벨로디가 짧게 대답한다.")
+        situation_parts.append("보스가 음성으로 말을 걸면 슬라임이 짧게 대답한다.")
     if situation_extra:
         situation_parts.append(situation_extra)
     card = {
-        "name": "벨로디",
+        "name": "슬라임",
         "backchannel": "mid",
         "other_name": "보스",
-        "relationship": "벨로디는 보스의 Rex 세션 관리자이자 개인 비서다. 보스를 잘 알고 아낀다.",
+        "relationship": "슬라임은 보스의 Rex 세션 관리자이자 개인 비서다. 보스를 잘 알고 아낀다.",
         "persona": persona,
         "situation": " ".join(situation_parts),
     }
     budget = SYSTEM_PROMPT_MAX_CHARS - len(render_card(card)) - 40
     extra = []
+    if steering and budget > 160:
+        piece = steering[: min(len(steering), budget // 3)]
+        extra.append(f"뒤에서 확인한 최근 사실(대화를 이어가며 참고):\n{piece}")
+        budget -= len(piece) + 30
     if boss_context and budget > 200:
         piece = boss_context[: min(len(boss_context), budget // 2)]
         extra.append(f"보스에 대해 아는 것: {piece}")
         budget -= len(piece) + 20
     if greeting:
-        transcript = ""  # "헤이 벨로디" needs no history: the model would start acting on old requests
+        transcript = ""  # "헤이 슬라임" needs no history: the model would start acting on old requests
     elif past:
         # Earlier sessions: keep what the boss asked, drop Velody's old reports. Numbers go
         # stale and the speech model tends to repeat whatever sits in front of it.
@@ -400,7 +405,7 @@ class PhoneSession:
         self.frames: asyncio.Queue[np.ndarray] = asyncio.Queue(maxsize=64)
         self.segments: asyncio.Queue[np.ndarray] = asyncio.Queue(maxsize=16)
         self.uplink = FrameAssembler()
-        self.vad = VadSegmenter()
+        self.vad = self._new_vad()
         self.ear = HearingGate()
         self.turn = TurnClock(started=deps.clock())
         self.last_uplink = 0.0
@@ -443,6 +448,11 @@ class PhoneSession:
         self._early_words: deque[str] = deque(maxlen=5)  # Haru's text runs a little ahead of its voice
         self.called_at = -math.inf
         self._sound_ends: dict[str, asyncio.Task] = {}
+        self.steering: list[str] = []
+
+    @staticmethod
+    def _new_vad() -> VadSegmenter:
+        return VadSegmenter(start_frames=3, end_frames=5, preroll=3, min_frames=3)
 
     @property
     def music_playing(self) -> bool:
@@ -470,7 +480,7 @@ class PhoneSession:
         self.mode = mode
         if mode == "idle":
             await self.close_haru()
-            self.vad = VadSegmenter()
+            self.vad = self._new_vad()
             await self.set_state("idle")
         elif previous == "idle" or self.haru is None:
             self.turn = TurnClock(started=self.deps.clock())
@@ -489,7 +499,7 @@ class PhoneSession:
         if self.deps.memory is not None:
             with contextlib.suppress(Exception):
                 return self.deps.memory.recent_transcript(max_chars)
-        lines = [f"{'보스' if role == 'user' else '벨로디'}: {text}" for role, text in self.transcript[-12:]]
+        lines = [f"{'보스' if role == 'user' else '슬라임'}: {text}" for role, text in self.transcript[-12:]]
         return "\n".join(lines)[-max_chars:]
 
     def boss_context(self) -> str:
@@ -498,6 +508,14 @@ class PhoneSession:
         with contextlib.suppress(Exception):
             return self.deps.memory.card_context(900, topics=False)
         return ""
+
+    def steer(self, text: str) -> None:
+        """Remember a background fact so the next Omni card carries it as context."""
+        text = (text or "").strip()
+        if not text:
+            return
+        self.steering.append(text)
+        self.steering = self.steering[-6:]
 
     async def open_haru(self, report: str | None = None, greeting: bool = False, farewell: bool = False) -> None:
         async with self.haru_lock:
@@ -522,10 +540,10 @@ class PhoneSession:
                 await self.set_state("listening")
                 return
             request = self.wake_request if greeting else ""
-            extra = f"보스가 부르면서 이어서 이렇게 말했다: '{request}' 벨로디는 짧게 인사한 뒤 바로 그 말에 답한다." if request else ""
+            extra = f"보스가 부르면서 이어서 이렇게 말했다: '{request}' 슬라임은 짧게 인사한 뒤 바로 그 말에 답한다." if request else ""
             card = build_card(boss_context=self.boss_context(), transcript="" if farewell else self.transcript_text(),
                               past=not (self.user_turns or self.transcript), report=report, greeting=greeting, farewell=farewell,
-                              situation_extra=extra)
+                              situation_extra=extra, steering="\n".join(self.steering[-4:]))
             session = self.deps.haru_factory()
             if report:
                 session.temperature = 0.6
@@ -533,7 +551,7 @@ class PhoneSession:
                 await session.open(card, self.deps.reference_wav(), speak_first=bool(report or greeting or farewell))
             except HaruError as exc:
                 log.warning("haru open failed: %s", exc)
-                await self.send_json(msg("error", code=exc.code, message="벨로디 목소리 엔진에 연결하지 못했어요."))
+                await self.send_json(msg("error", code=exc.code, message="슬라임 목소리 엔진에 연결하지 못했어요."))
                 self.haru = None
                 return
             self.haru = session
@@ -843,7 +861,10 @@ class PhoneSession:
 
     async def hold_if_checked(self, text: str) -> None:
         """Stop the conversation the moment what the boss is saying needs checking or asks
-        something, so it cannot answer first with a guess."""
+        something, so it cannot answer first with a guess. In continuous mode the Omni
+        conversation stays live; the action runs in the background and steers it."""
+        if self.mode == "continuous":
+            return
         if self.early_held or self.mode == "idle" or self.deps.is_check is None or not self.deps.is_check(text):
             return
         log.info("session %s early hold on %r", self.id, text[:60])
@@ -1038,7 +1059,8 @@ class PhoneSession:
         self._cut = True
         self.busy_actions += 1
         try:
-            await self.hold_haru()
+            if touched or self.mode != "continuous":
+                await self.hold_haru()
             await self.on_user_text(text, touched)
         finally:
             self.busy_actions -= 1
@@ -1048,13 +1070,13 @@ class PhoneSession:
         if self.deps.memory is not None:
             with contextlib.suppress(Exception):
                 text = self.deps.memory.apply_corrections(text)
-        if self.deps.match_wake(text) or "벨로디" in text:  # not normalized: "멜로디" in a lyric is no call
+        if self.deps.match_wake(text) or "슬라임" in text:  # not normalized: "슬라임" in a lyric is no call
             self.called_at = self.deps.clock()
         request = text
         if self.mode == "idle":
             if not (self.wake and self.deps.match_wake(text)):
                 return
-            # "헤이 벨로디, 날씨 알려줘": wake, then handle what was asked as if said next.
+            # "헤이 슬라임, 날씨 알려줘": wake, then handle what was asked as if said next.
             request = self.deps.strip_wake(text) or ""
             await self.show_said(text)
             self.wake_request = request

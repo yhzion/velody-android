@@ -23,6 +23,7 @@ PAINTER = "http://127.0.0.1:8188"
 PAINTED = Path.home() / ".local/share/velody/images"
 PAINTER_INPUT = Path.home() / "llms/comfyui/input"
 SHAPES = {"tall": (800, 1280), "wide": (1280, 800), "square": (1024, 1024)}
+CUT_SHAPES = {"tall": (400, 640), "wide": (640, 400), "square": (512, 512)}
 PICTURE_AREA, FILM_AREA = 800 * 1280, 480 * 768
 
 # What the image model needs to hear every time, so that nobody who describes a picture has to know it.
@@ -189,7 +190,7 @@ def picture(words: str, shape: str = "tall", world: str | None = None, cut: bool
     """Starts painting what the words describe and returns the key of the file to come."""
     prompt = f"{words.rstrip(' .')}. {world.rstrip(' .')}" if world else words.rstrip(" .")
     prompt += ALONE if cut else WHOLE
-    return ask(named("cut" if cut else "pic", shape, prompt), prompt, SHAPES[shape], None, cut)
+    return ask(named("cut" if cut else "pic", shape, prompt), prompt, (CUT_SHAPES if cut else SHAPES)[shape], None, cut)
 
 
 def edit(key: str, instruction: str) -> str:

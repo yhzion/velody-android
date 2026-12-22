@@ -92,7 +92,7 @@ fun Orb(
     // Screen readers and switch access get the same two actions the gestures offer.
     val access = Modifier.semantics {
         role = Role.Button
-        contentDescription = "벨로디. 누르면 한 번 묻고 답하고, 길게 누르면 연속 대화를 시작해요"
+        contentDescription = "슬라임. 누르면 한 번 묻고 답하고, 길게 누르면 연속 대화를 시작해요"
         onClick {
             currentOnTap()
             true

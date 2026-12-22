@@ -281,7 +281,7 @@ class DuplexAudio(private val context: Context) {
     }
 
     /**
-     * OFF releases the microphone. GATED (idle, waiting for "헤이 벨로디") records with the
+     * OFF releases the microphone. GATED (idle, waiting for "헤이 슬라임") records with the
      * plain recognition source and leaves the phone's audio mode alone, so music and videos
      * keep playing normally. FULL (a conversation) switches to the voice-communication
      * session with echo cancellation and Velody's voice track.

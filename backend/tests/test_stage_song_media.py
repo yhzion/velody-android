@@ -41,6 +41,19 @@ class ParseBeatTest(unittest.TestCase):
         self.assertEqual((beat.shape, beat.effect, beat.place, beat.caption), ("tall", "cutin", "", ""))
         self.assertEqual((beat.name, beat.en, beat.query, beat.motion), ("", "", "", ""))
 
+
+    def test_on_is_kept_only_for_velody(self) -> None:
+        beat = song_media.parse_beat(
+            '<cue op="media" line="0" kind="picture" prompt="x" on="velody"></cue>', self.TEXT)
+        self.assertEqual(beat.on, "velody")
+        beat = song_media.parse_beat(
+            '<cue op="media" line="0" kind="picture" prompt="x" on="vel&#111;dy"></cue>', self.TEXT)
+        self.assertEqual(beat.on, "velody")
+        for other in ("", "main", "Velody", "velody x"):
+            with self.subTest(other):
+                cue = f'<cue op="media" line="0" kind="picture" prompt="x" on="{other}"></cue>'
+                self.assertEqual(song_media.parse_beat(cue, self.TEXT).on, "")
+
     def test_a_valid_place_is_kept_and_an_invalid_one_cleared(self) -> None:
         cue = '<cue op="media" line="0" kind="picture" prompt="x" place="0.1 0.2 0.3 0.4"></cue>'
         self.assertEqual(song_media.parse_beat(cue, self.TEXT).place, "0.1 0.2 0.3 0.4")
@@ -143,6 +156,18 @@ class ChoosePlaceTest(unittest.TestCase):
     def test_fullbleed_takes_the_whole_screen(self) -> None:
         beat = song_media.Beat(line=0, kind="meme", name="강동원", effect="fullbleed")
         self.assertEqual(song_media.choose_place(beat, "0.06 0.68 0.88 0.24", {"w": 475, "h": 751}), "full")
+
+    def test_velody_props_take_the_anchor_or_their_own_place_and_ignore_the_lyric(self) -> None:
+        hello = {"w": 475, "h": 751}
+        line_place = "0.06 0.68 0.88 0.24"
+        beat = song_media.Beat(line=0, kind="solid", prompt="x", on="velody")
+        self.assertEqual(song_media.choose_place(beat, line_place, hello, anchor="0.3 0.62 0.4 0.3"), "0.3 0.62 0.4 0.3")
+        self.assertEqual(song_media.choose_place(beat, line_place, hello, anchor="0.06 0.68 0.88 0.24"), line_place)
+        beat = song_media.Beat(line=0, kind="solid", prompt="x", place="0.1 0.2 0.3 0.4", on="velody")
+        self.assertEqual(song_media.choose_place(beat, line_place, hello, anchor="0.3 0.62 0.4 0.3"), "0.1 0.2 0.3 0.4")
+        beat = song_media.Beat(line=0, kind="solid", prompt="x", on="velody")
+        self.assertEqual(song_media.choose_place(beat, line_place, hello, anchor="not a place"), line_place)
+        self.assertEqual(song_media.choose_place(beat, "bad", hello, anchor=""), "full")
 
     def test_every_effect_avoids_the_lyric_box_on_tall_and_wide_screens(self) -> None:
         sizes = {"cutin": (0.42, 0.32), "punch": (0.5, 0.42), "sticker": (0.38, 0.38),

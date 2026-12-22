@@ -38,6 +38,7 @@ class Beat:
     effect: str = "cutin"
     place: str = ""
     caption: str = ""
+    on: str = ""
     raw: str = ""
 
 
@@ -101,6 +102,9 @@ def parse_beat(cue: str, text: dict[int, str] | None = None) -> Beat | None:
         prompt = html.unescape(cues.attr(raw, "prompt") or "").strip()
         motion = html.unescape(cues.attr(raw, "motion") or "").strip()
         caption = html.unescape(cues.attr(raw, "caption") or "").strip()[:30]
+        on = html.unescape(cues.attr(raw, "on") or "").strip()
+        if on != "velody":
+            on = ""
         if kind in {"photo", "meme"} and not (name or en or query):
             return None
         if kind == "solid" and not (name or en or query or prompt):
@@ -110,7 +114,7 @@ def parse_beat(cue: str, text: dict[int, str] | None = None) -> Beat | None:
         if kind == "film" and not motion:
             return None
         return Beat(line=line, kind=kind, name=name, en=en, query=query, prompt=prompt, motion=motion,
-                    shape=shape, effect=effect, place=place, caption=caption, raw=raw)
+                    shape=shape, effect=effect, place=place, caption=caption, on=on, raw=raw)
     except Exception:  # noqa: BLE001  an unreadable line is never a beat
         return None
 
@@ -242,8 +246,16 @@ def _candidates(bw: float, bh: float) -> list[tuple[float, float, float, float]]
     return out
 
 
-def choose_place(beat: Beat, line_place: str, hello: dict) -> str:
+def choose_place(beat: Beat, line_place: str, hello: dict, anchor: str = "") -> str:
     """A spot for the media that keeps clear of the lyric's box (explicit place and fullbleed are kept)."""
+    if beat.on == "velody":
+        if _place_box(beat.place):
+            return beat.place.strip()
+        if _place_box(anchor) or cues.box(anchor):
+            return anchor.strip()
+        if _place_box(line_place) or cues.box(line_place):
+            return line_place.strip()
+        return "full"
     if _place_box(beat.place):
         return beat.place.strip()
     if beat.effect == "fullbleed":

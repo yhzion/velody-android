@@ -23,7 +23,7 @@ ROLES = ("user", "assistant", "system")
 FACT_KINDS = ("identity", "preference", "habit", "relationship", "project", "schedule")
 SUGGESTION_STATUSES = ("new", "offered", "accepted", "dismissed")
 
-ROLE_LABELS = {"user": "보스", "assistant": "벨로디", "system": "시스템"}
+ROLE_LABELS = {"user": "보스", "assistant": "슬라임", "system": "시스템"}
 
 FACT_LABELS = {
     "identity": "보스 정보",
@@ -92,7 +92,7 @@ _SECRET_PATTERNS = (
     re.compile(r"(?i)\b(?:password|passwd|api[_-]?key|secret[_-]?key|access[_-]?token)\b\s*[:=]"),
 )
 
-_DISTILL_PROMPT = """너는 사용자의 음성 비서 '벨로디'의 장기 기억 정리 담당이다.
+_DISTILL_PROMPT = """너는 사용자의 음성 비서 '슬라임'의 장기 기억 정리 담당이다.
 대화에서 오래 기억할 만한 사실(facts), 사용자의 말투(style), 도움이 될 제안(suggestions)을 뽑아라.
 반드시 설명이나 코드 펜스 없이 아래 형식의 JSON 객체 하나만 한국어로 출력하라.
 {"facts":[{"key":"영문_소문자_키","value":"값","kind":"identity|preference|habit|relationship|project|schedule","confidence":0.0,"evidence":"근거가 된 원문"}],

@@ -60,6 +60,29 @@ class OrderPicturesTest(StageTest):
             self.assertEqual(cues.clean('<cue id="a"><figure data-picture="a fox"></figure></cue>'), "ordered")
         order.assert_called_once()
 
+    def test_cut_pictures_are_painted_smaller_than_full_ones(self) -> None:
+        graphs: list[dict] = []
+
+        def captured(graph: dict, front: bool) -> str:
+            graphs.append(graph)
+            raise RuntimeError("no painter")
+
+        keys = {}
+        with mock.patch.object(painter, "order", side_effect=captured):
+            for shape in painter.SHAPES:
+                for cut in (False, True):
+                    key = painter.picture("a small paper boat for sizes", shape, cut=cut)
+                    keys[shape, cut] = key
+                    self.addCleanup(painter.painting.pop, key, None)
+                    self.assertIsInstance(painter.painting[key].exception(10), RuntimeError)
+        sizes = [(g["canvas"]["inputs"]["width"], g["canvas"]["inputs"]["height"]) for g in graphs]
+        expected = [size for shape in painter.SHAPES for size in (painter.SHAPES[shape], painter.CUT_SHAPES[shape])]
+        self.assertEqual(sizes, expected)
+        for shape in painter.SHAPES:
+            self.assertNotEqual(keys[shape, False], keys[shape, True])
+            self.assertLess(painter.CUT_SHAPES[shape][0] * painter.CUT_SHAPES[shape][1],
+                            painter.SHAPES[shape][0] * painter.SHAPES[shape][1])
+
 
 if __name__ == "__main__":
     unittest.main()
