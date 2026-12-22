@@ -399,14 +399,76 @@ class AnswerTest(ActionsCase):
         async def flow():
             wrong = asyncio.create_task(self.say(a, session, "인기 있는 창"))
             await asyncio.sleep(0.1)
-            a.roles.plan = {"template": "recall", "instead": True, "say": "차트는 이래요."}
+            a.roles.plan = {"template": "recall", "instead": 1, "say": "차트는 이래요."}
             await self.say(a, session, "아니 노래 차트")
-            self.assertIn("처리 중인 요청: 인기 있는 창", a.roles.minds[1])
+            self.assertIn("처리 중인 요청: 1. 인기 있는 창", a.roles.minds[1])
             await wrong
             await asyncio.sleep(0.2)
 
         run(flow())
         self.assertEqual((session.reports, len(a.roles.minds)), (["차트는 이래요."], 2), "the stale facts are never worded")
+
+    def slow_first(self, a, first, then):
+        """The mind needs 0.2 s for the first utterance; the next one overtakes it."""
+        def write(messages):
+            slow = "보스의 말: 첫 부탁" in messages[1]["content"]
+            time.sleep(0.2 if slow else 0)
+            return first if slow else then
+        a.roles.write = write
+
+    def test_a_correction_or_leaving_never_takes_an_order_back(self):
+        """Real mind, 2026-12-23: "아니 음악도 꺼 줘" was called a correction of an order still being read, which was lost."""
+        order = [{"template": "memory"}, {"action": {"remember": "첫 부탁 기억해"}, "say": "기억할게요."}]
+        stop = [{"template": "music", "instead": 1}, {"action": {"do": "stop"}, "say": "네, 껐어요."}]
+        for leaves in (False, True):
+            a = self.make(memory=FakeMemory())
+            session = self.phone(a)
+            self.slow_first(a, order, stop)
+
+            async def flow():
+                asked = asyncio.create_task(self.say(a, session, "첫 부탁 기억해"))
+                await asyncio.sleep(0.05)
+                if leaves:
+                    await a.on_control(session, {"type": "cancel"})
+                else:
+                    await self.say(a, session, "아니 음악도 꺼 줘")
+                await asked
+
+            run(flow())
+            self.assertEqual(len(a.deps.memory.recorded), 1)
+            self.assertIn("기억할게요.", session.reports)
+
+    def test_what_he_corrected_before_it_was_understood_is_not_answered(self):
+        a = self.make()
+        session = self.phone(a)
+        self.slow_first(a, [{"template": "recall"}, {"say": "첫 대답이에요."}], [{"template": "recall", "instead": 1}, {"say": "차트는 이래요."}])
+
+        async def flow():
+            asked = asyncio.create_task(self.say(a, session, "첫 부탁 인기 있는 창"))
+            await asyncio.sleep(0.05)
+            await self.say(a, session, "아니 차트")
+            await asked
+
+        run(flow())
+        self.assertEqual(session.reports, ["차트는 이래요."])
+
+    def test_only_the_request_he_corrects_is_dropped(self):
+        a = self.make({**LOOK_UP, "say": "하나예요."}, stage=FakeStage({"web": "x"}, delay=0.3))
+        session = self.phone(a)
+
+        async def flow():
+            first = asyncio.create_task(self.say(a, session, "에펠탑 높이는?"))
+            await asyncio.sleep(0.05)
+            a.roles.plan = {**LOOK_UP, "facts": [fact("look_up", question="환율")], "ask": "환율", "say": "둘이에요."}
+            second = asyncio.create_task(self.say(a, session, "환율은?"))
+            await asyncio.sleep(0.05)
+            a.roles.plan = {"template": "recall", "instead": 2, "say": "셋이에요."}
+            await self.say(a, session, "아니 금값")
+            a.roles.plan = {"template": "research", "say": "하나예요."}
+            await asyncio.gather(first, second)
+
+        run(flow())
+        self.assertEqual(session.reports, ["셋이에요.", "하나예요."])
 
     def test_facts_later_than_the_limit_are_no_news(self):
         a = self.make(LOOK_UP, stage=FakeStage({"web": "330미터"}, delay=0.3))

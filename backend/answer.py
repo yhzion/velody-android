@@ -145,6 +145,8 @@ class Turn(Intent):
     strange: bool = False  # touched, and not offered by the gateway itself
     unheard: bool = False  # Haru did not hear them, so it cannot answer them
     instead: int = 0  # which of the requests still being worked on it corrects, from 1
+    others: list = field(default_factory=list)  # those requests, as the mind was shown them
+    corrected: bool = False  # he said it again, better, or left; an order in it still counts
     requests: int = 1  # how many requests the mind counts in it
     steps: list = field(default_factory=list)  # one ``Turn`` for each
     wait: str = ""  # what to say while the facts are looked for
@@ -554,7 +556,7 @@ class Answer:
         """The template is known: is this for Velody at all, and does the conversation wait for it?"""
         step.began = self.turn.began = True
         self.turn.template = self.turn.template or step.template
-        step.instead = self.turn.instead
+        step.instead, step.corrected = self.turn.instead, self.turn.corrected
         step.part = self.turn.requests > 1 or len(self.turn.steps) > 1
         step.voice.passing = step.template in ("chat", "recall", "time", "weather", "rex_status")
         step.dropped, refused = await self.actions.begin(self.session, step)

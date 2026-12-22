@@ -253,8 +253,10 @@ class Actions:
         if any(other.task is not turn.task and not step.answered and step.template == turn.template and _norm(step.ask) == _norm(turn.ask)
                for other in working for step in other.steps):
             return True, ""
-        if turn.instead:
-            self.drop_unfinished(session, but=turn.task)
+        if turn.corrected and turn.template not in ORDERS:
+            return True, ""
+        if 0 < turn.instead <= len(turn.others):
+            self.drop(turn.others[turn.instead - 1])
         if turn.strange and turn.template not in TOUCHABLE:
             return False, "화면의 버튼만으로는 할 수 없는 일이다. 보스가 직접 말해야 한다."
         if not self.live(session) and (turn.template != "chat" or needs_checking(turn.heard)):
@@ -274,13 +276,23 @@ class Actions:
         """False when what was found for ``turn`` is stale: he has asked for other music meanwhile."""
         return not turn.request or turn.request == session.context.get("music_request")
 
-    def drop_unfinished(self, session, but: asyncio.Task | None = None) -> None:
-        """The boss said it again, better: what he corrected must not be answered as well."""
+    def drop_unfinished(self, session) -> None:
+        """The boss has left: nothing he only wanted to hear or see is worth going on with."""
         for turn in session.context.get("working", []):
-            if turn.task is not but and turn.template not in ORDERS:
-                for step in turn.steps:
-                    step.voice.drop()
-                turn.task.cancel()
+            self.drop(turn)
+
+    @staticmethod
+    def drop(turn: Turn) -> None:
+        """An answer that is not wanted any more. An order is never taken back this way: the mind's word for it is not
+        enough. While it is not known yet whether one is in it, the turn goes on, and ends by itself if there is none."""
+        if turn.answered:
+            return
+        turn.corrected = True
+        known = turn.began and len(turn.steps) >= turn.requests
+        if known and not any(step.template in ORDERS for step in turn.steps):
+            for step in turn.steps:
+                step.voice.drop()
+            turn.task.cancel()
 
     async def on_hand(self, session, turn: Turn) -> dict[str, str]:
         """What is known without looking anything up."""
@@ -289,6 +301,7 @@ class Actions:
             with contextlib.suppress(Exception):
                 about = await asyncio.to_thread(self.deps.memory.card_context, 500)
         turn.read = session.context.get("research", "")[:1200]
+        turn.others = [other for other in session.context.get("working", []) if other is not turn and not other.answered]
         tracks = session.context.get("playlist", {}).get("tracks", [])
         playing = next((song_name(t) for t in tracks if t["id"] == session.context.get("now_playing")), "")
         waiting = []
@@ -305,7 +318,7 @@ class Actions:
             "음악": session.music_playing and f"재생 중 {playing}. 노랫말이 섞여 들릴 수 있다. 부탁이 아니면 none이다.",
             "보스에 대해 아는 것": about,
             "마지막으로 찾은 자료": turn.read,
-            "처리 중인 요청": " / ".join(other.ask for other in session.context.get("working", []) if other is not turn and not other.answered),
+            "처리 중인 요청": " ".join(f"{n}. {other.ask}" for n, other in enumerate(turn.others, 1)),
             "기다리는 것": "\n".join(waiting) or "없음",
         }
 
