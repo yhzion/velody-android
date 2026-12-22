@@ -39,7 +39,7 @@ OFFER_TTL_S = {"action": 180, "update": 900, "dev": 6 * 3600, "order": 180}
 ORDER_CHARS = 120  # an order longer than this is no short question
 # What a button may ask for by itself. The model that writes the buttons reads web pages, so whatever changes something or reaches
 # the agent has to be said aloud, unless the gateway itself put that choice on the screen.
-TOUCHABLE = {"none", "chat", "recall", "research", "weather", "time", "rex_status", "music", "song", "screen", "clear"}
+TOUCHABLE = {"none", "chat", "recall", "research", "weather", "time", "rex_status", "music", "song", "screen", "clear", "unable"}
 ORDERS = {"rex_command", "dev", "memory", "approve", "reject"}  # not given up when the boss says something else instead
 LOOKUP_S = 25.0  # what is found later is on the screen, but no news for the voice any more
 AGENT_S = 300.0

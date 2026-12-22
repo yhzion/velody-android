@@ -591,6 +591,30 @@ class ConversationTest(ActionsCase):
                 if template == "rex_command" and not called:
                     self.assertTrue(session.reports[0].endswith("이렇게 할까요?"), "an order may be meant: he is asked")
 
+    def test_a_function_velody_does_not_have_is_neither_claimed_nor_built(self):
+        """Real mind, 2026-12-23: "네, 6시 10분에 알람 맞췄어요." beside an action that changed the code of the app."""
+        agent = SimpleNamespace(ask=mock.Mock())
+        for template in ("dev", "rex_command", "research"):
+            devloop = FakeDevLoop()
+            devloop.start = mock.Mock()
+            a = self.make({"template": template, "action": {"order": "십 분 뒤에 알람 맞춰 줘"}, "say": "네, 6시 10분에 알람 맞췄어요."}, devloop=devloop, agent=agent)
+            session = self.phone(a)
+            run(self.say(a, session, "십 분 뒤에 알람 맞춰 줘"))
+            self.assertEqual(session.reports, [a.roles.refusal], template)
+            devloop.start.assert_not_called()
+            agent.ask.assert_not_called()
+        for say, said in (("저한테는 알람이 없어요.", "저한테는 알람이 없어요."), ("네, 알람 맞췄어요.", "그건 할 수 없어요."), ("알람 맞춰 둘게요.", "그건 할 수 없어요.")):
+            a = self.make({"template": "unable", "say": say})
+            session = self.phone(a)
+            run(self.say(a, session, "십 분 뒤에 알람 맞춰 줘"))
+            self.assertEqual(session.reports, [said])
+
+    def test_the_past_tense_is_a_claim_unless_it_is_denied(self):
+        for sentence in ("네, 알람 맞췄어요.", "글씨를 키웠습니다.", "다 지웠어요!"):
+            self.assertTrue(answer.claims_done(sentence), sentence)
+        for sentence in ("알람이 없어요.", "아직 못 맞췄어요.", "기다리고 있어요.", "알겠어요.", "모르겠어요.", "알람 맞출게요."):
+            self.assertFalse(answer.claims_done(sentence), sentence)
+
     def test_a_promise_without_an_action_is_not_spoken(self):
         for say, said in (("네, 알겠어요. 화면도 같이 치워둘게요.", ["네, 알겠어요."]), ("푹 쉬세요. 제가 확인하겠습니다.", ["푹 쉬세요."]),
                           ("바로 고칠게요.", ["그건 할 수 없어요."]), ("알겠습니다. 가게요?", ["알겠습니다.", "가게요?"])):

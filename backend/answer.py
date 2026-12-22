@@ -30,7 +30,7 @@ log = logging.getLogger("velody.answer")
 
 # What each template is for, and whether its answer does something.
 TEMPLATES = {
-    "chat": False, "recall": False, "weather": False, "time": False, "rex_status": False, "screen": False, "none": False,
+    "chat": False, "recall": False, "weather": False, "time": False, "rex_status": False, "screen": False, "unable": False, "none": False,
     "research": True, "rex_command": True, "music": True, "song": True, "clear": True, "dev": True, "memory": True,
     "approve": True, "reject": True,
 }
@@ -70,6 +70,7 @@ template:
 - clear: 화면 치우기. action {"do": "clear"}.
 - memory: 기억해 달라는 부탁은 action {"remember": "기억할 것"}, 잘못 알아들은 낱말을 바로잡는 말은 action {"correct": true}.
 - approve, reject: 아래 '기다리는 것'에 대한 승낙과 거절. action {"target": "pending"}, "dev", "update" 중 하나. 기다리는 것이 없어도 앱을 업데이트하라는 말은 approve에 "update"다. 다른 노래를 골라 달라는 말은 music이다.
+- unable: 슬라임에게 없는 기능을 써 달라는 부탁. 슬라임이 할 수 있는 일은 위의 것이 전부다. 알람, 타이머, 일정, 전화, 문자, 메일, 주문, 결제, 휴대폰이나 집 안 기기 조작은 없다. 지금은 할 수 없다고 말한다. 없는 기능을 써 달라는 것은 dev도 rex_command도 아니다. dev는 슬라임을 고치거나 기능을 만들어 달라고 했을 때만이다.
 - none: 슬라임에게 한 말이 아니다. 옆 사람과의 대화, 방송, 노래 가사, 뜻이 통하지 않는 조각. 둘째 객체를 쓰지 않는다.
 
 tool:
@@ -94,6 +95,8 @@ say 쓰는 법:
 {"template": "weather", "facts": [{"tool": "weather", "args": {"when": "내일", "place": "부산"}}], "wait": "부산 하늘 볼게요."}
 보스의 말: 음악 꺼 줘
 {"template": "music"} {"action": {"do": "stop"}, "say": "네, 껐어요."}
+보스의 말: 다섯 시에 깨워 줘
+{"template": "unable"} {"say": "저한테는 알람이 없어서 깨워 드릴 수가 없어요."}
 보스의 말: 빌드 탭에 테스트 돌리라고 해
 {"template": "rex_command"} {"action": {"order": "빌드 탭에 테스트 돌리라고 해"}, "say": "네, 전하고 끝나면 말씀드릴게요."}
 보스의 말: 음악 끄고 화면도 치워 줘
@@ -600,6 +603,9 @@ class Answer:
             ready = await actions.check(session, step, step.action)
         except Refused as exc:
             return self._refuse(step, str(exc))
+        if step.template in DELEGATED and claims_done(first_sentence(step.say), allowed=_HANDED_RE):
+            return self._refuse(step, f"\"{first_sentence(step.say)[:120]}\"라고 했지만 {DELEGATED[step.template]} "
+                                      "지금 된 것은 없고, 맡기지도 않았다. 슬라임에게 없는 기능이면 없어서 못 한다고 말한다")
         if isinstance(ready, Question):
             ready.say = first_sentence(step.say)
             self.questions.append((step, ready))
@@ -638,7 +644,7 @@ class Answer:
         if step.promised and not step.voice.said:
             if self.settled:
                 raise ValueError("the mind only promises")
-            return self._refuse(step, f"\"{step.say.strip()[:120]}\"라고 약속했지만 action이 없어서 하지 못한다. 약속하지 말고 답한다")
+            return self._refuse(step, f"\"{step.say.strip()[:120]}\"라고 했지만 action이 없어서 한 일도 할 일도 없다. 했다거나 하겠다고 하지 말고 답한다")
         self._done(step)
 
     def _done(self, step: Turn) -> None:
@@ -655,7 +661,7 @@ class Answer:
         if end:
             step.taken += end
             for sentence in phrases.sentences(fresh[:end]):
-                if promises(sentence) and step.action is None:
+                if step.action is None and (promises(sentence) or step.template == "unable" and claims_done(sentence)):
                     step.promised = True  # no action stands behind it
                 else:
                     step.voice.add(sentence)
@@ -703,6 +709,19 @@ def promises(sentence: str) -> bool:
     """Whether Velody says that she will do something ("치워 둘게요", "확인하겠습니다"): the ending of the verb tells."""
     match = _PROMISE_RE.search(sentence.rstrip(" .!~…"))
     return match is not None and (match[1] is None or (ord(match[1]) - 0xAC00) % 28 == 8)  # ㄹ게요, not 가게
+
+
+# What somebody else does later: the answer can say that it was handed over, not that it is done.
+DELEGATED = {"dev": "dev는 슬라임의 코드를 고치는 일이라", "rex_command": "rex_command는 작업 탭에 맡기는 일이라", "research": "조사는 에이전트가 하는 일이라"}
+_HANDED_RE = re.compile(r"전했|전달했|맡겼|시켰|알렸|보냈|부탁했|부탁드렸|넘겼|시작했|말했|적어")
+_DONE_RE = re.compile(r"([가-힣])(?:어요|습니다|죠|네요|답니다|어)$")
+
+
+def claims_done(sentence: str, allowed: re.Pattern = re.compile(r"(?!)")) -> bool:
+    """Whether Velody says that something is done ("알람 맞췄어요"): the past tense of the verb tells, unless it is denied."""
+    match = _DONE_RE.search(sentence.rstrip(" .!~…"))
+    past = match is not None and (ord(match[1]) - 0xAC00) % 28 == 20 and match[1] not in "있겠"  # ends in ㅆ
+    return past and not re.search(r"(?:^|\s)(?:못|안)\s", sentence) and not allowed.search(sentence)
 
 
 def first_sentence(say: str) -> str:
