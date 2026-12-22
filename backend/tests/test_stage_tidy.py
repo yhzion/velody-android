@@ -25,31 +25,48 @@ class LeavingTest(StageTest):
         f.write_bytes(b"x" * size)
         os.utime(f, (NOW - seen_days_ago * tidy.DAY, NOW - made_days_ago * tidy.DAY))
 
-    def leaving(self, days: float, room: float) -> list[str]:
-        return sorted(f.name for f in tidy.leaving(self.folder, days, room, NOW))
+    def leaving(self, room: float = 1e12, hours: float = 0.0) -> list[str]:
+        return sorted(f.name for f in tidy.leaving(self.folder, room, NOW + hours * tidy.HOUR))
 
-    def test_what_nobody_has_seen_for_long_leaves(self) -> None:
-        self.put("old.webp", 1, 61)
-        self.put("loved.webp", 1, 2)
-        self.put("new.webp", 1, 90, made_days_ago=1)  # made yesterday, not looked at yet
-        self.assertEqual(self.leaving(60, 1000), ["old.webp"])
+    def test_what_nobody_has_opened_for_a_day_leaves(self) -> None:
+        self.put("old.webp", 1, 25 / 24)
+        self.put("loved.webp", 1, 0.5)
+        self.put("new.webp", 1, 23 / 24, made_days_ago=23 / 24)  # made and not opened for less than a day
+        self.assertEqual(self.leaving(), ["old.webp"])
 
-    def test_without_room_the_longest_unseen_leave_first(self) -> None:
-        for days in (2, 3, 4, 5):
-            self.put(f"{days}.webp", 10, days)
-        self.assertEqual(self.leaving(60, 25), ["4.webp", "5.webp"])
+    def test_time_passes_and_the_rest_leaves(self) -> None:
+        self.put("a.webp", 1, 20 / 24)
+        self.assertEqual(self.leaving(), [])
+        self.assertEqual(self.leaving(hours=5), ["a.webp"])
 
-    def test_what_belongs_together_stays_together(self) -> None:
-        self.put("3d-a.glb", 10, 80)
-        self.put("3d-a.png", 1, 3)
-        self.put("3d-b.glb", 10, 80)
-        self.put("3d-b.png", 1, 70)
-        self.assertEqual(self.leaving(60, 1000), ["3d-b.glb", "3d-b.png"])
+    def test_without_room_the_longest_unopened_leave_first(self) -> None:
+        for hours in (5, 6, 7, 8):
+            self.put(f"{hours}.webp", 10, hours / 24)
+        self.assertEqual(self.leaving(room=25), ["7.webp", "8.webp"])
 
-    def test_todays_things_stay_even_without_room(self) -> None:
-        self.put("a.webm", 100, 0.2)
-        self.put("b.webm", 100, 0.5)
-        self.assertEqual(self.leaving(60, 50), [])
+    def test_what_was_opened_in_the_last_hour_stays_even_without_room(self) -> None:
+        self.put("a.webp", 100, 0.2 / 24)
+        self.put("b.webp", 100, 0.5 / 24)
+        self.assertEqual(self.leaving(room=50), [])
+
+    def test_the_files_of_one_thing_stay_together(self) -> None:
+        self.put("3d-a.glb", 10, 30 / 24)
+        self.put("3d-a.png", 1, 2 / 24)
+        self.put("3d-b.glb", 10, 30 / 24)
+        self.put("3d-b.png", 1, 25 / 24)
+        self.assertEqual(self.leaving(), ["3d-b.glb", "3d-b.png"])
+
+    def test_a_songs_folder_leaves_as_a_whole(self) -> None:
+        for name in ("song.m4a", "vocals.wav", "parts/drums.wav"):
+            f = self.folder / "20261222-131400" / name
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(b"x")
+            os.utime(f, (NOW - 25 * tidy.HOUR,) * 2)
+        self.put("song.beats.json", 1, 2 / 24)
+        self.assertEqual(self.leaving(), ["drums.wav", "song.m4a", "vocals.wav"])
+
+    def test_a_missing_folder_has_nothing_to_take(self) -> None:
+        self.assertEqual(tidy.leaving(self.folder / "nowhere", 1, NOW), [])
 
 
 if __name__ == "__main__":

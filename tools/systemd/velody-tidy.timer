@@ -1,8 +1,8 @@
 [Unit]
-Description=Velody tidying, every night
+Description=Velody tidying, every hour
 
 [Timer]
-OnCalendar=*-*-* 04:40
+OnCalendar=hourly
 Persistent=true
 
 [Install]
