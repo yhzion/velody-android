@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import urllib.request
+import uuid
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -511,9 +512,183 @@ def _lyric_candidates(title: str, artist: str) -> list[tuple[str, str]]:
     return out
 
 
-def lyrics(title: str, artist: str, duration_ms: int, fetch=None) -> list[dict] | None:
+SEARCH_MCP_URL = "https://search.parallel.ai/mcp"
+SEARCH_TIMEOUT_S = 10
+SEARCH_RESULTS = 6
+SEARCH_REFERENCE_MAX_CHARS = 12000
+_SEARCH_SESSION_ID = uuid.uuid4().hex
+
+
+def _lyrics_search_query(title: str, artist: str) -> str:
+    """Deterministic web search query: title, artist, then the Korean word for lyrics."""
+    return " ".join(part for part in ((title or "").strip(), (artist or "").strip(), "가사") if part)
+
+
+def _lyrics_search_queries(title: str, artist: str) -> list[str]:
+    """Query variants to try in order until one returns a web reference. Capped at three."""
+    clean_title = (title or "").strip()
+    clean_artist = (artist or "").strip()
+    variants = [
+        _lyrics_search_query(title, artist),
+        " ".join(part for part in (clean_title, clean_artist, "lyrics") if part),
+        " ".join(part for part in (clean_artist, clean_title) if part),
+    ]
+    queries: list[str] = []
+    for query in variants:
+        if query and query not in queries:
+            queries.append(query)
+        if len(queries) == 3:
+            break
+    return queries
+
+
+def _search_reference(title: str, artist: str, search) -> str:
+    """Try query variants in order until a non-empty reference is returned. Never raises."""
+    for query in _lyrics_search_queries(title, artist):
+        try:
+            reference = search(query)
+        except Exception:
+            continue
+        if isinstance(reference, str) and reference.strip():
+            return reference
+    return ""
+
+def _search_lyrics(query: str) -> str:
+    """Search the live web for lyric pages and join their excerpts into one reference text. Never raises."""
+    try:
+        body = json.dumps({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "web_search",
+                "arguments": {
+                    "objective": f"official lyrics: {query}",
+                    "search_queries": [query],
+                    "session_id": _SEARCH_SESSION_ID,
+                },
+            },
+        }).encode("utf-8")
+        request = urllib.request.Request(SEARCH_MCP_URL, data=body, headers={
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+            "User-Agent": USER_AGENT,
+        })
+        with urllib.request.urlopen(request, timeout=SEARCH_TIMEOUT_S) as response:
+            found = json.loads(response.read().decode("utf-8"))
+        if not isinstance(found, dict) or "error" in found:
+            return ""
+        result = found.get("result")
+        if not isinstance(result, dict) or result.get("isError"):
+            return ""
+        content = result.get("content")
+        if not isinstance(content, list) or not content or not isinstance(content[0], dict):
+            return ""
+        payload = json.loads(str(content[0].get("text") or ""))
+        pages = payload.get("results") if isinstance(payload, dict) else None
+        if not isinstance(pages, list):
+            return ""
+        parts: list[str] = []
+        for page in pages[:SEARCH_RESULTS]:
+            if not isinstance(page, dict):
+                continue
+            title = str(page.get("title") or "").strip()
+            url = str(page.get("url") or "").strip()
+            excerpts = page.get("excerpts")
+            excerpt_text = "\n".join(str(item) for item in excerpts) if isinstance(excerpts, list) else str(excerpts or "")
+            chunk = "\n".join(part for part in (title, url, excerpt_text.strip()) if part)
+            if chunk:
+                parts.append(chunk)
+        joined = "\n\n".join(parts)
+        return joined[:SEARCH_REFERENCE_MAX_CHARS]
+    except Exception:
+        return ""
+
+
+def _mend_lyrics(title: str, artist: str, lines: list[str], reference: str) -> list[str]:
+    """Ask the quick role to fix lyric lines against web excerpts. Never raises."""
+    try:
+        import roles
+
+        song = f"{title} - {artist}".strip(" -")
+        if lines:
+            instruction = (
+                "Fix typos, misheard words, wrong words and stray other-language or wrong-song text in these "
+                f"lyrics for {song}. Use ONLY the web search excerpts as evidence. Keep the exact line count and "
+                "line order; timestamps are stored separately. Return JSON {\"lines\": [...]} with one corrected "
+                "string per input line."
+            )
+            numbered = "\n".join(f"{index + 1}. {line}" for index, line in enumerate(lines))
+            user = f"{instruction}\n\nInput lines:\n{numbered}\n\nWeb search excerpts:\n{reference}"
+        else:
+            instruction = (
+                f"Extract the full lyrics of the song {song} in order from the web search excerpts below. "
+                "Use ONLY the excerpts as evidence. Return JSON {\"lines\": [...]} with one lyric line per string."
+            )
+            user = f"{instruction}\n\nWeb search excerpts:\n{reference}"
+        result = roles.call_role(
+            "quick",
+            [
+                {"role": "system", "content": "You correct song lyrics against web evidence and reply with JSON only."},
+                {"role": "user", "content": user},
+            ],
+            max_tokens=max(600, min(4000, len(lines) * 80 + 400)),
+            json_mode=True,
+        )
+        payload = json.loads(result.text)
+        if not isinstance(payload, dict) or not isinstance(payload.get("lines"), list):
+            return list(lines)
+        fixed = [item.strip() for item in payload["lines"] if isinstance(item, str)]
+        if len(fixed) != len(payload["lines"]):
+            return list(lines)
+        if lines and (not fixed or len(fixed) != len(lines)):
+            return list(lines)
+        return fixed if fixed and all(fixed) else list(lines)
+    except Exception:
+        return list(lines)
+
+
+def _mend_synced(lines: list[dict], title: str, artist: str, search, correct) -> list[dict]:
+    reference = _search_reference(title, artist, search)
+    if not reference:
+        return lines
+    try:
+        corrected = correct(title, artist, [line["text"] for line in lines], reference)
+    except Exception:
+        return lines
+    if not isinstance(corrected, list) or not corrected or len(corrected) != len(lines):
+        return lines
+    if not all(isinstance(text, str) for text in corrected):
+        return lines
+    return [{"t_ms": line["t_ms"], "text": text.strip()} for line, text in zip(lines, corrected)]
+
+
+def _extract_lyrics(title: str, artist: str, search, correct) -> list[dict] | None:
+    reference = _search_reference(title, artist, search)
+    if not reference:
+        return None
+    try:
+        extracted = correct(title, artist, [], reference)
+    except Exception:
+        return None
+    if not isinstance(extracted, list):
+        return None
+    texts = [text.strip() for text in extracted if isinstance(text, str) and text.strip()]
+    if not texts:
+        return None
+    return [{"text": text} for text in texts]
+
+
+def lyrics(title: str, artist: str, duration_ms: int, fetch=None, *, search=None, correct=None) -> list[dict] | None:
+    production = fetch is None
     if fetch is None:
         fetch = _lyrics_fetch
+    use_web = production or search is not None
+    if use_web:
+        if search is None:
+            search = _search_lyrics
+        if correct is None:
+            correct = _mend_lyrics
     candidates = _lyric_candidates(title, artist)
     if not candidates:
         return None
@@ -532,6 +707,10 @@ def lyrics(title: str, artist: str, duration_ms: int, fetch=None) -> list[dict] 
             if synced:
                 break
     if not isinstance(synced, str):
-        return None
+        return _extract_lyrics(title, artist, search, correct) if use_web else None
     lines = parse_lrc(synced)
-    return lines or None
+    if not lines:
+        return _extract_lyrics(title, artist, search, correct) if use_web else None
+    if use_web:
+        return _mend_synced(lines, title, artist, search, correct)
+    return lines

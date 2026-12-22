@@ -243,7 +243,7 @@ class Ear:
         if request.get("lines"):
             known = [{**l, "n": n} for n, l in enumerate(request["lines"]) if tight(l["text"]) and not NOTE.match(l["text"].strip())]
             lines, match = self.follow(p, step, known, env)
-        if not lines and not request.get("partial"):
+        if not lines and not request.get("partial") and request.get("transcribe", True) is not False:
             lines, match = self.overhear(p, step, voice, env)
         finish(lines, env, beats["duration"])
         yield {"lines": lines, "match": round(match, 2)}

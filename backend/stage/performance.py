@@ -19,6 +19,7 @@ from collections.abc import AsyncIterator
 
 import models
 import painter
+import song_media
 import song_prompts
 import songs
 from common import DATA
@@ -40,6 +41,7 @@ CURTAIN_S = 6.0  # a new song that can be played waits so long at most for its f
 MORPH = 0.45  # how long the stage takes to turn one line into the next
 TIGHT = 0.12  # a line is on the screen at least this long before it is sung
 VOICES = ("1", "2", "3", "4")
+PAGE_WAIT = 300.0  # a ready media asset waits this long for a page to be watching
 
 
 @functools.cache
@@ -89,6 +91,8 @@ class Performance:
         self.heard = asyncio.Event()
         self.seen = asyncio.Event()  # somebody is watching
         self.ready = asyncio.Event()  # the beginning can be performed
+        self.media_tasks: set[asyncio.Task] = set()
+        self.media_seen = 0
         self.pace = 16.0  # seconds from asking a hand to its first cue, measured
         self.at, self.since = 0.0, None  # the page's clock: position, and when it was there; None while it stands still
         self.task = asyncio.create_task(self._run())
@@ -100,10 +104,16 @@ class Performance:
             async with asyncio.TaskGroup() as self.group:
                 self.group.create_task(self._listen())
                 self.group.create_task(self._direct())
+                self.group.create_task(self._media())
                 await self._keep_ahead()
         except* Exception as group:
             log.exception("performance of %s failed", self.track["title"], exc_info=group)
         finally:
+            for task in list(self.media_tasks):
+                task.cancel()
+            if self.media_tasks:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.gather(*list(self.media_tasks), return_exceptions=True)
             for wait in (self.directed, self.heard, self.ready, self.changed):
                 wait.set()
 
@@ -231,6 +241,114 @@ class Performance:
                 yield cue
         except Unwritten as why:
             log.warning("%s is not fully directed: %s", self.track["title"], why)
+
+    async def _media(self) -> None:
+        """Plans media beats while the song plays; a beat that misses its line is simply left out."""
+        try:
+            if not self.text:
+                if self.whole:
+                    return
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(120.0):
+                        await self.heard.wait()
+                if not self.text:
+                    return
+            prompt = song_prompts.media_prompt(self._brief(), self.text, self.sections, self.hello)
+            async for cue in self._directions("media", prompt, self.model):
+                beat = song_media.parse_beat(cue, self.text)
+                if beat is None or self.media_seen >= 16:
+                    continue
+                self.media_seen += 1
+                task = asyncio.create_task(self._show_media(beat, f"m{self.media_seen}"))
+                self.media_tasks.add(task)
+                task.add_done_callback(self._media_done)
+        except Exception:
+            log.exception("%s: media planning failed", self.track["title"])
+
+    def _media_done(self, task: asyncio.Task) -> None:
+        self.media_tasks.discard(task)
+        if not task.cancelled() and (error := task.exception()) is not None:
+            log.error("%s: media cue failed", self.track["title"], exc_info=error)
+
+    def _media_window(self, line: int) -> tuple[float, float] | None:
+        """When a line is on the screen, or None while its timing is unknown."""
+        if line not in self.place:
+            return None
+        return self._appears(line), self._leaves(line)
+
+    async def _await_line(self, line: int) -> bool:
+        """Waits a bounded time for a line's timing; False when the line cannot come."""
+        deadline = time.monotonic() + 120.0
+        while line not in self.place:
+            if time.monotonic() >= deadline:
+                return False
+            if (self.beats and self.now() > self.beats["duration"] + 1) or (not self.beats and self.now() > 120):
+                return False
+            if self.session and self.beats and self.now() >= self.beats["duration"]:
+                return False
+            if self.whole and self.heard.is_set():
+                return False
+            await asyncio.sleep(0.2)
+        return True
+
+    async def _await_page(self) -> bool:
+        """Waits a bounded time until a page is watching the song; False when none comes."""
+        deadline = time.monotonic() + PAGE_WAIT
+        while self.session is None or not self.seen.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            if not self.seen.is_set():
+                try:
+                    await asyncio.wait_for(self.seen.wait(), remaining)
+                except TimeoutError:
+                    return False
+                continue
+            await asyncio.sleep(min(0.05, remaining))
+        return True
+
+    async def _show_media(self, beat, cue_id: str) -> None:
+        """Collects one beat in a thread and sends its cue only while its line is still on the screen."""
+        timeout = 120.0 if beat.kind in ("film", "solid") else 60.0
+        collect = asyncio.create_task(asyncio.to_thread(song_media.collect, beat, timeout))
+        try:
+            if not await self._await_line(beat.line):
+                return
+            if self._media_window(beat.line) is None:
+                return
+            asset = await collect
+            if asset is None:
+                return
+            if not await self._await_page():
+                log.info("%s: media %s left out, no page came", self.track["title"], cue_id)
+                return
+            now = self.now()
+            window = self._media_window(beat.line)
+            if window is None:
+                return
+            start, end = window
+            start, end = round(start, 2), round(end, 2)
+            if now >= end - 0.5:
+                log.info("%s: media %s skipped, its line has passed", self.track["title"], cue_id)
+                return
+            if start < now:
+                start = round(now + 0.05, 2)
+            if end - start < 0.4:
+                return
+            line_place = self._shot(Piece("l", beat.line))["place"]
+            place = song_media.choose_place(beat, line_place, self.hello)
+            cue = song_media.build_cue(beat, asset, start=start, until=end, place=place, cue_id=cue_id, layer="info")
+            await self._tell(cue)
+            log.info("%s: media %s (%s) on screen at %.1f-%.1fs", self.track["title"], cue_id, beat.kind, start, end)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("%s: media %s failed", self.track["title"], cue_id)
+        finally:
+            if not collect.done():
+                collect.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await collect
 
     def _brief(self) -> dict:
         b = self.beats or {}

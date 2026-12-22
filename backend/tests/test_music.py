@@ -315,5 +315,158 @@ class LyricsTest(unittest.TestCase):
         )
 
 
+
+class LyricsWebCorrectionTest(unittest.TestCase):
+    LRC = "[00:01.00] 잘못된 가사\n[00:02.50] 둘째 줄"
+
+    def _fetch(self, url):
+        if "/api/get" in url:
+            return {"syncedLyrics": self.LRC}
+        return []
+
+    def test_corrects_lines_preserving_timestamps_and_query(self) -> None:
+        queries = []
+        seen_args = []
+
+        def search(query):
+            queries.append(query)
+            return "web reference text"
+
+        def correct(title, artist, lines, reference):
+            seen_args.append((title, artist, lines, reference))
+            return ["  고친 가사  ", "둘째 줄"]
+
+        result = lyrics("좋은 날", "아이유", 60000, fetch=self._fetch, search=search, correct=correct)
+        self.assertEqual(
+            result,
+            [
+                {"t_ms": 1000, "text": "고친 가사"},
+                {"t_ms": 2500, "text": "둘째 줄"},
+            ],
+        )
+        self.assertEqual(queries, ["좋은 날 아이유 가사"])
+        self.assertEqual(seen_args, [("좋은 날", "아이유", ["잘못된 가사", "둘째 줄"], "web reference text")])
+
+    def test_bad_correction_keeps_original_lines(self) -> None:
+        original = [
+            {"t_ms": 1000, "text": "잘못된 가사"},
+            {"t_ms": 2500, "text": "둘째 줄"},
+        ]
+        cases = [
+            (lambda q: "ref", lambda t, a, lines, ref: ["only one"]),
+            (lambda q: "ref", lambda t, a, lines, ref: []),
+            (lambda q: "ref", lambda t, a, lines, ref: (_ for _ in ()).throw(RuntimeError("llm down"))),
+            (lambda q: (_ for _ in ()).throw(RuntimeError("search down")),
+             lambda t, a, lines, ref: ["x", "y"]),
+            (lambda q: "   ", lambda t, a, lines, ref: ["x", "y"]),
+        ]
+        for search, correct in cases:
+            with self.subTest(search=search, correct=correct):
+                result = lyrics("제목", "가수", 60000, fetch=self._fetch, search=search, correct=correct)
+                self.assertEqual(result, original)
+
+    def test_no_synced_lyrics_extracts_lines_without_timestamps(self) -> None:
+        def fetch(url):
+            if "/api/get" in url:
+                return {"syncedLyrics": None, "plainLyrics": "no timing"}
+            return []
+
+        def search(query):
+            return "reference with lyrics"
+
+        def correct(title, artist, lines, reference):
+            self.assertEqual(lines, [])
+            self.assertEqual(reference, "reference with lyrics")
+            return [" 첫 줄 ", "둘째 줄"]
+
+        result = lyrics("제목", "가수", 60000, fetch=fetch, search=search, correct=correct)
+        self.assertEqual(result, [{"text": "첫 줄"}, {"text": "둘째 줄"}])
+
+    def test_no_synced_lyrics_empty_extraction_returns_none(self) -> None:
+        def fetch(url):
+            return {"syncedLyrics": None, "plainLyrics": "no timing"} if "/api/get" in url else []
+
+        self.assertIsNone(lyrics("제목", "가수", 60000, fetch=fetch, search=lambda q: "ref", correct=lambda t, a, l, r: []))
+        self.assertIsNone(lyrics("제목", "가수", 60000, fetch=fetch, search=lambda q: "", correct=lambda t, a, l, r: ["x"]))
+
+    def test_custom_fetch_without_search_makes_no_web_or_llm_call(self) -> None:
+        from unittest import mock
+
+        with mock.patch.object(music, "_search_lyrics", side_effect=AssertionError("search called")), \
+                mock.patch.object(music, "_mend_lyrics", side_effect=AssertionError("correct called")):
+            result = lyrics("제목", "가수", 60000, fetch=self._fetch)
+        self.assertEqual(
+            result,
+            [{"t_ms": 1000, "text": "잘못된 가사"}, {"t_ms": 2500, "text": "둘째 줄"}],
+        )
+
+    def test_default_search_query_construction(self) -> None:
+        self.assertEqual(music._lyrics_search_query("좋은 날", "아이유"), "좋은 날 아이유 가사")
+        self.assertEqual(music._lyrics_search_query("Title", ""), "Title 가사")
+        self.assertEqual(
+            music._lyrics_search_queries("좋은 날", "아이유"),
+            ["좋은 날 아이유 가사", "좋은 날 아이유 lyrics", "아이유 좋은 날"],
+        )
+        self.assertEqual(
+            music._lyrics_search_queries("Title", ""),
+            ["Title 가사", "Title lyrics", "Title"],
+        )
+
+    def test_first_successful_query_stops_searching(self) -> None:
+        queries = []
+
+        def search(query):
+            queries.append(query)
+            return "web reference text"
+
+        result = lyrics(
+            "좋은 날", "아이유", 60000, fetch=self._fetch, search=search,
+            correct=lambda t, a, lines, ref: ["고친 가사", "둘째 줄"],
+        )
+        self.assertEqual(result, [{"t_ms": 1000, "text": "고친 가사"}, {"t_ms": 2500, "text": "둘째 줄"}])
+        self.assertEqual(queries, ["좋은 날 아이유 가사"])
+
+    def test_empty_first_query_retries_and_still_corrects(self) -> None:
+        queries = []
+
+        def search(query):
+            queries.append(query)
+            return "" if len(queries) == 1 else "web reference text"
+
+        seen = []
+
+        def correct(title, artist, lines, reference):
+            seen.append((lines, reference))
+            return ["고친 가사", "둘째 줄"]
+
+        result = lyrics("좋은 날", "아이유", 60000, fetch=self._fetch, search=search, correct=correct)
+        self.assertEqual(result, [{"t_ms": 1000, "text": "고친 가사"}, {"t_ms": 2500, "text": "둘째 줄"}])
+        self.assertEqual(queries, ["좋은 날 아이유 가사", "좋은 날 아이유 lyrics"])
+        self.assertEqual(seen, [(["잘못된 가사", "둘째 줄"], "web reference text")])
+
+    def test_empty_first_query_retries_and_still_extracts(self) -> None:
+        def fetch(url):
+            if "/api/get" in url:
+                return {"syncedLyrics": None, "plainLyrics": "no timing"}
+            return []
+
+        queries = []
+
+        def search(query):
+            queries.append(query)
+            return "   " if len(queries) == 1 else "reference with lyrics"
+
+        seen = []
+
+        def correct(title, artist, lines, reference):
+            seen.append((lines, reference))
+            return [" 첫 줄 ", "둘째 줄"]
+
+        result = lyrics("제목", "가수", 60000, fetch=fetch, search=search, correct=correct)
+        self.assertEqual(result, [{"text": "첫 줄"}, {"text": "둘째 줄"}])
+        self.assertEqual(queries, ["제목 가수 가사", "제목 가수 lyrics"])
+        self.assertEqual(seen, [([], "reference with lyrics")])
+
+
 if __name__ == "__main__":
     unittest.main()

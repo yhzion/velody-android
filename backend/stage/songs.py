@@ -54,12 +54,12 @@ class Ear:
         for q in self.asked.values():
             q.put_nowait({"error": "the listener is gone"})
 
-    async def hear(self, audio: str, lines: list[dict] | None, partial: bool = False) -> AsyncIterator[dict]:
+    async def hear(self, audio: str, lines: list[dict] | None, partial: bool = False, transcribe: bool = True) -> AsyncIterator[dict]:
         await self.wake()
         n = next(self.ids)
         q = self.asked[n] = asyncio.Queue()
         try:
-            self.process.stdin.write((json.dumps({"id": n, "audio": audio, "lines": lines, "partial": partial}) + "\n").encode())
+            self.process.stdin.write((json.dumps({"id": n, "audio": audio, "lines": lines, "partial": partial, "transcribe": transcribe}) + "\n").encode())
             async with asyncio.timeout(90):
                 while True:
                     part = await q.get()
@@ -81,11 +81,14 @@ async def hear(track: dict) -> AsyncIterator[dict]:
     text = json.dumps(known, ensure_ascii=False)
     file = HEARD / f"{re.sub(r'[^\w-]', '_', track['id'])}-{hashlib.sha1(text.encode()).hexdigest()[:8]}.json"
     if file.is_file():
-        yield json.loads(file.read_text())
+        cached = json.loads(file.read_text())
+        if not known:
+            cached["lines"] = []
+        yield cached
         return
     whole: dict = {}
     try:
-        async for part in ear.hear(track.get("path") or track["url"], known or None):
+        async for part in ear.hear(track.get("path") or track["url"], known or None, transcribe=bool(known)):
             whole |= part
             yield part
     except (RuntimeError, TimeoutError, OSError) as why:  # no room on the graphics card, for instance

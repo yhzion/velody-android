@@ -1,6 +1,8 @@
 """What the finder must never do: show a thing nobody checked, remember a failure as "there is none", or be led into the house."""
+import html
 import http.server
 import io
+import json
 import logging
 import os
 import random
@@ -9,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -317,6 +320,111 @@ class PhotoTest(FinderTest):
     def test_a_picture_that_breaks_off_is_not_kept(self) -> None:
         self.put("fetch", lambda *_: encoded(picture())[:4000])
         self.assertIsNone(finder.keep_photo({"url": "https://photos.example/0.jpg"}))
+
+
+class MemeTest(FinderTest):
+    """Memes are searched for on the web; only entries that speak of the name and arrive are kept."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.page = ""
+        self.urls: list[str] = []
+        self.put("fetch", self.fetch)
+
+    def fetch(self, url: str, *_args) -> bytes:
+        self.urls.append(url)
+        return self.page.encode()
+
+    @staticmethod
+    def entry(url: str, title: str, page: str = "https://example.com/p", thumb: str = "") -> str:
+        m = {"murl": url, "t": title, "purl": page, "turl": thumb or url}
+        return f'<a class="iusc" href="#" m="{html.escape(json.dumps(m))}"></a>'
+
+    def asked(self, url: str) -> dict:
+        return urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+
+    def test_query_formation(self) -> None:
+        for args, kwargs, expected in (
+            (("강동원", "Kang Dong-won"), {}, "강동원 짤"),
+            (("", "Kang Dong-won"), {}, "Kang Dong-won meme"),
+            (("강동원", "Kang Dong-won"), {"query": "강동원 표정"}, "강동원 표정"),
+        ):
+            with self.subTest(args=args, kwargs=kwargs):
+                self.urls.clear()
+                self.assertEqual(finder.memes(*args, **kwargs), [])
+                self.assertEqual(len(self.urls), 1)
+                self.assertTrue(self.urls[0].startswith("https://www.bing.com/images/async?"))
+                asked = self.asked(self.urls[0])
+                self.assertEqual(asked["q"], [expected])
+                self.assertEqual(asked["first"], ["0"])
+                self.assertEqual(asked["count"], ["35"])
+
+    def test_filtering_parsing_and_shape(self) -> None:
+        good = self.entry("https://photos.example/a.jpg", "강동원 짤 모음", "https://www.photos.example/a")
+        duplicate = self.entry("https://photos.example/a.jpg", "강동원 again", "https://example.com/dup")
+        stock_page = self.entry("https://photos.example/b.jpg", "강동원 짤", "https://www.shutterstock.com/b")
+        stock_image = self.entry("https://www.alamy.com/c.jpg", "강동원 짤", "https://example.com/c")
+        unrelated = self.entry("https://photos.example/d.jpg", "다른 사람", "https://example.com/d")
+        titled = self.entry("https://photos.example/e.jpg", "배우 강동원", "https://example.com/e")
+        in_url = self.entry("https://photos.example/강동원.jpg", "meme", "https://example.com/f")
+        self.page = "".join(("<html>", stock_page, stock_image, unrelated, good, duplicate, titled, in_url, "</html>"))
+        keep = self.put("keep_photo", mock.Mock(side_effect=lambda p: "k-" + p["url"].rsplit("/", 1)[-1].split(".")[0]))
+        out = finder.memes("강동원", "Kang Dong-won", 2, query="강동원 짤")
+        self.assertEqual([o["key"] for o in out], ["k-a", "k-e"])
+        self.assertEqual([o["of"] for o in out], ["강동원", "강동원"])
+        self.assertEqual([o["source"] for o in out], ["photos.example", "example.com"])
+        self.assertEqual([o["kind"] for o in out], ["meme", "meme"])
+        self.assertEqual(keep.call_count, 3)
+
+    def test_english_name_and_alike_title(self) -> None:
+        self.page = "".join((
+            self.entry("https://photos.example/1.jpg", "another actor", "https://example.com/1"),
+            self.entry("https://photos.example/2.jpg", "KangDongWon reaction", "https://example.com/2"),
+        ))
+        keep = self.put("keep_photo", mock.Mock(return_value="k-2"))
+        out = finder.memes("", "Kang Dong-won", 2)
+        self.assertEqual(out, [{"key": "k-2", "of": "Kang Dong-won", "source": "example.com", "kind": "meme"}])
+        self.assertEqual(keep.call_count, 1)
+
+    def test_custom_query_still_requires_the_name(self) -> None:
+        self.page = "".join((
+            self.entry("https://photos.example/1.jpg", "표정 짤", "https://example.com/1"),
+            self.entry("https://photos.example/2.jpg", "강동원 표정", "https://example.com/2"),
+        ))
+        self.put("keep_photo", mock.Mock(side_effect=lambda p: p["url"].rsplit("/", 1)[-1]))
+        out = finder.memes("강동원", "", 2, query="표정")
+        self.assertEqual([o["key"] for o in out], ["2.jpg"])
+
+    def test_failed_downloads_are_skipped(self) -> None:
+        self.page = "".join(self.entry(f"https://photos.example/{i}.jpg", f"강동원 {i}", f"https://example.com/{i}") for i in range(1, 4))
+
+        def keep(photo: dict) -> str | None:
+            if photo["url"].endswith("1.jpg"):
+                raise OSError("down")
+            if photo["url"].endswith("2.jpg"):
+                return None
+            return "k-3"
+
+        self.put("keep_photo", mock.Mock(side_effect=keep))
+        self.assertEqual([o["key"] for o in finder.memes("강동원", "")], ["k-3"])
+
+    def test_broken_entry_keeps_the_good_ones(self) -> None:
+        broken = '<a class="iusc" href="#" m="{broken"></a>'
+        missing = '<a class="iusc" href="#" m="' + html.escape(json.dumps({"t": "강동원"})) + '"></a>'
+        good = self.entry("https://photos.example/1.jpg", "강동원", "https://example.com/1")
+        self.page = broken + missing + good
+        self.put("keep_photo", mock.Mock(return_value="k-1"))
+        self.assertEqual([o["key"] for o in finder.memes("강동원", "")], ["k-1"])
+
+    def test_failures_are_empty(self) -> None:
+        self.put("fetch", mock.Mock(side_effect=OSError("down")))
+        self.assertEqual(finder.memes("강동원", "Kang Dong-won"), [])
+        self.put("fetch", self.fetch)
+        self.page = "nothing useful here"
+        self.assertEqual(finder.memes("강동원", ""), [])
+        self.page = '<a class="iusc" href="#" m="{broken"></a>'
+        self.assertEqual(finder.memes("강동원", ""), [])
+        self.assertEqual(finder.memes(), [])
 
 
 if __name__ == "__main__":

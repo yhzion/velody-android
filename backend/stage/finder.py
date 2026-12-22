@@ -987,6 +987,46 @@ def photos(name_en: str, name_ko: str = "", n: int = 3) -> list[dict]:
     return out
 
 
+def memes(name_ko: str = "", name_en: str = "", n: int = 2, query: str = "") -> list[dict]:
+    """Reaction pictures and memes of a named thing from all over the web. Empty rather than an error."""
+    try:
+        q = query or (f"{name_ko} 짤" if name_ko else f"{name_en} meme")
+        if not q.strip() or n <= 0:
+            return []
+        name = name_ko or name_en
+        page = fetch("https://www.bing.com/images/async?" + urllib.parse.urlencode({"q": q, "first": 0, "count": 35}), 5).decode("utf-8", "ignore")
+        found: dict[str, dict] = {}
+        for m in re.findall(r'class="iusc"[^>]*? m="([^"]+)"', page):
+            try:
+                e = json.loads(html.unescape(m))
+                url, title, purl = e["murl"], e.get("t") or "", e.get("purl") or ""
+                host = urllib.parse.urlparse(purl).netloc
+                if not url or url in found or STOCK.search(host + urllib.parse.urlparse(url).netloc):
+                    continue
+                if name and not (alike(name, title) or name.lower() in title.lower() or name.lower() in url.lower()):
+                    continue
+                found[url] = {"url": url, "thumb": e.get("turl") or url, "title": title,
+                              "source": host.removeprefix("www.") or urllib.parse.urlparse(url).netloc.removeprefix("www.")}
+            except Exception:  # noqa: BLE001  a broken entry is simply not a picture
+                continue
+        if not found:
+            return []
+        tries = list(found.values())[:max(n, 8)]
+        coming = [helpers.submit(keep_photo, p) for p in tries]
+        wait(coming, timeout=5)
+        out: list[dict] = []
+        for p, bringing in zip(tries, coming):
+            if len(out) >= n:
+                break
+            with contextlib.suppress(Exception):
+                if bringing.done() and (key := bringing.result()):
+                    out.append({"key": key, "of": name_ko or name_en, "source": p["source"], "kind": "meme"})
+        return out
+    except Exception as exc:  # noqa: BLE001  a failed search is no pictures, never a broken song
+        log.warning("no memes for %s: %s", name_ko or name_en or query, repr(exc)[:160])
+        return []
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     if sys.argv[1:] == ["prepare"]:
