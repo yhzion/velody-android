@@ -49,6 +49,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -370,6 +371,7 @@ internal fun QuestionCard(question: Question?, controller: VoiceControllerApi, m
         val h = with(density) { constraints.maxHeight.toDp() }
         // In dp, as the phone draws them whatever its density (420 dpi on the Fold8: 2.6 px to a dp).
         val place = questionPlace(w, h, with(density) { cardSize.width.toDp() }, with(density) { cardSize.height.toDp() })
+        key(asked.id) { // a newer question starts at the top, whatever the one before was scrolled to
         Column(
             modifier = Modifier
                 .offset { IntOffset(with(density) { place.x.roundToPx() }, with(density) { place.y.roundToPx() }) }
@@ -411,6 +413,7 @@ internal fun QuestionCard(question: Question?, controller: VoiceControllerApi, m
             }
         }
     }
+        }
 }
 
 @Composable

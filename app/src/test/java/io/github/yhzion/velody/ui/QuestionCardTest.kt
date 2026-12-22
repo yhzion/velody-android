@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
@@ -25,6 +26,9 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performClick
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Density
@@ -148,7 +152,7 @@ abstract class QuestionCardCase {
     @Composable
     private fun Scaled(content: @Composable () -> Unit) {
         val density = LocalDensity.current
-        CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale * fontScale), content = content)
+        CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale * density.fontScale), content = content)
     }
 
     @Test
@@ -172,6 +176,24 @@ abstract class QuestionCardCase {
         compose.onNodeWithTag("answer:전달해 줘").performScrollTo().assertIsDisplayed().performTouchInput { click() }
         assertEquals(listOf("q7" to "전달해 줘"), controller.answers)
         assertEquals("and the touch on a button reaches nothing behind the card either", 0, controller.touches)
+    }
+
+    @Test
+    fun aNewerQuestionOpensAtTheTopWhateverTheOneBeforeWasScrolledTo() {
+        val first = Question("a", "첫 질문입니다", List(8) { Choice("세션 ${it + 1}의 브랜치를 main에 올리고 릴리스까지 확인해 줘", "세션 ${it + 1}") })
+        val second = first.copy(id = "b", text = "두 번째 질문입니다")
+        var shown by mutableStateOf(first)
+        compose.setContent { Scaled { QuestionCard(shown, PreviewVoiceController(UiState(question = shown)), Modifier.requiredSize(w, h)) } }
+        compose.waitForIdle()
+        val card = compose.onNodeWithTag("question")
+        card.performTouchInput { swipeUp() }
+        compose.waitForIdle()
+        assertTrue("the first question is scrolled down", compose.onNodeWithText(first.text).getBoundsInRoot().bottom < card.getBoundsInRoot().top + 4.dp)
+        shown = second // its end and the newer question arrive within one frame
+        compose.waitForIdle()
+        val top = card.getBoundsInRoot().top
+        assertTrue("the newer question starts at its top", compose.onNodeWithText(second.text).getBoundsInRoot().top - top in 0.dp..40.dp)
+        compose.onNodeWithText(second.text).assertIsDisplayed()
     }
 
     @Test
@@ -257,15 +279,6 @@ class VelodyRootQuestionTest {
     @get:Rule
     val rules: RuleChain = RuleChain.outerRule(HostActivityRule()).around(compose)
 
-    private class Recording(question: Question) : PreviewVoiceController(UiState(question = question)) {
-        var orbTaps = 0
-        override fun onOrbTap() {
-            orbTaps++
-        }
-    }
-
-    private val five = Question("q8", "어느 세션에 전달할까요?", List(8) { Choice("세션 ${it + 1}의 브랜치를 main에 올리고 릴리스까지 확인해 줘", "세션 ${it + 1}") })
-
     @Test
     fun aWaitingQuestionIsOnTheNativeScreen() {
         val asked = Question("q7", "정말 할까요?", listOf(Choice("네", "네 하세요"), Choice("아니요", "아니요 하지 마세요")))
@@ -276,17 +289,6 @@ class VelodyRootQuestionTest {
         compose.onNodeWithTag("question").assertExists()
         compose.onNodeWithTag("answer:네 하세요").assertExists()
     }
-
-    @Test
-    fun aTouchOnTheQuestionTextDoesNotReachTheOrbBehindIt() {
-        val controller = Recording(five)
-        compose.setContent {
-            VelodyRoot(controller, startWithPermissionIntro = false, onPermissionIntroDismissed = {}, onRequestPermissions = {})
-        }
-        compose.waitForIdle()
-        compose.onNodeWithTag("question").assertExists()
-    }
-
 }
 
 /** Compose's test activity, registered for Robolectric, whose package manager reads no library manifest. */

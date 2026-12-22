@@ -1,16 +1,19 @@
 package io.github.yhzion.velody.voice
 
 import android.content.Context
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AudioEffect
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.AudioDeviceInfoBuilder
 import org.robolectric.shadows.ShadowLog
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -23,8 +26,12 @@ import org.robolectric.shadow.api.Shadow
 /** The canceller's native side, which Robolectric lacks: switching it on succeeds. */
 @Implements(AudioEffect::class)
 open class ShadowAudioEffectSwitch {
+    companion object {
+        var switchesOn = true // whether the phone lets the canceller be switched on
+    }
+
     @Implementation
-    fun setEnabled(enabled: Boolean): Int = AudioEffect.SUCCESS
+    fun setEnabled(enabled: Boolean): Int = if (switchesOn) AudioEffect.SUCCESS else AudioEffect.ERROR
 }
 
 /** The phone has an echo canceller, as the Fold8 does. */
@@ -47,6 +54,7 @@ class ShadowEchoCanceler : ShadowAudioEffectSwitch() {
 @Config(sdk = [34], shadows = [ShadowEchoCanceler::class, ShadowAudioEffectSwitch::class])
 class DuplexAudioTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
+    private val shadow get() = shadowOf(context.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
     private val manager get() = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val told = mutableListOf<Boolean>()
 
@@ -79,9 +87,9 @@ class DuplexAudioTest {
         assertTrue("hello declares the reference a conversation has, not the mode of this moment", audio.declaredEchoReference)
         audio.setCaptureMode(CaptureMode.FULL) // the gateway opens the conversation by itself
         assertTrue("the conversation's session really cancels", audio.cancelsEcho)
-        assertEquals("and the gateway is told what the phone has now", listOf(false, false, true), told)
+        assertEquals("and the gateway is told what the phone has now, with no moment of none in between", listOf(false, true), told)
         audio.setCaptureMode(CaptureMode.OFF)
-        assertEquals(listOf(false, false, true, false), told)
+        assertEquals(listOf(false, true, false), told)
     }
 
     @Test
@@ -97,6 +105,44 @@ class DuplexAudioTest {
         assertEquals(normal, manager.mode)
         assertFalse(audio.cancelsEcho)
         assertEquals(listOf(true, false), told)
+    }
+
+    /** The phone's own speaker as a route, as the system lists it. */
+    private fun speaker() = AudioDeviceInfoBuilder.newBuilder().setType(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER).build()
+
+    @Test
+    fun theRouteVelodyAskedForIsGivenBackAfterAPhoneCallWhetherTheConversationGoesOnOrEnded() {
+        val audio = audio()
+        shadow.addAvailableCommunicationDevice(speaker(), true)
+        audio.setCaptureMode(CaptureMode.FULL)
+        assertEquals("the conversation routes through the speaker", AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, manager.communicationDevice?.type)
+        manager.mode = AudioManager.MODE_IN_CALL
+        audio.onAudioModeChanged(AudioManager.MODE_IN_CALL)
+        manager.mode = AudioManager.MODE_IN_COMMUNICATION // the call ends; the conversation goes on
+        audio.onAudioModeChanged(AudioManager.MODE_IN_COMMUNICATION)
+        assertEquals(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, manager.communicationDevice?.type)
+        audio.setCaptureMode(CaptureMode.OFF)
+        assertNull("the route is given back with the conversation", manager.communicationDevice)
+
+        audio.setCaptureMode(CaptureMode.FULL)
+        manager.mode = AudioManager.MODE_IN_CALL
+        audio.onAudioModeChanged(AudioManager.MODE_IN_CALL)
+        audio.setCaptureMode(CaptureMode.OFF) // the conversation ends during the call
+        manager.mode = AudioManager.MODE_IN_COMMUNICATION
+        audio.onAudioModeChanged(AudioManager.MODE_IN_COMMUNICATION)
+        assertNull("and after a call that outlived the conversation", manager.communicationDevice)
+    }
+
+    @Test
+    fun aCancellerThatCannotBeSwitchedOnIsNoReference() {
+        ShadowAudioEffectSwitch.switchesOn = false
+        val audio = audio()
+        audio.setCaptureMode(CaptureMode.FULL)
+        assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
+        assertFalse("it does not cancel", audio.cancelsEcho)
+        assertEquals("and the gateway is told so", listOf(false), told)
+        audio.setCaptureMode(CaptureMode.OFF)
+        ShadowAudioEffectSwitch.switchesOn = true
     }
 
     @Test

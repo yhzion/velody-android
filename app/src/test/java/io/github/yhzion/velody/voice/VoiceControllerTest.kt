@@ -102,6 +102,24 @@ class VoiceControllerTest {
 
 
     @Test
+    fun helloDeclaresTheReferenceAConversationWouldHaveEvenFromIdle() {
+        goOnline() // idle, waiting for the wake call: the gateway may open the conversation itself
+        val hello = link.sent("hello").single()
+        assertEquals("idle", hello.getString("mode"))
+        assertTrue("declared for a conversation, not for the idle mode of this moment", hello.getBoolean("aecho"))
+    }
+
+    @Test
+    fun thePhoneTellsTheGatewayWhatItsAudioReallyHasWheneverASessionStartsOrEnds() {
+        goOnline()
+        assertEquals("the idle session has no canceller", listOf(false), link.sent("aecho").map { it.getBoolean("aecho") })
+        controller.onOrbLongPress()
+        val told = link.sent("aecho").map { it.getBoolean("aecho") }
+        assertEquals("the idle session has none and the conversation's has, with no moment of none in between", listOf(false, true), told)
+        assertTrue(link.sent("set_mode").last().getBoolean("aecho"))
+    }
+
+    @Test
     fun theServiceIsStartedWhileTheGatewayIsStillUnreachable() {
         // Nothing was said to the link yet: the app opened with the gateway away.
         assertTrue("the microphone service is there before the boss leaves the app", isService(app.peekNextStartedService()))

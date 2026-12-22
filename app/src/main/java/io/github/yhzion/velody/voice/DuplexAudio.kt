@@ -14,6 +14,7 @@ import android.media.AudioRecordingConfiguration
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AudioEffect
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.Handler
@@ -198,9 +199,9 @@ class DuplexAudio(private val context: Context) {
         }
 
         override fun suspend() {
-            // The call's routing decides now. The mode listener stays: it is what hears the call end.
+            // The call's routing decides now. The mode listener stays: it is what hears the call end. So does the
+            // memory of the route we asked for: it is given back when the conversation is over, call or no call.
             audioManager.unregisterAudioDeviceCallback(outputs)
-            communicationDeviceSet = false
             Log.d(TAG, "call audio mode given up: a phone call has the audio")
         }
     })
@@ -374,7 +375,7 @@ class DuplexAudio(private val context: Context) {
             }
             !sessionActive -> startSessionLocked(duplex)
             sessionDuplex != duplex -> {
-                stopSessionLocked()
+                stopSessionLocked(tell = false) // the next session tells what it has; nothing reports "none" in between
                 startSessionLocked(duplex)
             }
 
@@ -532,7 +533,8 @@ class DuplexAudio(private val context: Context) {
     private fun attachEffects(sessionId: Int) {
         try {
             if (!debugNoAec && AcousticEchoCanceler.isAvailable()) {
-                echoCanceler = AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
+                // It counts only once it is really switched on: a canceller that cannot be is no reference.
+                echoCanceler = AcousticEchoCanceler.create(sessionId)?.takeIf { it.setEnabled(true) == AudioEffect.SUCCESS }
             }
         } catch (e: Exception) {
             Log.w(TAG, "AEC unavailable", e)
@@ -627,7 +629,7 @@ class DuplexAudio(private val context: Context) {
     }
 
     @Synchronized
-    private fun stopSessionLocked() {
+    private fun stopSessionLocked(tell: Boolean = true) {
         if (!sessionActive && audioRecord == null && audioTrack == null) return
         sessionActive = false
         val rec = audioRecord
@@ -664,7 +666,7 @@ class DuplexAudio(private val context: Context) {
         audioRecord = null
         audioTrack = null
         call.leave()
-        listener?.onEchoReference(false)
+        if (tell) listener?.onEchoReference(false)
         sessionDuplex = false
 
         micLevel = 0f
