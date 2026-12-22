@@ -38,6 +38,10 @@ class LoopbackActivity : ComponentActivity() {
         val extra = intent.extras
         val controller = VelodyRuntime.controller(applicationContext)
         DuplexAudio.debugMute = extra?.getBoolean("mute", true) ?: true
+        DuplexAudio.debugAlwaysCommunication = extra?.getBoolean("always_comm", false) ?: false
+        DuplexAudio.debugNoAec = extra?.getBoolean("no_aec", false) ?: false
+        DuplexAudio.debugNeverCommunication = extra?.getBoolean("never_comm", false) ?: false
+        DuplexAudio.debugDropGatewayPlayback = extra?.getString("say_file") != null
         extra?.getString("mic_file")?.let { name ->
             File(filesDir, name).takeIf { it.isFile }?.let { file ->
                 DuplexAudio.debugCapture = WavMicSource(readWav(file), extra.getLong("lead_ms", 6000L) ?: 6000L)
@@ -53,6 +57,8 @@ class LoopbackActivity : ComponentActivity() {
         val runMs = extra?.getLong("run_ms", 30000L) ?: 30000L
         val otherAtMs = extra?.getLong("other_at_ms", -1L) ?: -1L
         val otherMs = extra?.getLong("other_ms", 5000L) ?: 5000L
+        val sayFile = extra?.getString("say_file")
+        val sayAtMs = extra?.getLong("say_at_ms", -1L) ?: -1L
         startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         thread(name = "loopback") {
             val deadline = SystemClock.elapsedRealtime() + 20_000
@@ -65,6 +71,12 @@ class LoopbackActivity : ComponentActivity() {
                 "continuous" -> controller.onOrbLongPress()
             }
             if (otherAtMs >= 0) thread(name = "loopback-other") { SystemClock.sleep(otherAtMs); recordAsAnotherApp(otherMs) }
+            if (sayFile != null && sayAtMs >= 0) {
+                thread(name = "loopback-say") {
+                    SystemClock.sleep(sayAtMs)
+                    File(filesDir, sayFile).takeIf { it.isFile }?.let { playAsVelody(readWav(it)) }
+                }
+            }
             SystemClock.sleep(runMs)
             when (mode) {
                 "tap" -> controller.onOrbTap()
@@ -75,14 +87,35 @@ class LoopbackActivity : ComponentActivity() {
             DuplexAudio.debugPlaybackTap = null
             android.util.Log.i("Loopback", "done mode=$mode connection=${controller.ui.value.connection}")
         }
+
+    }
+    /** Pushes a recording through the gateway's playback path as if Velody were saying it. */
+    private fun playAsVelody(samples: ShortArray) {
+        val chunk = 1920 // 80 ms at 24 kHz
+        var i = 0
+        while (i < samples.size) {
+            val n = minOf(chunk, samples.size - i)
+            val buf = java.nio.ByteBuffer.allocate(n * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            for (k in i until i + n) buf.putShort(samples[k])
+            DuplexAudio.debugPlayback(buf.array())
+            i += n
+            SystemClock.sleep(80)
+        }
     }
 
     @SuppressLint("MissingPermission")
     private fun recordAsAnotherApp(durationMs: Long) {
+        val mode = (getSystemService(AUDIO_SERVICE) as android.media.AudioManager).mode
+        android.util.Log.i("Loopback", "other recorder start mode=$mode")
+        if (mode == android.media.AudioManager.MODE_IN_COMMUNICATION) {
+            // Typeless refuses to record in this mode ("communication is in progress").
+            android.util.Log.i("Loopback", "other recorder blocked")
+            return
+        }
         val rate = 16000
         val size = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val record = AudioRecord(MediaRecorder.AudioSource.MIC, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size)
-        android.util.Log.i("Loopback", "other recorder start session=${record.audioSessionId}")
+        android.util.Log.i("Loopback", "other recorder recording session=${record.audioSessionId}")
         record.startRecording()
         val buf = ShortArray(size / 2)
         val end = SystemClock.elapsedRealtime() + durationMs
