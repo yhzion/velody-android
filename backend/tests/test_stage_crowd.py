@@ -486,6 +486,8 @@ document.createElement = () => ({ dataset: {}, textContent: '', classList: { add
 const told = [];
 const pageListeners = {};
 globalThis.addEventListener = (name, fn) => { pageListeners[name] = fn; };
+let resized = null; // the card's own size observer
+globalThis.ResizeObserver = class { constructor(cb) { resized = cb; } observe() {} };
 const APP = true;
 const tell = (m) => told.push(m);
 let innerWidth = 411, innerHeight = 960;
@@ -552,6 +554,25 @@ const press = (label) => { const b = box.buttons.find((x) => x.textContent === l
         card = card[:card.index("}")]
         self.assertIn("pointer-events: auto", card, "a touch on the card's empty part cannot reach a follow-up hidden under it")
         self.assertIn("body.asked #heard.alone p { top: auto; }", source, "a caption placed at 63 % stands above the card too")
+
+    def test_a_tall_card_never_covers_velody_on_the_cover_and_scrolls_instead(self):
+        """Fold8 cover, 475x751, five long answers: the card is cut to the room under Velody's touch area and scrolls."""
+        state = self.page("innerWidth = 475; innerHeight = 751; box.offsetHeight = 500; ask({ id: 'b', text: 'q', buttons: [] });"
+                          " const tall = { top: box.style.top, maxHeight: box.style.maxHeight, ask: style.values['--ask'], heardMax: style.values['--heard-max'] };"
+                          " innerWidth = 960; innerHeight = 411; box.offsetHeight = 500; pageListeners.resize();"
+                          " const wide = { top: box.style.top, left: box.style.left, maxHeight: box.style.maxHeight, side: style.values['--ask-side'] };"
+                          " box.offsetHeight = 120; resized();"
+                          " console.log(JSON.stringify({ tall, wide, after: box.style.top }));")
+        tall, wide = state["tall"], state["wide"]
+        orbBottom = 751 * 0.46 + 475 * 0.13 * 1.15
+        self.assertAlmostEqual(float(tall["maxHeight"][:-2]), 751 - 120 - 8 - orbBottom, delta=0.01)
+        self.assertGreaterEqual(float(tall["top"][:-2]) - 8, orbBottom, "the card stays below Velody and her touch area")
+        self.assertAlmostEqual(float(tall["ask"][:-2]), float(tall["maxHeight"][:-2]) + 120, delta=0.01)
+        self.assertEqual(float(tall["heardMax"][:-2]), 0.0, "no caption fits between: none is shown over her")
+        self.assertEqual(float(wide["maxHeight"][:-2]), 411 - 60)
+        self.assertGreaterEqual(float(wide["top"][:-2]), 52, "under the clock and the gear")
+        self.assertEqual(float(wide["side"][:-2]), 300 + 12, "the caption keeps clear of the column")
+        self.assertEqual(float(state["after"][:-2]), 146, "placed again, centred, when its own height changes")
 
     def test_the_same_question_told_twice_keeps_his_touch_and_sends_one_answer(self):
         told = self.page("ask({ id: 'b', text: 'q2', buttons: [{ label: 'Yes', answer: 'yes' }] }); press('Yes');"

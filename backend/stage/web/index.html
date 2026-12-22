@@ -99,7 +99,7 @@
 
   /* A question that waits for the boss (#86): whatever the screen shows, it and its buttons lie above it.
      A touch on a button answers the question; it is not speech. In the app it clears the native mode switch. */
-  #question { position: fixed; left: 0; top: 0; z-index: 26; box-sizing: border-box; /* placed by place() */
+  #question { position: fixed; left: 0; top: 0; z-index: 26; box-sizing: border-box; overflow-y: auto; /* placed by place(); beyond its room it scrolls */
     width: min(520px, calc(100% - 24px)); padding: 12px 14px 12px; border-radius: 24px; border: 1px solid color-mix(in srgb, var(--ink) 22%, transparent);
     background: color-mix(in srgb, var(--ground) 82%, transparent); color: var(--ink); backdrop-filter: blur(10px); pointer-events: auto; /* nothing under it can be touched through it */
     transition: opacity .35s; }
@@ -109,7 +109,9 @@
   body.asked-side #question { padding: 12px; }
   body.asked-side #question button { padding: 8px 14px; font-size: 14px; }
   /* While a question waits, the caption and the follow-ups stand above the room it takes. */
-  body.asked #heard p { bottom: calc(max(26px, env(safe-area-inset-bottom)) + var(--ask, 0px)); }
+  body.asked #heard p { bottom: calc(max(26px, env(safe-area-inset-bottom)) + var(--ask, 0px));
+    max-height: var(--heard-max, 40vh); overflow: hidden; } /* what does not fit between Velody and the card is cut */
+  body.asked.asked-side #heard p { right: calc(6% + var(--ask-side, 0px)); } /* and it keeps clear of the column */
   body.asked #heard.alone p { top: auto; } /* a caption that sits at 63 % stands above the card like any other */
   body.asked #dock { bottom: var(--ask, 0px); }
   body.asked.asked-side #dock { bottom: 0; }

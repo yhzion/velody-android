@@ -2338,24 +2338,48 @@ function ask(m) {
  *  away from Velody and out of the screen's safe area. Pure: `questionPlace(w, h, cardW, cardH, app)`. */
 function questionPlace(w, h, cardW, cardH, app) {
   const lift = app ? 120 : 92; // the app's own mode switch, or the page's follow-ups
-  if (w > h) return { side: true, x: w - cardW - 12, y: Math.round((h - cardH) / 2), w: cardW, h: cardH, lift: 0 };
+  if (w > h) return { side: true, x: w - cardW - 12, y: Math.max(52, Math.round((h - cardH) / 2)), w: cardW, h: cardH, lift: 0 }; // under the strip of the clock and the gear
   return { side: false, x: Math.round((w - cardW) / 2), y: h - lift - cardH, w: cardW, h: cardH, lift };
 }
+/** Where Velody's touch area ends (her body and a little around it): a card or a caption stays below it. */
+function questionRoom(w, h, app) {
+  const lift = app ? 120 : 92;
+  const orbBottom = h * 0.46 + Math.min(w, h) * 0.13 * 1.15;
+  return { lift, orbBottom, maxHeight: w > h ? h - 52 - 8 : Math.max(0, h - lift - 8 - orbBottom) };
+}
+let placedHeight = -1;
 function place() {
   const box = byId('question');
   const side = !!question && innerWidth > innerHeight;
-  if (!question) document.body.style.removeProperty('--ask');
+  for (const name of ['--ask', '--ask-side', '--heard-max']) if (!question) document.body.style.removeProperty(name);
   document.body.classList.toggle('asked-side', side);
-  const cardW = !question ? 0 : Math.min(side ? 300 : 520, side ? Math.round(innerWidth * 0.34) : innerWidth - 24);
+  box.style.maxHeight = '';
   if (question) {
+    const W = innerWidth, H = innerHeight;
+    // The card never covers Velody or her touch area, whatever it has to say: beyond this it scrolls.
+    const room = questionRoom(W, H, APP);
+    box.style.maxHeight = `${room.maxHeight}px`;
+    const cardW = Math.min(side ? 300 : 520, side ? Math.round(W * 0.34) : W - 24);
     box.style.width = `${cardW}px`;
-    const p = questionPlace(innerWidth, innerHeight, cardW, box.offsetHeight, APP);
+    const cardH = Math.min(box.offsetHeight, room.maxHeight);
+    const p = questionPlace(W, H, cardW, cardH, APP);
     // The caption and the follow-ups stand above the whole card: the room it takes is its height plus what lies under it.
-    document.body.style.setProperty('--ask', `${p.side ? 0 : box.offsetHeight + p.lift}px`);
+    document.body.style.setProperty('--ask', `${p.side ? 0 : cardH + p.lift}px`);
+    if (p.side) {
+      document.body.style.setProperty('--ask-side', `${cardW + 12}px`); // the caption keeps clear of the column
+    } else {
+      // A caption above the card must stay below Velody too: it is cut to what is left there.
+      document.body.style.setProperty('--heard-max', `${Math.max(0, p.y - 8 - room.orbBottom)}px`);
+    }
     Object.assign(box.style, { left: `${p.x}px`, top: `${p.y}px` });
+    placedHeight = box.offsetHeight;
+  } else {
+    placedHeight = -1;
   }
   refold(); // what stands on the screen takes the safe area that is left
 }
+// The card's own height can change after it was placed (text that wraps once its font is there): place it again then.
+new ResizeObserver(() => { if (question && byId('question').offsetHeight !== placedHeight) place(); }).observe(byId('question'));
 byId('question').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-answer]');
   if (!b || !question) return;
