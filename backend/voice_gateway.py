@@ -518,6 +518,11 @@ class PhoneSession:
         self.steering.append((time.time(), text))
         self.steering = self.steering[-6:]
 
+    def unsteer(self, needle: str) -> None:
+        """Retract the notes about something that did not happen (a song that could not be fetched)."""
+        if needle:
+            self.steering = [(at, text) for at, text in self.steering if needle not in text]
+
     def steered(self) -> str:
         """What was learned lately: a song said to be starting is no news once it has played."""
         now = time.time()

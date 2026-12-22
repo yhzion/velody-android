@@ -516,9 +516,6 @@ class Actions:
         song plays, or he touched the words) Velody answers here, from what was really said."""
         unheard = bool(getattr(intent, "unheard", False))
         if not session.held and not unheard:
-            needs = getattr(self.router, "needs_checking", None)
-            if needs is not None and needs(intent.ask):
-                return await self.look_up(session, intent)  # live Haru promises the check; somebody must make it
             self.show(session, intent.ask, optional=True)
             return None
         about = ""
@@ -892,8 +889,8 @@ class Actions:
                 "해줘", "주세요", "좀", "please", "play", "song", "the", "a", "an", "가사", "lyrics",
                 # a chart, a list or a time names no song: whether one was covered is for the model to read
                 "최신", "최근", "요즘", "인기", "차트", "순위", "탑", "top", "리스트", "목록", "지금", "바로"}
-        tokens = [w for w in re.split(r"\s+", query.strip()) if w and w.lower() not in stop and len(w) >= 2
-                  and not re.search(r"[0-9]|위|부터|까지", w)]
+        words = [w for w in re.split(r"\s+", query.strip()) if w and w.lower() not in stop]
+        tokens = [w for w in words if len(w) >= 2 and not re.search(r"[0-9]|위|부터|까지", w)]
         if len(tokens) < 2:
             return None
         refused = {_norm(str(d.get("id") or "")) for d in declined} | {_norm(str(d.get("title") or "")) for d in declined}
@@ -901,8 +898,10 @@ class Actions:
             title = _norm(str(hit.get("title") or ""))
             if title and all(_norm(t) in title for t in tokens) and _norm(str(hit.get("id") or "")) not in refused \
                     and title not in refused:
-                # what the boss said is the song's name, not the upload's title or its uploader
-                return {**hit, "title": " ".join(tokens), "artist": ""}
+                # what the boss said is the song's name, not the upload's title or its uploader: the first words
+                # name the singer, the rest the song ("아이유 모든 날 모든 순간")
+                rest = " ".join(words[1:])
+                return {**hit, "title": rest or words[0], "artist": "" if rest == "" else words[0]}
         return None
 
     async def curate(self, session, query: str, text: str, declined: list[dict] = (),
@@ -1023,6 +1022,9 @@ class Actions:
             first = await self.ready(tracks[0])
         except Exception as exc:
             log.warning("music prepare failed for %s: %s", tracks[0].get("id"), exc)
+            forget = getattr(session, "unsteer", None)
+            if forget is not None:
+                forget(str(tracks[0].get("title") or ""))  # the card must not keep promising a song that will not play
             return False
         log.info("play %s ready in %.1fs", first.get("id"), time.monotonic() - started)
         if playlist != self._playlist:

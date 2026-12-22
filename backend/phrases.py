@@ -25,7 +25,8 @@ _NON_TEXT_RE = re.compile(r"[^0-9a-z가-힣]")
 _ADDRESS_LEAD_RE = re.compile(r"^(?:(?:헤이|에이)슬라임(?:야|아)?|슬라임(?:야|아)?)")
 _ADDRESS_TAIL_RE = re.compile(r"(?:슬라임(?:야|아)?|야)$")
 _QUESTION_WORD_RE = re.compile(r"뭐|무엇|무슨|누가|누구|언제|어디|몇|왜|어떻게|어땠|어때")
-_CALL_RE = re.compile(r"(?:(?<![가-힣a-z0-9])|(?<=헤이)|(?<=에이)|(?<=안녕)|(?<=안녕하세요)|(?<=야))슬라임")
+_CALL_RE = re.compile(r"(?:(?<![\uac00-\ud7a3a-z0-9])|(?<=헤이)|(?<=에이)|(?<=안녕)|(?<=안녕하세요)|(?<=야))슬라임")
+_CALL_FOLDED_RE = re.compile(r"(?:^|[^\uac00-\ud7a3a-z0-9])(?:(?:헤이|에이|야)\s*)?슬라임")
 
 _SESSION_INSTRUCTION_MARKERS = ("세션에", "탭에", "세션에게", "탭에게")
 _SESSION_SEND_VERBS = ("전해", "보내", "말해", "전달", "지시", "명령")
@@ -49,10 +50,17 @@ def match_wake(text: str) -> bool:
 
 
 def called(text: str) -> bool:
-    """Whether the boss addresses Slime by name. The name must stand at the start of a word
-    ("헤이 슬라임", "슬라임아"): "베이스라인" and "서비스 라인" are other words that recognition folds onto it."""
-    n = normalize(text)
-    return bool(_CALL_RE.search(n)) if n else False
+    """Whether the boss addresses Slime by name.
+
+    The name as recognised stands at the start of a word ("고마워 슬라임", "슬라임아"). A shape that only
+    recognition folds onto it ("베이스 라인", "서비스 라인") counts when a call leads it ("헤이 슬라인")."""
+    raw = unicodedata.normalize("NFC", text or "").lower()
+    if _CALL_RE.search(raw):
+        return True
+    folded = raw
+    for wrong, right in _CONFUSIONS:
+        folded = folded.replace(wrong, right)
+    return bool(folded.strip()) and bool(_CALL_FOLDED_RE.search(folded)) and "슬라임" not in raw
 
 
 def asks(text: str) -> bool:

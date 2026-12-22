@@ -30,7 +30,8 @@ class NameTest(unittest.TestCase):
                 self.assertFalse(phrases.match_wake(text), text)
 
     def test_the_name_as_its_own_word_wakes_her(self):
-        for text in ("헤이 슬라임", "슬라임", "슬라임이 뭐야?", "안녕 슬라임", "슬라임아 그만하자"):
+        for text in ("헤이 슬라임", "슬라임", "슬라임이 뭐야?", "안녕 슬라임", "슬라임아 그만하자", "고마워 슬라임",
+                       "좋아 슬라임, 날씨 알려줘", "헤이 슬라인"):
             with self.subTest(text=text):
                 self.assertTrue(phrases.match_wake(text), text)
 
@@ -50,7 +51,8 @@ class MusicRuleTest(unittest.TestCase):
         return real_router._rule_music(text, phrases.normalize(text))
 
     def test_a_machine_a_screen_and_hearing_are_not_songs(self):
-        for text in ("소리가 잘 안 들려", "에어컨 틀어 줘", "디스플레이 밝기 좀 줄여 줘", "내 말 들려?", "유튜브 틀어 줘"):
+        for text in ("소리가 잘 안 들려", "에어컨 틀어 줘", "TV 틀어 줘", "디스플레이 밝기 좀 줄여 줘", "내 말 들려?", "유튜브 틀어 줘",
+                     "일정이 틀어졌어", "재생에너지 뉴스 알려 줘", "안 틀어"):
             with self.subTest(text=text):
                 self.assertIsNone(self.rule(text), text)
 
@@ -74,8 +76,13 @@ class FastSongTest(unittest.TestCase):
     def test_title_and_artist_name_the_song_and_the_upload_is_not_its_name(self):
         song = self.pick("아이유 밤편지 가사")
         self.assertEqual(song["id"], "song0000001")
-        self.assertEqual(song["title"], "아이유 밤편지")
-        self.assertEqual(song["artist"], "")
+        self.assertEqual(song["title"], "밤편지")
+        self.assertEqual(song["artist"], "아이유")
+
+    def test_the_singer_comes_first_and_short_words_of_the_title_stay(self):
+        hits = [{"id": "everyday01", "title": "폴킴 모든 날 모든 순간 (Lyrics)", "artist": "fan", "duration_ms": 200000}]
+        song = real_actions.Actions._explicit_song(None, "폴킴 모든 날 모든 순간", hits, [])
+        self.assertEqual((song["artist"], song["title"]), ("폴킴", "모든 날 모든 순간"))
 
     def test_one_word_is_left_to_the_model(self):
         for query in ("아이유 노래", "겨울", "밤편지"):
@@ -114,16 +121,6 @@ class LiveConversationTest(ActionsCase):
         session = FakeSession()
         session.haru = object()  # the conversation is live
         return session
-
-    def test_a_question_asked_while_the_conversation_is_live_is_looked_up(self):
-        a = self.make(Intent("chat"), router=real_router, stage=FakeStage({"web": "서울은 맑고 5도야"}))
-        a.roles.json_text = '{"look_up": false, "answer": "글쎄요"}'
-        session = self.live()
-        run(a.on_user_text(session, "오늘 날씨 어때?"))
-        self.assertTrue(any("look_up" in what for kind, _, ask, what in a.stage.sent if kind == "show"),
-                        a.stage.sent)
-        self.assertFalse(session.held)
-        self.assertTrue(session.reports, "the answer is spoken, not only promised")
 
     def test_small_talk_while_live_stays_with_the_speech_model(self):
         a = self.make(Intent("chat"), router=real_router)
