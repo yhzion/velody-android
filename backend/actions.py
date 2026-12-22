@@ -876,7 +876,8 @@ class Actions:
     @staticmethod
     def _live_omni(session) -> bool:
         """Whether the Omni conversation is live and must stay uninterrupted by background work."""
-        return session.mode == "continuous" and getattr(session, "haru", None) is not None
+        return (session.mode == "continuous" and getattr(session, "haru", None) is not None
+                and not getattr(session, "quiet", False))
 
     async def curate(self, session, query: str, text: str, declined: list[dict] = (),
                      count: int = 6) -> tuple[str, bool, list[dict]]:
