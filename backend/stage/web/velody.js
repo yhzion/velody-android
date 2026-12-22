@@ -562,6 +562,16 @@ class Painter {
     new ResizeObserver(([e]) => this.resize(e.contentRect.width, e.contentRect.height)).observe(this.canvas);
   }
 
+  /** The browser paints a canvas that has lost its picture white, over everything beneath it. */
+  set lost(is) {
+    this.dark = is;
+    this.canvas.style.visibility = is ? 'hidden' : '';
+  }
+
+  get lost() {
+    return this.dark;
+  }
+
   build() {
     const gl = this.gl;
     this.lost = !gl; // without WebGL2 she has no body to be seen; everything else on the stage goes on

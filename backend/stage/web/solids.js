@@ -60,6 +60,7 @@ let draws = 0;
 let lost = false;
 canvas.addEventListener('webglcontextlost', () => {
   lost = true;
+  canvas.style.visibility = 'hidden';
   for (const s of solids.values()) s.figure?.classList.remove('solid'); // the flat picture stands in
 });
 canvas.addEventListener('webglcontextrestored', () => {
@@ -900,11 +901,18 @@ function resize(W, H) {
   drawn = null;
 }
 
+/** Nothing is on it: a full screen with its smoothed edges and depth would hold graphics memory that the cues need. */
+function release() {
+  size = '';
+  renderer.setDrawingBufferSize(1, 1, 1);
+}
+
 /** The slow beginnings that cannot be done in the background, for a moment when nobody is looking. Loading this module
  *  is the first of them: it opens the graphics card. */
 export function warm() {
   resize(innerWidth, innerHeight);
   air.step(0);
+  release();
 }
 
 /** `spots` maps a solid's key to the figure that holds its place now; `beat` holds the live signals of a song. */
@@ -954,7 +962,8 @@ export function sync(dt, spots, glow, beat) {
     top.after(canvas);
     drawn = null;
   }
-  resize(W, H);
+  if (solids.size) resize(W, H);
+  else release();
   const now = [air.version * 9];
   for (const s of show) s.sign(now);
   still = !drawn || drawn.length !== now.length || now.some((v, i) => Math.abs(v - drawn[i]) > 0.04) ? 0 : still + 1;

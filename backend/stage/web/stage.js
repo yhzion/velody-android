@@ -1617,7 +1617,7 @@ function put(c) {
   const before = cues.get(c.key) ?? claim(c);
   if (before) {
     for (const [k, o] of cues) if (o === before) cues.delete(k);
-    if (before.stale || before.leaving == null) cues.set(`~${++serial}`, before); // lives on until it has become the new one
+    cues.set(`~${++serial}`, before); // lives on until it has become the new one or has left; out of this list it would never be taken away
   }
   const past = givesWay(c).filter((o) => o !== before);
   cues.set(c.key, c);
