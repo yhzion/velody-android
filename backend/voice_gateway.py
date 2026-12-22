@@ -501,6 +501,10 @@ class PhoneSession:
 
     async def open_haru(self, report: str | None = None, greeting: bool = False, farewell: bool = False) -> None:
         async with self.haru_lock:
+            if self.waiting_for_order_answer() and report is None:
+                self.held = True
+                await self.rest()
+                return
             await self._close_haru_locked()
             if self.closed:
                 return  # the phone has gone: nobody would ever close this conversation
@@ -563,11 +567,20 @@ class PhoneSession:
         """Resume the conversation once nothing is being worked on any more. While Velody speaks, whoever
         lets her speak does this afterwards, or Haru would talk into her words."""
         if self.held and self.mode != "idle" and not self.busy_actions and not self._speak_lock.locked():
+            if self.waiting_for_order_answer():
+                await self.rest()  # the phone must not stay on "thinking" while the order waits for his answer
+                return
             await self.open_haru()
 
     def addressed(self) -> bool:
         """Whether the boss is talking to Velody: pushed to talk, or called it by name lately."""
         return self.mode == "tap" or self.deps.clock() - self.called_at < CALL_WINDOW_S
+
+    def waiting_for_order_answer(self) -> bool:
+        """Whether a fresh order confirmation question still waits for the boss's answer:
+        the conversation must stay closed so Haru cannot talk over the question or his yes."""
+        offer = self.context.get("offers", {}).get("order")
+        return offer is not None and time.time() - offer.get("at", 0) <= 180
 
     # -------------------------------------------------------------- music
     #
@@ -686,7 +699,10 @@ class PhoneSession:
         async with self._speak_lock:
             told = await self._speak_locked(text, then_idle)
         if reopen and self.mode != "idle" and not self.busy_actions:
-            await self.open_haru()
+            if self.waiting_for_order_answer():
+                await self.rest()
+            else:
+                await self.open_haru()
         return told
 
     async def _speak_locked(self, text: str, then_idle: bool) -> bool:

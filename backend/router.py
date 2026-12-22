@@ -798,11 +798,12 @@ def own_order(intent: Intent) -> str:
         return ""  # an order read into a question
     said, read = _telling(intent.words), _telling(intent.ask)
     added = [word for word in read if not _sounds_like(word, said)]
-    talk = {word[:2] for _, line in intent.turns[-_TURNS_READ:] for word in _telling(line)}
     if intent.turns and _POINTS_RE.search(intent.words):
-        if added or _POINTS_RE.search(intent.ask) or any(word[:2] in talk for word in read):
+        if added or _POINTS_RE.search(intent.ask):
             return ""
-    elif any(word[:2] in talk for word in added):
+    talk = {word[:2] for _, line in intent.turns[-_TURNS_READ:] for word in _telling(line)}
+    if any(_DOING_RE.fullmatch(word) and word[:2] in talk and not word.startswith(("전해", "전달"))
+           for word in added):
         return ""
     whole = intent.source == "rules" or all(_sounds_like(word, read) for word in said)
     return intent.ask if whole and not added else intent.words

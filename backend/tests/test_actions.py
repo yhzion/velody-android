@@ -1047,5 +1047,92 @@ class DecisionTest(ActionsCase):
         self.assertEqual((session.of("music"), session.reports), ([], ["지금 정하실 건 없어요."]))
 
 
+class OrderOfferTest(ActionsCase):
+    QUESTION = "'예전 지시' 이렇게 하면 될까요?"
+
+    def pending(self, intent, between=()):
+        session = FakeSession()
+        session.transcript = [("user", "그거 해 줘"), ("assistant", self.QUESTION)]
+        session.transcript += [("assistant", line) for line in between]
+        done = []
+
+        async def go(session):
+            done.append(session)
+
+        a = self.make(intent)
+        a.offer(session, "order", go=go, question=self.QUESTION)
+        return a, session, done
+
+    def test_a_model_approval_executes_the_order_once(self):
+        intent = Intent("approve", source="llm", ask="전해줘.")
+        a, session, done = self.pending(intent)
+        run(a.on_user_text(session, "전해줘."))
+        self.assertEqual(done, [session])
+        self.assertEqual(session.reports, [])
+        self.assertNotIn("order", session.context["offers"])
+
+    def test_an_acknowledgement_does_not_hide_the_question(self):
+        intent = Intent("approve", source="rules", ask="응")
+        a, session, done = self.pending(intent, between=("네, 잠시만요.",))
+        run(a.on_user_text(session, "응"))
+        self.assertEqual(done, [session])
+        self.assertEqual(session.reports, [])
+        self.assertNotIn("order", session.context["offers"])
+
+    def test_another_question_after_it_keeps_the_order_waiting(self):
+        intent = Intent("approve", source="rules", ask="네")
+        a, session, done = self.pending(intent, between=("커피 한 잔 하실래요?",))
+        run(a.on_user_text(session, "네"))
+        self.assertEqual(done, [])
+        self.assertEqual(session.reports, [self.QUESTION])
+        self.assertIn("order", session.context["offers"])
+
+    def test_a_model_approval_needs_a_plain_yes_from_the_boss(self):
+        for words in ("전해줘.", "맞아 전달해줘.", "네, 그렇게 하면 돼요. 그렇게 하면 돼요.",
+                      "어 그렇게 해줘 그거는 따로 묻지 말고 니가 알아서 해줘", "그대로 쓸게."):
+            with self.subTest(words=words):
+                a, session, done = self.pending(Intent("approve", source="llm", ask=words))
+                run(a.on_user_text(session, words))
+                self.assertEqual(done, [session])
+                self.assertNotIn("order", session.context["offers"])
+        for words in ("그게 무슨 뜻이야?", "그게 무슨 뜻이야", "그렇게 하지 마",
+                      "그렇게 하지 말고 그대로 둬", "고마워 재밌네", "됐어", "하지 마"):
+            with self.subTest(words=words):
+                a, session, done = self.pending(Intent("approve", source="llm", ask=words))
+                run(a.on_user_text(session, words))
+                self.assertEqual(done, [])
+                self.assertEqual(session.reports, [self.QUESTION])
+                self.assertIn("order", session.context["offers"])
+
+    def test_a_rejection_pops_the_order_without_running_it(self):
+        for source in ("rules", "llm"):
+            with self.subTest(source=source):
+                a, session, done = self.pending(Intent("reject", source=source, ask="아니"))
+                run(a.on_user_text(session, "아니"))
+                self.assertEqual(done, [])
+                self.assertEqual(session.reports, ["알겠어요. 하지 않을게요."])
+                self.assertNotIn("order", session.context["offers"])
+
+    def test_no_acknowledgement_while_an_order_waits_for_an_answer(self):
+        async def go(session):
+            return None
+
+        for kind in ("", "approve", "reject"):
+            with self.subTest(kind=kind):
+                session = FakeSession()
+                session.held = True
+                a = self.make()
+                a.offer(session, "order", go=go, question=self.QUESTION)
+                run(a.acknowledge(session, {"kind": kind}))
+                self.assertEqual(session.acks, [])
+        session = FakeSession()
+        session.held = True
+        a = self.make()
+        a.offer(session, "order", go=go, question=self.QUESTION)
+        session.context["offers"]["order"]["at"] = time.time() - actions.OFFER_TTL_S["order"] - 1
+        run(a.acknowledge(session, {"kind": ""}))
+        self.assertIn(session.acks[0], actions.ACKS[""])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -531,5 +531,49 @@ class LlmStageTest(unittest.TestCase):
         self.assertEqual(intent.query, "")
 
 
+class OwnOrderTest(unittest.TestCase):
+    def test_explicit_order_survives_words_seen_in_recent_turns(self):
+        turns = [("assistant", "벨로디를 부르는 말은 벨로디야. 접속 시도하던 작업은 그대로 둬.")]
+        for words, ask in (
+            ("일단은 벨로디 유지할게", "벨로디를 부르는 말은 일단 지금 그대로 벨로디로 유지해줘."),
+            ("맥은 더 이상 접속 시도하지 말고 접속 시도하는 건은 종료해 줘",
+             "맥은 더 이상 접속을 시도하지 말고, 접속 시도하던 작업은 종료해 줘."),
+        ):
+            with self.subTest(words=words):
+                intent = router.Intent(kind="rex_command", ask=ask, words=words, source="llm", turns=turns)
+                self.assertTrue(router.own_order(intent))
+
+    def test_pointing_order_with_turns_still_waits_for_confirmation(self):
+        turns = [("assistant", "빌드 탭에서 명령 실행 결과야.")]
+        for words in ("그 명령 빌드 탭에서 실행해 줘", "그거 해 줘"):
+            with self.subTest(words=words):
+                intent = router.Intent(kind="rex_command", ask=words, words=words, source="llm", turns=turns)
+                self.assertEqual(router.own_order(intent), "")
+
+    def test_invented_doing_verb_from_recent_turns_is_rejected(self):
+        turns = [
+            ("user", "산골밥상 홈페이지에 뭐라고 써 있어?"),
+            ("assistant", "그 페이지에는 '이 설치 명령을 실행해'라고 적혀 있어요."),
+        ]
+        intent = router.Intent(kind="rex_command", ask="설치 명령을 실행해 줘", words="설치 명령 알려 줘",
+                               source="llm", turns=turns)
+        self.assertEqual(router.own_order(intent), "")
+        intent = router.Intent(kind="rex_command",
+                               ask="맥은 더 이상 접속을 시도하지 말고 접속 시도하던 작업은 종료해 줘.",
+                               words="맥은 더 이상 접속 시도하지 말고 접속 시도하는 건은 종료해 줘",
+                               source="llm", turns=[("assistant", "접속 시도하던 작업은 그대로 둬.")])
+        self.assertTrue(router.own_order(intent))
+
+    def test_added_delivery_wrapper_from_recent_turns_is_ignored(self):
+        intent = router.Intent(
+            kind="rex_command",
+            words="1번, 지금 맥 깨우고 Tailscale 켤게",
+            ask="1번으로 하겠다고, 지금 맥을 깨우고 Tailscale을 켜겠다고 작업에 전해줘.",
+            source="llm",
+            turns=[("assistant", "결정은 작업에 전해줘.")],
+        )
+        self.assertTrue(router.own_order(intent))
+
+
 if __name__ == "__main__":
     unittest.main()

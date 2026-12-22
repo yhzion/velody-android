@@ -310,6 +310,75 @@ class SpeakingTest(FaultCase):
         await phone.drop()
 
 
+class OrderQuestionTest(FaultCase):
+    async def test_the_conversation_stays_closed_while_an_order_waits_for_an_answer(self):
+        phone = await self.phone()
+        session = self.session()
+        self.assertEqual(Haru.open_now, 1)
+        question = "'음악 유지해' 이렇게 하면 될까요?"
+        session.context.setdefault("offers", {})["order"] = {"question": question, "at": time.time()}
+        await session.report(question)
+        await asyncio.sleep(0.05)
+        self.assertEqual(phone.said(), [question], "the question itself is still spoken")
+        self.assertIsNone(session.haru)
+        self.assertEqual(Haru.open_now, 0)
+        await session.release_haru()
+        self.assertIsNone(session.haru, "Haru would talk over the answer while the order waits")
+        session.context["offers"].pop("order")
+        await session.report("알겠어요.")
+        await asyncio.sleep(0.05)
+        self.assertIsNotNone(session.haru)
+        self.assertEqual(Haru.open_now, 1)
+        await phone.drop()
+
+    async def test_an_action_that_asks_for_an_order_leaves_the_phone_listening(self):
+        phone = await self.phone()
+        session = self.session()
+        self.actions.router = FakeRouter(Intent("rex_command", ask="음악 유지해"))
+        await session.unheard("그거 해 줘")
+        await self.until(lambda: phone.said() and session.busy_actions == 0)
+        await asyncio.sleep(0.1)
+        offer = session.context["offers"]["order"]
+        self.assertEqual(phone.said(), [offer["question"]], "the question itself is still spoken")
+        self.assertTrue(offer["question"].endswith("이렇게 하면 될까요?"))
+        self.assertIsNone(session.haru)
+        self.assertEqual(Haru.open_now, 0)
+        self.assertEqual(session.state, "listening", "the phone must not be left on thinking while the order waits")
+        states = [event["state"] for event in phone.events if event["type"] == "state"]
+        self.assertEqual(states[-1], "listening")
+        await phone.drop()
+
+    async def test_direct_opens_do_not_reopen_the_conversation_while_an_order_waits_for_an_answer(self):
+        phone = await self.phone()
+        session = self.session()
+        self.assertEqual(Haru.open_now, 1)
+        question = "'음악 유지해' 이렇게 하면 될까요?"
+        session.context.setdefault("offers", {})["order"] = {"question": question, "at": time.time()}
+        await session.report(question)
+        await asyncio.sleep(0.05)
+        self.assertIsNone(session.haru)
+        self.assertEqual(Haru.open_now, 0)
+        await session.set_mode("idle", "stop_phrase")
+        await session.set_mode("continuous", "wake")
+        await asyncio.sleep(0.05)
+        self.assertIsNone(session.haru, "a mode change must not reopen Haru while the order waits")
+        self.assertEqual(Haru.open_now, 0)
+        self.assertEqual(session.state, "listening", "the phone must stay listening while the order waits")
+        states = [event["state"] for event in phone.events if event["type"] == "state"]
+        self.assertEqual(states[-1], "listening")
+        await session.open_haru()
+        self.assertIsNone(session.haru, "a direct open must not reopen Haru while the order waits")
+        self.assertEqual(Haru.open_now, 0)
+        self.assertEqual(session.state, "listening")
+        session.context["offers"].pop("order")
+        await session.set_mode("idle", "stop_phrase")
+        await session.set_mode("continuous", "wake")
+        await asyncio.sleep(0.05)
+        self.assertIsNotNone(session.haru, "with the order offer gone the conversation opens again")
+        self.assertEqual(Haru.open_now, 1)
+        await phone.drop()
+
+
 class DecisionTest(FaultCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()

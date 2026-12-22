@@ -65,6 +65,10 @@ ACKS = {
     "screen": ("네, 그려 볼게요.", "네, 보여 드릴게요."),
     "": ("네, 잠시만요.", "네, 볼게요."),
 }
+# What this layer says while it works, so a pending question is not lost behind it.
+ACK_TEXTS = frozenset(ack for ways in ACKS.values() for ack in ways) | frozenset({
+    "조금만 더 찾아볼게요.", "먼저 순위부터 확인할게요.", "목록을 끝까지 찾아볼게요.",
+})
 
 VOICE = """너는 벨로디, 보스의 개인 비서다. 아래 사실만으로 보스의 말에 소리 내어 답한다.
 - 한국어 해요체 한두 문장, 모두 60자 안팎. 결론부터 말하고 물은 것에만 답한다. 무엇에 대한 답인지 그 말만 들어도 알 수 있게 말한다. 아는 것을 늘어놓지 않는다. 여럿이면 가장 중요한 두 가지만 말하고 나머지는 몇 가지인지만 말한다.
@@ -100,6 +104,32 @@ def save_state(state: dict) -> None:
 
 def _norm(text: str) -> str:
     return re.sub(r"[^0-9a-z가-힣]+", "", (text or "").lower())
+
+
+_ORDER_YES = (
+    "맞아", "맞아요", "맞습니다", "그렇게", "그걸로", "그대로", "알아서", "전해", "전달", "실행",
+    "진행", "승인", "하면돼", "하면돼요", "쓰겠다", "쓸게", "해줘", "해주세요", "해라", "당연",
+    "오케이", "할게", "하자",
+)
+_ORDER_YES_WORDS = frozenset({"네", "응", "어", "그래", "좋아", "콜"})
+_ORDER_NO = (
+    "하지마", "하지말", "그만", "됐어", "됐습니다", "아니", "아뇨", "안돼", "안되", "취소",
+    "관둬", "하지않", "싫어", "필요없", "그럴필요", "그렇게하지마",
+)
+_ORDER_NO_MALGO = re.compile(r"(?<!묻지)말고")  # "묻지 말고 알아서 해" still approves
+
+
+def agrees_to_order(words: str) -> bool:
+    """Whether the boss's own words plainly answer yes to an order question, not ask one."""
+    if not words or phrases.asks(words):
+        return False
+    normalized = phrases.normalize(words)
+    if any(cue in normalized for cue in _ORDER_NO) or _ORDER_NO_MALGO.search(normalized):
+        return False
+    if any(cue in normalized for cue in _ORDER_YES):
+        return True
+    tokens = (phrases.normalize(token) for token in re.findall(r"[0-9A-Za-z가-힣]+", words))
+    return any(token in _ORDER_YES_WORDS for token in tokens)
 
 
 def time_ko(now: datetime) -> str:
@@ -422,9 +452,20 @@ class Actions:
         return next((line for role, line in reversed(session.transcript) if role == "assistant"), "")
 
     def asked(self, session, question: str | None) -> bool:
-        """Whether ``question`` is what Velody said last. Only then is a bare "네" or "첫 번째" its answer:
-        an offer waits for minutes or hours, and she asks other things meanwhile."""
-        return question is not None and question in self.last_words(session)
+        """Whether ``question`` is what Velody last said, apart from her acknowledgements. Only then is a
+        bare "네" or "첫 번째" its answer: an offer waits for minutes or hours, and she asks other things meanwhile."""
+        if question is None:
+            return False
+        if not question:
+            return True
+        for role, line in reversed(session.transcript):
+            if role != "assistant":
+                continue
+            line = (line or "").strip()
+            if line in ACK_TEXTS:
+                continue
+            return question in line
+        return False
 
     def chosen(self, session, text: str) -> str:
         """"두 번째 걸로 해" -> the words that choice stands for."""
@@ -456,7 +497,10 @@ class Actions:
         """One short word when the boss would otherwise wait in silence."""
         await asyncio.sleep(ACK_DELAY_S)
         now = time.monotonic()
-        if not session.held or doing["kind"] == "chat" or now - session.context.get("acked", -ACK_REST_S) < ACK_REST_S:
+        offer = session.context.get("offers", {}).get("order")
+        waiting_order = offer is not None and time.time() - offer.get("at", 0) <= OFFER_TTL_S["order"]
+        if (not session.held or doing["kind"] in ("chat", "approve", "reject") or waiting_order
+                or now - session.context.get("acked", -ACK_REST_S) < ACK_REST_S):
             return
         session.context["acked"] = now
         ways = ACKS.get(doing["kind"]) or ACKS[""]
@@ -719,8 +763,9 @@ class Actions:
             return "새 버전을 받을게요. 설치 화면이 뜨면 설치를 눌러 주세요."
         if kind == "order":
             question = offers["order"]["question"]
-            if approved and not (intent.source == "rules" and self.asked(session, question)):
-                return question  # a yes that a model read into his words, or to another question
+            if approved and not (self.asked(session, question)
+                                 and (intent.source != "llm" or agrees_to_order(intent.words))):
+                return question  # a yes to another question, or words that were not plainly yes
             go = offers.pop("order")["go"]
             return await go(session) if approved else "알겠어요. 하지 않을게요."
         if kind == "music":
