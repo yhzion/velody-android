@@ -578,12 +578,13 @@ class PhoneSession:
                 session.temperature = 0.6
             try:
                 await session.open(card, self.deps.reference_wav(), speak_first=bool(report or greeting or farewell))
-            except HaruError as exc:
+            except Exception as exc:  # a refused handshake, a drop before the first frame, a crash
                 log.warning("haru open failed: %s", exc)
-                await self.send_json(msg("error", code=exc.code, message="슬라임 목소리 엔진에 연결하지 못했어요."))
+                await self.send_json(msg("error", code=exc.code if isinstance(exc, HaruError) else "engine", message="슬라임 목소리 엔진에 연결하지 못했어요."))
                 self.haru = None
-                self._opening = False
                 return
+            finally:
+                self._opening = False
             self.haru = session
             self._withheld.clear()
             self._hushed = False
@@ -632,8 +633,10 @@ class PhoneSession:
     async def release_haru(self, action_done: bool = True) -> None:
         """Resume the conversation once nothing is being worked on any more. While Velody speaks, whoever
         lets her speak does this afterwards, or Haru would talk into her words."""
-        if not action_done and (self.busy_actions or self.context.get("working")):
-            return  # an acknowledgement after a clip: the action that asked for the hold is still running
+        if not action_done and self.context.get("working"):
+            return  # an acknowledgement after a clip: the action that asked for the hold is still registered
+        if self.busy_actions:
+            return  # an action is still running: it releases the hold when it is done
         self.holding = False
         if self.held and self.mode != "idle" and not self.busy_actions and not self._speak_lock.locked():
             if self.waiting_for_order_answer():
