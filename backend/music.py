@@ -21,6 +21,7 @@ _TRACK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _HANGUL_RE = re.compile(r"[가-힣]")
 _LRC_LINE_RE = re.compile(r"^((?:\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\])+)\s*(.*)$")
 _LRC_TAG_RE = re.compile(r"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]")
+_LRC_META_RE = re.compile(r"^\[[A-Za-z]{1,10}:[^\]]*\]$")
 _TOPIC_RE = re.compile(r"\s*-\s*topic\s*$", re.IGNORECASE)
 
 
@@ -423,13 +424,13 @@ def _lrclib_get_url(title: str, artist: str, duration_ms: int) -> str:
     return "https://lrclib.net/api/get?" + urlencode(params)
 
 
-def _pick_search_result(results: list, duration_ms: int) -> dict | None:
+def _pick_search_result(results: list, duration_ms: int, field: str = "syncedLyrics") -> dict | None:
     target_s = duration_ms / 1000.0 if isinstance(duration_ms, (int, float)) and duration_ms > 0 else None
     best: tuple[float, dict] | None = None
     for item in results:
         if not isinstance(item, dict):
             continue
-        lrc = item.get("syncedLyrics")
+        lrc = item.get(field)
         if not isinstance(lrc, str) or not lrc.strip():
             continue
         duration = item.get("duration")
@@ -474,19 +475,47 @@ def _lyrics_fetch(url: str):
         return json.loads(response.read().decode("utf-8"))
 
 
-def _search_synced(fetch, query: str, duration_ms: int) -> str | None:
+def _search_lrclib(fetch, query: str, duration_ms: int) -> tuple[str | None, str | None]:
     url = "https://lrclib.net/api/search?" + urlencode({"q": query})
     try:
         results = fetch(url)
     except Exception:
-        return None
+        return None, None
     if not isinstance(results, list):
-        return None
+        return None, None
     chosen = _pick_search_result(results, duration_ms)
-    if chosen is None:
-        return None
-    lrc = chosen.get("syncedLyrics")
-    return lrc if isinstance(lrc, str) and lrc else None
+    if chosen is not None:
+        lrc = chosen.get("syncedLyrics")
+        if isinstance(lrc, str) and lrc:
+            return lrc, None
+    plain_choice = _pick_search_result(results, duration_ms, "plainLyrics")
+    if plain_choice is not None:
+        plain = plain_choice.get("plainLyrics")
+        if isinstance(plain, str) and plain.strip():
+            return None, plain
+    return None, None
+
+
+def _search_synced(fetch, query: str, duration_ms: int) -> str | None:
+    synced, _ = _search_lrclib(fetch, query, duration_ms)
+    return synced
+
+
+def _plain_lyric_lines(text: str) -> list[str]:
+    lines: list[str] = []
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        match = _LRC_LINE_RE.match(line)
+        if match:
+            line = match.group(2).strip()
+            if not line:
+                continue
+        elif _LRC_META_RE.match(line):
+            continue
+        lines.append(line)
+    return lines
 
 
 def _lyric_candidates(title: str, artist: str) -> list[tuple[str, str]]:
@@ -510,6 +539,16 @@ def _lyric_candidates(title: str, artist: str) -> list[tuple[str, str]]:
             seen.add(pair)
             out.append(pair)
     return out
+
+
+def _web_lyric_identity(title: str, artist: str) -> tuple[str, str]:
+    candidates = _lyric_candidates(title, artist)
+    for clean_title, clean_artist in candidates:
+        if " - " not in clean_title:
+            return clean_title, clean_artist
+    if candidates:
+        return candidates[0]
+    return (title or "").strip(), (artist or "").strip()
 
 
 SEARCH_MCP_URL = "https://search.parallel.ai/mcp"
@@ -605,6 +644,88 @@ def _search_lyrics(query: str) -> str:
         return ""
 
 
+_LYRICS_HEADING_HASH_RE = re.compile(r"^#+\s*(?:가사|lyrics)\b", re.IGNORECASE)
+_DURATION_META_RE = re.compile(r"\s-\s*\d{1,2}:\d{2}\s*$")
+_RESULT_HEADER_RE = re.compile(r"\s-\s(?:지니|Genie|멜론|Melon|벅스|Bugs|FLO)(?:\s|$)", re.IGNORECASE)
+_MZ_TAG_RE = re.compile(r"</?\s*MZ\s*>|\[/?\s*MZ\s*\]", re.IGNORECASE)
+
+
+def _is_lyrics_heading(line: str) -> bool:
+    text = line.strip()
+    if not text:
+        return False
+    lowered = text.lower()
+    if lowered in ("가사", "lyrics"):
+        return True
+    if _LYRICS_HEADING_HASH_RE.match(text):
+        return True
+    return text.endswith(" 가사")
+
+
+def _is_lyrics_boilerplate(line: str) -> bool:
+    text = line.strip()
+    if not text:
+        return True
+    if text.startswith("```") or "http" in text:
+        return True
+    if _DURATION_META_RE.search(text):
+        return True
+    if "가사오류신고" in text or "프린트" in text or "[전체선택]" in text:
+        return True
+    if _MZ_TAG_RE.fullmatch(text) or text.upper() == "MZ":
+        return True
+    return False
+
+
+def _next_non_empty_line(lines: list[str], start: int) -> str:
+    for line in lines[start:]:
+        stripped = line.strip()
+        if stripped:
+            return stripped
+    return ""
+
+
+def _lyrics_from_reference(reference: str) -> list[str]:
+    """Deterministically pull lyric lines from a web-search reference excerpt block."""
+    if not isinstance(reference, str) or not reference.strip():
+        return []
+    raw_lines = reference.splitlines()
+    start = None
+    for index, line in enumerate(raw_lines):
+        if _is_lyrics_heading(line):
+            start = index + 1
+            break
+    if start is None:
+        return []
+    collected: list[str] = []
+    started = False
+    for index in range(start, len(raw_lines)):
+        text = raw_lines[index].strip()
+        if not text:
+            continue
+        if _is_lyrics_heading(text):
+            if started:
+                break
+            continue
+        next_line = _next_non_empty_line(raw_lines, index + 1)
+        if next_line.startswith("http"):
+            if started:
+                break
+            continue
+        if started and _RESULT_HEADER_RE.search(text):
+            break
+        if _is_lyrics_boilerplate(text) or text.startswith("#"):
+            continue
+        cleaned = _MZ_TAG_RE.sub("", text).strip()
+        if not cleaned:
+            continue
+        started = True
+        collected.append(cleaned)
+    if len(collected) < 4:
+        return []
+    return collected
+
+
 def _mend_lyrics(title: str, artist: str, lines: list[str], reference: str) -> list[str]:
     """Ask the fast model to fix lyric lines against web excerpts. Never raises."""
     try:
@@ -626,6 +747,12 @@ def _mend_lyrics(title: str, artist: str, lines: list[str], reference: str) -> l
                 "Use ONLY the excerpts as evidence. Return JSON {\"lines\": [...]} with one lyric line per string."
             )
             user = f"{instruction}\n\nWeb search excerpts:\n{reference}"
+        if lines:
+            max_tokens = max(600, min(4000, len(lines) * 80 + 400))
+            timeout = 8
+        else:
+            max_tokens = max(2400, min(4000, len(lines) * 80 + 400))
+            timeout = 15
         result = model_choice.ask(
             "datamaker/bunker-flash",
             [
@@ -638,9 +765,9 @@ def _mend_lyrics(title: str, artist: str, lines: list[str], reference: str) -> l
                 },
                 {"role": "user", "content": user},
             ],
-            max(600, min(4000, len(lines) * 80 + 400)),
+            max_tokens,
             "low",
-            timeout=8,
+            timeout=timeout,
         )
         if not isinstance(result, str) or not result.strip():
             return list(lines)
@@ -657,25 +784,19 @@ def _mend_lyrics(title: str, artist: str, lines: list[str], reference: str) -> l
         return list(lines)
 
 
-def _mend_synced(lines: list[dict], title: str, artist: str, search, correct) -> list[dict]:
-    reference = _search_reference(title, artist, search)
-    if not reference:
-        return lines
+def _corrected_lines(title: str, artist: str, lines: list[str], reference: str, correct) -> list[str] | None:
     try:
-        corrected = correct(title, artist, [line["text"] for line in lines], reference)
+        corrected = correct(title, artist, list(lines), reference)
     except Exception:
-        return lines
-    if not isinstance(corrected, list) or not corrected or len(corrected) != len(lines):
-        return lines
-    if not all(isinstance(text, str) for text in corrected):
-        return lines
-    return [{"t_ms": line["t_ms"], "text": text.strip()} for line, text in zip(lines, corrected)]
-
-
-def _extract_lyrics(title: str, artist: str, search, correct) -> list[dict] | None:
-    reference = _search_reference(title, artist, search)
-    if not reference:
         return None
+    if not isinstance(corrected, list) or not corrected or len(corrected) != len(lines):
+        return None
+    if not all(isinstance(text, str) for text in corrected):
+        return None
+    return [text.strip() for text in corrected]
+
+
+def _extract_from_reference(reference: str, title: str, artist: str, correct) -> list[str] | None:
     try:
         extracted = correct(title, artist, [], reference)
     except Exception:
@@ -683,9 +804,47 @@ def _extract_lyrics(title: str, artist: str, search, correct) -> list[dict] | No
     if not isinstance(extracted, list):
         return None
     texts = [text.strip() for text in extracted if isinstance(text, str) and text.strip()]
+    return texts or None
+
+
+def _mend_synced(lines: list[dict], title: str, artist: str, search, correct) -> list[dict]:
+    clean_title, clean_artist = _web_lyric_identity(title, artist)
+    reference = _search_reference(clean_title, clean_artist, search)
+    if not reference:
+        return lines
+    corrected = _corrected_lines(clean_title, clean_artist, [line["text"] for line in lines], reference, correct)
+    if corrected is None:
+        return lines
+    if all("t_ms" in line for line in lines):
+        return [{"t_ms": line["t_ms"], "text": text} for line, text in zip(lines, corrected)]
+    return [{"text": text} for text in corrected]
+
+
+def _extract_lyrics(title: str, artist: str, search, correct) -> list[dict] | None:
+    clean_title, clean_artist = _web_lyric_identity(title, artist)
+    reference = _search_reference(clean_title, clean_artist, search)
+    if not reference:
+        return None
+    direct = _lyrics_from_reference(reference)
+    if len(direct) >= 4:
+        return [{"text": line} for line in direct]
+    texts = _extract_from_reference(reference, clean_title, clean_artist, correct)
     if not texts:
         return None
     return [{"text": text} for text in texts]
+
+
+def _plain_lyrics_with_web(lines: list[str], title: str, artist: str, search, correct) -> list[dict]:
+    clean_title, clean_artist = _web_lyric_identity(title, artist)
+    reference = _search_reference(clean_title, clean_artist, search)
+    if reference:
+        texts = _extract_from_reference(reference, clean_title, clean_artist, correct)
+        if texts:
+            return [{"text": text} for text in texts]
+        corrected = _corrected_lines(clean_title, clean_artist, lines, reference, correct)
+        if corrected:
+            return [{"text": text} for text in corrected]
+    return [{"text": line} for line in lines]
 
 
 def lyrics(title: str, artist: str, duration_ms: int, fetch=None, *, search=None, correct=None) -> list[dict] | None:
@@ -702,24 +861,37 @@ def lyrics(title: str, artist: str, duration_ms: int, fetch=None, *, search=None
     if not candidates:
         return None
     synced = None
+    plain = None
     for clean_title, clean_artist in candidates:
         try:
             data = fetch(_lrclib_get_url(clean_title, clean_artist, duration_ms))
         except Exception:
             data = None
-        if isinstance(data, dict) and data.get("syncedLyrics"):
-            synced = data["syncedLyrics"]
-            break
+        if isinstance(data, dict):
+            if data.get("syncedLyrics"):
+                synced = data["syncedLyrics"]
+                break
+            candidate_plain = data.get("plainLyrics")
+            if plain is None and isinstance(candidate_plain, str) and candidate_plain.strip():
+                plain = candidate_plain
     if not synced:
         for clean_title, clean_artist in candidates:
-            synced = _search_synced(fetch, f"{clean_title} {clean_artist}".strip(), duration_ms)
-            if synced:
+            found_synced, found_plain = _search_lrclib(fetch, f"{clean_title} {clean_artist}".strip(), duration_ms)
+            if found_synced:
+                synced = found_synced
                 break
-    if not isinstance(synced, str):
-        return _extract_lyrics(title, artist, search, correct) if use_web else None
-    lines = parse_lrc(synced)
-    if not lines:
-        return _extract_lyrics(title, artist, search, correct) if use_web else None
+            if plain is None and found_plain:
+                plain = found_plain
+    lines: list[dict] = []
+    if isinstance(synced, str):
+        lines = parse_lrc(synced)
+    if lines:
+        if use_web:
+            return _mend_synced(lines, title, artist, search, correct)
+        return lines
     if use_web:
-        return _mend_synced(lines, title, artist, search, correct)
-    return lines
+        plain_lines = _plain_lyric_lines(plain) if plain else []
+        if plain_lines:
+            return _plain_lyrics_with_web(plain_lines, title, artist, search, correct)
+        return _extract_lyrics(title, artist, search, correct)
+    return None

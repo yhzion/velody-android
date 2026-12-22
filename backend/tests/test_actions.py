@@ -343,7 +343,7 @@ class AnswerTest(ActionsCase):
                 raise real_router.roles.RoleError("all attempts failed: HTTP 429; timeout")
 
         session = FakeSession()
-        run(self.make(Intent("chat"), roles=Refusing()).on_user_text(session, "벨로디 너는 어떻게 생각해?"))
+        run(self.make(Intent("chat"), roles=Refusing()).on_user_text(session, "슬라임 너는 어떻게 생각해?"))
         self.assertEqual(session.reports, [actions.NO_MODEL])
 
     def test_failure_is_spoken_not_swallowed(self):
@@ -402,7 +402,7 @@ class ConversationTest(ActionsCase):
             session.transcript = [("assistant", "두 탭이 작업 중이에요."), ("user", text)]
             a = self.make(Intent("chat"))
             run(a.on_user_text(session, text))
-            self.assertIn("벨로디: 두 탭이 작업 중이에요.", a.roles.prompts[0])
+            self.assertIn("슬라임: 두 탭이 작업 중이에요.", a.roles.prompts[0])
             self.assertEqual(session.reports, ["요약된 답이에요."], text)
 
     def test_velody_looks_things_up_instead_of_promising_to(self):
@@ -412,7 +412,7 @@ class ConversationTest(ActionsCase):
             session = FakeSession()
             a = self.make(Intent(kind), stage=FakeStage({"web": "찾음"}))
             a.roles.json_text = reply
-            run(a.on_user_text(session, "벨로디 버전도 옛날 버전이죠?"))
+            run(a.on_user_text(session, "슬라임 버전도 옛날 버전이죠?"))
             self.assertTrue(a.stage.of("show")[0][2]["look_up"], kind)
             self.assertEqual(session.reports, ["요약된 답이에요."], kind)
 
@@ -818,7 +818,7 @@ class MusicTest(ActionsCase):
         self.assertEqual(session.reports, [actions.SINGING])
         self.assertTrue(a.stage.of("show")[0][2]["look_up"])
         with mock.patch.object(actions, "MEDIA_DIR", media):
-            run(a.on_song("fold", {"id": "20261222-131400", "title": "고래", "artist": "벨로디", "duration_ms": 90000, "lyrics": [],
+            run(a.on_song("fold", {"id": "20261222-131400", "title": "고래", "artist": "슬라임", "duration_ms": 90000, "lyrics": [],
                                    "url": "songs/20261222-131400/song.m4a", "path": str(source)}))
         self.assertEqual(session.reports[-1], "노래가 다 됐어요. 들어 보세요.")
         play, = session.of("music")

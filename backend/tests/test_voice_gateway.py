@@ -155,10 +155,10 @@ class CardTest(unittest.TestCase):
         card = build_card(boss_context="가" * 3000, transcript="보스: 안녕\n" * 600, report="세션은 세 개다")
         self.assertLessEqual(len(card), 4000)
         self.assertIn("세션은 세 개다", card)
-        self.assertIn("[당신의 이름]\n벨로디", card)
+        self.assertIn("[당신의 이름]\n슬라임", card)
 
     def test_earlier_sessions_keep_only_what_the_boss_asked(self) -> None:
-        history = "보스: 겨울 노래 틀어줘\n벨로디: 6곡을 골라 봤어요.\n보스: 날씨 어때?\n벨로디: 대전은 맑고 영하 2도예요."
+        history = "보스: 겨울 노래 틀어줘\n슬라임: 6곡을 골라 봤어요.\n보스: 날씨 어때?\n슬라임: 대전은 맑고 영하 2도예요."
         fresh = build_card(transcript=history, past=True)
         ongoing = build_card(transcript=history)
         self.assertIn("보스: 겨울 노래 틀어줘", fresh)
@@ -170,11 +170,11 @@ class CardTest(unittest.TestCase):
         self.assertNotIn("영하 2도", ongoing, "the conversation never re-reads Velody's own answers")
 
     def test_each_velody_answer_becomes_one_mark(self) -> None:
-        history = ("이전 대화에서 잘린 조각\n보스: 작업 현황 보고해 줘\n벨로디: 네, 확인해 볼게요.\n"
-                   "벨로디: 세 탭이 작업 중이에요.\n보고서는 두 줄이었어요.\n보스: 날씨 어때?\n"
-                   "벨로디: 맑고 영하 2도예요.\n보스: 고마워")
+        history = ("이전 대화에서 잘린 조각\n보스: 작업 현황 보고해 줘\n슬라임: 네, 확인해 볼게요.\n"
+                   "슬라임: 세 탭이 작업 중이에요.\n보고서는 두 줄이었어요.\n보스: 날씨 어때?\n"
+                   "슬라임: 맑고 영하 2도예요.\n보스: 고마워")
         self.assertEqual(without_velody_words(history),
-                         "보스: 작업 현황 보고해 줘\n벨로디: (대답함)\n보스: 날씨 어때?\n벨로디: (대답함)\n보스: 고마워")
+                         "보스: 작업 현황 보고해 줘\n슬라임: (대답함)\n보스: 날씨 어때?\n슬라임: (대답함)\n보스: 고마워")
 
     def test_echo_detection(self) -> None:
         self.assertTrue(is_echo("세션은 세 개예요", "보스, 세션은 세 개예요. 모두 작업 중이에요."))
@@ -222,7 +222,7 @@ class LoopbackTest(unittest.TestCase):
                 haru_factory=FakeHaru,
                 reference_wav=lambda: b"",
                 transcribe=transcribe,
-                match_wake=lambda t: "벨로디" in t,
+                match_wake=lambda t: "슬라임" in t,
                 match_stop=lambda t: "그만" in t,
                 synthesize=synthesize,
                 on_user_text=on_user_text,
@@ -289,7 +289,7 @@ class LoopbackTest(unittest.TestCase):
             await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE, np.float32)]))
             await asyncio.sleep(0.8)
 
-        events = self.run_session(["헤이 벨로디"], script)
+        events = self.run_session(["헤이 슬라임"], script)
         self.assertTrue(any(isinstance(e, dict) and e.get("type") == "mode" and e.get("mode") == "continuous"
                             and e.get("reason") == "wake" for e in events))
         self.assertTrue(FakeHaru.opened and FakeHaru.opened[0]["speak_first"])
@@ -301,7 +301,7 @@ class LoopbackTest(unittest.TestCase):
             seen.append((text, session.held, session.haru is None))
 
         async def script(ws):
-            await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
+            await ws.send(json.dumps({"type": "set_mode", "mode": "tap", "reason": "tap"}))
             await asyncio.sleep(0.2)
             await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 5, np.float32)]))
             await asyncio.sleep(1.0)
@@ -336,12 +336,12 @@ class LoopbackTest(unittest.TestCase):
             await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE, np.float32)]))
             await asyncio.sleep(0.8)
 
-        events = self.run_session(["헤이 벨로디, 날씨 알려줘"], script, on_user_text=on_user_text)
+        events = self.run_session(["헤이 슬라임, 날씨 알려줘"], script, on_user_text=on_user_text)
         self.assertTrue(FakeHaru.opened and FakeHaru.opened[0]["speak_first"])
         self.assertIn("날씨 알려줘", FakeHaru.opened[0]["card"], "the greeting session knows what was asked")
         self.assertEqual(heard, [("continuous", "날씨 알려줘")])
         users = [e["text"] for e in events if isinstance(e, dict) and e.get("type") == "user_text"]
-        self.assertEqual(users, ["헤이 벨로디, 날씨 알려줘"])
+        self.assertEqual(users, ["헤이 슬라임, 날씨 알려줘"])
 
     def test_a_sentence_cut_by_a_pause_reaches_the_actions_as_one_request(self):
         heard = []
@@ -804,8 +804,8 @@ class LoopbackTest(unittest.TestCase):
             holder["state"] = (session.mode, session.haru is None, session.addressed())
 
         FakeHaru.opened = []
-        events = self.run_gateway_with_holder(script, synthesize, holder, scripted=["헤이 벨로디"],
-                                              match_wake=lambda t: "벨로디" in t)
+        events = self.run_gateway_with_holder(script, synthesize, holder, scripted=["헤이 슬라임"],
+                                              match_wake=lambda t: "슬라임" in t)
         self.assertEqual(holder["state"], ("continuous", True, True))
         self.assertEqual(FakeHaru.opened, [], "no conversation is opened while the song plays")
         self.assertEqual(spoken, ["네, 보스."])
@@ -821,7 +821,7 @@ class LoopbackTest(unittest.TestCase):
             session = next(iter(holder["gw"].sessions.values()))
             await session.on_user_text("멜로디가 흐르는 밤")
             holder["lyric"] = session.addressed()
-            await session.on_user_text("벨로디, 오늘 어때?")
+            await session.on_user_text("슬라임, 오늘 어때?")
             holder["call"] = session.addressed()
 
         self.run_gateway_with_holder(script, None, holder, match_wake=phrases.match_wake)

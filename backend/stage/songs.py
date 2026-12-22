@@ -143,8 +143,8 @@ def new_track(song: dict) -> dict:
     folder = SONGS / name
     folder.mkdir(parents=True)
     lines = written_lines(song["lyrics"])
-    (folder / "lyrics.json").write_text(json.dumps({"title": song["title"], "artist": "벨로디", "lines": lines}, ensure_ascii=False))
-    return {"id": f"velody-{name}", "title": song["title"], "artist": "벨로디", "duration_ms": 0, "lyrics": lines,
+    (folder / "lyrics.json").write_text(json.dumps({"title": song["title"], "artist": "슬라임", "lines": lines}, ensure_ascii=False))
+    return {"id": f"velody-{name}", "title": song["title"], "artist": "슬라임", "duration_ms": 0, "lyrics": lines,
             "url": f"{STAGE_URL}/songs/{name}/song.m3u8?token={TOKEN_FILE.read_text().strip()}", "path": str(folder / "song.m4a")}
 
 

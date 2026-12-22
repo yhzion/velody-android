@@ -336,8 +336,15 @@ class Performance:
             if end - start < 0.4:
                 return
             line_place = self._shot(Piece("l", beat.line))["place"]
-            place = song_media.choose_place(beat, line_place, self.hello)
-            cue = song_media.build_cue(beat, asset, start=start, until=end, place=place, cue_id=cue_id, layer="info")
+            if getattr(beat, "on", "") == "velody":
+                k = next((k for k, s in enumerate(self.sections) if beat.line in s.get("lines", ())), 0)
+                anchor = self._shot(Piece("s", k))["place"] if self.sections else ""
+                place = song_media.choose_place(beat, line_place, self.hello, anchor=anchor)
+                layer = "front"
+            else:
+                place = song_media.choose_place(beat, line_place, self.hello)
+                layer = "info"
+            cue = song_media.build_cue(beat, asset, start=start, until=end, place=place, cue_id=cue_id, layer=layer)
             await self._tell(cue)
             log.info("%s: media %s (%s) on screen at %.1f-%.1fs", self.track["title"], cue_id, beat.kind, start, end)
         except asyncio.CancelledError:

@@ -223,7 +223,7 @@ fun SettingsSheet(
             }
 
             SettingsToggle(
-                title = "헤이 벨로디로 깨우기",
+                title = "헤이 슬라임로 깨우기",
                 subtitle = "말로 깨워서 대화를 시작해요",
                 checked = ui.settings.wakeEnabled,
                 onCheckedChange = { controller.updateSettings(ui.settings.copy(wakeEnabled = it)) },

@@ -74,6 +74,21 @@ class ShowMediaTest(StageTest):
         self.assertEqual(session.got, [{"type": "cue", "stream": "song", "seq": 0, "xml": '<cue id="m1"></cue>'}])
         self.assertIn("m1", session.screen)
 
+    def test_a_velody_prop_is_anchored_to_her_section_and_sent_in_front(self) -> None:
+        p = made(sections=[{"lines": [1]}, {"lines": [0]}], shots={"s1": {"place": "0.3 0.62 0.4 0.3"}})
+        session = Screen()
+        p.session = session
+        asset = SimpleNamespace(key="prop-abc.webp", kind="picture")
+        beat = SimpleNamespace(line=0, kind="picture", on="velody")
+        with mock.patch.object(performance.song_media, "collect", return_value=asset), \
+                mock.patch.object(performance.song_media, "choose_place", return_value="0.3 0.62 0.4 0.3") as place, \
+                mock.patch.object(performance.song_media, "build_cue", return_value='<cue id="m1"></cue>') as build:
+            asyncio.run(p._show_media(beat, "m1"))
+        place.assert_called_once_with(beat, "0.06 0.08 0.88 0.34", p.hello, anchor="0.3 0.62 0.4 0.3")
+        build.assert_called_once_with(beat, asset, start=0.45, until=4.2, place="0.3 0.62 0.4 0.3",
+                                      cue_id="m1", layer="front")
+        self.assertEqual(session.got, [{"type": "cue", "stream": "song", "seq": 0, "xml": '<cue id="m1"></cue>'}])
+
     def test_a_missing_asset_is_skipped(self) -> None:
         p = made()
         session = Screen()

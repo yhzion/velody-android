@@ -8,26 +8,26 @@ import phrases
 
 
 WAKE_POSITIVES = [
-    "헤이 벨로디",
-    "헤이 멜로디",
-    "헤이 벨로디야",
-    "에이 벨로디",
-    "헤이벨로디",
-    "hey velody",
-    "hey melody",
-    "벨로디야",
-    "벨로디 안녕",
-    "헤이 벨로디, 오늘 날씨 어때?",
-    "헤이 멜로디! 노래 틀어줘",
-    "Hey, Velody!",
-    "HEY MELODY",
-    "에이 멜로디",
-    "벨로디야 뭐 해?",
-    "벨로디야! 세션 브리핑해줘",
-    "헤이 밸로디",
-    "헤이 베로디",
-    "헤이 벨로지",
-    "야, 헤이 벨로디",
+    "헤이 슬라임",
+    "헤이 슬라임야",
+    "에이 슬라임",
+    "헤이슬라임",
+    "hey slime",
+    "슬라임야",
+    "슬라임 안녕",
+    "슬라임",
+    "헤이 슬라임, 오늘 날씨 어때?",
+    "슬라임! 노래 틀어줘",
+    "Hey, Slime!",
+    "HEY SLIME",
+    "에이 슬라임",
+    "슬라임야 뭐 해?",
+    "슬라임야! 세션 브리핑해줘",
+    "헤이 스라임",
+    "헤이 슬라인",
+    "슬라임 노래 틀어줘",
+    "슬라임 기능 넣어줘",
+    "야, 헤이 슬라임",
 ]
 
 WAKE_NEGATIVES = [
@@ -37,8 +37,6 @@ WAKE_NEGATIVES = [
     "오늘 서울 날씨 어때?",
     "세션 상태 브리핑해줘",
     "노래 틀어줘",
-    "벨로디 노래 틀어줘",
-    "내가 벨로디야?",
     "멜로디 편곡하는 법 알려줘",
     "헤이",
     "헤이 삼촌",
@@ -46,9 +44,7 @@ WAKE_NEGATIVES = [
     "잘 자",
     "hey there",
     "에이 삼촌",
-    "벨로디",
     "the melody is nice",
-    "벨로디 기능 넣어줘",
     "에이 그만해",
     "멜로디스트",
 ]
@@ -62,19 +58,19 @@ STOP_POSITIVES = [
     "이따 다시 부를게",
     "나중에 부를게",
     "이제 됐어 고마워",
-    "헤이 벨로디 그만하자",
+    "헤이 슬라임 그만하자",
     "잘 자",
-    "수고했어 벨로디",
+    "수고했어 슬라임",
     "그만하자.",
-    "헤이 벨로디, 그만할게!",
-    "수고했어 멜로디",
+    "헤이 슬라임, 그만할게!",
+    "수고했어 스라임",
     "연속 대화 꺼줘",
     "대화 끝!",
     "이따 다시 부를게.",
     "나중에 부를게!",
     "잘 자.",
-    "그만하자 벨로디",
-    "벨로디야 그만할게",
+    "그만하자 슬라임",
+    "슬라임야 그만할게",
     "대화는 여기까지",
     "이제 그만하자",
     "자, 오늘은 그만하자",
@@ -107,21 +103,18 @@ STOP_NEGATIVES = [
 
 class NormalizeTest(unittest.TestCase):
     def test_lowercases_and_strips_punctuation_and_whitespace(self):
-        self.assertEqual(phrases.normalize("  헤이,  벨로디!! "), "헤이벨로디")
+        self.assertEqual(phrases.normalize("  헤이,  슬라임!! "), "헤이슬라임")
         self.assertEqual(phrases.normalize("그만 좀 기다려."), "그만좀기다려")
-        self.assertEqual(phrases.normalize("HEY  VELODY"), "헤이벨로디")
+        self.assertEqual(phrases.normalize("HEY  SLIME"), "헤이슬라임")
         self.assertEqual(phrases.normalize(""), "")
 
     def test_maps_common_stt_confusions(self):
-        self.assertEqual(phrases.normalize("멜로디"), "벨로디")
-        self.assertEqual(phrases.normalize("밸로디"), "벨로디")
-        self.assertEqual(phrases.normalize("베로디"), "벨로디")
-        self.assertEqual(phrases.normalize("빌로디"), "벨로디")
-        self.assertEqual(phrases.normalize("벨로지"), "벨로디")
-        self.assertEqual(phrases.normalize("벨로리"), "벨로디")
-        self.assertEqual(phrases.normalize("Hey, Melody!"), "헤이벨로디")
-        self.assertEqual(phrases.normalize("hey  velody"), "헤이벨로디")
-        self.assertEqual(phrases.normalize("velodi"), "벨로디")
+        self.assertEqual(phrases.normalize("스라임"), "슬라임")
+        self.assertEqual(phrases.normalize("슬라인"), "슬라임")
+        self.assertEqual(phrases.normalize("스라인"), "슬라임")
+        self.assertEqual(phrases.normalize("슬라잉"), "슬라임")
+        self.assertEqual(phrases.normalize("Hey, Slime!"), "헤이슬라임")
+        self.assertEqual(phrases.normalize("hey  slime"), "헤이슬라임")
 
 
 class WakeTest(unittest.TestCase):
@@ -140,7 +133,7 @@ class PhantomTest(unittest.TestCase):
     def test_phrases_recognition_invents_from_noise_are_dropped_only_when_said_alone(self):
         for text in ("Thank you.", "감사합니다.", "Okay.", "Whew.", "you", "다음 영상에서 만나요!"):
             self.assertTrue(phrases.is_hallucination(text), text)
-        for text in ("감사합니다 벨로디, 음악 꺼 줘", "오늘 날씨 어때?", "Thank you so much for the music"):
+        for text in ("감사합니다 슬라임, 음악 꺼 줘", "오늘 날씨 어때?", "Thank you so much for the music"):
             self.assertFalse(phrases.is_hallucination(text), text)
 
     def test_what_noise_and_television_become_is_no_request(self):
@@ -163,7 +156,7 @@ class SpokenTest(unittest.TestCase):
         """All of these were said aloud on 2026-12-22, or stood in the facts Velody speaks from."""
         cases = {
             "그 외는 찾는 중이고, #41·#39·#37은 PR을 열어 완료했어요.": "그 외는 찾는 중이고, PR을 열어 완료했어요.",
-            "벨로디 v1.0.5 확인은 기다리고 있어요.": "벨로디 확인은 기다리고 있어요.",
+            "슬라임 v1.0.5 확인은 기다리고 있어요.": "슬라임 확인은 기다리고 있어요.",
             "REX_AUDIO_MIC·rexAudioMic 남은 사용처를 정리 중이에요.": "남은 사용처를 정리 중이에요.",
             "backend/tests/test_a.py를 고쳤어요.": "고쳤어요.",
             "커밋 0ee3e39가 들어갔어요.": "커밋 들어갔어요.",
@@ -191,7 +184,7 @@ class SpokenTest(unittest.TestCase):
         self.assertEqual(phrases.breaths("네, 껐어요."), ["네, 껐어요."])
 
     def test_a_numbered_choice_is_understood(self):
-        for text, nth in (("첫 번째 걸로 해 줘", 0), ("두 번째", 1), ("응 2번으로 할게", 1), ("벨로디, 세 번째!", 2)):
+        for text, nth in (("첫 번째 걸로 해 줘", 0), ("두 번째", 1), ("응 2번으로 할게", 1), ("슬라임, 세 번째!", 2)):
             self.assertEqual(phrases.nth_choice(text), nth, text)
         for text in ("첫 번째 곡 제목이 뭐야", "이번 주 날씨", "두 번 말했어", "이번 걸로 해"):
             self.assertIsNone(phrases.nth_choice(text), text)
@@ -211,11 +204,11 @@ class StopTest(unittest.TestCase):
 
     def test_request_spoken_with_the_wake_call_is_kept(self):
         cases = {
-            "헤이 벨로디, 날씨 알려줘": "날씨 알려줘",
-            "벨로디야 오늘 기분 어때?": "오늘 기분 어때?",
-            "헤이 멜로디 신나는 노래 틀어줘": "신나는 노래 틀어줘",
-            "헤이 벨로디": "",
-            "에이 벨로디!": "",
+            "헤이 슬라임, 날씨 알려줘": "날씨 알려줘",
+            "슬라임야 오늘 기분 어때?": "오늘 기분 어때?",
+            "헤이 슬라임 신나는 노래 틀어줘": "신나는 노래 틀어줘",
+            "헤이 슬라임": "",
+            "에이 슬라임!": "",
         }
         for text, expected in cases.items():
             self.assertEqual(phrases.strip_wake(text), expected, text)

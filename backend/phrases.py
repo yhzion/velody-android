@@ -8,27 +8,25 @@ import unicodedata
 # Applied in order after punctuation/whitespace removal. Multi-character entries
 # are replaced before their canonical forms so each variant lands on one shape.
 _CONFUSIONS = (
-    ("vellody", "velody"),
-    ("vellodi", "velody"),
-    ("melody", "velody"),
-    ("belody", "velody"),
-    ("velodi", "velody"),
-    ("velody", "벨로디"),
-    ("멜로디", "벨로디"),
-    ("밸로디", "벨로디"),
-    ("베로디", "벨로디"),
-    ("빌로디", "벨로디"),
-    ("벨로지", "벨로디"),
-    ("벨로리", "벨로디"),
+    ("seullaim", "슬라임"),
+    ("slime", "슬라임"),
+    ("스라임", "슬라임"),
+    ("스라인", "슬라임"),
+    ("슬라인", "슬라임"),
+    ("슬라잉", "슬라임"),
+    ("슬라이임", "슬라임"),
+    ("슬라임", "슬라임"),
     ("해이", "헤이"),
     ("헤에", "헤이"),
     ("hey", "헤이"),
 )
 
 _NON_TEXT_RE = re.compile(r"[^0-9a-z가-힣]")
-_ADDRESS_LEAD_RE = re.compile(r"^(?:헤이|에이)벨로디(?:야)?|^벨로디(?:야)?")
-_ADDRESS_TAIL_RE = re.compile(r"(?:벨로디|야)$")
+_ADDRESS_LEAD_RE = re.compile(r"^(?:(?:헤이|에이)슬라임(?:야|아)?|슬라임(?:야|아)?)")
+_ADDRESS_TAIL_RE = re.compile(r"(?:슬라임(?:야|아)?|야)$")
 _QUESTION_WORD_RE = re.compile(r"뭐|무엇|무슨|누가|누구|언제|어디|몇|왜|어떻게|어땠|어때")
+_CALL_RE = re.compile(r"(?:(?<![\uac00-\ud7a3a-z0-9])|(?<=헤이)|(?<=에이)|(?<=안녕)|(?<=안녕하세요)|(?<=야))슬라임")
+_CALL_FOLDED_RE = re.compile(r"(?:^|[^\uac00-\ud7a3a-z0-9])(?:(?:헤이|에이|야)\s*)?슬라임")
 
 _SESSION_INSTRUCTION_MARKERS = ("세션에", "탭에", "세션에게", "탭에게")
 _SESSION_SEND_VERBS = ("전해", "보내", "말해", "전달", "지시", "명령")
@@ -47,17 +45,36 @@ def normalize(text: str) -> str:
 
 
 def match_wake(text: str) -> bool:
-    """True when the utterance calls Velody by a wake phrase."""
-    n = normalize(text)
-    if not n:
-        return False
-    if "헤이벨로디" in n or "에이벨로디" in n:
+    """True when the utterance calls the assistant by its name, 슬라임."""
+    return called(text)
+
+
+def called(text: str) -> bool:
+    """Whether the boss addresses Slime by name.
+
+    The name as recognised stands at the start of a word ("고마워 슬라임", "슬라임아"). A shape that only
+    recognition folds onto it ("베이스 라인", "서비스 라인") counts when a call leads it ("헤이 슬라인")."""
+    raw = unicodedata.normalize("NFC", text or "").lower()
+    if _CALL_RE.search(raw):
         return True
-    if n.startswith("벨로디야"):
-        return True
-    if "벨로디안녕" in n:
-        return True
-    return False
+    folded = raw
+    for wrong, right in _CONFUSIONS:
+        folded = folded.replace(wrong, right)
+    return bool(folded.strip()) and bool(_CALL_FOLDED_RE.search(folded)) and "슬라임" not in raw
+
+
+def without_call(text: str) -> str:
+    """The words said with a call that does not lead ("좋아 슬라임, 날씨 알려줘" -> "좋아, 날씨 알려줘").
+
+    The name is cut only where it stands as its own word before a pause or the end, so "슬라임에 버튼 추가해 줘"
+    keeps its subject. "" when there was no call, or only the call was said."""
+    call = re.compile(r"(?<![\uac00-\ud7a3a-z0-9])(?:(?:헤이|에이|hey|해이|헤에)[\s,]*)?"
+                      r"(?:슬라임|스라임|스라인|슬라인|슬라잉|slime)(?:야|아)?([,.!?]+)?(?=\s|$)", re.IGNORECASE)
+    text = text or ""
+    if call.search(text) is None:
+        return text.strip()  # the name is part of the sentence ("슬라임에 버튼 추가해 줘"): the words stay whole
+    out = call.sub(lambda m: m.group(1) or " ", text)
+    return " ".join(out.split()).replace(" ,", ",").lstrip(" ,;!?").replace(", ?", "?").rstrip(" ,;")
 
 
 def asks(text: str) -> bool:
@@ -131,19 +148,19 @@ def _stop_core(core: str) -> bool:
         return True
     if core == "잘자" or core.endswith("잘자"):
         return True
-    if "수고했어벨로디" in core or re.search(r"수고했어(?:요)?벨로디", core):
+    if "수고했어슬라임" in core or re.search(r"수고했어(?:요)?슬라임", core):
         return True
     return False
 
 
 _WAKE_LEAD_RE = re.compile(
-    r"^\s*(?:(?:헤이|에이|hey|해이|헤에)\s*)?(?:벨로디|멜로디|밸로디|베로디|velody|melody)(?:야|아)?(?=\s|[,!.?]|$)[\s,!.?]*",
+    r"^\s*(?:(?:야|헤이|에이|hey|해이|헤에)\s*)?(?:슬라임|스라임|스라인|슬라인|슬라잉|slime)(?:야|아)?(?=\s|[,!.?]|$)[\s,!.?]*",
     re.IGNORECASE,
 )
 
 
 def strip_wake(text: str) -> str | None:
-    """The request spoken together with the wake call ("헤이 벨로디, 날씨 알려줘" -> "날씨 알려줘").
+    """The request spoken together with the wake call ("헤이 슬라임, 날씨 알려줘" -> "날씨 알려줘").
 
     Returns "" when the wake call was the whole utterance and None when there was no wake call."""
     rest = _WAKE_LEAD_RE.sub("", text, count=1).lstrip(" ,!.?").rstrip()
@@ -161,7 +178,7 @@ def match_stop(text: str) -> bool:
         return False  # "중지하지 마": the boss wants the conversation to continue
     if _is_session_instruction(n):
         return False
-    if re.search(r"수고했어(?:요)?벨로디", n):
+    if re.search(r"수고했어(?:요)?슬라임", n):
         return True
     if _stop_core(n):
         return True

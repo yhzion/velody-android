@@ -120,7 +120,7 @@ class HappyPathTest(unittest.TestCase):
         self.assertEqual(
             rex_call,
             [
-                "rex", "session", "new", "벨로디 개발 #42", "--json", "--keep-open",
+                "rex", "session", "new", "슬라임 개발 #42", "--json", "--keep-open",
                 "--cwd", str(wt), "--",
                 "omp", "-p", "--no-title", "--auto-approve",
                 "--model", "opencodex/anthropic/claude-opus-5-6", "--thinking", "high",
@@ -144,7 +144,7 @@ class HappyPathTest(unittest.TestCase):
 
         # No PR file yet; rex reports the block is still working -> stays implementing.
         self.rex.on(["rex", "ls"], (0, json.dumps({"sessions": [
-            {"session_id": "session:abc", "label": "벨로디 개발 #42"}]}), ""))
+            {"session_id": "session:abc", "label": "슬라임 개발 #42"}]}), ""))
         self.rex.on(["rex", "block", "ls"], (0, json.dumps({"blocks": [{"block_id": "block:1"}]}), ""))
         self.rex.on(["rex", "block", "call"], (0, json.dumps({"records": [{"state": "working", "app": "omp"}]}), ""))
         self.assertEqual(self.loop.poll(task).stage, "implementing")
@@ -408,7 +408,7 @@ class FailureAndPersistenceTest(unittest.TestCase):
     def test_dead_implementer_without_result_marks_failed(self):
         task = self._start_ok()
         self.rex.on(["rex", "ls"], (0, json.dumps({"sessions": [
-            {"session_id": "session:xyz", "label": "벨로디 개발 #9"}]}), ""))
+            {"session_id": "session:xyz", "label": "슬라임 개발 #9"}]}), ""))
         self.rex.on(["rex", "block", "ls"], (0, json.dumps({"blocks": [{"block_id": "block:7"}]}), ""))
         self.rex.on(["rex", "block", "call"], (0, json.dumps({
             "records": [{"state": "done", "app": "omp"}]}), ""))

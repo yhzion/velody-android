@@ -91,7 +91,7 @@ RULE_CASES = [
     {"text": "탭 하나 추가해줘", "kind": "rex_command", "args": {"action": "create_tab"}},
     # dev
     {
-        "text": "벨로디에 날씨 카드 기능 넣어줘",
+        "text": "슬라임에 날씨 카드 기능 넣어줘",
         "kind": "dev",
         "args": {"action": "feature", "target": "velody"},
     },
@@ -105,7 +105,7 @@ RULE_CASES = [
     {"text": "테스트 돌려줘", "kind": "dev", "args": {"action": "test"}},
     {"text": "커밋해줘", "kind": "dev", "args": {"action": "commit"}},
     {
-        "text": "벨로디에 다크모드 추가해줘",
+        "text": "슬라임에 다크모드 추가해줘",
         "kind": "dev",
         "args": {"action": "feature", "target": "velody"},
     },
@@ -210,7 +210,7 @@ RULE_CASES = [
     {"text": "화면에 고래 그려줘", "kind": "screen", "args": {}},
     {"text": "화면 좀 치워줘", "kind": "clear", "args": {}},
     # song of her own
-    {"text": "벨로디, 고래 노래 하나 만들어 줘", "kind": "song", "args": {}},
+    {"text": "슬라임, 고래 노래 하나 만들어 줘", "kind": "song", "args": {}},
     # research
     {"text": "최신 AI 뉴스 찾아봐", "kind": "research", "args": {"deep": False}},
     {
@@ -324,7 +324,7 @@ class LlmStageTest(unittest.TestCase):
         self.assertEqual(messages[0]["role"], "system")
         self.assertIn("json", messages[0]["content"].lower())
         joined = "\n".join(m["content"] for m in messages)
-        for part in ("비 오는 날", "보스: 지난번에 뭐 했지", "벨로디: 세션 브리핑이야", "그거 좀 봐줘", "달러 환율 알려 줘"):
+        for part in ("비 오는 날", "보스: 지난번에 뭐 했지", "슬라임: 세션 브리핑이야", "그거 좀 봐줘", "달러 환율 알려 줘"):
             self.assertIn(part, joined)
 
     def test_llm_stage_invalid_json_falls_back_to_next_model(self):
@@ -486,7 +486,7 @@ class LlmStageTest(unittest.TestCase):
         for text, kind in (("승인해", "approve"), ("머지해 줘", "approve"), ("반려해", "reject")):
             intent = one(text, context=dev, transport=forbidden_transport)
             self.assertEqual((intent.kind, intent.args.get("target")), (kind, "dev"), text)
-        for text in ("벨로디 승인해", "PR 병합하고 릴리즈해", "승인"):
+        for text in ("슬라임 승인해", "PR 병합하고 릴리즈해", "승인"):
             intent = one(text, context=dev, transport=forbidden_transport)
             self.assertEqual((intent.kind, intent.args.get("target")), ("approve", "dev"), text)
         named = one("승인해", context={"pending_offer": {"kind": "dev", "kinds": ["dev"], "id": "task-7"}},
@@ -533,9 +533,9 @@ class LlmStageTest(unittest.TestCase):
 
 class OwnOrderTest(unittest.TestCase):
     def test_explicit_order_survives_words_seen_in_recent_turns(self):
-        turns = [("assistant", "벨로디를 부르는 말은 벨로디야. 접속 시도하던 작업은 그대로 둬.")]
+        turns = [("assistant", "슬라임를 부르는 말은 슬라임야. 접속 시도하던 작업은 그대로 둬.")]
         for words, ask in (
-            ("일단은 벨로디 유지할게", "벨로디를 부르는 말은 일단 지금 그대로 벨로디로 유지해줘."),
+            ("일단은 슬라임 유지할게", "슬라임를 부르는 말은 일단 지금 그대로 슬라임로 유지해줘."),
             ("맥은 더 이상 접속 시도하지 말고 접속 시도하는 건은 종료해 줘",
              "맥은 더 이상 접속을 시도하지 말고, 접속 시도하던 작업은 종료해 줘."),
         ):
