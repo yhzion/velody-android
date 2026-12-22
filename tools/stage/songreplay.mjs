@@ -81,4 +81,18 @@ await page.evaluate((list) => { for (const m of list) if (m.type === 'cue') __st
 await page.waitForTimeout(900);
 console.log('back to 6 s:', JSON.stringify(await state()));
 console.log('clock messages to the server:', clocks.length, JSON.stringify(clocks.slice(-4)));
+
+// A line comes at the very moment the last one of its name leaves, as in every song: the stage has to know both until they are gone.
+await page.evaluate(() => {
+  __stage.handle({ type: 'moment' });
+  __stage.handle({ type: 'cue', stream: 'again', seq: 1, xml: '<cue id="line" layer="text" place="0 0.1 1 0.2" at="t:0.5" until="t:2">먼저</cue>' });
+  __stage.handle({ type: 'cue', stream: 'again', seq: 2, xml: '<cue id="line" layer="text" place="0 0.6 1 0.2" at="t:2">나중</cue>' });
+});
+await page.waitForTimeout(5000);
+const forgotten = await page.evaluate(() => {
+  const known = new Set([...__stage.cues.values(), ...__stage.queue.map((q) => q.set).filter(Boolean)].map((c) => c.root));
+  return [...document.querySelectorAll('.cue')].filter((c) => !known.has(c)).map((c) => c.textContent.trim().slice(0, 30));
+});
+console.log('forgotten on the page:', forgotten.length, JSON.stringify(forgotten));
+if (forgotten.length) process.exitCode = 1;
 await browser.close();
