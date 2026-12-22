@@ -5,19 +5,20 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import protocol
 from weather import (
     HourPoint,
     Weather,
     WeatherError,
-    day_card,
-    day_offsets,
-    forecast,
-    WeatherError,
     condition_from_code,
     current,
+    day_offsets,
+    find_place,
+    forecast,
+    look,
     place_name,
-    weather_card,
+    tell_days,
+    tell_now,
+    temp_ko,
 )
 
 VALID_CONDITIONS = {
@@ -105,7 +106,7 @@ class CurrentTest(unittest.TestCase):
         self.assertIn("api.open-meteo.com/v1/forecast", url)
         self.assertIn("latitude=37.5665", url)
         self.assertIn("longitude=126.978", url)
-        self.assertIn("timezone=Asia%2FSeoul", url)
+        self.assertIn("timezone=auto", url)
         self.assertIn("weather_code", url)
 
     def test_ms_wind_unit_is_not_converted(self) -> None:
@@ -233,6 +234,7 @@ class DayOffsetTest(unittest.TestCase):
         self.assertEqual(day_offsets("지금", today), [0])
         self.assertEqual(day_offsets(None, today), [0])
         self.assertEqual(day_offsets("올겨울", today), [0])
+        self.assertEqual(day_offsets("이번 주", today), [0, 1, 2, 3, 4, 5, 6])
 
     def test_weekend_is_saturday_and_sunday(self) -> None:
         self.assertEqual(day_offsets("주말", date(2026, 12, 22)), [4, 5])
@@ -265,60 +267,77 @@ class ForecastTest(unittest.TestCase):
         with self.assertRaises(WeatherError):
             forecast(37.5, 127.0, 3, fetch=lambda url: data, today=date(2026, 12, 22))
 
-    def test_day_card_is_a_valid_weather_card(self) -> None:
-        f = forecast(37.5, 127.0, 1, fetch=lambda url: payload(), today=date(2026, 12, 22))
-        card = day_card(f, "성남시 분당구")
-        self.assertEqual(protocol.validate_card(card), [])
-        self.assertEqual(card["title"], "성남시 분당구 내일 날씨")
-        metrics = {b["label"]: b["value"] for b in card["blocks"] if b["type"] == "metric"}
-        self.assertEqual(metrics, {"최고": "16", "최저": "5", "강수 확률": "92"})  # 16.5 rounds like current() does
-        dry = forecast(37.5, 127.0, 1, fetch=lambda url: {**payload(), "hourly": {**payload()["hourly"], "precipitation_probability": [0] * 48}}, today=date(2026, 12, 22))
-        self.assertIn("비 소식 없어요", [b.get("text") for b in day_card(dry, None)["blocks"]])
+
+class FindPlaceTest(unittest.TestCase):
+    def test_a_town_is_found_and_an_ordinary_word_is_not(self) -> None:
+        seen = []
+
+        def fetch(url):
+            seen.append(url)
+            return [{"lat": "35.18", "lon": "129.07", "importance": 0.68}]
+
+        self.assertEqual(find_place("부산", fetch), {"lat": 35.18, "lon": 129.07, "name": "부산"})
+        self.assertIn("nominatim.openstreetmap.org/search", seen[0])
+        self.assertIsNone(find_place("회사", lambda url: [{"lat": "38", "lon": "114", "importance": 0.08}]))
+        self.assertIsNone(find_place("바깥", lambda url: []))
+
+    def test_an_island_named_with_do_is_found_without_it(self) -> None:
+        def fetch(url):
+            return [{"lat": "33.4", "lon": "126.5", "importance": 0.6}] if url.endswith("layer=address") and "%EB%8F%84&" not in url else []
+
+        self.assertEqual(find_place("제주도", fetch)["name"], "제주도")
 
 
-class WeatherCardTest(unittest.TestCase):
-    def setUp(self) -> None:
-        self.w = current(37.5, 127.0, fetch=lambda url: payload())
-        self.card = weather_card(self.w, "성남시 분당구")
+class LookTest(unittest.TestCase):
+    """One set of facts for the screen and the voice."""
 
-    def test_card_is_valid_protocol_card(self) -> None:
-        self.assertEqual(protocol.validate_card(self.card), [])
-        self.assertEqual(self.card["kind"], "weather")
-        self.assertIn("성남시 분당구", self.card["title"])
+    def fetch(self, **changes):
+        def fetch(url):
+            if "air-quality" in url:
+                if changes.get("air") is None:
+                    raise OSError("offline")
+                return {"current": changes["air"]}
+            if "reverse" in url:
+                return {"address": {"city": "대전광역시", "borough": "유성구"}}
+            return payload(**{k: v for k, v in changes.items() if k != "air"})
+        return fetch
 
-    def test_metric_blocks(self) -> None:
-        metrics = [b for b in self.card["blocks"] if b["type"] == "metric"]
-        self.assertEqual({m["label"] for m in metrics}, {"기온", "체감", "습도", "바람"})
-        by_label = {m["label"]: m for m in metrics}
-        self.assertEqual(by_label["기온"]["unit"], "°C")
-        self.assertEqual(by_label["기온"]["value"], "12")
-        self.assertEqual(by_label["습도"]["value"], "78")
-        self.assertEqual(by_label["바람"]["unit"], "m/s")
+    def test_facts_name_the_place_the_hours_and_the_days_as_they_are_spoken(self) -> None:
+        facts = look(37.6, 127.0, fetch=self.fetch(air={"pm10": 28.6, "pm2_5": 40.2}))
+        self.assertEqual(facts["place"], "대전 유성구")
+        self.assertEqual((facts["now"]["sky"], facts["now"]["temp"]), ("비", 12))
+        self.assertEqual(facts["next_hours"][0], {"time": "오후 2시", "temp": 12, "rain_chance": 56})
+        self.assertEqual([day["day"] for day in facts["days"]], ["오늘", "내일"], "the days the source knows")
+        self.assertEqual(facts["days"][1]["rain_peak"], "오후 11시")
+        self.assertEqual(facts["air"], {"pm10": 29, "pm2_5": 40, "grade": "나쁨"}, "the worse of the two decides")
 
-    def test_hourly_charts(self) -> None:
-        lines = [b for b in self.card["blocks"] if b["type"] == "line_chart"]
-        self.assertEqual(len(lines), 1)
-        self.assertEqual(len(lines[0]["points"]), 12)
-        self.assertEqual(lines[0]["points"][0]["x"], "14시")
-        self.assertEqual(lines[0]["points"][0]["y"], 12.0)
-        bars = [b for b in self.card["blocks"] if b["type"] == "bar_chart"]
-        self.assertEqual(len(bars), 1)
-        self.assertEqual(len(bars[0]["items"]), 12)
-        self.assertEqual(bars[0]["items"][0]["label"], "14시")
-        self.assertEqual(bars[0]["items"][0]["value"], 56.0)
-        self.assertEqual(bars[0]["unit"], "%")
+    def test_the_weather_is_told_without_the_dust_when_that_source_is_down(self) -> None:
+        facts = look(37.6, 127.0, place="서울", fetch=self.fetch())
+        self.assertNotIn("air", facts)
+        self.assertEqual(facts["place"], "서울")
 
-    def test_dry_day_says_so_instead_of_an_empty_chart(self) -> None:
-        dry = Weather(**{**self.w.__dict__, "hourly": [HourPoint(p.hour, p.temp_c, 0.0) for p in self.w.hourly]})
-        card = weather_card(dry, "성남시 분당구")
-        self.assertEqual([b for b in card["blocks"] if b["type"] == "bar_chart"], [])
-        self.assertIn({"type": "text", "text": "앞으로 12시간 비 소식 없어요", "size": "m"}, card["blocks"])
-        self.assertEqual(protocol.validate_card(card), [])
+    def test_a_dead_source_is_a_weather_error(self) -> None:
+        def fetch(url):
+            raise OSError("offline")
 
-    def test_card_without_place(self) -> None:
-        card = weather_card(self.w, None)
-        self.assertEqual(protocol.validate_card(card), [])
-        self.assertEqual(card["title"], "날씨")
+        with self.assertRaises(WeatherError):
+            look(37.6, 127.0, fetch=fetch)
+
+    def test_now_is_told_in_one_or_two_sentences(self) -> None:
+        raining = look(37.6, 127.0, place="대전", fetch=self.fetch(temp=-0.4, feels=-4.2))
+        self.assertEqual(tell_now(raining), "지금 대전은 비가 오고 0도예요. 체감은 영하 4도예요.")
+        dry = look(37.6, 127.0, place="제주", fetch=self.fetch(code=0, temp=12.4, feels=9.0))
+        self.assertEqual(tell_now(dry), "지금 제주는 맑고 12도예요. 체감은 9도고, 오후 11시쯤 비가 올 확률이 92퍼센트예요.")
+
+    def test_a_coming_day_is_told_with_its_own_numbers(self) -> None:
+        facts = look(37.6, 127.0, place="대전", fetch=self.fetch())
+        self.assertEqual(tell_days(facts, [1]), "대전 내일은 비가 오겠고 5도에서 16도 사이예요. 오후 11시쯤 비가 올 확률이 92퍼센트예요.")
+        for day in facts["days"]:
+            day.update(condition="clear", rain_chance=0)
+        self.assertEqual(tell_days(facts, [0, 1]), "대전 화요일은 맑고 5도에서 16도 사이예요. 수요일은 맑고 5도에서 16도 사이예요. 비 소식은 없어요.")
+
+    def test_temperatures_are_spoken_in_korean(self) -> None:
+        self.assertEqual([temp_ko(t) for t in (-2.4, -0.4, 12.6)], ["영하 2도", "0도", "13도"])
 
 
 if __name__ == "__main__":

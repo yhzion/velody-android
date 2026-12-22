@@ -23,68 +23,48 @@ enum class VoiceState(val wire: String) {
 
 enum class Connection { OFFLINE, CONNECTING, ONLINE }
 
-sealed interface Block {
-    data class Text(val text: String, val size: String = "m") : Block
-    data class Metric(val label: String, val value: String, val unit: String? = null, val trend: String? = null) : Block
-    data class BarChart(val items: List<Pair<String, Double>>, val unit: String? = null) : Block
-    data class LineChart(val points: List<Pair<String, Double>>, val unit: String? = null) : Block
-    data class ListBlock(val items: List<ListItem>) : Block
-    data class Actions(val actions: List<CardAction>) : Block
-    data class Progress(val value: Double, val label: String) : Block
-}
-
-data class ListItem(val title: String, val subtitle: String? = null, val status: String? = null)
-data class CardAction(val id: String, val label: String, val style: String = "secondary")
-
-data class Card(
-    val id: String,
-    val kind: String,
-    val title: String,
-    val subtitle: String? = null,
-    val accent: String? = null,
-    val blocks: List<Block> = emptyList(),
-    val ttlSeconds: Int? = null,
-)
-
-data class Scene(
-    val id: String = "default",
-    val theme: String = "default",
-    val bg: List<Long> = listOf(0xFF05060AL, 0xFF0B1020L),
-    val orb: List<Long> = listOf(0xFF7CD6F4L, 0xFF9B8CFFL, 0xFFFF9EC7L),
-    val text: Long = 0xFFF2F4FFL,
-    val accent: Long = 0xFF7CD6F4L,
-    val particles: String = "none",
-    val density: Double = 0.0,
-    val speed: Double = 0.5,
-    val wind: Double = 0.0,
-    val orbShape: String = "sphere",
-    val energy: Double = 0.5,
-    val font: String = "sans",
-    val decoration: String = "none",
-    val lightning: Boolean = false,
-    val vignette: Double = 0.3,
-    val caption: String? = null,
-)
-
-data class LyricLine(val timeMs: Long, val text: String)
-
-data class Track(
-    val id: String,
-    val title: String,
-    val artist: String,
-    val durationMs: Long = 0,
-    val url: String? = null,
-    val thumbnail: String? = null,
-    val lyrics: List<LyricLine> = emptyList(),
-)
+data class Track(val id: String, val durationMs: Long = 0, val url: String? = null)
 
 data class MusicState(
-    val offer: List<Track> = emptyList(),
     val current: Track? = null,
-    val queue: List<Track> = emptyList(),
     val playing: Boolean = false,
     val positionMs: Long = 0,
 )
+
+/** What the boss said. Corrections of a sentence keep its [seq]. */
+data class Heard(
+    val text: String = "",
+    val seq: Long = 0,
+    /** The gateway's own number of this sentence; it counts from one again after every reconnect. */
+    val sentence: Long? = null,
+) {
+    fun then(text: String, sentence: Long?): Heard =
+        if (sentence != null && sentence == this.sentence) copy(text = text) else Heard(text, seq + 1, sentence)
+}
+
+data class ModelItem(val id: String, val name: String, val provider: String)
+
+/** The language models the boss can choose from, and the present choice for thinking and for drawing. */
+data class ModelCatalog(
+    val items: List<ModelItem> = emptyList(),
+    val mind: String = "",
+    val screen: String = "",
+    val error: String? = null,
+    /** How often the gateway was asked, and how many of its answers are still to come. */
+    val asked: Int = 0,
+    val pending: Int = 0,
+) {
+    val loading: Boolean get() = pending > 0
+
+    fun ask(): ModelCatalog = copy(error = null, asked = asked + 1, pending = pending + 1)
+
+    /** Answers carry no number, but each question gets exactly one. */
+    fun answer(catalog: ModelCatalog): ModelCatalog =
+        catalog.copy(asked = asked, pending = (pending - 1).coerceAtLeast(0))
+}
+
+/** The app updating itself. [progress] is null when there is nothing left to wait for. */
+data class UpdateNotice(val text: String, val progress: Float? = null)
 
 data class Settings(
     val serverHost: String = "",
@@ -107,28 +87,51 @@ data class UiState(
     val micWave: FloatArray = FloatArray(32),
     /** 32 recent magnitude bins 0..1 of the assistant's voice. */
     val voiceWave: FloatArray = FloatArray(32),
-    val userText: String = "",
-    val userTextSeq: Long = 0,
-    val cards: List<Card> = emptyList(),
-    val scene: Scene = Scene(),
+    val heard: Heard = Heard(),
     val music: MusicState = MusicState(),
+    val models: ModelCatalog = ModelCatalog(),
+    val update: UpdateNotice? = null,
     val settings: Settings = Settings(),
     val error: String? = null,
     val needsPermission: Boolean = false,
 )
 
+/** The state after [event], for the events that only change what is shown. */
+fun UiState.after(event: ServerEvent): UiState = when (event) {
+    is ServerEvent.Welcome -> copy(error = null)
+    is ServerEvent.StateChanged -> copy(state = event.state)
+    is ServerEvent.UserText -> copy(heard = heard.then(event.text, event.sentence))
+    is ServerEvent.Models -> copy(models = models.answer(event.catalog))
+    is ServerEvent.Error -> copy(error = event.message.ifBlank { "오류 (${event.code})" })
+    else -> this
+}
+
+/** The state after the gateway link changed. The conversation ends with the link: a new session begins idle and says nothing of it. */
+fun UiState.linked(connection: Connection): UiState = when (connection) {
+    Connection.ONLINE -> copy(connection = connection, error = null, heard = heard.copy(sentence = null))
+    else -> copy(connection = connection, state = VoiceState.IDLE)
+}
+
 /** What the screen may ask of the controller. */
 interface VoiceControllerApi {
     val ui: StateFlow<UiState>
 
-    /** Short tap on the orb: push-to-talk exchange, or leave continuous mode. */
+    /** Short tap on Velody: push-to-talk exchange, or leave continuous mode. */
     fun onOrbTap()
 
-    /** Long press on the orb: enter continuous conversation. */
+    /** Long press on Velody: enter continuous conversation. */
     fun onOrbLongPress()
-    fun onCardAction(cardId: String, actionId: String)
-    fun dismissCard(cardId: String)
+
+    /** The boss touched something on the page that speaks for him. */
+    fun say(text: String)
     fun music(action: String)
+
+    /** A video with sound started or stopped on the page. */
+    fun video(playing: Boolean)
+    fun requestModels()
+
+    /** [slot] is "mind" or "screen". */
+    fun chooseModel(slot: String, id: String)
     fun updateSettings(settings: Settings)
     fun onPermissionsChanged()
 }
@@ -143,12 +146,11 @@ class PreviewVoiceController(initial: UiState = UiState()) : VoiceControllerApi 
 
     override fun onOrbTap() {}
     override fun onOrbLongPress() {}
-    override fun onCardAction(cardId: String, actionId: String) {}
-    override fun dismissCard(cardId: String) {
-        state.value = state.value.copy(cards = state.value.cards.filterNot { it.id == cardId })
-    }
-
+    override fun say(text: String) {}
     override fun music(action: String) {}
+    override fun video(playing: Boolean) {}
+    override fun requestModels() {}
+    override fun chooseModel(slot: String, id: String) {}
     override fun updateSettings(settings: Settings) {
         state.value = state.value.copy(settings = settings)
     }

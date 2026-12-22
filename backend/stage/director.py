@@ -1,0 +1,757 @@
+"""The stage server: turns what the boss says into a living screen.
+
+The gateway tells it over /control what to answer; every phone page listens on /ws. A device has one screen, whatever comes
+and goes on it: its Session keeps what is on the board, so that a page that returns finds the screen as it was. Requests that
+come close together share the screen, each in a room of its own; a later one transforms all of it.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import functools
+import gzip
+import hashlib
+import hmac
+import json
+import logging
+import mimetypes
+import re
+import sys
+import time
+from collections import deque
+from http.cookies import SimpleCookie
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from websockets.asyncio.server import serve
+from websockets.datastructures import Headers
+from websockets.exceptions import ConnectionClosed
+from websockets.http11 import Response
+
+sys.path.append(str(Path(__file__).resolve().parent.parent))  # model_choice is shared with the gateway
+
+import painter
+import vectors
+import prompts
+from common import DATA, DEFAULT_MODEL, MATERIALS, PORT, RECORDINGS, SONGS, TOKEN_FILE, WEB
+from cues import FULL, TAG, attr, box, into, outline, share, spot, with_attr
+from streams import AHEAD, Answer, is_look
+
+log = logging.getLogger("director")
+TOGETHER_S = 8  # requests this close together are answered side by side
+ROOMS = 4
+NEARLY_S = 2.5  # the drawing begins with the facts there are when nothing has been added for this long
+KEPT_S = 900  # whoever looks again, on a new page or after a while, finds the last screen for this long
+LOOPBACK = ("127.0.0.1", "::1")
+PAGE_S = 8  # a phone that is just opening its page has a screen by then
+LINE_S = 3  # a socket that takes nothing for so long belongs to nobody any more
+START = int(time.time())  # numbers begin here, so that a page never takes what a new server says for what it already has
+
+
+def screen_model() -> str:
+    if DEFAULT_MODEL:
+        return DEFAULT_MODEL
+    import model_choice
+    return model_choice.current()["screen"]
+
+
+def known(data: dict) -> bool:
+    """Whether a look-up has found anything at all."""
+    return bool(data.keys() - {"now", "asked", "not_found", "pending"})
+
+
+@functools.cache
+def store():
+    import foresight
+    return foresight.Store()
+
+
+def says(cue: str) -> bool:
+    """Whether there is something in a cue to be read or seen: the words, or the thing itself."""
+    return attr(cue, "id") in ("lead", "thing") and attr(cue, "op") in (None, "add")
+
+
+class Session:
+    """One device: its screen, and the pages that show it, of which the newest counts."""
+
+    def __init__(self, device: str):
+        self.device = device
+        self.pages: list = []
+        self.hello: dict = {}
+        self.there = asyncio.Event()  # the size of the screen is known
+        self.location: dict | None = None
+        self.answers: list[Answer] = []
+        self.play: asyncio.Task | None = None  # the song that is performed, or was last
+        self.making: asyncio.Task | None = None  # a song of her own, from the wish on; questions do not end it before it is on the stage
+        self.tasks: set[asyncio.Task] = set()
+        self.board: dict[tuple, dict] = {}  # the messages that make up the present screen
+        self.screen: dict[str, str] = {}  # the same for a model: id -> one line
+        self.seqs: dict[str, int] = {}
+        self.moment = START  # the number of the present screen: a page that comes back tells which one it still shows
+        self.past = ""  # what the last screen was like
+        self.data: dict = {}  # the facts of the last answer, which a follow-up is about
+        self.said = ""
+        self.n = START
+        self.at = 0.0
+        self.resting = True
+        self.sending = asyncio.Lock()  # what several answers put up reaches the page in order
+        self.line = asyncio.Lock()  # what a page has missed reaches it before anything newer
+        self.quiet: asyncio.Event | None = None
+        self.ready: dict[str, str] = {}  # key of a predicted follow-up -> its question
+        self.rec = None
+        self.t0 = time.monotonic()
+
+    def spawn(self, work) -> asyncio.Task:
+        task = asyncio.create_task(work)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        task.add_done_callback(lambda t: t.cancelled() or t.exception() and log.error("%s", self.device, exc_info=t.exception()))
+        return task
+
+    # -- the board
+
+    async def send(self, msg: dict):
+        async with self.line:
+            kind = msg["type"]
+            if kind == "moment":
+                self.board.clear()
+                self.screen = {}
+                self.moment += 1
+                msg["id"] = self.moment
+            elif kind == "stream":
+                self.board[("stream", msg["id"])] = msg
+            elif kind in ("data", "play"):
+                self.board[(kind, msg.get("key"))] = msg
+            elif kind == "cue":
+                sid = msg["stream"]
+                msg["seq"] = self.seqs[sid] = self.seqs.get(sid, START) + 1
+                self._pin(sid, msg)
+            self.at = time.monotonic()
+            if self.rec:
+                with contextlib.suppress(OSError):  # a full disk costs the recording, not the screen
+                    self.rec.write(json.dumps({"dt": round(time.monotonic() - self.t0, 3), **msg}, ensure_ascii=False) + "\n")
+                    self.rec.flush()
+            if self.pages:
+                await self._pass_on(self.pages[-1], msg)
+
+    def _pin(self, sid: str, msg: dict):
+        """The board holds the last form of every cue."""
+        cue = msg["xml"]
+        op, cid = attr(cue, "op") or "add", attr(cue, "id") or str(msg["seq"])
+        key = ("cue", sid, cid)
+        old = self.board.pop(key, None)
+        if op == "remove":
+            self.screen.pop(cid, None)
+            if old:
+                self.board[key] = msg  # a page that is away just now still has to take it off
+            return
+        if old and op in ("patch", "velody") and TAG.sub("", cue, 1).startswith("</cue>") and attr(old["xml"], "op") != "hand":  # only some of its attributes change
+            for name in ("place", "mood", "palette", "shape", "align", "until"):
+                if value := attr(cue, name):
+                    old["xml"] = with_attr(old["xml"], name, value)
+            msg = {**msg, "xml": old["xml"]}
+        self.board[key] = msg
+        if op not in ("next", "hand"):
+            self.screen[cid] = outline(msg["xml"])
+
+    @staticmethod
+    async def _pass_on(link, msg: dict):
+        """A phone that has gone without a word holds nobody up: its line is cut, and it gets everything when it is back."""
+        try:
+            async with asyncio.timeout(LINE_S):
+                await link.send(json.dumps(msg, ensure_ascii=False))
+        except TimeoutError:
+            link.transport.abort()
+        except ConnectionClosed:
+            pass
+
+    async def tell(self, msg: dict):
+        """To the gateway."""
+        for link in list(CONTROLS):
+            await self._pass_on(link, msg)
+
+    async def arrive(self, page, hello: dict):
+        """A page says how large it is. If it is new or was away, it gets what it has missed."""
+        if page is not self.pages[-1]:
+            return
+        again = hello.get("seen") and not self.hello.get("seen", True)
+        self.hello = hello
+        self.there.set()
+        have = hello.get("have") or {}
+        if again and self.over() and not self.resting:
+            return await self.clear()
+        if not self.at and have.keys() - {"rest"}:  # this server is new, the answer on the page is not over
+            self.resting = False
+        if not have and self.over():
+            self.board.clear()
+            self.resting = True
+        if self.board:
+            async with self.line:
+                if have and hello.get("moment") != self.moment:  # what it shows is the past of the present screen
+                    have = {}
+                    await self._pass_on(page, {"type": "moment", "id": self.moment})
+                for msg in list(self.board.values()):
+                    if msg["type"] != "cue" or msg["seq"] > have.get(msg["stream"], 0):
+                        await self._pass_on(page, msg)
+        elif self.resting and (world := store().world(hello)):
+            await self.rest(world)
+
+    def over(self) -> bool:
+        """What stands on the screen is an answer of long ago: "now" in it is not now any more."""
+        return bool(self.board) and time.monotonic() - self.at > KEPT_S and not self.busy()
+
+    def busy(self) -> bool:
+        return self.singing() or any(not a.done.is_set() for a in self.answers)
+
+    def singing(self) -> bool:
+        return any(song and not song.done() for song in (self.play, self.making))
+
+    def watched(self) -> bool:
+        """Whether somebody can see it: a page lives on in a pocket and through the night."""
+        return bool(self.pages) and self.hello.get("seen", True)
+
+    def record(self, name: str, model: str):
+        old, self.rec = self.rec, None
+        with contextlib.suppress(OSError):
+            if old:
+                old.close()
+            self.rec = open(RECORDINGS / f"{name}-{time.strftime('%m%d-%H%M%S')}-{re.sub(r'\W+', '_', self.device)}-{model.split('/')[-1]}.jsonl", "w")
+        self.t0 = time.monotonic()
+
+    # -- moments
+
+    def leave(self, but: Answer | None = None):
+        """The hands of everything that was asked before stop."""
+        painter.stop_filming()
+        for a in self.answers:
+            if a is not but:
+                a.stop.set()
+                a.task.cancel()
+        self.answers = [but] if but else []
+        if self.play:
+            self.play.cancel()
+            self.play = None
+
+    async def clear(self):
+        self.leave()
+        self.board.clear()
+        self.screen = {}
+        self.resting = True
+        await self.send({"type": "clear"})
+        if self.hello and (world := store().world(self.hello)):
+            await self.rest(world)
+
+    async def rest(self, world):
+        """Her own world, when nobody has asked anything."""
+        await self.send({"type": "moment"})
+        await self.send({"type": "stream", "id": "rest", "state": "start"})
+        for cue in world.cues:
+            await self.send({"type": "cue", "stream": "rest", "xml": cue})
+        await self.send({"type": "stream", "id": "rest", "state": "end"})
+
+    async def ask(self, req: dict):
+        """Puts one request on the screen; returns when all of it is drawn."""
+        self.location = req.get("location") or self.location
+        ask = str(req.get("ask") or "").strip()[:500] or self.ready.get(req.get("key") or "", "")
+        if not ask:
+            return
+        if not self.hello:
+            try:
+                async with asyncio.timeout(PAGE_S):
+                    await self.there.wait()
+            except TimeoutError:  # there is no screen, but the voice still waits for its facts
+                if req.get("look_up"):
+                    from lookup import look_up
+                    data = await asyncio.to_thread(look_up, ask, screen_model(), self.data, self.location, self.said)
+                    await self.tell({"type": "facts", "id": req.get("id"), "data": data, "empty": not known(data)})
+                    if data.get("song"):
+                        self._sing(data["song"], screen_model())
+                return
+        if req.get("optional") and (self.singing() or any(not (x.done.is_set() or x.optional) for x in self.answers)):
+            return  # the voice says it; he is looking at what he asked for
+        model = req.get("model") or screen_model()
+        self.n += 1
+        a = Answer(f"q{self.n}", model, ask, req.get("data"), self.hello, choices=req.get("choices"), optional=bool(req.get("optional")),
+                   past=self.past)
+        a.req, a.begun, a.held = req.get("id") or a.id, False, deque()
+        a.task = asyncio.current_task()
+        beside = [x for x in self.answers if not (x.done.is_set() or x.optional) and time.monotonic() - x.asked < TOGETHER_S]
+        if beside and not a.optional and not self.singing() and len(beside) < ROOMS:
+            self.answers = [*beside, a]
+            await self._share(a)
+        else:
+            a.before = list(self.screen.values())
+            if not a.optional:
+                self.leave()
+            self.answers.append(a)
+        if req.get("look_up"):
+            a.sure = asyncio.Event()  # that this answer is needed, and nothing prepared takes its place; or that nobody waits for it now
+            a.task.add_done_callback(lambda _, sure=a.sure: sure.set())
+            a.facts = asyncio.get_running_loop().create_future()
+            a.looking = self.spawn(self._look(a, a.facts))  # beside the search for a prepared answer, which takes a second
+        else:
+            await asyncio.sleep(0.12)  # what was said in one breath arrives together, and then shares the screen from the start
+        store().tidy(self.location)  # what was prepared elsewhere is not true here
+        async with store().answering(ask if req.get("look_up") and a.room == FULL else "", self.hello) as ready:
+            if ready:
+                a = await self._instead(a, ready)
+            elif req.get("look_up"):
+                a.sure.set()
+            await self._perform(a)
+        if a.data and not a.optional:
+            self.data, self.said = a.data, ask
+            store().answered(ask, a.data, a.nexts)
+
+    async def _look(self, a: Answer, first: asyncio.Future):
+        """Looks up what is true. The drawing begins with the first facts that are there. The voice gets all of them at once, but
+        waits for no picture: that appears on the screen by itself."""
+        from lookup import look_up_stream
+        begin = None
+        told = False
+        found: dict = {}
+        try:
+            async for found in look_up_stream(a.ask, a.model, self.data, self.location, self.said):
+                if first.done() and (materials := found.get("materials")):
+                    a.see(materials)
+                pending = found.get("pending") or ()
+                facts = known({k: v for k, v in found.items() if k != "materials"})  # a picture alone gives the words nothing to say
+                if (facts or known(found) and not pending) and all(map(is_look, pending)):
+                    late = first.done() and not told
+                    if not first.done():
+                        first.set_result(found)
+                    if not told:
+                        told = True
+                        await a.sure.wait()
+                        if late and a in self.answers:  # it began with less than this
+                            self.spawn(self._learn(a, found, a.add))
+                        await self._tell_facts(a, {k: v for k, v in found.items() if k != "pending"})
+                elif facts and not first.done():  # what is nearly there may still come along
+                    if begin:
+                        begin.cancel()
+                    begin = asyncio.get_running_loop().call_later(NEARLY_S, lambda now=found: first.done() or first.set_result(now))
+        except Exception as exc:  # noqa: BLE001 - what is true is not known now: the screen says so, and the voice hears of it
+            log.warning("look-up failed: %s", str(exc)[:200])
+            found = {"not_found": [a.ask]}
+        if begin:
+            begin.cancel()
+        await a.sure.wait()
+        if found.get("song"):
+            await self.tell({"type": "facts", "id": a.req, "data": found, "empty": False})
+            if not first.done():
+                first.set_result(None)
+            self._sing(found["song"], a.model)
+            return
+        if not told:
+            await self._tell_facts(a, found)
+        if not first.done():
+            first.set_result(found)
+        elif a in self.answers:  # it is on its way with less than this
+            await self._learn(a, found, a.add)
+
+    async def _tell_facts(self, a: Answer, data: dict):
+        await self.tell({"type": "facts", "id": a.req, "data": data, "empty": not known(data)})
+
+    async def _instead(self, a: Answer, ready) -> Answer:
+        """What he asks has been prepared: that is his answer, or at least its facts are."""
+        a.looking.cancel()
+        await self._tell_facts(a, ready.data)
+        if not (ready.fits(self.hello) and a.room == FULL):  # drawn for another screen, or he has asked for something more meanwhile
+            ready.stream.stop.set()
+            a.data, a.facts = ready.data, None
+            return a
+        b = ready.stream
+        b.wanted()
+        b.before = a.before
+        b.id, b.req, b.begun, b.held, b.task, b.asked = a.id, a.req, False, deque(), a.task, a.asked
+        self.answers = [b if x is a else x for x in self.answers]
+        return b
+
+    async def _perform(self, a: Answer):
+        if a.running or a.done.is_set():  # prepared, or just being prepared
+            await self._relay(a, a.subscribe())
+        await self._draw(a)
+        if "lead" in a.now:
+            self.past = prompts.composition(a.now, a.great)
+
+    async def _draw(self, a: Answer):
+        q = a.subscribe(replay=False)
+        drawing = asyncio.create_task(a.run())
+        try:
+            await self._relay(a, q)
+        finally:
+            drawing.cancel()
+
+    async def _relay(self, a: Answer, q: asyncio.Queue):
+        while (cue := await q.get()) is not None:
+            if attr(cue, "op") == "next" and (key := attr(cue, "key")) and (ask := attr(cue, "ask")):
+                self.ready[key] = ask
+            a.held.append(cue)
+            if not (a.begun or a.optional or any(x.begun for x in self.answers)) and not says(cue):
+                continue  # the old answer stays until something of the new one is there to be read or seen
+            await self._put_up(a)
+        if a.held and a.opened and a.now.keys() - {"velody"}:  # it has no words; when nobody could draw anything the old answer stays
+            await self._put_up(a)
+        if a.begun:
+            await self.send({"type": "stream", "id": a.id, "state": "error" if a.error else "end"})
+
+    async def _put_up(self, a: Answer):
+        """Sends what an answer has written so far. With the first thing that says something the screen turns away from what it showed; of
+        those that share it, whoever is first does this for all."""
+        async with self.sending:
+            if a not in self.answers:
+                return
+            if a.optional and not a.begun:
+                self.leave(but=a)
+            if not any(x.begun for x in self.answers):
+                self.record("ask", a.model)
+                self.resting = False
+                await self.send({"type": "moment"})
+            for x in sorted(self.answers, key=lambda x: x.kid):  # the light comes with her, not with a child
+                if x.held and not x.begun:
+                    x.begun = True
+                    await self.send({"type": "say", "text": x.ask})
+                    await self.send({"type": "stream", "id": x.id, "state": "start", "model": x.model})
+                while x.held:
+                    await self.send({"type": "cue", "stream": x.id, "xml": self._placed(x, x.held.popleft())})
+
+    # -- sharing the screen
+
+    async def _share(self, new: Answer):
+        """Makes room for one more: those who are there move together at once and then say the same in less space."""
+        new.kid, new.host = True, self.answers[0]
+        rooms = share(len(self.answers), self.hello.get("w", 475) > self.hello.get("h", 751))
+        for a, room in zip(self.answers, rooms):
+            a.room = room
+            if a is new:
+                continue
+            a.change("The screen is now shared with other answers and your room has become much smaller. Say the same in it, "
+                     "with fewer and larger things.")
+            for cue in list(a.now.values()):
+                if a.begun:
+                    op = "velody" if attr(cue, "op") == "velody" else "patch"
+                    moved = f'<cue op="{op}" id="{attr(cue, "id")}" place="{attr(cue, "place") or "full"}"></cue>'
+                    await self.send({"type": "cue", "stream": a.id, "xml": self._placed(a, moved)})
+
+    @staticmethod
+    def _placed(a: Answer, cue: str) -> str:
+        """Every answer writes as if it had the screen for itself; here it gets its room."""
+        if a.room == FULL or attr(cue, "op") in ("scene", "next", "remove"):
+            return cue
+        own = box(attr(cue, "place"))
+        return with_attr(cue, "place", spot(into(own or FULL, a.room)))
+
+    async def more(self, req: dict):
+        """More true facts for something that is on the screen."""
+        a = next((x for x in self.answers if x.req == req.get("id")), None)
+        if a:
+            await self._learn(a, {**a.data, **(req.get("data") or {})})
+
+    async def _learn(self, a: Answer, data: dict, take_up=None):
+        news = {k for k, v in data.items() if k != "pending" and a.data.get(k) != v}
+        if "materials" in news:  # a picture finds its place by itself
+            a.see(data["materials"])
+            news.discard("materials")
+        a.data = data
+        if news:
+            if take_up:
+                take_up()
+            else:
+                a.change("More has become known since; what is true above includes it.")
+        elif a.up == a.thing:
+            return
+        if a.done.is_set():
+            a.task = asyncio.current_task()
+            await self._draw(a)
+
+    # -- songs
+
+    def _sing(self, wish: str, model: str):
+        """A new song of her own. The gateway has promised it to him and has to know when it does not come."""
+        import performance
+
+        async def sing():
+            try:
+                await performance.sing(self, wish, model)
+            except Exception:
+                await self.tell({"type": "song", "device": self.device, "track": None})
+                raise
+        if self.making:
+            self.making.cancel()
+        self.making = self.spawn(sing())
+
+    async def answer(self, sid: str, ask: str, data: dict, model: str, situation: str):
+        """One answer in the course of something else, a song that is being recorded for instance."""
+        a = Answer(sid, model, ask, data, self.hello, situation, list(self.screen.values()), past=self.past)
+        a.req, a.begun, a.held = sid, False, deque()
+        self.answers = [a]
+        a.task = self.spawn(self._perform(a))
+
+    def perform(self, track: dict):
+        import performance
+        if performance.performs(self, track["id"]):  # her own new song, which began as soon as it was recorded
+            return
+        if self.making:
+            self.making.cancel()
+        self.leave()
+        self.resting = False
+        self.record("music", screen_model())
+        self.play = self.spawn(performance.perform(self, track, screen_model()))
+
+    # -- the person
+
+    def signal(self, voice: str | None):
+        """While he speaks, nothing is prepared: the next request needs every hand."""
+        if voice == "listening" and not self.quiet:
+            self.quiet = asyncio.Event()
+            self.spawn(self._hush(self.quiet))
+        elif voice != "listening" and self.quiet:
+            self.quiet.set()
+            self.quiet = None
+
+    @staticmethod
+    async def _hush(over: asyncio.Event):
+        async with store().answering():
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(over.wait(), 60)
+
+
+SESSIONS: dict[str, Session] = {}
+CONTROLS: set = set()
+
+
+def session(device: str) -> Session:
+    if device not in SESSIONS:
+        SESSIONS[device] = Session(device)
+    return SESSIONS[device]
+
+
+# ------------------------------------------------------------------ what is ready before he asks
+
+def present() -> list[Session]:
+    """The devices, the one that was used last first."""
+    return sorted((s for s in SESSIONS.values() if s.hello), key=lambda s: (bool(s.pages), s.at), reverse=True)
+
+
+async def produce(ask: str, hello: dict) -> Answer | None:
+    from lookup import look_up
+    s = present()[0]
+    data = await asyncio.to_thread(look_up, ask, screen_model(), s.data, s.location, s.said)
+    if data.get("song"):
+        return None
+    s.n += 1
+    a = Answer(f"p{s.n}", screen_model(), ask, data, hello, past=s.past, rank=AHEAD)
+
+    async def announce():
+        await a.done.wait()
+        await s.tell({"type": "next", "device": s.device, "asks": [p.ask for p in store().ready if p.stream.done.is_set()]})
+    s.spawn(announce())
+    return a
+
+
+async def inner_life():
+    import foresight
+
+    async def show(world):
+        for s in present():
+            if s.pages and s.resting and store().world(s.hello) is world:
+                await s.rest(world)
+    await foresight.live(store(), lambda: [s.hello for s in present()], lambda: next((s.location for s in present()), None), produce, show,
+                         lambda: any(s.watched() for s in SESSIONS.values()), screen_model)
+
+
+# ------------------------------------------------------------------ the two sockets
+
+async def page_link(ws, device: str):
+    s = session(device)
+    s.pages.append(ws)
+    log.info("page of %s opened, %d now", device, len(s.pages))
+    try:
+        async for raw in ws:
+            msg = json.loads(raw)
+            kind = msg.get("type")
+            if kind == "hello" and msg.get("w") and msg.get("h"):  # a page that is not laid out yet has no size
+                await s.arrive(ws, msg)
+            elif kind == "open":  # a page of its own (no app): the key of a predicted follow-up is its question
+                s.spawn(s.ask({"look_up": True, **msg}))
+            elif kind == "signal":
+                if "seen" not in msg:
+                    s.signal(msg.get("voice"))
+                elif ws is s.pages[-1]:
+                    s.hello = {**s.hello, "seen": msg["seen"]}
+                    if msg["seen"]:
+                        store().seen.set()
+                        if s.over() and not s.resting:
+                            await s.clear()
+            elif kind in ("rest", "cleared"):
+                await s.clear()
+            elif kind == "clock":
+                import performance
+                performance.clock(s, msg)
+    finally:
+        s.pages.remove(ws)
+
+
+async def control_link(ws):
+    CONTROLS.add(ws)
+    try:
+        async for raw in ws:
+            msg = json.loads(raw)
+            kind, device = msg.get("type"), msg.get("device")
+            log.info("control %s %s %s", kind, device or msg.get("id"), str(msg.get("ask") or "")[:80])
+            if kind == "show":
+                s = session(device)
+                s.spawn(s.ask(msg))
+            elif kind == "facts":
+                for s in SESSIONS.values():
+                    s.spawn(s.more(msg))
+            elif kind == "perform":
+                session(device).perform(msg["track"])
+            elif kind == "prepare":
+                import performance
+                s = session(device)
+                s.spawn(performance.prepare(s.hello, msg["track"], screen_model()))
+            elif kind == "clear":
+                s = session(device)
+                if s.making:
+                    s.making.cancel()
+                await s.clear()
+    finally:
+        CONTROLS.discard(ws)
+
+
+async def ws_handler(ws):
+    url = urlsplit(ws.request.path)
+    if url.path == "/control":
+        await control_link(ws)
+    else:
+        await page_link(ws, parse_qs(url.query).get("device", ["browser"])[0])
+
+
+# ------------------------------------------------------------------ files
+
+mimetypes.add_type("font/woff2", ".woff2")
+mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("model/gltf-binary", ".glb")
+mimetypes.add_type("image/webp", ".webp")
+mimetypes.add_type("application/vnd.apple.mpegurl", ".m3u8")
+mimetypes.add_type("video/mp2t", ".ts")
+LASTING = "public, max-age=31536000, immutable"  # the name says what is in it
+FRESH = "no-cache"  # may be kept, but is asked for every time
+
+
+@functools.lru_cache(4)
+def policy(page: Path, changed: int) -> str:
+    """What a page written by a model may do, whatever slips through: nothing foreign is loaded and nothing foreign runs."""
+    own = re.search(r'<script type="importmap">(.*?)</script>', page.read_text(), re.S)
+    known = f"'sha256-{base64.b64encode(hashlib.sha256(own[1].encode()).digest()).decode()}' " if own else ""
+    return (f"default-src 'none'; script-src 'self' {known}'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+            "media-src 'self'; font-src 'self'; connect-src 'self' data: blob:; worker-src blob:; frame-src https://www.youtube.com; "
+            "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
+def token_of(request) -> str:
+    """The token, if the request brings the right one."""
+    cookie = SimpleCookie(request.headers.get("Cookie", "")).get("velody")
+    given = parse_qs(urlsplit(request.path).query).get("token", [cookie.value if cookie else ""])[0]
+    try:
+        right = TOKEN_FILE.read_text().strip()
+    except FileNotFoundError:
+        return ""
+    return right if hmac.compare_digest(given.encode(), right.encode()) else ""
+
+
+def welcome(connection, request) -> bool:
+    """This machine itself needs no token. A tunnel or proxy that ends here gives itself away by the name it was called by, a
+    foreign page in a browser here by its Origin. The gateway's line is for this machine alone, and for no page at all."""
+    host, origin = request.headers.get("Host", ""), request.headers.get("Origin")
+    here = connection.remote_address[0] in LOOPBACK and urlsplit(f"//{host}").hostname in (*LOOPBACK, "localhost")
+    if urlsplit(request.path).path == "/control":
+        return here and origin is None
+    return (origin is None or urlsplit(origin).netloc == host) and (here or bool(token_of(request)))
+
+
+def locate(path: str) -> tuple[Path, str] | None:
+    """The file behind a path and how long a phone may keep it, or None outside the served folders."""
+    if path == "/":
+        path = "/index.html"
+    for prefix, root, keep in (("/songs/", SONGS, FRESH), ("/media/", DATA, LASTING), ("/fonts/", DATA / "fonts", FRESH), ("/", WEB, FRESH)):
+        if path.startswith(prefix):
+            f = (root / path[len(prefix):]).resolve()
+            return (f, LASTING if path.startswith("/fonts/files/") else keep) if root.resolve() in f.parents else None
+    return None
+
+
+@functools.lru_cache(64)
+def squeezed(f: Path, changed: int) -> bytes:
+    return gzip.compress(f.read_bytes(), 6)
+
+
+async def being_made(f: Path):
+    """A picture, film, drawing or 3D thing that is still being made is worth waiting for."""
+    if f.name.startswith("3d-"):
+        import solids
+        job = solids.job(f)
+    else:
+        job = painter.job(f) or vectors.job(f)
+    if job:
+        try:
+            await asyncio.wait_for(asyncio.wrap_future(job), 200)
+        except Exception as exc:  # noqa: BLE001 - the page does without it
+            log.warning("%s was not made: %s", f.name, str(exc)[:200])
+            painter.painting.pop(f.name, None)
+
+
+async def process_request(connection, request):
+    """None lets a WebSocket open; everything else is answered here."""
+    if not welcome(connection, request):
+        return connection.respond(403, "forbidden\n")
+    path = urlsplit(request.path).path
+    if path in ("/ws", "/control"):
+        return None
+    found = locate(path)
+    if found is None:
+        return connection.respond(403, "forbidden\n")
+    f, keep = found
+    if MATERIALS.resolve() in f.parents:
+        await being_made(f)
+    if not f.is_file():
+        return connection.respond(404, "not found\n")
+    stat = f.stat()
+    tag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+    headers = Headers([("Content-Type", mimetypes.guess_type(f.name)[0] or "application/octet-stream"), ("Cache-Control", keep),
+                       ("ETag", tag), ("Accept-Ranges", "bytes")])
+    if f.suffix == ".html":
+        headers["Content-Security-Policy"] = policy(f, stat.st_mtime_ns)
+    if path == "/" and (token := token_of(request)):  # the page's own files, pictures and sockets come without it in their address
+        headers["Set-Cookie"] = f"velody={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000"
+    if request.headers.get("If-None-Match") == tag and f.suffix != ".m3u8":
+        return Response(304, "Not Modified", headers, b"")
+    if f.suffix in (".js", ".css", ".html", ".json", ".svg") and "gzip" in request.headers.get("Accept-Encoding", ""):
+        body = squeezed(f, stat.st_mtime_ns)
+        headers["Content-Encoding"] = "gzip"
+        headers["Vary"] = "Accept-Encoding"
+    else:
+        body = f.read_bytes()
+    if f.suffix == ".m3u8" and (token := token_of(request)):  # a player asks for the parts without the token of the list
+        body = re.sub(rb"(?m)^([^#\s]+)$", rb"\1?token=" + token.encode(), body)
+    m = re.fullmatch(r"bytes=(\d{1,15})-(\d{0,15})", request.headers.get("Range", ""))
+    if m and (a := int(m[1])) <= (b := min(int(m[2] or len(body)), len(body) - 1)):
+        headers["Content-Range"] = f"bytes {a}-{b}/{len(body)}"
+        headers["Content-Length"] = str(b - a + 1)
+        return Response(206, "Partial Content", headers, body[a : b + 1])
+    headers["Content-Length"] = str(len(body))
+    return Response(200, "OK", headers, body)
+
+
+async def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    logging.getLogger("websockets").setLevel(logging.CRITICAL)  # every file served counts as a failed socket there
+    async with serve(ws_handler, "0.0.0.0", PORT, process_request=process_request, max_size=2**22, open_timeout=240):
+        log.info("stage on :%d", PORT)
+        painter.warm()
+        await inner_life()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

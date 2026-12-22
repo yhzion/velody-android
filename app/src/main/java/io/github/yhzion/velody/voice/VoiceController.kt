@@ -3,7 +3,6 @@ package io.github.yhzion.velody.voice
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
@@ -12,20 +11,19 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import io.github.yhzion.velody.AppUpdater
+import io.github.yhzion.velody.VelodyService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import io.github.yhzion.velody.ui.cardTtlSeconds
-import io.github.yhzion.velody.ui.cardsKeptForMusic
-import io.github.yhzion.velody.ui.removeCardInstance
-import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -55,12 +53,15 @@ class VoiceController(context: Context) : VoiceControllerApi {
     private val _ui = MutableStateFlow(UiState(settings = settings))
     override val ui: StateFlow<UiState> = _ui
 
-    private val cardTimers = ConcurrentHashMap<String, Job>()
+    @Volatile
+    private var videoPlaying = false
+    private var modelsWait: Job? = null
     private val lastLevelUiAt = AtomicLong(0L)
     private var lastKnownLocation: Location? = null
 
-    @Volatile
-    private var serviceRunning = false
+    private var listening = false
+    private var songOn = false
+    private var serviceFor: Pair<Boolean, Boolean>? = null
 
     init {
         _ui.value = UiState(
@@ -75,7 +76,7 @@ class VoiceController(context: Context) : VoiceControllerApi {
             onAudio = { bytes -> audio.enqueuePlayback(bytes) },
             onOpen = { handleConnected() },
             onConnection = { connection ->
-                _ui.update { it.copy(connection = connection) }
+                _ui.update { it.linked(connection) }
                 if (connection != Connection.ONLINE) machine.onEvent(InteractionMachine.Event.Disconnected)
             },
             onFailure = { message ->
@@ -90,7 +91,10 @@ class VoiceController(context: Context) : VoiceControllerApi {
             baseUrl = { VoiceEndpoint.httpBase(settings.serverHost.ifBlank { DEFAULT_HOST }) ?: "" },
             sendMessage = { json -> socket.sendText(json) },
             voiceLevel = { audio.voiceLevel },
-            onState = { musicState -> _ui.update { it.copy(music = musicState) } },
+            onState = { musicState ->
+                _ui.update { it.copy(music = musicState) }
+                (musicState.current != null).let { if (it != songOn) syncService(songOn = it) }
+            },
         )
 
         audio.listener = object : DuplexAudio.Listener {
@@ -136,13 +140,33 @@ class VoiceController(context: Context) : VoiceControllerApi {
         applyMachine(machine.onEvent(InteractionMachine.Event.OrbLongPress))
     }
 
-    override fun onCardAction(cardId: String, actionId: String) {
-        socket.sendText(WireCodec.cardAction(cardId, actionId, null))
+    override fun say(text: String) {
+        socket.sendText(WireCodec.say(text))
     }
 
-    override fun dismissCard(cardId: String) {
-        cardTimers.remove(cardId)?.cancel()
-        _ui.update { state -> state.copy(cards = state.cards.filterNot { it.id == cardId }) }
+    override fun video(playing: Boolean) {
+        if (playing == videoPlaying) return
+        videoPlaying = playing
+        socket.sendText(WireCodec.video(playing))
+    }
+
+    override fun requestModels() = askModels(WireCodec.models())
+
+    override fun chooseModel(slot: String, id: String) = askModels(WireCodec.setModel(slot, id))
+
+    private fun askModels(message: String) {
+        modelsWait?.cancel()
+        _ui.update { it.copy(models = it.models.ask()) }
+        val sent = socket.sendText(message)
+        modelsWait = scope.launch {
+            if (sent) withTimeoutOrNull(MODELS_LIMIT_MS) {
+                _ui.first { !it.models.loading || it.connection != Connection.ONLINE }
+            }
+            _ui.update {
+                if (!it.models.loading) it
+                else it.copy(models = it.models.copy(pending = 0, error = "지금은 서버가 대답하지 않아요"))
+            }
+        }
     }
 
     override fun music(action: String) {
@@ -200,7 +224,8 @@ class VoiceController(context: Context) : VoiceControllerApi {
             socket.sendText(WireCodec.setMode(Mode.IDLE, "service_stop"))
             applyMachine(machine.onEvent(InteractionMachine.Event.ServerMode(Mode.IDLE, "service_stop")))
         }
-        syncService(false)
+        musicPlayer.stop()
+        syncService(listening = false, songOn = false)
         audio.setCaptureMode(CaptureMode.OFF)
     }
 
@@ -225,26 +250,23 @@ class VoiceController(context: Context) : VoiceControllerApi {
         syncService(policy != CaptureMode.OFF)
     }
 
+    /** The service runs while Velody listens or a song is on: without it Android mutes the song once the app is left. */
     @Synchronized
-    private fun syncService(shouldRun: Boolean) {
-        if (shouldRun == serviceRunning) return
-        serviceRunning = shouldRun
+    private fun syncService(listening: Boolean = this.listening, songOn: Boolean = this.songOn) {
+        this.listening = listening
+        this.songOn = songOn
+        val purpose = if (listening || songOn) listening to songOn else null
+        if (purpose == serviceFor) return
+        serviceFor = purpose
         try {
-            if (shouldRun) {
-                val intent = Intent(appContext, io.github.yhzion.velody.VelodyService::class.java)
-                    .setAction(io.github.yhzion.velody.VelodyService.ACTION_START)
-                ContextCompat.startForegroundService(appContext, intent)
-            } else {
-                appContext.stopService(Intent(appContext, io.github.yhzion.velody.VelodyService::class.java))
-            }
+            if (purpose != null) VelodyService.start(appContext, listening, songOn) else VelodyService.stop(appContext)
         } catch (e: Exception) {
             Log.w(TAG, "foreground service update failed", e)
-            if (shouldRun) serviceRunning = false
+            serviceFor = null
         }
     }
 
     private fun handleConnected() {
-        _ui.update { it.copy(connection = Connection.ONLINE, error = null) }
         val transition = machine.onEvent(InteractionMachine.Event.Connected)
         applyCapture(transition.capture)
 
@@ -252,147 +274,75 @@ class VoiceController(context: Context) : VoiceControllerApi {
         val payload = loc?.let { LocationPayload(it.latitude, it.longitude, it.accuracy.toDouble()) }
         socket.sendText(
             WireCodec.hello(
-                device = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
+                device = DEVICE_NAME,
                 appVersion = AppUpdater.versionName(appContext).ifEmpty { "unknown" },
                 mode = machine.mode,
                 wake = machine.wakeEnabled,
                 location = payload,
             ),
         )
+        // The new session knows nothing of a video that is already playing.
+        if (videoPlaying) socket.sendText(WireCodec.video(true))
         if (hasLocationPermission()) requestLocationAndSend()
     }
 
     private fun handleServerEvent(event: ServerEvent) {
         when (event) {
-            is ServerEvent.Welcome -> _ui.update { it.copy(error = null) }
-
             is ServerEvent.ModeChanged ->
                 applyMachine(machine.onEvent(InteractionMachine.Event.ServerMode(event.mode, event.reason)))
 
-            is ServerEvent.StateChanged -> _ui.update { it.copy(state = event.state) }
-
-            is ServerEvent.UserText -> _ui.update {
-                it.copy(
-                    userText = event.text,
-                    userTextSeq = if (event.text.isNotEmpty()) it.userTextSeq + 1 else it.userTextSeq,
-                )
-            }
-
-            is ServerEvent.CardReceived -> addCard(event.card)
-
-            is ServerEvent.CardPatched -> patchCard(event.patch)
-
-            is ServerEvent.SceneChanged -> _ui.update { it.copy(scene = event.scene) }
-
-            is ServerEvent.Music -> {
-                if (event.action == "play") clearInfoCards()
-                musicPlayer.onServerMusic(event.action, event.track, event.tracks)
-            }
-
-            is ServerEvent.Error -> _ui.update {
-                it.copy(error = event.message.ifBlank { "오류 (${event.code})" })
-            }
-
-            is ServerEvent.Pong -> Unit
+            is ServerEvent.Music -> musicPlayer.onServerMusic(event.action, event.track, event.tracks)
 
             is ServerEvent.AppUpdate -> installUpdate()
+
+            else -> _ui.update { it.after(event) }
         }
     }
 
-    /** Voice-approved self update: fetch the release manifest, verify the APK, open the installer. */
+    /** Voice-approved self update: its progress is a small notice beside the gear. */
     private fun installUpdate() {
         scope.launch(Dispatchers.IO) {
-            fun show(text: String, progress: Double?) = addCard(
-                Card(
-                    id = UPDATE_CARD_ID,
-                    kind = "briefing",
-                    title = "벨로디 업데이트",
-                    blocks = listOfNotNull(
-                        progress?.let { Block.Progress(it, text) },
-                        if (progress == null) Block.Text(text) else null,
-                    ),
-                    ttlSeconds = if (progress == null) 8 else null,
-                ),
-            )
-            if (!UpdateLock.tryAcquire()) {
-                show("업데이트가 이미 진행 중이에요", null)
-                return@launch
+            val outcome = if (!UpdateLock.tryAcquire()) {
+                "이미 새 버전을 받고 있어요"
+            } else {
+                try {
+                    downloadAndInstall()
+                } catch (e: Exception) {
+                    Log.w(TAG, "update failed", e)
+                    "업데이트하지 못했어요"
+                } finally {
+                    UpdateLock.release()
+                }
             }
-            try {
-                show("새 버전을 확인하고 있어요", 0.05)
-                val info = AppUpdater.fetchLatest()
-                if (info == null || !AppUpdater.hasUpdate(info, AppUpdater.versionCode(appContext))) {
-                    show("이미 최신 버전이에요", null)
-                    return@launch
-                }
-                var lastShown = 0L
-                val file = AppUpdater.download(appContext, info) { read, total ->
-                    if (total > 0 && read - lastShown > total / 20) {
-                        lastShown = read
-                        show("v${info.versionName} 받는 중", 0.1 + 0.85 * read / total)
-                    }
-                }
-                if (!AppUpdater.canInstall(appContext)) {
-                    show("설치 권한을 켜 주시면 바로 설치할게요", null)
-                    AppUpdater.openInstallSettings(appContext)
-                    return@launch
-                }
-                show("v${info.versionName} 설치 화면을 열었어요", 1.0)
-                AppUpdater.install(appContext, file)
-            } catch (e: Exception) {
-                Log.w(TAG, "update failed", e)
-                show("업데이트하지 못했어요: ${e.message ?: e.javaClass.simpleName}", null)
-            } finally {
-                UpdateLock.release()
+            val last = UpdateNotice(outcome)
+            _ui.update { it.copy(update = last) }
+            delay(NOTICE_MS)
+            _ui.update { if (it.update === last) it.copy(update = null) else it }
+        }
+    }
+
+    /** Fetches the release manifest, verifies the APK, opens the installer. Returns how it ended. */
+    private fun downloadAndInstall(): String {
+        fun show(text: String, progress: Float) = _ui.update { it.copy(update = UpdateNotice(text, progress)) }
+        show("새 버전 확인 중", 0f)
+        val info = AppUpdater.fetchLatest()
+        if (info == null || !AppUpdater.hasUpdate(info, AppUpdater.versionCode(appContext))) {
+            return "이미 최신 버전이에요"
+        }
+        var shown = -1L
+        val file = AppUpdater.download(appContext, info) { read, total ->
+            val percent = if (total > 0) read * 100 / total else 0
+            if (percent != shown) {
+                shown = percent
+                show("새 버전 받는 중", percent / 100f)
             }
         }
-    }
-
-    /** A song starting takes the screen for its lyrics: information cards step aside. */
-    private fun clearInfoCards() {
-        var dropped: List<String> = emptyList()
-        _ui.update { state ->
-            val kept = cardsKeptForMusic(state.cards)
-            dropped = state.cards.map { it.id }.filterNot { id -> kept.any { it.id == id } }
-            state.copy(cards = kept)
+        if (!AppUpdater.canInstall(appContext)) {
+            AppUpdater.openInstallSettings(appContext)
+            return "설치 권한을 켜 주세요"
         }
-        for (id in dropped) cardTimers.remove(id)?.cancel()
-    }
-
-    private fun addCard(card: Card) {
-        cardTimers.remove(card.id)?.cancel()
-        var evicted: List<String> = emptyList()
-        _ui.update { state ->
-            val remaining = state.cards.filterNot { it.id == card.id }
-            val next = (listOf(card) + remaining).take(MAX_CARDS)
-            val keptIds = next.map { it.id }.toSet()
-            evicted = state.cards.map { it.id }.filter { it !in keptIds }
-            state.copy(cards = next)
-        }
-        for (id in evicted) cardTimers.remove(id)?.cancel()
-        scheduleCardTtl(card)
-    }
-
-    private fun patchCard(patch: CardPatch) {
-        var removed = false
-        _ui.update { state ->
-            val next = CardPatcher.apply(state.cards, patch)
-            removed = next.none { it.id == patch.id }
-            state.copy(cards = next)
-        }
-        if (removed) cardTimers.remove(patch.id)?.cancel()
-    }
-
-    private fun scheduleCardTtl(card: Card) {
-        val ttlSeconds = cardTtlSeconds(card) ?: return
-        if (ttlSeconds <= 0) return
-        cardTimers.remove(card.id)?.cancel()
-        val job = scope.launch {
-            delay(ttlSeconds * 1000L)
-            _ui.update { state -> state.copy(cards = removeCardInstance(state.cards, card)) }
-            cardTimers.remove(card.id)
-        }
-        cardTimers[card.id] = job
+        AppUpdater.install(appContext, file)
+        return "설치 화면을 열었어요"
     }
 
     // ---- Location ----
@@ -487,16 +437,21 @@ class VoiceController(context: Context) : VoiceControllerApi {
     companion object {
         const val DEFAULT_HOST = "100.97.34.29"
         const val PREFS = "velody_v1"
+
+        /** The gateway and the stage server recognise this phone by the same name. */
+        val DEVICE_NAME = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
         private const val TAG = "VoiceController"
         private const val KEY_HOST = "server_host"
         private const val KEY_TOKEN = "token"
         private const val KEY_WAKE = "wake_enabled"
         private const val KEY_KEEP_SCREEN = "keep_screen_on"
         private const val KEY_SHOW_CLOCK = "show_clock"
-        private const val MAX_CARDS = 4
-        private const val UPDATE_CARD_ID = "app-update"
         private const val LOCATION_INTERVAL_MS = 10 * 60_000L
-        private const val LEVEL_UI_INTERVAL_MS = 40L
+        private const val LEVEL_UI_INTERVAL_MS = 33L
+
+        /** Choosing a model includes a real trial answer from it. */
+        private const val MODELS_LIMIT_MS = 60_000L
+        private const val NOTICE_MS = 8_000L
         private val MUSIC_ACTIONS = setOf("pause", "resume", "next", "stop")
     }
 }

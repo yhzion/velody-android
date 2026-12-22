@@ -76,6 +76,8 @@ STOP_POSITIVES = [
     "그만하자 벨로디",
     "벨로디야 그만할게",
     "대화는 여기까지",
+    "이제 그만하자",
+    "자, 오늘은 그만하자",
 ]
 
 STOP_NEGATIVES = [
@@ -140,6 +142,59 @@ class PhantomTest(unittest.TestCase):
             self.assertTrue(phrases.is_hallucination(text), text)
         for text in ("감사합니다 벨로디, 음악 꺼 줘", "오늘 날씨 어때?", "Thank you so much for the music"):
             self.assertFalse(phrases.is_hallucination(text), text)
+
+    def test_what_noise_and_television_become_is_no_request(self):
+        for text in ("시청해주셔서 감사합니다.", "자막 제공 및 자막 제공 및 광고를 포함하고 있습니다.", "으 으 으 으 으 으", "PUSH PUSH PUSH",
+                     "Mm-hmm.", "Oh-ho-ho!", "아...", "탑2.268.278.268.278.268.268.278.275.278.268.27"):
+            self.assertTrue(phrases.is_hallucination(text), text)
+        for text in ("응", "어", "네", "Kpop", "2 곱하기 3은?", "다음 다음 곡"):
+            self.assertFalse(phrases.is_hallucination(text), text)
+
+
+class SpokenTest(unittest.TestCase):
+    def test_particles_follow_final_sound(self):
+        cases = [("서울 중구", "은", "는", "서울 중구는"), ("서울", "은", "는", "서울은"), ("GitHub", "으로", "로", "GitHub로"),
+                 ("Rex 세션", "을", "를", "Rex 세션을"), ("서울", "으로", "로", "서울로"), ("좋은 날", "이에요", "예요", "좋은 날이에요"),
+                 ("나비야", "이에요", "예요", "나비야예요"), ("Snow", "이에요", "예요", "Snow예요"), ("버전 3", "은", "는", "버전 3은")]
+        for word, a, b, expected in cases:
+            self.assertEqual(phrases.josa(word, a, b), expected)
+
+    def test_identifiers_are_never_said(self):
+        """All of these were said aloud on 2026-12-22, or stood in the facts Velody speaks from."""
+        cases = {
+            "그 외는 찾는 중이고, #41·#39·#37은 PR을 열어 완료했어요.": "그 외는 찾는 중이고, PR을 열어 완료했어요.",
+            "벨로디 v1.0.5 확인은 기다리고 있어요.": "벨로디 확인은 기다리고 있어요.",
+            "REX_AUDIO_MIC·rexAudioMic 남은 사용처를 정리 중이에요.": "남은 사용처를 정리 중이에요.",
+            "backend/tests/test_a.py를 고쳤어요.": "고쳤어요.",
+            "커밋 0ee3e39가 들어갔어요.": "커밋 들어갔어요.",
+            "**굵게** `코드` https://a.b/c 끝": "굵게 코드 끝",
+            "PR 51을 합쳤고 이슈 41번은 남았어요.": "합쳤고 남았어요.",
+        }
+        for text, expected in cases.items():
+            self.assertEqual(phrases.spoken(text), expected)
+        for text in ("YouTube와 GitHub, 1/3 정도예요.", "첫 곡은 (여자)아이들의 노래예요.", "영하 3도, 3-4시쯤 A/B 중에요.", "이슈 3가지와 PR 2개가 있어요."):
+            self.assertEqual(phrases.spoken(text), text)
+
+    def test_the_same_sentence_is_not_said_twice_in_a_row(self):
+        before = "6곡 골라 뒀어요. 첫 곡은 Supernova예요. 틀어 드릴까요?"
+        self.assertEqual(phrases.not_yet_said(before, before), "")
+        self.assertEqual(phrases.not_yet_said("6곡 골라 뒀어요. 첫 곡은 APT예요. 틀어 드릴까요?", before), "첫 곡은 APT예요. 틀어 드릴까요?")
+        self.assertEqual(phrases.another(("네.", "좋아요."), "네."), "좋아요.")
+
+    def test_speech_is_synthesized_a_breath_at_a_time(self):
+        text = ("지금 대전은 맑고 7도예요. 그리고 백업 정리가 어디까지 지울지 보스의 결정을 기다리고 있는데, 첫 번째는 바로 지워도 안전한 것만, "
+                "두 번째는 검토가 필요한 것까지예요.")
+        pieces = phrases.breaths(text)
+        self.assertEqual(" ".join(pieces), text)
+        self.assertEqual(pieces[0], "지금 대전은 맑고 7도예요.", "the boss waits for the first piece only")
+        self.assertLess(max(map(len, pieces)), 60)
+        self.assertEqual(phrases.breaths("네, 껐어요."), ["네, 껐어요."])
+
+    def test_a_numbered_choice_is_understood(self):
+        for text, nth in (("첫 번째 걸로 해 줘", 0), ("두 번째", 1), ("응 2번으로 할게", 1), ("벨로디, 세 번째!", 2)):
+            self.assertEqual(phrases.nth_choice(text), nth, text)
+        for text in ("첫 번째 곡 제목이 뭐야", "이번 주 날씨", "두 번 말했어", "이번 걸로 해"):
+            self.assertIsNone(phrases.nth_choice(text), text)
 
 
 class StopTest(unittest.TestCase):

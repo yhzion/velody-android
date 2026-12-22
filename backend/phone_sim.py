@@ -2,10 +2,12 @@
 """Drive the voice gateway like the phone does, from WAV files.
 
   phone_sim.py --mode tap --say question.wav --listen 12 --out reply.wav
+  phone_sim.py --port 8309 --touch "오늘 날씨 어때?" "작업 상황 알려줘" --listen 20
 
 Streams each ``--say`` WAV in real time (24 kHz mono 16-bit), keeps streaming
 silence while listening, records Velody's audio, and prints every control
-message the gateway sends. Exit code 0 when Velody answered with audio.
+message the gateway sends. ``--touch`` sends words as if the boss had touched
+them on the screen, ``--gap`` seconds apart. Exit code 0 when Velody answered with audio.
 """
 
 from __future__ import annotations
@@ -15,7 +17,6 @@ import asyncio
 import json
 import time
 import wave
-from pathlib import Path
 
 import numpy as np
 import websockets
@@ -41,6 +42,20 @@ async def inject(args) -> int:
     return 0
 
 
+async def touch(ws, words: list[str], gap: float) -> None:
+    for text in words:
+        await ws.send(json.dumps({"type": "say", "text": text}))
+        await asyncio.sleep(gap)
+
+
+async def play(ws, track_id: str, seconds: float) -> None:
+    """Report playback the way the phone's player does."""
+    for step in range(int(seconds * 4)):
+        await ws.send(json.dumps({"type": "playback", "track_id": track_id, "position_ms": step * 250, "playing": True}))
+        await asyncio.sleep(0.25)
+    await ws.send(json.dumps({"type": "playback", "track_id": track_id, "position_ms": int(seconds * 1000), "playing": False}))
+
+
 async def run(args) -> int:
     token = args.token or TOKEN_FILE.read_text().strip()
     url = f"ws://{args.host}:{args.port}/v1/voice?token={token}"
@@ -48,6 +63,7 @@ async def run(args) -> int:
     events: list[dict] = []
     t0 = time.monotonic()
     first_voice: list[float] = []
+    playing: list[asyncio.Task] = []
 
     async with websockets.connect(url, max_size=None) as ws:
         async def reader():
@@ -60,14 +76,19 @@ async def run(args) -> int:
                 else:
                     e = json.loads(m)
                     events.append(e)
-                    if e.get("type") != "assistant_text":
+                    if e.get("type") == "music" and e.get("action") == "play" and args.play:
+                        playing.append(asyncio.create_task(play(ws, e["track"]["id"], args.play)))
+                    if e.get("type") != "state":
                         print(f"{time.monotonic() - t0:6.2f}s <- {json.dumps(e, ensure_ascii=False)[:200]}")
 
         task = asyncio.create_task(reader())
-        await ws.send(json.dumps({"type": "hello", "device": "phone_sim", "app_version": "sim", "mode": "idle",
-                                  "wake": args.wake, "location": {"lat": 36.3272, "lon": 127.4453, "accuracy": 30}}))
+        await ws.send(json.dumps({"type": "hello", "device": args.device, "app_version": "sim", "mode": "idle",
+                                  "wake": args.wake, "location": {"lat": 37.566, "lon": 126.978, "accuracy": 30}}))
         if args.mode != "idle":
             await ws.send(json.dumps({"type": "set_mode", "mode": args.mode, "reason": "sim"}))
+        if args.models:
+            await ws.send(json.dumps({"type": "models"}))
+        touching = asyncio.create_task(touch(ws, args.touch, args.gap))
         audio = [read_wav(p) for p in args.say]
         silence = np.zeros(int(args.listen * SAMPLE_RATE), np.float32)
         gap = np.zeros(int(args.gap * SAMPLE_RATE), np.float32)
@@ -81,7 +102,8 @@ async def run(args) -> int:
             if delay > 0:
                 await asyncio.sleep(delay)
         await asyncio.sleep(1.0)
-        task.cancel()
+        for job in (task, touching, *playing):
+            job.cancel()
 
     text = "".join(e.get("delta", "") for e in events if e.get("type") == "assistant_text")
     print("ASSISTANT:", text.strip())
@@ -103,8 +125,12 @@ def main() -> None:
     ap.add_argument("--mode", default="tap", choices=["idle", "tap", "continuous"])
     ap.add_argument("--wake", action="store_true")
     ap.add_argument("--say", nargs="*", default=[])
+    ap.add_argument("--touch", nargs="*", default=[], help="words touched on the screen")
+    ap.add_argument("--device", default="phone_sim")
+    ap.add_argument("--play", type=float, default=0.0, help="report this many seconds of playback for a song that is sent")
+    ap.add_argument("--models", action="store_true", help="ask for the models on offer")
     ap.add_argument("--listen", type=float, default=10.0)
-    ap.add_argument("--gap", type=float, default=0.0, help="seconds of silence between --say clips")
+    ap.add_argument("--gap", type=float, default=0.0, help="seconds between --say clips or --touch words")
     ap.add_argument("--out")
     ap.add_argument("--inject", nargs="*", help="type these lines into the newest phone session instead of simulating one")
     args = ap.parse_args()

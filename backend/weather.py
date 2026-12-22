@@ -1,15 +1,23 @@
-"""Current weather and weather card via Open-Meteo and Nominatim."""
+"""The weather as facts and as speech, from Open-Meteo and OpenStreetMap."""
 
 from __future__ import annotations
 
+import contextlib
 import json
+import re
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from urllib.parse import urlencode
 
+from phrases import hour_ko, josa
+
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
-NOMINATIM_URL = "https://nominatim.openstreetmap.org/reverse"
+AIR_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
+NOMINATIM_URL = "https://nominatim.openstreetmap.org"
+DUST_WAIT_S = 0.4  # beyond the forecast itself
+KNOWN_PLACE = 0.35  # OpenStreetMap's importance: towns are above it, shops and streets below
 USER_AGENT = "velody/1.0"
 TIMEOUT_S = 5.0
 
@@ -24,6 +32,11 @@ LABELS_KO = {
     "snow": "눈",
     "thunderstorm": "천둥번개",
 }
+_SKY_NOW = {
+    "clear": "맑고", "partly_cloudy": "구름이 조금 있고", "cloudy": "흐리고", "fog": "안개가 끼었고", "drizzle": "이슬비가 내리고",
+    "rain": "비가 오고", "heavy_rain": "비가 세게 오고", "snow": "눈이 오고", "thunderstorm": "천둥번개가 치고",
+}
+_WET = {"drizzle": "비", "rain": "비", "heavy_rain": "비", "thunderstorm": "비", "snow": "눈"}
 
 _WMO_CONDITIONS = {
     0: "clear",
@@ -83,7 +96,7 @@ class Weather:
 
 
 def condition_from_code(code) -> str:
-    """Map every WMO weather code 0..99 to one of the scene conditions."""
+    """Map every WMO weather code 0..99 to one of ``LABELS_KO``."""
     try:
         value = int(code)
     except (TypeError, ValueError):
@@ -119,7 +132,7 @@ def _forecast_url(lat: float, lon: float) -> str:
         "&current=temperature_2m,apparent_temperature,relative_humidity_2m,"
         "precipitation,weather_code,wind_speed_10m,is_day"
         "&hourly=temperature_2m,precipitation_probability,weather_code"
-        "&forecast_days=7&timezone=Asia%2FSeoul&wind_speed_unit=ms"
+        "&forecast_days=7&timezone=auto&wind_speed_unit=ms"
     )
 
 
@@ -238,6 +251,8 @@ def day_offsets(when: str | None, today: date) -> list[int]:
         if today.weekday() == 6:
             to_saturday = 6  # on Sunday "the weekend" is the coming one
         return [to_saturday, to_saturday + 1]
+    if when in ("이번주", "일주일", "한주"):
+        return list(range(7))
     for name, index in WEEKDAYS.items():
         if when.startswith(name):
             return [(index - today.weekday()) % 7 or 7]
@@ -306,25 +321,6 @@ def forecast(lat: float, lon: float, day: int, fetch=None, today: date | None = 
     )
 
 
-def day_card(f: DayForecast, place: str | None) -> dict:
-    every_third = f.hourly[::3] or f.hourly
-    blocks = [
-        {"type": "metric", "label": "최고", "value": f"{round(f.temp_max)}", "unit": "°C"},
-        {"type": "metric", "label": "최저", "value": f"{round(f.temp_min)}", "unit": "°C"},
-        {"type": "metric", "label": "강수 확률", "value": f"{round(f.precip_max)}", "unit": "%"},
-        {"type": "line_chart", "points": [{"x": p.hour, "y": p.temp_c} for p in every_third], "unit": "°C"},
-    ]
-    if f.precip_max > 0:
-        blocks.append({"type": "bar_chart", "items": [{"label": p.hour, "value": p.precip_prob} for p in every_third], "unit": "%"})
-    else:
-        blocks.append({"type": "text", "text": "비 소식 없어요", "size": "m"})
-    return {
-        "id": "forecast", "kind": "weather",
-        "title": f"{place} {f.label} 날씨" if place else f"{f.label} 날씨",
-        "subtitle": f.label_ko, "accent": "#7cd6f4", "blocks": blocks, "ttl_s": 600,
-    }
-
-
 def _reverse_url(lat: float, lon: float) -> str:
     query = urlencode(
         {
@@ -335,13 +331,22 @@ def _reverse_url(lat: float, lon: float) -> str:
             "zoom": 10,
         }
     )
-    return f"{NOMINATIM_URL}?{query}"
+    return f"{NOMINATIM_URL}/reverse?{query}"
+
+
+_places: dict[tuple[float, float], str] = {}  # the source allows one request a second, and towns do not move
 
 
 def place_name(lat: float, lon: float, fetch=None) -> str | None:
-    if fetch is None:
-        def fetch(url):
-            return _http_get_json(url, headers={"User-Agent": USER_AGENT}, timeout=TIMEOUT_S)
+    if fetch is not None:
+        return _town(fetch, lat, lon)
+    near = (round(lat, 2), round(lon, 2))
+    if near not in _places and (town := _town(_http_get_json, lat, lon)):
+        _places[near] = town
+    return _places.get(near)
+
+
+def _town(fetch, lat: float, lon: float) -> str | None:
     try:
         data = fetch(_reverse_url(lat, lon))
     except Exception:
@@ -378,33 +383,100 @@ def place_name(lat: float, lon: float, fetch=None) -> str | None:
     return None
 
 
-def weather_card(w: Weather, place: str | None) -> dict:
-    title = f"{place} 날씨" if place else "날씨"
-    blocks = [
-        {"type": "metric", "label": "기온", "value": f"{round(w.temp_c)}", "unit": "°C"},
-        {"type": "metric", "label": "체감", "value": f"{round(w.feels_c)}", "unit": "°C"},
-        {"type": "metric", "label": "습도", "value": f"{round(w.humidity)}", "unit": "%"},
-        {"type": "metric", "label": "바람", "value": f"{w.wind_ms:.1f}", "unit": "m/s"},
-        {
-            "type": "line_chart",
-            "points": [{"x": point.hour, "y": float(point.temp_c)} for point in w.hourly],
-            "unit": "°C",
-        },
-    ]
-    if any(point.precip_prob > 0 for point in w.hourly):
-        blocks.append({
-            "type": "bar_chart",
-            "items": [{"label": point.hour, "value": float(point.precip_prob)} for point in w.hourly],
-            "unit": "%",
-        })
-    elif w.hourly:
-        blocks.append({"type": "text", "text": f"앞으로 {len(w.hourly)}시간 비 소식 없어요", "size": "m"})
-    return {
-        "id": "weather",
-        "kind": "weather",
-        "title": title,
-        "subtitle": w.label_ko,
-        "accent": "#7cd6f4",
-        "blocks": blocks,
-        "ttl_s": 600,
+def find_place(name: str, fetch=None) -> dict | None:
+    """Where a town the boss named is; None when the word is no town ("바깥", "회사")."""
+    if fetch is None:
+        def fetch(url):
+            return _http_get_json(url)
+    for query in dict.fromkeys((name, name.removesuffix("도"))):
+        found = fetch(f"{NOMINATIM_URL}/search?" + urlencode(
+            {"q": query, "format": "jsonv2", "limit": 1, "accept-language": "ko", "layer": "address"}))
+        if found and float(found[0].get("importance") or 0) >= KNOWN_PLACE:
+            return {"lat": float(found[0]["lat"]), "lon": float(found[0]["lon"]), "name": name}
+    return None
+
+
+def air(lat: float, lon: float, fetch=None) -> dict:
+    """Fine dust now, graded as the Korean environment ministry does."""
+    if fetch is None:
+        def fetch(url):
+            return _http_get_json(url)
+    now = fetch(f"{AIR_URL}?latitude={lat}&longitude={lon}&current=pm10,pm2_5&timezone=auto")["current"]
+    level = max(sum(now["pm10"] > limit for limit in (30, 80, 150)), sum(now["pm2_5"] > limit for limit in (15, 35, 75)))
+    return {"pm10": round(now["pm10"]), "pm2_5": round(now["pm2_5"]), "grade": ("좋음", "보통", "나쁨", "매우 나쁨")[level]}
+
+
+def look(lat: float, lon: float, place: str | None = None, fetch=None) -> dict:
+    """Everything known about the weather at a place, as one set of facts for screen and voice."""
+    get = fetch or _http_get_json
+    pool = ThreadPoolExecutor(3)
+    try:
+        sky = pool.submit(get, _forecast_url(lat, lon))
+        named = pool.submit(place_name, lat, lon, fetch) if place is None else None
+        dust = pool.submit(air, lat, lon, fetch)
+        try:
+            data = sky.result()
+        except Exception as exc:
+            raise WeatherError(f"weather request failed: {exc}") from exc
+        where = place or named.result() or "여기"
+        with contextlib.suppress(Exception):  # the weather is worth telling without the dust
+            data["air"] = dust.result(timeout=DUST_WAIT_S)
+    finally:
+        pool.shutdown(wait=False)
+    w = current(lat, lon, fetch=lambda _: data)
+    first = date.fromisoformat(str(data["current"]["time"])[:10])
+    days = []
+    for offset in range(7):
+        try:
+            f = forecast(lat, lon, offset, fetch=lambda _: data, today=first, label="오늘" if offset == 0 else None)
+        except WeatherError:
+            break  # the forecast ends here
+        days.append({"day": f.label, "date": f.date, "weekday": "월화수목금토일"[date.fromisoformat(f.date).weekday()] + "요일",
+                     "sky": f.label_ko, "condition": f.condition, "high": round(f.temp_max), "low": round(f.temp_min),
+                     "rain_chance": round(f.precip_max), "rain_peak": hour_ko(int(f.peak_hour[:-1]))})
+    facts = {
+        "place": re.sub(r"(?:특별자치|광역|특별)[시도]", "", where),
+        "now": {"sky": w.label_ko, "condition": w.condition, "temp": round(w.temp_c), "feels": round(w.feels_c),
+                "humidity": round(w.humidity), "wind_ms": round(w.wind_ms, 1), "rain_mm": w.precip_mm, "is_day": w.is_day},
+        "next_hours": [{"time": hour_ko(int(p.hour[:-1])), "temp": round(p.temp_c), "rain_chance": round(p.precip_prob)}
+                       for p in w.hourly],
+        "days": days,
     }
+    if "air" in data:
+        facts["air"] = data["air"]
+    return facts
+
+
+def temp_ko(celsius: float) -> str:
+    value = round(celsius)
+    return f"영하 {-value}도" if value < 0 else f"{value}도"
+
+
+def tell_now(facts: dict) -> str:
+    """The weather now in one or two spoken sentences."""
+    now = facts["now"]
+    said = f"지금 {josa(facts['place'], '은', '는')} {_SKY_NOW[now['condition']]} {temp_ko(now['temp'])}예요."
+    feels = f"체감은 {temp_ko(now['feels'])}" if abs(now["feels"] - now["temp"]) >= 2 else ""
+    wettest = max(facts["next_hours"], key=lambda hour: hour["rain_chance"], default=None)
+    rain = ""
+    if now["condition"] not in _WET and wettest and wettest["rain_chance"] >= 30:
+        rain = f"{wettest['time']}쯤 {'눈이나 비가' if wettest['temp'] <= 1 else '비가'} 올 확률이 {wettest['rain_chance']}퍼센트예요."
+    if feels and rain:
+        return f"{said} {feels}고, {rain}"
+    return " ".join(part for part in (said, feels and f"{feels}예요.", rain) if part)
+
+
+def tell_days(facts: dict, offsets: list[int]) -> str:
+    """The weather of one or two coming days in spoken sentences."""
+    out, rains = [], []
+    for offset in offsets:
+        day = facts["days"][offset]
+        name = day["day"] if len(offsets) == 1 and offset <= 3 else day["weekday"]
+        where = "" if out else facts["place"] + " "
+        sky = re.sub(r"(오|내리|치)고$", r"\1겠고", _SKY_NOW[day["condition"]])
+        out.append(f"{where}{josa(name, '은', '는')} {sky} {temp_ko(day['low'])}에서 {temp_ko(day['high'])} 사이예요.")
+        if day["rain_chance"] >= 30:
+            wet = _WET.get(day["condition"]) or ("눈이나 비" if day["low"] <= 0 else "비")
+            when = day["rain_peak"] if len(offsets) == 1 else f"{day['weekday']} {day['rain_peak']}"
+            rains.append(f"{when}쯤 {josa(wet, '이', '가')} 올 확률이 {day['rain_chance']}퍼센트예요.")
+    return " ".join([*out, *(rains or ["비 소식은 없어요."])])

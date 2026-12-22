@@ -1,0 +1,116 @@
+# Velody 1.1: who talks to whom
+
+Shared contract for everyone building the generated screen. Read all of it; your own part must fit the others exactly.
+
+## The product in five sentences
+
+Velody is the boss's personal voice assistant on a Galaxy Z Fold8 (cover 475x751 css px portrait-ish, inner 932x704).
+The boss speaks; Haru (full-duplex speech model) answers by voice; the whole screen becomes the answer at the same time.
+The screen is written live by Claude Opus 5.6 as a stream of cues (HTML/SVG fragments) and nothing about its look is
+preset: the code states physics and intent, the model decides form. The screen is one continuous matter: nothing ever cuts,
+everything transforms into what follows. Voice and screen use the same looked-up facts, in short natural Korean, and never
+mention ids, file names, issue numbers or tool names.
+
+## Processes on the workstation
+
+| Process | Code | Address |
+|---|---|---|
+| Gateway (phone voice link, intents, memory) | `backend/voice_gateway.py`, `backend/actions.py` | `:8121` |
+| Stage server (screens) | `backend/stage/director.py` | `:8122` |
+| Pictures and films (ComfyUI, NVFP4 FLUX.2-klein-4B and Wan2.2) | `backend/stage/painter.py` is its client | `127.0.0.1:8188` |
+| Photo to 3D (FLiTo) | `backend/stage/solidmaker/` server, `backend/stage/solids.py` client | `127.0.0.1:8189` |
+| Pictures to living vectors (SAM 3.1) | `tools/stage/vectors/server.py`, `backend/stage/vectors.py` client | `127.0.0.1:8192` |
+| Song model (`acemusic` CLI), speech `:18765`, transcription `:8130`, language models `127.0.0.1:10100/v1` | | |
+
+Both servers require the token in `~/.config/velody/gateway.token` (`?token=`). The stage server asks this machine itself for none, as long as it is called
+`127.0.0.1` or `localhost`: a tunnel or proxy that ends here brings another name. `/control` opens only from here, and never for a page in a browser.
+GPU 0 holds the generators (about 60 GB free before 3D). GPU 1 belongs to Haru: never load anything there.
+
+## Phone page (stage web) <-> native app
+
+The app shows `http://<host>:8122/?app=1&device=<device>&token=<token>` in a full-screen WebView. `app=1` hides the page's
+own clock, gear, ask box. Native keeps only: clock and battery, gear and settings, permission notice, update notice, and the
+native orb until the page has said `ready` (then a cross-fade; back to the native orb when the page is lost).
+
+Page -> app, by `androidx.webkit` WebMessageListener named `velodyNative`, allowed only for the stage origin and main frame;
+each message is a JSON string:
+
+- `{"type":"ready"}` first frame drawn
+- `{"type":"tap"}` Velody was tapped, `{"type":"hold"}` Velody was pressed for 450 ms
+- `{"type":"say","text":str}` the boss touched something that speaks for him (a follow-up, a choice)
+- `{"type":"music","action":"pause"|"resume"|"next"|"stop"}`
+- `{"type":"video","playing":bool}` a video with sound started or stopped on the page
+- `{"type":"ink","color":"#rrggbb"}` the colour the native clock and gear take on
+
+App -> page, by `window.velody.receive(obj)`:
+
+- `{"type":"voice","state":"idle"|"listening"|"thinking"|"speaking","mode":"idle"|"tap"|"continuous","mic":0..1,"voice":0..1,"micWave":[32],"voiceWave":[32]}` about 30 times a second while anything moves
+- `{"type":"heard","text":str,"seq":int}` the boss's words, corrected in place while seq stays the same
+- `{"type":"music","id":str,"position":ms,"playing":bool}` about 4 times a second, `"id":""` when no song is loaded; the page interpolates. The app plays all
+  music natively; the page never plays a song itself when `app=1`
+- `{"type":"link","online":bool}`, `{"type":"visible","on":bool}`
+- `window.velody.back()` returns true when the page used the back gesture
+
+A cue may contain `<button data-say="words">...</button>`: touching it says these words for the boss. The model that writes them has read web pages, so such
+words only ask and show; what approves, changes or orders something counts only when the gateway sent it in `choices` of the newest `show`.
+
+## Phone <-> gateway (additions to `backend/protocol.py`; `card`, `card_patch`, `scene`, `card_action` are removed)
+
+- phone -> gateway: `{"type":"say","text"}` is handled as if the boss had said it; `{"type":"video","playing":bool}` is
+  treated like music playing (Haru stays closed meanwhile); `{"type":"models"}`; `{"type":"set_model","slot":"mind"|"screen","id":str}`
+- gateway -> phone: `{"type":"models","items":[{"id","name","provider"}],"current":{"mind":id,"screen":id},"error":str|null}` as the answer to both; `error` is the Korean reason why a choice was refused
+- `user_text` carries `"seq"`: a correction of the same words keeps its number
+
+## Gateway <-> stage server: WebSocket `ws://127.0.0.1:8122/control`, one JSON object per message
+
+gateway -> stage
+
+- `{"type":"show","id":str,"device":str,"ask":str,"data":obj|null,"look_up":bool,"choices":[{"label","say"}],"optional":bool,"location":{lat,lon}|null}`
+  Put this answer on that phone's screen. `look_up`: find the facts yourself. `optional`: draw only if a screen adds something.
+  Several `show` close together are answered side by side (child Velodys), not one after the other.
+- `{"type":"facts","id":str,"data":obj}` more true data for a moment that is already on screen: it transforms, it does not restart
+- `{"type":"perform","device":str,"track":Track}` stage this song (native playback starts by itself; the page follows its clock)
+- `{"type":"prepare","device":str,"track":Track}` get the next song's performance ready
+- `{"type":"clear","device":str}`
+
+stage -> gateway
+
+- `{"type":"facts","id":str,"data":obj,"empty":bool}` what was looked up, so that the voice says the same thing
+- `{"type":"song","device":str,"track":Track|null}` Velody's own new song is recorded and ready to be played; `null`: it could not be made
+- `{"type":"next","device":str,"asks":[str]}` what is prepared to be answered at once
+
+`Track` is the one in `backend/protocol.py`, plus optional `"path"`: the audio file on the workstation.
+
+## Python modules in `backend/stage/` (flat imports; run as `python3 backend/stage/director.py`)
+
+| Module | Offers |
+|---|---|
+| `common.py` | paths, port, addresses |
+| `models.py` | `complete()`, `stream_model()`, per-provider limits |
+| `cues.py` | cue parser, `clean`, `attr`, `outline` |
+| `streams.py`, `prompts.py`, `director.py` | streams, prompts, sessions and server |
+| `painter.py` | `order_pictures(cue)`, `job(path)`, `stop_filming()` |
+| `solids.py` | `order(photo_key) -> "3d-<hash>.glb"` returns at once and starts the work; `job(path) -> Future or None`. The poster `3d-<hash>.png` (the thing cut out, transparent) exists as early as possible |
+| `finder.py` | `solid(name_en, name_ko) -> {"key":"3d-....glb","of","by","license","source"} or None` a ready public 3D model, with poster; `photos(name_en, name_ko, n) -> [{"key","of","source"}]` true photos, best first |
+| `lookup.py` | `look_up(ask, model, have) -> data`; `data["materials"]` is a list of `{"key","kind":"photo"|"video"|"solid","of","source",...}` |
+| `vectors.py` | `trace(key, parts=()) -> svg text or None`, `order_drawings(cue)`, `job(path)` |
+| `songs.py`, `song_prompts.py`, `performance.py`, `analyze.py`, `align.py` | songs and their staging |
+| `foresight.py` | `ambient(...)`, `foresee(...)`: what to have ready before the boss asks |
+
+Files in `~/.local/share/velody/stage/materials/<key>` are served as `media/materials/<key>`; a request for a file that is
+being made waits for it. In a cue, `<figure data-material="key"></figure>` holds a photo, painted picture, video
+(`yt-...`) or 3D thing (`3d-....glb`).
+
+`backend/model_choice.py`: `catalog() -> [{"id","name","provider"}]`, `current() -> {"mind","screen"}`, `choose(slot, id)`,
+kept in `~/.config/velody/models.json`. `roles.py` uses `mind` first; the stage reads `screen` for every request.
+
+## Testing without wasting anything
+
+- Your own stage server: `CUE_PORT=<your port> python3 backend/stage/director.py`. Never use 8121, 8122, 8188-8191, 8791.
+- Work on mechanics with replayed recordings (`~/.local/share/velody/stage/recordings/*.jsonl`, `/?replay=...` or
+  `window.__stage.handle(msg)`) or with `CUE_MODEL=datamaker/bunker-flash`, which is free and unlimited. Use
+  `anthropic/claude-opus-5-6` only to judge final quality, a few times.
+- Browser on this VM: Playwright at `/home/feel_so_good/.nvm/versions/node/v26.13.0/lib/node_modules/playwright`, browser
+  `/home/feel_so_good/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome`, flags `--use-angle=gl-egl
+  --ignore-gpu-blocklist --enable-gpu-rasterization` (without them there is no real GPU). `tools/stage/*.mjs` are examples.
+- Look at your screenshots with the `read` tool. A passing script is not a good-looking screen.

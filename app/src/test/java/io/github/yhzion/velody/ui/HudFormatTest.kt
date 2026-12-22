@@ -16,28 +16,17 @@ class HudFormatTest {
     @Test
     fun `battery text clamps percent and marks charging`() {
         assertEquals("82%", formatBattery(82, false))
-        assertEquals("충전 중 82%", formatBattery(82, true))
+        assertEquals("82% 충전 중", formatBattery(82, true))
         assertEquals("100%", formatBattery(150, false))
         assertEquals("0%", formatBattery(-5, false))
     }
 
     @Test
-    fun `caption fades out after hold and fade window`() {
-        assertEquals(1f, captionAlpha(0L, 6000L, 1200L), 0.0001f)
-        assertEquals(1f, captionAlpha(6000L, 6000L, 1200L), 0.0001f)
-        assertEquals(0.5f, captionAlpha(6600L, 6000L, 1200L), 0.0001f)
-        assertEquals(0f, captionAlpha(7200L, 6000L, 1200L), 0.0001f)
-        assertEquals(0f, captionAlpha(99_000L, 6000L, 1200L), 0.0001f)
-        assertEquals(1f, captionAlpha(-10L, 6000L, 1200L), 0.0001f)
-        assertEquals(0f, captionAlpha(150L, 100L, 0L), 0.0001f)
-    }
-
-    @Test
-    fun `track duration formats as minutes and seconds`() {
-        assertEquals("0:00", formatDurationMs(0L))
-        assertEquals("0:00", formatDurationMs(-500L))
-        assertEquals("0:07", formatDurationMs(7_000L))
-        assertEquals("1:05", formatDurationMs(65_000L))
-        assertEquals("3:20", formatDurationMs(200_000L))
+    fun `the strip steps aside for a camera in a corner and ignores one in the middle`() {
+        assertEquals(0 to 151, stripMargins(1925, 2076, width = 2076, reach = 268))
+        assertEquals(151 to 0, stripMargins(0, 151, width = 2076, reach = 268))
+        assertEquals(0 to 0, stripMargins(500, 580, width = 1080, reach = 268))
+        assertEquals("the unfolded camera on the folded width", 0 to 0, stripMargins(1925, 2076, width = 1080, reach = 268))
+        assertEquals("no camera", 0 to 0, stripMargins(0, 0, width = 1080, reach = 268))
     }
 }

@@ -1,9 +1,7 @@
 package io.github.yhzion.velody.ui.orb
 
 import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.floor
-import kotlin.math.max
 import kotlin.math.sin
 
 private const val BLINK_CYCLE = 60f
@@ -88,21 +86,4 @@ fun mouthOpening(speaking: Boolean, voiceLevel: Float, phase: Float): Float {
     val level = voiceLevel.coerceIn(0f, 1f)
     val flutter = 0.86f + 0.14f * sin(phase * 22f)
     return ((0.12f + 0.88f * level) * flutter).coerceIn(0f, 1f)
-}
-
-/**
- * Writes one confetti sparkle for [index] at [progress] (0..1) into [out]:
- * out[0]=x, out[1]=y in orb units, out[2]=size, out[3]=alpha.
- */
-fun confettiParticle(index: Int, progress: Float, out: FloatArray) {
-    val p = progress.coerceIn(0f, 1f)
-    val angle = index * 2.399963f + hash(index + 3) * 0.9f
-    val speed = 0.45f + 0.55f * hash(index + 17)
-    val ease = 1f - (1f - p) * (1f - p)
-    val dist = 0.5f + speed * ease * 0.95f
-    val sway = sin(p * 6.2831855f + index) * 0.04f
-    out[0] = cos(angle) * dist + sway
-    out[1] = sin(angle) * dist - 0.12f * p * p
-    out[2] = 0.032f + 0.03f * hash(index + 29)
-    out[3] = if (p >= 1f) 0f else (1f - p * p) * (0.65f + 0.35f * hash(index + 5))
 }

@@ -1,0 +1,117 @@
+import asyncio
+import unittest
+from types import SimpleNamespace
+
+from websockets.datastructures import Headers
+from websockets.http11 import Request
+from websockets.server import ServerProtocol
+
+from test_stage_sandbox import HOME, TOKEN, StageTest, common, director
+
+PHONE = "100.64.7.7"
+
+
+class FilesTest(StageTest):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.picture = bytes(range(200))
+        (common.MATERIALS / "fox.webp").write_bytes(cls.picture)
+        (common.SONGS / "one").mkdir(exist_ok=True)
+        (common.SONGS / "one/song.m4a").write_bytes(b"la la")
+        (HOME / "secret.txt").write_text("secret")
+        (HOME / "stage-secret").mkdir(exist_ok=True)  # begins like the folder that is served
+        (HOME / "stage-secret/secret.txt").write_text("secret")
+        if not (common.MATERIALS / "door").is_symlink():
+            (common.MATERIALS / "door").symlink_to(HOME)
+
+    def get(self, path: str, address: str = "127.0.0.1", **headers: str):
+        """The server's answer to one request; None means that a WebSocket may open."""
+        connection = SimpleNamespace(remote_address=(address, 50000), respond=ServerProtocol().reject)
+        named = {"Host": f"{address}:8122"} | {name.replace("_", "-"): value for name, value in headers.items()}
+        request = Request(path, Headers(named))
+        return asyncio.run(director.process_request(connection, request))
+
+    def test_the_page_and_its_things_are_served(self) -> None:
+        for path, kind in {"/": "text/html", "/?app=1&device=fold": "text/html", "/stage.js": "text/javascript",
+                           "/media/materials/fox.webp": "image/webp"}.items():
+            with self.subTest(path):
+                answer = self.get(path)
+                self.assertEqual(answer.status_code, 200)
+                self.assertTrue(answer.headers["Content-Type"].startswith(kind), answer.headers["Content-Type"])
+                self.assertEqual(int(answer.headers["Content-Length"]), len(answer.body))
+        self.assertEqual(self.get("/media/materials/fox.webp").body, self.picture)
+        self.assertEqual(self.get("/media/materials/none.webp").status_code, 404)
+
+    def test_a_player_may_ask_for_a_part(self) -> None:
+        for wish, first, last in (("bytes=10-19", 10, 19), ("bytes=150-", 150, 199), ("bytes=190-900", 190, 199)):
+            with self.subTest(wish):
+                answer = self.get("/media/materials/fox.webp", Range=wish)
+                self.assertEqual(answer.status_code, 206)
+                self.assertEqual(answer.headers["Content-Range"], f"bytes {first}-{last}/200")
+                self.assertEqual(answer.body, self.picture[first:last + 1])
+
+    def test_no_path_leads_out_of_the_served_folders(self) -> None:
+        up = "../" * 12
+        outside = str(HOME).lstrip("/")
+        for path in ("/../common.py", "/web/../../common.py", f"/{up}{outside}/secret.txt", f"/{HOME}/secret.txt",
+                     "/media/../secret.txt", "/media/../stage-secret/secret.txt", f"/media/{HOME}/secret.txt",
+                     "/media/materials/../../.config/velody/gateway.token", "/media/materials/door/secret.txt",
+                     "/media/%2e%2e/secret.txt", "/media/..%2fsecret.txt", "/media/materials", "/media/",
+                     "/fonts/../../secret.txt", f"/fonts/{up}{outside}/secret.txt",
+                     "/songs/../../secret.txt", f"/songs/{up}{outside}/secret.txt", "/songs/one"):
+            with self.subTest(path):
+                answer = self.get(path)
+                self.assertIn(answer.status_code, (400, 403, 404))
+                self.assertNotIn(b"secret", answer.body)
+                self.assertNotIn(TOKEN.encode(), answer.body)
+
+    def test_only_the_boss_gets_in_from_outside(self) -> None:
+        for path in ("/", "/ws", "/control", "/media/materials/fox.webp"):
+            for wrong in ("", "?token=", "?token=wrong", f"?token={TOKEN}x", f"?token={TOKEN[:-1]}", f"?other={TOKEN}"):
+                with self.subTest(path + wrong):
+                    answer = self.get(path + wrong, PHONE)
+                    self.assertIsNotNone(answer, "the WebSocket opened")
+                    self.assertIn(answer.status_code, (401, 403))
+        self.assertEqual(self.get(f"/?app=1&token={TOKEN}", PHONE).status_code, 200)
+        self.assertEqual(self.get(f"/media/materials/fox.webp?token={TOKEN}", PHONE).body, self.picture)
+        self.assertIsNone(self.get(f"/ws?device=fold&token={TOKEN}", PHONE))
+
+    def test_a_page_that_was_let_in_gets_its_own_files(self) -> None:
+        cookie = self.get(f"/?app=1&token={TOKEN}", PHONE).headers["Set-Cookie"].split(";")[0]
+        self.assertEqual(self.get("/stage.js", PHONE, Cookie=cookie).status_code, 200)
+        self.assertIsNone(self.get("/ws?device=fold", PHONE, Cookie=cookie))
+        self.assertIn(self.get("/stage.js", PHONE, Cookie=cookie + "x").status_code, (401, 403))
+
+    def test_what_comes_through_a_tunnel_is_not_this_machine(self) -> None:
+        for path in ("/", "/ws", "/songs/one/song.m4a"):
+            self.assertEqual(self.get(path, Host="abc.trycloudflare.com").status_code, 403, path)
+        self.assertEqual(self.get(f"/?token={TOKEN}", Host="velody.example").status_code, 200)
+
+    def test_a_foreign_page_gets_no_socket(self) -> None:
+        cookie = f"velody={TOKEN}"
+        for origin in ("https://evil.example", "null", "http://127.0.0.1:3000"):
+            self.assertEqual(self.get("/ws", Origin=origin).status_code, 403, origin)
+            self.assertEqual(self.get("/ws", PHONE, Origin=origin, Cookie=cookie).status_code, 403, origin)
+        self.assertIsNone(self.get("/ws", Origin="http://127.0.0.1:8122"))
+        self.assertIsNone(self.get("/ws", PHONE, Origin=f"http://{PHONE}:8122", Cookie=cookie))
+
+    def test_the_gateways_line_is_for_this_machine_alone(self) -> None:
+        self.assertEqual(self.get(f"/control?token={TOKEN}", PHONE).status_code, 403)
+        self.assertEqual(self.get("/control", PHONE, Cookie=f"velody={TOKEN}").status_code, 403)
+        self.assertEqual(self.get("/control", Origin="http://127.0.0.1:8122").status_code, 403)
+
+    def test_only_the_right_token_becomes_a_cookie(self) -> None:
+        self.assertNotIn("Set-Cookie", self.get("/?token=x%0d%0aX-Evil:%201").headers)
+
+    def test_a_part_that_ends_before_it_begins_is_no_part(self) -> None:
+        for wish in ("bytes=19-10", "bytes=200-", "bytes=-", f"bytes={'9' * 5000}-"):
+            answer = self.get("/media/materials/fox.webp", Range=wish)
+            self.assertEqual((answer.status_code, answer.headers["Content-Length"]), (200, "200"), wish[:20])
+
+    def test_this_machine_needs_no_token(self) -> None:
+        self.assertIsNone(self.get("/ws?device=fold"))
+        self.assertIsNone(self.get("/control"))
+
+
+if __name__ == "__main__":
+    unittest.main()

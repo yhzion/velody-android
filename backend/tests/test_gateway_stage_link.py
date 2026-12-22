@@ -1,0 +1,156 @@
+import asyncio
+import json
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import websockets
+
+import stage_link
+from stage_link import StageLink
+
+
+class Stage:
+    """A stage server that writes down what it is told and says what the test wants."""
+
+    def __init__(self):
+        self.heard = []
+        self.lines = []
+        self.server = None
+        self.port = 0
+
+    async def up(self):
+        self.server = await websockets.serve(self.line, "127.0.0.1", self.port)
+        self.port = self.server.sockets[0].getsockname()[1]
+
+    async def down(self):
+        self.server.close()
+        await self.server.wait_closed()
+
+    async def line(self, ws):
+        self.lines.append(ws)
+        async for raw in ws:
+            self.heard.append(json.loads(raw))
+
+    async def say(self, **message):
+        await self.lines[-1].send(json.dumps(message))
+
+
+async def until(condition):
+    async with asyncio.timeout(3):
+        while not condition():
+            await asyncio.sleep(0.005)
+
+
+class StageLinkTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        retry = mock.patch.object(stage_link, "RETRY_S", 0.02)
+        retry.start()
+        self.addCleanup(retry.stop)
+        self.stage = Stage()
+        await self.stage.up()
+        self.songs, self.asks = [], []
+
+        async def on_song(device, track):
+            self.songs.append((device, track))
+
+        self.link = StageLink(f"ws://127.0.0.1:{self.stage.port}/control", on_song=on_song,
+                              on_next=lambda device, asks: self.asks.append((device, asks)))
+        self.link.start()
+        await until(lambda: self.link.connected)
+
+    async def asyncTearDown(self):
+        await self.link.close()
+        await self.stage.down()
+
+    async def test_messages_have_the_shape_of_the_contract(self):
+        moment = self.link.show("fold", "날씨 어때?", data={"temp": 3}, choices=[{"label": "가", "say": "나"}],
+                                location={"lat": 1.0, "lon": 2.0, "accuracy": 30})
+        self.link.facts(moment, {"more": 1})
+        self.link.perform("fold", {"id": "a"})
+        self.link.prepare("fold", {"id": "b"})
+        self.link.clear("fold")
+        await until(lambda: len(self.stage.heard) == 5)
+        self.assertEqual(self.stage.heard, [
+            {"type": "show", "id": moment, "device": "fold", "ask": "날씨 어때?", "data": {"temp": 3}, "look_up": False,
+             "choices": [{"label": "가", "say": "나"}], "optional": False, "location": {"lat": 1.0, "lon": 2.0}},
+            {"type": "facts", "id": moment, "data": {"more": 1}},
+            {"type": "perform", "device": "fold", "track": {"id": "a"}},
+            {"type": "prepare", "device": "fold", "track": {"id": "b"}},
+            {"type": "clear", "device": "fold"}])
+
+    async def test_facts_come_back_to_whoever_asked_even_after_the_first_limit(self):
+        moment = self.link.show("fold", "에펠탑 높이", look_up=True)
+        self.assertIsNone(await self.link.looked_up(moment, 0.05))
+        self.assertTrue(self.link.looking(moment), "they can still arrive")
+        await self.stage.say(type="facts", id=moment, data={"height": 330}, empty=False)
+        self.assertEqual(await self.link.looked_up(moment, 1.0), {"height": 330})
+        nothing = self.link.show("fold", "없는 것", look_up=True)
+        await self.stage.say(type="facts", id=nothing, data={}, empty=True)
+        self.assertEqual(await self.link.looked_up(nothing, 1.0), {}, "found nothing is not the same as no answer")
+
+    async def test_songs_and_prepared_questions_are_passed_on(self):
+        await self.stage.say(type="song", device="fold", track={"id": "s"})
+        await self.stage.say(type="next", device="fold", asks=["내일은?"])
+        await until(lambda: self.asks and self.songs)
+        self.assertEqual((self.songs, self.asks), ([("fold", {"id": "s"})], [("fold", ["내일은?"])]))
+
+    async def test_a_lost_line_frees_the_waiting_and_comes_back_by_itself(self):
+        moment = self.link.show("fold", "환율", look_up=True)
+        await until(lambda: self.stage.heard)
+        waiting = asyncio.create_task(self.link.looked_up(moment, 30))
+        await self.stage.down()
+        self.assertIsNone(await asyncio.wait_for(waiting, 2), "the stage forgot its work: look elsewhere at once")
+        self.assertFalse(self.link.looking(moment))
+        fresh = self.link.show("fold", "다시", look_up=True)
+        await self.stage.up()
+        await until(lambda: any(message.get("id") == fresh for message in self.stage.heard))
+        await self.stage.say(type="facts", id=fresh, data={"ok": 1})
+        self.assertEqual(await self.link.looked_up(fresh, 1.0), {"ok": 1}, "asked while the stage was away, answered after")
+
+    async def test_what_went_stale_while_the_stage_was_away_is_not_shown(self):
+        await self.stage.down()
+        await until(lambda: not self.link.connected)
+        with mock.patch.object(stage_link, "FRESH_S", 0.05):
+            stale = self.link.show("fold", "옛 물음", look_up=True)
+            self.assertIsNone(await self.link.looked_up(stale, 2.0))
+            await asyncio.sleep(0.1)
+            await self.stage.up()
+            self.link.show("fold", "새 물음")
+            await until(lambda: self.stage.heard)
+        self.assertEqual([message["ask"] for message in self.stage.heard], ["새 물음"])
+
+    async def test_a_question_too_old_when_the_line_opens_does_not_keep_the_voice_waiting(self):
+        """A stage that takes seconds to accept the line: the show is dropped, so its facts will never come."""
+        opened = asyncio.Event()
+        url = f"ws://127.0.0.1:{self.stage.port}/control"
+
+        class Slow:
+            def __init__(self, *a, **k):
+                pass
+
+            async def __aenter__(self):
+                await opened.wait()
+                self.ws = await websockets.connect(url)
+                return self.ws
+
+            async def __aexit__(self, *exc):
+                await self.ws.close()
+
+        link = StageLink("", connect=Slow)
+        link.start()
+        with mock.patch.object(stage_link, "FRESH_S", 0.05):
+            stale = link.show("fold", "옛 물음", look_up=True)
+            await asyncio.sleep(0.1)
+            opened.set()
+            await until(lambda: link.connected)
+            await asyncio.sleep(0.05)
+            self.assertFalse(link.looking(stale))
+        await link.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

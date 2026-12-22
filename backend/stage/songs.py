@@ -1,0 +1,237 @@
+"""Songs: Velody's own are written and sung here, and every recording is heard here before it is performed."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import itertools
+import json
+import logging
+import os
+import re
+import time
+import urllib.request
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+from common import DATA, SONGS, STAGE_URL, TOKEN_FILE
+from models import complete
+from song_prompts import SONGWRITER
+
+log = logging.getLogger("songs")
+HEARD = DATA / "heard"
+SINGER = "http://127.0.0.1:23765/api/sessions"
+RATE = 48000  # of the singer
+FIRST_HEARING_S = 18  # so much of a new song is enough to begin with
+EAR = Path.home() / ".local/share/velody/ear"  # the listener's own interpreter and models; align.py says how they get there
+
+
+# ------------------------------------------------------------------ hearing
+
+class Ear:
+    """The resident listener (align.py), started when the first song comes."""
+
+    def __init__(self):
+        self.process: asyncio.subprocess.Process | None = None
+        self.ids = itertools.count()
+        self.asked: dict[int, asyncio.Queue] = {}
+        self.starting = asyncio.Lock()
+
+    async def wake(self) -> None:
+        async with self.starting:
+            if self.process and self.process.returncode is None:
+                return
+            self.process = await asyncio.create_subprocess_exec(
+                str(EAR / "venv/bin/python"), str(Path(__file__).with_name("align.py")), stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE, limit=2**25, env={**os.environ, "CUDA_VISIBLE_DEVICES": "0", "TORCH_HOME": str(EAR / "weights")})
+            asyncio.create_task(self._listen(self.process))
+
+    async def _listen(self, process: asyncio.subprocess.Process) -> None:
+        async for row in process.stdout:
+            part = json.loads(row)
+            if q := self.asked.get(part.get("id")):
+                q.put_nowait(part)
+        for q in self.asked.values():
+            q.put_nowait({"error": "the listener is gone"})
+
+    async def hear(self, audio: str, lines: list[dict] | None, partial: bool = False) -> AsyncIterator[dict]:
+        await self.wake()
+        n = next(self.ids)
+        q = self.asked[n] = asyncio.Queue()
+        try:
+            self.process.stdin.write((json.dumps({"id": n, "audio": audio, "lines": lines, "partial": partial}) + "\n").encode())
+            async with asyncio.timeout(90):
+                while True:
+                    part = await q.get()
+                    if "error" in part:
+                        raise RuntimeError(part["error"])
+                    yield part
+                    if "lines" in part:
+                        return
+        finally:
+            del self.asked[n]
+
+
+ear = Ear()
+
+
+async def hear(track: dict) -> AsyncIterator[dict]:
+    """{"beats"} and then {"lines"} of a track; at once when it has been heard before."""
+    known = [{"text": l["text"], **({"t": l["t_ms"] / 1000} if l.get("t_ms") is not None else {})} for l in track.get("lyrics") or []]
+    text = json.dumps(known, ensure_ascii=False)
+    file = HEARD / f"{re.sub(r'[^\w-]', '_', track['id'])}-{hashlib.sha1(text.encode()).hexdigest()[:8]}.json"
+    if file.is_file():
+        yield json.loads(file.read_text())
+        return
+    whole: dict = {}
+    try:
+        async for part in ear.hear(track.get("path") or track["url"], known or None):
+            whole |= part
+            yield part
+    except (RuntimeError, TimeoutError, OSError) as why:  # no room on the graphics card, for instance
+        log.warning("%s could not be heard: %s", track["title"], str(why)[:200])
+        yield unheard(track, known)
+        return
+    HEARD.mkdir(exist_ok=True)
+    file.write_text(json.dumps({k: whole[k] for k in ("beats", "lines", "match")}, ensure_ascii=False))
+    log.info("heard %s in %.1fs: %d lines, match %.2f", track["title"], whole["took"], len(whole["lines"]), whole["match"])
+
+
+def unheard(track: dict, known: list[dict]) -> dict:
+    """What is known of a recording without listening: the lines at the times they came with, and no beat."""
+    duration = (track.get("duration_ms") or 0) / 1000 or (known[-1]["t"] + 10 if known and "t" in known[-1] else 240.0)
+    lines = []
+    for n, l in enumerate(known if known and all("t" in l for l in known) else []):
+        size = len(re.sub(r"\s", "", l["text"]))
+        end = min(known[n + 1]["t"] if n + 1 < len(known) else duration, l["t"] + 0.35 * size + 1)
+        if size and end > l["t"]:
+            lines.append({"n": n, "t": l["t"], "end": end, "text": l["text"], "chars": [l["t"] + (end - l["t"]) * 0.85 * i / size for i in range(size)]})
+    level = [0.6] * int(duration)
+    beats = {"tempo": 0, "beats": [], "downbeats": [], "downbeatPhase": 0, "fps": 1, "duration": duration,
+             "sections": [float(t) for t in range(0, max(1, int(duration) - 10), 25)],
+             **{k: level for k in ("rms", "energy", "bass", "mid", "high", "onset", "vocal")}}
+    return {"beats": beats, "lines": lines}
+
+
+# ------------------------------------------------------------------ singing
+
+def write_song(wish: str, model: str) -> dict:
+    raw = complete(model, SONGWRITER, f"The person's wish: {wish}", 2500)
+    m = re.search(r"TITLE:\s*(.+?)\s*\nSTYLE:\s*(.+?)\s*\nLYRICS:\s*\n(.+)", raw, re.S)
+    if not m:
+        raise ValueError("no song in the reply")
+    return {"title": m[1], "style": m[2], "lyrics": m[3].strip()}
+
+
+def written_lines(lyrics: str) -> list[dict]:
+    """The lines to be sung, each with the number of the verse or chorus it stands in."""
+    out, part = [], -1
+    for row in filter(None, map(str.strip, lyrics.splitlines())):
+        if row.startswith("["):
+            part += 1
+        else:
+            out.append({"text": row, "part": max(part, 0)})
+    return out
+
+
+def new_track(song: dict) -> dict:
+    """The track of a song that is about to be sung. Its audio is a growing HLS playlist, playable from its first seconds."""
+    name = time.strftime("%Y%m%d-%H%M%S")
+    folder = SONGS / name
+    folder.mkdir(parents=True)
+    lines = written_lines(song["lyrics"])
+    (folder / "lyrics.json").write_text(json.dumps({"title": song["title"], "artist": "벨로디", "lines": lines}, ensure_ascii=False))
+    return {"id": f"velody-{name}", "title": song["title"], "artist": "벨로디", "duration_ms": 0, "lyrics": lines,
+            "url": f"{STAGE_URL}/songs/{name}/song.m3u8?token={TOKEN_FILE.read_text().strip()}", "path": str(folder / "song.m4a")}
+
+
+async def record(song: dict, track: dict) -> AsyncIterator[float]:
+    """Sings into the track's folder and yields how many seconds can be heard already."""
+    folder = Path(track["path"]).parent
+    t0 = time.monotonic()
+    sid = (await _singer("", {"caption": song["style"], "lyrics": song["lyrics"], "music": True, "abc": False, "streaming": True}))["id"]
+    raw = ["-f", "f32le", "-ar", str(RATE), "-ac", "2", "-i", "-"]
+    tape = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-loglevel", "error", "-y", *raw,
+        "-c:a", "aac", "-b:a", "224k", "-f", "hls", "-hls_time", "3", "-hls_playlist_type", "event", "-hls_flags", "temp_file",
+        "-hls_segment_filename", str(folder / "part%03d.ts"), str(folder / "song.m3u8"),
+        "-c:a", "aac", "-b:a", "224k", "-movflags", "+faststart", str(folder / "whole.m4a"),
+        "-c:a", "pcm_s16le", "-flush_packets", "1", str(folder / "song.wav"), stdin=asyncio.subprocess.PIPE)
+    done, seen, status = 0, 0, "running"
+    try:
+        while status not in ("complete", "stopped"):
+            events = (await _singer(f"/{sid}/events?since={seen}&progress=1"))["events"]
+            for e in events:
+                seen = max(seen, e["seq"])
+                if e["event"] == "status":
+                    status = e["status"]
+                if status in ("failed", "error"):
+                    raise RuntimeError(f"the singer failed: {e}")
+                if e["event"] == "audio" and e["end"] > done:
+                    pcm = await _singer(f"/{sid}/pcm?start={done}&end={e['end']}&mix=preview")
+                    tape.stdin.write(pcm)
+                    await tape.stdin.drain()
+                    done = e["end"]
+                    yield done / RATE
+            await asyncio.sleep(0.15)
+        tape.stdin.close()
+        await tape.wait()
+        (folder / "whole.m4a").rename(folder / "song.m4a")
+        (folder / "song.wav").unlink()
+        track["duration_ms"] = round(done / RATE * 1000)
+        log.info("sang %s, %.0fs long, in %.1fs", song["title"], done / RATE, time.monotonic() - t0)
+    finally:
+        if tape.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                tape.kill()
+        if status == "running":
+            with contextlib.suppress(Exception):
+                await _singer(f"/{sid}/stop", {})
+
+
+async def sing(song: dict, track: dict) -> AsyncIterator[dict]:
+    """Sings a song and hears it at the same time: yields its measurements like `hear`, first of its beginning, then of ever more of
+    it. The singer is about five times faster than the song, so it can be played long before it is finished."""
+    seconds, grown = 0.0, asyncio.Event()
+
+    async def tape() -> None:
+        nonlocal seconds
+        async for seconds in record(song, track):
+            grown.set()
+
+    known = [{"text": l["text"]} for l in track["lyrics"]]
+    wav = str(Path(track["path"]).with_suffix(".wav"))
+    heard = 0.0
+    recording = asyncio.create_task(tape())
+    try:
+        while not recording.done():
+            grown.clear()
+            await asyncio.wait([recording, step := asyncio.create_task(grown.wait())], return_when=asyncio.FIRST_COMPLETED)
+            step.cancel()
+            if recording.done() or seconds < max(FIRST_HEARING_S, 2 * heard):
+                continue
+            heard, whole = seconds, {}
+            try:
+                async for part in ear.hear(wav, known, partial=True):
+                    whole |= part
+            except (RuntimeError, TimeoutError, OSError) as why:  # then it begins when all of it is sung
+                log.warning("%s could not be heard yet: %s", song["title"], str(why)[:200])
+                continue
+            # the last seconds may cut a line in two
+            yield {**whole, "partial": True, "lines": [l for l in whole["lines"] if l["end"] < whole["beats"]["duration"] - 1.5]}
+        await recording
+        whole = {}
+        async for part in hear(track):
+            whole |= part
+        yield whole
+    finally:
+        recording.cancel()
+
+
+async def _singer(path: str, body: dict | None = None):
+    def call():
+        req = urllib.request.Request(SINGER + path, data=None if body is None else json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            data = r.read()
+            return json.loads(data) if "json" in r.headers["Content-Type"] else data
+    return await asyncio.to_thread(call)

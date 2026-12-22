@@ -1,7 +1,7 @@
 {
-  "classify": [{"model": "anthropic/claude-opus-5-6", "reasoning_effort": "low", "timeout": 8}, {"model": "datamaker/bunker-flash", "reasoning_effort": "none", "timeout": 8}],
-  "quick": [{"model": "anthropic/claude-opus-5-6", "reasoning_effort": "low", "timeout": 20}, {"model": "datamaker/bunker-flash", "reasoning_effort": "low", "timeout": 30}],
-  "deep": [{"model": "anthropic/claude-opus-5-6", "reasoning_effort": "high", "timeout": 120}, {"model": "datamaker/bunker-flash", "reasoning_effort": "high", "timeout": 120}],
-  "hard": [{"model": "anthropic/claude-opus-5-6", "reasoning_effort": "high", "timeout": 180}, {"model": "datamaker/bunker-flash", "reasoning_effort": "max", "timeout": 240}],
-  "creative": [{"model": "anthropic/claude-opus-5-6", "reasoning_effort": "low", "timeout": 20}, {"model": "datamaker/bunker-flash", "reasoning_effort": "low", "timeout": 30}]
+  "classify": [{"slot": "mind", "reasoning_effort": "low", "timeout": 8}, {"model": "datamaker/bunker-flash", "reasoning_effort": "none", "timeout": 8}],
+  "quick": [{"slot": "mind", "reasoning_effort": "low", "timeout": 20}, {"model": "datamaker/bunker-flash", "reasoning_effort": "low", "timeout": 30}],
+  "deep": [{"slot": "mind", "reasoning_effort": "high", "timeout": 120}, {"model": "datamaker/bunker-flash", "reasoning_effort": "high", "timeout": 120}],
+  "hard": [{"slot": "mind", "reasoning_effort": "high", "timeout": 180}, {"model": "datamaker/bunker-flash", "reasoning_effort": "max", "timeout": 240}],
+  "creative": [{"slot": "mind", "reasoning_effort": "low", "timeout": 20}, {"model": "datamaker/bunker-flash", "reasoning_effort": "low", "timeout": 30}]
 }

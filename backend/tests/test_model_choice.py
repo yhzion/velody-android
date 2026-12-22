@@ -1,0 +1,143 @@
+import io
+import json
+import sys
+import tempfile
+import unittest
+import urllib.error
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import model_choice
+
+
+def listed(id, context=1_000_000, inputs=("text", "image")):
+    return {"id": id, "capabilities": {"context_length": context, "input_modalities": list(inputs)}}
+
+
+def refusal(code, message=""):
+    body = io.BytesIO(json.dumps({"error": {"message": message}}).encode())
+    return urllib.error.HTTPError("http://x", code, "", {}, body)
+
+
+class ModelChoiceTest(unittest.TestCase):
+    def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.models = [
+            listed("gpt-6.3-astra"),
+            listed("anthropic/claude-haiku-5-5"),
+            listed("anthropic/claude-fable-5-2"),
+            listed("anthropic/claude-opus-5-5"),
+            listed("anthropic/claude-opus-5-6"),
+            listed("zai/glm-5"),
+            listed("zai/glm-5.4"),
+        ]
+        self.answers = {}  # model id -> text or exception; "네" when absent
+        for name, value in {
+            "PATH": Path(home.name) / "velody" / "models.json",
+            "_catalog": [],
+            "_fetch_models": lambda: self.models,
+            "post": self.post,
+        }.items():
+            patch = mock.patch.object(model_choice, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def post(self, url, payload, headers, timeout):
+        answer = self.answers.get(payload["model"], "네")
+        if isinstance(answer, Exception):
+            raise answer
+        return {"choices": [{"message": {"content": answer}}]}
+
+    def ids(self):
+        return [item["id"] for item in model_choice.catalog()]
+
+    def test_catalog_lists_only_models_that_can_talk(self):
+        self.models += [
+            listed("local/dmvm-flash"),
+            listed("opencode-console/gemini-3.8-flash-tts"),
+            listed("opencode-console/gemini-nano-banana-3"),
+            listed("opencode-console/voxtral-small-transcribe-3"),
+            listed("opencode-console/bge-m3"),
+            listed("opencode-console/minimax-h3-lite"),
+            listed("opencode-console/jev-1.16"),
+            listed("coralbricks/some-judge", context=16384),
+            listed("coralbricks/some-ear", inputs=["audio"]),
+            {"id": "anthropic/claude-mythos-5-2", "capabilities": {"output_modalities": ["text"]}},
+            listed("opencode-go/minimax-m4"),
+        ]
+        ids = self.ids()
+        self.assertEqual(len(ids), 9)
+        self.assertIn("anthropic/claude-mythos-5-2", ids)  # says little about itself, yet talks
+        self.assertIn("opencode-go/minimax-m4", ids)
+
+    def test_the_default_leads_then_size_then_the_newest(self):
+        self.assertEqual(self.ids(), [
+            "anthropic/claude-opus-5-6",
+            "anthropic/claude-fable-5-2",
+            "anthropic/claude-opus-5-5",
+            "anthropic/claude-haiku-5-5",
+            "gpt-6.3-astra",
+            "zai/glm-5.4",
+            "zai/glm-5",
+        ])
+
+    def test_a_provider_that_turns_everyone_away_goes_last(self):
+        self.answers["gpt-6.3-astra"] = refusal(429)
+        self.assertEqual(self.ids()[-1], "gpt-6.3-astra")
+
+    def test_the_last_known_catalog_outlives_the_gateway(self):
+        before = model_choice.catalog()
+
+        def gone():
+            raise urllib.error.URLError("refused")
+
+        with mock.patch.object(model_choice, "_fetch_models", gone), \
+                mock.patch.object(model_choice, "CATALOG_SECONDS", 0):
+            self.assertEqual(model_choice.catalog(), before)
+            with mock.patch.object(model_choice, "_catalog", []):
+                self.assertEqual(model_choice.catalog(), [])
+
+    def test_names_read_like_names(self):
+        for id, name in {
+            "anthropic/claude-opus-5-6": "Claude Opus 5.6",
+            "anthropic/claude-haiku-4-5-20251001": "Claude Haiku 4.5",
+            "gpt-6.3-astra": "GPT-6.3 Astra",
+            "zai/glm-5-turbo": "GLM-5 Turbo",
+            "coralbricks/deepseek-v4.1-flash-value": "DeepSeek V4.1 Flash",
+            "fold8-npu/qwen4-35b-a3b": "Qwen4 35B A3B",
+            "opencode-go/kimi-k3.1-pro": "Kimi K3.1 Pro",
+        }.items():
+            self.assertEqual(model_choice.readable(id), name)
+
+    def test_a_choice_is_kept_per_slot(self):
+        self.assertIsNone(model_choice.choose("mind", "zai/glm-5.4"))
+        self.assertIsNone(model_choice.choose("screen", "zai/glm-5"))
+        self.assertEqual(model_choice.current(), {"mind": "zai/glm-5.4", "screen": "zai/glm-5"})
+
+    def test_a_model_that_does_not_answer_changes_nothing_and_says_why(self):
+        for answer, reason in (
+            (refusal(429, "weekly window, resets at 2026-12-26T22:17:33Z."), "에 풀려요"),
+            (refusal(429), "한도"),
+            (refusal(402), "크레딧"),
+            (refusal(503), "응답이 없어요"),
+            (TimeoutError("timed out"), "느려요"),
+            (urllib.error.URLError(ConnectionRefusedError()), "연결하지 못했어요"),
+            ("", "빈 대답"),
+        ):
+            self.answers["zai/glm-5.4"] = answer
+            with self.subTest(reason):
+                said = model_choice.choose("mind", "zai/glm-5.4")
+                self.assertTrue(said.startswith("GLM-5.4 모델을 쓸 수 없어요. "), said)
+                self.assertIn(reason, said)
+                self.assertEqual(model_choice.current(), model_choice.DEFAULTS)
+
+    def test_a_model_outside_the_catalog_is_not_accepted(self):
+        self.assertIn("목록에 없는", model_choice.choose("mind", "local/dmvm-flash"))
+        self.assertEqual(model_choice.current(), model_choice.DEFAULTS)
+
+
+if __name__ == "__main__":
+    unittest.main()

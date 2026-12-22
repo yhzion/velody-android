@@ -8,14 +8,13 @@ even when nobody asked a question at the moment the work happened.
 
 from __future__ import annotations
 
-import json
 import re
 import sqlite3
 import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Callable, Iterator
 
 ACTIVE_STATES = ("working", "waiting_user", "waiting_external", "blocked", "failed")
 CAPTURE_INTERVAL_S = 30.0

@@ -4,7 +4,7 @@
         <activity
             android:name=".OrbDemoActivity"
             android:exported="true"
-            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|density|uiMode"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|density|uiMode"
             android:theme="@style/Theme.Velody" />
         <activity
             android:name=".LoopbackActivity"

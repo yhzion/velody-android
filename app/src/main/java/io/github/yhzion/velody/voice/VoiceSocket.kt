@@ -2,6 +2,7 @@ package io.github.yhzion.velody.voice
 
 import android.util.Log
 
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -45,7 +46,12 @@ object VoiceEndpoint {
         else -> 10_000L
     }
 
-    private fun parseBase(host: String): okhttp3.HttpUrl? {
+    /** The stage server stands beside the gateway: same machine, its own port. */
+    fun stageBase(host: String): HttpUrl? = parseBase(host)?.let {
+        HttpUrl.Builder().scheme(it.scheme).host(it.host).port(WireCodec.STAGE_PORT).build()
+    }
+
+    private fun parseBase(host: String): HttpUrl? {
         val raw = host.trim().trimEnd('/')
         val secure = raw.startsWith("wss://") || raw.startsWith("https://")
         val stripped = raw

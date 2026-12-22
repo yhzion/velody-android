@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -38,6 +39,7 @@ fun PermissionIntroScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .pointerInput(Unit) {} // what lies beneath is not to be touched
             .background(Brush.verticalGradient(listOf(Color(0xF205060A), Color(0xF20B1020))))
             .padding(28.dp),
         contentAlignment = Alignment.Center,

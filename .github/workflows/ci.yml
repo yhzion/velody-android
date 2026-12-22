@@ -32,8 +32,18 @@ jobs:
         run: |
           set -euo pipefail
           cd backend
-          python3 -m py_compile *.py
+          python3 -m py_compile *.py $(git ls-files 'stage/*.py' '../tools/*.py')
           python3 -m unittest discover -s tests
+
+      - name: Web and tool scripts, syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Through stdin as modules: given a file name, node --check accepts broken .js files that contain an import.
+          git ls-files 'backend/stage/web/*.js' 'tools/*.mjs' | while read -r file; do
+            node --input-type=module --check - < "$file" || { echo "::error file=$file::syntax error"; exit 1; }
+          done
+          bash -n tools/stage/install.sh
 
       - name: Android unit tests and debug build
         shell: bash

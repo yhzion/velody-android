@@ -1,8 +1,6 @@
 package io.github.yhzion.velody.ui.orb
 
 import androidx.compose.animation.core.animateFloatAsState
-
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -11,10 +9,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -28,7 +24,6 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import io.github.yhzion.velody.voice.Mode
 import io.github.yhzion.velody.voice.UiState
 import io.github.yhzion.velody.voice.VoiceState
 import kotlin.math.min
@@ -36,18 +31,22 @@ import kotlin.math.sin
 
 private const val TWO_PI = 2f * Math.PI.toFloat()
 private const val IDLE_FRAME_NANOS = 40_000_000L
-private const val BURST_SECONDS = 1.3f
 
-private fun orbColor(value: Long): Color = Color(value.toInt())
+/** The body's radius as a part of half the canvas; the rest is room for its glow. */
+const val ORB_BODY = 0.66f
+
+// The colours of the page's own resting Velody, so that one can dissolve into the other.
+private val BOSS_COLOR = Color(0xFF9FE8FF)
+private val BODY_COLOR = Color(0xFFB8A6FF)
+private val VOICE_COLOR = Color(0xFFFF9EC7)
 
 /**
- * The orb: a voice-woven sphere with a small expressive face, shape-shifting props
- * and the tap/continuous interaction cues.
+ * The orb: a voice-woven sphere with a small expressive face and the tap/continuous cues.
+ * It is Velody whenever the generated page is not there to draw it.
  *
- * The boss's voice (micLevel/micWave) lights the outer threads in the first palette
- * colour; Velody's voice (voiceLevel/voiceWave) ripples the inner threads and tints the
- * core in the third palette colour. While idle the frame loop drops to ~25 fps and the
- * thread paths are drawn from a cached weave with a single animated phase.
+ * The boss's voice (micLevel/micWave) lights the outer threads; Velody's voice
+ * (voiceLevel/voiceWave) ripples the inner threads and tints the core. While idle the frame
+ * loop drops to ~25 fps and the thread paths are drawn from a cached weave.
  */
 @Composable
 fun Orb(
@@ -56,26 +55,9 @@ fun Orb(
     onTap: () -> Unit = {},
     onLongPress: () -> Unit = {},
 ) {
-    val palette = state.scene.orb
-    val color0 by animateColorAsState(
-        orbColor(palette.getOrElse(0) { 0xFF7CD6F4L }),
-        tween(900),
-        label = "orb0",
-    )
-    val color1 by animateColorAsState(
-        orbColor(palette.getOrElse(1) { 0xFF9B8CFFL }),
-        tween(900),
-        label = "orb1",
-    )
-    val color2 by animateColorAsState(
-        orbColor(palette.getOrElse(2) { 0xFFFF9EC7L }),
-        tween(900),
-        label = "orb2",
-    )
-
     val field = remember { OrbThreadField() }
     val cache = remember { OrbDrawCache(field) }
-    val brushes = remember(color0, color1, color2) { OrbBrushes(color0, color1, color2) }
+    val brushes = remember { OrbBrushes(BOSS_COLOR, BODY_COLOR, VOICE_COLOR) }
 
     val timeState = remember { mutableFloatStateOf(0f) }
     val fast = rememberUpdatedState(
@@ -88,8 +70,7 @@ fun Orb(
         while (true) {
             withFrameNanos { frame ->
                 if (start == 0L) start = frame
-                val fastNow = fast.value
-                if (fastNow || frame - lastEmit >= IDLE_FRAME_NANOS) {
+                if (fast.value || frame - lastEmit >= IDLE_FRAME_NANOS) {
                     lastEmit = frame
                     timeState.floatValue = (frame - start) / 1_000_000_000f
                 }
@@ -97,32 +78,7 @@ fun Orb(
         }
     }
 
-    val theme = state.scene.theme
-    val decoration = state.scene.decoration
-    val particles = state.scene.particles
-    val storm = theme == "storm"
-    val snowTheme = theme == "christmas" || decoration == "santa_hat"
-    val rainTheme = theme == "rain" || theme == "storm"
-
-    val initialQuiet = remember { theme == "default" && decoration == "none" }
-    val lastKey = remember { mutableStateOf(if (initialQuiet) theme + "|" + decoration else "") }
-    val morphStart = remember { mutableFloatStateOf(-100f) }
-    val burstStart = remember { mutableFloatStateOf(-100f) }
-    val morphSilhouette = remember { mutableStateOf(silhouetteFor(theme, decoration)) }
-    LaunchedEffect(theme, decoration) {
-        val key = theme + "|" + decoration
-        if (key != lastKey.value) {
-            lastKey.value = key
-            morphSilhouette.value = silhouetteFor(theme, decoration)
-            val now = timeState.floatValue
-            morphStart.floatValue = now
-            burstStart.floatValue = now
-        }
-    }
-
-    val hatAlpha by animateFloatAsState(if (snowTheme) 1f else 0f, tween(500), label = "orb-hat")
-    val umbrellaAlpha by animateFloatAsState(if (rainTheme) 1f else 0f, tween(500), label = "orb-umbrella")
-    val phoneAlpha by animateFloatAsState(if (state.music.playing) 1f else 0f, tween(500), label = "orb-phone")
+    val headphoneAlpha by animateFloatAsState(if (state.music.playing) 1f else 0f, tween(500), label = "orb-phone")
 
     val currentOnTap by rememberUpdatedState(onTap)
     val currentOnLongPress by rememberUpdatedState(onLongPress)
@@ -132,17 +88,6 @@ fun Orb(
             onLongPress = { currentOnLongPress() },
         )
     }
-
-    val c0 = color0
-    val c1 = color1
-    val c2 = color2
-    val mode = state.mode
-    val voiceState = state.state
-    val micLevel = state.micLevel
-    val voiceLevel = state.voiceLevel
-    val micWave = state.micWave
-    val voiceWave = state.voiceWave
-    val energy = state.scene.energy.toFloat()
 
     // Screen readers and switch access get the same two actions the gestures offer.
     val access = Modifier.semantics {
@@ -161,41 +106,27 @@ fun Orb(
         val minDim = min(size.width, size.height)
         if (minDim <= 0f) return@Canvas
         val t = timeState.floatValue
-        val mic = micLevel.coerceIn(0f, 1f)
-        val voice = voiceLevel.coerceIn(0f, 1f)
+        val mic = state.micLevel.coerceIn(0f, 1f)
+        val voice = state.voiceLevel.coerceIn(0f, 1f)
         val breath = 1f + 0.03f * sin(t * TWO_PI / 3.8f)
-        val baseR = minDim / 2f * 0.66f * breath * (1f + 0.05f * mic + 0.08f * voice + 0.02f * energy)
-        val weight = morphWeight(t - morphStart.floatValue)
-        val silhouette = morphSilhouette.value
-        val burstElapsed = t - burstStart.floatValue
-        val burstProgress = when {
-            particles == "confetti" -> (t % 1.4f) / 1.4f
-            burstElapsed in 0f..BURST_SECONDS -> burstElapsed / BURST_SECONDS
-            else -> -1f
-        }
+        val bodyRadius = minDim / 2f * ORB_BODY * breath * (1f + 0.05f * mic + 0.08f * voice)
         translate(size.width / 2f, size.height / 2f) {
-            scale(baseR, baseR, pivot = Offset.Zero) {
+            scale(bodyRadius, bodyRadius, pivot = Offset.Zero) {
                 drawOrbUnit(
                     t = t,
-                    c0 = c0,
-                    c1 = c1,
-                    c2 = c2,
+                    c0 = BOSS_COLOR,
+                    c1 = BODY_COLOR,
+                    c2 = VOICE_COLOR,
                     brushes = brushes,
                     cache = cache,
                     field = field,
-                    mode = mode,
-                    voiceState = voiceState,
+                    mode = state.mode,
+                    voiceState = state.state,
                     micLevel = mic,
                     voiceLevel = voice,
-                    micWave = micWave,
-                    voiceWave = voiceWave,
-                    silhouette = silhouette,
-                    morphWeight = weight,
-                    burstProgress = burstProgress,
-                    hatAlpha = hatAlpha,
-                    umbrellaAlpha = umbrellaAlpha,
-                    headphoneAlpha = phoneAlpha,
-                    storm = storm,
+                    micWave = state.micWave,
+                    voiceWave = state.voiceWave,
+                    headphoneAlpha = headphoneAlpha,
                 )
             }
         }

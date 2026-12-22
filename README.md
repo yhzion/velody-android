@@ -1,118 +1,130 @@
 # Velody for Android
 
-벨로디(Velody)는 Galaxy Z Fold8에서 동작하는 음성 비서입니다. 보스(사용자)를 대신해 Rex 세션을 관리하고, 음악을 틀고, 날씨와 작업 현황을 카드로 보여 주며, 대화할수록 보스를 더 잘 알게 됩니다. 화면에는 오브 하나만 있고, 대화는 워크스테이션의 Haru 전이중 음성 모델이 맡습니다.
+벨로디(Velody)는 Galaxy Z Fold8에서 동작하는 개인 음성 비서입니다. 보스(사용자)가 말하면 목소리로 답하고, 동시에 폰 화면 전체가 그 답이 됩니다.
+
+1.1의 화면에는 카드도, 정해진 배치도 없습니다. 언어 모델이 질문마다 화면을 새로 쓰고, 폰은 조각이 도착하는 대로 그립니다. 다음 답은 앞 화면이 변해서 됩니다.
+
+![저녁 날씨 화면이 옷차림 답으로 변하는 과정](docs/design/cuestream/transformation.webp)
+
+![벨로디가 직접 만든 노래 "우산 아래 작은 불빛"의 공연 장면](docs/design/cuestream/song.jpg)
+
+| 문서 | 내용 |
+|---|---|
+| [Cuestream 규격](docs/cuestream.md) | 화면을 스트리밍하는 방식의 표준. 영어 본문과 한국어 요약, 실제 예제, 측정값 |
+| [구성 요소 사이의 계약](docs/cuestream-contract.md) | 앱, 게이트웨이, 스테이지 서버가 주고받는 메시지 |
+| [변경 기록](CHANGELOG.md) | 버전별로 달라진 점 |
+
+## 할 수 있는 일
+
+| 이렇게 말하면 | 이렇게 합니다 |
+|---|---|
+| "저녁에 나가는데 뭐 입을까?" | 예보를 확인해 옷차림으로 답합니다. 벨로디가 그 옷을 입고 나타납니다 |
+| "해파리는 왜 빛나?" | 자료를 찾아 한 문장으로 답하고, 원리를 그림과 짧은 영상으로 보여 줍니다 |
+| "유튜브에서 한옥 짓는 영상 틀어 줘" | 재생이 허용된 영상을 찾아 화면 안에서 틉니다 |
+| "비 오는 날 퇴근길에 힘이 나는 노래를 만들어서 불러 줘" | 가사를 쓰고 노래를 녹음한 뒤, 가사와 배경을 박자에 맞춰 공연합니다 |
+| "신나는 겨울 노래 틀어줘" | 곡을 골라 보여 주고, 승인하면 재생합니다 |
+| "지금 내가 결정해야 하는 거 있어?" | 작업 세션을 살펴 결정이 필요한 일을 쉬운 말로 알려 줍니다 |
+| "벨로디 설정에 이런 기능 추가해 줘" | 구현을 맡기고, 병합 전에 승인을 묻고, 새 버전이 나오면 폰 업데이트까지 이어 갑니다 |
+| "기타가 아니라 깃허브야" | 잘못 들은 말을 기억해 다음부터 바로잡습니다 |
+
+| 손짓 | 동작 |
+|---|---|
+| 벨로디 탭 | 한 번 묻고 답하기 |
+| 벨로디 길게 누르기 | 연속 대화. 다시 탭하면 돌아옵니다 |
+| 제안된 질문이나 선택지 탭 | 그 말을 보스가 한 것으로 처리합니다 |
+| 뒤로 가기 | 답을 거두고 벨로디만 남깁니다 |
+| 톱니바퀴 | 서버 주소와 토큰, 모델, 호출어, 화면 켜짐 유지, 앱 업데이트 |
+
+"헤이 벨로디"로 부르고 "그만하자"로 끝낼 수도 있습니다.
 
 ## 구조
 
 ```mermaid
 flowchart LR
-  phone[Fold8 앱\n오브 UI · 전이중 오디오] -- WebSocket 8121\nPCM 24kHz + JSON --> gw[voice_gateway.py]
-  gw -- realtime --> haru[Haru 122B\n전이중 음성]
-  gw -- 발화 단위 --> stt[velody-stt\nfaster-whisper]
-  gw --> router[router.py\n의도 분류]
-  router --> actions[actions.py\nRex · 날씨 · 음악 · 장면 · 개발]
-  actions --> roles[roles.py\n역할별 모델 풀]
-  actions --> agent[agent_tmux.py\n상주 OMP 에이전트]
-  actions --> devloop[dev_loop.py\n이슈 → PR → 릴리즈]
-  gw --> memory[memory.py\n보스 기억]
-  observer[rex_observer.py\nRex 탭 상시 관찰] --> actions
-  phone -- HTTP 8120 --> bridge[server.py\n상태 · 음악 파일]
+  subgraph phone[Fold8 앱]
+    native[네이티브\n마이크 · 스피커 · 음악 재생]
+    page[스테이지 웹 화면]
+  end
+  native <-- WebSocket 8121 --> gw[게이트웨이\nvoice_gateway.py]
+  page <-- WebSocket 8122 --> stage[스테이지 서버\nstage/director.py]
+  native <-- 화면 신호 --> page
+  gw <-- 요청과 사실 --> stage
+  gw <--> haru[Haru\n전이중 음성 모델]
+  gw --> stt[전사 8130]
+  gw --> tts[보고 음성 18765]
+  stage --> llm[언어 모델\nOpenCodeX 10100]
+  gw --> llm
+  stage --> paint[그림과 영상\nComfyUI 8188]
+  stage --> solid[사진을 3D로\n8189]
+  stage --> song[노래 모델\nacemusic]
 ```
 
-- 폰은 오디오 입출력과 화면만 맡습니다. 음성 인식, 의도 분류, 작업 실행, 기억은 모두 워크스테이션에서 처리하고 저장합니다.
-- Haru가 대화를 이어 가는 동안 행동 레인이 따로 일을 처리합니다. 확인된 사실(날씨 수치, 곡 목록, 세션 상태)은 같은 목소리의 TTS로 정확히 읽어 줍니다.
+- **폰**은 소리와 화면만 맡습니다. 듣기, 판단, 조사, 그리기, 기억은 모두 워크스테이션에서 합니다.
+- **게이트웨이**는 말을 알아듣고 무엇을 할지 정합니다. 화면이 필요하면 스테이지 서버에 요청하고, 찾은 사실을 돌려받아 같은 내용을 말합니다.
+- **스테이지 서버**는 사실을 찾고, 언어 모델이 쓰는 화면 조각을 폰으로 흘려보냅니다. 그림, 영상, 3D, 노래도 여기서 주문합니다.
+- GPU 0은 전사와 그림·영상·3D·노래 모델이 함께 씁니다. GPU 1은 Haru 전용이므로 다른 모델을 올리지 않습니다.
 
-## 디자인
+## 실행하기
 
-오브 UI의 다섯 가지 컨셉과 비교표, 추천안은 [디자인 시트](docs/design/velody-orb-design-sheet.html)에 있습니다. 브라우저에서 바로 열리는 한 파일짜리 오프라인 문서이고, 각 컨셉이 애니메이션으로 재생됩니다. 평가 점수는 `docs/design/orb-concept-scores.json`, 추천 근거는 `docs/design/orb-recommendation.md`에 있습니다.
-
-## 사용법
-
-| 입력 | 동작 |
-|---|---|
-| 오브 탭 | 한 번 묻고 답하는 푸시투톡 |
-| 오브 길게 누르기 | 연속 대화 |
-| 연속 대화 중 오브 탭 | 푸시투톡으로 복귀 |
-| "헤이 벨로디" | 대기 중에도 연속 대화 시작 (설정에서 끌 수 있음) |
-| "그만하자", "이따 다시 부를게" | 연속 대화 종료 |
-| 카드 좌우 스와이프 | 카드 닫기 |
-| 설정(톱니바퀴) | 서버 주소·토큰, 호출어, 화면 켜짐 유지, 시계, 앱 업데이트 |
-
-예시 요청:
-
-- "오늘 날씨 어때?": 폰 위치로 날씨 카드와 시간별 차트를 그리고, 비·눈·폭풍 장면을 연출합니다.
-- "신나는 겨울 노래 틀어줘": 곡을 골라 목록을 보여 주고, "응 틀어줘"라고 하면 재생합니다. 가사는 재생 위치에 맞춰 움직이고 다음 곡은 미리 받아 둡니다.
-- "지금 내가 결정해야 하는 거 있어?": Rex 탭 관찰 기록에서 결정 대기 항목과 진행 상황을 브리핑합니다.
-- "벨로디 설정에 OO 기능 추가해 줘": 이슈를 열고 Rex 탭에서 구현 에이전트를 실행합니다. PR이 준비되면 승인을 묻고, 승인하면 병합·태그·릴리즈 후 폰 업데이트까지 이어 갑니다.
-- "기타가 아니라 깃허브야": 잘못 알아들은 단어를 교정 사전에 저장해 다음부터 바로잡습니다.
-
-## 백엔드 모듈
-
-| 파일 | 역할 |
-|---|---|
-| `backend/protocol.py` | 폰과 게이트웨이 사이의 메시지·카드·장면 규격 |
-| `backend/voice_gateway.py` | 폰 연결, VAD, 호출어·종료어, Haru 세션, 정확한 음성 보고 |
-| `backend/haru_realtime.py` | Haru 전이중 실시간 클라이언트 |
-| `backend/router.py`, `backend/phrases.py` | 규칙 우선 의도 분류, 애매하면 `classify` 역할 모델 |
-| `backend/roles.py`, `backend/model_roles.json` | 역할별 모델 풀과 대체 순서 |
-| `backend/actions.py` | 의도별 실행: 날씨, 장면, 음악, Rex 상태·명령, 조사, 기억, 개발 |
-| `backend/memory.py` | 대화 기록, 사실, 자주 쓰는 말, 교정 사전, 말투, 제안 (SQLite) |
-| `backend/rex_observer.py`, `backend/context_monitor.py` | Rex 탭 타임라인과 셸 패널 압축 문서 |
-| `backend/dev_loop.py` | 음성 개발 루프: 이슈, 작업 트리, 구현 에이전트, PR, 병합, 릴리즈 |
-| `backend/agent_tmux.py` | tmux 상주 OMP 에이전트 (홈: `~/.local/share/velody/agent-home`) |
-| `backend/weather.py`, `backend/music.py`, `backend/scenes.py` | 날씨, 곡 검색·가사, 장면 연출 |
-| `backend/server.py` | 상태 확인, Rex 세션 요약, 음악 파일 범위 요청 (`/health`, `/sessions`, `/media/<id>`) |
-| `backend/voice_service.py` | faster-whisper 전사 (`/transcribe`) |
-| `backend/phone_sim.py` | 폰 없이 게이트웨이를 시험하는 시뮬레이터와 입력 주입 도구 |
-
-## 모델 역할
-
-`backend/model_roles.json`에서 역할마다 모델과 추론 강도, 시간 제한을 정합니다. 앞 모델이 실패하거나 빈 답을 주면 다음 모델로 넘어갑니다.
-
-| 역할 | 용도 | 기본 순서 |
-|---|---|---|
-| `classify` | 규칙으로 못 가른 의도 분류 | `local/dmvm-flash` |
-| `quick` | 브리핑 요약, 곡 선정, 기억 정리 | `local/dmvm-flash` → `datamaker/bunker-flash` |
-| `deep` | 깊은 조사 | `datamaker/bunker-flash` → `coralbricks/deepseek-v4.1-flash-value` |
-| `hard` | 어려운 판단 | `anthropic/claude-sonnet-5-5` → `datamaker/bunker-flash` |
-| `creative` | 장면 문구와 연출 | `local/dmvm-flash` → `datamaker/bunker-flash` |
-
-## 기억과 성장
-
-- 모든 대화는 `~/.local/share/velody/memory.db`에 저장합니다. 몇 턴마다 `quick` 역할이 사실, 말투, 다음 제안을 뽑아 정리합니다.
-- 교정 사전은 다음 전사부터 바로 적용됩니다.
-- Haru 세션을 열 때 보스에 대한 요약과 최근 대화를 함께 넣어 문맥이 이어집니다.
-- 상주 OMP 에이전트는 고정된 홈 디렉터리에서 실행되므로 OMP의 기억·스킬 기능이 그 디렉터리에 쌓입니다.
-
-## 워크스테이션 서비스
+### 1. 워크스테이션
 
 ```bash
-deploy/install-services.sh          # 설치·갱신·재시작
-systemctl --user status velody-gateway velody-bridge velody-stt
-journalctl --user -u velody-gateway -f
+deploy/install-services.sh              # 음성 쪽: 게이트웨이, 브리지, 전사 (설치하고 다시 시작)
+tools/stage/install.sh                  # 화면 쪽: 폴더, 글꼴, 서비스 파일 (시작하지는 않음)
+systemctl --user enable --now velody-images velody-vectors velody-songs velody-stage velody-tidy.timer
+python3 tools/stage/health.py           # 모든 부분이 답하는지 한눈에 확인
 ```
 
-| 서비스 | 주소 | 내용 |
+| 서비스 | 주소 | 하는 일 |
 |---|---|---|
-| `velody-gateway.service` | `0.0.0.0:8121` | 폰 음성 연결 (`/v1/voice?token=…`), 로컬 입력 주입 (`/v1/operator`) |
-| `velody-bridge.service` | `0.0.0.0:8120` | 상태, Rex 세션 요약, 음악 파일 |
-| `velody-stt.service` | `127.0.0.1:8130` | faster-whisper 전사 |
-| `haru-122b.service` | `127.0.0.1:8110` | Haru 전이중 음성 모델 (저장소 밖에서 관리) |
-| `tts-serve.service` | `127.0.0.1:18765` | 보고용 TTS (저장소 밖에서 관리) |
+| `velody-gateway` | `0.0.0.0:8121` | 폰과의 음성 연결 |
+| `velody-stage` | `0.0.0.0:8122` | 생성 화면 |
+| `velody-bridge` | `0.0.0.0:8120` | 상태 확인, 음악 파일 |
+| `velody-stt` | `127.0.0.1:8130` | 음성 전사 (faster-whisper) |
+| `velody-images` | `127.0.0.1:8188` | 그림(FLUX.2-klein-4B)과 영상(Wan2.2). ComfyUI |
+| `velody-vectors` | `127.0.0.1:8192` | 그림을 부분마다 움직이는 삽화로 (SAM 3.1) |
+| `velody-solids` | `127.0.0.1:8189` | 사진을 3D로 (FLiTo). 기본으로 꺼져 있음: 애플이 가중치를 비상업적 과학 연구용으로만 허용하므로, 용도가 맞을 때만 켭니다 |
+| `velody-songs` | `127.0.0.1:23765` | 노래 모델 |
 
-게이트웨이 토큰은 `~/.config/velody/gateway.token`에 있습니다. 폰에는 설정 화면에서 넣거나 다음처럼 넘깁니다.
+Haru(`haru-122b`), 보고용 TTS(`tts-serve`, `127.0.0.1:18765`), 언어 모델 연결(OpenCodeX, `127.0.0.1:10100`)은 저장소 밖에서 관리합니다. 화면 쪽에는 `ffmpeg`, `yt-dlp`, `uv`, `omp`, `acemusic` 명령도 필요합니다. 기록은 `journalctl --user -u velody-stage -f`처럼 봅니다.
+
+### 2. 폰
+
+앱을 설치하고 설정에서 서버 주소와 토큰을 넣습니다. 토큰은 워크스테이션의 `~/.config/velody/gateway.token`에 있습니다. adb로 한 번에 넣을 수도 있습니다.
 
 ```bash
 adb shell am start -n io.github.yhzion.velody/.MainActivity \
   --es host 100.97.34.29 --es token "$(cat ~/.config/velody/gateway.token)"
 ```
 
-폰 없이 시험하기:
+### 3. 폰 없이 화면만
+
+스테이지 서버를 다른 포트로 띄우고 브라우저로 엽니다. 톱니바퀴 안의 입력란에 질문을 쓰거나 주소에 넣습니다.
+
+```bash
+CUE_PORT=8222 python3 backend/stage/director.py
+# http://127.0.0.1:8222/?ask=해파리는+왜+빛나?
+```
+
+| 환경 변수 | 뜻 | 기본값 |
+|---|---|---|
+| `CUE_PORT` | 포트 | `8122` |
+| `CUE_MODEL` | 화면을 쓰는 모델 | `anthropic/claude-opus-5-6` |
+| `CUE_URL` | 폰이 쓰는 서버 주소. 유튜브 재생 허용 여부를 이 주소로 확인합니다 | 이 워크스테이션의 Tailscale 주소 |
+| `CUE_DATA` | 글꼴, 재료, 녹화를 두는 폴더 | `~/.local/share/velody/stage` |
+
+모든 답은 `~/.local/share/velody/stage/recordings`에 녹화됩니다. 녹화를 다시 틀면 모델을 부르지 않고 화면을 시험할 수 있습니다. 이때 조각은 원래 간격 없이 한꺼번에 도착합니다.
+
+```
+http://127.0.0.1:8222/?replay=media/recordings/<파일 이름>.jsonl
+```
+
+### 4. 폰 없이 목소리만
 
 ```bash
 cd backend
 python3 phone_sim.py --mode tap --say question.wav --listen 15   # 24kHz 16-bit mono WAV
-python3 phone_sim.py --inject "오늘 날씨 어때?"                   # 연결된 폰 세션에 말한 것처럼 입력
+python3 phone_sim.py --inject "오늘 날씨 어때?"                   # 연결된 폰에서 말한 것처럼 입력
 ```
 
 디버그 빌드에서는 폰 안의 오디오 경로까지 시험할 수 있습니다. 녹음 파일을 마이크 입력으로 넣고, 폰의 음성 트랙이 재생하는 내용을 파일로 받습니다(재생은 무음 처리).
@@ -128,15 +140,30 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 
 `--es mode`는 `tap`, `continuous`, `idle`(호출어 대기) 중 하나입니다.
 
-## 버전 규칙
+## 코드 지도
 
-[Semantic Versioning 2.0.0](https://semver.org/)을 따릅니다.
+| 위치 | 하는 일 |
+|---|---|
+| `app/` | 안드로이드 앱: 소리, 음악 재생, 스테이지 화면을 담는 창, 설정 |
+| `backend/voice_gateway.py`, `haru_realtime.py` | 폰 연결, 발화 구분, 호출어와 종료어, Haru 대화 |
+| `backend/router.py`, `phrases.py`, `actions.py` | 의도 분류와 실행 |
+| `backend/protocol.py` | 폰과 게이트웨이 사이의 메시지 |
+| `backend/roles.py`, `model_roles.json`, `model_choice.py` | 역할별 모델과 대체 순서, 보스가 고른 모델 |
+| `backend/memory.py` | 대화 기록, 사실, 교정 사전, 말투 (SQLite) |
+| `backend/rex_observer.py`, `context_monitor.py`, `agent_tmux.py`, `dev_loop.py` | 작업 세션 관찰, 상주 에이전트, 음성 개발 루프 |
+| `backend/stage/director.py`, `streams.py`, `prompts.py`, `cues.py` | 화면을 쓰는 스트림, 프롬프트, 조각 해석, 서버 |
+| `backend/stage/lookup.py`, `finder.py` | 사실, 사진, 영상, 3D 자료 찾기 |
+| `backend/stage/painter.py`, `solids.py`, `vectors.py` | 그림과 영상, 3D, 벡터 그림 만들기 |
+| `backend/stage/songs.py`, `performance.py`, `analyze.py`, `align.py` | 노래 쓰기와 녹음, 박자 분석, 공연 |
+| `backend/stage/foresight.py` | 물어보기 전에 준비하기 |
+| `backend/stage/web/` | 폰에서 도는 스테이지: 조각 공연(`stage.js`), 벨로디(`velody.js`), 3D(`solids.js`) |
+| `tools/stage/` | 설치, 상태 확인, 화면 검사 도구 |
 
-- `MAJOR.MINOR.PATCH`를 `gradle.properties`의 `VELODY_VERSION_NAME`에 둡니다.
-- 릴리즈 태그는 `vMAJOR.MINOR.PATCH`이며, CI가 태그와 버전이 일치하는지 검증합니다.
-- 변경 요약은 `CHANGELOG.md`에 남깁니다.
+## 모델과 기억
 
-현재 버전: `1.0.0`
+- 화면과 대화는 기본으로 Claude Opus 5.6이 맡습니다. 설정에서 "대화와 판단", "화면 만들기" 모델을 따로 고를 수 있습니다.
+- 앞 모델이 실패하면 `backend/model_roles.json`에 적힌 다음 모델로 넘어갑니다.
+- 대화와 기억은 워크스테이션의 `~/.local/share/velody/memory.db`에 저장합니다. 잘못 들은 말을 바로잡으면 다음 전사부터 적용됩니다.
 
 ## 빌드와 테스트
 
@@ -146,6 +173,8 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 ```
 
 디버그 빌드는 `io.github.yhzion.velody.debug`로 설치되어 정식 빌드와 나란히 쓸 수 있습니다.
+
+버전은 [Semantic Versioning 2.0.0](https://semver.org/)을 따르며 `gradle.properties`의 `VELODY_VERSION_NAME`에 있습니다. 릴리즈 태그는 `vMAJOR.MINOR.PATCH`이고, CI가 태그와 버전이 같은지 확인합니다.
 
 ## 정식 릴리즈 (CI)
 
@@ -185,10 +214,31 @@ gh api repos/yhzion/velody-android/actions/runners --jq '.runners[] | "\(.name) 
 systemctl --user status actions-runner-velody.service
 ```
 
-## 알려진 제한
+## 솔직한 한계
 
-- 대기 중 호출어 인식은 마이크를 계속 쓰므로 배터리를 소모합니다. 필요 없으면 설정에서 호출어를 끕니다.
-- 화자를 가리지 않습니다. 연속 대화 중에는 주변 사람의 말도 들릴 수 있습니다. 일정한 잡음은 폰과 게이트웨이의 잡음 문이 걸러냅니다.
-- 음성 보고는 워크스테이션 TTS로 읽고, 이후 대화는 새 Haru 세션이 이어 받습니다. 보고와 대화 사이에 0.5초 정도 전환 간격이 있습니다.
-- Haru 서버는 동시에 두 세션까지 받습니다. 폰 두 대 이상이 동시에 대화하면 나중 세션은 대화 없이 음성 보고만 듣습니다.
-- 앱 설치는 Android 설치 확인 화면에서 보스가 직접 눌러야 끝납니다.
+**기다리는 시간**
+
+- 자료가 준비된 뒤 답이 처음 보이기까지 보통 3초, 화면이 완성되기까지 26초쯤 걸립니다. 녹화한 답 8개의 중앙값입니다.
+- 자료 찾기는 그보다 먼저 일어납니다. 대부분 1~9초였지만, 실시간 웹 검색이 필요한 환율 질문은 22초가 걸렸습니다.
+- 새 노래는 요청부터 첫 소절까지 51초 걸렸습니다. 한 번 잰 값입니다.
+
+**화면의 품질**
+
+- 화면을 매번 새로 만들기 때문에 같은 질문도 매번 다르게 보입니다. 가끔 글자가 배경에 묻히거나 배치가 어색할 수 있습니다.
+- 조회한 자료만 쓰도록 지시하지만, 모델이 틀릴 가능성은 남습니다. 중요한 숫자는 함께 표시되는 출처를 확인하세요.
+- 그림과 영상은 상상으로 만든 것입니다. 실제 모습은 사진, 영상, 3D 자료로만 보여 줍니다.
+- 더 작은 모델을 고르면 빠르거나 저렴할 수 있지만 화면의 완성도가 떨어질 수 있습니다.
+
+**필요한 환경**
+
+- 워크스테이션이 켜져 있고 폰과 연결되어 있어야 합니다. 폰만으로는 대화도 화면 생성도 되지 않습니다.
+- 96GB GPU 두 장이 있는 워크스테이션 한 대와 보스 한 사람을 기준으로 만들었습니다. 더 작은 장비에서는 시험하지 않았습니다.
+- 질문과 조회한 자료는 고른 언어 모델의 제공사로 전송됩니다. 음성 인식과 음성 대화는 워크스테이션 안에서 처리합니다.
+- 서버 연결은 암호화되지 않은 HTTP입니다. Tailscale 같은 사설망 안에서만 쓰고 포트를 인터넷에 열지 마세요.
+
+**음성**
+
+- 대기 중 호출어 인식은 마이크를 계속 쓰므로 배터리를 소모합니다. 설정에서 끌 수 있습니다.
+- 화자를 구별하지 않습니다. 연속 대화 중에는 주변 사람의 말도 요청으로 들릴 수 있습니다.
+- Haru는 동시에 두 세션까지 받습니다. 그보다 많으면 나중 세션은 대화 없이 음성 보고만 듣습니다.
+- 앱 업데이트는 Android 설치 확인 화면에서 직접 눌러야 끝납니다.

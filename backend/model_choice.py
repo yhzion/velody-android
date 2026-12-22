@@ -1,0 +1,281 @@
+"""Which language models Velody thinks and draws with, chosen by the boss from the live OpenCodeX catalogue."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import time
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
+from typing import Callable
+
+BASE_URL = "http://127.0.0.1:10100/v1"
+CHAT_URL = f"{BASE_URL}/chat/completions"
+HEADERS = {"Content-Type": "application/json", "Authorization": "Bearer opencodex-loopback"}
+PATH = Path.home() / ".config" / "velody" / "models.json"
+DEFAULTS = {"mind": "anthropic/claude-opus-5-6", "screen": "anthropic/claude-opus-5-6"}
+
+Transport = Callable[[str, dict, dict, float], dict]
+
+
+# --- One answer from one model ---
+
+# Reasoning models spend completion tokens on thinking first; without headroom a
+# short answer budget (e.g. a 60-token title) comes back as empty content.
+REASONING_HEADROOM = {"low": 1024, "medium": 2048, "high": 4096, "max": 8192}
+_refused_efforts: set[tuple[str, str]] = set()
+
+
+def post(url: str, payload: dict, headers: dict, timeout: float) -> dict:
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def ask(
+    model: str,
+    messages: list[dict],
+    max_tokens: int,
+    effort: str | None = None,
+    timeout: float = 30,
+    send: Transport | None = None,
+) -> str:
+    """The model's answer. A model that does not know this effort value answers with its own."""
+    send = send or post
+    payload = {"model": model, "messages": messages}
+    if effort and (model, effort) not in _refused_efforts:
+        payload["max_tokens"] = max_tokens + REASONING_HEADROOM.get(effort, 0)
+        payload["reasoning_effort"] = effort
+        try:
+            return _text(send(CHAT_URL, payload, HEADERS, timeout))
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (400, 422):
+                raise
+            exc.close()
+        del payload["reasoning_effort"]
+    # Left to itself a model may think at length.
+    payload["max_tokens"] = max_tokens + (REASONING_HEADROOM["high"] if effort else 0)
+    text = _text(send(CHAT_URL, payload, HEADERS, timeout))
+    if effort:
+        _refused_efforts.add((model, effort))
+    return text
+
+
+def _text(response: dict) -> str:
+    try:
+        content = response["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise ValueError("malformed response") from exc
+    if content is None:
+        return ""
+    if not isinstance(content, str):
+        raise ValueError("malformed response")
+    return content.strip()
+
+
+# --- The catalogue ---
+
+# The gateway lists every model as text in, text out, so what a model really is shows only in its name.
+NOT_FOR_TALK = re.compile(
+    r"embed|bge-|rerank|whisper|transcri|tts|voice|speech|kokoro|sonic|realtime"  # vectors, ears, mouths
+    r"|image|banana|seedream|flux\b|imagen|video|veo-|sora|minimax-h"  # pictures and films
+    r"|decision|\bjev|\bclef|guard|moderation"  # judges: they grade, they do not talk
+    r"|dmvm-flash"  # the boss does not want this one
+)
+MIN_CONTEXT = 32_000  # Velody's own instructions and memory have to fit
+
+# Best standing first; a provider not named here follows them.
+PROVIDERS = {
+    "anthropic": "Anthropic",
+    "openai": "OpenAI",
+    "datamaker": "데이터메이커",
+    "zai": "Z.AI",
+    "opencode-go": "OpenCode Go",
+    "coralbricks": "Coral Bricks",
+    "hydra-gw": "Hydra",
+    "opencode-console": "OpenCode Console",
+    "fold8-npu": "폴드8",
+}
+# Makers name their sizes; the words order a provider's models without a table of models to keep up to date.
+SIZES = (
+    {"mythos", "fable", "astra"},
+    {"opus", "argon"},
+    set(),  # everything that does not say
+    {"haiku", "luna", "terra", "flash", "lite", "turbo", "mini", "nano", "fast", "free", "highspeed", "35b"},
+)
+
+SPELLING = {
+    "gpt": "GPT", "glm": "GLM", "deepseek": "DeepSeek", "minimax": "MiniMax", "mimo": "MiMo", "longcat": "LongCat",
+    "subq": "SubQ", "vl": "VL", "free": "무료", "abliterated": "무검열",
+}
+
+CATALOG_SECONDS = 600
+PROBE_SECONDS = 2.5
+_catalog: list[dict] = []
+_catalog_at = 0.0
+_catalog_lock = threading.Lock()
+
+
+def catalog() -> list[dict]:
+    """Models that can talk, `{"id", "name", "provider"}`, provider by provider, the best that answers now first.
+
+    Empty only when OpenCodeX has never been reachable.
+    """
+    global _catalog, _catalog_at
+    with _catalog_lock:
+        if _catalog and time.monotonic() - _catalog_at < CATALOG_SECONDS:
+            return _catalog
+        try:
+            listed = _fetch_models()
+        except (OSError, ValueError):
+            return _catalog
+        by_provider: dict[str, list[str]] = {}
+        for model in listed:
+            if _can_talk(model):
+                by_provider.setdefault(_provider(model["id"]), []).append(model["id"])
+        for ids in by_provider.values():
+            ids.sort(key=_standing)
+        resting = _resting({provider: ids[-1] for provider, ids in by_provider.items()})
+        known = list(PROVIDERS)
+        order = sorted(by_provider, key=lambda p: (p in resting, known.index(p) if p in known else len(known), p))
+        _catalog = [
+            {"id": id, "name": readable(id), "provider": PROVIDERS.get(provider) or _spell(provider.split("-"))}
+            for provider in order
+            for id in by_provider[provider]
+        ]
+        _catalog_at = time.monotonic()
+        return _catalog
+
+
+def _fetch_models() -> list[dict]:
+    request = urllib.request.Request(f"{BASE_URL}/models", headers=HEADERS)
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.loads(response.read().decode("utf-8"))["data"]
+
+
+def _can_talk(model: dict) -> bool:
+    abilities = model.get("capabilities") or {}
+    return (
+        "text" in (abilities.get("input_modalities") or ["text"])
+        and (abilities.get("context_length") or MIN_CONTEXT) >= MIN_CONTEXT
+        and not NOT_FOR_TALK.search(model["id"].lower())
+    )
+
+
+def _provider(id: str) -> str:
+    return id.split("/")[0] if "/" in id else "openai"  # OpenCodeX lists its native models bare
+
+
+def _standing(id: str) -> tuple:
+    """Sort key: size first, then family by family, the newest first."""
+    words = id.split("/")[-1].lower().split("-")
+    size = next((n for n, names in enumerate(SIZES) if names.intersection(words)), SIZES.index(set()))
+    family = re.match(r"[a-z]*", words[0]).group()
+    version = [-int(n) for n in re.findall(r"\d+", id.split("/")[-1])] + [0]  # 3 comes after 3.1
+    return id != DEFAULTS["mind"], size, family, version, id
+
+
+def readable(id: str) -> str:
+    """`anthropic/claude-opus-5-6` is "Claude Opus 5.6"."""
+    tail = re.sub(r"-(\d{8}|value)$", "", id.split("/")[-1])
+    tail = re.sub(r"(?<=-\d)-(?=\d\b)", ".", tail)
+    name = _spell(tail.split("-"))
+    return re.sub(r"^(GPT|GLM) (?=\d)", r"\1-", name)
+
+
+def _spell(words: list[str]) -> str:
+    return " ".join(
+        SPELLING.get(word) or (word.upper() if re.fullmatch(r"a?\d+[bm]|a\d+b", word) else word[:1].upper() + word[1:])
+        for word in words
+    )
+
+
+def _resting(cheapest: dict[str, str]) -> set[str]:
+    """Providers that turn every request away now: out of credit, over their limit or unreachable."""
+
+    def turns_away(model: str) -> bool:
+        payload = {"model": model, "messages": [{"role": "user", "content": "안녕"}], "max_tokens": 16}
+        try:
+            post(CHAT_URL, payload, HEADERS, PROBE_SECONDS)
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            return exc.code in (401, 402, 403, 429) or exc.code >= 500
+        except (OSError, ValueError):
+            pass  # slow is not absent
+        return False
+
+    with ThreadPoolExecutor(max(1, len(cheapest))) as pool:
+        return {provider for provider, away in zip(cheapest, pool.map(turns_away, cheapest.values())) if away}
+
+
+# --- The choice ---
+
+CHOICE_SECONDS = 8  # what the quickest role allows a model
+_choice_lock = threading.Lock()
+
+
+def current() -> dict[str, str]:
+    """The model ids in use: `{"mind", "screen"}`."""
+    try:
+        return {**DEFAULTS, **json.loads(PATH.read_text(encoding="utf-8"))}
+    except FileNotFoundError:
+        return dict(DEFAULTS)
+
+
+def choose(slot: str, id: str) -> str | None:
+    """Use this model from now on. If it does not answer, nothing changes and the reason comes back in Korean."""
+    if slot not in DEFAULTS:
+        raise ValueError(f"unknown slot: {slot}")
+    if not any(item["id"] == id for item in catalog()):
+        return "지금 목록에 없는 모델이에요."
+    messages = [
+        {"role": "system", "content": "한국어로 아주 짧게 답한다."},
+        {"role": "user", "content": "하늘은 무슨 색이야? 한 단어로 답해."},
+    ]
+    try:
+        why = None if ask(id, messages, 60, "low", CHOICE_SECONDS) else "빈 대답만 돌아와요."
+    except Exception as exc:
+        why = _why(exc)
+    if why:
+        return f"{readable(id)} 모델을 쓸 수 없어요. {why}"
+    with _choice_lock:
+        PATH.parent.mkdir(parents=True, exist_ok=True)
+        fresh = PATH.with_suffix(".new")
+        fresh.write_text(json.dumps({**current(), slot: id}, indent=2) + "\n", encoding="utf-8")
+        os.replace(fresh, PATH)
+    return None
+
+
+def _why(exc: Exception) -> str:
+    if isinstance(exc, urllib.error.HTTPError):
+        with exc:
+            detail = exc.read().decode("utf-8", "replace")
+        if exc.code == 402:
+            return "남은 크레딧이 없어요."
+        if exc.code == 429:
+            until = re.search(r"resets at (\d{4}-\d\d-\d\dT[\d:]+Z)", detail)
+            if until:
+                return f"사용 한도를 다 썼고, {_moment(until.group(1))}에 풀려요."
+            return "요청이 한도를 넘었어요. 잠시 뒤에 다시 골라 주세요."
+        if exc.code in (401, 403):
+            return "로그인이 풀려 있어요."
+        if exc.code < 500:
+            return "대화 요청을 받아 주지 않아요."
+        return "지금 응답이 없어요. 잠시 뒤에 다시 골라 주세요."
+    if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
+        return f"{CHOICE_SECONDS}초 안에 대답하지 못해서 대화하기에는 느려요."
+    if isinstance(exc, OSError):
+        return "모델 서버에 연결하지 못했어요."
+    return "알아들을 수 없는 대답이 돌아와요."
+
+
+def _moment(utc: str) -> str:
+    at = datetime.fromisoformat(utc).astimezone()
+    minute = f" {at.minute}분" if at.minute else ""
+    return f"{at.month}월 {at.day}일 {'오전' if at.hour < 12 else '오후'} {at.hour % 12 or 12}시{minute}"
