@@ -1370,6 +1370,27 @@ class DecisionTest(ActionsCase):
             run(self.say(a, session, words))
             self.assertEqual([m["version"] for m in session.of("app_update")], [] if version is None else [version])
 
+    def test_a_button_of_a_change_or_an_update_counts_as_long_as_it_is_offered(self):
+        """The question is over after 180 s, or with the next words; the page with its buttons is still there."""
+        for stage, button, done in (("awaiting_approval", actions.APPLY, "approve"), ("released", actions.UPDATE, "app_update")):
+            for ended in ("expired", "other words"):
+                with self.subTest(stage=stage, ended=ended), mock.patch.object(answer, "QUESTION_TTL_S", 0.1 if ended == "expired" else 180):
+                    devloop = FakeDevLoop(stage=stage)
+                    a, session = self.announced(devloop)
+
+                    async def flow():
+                        await a.announce_dev("fold", devloop.task)
+                        await asyncio.sleep(0.2)
+                        if ended == "other words":
+                            a.roles.plan = {"template": "recall", "say": "세 시예요."}
+                            await self.say(a, session, "몇 시랬지?")
+                        self.assertNotIn("asking", session.context)
+                        a.roles.plan = {"template": "chat"}
+                        await self.say(a, session, button["answer"], touched=True)
+
+                    run(flow())
+                    self.assertEqual([kind for kind, _ in devloop.decisions] + [m["type"] for m in session.of("app_update")], [done])
+
     def test_an_approval_that_is_being_carried_out_is_not_offered_again(self):
         """Applying waits minutes for the checks; a second "승인해" would fail on the merged change and be told as a failure."""
         class Slow(FakeDevLoop):

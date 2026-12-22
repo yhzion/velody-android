@@ -205,6 +205,8 @@ class Actions:
         if touched:
             session.context["touched"].remove(text)
         strange = touched and text not in session.context.get("buttons", ())
+        if touched and not strange and (pressed := self.standing(session, text)):
+            return await pressed(session)
         asking = session.context.get("asking")
         if asking is not None and not asking.done() and not strange:
             session.context.pop("unheard", None)
@@ -613,7 +615,7 @@ class Actions:
             if decides_change(turn.words) is approved and self.asked(session, offer["question"]):
                 return Ready(partial(self.decide_dev, task=task, approved=approved))
             question = self.dev_question(task)  # he may be answering something else that waits for him
-            offer["question"] = question.text
+            offer.update(question=question.text, again=question)
             return question
         if target == "update":
             if not approved:
@@ -678,11 +680,28 @@ class Actions:
                 self.spawn(self.send(session, protocol.msg("music", action="offer", track=None, tracks=tracks)))
         return offer
 
+    def standing(self, session, text: str) -> Callable[[Any], Awaitable[Any]] | None:
+        """What the button does of an offer that outlives its question: a change of the app or a new version may be decided as long
+        as it is offered, though the question has expired or other words have ended it."""
+        waiting = session.context.get("question")
+        for kind in ("dev", "update"):
+            question = self.live_offers(session).get(kind, {}).get("again")
+            if question is not None and question is not waiting:
+                for button, does in zip(question.buttons, question.pressed):
+                    if button["answer"] == text:
+                        return does
+        return None
+
     async def _put(self, session, question: Question, offer: dict | None = None) -> None:
         phone = self.phone(session)
         question.until = question.until or time.monotonic() + answer.QUESTION_TTL_S
         left = question.until - time.monotonic()
-        reply = await answer.ask(self, phone, question.text, question.buttons, left) if left > 0 else None
+        phone.context["question"] = question
+        try:
+            reply = await answer.ask(self, phone, question.text, question.buttons, left) if left > 0 else None
+        finally:
+            if phone.context.get("question") is question:
+                del phone.context["question"]
         offers = phone.context.setdefault("offers", {})
         phone = self.phone(phone)
         if reply is None:  # expired, stopped or replaced by a newer question: never acted on
@@ -1043,7 +1062,7 @@ class Actions:
         """A decision outlives a restart of this gateway, though it was announced before it."""
         session = self.phones.get(device)
         if session is not None and "dev" not in self.live_offers(session):
-            self.offer(session, "dev", task_id=task.id, request=task.request, question=None)
+            self.offer(session, "dev", task_id=task.id, request=task.request, question=None, again=self.dev_question(task))
 
     def dev_question(self, task) -> Question:
         return Question(f"'{phrases.spoken(task.request)[:40]}' 바꾼 것을 적용할까요?", [APPLY, SEND_BACK],
@@ -1082,7 +1101,7 @@ class Actions:
             said = phrases.sentences(next((line for role, line in reversed(session.transcript) if role == "assistant"), ""))
             kind = "dev" if task.stage == "awaiting_approval" else "update"
             question.heard = said[-1] if said else ""
-            self.offer(session, kind, task_id=task.id, version=task.version, request=task.request, question=question.heard)
+            self.offer(session, kind, task_id=task.id, version=task.version, request=task.request, question=question.heard, again=question)
             self.spawn(self._put(session, question))
 
         await self.deliver(device, tell)
