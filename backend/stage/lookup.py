@@ -37,7 +37,7 @@ from typing import AsyncIterator, Callable
 from zoneinfo import ZoneInfo
 
 import models
-from common import BROWSER, MATERIALS, STAGE_URL
+from common import BROWSER, IN_3D, MATERIALS, STAGE_URL
 
 log = logging.getLogger("lookup")
 
@@ -1360,9 +1360,9 @@ def _jobs(plan: dict, here: str, ask: str, model: str, location: dict | None, ha
     if see := plan.get("see"):
         names = see.get("ko") or "", see.get("en") or ""
         add(f"{names[0]} 사진", "materials", photos, *names)
-        # Always: whether there is a true one is seen by the finder, not guessed by the plan. Nobody asked for it, so nobody
-        # is told when there is none.
-        add("", "materials", solid, *names)
+        # Always: whether there is a true one is seen by the finder, not guessed by the plan. Only who asked for it is told
+        # when there is none.
+        add(f"{names[0] or names[1]} 3D 모델" if IN_3D.search(ask) else "", "materials", solid, *names)
     return jobs
 
 
@@ -1394,6 +1394,9 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
     data = {k: v for k, v in have.items() if keep and k not in ("not_found", "web" if queries else "")}
     if "map" in plan and data.pop("map", None):  # another one is on its way
         data["materials"] = [m for m in data.get("materials", []) if m["kind"] != "map"]
+    if plan.get("see") and IN_3D.search(ask):  # one thing is to be seen, not the one before it as well
+        data.pop("map", None)
+        data.pop("materials", None)
     data.update({"now": f"{datetime.now(SEOUL):%Y-%m-%d %H:%M (%a)}", "asked": [*(have.get("asked") or [])[-2:], ask] if keep else [ask]})
     answered: set[str] = set()
     lock = threading.Lock()

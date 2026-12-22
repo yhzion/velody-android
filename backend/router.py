@@ -533,6 +533,30 @@ def _rule_song(text: str, n: str) -> Intent | None:
     return _intent("song", text, {}, confidence=0.93) if _SONG_RE.search(n) and phrases.requests(text) else None
 
 
+# --- a thing in 3D ---
+
+_IN_3D_RE = re.compile(r"(?:3\s?d|[3삼]\s?차원|쓰리\s?디|입체)\s?(?:(?:모델|모형)\S*|(?:적)?으?로(?=\s|보여|만들|띄워|그려|돌려)).{0,14}?"
+                       r"(?:보여|보고\s?싶|띄워|만들어|그려|돌려)", re.IGNORECASE)
+_PROGRAM_RE = re.compile(r"벨로디|앱|어플|프로그램|기능|버튼|아이콘|화면(?!에)")
+_PARTICLES = {"을", "를", "은", "는", "이", "가", "도"}
+
+
+def _shown_in_3d(text: str) -> re.Match | None:
+    """"뮤를 3D로 만들어서 보여 줘": the stage has the thing itself. Making a program three-dimensional is work on it."""
+    text = _strip_wake(text)
+    return None if _PROGRAM_RE.search(text) else _IN_3D_RE.search(text)
+
+
+def _rule_solid(text: str, n: str) -> Intent | None:
+    found = _shown_in_3d(text)
+    if found is None or phrases.asks(text) and not phrases.requests(text):
+        return None
+    thing = found.string[:found.start()]
+    if _POINTS_RE.search(thing) or not set(_telling(thing)) - _PARTICLES:
+        return None  # "그거 3D로", or its name was not heard: the conversation tells which thing
+    return _intent("screen", text, {}, confidence=0.93)
+
+
 # --- screen ---
 
 _CLEAR_RE = re.compile(r"^화면(?:은|을|에있는거|에뜬거)?(?:이제)?(?:다|좀|전부)?(?:지워|치워|비워|닫아|꺼|정리해)(?:줘|주세요|도돼|버려)?$")
@@ -716,8 +740,8 @@ def is_recall(text: str) -> bool:
 def _match_rules(text: str) -> Intent | None:
     n = phrases.normalize(text)
     rules = (_rule_chat,) if is_recall(text) else (
-        _rule_rex_command, _rule_song, _rule_dev, _rule_rex_status, _rule_memory, _rule_music, _rule_screen, _rule_weather,
-        _rule_time, _rule_research, _rule_chat)
+        _rule_rex_command, _rule_song, _rule_dev, _rule_rex_status, _rule_memory, _rule_music, _rule_solid, _rule_screen,
+        _rule_weather, _rule_time, _rule_research, _rule_chat)
     return next((intent for rule in rules if (intent := rule(text, n)) is not None), None)
 
 
@@ -819,6 +843,7 @@ def _is_order(intent: Intent) -> bool:
 
 _CLASSIFY_SYSTEM = """너는 음성 비서 '벨로디'의 귀다. 보스의 말을 음성 인식이 받아 적은 글에서 보스가 부탁한 일을 알아낸다.
 음성 인식은 자주 틀린다. 앞뒤 대화에 비추어 보스가 실제로 한 말로 바로잡아 이해한다(예: "한국 퇴근 하트 순위" -> "한국 최근 차트 순위").
+첫 낱말은 자주 잘린다. 조사로 시작하는 말("를 보여줘", "는 얼마야")은 바로 앞에서 이야기하던 대상의 이름으로 채운다.
 
 requests에 부탁을 말한 순서대로 하나씩 넣는다. 서로 다른 일을 한꺼번에 말했으면 나눈다("날씨 알려주고 작업 상황도 말해줘" -> 둘).
 한 가지 일의 단계나 조건, 한 화면에 함께 보일 것은 나누지 않는다("차트를 조사해서 그 곡을 틀어줘" -> music 하나, "배경을 지도로 해 줘 내 위치를 보여줘" -> screen 하나).
@@ -837,7 +862,7 @@ kind:
 - rex_command: 작업 탭이나 세션에 지시를 전하거나 새로 만들거나 닫기. 벨로디가 작업에 대해 되물은 말에 대한 대답도 여기다
 - music: 있는 노래를 찾거나 틀거나 멈추거나 넘기기. args.action(play, stop, pause, resume, next), args.query(가수, 곡, 목록), args.mood
 - song: 벨로디가 직접 새 노래를 지어 부르기
-- screen: 화면에 무언가를 그리거나 꾸미거나 분위기를 바꾸기
+- screen: 화면에 무언가를 그리거나 꾸미거나 분위기를 바꾸기. 사물을 3D로 만들어 보여 달라는 말도 여기다
 - clear: 화면에 있는 것을 치우기
 - dev: 벨로디 앱이나 다른 프로그램의 기능을 만들거나 고치기. 벨로디 화면과 동작에 대한 불만과 요구도 여기다
 - memory: 기억해 달라는 부탁(args.action=remember), 잘못 알아들은 낱말을 바로잡는 말(args.action=correct)
@@ -874,6 +899,8 @@ def _read_llm(text: str, reply: str) -> list[Intent]:
             confidence = 0.5
         if kind == "recall" and not (is_recall(text) or phrases.asks(text) or phrases.requests(text)):
             kind = "chat"  # a fragment such as "설정해야 되는 것" asks nothing
+        if kind == "dev" and _shown_in_3d(ask):
+            kind = "screen"
         if kind in ("approve", "reject"):
             args.pop("target", None)  # only the explicit rules may address a pull request
         out.append(Intent(kind=kind, ask=ask, query=str(args.get("query") or ask), args=args, confidence=confidence,

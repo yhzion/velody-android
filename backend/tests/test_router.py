@@ -209,6 +209,9 @@ RULE_CASES = [
     {"text": "비 오는 배경으로 해줘", "kind": "screen", "args": {}},
     {"text": "화면에 고래 그려줘", "kind": "screen", "args": {}},
     {"text": "화면 좀 치워줘", "kind": "clear", "args": {}},
+    {"text": "뮤를 3D로 만들어서 보여줘", "kind": "screen", "args": {}},
+    {"text": "벨로디야, 에펠탑 3d 모델 보여 줘", "kind": "screen", "args": {}},
+    {"text": "공룡 뼈를 입체로 돌려 보여줘", "kind": "screen", "args": {}},
     # song of her own
     {"text": "벨로디, 고래 노래 하나 만들어 줘", "kind": "song", "args": {}},
     # research
@@ -280,6 +283,29 @@ class RuleStageTest(unittest.TestCase):
                      "카드 비용은 없애라는 게 아니라 필요할 때만 보여줬으면 화면에서는 사라져도 된다는 얘기야"):
             intent = one(text, transport=lambda *a: said({"kind": "none", "ask": text}))
             self.assertEqual(intent.source, "llm", text)
+
+
+    def test_an_app_that_is_to_do_something_in_3d_is_still_work(self):
+        for text in ("사진을 3D로 보여주는 기능 추가해줘", "벨로디를 3D로 만들어 줘"):
+            self.assertEqual(one(text, transport=forbidden_transport).kind, "dev", text)
+        for text in ("앱 아이콘을 3D로 만들어 줘", "3D 로고 만들어 줘", "3D 로딩 화면 만들어 줘"):
+            self.assertEqual(one(text, transport=lambda *a: said({"kind": "dev", "ask": text})).kind, "dev", text)
+
+
+class In3dTest(unittest.TestCase):
+    """Heard on 2026-12-22 after three questions about the Pokémon 뮤, whose name was lost: it became an issue of this repository."""
+
+    TURNS = {"turns": [("user", "뮤가 어떻게 생겼어"), ("assistant", "분홍빛 아기 고양이 같아요.")]}
+
+    def test_a_thing_to_be_seen_in_3d_is_no_work_on_an_app(self):
+        meant = "방금 말한 뮤를 3D로 만들어서 화면에 보여줘."
+        for text in ("를 3d 로 만들어서 보여줘", "3D로 만들어서 보여줘", "그거 3D로 보여줘"):
+            intent = one(text, self.TURNS, lambda *a: said({"kind": "dev", "ask": meant, "confidence": 0.55}))
+            self.assertEqual((intent.kind, intent.ask), ("screen", meant), text)
+
+    def test_a_question_about_it_shows_nothing_by_itself(self):
+        intent = one("뮤를 3d로 어떻게 보여줄 거야?", self.TURNS, lambda *a: said({"kind": "chat", "ask": "뮤를 3D로 어떻게 보여줄 거야?"}))
+        self.assertEqual((intent.source, intent.kind), ("llm", "chat"))
 
 
 class LlmStageTest(unittest.TestCase):

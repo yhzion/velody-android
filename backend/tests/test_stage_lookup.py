@@ -94,6 +94,21 @@ class LookUpTest(Staged):
         self.patch("solid", lambda ko, en: [{"key": "3d-1.glb", "kind": "solid", "of": ko}])
         self.assertEqual({m["kind"] for m in self.look_up()["materials"]}, {"photo", "solid"})
 
+    def test_who_asks_for_3d_hears_when_there_is_none(self) -> None:
+        self.plan = {"see": {"ko": "뮤", "en": "Mew"}}
+        data = lookup.look_up("뮤를 3D로 만들어서 보여줘", "some/model")
+        self.assertEqual(data["not_found"], ["뮤 3D 모델"])
+        self.assertEqual([m["kind"] for m in data["materials"]], ["photo"])
+        self.patch("solid", lambda ko, en: [{"key": "3d-1.glb", "kind": "solid", "of": ko}])
+        self.assertNotIn("not_found", lookup.look_up("뮤를 3D로 만들어서 보여줘", "some/model"))
+
+    def test_another_thing_in_3d_takes_the_place_of_the_one_before(self) -> None:
+        self.patch("solid", lambda ko, en: [{"key": "3d-2.glb", "kind": "solid", "of": ko}])
+        self.plan = {"follows": True, "see": {"ko": "뮤츠", "en": "Mewtwo"}}
+        have = {"web": {"facts": []}, "materials": [{"key": "3d-1.glb", "kind": "solid", "of": "뮤"}, {"key": "yt-1", "kind": "video", "of": "뮤"}]}
+        data = lookup.look_up("뮤츠도 3D로 보여줘", "some/model", have)
+        self.assertEqual({m["key"] for m in data["materials"]}, {PHOTO["key"], "3d-2.glb"})
+
     def test_the_source_to_believe_comes_first(self) -> None:
         self.patch("wikipedia", lambda lang, title, ask: {"title": title, "text": lang, "source": lang})
         for of, believed in (("korea", ["encyclopedia", "encyclopedia_en"]), ("elsewhere", ["encyclopedia_en", "encyclopedia"])):
