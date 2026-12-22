@@ -597,7 +597,8 @@ class LoopbackTest(unittest.TestCase):
         texts = "".join(e.get("delta", "") for e in events if isinstance(e, dict) and e.get("type") == "assistant_text")
         self.assertIn("세션은 세 개예요.", texts)
 
-    def run_gateway_with_holder(self, script, synthesize, holder, is_check=None, scripted=None, match_wake=None):
+    def run_gateway_with_holder(self, script, synthesize, holder, is_check=None, scripted=None, match_wake=None,
+                                match_stop=None):
         async def main():
             texts = list(scripted or [])
 
@@ -605,7 +606,7 @@ class LoopbackTest(unittest.TestCase):
                 return texts.pop(0) if texts else ""
 
             deps = Deps(haru_factory=FakeHaru, reference_wav=lambda: b"", transcribe=transcribe,
-                        match_wake=match_wake or (lambda t: False), match_stop=lambda t: False, synthesize=synthesize,
+                        match_wake=match_wake or (lambda t: False), match_stop=match_stop or (lambda t: False), synthesize=synthesize,
                         is_check=is_check)
             gw = Gateway(deps, "secret")
             holder["gw"] = gw
@@ -683,6 +684,30 @@ class LoopbackTest(unittest.TestCase):
         reasons = [e.get("reason") for e in events if isinstance(e, dict) and e.get("type") == "mode"]
         self.assertEqual(reasons[-1], "stop_phrase")
 
+    def test_the_goodbye_the_synthesizer_cannot_speak_is_heard_from_haru_before_the_conversation_ends(self):
+        holder = {}
+
+        async def synthesize(text):
+            raise RuntimeError("tts down")
+
+        async def script(ws):
+            await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
+            await asyncio.sleep(0.3)
+            await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 2, np.float32)]))
+            await self.listen(ws, 6.0)
+            session = next(iter(holder["gw"].sessions.values()))
+            holder["after"] = session.mode
+
+        events = self.run_gateway_with_holder(script, synthesize, holder, match_stop=lambda t: "그만" in t,
+                                              scripted=["그만하자"])
+        self.assertEqual(len(FakeHaru.opened), 2, "the goodbye is said by one rebuilt session, which is not rebuilt again")
+        self.assertTrue(FakeHaru.opened[-1]["speak_first"], "the session that says the goodbye is asked to speak first")
+        said = next(i for i, e in enumerate(events) if isinstance(e, dict) and e.get("type") == "user_text" and e.get("text") == "그만하자")
+        idle = max(i for i, e in enumerate(events) if isinstance(e, dict) and e.get("type") == "mode" and e.get("mode") == "idle")
+        self.assertGreater(idle, said, "the conversation ends after the goodbye was asked for")
+        self.assertTrue(any(isinstance(e, bytes) and any(e) for e in events[said:idle]), "the goodbye is heard")
+        self.assertEqual(holder["after"], "idle", "and the conversation ends after it")
+
     def test_held_conversation_is_answered_by_spoken_clips_then_resumed(self):
         spoken = []
 
@@ -707,6 +732,8 @@ class LoopbackTest(unittest.TestCase):
             self.assertIs(session.haru, first, "the acknowledgement must not resume the conversation before the result")
             self.assertTrue(session.quiet)
             await session.report("결과는 세 개예요.")
+            self.assertTrue(session.quiet, "the action has not said it is done: the conversation is still muted")
+            await session.release_haru()
             self.assertIs(session.haru, first, "the result is followed by the same conversation, listening again")
             self.assertFalse(session.quiet)
             self.assertEqual(len(FakeHaru.opened), 1, "hold, clips and release keep the one session")

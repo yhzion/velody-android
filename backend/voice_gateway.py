@@ -425,6 +425,7 @@ class PhoneSession:
         self._speak_lock = asyncio.Lock()
         self.held = False
         self.holding = False  # an action asked to hold the conversation (#87)
+        self._opening = False  # a session is being opened: do not open another one meanwhile
         self.wake_request = ""
         self.early_held = False
         self._heard: list[str] = []
@@ -535,11 +536,14 @@ class PhoneSession:
         return self.held or self.clip_playing
 
     async def open_haru(self, report: str | None = None, greeting: bool = False, farewell: bool = False) -> None:
-        if self.haru is not None and not (report or greeting or farewell):
+        if (self.haru is not None or self._opening) and not (report or greeting or farewell):
             # One session for the whole conversation (#87): resuming only lifts the mute. A session is rebuilt
             # only when its card must change (a spoken report, a greeting, a farewell) or at the rollover.
-            if not self.holding and not self.music_playing and not self.waiting_for_order_answer():
-                self.resume_session()
+            if self._opening:
+                return  # the session being opened ends muted or not by what is asked for then
+            if self.quiet:  # already hearing (a session just rebuilt to speak a report): nothing to resume
+                if not self.holding and not self.music_playing and not self.waiting_for_order_answer():
+                    self.resume_session()
             await self.set_state("listening")
             return
         async with self.haru_lock:
@@ -569,6 +573,7 @@ class PhoneSession:
                               past=not (self.user_turns or self.transcript), report=report, greeting=greeting, farewell=farewell,
                               situation_extra=extra, steering=self.steered())
             session = self.deps.haru_factory()
+            self._opening = True
             if report:
                 session.temperature = 0.6
             try:
@@ -577,6 +582,7 @@ class PhoneSession:
                 log.warning("haru open failed: %s", exc)
                 await self.send_json(msg("error", code=exc.code, message="슬라임 목소리 엔진에 연결하지 못했어요."))
                 self.haru = None
+                self._opening = False
                 return
             self.haru = session
             self._withheld.clear()
@@ -584,7 +590,10 @@ class PhoneSession:
             if report or greeting or farewell:
                 self.invited_at = self.deps.clock()
             self.drain_frames()
-        self.held = self.holding  # a session opened by the rollover or after a failure keeps the mute an action asked for
+        # A session opened by the rollover or after a failure keeps the mute an action asked for. A spoken report or
+        # a farewell is the answer itself and is heard whatever an action asked for.
+        self.held = self.holding and not (report or farewell)
+        self._opening = False
         await self.set_state("listening")
 
     def resume_session(self) -> None:
@@ -594,6 +603,7 @@ class PhoneSession:
         self._withheld.clear()
         self._behind = 0
         self._hushed, self._quiet_frames = True, 0
+        self.invited_at = -math.inf  # the boss's last words were answered by the clip: Haru speaks when he does
         self.drain_frames()
 
     async def close_haru(self) -> None:
@@ -619,9 +629,11 @@ class PhoneSession:
         if self.mode != "idle":
             await self.set_state("thinking" if self.busy_actions or self.early_held else "listening")
 
-    async def release_haru(self) -> None:
+    async def release_haru(self, action_done: bool = True) -> None:
         """Resume the conversation once nothing is being worked on any more. While Velody speaks, whoever
         lets her speak does this afterwards, or Haru would talk into her words."""
+        if not action_done and (self.busy_actions or self.context.get("working")):
+            return  # an acknowledgement after a clip: the action that asked for the hold is still running
         self.holding = False
         if self.held and self.mode != "idle" and not self.busy_actions and not self._speak_lock.locked():
             if self.waiting_for_order_answer():
@@ -694,7 +706,7 @@ class PhoneSession:
         resume = self.busy_actions or self.haru is not None
         await self.speak(text, reopen=False)
         if resume:
-            await self.release_haru()  # the action may have ended without a word meanwhile
+            await self.release_haru(action_done=False)  # it may have ended without a word meanwhile
 
     async def _close_haru_locked(self) -> None:
         if self.haru is not None:
@@ -948,7 +960,7 @@ class PhoneSession:
                 await self.play_haru(item, now)
             if self.state == "speaking" and not self.clip_playing and now - self.assistant_last_voice > 0.6:
                 await self.rest()
-            if haru.index >= ROLLOVER_FRAMES and (self.quiet or now - max(self.turn.last_user_voice, self.assistant_last_voice) > 2):
+            if haru.index >= ROLLOVER_FRAMES and (self.quiet and not self.clip_playing or now - max(self.turn.last_user_voice, self.assistant_last_voice) > 2):
                 log.info("session %s rollover at %d frames", self.id, haru.index)
                 await self.close_haru()
                 await self.open_haru()
