@@ -30,7 +30,7 @@ class NameTest(unittest.TestCase):
                 self.assertFalse(phrases.match_wake(text), text)
 
     def test_the_name_as_its_own_word_wakes_her(self):
-        for text in ("헤이 슬라임", "슬라임", "슬라임이 뭐야?", "안녕 슬라임", "슬라임아 그만하자", "고마워 슬라임",
+        for text in ("헤이 슬라임", "슬라임", "슬라임이 뭐야?", "안녕 슬라임", "슬라임아 그만하자", "고마워 슬라임", "슬라임가 뭐야?", "슬라임를 불러 줘",
                        "좋아 슬라임, 날씨 알려줘", "헤이 슬라인"):
             with self.subTest(text=text):
                 self.assertTrue(phrases.match_wake(text), text)
@@ -39,6 +39,9 @@ class NameTest(unittest.TestCase):
         self.assertTrue(phrases.match_stop("슬라임아 그만하자"))
         self.assertTrue(phrases.match_stop("슬라임야 이제 그만 하자"))
         self.assertEqual(real_router._strip_wake("슬라임아 날씨 알려줘"), "날씨 알려줘")
+        self.assertEqual(phrases.without_call("날씨 알려줘 슬라임"), "날씨 알려줘")
+        self.assertEqual(phrases.without_call("좋아 슬라임, 날씨 알려줘"), "좋아, 날씨 알려줘")
+        self.assertEqual(phrases.without_call("슬라임"), "")
 
     def test_adding_a_song_is_not_a_request_to_change_the_app(self):
         self.assertIsNone(real_router._rule_dev("슬라임아, 하나 추가해 줘", phrases.normalize("슬라임아, 하나 추가해 줘")))
@@ -67,50 +70,32 @@ class MusicRuleTest(unittest.TestCase):
                 self.assertEqual(self.rule(text).args.get("action"), "play", text)
 
 
-class FastSongTest(unittest.TestCase):
-    HITS = [{"id": "news000001", "title": "아이유 관련 뉴스", "artist": "YTN", "duration_ms": 200000},
-            {"id": "song0000001", "title": "웅키의 밤편지 [가사/Lyrics] 아이유", "artist": "웅키", "duration_ms": 240000},
-            {"id": "winter00001", "title": "겨울 노래 모음", "artist": "x", "duration_ms": 200000}]
+class SongChoiceTest(ActionsCase):
+    """Which song plays is the model's decision. An earlier fast path took the first upload whose title held the
+    boss's words: it played a news clip for a singer, split 'Shape of You' into a singer and a song, and brought back
+    a refused song from another upload."""
 
-    def pick(self, query, declined=()):
-        return real_actions.Actions._explicit_song(None, query, self.HITS, list(declined))
+    def test_every_play_request_asks_the_model_once_for_the_songs(self):
+        class Model(FakeRoles):
+            def __init__(self):
+                super().__init__()
+                self.roles = []
 
-    def test_title_and_artist_name_the_song_and_the_upload_is_not_its_name(self):
-        song = self.pick("아이유 밤편지 가사")
-        self.assertEqual(song["id"], "song0000001")
-        self.assertEqual(song["title"], "밤편지")
-        self.assertEqual(song["artist"], "아이유")
+            def call_role(self, role, messages, max_tokens=600, json_mode=False):
+                self.roles.append(role)
+                return super().call_role(role, messages, max_tokens, json_mode)
 
-    def test_the_singer_comes_first_and_short_words_of_the_title_stay(self):
-        hits = [{"id": "everyday01", "title": "폴킴 모든 날 모든 순간 (Lyrics)", "artist": "fan", "duration_ms": 200000}]
-        song = real_actions.Actions._explicit_song(None, "폴킴 모든 날 모든 순간", hits, [])
-        self.assertEqual((song["artist"], song["title"]), ("폴킴", "모든 날 모든 순간"))
+        model = Model()
+        model.songs = [{"title": "밤편지", "artist": "아이유"}]
+        model.named = True
+        class Music:
+            def search(self, query, limit=5):
+                return [{"id": "iu1aaaaaa", "title": "IU 밤편지 [가사/Lyrics]", "artist": "fan", "duration_ms": 200000}] if "밤편지" in query else []
 
-    def test_one_word_is_left_to_the_model(self):
-        for query in ("겨울", "밤편지"):
-            with self.subTest(query=query):
-                self.assertIsNone(self.pick(query), query)
-
-    def test_a_mood_a_chart_or_a_list_is_left_to_the_model(self):
-        for query in ("신나는 겨울 노래", "최신 차트", "1위부터 10위까지", "요즘 인기곡"):
-            with self.subTest(query=query):
-                self.assertIsNone(self.pick(query), query)
-
-    def test_every_word_must_be_in_the_title(self):
-        self.assertIsNone(self.pick("밤편지 좋은날"))
-
-    def test_a_singer_and_the_word_song_is_left_to_the_model(self):
-        for query in ("아이유 노래", "볼빨간 사춘기 노래", "빌리 아일리시 노래", "찰리 푸스 곡"):
-            with self.subTest(query=query):
-                self.assertIsNone(self.pick(query), query)
-
-    def test_a_mood_written_with_spaces_is_left_to_the_model(self):
-        hits = [{"id": "rain000001", "title": "비 오는 날 들기 좋은 노래", "artist": "x", "duration_ms": 200000}]
-        self.assertIsNone(real_actions.Actions._explicit_song(None, "비 오는 날 듣기 좋은 노래 틀어 줘", hits, []))
-
-    def test_a_song_he_just_refused_does_not_come_back(self):
-        refused = [{"id": "other00001", "title": "아이유 밤편지", "artist": ""}]
-        self.assertIsNone(self.pick("아이유 밤편지", refused), "another upload of it is the same song")
+        a = self.make(roles=model, music=Music())
+        session = FakeSession()
+        unknown, named, tracks = run(a.curate(session, "아이유 밤편지", "아이유 밤편지 노래 틀어 줘"))
+        self.assertEqual((unknown, named, [t["title"] for t in tracks]), ("", True, ["밤편지"]))
 
 
 class SteeringTest(unittest.TestCase):
@@ -147,6 +132,15 @@ class LiveConversationTest(ActionsCase):
         session.context["unheard"] = "재밌네요"
         run(a.on_user_text(session, "재밌네요"))
         self.assertTrue(session.reports, "a touched or injected line is answered, Haru never heard it")
+
+    def test_no_action_holds_the_live_conversation_and_tap_mode_still_holds(self):
+        session = self.live()
+        run(self.make(Intent("music", "노래 틀어 줘", args={"action": "play", "query": "노래"})).on_user_text(session, "노래 틀어 줘"))
+        self.assertFalse(session.held, "the conversation stays open while a song is looked for")
+        session = FakeSession()
+        session.mode = "tap"
+        run(self.make(Intent("music", "노래 틀어 줘", args={"action": "play", "query": "노래"})).on_user_text(session, "노래 틀어 줘"))
+        self.assertTrue(session.held, "one question and one answer: Haru waits")
 
     def test_the_mark_of_typed_words_sticks_to_those_words_only(self):
         a = self.make(Intent("none"))

@@ -1089,7 +1089,8 @@ class PhoneSession:
             if not (self.wake and self.deps.match_wake(text)):
                 return
             # "헤이 슬라임, 날씨 알려줘": wake, then handle what was asked as if said next.
-            request = self.deps.strip_wake(text) or ""
+            stripped = self.deps.strip_wake(text)
+            request = stripped if stripped is not None else phrases.without_call(text)  # "날씨 알려줘 슬라임"
             await self.show_said(text)
             self.wake_request = request
             await self.set_mode("continuous", "wake")

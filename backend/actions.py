@@ -226,12 +226,6 @@ class Desk:
                         spoken.set_result(told)
 
 
-def real_router_moods():
-    """The mood words of the music rule, with their spaced forms ("비 오는 날")."""
-    import router
-    return tuple((re.sub(r"\s+", "", pattern), label) for pattern, label in router._MUSIC_MOODS)
-
-
 class Actions:
     """Carries out intents for one gateway; one instance shared by all phones."""
 
@@ -884,33 +878,6 @@ class Actions:
         """Whether the Omni conversation is live and must stay uninterrupted by background work."""
         return session.mode == "continuous" and getattr(session, "haru", None) is not None
 
-    def _explicit_song(self, query: str, hits: list[dict], declined: list[dict] = ()) -> dict | None:
-        """A song named plainly, with at least the title and one more word, is the top search hit; no model needed.
-
-        A mood, a chart, a list, a time, or a lone word (an artist's name, "겨울") names no one song: the model picks."""
-        compact = re.sub(r"\s+", "", query or "")
-        if any(pattern in compact for pattern, _ in real_router_moods()):
-            return None
-        stop = {"노래", "음악", "곡", "틀어", "틀어줘", "틀어주세요", "들려줘", "들려", "재생", "재생해줘",
-                "해줘", "주세요", "좀", "please", "play", "song", "the", "a", "an", "가사", "lyrics",
-                # a chart, a list or a time names no song: whether one was covered is for the model to read
-                "최신", "최근", "요즘", "인기", "차트", "순위", "탑", "top", "리스트", "목록", "지금", "바로"}
-        words = [w for w in re.split(r"\s+", query.strip()) if w and w.lower() not in stop]
-        tokens = [w for w in words if len(w) >= 2 and not re.search(r"[0-9]|위|부터|까지", w)]
-        if len(tokens) < 2 or any(noun in query for noun in ("노래", "곡", "음악")):
-            return None  # a singer and "노래" names the singer's songs: the model offers them
-        refused_ids = {_norm(str(d.get("id") or "")) for d in declined}
-        refused_words = [[_norm(w) for w in re.findall(r"[0-9a-z가-힣]+", str(d.get("title") or ""))] for d in declined]
-        for hit in hits[:3]:
-            title = _norm(str(hit.get("title") or ""))
-            if title and all(_norm(t) in title for t in tokens) and _norm(str(hit.get("id") or "")) not in refused_ids \
-                    and not any(words and all(w in title for w in words) for words in refused_words):  # another upload is the same song
-                # what the boss said is the song's name, not the upload's title or its uploader: the first words
-                # name the singer, the rest the song ("아이유 모든 날 모든 순간")
-                rest = " ".join(words[1:])
-                return {**hit, "title": rest or words[0], "artist": "" if rest == "" else words[0]}
-        return None
-
     async def curate(self, session, query: str, text: str, declined: list[dict] = (),
                      count: int = 6) -> tuple[str, bool, list[dict]]:
         """Pick real songs like a DJ (LLM), then find one clean upload per song.
@@ -927,9 +894,6 @@ class Actions:
         hits: list[dict] = []
         with contextlib.suppress(Exception):
             hits = await asyncio.to_thread(self.music.search, query, 8)
-        direct = self._explicit_song(query, hits, declined)
-        if direct is not None:
-            return "", True, [direct]
         heard = "\n".join(f"- {h['title']} ({h.get('artist', '')})" for h in hits) or "(없음)"
         prompt = (
             f"보스가 음악을 요청했다: \"{text}\" (핵심: {query}).\n"

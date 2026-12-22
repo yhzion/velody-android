@@ -63,6 +63,12 @@ def called(text: str) -> bool:
     return bool(folded.strip()) and bool(_CALL_FOLDED_RE.search(folded)) and "슬라임" not in raw
 
 
+def without_call(text: str) -> str:
+    """The words said with a call that does not lead ("좋아 슬라임, 날씨 알려줘" -> "좋아, 날씨 알려줘"); "" when only the call was said."""
+    out = re.sub(r"(?<![\uac00-\ud7a3a-z0-9])(?:(?:헤이|에이)\s*)?슬라임(?:야|아)?", " ", text or "", flags=re.IGNORECASE)
+    return "" if out.strip() == (text or "").strip() else " ".join(out.split()).replace(" ,", ",")
+
+
 def asks(text: str) -> bool:
     """True when the utterance asks something: a question mark or a question word."""
     return (text or "").rstrip().endswith("?") or bool(_QUESTION_WORD_RE.search(normalize(text)))
@@ -140,7 +146,7 @@ def _stop_core(core: str) -> bool:
 
 
 _WAKE_LEAD_RE = re.compile(
-    r"^\s*(?:(?:야|헤이|에이|hey|해이|헤에)\s*)?(?:슬라임|스라임|스라인|슬라인|슬라잉|slime)(?:야|아|은|이|이란|라는)?(?=\s|[,!.?]|$)[\s,!.?]*",
+    r"^\s*(?:(?:야|헤이|에이|hey|해이|헤에)\s*)?(?:슬라임|스라임|스라인|슬라인|슬라잉|slime)(?:야|아|은|이|이란|라는|가|를|로|와|과|랑|처럼|에게|께서|는|도|만)?(?=\s|[,!.?]|$)[\s,!.?]*",
     re.IGNORECASE,
 )
 
