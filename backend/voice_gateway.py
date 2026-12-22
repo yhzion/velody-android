@@ -110,6 +110,7 @@ class Question:
 QUESTION_TTL_S = 180.0  # a question nobody answers expires quietly
 BARE_STOPS = ("그만", "그만해", "그만해요", "그만하세요", "그만해줘", "대화종료")  # to a waiting question: no, and stop
 REPORT_START_S = INVITATION_S + 1.0  # a report Haru should speak itself has this long to begin before it is given up
+ECHO_LEAD_S = 0.2  # his last voiced frame at least this long ago: he has stopped, and what follows is her echo
 ECHO_TAIL_S = 1.0  # without a playback reference: words that end this close to Velody's own voice are it coming back
 
 
@@ -465,6 +466,8 @@ class PhoneSession:
         self._began: deque[float] = deque()  # of the segments waiting in ``segments``, in step with them
         self._ended: deque[float] = deque()  # when each of them stopped speaking (its last voiced frame)
         self._over: deque[bool] = deque()  # whether music or a video played while each of them was heard
+        self._speech_over = False  # ... set on each of its voiced frames: a video stops with no gap after its last word
+        self._remute_task: asyncio.Task | None = None  # the one watcher that mutes again after Haru's own report
         self._voice_marks: deque[float] = deque()  # when Velody's voice was last heard, frame by frame (3 s)
         self._voiced_since = 0.0
         self._voiced_at = 0.0  # the last frame that carried his voice
@@ -876,7 +879,7 @@ class PhoneSession:
         """False when the phone went away before all of ``text`` was said."""
         if self.deps.synthesize is None:
             await self.open_haru(report=text)
-            self._spawn(self.mute_under_question())
+            self.watch_remute()
             return not self.closed
         async with self._speak_lock:
             told = await self._speak_locked(text, then_idle)
@@ -887,15 +890,24 @@ class PhoneSession:
                 await self.open_haru()
         return told
 
+    def watch_remute(self) -> None:
+        """One watcher for the latest report Haru speaks itself: an older one would mute this one in its place."""
+        if self._remute_task is not None:
+            self._remute_task.cancel()
+        self._remute_task = self._spawn(self.mute_under_question())
+
     async def mute_under_question(self, limit: float = 30.0) -> None:
         """A report Haru speaks itself (no synthesis) is heard whatever is asked for. Once it has been said,
         a question that still waits mutes the conversation again."""
         start = self.deps.clock()
         while self.deps.clock() - start < limit:
             if self.assistant_last_voice > start:
-                # ``_early_words`` holds a text piece per silent frame too: only real words before the voice count.
-                if self.deps.clock() - self.assistant_last_voice > ASSISTANT_TURN_GAP and not any(self._early_words):
-                    break  # the report was said, and a pause longer than one between sentences followed
+                # A pause longer than one between sentences ends the report. Text Haru sends without voice (stray words
+                # on silence) is not waited for; speech that began after such a pause is not let through anyway
+                # (``heard_from_haru`` wants an invitation for it).
+                if self.deps.clock() - self.assistant_last_voice > ASSISTANT_TURN_GAP:
+                    break
+                    waited_for_words = True
             elif self.deps.clock() - start > REPORT_START_S:
                 break  # Haru was invited to speak and has not begun: the report is not coming
             await asyncio.sleep(0.1)
@@ -913,7 +925,7 @@ class PhoneSession:
             if then_idle:
                 self.close_after_speech = True
             await self.open_haru(report=text)
-            self._spawn(self.mute_under_question())
+            self.watch_remute()
             return not self.closed
         await self.let_boss_finish()
         await self.let_haru_finish()
@@ -1008,8 +1020,10 @@ class PhoneSession:
             if self.vad.active:
                 if not was_active:
                     self._voiced_since = now
+                    self._speech_over = False
                 if level > self.vad.threshold():
                     self._voiced_at = now
+                    self._speech_over = self._speech_over or bool(self.sounds)
             if self.vad.active or level > self.vad.threshold():
                 self.turn.user_voice(now)
             heard = self.ear.feed(frame)
@@ -1091,7 +1105,7 @@ class PhoneSession:
         self.segments.put_nowait(seg)
         self._began.append(self._voiced_since or self.deps.clock() - len(seg) / SAMPLE_RATE)
         self._ended.append(self._voiced_at or self.deps.clock())
-        self._over.append(bool(self.sounds))
+        self._over.append(self._speech_over or bool(self.sounds))
 
     async def pump(self) -> None:
         while True:
@@ -1155,10 +1169,11 @@ class PhoneSession:
         else:
             await self.send_audio(f32_to_pcm16(frame.audio))
         if voiced:
-            if now - self._haru_voice_at > ASSISTANT_TURN_GAP and self.vad.active and self._voiced_at:
-                # Her reply begins while a segment of his is still open (it waits for quiet). What is voiced from now
-                # on is her own voice coming back through the microphone: close his segment at his own last voiced frame,
-                # so her echo cannot become "the last thing he said".
+            if not self.aecho and self.vad.active and self._voiced_at and now - self._voiced_at > ECHO_LEAD_S:
+                # Without a playback reference: her voice is heard while a segment of his is open (it waits for quiet)
+                # and he has stopped. What is voiced from now on is her own voice coming back through the microphone:
+                # close his segment at his own last voiced frame, so her echo cannot become "the last thing he said".
+                # While he is still talking nothing is cut, and with the reference the phone cancels her voice itself.
                 self.close_speech()
             self.turn.assistant_voice(now)
             self.assistant_last_voice = self._haru_voice_at = now
