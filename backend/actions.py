@@ -228,7 +228,7 @@ class Actions:
         if any(_norm(turn.heard) == _norm(text) and not turn.answered for turn in working):
             return
         reply_to = session.context.pop("reply_to", "")
-        turn = Turn(ask=text.strip(), reply_to=reply_to, words="" if touched else text, turns=merged(session.transcript[:-1]), heard=text.strip(),
+        turn = Turn(ask=text.strip(), reply_to=reply_to, change=self.live_offers(session).get("dev", {}).get("task_id", ""), words="" if touched else text, turns=merged(session.transcript[:-1]), heard=text.strip(),
                     touched=touched, strange=strange, unheard=unheard, task=asyncio.current_task())
         if any(_norm(ask) == _norm(text) for ask in self.prepared.get(session.device, ())):
             turn.template, turn.facts = "research", [{"tool": "look_up", "args": {"question": text}}]
@@ -612,7 +612,7 @@ class Actions:
             if task is None:
                 offers.pop("dev", None)
                 raise Refused("그 변경은 이미 정리됐다")
-            if decides_change(turn.words) is approved and self.asked(session, offer["question"]):
+            if turn.change == offer["task_id"] and decides_change(turn.words) is approved and self.asked(session, offer["question"]):
                 return Ready(partial(self.decide_dev, task=task, approved=approved))
             question = self.dev_question(task)  # he may be answering something else that waits for him
             offer.update(question=question.text, again=question)

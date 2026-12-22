@@ -1320,6 +1320,26 @@ class DecisionTest(ActionsCase):
                 if not decision:
                     self.assertIn("노래 카드 없애 줘", session.reports[-1], "the change is named and he decides on the screen")
 
+    def test_a_decision_lands_on_the_change_that_waited_when_he_spoke(self):
+        """A second change is announced, with the same question, while the mind still reads his "승인해" to the first."""
+        devloop = FakeDevLoop()
+        a, session = self.announced(devloop)
+        a.offer(session, "dev", task_id="t1", request="노래 카드", question="적용할까요?")
+        session.transcript = [("assistant", "적용할까요?")]
+        a.roles.plan, a.roles.piece_s = {"template": "approve", "action": {"target": "dev"}, "say": "적용할게요."}, 0.02
+
+        async def flow():
+            said = asyncio.create_task(self.say(a, session, "승인해"))
+            await asyncio.sleep(0.05)
+            devloop.task = SimpleNamespace(**{**vars(devloop.task), "id": "t2", "request": "다크모드 추가"})
+            a.offer(session, "dev", task_id="t2", request="다크모드 추가", question="적용할까요?")
+            session.transcript.append(("assistant", "적용할까요?"))
+            await said
+
+        run(flow())
+        self.assertEqual(devloop.decisions, [])
+        self.assertIn("다크모드 추가", session.reports[-1], "the newer change is named and he decides on it")
+
     def test_a_change_brought_up_again_after_a_restart_is_named_before_it_is_applied(self):
         devloop = FakeDevLoop()
         a, session = self.announced(devloop)

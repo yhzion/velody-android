@@ -146,6 +146,7 @@ class Turn(Intent):
     strange: bool = False  # touched, and not offered by the gateway itself
     unheard: bool = False  # Haru did not hear them, so it cannot answer them
     instead: int = 0  # which of the requests still being worked on it corrects, from 1
+    change: str = ""  # the change of the app that waited for his decision when he spoke
     reply_to: str = ""  # the question of Velody's that this answers
     others: list = field(default_factory=list)  # those requests, as the mind was shown them
     corrected: bool = False  # he said it again, better, or left; an order in it still counts
