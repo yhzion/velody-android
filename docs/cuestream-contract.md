@@ -64,9 +64,10 @@ words only ask and show; what approves, changes or orders something counts only 
 - `user_text` carries `"seq"`: a correction of the same words keeps its number
 - `hello` and `set_mode` carry `"aecho": bool`: whether the phone cancels Velody's own voice with its playback reference
   (the call audio mode's echo canceller, fed by her voice track; #90). With it the gateway drops nothing by timing. Without it the gateway drops
-  words whose last voiced frame of the boss lies within the second before Velody's own voice, or the 0.13 s after it, i.e. what was still
-  being heard while she spoke: her echo, and on such a phone a barge-in too. When her reply begins while his segment is still open, his segment
-  is closed at his own last voiced frame, so her echo cannot be counted as his last words. Nothing is ever dropped for sharing words with her
+  words of the boss whose last voiced frame lies within one second after Velody's own voice, or up to 0.13 s before it, i.e. what was heard
+  while she was speaking or just after: her echo, and on such a phone a barge-in too. Words he finished earlier are his. When her voice is heard
+  while a segment of his is open and he has stopped, that segment is closed at his own last voiced frame, so her echo cannot be counted as his last
+  words; while he is still talking nothing is cut. Nothing is ever dropped for sharing words with her
   last sentence
 - phone -> gateway `{"type":"aecho","aecho":bool}`: what the phone's conversation audio really has now, sent whenever its audio session starts or ends
   (the echo canceller attached for it, or not). `hello` declares the reference a conversation would have (`aecho` for the FULL capture mode),
