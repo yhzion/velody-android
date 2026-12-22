@@ -234,10 +234,10 @@ class Actions:
             await Answer(self, session, turn).run()
         except (role_pool.RoleError, ValueError) as exc:
             log.warning("no answer to %r: %s", text[:80], exc)
-            if not any(step.voice.said for step in turn.steps) and (turn.began or unheard or not self.live(session)):
-                await self.tell(session, NO_MODEL, passing=True)
             for step in turn.steps:
                 await step.voice.done()
+            if turn.began or unheard or not self.live(session):  # else the conversation has heard it and answers
+                await self.tell(session, NO_MODEL, passing=True)
         finally:
             working.remove(turn)
             log.info("%r -> %s %s in %.1fs", text[:80], [step.template for step in turn.steps], [fact.get("tool") for step in turn.steps for fact in step.facts],
@@ -676,9 +676,15 @@ class Actions:
         if run := question.pressed[nth]:
             if offer is None:
                 return await run(phone)
-            if question.say:
+            try:
+                done = await self.carry_out(phone, offer, run)
+            except Exception:
+                log.exception("what he agreed to failed")
+                await tell_about(self, phone, question.text, {"failed": "하다가 막혀서 하지 못했다"}, plain=NO_MODEL)
+                return
+            if done and question.say:
                 await self.tell(phone, question.say)
-            return await self.carry_out(phone, offer, run)
+            return
         if question.order:
             if offer is not None and offers.get("action") is offer:
                 offers.pop("action")
@@ -693,14 +699,16 @@ class Actions:
         session.busy_actions += 1  # ``act`` takes it back and resumes the conversation
         await session.act(text)
 
-    async def carry_out(self, session, offer: dict, run: Callable[[Any], Awaitable[Any]]) -> None:
+    async def carry_out(self, session, offer: dict, run: Callable[[Any], Awaitable[Any]]) -> bool:
         """What he agreed to, once. A song that could not be fetched may be approved again."""
         offers = session.context.setdefault("offers", {})
         if offers.get("action") is not offer:
-            return
+            return False
         del offers["action"]
         if await run(session) is False:
             offers.setdefault("action", offer)
+            return False
+        return True
 
     def offer(self, session, kind: str, **data) -> dict:
         offer = session.context.setdefault("offers", {})[kind] = {**data, "at": time.time()}

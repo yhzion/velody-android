@@ -602,11 +602,22 @@ class Answer:
             else:
                 step.voice.add(first_sentence(step.say))
             await step.voice.done()
-            await ready.run(session)
+            if not await self._run(step, ready):
+                return
         else:
-            await ready.run(session)
+            if not await self._run(step, ready):
+                return
             step.voice.add(first_sentence(step.say))
         self._done(step)
+
+    async def _run(self, step: Turn, ready: Ready) -> bool:
+        try:
+            await ready.run(self.session)
+        except Exception:
+            log.exception("%s failed", step.template)
+            self._refuse(step, "하다가 막혀서 하지 못했다")
+            return False
+        return True
 
     async def _words(self, step: Turn) -> None:
         if not step.say.strip():

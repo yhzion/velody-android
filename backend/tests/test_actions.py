@@ -448,6 +448,16 @@ class AnswerTest(ActionsCase):
         self.assertEqual(session.reports[0], "회의는 두 번이에요.")
         self.assertFalse(any("회의가 네" in said for said in session.reports))
 
+    def test_an_order_whose_answer_breaks_off_is_neither_promised_nor_lost_in_silence(self):
+        agent = SimpleNamespace(ask=mock.Mock())
+        for rest in ('"say": "네, 전할게요. 끝나면', '"say": "네, 전할게요."'):
+            a = self.make(agent=agent)
+            a.roles.stream_role = self.broken('{"template": "rex_command"} {"action": {"order": "빌드 탭에 테스트 돌리라고 해"}, ' + rest)
+            session = self.phone(a)
+            run(self.say(a, session, "빌드 탭에 테스트 돌리라고 해"))
+            self.assertEqual(session.reports, [actions.NO_MODEL])
+            agent.ask.assert_not_called()
+
     def test_an_answer_that_was_whole_when_the_stream_broke_is_an_answer(self):
         a = self.make()
         a.roles.stream_role = self.broken('{"template": "recall"} {"say": "회의는 두 번이에요."}')
@@ -759,6 +769,29 @@ class ActionTableTest(ActionsCase):
         session = self.phone(a)
         run(self.say(a, session, "틀어 줘"))
         self.assertEqual(session.reports, ["못 해요."])
+
+    def test_an_action_that_fails_is_told_and_not_claimed(self):
+        class Broken(FakeMemory):
+            def record(self, *a, **k):
+                raise OSError("disk full")
+
+        plan = {"template": "memory", "action": {"remember": "커피 좋아하는 거 기억해"}, "say": "기억할게요."}
+        a = self.make(plan, memory=Broken())
+        session = self.phone(a)
+        run(self.say(a, session, "커피 좋아하는 거 기억해"))
+        self.assertEqual(session.reports, [a.roles.refusal])
+        self.assertIn("하지 못했다", a.roles.minds[-1])
+        a = self.make({**plan, "action": {"remember": "열쇠는 서랍에 있다"}}, memory=Broken())
+        session = self.phone(a)
+        session.transcript = [("assistant", "열쇠는 서랍에 있다고 해요.")]
+
+        async def flow():
+            await self.say(a, session, "그거 기억해")
+            await self.say(a, session, actions.YES["answer"], touched=True)
+
+        run(flow())
+        self.assertNotIn("기억할게요.", session.reports, "agreed to on the screen, and failed")
+        self.assertIn("하지 못했다", a.roles.minds[-1])
 
     def test_corrections_learn_names_not_scraps_of_sentences(self):
         memory = FakeMemory()
