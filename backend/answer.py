@@ -92,7 +92,11 @@ say 쓰는 법:
 보스의 말: 음악 꺼 줘
 {"template": "music"} {"action": {"do": "stop"}, "say": "네, 껐어요."}
 보스의 말: 빌드 탭에 테스트 돌리라고 해
-{"template": "rex_command"} {"action": {"order": "빌드 탭에 테스트 돌리라고 해"}, "say": "네, 전할게요. 끝나면 말씀드릴게요."}"""
+{"template": "rex_command"} {"action": {"order": "빌드 탭에 테스트 돌리라고 해"}, "say": "네, 전할게요. 끝나면 말씀드릴게요."}
+
+Reasoning strength: 1."""
+# The last line is read by the chat template of Muse Glimmer 1.5, which writes it itself when it is missing: 8 for the
+# effort "low", the least a request can ask for. At 1 it thinks about a quarter less.
 
 WITH_FACTS = "청한 자료다:\n{facts}\n\n이 자료로 둘째 객체만 쓴다. facts를 다시 청하지 않는다."
 REFUSED = "그 action은 하지 않았다. 까닭: {why}\n보스에게 할 말을 둘째 객체로 다시 쓴다. action과 question은 쓰지 않는다."
