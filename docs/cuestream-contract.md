@@ -67,7 +67,8 @@ words only ask and show; what approves, changes or orders something counts only 
   words of the boss whose last voiced frame lies within one second after Velody's own voice, or up to 0.13 s before it, i.e. what was heard
   while she was speaking or just after: her echo, and on such a phone a barge-in too. Words he finished earlier are his. When her voice is heard
   while a segment of his is open and he has stopped, that segment is closed at his own last voiced frame, so her echo cannot be counted as his last
-  words; while he is still talking nothing is cut. Nothing is ever dropped for sharing words with her
+  words; while he is still talking nothing is cut, nor when he barges in over her voice. Known limit: when her echo
+  arrives with almost no delay, words that ended 0.13 to 0.2 s before her voice cannot be told from it and are lost. Nothing is ever dropped for sharing words with her
   last sentence
 - phone -> gateway `{"type":"aecho","aecho":bool}`: what the phone's conversation audio really has now, sent whenever its audio session starts or ends
   (the echo canceller attached for it, or not). `hello` declares the reference a conversation would have (`aecho` for the FULL capture mode),
