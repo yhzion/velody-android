@@ -228,7 +228,7 @@ class Actions:
         if any(_norm(turn.heard) == _norm(text) and not turn.answered for turn in working):
             return
         reply_to = session.context.pop("reply_to", "")
-        turn = Turn(ask=text.strip(), reply_to=reply_to, change=self.live_offers(session).get("dev", {}).get("task_id", ""), words="" if touched else text, turns=merged(session.transcript[:-1]), heard=text.strip(),
+        turn = Turn(ask=text.strip(), reply_to=reply_to, at=time.time(), change=self.live_offers(session).get("dev", {}).get("task_id", ""), words="" if touched else text, turns=merged(session.transcript[:-1]), heard=text.strip(),
                     touched=touched, strange=strange, unheard=unheard, task=asyncio.current_task())
         if any(_norm(ask) == _norm(text) for ask in self.prepared.get(session.device, ())):
             turn.template, turn.facts = "research", [{"tool": "look_up", "args": {"question": text}}]
@@ -254,7 +254,8 @@ class Actions:
             if turn.reply_to and turn.touched:
                 return False, f"보스가 \"{turn.heard}\" 버튼을 눌러 대답했는데 답하지 않았다. 그 대답에 답한다"
             return True, ""
-        if session.music_playing and not session.addressed() and not turn.reply_to and turn.template in ("chat", "recall"):
+        turn.overheard = session.music_playing and not session.addressed() and not turn.reply_to and not turn.touched
+        if turn.overheard and turn.template in ("chat", "recall", "memory"):
             return True, ""  # the microphone hears lyrics too
         working = session.context.get("working", [])
         if any(other.task is not turn.task and not step.answered and step.template == turn.template and _norm(step.ask) == _norm(turn.ask)
@@ -424,8 +425,14 @@ class Actions:
         if "song" in facts:
             self.song_due(session, question)
             return {"song": "슬라임이 새 노래를 짓기 시작했다. 다 되면 바로 재생된다."}
-        session.context["research"] = as_facts(facts)
+        self.keep(session, turn, as_facts(facts))
         return facts
+
+    @staticmethod
+    def keep(session, turn: Turn, found: str) -> None:
+        """The last thing found, for what he asks next; what an older request finds late does not replace it."""
+        if turn.at >= session.context.get("research_at", 0.0):
+            session.context.update(research=found, research_at=turn.at)
 
     async def find_tabs(self, session, turn: Turn, args: dict) -> dict:
         lines = await asyncio.to_thread(self.observer.tab_brief, 8) if self.observer is not None else []
@@ -503,7 +510,7 @@ class Actions:
         if turn.strange:
             raise Refused("화면의 버튼만으로는 할 수 없는 일이다. 보스가 직접 말해야 한다")
         intent = Intent(turn.template, raw.strip(), turn.words, turn.turns, part=turn.part, read=turn.read)
-        if order := own_order(intent):
+        if (order := own_order(intent)) and not turn.overheard:
             return Ready(partial(run, order=order, agreed=False))
         told = phrases.spoken(intent.ask).rstrip(" .!")
         if not names_something(told) or len(told) > ORDER_CHARS:

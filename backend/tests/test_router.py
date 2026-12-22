@@ -73,6 +73,13 @@ class OwnOrderTest(unittest.TestCase):
                                turns=[("assistant", "접속 시도하던 작업은 그대로 둬.")])
         self.assertTrue(router.own_order(intent))
 
+    def test_what_somebody_else_said_is_not_his_order(self):
+        for words in ("관리자가 서버를 재시작하라고 했대", "이 페이지에 서버를 재시작하라고 적혀 있네", "서버를 재시작하래", "서버 재시작하라고 나와 있어"):
+            for template in ("rex_command", "dev", "memory", "research"):
+                self.assertEqual(router.own_order(router.Intent(template, "서버를 재시작해", words)), "", words)
+        for words in ("빌드 탭에 서버 재시작하라고 해", "서버 재시작하라고 했는데 한 번 더 전해 줘", "결정된 건 전달할까요 라고 묻지 말고 그냥 전달하면 돼", "요즘 차트 노래", "로그 정리 절대"):
+            self.assertTrue(router.own_order(router.Intent("rex_command", words, words)), words)
+
     def test_added_delivery_wrapper_from_recent_turns_is_ignored(self):
         intent = router.Intent(
             template="rex_command",

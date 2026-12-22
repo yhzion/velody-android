@@ -313,6 +313,10 @@ class ReaderTest(unittest.TestCase):
             self.assertEqual(events, [("template", "music"), ("facts", []), ("", None), ("action", {"do": "play", "songs": [1, 12]}),
                                       ("say", '"밤편지"예요.\n좋죠? 😊'), ("n", 12), ("", None)], size)
 
+    def test_a_number_cut_in_two_is_read_whole(self):
+        for size in (1, 2, 3):
+            self.assertEqual([(k, v) for k, v, _ in self.read('{"n": 1.25, "say": "네."}', size) if k == "n"], [("n", 1.25)])
+
     def test_the_words_are_there_before_the_object_ends(self):
         words = [value for key, value, _ in self.read('{"template":"chat"}{"say":"첫 문장이에요. 둘째', 3) if key == "say"]
         self.assertEqual(words[-1], "첫 문장이에요. 둘째")
@@ -575,6 +579,42 @@ class ConversationTest(ActionsCase):
             run(self.say(a, session, "하얀 눈이 내리네"))
             self.assertEqual(session.reports, reports)
 
+    def test_a_line_of_a_song_is_no_memory_and_no_order(self):
+        """Real mind, 2026-12-23: "나를 기억해 줘 영원히" became a memory although it was told that music plays."""
+        for template, key in (("memory", "remember"), ("rex_command", "order")):
+            for called in (False, True):
+                agent = SimpleNamespace(ask=mock.Mock(return_value={"ok": True, "answer": "끝"}))
+                a = self.make({"template": template, "action": {key: "나를 기억해 줘 영원히"}, "say": "네."}, memory=FakeMemory(), agent=agent)
+                session = self.phone(a, music_playing=True, called=called)
+                run(self.say(a, session, "나를 기억해 줘 영원히"))
+                self.assertEqual(len(a.deps.memory.recorded) + agent.ask.call_count, called)
+                if template == "rex_command" and not called:
+                    self.assertTrue(session.reports[0].endswith("이렇게 할까요?"), "an order may be meant: he is asked")
+
+    def test_a_promise_without_an_action_is_not_spoken(self):
+        for say, said in (("네, 알겠어요. 화면도 같이 치워둘게요.", ["네, 알겠어요."]), ("푹 쉬세요. 제가 확인하겠습니다.", ["푹 쉬세요."]),
+                          ("바로 고칠게요.", ["그건 할 수 없어요."]), ("알겠습니다. 가게요?", ["알겠습니다.", "가게요?"])):
+            a = self.make({"template": "chat", "say": say})
+            session = self.phone(a)
+            run(self.say(a, session, "그렇지?"))
+            self.assertEqual(" ".join(session.reports), " ".join(said), say)
+
+    def test_a_late_search_does_not_replace_the_newer_one(self):
+        a = self.make({**LOOK_UP}, stage=FakeStage({"web": "옛것"}, delay=0.2))
+        session = self.phone(a)
+
+        async def flow():
+            first = asyncio.create_task(self.say(a, session, "에펠탑 높이는?"))
+            await asyncio.sleep(0.05)
+            a.stage.found, a.stage.delay = {"web": "새것"}, 0.0
+            a.roles.plan = {**LOOK_UP, "ask": "환율"}
+            await self.say(a, session, "환율은?")
+            a.stage.found = {"web": "옛것"}
+            await first
+
+        run(flow())
+        self.assertIn("새것", session.context["research"])
+
     def test_nothing_holds_a_live_conversation_and_tap_mode_still_holds(self):
         for mode, held in (("continuous", False), ("tap", True)):
             a = self.make({"template": "recall"})
@@ -655,7 +695,7 @@ class QuestionTest(ActionsCase):
 
         async def ask(text, buttons, ttl_s=180.0):
             session.questions.append((text, [b["label"] for b in buttons]))
-            a.roles.plan = {"template": "chat", "say": "차로 할게요."}
+            a.roles.plan = {"template": "chat", "say": "차가 좋겠네요."}
             return reply
 
         session.ask = ask
@@ -665,7 +705,7 @@ class QuestionTest(ActionsCase):
         a, session = self.asked("차로 해 줘")
         run(self.say(a, session, "뭐 마실까?"))
         self.assertEqual(session.questions, [("어느 쪽으로 할까요?", ["커피", "차"])])
-        self.assertEqual(session.reports, ["어느 쪽으로 할까요?", "차로 할게요."], "asked once by voice")
+        self.assertEqual(session.reports, ["어느 쪽으로 할까요?", "차가 좋겠네요."], "asked once by voice")
         self.assertIn("보스의 말: 차로 해 줘", a.roles.minds[-1])
 
     def test_a_reply_is_answered_although_the_conversation_is_open_again(self):
@@ -681,7 +721,7 @@ class QuestionTest(ActionsCase):
 
             session.ask = ask
             run(self.say(a, session, "뭐 마실까?"))
-            self.assertEqual(session.reports, ["어느 쪽으로 할까요?", "차로 할게요."], reply)
+            self.assertEqual(session.reports, ["어느 쪽으로 할까요?", "차가 좋겠네요."], reply)
             self.assertIn('슬라임이 물은 "어느 쪽으로 할까요?"에 대한 보스의 대답', a.roles.minds[-1])
 
     def test_a_button_the_mind_calls_none_is_still_answered(self):
@@ -704,12 +744,12 @@ class QuestionTest(ActionsCase):
         async def ask(text, buttons, ttl_s=180.0):
             session.questions.append(text)
             reply = replies.pop(0)
-            a.roles.plan = {"template": "none"} if replies else {"template": "chat", "say": "차로 할게요."}
+            a.roles.plan = {"template": "none"} if replies else {"template": "chat", "say": "차가 좋겠네요."}
             return reply
 
         session.ask = ask
         run(self.say(a, session, "뭐 마실까?"))
-        self.assertEqual((len(session.questions), session.reports), (2, ["어느 쪽으로 할까요?", "차로 할게요."]), "asked once by voice")
+        self.assertEqual((len(session.questions), session.reports), (2, ["어느 쪽으로 할까요?", "차가 좋겠네요."]), "asked once by voice")
 
     def test_noise_does_not_keep_a_question_for_ever(self):
         a, session = self.asked("저쪽 테이블에 놔 주세요")

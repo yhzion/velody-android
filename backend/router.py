@@ -66,13 +66,22 @@ def _sounds_like(word: str, words: list[str]) -> bool:
                for other in words)
 
 
+_REPORTED_RE = re.compile(
+    r"(?:라|다|자|냐)고\s*(?:적혀|쓰여|써\s*있|써\s*놨|나와|나오|되어|돼\s*있|했|하더|하네|하던|하셨|그러|그랬|말했|시켰|뜨|떴)|(?:(?:했|한|하|이|된|간|온|란)대|(?:하|으|달|보|시키)래)(?:요)?[\s.!…]*$")
+
+
+def reports(words: str) -> bool:
+    """Whether he tells what somebody else said or wrote ("관리자가 재시작하라고 했대"), and asks for nothing himself."""
+    return _REPORTED_RE.search(words) is not None and not phrases.requests(words)
+
+
 def own_order(intent: Intent) -> str:
     """The order in the boss's own words, or "" when they only point at something in the conversation or leave it to be guessed.
 
     The model's reading is taken only as a better spelling of what he said; one that adds or drops anything is not."""
     if intent.agreed:
         return intent.ask
-    if not names_something(intent.words):
+    if not names_something(intent.words) or reports(intent.words):
         return ""
     if (intent.template in ("dev", "rex_command", "memory")
             and phrases.asks(intent.words) and not phrases.requests(intent.words)):

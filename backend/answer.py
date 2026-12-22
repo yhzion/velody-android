@@ -144,8 +144,10 @@ class Turn(Intent):
     heard: str = ""  # his words as they came, touched or spoken
     touched: bool = False
     strange: bool = False  # touched, and not offered by the gateway itself
+    overheard: bool = False  # music plays and nobody called Velody: it may be the song
     unheard: bool = False  # Haru did not hear them, so it cannot answer them
     instead: int = 0  # which of the requests still being worked on it corrects, from 1
+    at: float = 0.0  # when he spoke
     change: str = ""  # the change of the app that waited for his decision when he spoke
     reply_to: str = ""  # the question of Velody's that this answers
     others: list = field(default_factory=list)  # those requests, as the mind was shown them
@@ -166,6 +168,7 @@ class Turn(Intent):
     action: Any = None  # the answer as the mind wrote it
     say: str = ""
     whole: bool = False  # ``say`` is complete
+    promised: bool = False  # something was held back that no action stands behind
     taken: int = 0  # how much of ``say`` has gone to the voice
     screen: Any = None
     question: Any = None
@@ -222,7 +225,7 @@ class ObjectReader:
                 value, end = self._decoder.raw_decode(self._text, key.end())
             except ValueError:
                 return
-            if end == len(self._text):
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and self._text[end:end + 1] not in tuple(",}] \t\r\n"):
                 return  # a number may go on
             self._at = end
             yield key[1], value, True
@@ -317,8 +320,8 @@ class Voice:
         self._task: asyncio.Task | None = None
 
     def add(self, sentence: str) -> None:
-        sentence = phrases.spoken(sentence)
-        if self._closed or not sentence or self.said and self.said + len(sentence) > SAY_CHARS:
+        sentence = phrases.spoken(sentence.encode("utf-8", "ignore").decode())[:SAY_CHARS]  # half a surrogate cannot be sent
+        if self._closed or not sentence or '{"' in sentence or self.said and self.said + len(sentence) > SAY_CHARS:
             return
         self.said += len(sentence)
         self._ready.append(sentence)
@@ -632,6 +635,10 @@ class Answer:
         self._speak(step)
         if (question := read_question(step.question, None)) is not None:
             self.questions.append((step, question))
+        if step.promised and not step.voice.said:
+            if self.settled:
+                raise ValueError("the mind only promises")
+            return self._refuse(step, f"\"{step.say.strip()[:120]}\"라고 약속했지만 action이 없어서 하지 못한다. 약속하지 말고 답한다")
         self._done(step)
 
     def _done(self, step: Turn) -> None:
@@ -648,7 +655,10 @@ class Answer:
         if end:
             step.taken += end
             for sentence in phrases.sentences(fresh[:end]):
-                step.voice.add(sentence)
+                if promises(sentence) and step.action is None:
+                    step.promised = True  # no action stands behind it
+                else:
+                    step.voice.add(sentence)
 
     async def _look_up(self, waiting: list[Turn]) -> None:
         """The facts asked for, side by side."""
@@ -686,6 +696,15 @@ class Answer:
             await self.actions.put(self.session, self.questions)
 
 
+_PROMISE_RE = re.compile(r"([가-힣])게요?$|(?:하|드리|두|보|놓)겠습니다$")
+
+
+def promises(sentence: str) -> bool:
+    """Whether Velody says that she will do something ("치워 둘게요", "확인하겠습니다"): the ending of the verb tells."""
+    match = _PROMISE_RE.search(sentence.rstrip(" .!~…"))
+    return match is not None and (match[1] is None or (ord(match[1]) - 0xAC00) % 28 == 8)  # ㄹ게요, not 가게
+
+
 def first_sentence(say: str) -> str:
     """One action, one sentence: what else is claimed beside it has no action behind it."""
     return next(iter(phrases.sentences(say)), "")
@@ -707,6 +726,7 @@ async def tell_about(actions, session, about: str, facts: Any, note: str = "", p
         said = words
     except Exception as exc:
         log.warning("news could not be worded: %s", exc)
-    for sentence in phrases.sentences(said or plain):
+    sentences = phrases.sentences(said or plain)
+    for sentence in [s for s in sentences if not promises(s)] or sentences:
         voice.add(sentence)
     return await voice.done()
