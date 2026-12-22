@@ -77,7 +77,10 @@ class VoiceController(context: Context) : VoiceControllerApi {
             onOpen = { handleConnected() },
             onConnection = { connection ->
                 _ui.update { it.linked(connection) }
-                if (connection != Connection.ONLINE) machine.onEvent(InteractionMachine.Event.Disconnected)
+                if (connection != Connection.ONLINE) {
+                    machine.onEvent(InteractionMachine.Event.Disconnected)
+                    applyCapture(machine.captureWhile(connection)) // the call audio mode ends with the link (#90)
+                }
             },
             onFailure = { message ->
                 if (message != null && message.isNotBlank()) {
@@ -98,6 +101,11 @@ class VoiceController(context: Context) : VoiceControllerApi {
         )
 
         audio.listener = object : DuplexAudio.Listener {
+            override fun onEchoReference(on: Boolean) {
+                // What the phone really has now, told whenever a conversation's audio session starts or ends.
+                socket.sendText(WireCodec.aecho(on))
+            }
+
             override fun onCapture(samples: ShortArray) {
                 if (!socket.isOnline) return
                 socket.sendBinary(AudioMath.shortBytes(samples))
@@ -283,7 +291,7 @@ class VoiceController(context: Context) : VoiceControllerApi {
                 mode = machine.mode,
                 wake = machine.wakeEnabled,
                 location = payload,
-                aecho = audio.echoReference(transition.capture),
+                aecho = audio.declaredEchoReference, // the conversation the gateway may open from here
             ),
         )
         // The new session knows nothing of a video that is already playing.

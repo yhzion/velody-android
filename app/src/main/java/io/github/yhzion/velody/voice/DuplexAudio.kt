@@ -125,6 +125,9 @@ class PcmJitterBuffer(
  */
 class DuplexAudio(private val context: Context) {
     interface Listener {
+        /** The conversation's audio session now cancels Velody's own voice with its playback reference, or no longer does. */
+        fun onEchoReference(on: Boolean) {}
+
         fun onCapture(samples: ShortArray)
         fun onLevels(micLevel: Float, micWave: FloatArray, voiceLevel: Float, voiceWave: FloatArray)
     }
@@ -364,6 +367,13 @@ class DuplexAudio(private val context: Context) {
     fun echoReference(mode: CaptureMode): Boolean =
         mode == CaptureMode.FULL && !debugNoAec && AcousticEchoCanceler.isAvailable()
 
+    /** What `hello` declares: the reference a conversation would have, whichever mode the phone is in now. The gateway
+     * may open the conversation itself (a wake call, a report), so the mode of this moment must not decide it. */
+    val declaredEchoReference: Boolean get() = echoReference(CaptureMode.FULL)
+
+    /** Whether the live session really cancels: its echo canceller was attached for it. */
+    val cancelsEcho: Boolean get() = sessionActive && sessionDuplex && echoCanceler != null
+
     fun flushPlayback() {
         jitter.clear()
     }
@@ -431,6 +441,7 @@ class DuplexAudio(private val context: Context) {
             micWaveform.reset()
             voiceWaveform.reset()
             sessionActive = true
+            listener?.onEchoReference(cancelsEcho)  // what this conversation's audio really has
             captureThread =
                 Thread({ audioThread("velody-capture") { captureLoop() } }, "velody-capture").apply { start() }
 
@@ -603,6 +614,7 @@ class DuplexAudio(private val context: Context) {
         audioRecord = null
         audioTrack = null
         call.leave()
+        listener?.onEchoReference(false)
         sessionDuplex = false
 
         micLevel = 0f

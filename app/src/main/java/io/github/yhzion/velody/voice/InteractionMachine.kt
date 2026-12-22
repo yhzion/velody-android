@@ -31,6 +31,11 @@ class InteractionMachine(wakeEnabled: Boolean = true) {
     var connected: Boolean = false
         private set
 
+    /** What the microphone does while the gateway link is [link]: the conversation ends with the link, so the
+     * call audio mode and the microphone go with it and come back with the link. */
+    fun captureWhile(link: Connection, policy: CaptureMode = capturePolicy()): CaptureMode =
+        if (link == Connection.ONLINE) policy else CaptureMode.OFF
+
     fun capturePolicy(): CaptureMode = when (mode) {
         Mode.TAP, Mode.CONTINUOUS -> CaptureMode.FULL
         Mode.IDLE -> if (wakeEnabled) CaptureMode.GATED else CaptureMode.OFF

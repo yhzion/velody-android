@@ -19,6 +19,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,6 +36,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,6 +59,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
@@ -83,6 +90,7 @@ import io.github.yhzion.velody.voice.UpdateNotice
 import io.github.yhzion.velody.voice.VoiceController
 import io.github.yhzion.velody.voice.VoiceControllerApi
 import java.time.LocalTime
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -129,8 +137,8 @@ fun VelodyRoot(
         AnimatedVisibility(visible = !stage.ready, enter = fadeIn(tween(250)), exit = fadeOut(tween(900))) {
             Box(Modifier.fillMaxSize()) {
                 NativeVelody(controller)
-                // The page is not there: a question that waits is shown natively, above the orb's own switch.
-                QuestionCard(question, controller, Modifier.align(Alignment.BottomCenter).padding(bottom = 110.dp))
+                // The page is not there: a question that waits is shown natively, in a place of its own.
+                QuestionCard(question, controller, Modifier.fillMaxSize())
             }
         }
 
@@ -343,31 +351,55 @@ private fun ModeSwitch(continuous: Boolean, onClick: () -> Unit, modifier: Modif
 }
 
 /** A waiting question and its buttons. A touch answers that question; it is never speech. */
+/**
+ * A waiting question and its buttons. A touch answers that question once, until it ends; it is never speech. The card
+ * is placed by [questionPlace]: what lies under it (the orb, the caption) stays free, and only its buttons take a touch.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun QuestionCard(question: Question?, controller: VoiceControllerApi, modifier: Modifier = Modifier) {
+internal fun QuestionCard(question: Question?, controller: VoiceControllerApi, modifier: Modifier = Modifier) {
     if (question == null) return
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(24.dp))
-            .background(Color(0xFF141624).copy(alpha = 0.94f))
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(question.text, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (button in question.buttons) {
-                Text(
-                    button.label,
-                    color = Color.White,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(Color.White.copy(alpha = 0.12f))
-                        .clickable(role = Role.Button) { controller.answer(question.id, button.answer) }
-                        .padding(horizontal = 20.dp, vertical = 11.dp),
-                )
+    BoxWithConstraints(modifier) {
+        var cardSize by remember { mutableStateOf(IntSize.Zero) }
+        var pressed by remember(question.id) { mutableStateOf(false) }
+        val width = constraints.maxWidth.toFloat()
+        val height = constraints.maxHeight.toFloat()
+        val place = questionPlace(width, height, cardSize.width.toFloat(), cardSize.height.toFloat())
+        val limit = with(LocalDensity.current) { place.maxWidth.toDp() }
+        Column(
+            modifier = Modifier
+                .offset { IntOffset(place.x.roundToInt(), place.y.roundToInt()) }
+                .width(limit)
+                .onSizeChanged { cardSize = it }
+                .testTag("question")
+                .clip(RoundedCornerShape(24.dp))
+                .background(Color(0xFF141624).copy(alpha = 0.94f))
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(question.text, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (button in question.buttons) {
+                    Text(
+                        button.label,
+                        color = if (pressed) Color.White.copy(alpha = 0.5f) else Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(Color.White.copy(alpha = 0.12f))
+                            .clickable(enabled = !pressed, role = Role.Button) {
+                                pressed = true
+                                controller.answer(question.id, button.answer)
+                            }
+                            .padding(horizontal = 18.dp, vertical = 11.dp)
+                            .testTag("answer:${button.answer}"),
+                    )
+                }
             }
         }
     }

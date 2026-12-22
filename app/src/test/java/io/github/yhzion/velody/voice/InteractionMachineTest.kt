@@ -158,4 +158,13 @@ class InteractionMachineTest {
         assertFalse(disconnected.sendSetMode)
         assertEquals(CaptureMode.FULL, disconnected.capture)
     }
+
+    @Test
+    fun theCallAudioModeEndsWithTheLinkAndComesBackWithIt() {
+        val m = InteractionMachine(wakeEnabled = true)
+        assertEquals("no link, no conversation", CaptureMode.OFF, m.captureWhile(Connection.CONNECTING, CaptureMode.FULL))
+        assertEquals(CaptureMode.OFF, m.captureWhile(Connection.OFFLINE, CaptureMode.GATED))
+        assertEquals(CaptureMode.FULL, m.captureWhile(Connection.ONLINE, CaptureMode.FULL))
+        assertEquals(CaptureMode.GATED, m.captureWhile(Connection.ONLINE, CaptureMode.GATED))
+    }
 }

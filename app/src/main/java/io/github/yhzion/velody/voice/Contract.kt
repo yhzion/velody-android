@@ -161,7 +161,10 @@ class PreviewVoiceController(initial: UiState = UiState()) : VoiceControllerApi 
     override fun onOrbTap() {}
     override fun onOrbLongPress() {}
     override fun say(text: String) {}
-    override fun answer(id: String, answer: String) {}
+    val answers = mutableListOf<Pair<String, String>>()
+    override fun answer(id: String, answer: String) {
+        answers.add(id to answer)
+    }
     override fun music(action: String) {}
     override fun video(playing: Boolean) {}
     override fun requestModels() {}

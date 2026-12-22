@@ -13,6 +13,24 @@ data class OrbLayout(val centerX: Float, val centerY: Float, val radius: Float)
 fun orbLayout(width: Float, height: Float): OrbLayout =
     OrbLayout(width / 2f, height * 0.46f, min(width, height) * 0.13f / ORB_BODY)
 
+/** Where the native question card goes, in pixels: the same rule as the page's (`questionPlace` in stage.js). */
+data class CardPlace(val x: Float, val y: Float, val maxWidth: Float, val side: Boolean)
+
+/** A waiting question takes a place of its own so nothing it covers is blocked: under a portrait screen it sits above the
+ * mode switch, clear of the orb and of the caption; on a wide screen it is a column at the right, away from Velody
+ * (centre of the width, 46 % of the height) and her touch area. */
+fun questionPlace(width: Float, height: Float, cardWidth: Float, cardHeight: Float, lift: Float = 110f): CardPlace {
+    val side = width > height
+    val maxWidth = if (side) min(300f, width * 0.34f) else width - 24f
+    return if (side) {
+        val w = min(cardWidth, maxWidth)
+        CardPlace(width - w - 12f, ((height - cardHeight) / 2f).coerceAtLeast(0f), maxWidth, true)
+    } else {
+        val w = min(cardWidth, maxWidth)
+        CardPlace((width - w) / 2f, (height - lift - cardHeight).coerceAtLeast(0f), maxWidth, false)
+    }
+}
+
 // ---- HUD ----
 
 /**

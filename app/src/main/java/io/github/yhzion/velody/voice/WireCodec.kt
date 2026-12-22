@@ -63,6 +63,9 @@ object WireCodec {
                 if (aecho != null) put("aecho", aecho)
             }.toString()
 
+    /** Whether the phone's conversation audio cancels Velody's own voice right now (#90). */
+    fun aecho(on: Boolean): String = JSONObject().put("type", "aecho").put("aecho", on).toString()
+
     /** The boss touched a button of the question [id]. */
     fun answer(id: String, answer: String): String =
         JSONObject().put("type", "answer").put("id", id).put("answer", answer).toString()
