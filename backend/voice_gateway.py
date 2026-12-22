@@ -55,6 +55,8 @@ ROLLOVER_FRAMES = int(os.environ.get("VELODY_ROLLOVER_FRAMES", "24000"))
 TAP_NO_SPEECH_SECONDS = 10.0
 ASSISTANT_TURN_GAP = 1.2
 EARLY_HOLD_S = 5.0  # an early stop that no request follows is lifted after this
+EARLY_FIRST_FRAMES = 11  # no look-ahead before the boss has spoken 1.5 s
+EARLY_EVERY_FRAMES = 9  # then one look-ahead per 1.2 s of speech (#89: one recognition per 3 frames starved the finals)
 MUSIC_GAP_S = 3.0  # between two songs the phone reports a stop; the conversation reopens only after this
 MUSIC_START_S = 15.0  # a song sent to the phone that never plays gives the conversation back after this
 CALL_WINDOW_S = 15.0  # while music plays, small talk is answered this long after the boss calls Velody by name
@@ -435,6 +437,7 @@ class PhoneSession:
         self._said_seq = 0
         self._speech: list[np.ndarray] = []
         self._speech_frames = 0
+        self._early_frame = 0  # the utterance frame the last look-ahead went out on
         self._early_task: asyncio.Task | None = None
         self._tasks: list[asyncio.Task] = []
         self.sounds: set[str] = set()  # "music", "video": what plays on the phone
@@ -901,13 +904,17 @@ class PhoneSession:
         if not self.vad.active:
             self._speech = []
             self._speech_frames = 0
+            self._early_frame = 0
             return
         self._speech.append(frame)
         self._speech_frames += 1
-        if self.deps.is_check is None or self.mode == "idle" or self.early_held or len(self._speech) < 6:
+        if self.deps.is_check is None or self.mode == "idle" or self.early_held or self._transcribing:
             return
-        if self._speech_frames % 3 or (self._early_task is not None and not self._early_task.done()):
+        if self._speech_frames - max(self._early_frame, EARLY_FIRST_FRAMES - EARLY_EVERY_FRAMES) < EARLY_EVERY_FRAMES:
             return
+        if self._early_task is not None and not self._early_task.done():
+            return  # one look-ahead in flight at a time; the next goes out as soon as it is done
+        self._early_frame = self._speech_frames
         self._early_task = asyncio.create_task(self.early_check(np.concatenate(self._speech[-45:])))
 
     async def early_check(self, audio: np.ndarray) -> None:
