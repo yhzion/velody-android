@@ -1,12 +1,10 @@
-"""Turns recordings of real dancers into poses of Velody (backend/stage/web/body.js) and writes them as small tables.
+"""Turns recordings of real dancers into poses of Velody (backend/stage/web/body.js) and packs them as small tables.
 
 A pose is a row of SIZE numbers in the order of body.js: x, lift, z, roll, then a direction for every bone. Her left is the
 left of the screen, so a dancer who faces us has his right arm there. x and z are in her units; her legs are 69 of them."""
 from __future__ import annotations
 
 import base64
-import json
-from pathlib import Path
 
 import numpy as np
 
@@ -89,12 +87,3 @@ def pack(rows: np.ndarray) -> str:
 
 def unpack(text: str) -> np.ndarray:
     return np.frombuffer(base64.b64decode(text), np.int8).reshape(-1, SIZE) * STEP
-
-
-def write(folder: Path, style: str, moves: dict[str, dict]) -> int:
-    """One file per style. A move: {counts, energy 1-5, says, source, rows}."""
-    folder.mkdir(parents=True, exist_ok=True)
-    table = {name: {**{k: v for k, v in m.items() if k != "rows"}, "data": pack(m["rows"])} for name, m in moves.items()}
-    text = json.dumps({"style": style, "moves": table}, ensure_ascii=False, separators=(",", ":"))
-    (folder / f"{style}.json").write_text(text + "\n")
-    return len(text)

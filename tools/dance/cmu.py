@@ -1,10 +1,13 @@
 """Moves from the CMU Graphics Lab Motion Capture Database (mocap.cs.cmu.edu; free to use, copy and pass on), in the BVH
 conversion of Bruce Hahne. Nobody wrote down the beat of these recordings: it is found from the steps.
 
-  python3 tools/dance/cmu.py            writes the tables into the repository
-  python3 tools/dance/cmu.py beat 60_01 what is known about one take"""
+  python3 tools/dance/cmu.py            writes web/dance/recorded.json from TAKES
+  python3 tools/dance/cmu.py beat 60_01 what is known about one take
+
+Of a take those eight counts are used in which feet and hands stop on the beat most clearly."""
 from __future__ import annotations
 
+import json
 import sys
 import urllib.request
 from pathlib import Path
@@ -12,10 +15,25 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
-from motion import cut, poses, smooth, unit  # noqa: E402
+from motion import cut, pack, poses, smooth, unit  # noqa: E402
 
 URL = "https://raw.githubusercontent.com/una-dinosauria/cmu-mocap/master/data/{s}/{n}.bvh"
 CACHE = Path.home() / ".cache/velody-dance/cmu"
+OUT = Path(__file__).parents[2] / "backend/stage/web/dance/recorded.json"
+CLEAR = 0.3  # least clearness of the beat, 0..1; below that nobody knows where its counts are
+# style -> take: name of the move, what it is by the index of the database
+TAKES = {
+    "salsa": {"60_01": ("salsa-pair-one", "a dancer's salsa, recorded"), "60_08": ("salsa-pair-two", "a dancer's salsa, recorded"), "61_03": ("salsa-pair-three", "a dancer's salsa, recorded"),
+              "60_12": ("salsa-pair-four", "a dancer's salsa, recorded")},
+    "swing": {"93_03": ("charleston-real", "a dancer's Charleston, recorded"), "93_04": ("charleston-beside", "Charleston side by side, recorded"), "93_08": ("charleston-fancy", "a fancy Charleston, recorded")},
+    "folk": {"90_30": ("russian-one", "a Russian dance, recorded"), "90_31": ("russian-two", "another Russian dance, recorded")},
+    "moonwalk": {"90_32": ("moonwalk-real", "a dancer's moonwalk, recorded")},
+    "breaking": {"90_28": ("break-real", "a breakdance, recorded"), "85_14": ("break-flips", "a break sequence with flips, recorded")},
+    "silly": {"143_34": ("chicken-dance-real", "the chicken dance, recorded"), "143_35": ("macarena", "the Macarena, recorded")},
+    "bollywood": {"94_01": ("indian-one", "an Indian dance, recorded"), "94_05": ("indian-two", "an Indian dance, recorded"), "94_08": ("indian-three", "an Indian dance, recorded")},
+    "contemporary": {"05_02": ("modern-arms", "expressive arms and a pirouette, recorded"), "49_10": ("modern-curl", "folds in and curls up, recorded"), "49_12": ("modern-arch", "leans forward, arches her arms, recorded")},
+    "ballet": {"05_06": ("pirouettes-jete", "pirouettes and a jete, recorded"), "05_17": ("jete-en-tournant", "a leap with a turn, recorded"), "49_09": ("arabesque-side", "arms high, a side arabesque, recorded")},
+}
 AT = {"hips": "Hips", "waist": "Spine", "neck": "Neck", "head": "Head", **{f"{a}{s}": f"{side}{b}" for s, side in (("R", "Left"), ("L", "Right")) for a, b in (
     ("hip", "UpLeg"), ("knee", "Leg"), ("ankle", "Foot"), ("shoulder", "Arm"), ("elbow", "ForeArm"), ("wrist", "Hand"), ("tip", "HandIndex1"))}}
 
@@ -109,19 +127,43 @@ def beat(r: np.ndarray, fps: float, lo: float = 0.34, hi: float = 0.95) -> tuple
     return best[1], best[2]
 
 
+def clearest(r: np.ndarray, fps: float, counts: int = 8) -> tuple[float, float, float]:
+    """Where the eight counts begin whose arrivals lie most clearly on the beat, seconds of a count, and how clearly (0..1)."""
+    period, first = beat(r, fps)
+    p = pulse(r, fps)
+    best = (0.0, first, -1.0)
+    for n in range(max(1, int((len(p) / fps - first) / period - counts) + 1)):
+        start = first + n * period
+        q = p[int(start * fps): int((start + counts * period) * fps)]
+        t = np.arange(len(q)) / fps
+        clear = max(0.0, float((q * np.exp(-2j * np.pi * t / period)).sum().real / (q.sum() + 1e-9)))
+        best = max(best, (clear, start, period))
+    return best[1], best[2], best[0]
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["beat"]:
         for name in sys.argv[2:]:
             r, fps = rows(name)
-            b, first = beat(r, fps)
-            print(name, f"{len(r) / fps:.1f} s, a count {b:.3f} s ({60 / b:.0f} a minute), first at {first:.2f} s, {int((len(r) / fps - first) / b)} counts")
+            start, period, clear = clearest(r, fps)
+            print(name, f"{len(r) / fps:.1f} s, a count {period:.3f} s ({60 / period:.0f} a minute), best from {start:.2f} s, beat {clear:.2f}")
     else:
-        from picks import CMU
-        from motion import write
-        folder = Path(__file__).parents[2] / "backend/stage/web/dance"
-        for style, moves in CMU.items():
-            table = {}
-            for name, (take, start, counts, seconds, energy, says, *front) in moves.items():
-                r, fps = rows(take, *front)
-                table[name] = {"counts": counts, "energy": energy, "says": says, "source": f"CMU {take}", "rows": cut(r, fps, start, counts, seconds)}
-            print(style, len(table), "moves,", write(folder, style, table), "bytes")
+        out: dict = {}
+        for style, takes in TAKES.items():
+            for take, (name, says) in takes.items():
+                r, fps = rows(take)
+                start, period, clear = clearest(r, fps)
+                counts = 8 if period > 0 and start + 8 * period <= len(r) / fps + 0.2 else 4
+                if period < 0 or start + counts * period > len(r) / fps + 0.2:
+                    print(take, "is too short")
+                    continue
+                if clear < CLEAR:
+                    print(take, f"has no beat that one could rely on ({clear:.2f})")
+                    continue
+                table = cut(r, fps, start, counts, period)
+                fast = np.abs(np.diff(table[:, 4:], axis=0)).mean() / period
+                energy = int(np.clip(1 + fast * 14, 1, 5))
+                out.setdefault(style, {"moves": {}})["moves"][name] = {"counts": counts, "energy": energy, "says": says, "source": f"CMU {take}", "table": pack(table)}
+                print(style, name, take, f"{counts} counts of {period:.2f} s from {start:.2f} s, beat {clear:.2f}, energy {energy}")
+        OUT.write_text(json.dumps(out, separators=(",", ":")) + "\n")
+        print(OUT, OUT.stat().st_size, "bytes")

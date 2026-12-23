@@ -65,7 +65,11 @@ for the sections that are not a hook. FINAL: what she ends with. That was the fo
 
 @functools.cache
 def repertoire() -> dict[str, dict]:
-    return json.loads((WEB / "dance/dances.json").read_text())
+    """Every dance with its moves: those written in counts, and those recorded from dancers."""
+    known = json.loads((WEB / "dance/dances.json").read_text())
+    for style, dance in json.loads((WEB / "dance/recorded.json").read_text()).items():
+        known[style]["moves"] |= {name: {k: m[k] for k in ("counts", "energy", "says")} for name, m in dance["moves"].items()}
+    return known
 
 
 def names(styles) -> str:
@@ -75,7 +79,7 @@ def names(styles) -> str:
 
 @functools.cache
 def _told() -> str:
-    return "\n".join(f"{style} ({d['about']}): " + "; ".join(f"{n} {m['text'].split()[0]} {m['energy']}: {m['says']}" for n, m in d["moves"].items())
+    return "\n".join(f"{style} ({d['about']}): " + "; ".join(f"{n} {m.get('counts') or m['text'].split()[0]} {m['energy']}: {m['says']}" for n, m in d["moves"].items())
                      for style, d in repertoire().items())
 
 
