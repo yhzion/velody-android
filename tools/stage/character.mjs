@@ -1,5 +1,6 @@
 // Velody the actress, laid out as sheets to look at: her emotions, their mixtures, poses and wardrobe, painted by her own shaders.
-//   node tools/stage/character.mjs faces|blends|grid|blind|all [out dir]
+//   node tools/stage/character.mjs faces|blends|hair|wardrobe|all [out dir]
+//   node tools/stage/character.mjs strip <out dir> <plan.json of acting_try.py> ...
 import { createRequire } from 'module';
 import { createServer } from 'http';
 import fs from 'fs';
@@ -26,10 +27,11 @@ const PAGE = `<!doctype html><link rel=icon href=data:,><style>body{margin:0;ove
 import { Velody } from './velody.js';
 import * as face from './face.js';
 import * as wardrobe from './wardrobe.js';
+import { readFeel, readRows, Score, wordsOf } from './score.js';
 const root = document.getElementById('velody');
 const sig = { t: 0, beat: -1, phase: 0, pulse: 0, down: 0, bar: 0, energy: 0, bass: 0, mid: 0, high: 0, onset: 0, section: 0, hit: 0, line: -1, lineP: 0, voice: 0, mic: 0 };
 let t = 10;
-window.T = { Velody, face, wardrobe, sig, get t() { return t; }, v: new Velody(root, 'velody', {}),
+window.T = { Velody, face, wardrobe, readFeel, readRows, Score, wordsOf, sig, get t() { return t; }, v: new Velody(root, 'velody', {}),
   step(n = 1, dt = 1 / 60) { for (let i = 0; i < n; i++) { t += dt; T.v.frame(t, dt, sig); } },
   /** A new creature for every picture, so that none carries anything over from the last. */
   async fresh(r, palette) {
@@ -137,7 +139,106 @@ const scenes = {
     await sheet('blends', BLENDS.map(([note, mix, label, pull]) => ({ mix, pull, label, note, r: 82 })), { cols: 5, w: 400, h: 400, title: '섞은 표정' });
   },
 };
-for (const name of what === 'all' ? Object.keys(scenes) : what.split(',')) await scenes[name]();
+/** A song played through on a clock of its own: her pictures at the moments her looks change, with the line that is sung under each.
+ *  `plan` is what acting_try.py wrote; without rows in it the page's own rule plays. */
+async function strip(file, name, { cols = 6, most = 24, w = 330, h = 330, r = 40 } = {}) {
+  const plan = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const { url, told } = await page.evaluate(async ({ plan, cols, most, w, h, r }) => {
+    const { music } = plan;
+    const own = {};
+    for (const p of plan.pieces ?? []) {
+      const piece = T.wardrobe.tailored({ name: (p.id ?? '').toLowerCase().replace(/[^a-z0-9]/g, ''), at: p.at, c: p.colors.match(/#[0-9a-f]{6}/gi) ?? [], art: p.art });
+      if (piece) own[p.id.toLowerCase().replace(/[^a-z0-9]/g, '')] = piece;
+    }
+    const rows = T.readRows(plan.raw ?? '').map((a) => ({ ...a, mix: T.readFeel(a.feel), look: a.look.map((l) => T.wardrobe.readLook(l, own)).filter(Boolean), tint: a.tint.length ? a.tint : null }));
+    const score = new T.Score();
+    score.set(music, rows, (at) => +at.slice(2));
+    await T.fresh(r, ['#9fe8ff', '#b8a6ff', '#ff9ec7']);
+    const v = T.v;
+    v.mood = 'dance';
+    v.blinkAt = 0;
+    v.gaze.until = 0;
+    v.place(innerWidth / 2, innerHeight / 2 + 8, r, true);
+    v.wardrobe.begin(own);
+    const changes = score.acts.filter((a) => a.look?.some((l) => (typeof l === 'string' ? l[0] : l.op) !== '-'));
+    const step = Math.max(1, changes.length / most);
+    const shots = Array.from({ length: Math.min(most, changes.length) }, (_, i) => changes[Math.floor(i * step)]);
+    const line = 74, top = 120;
+    const c = Object.assign(document.createElement('canvas'), { width: cols * w, height: top + Math.ceil(shots.length / cols) * (h + line) });
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#0d1020';
+    ctx.fillRect(0, 0, c.width, c.height);
+    const font = (s, k = 600) => (ctx.font = `${k} ${s}px "Noto Sans CJK KR", "Noto Sans KR", sans-serif`);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fff';
+    font(40);
+    ctx.fillText(`${music.title} · ${music.artist ?? ''}`, c.width / 2, 52);
+    font(22, 400);
+    ctx.fillStyle = '#9aa3c7';
+    ctx.fillText(plan.idea ?? '', c.width / 2, 92, c.width - 40);
+    const sig = T.sig;
+    const B = music.beats;
+    const told = [];
+    let t = 0, b = -1;
+    for (const [i, a] of shots.entries()) {
+      const until = a.t + 0.5;
+      for (; t < until; t += 1 / 60) {
+        while (B.beats[b + 1] <= t) {
+          b++;
+          v.beat(0.8, b % 4 === 0);
+        }
+        const f = Math.floor(t * B.fps);
+        Object.assign(sig, { t, beat: b, phase: b < 0 ? 0 : Math.min(1, (t - B.beats[b]) / ((B.beats[b + 1] ?? t + 1) - B.beats[b])), energy: B.energy[f] ?? 0.5, bass: B.bass[f] ?? 0.5, mid: B.mid[f] ?? 0.5 });
+        const l = music.lyrics.findLast((q) => q.t <= t);
+        sig.lips ??= { k: 0, jaw: 0, width: 0, round: 0, teeth: 0, open: 0 };
+        if (l) T.face.lipsAt(l, t, sig.lips);
+        score.step(t, (act, wait, hold) => {
+          const at = T.t + wait;
+          if (act.mix) v.feel(act.mix, { at, hold });
+          if (act.whole) v.wardrobe.become(act.look);
+          else for (const [k, q] of (act.look ?? []).entries()) v.wardrobe.due.push({ at: at - 0.12 + k * 0.05, what: [q, hold] });
+          if (act.tint) v.setPalette(act.tint);
+        });
+        score.early(t, (look, soon) => v.wardrobe.prepare(look, soon));
+        T.step(1);
+        await null; await null; // she is painted
+        for (let n = 0; n < 200 && !v.painter.tailor.waiting.length && [...v.painter.tailor.drawings.values()].some((d) => d.placed && !d.ready); n++) await new Promise((ok) => setTimeout(ok, 1)); // the clock here runs faster than pictures come
+      }
+      const x = (i % cols) * w, y = top + Math.floor(i / cols) * (h + line);
+      T.step(1);
+      t += 1 / 60;
+      await T.shoot(ctx, x, y, w, h);
+      const l = music.lyrics.findLast((q) => q.t <= a.t + 0.05);
+      const words = l ? T.wordsOf(l) : [];
+      const on = words.findLastIndex((q) => q.t <= a.t + 0.05);
+      font(20);
+      let from = Math.max(0, on - 2);
+      const part = words.slice(from, from + 6).map((q) => q.text);
+      const wide = ctx.measureText(part.join(' ')).width, k = Math.min(1, (w - 16) / wide);
+      font(20 * k);
+      let px = x + w / 2 - ctx.measureText(part.join(' ')).width / 2;
+      ctx.textAlign = 'left';
+      for (const [j, q] of part.entries()) {
+        ctx.fillStyle = from + j === on ? '#ffd75e' : '#e8ecff';
+        ctx.fillText(q, px, y + h + 22);
+        px += ctx.measureText(`${q} `).width;
+      }
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#7f88b0';
+      font(15, 400);
+      const say = (q) => (typeof q === 'string' ? q : `${q.op}${q.name}${q.way ? `:${q.way}` : ''}`);
+      const mix = Object.entries(a.mix ?? {}).map(([n, q]) => n + Math.round(q * 10)).join(' ');
+      ctx.fillText(`${a.t.toFixed(1)}s  ${mix}  ${a.look.map(say).join(' ')}`, x + w / 2, y + h + 48, w - 10);
+      told.push([a.t, on]);
+    }
+    return { url: c.toDataURL('image/png'), told: told.length };
+  }, { plan, cols, most, w, h, r });
+  fs.writeFileSync(`${OUT}/${name}.png`, Buffer.from(url.split(',')[1], 'base64'));
+  console.log(`${OUT}/${name}.png`, told, 'pictures');
+}
+for (const file of process.argv.slice(4)) if (what === 'strip') await strip(file, path.basename(file, '.json').replace('plan', 'strip'));
+
+if (what !== 'strip') for (const name of what === 'all' ? Object.keys(scenes) : what.split(',')) await scenes[name]();
 await browser.close();
 server.close();
 if (errors.length) {

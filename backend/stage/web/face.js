@@ -535,7 +535,7 @@ export class Mask {
  *  into `spot` (x, y, how much is seen of it from the front, whether it is on this side). */
 export function lay(face, g, on, spot, how) {
   const { k, apart, low, eyes, mouth, cheek, lid, joy, lips, out, small } = how;
-  const sharp = (v) => { const x = clamp((v - 0.22) / 0.4, 0, 1); return x * x * (3 - 2 * x); }; // some things are there or not
+  const sharp = (v) => { const x = clamp((v - 0.32) / 0.1, 0, 1); return x * x * (3 - 2 * x); }; // some things are there or not
   const [wide0, tall0] = [6.6 - 1.2, 9 - 1.2];
   const big = g(KEY.size) * eyes;
   const singing = lips.k;

@@ -1,5 +1,5 @@
 // Wears the wardrobe: what is on her, how it comes, swings, is played with and goes, and one draw call behind her and one before her.
-// Every piece is drawn once onto a sheet of the graphics card when a song is prepared; from then on only numbers change.
+// Every piece is drawn once onto a sheet of the graphics card, some seconds before it is needed; from then on only numbers change.
 import { before, NEAR } from './face.js';
 import { artOf, COLOR, drawn, HAIR, PIECES, readLook, rgb, tailored } from './wardrobe.js';
 
@@ -116,7 +116,6 @@ export class Tailor {
 
   clear() {
     this.drawings = new Map(); // key -> { u0, v0, u1, v1, ready }
-    this.shelf = { x: 0, y: 0, h: 0 };
     this.waiting = [];
     this.now = 0;
   }
@@ -132,11 +131,11 @@ export class Tailor {
     return true;
   }
 
-  /** The place of a drawing on the sheet; asked for the first time, it is ordered. */
-  drawing(key, make) {
+  /** The place of a drawing on the sheet; asked for the first time, it is ordered. `soon`: seconds until it is needed. */
+  drawing(key, make, soon = 0) {
     let d = this.drawings.get(key);
-    if (d) {
-      d.used = this.now;
+    if (d && (d.placed || this.now < d.again)) {
+      d.used = Math.max(d.used, this.now + soon);
       return d;
     }
     const { svg, box } = make();
@@ -144,47 +143,58 @@ export class Tailor {
     const wide = box[2] - box[0], tall = box[3] - box[1];
     const scale = Math.min(3.6, 460 / Math.max(wide, tall));
     const w = Math.ceil((wide * scale) / 4) * 4, h = Math.ceil((tall * scale) / 4) * 4;
-    d = { ready: false, x: 0, y: 0, w, h, used: this.now };
+    d = { ready: false, placed: false, x: 0, y: 0, w, h, used: this.now + soon, again: svg ? this.now + 0.5 : Infinity };
+    this.drawings.delete(key);
+    if (svg && this.room(d)) {
+      Object.assign(d, { placed: true, u0: (d.x + half) / SHEET, v0: (d.y + half) / SHEET, u1: (d.x + half + w) / SHEET, v1: (d.y + half + h) / SHEET });
+      const img = new Image(w, h);
+      img.src = `data:image/svg+xml,${encodeURIComponent(svg.replace('<svg ', `<svg width="${w}" height="${h}" `))}`;
+      img.decode().then(() => this.waiting.push([d, img]), () => {});
+    }
     this.drawings.set(key, d);
-    if (!svg || !this.room(d)) return d;
-    Object.assign(d, { u0: (d.x + half) / SHEET, v0: (d.y + half) / SHEET, u1: (d.x + half + w) / SHEET, v1: (d.y + half + h) / SHEET });
-    const img = new Image(w, h);
-    img.src = `data:image/svg+xml,${encodeURIComponent(svg.replace('<svg ', `<svg width="${w}" height="${h}" `))}`;
-    img.decode().then(() => this.waiting.push([d, img]), () => {});
     return d;
   }
 
-  /** A free place on the sheet, or that of the smallest drawing large enough that nobody has used for a while. */
+  /** A place on the sheet: an empty one, or where only drawings lie that nobody has needed for the longest time. Those are forgotten. */
   room(d) {
-    const { shelf } = this;
-    let { x, y, h } = shelf;
-    if (x + d.w + MARGIN > SHEET) [x, y, h] = [0, y + h, 0];
-    if (y + d.h + MARGIN <= SHEET) {
-      [d.x, d.y, d.pw, d.ph] = [x, y, d.w, d.h];
-      Object.assign(shelf, { x: x + d.w + MARGIN, y, h: Math.max(h, d.h + MARGIN) });
-      return true;
+    const w = d.w + MARGIN, h = d.h + MARGIN;
+    const there = [...this.drawings].filter(([, o]) => o.placed);
+    const xs = new Set([0, ...there.map(([, o]) => o.x + o.w + MARGIN), ...there.map(([, o]) => o.x)]);
+    const ys = new Set([0, ...there.map(([, o]) => o.y + o.h + MARGIN), ...there.map(([, o]) => o.y)]);
+    let best = null, least = Infinity;
+    for (const y of ys) {
+      if (y + h > SHEET) continue;
+      for (const x of xs) {
+        if (x + w > SHEET) continue;
+        let last = -Infinity; // when the youngest of those that lie here was needed
+        for (const [, o] of there) if (x < o.x + o.w + MARGIN && o.x < x + w && y < o.y + o.h + MARGIN && o.y < y + h && o.used > last) last = o.used;
+        if (last < least) [best, least] = [[x, y], last];
+      }
+      if (least === -Infinity) break;
     }
-    let best = null;
-    for (const [key, o] of this.drawings) if (o.ready && this.now - o.used > 20 && o.pw >= d.w && o.ph >= d.h && (!best || o.pw * o.ph < best[1].pw * best[1].ph)) best = [key, o];
-    if (!best) return false;
-    this.drawings.delete(best[0]);
-    [d.x, d.y, d.pw, d.ph] = [best[1].x, best[1].y, best[1].pw, best[1].ph];
+    if (!best || least > this.now - 2) return false;
+    [d.x, d.y] = best;
+    for (const [key, o] of there) if (d.x < o.x + o.w + MARGIN && o.x < d.x + w && d.y < o.y + o.h + MARGIN && o.y < d.y + h) {
+      this.drawings.delete(key);
+      o.lost = true;
+    }
     return true;
   }
 
   /** One drawing goes onto the sheet in a frame, never more. */
   sew() {
-    const next = this.waiting.shift();
+    let next = this.waiting.shift();
+    while (next?.[0].lost) next = this.waiting.shift();
     if (!next) return;
     const [d, img] = next;
     const { gl } = this;
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, this.sheet);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-    if (pad.width < d.pw + MARGIN || pad.height < d.ph + MARGIN) Object.assign(pad, { width: Math.max(pad.width, d.pw + MARGIN), height: Math.max(pad.height, d.ph + MARGIN) });
+    if (pad.width < d.w + MARGIN || pad.height < d.h + MARGIN) Object.assign(pad, { width: Math.max(pad.width, d.w + MARGIN), height: Math.max(pad.height, d.h + MARGIN) });
     for (let k = 0; k < MIPS; k++) {
       const [w, h] = [d.w >> k, d.h >> k];
-      const [pw, ph] = [(d.pw + MARGIN) >> k, (d.ph + MARGIN) >> k]; // all of the place: another drawing may have been there
+      const [pw, ph] = [(d.w + MARGIN) >> k, (d.h + MARGIN) >> k]; // all of the place: another drawing may have been there
       ink.clearRect(0, 0, pw + 1, ph + 1);
       ink.drawImage(img, (MARGIN / 2) >> k, (MARGIN / 2) >> k, w, h);
       gl.texSubImage2D(gl.TEXTURE_2D, k, d.x >> k, d.y >> k, pw, ph, gl.RGBA, gl.UNSIGNED_BYTE, pad);
@@ -217,7 +227,9 @@ export class Tailor {
 // ------------------------------------------------------------------ on her
 
 const NODES = 8;
-const STEPS = 14; // pieces of a painted strand
+const EXTRAS = 4; // hats, glasses, jewels, shoes and the like at a time
+const leads = (w) => (w.text || w.piece.slot === 'head' ? 1 : 0);
+const STEPS = 20; // pieces of a painted strand
 const KINDS = { hair: 1, braid: 2, chain: 3, cord: 4 };
 /** How thick a strand is along its length. */
 const SHAPE = {
@@ -267,13 +279,25 @@ class Strand {
           p[a + 1] += (p[a - 1] + dir[1] * part - p[a + 1]) * stiff;
         }
       }
-      for (let turn = 0; turn < 3; turn++) for (let i = 1; i < NODES; i++) {
+      for (let turn = 0; turn < 4; turn++) for (let i = 1; i < NODES; i++) {
         const a = i * 2;
-        if (!how.behind) { // it hangs around her, not through her
-          const dx = p[a] - v.at.x, dy = p[a + 1] - v.at.y, l = Math.hypot(dx, dy) || 1, off = (60 + how.wide * 0.55) * r - l;
+        if (!how.behind) { // it hangs around her, not through her, whatever shape she has just now
+          const ex = p[a] - v.at.x, ey = p[a + 1] - v.at.y, det = m[0] * m[3] - m[1] * m[2] || 1;
+          const ux = (m[3] * ex - m[2] * ey) / det, uy = (m[0] * ey - m[1] * ex) / det, l = Math.hypot(ux, uy) || 1, off = (60 + how.wide * 0.55) / l - 1;
           if (off > 0) {
-            p[a] += (dx / l) * off;
-            p[a + 1] += (dy / l) * off;
+            p[a] += (m[0] * ux + m[2] * uy) * off;
+            p[a + 1] += (m[1] * ux + m[3] * uy) * off;
+          }
+        }
+        if (i > 1) { // hair bends, it does not fold
+          const bx = p[a] - p[a - 4], by = p[a + 1] - p[a - 3], b = Math.hypot(bx, by) || 1, short = part * 1.84 - b;
+          if (short > 0) {
+            p[a] += (bx / b) * short * 0.7;
+            p[a + 1] += (by / b) * short * 0.7;
+            if (i > 2) {
+              p[a - 4] -= (bx / b) * short * 0.3;
+              p[a - 3] -= (by / b) * short * 0.3;
+            }
           }
         }
         const dx = p[a] - p[a - 2], dy = p[a + 1] - p[a - 1], l = Math.hypot(dx, dy) || 1, k = (l - part) / l;
@@ -336,17 +360,20 @@ export class Wardrobe {
     ];
   }
 
-  draw(w) {
+  draw(w, soon) {
     if (w.strand) {
-      return w.how.tie ? this.tailor.drawing(`tie:${w.colors[1]}`, () => ({ svg: drawn(PIECES.scrunchie.art.scrunchie, PIECES.scrunchie.box, [w.colors[1]]), box: PIECES.scrunchie.box })) : null;
+      return w.how.tie ? this.tailor.drawing((w.id ??= `tie:${w.colors[1]}`), () => ({ svg: drawn(PIECES.scrunchie.art.scrunchie, PIECES.scrunchie.box, [w.colors[1]]), box: PIECES.scrunchie.box }), soon) : null;
     }
-    return this.tailor.drawing(this.key(w), () => ({ svg: drawn(artOf(w.piece, w.way), w.piece.box, w.colors, w), box: w.piece.box }));
+    return this.tailor.drawing((w.id ??= this.key(w)), () => ({ svg: drawn(artOf(w.piece, w.way), w.piece.box, w.colors, w), box: w.piece.box }), soon);
   }
 
-  /** Draws what a song is going to need, long before it does. */
-  prepare(looks) {
+  /** Has drawn what is going to be needed in so many seconds. */
+  prepare(looks, soon = 0) {
     if (!this.tailor) return;
-    for (const l of looks) if (l.op === '+' || l.op === '!') for (const w of this.parts(l)) this.draw(w);
+    for (const said of looks) {
+      const l = typeof said === 'string' ? readLook(said, this.own) : said;
+      if (l?.op === '+' || l?.op === '!') for (const w of this.parts(l)) this.draw(w, soon);
+    }
   }
 
   /** Does what a plan says; true when it was understood. `hold`: seconds a thing for the moment stays. */
@@ -362,6 +389,8 @@ export class Wardrobe {
   }
 
   put(l, hold) {
+    const before = this.worn.find((w) => w.gone == null && w.group === l.name);
+    if (before?.text && !l.text) l = { ...l, text: before.text, colors: l.colors.length ? l.colors : before.colors }; // the same cap, only turned
     const parts = this.parts(l);
     const slots = new Set(parts.map((w) => w.piece.slot));
     const hair = parts[0].group === 'hair';
@@ -378,6 +407,10 @@ export class Wardrobe {
     const fresh = parts.filter((w) => !w.already);
     for (const w of fresh) Object.assign(w, { k: 0, kv: 0, born: now, gone: null, until: hold == null ? null : now + hold, play: hold == null ? null : 0, swing: 0, swingV: 0, side: this.worn.length % 2 ? -1 : 1 });
     this.worn.push(...fresh);
+    this.worn.sort((a, b) => (a.piece.z ?? 1.05) - (b.piece.z ?? 1.05)); // painted from her skin outwards
+    // Hair, clothes and a few things with character: with more on her nothing of it would be seen. Hats and lettering carry the idea, they go last.
+    const extra = [...new Set(this.worn.filter((w) => w.gone == null && w.until == null && w.group !== 'hair' && w.piece.slot !== 'body' && w.name !== 'hood' && w.name !== 'lips').sort((a, b) => leads(a) - leads(b) || a.born - b.born).map((w) => w.group))];
+    for (const group of extra.slice(0, Math.max(0, extra.length - EXTRAS))) this.away(this.worn.filter((w) => w.group === group && w.gone == null));
     if (l.name === 'lips') this.lips = rgb(fresh[0]?.colors[0] ?? l.colors[0] ?? '#e8174b');
     return fresh.length ? fresh : this.worn.filter((w) => w.group === (hair ? 'hair' : l.name) && w.gone == null);
   }
@@ -479,7 +512,7 @@ export class Wardrobe {
     const l = Math.hypot(...how.to) || 1;
     const dir = [(m[0] * how.to[0] + m[2] * how.to[1]) / l / r, (m[1] * how.to[0] + m[3] * how.to[1]) / l / r];
     if (w.play === 0 || (w.play != null && w.play - dt <= 0)) s.push(r * 2.4 * Math.sign(fx || 1), -r * 1.6);
-    s.step(dt, v, x, y, dir, m, r, 620);
+    s.step(dt, v, x, y, dir, m, r, 520);
     const c = (w.rgb ??= rgb(w.colors[0]));
     const alpha = w.gone == null ? Math.min(1, w.k * 1.4) : clamp(1 - (v.time - w.gone) / 0.4, 0, 1);
     const kind = KINDS[how.kind], wide = how.wide * r * Math.min(1, w.k), shape = SHAPE[how.kind];

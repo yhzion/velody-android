@@ -13,7 +13,7 @@ const CHROME = '/home/feel_so_good/.cache/ms-playwright/chromium-1255/chrome-lin
 const WEB = path.resolve(process.env.WEB || path.join(path.dirname(fileURLToPath(import.meta.url)), '../../backend/stage/web'));
 const wanted = process.argv.slice(2);
 const { blend, FEELINGS, KEY, KEYS, lipsAt, mouthOf, REST } = await import(`${WEB}/face.js`);
-const { improvise, Score, wordsOf } = await import(`${WEB}/score.js`);
+const { improvise, readRows, Score, wordsOf } = await import(`${WEB}/score.js`);
 const { artOf, drawn, PIECES, readLook, tailored } = await import(`${WEB}/wardrobe.js`);
 
 const face = (mix) => blend(mix, new Float64Array(KEYS.length));
@@ -176,6 +176,13 @@ const tests = {
     s.set(song);
     assert(s.worn(17).some((l) => l.startsWith('+ponytail')));
     assert(!s.worn(17).some((l) => l.includes('umbrella')));
+  },
+  'a plan is read however a model lays out its rows'() {
+    const rows = readRows('IDEA: a cap\n| t | feel | look |\n|---|---|---|\n| 2:3 | joy7 cool4 | cap:front "404", -scarf | #112233 |\n4 | +phone\n5:1 sad6 |');
+    assert.deepEqual(rows.map((r) => r.at), ['word:2:3', 'word:4:1', 'word:5:1']);
+    assert.deepEqual(rows[0].tint, ['#112233']);
+    assert.deepEqual(rows[0].look.map((l) => readLook(l)).map((l) => l.op + l.name + l.text), ['+cap404', '-scarf']);
+    assert.equal(readLook(rows[1].look[0]).op, '!', 'what she holds goes again');
   },
   'every ready piece is drawn, and nothing but strokes gets in'() {
     for (const [name, p] of Object.entries(PIECES)) for (const way of typeof p.art === 'string' ? [''] : Object.keys(p.art)) assert(drawn(artOf(p, way), p.box, p.c), `${name} ${way} is not in the notation`);

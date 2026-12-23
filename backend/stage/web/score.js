@@ -193,11 +193,28 @@ export function improvise({ lyrics = [], beats } = {}) {
   return [...acts, ...props(lyrics, kind, hook)].sort((a, b) => a.t - b.t);
 }
 
+/** Acts as rows, for few words: `7:3 joy6 longing4 | +ponytail:high #4a2c23, -cap | #hex #hex #hex`. In front stands the line and the word in it,
+ *  counted from 1, or `t12.5` seconds; then what she feels, what changes in her looks, her tint. Empty parts and ends may be left out. */
+export function readRows(text) {
+  const out = [];
+  const said = String(text).split(/[\n\r]+/).flatMap((l) => /^\s*\|/.test(l) // some write a table of it
+    ? [l.replace(/^\s*\|\s*([^\s|]+)\s*\|/, '$1 ').replace(/\|\s*$/, '')] : l.split(/(?<=.)(?=\s\d+:\d+\s+[a-z|])/));
+  for (const row of said) {
+    const m = /^\s*(t\d+(?:\.\d+)?|\d+(?::\d+)?)\s*([^|]*)(?:\|([^|]*))?(?:\|([^|]*))?$/.exec(row);
+    if (!m) continue;
+    const [, at, feel, look = '', tint = ''] = m;
+    out.push({ at: at[0] === 't' ? `t:${at.slice(1)}` : `word:${at.includes(':') ? at : `${at}:1`}`, feel, look: look.split(/[,;]/).map((s) => s.trim()).filter(Boolean), tint: tint.match(/#[0-9a-f]{6}/gi) ?? [] });
+  }
+  return out;
+}
+
+const EARLY = 12; // s before it is worn a thing is drawn
 /** Runs the acts of one song along its clock. */
 export class Score {
   constructor() {
     this.acts = [];
     this.at = 0;
+    this.ahead = 0; // up to which act the looks have been drawn
     this.last = -1;
     this.through = -Infinity; // the song time up to which acts have been handed over
   }
@@ -205,17 +222,32 @@ export class Score {
   /** The song as it was heard, and the acts of its plan: { at: a time of the song, mix, look, tint, hold }. `when` reads such a time in
    *  seconds; the plan comes piece by piece, and the rule fills whatever it says nothing about. */
   set(music, plan = [], when = (at) => at) {
-    const own = plan.map((a) => ({ ...a, t: when(a.at) })).filter((a) => Number.isFinite(a.t));
+    const time = (at) => { // `word:7:3` is the third word of line 7, when it is sung
+      const [, n, k] = /^word:(\d+):(\d+)$/.exec(at) ?? [];
+      const line = n && music?.lyrics?.find((l) => l.n === +n);
+      const words = line && wordsOf(line);
+      return n ? words && words[Math.max(0, Math.min(words.length, +k) - 1)].t : when(at);
+    };
+    const own = plan.map((a) => ({ ...a, t: time(a.at) })).filter((a) => Number.isFinite(a.t));
     const taken = new Set((music?.lyrics ?? []).filter((l) => own.some((a) => a.t >= l.t - 0.3 && a.t < (l.end ?? l.t + 3))).map((l) => l.n));
     const free = (a) => !taken.has(a.line) && !own.some((o) => Math.abs(o.t - a.t) < 1.2) && !(own.length && a.kit); // whoever plans dresses her, too
     this.acts = [...own, ...improvise(music).filter(free)].sort((a, b) => a.t - b.t);
     this.seek(this.through);
   }
 
+  /** Hands the looks of the next seconds to `prepare`, each once, with the seconds that are left. */
+  early(t, prepare) {
+    for (; this.ahead < this.acts.length && this.acts[this.ahead].t < t + EARLY; this.ahead++) {
+      const { look, t: at } = this.acts[this.ahead];
+      if (look?.length) prepare(look, Math.max(0, at - t));
+    }
+  }
+
   seek(after) {
     this.through = after;
     this.at = this.acts.findIndex((a) => a.t > after);
     if (this.at < 0) this.at = this.acts.length;
+    this.ahead = this.at;
   }
 
   /** What she has on at a time: every look that was put on before it and not taken off. */

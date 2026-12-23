@@ -3,7 +3,7 @@
 //   strokes are separated by |, each is `brush shape`; a leading = draws it on the other side of the middle, too
 //   brushes: a b c the colours of the piece, shaded and with an edge; A B C flat; w white, k ink, W K flat; l+colour a line (la, lb, lk, lw),
 //            h+colour a light line; a number behind it is the width (la3)
-//   shapes: an SVG path of numbers, `o x y rx [ry]` an ellipse, `t x y size [WORDS]` lettering (the piece's own text when it has one)
+//   shapes: an SVG path of numbers, `o x y rx [ry]` an ellipse, `t x y size [WORDS]` lettering, `t/30 x y size` turned by 30 degrees (the piece's own text when it has one)
 // Units are those of the cue language: her drop has the radius 60 around 0 0, y goes down. Props are drawn around the point where they are held.
 
 const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
@@ -49,12 +49,12 @@ export function drawn(art, box, colors, { text = '', pattern = '' } = {}) {
       const [x, y, rx, ry = rx] = n.map(Number);
       if (![x, y, rx, ry].every(Number.isFinite)) return null;
       el = `<ellipse cx="${x}" cy="${y}" rx="${rx}" ry="${ry}" ${paint}/>`;
-    } else if (first === 't') {
+    } else if (/^t(\/-?\d+)?$/.test(first)) {
       const [x, y, size] = n.map(Number);
       const words = plain(text || n.slice(3).join(' ')).slice(0, 12);
       if (![x, y, size].every(Number.isFinite)) return null;
       const fits = Math.min(size, (size * 3.4) / Math.max(1, [...words].length * 0.62));
-      el = words && `<text x="${x}" y="${y}" font-size="${fits}" text-anchor="middle" dominant-baseline="central" font-family="'Arial Black','Roboto','Noto Sans KR',sans-serif" font-weight="900" ${paint}>${words}</text>`;
+      el = words && `<text x="${x}" y="${y}" font-size="${fits}" text-anchor="middle" dominant-baseline="central" font-family="'Arial Black','Roboto','Noto Sans KR',sans-serif" font-weight="900"${first === 't' ? '' : ` transform="rotate(${first.slice(2)} ${x} ${y})"`} ${paint}>${words}</text>`;
     } else if (PATH.test(shape) && /^[Mm]/.test(shape.trim())) {
       el = `<path d="${shape}" ${paint}/>`;
       if (pattern in PATTERNS && key === 'a' && !kind && !flat) el += `<path d="${shape}" fill="url(#P)"/>`;
@@ -140,7 +140,7 @@ export const PIECES = {
   // ---- around what would be her neck
   choker: { slot: 'choker', at: 'drop', box: [-60, 20, 60, 72], c: ['#1c1824', '#ff5f8f'], z: 0.85, play: 'pop', art: { heart: 'a M-55 26Q0 62 55 26L52 33Q0 70 -52 33Z|b M0 66C-13 57 -9 47 0 53C9 47 13 57 0 66Z', pearl: '=w o 51 30 4|=w o 43 36 4|=w o 34 41 4|=w o 24 45 4|=w o 13 48 4.2|w o 0 49 4.6', spikes: 'a M-55 26Q0 62 55 26L52 35Q0 72 -52 35Z|=w M14 47L20 58L23 44Z|=w M34 38L42 48L42 33Z|w M-5 49L0 61L5 49Z' } },
   scarf: { slot: 'neck', at: 'drop', box: [-66, 14, 70, 108], c: ['#e8504c', '#fff0da'], z: 0.9, play: 'swing', art: 'a M20 50L16 98Q28 104 40 98L42 46Z|lB4 M18 78L41 77|lB4 M17 88L40 88|a M-60 18Q0 66 60 18Q66 30 58 38Q0 84 -58 38Q-66 30 -60 18Z|lB4 M-40 38L-34 52|lB4 M-6 49L-5 65|lB4 M30 43L36 56|a M14 46Q30 40 44 48Q46 60 34 64Q18 64 14 46Z' },
-  necklace: { slot: 'choker', at: 'drop', box: [-60, 16, 60, 88], c: ['#ffcf3f', '#ff3d6e'], z: 0.86, play: 'swing', art: NECKLACES },
+  necklace: { slot: 'neck', at: 'drop', box: [-60, 16, 60, 88], c: ['#ffcf3f', '#ff3d6e'], z: 0.86, play: 'swing', art: NECKLACES },
   tie: { slot: 'neck', at: 'drop', box: [-28, 32, 28, 100], c: ['#d6324a', '#ffffff'], z: 0.9, play: 'swing', art: { tie: 'a M-7 48L-13 84L0 96L13 84L7 48Z|a M-9 38H9L6 50H-6Z|lB2.6 M-10 66L8 58|lB2.6 M-11 78L11 68', bow: '=a M2 46C12 32 24 34 24 46C24 58 12 60 2 46Z|a o 0 46 5 6|=la1.3 M6 46L16 44' } },
   lei: { slot: 'neck', at: 'drop', box: [-68, 14, 68, 82], c: ['#ff7ab8', '#ffd257', '#ffffff'], z: 0.9, play: 'swing', art: '=a o 57 26 9|=b o 57 26 3|=c o 46 40 9|=b o 46 40 3|=a o 32 52 9|=b o 32 52 3|=c o 16 60 9|=b o 16 60 3|a o 0 63 9.5|b o 0 63 3.4' },
   // ---- clothes, around the lower half of the drop
@@ -158,7 +158,7 @@ export const PIECES = {
   sailor: { slot: 'body', at: 'drop', box: [-74, 6, 74, 84], c: ['#ffffff', '#27408b', '#ff4f5e'], z: 0.8, play: 'pop', art: 'a M-62 16C-44 38 -22 47 0 47C22 47 44 38 62 16C68 40 52 66 34 73Q0 82 -34 73C-52 66 -68 40 -62 16Z|=b M62 14C50 32 26 44 0 58L-1 66C28 58 54 44 66 26Z|=lw1.8 M60 26C44 42 22 52 4 60|=c M0 60C12 52 22 56 20 64C18 72 8 70 0 62Z|c M-4 62L-10 78L0 72L10 78L4 62Z' },
   stripes: { slot: 'body', at: 'drop', box: [-74, 6, 74, 84], c: ['#ffffff', '#27408b'], z: 0.8, play: 'pop', art: 'a M-62 16C-44 38 -22 47 0 47C22 47 44 38 62 16C68 40 52 66 34 73Q0 82 -34 73C-52 66 -68 40 -62 16Z|lB3.6 M-63 28C-42 50 -20 57 0 57C20 57 42 50 63 28|lB3.6 M-58 42C-40 60 -20 66 0 66C20 66 40 60 58 42|lB3.6 M-48 58Q-24 74 0 74Q24 74 48 58' },
   overalls: { slot: 'body', at: 'drop', box: [-74, 10, 74, 84], c: ['#4a78c9', '#ffd257'], z: 0.8, play: 'pop', art: 'a M-60 38C-40 52 -30 50 -26 50L-24 42Q0 52 24 42L26 50C30 50 40 52 60 38C58 58 46 68 34 73Q0 82 -34 73C-46 68 -58 58 -60 38Z|=a M22 48L46 22L54 26L30 54Z|=b o 26 50 3.4|la1.6 M-12 56H12V68Q0 73 -12 68Z' },
-  sash: { slot: 'neck', at: 'drop', box: [-66, -10, 66, 76], c: ['#ffd257', '#d6324a'], z: 0.88, play: 'pop', art: 'a M-62 -4L-52 -10Q-10 30 48 48L38 62Q-22 42 -62 -4Z|B t -4 30 13' },
+  sash: { slot: 'neck', at: 'drop', box: [-66, -10, 66, 76], c: ['#ffd257', '#d6324a'], z: 0.88, play: 'pop', art: 'a M-62 -4L-52 -10Q-10 30 48 48L38 62Q-22 42 -62 -4Z|B t/33 1 37 11' },
   // ---- under her
   trainers: { slot: 'feet', at: 'feet', box: [-54, 50, 54, 88], c: ['#ffffff', '#ff3d5a', '#1c1d26'], z: 0.6, play: 'stomp', art: '=a M8 60Q10 54 18 56L30 58Q46 62 48 74H6Z|=c M5 73H49Q51 82 44 83H9Q3 82 5 73Z|=lb3 M18 72L26 61|=lb3 M25 73L32 63|=lw1.6 M9 79H45' },
   heels: { slot: 'feet', at: 'feet', box: [-54, 50, 54, 92], c: ['#e8234a'], z: 0.6, play: 'stomp', art: '=a M8 58Q10 52 16 56Q28 64 44 80Q50 86 44 87H32Q24 74 14 72L12 88H8Q6 72 8 58Z|=ha2.4 M18 62Q28 68 38 80' },
@@ -194,7 +194,7 @@ export const PIECES = {
   photo: { slot: 'prop', at: 'front', box: [-26, -32, 26, 32], c: ['#ffd9a8', '#ff7ab0'], play: 'swing', art: 'w M-22 -28H22V28H-22Z|A M-18 -24H18V12H-18Z|b M0 4C-14 -6 -9 -17 0 -11C9 -17 14 -6 0 4Z|lk1.4 M-10 20H10' },
   letter: { slot: 'prop', at: 'front', box: [-32, -24, 32, 24], c: ['#fff3da', '#ff4f6e'], play: 'bounce', art: 'a M-28 -20H28V20H-28Z|la1.8 M-28 -20L0 4L28 -20|la1.4 M-28 20L-8 -2|la1.4 M28 20L8 -2|b M0 11C-12 2 -8 -7 0 -1C8 -7 12 2 0 11Z' },
   gift: { slot: 'prop', at: 'front', box: [-30, -40, 30, 30], c: ['#5fc8ff', '#ff4f6e'], play: 'shake', art: '=b M2 -20C10 -40 28 -36 22 -22Q14 -16 2 -20Z|a M-22 -8H22V26H-22Z|a M-26 -20H26V-6H-26Z|B M-5 -20H5V26H-5Z' },
-  mirror: { slot: 'prop', at: 'front', box: [-24, -46, 24, 44], c: ['#ff9ec7', '#dff3ff'], play: 'flash', art: 'a M-4 14H4L5 40Q0 44 -5 40Z|a o 0 -16 21 24|b1.4 o 0 -16 16 19|lw4 M-7 -22L3 -32|lw3 M-3 -12L9 -24' },
+  mirror: { slot: 'prop', at: 'front', box: [-24, -46, 24, 44], c: ['#ff9ec7', '#dff3ff'], play: 'flash', art: 'a M-4 4H4L5 40Q0 44 -5 40Z|a o 0 -16 21 24|b1.4 o 0 -16 16 19|lw4 M-7 -22L3 -32|lw3 M-3 -12L9 -24' },
   book: { slot: 'prop', at: 'front', box: [-34, -26, 34, 26], c: ['#7a5bd6', '#fff8ea'], play: 'bounce', art: { open: 'a M-32 -16Q-14 -24 0 -14Q14 -24 32 -16V20Q14 12 0 22Q-14 12 -32 20Z|=b M2 -12Q16 -20 29 -14V14Q14 8 2 17Z|=lk1.2 M7 -6Q16 -11 24 -8|=lk1.2 M7 1Q16 -4 24 -1|=lk1.2 M7 8Q14 4 20 5', diary: 'a M-20 -24H18Q22 -24 22 -20V20Q22 24 18 24H-20Z|la2 M-13 -24V24|c M4 8C-8 0 -4 -9 4 -3C12 -9 16 0 4 8Z|b M22 -4H28V4H22Z' } },
   paper: { slot: 'prop', at: 'front', box: [-28, -34, 28, 34], c: ['#ffffff', '#ff2f4e'], play: 'shake', art: { score: 'a M-24 -30H24V30H-24Z|lk1.1 M-17 14H17|lk1.1 M-17 21H8|B t 0 -8 21 100|lB3 M-18 4Q0 9 18 3', blank: 'a M-24 -30H24V30H-24Z|la1.2 M-24 -18H24', ticket: 'b M-26 -14H26V-4Q20 0 26 4V14H-26V4Q-20 0 -26 -4Z|W t -2 0 13|lw1.4 M15 -12V12' } },
   sign: { slot: 'prop', at: 'front', box: [-40, -36, 40, 44], c: ['#ffe14d', '#17131f'], play: 'bounce', art: 'lb4.5 M0 14V42|a2.6 M-36 -32H36V14H-36Z|B t 0 -9 21' },
@@ -228,15 +228,21 @@ export const HAIR = {
 
 // ------------------------------------------------------------------ what a plan says
 
-const LOOK = /^([+\-~!])\s*([a-z0-9]+)((?:[:/][a-z0-9]+)*)((?:\s*#[0-9a-f]{6})*)(?:\s*@([a-z]+))?(?:\s*"([^"<>&]{0,12})")?$/i;
-/** `+cap:back #222222 #e8323c "404"`: + on, - off, ~ play with it, ! for this moment only. Null for what nobody knows; `own` are the pieces drawn for the song. */
+const LOOK = /^([+\-~!]?)\s*([a-z0-9]+)((?:[:/][a-z0-9]+)*)((?:\s*#[0-9a-f]{6})*)(?:\s*@([a-z]+))?(?:\s*["']([^"'<>&]{0,12})["'])?/i;
+const HELD = new Set(['prop', 'over', 'over2', 'pin2']); // what she holds or what floats beside her is there for its moment, however it is asked for
+/** `+cap:back #222222 #e8323c '404'`: + on, - off, ~ play with it, ! for this moment only; whatever else stands behind it is passed over. Null for
+ *  what nobody knows; `own` are the pieces drawn for the song. */
 export function readLook(said, own = {}) {
   const m = LOOK.exec(String(said).trim());
   if (!m) return null;
-  const [, op, raw, ways, colors, pattern, text] = m;
+  const [, sign, raw, ways, colors, pattern, text] = m;
+  const op = sign || '+';
   const name = raw.toLowerCase();
   if (!(name in HAIR) && !(name in PIECES) && !(name in own)) return null;
-  return { op, name, way: ways.split(/[:/]/).filter(Boolean)[0], colors: colors.match(/#[0-9a-f]{6}/gi) ?? [], pattern: PATTERNS[pattern] ? pattern : '', text: text ?? '' };
+  const piece = own[name] ?? PIECES[name];
+  const known = piece ? (typeof piece.art === 'string' ? {} : piece.art) : HAIR[name].ways;
+  const way = ways.toLowerCase().split(/[:/]/).find((w) => Object.hasOwn(known, w)); // of a way there is not, the usual one
+  return { op: op === '+' && piece && HELD.has(piece.slot) ? '!' : op, name, way, colors: colors.match(/#[0-9a-f]{6}/gi) ?? [], pattern: PATTERNS[pattern] ? pattern : '', text: text ?? '' };
 }
 
 const PLACES = ['drop', 'eyes', 'mouth', 'side', 'front', 'over', 'balloon'];

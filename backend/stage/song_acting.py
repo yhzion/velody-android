@@ -5,14 +5,16 @@ from __future__ import annotations
 import functools
 import re
 
+import models
 from common import WEB
 
 INSIDE = {"fringe", "bun", "bob", "scrunchie", "hood"}  # parts of a hairdo or of the hoodie, never asked for by themselves
 
-COSTUME = """Her costume is an idea about this song, not decoration: read the title and its double meanings, the genre, the words, the video and the
-artist, and dress her as a fan would smile at. It holds from the first line to the last and changes only where the story turns. What a line
-names that can be worn, held or done, she has on that very word, plays with it, and it may stay; a metaphor stays a metaphor where the thing
-itself would be silly."""
+COSTUME = """Her costume is an idea about this song, not decoration. Say the title aloud and ask what else goes by that name: a garment, a brand, a thing one
+wears or holds, a job, a person. If there is such a second meaning, she wears it: that is the joke a fan smiles at, and it is on her in the first
+seconds. Otherwise take it from the genre and its street, the words, the video, the artist. It is one whole outfit, hair, clothes and one
+accessory with character, and holds to the last line; it changes only where the story turns. What a line names that can be worn, held or done,
+she has on that very word; a metaphor stays a metaphor where the thing itself would be silly."""
 
 
 def _ways(body: str) -> list[str]:
@@ -37,6 +39,18 @@ def _ways(body: str) -> list[str]:
 
 def _object(text: str, name: str) -> str:
     return text.split(f"export const {name} = {{", 1)[1].split("\n};", 1)[0]
+
+
+NAMESAKES = """For each word or phrase in a song title: which garment, accessory, brand of clothing, object, food, job or character is also called that? At most
+25 English words in all, the wearable ones first; "none" if there is none."""
+
+
+def namesakes(title: str, artist: str, model: str = models.FALLBACKS[0]) -> str:
+    """The other things that go by the title of a song, for her costume; "" when there are none. Asked by itself, a quick model knows them in half a
+    second; in the middle of a long task it does not think of them. Blocking."""
+    said = models.complete(model, NAMESAKES, f'"{title}" by {artist}', 120).strip().replace("\n", " ")
+    kept = [part.strip() for part in re.split(r"(?<=[.;])\s+", said) if not re.search(r"\bnone\b|—\s*none", part, re.I)]
+    return " ".join(kept)[:240]
 
 
 @functools.cache
