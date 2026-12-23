@@ -1667,11 +1667,12 @@ class SaidAndDoneTest(ActionsCase):
 
     def test_a_song_chosen_before_anybody_looked_is_looked_for(self):
         """Live, 2026-12-23: "엔젤바이트" -> play number 1, of nothing, and she said that she could not find it."""
-        play = [{"template": "music"}, {"action": {"do": "play", "songs": [1]}, "say": "엔젤바이트 틀게요."}]
-        a, session = self.scripted(play, play)
-        MusicTest.named(a)
-        run(self.say(a, session, "엔젤바이트", settle=0.1))
-        self.assertEqual((session.reports, [m["action"] for m in session.of("music")][:1]), (["엔젤바이트 틀게요."], ["play"]))
+        for action in ({"do": "play", "songs": [1]}, {"do": "play"}):
+            play = [{"template": "music"}, {"action": action, "say": "엔젤바이트 틀게요."}]
+            a, session = self.scripted(play, play)
+            MusicTest.named(a)
+            run(self.say(a, session, "엔젤바이트", settle=0.1))
+            self.assertEqual((session.reports, [m["action"] for m in session.of("music")][:1]), (["엔젤바이트 틀게요."], ["play"]), action)
 
     def test_nothing_is_looked_for_twice_when_nothing_was_found(self):
         play = [{"template": "music"}, {"action": {"do": "play", "songs": [1]}, "say": "틀게요."}]
@@ -1719,7 +1720,7 @@ class SaidAndDoneTest(ActionsCase):
 
 class ActionTableTest(ActionsCase):
     def test_a_malformed_payload_is_refused_and_the_refusal_is_worded(self):
-        bad = {"music": ["play", {}, {"do": "explode"}, {"do": "play"}, {"do": "play", "songs": [7]}, {"do": "play", "songs": "all"}],
+        bad = {"music": ["play", {}, {"do": "explode"}, {"do": "play", "songs": [7]}, {"do": "play", "songs": "all"}],
                "rex_command": [{}, {"order": ""}, {"order": 3}, {"order": ["x"]}], "dev": [{"request": "x"}], "memory": [{}, {"remember": None}],
                "approve": [{"target": "everything"}, {"target": "dev"}, {}], "research": [{"order": 1}]}
         for template, payloads in bad.items():
