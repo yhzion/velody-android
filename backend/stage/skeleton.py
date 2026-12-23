@@ -261,15 +261,16 @@ def places(turns: np.ndarray, way: np.ndarray, lengths: dict | None = None) -> d
 
 # ------------------------------------------------------------------ kept
 
-def write(file: Path, head: dict, t: np.ndarray, way: np.ndarray, turns: np.ndarray, hands: np.ndarray, sure: np.ndarray) -> None:
-    """The whole file or none. First line: the song, where this comes from, the joints; then a row of whole numbers a picture."""
+def write(file: Path, head: dict, sound: str, t: np.ndarray, way: np.ndarray, turns: np.ndarray, hands: np.ndarray, sure: np.ndarray) -> None:
+    """The whole file or none. First line: the song, where this comes from, the joints; second: how the recording sounds, to lay another one over it;
+    then a row of whole numbers a picture."""
     head = {"version": VERSION, **head, "fps": FPS, "joints": {j: {"parent": p, "rest": list(o)} for j, (p, o) in TREE.items()}, "ends": {j: {"parent": p, "rest": list(o)} for j, (p, o) in ENDS.items()},
             "row": ["ms in the song", "certainty, %", "pelvis x y z, mm", "rotation of every joint against its parent, axis times angle, mrad x y z", f"L then R hand: {' '.join(FINGERS)}, 0 to 9"]}
     rows = np.column_stack([t * 1000, sure * 100, way * 1000, turns.reshape(len(t), -1) * 1000, np.clip(hands, 0, 1) * 9]).round().astype(int)
     file.parent.mkdir(parents=True, exist_ok=True)
     part = file.with_name(f".{file.name}.{os.getpid()}")
     with part.open("w") as f:
-        f.write(json.dumps(head, ensure_ascii=False) + "\n")
+        f.write(json.dumps(head, ensure_ascii=False) + "\n" + json.dumps({"sound": sound}) + "\n")
         f.writelines(json.dumps(row, separators=(",", ":")) + "\n" for row in rows.tolist())
     part.replace(file)
 
@@ -287,7 +288,9 @@ def head_of(file: Path) -> dict | None:
 def read(file: Path) -> tuple[dict, dict] | None:
     if (head := head_of(file)) is None:
         return None
-    rows = np.array([json.loads(l) for l in file.read_text().splitlines()[1:]], float)
+    lines = file.read_text().splitlines()
+    head = {**head, **json.loads(lines[1])}
+    rows = np.array([json.loads(l) for l in lines[2:]], float)
     if rows.ndim != 2 or rows.shape[1] != ROW:
         return None
     n = 5 + 3 * len(JOINTS)

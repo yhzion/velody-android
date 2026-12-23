@@ -1,0 +1,10 @@
+[Unit]
+Description=Velody learns new dances, every night
+
+[Timer]
+OnCalendar=*-*-* 04:40
+RandomizedDelaySec=20min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

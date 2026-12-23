@@ -242,14 +242,14 @@ export function compose({ beats, lyrics, id, title }, repertoire, plan = {}) {
       c += counts;
     }
   });
-  return { ...clock, styles, slots: pointed(slots, plan.point && repertoire.point(plan.point), plan.point?.at?.map(nearest) ?? hooks, total), parts, total };
+  return { ...clock, styles, slots: plan.point === null ? slots.map((s) => ({ ...s, limbs: null })) : pointed(slots, plan.point && repertoire.point(plan.point), plan.point?.at?.map(nearest) ?? hooks, total), parts, total };
 }
 
 /** The choreography with the point of the song in its places. There she has arms and legs, and nowhere else. */
 function pointed(slots, move, at, total) {
   if (!move) return slots;
   const long = move.counts < 8 ? 8 : move.counts;
-  const limbs = { armL: 1, armR: 1, legs: 1 };
+  const limbs = { armL: 1, armR: 1, legs: 1, bold: 1 };
   let free = -Infinity;
   const places = at.filter((from) => from + long <= total && from >= free && (free = from + long));
   if (!places.length) return slots;

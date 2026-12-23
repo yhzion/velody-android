@@ -8,7 +8,8 @@ One process per song: it reads JSON requests line by line on stdin, answers in r
 by ending with its input. {"video", "windows": [[from, to], ...], "out": folder} -> {"window", "file", "people", "dancer", "seen", "took"}
 for every window, in the order asked, so that what matters most is read first; then {"done"}. {"pictures": [file, ...]} is answered by
 {"boxes": [[[x0, y0, x1, y1] of everybody, in shares of the picture], ...]}. A file has t, xy (pixels), z (metres, coarse), score, box; beside it lie
-small pictures of the dancer, named by their hundredths of a second.
+small pictures of the dancer, named by their hundredths of a second, and of each hand that is seen: <hundredths>-<112 for the right hand of the
+dancer, 91 for the left>.png.
 
 It lives in ~/.local/share/velody/dance, installed (and repaired) by
   uv venv --allow-existing --python 3.12 ~/.local/share/velody/dance/venv
@@ -230,6 +231,13 @@ def watch(video: str, windows: list, out: Path, people, body, pool: ThreadPoolEx
                 break
             i, x, corner, k = ahead.popleft().result()
             xy[i], z[i], score[i] = read_body(body(x), corner, k)
+            if i % 3 == 0:
+                for first in (91, 112):
+                    if np.median(score[i, first: first + 21]) > 0.45:
+                        hand = xy[i, first: first + 21]
+                        middle, half = (hand.max(0) + hand.min(0)) / 2, max(16.0, float(np.ptp(hand, axis=0).max()) * 0.85)
+                        part = cv2.warpAffine(pictures[i], np.array([[56 / half, 0, 56 - middle[0] * 56 / half], [0, 56 / half, 56 - middle[1] * 56 / half]]), (112, 112), flags=cv2.INTER_CUBIC)
+                        cv2.imwrite(str(out / f"{round((begin + i / pace) * 100):06d}-{first}.png"), part)
         file = out / f"{round(begin * 100):06d}.npz"
         np.savez(file, t=begin + steps / pace, xy=xy.astype(np.float32), z=z.astype(np.float32), score=score.astype(np.float32), box=box.astype(np.float32), size=pictures[0].shape[:2])
         crowd = [len(l[0]) for l in looks]

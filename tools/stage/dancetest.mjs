@@ -8,7 +8,7 @@ import { fileURLToPath } from 'url';
 const WEB = path.resolve(process.env.WEB || path.join(path.dirname(fileURLToPath(import.meta.url)), '../../backend/stage/web'));
 const wanted = process.argv.slice(2);
 const { AT, Body, pose, REST, SIZE } = await import(`${WEB}/body.js`);
-const { KEYS, read, table } = await import(`${WEB}/moves.js`);
+const { KEYS, read, STEP, table } = await import(`${WEB}/moves.js`);
 const { compose, countsOf, Dancer, Repertoire, sample } = await import(`${WEB}/dance.js`);
 const known = new Repertoire(async (file) => (fs.existsSync(`${WEB}/${file}`) ? JSON.parse(fs.readFileSync(`${WEB}/${file}`)) : null));
 await known.ready;
@@ -27,6 +27,15 @@ export function song({ bpm = 118, metre = 4, bars = 72, first = 2, energies = [0
   const lyrics = energies.flatMap((e, k) => (silent.includes(k) ? [] : [{ n: k, t: sections[k] + 1, end: sections[k] + 5, text: e > 0.7 ? hook : `verse number ${k} goes its own way` }]));
   return { id: `song-${bpm}`, title: 'A Song', lyrics, beats: { tempo: bpm, beats, downbeats, sections, duration, fps, energy } };
 }
+/** A learned move that nobody has ever danced. */
+const invented = (counts, keys) => {
+  const out = new Int8Array((counts * keys + 1) * SIZE);
+  for (let i = 0; i <= counts * keys; i++) {
+    const c = i / keys, p = pose({ handL: [-0.6, -0.7 * Math.cos(Math.PI * c / 2), 0.2], handR: [0.8, 0.5 * Math.sin(Math.PI * c / 2), 0.1], hips: [12 * Math.cos(Math.PI * c), 10, 0] });
+    p.forEach((v, k) => { out[i * SIZE + k] = Math.max(-127, Math.min(127, Math.round(v / STEP[k]))); });
+  }
+  return Buffer.from(out.buffer).toString('base64');
+};
 const pct = (list, p) => [...list].sort((a, b) => a - b)[Math.min(list.length - 1, Math.floor(list.length * p))];
 const apart = (a, b) => { let s = 0; for (let i = 4; i < SIZE; i++) s += (a[i] - b[i]) ** 2; return Math.sqrt(s); };
 
@@ -231,6 +240,50 @@ const TESTS = {
       const [name, most] = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
       assert(most / total <= 0.25, `${style}: ${name} takes ${(100 * most / total).toFixed(0)} % of the song`);
     }
+  },
+  'the point of a song: with arms and legs on its very counts, as a bare drop everywhere else': () => {
+    const music = song(), b = music.beats.beats;
+    const point = { name: 'made up', kind: 'real', counts: 8, keys: 8, says: '', hands: ['vee', 'soft'], at: [b[2 + 65], b[2 + 130]], table: invented(8, 8) }; // 65: not on a one of the bars
+    const { slots, total } = compose(music, known, { styles: ['kpop'], point });
+    const points = slots.filter((s) => s.is === 'point');
+    assert.deepEqual(points.map((s) => [s.from, s.counts]), [[65, 8], [130, 8]]);
+    assert(points.every((s) => s.limbs.armL && s.limbs.armR && s.limbs.legs && s.hands[0] === 'vee'));
+    assert(slots.every((s) => s.is === 'point' || !s.limbs), 'limbs without the point');
+    let at = slots[0].from;
+    for (const s of slots) { assert.equal(s.from, at, 'a gap, or two at once'); at += s.counts; }
+    assert(at >= total - 1);
+    const seen = [];
+    dance(music, { styles: ['kpop'], point }, (t, d) => seen.push([t, !!d.limbs, d.hands?.[0]]), { from: b[60], to: b[80] });
+    const first = seen.find((s) => s[1])[0], last = seen.findLast((s) => s[1])[0];
+    assert(Math.abs(first - (b[67] - 0.25)) < 0.05 && Math.abs(last - b[75]) < 0.05, `${first} to ${last}, wanted ${b[67]} to ${b[75]}`);
+  },
+  'a made-up point returns with every hook; a ballad has none, and no limbs': () => {
+    const music = song();
+    const made = compose(music, known, { styles: ['kpop'], point: { name: 'ring', kind: 'made', text: '8 hit | 0 R.2,-.9 | 4 L.9,-.2', hands: ['soft', 'gun'] } });
+    const hooks = made.parts.filter((p) => p.is === 'hook').length;
+    assert(made.slots.filter((s) => s.is === 'point').length >= hooks && hooks > 0);
+    const none = compose(music, known, { styles: ['kpop'], point: null });
+    assert(none.slots.every((s) => !s.limbs));
+  },
+  'the real point may come in the middle of a song: no jump, and never the second half of one': () => {
+    const music = song(), b = music.beats.beats;
+    const point = { name: 'real', kind: 'real', counts: 8, keys: 8, says: '', at: [b[2 + 64], b[2 + 128]], table: invented(8, 8) };
+    const made = { name: 'ring', kind: 'made', text: '8 hit | 0 R.2,-.9 | 4 L.9,-.2' };
+    const dancer = new Dancer(known), body = new Body(), under = REST.slice();
+    dancer.learn(music, { styles: ['kpop'], point: made });
+    let last = null, most = 0, told = false, limbs = 0;
+    for (let t = b[60]; t < b[82]; t += 1 / 60) {
+      if (!told && t > b[69]) { dancer.learn(music, { styles: ['kpop'], point }); told = true; } // three counts into it
+      dancer.at(t, under);
+      if (last) most = Math.max(most, apart(under, last));
+      last = under.slice();
+      if (t > b[70] && dancer.now === 'point real') limbs++;
+      body.aim(under, null);
+    }
+    assert.equal(limbs, 0, 'she fell into the middle of it');
+    assert(most < 1.4, `a jump of ${most}`);
+    const later = dancer.score.slots.filter((s) => s.name === 'point real').map((s) => s.from);
+    assert.deepEqual(later, [128]);
   },
   'a dance that does not fit the metre of the song gives way to one that does': () => {
     const score = compose(song({ metre: 4 }), known, { styles: ['waltz'] });

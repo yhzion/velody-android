@@ -94,7 +94,7 @@ def unpack(text: str) -> np.ndarray:
 # ------------------------------------------------------------------ a dancer's movement on her body
 
 FINE = 8  # keys per count of a move that was learned: hits are sharper than what is written by counts
-UPPER, FORE = 40.0, 38.0  # her arms, and where they grow (LIMB in body.js)
+UPPER, FORE = 46.4, 44.1  # her arms when they are bold, and where they grow (LIMB, ARMY in body.js)
 ROOT = np.array([50.0, -4.0])
 REACH = UPPER + FORE
 METRES = 1.65  # the dancer's measures below are those of a body this tall
@@ -111,7 +111,7 @@ def _arm(hand: np.ndarray, shoulder: np.ndarray, elbow: np.ndarray, o: int, wide
     way = hand - shoulder
     far = np.linalg.norm(way, axis=1, keepdims=True) / long
     free = root + unit(way) * REACH * np.minimum(far, 1)
-    k = np.clip((far - 0.72) / 0.24, 0, 1)
+    k = np.clip((far - 0.62) / 0.26, 0, 1)
     target = on_her + (free - on_her) * (k * k * (3 - 2 * k)) - root
     l = np.linalg.norm(target, axis=1, keepdims=True)
     to = target / np.maximum(l, 1e-6)
@@ -121,6 +121,24 @@ def _arm(hand: np.ndarray, shoulder: np.ndarray, elbow: np.ndarray, o: int, wide
     c = (UPPER ** 2 + l ** 2 - FORE ** 2) / (2 * UPPER * l)
     upper = to * c + pole * np.sqrt(np.maximum(0, 1 - c ** 2))
     return upper, unit(to * l - upper * UPPER)
+
+
+MOST = 1.15  # radians that she turns away from us and stays
+
+
+def _facing(ahead: np.ndarray, keys: int) -> tuple[np.ndarray, np.ndarray]:
+    """How far the dancer is turned, and how far she is. Her arms have their places on her outline, so from behind she tells nothing: she
+    turns as he does up to MOST; when he goes on around she whips through her back within a count, and is there again with her face."""
+    turn = np.unwrap(np.arctan2(ahead[:, 0], ahead[:, 2]))
+    round_, k = np.zeros(len(turn)), round(turn[0] / (2 * np.pi))
+    for i, v in enumerate(turn):
+        if abs(v - 2 * np.pi * k) > np.pi + 0.4:  # only somebody who really goes around has gone around
+            k = round(v / (2 * np.pi))
+        round_[i] = k
+    hers = 2 * np.pi * round_ + MOST * np.tanh((turn - 2 * np.pi * round_) / MOST)
+    r = max(1, keys // 3)
+    w = np.hanning(2 * r + 3)[1:-1]
+    return turn, np.convolve(np.pad(hers, r, mode="edge"), w / w.sum(), "valid")
 
 
 def _louder(v: np.ndarray, by: float, keys: int) -> np.ndarray:
@@ -165,21 +183,29 @@ def her(body: dict, lengths: dict | None, at: np.ndarray, one: int, counts: int)
     wide, long = l.get("shoulders", 0.34) / 2, l.get("upper", 0.28) + l.get("fore", 0.24)
     inside = lambda v: np.einsum("nij,ni->nj", chest, v - middle)  # noqa: E731
     outside = lambda v: np.einsum("nij,nj->ni", chest, v)  # noqa: E731
+    turn, back = _facing(chest[:, :, 2], FINE)
+    c, z = np.cos(back - turn), np.sin(back - turn)
+    faced = lambda v: np.column_stack([v[:, 0] * c + v[:, 2] * z, v[:, 1], v[:, 2] * c - v[:, 0] * z])  # noqa: E731  turned as far as she turns
     d = {}
     for s, o in (("L", -1), ("R", 1)):
-        upper, fore = _arm(inside(j[f"wrist{s}"]), inside(j[f"shoulder{s}"]), inside(j[f"elbow{s}"]), o, wide, long)
-        d[f"upper{s}"], d[f"fore{s}"] = outside(upper), outside(fore)
-        palm = unit(j[f"tip{s}"] - j[f"wrist{s}"])
-        d[f"hand{s}"] = unit(palm + d[f"fore{s}"] * 0.4)
+        shoulder, elbow, wrist = (inside(j[f"{n}{s}"]) for n in ("shoulder", "elbow", "wrist"))
+        upper, fore = _arm(wrist, shoulder, elbow, o, wide, long)
+        away = np.clip((o * unit(elbow - shoulder)[:, 0] - 0.1) / 0.35, 0, 1)  # an elbow that leaves the body is seen beside it
+        for v in (upper, fore):
+            v[:, 2] = np.where(v[:, 2] < 0, v[:, 2] * 0.35, v[:, 2] * (1 - 0.4 * away))  # nothing is told behind her
+        upper[:, 0] += o * 0.35 * away
+        d[f"upper{s}"], d[f"fore{s}"] = faced(outside(unit(upper))), faced(outside(unit(fore)))
+        palm = faced(unit(j[f"tip{s}"] - j[f"wrist{s}"]))
+        d[f"hand{s}"] = unit(palm + d[f"fore{s}"] * 0.6)
         for name, a, b in (("thigh", "hip", "knee"), ("shin", "knee", "ankle")):
-            v = unit(j[f"{b}{s}"] - j[f"{a}{s}"]) * [1.35, 1, 1]
+            v = faced(unit(j[f"{b}{s}"] - j[f"{a}{s}"]))
+            v[:, 0] *= 1.35 + 0.9 * np.clip((np.abs(v[:, 0]) - 0.1) / 0.25, 0, 1)  # a wide stance is wide, a kick is a kick
             d[f"{name}{s}"] = unit(v)
-        toe = j[f"toe{s}"] - j[f"ankle{s}"]
-        d[f"foot{s}"] = unit(unit(toe) + [o * 0.35, -0.1, 0.1])
-    d["pelvis"], d["chest"] = _louder(unit(j["waist"] - j["hips"]), 1.9, FINE), _louder(unit(j["neck"] - j["waist"]), 1.9, FINE)
-    d["neck"] = _louder(unit(unit(j["head"] - j["neck"]) + j["up"]), 1.7, FINE)
-    d["face"] = unit(j["face"] + [0, 0, 0.35])  # she looks at him more than dancers do
-    d["shoulders"], d["hips"] = _louder(unit(j["shoulderR"] - j["shoulderL"]), 1.5, FINE), _louder(unit(j["hipR"] - j["hipL"]), 1.7, FINE)
+        d[f"foot{s}"] = unit(faced(unit(j[f"toe{s}"] - j[f"ankle{s}"])) + [o * 0.35, -0.1, 0.1])
+    d["pelvis"], d["chest"] = _louder(faced(unit(j["waist"] - j["hips"])), 1.9, FINE), _louder(faced(unit(j["neck"] - j["waist"])), 1.9, FINE)
+    d["neck"] = _louder(faced(unit(unit(j["head"] - j["neck"]) + j["up"])), 1.7, FINE)
+    d["face"] = unit(faced(unit(j["face"])) + [0, 0, 0.6])  # she looks at him more than dancers do
+    d["shoulders"], d["hips"] = _louder(faced(unit(j["shoulderR"] - j["shoulderL"])), 1.5, FINE), _louder(faced(unit(j["hipR"] - j["hipL"])), 1.7, FINE)
     leg = l.get("thigh", 0.4) + l.get("shin", 0.39)
     k = LEGS / leg
     rows = np.zeros((len(grid), SIZE))
