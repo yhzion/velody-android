@@ -25,6 +25,28 @@ class ConsentTest(unittest.TestCase):
                       "고마워 재밌네", "됐어", "하지 마", "진행 상황 알려 줘", "음 글쎄 전달은 좀 이따", "실행 결과가 궁금하네"):
             self.assertFalse(router.agrees_to_order(words), words)
 
+    SHOWN = "운영 서버를 재시작해"
+
+    def test_a_yes_counts_only_when_nothing_else_is_in_it(self):
+        for words in ("응", "네 그렇게 해 줘", "응 재시작해", "응 운영 서버 재시작해 줘", "네 부탁해요", "좋아 바로 진행해", "그래 고마워", "운영 서버 재시작해", "슬라임 응 그렇게 해"):
+            self.assertTrue(router.agrees_to_order(words, self.SHOWN), words)
+            self.assertEqual(router.changed_order(words, self.SHOWN), "", words)
+        for words, rest in (("응 근데 운영 서버 말고 개발 서버만", "근데 운영 서버 말고 개발 서버만"), ("응 근데 오늘 밤에 해 줘", "근데 오늘 밤에 해 줘"),
+                            ("좋아 근데 백업 먼저 하고 해 줘", "근데 백업 먼저 하고 해 줘"), ("좋아 단 밤 열 시 이후에", "단 밤 열 시 이후에"),
+                            ("네 대신 데이터베이스는 건드리지 마", "대신 데이터베이스는 건드리지 마"), ("그래 근데 먼저 백업해", "근데 먼저 백업해"),
+                            ("응 근데 재시작은 말고 상태만 확인해 줘", "근데 재시작은 말고 상태만 확인해 줘"), ("응 운영 서버만 재시작해", "운영 서버만 재시작해"),
+                            ("응 개발 서버도 재시작해", "개발 서버도 재시작해")):
+            self.assertFalse(router.agrees_to_order(words, self.SHOWN), words)
+            self.assertEqual(router.changed_order(words, self.SHOWN), f"{self.SHOWN}, {rest}")
+        for words in ("그대로 둬", "나중에 해 줘", "음 잠깐만", "어 잠깐만 기다려 봐", "아니", "해도 될까?", "어 그거 말고", "운영 서버", "그거 하면 어떻게 되는데", "그래도 그건 좀"):
+            self.assertFalse(router.agrees_to_order(words, self.SHOWN), words)
+            self.assertEqual(router.changed_order(words, self.SHOWN), "", words)
+
+    def test_at_once_is_a_condition_when_the_order_has_its_own_time(self):
+        self.assertTrue(router.agrees_to_order("응 지금 해", self.SHOWN))
+        self.assertFalse(router.agrees_to_order("응 지금 해", "다섯 시에 운영 서버를 재시작해"))
+        self.assertFalse(router.agrees_to_order("응 테스트 5번", "테스트 3번 돌려"))
+
     def test_only_a_plain_imperative_takes_an_update(self):
         for words in ("지금 업데이트해", "슬라임, 업데이트해 줘", "응 업데이트하자", "앱 업데이트 받아 줘"):
             self.assertTrue(router.wants_update(words), words)
@@ -32,11 +54,11 @@ class ConsentTest(unittest.TestCase):
             self.assertFalse(router.wants_update(words), words)
 
     def test_a_change_is_decided_only_by_an_explicit_phrase(self):
-        for words in ("승인해", "PR 머지해 줘", "병합하고 릴리즈해", "슬라임, 승인해", "응 승인할게"):
+        for words in ("승인해", "PR 머지해 줘", "병합하고 릴리즈해", "슬라임, 승인해", "응 승인할게", "적용해 줘", "응 적용해", "이대로 적용해 줘", "그래 적용하자", "이 변경을 적용하기"):
             self.assertIs(router.decides_change(words), True, words)
-        for words in ("반려해", "PR 닫아 줘", "그거 반려하자"):
+        for words in ("반려해", "PR 닫아 줘", "그거 반려하자", "돌려보내", "돌려보내 줘", "이 변경을 돌려보내기"):
             self.assertIs(router.decides_change(words), False, words)
-        for words in ("", "네", "좋아", "내가 승인해야 하는 거 있어?", "승인 대기 뭐 있어", "릴리즈 언제 돼?", "아니", "승인하지 마"):
+        for words in ("", "네", "좋아", "내가 승인해야 하는 거 있어?", "승인 대기 뭐 있어", "릴리즈 언제 돼?", "아니", "승인하지 마", "적용하지 마", "적용하면 어떻게 돼", "내일 적용해", "카드 말고 글씨만 적용해"):
             self.assertIsNone(router.decides_change(words), words)
 
 

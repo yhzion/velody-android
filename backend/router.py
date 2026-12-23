@@ -75,6 +75,24 @@ def reports(words: str) -> bool:
     return _REPORTED_RE.search(words) is not None and not phrases.requests(words)
 
 
+_VERB_RE = re.compile(r"[가-힣]*(?:[아어워여해려쳐져켜꺼내개줘]|라|라고|자|자고|게|게요|고|지|지마|말고|마|줄래|주세요)")
+_HOW = frozenset(("한", "두", "세", "네", "번", "다시", "전부", "모두", "다", "빨리", "먼저", "잘", "또", "계속", "아니", "아뇨", "네가", "니가", "하라고", "그렇게", "이렇게", "예"))
+
+
+def names_object(order: str) -> bool:
+    """Whether an order says what is to be handled. "지워 줘", "두 번 돌리라고 해" and "그거 해 줘" do not."""
+    return any(word not in _HOW and not _VERB_RE.fullmatch(word) and not _CONSENT_RE.fullmatch(word) for word in _telling(order))
+
+
+_ANSWERS_RE = re.compile(r"^\s*(?:네|넵|예|응|웅|어|그래|그럼|좋아|아니|아뇨|아냐)(?:요|야)?(?![가-힣])")
+
+
+def _answers(intent: Intent) -> bool:
+    """Whether his words answer what Velody has just asked: then the thing they are about stands in her question."""
+    last = next((line for who, line in reversed(intent.turns) if who == "assistant"), "")
+    return last.rstrip().endswith("?") and _ANSWERS_RE.match(intent.words) is not None
+
+
 def own_order(intent: Intent) -> str:
     """The order in the boss's own words, or "" when they only point at something in the conversation or leave it to be guessed.
 
@@ -88,6 +106,8 @@ def own_order(intent: Intent) -> str:
         return ""  # an order read into a question
     said, read = _telling(intent.words), _telling(intent.ask)
     added = [word for word in read if not _sounds_like(word, said)]
+    if not names_object(intent.words) or added and _answers(intent):
+        return ""
     if intent.turns and _POINTS_RE.search(intent.words):
         if added or _POINTS_RE.search(intent.ask):
             return ""
@@ -99,49 +119,110 @@ def own_order(intent: Intent) -> str:
     if intent.part and not added and phrases.normalize(intent.ask) in phrases.normalize(intent.words):
         return intent.ask  # one of several requests, letter for letter: the others are not this agent's
     whole = all(_sounds_like(word, read) for word in said)
-    return intent.ask if whole and not added and not phrases.misquotes(intent.ask, intent.words) else intent.words
+    if whole and not added and not phrases.misquotes(intent.ask, intent.words):
+        return intent.ask
+    return "" if intent.turns and _POINTS_RE.search(intent.words) else intent.words  # "그거 말고 배포 탭에 전해": nobody else knows what it points at
 
 
-_ORDER_YES = (
-    "맞아", "맞아요", "맞습니다", "그렇게", "그걸로", "그대로", "알아서", "전해", "하면돼", "하면돼요", "쓰겠다", "쓸게", "해줘", "해주세요", "해라", "당연",
-    "오케이", "할게", "하자",
-)
-_ORDER_YES_DO = re.compile(r"(?:전달|실행|진행|승인)(?:해(?!도)|하(?:자|세요|면돼|십시오)|시켜|부탁|$)")  # not "진행 상황 알려 줘"
-_ORDER_YES_WORDS = frozenset({"네", "응", "어", "그래", "좋아", "콜"})
-_ORDER_NO = (
-    "하지마", "하지말", "그만", "됐어", "됐습니다", "아니", "아뇨", "안돼", "안되", "취소",
-    "관둬", "하지않", "싫어", "필요없", "그럴필요", "그렇게하지마",
-)
-_ORDER_NO_HAJI = re.compile(r"(?<![가-힣])하지\s*(?:마|말|않)")  # "확인하지 말고" is not a refusal
+# A spoken yes is consent to what was shown and to nothing else: it counts only when nothing is left of his words once the
+# yes, the politeness and the words of the order itself are taken away. What is left is a condition, an exclusion or
+# another target ("응 근데 개발 서버만").
+_YES = ("네|넵|넹|예|응|웅|엉|어|그래|그래요|그럼|그럼요|그러자|그래라|좋아|좋아요|좋지|좋습니다|콜|오케이|ok|okay|맞아|맞아요|맞습니다|당연하지|당연히|당연|물론"
+        "|그렇게|그걸로|이걸로|그대로|이대로|알아서|승인|진행|실행|전달|전해|보내|시켜|쓸게|쓰겠다")
+_DO = "하면돼|하면돼요|하면됩니다|해|해요|해줘|해줘요|해주세요|해줄래|해라|하자|하세요|하십시오|합시다|하죠|할게|할게요"
+_AGREED_RE = re.compile("(?:네|넵|넹|예|응|웅|엉|어|그래요?|그럼요?|좋아요?|좋지|좋습니다|콜|오케이|ok|okay|맞아요?|맞습니다|당연하지|당연히|물론)+")
+_POLITE = "하면|돼|돼요|됩니다|좀|꼭|빨리|얼른|어서|줘|줘요|주세요|주라|줄래|부탁|부탁해|부탁해요|부탁드려요|부탁할게|부탁드립니다|고마워|고마워요|고맙습니다|감사|감사해요|감사합니다|그거|그건|그거는|그걸|이거|이건|이걸|니가|네가"
+_AT_ONCE = "지금|바로|당장"
+_CONSENT_RE = re.compile(f"(?:{_YES}|{_DO}|{_POLITE})+")
+_YES_RE = re.compile(f"(?:{_YES})(?:{_YES}|{_DO}|{_POLITE})*|(?:{_DO})+")
+_UNASKED_RE = re.compile(r"(?:따로\s*)?(?:더\s*)?(?:묻지|물어보지|확인하지)\s*(?:말고|마)")  # "do not ask, just do it"
+TIME_RE = re.compile(r"[시분초일주달월]\s*(?:에|뒤|후|까지|부터|이후)|이따|나중|내일|모레|오늘|오전|오후|아침|점심|저녁|밤|새벽|주말|요일")
+_ENDING = ("(?:을|를|이|가|은|는|에|의|에게|한테|로|으로|와|과|랑|요|해|해요|해줘|해라|하자|하라고|하라고해|하라고해줘|하라고전해|하라고전해줘|해달라고|하기|하는거|하세요|해주세요"
+           "|할게|하고|줘|라|라고|라고해|라고해줘|라고전해줘|고|고해|고해줘)?")
+_ENDING_RE = re.compile(_ENDING)
 
 
-def agrees_to_order(words: str) -> bool:
-    """Whether the boss's own words plainly answer yes to an order question, not ask one."""
+def _of_the_order(word: str, shown: list[str]) -> bool:
+    """Whether ``word`` is one of the order's own, apart from its particle or ending. "만" and "도" change what is meant."""
+    for other in shown:
+        if word == other:
+            return True
+        same = next((n for n, (a, b) in enumerate(zip(word, other)) if a != b), min(len(word), len(other)))
+        if same >= 2 and not word[same - 1].isdigit() and _ENDING_RE.fullmatch(word[same:]) and _ENDING_RE.fullmatch(other[same:]):
+            return True
+    return False
+
+
+def _consent(words: str, shown: str) -> tuple[bool, list[str]]:
+    """Whether a yes is in ``words``, and which of them say something else."""
+    said = _UNASKED_RE.sub(" ", phrases.without_call(words))
+    order = re.findall(r"[0-9a-z]+|[가-힣]+", shown.lower())
+    at_once = "" if TIME_RE.search(shown) else f"|{_AT_ONCE}"
+    yes, rest = bool(_UNASKED_RE.search(words)), []
+    for word in re.findall(r"[0-9a-z]+|[가-힣]+", said.lower()):
+        if _CONSENT_RE.fullmatch(word):
+            yes = yes or _YES_RE.fullmatch(word) is not None
+        elif _of_the_order(word, order):
+            yes = yes or _REQUEST_RE.search(word) is not None  # he says the order again
+        elif not re.fullmatch(f"(?:{_YES}|{_DO}|{_POLITE}{at_once})+", word):
+            rest.append(word)
+    return yes, rest
+
+
+_REQUEST_RE = re.compile(r"(?:해|해줘|해요|해라|하자|하세요|해주세요|줘|줘요|라고해|라고해줘|고해줘)$")
+
+
+def agrees_to_order(words: str, shown: str = "") -> bool:
+    """Whether the boss's own words say yes to ``shown`` as it stands, and nothing more."""
     if not words or phrases.asks(words):
         return False
-    normalized = phrases.normalize(words)
-    refusal = any(cue in normalized for cue in _ORDER_NO if not cue.startswith("하지")) or _ORDER_NO_HAJI.search(words)
-    if refusal:
-        return False
-    if any(cue in normalized for cue in _ORDER_YES) or _ORDER_YES_DO.search(normalized):
-        return True
-    tokens = (phrases.normalize(token) for token in re.findall(r"[0-9A-Za-z가-힣]+", words))
-    return any(token in _ORDER_YES_WORDS for token in tokens)
+    yes, rest = _consent(words, shown)
+    return yes and not rest
+
+
+_WAITS_RE = re.compile(r"잠깐|잠시|기다려|글쎄|생각해")
+
+
+def changed_order(words: str, shown: str) -> str:
+    """The order with what he added to his yes ("응 근데 개발 서버만"), to be put to him again; "" when he added nothing to it.
+    His words are kept as they are: nobody guesses which part of the order they change."""
+    if not words or phrases.asks(words) or _WAITS_RE.search(words):
+        return ""
+    said = phrases.without_call(words)
+    yes = re.match(rf"(?:[\s,.!]*{_AGREED_RE.pattern}(?![0-9a-zA-Z가-힣]))+", said, re.IGNORECASE)
+    _, rest = _consent(words, shown)
+    if yes is None or not names_something(" ".join(word for word in rest if word not in ("말고", "대신", "근데", "그런데", "단"))):
+        return ""
+    return f"{shown.rstrip(' .!')}, {said[yes.end():].strip(' ,.!')}"
 
 
 # A change of the app is applied or sent back only by a short imperative that is the whole utterance ("승인해", "PR 머지해 줘",
-# "반려해"). Questions and status requests that merely mention 승인 ("내가 승인해야 하는 거 있어?") never count.
-_PR_SUBJECT = r"(?:(?:응|네|그래|좋아|오케이)?(?:pr|피알|이거|그거|이pr|그pr)?)"
-_PR_DO = r"(?:해|해줘|해주세요|하자|할게|합니다)?"
+# "반려해"), or by the words she asks with ("적용해 줘", "돌려보내"). Questions and status requests that merely mention 승인
+# ("내가 승인해야 하는 거 있어?") never count.
+_PR_SUBJECT = r"(?:(?:응|네|그래|좋아|오케이)?(?:pr|피알|이거|그거|이pr|그pr|이변경|그변경|이변경을|그변경을|바꾼거|바꾼것을)?(?:이대로|그대로|바로|지금)?)"
+_PR_DO = r"(?:해|해줘|해주세요|하자|할게|합니다|하기)?"
 _APPLY_RE = re.compile(
-    rf"^{_PR_SUBJECT}(?:(?:승인|머지|병합){_PR_DO}(?:하고릴리즈{_PR_DO})?|릴리즈(?:해|해줘|하자|진행해))$")
-_SEND_BACK_RE = re.compile(rf"^{_PR_SUBJECT}(?:반려{_PR_DO}|닫아|닫아줘|닫자)$")
+    rf"^{_PR_SUBJECT}(?:(?:승인|머지|병합|적용){_PR_DO}(?:하고릴리즈{_PR_DO})?|릴리즈(?:해|해줘|하자|진행해))$")
+_SEND_BACK_RE = re.compile(rf"^{_PR_SUBJECT}(?:반려{_PR_DO}|돌려보내(?:줘|주세요|자|라|기)?|닫아|닫아줘|닫자)$")
 
 
 def decides_change(words: str) -> bool | None:
     """True for a plain "승인해", False for a plain "반려해", None for anything else."""
     said = phrases.normalize(phrases.without_call(words))
     return True if _APPLY_RE.match(said) else False if _SEND_BACK_RE.match(said) else None
+
+
+_NO_RE = re.compile(r"(?:아니|아뇨|아냐|아니야|아니요|됐어|됐어요|됐습니다|싫어|싫어요|관둬|취소|취소해|취소해줘|그만|그만둬|놔둬|냅둬|하지마|하지말라고|하지말아|하지마세요|필요없어|안해|안할래"
+                    r"|돌려보내|돌려보내줘|반려|반려해)+")
+_NO_BESIDES_RE = re.compile(r"(?:그거|그건|이건|그냥|그대로|둬|해|해줘|응|네|어|음)*")
+
+
+def refuses(words: str) -> bool:
+    """Whether his words are a plain no to what she has just asked, and nothing more."""
+    if not words or phrases.asks(words):
+        return False
+    said = phrases.normalize(phrases.without_call(words))
+    return _NO_RE.search(said) is not None and _NO_BESIDES_RE.fullmatch(_NO_RE.sub("", said)) is not None
 
 
 _UPDATE_RE = re.compile(r"^(?:응|네|그래|좋아)?(?:지금|바로)?(?:앱|슬라임)?(?:을|를)?(?:지금|바로)?업데이트(?:를)?(?:좀)?"

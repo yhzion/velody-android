@@ -56,7 +56,9 @@ App -> page, by `window.velody.receive(obj)`:
 A cue may contain `<button data-say="words">...</button>`: touching it says these words for the boss. The model that writes them has read web pages, so such
 words only ask and show. What approves, changes or orders something is asked with `session.ask` (below), and only the buttons of that question or the boss's
 own words decide it. It waits 180 s at most, and its buttons are gone when it ends. When the phone line drops, the question is shown again, without a word, once
-the phone is back in time. A finished change (6 h) and a new version (15 min) can still be decided by voice after their question has ended.
+the phone is back in time, also when a new line comes before the old one is known to be dead; an app that was restarted comes back idle, and then the question
+has ended. One question waits at a time and none replaces another: the next one, and the news of a finished change, wait until it is settled. A yes by voice is
+consent only when nothing else is in it; "응 근데 개발 서버만" puts the changed order to him. "응" or "아니" decides a finished change or a new version only as the answer to the code's own question about it. A finished change (6 h) and a new version (15 min) can still be decided by voice after their question has ended.
 
 ## Phone <-> gateway (additions to `backend/protocol.py`; `card`, `card_patch`, `scene`, `card_action` are removed)
 
@@ -81,7 +83,7 @@ the phone is back in time. A finished change (6 h) and a new version (15 min) ca
   Gateway code asks with `await session.ask(text, buttons, ttl_s=180.0) -> str | None`: Haru stays open on the same session, muted; the result is the
   pressed button's `answer`, or what the boss himself said in reply, or `None`. His reply counts only if he began it after the question was
   posted, it is not a bare call of her name, and no music was playing and no video covered a second of it or half of his words (then only a button answers:
-  the microphone carries the song, not him; it goes to the router as ordinary words instead). Words a page wrote for him never count. A bare
+  the microphone carries the song, not him; the mind reads it as ordinary words, and it decides nothing). Words a page wrote for him never count. A bare
   "그만" drops the question
 
 ## Gateway <-> stage server: WebSocket `ws://127.0.0.1:8122/control`, one JSON object per message

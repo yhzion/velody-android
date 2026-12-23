@@ -91,15 +91,20 @@ def requests(text: str) -> bool:
     return bool(_REQUEST_RE.search(normalize(text)))
 
 
-_NTH = (("첫번째", "첫째", "1번", "일번"), ("두번째", "둘째", "2번"), ("세번째", "셋째", "3번", "삼번"))  # not "이번": "이번 걸로" is this one
-_NTH_RE = re.compile("^(?:응|네|그럼|나는|난)?(" + "|".join(w for ways in _NTH for w in ways) + ")"
-                     "(?:걸로|거로|것으로|으로|로|거|꺼|것)?(?:해|해줘|할게|하자|갈게|가자|부탁해|틀어|틀어줘|좋아|좋겠어|요)*$")
+_NTH = (("첫번째", "첫째", "1번", "일번"), ("두번째", "둘째", "2번"), ("세번째", "셋째", "3번", "삼번"), ("네번째", "넷째", "4번", "사번"))
+_NTH_END = "(?:걸로|거로|것으로|으로|로|거|꺼|것)?(?:해|해줘|할게|할래|하자|갈게|가자|부탁해|틀어|틀어줘|좋아|좋겠어|요)*$"
+_NTH_RE = re.compile("^(?:응|네|그럼|나는|난)?(" + "|".join(w for ways in _NTH for w in ways) + ")" + _NTH_END)
+_SECOND_RE = re.compile("^(?:응|네|그럼|나는|난)?이번(?=으로|$)" + _NTH_END)  # else "이번 걸로": this one
 
 
-def nth_choice(text: str) -> int | None:
-    """0 for "첫 번째 걸로 해", 1 for "두 번째": the answer to a question with numbered choices."""
-    match = _NTH_RE.match(_strip_address(normalize(text)))
-    return next(i for i, ways in enumerate(_NTH) if match[1] in ways) if match else None
+def nth_choice(text: str, numbered: bool = False) -> int | None:
+    """0 for "첫 번째 걸로 해", 1 for "두 번째": the answer to a question with numbered choices. ``numbered``: it answers one
+    for certain, so "이 번으로 할게" is number two."""
+    said = _strip_address(normalize(text))
+    match = _NTH_RE.match(said)
+    if match is None:
+        return 1 if numbered and _SECOND_RE.match(said) else None
+    return next(i for i, ways in enumerate(_NTH) if match[1] in ways)
 
 
 # Whisper writes these on silence, music and noise; said alone they are almost never the boss.

@@ -1377,6 +1377,8 @@ class PhoneSession:
             self.busy_actions += 1
             if touched:
                 self.context.setdefault("touched", []).append(text)
+            if over_sound:
+                self.context.setdefault("over_sound", []).append(text)  # it may be the song or the video that said it
             self._spawn(self.act(text))
 
     async def act(self, text: str) -> None:
