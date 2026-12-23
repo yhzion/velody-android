@@ -200,6 +200,7 @@ class Turn:
     at: float = 0.0  # when he spoke
     on: Question | None = None  # the question on the screen that these words answer
     sent: list = field(default_factory=list)  # the orders of this utterance so far, whichever request they came from
+    sings: list = field(default_factory=list)  # and the songs she is making for it
     choices: str = ""  # what it offered to choose from
     jobs: list = field(default_factory=list)  # the agent's jobs, as the mind was shown them
     reply_to: str = ""  # the question of Velody's that this answers

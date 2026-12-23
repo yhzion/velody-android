@@ -1009,7 +1009,8 @@ class Actions:
 
     async def check_clear(self, session, turn: Turn, raw: dict) -> Ready:
         async def clear(phone) -> None:
-            self.clear_stage(phone)
+            if not turn.sings:  # the song he asked for in the same breath has the screen already, and would be lost with it
+                self.clear_stage(phone)
 
         return Ready(clear)
 
@@ -1020,6 +1021,7 @@ class Actions:
         async def make(phone) -> None:
             self.show(phone, turn.ask, look_up=True)
             self.song_due(phone, turn.ask)
+            turn.sings.append(turn.ask)
 
         return Ready(make)
 
