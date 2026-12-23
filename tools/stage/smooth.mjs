@@ -277,17 +277,28 @@ function surfaces(images) {
     bin(i.t).MB += bytes(i) / 1e6;
   }
   for (const e of tiles) bin(at(e.ts)).tiles++;
-  for (const e of work) bin(at(e.ts)).ms += e.tdur / 1000;
+  const frames = new Map(); // its work in every sixtieth of a second: what is more than one can hold makes a frame late
+  for (const e of work) {
+    bin(at(e.ts)).ms += e.tdur / 1000;
+    const k = Math.floor(at(e.ts) * 60);
+    frames.set(k, (frames.get(k) ?? 0) + e.tdur / 1000);
+  }
+  const busiest = [...frames].sort((a, b) => b[1] - a[1]);
   const top = [...bins].sort((a, b) => b.images - a.images || b.tiles - a.tiles);
   const round = (v) => +v.toFixed(1);
   const gaps = inside.gaps;
   const out = { from: round(began), seconds: round(secs), imagesPerSecond: round(list.length / secs), imageMBPerSecond: round(list.reduce((s, i) => s + bytes(i), 0) / 1e6 / secs), most: top[0].images, tenthsOver10: bins.filter((b) => b.images > 10).length,
-    tilesPerSecond: round(tiles.length / secs), tilesMost: Math.max(...bins.map((b) => b.tiles)), passes: round(passes), cardMsPerSecond: round(work.reduce((s, e) => s + e.tdur, 0) / 1000 / secs), cardMost: round(Math.max(...bins.map((b) => b.ms))), over33: gaps.filter((g) => g > 34).length, worst: Math.round(Math.max(...gaps)), step: inside.budget?.mostly };
+    tilesPerSecond: round(tiles.length / secs), tilesMost: Math.max(...bins.map((b) => b.tiles)), passes: round(passes), cardMsPerSecond: round(work.reduce((s, e) => s + e.tdur, 0) / 1000 / secs), cardMost: round(Math.max(...bins.map((b) => b.ms))), cardFrame: busiest.slice(0, 5).map(([k, ms]) => `${round(ms)}@${round(k / 60)}`).join(' '), framesOver5: busiest.filter(([, ms]) => ms > 5).length, over33: gaps.filter((g) => g > 34).length, worst: Math.round(Math.max(...gaps)), step: inside.budget?.mostly };
   console.log(JSON.stringify(out));
   if (process.env.BINS) fs.writeFileSync(process.env.BINS, JSON.stringify(bins));
   if (JSON_ONLY) return;
   for (const b of top.slice(0, 12)) console.log(`${b.t.toFixed(1).padStart(6)} s  ${String(b.images).padStart(3)} images ${b.MB.toFixed(1).padStart(5)} MB  ${String(b.tiles).padStart(3)} tiles ${b.ms.toFixed(1).padStart(5)} ms  ${[...b.sizes].sort((x, y) => parseInt(y[0], 10) * y[1] - parseInt(x[0], 10) * x[1]).slice(0, 5).map(([size, n]) => `${n} of ${size}`).join(', ')}  ${notes.filter(([t]) => t > b.t - 0.12 && t < b.t + 0.1).map((n) => n[1]).filter((m) => / (set|add|remove|patch) /.test(m)).join(', ')}`);
   if (!WHO) return;
+  const reasons = {}; // why there are passes
+  for (const e of events) if (e.name === 'RenderSurfaceReasonCount') for (const [k, n] of Object.entries(e.args)) if (typeof n === 'number' && n) reasons[k] = (reasons[k] ?? 0) + n;
+  const when = {};
+  for (const e of events) if (e.name === 'RenderSurfaceReasonCount') for (const [k, n] of Object.entries(e.args)) if (k !== 'total' && typeof n === 'number' && n) (when[k] ??= new Map()).set(Math.floor(at(e.ts)), n);
+  console.log('passes because of', JSON.stringify(reasons), Object.entries(when).map(([k, m]) => `\n   ${k}: ${[...m].filter(([t]) => t % 2 === 0).map(([t, n]) => `${t}s:${n}`).join(' ')}`).join(''));
   const by = new Map(); // what it is -> when its tiles were painted
   for (const e of tiles) {
     const id = String(e.args.tileData?.layerId);
