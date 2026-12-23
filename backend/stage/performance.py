@@ -106,6 +106,7 @@ class Performance:
         self.changed = asyncio.Event()
         self.heard = asyncio.Event()
         self.seen = asyncio.Event()  # somebody is watching
+        self.shown = asyncio.Event()  # and his page is ready for what comes
         self.ready = asyncio.Event()  # the beginning can be performed
         self.media_tasks: set[asyncio.Task] = set()
         self.media_seen = 0
@@ -121,6 +122,7 @@ class Performance:
             async with asyncio.TaskGroup() as self.group:
                 self.listening = self.group.create_task(self._listen())
                 self.group.create_task(self._direct())
+                self.group.create_task(self._light_up())
                 self.planning = self.group.create_task(self._media())
                 await self._keep_ahead()
         except* Exception as group:
@@ -336,7 +338,7 @@ class Performance:
             await self.heard.wait()
         past = self._past()
         t0 = time.monotonic()
-        raising = asyncio.create_task(self._raise(self.model, past, patient=True))
+        raising = asyncio.create_task(self._raise(self.model, past))
         watched = asyncio.create_task(self.seen.wait())
         try:
             await asyncio.wait([raising, watched], return_when=asyncio.FIRST_COMPLETED)
@@ -358,34 +360,34 @@ class Performance:
         if self.scene and (scene := _relit(self.scene, self.concept.sheet)) != self.scene:
             self.scene = scene
             await self._tell(scene)
-        if self.session and not any(p.sent for (kind, _), p in self.pieces.items() if kind == "s"):
-            if opening := self.concept.opening(self.hello.get("w", 475) > self.hello.get("h", 751)):
-                self.opening = clean(opening)
-                await self._tell(self.opening)
         self.directed.set()
         self.changed.set()
         if not self.sung:
             await self.heard.wait()
         self.boarding = self.group.create_task(self._board())
 
-    async def _raise(self, model: str, past: list[str], patient: bool = False) -> None:
-        """The curtain in the light that the song has already for those who know it. Only a song that nobody watches yet waits for it; when it
-        becomes known while the curtain is being written, that is begun anew."""
-        known, watched = asyncio.create_task(self.concept.seen.wait()), asyncio.create_task(self.seen.wait())
-        work = None
+    async def _raise(self, model: str, past: list[str]) -> None:
+        """The curtain, in the light that the song has already for those who know it if nobody is watching yet and it can wait for that."""
+        waits = [asyncio.create_task(event.wait()) for event in (self.concept.seen, self.seen)]
         try:
-            if patient:
-                await asyncio.wait([known, watched], return_when=asyncio.FIRST_COMPLETED)
-            while not self.scene:
-                sheet = self.concept.sheet
-                work = asyncio.create_task(self._raise_curtain(model, song_prompts.curtain_prompt(self._brief(), self.text, self.hello, past)))
-                await asyncio.wait([work] if known.done() else [work, known], return_when=asyncio.FIRST_COMPLETED)
-                if work.done() or self.scene or bool(sheet) == bool(self.concept.sheet):
-                    return await work
-                work.cancel()
+            await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
         finally:
-            for task in filter(None, (known, watched, work)):
-                task.cancel()
+            for wait in waits:
+                wait.cancel()
+        await self._raise_curtain(model, song_prompts.curtain_prompt(self._brief(), self.text, self.hello, past))
+
+    async def _light_up(self) -> None:
+        """The colours of the release and a first background, as soon as they are known and somebody is watching: no hand has to write them."""
+        await self.shown.wait()
+        await self.concept.seen.wait()
+        sheet = self.concept.sheet
+        if not sheet or any(p.sent or p.written for (kind, _), p in self.pieces.items() if kind == "s"):
+            return
+        if not self.scene:
+            await self._tell(_relit('<cue id="scene" op="scene"></cue>', sheet))
+        if opening := self.concept.opening(self.hello.get("w", 475) > self.hello.get("h", 751)):
+            self.opening = clean(opening)
+            await self._tell(self.opening)
 
     @staticmethod
     def _past() -> list[str]:
@@ -942,6 +944,7 @@ class Performance:
             await self._tell('<cue op="velody" id="velody" place="0.2 0.24 0.6 0.5" mood="dance" shape="0.7"></cue>')
         await self._tell_title()
         await session.send({"type": "play"})
+        self.shown.set()
         self.changed.set()
         await self.task
         await session.send({"type": "stream", "id": "song", "state": "end"})

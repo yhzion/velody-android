@@ -248,7 +248,7 @@ class SongTest(ConceptTest, LateCase):
             self.assertNotIn(LOOK, p.prompts[0][1])
             self.assertNotIn("media", [name for name, _ in p.prompts])  # pictures from another world are not even planned
             there.set()
-            while len(scenes()) < 2 or "media" not in [name for name, _ in p.prompts]:
+            while len(scenes()) < 2 or "media" not in [name for name, _ in p.prompts] or not any('id="world"' in m.get("xml", "") for m in page.got):
                 await asyncio.sleep(0.01)
             self.assertIn('palette="#1E1B18 #8C8371 #A3222B #5FB5B0 #E3D9C3"', scenes()[1])
             self.assertIn('ink="#F1E9D8"', scenes()[1])
@@ -268,6 +268,25 @@ class SongTest(ConceptTest, LateCase):
             self.assertIn(LOOK, performance._known["song"].prompts[0][1])
             preparing.cancel()
         with mock.patch.object(song_concept, "look_up", return_value=found()), mock.patch.object(song_concept.models, "stream_model", says(SHEET)):
+            self.play(story)
+
+    def test_the_release_is_there_before_a_slow_curtain(self) -> None:
+        async def slow(p, name, prompt, rank, model):
+            if name == "curtain":
+                await asyncio.sleep(60)
+            yield ""
+
+        async def story(session, page):
+            session.perform(self.track(lyrics=PLAIN))
+            while not any('id="world"' in m.get("xml", "") for m in page.got):
+                await asyncio.sleep(0.01)
+            told = [m["xml"] for m in page.got if m["type"] == "cue"]
+            light = next(xml for xml in told if 'op="scene"' in xml)
+            self.assertIn("#1E1B18 #8C8371", light)
+            kinds = [m["type"] for m in page.got]
+            self.assertLess(kinds.index("moment"), page.got.index(next(m for m in page.got if m.get("xml") == light)))  # that clears the page
+        with mock.patch.object(song_concept, "look_up", return_value=found()), mock.patch.object(song_concept.models, "stream_model", says(SHEET)), \
+                mock.patch.object(performance.Performance, "_read", slow):
             self.play(story)
 
     def test_a_plan_made_while_it_plays_begins_with_the_lines_to_come(self) -> None:
