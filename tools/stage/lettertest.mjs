@@ -12,8 +12,10 @@ const { chromium } = require('/home/feel_so_good/.nvm/versions/node/v26.13.0/lib
 const CHROME = '/home/feel_so_good/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome';
 const WEB = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../backend/stage/web');
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm' };
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 const server = createServer((q, r) => {
   const name = q.url.split('?')[0];
+  if (name === '/media/materials/cut-box.png') return r.writeHead(200, { 'content-type': 'image/png' }).end(PNG);
   const at = WEB + (name === '/' ? '/index.html' : name);
   if (!fs.existsSync(at)) return r.writeHead(404).end();
   r.writeHead(200, { 'content-type': TYPES[path.extname(at)] ?? 'application/octet-stream' }).end(fs.readFileSync(at));
@@ -70,6 +72,30 @@ await p.waitForTimeout(120);
 assert.ok((await p.evaluate(() => __stage.letters.type.count)) > 0, 'cut off in the middle of the screen');
 await p.waitForTimeout(1600);
 assert.equal(await p.evaluate(() => __stage.letters.type.count), 0, 'it stayed behind');
+
+// A cut-out stands in the scene of a song: the letters know where, and lie on it.
+const s = await page();
+const lyrics = [{ t: 1, end: 2, text: 'ㅁㅁㅁ', chars: [1, 1.2, 1.4] }];
+await s.evaluate(([lyrics, glyphs]) => {
+  const begun = performance.now();
+  __stage.handle({ type: 'moment', id: 1 });
+  __stage.handle({ type: 'data', key: 'music', value: { id: 's', lyrics, beats: { tempo: 60, fps: 10, duration: 60, downbeatPhase: 0, beats: [0, 30], sections: [0], energy: Array(600).fill(0.5), bass: Array(600).fill(0) } } });
+  const tell = () => velody.receive({ type: 'music', id: 's', position: performance.now() - begun, playing: true });
+  tell();
+  setInterval(tell, 200);
+  __stage.handle({ type: 'data', key: 'glyphs l0', value: glyphs });
+}, [lyrics, glyphs]);
+await say(s, '<cue id="thing" layer="info" place=".1 .55 .8 .3" at="t:0.4" until="t:50"><figure data-material="cut-box.png" style="width:100%;height:100%"></figure></cue>', 'song');
+await say(s, '<cue id="l0" line="0" layer="letters" font="Test|400" place=".2 .05 .6 .2" at="t:0.4" until="t:3" in="drop" out="g:0,1 stay:10"></cue>'.replace('></cue>', '>ㅁㅁㅁ</cue>'), 'song');
+await s.waitForFunction(() => __stage.letters.type.time > 5.5, null, { timeout: 30000 });
+const lies = await s.evaluate(() => {
+  const { type } = __stage.letters;
+  const r = document.querySelector('[data-material="cut-box.png"]').getBoundingClientRect();
+  return { n: type.things.n, box: [...type.things.c.subarray(0, 4)], real: [r.x + r.width / 2, r.y + r.height / 2, r.width, r.height], letters: type.body.flatMap((b, i) => (b ? [type.world.y[i]] : [])) };
+});
+assert.equal(lies.n, 1, 'the letters do not know the thing');
+lies.box.forEach((v, k) => assert.ok(Math.abs(v - lies.real[k]) < 3, `it stands at ${lies.real}, for the letters at ${lies.box}`));
+assert.ok(lies.letters.length && Math.min(...lies.letters) < lies.real[1] - lies.real[3] * 0.4, `nothing lies on it: ${lies.letters}`);
 
 const without = await browser.newPage({ viewport: { width: 420, height: 640 } });
 await without.addInitScript(() => {
