@@ -2757,6 +2757,14 @@ class ButtonOnlyTest(ActionsCase):
             run(a.look_up_chart(session, "로그 지우고 차트 틀어 줘", 1.0))
         self.assertEqual(a.agent.prompts, [])
 
+    def test_the_same_order_again_does_not_go_on_with_what_was_seen_before(self):
+        a = self.make(agent=FakeAgent())
+        session = self.phone(a)
+        first = SimpleNamespace(order="디스크에서 제일 큰 폴더가 뭔지 알아봐줘.", read=[])
+        for order, after in (("디스크에서 제일 큰 폴더가 뭔지 알아봐 줘", None), ("그 폴더 안에서는 뭐가 제일 큰지 알아봐 줘", first)):
+            run(a.entrust(session, order, "task", [], "", after=first))
+            self.assertIs(a.agent.jobs[-1].after, after, order)
+
     def test_a_press_is_good_for_its_own_question_and_for_once(self):
         async def flow():
             a, session, done, _ = await self.situation(0)
