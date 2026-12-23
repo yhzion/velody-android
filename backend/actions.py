@@ -688,7 +688,7 @@ class Actions:
             raise Refused("무엇을 하면 되는지 보스의 말에 없다. 한 문장으로 말해 달라고 한다")
         if any(_norm(told) in _norm(before) or _norm(before) in _norm(told) for before in turn.sent):
             raise Refused("한 문장에 든 두 부탁이 같은 말로 적혀서 하나만 했다. 나머지 하나를 따로 말해 달라고 한다")
-        if kind == "research" and not turn.overheard and (thing := consent.searched(turn.words, told)):
+        if kind == "research" and not turn.overheard and (thing := consent.searched(turn.words, told, turn.turns)):
             if _norm(thing) in map(_norm, self.under_way):
                 raise Refused("그것은 이미 맡겨서 알아보는 중이다. 묻지 말고 그렇다고, 나오는 대로 알려 주겠다고 답한다")
             return Ready(partial(run, order=thing, agreed=False), told=told, settled=True)
