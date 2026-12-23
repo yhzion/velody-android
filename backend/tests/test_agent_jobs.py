@@ -279,7 +279,7 @@ class EntrustedTest(ActionsCase):
             await self.say(a, session, "사진 정리해 줘")
             a.roles.plan = {"template": "job", "say": "사진을 날짜별로 나눴고, 아직 하고 있어요. 다 멈췄어요."}
             await self.say(a, session, "그거 어떻게 됐어?")
-            self.assertRegex(a.roles.minds[-1], r"맡긴 일: \n1\. \"사진 정리해 줘\" 방금 시작했다\. 지금: 사진을 날짜별로")
+            self.assertRegex(a.roles.minds[-1], r"Handed over: \n1\. \"사진 정리해 줘\" 방금 시작했다\. 지금: 사진을 날짜별로")
             self.assertEqual(session.reports[-1], "사진을 날짜별로 나눴고, 아직 하고 있어요.", "nothing was stopped, and that is not said")
             a.roles.plan = {"template": "job", "action": {"stop": 1}, "say": "네, 멈췄어요."}
             await self.say(a, session, "그거 그만해")
