@@ -126,17 +126,35 @@ function shade({ mean, ...parts }, ink, need) {
   return mean.map((v) => Math.round(v + (255 - v) * k));
 }
 
-function wear(el, ink, now = false) {
+const pieces = (text, end) => text.match(new RegExp(`(?:[^(${end}]|\\((?:[^()]|\\((?:[^()]|\\([^()]*\\))*\\))*\\))+`, 'g')) ?? []; // a list or a value, whole brackets together
+const AROUND = Array.from({ length: 16 }, (_, i) => [Math.cos((i * Math.PI) / 4 + (i > 7 ? 0.39 : 0)), Math.sin((i * Math.PI) / 4 + (i > 7 ? 0.39 : 0))].map((v) => (v * (i > 7 ? 0.5 : 0.23)).toFixed(3)).concat(i > 7 ? 18 : 40));
+/** Text shadows without a blur. Whenever a word is painted, every blur takes the graphics card some five surfaces of its own, and a hard shadow
+ *  none; so the letters stand around themselves in two faint rings instead. */
+export const hard = (shadows) => pieces(shadows, ',').map((one) => {
+  const [lengths, colour] = [[], []];
+  for (const part of pieces(one, '\\s')) (/^([-+.\d]|calc)/.test(part) ? lengths : colour).push(part === '0' ? '0px' : part);
+  const [x, y, blur] = lengths;
+  if (!blur || parseFloat(blur) === 0) return one;
+  return AROUND.map(([dx, dy, k]) => `calc(${x} + ${blur} * ${dx}) calc(${y} + ${blur} * ${dy}) 0 color-mix(in srgb, ${colour.join(' ') || 'currentcolor'} ${k}%, transparent)`).join(', ');
+}).join(', ');
+
+/** `now`: at once. `song`: in a form that costs nothing; the soft light behind a line is its shade (performance.py). */
+function wear(el, ink, now = false, song = false) {
   const drawn = el instanceof SVGElement;
+  if (drawn && song) { // text in a drawing knows no shadow, and a filter is a surface: one faint edge under the letters
+    if (getComputedStyle(el).stroke === 'none') Object.assign(el.style, { stroke: `rgb(${ink.join(' ')} / .5)`, strokeWidth: '.14em', strokeLinejoin: 'round', paintOrder: 'stroke' });
+    return;
+  }
   const prop = drawn ? 'filter' : 'textShadow';
   const cs = getComputedStyle(el);
   const was = cs[prop];
   const own = halos.get(el)?.own ?? { css: was, inline: el.style[prop] };
   const c = ink && `rgb(${ink.join(' ')})`;
   el.style[prop] = !c ? own.inline
+    : song ? `${hard(`0 0 .13em ${c}`)}${own.css === 'none' ? '' : `, ${own.css}`}`
     : drawn ? `drop-shadow(0 0 .07em ${c}) drop-shadow(0 0 .16em ${c}) drop-shadow(0 0 .3em ${c})`
       : `0 0 .06em ${c}, 0 0 .14em ${c}, 0 0 .3em ${c}, 0 0 .3em ${c}, 0 0 .7em ${c}${own.css === 'none' ? '' : `, ${own.css}`}`;
-  if (ink) halos.set(el, { ink, own });
+  if (ink) halos.set(el, { ink, own, song });
   else halos.delete(el);
   if (!now) el.animate([{ [prop]: was }, {}], { duration: 400, easing: 'ease-in-out' });
 }
@@ -154,7 +172,7 @@ export const ownShadow = (el, cs) => halos.get(bearer(el))?.own.css ?? cs.textSh
 /** The same word in the next moment keeps the ground it stood on. */
 export function pass(from, to) {
   const h = halos.get(bearer(from));
-  if (h && !halos.has(bearer(to)) && from instanceof SVGElement === to instanceof SVGElement) wear(bearer(to), h.ink, true);
+  if (h && !halos.has(bearer(to)) && from instanceof SVGElement === to instanceof SVGElement) wear(bearer(to), h.ink, true, h.song);
 }
 
 /** The words of a song get the scene's own dark or light around them before they are seen, without looking: a look costs a
@@ -166,7 +184,7 @@ export function dress(words, ground) {
     const cs = getComputedStyle(el);
     if (halos.has(el) || cs.webkitBackgroundClip.includes('text')) continue;
     const ink = rgba(el instanceof SVGElement ? cs.fill : cs.color);
-    if (ink && ratio(light(...ink.slice(0, 3)), light(...g.slice(0, 3))) >= 3) wear(el, g.slice(0, 3), true);
+    if (ink && ratio(light(...ink.slice(0, 3)), light(...g.slice(0, 3))) >= 3) wear(el, g.slice(0, 3), true, true);
   }
 }
 

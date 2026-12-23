@@ -19,7 +19,7 @@
   #sky, #sky > div { position: absolute; inset: 0; }
   #stage > .layer { position: absolute; inset: 0; pointer-events: none; isolation: isolate; }
   #velody { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
-  #flash { position: absolute; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(120% 90% at 50% 50%, var(--c1), var(--c2) 45%, transparent 80%); }
+  #flash { position: absolute; inset: 0; pointer-events: none; opacity: 0; will-change: opacity; background: radial-gradient(120% 90% at 50% 50%, var(--c1), var(--c2) 45%, transparent 80%); }
 
   .cue { position: absolute; display: flex; box-sizing: border-box; isolation: isolate; contain: layout style; word-break: keep-all; overflow-wrap: anywhere;
     transition: scale .4s cubic-bezier(.45,.05,.15,1), translate .4s cubic-bezier(.45,.05,.15,1); }
@@ -33,6 +33,9 @@
   :where(.cue svg:not([fill])) { fill: currentColor; }
   :where(.cue svg :is(path, polyline, line)[stroke]:not([fill], [fill] *)) { fill: none; }
   .cue :is(svg *, v-w, .u) { will-change: auto !important; } /* small parts of one picture stay one picture */
+  /* A word that moves is painted once and then only moved; painted together with its line, every word sung would paint the line again. */
+  .cue.v-apart .u { will-change: transform !important; }
+  .cue.v-lasting { will-change: transform; transform-origin: 0 0; }
   .v-spared { display: none !important; }
   /* When the phone cannot carry it: no filters over things that move, and cut-outs that simply lie there. */
   .v-plain .cue :not(svg *) { filter: none !important; backdrop-filter: none !important; }
@@ -68,6 +71,7 @@
   #players > div { position: absolute; left: 0; top: 0; transform-origin: 0 0; opacity: 0; transition: opacity .6s; border-radius: 14px; overflow: hidden; background: #000; }
   #players > div.on { opacity: 1; pointer-events: auto; }
   #players iframe { width: 100%; height: 100%; border: 0; display: block; }
+  #paints { position: absolute; width: 0; height: 0; overflow: hidden; }
   #letters { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   #solids { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; visibility: hidden; } /* without a picture of its own it would be a white sheet over all */
 
@@ -157,6 +161,7 @@
 </style>
 </head>
 <body>
+<div id="paints"></div>
 <div id="stage">
   <div id="sky"></div>
   <div class="layer" data-layer="back"></div>
