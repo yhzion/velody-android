@@ -655,23 +655,25 @@ class Painter {
     this.box.w = 0;
   }
 
-  /** The canvas is only as large as what is on it: a sheet over the whole screen would be blended in every frame. It grows at
-   *  once and shrinks when it has been much too large for a while. */
+  /** The canvas is only as large as what is on it: a sheet over the whole screen would be blended in every frame. But another size means
+   *  new surfaces, and a dancer is wide in one beat and tall in the next: so it grows at once to what holds both, and shrinks only
+   *  when it has been much too large for a long while. */
   frame([x0, y0, x1, y1]) {
     const { box, gl } = this;
     const [w, h] = [x1 - x0, y1 - y0].map((v) => Math.ceil((v + 24) / 64) * 64);
     const fits = box.w >= Math.min(w, x1 - x0 + 2) && box.h >= Math.min(h, y1 - y0 + 2);
-    if (fits && box.w * box.h <= 1.8 * w * h) this.loose = this.time;
-    if (!fits || this.time - (this.loose ?? this.time) > 1.5 || !box.w) {
+    if (fits && box.w * box.h <= 2.4 * w * h) this.loose = this.time;
+    const shrinks = this.time - (this.loose ?? this.time) > 5;
+    if (!fits || shrinks || !box.w) {
       // Stretched wide or tall she is painted a little coarser, so that a picture never costs more than that of the round drop.
       let round = 0;
       for (const v of this.crowd) round += 27 * v.pos.r ** 2;
       this.dpr = Math.min(devicePixelRatio, this.fine) * clamp(Math.sqrt(round / (w * h)), 0.8, 1);
-      [box.w, box.h] = [w, h];
-      this.canvas.width = Math.round(w * this.dpr);
-      this.canvas.height = Math.round(h * this.dpr);
-      this.canvas.style.width = `${w}px`;
-      this.canvas.style.height = `${h}px`;
+      [box.w, box.h] = shrinks || w * h > 2.4 * box.w * box.h ? [w, h] : [Math.max(w, box.w), Math.max(h, box.h)];
+      this.canvas.width = Math.round(box.w * this.dpr);
+      this.canvas.height = Math.round(box.h * this.dpr);
+      this.canvas.style.width = `${box.w}px`;
+      this.canvas.style.height = `${box.h}px`;
       gl.viewport(0, 0, this.canvas.width, this.canvas.height);
       this.loose = this.time;
     }

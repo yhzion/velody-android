@@ -67,7 +67,7 @@ if (SURFACES) {
 }
 const browser = await chromium.launch({ executablePath: CHROME, headless: true,
   env: SURFACES ? { ...process.env, VK_INSTANCE_LAYERS: 'VK_LAYER_surfaces', VK_LAYER_PATH: made, SURFACES: `${made}/list` } : process.env,
-  args: [...(SURFACES ? ['--no-sandbox', '--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE', '--use-vulkan=native', '--use-angle=vulkan'] : [`--use-angle=${GL}`]), '--ignore-gpu-blocklist', '--enable-gpu-rasterization', '--enable-unsafe-swiftshader', `--force-gpu-mem-available-mb=${LIMIT}`] });
+  args: [...(SURFACES ? ['--no-sandbox', '--use-angle=vulkan'] : [`--use-angle=${GL}`]), '--ignore-gpu-blocklist', '--enable-gpu-rasterization', '--enable-unsafe-swiftshader', `--force-gpu-mem-available-mb=${LIMIT}`] });
 const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: DPR });
 page.on('pageerror', (e) => console.log('PAGE ERROR', String(e.stack || e).slice(0, 400)));
 await page.addInitScript(() => {
@@ -268,10 +268,12 @@ function surfaces(images) {
   const work = events.filter((e) => e.name === 'ThreadControllerImpl::RunTask' && e.pid === card?.pid && e.tid === card.tid && e.tdur > 0 && inTime(at(e.ts)));
   const passes = events.filter((e) => e.name === 'DirectRenderer::DrawRenderPass' && e.ph !== 'E').length / Math.max(1, events.filter((e) => e.name === 'DirectRenderer::DrawFrame' && e.ph !== 'E').length);
   const bytes = (i) => i.w * i.h * i.samples * (i.format === 9 || i.format === 127 ? 1 : 4);
-  const bins = Array.from({ length: Math.ceil(secs * 10) }, (_, k) => ({ t: began + k / 10, images: 0, MB: 0, tiles: 0, ms: 0 }));
+  const bins = Array.from({ length: Math.ceil(secs * 10) }, (_, k) => ({ t: began + k / 10, images: 0, MB: 0, tiles: 0, ms: 0, sizes: new Map() }));
   const bin = (t) => bins[Math.min(bins.length - 1, Math.floor((t - began) * 10))];
   for (const i of list) {
     bin(i.t).images++;
+    const size = `${i.w}x${i.h}${i.samples > 1 ? `x${i.samples}` : ''}:${i.format}`;
+    bin(i.t).sizes.set(size, (bin(i.t).sizes.get(size) ?? 0) + 1);
     bin(i.t).MB += bytes(i) / 1e6;
   }
   for (const e of tiles) bin(at(e.ts)).tiles++;
@@ -284,7 +286,7 @@ function surfaces(images) {
   console.log(JSON.stringify(out));
   if (process.env.BINS) fs.writeFileSync(process.env.BINS, JSON.stringify(bins));
   if (JSON_ONLY) return;
-  for (const b of top.slice(0, 12)) console.log(`${b.t.toFixed(1).padStart(6)} s  ${String(b.images).padStart(3)} images ${b.MB.toFixed(1).padStart(5)} MB  ${String(b.tiles).padStart(3)} tiles ${b.ms.toFixed(1).padStart(5)} ms  ${notes.filter(([t]) => t > b.t - 0.12 && t < b.t + 0.1).map((n) => n[1]).filter((m) => / (set|add|remove|patch) /.test(m)).join(', ')}`);
+  for (const b of top.slice(0, 12)) console.log(`${b.t.toFixed(1).padStart(6)} s  ${String(b.images).padStart(3)} images ${b.MB.toFixed(1).padStart(5)} MB  ${String(b.tiles).padStart(3)} tiles ${b.ms.toFixed(1).padStart(5)} ms  ${[...b.sizes].sort((x, y) => parseInt(y[0], 10) * y[1] - parseInt(x[0], 10) * x[1]).slice(0, 5).map(([size, n]) => `${n} of ${size}`).join(', ')}  ${notes.filter(([t]) => t > b.t - 0.12 && t < b.t + 0.1).map((n) => n[1]).filter((m) => / (set|add|remove|patch) /.test(m)).join(', ')}`);
   if (!WHO) return;
   const by = new Map(); // what it is -> when its tiles were painted
   for (const e of tiles) {

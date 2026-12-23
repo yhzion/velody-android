@@ -577,13 +577,18 @@ function picture(key) {
 }
 const materials = (el) => [...el.querySelectorAll('[data-material]')].filter((f) => /^[\w.-]+$/.test(f.dataset.material));
 
-/** Loads the very glyphs a cue uses, so that nothing on it changes after it has appeared. */
+/** Loads the very glyphs a cue uses, so that nothing on it changes after it has appeared. Whenever a piece of a typeface arrives the browser
+ *  paints the whole page anew; so with the first cue that wears one, what all the lines of the song need of it comes, too. */
 function prepare(el) {
   const css = [...el.querySelectorAll('style')].map((s) => s.textContent).join(' ') + el.innerHTML;
   const text = [...new Set(el.textContent)].join('');
   const weights = new Set(['400', ...(css.match(/\b[1-9]00\b/g) ?? []), ...(/bold|<h\d|<b>|<strong/.test(css) ? ['700'] : [])]);
-  const glyphs = know(css + el.getAttribute('fonts') + (scene?.css ?? ''))
-    .then((families) => Promise.allSettled(families.flatMap((f) => [...weights].map((w) => document.fonts.load(`${w} 20px "${f}"`, text)))));
+  const sung = [...new Set((media.data?.lyrics ?? []).map((l) => l.text).join(''))].join('');
+  const glyphs = know(css + el.getAttribute('fonts') + (scene?.css ?? '')).then((families) => {
+    const load = (what) => Promise.allSettled(families.flatMap((f) => [...weights].map((w) => document.fonts.load(`${w} 20px "${f}"`, what))));
+    if (sung) load(sung);
+    return load(text);
+  });
   return Promise.race([glyphs, new Promise((r) => setTimeout(r, FONTS_WAIT))]);
 }
 
@@ -745,6 +750,7 @@ class Cue {
     this.root.classList.toggle('v-art', this.isArt);
     this.stretches = this.isArt && this.body.firstElementChild.getAttribute('preserveAspectRatio') === 'none';
     this.root.classList.toggle('v-lasting', this.stretches);
+    this.root.classList.toggle('v-song', !!media.data);
     this.root.classList.toggle('v-apart', !!media.data && this.units.length > 0 && this.units.length <= APART);
     this.speaks = this.words.length + drawnWords(this).length > 0; // a drawing with words in it says something, too
     this.listener.write();
@@ -1333,6 +1339,12 @@ const others = (to, sources) => [...cues.values()].filter((o) => o !== to && !so
 /** Makes `to` out of what is there. `before` is the cue it replaces, `past` everything else that gives way to it. */
 function transform(before, past, to) {
   const ms = to.lyric != null ? 450 : MORPH;
+  if (media.data && before && to.layer === 'back' && !shares(before, to)) { // piece by piece a world would be painted anew in every frame on the way
+    to.root.classList.add('is-in');
+    to.root.animate([{ opacity: 0 }, {}], { duration: ms, easing: 'ease-in-out' });
+    for (const c of [before, ...past]) letGo(c, new Set(), ms, 0.6, true);
+    return;
+  }
   const memo = new Map();
   const sources = [...(before ? [before] : []), ...past];
   const words = sources.flatMap((c) => [...c.words, ...drawnWords(c)]).map((w) => wordState(w, memo)).filter((w) => w.r.width * w.r.height > 0 && w.o > 0.03);

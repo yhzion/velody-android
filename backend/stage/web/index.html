@@ -15,6 +15,7 @@
   /* The stage: light at the back, then layers. Each layer and cue is a world of its own, so that a movement never changes
      how the rest is stacked or blended. */
   body { transition: --c1 1.4s, --c2 1.4s, --c3 1.4s, --c4 1.4s, --c5 1.4s, --ink 1.4s, --ground 1.4s; } /* the palette of the scene */
+  body.performing { transition-timing-function: steps(8); } /* every step paints whatever wears a colour of it */
   #stage { position: fixed; inset: 0; overflow: hidden; contain: strict; touch-action: none; background: radial-gradient(120% 90% at 50% 40%, #0d1020 0%, #05060a 70%); color: var(--ink); }
   #sky, #sky > div { position: absolute; inset: 0; }
   #stage > .layer { position: absolute; inset: 0; pointer-events: none; isolation: isolate; }
@@ -35,7 +36,8 @@
   .cue :is(svg *, v-w, .u) { will-change: auto !important; } /* small parts of one picture stay one picture */
   /* A word that moves is painted once and then only moved; painted together with its line, every word sung would paint the line again. */
   .cue.v-apart .u { will-change: transform !important; }
-  .cue.v-lasting { will-change: transform; transform-origin: 0 0; }
+  .cue.v-song { will-change: opacity; } /* what comes and goes stays a layer in between */
+  .cue.v-lasting { will-change: transform, opacity; transform-origin: 0 0; }
   .v-spared { display: none !important; }
   /* When the phone cannot carry it: no filters over things that move, and cut-outs that simply lie there. */
   .v-plain .cue :not(svg *) { filter: none !important; backdrop-filter: none !important; }
