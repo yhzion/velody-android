@@ -565,7 +565,7 @@ def whole(plan: dict, ink: str, palette: list[str], look: dict, stuff: list[str]
         l += 0.01
         plan["sky"]["low"] = _hue(h, l, sat)
     dark = light_of(plan["ink"]) > 0.3
-    plan["matters"]["board"] = {"kind": "plaster", "color": _towards(plan["sky"]["low"] if dark else plan["matters"]["pale"]["color"], dark=dark), "glow": 0, "shine": 0}
+    plan["matters"]["board"] = {"kind": "plaster", "color": _towards(plan["sky"]["low"], dark=True) if dark else _hue(_hls(plan["matters"]["pale"]["color"])[0], 0.74, min(0.3, _hls(plan["matters"]["pale"]["color"])[2])), "glow": 0, "shine": 0}
     plan["board"] = "board"
     return plan
 
