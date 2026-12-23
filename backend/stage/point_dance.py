@@ -576,10 +576,9 @@ class Song:
     lines: list[dict]
 
 
-def _sample(videos: list[Video], song: Song, watcher: Watcher, files: dict, folder: Path) -> Video:
+def _sample(videos: list[Video], a: float, watcher: Watcher, files: dict, folder: Path) -> Video:
     """The video in which one dancer is seen best: a few seconds out of the hook of each tell."""
     best, worth = None, 0.0
-    a = hooks(song.beats, song.lines)[0][0]
     for v in videos:
         inside = [s for s in v.spans if s[0] <= a + 4 and s[1] >= a + 10] or v.spans
         start = max(inside[0][0], min(a + 4, inside[0][1] - 5)) + v.offset
@@ -663,19 +662,23 @@ def learn(track: dict, song: Callable[[], Song], step: Callable[[str, float], No
         if not good:
             raise Unlearned("no video has the sound of this recording: other versions or other speeds")
         go_on()
-        heat = _heat([(v, again[v.id].result(30)) for v in good if v.id in again], heard.beats["duration"])
-        good = sorted([v for v in good if v in videos] or good, key=lambda v: -v.worth)[:TRIED]
+        # a video of one part only is watched from its beginning, whatever is danced there
+        heat = _heat([(v, again[v.id].result(30)) for v in good if v.id in again and v.match >= 0.7], heard.beats["duration"])
+        loud = hooks(heard.beats, heard.lines)
+        if heat:  # the parts where people go back to come first
+            loud.sort(key=lambda p: -float(np.sort(heat[1][(heat[0] >= p[0] - 1) & (heat[0] < p[1])])[-8:].mean()))
+        showing = [v for v in good if any(_within(a, min(z, a + 12), v.spans) for a, z in loud[:2])]
+        good = sorted([v for v in showing if v in videos] or showing, key=lambda v: -v.worth)[:TRIED]
+        if not good:
+            raise Unlearned("no video shows the hook")
         for v in good:
             files.setdefault(v.id, pool.submit(_fetch, v.id, folder, False))
-        best = _sample(good, heard, watcher, files, folder)
+        best = _sample(good, loud[0][0], watcher, files, folder)
         told("a video is chosen")
         go_on()
 
         # the two likeliest hooks first, then whatever else there is of the dance
         at, per = grid(heard.beats)
-        loud = hooks(heard.beats, heard.lines)
-        if heat:  # the parts where people go back to come first
-            loud.sort(key=lambda p: -float(np.sort(heat[1][(heat[0] >= p[0] - 1) & (heat[0] < p[1])])[-8:].mean()))
         first = sorted(loud[:2])
         windows = [w for a, z in first for w in _within(*_middle(a - 1.5, z + 6, heat), best.spans)]
         shots = folder / "shots"
@@ -778,13 +781,35 @@ def _keep(track: dict, head: dict, sound: str, body: dict, point: Phrase, about:
     """The point with every place at which it is danced, or sung again."""
     again = {p.count: p for p in phrases(body, at, song.lines, track.get("title") or "")}
     places = {point.count: "seen", **{c: "seen" for c in (again.get(point.count) or point).again}}
+    # Where the words return the dance does, too, unless the dancers are seen to do something else there. A hook in which they do keeps
+    # the point all the same: it is what the song is known for.
+    loud = hooks(song.beats, song.lines)
+    mean = float(np.mean(song.beats["energy"]))
+    level = lambda a, z: float(np.mean(song.beats["energy"][int(a * song.beats["fps"]): int(z * song.beats["fps"])] or [0]))  # noqa: E731
     for c in _sung_again(point.count, about["long"], at, song.lines):
-        if all(abs(c - o) >= about["long"] for o in places):
+        if any(abs(c - o) < about["long"] for o in places):
+            continue
+        part = next(((a, z) for a, z in loud if a - 1 <= at[c] < z), None)
+        alone = part is not None and level(*part) >= mean and not any(part[0] - 1 <= at[o] < part[1] for o in places)
+        if _alike(body, at, point.count, c, about["long"]) or alone:
             places[c] = "sung"
     head["parts"] = [{"name": about["name"], "says": about["says"], "hands": about["hands"], "hands_sure": about["hands_sure"], "sure": about["sure"], "by": about["by"], "counts": about["long"], "like": point.far,
                       "places": [{"at": round(float(at[c]), 3), "why": why} for c, why in sorted(places.items())]}]
     head["lengths"] = body["lengths"]
     skeleton.write(_file(track["id"]), head, sound, body["t"], body["way"], body["turns"], body["hands"], body["sure"])
+
+
+def _alike(body: dict, at: np.ndarray, one: int, other: int, long: int) -> bool:
+    """Whether the same is danced at both counts; so it is taken to be where nobody was seen."""
+    if other + long >= len(at):
+        return False
+    times = [np.interp(np.arange(c, c + long, 0.25), np.arange(len(at)), at) for c in (one, other)]
+    gap = np.interp(times[1], body["t"], np.r_[np.diff(body["t"]), 0])
+    if times[1][0] < body["t"][0] or times[1][-1] > body["t"][-1] or (gap > 0.2).mean() > 0.2:
+        return True
+    a, b = (_shape(body, t) for t in times)
+    moves = [float(np.sqrt(((v - v.mean(0)) ** 2).sum(1)).mean()) for v in (a, b)]
+    return float(np.sqrt(((a - b) ** 2).sum(1)).mean()) < 1.1 * sum(moves) / 2
 
 
 def _sung_again(count: int, long: int, at: np.ndarray, lines: list[dict]) -> list[int]:

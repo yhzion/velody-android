@@ -150,6 +150,22 @@ class PointTest(Dances):
         cut = np.concatenate([song[:2000], song[4000:]])
         self.assertLess(point_dance.lay(cut, song)[1], 0.75, "a video that leaves something out has only a part")
 
+    def test_the_same_words_with_another_dance_are_no_place_for_the_point(self) -> None:
+        b = beats()
+        lines = [*LINES, {"n": 6, "t": 0.4, "text": "made up song made up song"}]  # quietly, at the very beginning, while he shuffles about
+        at, per = point_dance.grid(b)
+        body = invented()
+        point = next(p for p in point_dance.phrases(body, at, lines, "") if p.count == 64)
+        told = {"name": "x", "says": "", "sure": 7, "by": "test", "long": 8, "hands": ["soft", "soft"], "hands_sure": [0, 0]}
+
+        def places(body: dict) -> list[float]:
+            head = {"song": {"id": "abc_123", "title": "x", "artist": "y"}, "parts": []}
+            point_dance._keep(TRACK, head, "AAAA:12", body, point, told, at, per, point_dance.Song(Path("x"), b, lines), [point])
+            return [p["at"] for p in head["parts"][0]["places"]]
+        self.assertEqual(places(body), [32.0, 64.0])
+        late = {k: v if k == "lengths" else v[body["t"] > 20] for k, v in body.items()}
+        self.assertEqual(places(late), [0.0, 32.0, 64.0], "nobody saw what is danced there")
+
     def test_the_page_gets_the_move_at_every_place_of_this_recording(self) -> None:
         got = point_dance.move(self.keep(), beats(), track_id="abc_123")
         self.assertEqual((got["kind"], got["name"], got["counts"], got["at"], got["hands"]), ("real", "arm-eight", 8, [32.0, 64.0], ["soft", "vee"]))
