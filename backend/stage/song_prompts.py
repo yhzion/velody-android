@@ -262,7 +262,7 @@ Never as a background, never to fill a gap. Answer only with such cues, one per 
 - What a line says of a real person, place, product or meme is shown as a photo or meme, never painted: "강동원 살짝 닮고" is
   kind="meme" name="강동원" en="Kang Dong-won" query="강동원 짤" effect="punch". No claims about real people.
 - prompt: English, under 25 words, only the motif, not its style. Begin with the one object, space or light that carries the meaning, near and large; one
-  thing, not rows or counted things, no hands. Leave a calm, even part. Nobody in it, or a small, fully dressed silhouette far away; never an age,
+  thing that everybody knows by its outline (a glass, a chair, a door, not a whistle or a tool), no rows, no hands. Leave a calm, even part. Nobody in it, or a small, fully dressed silhouette far away; never an age,
   a body, a face, lettering or a logo.
 - shape: tall, wide or square. effect: punch (fast zoom), cutin (reaction card), fullbleed (whole screen), split, sticker (cut-out), portal (3D swing)."""
 
