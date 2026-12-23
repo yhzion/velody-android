@@ -1,23 +1,17 @@
 package io.github.yhzion.velody.ui
 
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Build
-import android.os.Handler
-import android.os.HandlerThread
-import android.os.PerformanceHintManager
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
-import android.view.FrameMetrics
 import android.view.View
 import android.view.ViewGroup
-import android.view.Window
 import android.webkit.ConsoleMessage
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
@@ -50,9 +44,7 @@ import io.github.yhzion.velody.voice.Connection
 import io.github.yhzion.velody.voice.VoiceControllerApi
 import io.github.yhzion.velody.voice.VoiceEndpoint
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -64,10 +56,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayInputStream
-import java.io.File
 
 private const val TAG = "Stage"
 /** The page draws no more frames than this either (pace.js). */
@@ -142,7 +132,6 @@ class StageState {
                     feed.restart(controller.ui.value)
                     telling = launch {
                         launch { warmth(context).collect { current.tell(heatScript(it)) } }
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) launch { hurry(context) }
                         feed.follow(controller.ui, visible, current::tell)
                     }
                     ready = true
@@ -193,34 +182,6 @@ private fun warmth(context: Context): Flow<Int> = callbackFlow {
     power.addThermalStatusListener(listener)
     awaitClose { power.removeThermalStatusListener(listener) }
 }.conflate()
-
-/** How long the app's drawing may take in a frame, most of which is waiting for the web engine's thread. */
-private const val DRAWING_NS = 8_000_000L
-
-/** The web engine paints on a thread of its own in this process, and every frame of the app waits for it. Left to itself the phone keeps it on
- *  slow cores until a frame is late already; told how long the frames take, it can choose a faster one in time. */
-@RequiresApi(Build.VERSION_CODES.S)
-private suspend fun hurry(context: Context) {
-    val window = (context as? Activity)?.window ?: return
-    val hints = context.getSystemService(PerformanceHintManager::class.java) ?: return
-    val painter = withContext(Dispatchers.IO) {
-        File("/proc/self/task").listFiles().orEmpty().firstOrNull { task -> runCatching { File(task, "comm").readText() }.getOrDefault("").startsWith("Chrome_InProcGp") }
-    }?.name?.toInt() ?: return
-    val session = hints.createHintSession(intArrayOf(painter), DRAWING_NS) ?: return // not every phone has them
-    val thread = HandlerThread("hurry").apply { start() }
-    val listener = Window.OnFrameMetricsAvailableListener { _, frame, _ ->
-        frame.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION).takeIf { it > 0 }?.let(session::reportActualWorkDuration)
-    }
-    window.addOnFrameMetricsAvailableListener(listener, Handler(thread.looper))
-    try {
-        awaitCancellation()
-    } finally {
-        window.removeOnFrameMetricsAvailableListener(listener)
-        thread.quitSafely()
-        thread.join() // nothing is reported to a session that is closed
-        session.close()
-    }
-}
 
 /** The full-screen page. It fills everything; whatever native lies above it lets touches through. */
 @Composable
