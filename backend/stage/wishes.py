@@ -21,7 +21,7 @@ FILE = DATA / "wishes.json"
 TRANSLATED = DATA / "translated"
 KEPT = 4  # so many wishes for the looks are heeded, the last ones
 SIZE = 0.6, 2.0  # the smallest and the largest that the words become
-TRANSLATORS = ("anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6", "zai/glm-5.4")  # by taste; the first one's first line takes 1.7 s
+TRANSLATORS = ("datamaker/bunker-flash", "anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6")
 RIVAL_S = 3.5  # a translator that has not said a line by then gets a rival
 COLORS = {"노란|노랑|yellow": "#ffe14d", "빨간|빨강|red": "#ff5a4f", "파란|파랑|blue": "#5aa9ff", "초록|녹색|green": "#5fe08a", "하얀|하양|흰|white": "#ffffff",
           "검은|검정|까만|black": "#101014", "분홍|핑크|pink": "#ff8fc7", "보라|purple": "#b48cff", "주황|orange": "#ff9d42", "하늘색": "#8fd8ff", "금색|gold": "#f2c14e"}

@@ -40,7 +40,7 @@ ARTWORK_AREA = 512 * 512  # of a piece that the painter sees; from larger ones h
 BLUR = 36  # pixels of such a piece, when there are people on it: colours and light are left
 COMMENTS = 20
 WORDS_OF_A_PAGE = 1800  # characters of an article
-EYES = ("anthropic/claude-sonnet-5-6", finder.EYES)  # see pictures too, and stand in for the chosen model
+EYES = (finder.EYES, "anthropic/claude-sonnet-5-6")  # see pictures too, and stand in for the chosen model
 KEPT = DATA / "heard"  # with what was heard of the track, and tidied away with it
 
 SHEET = """You are the art director of a music visual. You see real pictures of one song, numbered, with their captions, and read what the press and

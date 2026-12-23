@@ -34,7 +34,7 @@ PAST = DATA / "performances.json"  # the worlds of the last songs, so that the n
 LINES_AHEAD = 14
 WORLDS_AHEAD = 2
 HANDS_AT_ONCE = 10
-UNDERSTUDY = "anthropic/claude-opus-5-6"  # writes a line in 5 to 7 s, also when the chosen model takes 20 or hangs
+UNDERSTUDY = "datamaker/bunker-flash"  # a second try at a line, when the chosen model takes too long or hangs
 UNDERSTUDY_S = 7.0
 SPRINTER = "datamaker/bunker-flash"  # plainer still, but it begins within 0.4 s
 SPRINTER_S = 4.5
@@ -343,7 +343,7 @@ class Performance:
         try:
             await asyncio.wait([raising, watched], return_when=asyncio.FIRST_COMPLETED)
             if not self.scene and not self.sung:  # the song is on and the screen still dark: whoever is first
-                racing = {raising, *(asyncio.create_task(self._raise(m, past)) for m in (UNDERSTUDY, SPRINTER))}
+                racing = {raising, *(asyncio.create_task(self._raise(m, past)) for m in {UNDERSTUDY, SPRINTER})}
                 try:
                     while racing and not self.scene:
                         _, racing = await asyncio.wait(racing, return_when=asyncio.FIRST_COMPLETED)

@@ -29,7 +29,7 @@ import media_route
 
 REX = shutil.which("rex") or "/home/feel_so_good/.local/bin/rex"
 LLM_HEALTH = os.environ.get("VELODY_LLM_HEALTH", "http://127.0.0.1:10100/healthz")
-LLM_MODEL = os.environ.get("VELODY_LLM_MODEL", "anthropic/claude-opus-5-6")
+LLM_MODEL = os.environ.get("VELODY_LLM_MODEL", "datamaker/bunker-flash")
 VOICE_HEALTH_URL = os.environ.get("VELODY_VOICE_HEALTH", "http://127.0.0.1:8130/health")
 TTS_BASE = os.environ.get("VELODY_TTS_URL", "http://127.0.0.1:18765").rstrip("/")
 HARU_HEALTH = os.environ.get("VELODY_HARU_HEALTH", "http://127.0.0.1:8110/health")

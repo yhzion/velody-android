@@ -30,7 +30,7 @@ from streams import AHEAD, Stream
 
 log = logging.getLogger("foresight")
 MEMORY = Path.home() / ".local/share/velody/memory.db"
-JUDGE = "anthropic/claude-opus-5-6"  # has the last word on whether two requests mean the same; nobody stands in for it
+JUDGE = "datamaker/bunker-flash"  # has the last word on whether two requests mean the same; nobody stands in for it
 KST = timezone(timedelta(hours=9))
 SEOUL = 37.566, 126.978  # the sky of the resting world, for a phone that has never said where it is
 MINUTE, HOUR, DAY = 60, 3600, 86400
