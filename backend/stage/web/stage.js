@@ -1367,12 +1367,6 @@ const others = (to, sources) => [...cues.values()].filter((o) => o !== to && !so
 /** Makes `to` out of what is there. `before` is the cue it replaces, `past` everything else that gives way to it. */
 function transform(before, past, to) {
   const ms = to.lyric != null ? 450 : MORPH;
-  if (media.data && before && to.layer === 'back' && !shares(before, to)) { // made out of the old one piece by piece, a world would be painted anew in every frame on the way
-    to.root.classList.add('is-in');
-    to.root.animate([{ opacity: 0 }, {}], { duration: ms, easing: 'ease-in-out' });
-    for (const c of [before, ...past]) letGo(c, new Set(), ms, 0.6, true);
-    return;
-  }
   const memo = new Map();
   const sources = [...(before ? [before] : []), ...past];
   const words = sources.flatMap((c) => [...c.words, ...drawnWords(c)]).map((w) => wordState(w, memo)).filter((w) => w.r.width * w.r.height > 0 && w.o > 0.03);
