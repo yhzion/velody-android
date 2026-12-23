@@ -184,6 +184,35 @@ const tests = {
     assert.deepEqual(rows[0].look.map((l) => readLook(l)).map((l) => l.op + l.name + l.text), ['+cap404', '-scarf']);
     assert.equal(readLook(rows[1].look[0]).op, '!', 'what she holds goes again');
   },
+  async 'what she feels about an answer shows with her first word'() {
+    const page = await open();
+    const r = await page.evaluate(async () => {
+      const v = window.__stage.velodies.get('velody');
+      const later = (s) => new Promise((ok) => setTimeout(ok, s * 1000));
+      const say = (state) => velody.receive({ type: 'voice', state, voice: state === 'speaking' ? 0.4 : 0, mic: 0 });
+      say('thinking');
+      __stage.handle({ type: 'cue', stream: 'q1', xml: '<cue op="velody" id="velody" place="0.3 0.4 0.4 0.4" mood="calm" feel="joy8" gesture="nod"></cue>' });
+      await later(0.5);
+      const before = v.feeling.is?.mix ?? null;
+      say('speaking');
+      let nod = 0;
+      for (let i = 0; i < 30; i++) {
+        await later(1 / 60);
+        nod = Math.max(nod, Math.abs(v.nod.x));
+      }
+      const during = v.feeling.is?.mix ?? null;
+      v.feeling.is = null;
+      __stage.handle({ type: 'cue', stream: 'q1', xml: '<cue op="velody" id="velody" place="0.3 0.5 0.4 0.4" mood="calm" feel="joy8" gesture="nod"></cue>' });
+      await later(0.5);
+      return { before, during, nod, again: v.feeling.is?.mix ?? null };
+    });
+    assert.equal(r.before, null, 'her face tells it while she still thinks');
+    assert.deepEqual(r.during, { joy: 0.8 });
+    assert(r.nod > 0.05, `she does not nod: ${r.nod}`);
+    assert.equal(r.again, null, 'a new place is no new feeling');
+    assert.deepEqual(page.errors, []);
+    await page.close();
+  },
   'every ready piece is drawn, and nothing but strokes gets in'() {
     for (const [name, p] of Object.entries(PIECES)) for (const way of typeof p.art === 'string' ? [''] : Object.keys(p.art)) assert(drawn(artOf(p, way), p.box, p.c), `${name} ${way} is not in the notation`);
     assert.deepEqual(readLook('+cap:back #222222 #e8323c "404"'), { op: '+', name: 'cap', way: 'back', colors: ['#222222', '#e8323c'], pattern: '', text: '404' });

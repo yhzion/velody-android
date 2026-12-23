@@ -935,6 +935,8 @@ export class Velody {
     this.mic = new Float32Array(WAVE);
     this.own = new Float32Array(WAVE);
     this.said = null;
+    this.meant = null; // what she feels about the words she is going to say
+    this.strikes = []; // of a gesture, still to come
     this.listen = 0;
     this.speak = 0;
     this.mouthing = 0;
@@ -1103,6 +1105,37 @@ export class Velody {
     this.feeling.show(mix, { at, hold, pull });
   }
 
+  /** What she feels about what she says: it shows with her first word, or in a moment when she says nothing. `gesture` goes with it. */
+  mean(mix, gesture = '') {
+    this.meant = mix || GESTURES[gesture] ? { mix, gesture, until: this.time + 12 } : null;
+  }
+
+  /** Has it been said? Then her face and body say it, too. */
+  utter(t) {
+    const m = this.meant;
+    if (!m) return;
+    const state = this.said?.state;
+    if (state === 'listening' || (state === 'thinking' && t < m.until)) return;
+    this.meant = null;
+    if (m.mix) this.feel(m.mix, { at: t + 0.3, hold: 5 });
+    this.gesture(m.gesture);
+  }
+
+  /** A small movement of her whole body: a blow to springs that she has anyway. */
+  gesture(name) {
+    this.strikes = (GESTURES[name] ?? []).map(([wait, what, v]) => ({ at: this.time + wait, what, v }));
+  }
+
+  strike(t) {
+    for (const s of this.strikes) {
+      if (s.done || t < s.at) continue;
+      s.done = true;
+      if (s.what === 'jump') this.jump(s.v);
+      else (s.what === 'yaw' ? this.head.yaw : s.what === 'pitch' ? this.head.pitch : s.what === 'nod' ? this.nod : this.squash).v += s.v;
+    }
+    if (this.strikes.length && this.strikes.every((s) => s.done)) this.strikes = [];
+  }
+
   /** Moods, attention, blinking: everything that is about being someone. */
   mind(t, dt, sig) {
     const state = this.said?.state;
@@ -1117,6 +1150,8 @@ export class Velody {
       this.gaze.until = 0; // a new thought, a new look
       if (was) this.react(mood, was);
     }
+    this.utter(t);
+    if (this.strikes.length) this.strike(t);
     const heard = state === 'listening' || state === 'thinking'; // then she is with him, whatever she felt
     this.feeling.step(t, MOODS[mood] ?? MOODS.calm, heard);
 
@@ -1820,4 +1855,15 @@ function hex(c) {
   return [(v >> 16) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255];
 }
 
+/** Seconds from now, the spring, and how hard. */
+const GESTURES = {
+  nod: [[0.05, 'nod', 3.2], [0.42, 'nod', 2.4]],
+  shake: [[0, 'yaw', -7], [0.2, 'yaw', 12], [0.44, 'yaw', -12], [0.68, 'yaw', 7]],
+  hop: [[0.05, 'jump', 2.8]],
+  bow: [[0, 'pitch', 9], [0, 'squash', 1.6], [0.45, 'pitch', 3]],
+  shrug: [[0, 'squash', -3.4], [0.1, 'pitch', -3], [0.5, 'squash', 3]],
+  start: [[0, 'jump', 1.6], [0, 'squash', -5]],
+  sink: [[0, 'squash', 3], [0.15, 'pitch', 6], [0.5, 'squash', 2]],
+};
+export const VELODY_GESTURES = Object.keys(GESTURES);
 export const VELODY_MOODS = Object.keys(MOODS);

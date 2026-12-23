@@ -157,7 +157,7 @@ class Session:
                 self.board[key] = msg  # a page that is away just now still has to take it off
             return
         if old and op in ("patch", "velody") and TAG.sub("", cue, 1).startswith("</cue>") and attr(old["xml"], "op") != "hand":  # only some of its attributes change
-            for name in ("place", "mood", "palette", "shape", "align", "until"):
+            for name in ("place", "mood", "feel", "gesture", "palette", "shape", "align", "until"):
                 if value := attr(cue, name):
                     old["xml"] = with_attr(old["xml"], name, value)
             msg = {**msg, "xml": old["xml"]}

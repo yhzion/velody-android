@@ -1682,6 +1682,12 @@ function applyVelody(el, stream, xml) {
     base.home = true;
     mood(VELODY_MOODS.includes(m) ? m : cueMood === 'focus' || cueMood === 'think' ? 'calm' : cueMood);
   } else if (VELODY_MOODS.includes(m)) v.mood = m;
+  const [feel, gesture] = [el.getAttribute('feel') ?? '', el.getAttribute('gesture') ?? ''];
+  const felt = `${stream} ${feel} ${gesture}`;
+  if ((feel || gesture) && v.told !== felt) { // the same cue comes again when she only gets another place
+    v.told = felt;
+    v.mean(readFeel(feel), gesture.trim().toLowerCase());
+  }
   const shape = parseFloat(el.getAttribute('shape'));
   if (Number.isFinite(shape)) v.shape = clamp(shape, 0, 1);
   const place = el.getAttribute('place');

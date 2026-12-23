@@ -8,6 +8,7 @@ from pathlib import Path
 
 from test_stage_sandbox import director  # noqa: F401  puts the stage on the path
 
+import prompts
 import song_acting
 
 SCRIPT = Path(__file__).resolve().parents[2] / "tools/stage/charactertest.mjs"
@@ -34,6 +35,12 @@ class NamesTest(unittest.TestCase):
         told = {n: ways.split("|") if ways else [] for n, _, ways in (one.partition(":") for one in song_acting.names().split())}
         self.assertEqual(told, page)
         self.assertEqual(song_acting.feelings().split(), feelings)
+
+    def test_an_answer_may_ask_for_every_feeling_and_gesture(self) -> None:
+        text = prompts.system_prompt([])
+        self.assertIn(song_acting.feelings(), text)
+        page = re.findall(r"^  ([a-z]+): \[\[", (song_acting.WEB / "velody.js").read_text().split("const GESTURES = {", 1)[1].split("};", 1)[0], re.M)
+        self.assertEqual(re.search(r"gesture=([a-z|]+)", text)[1].split("|"), page)
 
 
 if __name__ == "__main__":

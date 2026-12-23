@@ -12,6 +12,7 @@ import re
 import time
 from html import escape
 
+import song_acting
 from cues import FULL, Box, attr, box
 
 ONCE = ("velody", "world", "aside")  # parts that are drawn once, and fully: a second form of them changes nothing he would notice
@@ -55,7 +56,9 @@ line    N: this cue is line N of the song being performed; its units get --at an
 scene   palette="#hex #hex #hex #hex #hex" (becomes --c1..--c5) ink="#hex" (the colour of words on it) bg="<css background>"
         camera="0..1" (how strongly the frame moves with a beat). Its <style> applies to the whole stage.
 velody  you: a luminous liquid creature with a small face. place, palette (3 colours), shape 0..1 (how liquid),
-        mood=calm|happy|focus|listen|think|talk|dance|sleepy|surprise. What the cue contains you wear, hold or become, drawn in
+        mood=calm|happy|focus|listen|think|talk|dance|sleepy|surprise. feel="joy6 shy3": what you feel about what you are saying, one to
+        three of {FEELINGS}, each 1 to 9: everyday news 3, only what moves him more. gesture=nod|shake|hop|bow|shrug|start|sink as you begin
+        to say it, if one belongs to it. What the cue contains you wear, hold or become, drawn in
         viewBox -100 -100 200 200 where radius 60 is your skin and your face looks out of the middle.
         id="kid" parent="velody" is a child that buds off you; op="remove" makes it fly home and merge.
 
@@ -114,7 +117,7 @@ def fonts_block(catalog: list[dict]) -> str:
 
 
 def system_prompt(catalog: list[dict]) -> str:
-    return SYSTEM.replace("{FONTS}", fonts_block(catalog))
+    return SYSTEM.replace("{FEELINGS}", song_acting.feelings()).replace("{FONTS}", fonts_block(catalog))
 
 
 def _json(data) -> str:
@@ -308,7 +311,7 @@ nothing that depends on the facts. Four cues, nothing else, under 900 characters
 <cue id="scene" op="scene" lead="x y w h" main="x y w h" aside="x y w h" palette ink bg world="..."></cue>: the light and colour of this
 subject at this hour, and {COMPOSITION}
 In world="..." at most 14 English words for a painter: the calm place behind all of it, its matter, its depth, its one slow movement.
-<cue id="velody" op="velody" place mood palette shape></cue>: yourself, on to it, in your own place. None of the four places overlap.
+<cue id="velody" op="velody" place mood feel gesture palette shape></cue>: yourself, on to it, in your own place. None of the four places overlap.
 {NAMES}"""
 
 LEAD = """Answer him. {SCENE}
