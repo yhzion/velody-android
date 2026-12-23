@@ -2847,7 +2847,10 @@ function handle(msg) {
     tune();
     if (msg.value.url && !APP) media.audio = Object.assign(new Audio(msg.value.url), { preload: 'auto' });
   } else if (msg.type === 'data' && msg.key === 'taste') {
-    if (media.data?.id === msg.value.id) media.data.taste = msg.value; // what kind of music it is; the music itself goes on
+    if (media.data?.id === msg.value.id) { // what kind of music it is; the music itself goes on
+      media.data.taste = msg.value;
+      rehearse();
+    }
   } else if (msg.type === 'dance') {
     dances.set(msg.id, msg.plan);
     if (dances.size > 8) dances.delete(dances.keys().next().value);

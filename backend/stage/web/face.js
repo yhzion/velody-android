@@ -54,8 +54,8 @@ export const EMOTIONS = {
   tender: { at: [0.9, 1.1, 1, 1, 0.9], on: 0.4, off: 0.8, in: 0.4, out: -0.12, lidU: 0.36, lidD: 0.24, blush: 0.95, corner: 0.72, width: 0.05, roll: 0.12, light: 0.85, pace: 1.4, blinks: 0.2 },
   love: { at: [0.7, 1.9, 1.4, 1, 1], on: 0.22, off: 0.7, in: 0.55, out: 0.25, size: 1.2, heart: 1, blush: 1.5, corner: 0.95, width: 0.25, jaw: 0.3, teeth: 0.5, roll: -0.1, light: 1, glow: 1.15, breath: 0.03, blinks: 0.12 },
   shy: { at: [0.9, 1.1, 1.6, 1.3, 1], on: 0.3, off: 0.7, in: 0.6, out: -0.25, lidU: 0.28, lookX: -0.75, lookY: 0.6, blush: 1.6, hatch: 1, corner: 0.35, width: -0.6, wave: 0.4, press: 0.3, roll: 0.17, pitch: 0.09, wide: -0.02, blinks: 0.9 },
-  longing: { at: [1.5, 1.6, 0.7, 0.8, 1], on: 0.5, off: 1, in: 0.85, out: -0.4, lidU: 0.12, size: 1.1, wet: 0.65, glint: 1.4, lookX: 0.45, lookY: -0.75, blush: 0.5, corner: 0, width: -0.35, open: 0.3, jaw: 0.12, roll: -0.14, pitch: -0.1, light: 0.65, pace: 1.2, blinks: 0.15 },
-  sad: { at: [2, 1.5, 0.5, 0.8, 1], on: 0.65, off: 1.3, in: 1, out: -0.7, lidU: 0.36, lookY: 0.6, wet: 0.75, blush: 0.2, corner: -0.85, width: -0.1, press: 0.25, light: 0.5, glow: 0.5, pitch: 0.13, wide: 0.04, drop: 0.045, wob: 0.25, pace: 1.1, breath: 0.03, blinks: 0.35 },
+  longing: { at: [1.5, 1.6, 0.7, 0.8, 1], on: 0.5, off: 1, in: 0.85, out: -0.4, lidU: 0.12, size: 1.1, wet: 0.3, glint: 1.4, lookX: 0.45, lookY: -0.75, blush: 0.5, corner: 0, width: -0.35, open: 0.3, jaw: 0.12, roll: -0.14, pitch: -0.1, light: 0.65, pace: 1.2, blinks: 0.15 },
+  sad: { at: [2, 1.5, 0.5, 0.8, 1], on: 0.65, off: 1.3, in: 1, out: -0.7, lidU: 0.36, lookY: 0.6, wet: 0.4, blush: 0.2, corner: -0.85, width: -0.1, press: 0.25, light: 0.5, glow: 0.5, pitch: 0.13, wide: 0.04, drop: 0.045, wob: 0.25, pace: 1.1, breath: 0.03, blinks: 0.35 },
   grief: { at: [1.8, 2, 1, 1.35, 1.3], on: 0.35, off: 1.2, in: 1, out: -0.8, knit: 0.5, lidU: 0.5, lidD: 0.5, wet: 1, tear: 1, blush: 0.9, corner: -1, width: 0.5, open: 0.5, jaw: 0.8, wave: 0.6, light: 0.55, pitch: -0.03, shake: 0.4, drop: 0.04, breath: 0.05, pace: 3 },
   pain: { at: [1.6, 1.7, 1, 1.5, 1.2], on: 0.09, off: 0.6, in: 0.7, out: -0.3, knit: 1, lidU: 0.5, lidD: 0.5, squeeze: 1, corner: -0.5, width: 0.65, open: 0.55, jaw: 0.2, grit: 1, flush: 0.15, roll: 0.14, pitch: 0.05, shake: 0.35, wide: -0.03 },
   anger: { at: [2.3, 1.2, 1.2, 1, 1.2], on: 0.16, off: 0.6, in: -1, out: 0.5, knit: 1, lidU: 0.3, lidD: 0.22, pupil: 0.82, blush: 0, flush: 1, corner: -0.75, width: 0.5, open: 0.5, jaw: 0.2, grit: 1, light: 0.95, pitch: 0.06, shake: 0.22, wob: 0.9, swirl: 2, pace: 3, blinks: 0.08 },
@@ -121,14 +121,15 @@ export function pull(out, own) {
   return out;
 }
 
-/** How a mixture comes and goes: its strongest part sets the time. */
+/** How a mixture comes and goes: its strongest part, `name`, sets the time. */
 export function tempo(mix) {
-  let [on, off, blinks, most] = [0.25, 0.6, 0.3, 0];
+  let [on, off, blinks, most, first] = [0.25, 0.6, 0.3, 0, ''];
   for (const name in mix) if (mix[name] > most && EMOTIONS[name]) {
     most = mix[name];
+    first = name;
     ({ on, off, blinks = 0.3 } = EMOTIONS[name]);
   }
-  return { on, off, blinks };
+  return { on, off, blinks, name: first };
 }
 
 // ------------------------------------------------------------------ lips
@@ -346,7 +347,7 @@ void eye(int s, vec2 q, vec3 ink) {
       lay(vec3(.66, .88, 1.), smoothstep(-.8, .8, r.y - level) * all * .82 * tall);
       float fall = fract(uT * .32 + float(s) * .43), y = h * (1. - 2. * l.y) + 3. + max(0., fall - .35) * 74.;
       vec2 t = r - vec2(side * (w * .42 + max(0., fall - .35) * 7.), y);
-      float size = 3.4 * smoothstep(0., .3, fall) * X.z * (1. - X.w);
+      float size = 3.4 * smoothstep(0., .3, fall) * smoothstep(.02, .3, X.w) * (1. - X.w); // moist eyes are no tears: drops fall only where she cries
       float up = clamp(-t.y / max(size * 2.3, .1), 0., 1.); // round below, a point above
       float drop = t.y > 0. ? length(t) - size : max(abs(t.x) - size * (1. - up) * (1. + .35 * up), -t.y - size * 2.3);
       float seen = vis * smoothstep(1., .9, fall) * step(.3, size) * smoothstep(60., 53., length(q));
@@ -652,9 +653,9 @@ export class Feeling {
 
   /** `at`: when it is to be there, on her clock; `hold`: seconds it stays; `pull`: single muscles on top; `mix` null lets go. */
   show(mix, { at, hold = 2.5, pull: own = null }) {
-    const { on, off, blinks } = tempo(mix);
-    this.next = { mix, own, at, hold, on, off, blinks, start: at - rise(on), flash: null };
-    if (this.is && this.random() < 0.6) this.next.flash = FLASHES[Math.floor(this.random() * FLASHES.length)];
+    const { on, off, blinks, name } = tempo(mix);
+    this.next = { mix, own, at, hold, on, off, blinks, name, start: at - rise(on), flash: null };
+    if (this.is && this.is.name !== name && this.random() < 0.6) this.next.flash = FLASHES[Math.floor(this.random() * FLASHES.length)]; // a turn, not a shade
   }
 
   /** Where every muscle is pulled now. `mood` is what the face does when nothing is felt, or while she is `away` with somebody. */
