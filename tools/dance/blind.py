@@ -15,8 +15,8 @@ strips = {p.stem[6:]: p for p in sorted(folder.glob("strip-*.png"))}
 def guess(style: str) -> list[str]:
     names = random.Random(style).sample(sorted(strips), len(strips))
     ask = ("A cartoon drop of liquid with a face dances; it has a body but perhaps no limbs, so its whole body leans, bends, sinks, stretches, turns, jumps and travels like the dancer's hips, chest and "
-           "head would. The strip shows 16 moments from left to right, 8 of one typical move and 8 of a second one; the thin line is the floor. Which dance is it? Choose from: "
-           f"{', '.join(names)}. Look at posture, height, tilt, turns and jumps. Answer only with your three best guesses, best first, comma separated.")
+           "head would. The picture shows three typical moves of one dance, one per row, eight moments each from left to right; under each moment stands its count (+ is the half count), the thin line is the floor, and the frame does not move, so that you see how far she travels, jumps and sinks. Which dance is it? Choose from: "
+           f"{', '.join(names)}. Look at silhouette, travel, height, rhythm and accents. Answer only with your three best guesses, best first, comma separated.")
     body = {"model": model, "max_tokens": 3000, "messages": [{"role": "user", "content": [
         {"type": "text", "text": ask}, {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(strips[style].read_bytes()).decode()}}]}]}
     r = urllib.request.Request("http://127.0.0.1:10100/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json", "Authorization": "Bearer opencodex-loopback"})

@@ -1674,14 +1674,19 @@ export class Velody {
     const det = m[0] * m[3] - m[1] * m[2] || 1;
     this.at.x = head.x;
     this.at.y = head.y;
-    const wide = SKIN * own * (this.form ? 2.8 : 2.15) * (1 + e) * (1 + flat * 0.6);
     const { box } = this;
-    const light0 = SKIN * own * 1.2 * Math.max(1, body.high, body.wide * Math.max(body.shape[4], body.shape[5], body.shape[6], body.shape[7]));
+    // Her light reaches farther where she is stretched, and only there.
+    const reach = SKIN * own * 1.16 * (1 + e) * (1 + Math.abs(flat) * 0.6);
+    const across = body.wide * Math.max(1, body.shape[4], body.shape[5], body.shape[6], body.shape[7]), up = Math.max(1, body.high);
+    const [ca, sa] = [Math.abs(Math.cos(body.angle + lean)), Math.abs(Math.sin(body.angle + lean))];
+    const form = this.form ? SKIN * own * 2.8 * (1 + e) * (1 + flat * 0.6) : 0;
     for (let i = 0; i < 4; i++) {
       const o = i < 2 ? -1 : 1;
       const at = i % 2 ? head.y : head.x;
-      box[i] = o * Math.max(o * (body.box[i] + o * light0), o * (at + o * wide));
-      for (const q of this.drops) box[i] = o * Math.max(o * box[i], o * ((i % 2 ? q.y : q.x) + o * (q.r + light0)));
+      const light = reach * Math.max(1, i % 2 ? Math.hypot(ca * up, sa * across) : Math.hypot(ca * across, sa * up));
+      box[i] = body.box[i] + o * light;
+      if (form) box[i] = o * Math.max(o * box[i], o * at + form);
+      for (const q of this.drops) box[i] = o * Math.max(o * box[i], o * (i % 2 ? q.y : q.x) + q.r + reach);
     }
 
     // ---- light

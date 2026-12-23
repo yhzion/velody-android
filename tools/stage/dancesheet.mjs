@@ -1,5 +1,5 @@
 // Shows Velody's body to whoever wants to see it: poses side by side, dances as strips, or a film with music.
-//   node tools/stage/dancesheet.mjs poses|strips [out-dir]
+//   node tools/stage/dancesheet.mjs poses|strips|dances|film [out-dir] ...
 import { createRequire } from 'module';
 import { createServer } from 'http';
 import { execFileSync } from 'child_process';
@@ -89,26 +89,86 @@ async function strips() {
     console.log(`${OUT}/${style}.png`);
   }
 }
-/** One strip per dance, as somebody sees it who has to guess: two of its moves, eight pictures each, on a floor, nothing written. */
+/** One picture per dance, as somebody sees it who has to guess: its three moves one under the other, eight moments each, on a floor
+ *  that stays where it is, with the count under each moment. `dances <out> [styles] [px] [limbs]` */
 async function dances() {
-  const [, , , , styles = '', px = 110, limbs = ''] = process.argv;
-  const page = await open(+px, Math.round(px * 1.12), 1, 0.27);
-  await page.addStyleTag({ content: '#stage::after{content:"";position:absolute;left:0;right:0;top:77%;height:1px;background:#39406b}' });
-  const all = await page.evaluate(async () => { await T.known.ready; return Object.fromEntries(Object.entries(T.known.styles).map(([s, names]) => [s, (T.known.show?.[s] ?? names).slice(0, 2)])); });
+  const [, , , , styles = '', px = 150, limbs = ''] = process.argv;
+  const page = await open(+px, +px, 1, 0.2);
+  await page.addStyleTag({ content: '#stage::after{content:"";position:absolute;left:0;right:0;top:71%;height:1px;background:#39406b}#say{left:0!important;right:0;top:auto!important;bottom:6px;text-align:center;opacity:.6}' });
+  const all = await page.evaluate(async () => { await T.known.ready; return T.known.show; });
   for (const [style, names] of Object.entries(all).filter(([s]) => !styles || styles.split(',').includes(s))) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'velody-sheet-'));
     let n = 0;
     for (const name of names) for (let i = 0; i < 8; i++) {
-      await page.evaluate(([name, i, limbs]) => { const m = T.known.move(name); const c = i * Math.max(0.5, m.counts > 4 ? 1 : 0.5); const L = limbs && m.limbs; T.hold(m, c % m.counts, L ? { armL: +/arms|armL/.test(L), armR: +/arms|armR/.test(L), legs: +/legs/.test(L) } : null, (c / m.counts) % 2 >= 1); }, [name, i, limbs]);
+      await page.evaluate(([name, i, limbs]) => {
+        const m = T.known.move(name), c = i * (m.counts > 4 ? m.counts / 8 : 0.5), L = limbs && m.limbs;
+        const round = Math.floor(c / m.counts), at = c - round * m.counts;
+        document.getElementById('say').textContent = `${1 + Math.floor(c)}${c % 1 ? '+' : ''}`;
+        T.hold(m, at, L ? { armL: +/arms|armL/.test(L), armR: +/arms|armR/.test(L), legs: +/legs/.test(L) } : null, !m.even && round % 2 === 1);
+      }, [name, i, limbs]);
       await page.screenshot({ path: `${dir}/${String(n++).padStart(4, '0')}.png` });
     }
-    tile(dir, 16, 1, `${OUT}/strip-${style}.png`);
+    tile(dir, 8, names.length, `${OUT}/strip-${style}.png`);
     fs.rmSync(dir, { recursive: true });
   }
   console.log(OUT);
 }
+
+/** A film of her dancing. `film <out> <scenes.json>`: [{ style | song, plan, beats, from, seconds, say, under }], 30 pictures a second. The
+ *  sound is laid under it afterwards. */
+async function film() {
+  const list = JSON.parse(fs.readFileSync(process.argv[4], 'utf8'));
+  const [W, H, FPS] = [720, 720, 30];
+  const page = await open(W, H, 1, 0.2);
+  await page.addStyleTag({ content: '#say{left:36px!important;top:30px!important;font-size:34px}#under{position:absolute;left:36px;top:80px;font-size:20px;opacity:.7}' });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'velody-film-'));
+  let n = 0;
+  await page.evaluate(async () => {
+    await T.known.ready;
+    document.getElementById('stage').append(Object.assign(document.createElement('div'), { id: 'under' }));
+    T.v.dancer = new T.dance.Dancer(T.known);
+    T.v.mood = 'dance';
+  });
+  for (const scene of list) {
+    await page.evaluate(({ beats, plan, style, lyrics, id, say, under, from, colors }) => {
+      const d = T.v.dancer;
+      d.forget();
+      d.learn({ id: id ?? style, beats, lyrics }, plan);
+      if (style) { // its three moves, a third of the time each
+        const each = Math.floor(d.score.total / 3), names = T.known.show[style];
+        d.score.slots = names.map((name, i) => ({ from: i * each, counts: i < 2 ? each : d.score.total, name, is: 'hook', mirrored: false, scale: 1, limbs: null }));
+      }
+      if (colors) T.v.setPalette(colors, true);
+      document.getElementById('say').textContent = say;
+      document.getElementById('under').textContent = under ?? '';
+      T.film = (t) => {
+        const b = beats.beats;
+        let i = b.findLastIndex((x) => x <= t);
+        const s = T.sig, was = s.beat;
+        i = Math.max(0, i);
+        const e = beats.energy[Math.min(beats.energy.length - 1, Math.floor(t * beats.fps))] ?? 0.6;
+        s.t = t;
+        s.beat = i;
+        s.phase = Math.min(1, Math.max(0, (t - b[i]) / ((b[i + 1] ?? b[i] + 0.5) - b[i])));
+        Object.assign(s, { energy: e, bass: e * Math.exp(-s.phase * 4), mid: 0.4, onset: Math.exp(-s.phase * 6), pulse: Math.exp(-s.phase * 3) });
+        if (i !== was) T.v.beat(0.8, (i - d.score.first) % d.score.metre === 0);
+        T.step(1 / 60);
+      };
+      for (let t = from - 1; t < from; t += 1 / 60) T.film(Math.max(0, t));
+    }, scene);
+    for (let i = 0; i < scene.seconds * FPS; i++) {
+      await page.evaluate(([a, b]) => { T.film(a); T.film(b); }, [scene.from + i / FPS, scene.from + (i + 0.5) / FPS]);
+      await page.screenshot({ path: `${dir}/${String(n++).padStart(5, '0')}.jpg`, type: 'jpeg', quality: 92 });
+    }
+    console.log(scene.say, n);
+  }
+  execFileSync('ffmpeg', ['-y', '-v', 'error', '-framerate', String(FPS), '-i', `${dir}/%05d.jpg`, '-c:v', 'libx264', '-crf', '21', '-preset', 'slow', '-pix_fmt', 'yuv420p', `${OUT}/film-silent.mp4`]);
+  fs.rmSync(dir, { recursive: true });
+  console.log(`${OUT}/film-silent.mp4`);
+}
 const scenes = {
   dances,
+  film,
   strips,
   async poses() {
     const page = await open(300, 300, 2);
