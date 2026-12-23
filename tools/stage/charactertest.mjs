@@ -71,25 +71,55 @@ const tests = {
     assert(lipsAt(l, 5.7).round > 0.9, 'u is not round');
     assert.equal(lipsAt(l, 7).k, 0, 'she sings on after the line');
   },
-  'every line is acted at one of its words, and neighbours differ'() {
+  'every line is acted at one of its words'() {
     const acts = improvise(SONG).filter((a) => a.mix);
     for (const l of SONG.lyrics) {
       const own = acts.filter((a) => a.line === l.n);
       assert(own.length, `nothing happens at "${l.text}"`);
       for (const a of own) assert(wordsOf(l).some((w) => Math.abs(w.t - a.t) < 1e-6), 'an act beside every word');
     }
-    const main = (a) => Object.entries(a.mix).sort((x, y) => y[1] - x[1])[0][0];
-    acts.slice(1).forEach((a, i) => a.hook || acts[i].hook || assert.notEqual(main(a), main(acts[i]), `the same face twice at ${a.t}`));
+    acts.slice(1).forEach((a, i) => a.hook || assert.notDeepEqual(a.mix, acts[i].mix, `the same face twice at ${a.t}`));
     const hooks = acts.filter((a) => a.hook);
     assert.equal(hooks.length, 2);
     assert.deepEqual(hooks[0].mix, hooks[1].mix, 'the hook has no face of its own');
     acts.slice(1).forEach((a, i) => assert(a.t - acts[i].t <= 10, `${a.t - acts[i].t} s without anything new`));
     assert(acts[0].t < 5 && acts.at(-1).t > 70, 'she stands still while nobody sings');
   },
-  'a word that comes again moves her another way'() {
-    const tears = improvise(SONG).filter((a) => (a.line === 1 || a.line === 4) && (a.mix.sad || a.mix.grief || a.mix.longing));
-    assert(tears.length >= 2);
-    assert.notDeepEqual(tears[0].mix, tears[1].mix);
+  'a song has one heart: she neither laughs where she wept nor weeps at every tear'() {
+    const said = ['눈물이 나는 걸', '웃어 줘 smile', '사랑해 내 사랑', 'cry cry cry', '깜짝 놀라', '싫어 정말', '외로워 혼자', '두근두근 설레', 'tears on my face', '춤을 춰 baby', '아파 아파', '울지 마'];
+    const lyrics = said.concat(said).map((text, i) => line(i, 4 + i * 3, text));
+    const sound = (valence, dance) => ({ mood: { valence, arousal: 0.6, words: [] }, dance });
+    const sections = [0, 20, 38, 60];
+    const energy = Array.from({ length: 800 }, (_, i) => [0.3, 0.9, 0.5, 0.95][sections.findLastIndex((s) => s * 10 <= i)]);
+    for (const [name, taste, words, most] of [['a sad song', sound(0.2, 0.2), said, 1], ['sad words to dance to', sound(0.8, 1), said, 0], ['words alone', undefined, said, 1], ['a bright song', sound(0.8, 1), ['love love baby happy smile'], 0]]) {
+      const s = new Score();
+      s.set({ id: name, beats: { ...beats, sections, energy }, taste, lyrics: words === said ? lyrics.map((l) => ({ ...l, text: l.text })).concat(line(90, 77, '눈물 눈물 울어 외로워 아파')) : lyrics.map((l, i) => (i % 3 ? l : { ...line(l.n, l.t, words[0], 0.1) })) });
+      let [is, next, up, down, bouts, wept] = [null, null, -99, -99, 0, false];
+      for (let t = 0; t < 78; t += 0.1) {
+        s.step(t, (a, wait, hold) => { if (a.mix) next = { m: face(a.mix), from: t + wait, to: t + Math.max(0, wait) + hold }; });
+        if (next && t >= next.from - 0.3) [is, next] = [next, null];
+        assert(is ? t <= is.to + 0.2 : t < 1, `${name}: at ${t.toFixed(1)} she feels nothing and smiles by herself`);
+        if (!is) continue;
+        const corner = (is.m[KEY.cornerL] + is.m[KEY.cornerR]) / 2;
+        if (corner > 0.5) up = t;
+        if (corner < -0.25) down = t;
+        assert(Math.abs(up - down) > 6 || up < 0 || down < 0, `${name}: from weeping to smiling at ${t.toFixed(1)}`);
+        const tears = is.m[KEY.tear] > 0.3;
+        bouts += tears && !wept;
+        wept = tears;
+      }
+      assert(bouts <= most, `${name}: tears ${bouts} times`);
+    }
+  },
+  'her heart is known when the words and the sound are, and then stays'() {
+    const s = new Score();
+    s.set({ ...SONG, lyrics: [] });
+    assert.equal(s.heart, null);
+    s.set({ ...SONG, taste: { mood: { valence: 0.1, arousal: 0.2 }, dance: 0.1 } });
+    const was = s.heart;
+    assert(was);
+    s.set({ ...SONG, taste: { mood: { valence: 0.9, arousal: 0.9 }, dance: 1 } });
+    assert.equal(s.heart, was, 'a second hearing turns her round in the middle of the song');
   },
   'a plan takes the place of the rule line by line, at the word it names'() {
     const s = new Score();
@@ -163,7 +193,7 @@ const tests = {
     const seen = await page.evaluate(() => window.seen);
     assert(seen.length >= 2, `${seen.length} acts in five seconds`);
     const due = improvise(SONG).filter((a) => a.mix).map((a) => a.t);
-    for (const [t, wait] of seen) assert(Math.min(...due.map((d) => Math.abs(d - t - wait))) < 0.05, `an act ${t + wait} that is on no word`);
+    for (const [t, wait] of seen.slice(1)) assert(Math.min(...due.map((d) => Math.abs(d - t - wait))) < 0.05, `an act ${t + wait} that is on no word`); // the first is the feeling of the place she comes in at
     assert.deepEqual(page.errors, []);
     await page.close();
   },

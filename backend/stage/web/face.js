@@ -121,14 +121,15 @@ export function pull(out, own) {
   return out;
 }
 
-/** How a mixture comes and goes: its strongest part sets the time. */
+/** How a mixture comes and goes: its strongest part, `name`, sets the time. */
 export function tempo(mix) {
-  let [on, off, blinks, most] = [0.25, 0.6, 0.3, 0];
+  let [on, off, blinks, most, first] = [0.25, 0.6, 0.3, 0, ''];
   for (const name in mix) if (mix[name] > most && EMOTIONS[name]) {
     most = mix[name];
+    first = name;
     ({ on, off, blinks = 0.3 } = EMOTIONS[name]);
   }
-  return { on, off, blinks };
+  return { on, off, blinks, name: first };
 }
 
 // ------------------------------------------------------------------ lips
@@ -652,9 +653,9 @@ export class Feeling {
 
   /** `at`: when it is to be there, on her clock; `hold`: seconds it stays; `pull`: single muscles on top; `mix` null lets go. */
   show(mix, { at, hold = 2.5, pull: own = null }) {
-    const { on, off, blinks } = tempo(mix);
-    this.next = { mix, own, at, hold, on, off, blinks, start: at - rise(on), flash: null };
-    if (this.is && this.random() < 0.6) this.next.flash = FLASHES[Math.floor(this.random() * FLASHES.length)];
+    const { on, off, blinks, name } = tempo(mix);
+    this.next = { mix, own, at, hold, on, off, blinks, name, start: at - rise(on), flash: null };
+    if (this.is && this.is.name !== name && this.random() < 0.6) this.next.flash = FLASHES[Math.floor(this.random() * FLASHES.length)]; // a turn, not a shade
   }
 
   /** Where every muscle is pulled now. `mood` is what the face does when nothing is felt, or while she is `away` with somebody. */
