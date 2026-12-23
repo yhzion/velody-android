@@ -223,7 +223,7 @@ export class Way {
         const [dx, dz, c, n] = [(v.x - e[0]) * k, (v.z - e[2]) * k, Math.cos(a), Math.sin(a)];
         const to = { x: e[0] + dx * c - dz * n, z: e[2] + dx * n + dz * c, facing: v.facing + a };
         const there = { ...v, ...to };
-        if (this.stopped(s, to.x, to.z, 0.5) || rest.some((o) => crossed(o, there)) || eyes.some((p) => aims(there, 7, 3).some((q) => others.some((o) => blocks(o, p, q))))) continue;
+        if (this.stopped(s, to.x, to.z, 0.5) || this.passes(s, there, v.t0 - 8) || rest.some((o) => crossed(o, there)) || eyes.some((p) => aims(there, 7, 3).some((q) => others.some((o) => blocks(o, p, q))))) continue;
         for (const b of v.mates) Object.assign(b, to);
         this.stones(v);
         moved = true;
@@ -879,7 +879,7 @@ export class Way {
     const eyes = [A, at(lerp(t0, t1, 0.25)), M, at(lerp(t0, t1, 0.75)), B];
     for (const { score: hoped, me, side, d } of tries) { // what stands before it only takes from its worth
       if (best && hoped <= best.score) break;
-      let score = hoped - (mode !== 'door' && this.passes(s, me, t0 - 8) ? 2.4 : 0);
+      let score = hoped - (mode !== 'door' && this.passes(s, me, t0 - 8) ? (/wall|shadow/.test(mode) ? 9 : 2.4) : 0);
       if (best && score <= best.score) continue;
       const least = best?.score ?? -Infinity; // no need to look on when it is worth less already
       const points = aims(me, 5, 3);
@@ -921,11 +921,12 @@ export class Way {
   passes(s, b, from) {
     const [ux, uz] = [-Math.sin(b.facing), Math.cos(b.facing)];
     const [nx, nz] = [Math.cos(b.facing), Math.sin(b.facing)];
+    const half = b.w * (/wall|shadow/.test(b.on) ? 0.66 : 0.5) + 0.7; // the wall is wider than what is written on it
     let last = null;
     for (let i = Math.max(0, Math.round((from - s.t) * RATE)) + s.pad; i < s.n + s.pad; i += 6) {
       const [dx, dz] = [s.at[i * 3] - b.x, s.at[i * 3 + 2] - b.z];
       const side = dx * nx + dz * nz;
-      if (Math.abs(dx * ux + dz * uz) < b.w / 2 + 0.7 && (Math.abs(side) < 0.7 || (last !== null && last * side < 0))) return true;
+      if (Math.abs(dx * ux + dz * uz) < half && (Math.abs(side) < 0.7 || (last !== null && last * side < 0))) return true;
       last = side;
     }
     return false;
@@ -1263,6 +1264,10 @@ export class Way {
       const f = level(s.exit);
       const k = after.fit.s;
       if (after.kind === 'into') {
+        for (const p of spots) if (p.t > s.end - 10) { // nobody comes from behind an opening to go into it
+          const d = (p.x - after.at[0]) * f[0] + (p.z - after.at[2]) * f[2] + p.r + 0.4;
+          if (d > 0) [p.x, p.z] = [p.x - f[0] * d, p.z - f[2] * d];
+        }
         const before = -Math.max(1.6, 0.6 / k); // small enough she waits before the opening, and goes through it
         put(s.end - 3.2, ...after.fit.point([before, 0.1, 0]), R * k);
         put(s.end - 1.7, ...after.fit.point([5.5, 0, -1.4]), R * k);
@@ -1325,6 +1330,24 @@ export class Way {
 
   her(s) {
     s.she = eased(this.reach(s, 'hers', 5), 5, 0.32);
+    // Where that leads past the camera she goes past beside the picture, not through the lens.
+    const n = s.she.length / 5;
+    const aside = new Float64Array(n * 3);
+    let side = 0;
+    for (let i = 0; i < n; i++) {
+      const cam = this.at(s.t + (i - s.pad) / RATE, s);
+      const [x, y, z, r, leap] = s.she.subarray(i * 5, i * 5 + 5);
+      const q = this.seen(cam, [x, y + leap + r, z]);
+      if (q[2] > 3.4 * r || q[2] < -2 * r) {
+        side = 0;
+        continue;
+      }
+      side ||= q[0] < 0 ? -1 : 1;
+      const lacks = Math.max(0, Math.max(0, q[2]) * this.lens.tx + 1.5 * r - q[0] * side) * smooth((3.4 * r - q[2]) / r);
+      cross3(cam.look, cam.up).forEach((v, c) => (aside[i * 3 + c] = v * side * lacks));
+    }
+    const soft = eased(aside, 3, 0.12);
+    for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) s.she[i * 5 + c] += soft[i * 3 + c];
   }
 
   // ---------------------------------------------------------------- the things of a scene
