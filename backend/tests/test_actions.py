@@ -46,6 +46,12 @@ class FakeSession:
         self.actions = None  # set by ``ActionsCase.phone``
         self.question = None  # the one that waits, as in ``PhoneSession``
         self.questions = []  # every one that was put to him: its text and the labels of its buttons
+        self.side = self  # who the words were for (``side_talk.SideTalk``)
+        self.judgements = []
+
+    def judged(self, text, kind):
+        self.judgements.append((text, kind))
+        return kind != "none" and text not in getattr(self, "aside", ())
 
     async def hold_haru(self):
         self.held = True

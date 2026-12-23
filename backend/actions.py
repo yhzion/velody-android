@@ -288,11 +288,14 @@ class Actions:
                 return False, f"보스가 \"{turn.heard}\" 버튼을 눌러 대답했는데 답하지 않았다. 그 대답에 답한다"
             if self.asks_her(session, turn):
                 return False, f"보스가 \"{turn.heard}\"라고 부탁했는데 대답하지 않았다. 무엇을 하면 되는지 한 문장으로 묻는다"
-            return True, ""
+            return self.aside(session, turn)
         # Lyrics do not switch the music off: words with such an order in them are his.
         turn.overheard = turn.sounded and not session.addressed() and not _SWITCH_RE.search(turn.heard)
         if turn.overheard and turn.template in ("chat", "recall", "memory"):
-            return True, ""  # the microphone hears lyrics too
+            return self.aside(session, turn)  # the microphone hears lyrics too
+        if not session.side.judged(turn.heard, turn.template):
+            turn.template = "none"
+            return True, ""
         if turn.no_answer and turn.template in ("approve", "reject"):
             if turn.overheard:
                 return True, ""
@@ -313,6 +316,13 @@ class Actions:
             self.show(session, turn.ask, optional=True)
             return True, ""  # small talk stays with the conversation, which has heard it and answers
         return False, ""
+
+    @staticmethod
+    def aside(session, turn: Turn) -> tuple[bool, str]:
+        """This was not for Velody; when it was only a part of what he said, another part may be."""
+        if not turn.part:
+            session.side.judged(turn.heard, "none")
+        return True, ""
 
     def asks_her(self, session, turn: Turn) -> bool:
         """Whether words the mind took for somebody else's are a request to Velody all the same: she was called or tapped,
