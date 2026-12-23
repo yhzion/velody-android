@@ -82,8 +82,8 @@ async def run(args) -> int:
                         print(f"{time.monotonic() - t0:6.2f}s <- {json.dumps(e, ensure_ascii=False)[:200]}")
 
         task = asyncio.create_task(reader())
-        await ws.send(json.dumps({"type": "hello", "device": args.device, "app_version": "sim", "mode": "idle",
-                                  "wake": args.wake, "location": {"lat": 37.566, "lon": 126.978, "accuracy": 30}}))
+        place = {"location": dict(zip(("lat", "lon"), args.at), accuracy=30)} if args.at else {}  # the gateway keeps it as where the boss is
+        await ws.send(json.dumps({"type": "hello", "device": args.device, "app_version": "sim", "mode": "idle", "wake": args.wake, **place}))
         if args.mode != "idle":
             await ws.send(json.dumps({"type": "set_mode", "mode": args.mode, "reason": "sim"}))
         if args.models:
@@ -127,6 +127,7 @@ def main() -> None:
     ap.add_argument("--say", nargs="*", default=[])
     ap.add_argument("--touch", nargs="*", default=[], help="words touched on the screen")
     ap.add_argument("--device", default="phone_sim")
+    ap.add_argument("--at", nargs=2, type=float, metavar=("LAT", "LON"), help="where the phone says it is; the gateway takes it for where the boss is")
     ap.add_argument("--play", type=float, default=0.0, help="report this many seconds of playback for a song that is sent")
     ap.add_argument("--models", action="store_true", help="ask for the models on offer")
     ap.add_argument("--listen", type=float, default=10.0)
