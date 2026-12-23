@@ -497,6 +497,32 @@ class OrderQuestionTest(FaultCase):
         self.assertNotIn("action", session.context["offers"])
         await phone.drop()
 
+    async def test_a_failed_step_rebuilds_the_conversation_muted_while_the_order_waits(self):
+        phone, session = await self.ordered()
+        first, step = session.haru, Haru.step
+
+        async def fails_once(haru, frame):
+            if haru is first:
+                raise voice_gateway.HaruError("engine", "the speech model dropped a frame")
+            return await step(haru, frame)
+
+        with mock.patch.object(Haru, "step", fails_once):
+            for _ in range(40):
+                await phone.sound(np.zeros(FRAME_SAMPLES, np.float32))
+                if first.closed and session.haru not in (None, first):
+                    break
+            await asyncio.sleep(0.1)
+            self.assertTrue(first.closed)
+            self.assertIsNotNone(session.haru, "a waiting question does not leave the conversation closed")
+            self.assertIsNot(session.haru, first)
+            self.assertTrue(session.quiet, "and Haru does not talk over it")
+            self.assertEqual(Haru.open_now, 1)
+            self.assertIsNotNone(session.question)
+            await self.press(phone, actions.YES["answer"])
+            await self.until(lambda: self.orders and not session.quiet)
+        self.assertEqual(len(self.orders), 1)
+        await phone.drop()
+
     async def test_a_reply_by_voice_is_read_as_his_words_and_only_a_plain_yes_counts(self):
         for words, orders in (("응 그렇게 해", 1), ("그게 무슨 뜻이야?", 0)):
             with self.subTest(words):
