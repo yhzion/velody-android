@@ -1042,6 +1042,11 @@ class QuestionTest(ActionsCase):
         run(flow())
         self.assertEqual(len(session.of("app_update")), 1)
 
+    def test_a_question_is_never_put_up_in_silence(self):
+        a, session = self.asked("차로 해 줘", say="제가 찾아서 정리해 둘게요.")
+        run(self.say(a, session, "뭐 마실까?"))
+        self.assertEqual(session.reports[0], "어느 쪽으로 할까요?")
+
     def test_a_number_picks_that_choice(self):
         for reply, picked in (("두 번째", "차로 해 줘"), ("이 번으로 할게", "차로 해 줘"), ("일 번", "커피로 해 줘"), ("2번으로 할래", "차로 해 줘")):
             a, session = self.asked(reply)
@@ -2016,6 +2021,13 @@ class DecisionTest(ActionsCase):
                 run(flow())
                 self.assertEqual((devloop.decisions, session.of("app_update")), ([(decision, "t1")], []), (target, words, template))
 
+    def test_talk_of_an_update_that_is_no_order_gets_the_question_and_not_a_refusal(self):
+        for words, asked in (("업데이트할까?", True), ("앱 업데이트해도 돼?", True), ("업데이트 하지 마", False)):
+            a = self.make({"template": "approve", "action": {"target": "update"}, "say": "네."})
+            session = self.phone(a)
+            run(self.say(a, session, words))
+            self.assertEqual((session.question is not None, session.of("app_update")), (asked, []), words)
+
     def test_a_plain_yes_goes_to_what_was_asked_last(self):
         for words, pending in (("응", False), ("승인해", True), ("적용해 줘", True)):
             devloop = FakeDevLoop()
@@ -2038,7 +2050,7 @@ class DecisionTest(ActionsCase):
 
     def test_a_yes_to_her_own_spoken_update_question_takes_the_update(self):
         for offered in (True, False):
-            for asked in ("지금 업데이트할까요?", "새 버전을 받으시겠어요?"):
+            for asked in ("지금 업데이트할까요?", "새 버전을 받으시겠어요?", "하시겠어요?"):
                 a = self.make({"template": "recall", "say": f"새 버전이 있어요. {asked}"})
                 session = self.phone(a)
                 if offered:

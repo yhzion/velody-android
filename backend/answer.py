@@ -525,7 +525,7 @@ class Answer:
         voice = Voice(self.actions, self.session, passing=True)
         for sentence in said or [plain]:
             voice.add(sentence)
-        if not self.questions and (own := await self._asked_aloud(voice.last)) is not None:
+        if not self.questions and (own := await self._asked_aloud(voice.last, " ".join(said))) is not None:
             self.questions.append((self.turn, own))
         await voice.done()
 
@@ -728,18 +728,20 @@ class Answer:
             if (own := await self.actions.own_question(self.session, question)) is not None:
                 question = own
             self.questions.append((step, question))
-        elif (own := await self._asked_aloud(step.voice.last)) is not None:
+            if not step.voice.said and not question.order:
+                step.voice.add(question.text)  # an order is put to him in its own words anyway
+        elif (own := await self._asked_aloud(step.voice.last, step.say)) is not None:
             self.questions.append((step, own))
         elif not step.voice.said:
             return self._refuse(step, f"\"{step.say.strip()[:120]}\"라고 했지만 action이 없어서 한 일도 할 일도 없다. 했다거나 하겠다고 하지 말고 답한다"
                                 if step.promised else "할 말을 쓰지 않았다. 지금 답한다")
         self._done(step)
 
-    async def _asked_aloud(self, sentence: str) -> Question | None:
+    async def _asked_aloud(self, sentence: str, say: str) -> Question | None:
         """The buttons for a decision about a change or a new version that she has asked for without any."""
         if not re.search(r"(?:까요|래요|시겠어요|나요)\?$", sentence):
             return None
-        return await self.actions.own_question(self.session, Question(sentence, [], [], heard=sentence))
+        return await self.actions.own_question(self.session, Question(sentence, [], [], heard=sentence), " ".join(phrases.sentences(say)[-2:]))
 
     def _done(self, step: Turn) -> None:
         step.answered = True

@@ -678,7 +678,7 @@ class Actions:
             plain = wants_update(turn.words) or agrees_to_order(turn.words, UPDATE_WORDS) and self.asked(session, offer.get("question"))
             if not turn.sounded and (plain or not approved):
                 return Ready(partial(self.update, version=offer.get("version", "") if approved else None))
-            if not offer and not turn.touched and not plain or answer.declines(turn.words):
+            if answer.declines(turn.words):
                 raise Refused("보스가 업데이트하라고 분명히 말하지 않았다")
             return self.update_question(session, offer.get("version", ""))
         if target != "pending":
@@ -708,10 +708,10 @@ class Actions:
         del session.context["offers"]["action"]
         return offer["again"].remake(told)
 
-    async def own_question(self, session, question: Question) -> Question | None:
+    async def own_question(self, session, question: Question, about: str = "") -> Question | None:
         """The code's own question, when the mind asks him for a decision about a change of the app or a new version: only its
         buttons decide that."""
-        text = " ".join([question.text, *(b["answer"] for b in question.buttons)])
+        text = " ".join([about, question.text, *(b["answer"] for b in question.buttons)])
         offers = self.live_offers(session)
         if "dev" in offers and re.search(r"적용|돌려보|반영|승인|반려", text) and (task := await self.waiting_change(offers["dev"]["task_id"])):
             own = self.dev_question(task)
