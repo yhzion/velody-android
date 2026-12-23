@@ -423,6 +423,47 @@ class ReachTest(BoxCase):
         self.assertEqual([path.name for path in into.rglob("*") if path.is_file()], ["keep.txt"])
         self.assertNotIn("token", agent_reach.find_files({"under": "~"}))
 
+    def test_a_folder_that_could_not_be_measured_is_named_and_not_left_out(self):
+        for name, size in (("large", 5 << 20), ("small", 2 << 20), (".hidden", 3 << 20)):
+            (self.home / name).mkdir()
+            (self.home / name / "x").write_bytes(b"x" * size)
+        whole = agent_reach.computer({"what": "folder_sizes"})
+        self.assertEqual([row.split()[1] for row in whole.splitlines()[:3]], ["~/large", "~/.hidden", "~/small"])
+        self.assertNotIn("재지 못한", whole)
+        real = subprocess.run
+
+        def slow(argv, **about):
+            if argv[-1].endswith("/large"):
+                raise subprocess.TimeoutExpired(argv, 1)
+            return real(argv, **about)
+
+        with mock.patch.object(agent_reach.subprocess, "run", slow):
+            part = agent_reach.computer({"what": "folder_sizes"})
+        self.assertIn("재지 못한 폴더 1개: ~/large", part)
+        self.assertIn("~/.hidden", part.splitlines()[0])
+
+    def test_what_a_look_leaves_out_is_said(self):
+        into = self.memory / "in"
+        with mock.patch.object(agent_reach, "WALK_S", -1.0):
+            self.assertIn("~/Documents의 나머지", agent_reach.bring({"paths": ["~/Documents"]}, into))
+        self.assertNotIn("나머지", agent_reach.bring({"paths": ["~/Documents"]}, into))
+        with mock.patch.object(agent_reach, "run", lambda *_, **__: "row\n" * 61):
+            self.assertIn("61줄 가운데 앞의 60줄", agent_reach.computer({"what": "services"}))
+        with mock.patch.object(agent_reach, "run", lambda *_, **__: "row\n" * 60):
+            self.assertNotIn("가운데", agent_reach.computer({"what": "services"}))
+        for name in ("good", "stuck"):
+            (self.home / "code" / name / ".git").mkdir(parents=True)
+
+        def log(argv, *_, **__):
+            if any(part.endswith("/stuck") for part in argv):
+                raise subprocess.TimeoutExpired(argv, 1)
+            return "2026-12-24 me: work\n"
+
+        with mock.patch.object(agent_reach, "run", log):
+            text = agent_reach.git_log({"folder": "~/code"})
+        self.assertIn("## ~/code/good", text)
+        self.assertIn("보지 못한 저장소 1개: ~/code/stuck", text)
+
     def test_a_secret_is_found_wherever_and_however_it_stands(self):
         secrets = {"bot": b"BOT=8123456789:AAH" + b"x" * 32, "refresh": b'{"refresh_token": "1//0gabcdefghijkl"}', "env": b"GITHUB_TOKEN=abcdef0123456789", "korean": "네이버 비밀번호: hunter2hunter2".encode(),
                    "wide": "password: hunter2hunter2".encode("utf-16"), "wide-bare": "password: hunter2hunter2".encode("utf-16-le"), "address": b"postgres://me:hunter2@db/x", "bearer": b"Authorization: Bearer abcdefghijklmnopqrstuvwxyz",

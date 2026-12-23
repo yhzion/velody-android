@@ -22,6 +22,7 @@ import threading
 import time
 import unicodedata
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 
@@ -29,6 +30,7 @@ from agent_secrets import NAME_RE as SECRET_NAME_RE, has_secret
 
 HOME = Path.home()
 MAC = os.environ.get("VELODY_MAC", "mac-ego")
+WALK_S, SIZES_S = 30.0, 150.0  # to go through a folder that is brought, and to measure all folders of one
 
 
 class Refused(Exception):
@@ -152,7 +154,10 @@ def bring(given: dict, into: Path) -> str:
         raise Refused("paths에 가져올 파일이나 폴더를 적는다")
     brought, skipped, size = [], [], 0
     for top in [in_home(str(asked)) for asked in paths[:200]]:  # all of them are looked at before the first is copied
-        files = [Path(e.path) for e in _walk(top, time.monotonic() + 30) if e.is_file(follow_symlinks=False)] if top.is_dir() else [top]
+        until = time.monotonic() + WALK_S
+        files = [Path(e.path) for e in _walk(top, until) if e.is_file(follow_symlinks=False)] if top.is_dir() else [top]
+        if top.is_dir() and time.monotonic() > until:
+            skipped.append(f"{told(top)}의 나머지 (너무 커서 시간 안에 다 보지 못했다. 일부만 가져왔으니, 폴더 안의 폴더를 하나씩 다시 가져온다)")
         for path in files:
             try:
                 with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
@@ -174,10 +179,40 @@ def bring(given: dict, into: Path) -> str:
                     brought.append(f"{told(path)} -> /in/files/{path.relative_to(HOME)}")
             except OSError as exc:
                 skipped.append(f"{told(path)} ({exc.strerror})")
-    return "\n".join(brought[:100]) + (f"\n(모두 {len(brought)}개)" if len(brought) > 100 else "") + ("\n가져오지 않은 것:\n" + "\n".join(skipped[:40]) if skipped else "") or "없다"
+    return "\n".join(brought[:100]) + (f"\n(모두 {len(brought)}개)" if len(brought) > 100 else "") + (f"\n가져오지 않은 것 {len(skipped)}개:\n" + "\n".join(skipped[:40]) if skipped else "") or "없다"
 
 
 # --------------------------------------------------------- the computer
+
+def _sizes(top: Path) -> str:
+    """How much lies in every folder right below ``top``. One that takes too long is named: it may be the largest of all."""
+    until, disk, own, folders = time.monotonic() + SIZES_S, top.stat().st_dev, 0, []
+    with os.scandir(top) as entries:
+        for entry in entries:
+            with contextlib.suppress(OSError):
+                about = entry.stat(follow_symlinks=False)
+                if not stat.S_ISDIR(about.st_mode):
+                    own += about.st_blocks * 512
+                elif about.st_dev == disk:
+                    folders.append(entry.path)
+
+    def size(folder: str) -> int | None:
+        try:
+            return int(subprocess.run(["du", "-xsm", "--", folder], capture_output=True, timeout=max(0.1, until - time.monotonic()), stdin=subprocess.DEVNULL).stdout.split(b"\t")[0])
+        except (subprocess.TimeoutExpired, ValueError):
+            return None
+
+    with ThreadPoolExecutor(8) as pool:
+        sizes = list(zip(folders, pool.map(size, folders)))
+    known = sorted(((mb, told(Path(folder))) for folder, mb in sizes if mb is not None), reverse=True)
+    missed = [told(Path(folder)) for folder, mb in sizes if mb is None]
+    lines = [f"{mb}MB  {folder}" for mb, folder in known[:40]] + [f"{own >> 20}MB  {told(top)}에 바로 있는 파일들"]
+    if len(known) > 40:
+        lines.append(f"(폴더 {len(known)}개 가운데 큰 것 40개)")
+    if missed:
+        lines.append(f"(재지 못한 폴더 {len(missed)}개: {', '.join(missed[:20])}. 여기에 더 큰 것이 있을 수 있다. 제일 큰 폴더가 무엇이라고 말하지 않는다)")
+    return "\n".join(lines)
+
 
 def computer(given: dict) -> str:
     what = given.get("what")
@@ -185,27 +220,30 @@ def computer(given: dict) -> str:
              "processes": ["ps", "-eo", "pid,comm,pcpu,pmem,etime", "--sort=-pmem"], "services": ["systemctl", "--user", "list-units", "--type=service", "--no-pager", "--plain", "--no-legend"],
              "ports": ["ss", "-ltnH"], "gpu": ["nvidia-smi", "--query-gpu=index,name,memory.used,memory.total,utilization.gpu,temperature.gpu", "--format=csv"]}
     if what in fixed:
-        return "\n".join(run(fixed[what]).splitlines()[:60])
+        lines = run(fixed[what]).splitlines()
+        return "\n".join(lines[:60]) + (f"\n({len(lines)}줄 가운데 앞의 60줄)" if len(lines) > 60 else "")
     if what == "folder_sizes":  # names and sizes, no content: what is hidden counts, too
-        top = in_home(str(given.get("folder") or "~"))
-        lines = subprocess.run(["timeout", "60", "du", "-xd1", "-m", str(top)], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.splitlines()
-        sizes = sorted(((int(size), folder) for size, folder in (row.split("\t", 1) for row in lines if re.match(r"\d+\t", row))), reverse=True)
-        return "\n".join(f"{size}MB  {folder}" for size, folder in sizes[:40]).replace(str(HOME), "~")
+        return _sizes(in_home(str(given.get("folder") or "~")))
     raise Refused("what은 disk, memory, uptime, processes, services, ports, gpu, folder_sizes 가운데 하나다")
 
 
 def git_log(given: dict) -> str:
     """What was done in his projects, by the messages of the commits. Nothing a repository has configured is run."""
     top, days = in_home(str(given.get("folder") or "~")), min(max(int(given.get("days") or 7), 1), 400)
-    repos = [top] if (top / ".git").exists() else [p for p in sorted(top.glob("*")) + sorted(top.glob("*/*")) if (p / ".git").is_dir() and not p.is_symlink()][:60]
-    out = []
-    for repo in repos:
-        with contextlib.suppress(subprocess.TimeoutExpired, Refused):
+    repos = [top] if (top / ".git").exists() else [p for p in sorted(top.glob("*")) + sorted(top.glob("*/*")) if (p / ".git").is_dir() and not p.is_symlink()]
+    out, missed = [], [told(repo) for repo in repos[60:]]
+    for repo in repos[:60]:
+        try:
             text = run(["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "log.showSignature=false", "-C", str(repo), "log", "--all", "--no-merges", f"--since={days}.days",
                         "--no-ext-diff", "--no-textconv", "--date=short", "--format=%ad %an: %s", "-n", "150"], 15)
-            if text.strip():
-                out.append(f"## {told(repo)}\n{text}")
-    return "\n".join(out)[:40_000] or "그 사이 커밋이 없다"
+        except (subprocess.TimeoutExpired, Refused):
+            missed.append(told(repo))
+            continue
+        if text.strip():
+            out.append(f"## {told(repo)}" + (" (새것부터 150개만)" if text.count("\n") >= 150 else "") + f"\n{text}")
+    text = "\n".join(out)
+    return ((text[:40_000] or "본 곳에는 그 사이 커밋이 없다") + ("\n(너무 길어서 여기까지만)" if len(text) > 40_000 else "")
+            + (f"\n(보지 못한 저장소 {len(missed)}개: {', '.join(missed[:20])})" if missed else ""))
 
 
 # ------------------------------------------------------------------- web
