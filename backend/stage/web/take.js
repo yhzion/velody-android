@@ -359,7 +359,7 @@ export class Take {
     this.rich = to(this.rich, has.glow ? 1 : 0, 0.8);
     this.many = to(this.many, has.motes, 0.5);
     this.scale = to(this.scale, has.points, 0.12);
-    const open = this.still ? 1 : 1 + 0.02 * (sig.energy - 0.6) - 0.012 * sig.pulse * sig.bass;
+    const open = (this.still ? 1 : 1 + 0.02 * (sig.energy - 0.6) - 0.012 * sig.pulse * sig.bass) / way.zoom(t);
     const { tx, ty } = this.lens; // that of this screen, even while the way is still that of another
     const view = { tx: tx * open, ty: ty * open };
     space.lens = view;

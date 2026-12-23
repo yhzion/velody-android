@@ -122,6 +122,12 @@ def key_word(words: list[str], known: Counter) -> int:
     return max(range(len(words)), key=weight)
 
 
+def phrases(text: str) -> list[str]:
+    """The words of a line. Japanese is written without spaces: there a new one begins where kana are followed by something else. As PHRASE in web/way.js, which
+    has to know in how many rows a line can stand."""
+    return re.sub(r"(?<=[\u3041-\u309f])(?=[\u30a1-\u30fa\u4e00-\u9fff])", " ", text).split()
+
+
 def verse(n: int, text: str, sheet: dict | None, loud: float | None, *, act: str | None = None, song: dict[int, str] | None = None) -> str:
     """A line as it stands in the space of its song: in the song's one matter, its key word larger. It is there before it is sung, lights up with the
     voice and stays behind. `act`: what the description of the place
@@ -130,7 +136,7 @@ def verse(n: int, text: str, sheet: dict | None, loud: float | None, *, act: str
     kind = " ".join(filter(None, ((sheet or {}).get("TYPE", ""), (sheet or {}).get("STYLE", ""))))
     matter = law.get("matter") or "paper"
     loud = 0.5 if loud is None else loud
-    words = text.split()
+    words = phrases(text)
     known = Counter(re.sub(r"\W", "", w.lower()) for t in dict.fromkeys((song or {n: text}).values()) for w in t.split())
     k = key_word(words, known)
     size = 1.35 if loud < 0.45 else 1.7 if loud < 0.75 else 2.0

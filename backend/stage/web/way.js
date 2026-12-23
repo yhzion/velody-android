@@ -31,6 +31,8 @@ const unit = (v) => {
 
 /** How the camera goes through a scene: its height at the beginning and the end, how much the way turns, and how fast. */
 const TOGETHER = 0.6; // s without a voice: when it rests less, the next line stands with the one before it
+const CLOSE = 1.8; // times: so far the lens can be drawn in
+const DRAWN = 0.45; // of itself in a second
 const SOON = 0.8; // s: a line that begins so soon after a link is looked at from before it
 const LYING = 0.003; // m that a scene lies above the thing on which it lies, so that one can tell which of the two is on top
 const CLIMB = 6; // m: how high a thing is at most onto which the camera goes, or from which it comes
@@ -242,6 +244,7 @@ export class Way {
     for (const s of this.scenes.slice(from)) this.known(s);
     for (const s of this.scenes.slice(from)) this.her(s);
     for (const s of this.scenes.slice(from)) this.crosses(s);
+    this.zooms(kept.length ? old : null, keep);
   }
 
   /** A new scene comes in the place of one to which the camera is on its way already: out of the same thing, and along the same line on the ground. */
@@ -843,8 +846,8 @@ export class Way {
       const close = Math.min(dA, dB);
       const parts = lines.map((q) => block(q, (2 * tx * share * large * close) / Math.max(0.8, slant(M)), (2 * ty * close * large * Math.min(0.8, (tall ? 0.44 : 0.5) * largest + 0.1 * (lines.length - 1))) / lines.length));
       const [w, h] = [Math.max(...parts.map((q) => q[0])), parts.reduce((a, q) => a + q[1], 0)];
-      let score = (large - 1) * 3 - (up > 0 ? 0.5 + 6 * Math.max(0, (up + h - eye) / close / ty - 1.1) : 0) + 2.4 * Math.min(1, dB / dA, dA / dB) + 0.8 * least - 0.6 * Math.abs(turned(aA - looked)) - 8 * Math.max(0, Math.abs(turned(aA - looked)) - able - 0.12) - 0.5 * Math.abs(turned(aB - aA)) - 0.3 * Math.abs(turned(aB - this.ahead(s, t1))) - (leaving ? 0.8 * Math.abs(turned(aB - goal)) : 0) - 13 * Math.max(0, Math.abs(turned(aB - goal)) - left) + 0.35 * chance(this.seed, l.n * 8 + side, Math.round(near * 4 + a * 50));
-      const me = { x, z, w, h, parts, facing, y0: Math.max(up, foot(h)), t0, t1, n: l.n, verse: l.n, on: mode, curve: 1 / (w * 0.52) };
+      let score = (large - 1) * 6 - (up > 0 ? 0.5 + 6 * Math.max(0, (up + h - eye) / close / ty - 1.1) : 0) + 4 * Math.min(1, dB / dA, dA / dB) + 0.8 * least - 0.6 * Math.abs(turned(aA - looked)) - 8 * Math.max(0, Math.abs(turned(aA - looked)) - able - 0.12) - 0.5 * Math.abs(turned(aB - aA)) - 0.3 * Math.abs(turned(aB - this.ahead(s, t1))) - (leaving ? 0.8 * Math.abs(turned(aB - goal)) : 0) - 13 * Math.max(0, Math.abs(turned(aB - goal)) - left) + 0.35 * chance(this.seed, l.n * 8 + side, Math.round(near * 4 + a * 50));
+      const me = { x, z, w, h, parts, facing, large, y0: Math.max(up, foot(h)), t0, t1, n: l.n, verse: l.n, on: mode, curve: 1 / (w * 0.52) };
       if (door) score -= 3 * Math.max(0, (w * 0.5) / (dA) - DOOR * 0.46 / Math.max(0.5, -A[0]));
       for (const [o, room] of [[s.stand, s.thingRoom], [s.stand0, s.from?.room]]) if (o) { // the camera comes down on the thing of a link, or up from it: no wall is so near to that
         const along = clamp((o.x - x) * -Math.sin(facing) + (o.z - z) * Math.cos(facing), -w * 0.6, w * 0.6);
@@ -895,7 +898,7 @@ export class Way {
         const p = [leaving.at[0], Math.max(0.5, leaving.at[1]), leaving.at[2]];
         for (const u of [0.2, 0.9]) if (blocks(plate(me), at(lerp(t1, s.end, u)), p)) score -= 2;
       }
-      if (!best || score > best.score) best = { score, x: me.x, y0: me.y0, z: me.z, w: me.w, h: me.h, parts: me.parts, facing: me.facing, side, d };
+      if (!best || score > best.score) best = { score, x: me.x, y0: me.y0, z: me.z, w: me.w, h: me.h, large: me.large, parts: me.parts, facing: me.facing, side, d };
     }
     best ??= { score: -9, y0: foot(7 * ty), x: M[0] + Math.cos(hM) * 10, z: M[2] + Math.sin(hM) * 10, w: 18 * tx * share, h: 7 * ty, parts: lines.map(() => [18 * tx * share, (7 * ty) / lines.length]), facing: hM + Math.PI, side: 1, d: 9 };
     if (mode === 'road' && best.h > eye * 0.78) {
@@ -1130,6 +1133,41 @@ export class Way {
       }
     }
     return most;
+  }
+
+  /** How far the lens is drawn in, 1 for its widest, at every moment of the song: a line that is sung while the camera is still far away is brought near, and
+   *  the lens opens as the camera comes. As far in as the whole stanza, and she, stay in the picture; wide wherever nobody sings and where a scene is left. */
+  zooms(old, keep) {
+    const { tx, ty } = this.lens;
+    const n = Math.ceil(this.duration * RATE) + 1;
+    const z = (this.near = new Float64Array(n).fill(1));
+    for (const s of this.scenes) for (const { mates } of this.stanzas(s)) {
+      const [a, e] = [mates[0].t0, mates.at(-1).read];
+      for (let i = Math.max(0, Math.ceil((a - SOON) * RATE)); i < Math.min(n, a * RATE); i++) z[i] = CLOSE; // on the way to it
+      for (let i = Math.max(0, Math.ceil(a * RATE)); i < Math.min(n, (e + 0.3) * RATE); i++) {
+        const cam = this.at(i / RATE, s);
+        let most = 0;
+        for (const o of mates) for (const [u, v] of [[-0.5, 0], [0.5, 0], [-0.5, 1], [0.5, 1]]) {
+          const q = this.seen(cam, [o.x - Math.sin(o.facing) * o.w * o.fit * u, o.y0 + o.h * v, o.z + Math.cos(o.facing) * o.w * o.fit * u]);
+          most = Math.max(most, q[2] < 0.5 ? 9 : Math.max(Math.abs(q[0]) / q[2] / tx, Math.abs(q[1]) / q[2] / ty));
+        }
+        const h = this.read(s, 'she', i / RATE, [0, 0, 0, 0, 0], 5);
+        const q = this.seen(cam, [h[0], h[1] + h[4] + h[3], h[2]]);
+        const hers = q[2] < 0.5 ? 0 : Math.max((Math.abs(q[0]) + h[3] * 0.4) / q[2] / tx, (Math.abs(q[1]) + h[3] * 0.4) / q[2] / ty);
+        z[i] = clamp(Math.min(0.9 / most, hers < 1 ? 1 / hers : CLOSE), 1, CLOSE);
+      }
+    }
+    const k = 1 + DRAWN / RATE; // no quicker than a hand turns the ring
+    for (let i = 1; i < n; i++) z[i] = Math.min(z[i], z[i - 1] * k);
+    for (let i = n - 2; i >= 0; i--) z[i] = Math.min(z[i], z[i + 1] * k);
+    this.near = eased(z, 1, 0.3);
+    if (old) for (let i = 0; i < Math.min(n, old.near.length, (keep + 5) * RATE); i++) this.near[i] = lerp(old.near[i], this.near[i], smooth((i / RATE - keep) / 5)); // from what it is now to what it will be
+  }
+
+  zoom(t) {
+    const x = clamp(t * RATE, 0, this.near.length - 1.001);
+    const i = Math.floor(x);
+    return lerp(this.near[i], this.near[i + 1], x - i);
   }
 
   /** A point as the camera sees it: to the right, up, and how far away. */
@@ -1522,10 +1560,11 @@ function toward(a, b, most) {
 }
 const ORDER = ['one', 'ring', 'over', 'both', 'left', 'right', 'scatter', 'far'];
 /** How large the words of a line get in a room of w by h: [width, height] of the block with the rows that make the letters largest. */
+const PHRASE = /(?<=[\u3041-\u309f])(?=[\u30a1-\u30fa\u4e00-\u9fff])/g; // where a Japanese line can be broken: as phrases() in type_direction.py
 function block(l, w, h) {
   const wide = [...l.text].reduce((a, c) => a + (c === ' ' ? 0.3 : /[\u1100-\uffdc]/.test(c) ? 0.92 : 0.52), 0) * 1.12; // in heights of a letter; one word is set larger
   let best = [0, w, h];
-  for (let rows = 1; rows <= Math.min(5, l.text.split(' ').length); rows++) {
+  for (let rows = 1; rows <= Math.min(5, l.text.replace(PHRASE, ' ').split(' ').length); rows++) {
     const row = wide / rows + (rows > 1 ? 1.1 : 0); // rows are never all of a length
     const em = Math.min(w / row, h / (rows * 1.2));
     if (em > best[0]) best = [em, em * row, em * rows * 1.2];
@@ -1553,9 +1592,9 @@ function aims(b, n = 5, m = 3) {
 }
 /** A stanza that has been read is gone before another stands in the same part of the picture. */
 function giveWay(b, o) {
-  const till = Math.min(b.mates[0].till, Math.max(b.read + 0.3, o.mates[0].shown + 0.2));
+  const till = Math.min(b.mates[0].till, Math.max(b.read + 0.12, Math.min(o.t0 - 0.1, o.mates[0].shown + 0.2)));
   for (const q of b.mates) q.till = till;
-  const shown = Math.max(o.mates[0].shown, Math.min(o.t0 - 0.25, till - 0.2));
+  const shown = Math.max(o.mates[0].shown, Math.min(o.t0 - 0.1, till - 0.1));
   for (const q of o.mates) q.shown = shown;
 }
 /** A board as a box. */

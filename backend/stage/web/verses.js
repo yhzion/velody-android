@@ -152,7 +152,7 @@ export class Verses extends Case {
         this.drop(s);
         continue;
       }
-      const there = smooth((b.till - t) / 0.45);
+      const there = smooth((b.till - t) / 0.3);
       const layer = camera(b.scene);
       if (!layer) {
         s.shown = false;
@@ -226,7 +226,9 @@ export class Verses extends Case {
     const sun = w.sun;
     const far = 1e4;
     const light = [s.W / 2 + (sun[0] * s.r[0] + sun[2] * s.r[1]) * far, s.H - sun[1] * far, Math.max(0.35, sun[0] * s.n[0] + sun[2] * s.n[1]) * far];
-    const haze = 1 - Math.exp(-w.haze * Math.max(0, s.far - 4 - layer.start) * 0.8);
+    const read = this.time > b.t0 - 0.5 && this.time < b.t1; // the air is thinner before what is being read
+    s.clear = (s.clear ?? 0) + clamp((read ? 1 : 0) - (s.clear ?? 0), -0.04, 0.04);
+    const haze = 1 - Math.exp(-w.haze * Math.max(0, s.far - 4 - layer.start) * (0.8 - 0.45 * s.clear));
     const { ink, ground, colors } = type.look;
     for (let k = 0; k < 5; k++) this.colors.set(colors[k] ?? ink, k * 3);
     const how = { behind: type.behind, view: this.whole, eye: look, light, time: this.time, ink, ground, colors: this.colors, rich: flip ? 0 : HEAVY[this.step], shadows: this.step < 5, bend: s.bend,

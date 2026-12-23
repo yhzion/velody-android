@@ -11,6 +11,7 @@ const [w, h] = (at < 0 ? '1088x821' : args.splice(at, 2)[1]).split('x').map(Numb
 const STEP = 0.13; // m in a sixtieth of a second, in the measure of the scene: 8 m a second
 const TURN = 1.5; // degrees in the same time: 90 a second
 const ROLL = 2.5; // about its own axis, only where it rolls over through a surface
+const ZOOM = 0.009; // of itself, by which the lens is drawn in or out in a sixtieth of a second
 const JERK = 0.08; // degrees by which that may differ from one to the next
 const rows = fs.readFileSync(args[0], 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter(Boolean);
 const song = rows.filter((m) => m.type === 'data' && m.key === 'music').at(-1).value;
@@ -21,7 +22,7 @@ const walk = () => {
   const deg = 180 / Math.PI;
   const angle = (a, b) => Math.acos(Math.min(1, Math.max(-1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]))) * deg;
   const far = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-  const most = { step: [0], turn: [0], roll: [0], jerk: [0], link: [0] };
+  const most = { step: [0], turn: [0], roll: [0], jerk: [0], link: [0], zoom: [0] };
   const note = (key, v, t) => v > most[key][0] && (most[key] = [v, +t.toFixed(2)]);
   const turns = [];
   const links = [];
@@ -39,6 +40,7 @@ const walk = () => {
         before = { ...way.through(old, old.s, true), s };
       }
       const turn = angle(before.look, cam.look);
+      note('zoom', Math.abs(way.zoom(t) / way.zoom(t - 1 / 60) - 1), t);
       note('step', far(before.eye, cam.eye), t);
       note('turn', turn, t);
       note('roll', angle(before.up, cam.up), t);
@@ -52,7 +54,7 @@ const walk = () => {
 const place = (t) => {
   const { way } = __stage.take;
   const c = way.at(t);
-  return [way.scene(t).k, ...c.eye, ...c.look, ...c.up];
+  return [way.scene(t).k, way.zoom(t), ...c.eye, ...c.look, ...c.up];
 };
 const same = (a, b, what) => a.forEach((v, k) => assert.ok(Math.abs(v - b[k]) < 1e-6, `${what}: ${a} is not ${b}`));
 
@@ -66,6 +68,7 @@ assert.ok(all.most.link[0] < 1e-3, 'a link has two sides');
 assert.ok(all.most.step[0] < STEP, `a step of ${all.most.step}`);
 assert.ok(all.most.turn[0] < TURN && all.most.roll[0] < ROLL, `a turn of ${all.most.turn}, a roll of ${all.most.roll}`);
 assert.ok(all.most.jerk[0] < JERK, `a jerk of ${all.most.jerk}`);
+assert.ok(all.most.zoom[0] < ZOOM, `the lens is drawn by ${all.most.zoom}`);
 const times = [3, song.duration * 0.31, song.duration * 0.66, song.duration - 6];
 const first = await page.evaluate(([f, times]) => times.map(eval(f)), [String(place), times]);
 for (const t of [times[2], times[0], times[3], times[1]]) await page.evaluate((t) => player.to(t), t); // wound back and forth
