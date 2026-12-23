@@ -257,7 +257,7 @@ class Listener {
     }
   }
 }
-/** A shape that moves and is cut out of something, or filtered, is cut again in every frame, on a surface of its own. So the picture goes into
+/** A shape that is cut out of something, or filtered, is cut again in every frame if it moves or lies between things that move, on a surface of its own. So the picture goes into
  *  a child that lies still in it and is painted once, and the shape itself has only the movement. */
 const CUTS = ['clip-path', 'mask', 'filter'];
 const PICTURE = [...CUTS, 'background', 'box-shadow', 'border-radius'];
@@ -267,11 +267,12 @@ function cutOnce(body) {
   for (const e of body.querySelectorAll(':not(svg, svg *)')) {
     if (e.childNodes.length) continue;
     const cs = getComputedStyle(e);
-    if (CUTS.every((p) => /^(none|)$/.test(cs.getPropertyValue(p === 'mask' ? 'mask-image' : p))) || !(changes.has(e) || cs.willChange !== 'auto') || /clip|mask|filter|background/i.test(changes.get(e))) continue;
+    if (CUTS.every((p) => /^(none|)$/.test(cs.getPropertyValue(p === 'mask' ? 'mask-image' : p))) || /clip|mask|filter|background/i.test(changes.get(e))) continue;
     if (cs.borderTopWidth !== '0px' || ['::before', '::after'].some((p) => getComputedStyle(e, p).content !== 'none')) continue;
     const inner = document.createElement('i');
     inner.style.cssText = `position:absolute;inset:0;${PICTURE.map((p) => `${p}:${cs.getPropertyValue(p)}`).join(';')}`;
     for (const p of PICTURE) e.style.setProperty(p, p === 'border-radius' ? '0' : 'none', 'important');
+    e.style.willChange ||= 'transform'; // a layer that ends at its cut instead of being cut
     e.append(inner);
   }
 }
@@ -317,7 +318,8 @@ function moveCamera(dt) {
   if (!camera.is) for (const l of ['back', 'art', 'text']) layerEl[l].style.willChange = 'transform'; // see steady()
   camera.is += (want - camera.is) * (1 - Math.exp(-dt * 2));
   const c = camera.is;
-  const world = `scale(${(1 + c * (sig.pulse * (0.012 + sig.bass * 0.045) + sig.hit * 0.16)).toFixed(4)}) rotate(${(c * sig.hit * 1.6).toFixed(3)}deg)`;
+  // Never a turn: whatever is cut off at an edge that is not level is drawn on a surface of its own.
+  const world = `translate(${(c * sig.hit * 2.2).toFixed(3)}%, ${(c * sig.hit * -1.2).toFixed(3)}%) scale(${(1 + c * (sig.pulse * (0.012 + sig.bass * 0.045) + sig.hit * 0.16)).toFixed(4)})`;
   layerEl.back.style.transform = layerEl.art.style.transform = world;
   layerEl.text.style.transform = `scale(${(1 + c * sig.pulse * sig.bass * 0.022).toFixed(4)})`;
   camera.flash.style.opacity = (c * sig.hit * 0.4).toFixed(3);
@@ -770,6 +772,7 @@ class Cue {
     this.stretches = this.isArt && this.body.firstElementChild.getAttribute('preserveAspectRatio') === 'none';
     this.root.classList.toggle('v-lasting', this.stretches);
     this.root.classList.toggle('v-song', !!media.data);
+    this.root.classList.toggle('v-deep', /translate3d|translateZ|rotate(?:X|Y|3d)|preserve-3d/.test(xml));
     this.root.classList.toggle('v-apart', !!media.data && this.units.length > 0 && this.units.length <= APART);
     this.speaks = this.words.length + drawnWords(this).length > 0; // a drawing with words in it says something, too
     this.listener.write();

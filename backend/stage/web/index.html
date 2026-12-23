@@ -36,7 +36,7 @@
   .cue :is(svg *, v-w, .u) { will-change: auto !important; } /* small parts of one picture stay one picture */
   /* A word that moves is painted once and then only moved; painted together with its line, every word sung would paint the line again. */
   .cue.v-apart .u { will-change: transform !important; }
-  .cue.v-apart .v-body :has(.u) { transform-style: preserve-3d; } /* a word in space within a flat row would be a surface of its own, of another size in every frame */
+  .cue.v-apart.v-deep .v-body :has(.u) { transform-style: preserve-3d; } /* a word in space within a flat row would be a surface of its own, of another size in every frame */
   .cue.v-song { will-change: opacity; } /* what comes and goes stays a layer in between */
   .cue.v-lasting { will-change: transform, opacity; transform-origin: 0 0; }
   .v-spared { display: none !important; }

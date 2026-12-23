@@ -167,6 +167,7 @@ const bcdp = await browser.newBrowserCDPSession();
 const events = [];
 bcdp.on('Tracing.dataCollected', (e) => events.push(...e.value));
 if (TRACED) await bcdp.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { recordMode: 'recordAsMuchAsPossible', includedCategories: SURFACES ? ['cc', 'viz', 'gpu', 'toplevel', 'blink.user_timing', 'devtools.timeline'] : CPU ? ['toplevel', 'devtools.timeline'] : ['cc', 'viz', 'disabled-by-default-memory-infra'], excludedCategories: ['*'], memoryDumpConfig: { triggers: [] } } });
+if (SURFACES) await page.waitForTimeout(700); // to begin a trace makes the browser paint everything once
 const began = await page.evaluate(() => {
   Object.assign(window.__gl, { ns: 0, n: 0, px: 0 });
   window.__gaps = [];
