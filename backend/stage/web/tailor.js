@@ -239,6 +239,13 @@ const SHAPE = {
   cord: () => 1,
 };
 
+/** A smooth line through the nodes of a strand: x (n = 0) or y (1) at the part q of its length. */
+function along(p, q, n) {
+  const f = q * (NODES - 1), i = Math.min(NODES - 2, Math.floor(f)), k = f - i;
+  const a = p[Math.max(0, i - 1) * 2 + n], b = p[i * 2 + n], d = p[(i + 1) * 2 + n], e = p[Math.min(NODES - 1, i + 2) * 2 + n];
+  return 0.5 * (2 * b + (d - a) * k + (2 * a - 5 * b + 4 * d - e) * k * k + (3 * (b - d) + e - a) * k * k * k);
+}
+
 class Strand {
   constructor(how) {
     this.how = how;
@@ -498,12 +505,11 @@ export class Wardrobe {
   /** A drawing: around x, y (pixels), its axes as a matrix. */
   sheet(d, box, x, y, a, b, c, e, alpha, z) {
     if (!d?.ready || alpha < 0.01) return;
-    const at = (px, py) => [x + a * px + c * py, y + b * px + e * py];
-    const [p, q, r, s] = [at(box[0], box[1]), at(box[2], box[1]), at(box[0], box[3]), at(box[2], box[3])];
-    for (const [px, py] of [p, q, r, s]) this.reachTo(px, py);
-    const put = ([px, py], u, w) => this.corner(px, py, u, w, WHITE, alpha, z);
-    put(p, d.u0, d.v0); put(q, d.u1, d.v0); put(r, d.u0, d.v1);
-    put(q, d.u1, d.v0); put(s, d.u1, d.v1); put(r, d.u0, d.v1);
+    const ax = a * box[0], bx = b * box[0], cx = a * box[2], dx = b * box[2], ay = c * box[1], by = e * box[1], cy = c * box[3], dy = e * box[3];
+    const px = x + ax + ay, py = y + bx + by, qx = x + cx + ay, qy = y + dx + by, rx = x + ax + cy, ry = y + bx + dy, sx = x + cx + cy, sy = y + dx + dy;
+    this.reachTo(px, py); this.reachTo(qx, qy); this.reachTo(rx, ry); this.reachTo(sx, sy);
+    this.corner(px, py, d.u0, d.v0, WHITE, alpha, z); this.corner(qx, qy, d.u1, d.v0, WHITE, alpha, z); this.corner(rx, ry, d.u0, d.v1, WHITE, alpha, z);
+    this.corner(qx, qy, d.u1, d.v0, WHITE, alpha, z); this.corner(sx, sy, d.u1, d.v1, WHITE, alpha, z); this.corner(rx, ry, d.u0, d.v1, WHITE, alpha, z);
   }
 
   reachTo(x, y) {
@@ -525,27 +531,20 @@ export class Wardrobe {
     const alpha = w.gone == null ? Math.min(1, w.k * 1.4) : clamp(1 - (v.time - w.gone) / 0.4, 0, 1);
     const kind = KINDS[how.kind], wide = how.wide * r * Math.min(1, w.k), shape = SHAPE[how.kind];
     const p = s.p;
-    const at = (q) => { // a smooth line through the nodes
-      const f = q * (NODES - 1), i = Math.min(NODES - 2, Math.floor(f)), k = f - i;
-      const a = Math.max(0, i - 1) * 2, b = i * 2, d = (i + 1) * 2, e = Math.min(NODES - 1, i + 2) * 2;
-      const spline = (n) => 0.5 * (2 * p[b + n] + (p[d + n] - p[a + n]) * k + (2 * p[a + n] - 5 * p[b + n] + 4 * p[d + n] - p[e + n]) * k * k + (3 * (p[b + n] - p[d + n]) + p[e + n] - p[a + n]) * k * k * k);
-      return [spline(0), spline(1)];
-    };
-    let last = null;
+    const long = how.long / how.wide;
+    let [lx, ly, mx, my, lq] = [0, 0, 0, 0, 0]; // the last pair of points
     for (let i = 0; i <= STEPS; i++) {
-      const q = i / STEPS;
-      const [px, py] = at(q), [ax, ay] = at(Math.min(1, q + 0.02)), [bx, by] = at(Math.max(0, q - 0.02));
-      const n = Math.hypot(ax - bx, ay - by) || 1;
-      const k = Math.max(0.04, shape(q)) * wide;
-      const now = [px + ((by - ay) / n) * k, py + ((ax - bx) / n) * k, px - ((by - ay) / n) * k, py - ((ax - bx) / n) * k, q];
-      if (last) {
-        const long = how.long / how.wide;
-        this.corner(last[0], last[1], -1, last[4], c, alpha, z, kind, long); this.corner(last[2], last[3], 1, last[4], c, alpha, z, kind, long); this.corner(now[0], now[1], -1, q, c, alpha, z, kind, long);
-        this.corner(last[2], last[3], 1, last[4], c, alpha, z, kind, long); this.corner(now[2], now[3], 1, q, c, alpha, z, kind, long); this.corner(now[0], now[1], -1, q, c, alpha, z, kind, long);
+      const q = i / STEPS, to = Math.min(1, q + 0.02), fro = Math.max(0, q - 0.02);
+      const px = along(p, q, 0), py = along(p, q, 1), dx = along(p, to, 0) - along(p, fro, 0), dy = along(p, to, 1) - along(p, fro, 1);
+      const k = (Math.max(0.04, shape(q)) * wide) / (Math.hypot(dx, dy) || 1);
+      const ax = px - dy * k, ay = py + dx * k, bx = px + dy * k, by = py - dx * k;
+      if (i) {
+        this.corner(lx, ly, -1, lq, c, alpha, z, kind, long); this.corner(mx, my, 1, lq, c, alpha, z, kind, long); this.corner(ax, ay, -1, q, c, alpha, z, kind, long);
+        this.corner(mx, my, 1, lq, c, alpha, z, kind, long); this.corner(bx, by, 1, q, c, alpha, z, kind, long); this.corner(ax, ay, -1, q, c, alpha, z, kind, long);
       }
-      this.reachTo(now[0], now[1]);
-      this.reachTo(now[2], now[3]);
-      last = now;
+      this.reachTo(ax, ay);
+      this.reachTo(bx, by);
+      lx = ax; ly = ay; mx = bx; my = by; lq = q;
     }
     if (how.tie) {
       const k = r * 1.05 * w.k, a = Math.atan2(dir[1], dir[0]);
