@@ -57,8 +57,12 @@ A cue may contain `<button data-say="words">...</button>`: touching it says thes
 words only ask and show. What approves, changes or orders something is asked with `session.ask` (below), and only the buttons of that question or the boss's
 own words decide it. It waits 180 s at most, and its buttons are gone when it ends. When the phone line drops, the question is shown again, without a word, once
 the phone is back in time, also when a new line comes before the old one is known to be dead; an app that was restarted comes back idle, and then the question
-has ended. One question waits at a time and none replaces another: the next one, and the news of a finished change, wait until it is settled. A yes by voice is
-consent only when nothing else is in it; "응 근데 개발 서버만" puts the changed order to him. "응" or "아니" decides a finished change or a new version only as the answer to the code's own question about it. A finished change (6 h) and a new version (15 min) can still be decided by voice after their question has ended.
+has ended. One question waits at a time and none replaces another: the next one, and the news of a finished change, wait until it is settled. What a yes by
+voice can do is decided in one place, `backend/consent.py`: the mind must read his words as that decision, and the check must agree; it only blocks or asks
+again. Applying or sending back a change, installing a version, and an order that deletes, closes, restarts, deploys or rolls back want the act by name
+("적용해", "닫아") while their question is on the screen; after a bare "응" she says once how to decide it, and waits. Other orders take a plain yes to the
+question on the screen; "응 근데 개발 서버만" puts the changed order to him. For remembering, playing and looking up the mind's reading is enough. A button is
+always enough for the thing it was shown for. A finished change (6 h) or a new version (15 min) that he decides by voice after its question has ended is asked again.
 
 ## Phone <-> gateway (additions to `backend/protocol.py`; `card`, `card_patch`, `scene`, `card_action` are removed)
 

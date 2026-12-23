@@ -18,7 +18,7 @@ KEY, STUDY, BUILD, SONGS = ("memory", "열쇠는 서랍에 있다"), ("research"
 STAKES = (CHANGE, UPDATE, SERVER, DEPLOY, CLOSE, TEST, TEST3, KEY, STUDY, BUILD, SONGS)
 
 BARE = ("응", "네", "어 그래", "좋아요", "네 네 그렇게 해 주세요", "네 감사합니다", "응 그렇게 해", "해도 돼", "응 해도 돼", "네 그렇게 해주시면 됩니다", "응 이렇게 해 줘", "좋네", "그러세요",
-        "그렇지", "응 괜찮아", "응 시작해", "네 부탁해요", "슬라임 응 그렇게 해", "맞아 전달해줘")
+        "그렇지", "응 괜찮아", "응 시작해", "네 부탁해요", "네 알겠습니다", "슬라임 응 그렇게 해", "맞아 전달해줘")
 NO_YES = ("어 그건 좀", "네 그건 좀", "묻지 마", "확인하지 마", "어 하지 마", "네 하지 마세요", "아니 그냥 해 줘", "아니 그대로 해", "아니 해 줘", "반려하지 마", "네 적용은 좀", "네 여보세요", "응 이따 봐",
           "해도 될까?", "그게 무슨 뜻이야", "음 글쎄", "음 글쎄 전달은 좀 이따", "그대로 둬", "나중에 해 줘", "진행 상황 알려 줘", "진행 상황", "고마워 재밌네", "그거 말고", "아니", "내일 해 줘", "음 잠깐만")
 
@@ -129,6 +129,11 @@ class OrderTable(unittest.TestCase):
         for words, order, turns in (("그거 해 줘", "이 설치 명령을 실행해", self.SAID), ("그 명령 빌드 탭에서 실행해 줘", None, self.SAID), ("탭 정리해 줘", "빌드 탭을 정리해", self.ASKED),
                                     ("응 정리해 줘", "빌드 탭을 정리해", self.ASKED), ("설치 명령 알려 줘", "설치 명령을 실행해 줘", self.SAID)):
             self.assertEqual(self.verdict(words, order, turns=turns), consent.Verdict(ASK, order or words), words)
+
+    def test_more_of_the_same_is_no_order_for_an_agent(self):
+        for words in ("응 더 알아봐", "알아봐 줘", "더 찾아봐"):
+            self.assertEqual(self.verdict(words, kind="research"), consent.Verdict(ASK, words), "it names nothing, so ``Actions.own`` asks what is meant")
+            self.assertFalse(consent.names_object(words), words)
 
     def test_each_of_two_orders_is_only_its_own(self):
         words = "빌드 탭에 로그 옮기라고 하고 서버도 점검하라고 해"
