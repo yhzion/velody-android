@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import random
 import re
 import sys
@@ -18,6 +19,7 @@ folder, model, rounds = Path(sys.argv[1]), (sys.argv[2:] or ["anthropic/claude-o
 songs = json.loads((folder / "songs.json").read_text())
 OTHERS = ["Gee - Girls' Generation", "Sorry Sorry - Super Junior", "TT - TWICE", "DDU-DU DDU-DU - BLACKPINK", "Bang Bang Bang - BIGBANG", "Next Level - aespa", "ELEVEN - IVE", "Any Song - ZICO",
           "Macarena - Los del Rio", "Thriller - Michael Jackson", "Perfect Night - LE SSERAFIM"]
+WHO = os.environ.get("WHO", "A round cartoon figure, sometimes with arms and legs,")  # a control shows the real dancer instead
 strips = {k: folder / f"strip-{k}.png" for k in songs if (folder / f"strip-{k}.png").is_file()}
 names = [*songs.values(), *OTHERS]
 
@@ -25,7 +27,7 @@ names = [*songs.values(), *OTHERS]
 def guess(job: tuple[str, int]) -> list[str]:
     key, n = job
     order = random.Random(f"{key}{n}").sample(names, len(names))
-    ask = ("A round cartoon figure, sometimes with arms and legs, dances in the chorus of a song and means its best-known move. Sixteen moments, half a count apart, read left to right, "
+    ask = (WHO + " dances in the chorus of a song and means its best-known move. Sixteen moments, half a count apart, read left to right, "
            "then the next row. Which song is it? Compare the arms, the legs and the rhythm of the poses with what you know of each dance.\n" + "\n".join(f"{i}. {s}" for i, s in enumerate(order, 1))
            + "\nAnswer only with the numbers of your three best guesses, best first, comma separated.")
     body = {"model": model, "max_tokens": 3000, "messages": [{"role": "user", "content": [

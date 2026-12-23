@@ -162,8 +162,7 @@ def _hits(rows: np.ndarray, arms: np.ndarray, turning: np.ndarray, keys: int, ho
             continue
         still = hold * float(np.clip(1.25 - speed[a] / typical * 1.6, 0, 1)) * float(np.clip(1.6 - turning[a: b + 1].max() * keys / 1.2, 0, 1))
         x = (np.arange(a, b + 1) - a) / (b - a)
-        go = np.clip((x - still) / (1 - still), 0, 1)
-        when[a: b + 1] = a + (b - a) * (go * (1 - 0.35 * still) + 0.35 * still * go ** 2)
+        when[a: b + 1] = a + (b - a) * np.clip((x - still / 2) / (1 - still), 0, 1)  # as much early there as late away: on the whole she is with him
     i = np.minimum(when.astype(int), n - 2)
     f = (when - i)[:, None]
     return rows[i] * (1 - f) + rows[i + 1] * f

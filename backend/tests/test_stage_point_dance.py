@@ -227,6 +227,18 @@ class PointTest(Dances):
         with mock.patch.object(point_dance, "bands", return_value=rng.normal(size=(9600, 24)).astype(np.float32)):
             self.assertIsNone(point_dance.move(file, beats(), Path("a"), "zzz"), "a remix is another dance")
 
+    def test_a_held_pose_makes_her_neither_late_nor_early(self) -> None:
+        keys, n = motion.FINE, 12 * motion.FINE + 1
+        way = np.zeros(n)
+        for i in range(n):  # up and down again, a count to rest between two ways of a count
+            c = i / keys % 4
+            way[i] = 0.5 - 0.5 * np.cos(np.pi * min(c, 1)) if c < 2 else 0.5 + 0.5 * np.cos(np.pi * min(c - 2, 1))
+        rows = way[:, None] * 40
+        got = motion._hits(rows, rows, np.zeros(n), keys)
+        self.assertGreater(np.abs(got - rows).max(), 1, "a pose is held")
+        far = {d: np.abs(got[keys: -keys, 0] - np.roll(rows[:, 0], d)[keys: -keys]).mean() for d in range(-keys // 2, keys // 2 + 1)}
+        self.assertLessEqual(abs(min(far, key=far.get)), 1, "keys that she is late")
+
     def test_a_hand_nobody_is_sure_of_is_relaxed(self) -> None:
         from PIL import Image
         for cs in range(100, 500, 10):
