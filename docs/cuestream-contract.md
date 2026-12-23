@@ -161,7 +161,7 @@ stage -> gateway
 | `cues.py` | cue parser, `clean`, `attr`, `outline` |
 | `streams.py`, `prompts.py`, `director.py` | streams, prompts, sessions and server |
 | `figures.py` | `Figure`: pictures by construction. A model names what is drawn, code works out every coordinate, measures it and `draw`s it (#141) |
-| `lesson.py`, `lesson_prompts.py`, `web/lesson.js` | `prepare()` writes and checks a lesson, `Lecture` performs it; the page moves the board with her voice |
+| `lesson.py`, `lesson_prompts.py`, `web/lesson.js` | `prepare()` writes and checks a lesson with the model of the role `lesson` in `model_roles.json`, for which nobody stands in; `Lecture` performs it; the page moves the board with her voice |
 | `painter.py` | `order_pictures(cue)`, `job(path)` |
 | `finder.py` | `solid(name_en, name_ko) -> {"key":"3d-....glb","of","by","license","source"} or None` a ready public 3D model, with poster; `photos(name_en, name_ko, n) -> [{"key","of","source"}]` true photos, best first |
 | `lookup.py` | `look_up(ask, model, have) -> data`; `data["materials"]` is a list of `{"key","kind":"photo"|"video"|"solid"|"map","of","source",...}` |

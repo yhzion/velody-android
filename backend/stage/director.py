@@ -367,7 +367,7 @@ class Session:
         async def look() -> dict:
             self.data, self.said = await asyncio.to_thread(look_up, ask, model, before, where, said), ask
             return self.data
-        await lecture.prepare(ask, req, look, model)
+        await lecture.prepare(ask, req, look)
 
     async def _look(self, a: Answer, first: asyncio.Future):
         """Looks up what is true. The drawing begins with the first facts that are there. The voice gets all of them at once, but

@@ -39,7 +39,7 @@ class ModelRolesFileTest(unittest.TestCase):
         data = roles.load_roles()
         self.assertEqual(
             set(data),
-            {"mind", "quick", "deep", "hard", "creative"},
+            {"mind", "quick", "deep", "hard", "creative", "lesson"},
         )
         self.assertEqual(data["mind"][0]["model"], "datamaker/bunker-flash")
         self.assertEqual(
@@ -56,6 +56,7 @@ class ModelRolesFileTest(unittest.TestCase):
         )
         self.assertEqual(data["quick"][1]["reasoning_effort"], "low")
         self.assertEqual(data["hard"][1]["reasoning_effort"], "max")
+        self.assertEqual([e["model"] for e in data["lesson"]], ["anthropic/claude-opus-5-6"], "his choice, and nobody stands in")
 
 
 class CallRoleTest(unittest.TestCase):
@@ -80,7 +81,7 @@ class CallRoleTest(unittest.TestCase):
     def test_every_role_asks_the_chosen_model_first_and_bunker_flash_last(self):
         model_choice.PATH.write_text('{"mind": "zai/glm-5.4"}', encoding="utf-8")
         self.addCleanup(model_choice.PATH.unlink)
-        for role in roles.load_roles():
+        for role in roles.load_roles().keys() - {"lesson"}:
             asked = []
 
             def transport(url, payload, headers, timeout):

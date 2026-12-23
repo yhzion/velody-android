@@ -72,10 +72,13 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
     async def prepare(self, *answers) -> Script:
         answers = list(answers)
 
-        async def say(model, system, user, limit):
-            return answers.pop(0)
+        async def say(system, user, limit=0):
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
         with mock.patch.object(lesson, "_say", say):
-            return await lesson.prepare("삼각형 넓이", {}, SIZE, "fake/one")
+            return await lesson.prepare("삼각형 넓이", {}, SIZE)
 
     async def test_what_stays_wrong_is_left_out(self) -> None:
         bad = changed(3, say="{t|이 넓이}는 1897년에 6으로 밝혀졌어요.")
@@ -85,8 +88,31 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(">6</text>", script.svg, "what the board needs later is still put there")
 
     async def test_what_a_model_writes_after_its_answer_is_not_read(self) -> None:
-        with mock.patch.object(lesson.models, "complete", return_value='Here: {"faults": [], "heart": true}\n{"faults": 1}\nDone.'):
-            self.assertEqual(await lesson._say("fake/one", "", "", 5), {"faults": [], "heart": True})
+        def writes(model, system, user, on_text, stop, max_tokens, effort):
+            for piece in ('Here: {"faults": [], ', '"heart": true}\n{"faults": 1}\nDone.'):
+                on_text(piece)
+        with mock.patch.object(lesson.models, "stream_model", writes):
+            self.assertEqual(await lesson._say("", "", 5), {"faults": [], "heart": True})
+
+    async def test_what_nobody_has_read_is_not_said(self) -> None:
+        script = await self.prepare(GOOD, TimeoutError(), {"faults": []})
+        self.assertEqual(len(script.steps), 5, "the second reader is asked twice")
+        with self.assertRaises(TimeoutError):
+            await self.prepare(GOOD, TimeoutError(), TimeoutError())
+
+    async def test_nobody_stands_in_for_the_one_who_writes_lessons(self) -> None:
+        asked, told = [], []
+
+        def refuses(model, *args, **kw):
+            asked.append(model)
+            raise lesson.models.Refused(529, "overloaded")
+        session = mock.Mock(hello=HELLO, send=mock.AsyncMock(), tell=mock.AsyncMock(side_effect=told.append), singing=lambda: False)
+        lecture = lesson.Lecture(session, "q1", "m1")
+        with mock.patch.object(lesson.models, "stream_model", refuses), self.assertLogs("lesson", "ERROR"):
+            await lecture.prepare("삼각형의 넓이", {}, mock.AsyncMock(return_value={}))
+        self.assertEqual(asked, ["anthropic/claude-opus-5-6"])
+        self.assertEqual(told[-1]["cannot"], lesson.NOT_NOW)
+        self.assertIn(lesson.NOT_NOW, session.send.await_args.args[0]["xml"], "the screen says so, too")
 
     async def test_without_its_heart_there_is_no_lesson(self) -> None:
         with self.assertRaises(lesson.Unknown):
@@ -130,13 +156,13 @@ class LectureTest(unittest.IsolatedAsyncioTestCase):
             told = []
             session = mock.Mock(hello=HELLO, send=mock.AsyncMock(), tell=mock.AsyncMock(side_effect=told.append))
             lecture = lesson.Lecture(session, "q1", "m1")
-            await lecture.prepare("삼각형의 넓이", {"kept": key}, mock.AsyncMock(side_effect=AssertionError("nothing is looked up")), "fake/one")
+            await lecture.prepare("삼각형의 넓이", {"kept": key}, mock.AsyncMock(side_effect=AssertionError("nothing is looked up")))
             self.assertEqual((told[-1]["key"], len(told[-1]["steps"])), (key, 5))
             session.send.assert_not_awaited()  # the screen stays as it is until the voice begins it
             await lecture.begin()
             self.assertTrue(told[-1]["began"])
             for gone in ("20260101-000000-abcdef01", "../../secret"):
-                await lecture.prepare("삼각형의 넓이", {"kept": gone}, None, "fake/one")
+                await lecture.prepare("삼각형의 넓이", {"kept": gone}, None)
                 self.assertEqual(told[-1]["gone"], gone)
 
     async def test_the_oldest_are_let_go(self) -> None:

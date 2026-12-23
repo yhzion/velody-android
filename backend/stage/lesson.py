@@ -9,7 +9,6 @@ import hashlib
 import json
 import logging
 import math
-import os
 import re
 import threading
 import time
@@ -21,18 +20,18 @@ import figures
 import lesson_prompts as prompts
 import models
 import phrases
+import roles
 from common import DATA
 from figures import Figure, Wrong
 
 log = logging.getLogger("lesson")
 BRANCHES = 10  # sentences numbered 11 to 19 belong to the question of step 1
 SAY = 110  # characters he can follow in one step
-MODEL = os.environ.get("CUE_LESSON_MODEL", "")  # empty: the one that writes the screen
-THINKS = {"anthropic": "low", "opencode-console": "low"}  # how hard a writer thinks; Bunker Flash would think for many minutes, it plans on paper
-WRITE_S, READ_S = 150, 60  # longer than this nobody writes or reads
+READ_S = 60  # longer than this nobody reads
 KEPT = DATA / "lessons"  # those that have passed the check, one file each
 KEEP = 40  # of them
 STAGES = {"writing": "설명을 쓰고 있어요.", "checking": "다 썼고, 틀린 데가 없는지 확인하고 있어요.", "mending": "확인하다 고칠 데가 나와서 고치고 있어요."}
+NOT_NOW = "지금은 설명을 준비할 수 없어요. 짧은 답이라도 필요하시면 말씀해 주세요."
 DONT_KNOW = "이건 제가 찾은 자료만으로는 틀림없이 설명해 드릴 수가 없어요. 잘못 알려 드리느니 모른다고 말씀드릴게요."
 
 # On a tall screen the board is above the words, on a wide one beside them.
@@ -286,28 +285,34 @@ class Unknown(Exception):
     """She does not know; the text is what she says about it."""
 
 
-async def _say(model: str, system: str, user: str, limit: float) -> dict:
-    """What a model answers, as an object."""
-    effort = THINKS.get(models.provider(model), "none")
-    stop = threading.Event()
+def author() -> dict:
+    """Who writes lessons and reads them again. Nobody stands in: a lesson by a model that does not pass the check is none."""
+    return roles.load_roles()["lesson"][0]
+
+
+async def _say(system: str, user: str, limit: float = math.inf) -> dict:
+    """What the author answers, as an object."""
+    who, stop, out = author(), threading.Event(), []
     try:
-        async with asyncio.timeout(limit):
-            text = await asyncio.to_thread(models.complete, model, system, user, 24000, effort, stop)
+        async with asyncio.timeout(min(limit, who["timeout"])):
+            await asyncio.to_thread(models.stream_model, who["model"], system, user, out.append, stop, 24000, effort=who["reasoning_effort"])
     finally:
         stop.set()
+    text = "".join(out)
     raw, _ = json.JSONDecoder(strict=False).raw_decode(text[max(0, text.find("{")):])  # some go on writing after it
     if not isinstance(raw, dict):
         raise ValueError("no object")
     return raw
 
 
-async def _read(model: str, ask: str, rows: list[str], script: Script) -> tuple[list[tuple[int, str]], bool]:
+async def _read(ask: str, rows: list[str], script: Script) -> tuple[list[tuple[int, str]], bool]:
     """What a second reader finds wrong, who sees only the sources, the sentences and the measured board."""
+    user = prompts.read_prompt(ask, rows, script.told())
     try:
-        found = await _say(model, prompts.READER, prompts.read_prompt(ask, rows, script.told()), READ_S)
+        found = await _say(prompts.READER, user, READ_S)
     except (TimeoutError, ValueError, OSError, RuntimeError) as exc:
-        log.warning("nobody has read the lesson: %s", str(exc)[:160])
-        return [(0, "it could not be read by a second reader")], True
+        log.warning("nobody has read the lesson, once more: %s", str(exc)[:160])
+        found = await _say(prompts.READER, user, READ_S)  # what nobody has read is not said
     faults = [(int(f["step"]) if str(f.get("step")).isdigit() else 0, f'"{f.get("what")}": {f.get("why")}') for f in found.get("faults") or () if isinstance(f, dict)]
     return faults, found.get("heart") is not False
 
@@ -332,30 +337,30 @@ def kept(key: str, size: tuple[int, int]) -> Script | None:
         return None
 
 
-async def prepare(ask: str, facts: dict, size: tuple[int, int], model: str, tell: Callable[[str], None] = lambda _: None, before: Script | None = None) -> Script:
+async def prepare(ask: str, facts: dict, size: tuple[int, int], tell: Callable[[str], None] = lambda _: None, before: Script | None = None) -> Script:
     """The whole lesson, written and checked. Raises ``Unknown`` when there is none that is right. ``before``: the one he has had and wants in another way."""
-    began, model = time.monotonic(), MODEL or model
+    began = time.monotonic()
     rows = prompts.sources(facts)
     known = "\n".join([*rows, ask])
-    user, writer = prompts.write_prompt(ask, rows, [before.lines[k * BRANCHES].say for k in range(1, len(before.steps) + 1)] if before else ()), prompts.writer(plans=models.provider(model) not in THINKS)
-    raw = await _say(model, writer, user, WRITE_S)
+    user, writer = prompts.write_prompt(ask, rows, [before.lines[k * BRANCHES].say for k in range(1, len(before.steps) + 1)] if before else ()), prompts.writer(plans=author()["reasoning_effort"] == "none")
+    raw = await _say(writer, user)
     if raw.get("cannot"):
         raise Unknown(phrases.spoken(str(raw["cannot"])))
     script = Script(raw, known, size)
     wrote = time.monotonic() - began
     tell("checking")
     log.info("lesson on %r written in %.1fs: %d steps, code finds %s", ask[:60], wrote, len(script.steps), script.faults)
-    faults, heart = await _read(model, ask, rows, script)
+    faults, heart = await _read(ask, rows, script)
     if script.faults or faults:
         log.info("the reader finds %s", faults)
         tell("mending")
         listed = [f"step {k}: {why}" if k else why for k, why in [*script.faults, *faults]]
         try:
-            again = Script(await _say(model, writer, f"{user}\n\nThis is what you wrote:\n{json.dumps(raw, ensure_ascii=False)}\n\n{prompts.mend_prompt(listed)}", WRITE_S), known, size)
+            again = Script(await _say(writer, f"{user}\n\nThis is what you wrote:\n{json.dumps(raw, ensure_ascii=False)}\n\n{prompts.mend_prompt(listed)}"), known, size)
             script = again if len(again.steps) >= 3 else script
         except (TimeoutError, ValueError) as exc:
             log.warning("the lesson was not mended: %s", str(exc)[:160])
-        faults, heart = await _read(model, ask, rows, script)
+        faults, heart = await _read(ask, rows, script)
         log.info("mended after %.1fs: code finds %s, the reader %s", time.monotonic() - began, script.faults, faults)
         for _ in range(4):  # what is still wrong is left out
             bad = {k for k, _ in [*script.faults, *faults] if k}
@@ -447,10 +452,10 @@ class Lecture:
         self.over = False  # nothing more of it is said
         self.tried: set[int] = set()  # what she has said to his answers
 
-    async def prepare(self, ask: str, req: dict, look: Callable, model: str) -> None:
+    async def prepare(self, ask: str, req: dict, look: Callable) -> None:
         """Gets it ready beside whatever else happens, and tells the voice. As long as nothing else is on the screen, he sees her at it."""
         s = self.session
-        self.ask, self.model = ask, model
+        self.ask, self.model = ask, author()["model"]
         if key := req.get("kept"):
             self.script = kept(key, board_size(s.hello))
             if self.script is None:
@@ -466,16 +471,16 @@ class Lecture:
         try:
             facts = await look()
             await self._stage("writing")
-            self.script = await prepare(ask, facts, board_size(s.hello), model, lambda what: loop.create_task(self._stage(what)),
+            self.script = await prepare(ask, facts, board_size(s.hello), lambda what: loop.create_task(self._stage(what)),
                                         kept(req["before"], board_size(s.hello)) if req.get("before") else None)
-        except Unknown as exc:
-            await self._words(str(exc))
-            await self._tell(cannot=str(exc))
-        except Exception as exc:  # noqa: BLE001 - whatever it was, he is waiting and the voice has to know
-            log.exception("no lesson on %r", ask[:60])
-            await self._tell(failed=str(exc)[:200])
+        except Exception as exc:  # noqa: BLE001 - whatever it was, he is waiting and has to know
+            if not isinstance(exc, Unknown):
+                log.exception("no lesson on %r", ask[:60])
+            why = str(exc) if isinstance(exc, Unknown) else NOT_NOW
+            await self._words(why)
+            await self._tell(cannot=why)
         else:
-            await self._ready(await asyncio.to_thread(keep, ask, self.script, MODEL or model))
+            await self._ready(await asyncio.to_thread(keep, ask, self.script, self.model))
 
     async def _ready(self, key: str) -> None:
         await self._tell(key=key, title=str(self.script.raw.get("title") or self.ask)[:40], watched=self.session.watched(),
