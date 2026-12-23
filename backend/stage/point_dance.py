@@ -635,6 +635,9 @@ def learn(track: dict, song: Callable[[], Song], step: Callable[[str, float], No
         if not wanted():
             raise Unlearned("it was given up for something that matters more", 0)
     title, artist = track.get("title") or "", track.get("artist") or ""
+    for left in DANCES.glob(".*-*/"):  # what somebody who was killed has left, videos among it
+        if (pid := left.name.rpartition("-")[2]).isdigit() and not Path("/proc", pid).exists():
+            shutil.rmtree(left, ignore_errors=True)
     folder = DANCES / f".{track['id']}-{os.getpid()}"
     folder.mkdir(parents=True, exist_ok=True)
     watcher = None

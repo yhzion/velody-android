@@ -432,6 +432,14 @@ class AheadTest(Dances):
         told, tried = self.ahead([{"title": f"Song {i}", "artist": "A"} for i in range(5)], most=2)
         self.assertEqual((len(tried), told["stopped"]), (2, "2 songs are enough for one run"))
 
+    def test_what_he_has_played_and_the_chart_take_turns(self):
+        asked = []
+        with mock.patch.object(learn, "played", lambda: ["p1", "p2", "p3"]), mock.patch.object(learn, "chart", lambda: ["c1"]), mock.patch.object(learn, "Quiet", lambda: lambda: True), \
+                mock.patch.object(sys, "argv", ["learn.py", "--chart", "--played"]), mock.patch("builtins.print"), \
+                mock.patch.object(learn, "run", lambda wanted, *_: asked.extend(wanted) or {"asked": 4, "known": 4, "later": 0, "learned": [], "failed": {}, "stopped": ""}):
+            learn.main()
+        self.assertEqual(asked, ["p1", "c1", "p2", "p3"])
+
     def test_the_second_chart_when_the_first_is_gone(self) -> None:
         page = '<div class="ellipsis rank01"><span><a href="#" title="x">Up &amp; Down</a></span></div><br><div class="ellipsis rank02"><a href="#">Nobody</a>'
         with mock.patch.object(learn, "_get", side_effect=lambda url: page if "melon" in url else (_ for _ in ()).throw(OSError("gone"))):

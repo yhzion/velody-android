@@ -41,6 +41,7 @@ FPS = 30  # of the body
 LOOK = 6  # people are looked for in every sixth picture; between two of them they move on straight lines
 CARD = 3 << 30  # bytes that a model may take of the graphics card
 THREADS = 4
+KEPT_S = 30.0  # a window as long as that is kept in memory, 2.6 GB of pictures; a longer one is read from the video twice
 VOICE = int(os.environ.get("VELODY_DANCE_VOICE", "18765"))  # the port of the server that speaks, on the same card
 PAINTER = "http://127.0.0.1:8188/queue"  # and of the one that paints the pictures of the stage
 unspoken, unpainted = threading.Event(), threading.Event()  # set while nothing is
@@ -211,6 +212,22 @@ def read_body(answer: list[np.ndarray], corner: np.ndarray, k: float) -> tuple[n
     return xy, (z.argmax(1) / 2 / (H / 2 if z.shape[1] == 2 * H else W / 2) - 1) * Z_RANGE, np.minimum(x.max(1), y.max(1))
 
 
+def pictures(cap: cv2.VideoCapture, first: int, count: int, step: int):
+    """Every `step`th picture of a window, 720 lines tall at most."""
+    cap.set(cv2.CAP_PROP_POS_FRAMES, first)
+    for n in range(count):
+        if not cap.grab():
+            return
+        if n % step:
+            continue
+        ok, picture = cap.retrieve()
+        if not ok:
+            return
+        if picture.shape[0] > 720:
+            picture = cv2.resize(picture, None, fx=720 / picture.shape[0], fy=720 / picture.shape[0], interpolation=cv2.INTER_AREA)
+        yield picture
+
+
 def watch(video: str, windows: list, out: Path, people, body, pool: ThreadPoolExecutor) -> None:
     cap = cv2.VideoCapture(video)
     rate = cap.get(cv2.CAP_PROP_FPS) or 30
@@ -221,52 +238,46 @@ def watch(video: str, windows: list, out: Path, people, body, pool: ThreadPoolEx
         cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, round(a * rate)))
         begin = cap.get(cv2.CAP_PROP_POS_FRAMES) / rate
         pace = rate / step
-        pictures, looks = [], []
-        for n in range(int((b - a) * rate)):
-            if not cap.grab():
-                break
-            if n % step:
-                continue
-            ok, picture = cap.retrieve()
-            if not ok:
-                break
-            if picture.shape[0] > 720:
-                picture = cv2.resize(picture, None, fx=720 / picture.shape[0], fy=720 / picture.shape[0], interpolation=cv2.INTER_AREA)
-            if len(pictures) % LOOK == 0:
+        window = max(0, round(a * rate)), int((b - a) * rate), step
+        # Who the dancer is shows only at the end of a window. A short one is kept until then; two minutes would be 12 GB, so a long one is read twice.
+        kept, looks, n, size = [] if b - a <= KEPT_S else None, [], 0, (0, 0)
+        for picture in pictures(cap, *window):
+            if n % LOOK == 0:
                 boxes = boxes_in(picture, people)
                 looks.append((boxes, [colours(picture, box) for box in boxes]))
-            pictures.append(picture)
-        if not pictures:
+            if kept is not None:
+                kept.append(picture)
+            n, size = n + 1, picture.shape[:2]
+        if not n:
             print(json.dumps({"window": [a, b], "file": None}), flush=True)
             continue
-        tracks, who = follow(looks, pictures[0].shape[:2])
+        tracks, who = follow(looks, size)
         if who is None:
             print(json.dumps({"window": [a, b], "file": None}), flush=True)
             continue
         at = np.array(who.at) * LOOK
-        steps = np.arange(len(pictures))
+        steps = np.arange(n)
         box = np.stack([np.interp(steps, at, [q[c] for q in who.boxes]) for c in range(4)], 1)
         there = np.interp(steps, at, np.ones(len(at)), 0, 0) > 0
         gaps = [(x, y) for x, y in zip(at, at[1:]) if y - x > 3 * LOOK]
         for x, y in gaps:
             there[x + 1: y] = False
-        n = len(pictures)
         xy, z, score = np.zeros((n, 133, 2)), np.zeros((n, 133)), np.zeros((n, 133))
 
-        def prepare(i: int):
-            cut, corner, k = cut_out(pictures[i], box[i])
+        def prepare(i: int, picture: np.ndarray):
+            cut, corner, k = cut_out(picture, box[i])
             x = ((cut[..., ::-1].astype(np.float32) - MEAN) / STD).transpose(2, 0, 1)[None]
             if i % 3 == 0:
                 cv2.imwrite(str(out / f"{round((begin + i / pace) * 100):06d}.jpg"), cv2.resize(cut, (192, 256)), [cv2.IMWRITE_JPEG_QUALITY, 80])
-            return i, x, corner, k
+            return i, picture, x, corner, k
         ahead: deque = deque()
-        todo = iter(np.flatnonzero(there))
+        todo = ((i, picture) for i, picture in zip(range(n), pictures(cap, *window) if kept is None else kept) if there[i])
         while True:
-            while len(ahead) < 12 and (i := next(todo, None)) is not None:
-                ahead.append(pool.submit(prepare, int(i)))
+            while len(ahead) < 12 and (one := next(todo, None)) is not None:
+                ahead.append(pool.submit(prepare, *one))
             if not ahead:
                 break
-            i, x, corner, k = ahead.popleft().result()
+            i, picture, x, corner, k = ahead.popleft().result()
             quiet()
             xy[i], z[i], score[i] = read_body(body(x), corner, k)
             if i % 3 == 0:
@@ -274,10 +285,10 @@ def watch(video: str, windows: list, out: Path, people, body, pool: ThreadPoolEx
                     if np.median(score[i, first: first + 21]) > 0.45:
                         hand = xy[i, first: first + 21]
                         middle, half = (hand.max(0) + hand.min(0)) / 2, max(16.0, float(np.ptp(hand, axis=0).max()) * 0.85)
-                        part = cv2.warpAffine(pictures[i], np.array([[56 / half, 0, 56 - middle[0] * 56 / half], [0, 56 / half, 56 - middle[1] * 56 / half]]), (112, 112), flags=cv2.INTER_CUBIC)
+                        part = cv2.warpAffine(picture, np.array([[56 / half, 0, 56 - middle[0] * 56 / half], [0, 56 / half, 56 - middle[1] * 56 / half]]), (112, 112), flags=cv2.INTER_CUBIC)
                         cv2.imwrite(str(out / f"{round((begin + i / pace) * 100):06d}-{first}.png"), part)
         file = out / f"{round(begin * 100):06d}.npz"
-        np.savez(file, t=begin + steps / pace, xy=xy.astype(np.float32), z=z.astype(np.float32), score=score.astype(np.float32), box=box.astype(np.float32), size=pictures[0].shape[:2])
+        np.savez(file, t=begin + steps / pace, xy=xy.astype(np.float32), z=z.astype(np.float32), score=score.astype(np.float32), box=box.astype(np.float32), size=size)
         crowd = [len(l[0]) for l in looks]
         print(json.dumps({"window": [a, b], "file": str(file), "people": float(np.median(crowd)), "dancer": [round(float(v)) for v in np.median(box, 0)],
                           "seen": round(float(there.mean() * np.median(score[there][:, :23])), 3) if there.any() else 0.0,

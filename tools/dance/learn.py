@@ -1,7 +1,7 @@
 """Learns the point choreographies of songs ahead of time (backend/stage/point_dance.py).
 
     python3 tools/dance/learn.py "NewJeans - Hype Boy" ...     these songs
-    python3 tools/dance/learn.py --chart --played [--most 6]   what velody-dances.timer runs once a day: the K-pop chart, then what he has played
+    python3 tools/dance/learn.py --chart --played [--most 6]   what velody-dances.timer runs once a day: what he has played and the K-pop chart, in turns
 
 It gives way: while he talks, a song plays or something is being made for him it does nothing, and stops what it was doing. Whatever is
 known already is skipped, and a song that failed is not tried again before the time that belongs to its reason (dances/unlearned.json).
@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 import urllib.request
+from itertools import zip_longest
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parents[2] / "backend"
@@ -208,7 +209,8 @@ def main() -> None:
         ask.error(f'"artist - title", please: {bad[0]}')
     quiet = Quiet()
     if quiet():
-        wanted += (chart() if given.chart else []) + (played() if given.played else [])
+        # in turns: the chart alone would fill the nights of two weeks
+        wanted += [s for two in zip_longest(played() if given.played else [], chart() if given.chart else []) for s in two if s]
         told = run(wanted, given.most, quiet)
     else:
         told = {"asked": len(wanted), "known": 0, "later": 0, "learned": [], "failed": {}, "stopped": "he needs the machine"}
