@@ -16,8 +16,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,6 +38,8 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,6 +49,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -55,12 +63,17 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -74,6 +87,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.yhzion.velody.ui.orb.Orb
 import io.github.yhzion.velody.voice.Connection
 import io.github.yhzion.velody.voice.Mode
+import io.github.yhzion.velody.voice.Question
 import io.github.yhzion.velody.voice.MusicState
 import io.github.yhzion.velody.voice.UiState
 import io.github.yhzion.velody.voice.UpdateNotice
@@ -100,6 +114,7 @@ fun VelodyRoot(
     val update by controller.part { it.update }
     val online by controller.part { it.connection == Connection.ONLINE }
     val mode by controller.part { it.mode }
+    val question by controller.part { it.question }
     var showPermissionIntro by rememberSaveable { mutableStateOf(startWithPermissionIntro) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     val stage = remember { StageState() }
@@ -123,7 +138,11 @@ fun VelodyRoot(
 
         // Lies over the page until it can be seen, and returns when the page is lost.
         AnimatedVisibility(visible = !stage.ready, enter = fadeIn(tween(250)), exit = fadeOut(tween(900))) {
-            NativeVelody(controller)
+            Box(Modifier.fillMaxSize()) {
+                NativeVelody(controller)
+                // The page is not there: a question that waits is shown natively, in a place of its own.
+                QuestionCard(question, controller, Modifier.fillMaxSize())
+            }
         }
 
         Hud(
@@ -332,6 +351,69 @@ private fun ModeSwitch(continuous: Boolean, onClick: () -> Unit, modifier: Modif
         Spacer(Modifier.height(4.dp))
         Text(label, color = Color.White.copy(alpha = 0.82f), fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
+}
+
+/**
+ * A waiting question and its buttons. A touch answers that question once, until it ends; it is never speech. The card
+ * is placed by [questionPlace]: it never covers Velody or her touch area (it scrolls instead), and the whole card takes
+ * a touch, so nothing behind it is reached through it.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun QuestionCard(question: Question?, controller: VoiceControllerApi, modifier: Modifier = Modifier) {
+    if (question == null) return
+    val asked = question
+    BoxWithConstraints(modifier) {
+        var cardSize by remember { mutableStateOf(IntSize.Zero) }
+        var pressed by remember(asked.id) { mutableStateOf(false) }
+        val density = LocalDensity.current
+        val w = with(density) { constraints.maxWidth.toDp() }
+        val h = with(density) { constraints.maxHeight.toDp() }
+        // In dp, as the phone draws them whatever its density (420 dpi on the Fold8: 2.6 px to a dp).
+        val place = questionPlace(w, h, with(density) { cardSize.width.toDp() }, with(density) { cardSize.height.toDp() })
+        key(asked.id) { // a newer question starts at the top, whatever the one before was scrolled to
+        Column(
+            modifier = Modifier
+                .offset { IntOffset(with(density) { place.x.roundToPx() }, with(density) { place.y.roundToPx() }) }
+                .width(place.maxWidth)
+                .heightIn(max = place.maxHeight)
+                .onSizeChanged { cardSize = it }
+                .testTag("question")
+                .clip(RoundedCornerShape(24.dp))
+                .background(Color(0xFF141624).copy(alpha = 0.94f))
+                // Beyond its room it scrolls; the scroll keeps every touch that is not a button's, so the orb
+                // behind the card is never reached through it.
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(asked.text, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (button in asked.buttons) {
+                    Text(
+                        button.label,
+                        color = if (pressed) Color.White.copy(alpha = 0.5f) else Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(Color.White.copy(alpha = 0.12f))
+                            .clickable(enabled = !pressed, role = Role.Button) {
+                                pressed = true
+                                controller.answer(asked.id, button.answer)
+                            }
+                            .padding(horizontal = 18.dp, vertical = 11.dp)
+                            .testTag("answer:${button.answer}"),
+                    )
+                }
+            }
+        }
+    }
+        }
 }
 
 @Composable

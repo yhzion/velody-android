@@ -28,7 +28,8 @@ function measure() {
   const w = innerWidth;
   const h = innerHeight;
   const pad = Math.round(clamp(Math.min(w, h) * 0.04, 14, 32));
-  V = { w, h, safe: { x: pad, y: HUD_H + 4, w: w - pad * 2, h: h - HUD_H - 4 - dock.offsetHeight } };
+  const side = document.body.classList.contains('asked-side') ? Math.min(300, Math.round(w * 0.34)) + 12 : 0;
+  V = { w, h, safe: { x: pad, y: HUD_H + 4, w: w - pad * 2 - side, h: h - HUD_H - 4 - dock.offsetHeight } };
   velodySvg.setAttribute('viewBox', `0 0 ${w} ${h}`);
 }
 measure();
@@ -2010,7 +2011,7 @@ function unsing(t) {
 function refold() {
   const was = V;
   measure();
-  if (was.w === V.w && was.h === V.h) return;
+  if (was.w === V.w && was.h === V.h && JSON.stringify(was.safe) === JSON.stringify(V.safe)) return;
   // The first frame on the new screen is the old one, whole and centred; from there everything goes to its new place.
   const k = Math.min(1, V.w / was.w, V.h / was.h);
   const [dx, dy] = [(V.w - was.w * k) / 2, (V.h - was.h * k) / 2];
@@ -2036,7 +2037,7 @@ function refold() {
   for (const h of pending.values()) seatLight(h);
   greet();
 }
-addEventListener('resize', refold);
+addEventListener('resize', () => (question ? place() : refold())); // a waiting question takes its place again on the new screen
 
 // ------------------------------------------------------------------ videos and solid things
 
@@ -2190,11 +2191,7 @@ function hear(text, seq) {
   }
   heardEl.querySelector('p:not(.gone)')?.remove();
   heardEl.append(line);
-  const room = alone ? V.h * 0.26 : dock.offsetHeight + 18;
-  for (let size = alone ? 38 : 24; size >= 15; size -= 1) {
-    line.style.fontSize = `${size}px`;
-    if (line.offsetHeight <= room) break;
-  }
+  fitCaption(line);
   const to = letters.map((l) => l.el.getBoundingClientRect());
   const size = parseFloat(line.style.fontSize);
   let n = 0;
@@ -2264,7 +2261,7 @@ function light(x, y) {
 
 let press = null;
 addEventListener('pointerdown', (e) => {
-  if (e.target.closest('#sheet, #gear')) return;
+  if (e.target.closest('#sheet, #gear, #question')) return; // the card keeps what lies under it out of reach
   const say = e.target.closest('button[data-say]');
   const thing = e.target.closest('#dock button, [data-material]');
   const { x, y, r } = base.pos;
@@ -2302,6 +2299,102 @@ addEventListener('pointerup', (e) => {
   }
 });
 addEventListener('contextmenu', (e) => e.preventDefault());
+
+/** A question with buttons that waits for the boss (#86), from the stage server or from the app. It stays
+ * above whatever the screen shows; a button's touch is an answer bound to that question, never speech. */
+let question = null;
+function ask(m) {
+  const box = byId('question');
+  if (m.done) {
+    if (question && question.id !== m.id && m.id) return; // the end of an older question leaves this one
+    question = null;
+    box.hidden = true;
+    document.body.classList.remove('asked');
+    place();
+    return;
+  }
+  if (question && question.id === m.id) return; // told again by the other line: his touch is not undone
+  question = m;
+  box.querySelector('p').textContent = m.text || '';
+  box.querySelector('div').replaceChildren(...(m.buttons || []).map((b) => {
+    const el = document.createElement('button');
+    el.textContent = b.label;
+    el.dataset.answer = b.answer;
+    return el;
+  }));
+  box.classList.remove('chosen');
+  box.hidden = false;
+  document.body.classList.add('asked');
+  place();
+}
+
+/** The card takes a place of its own so nothing it covers is blocked: under a portrait screen it sits above the
+ *  gesture area, and the caption and the follow-ups step above it; on a wide screen it is a column at the right,
+ *  away from Velody and out of the screen's safe area. Pure: `questionPlace(w, h, cardW, cardH, app)`. */
+function questionPlace(w, h, cardW, cardH, app) {
+  const lift = app ? 120 : 92; // the app's own mode switch, or the page's follow-ups
+  if (w > h) return { side: true, x: w - cardW - 12, y: Math.max(52, Math.round((h - cardH) / 2)), w: cardW, h: cardH, lift: 0 }; // under the strip of the clock and the gear
+  return { side: false, x: Math.round((w - cardW) / 2), y: h - lift - cardH, w: cardW, h: cardH, lift };
+}
+/** The room a waiting question has. Portrait: a strip above the gesture area that never covers Velody's body and is
+ * at most a quarter of the screen (the caption melts by itself; it is not moved for the card). Wide: a column at the right. */
+function questionRoom(w, h, app) {
+  const lift = app ? 120 : 92; // the app's own mode switch, or the page's follow-ups
+  const orbBottom = h * 0.46 + Math.min(w, h) * 0.13; // her body, not her touch area
+  if (w > h) return { lift: 0, maxHeight: h - 52 - 8 }; // under the strip of the clock and the gear
+  return { lift, maxHeight: Math.max(0, Math.min(h * 0.25, h - lift - 8 - orbBottom)) };
+}
+/** The caption's letters are made to fit the room they have (26 % of the height alone, a row above the follow-ups otherwise). */
+function fitCaption(line) {
+  if (!line) return;
+  const alone = heardEl.classList.contains('alone');
+  const room = alone ? V.h * 0.26 : dock.offsetHeight + 18;
+  for (let size = alone ? 38 : 24; size >= 15; size -= 1) {
+    line.style.fontSize = `${size}px`;
+    if (line.offsetHeight <= room) break;
+  }
+}
+let placedHeight = -1;
+function place() {
+  const box = byId('question');
+  const side = !!question && innerWidth > innerHeight;
+  document.body.classList.toggle('asked-side', side);
+  box.style.maxHeight = '';
+  if (question) {
+    const W = innerWidth, H = innerHeight;
+    // The card never covers Velody's body, whatever it has to say: beyond its room it scrolls, and says so.
+    const room = questionRoom(W, H, APP);
+    box.style.maxHeight = `${room.maxHeight}px`;
+    const cardW = Math.min(side ? 300 : 520, side ? Math.round(W * 0.34) : W - 24);
+    box.style.width = `${cardW}px`;
+    const cardH = Math.min(box.offsetHeight, room.maxHeight);
+    const p = questionPlace(W, H, cardW, cardH, APP);
+    Object.assign(box.style, { left: `${p.x}px`, top: `${p.y}px` });
+    placedHeight = box.offsetHeight;
+    showMore();
+  } else {
+    placedHeight = -1;
+  }
+  refold(); // what stands on the screen takes the safe area that is left
+}
+/** Whether the card has more below than it shows: a fade and a small "더 보기" say so until he has scrolled to the end. */
+function showMore() {
+  const box = byId('question');
+  const more = question && box.scrollHeight - box.scrollTop > box.clientHeight + 2;
+  box.classList.toggle('more', more);
+}
+byId('question').addEventListener('scroll', showMore);
+// The card's own height can change after it was placed (text that wraps once its font is there): place it again then.
+new ResizeObserver(() => { if (question && byId('question').offsetHeight !== placedHeight) place(); }).observe(byId('question'));
+byId('question').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-answer]');
+  if (!b || !question) return;
+  const box = byId('question');
+  box.classList.add('chosen'); // his touch is lit at once; the others step back until the question ends
+  b.classList.add('v-said');
+  tell({ type: 'answer', id: question.id, answer: b.dataset.answer });
+  if (!APP) open({ ask: b.dataset.answer });
+});
 
 stageEl.addEventListener('click', (e) => {
   const say = e.target.closest('button[data-say]');
@@ -2380,7 +2473,8 @@ function handle(msg) {
     media.audio.play().catch(() => {});
   } else if (msg.type === 'say') {
     if (!APP) hear(msg.text, `said ${++serial}`);
-  } else if (msg.type === 'clear') rest();
+  } else if (msg.type === 'question') ask(msg);
+  else if (msg.type === 'clear') rest();
   else if (msg.type === 'models') {
     modelSel.replaceChildren(...msg.models.map((m) => Object.assign(document.createElement('option'), { value: m, textContent: m })));
     if (msg.default) modelSel.value = msg.default;
@@ -2433,6 +2527,7 @@ window.velody = {
       }
       base.voice(m);
     } else if (m.type === 'heard') hear(m.text, m.seq);
+    else if (m.type === 'question') ask(m);
     else if (m.type === 'music') followSong(m);
     else if (m.type === 'visible') present(m.on);
     else if (m.type === 'link') {

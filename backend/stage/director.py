@@ -101,6 +101,8 @@ class Session:
         self.ready: dict[str, str] = {}  # key of a predicted follow-up -> its question
         self.rec = None
         self.t0 = time.monotonic()
+        self.asked_now: dict | None = None  # the question with buttons that waits for the boss, above whatever the screen shows
+        self.asked_until = 0.0  # when it expires: the gateway may be gone before it can say so itself
 
     def spawn(self, work) -> asyncio.Task:
         task = asyncio.create_task(work)
@@ -119,6 +121,7 @@ class Session:
                 self.screen = {}
                 self.moment += 1
                 msg["id"] = self.moment
+                self.keep_question()
             elif kind == "stream":
                 self.board[("stream", msg["id"])] = msg
             elif kind in ("data", "play"):
@@ -127,6 +130,11 @@ class Session:
                 sid = msg["stream"]
                 msg["seq"] = self.seqs[sid] = self.seqs.get(sid, START) + 1
                 self._pin(sid, msg)
+            elif kind == "question":
+                if msg.get("done"):
+                    self.board.pop(("question", msg.get("id")), None)
+                else:
+                    self.board[("question", msg.get("id"))] = msg
             self.at = time.monotonic()
             if self.rec:
                 with contextlib.suppress(OSError):  # a full disk costs the recording, not the screen
@@ -155,6 +163,32 @@ class Session:
         self.board[key] = msg
         if op not in ("next", "hand"):
             self.screen[cid] = outline(msg["xml"])
+
+    def keep_question(self) -> None:
+        """The waiting question is not part of any one screen: every new screen and every page that comes
+        back gets it again, until it has expired."""
+        if self.asked_now and time.monotonic() >= self.asked_until:
+            self.question({"id": self.asked_now["id"], "done": True})
+        if self.asked_now:
+            self.board[("question", self.asked_now["id"])] = self.asked_now
+
+    def question(self, req: dict) -> None:
+        """A question with buttons from the gateway (#86). It stays above the screen until it is done: by the
+        gateway's word, which counts only for the question it names, or by its own expiry."""
+        if req.get("done"):
+            if self.asked_now is not None and self.asked_now.get("id") == req.get("id"):
+                self.asked_now = None
+                self.board.pop(("question", req.get("id")), None)
+                self.spawn(self.send({"type": "question", "id": req.get("id"), "done": True}))
+            return
+        self.asked_now = {"type": "question", **{k: req[k] for k in ("id", "text", "buttons")}}
+        self.asked_until = time.monotonic() + float(req.get("ttl_s") or 180.0)
+        self.spawn(self.send(dict(self.asked_now)))
+        self.spawn(self._question_expires(self.asked_now["id"], self.asked_until))
+
+    async def _question_expires(self, question_id: str, until: float) -> None:
+        await asyncio.sleep(max(0.0, until - time.monotonic()))
+        self.keep_question()
 
     @staticmethod
     async def _pass_on(link, msg: dict):
@@ -187,6 +221,7 @@ class Session:
         if not have and self.over():
             self.board.clear()
             self.resting = True
+            self.keep_question()
         if self.board:
             async with self.line:
                 if have and hello.get("moment") != self.moment:  # what it shows is the past of the present screen
@@ -237,6 +272,7 @@ class Session:
         self.leave()
         self.board.clear()
         self.screen = {}
+        self.keep_question()
         self.resting = True
         await self.send({"type": "clear"})
         if self.hello and (world := store().world(self.hello)):
@@ -602,6 +638,8 @@ async def control_link(ws):
             if kind == "show":
                 s = session(device)
                 s.spawn(s.ask(msg))
+            elif kind == "question":
+                session(device).question(msg)
             elif kind == "facts":
                 for s in SESSIONS.values():
                     s.spawn(s.more(msg))

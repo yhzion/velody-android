@@ -1,6 +1,7 @@
 """A busy day: questions that come together, songs in between, lines that break, and a phone that lies in a pocket all night."""
 import asyncio
 import json
+import subprocess
 import tempfile
 import threading
 import time
@@ -357,3 +358,274 @@ class RecordingTest(StageTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AskedTest(ReturnTest):
+    """A question with buttons (#86) is part of no one screen: it lies above every screen and reaches a page that comes back."""
+
+    BUTTONS = [{"label": "네", "answer": "네 하세요"}, {"label": "아니요", "answer": "아니요 하지 마세요"}]
+
+    def test_the_question_stays_above_every_new_screen_and_reaches_a_page_that_comes_back(self) -> None:
+        async def day():
+            first = Page()
+            self.s.pages.append(first)
+            await self.s.arrive(first, HELLO)
+            self.s.question({"id": "a", "text": "정말 할까요?", "buttons": self.BUTTONS})
+            await asyncio.sleep(0.05)
+            asked = list(first.got)
+            first.got.clear()
+            await self.shows("q1", "lead")  # the answer to something else he asked meanwhile
+            meanwhile = self.told(first)
+            self.s.pages.clear()
+            back = Page()
+            self.s.pages.append(back)
+            await self.s.arrive(back, HELLO)  # it comes back and knows nothing
+            returned = self.told(back)
+            self.s.question({"id": "a", "done": True})
+            await asyncio.sleep(0.05)
+            over = back.got[-1]
+            back.got.clear()
+            await self.shows("q2", "lead")
+            after = self.told(back)
+            return asked, meanwhile, returned, over, after
+        asked, meanwhile, returned, over, after = asyncio.run(day())
+        self.assertEqual(asked, [{"type": "question", "id": "a", "text": "정말 할까요?", "buttons": self.BUTTONS}])
+        self.assertEqual(meanwhile, ["moment", "lead"], "a new screen does not put the question up again")
+        self.assertEqual(returned, ["question", "lead"], "a page that comes back gets the question that still waits, then the screen")
+        self.assertEqual(over, {"type": "question", "id": "a", "done": True})
+        self.assertEqual(after, ["moment", "lead"], "and nothing of it once it is over")
+
+    def test_a_newer_question_replaces_the_one_before(self) -> None:
+        async def day():
+            page = Page()
+            self.s.pages.append(page)
+            await self.s.arrive(page, HELLO)
+            self.s.question({"id": "a", "text": "첫 질문", "buttons": self.BUTTONS})
+            self.s.question({"id": "b", "text": "다른 질문", "buttons": []})
+            await asyncio.sleep(0.05)
+            sent, page.got = list(page.got), []
+            await self.shows("q1", "lead")
+            self.s.question({"id": "b", "done": True})
+            await asyncio.sleep(0.05)
+            still = [key for key in self.s.board if key[0] == "question"]
+            return sent, page.got, still, self.s.asked_now
+        sent, after, still, asked = asyncio.run(day())
+        self.assertEqual([(m["id"], m.get("done")) for m in sent], [("a", None), ("b", None)], "the page hears both, the newer last")
+        self.assertEqual([m["type"] for m in after], ["moment", "cue", "question"])
+        self.assertEqual((still, asked), ([], None), "once it is over nothing of it is kept")
+
+    def test_the_late_end_of_an_older_question_leaves_the_newer_one(self) -> None:
+        async def day():
+            page = Page()
+            self.s.pages.append(page)
+            await self.s.arrive(page, HELLO)
+            self.s.question({"id": "a", "text": "첫 질문", "buttons": self.BUTTONS})
+            self.s.question({"id": "b", "text": "다른 질문", "buttons": self.BUTTONS})
+            await asyncio.sleep(0.05)
+            page.got.clear()
+            self.s.question({"id": "a", "done": True})  # the gateway notices the phone link of the first one died
+            await asyncio.sleep(0.05)
+            sent, page.got = list(page.got), []
+            await self.shows("q1", "lead")
+            return sent, self.s.asked_now["id"], ("question", "b") in self.s.board
+        sent, now, kept = asyncio.run(day())
+        self.assertEqual((sent, now, kept), ([], "b", True), "the newer question waits on and stays on the board")
+
+    def test_a_question_expires_on_its_own_when_the_gateway_is_gone(self) -> None:
+        async def day():
+            page = Page()
+            self.s.pages.append(page)
+            await self.s.arrive(page, HELLO)
+            self.s.question({"id": "a", "text": "질문", "buttons": self.BUTTONS, "ttl_s": 0.05})
+            await asyncio.sleep(0.02)
+            early = [m["type"] for m in page.got]
+            page.got.clear()
+            await asyncio.sleep(0.1)  # the gateway that asked is gone and never says done
+            late = list(page.got)
+            page.got.clear()
+            await self.shows("q1", "lead")
+            after = [m["type"] for m in page.got]
+            back = Page()
+            self.s.pages.clear()
+            self.s.pages.append(back)
+            await self.s.arrive(back, HELLO)
+            return early, late, after, [m["type"] for m in back.got], self.s.asked_now
+        early, late, after, returned, now = asyncio.run(day())
+        self.assertEqual(early, ["question"])
+        self.assertEqual(late, [{"type": "question", "id": "a", "done": True}], "the page is told it is over")
+        self.assertEqual(after, ["moment", "cue"])
+        self.assertEqual((returned, now), (["cue"], None), "a page that comes back later gets the screen and no dead question")
+
+
+    def test_the_end_of_an_unknown_question_changes_nothing_and_is_not_told(self) -> None:
+        async def day():
+            page = Page()
+            self.s.pages.append(page)
+            self.s.question({"id": "x", "done": True})
+            await asyncio.sleep(0.05)
+            return list(page.got), self.s.asked_now
+        self.assertEqual(asyncio.run(day()), ([], None), "the page keeps whatever it has: the end names nothing it was asked")
+
+class AskedPageTest(unittest.TestCase):
+    """The page's own handling of a question (``ask`` in stage.js), run in node with the rest of the page faked."""
+
+    HARNESS = """
+const box = { hidden: true, chosen: false, style: {}, text: '', buttons: [], offsetHeight: 100,
+  classes: new Set(),
+  get chosen() { return box.classes.has('chosen'); },
+  classList: { add(c) { box.classes.add(c); }, remove(c) { box.classes.delete(c); }, contains(c) { return box.classes.has(c); },
+    toggle(c, on) { if (on) box.classes.add(c); else box.classes.delete(c); } },
+  handlers: {}, addEventListener(name, fn) { box.handlers[name] = fn; },
+  querySelector(s) { return s === 'p' ? { set textContent(t) { box.text = t; } } : { replaceChildren(...b) { box.buttons = b; } }; } };
+const caption = { style: {}, lines: 1, get offsetHeight() { return Math.round(this.lines * 1.35 * (parseFloat(this.style.fontSize) || 24)); } }; // a line is 1.35 times its letters
+const heardEl = { classes: new Set(['alone']), querySelector(s) { return s.includes(':not(.gone)') ? caption : null; },
+  classList: { contains(c) { return heardEl.classes.has(c); }, add(c) { heardEl.classes.add(c); }, remove(c) { heardEl.classes.delete(c); } } };
+const dockEl = { offsetHeight: 78 };
+box.scrollHeight = 0; box.scrollTop = 0; box.clientHeight = 0;
+box.addEventListener = (name, fn) => { box.handlers[name] = fn; pageListeners[name] = fn; };
+const byId = (id) => (id === 'heard' ? heardEl : id === 'dock' ? dockEl : box);
+const open = (r) => {};
+const style = { values: {}, setProperty(k, v) { this.values[k] = v; }, getPropertyValue(k) { return this.values[k] || ''; }, removeProperty(k) { delete this.values[k]; } };
+const document = { body: { style, classList: {
+  add(c) { document.body.classes = [...new Set([...(document.body.classes || []), c])]; },
+  remove(c) { document.body.classes = (document.body.classes || []).filter((x) => x !== c); },
+  toggle(c, on) { on ? this.add(c) : this.remove(c); },
+  contains(c) { return (document.body.classes || []).includes(c); } } } };
+document.createElement = () => ({ dataset: {}, textContent: '', classList: { add() {}, remove() {} } });
+const told = [];
+const pageListeners = {};
+globalThis.addEventListener = (name, fn) => { pageListeners[name] = fn; };
+let resized = null; // the card's own size observer
+globalThis.ResizeObserver = class { constructor(cb) { resized = cb; } observe() {} };
+const APP = true;
+const tell = (m) => told.push(m);
+let innerWidth = 411, innerHeight = 960;
+let V = { safe: {} };
+const calls = [];
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const HUD_H = 44;
+const dock = { offsetHeight: 78 };
+const velodySvg = { setAttribute() {} };
+"""
+    CLICK = """
+const press = (label) => { const b = box.buttons.find((x) => x.textContent === label); box.handlers.click({ target: { closest(s) { return s.includes('data-answer') ? b : null; } } }); };
+"""
+
+    def page(self, story: str):
+        source = Path(__file__).resolve().parents[1] / "stage" / "web" / "stage.js"
+        script = source.read_text()
+        start = script.index("let question = null;")
+        end = script.index("byId('question').addEventListener('click'")
+        click_end = script.index("if (!APP) open({ ask: b.dataset.answer });", end)
+        click_end = script.index("\n});", click_end) + 4
+        resize = script[script.index("addEventListener('resize', "):]
+        resize = resize[:resize.index("\n") + 1]
+        scroll_listener = script[script.index("byId('question').addEventListener('scroll', "):]
+        scroll_listener = scroll_listener[:scroll_listener.index("\n") + 1]
+        measured = script[script.index("function measure() {"):]
+        measured = measured[:measured.index("\n}\n") + 3]
+        code = (self.HARNESS + measured + script[start:end] + "const refold = () => { measure(); calls.push('refold'); };\n"
+                + script[end:click_end].replace("const box = byId('question');", "").replace("byId('question')", "box")
+                + self.CLICK + resize + scroll_listener + "const ask2 = ask;\n" + story)
+        out = subprocess.run(["node", "-e", code], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout.strip().splitlines()[-1])
+
+    def test_a_late_done_for_an_older_question_does_not_take_the_newer_one_off(self):
+        state = self.page("ask({ id: 'a', text: 'q', buttons: [] }); ask({ id: 'b', text: 'q2', buttons: [] });"
+                          " ask({ id: 'a', done: true });"
+                          " console.log(JSON.stringify({ hidden: box.hidden, text: box.text }));"
+                          " ask({ id: '', done: true });"
+                          " console.log(JSON.stringify({ hidden: box.hidden, text: box.text }));")
+        self.assertEqual(state, {"hidden": True, "text": "q2"})
+        shown = self.page("ask({ id: 'b', text: 'q2', buttons: [] }); ask({ id: 'a', done: true });"
+                          " console.log(JSON.stringify({ hidden: box.hidden, text: box.text }));")
+        self.assertEqual(shown, {"hidden": False, "text": "q2"}, "the newer question stays")
+        gone = self.page("ask({ id: 'b', text: 'q2', buttons: [] }); ask({ id: '', done: true });"
+                         " console.log(JSON.stringify({ hidden: box.hidden }));")
+        self.assertEqual(gone, {"hidden": True}, "the app's own end (no id) still takes it off")
+
+    def test_a_tall_card_is_a_strip_above_the_gesture_area_never_over_velody_and_says_when_it_scrolls(self):
+        """Fold8 cover, 475x751, five long answers: a quarter of the screen at most, over nothing of Velody's body."""
+        state = self.page("innerWidth = 475; innerHeight = 751; box.clientHeight = 100; box.scrollHeight = 500; ask({ id: 'b', text: 'q', buttons: [] });"
+                          " const tall = { top: box.style.top, maxHeight: box.style.maxHeight, more: box.classes.has('more'), lifted: Object.keys(style.values) };"
+                          " box.scrollTop = 400; box.scrollHeight = 480; pageListeners.scroll(); const scrolled = box.classes.has('more');"
+                          " innerWidth = 960; innerHeight = 411; box.offsetHeight = 500; box.scrollHeight = 500; pageListeners.resize();"
+                          " const wide = { top: box.style.top, left: box.style.left, maxHeight: box.style.maxHeight, more: box.classes.has('more') };"
+                          " box.offsetHeight = 120; resized();"
+                          " console.log(JSON.stringify({ tall, scrolled, wide, after: box.style.top }));")
+        tall, wide = state["tall"], state["wide"]
+        orbBody = 751 * 0.46 + 475 * 0.13
+        self.assertAlmostEqual(float(tall["maxHeight"][:-2]), 751 * 0.25, delta=0.01, msg="at most a quarter of the screen")
+        self.assertGreaterEqual(float(tall["top"][:-2]) - 8, orbBody, "the strip stays below Velody's body")
+        self.assertTrue(tall["more"], "what does not fit says so")
+        self.assertFalse(state["scrolled"], "and stops saying it once he is at the end")
+        self.assertEqual(tall["lifted"], [], "nothing of the caption or the follow-ups is moved for it: no CSS variable is set")
+        self.assertEqual(float(wide["maxHeight"][:-2]), 411 - 60)
+        self.assertGreaterEqual(float(wide["top"][:-2]), 52, "under the clock and the gear")
+        self.assertEqual(float(state["after"][:-2]), 146, "placed again, centred, when its own height changes")
+
+    def test_the_caption_does_not_change_for_a_question(self):
+        """The caption stays exactly as without a question; a rule that moves or cuts it for the card is a defect."""
+        sized = self.page("heardEl.classes.add('alone'); caption.lines = 4; innerWidth = 475; innerHeight = 751; box.offsetHeight = 500;"
+                          " measure(); fitCaption(caption); const before = caption.style.fontSize;"
+                          " ask({ id: 'b', text: 'q', buttons: [] }); const during = caption.style.fontSize; const vars = Object.keys(style.values);"
+                          " caption.lines = 9; fitCaption(caption); const long = caption.style.fontSize;"
+                          " ask({ id: 'b', done: true }); const after = caption.style.fontSize;"
+                          " console.log(JSON.stringify({ before, during, long, after, vars }));")
+        self.assertEqual(sized["before"], "36px")
+        self.assertEqual(sized["during"], "36px", "the same size while a question waits")
+        self.assertEqual(sized["after"], "16px", "and after it nothing puts it back for the card's sake either")
+        self.assertEqual(sized["long"], "16px", "a long caption steps down as it always did, by its own rule")
+        self.assertEqual(sized["vars"], [], "and no room is reserved for it")
+        source = (Path(__file__).resolve().parents[1] / "stage" / "web" / "index.html").read_text()
+        self.assertNotIn("body.asked #heard", source, "no rule touches the caption because a question is shown")
+        self.assertNotIn("--heard-max", source)
+
+    def test_the_card_takes_a_place_of_its_own_and_the_safe_area_gives_way(self):
+        """Portrait: a strip above the gesture area; landscape: a column at the right, out of the screen's safe area."""
+        places = self.page("innerWidth = 411; innerHeight = 960; ask({ id: 'b', text: 'q', buttons: [] });"
+                           " const portrait = { box: { ...box.style }, safe: { ...V.safe }, vars: Object.keys(style.values) };"
+                           " innerWidth = 960; innerHeight = 411; ask({ id: 'c', text: 'q', buttons: [] });"
+                           " const land = { box: { ...box.style }, safe: { ...V.safe }, classes: document.body.classes };"
+                           " ask({ id: 'c', done: true });"
+                           " console.log(JSON.stringify({ portrait, land, after: { safe: { ...V.safe }, classes: document.body.classes }, calls }));")
+        p, l, after = places["portrait"], places["land"], places["after"]
+        orb_body = 960 * 0.46 + 411 * 0.13  # where the page's own Velody's body ends in portrait
+        self.assertGreater(float(p["box"]["top"][:-2]), orb_body, "the card does not cover Velody")
+        self.assertAlmostEqual(float(p["box"]["top"][:-2]) + 100, 960 - 120, delta=1, msg="above the app's mode switch")
+        self.assertEqual(p["vars"], [], "the caption and the follow-ups stay where they are")
+        self.assertEqual(p["safe"]["h"], 960 - 44 - 4 - 78, "the screen's safe area is main's")
+        # landscape: a column at the right; Velody (centre x 480, radius 53) is not under it
+        self.assertEqual(l["classes"], ["asked", "asked-side"])
+        self.assertGreaterEqual(float(l["box"]["left"][:-2]), 960 - 300 - 12)
+        self.assertEqual(l["safe"]["w"], 960 - 2 * 16 - (300 + 12))
+        self.assertEqual(after, {"safe": {"x": 16, "y": 48, "w": 960 - 2 * 16, "h": 411 - 48 - 78}, "classes": []},
+                         "and the safe area is whole again once it is gone")
+        self.assertIn("refold", places["calls"])
+
+    def test_the_card_takes_its_place_again_when_the_screen_turns_or_folds(self):
+        turned = self.page("ask({ id: 'b', text: 'q', buttons: [] });"
+                           " const before = { ...box.style };"
+                           " innerWidth = 960; innerHeight = 411; pageListeners.resize();"
+                           " const after = { ...box.style };"
+                           " ask({ id: 'b', done: true }); innerWidth = 411; innerHeight = 960; pageListeners.resize();"
+                           " console.log(JSON.stringify({ before, after, classes: document.body.classes }));")
+        self.assertEqual(float(turned["before"]["top"][:-2]), 960 - 120 - 100)
+        self.assertGreater(float(turned["after"]["left"][:-2]), 480 + 53, "on the wide screen it is the right column")
+        self.assertEqual(float(turned["after"]["top"][:-2]), 156, "vertically centred, not off the screen")
+        self.assertEqual(turned["classes"], [], "and with no question a turn just refolds")
+
+    def test_the_card_is_solid_so_nothing_under_it_can_be_touched(self):
+        source = (Path(__file__).resolve().parents[1] / "stage" / "web" / "index.html").read_text()
+        card = source[source.index("#question {"):]
+        card = card[:card.index("}")]
+        self.assertIn("pointer-events: auto", card, "a touch on the card's empty part cannot reach a follow-up hidden under it")
+        self.assertIn("overflow-y: auto", card, "and what does not fit scrolls")
+
+    def test_the_same_question_told_twice_keeps_his_touch_and_sends_one_answer(self):
+        told = self.page("ask({ id: 'b', text: 'q2', buttons: [{ label: 'Yes', answer: 'yes' }] }); press('Yes');"
+                         " ask({ id: 'b', text: 'q2', buttons: [{ label: 'Yes', answer: 'yes' }] });"
+                         " console.log(JSON.stringify({ told, chosen: box.chosen }));")
+        self.assertEqual(told, {"told": [{"type": "answer", "id": "b", "answer": "yes"}], "chosen": True},
+                         "the second telling neither undoes his touch nor asks him again")

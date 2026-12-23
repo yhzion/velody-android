@@ -2,7 +2,9 @@ package io.github.yhzion.velody.ui
 
 import io.github.yhzion.velody.voice.Connection
 import io.github.yhzion.velody.voice.Heard
+import io.github.yhzion.velody.voice.Choice
 import io.github.yhzion.velody.voice.MusicState
+import io.github.yhzion.velody.voice.Question
 import io.github.yhzion.velody.voice.Settings
 import io.github.yhzion.velody.voice.UiState
 import io.github.yhzion.velody.voice.VoiceController
@@ -81,6 +83,9 @@ sealed interface PageMessage {
     data class Music(val action: String) : PageMessage
     data class Video(val playing: Boolean) : PageMessage
 
+    /** He touched a button of the question [id]: the answer is bound to it. */
+    data class Answer(val id: String, val answer: String) : PageMessage
+
     /** The colour that reads well on the present sky, for the few native signs above it. */
     data class Ink(val color: Long) : PageMessage
 
@@ -94,6 +99,7 @@ sealed interface PageMessage {
                 "say" -> obj.optText("text").trim().ifEmpty { null }?.let { Say(it) }
                 "music" -> Music(obj.optText("action"))
                 "video" -> Video(obj.getBoolean("playing"))
+                "answer" -> obj.optText("answer").trim().ifEmpty { null }?.let { Answer(obj.optText("id"), it) }
                 "ink" -> WireCodec.parseColor(obj.optText("color"))?.let { Ink(it) }
                 else -> null
             }
@@ -115,6 +121,7 @@ class StageFeed {
         told.clear()
         told["heard"] = heard(ui.heard)
         told["music"] = music(MusicState())
+        if (ui.question == null) told["question"] = question(null) // a waiting question, though, is news to it
     }
 
     /** The script that brings the page up to date, or null when it already is. */
@@ -126,6 +133,7 @@ class StageFeed {
             news.tell("voice", voice(ui))
             news.tell("music", music(ui.music))
             news.tell("heard", heard(ui.heard))
+            news.tell("question", question(ui.question))
         }
         return if (news.isEmpty()) null else "for(const m of[$news])window.velody.receive(m)"
     }
@@ -161,6 +169,16 @@ class StageFeed {
     private fun music(music: MusicState): String =
         """{"type":"music","id":${JSONObject.quote(music.current?.id.orEmpty())},""" +
                 """"position":${music.positionMs},"playing":${music.playing}}"""
+
+    /** The waiting question with its buttons lies above whatever the page shows; "done" takes it off. */
+    private fun question(question: Question?): String {
+        if (question == null) return """{"type":"question","id":"","done":true}"""
+        val buttons = org.json.JSONArray()
+        for (button in question.buttons) {
+            buttons.put(JSONObject().put("label", button.label).put("answer", button.answer))
+        }
+        return JSONObject().put("type", "question").put("id", question.id).put("text", question.text).put("buttons", buttons).toString()
+    }
 
     private fun heard(heard: Heard): String =
         """{"type":"heard","text":${JSONObject.quote(heard.text)},"seq":${heard.seq}}"""

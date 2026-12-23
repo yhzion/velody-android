@@ -38,8 +38,13 @@ object UpdateLock {
     }
 }
 
-/** Native full-duplex voice controller: owns socket, audio, interaction machine and music. */
-class VoiceController(context: Context) : VoiceControllerApi {
+/** Native full-duplex voice controller: owns the gateway link, audio, interaction machine and music. */
+class VoiceController(
+    context: Context,
+    private val linkFactory: (VoiceLinkHooks) -> VoiceLink = { hooks ->
+        VoiceSocket(hooks.onEvent, hooks.onAudio, hooks.onOpen, hooks.onConnection, hooks.onFailure)
+    },
+) : VoiceControllerApi {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -47,7 +52,7 @@ class VoiceController(context: Context) : VoiceControllerApi {
     private var settings: Settings = loadSettings()
     private val machine = InteractionMachine(settings.wakeEnabled)
     private val audio = DuplexAudio(appContext)
-    private lateinit var socket: VoiceSocket
+    private lateinit var socket: VoiceLink
     private lateinit var musicPlayer: MusicPlayer
 
     private val _ui = MutableStateFlow(UiState(settings = settings))
@@ -71,19 +76,26 @@ class VoiceController(context: Context) : VoiceControllerApi {
             needsPermission = !hasMicPermission(),
         )
 
-        socket = VoiceSocket(
-            onEvent = { event -> handleServerEvent(event) },
-            onAudio = { bytes -> audio.enqueuePlayback(bytes) },
-            onOpen = { handleConnected() },
-            onConnection = { connection ->
-                _ui.update { it.linked(connection) }
-                if (connection != Connection.ONLINE) machine.onEvent(InteractionMachine.Event.Disconnected)
-            },
-            onFailure = { message ->
-                if (message != null && message.isNotBlank()) {
-                    _ui.update { it.copy(error = "음성 서버 연결 오류: $message") }
-                }
-            },
+        socket = linkFactory(
+            VoiceLinkHooks(
+                onEvent = { event -> handleServerEvent(event) },
+                onAudio = { bytes -> audio.enqueuePlayback(bytes) },
+                onOpen = { handleConnected() },
+                onConnection = { connection ->
+                    _ui.update { it.linked(connection) }
+                    // The link coming back is handled by ``handleConnected``: hello first, then the audio.
+                    if (connection != Connection.ONLINE) {
+                        machine.onEvent(InteractionMachine.Event.Disconnected)
+                        // The conversation ends with the link: the call audio mode and the microphone go with it (#90).
+                        applyCapture(machine.capturePolicy())
+                    }
+                },
+                onFailure = { message ->
+                    if (message != null && message.isNotBlank()) {
+                        _ui.update { it.copy(error = "음성 서버 연결 오류: $message") }
+                    }
+                },
+            ),
         )
 
         musicPlayer = MusicPlayer(
@@ -98,6 +110,11 @@ class VoiceController(context: Context) : VoiceControllerApi {
         )
 
         audio.listener = object : DuplexAudio.Listener {
+            override fun onEchoReference(on: Boolean) {
+                // What the phone really has now, told whenever a conversation's audio session starts or ends.
+                socket.sendText(WireCodec.aecho(on))
+            }
+
             override fun onCapture(samples: ShortArray) {
                 if (!socket.isOnline) return
                 socket.sendBinary(AudioMath.shortBytes(samples))
@@ -142,6 +159,10 @@ class VoiceController(context: Context) : VoiceControllerApi {
 
     override fun say(text: String) {
         socket.sendText(WireCodec.say(text))
+    }
+
+    override fun answer(id: String, answer: String) {
+        socket.sendText(WireCodec.answer(id, answer))
     }
 
     override fun video(playing: Boolean) {
@@ -232,11 +253,12 @@ class VoiceController(context: Context) : VoiceControllerApi {
     private fun applyMachine(transition: InteractionMachine.Transition) {
         _ui.update { it.copy(mode = transition.mode) }
         if (transition.sendSetMode) {
-            socket.sendText(WireCodec.setMode(transition.mode, transition.reason, audio.micNoiseFloor))
+            socket.sendText(WireCodec.setMode(transition.mode, transition.reason, audio.micNoiseFloor, audio.echoReference(transition.capture)))
         }
         applyCapture(transition.capture)
     }
 
+    @Synchronized
     private fun applyCapture(policy: CaptureMode) {
         val granted = hasMicPermission()
         val needed = !granted
@@ -246,8 +268,18 @@ class VoiceController(context: Context) : VoiceControllerApi {
             syncService(false)
             return
         }
-        audio.setCaptureMode(policy)
-        syncService(policy != CaptureMode.OFF)
+        val effective = machine.captureWhile(if (socket.isOnline) Connection.ONLINE else Connection.OFFLINE, policy)
+        if (effective == CaptureMode.OFF && policy != CaptureMode.OFF) {
+            // Without the gateway link there is no conversation, whoever asks for one (the link that dropped, the app
+            // resuming, the orb, the wake setting): the microphone and the call audio mode go. The foreground service
+            // is started all the same, as before the link was watched: Android lets only a foreground app start a
+            // microphone service, so it must already be there when the boss leaves the app (#90).
+            audio.setCaptureMode(CaptureMode.OFF)
+            syncService(true)
+            return
+        }
+        audio.setCaptureMode(effective)
+        syncService(effective != CaptureMode.OFF)
     }
 
     /** The service runs while Velody listens or a song is on: without it Android mutes the song once the app is left. */
@@ -268,10 +300,10 @@ class VoiceController(context: Context) : VoiceControllerApi {
 
     private fun handleConnected() {
         val transition = machine.onEvent(InteractionMachine.Event.Connected)
-        applyCapture(transition.capture)
-
         val loc = lastKnownLocation ?: lastKnownLocationNow()
         val payload = loc?.let { LocationPayload(it.latitude, it.longitude, it.accuracy.toDouble()) }
+        // Hello first: it declares the reference a conversation would have. The audio session that starts next
+        // reports what the phone really has, and that must come after the declaration, not before it.
         socket.sendText(
             WireCodec.hello(
                 device = DEVICE_NAME,
@@ -279,8 +311,10 @@ class VoiceController(context: Context) : VoiceControllerApi {
                 mode = machine.mode,
                 wake = machine.wakeEnabled,
                 location = payload,
+                aecho = audio.declaredEchoReference, // the conversation the gateway may open from here
             ),
         )
+        applyCapture(transition.capture)
         // The new session knows nothing of a video that is already playing.
         if (videoPlaying) socket.sendText(WireCodec.video(true))
         if (hasLocationPermission()) requestLocationAndSend()

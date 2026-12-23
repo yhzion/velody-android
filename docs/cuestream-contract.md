@@ -37,6 +37,7 @@ each message is a JSON string:
 - `{"type":"ready"}` first frame drawn
 - `{"type":"tap"}` Velody was tapped, `{"type":"hold"}` Velody was pressed for 450 ms
 - `{"type":"say","text":str}` the boss touched something that speaks for him (a follow-up, a choice)
+- `{"type":"answer","id":str,"answer":str}` the boss touched a button of the question with that `id`; the app sends it on as `answer`, never as speech
 - `{"type":"music","action":"pause"|"resume"|"next"|"stop"}`
 - `{"type":"video","playing":bool}` a video with sound started or stopped on the page
 - `{"type":"ink","color":"#rrggbb"}` the colour the native clock and gear take on
@@ -45,6 +46,8 @@ App -> page, by `window.velody.receive(obj)`:
 
 - `{"type":"voice","state":"idle"|"listening"|"thinking"|"speaking","mode":"idle"|"tap"|"continuous","mic":0..1,"voice":0..1,"micWave":[32],"voiceWave":[32]}` about 30 times a second while anything moves
 - `{"type":"heard","text":str,"seq":int}` the boss's words, corrected in place while seq stays the same
+- `{"type":"question","id":str,"text":str,"buttons":[{"label":str,"answer":str}]}` a question waits for the boss (#86); the page keeps it above whatever the screen shows until
+  `{"type":"question","id":str,"done":true}`. A button's touch is `{"type":"answer",...}` to the app. Until the page is ready the app shows the question itself
 - `{"type":"music","id":str,"position":ms,"playing":bool}` about 4 times a second, `"id":""` when no song is loaded; the page interpolates. The app plays all
   music natively; the page never plays a song itself when `app=1`
 - `{"type":"link","online":bool}`, `{"type":"visible","on":bool}`
@@ -59,6 +62,25 @@ words only ask and show; what approves, changes or orders something counts only 
   treated like music playing (the Haru session stays open and muted meanwhile); `{"type":"models"}`; `{"type":"set_model","slot":"mind"|"screen","id":str}`
 - gateway -> phone: `{"type":"models","items":[{"id","name","provider"}],"current":{"mind":id,"screen":id},"error":str|null}` as the answer to both; `error` is the Korean reason why a choice was refused
 - `user_text` carries `"seq"`: a correction of the same words keeps its number
+- `hello` and `set_mode` carry `"aecho": bool`: whether the phone cancels Velody's own voice with its playback reference
+  (the call audio mode's echo canceller, fed by her voice track; #90). With it the gateway drops nothing by timing. Without it the gateway drops
+  words of the boss whose last voiced frame lies within one second after Velody's own voice, or up to 0.13 s before it, i.e. what was heard
+  while she was speaking or just after: her echo, and on such a phone a barge-in too. Words he finished earlier are his. When her voice is heard
+  while a segment of his is open and he has stopped, that segment is closed at his own last voiced frame, so her echo cannot be counted as his last
+  words; while he is still talking nothing is cut, nor when he barges in over her voice. Known limit: when her echo
+  arrives with almost no delay, words that ended 0.13 to 0.2 s before her voice cannot be told from it and are lost. Nothing is ever dropped for sharing words with her
+  last sentence
+- phone -> gateway `{"type":"aecho","aecho":bool}`: what the phone's conversation audio really has now, sent whenever its audio session starts or ends
+  (the echo canceller attached for it, or not). `hello` declares the reference a conversation would have (`aecho` for the FULL capture mode),
+  whichever mode the phone is in when it says hello, because the gateway may open the conversation itself (a wake call, a report)
+- gateway -> phone `{"type":"question","id":str,"text":str,"buttons":[{"label":str,"answer":str}]}` and `{"type":"question","id":str,"done":true}`;
+  phone -> gateway `{"type":"answer","id":str,"answer":str}` (#86). One question waits at a time; it ends by an answer, by expiry (180 s), by a stop
+  phrase, by idle, by a phone drop or by a newer question. An answer that names an ended question, or is not one of its buttons, is dropped.
+  Gateway code asks with `await session.ask(text, buttons, ttl_s=180.0) -> str | None`: Haru stays open on the same session, muted; the result is the
+  pressed button's `answer`, or what the boss himself said in reply, or `None`. His reply counts only if he began it after the question was
+  posted, it is not a bare call of her name, and no music was playing and no video covered a second of it or half of his words (then only a button answers:
+  the microphone carries the song, not him; it goes to the router as ordinary words instead). Words a page wrote for him never count. A bare
+  "그만" drops the question
 
 ## Gateway <-> stage server: WebSocket `ws://127.0.0.1:8122/control`, one JSON object per message
 
@@ -71,6 +93,9 @@ gateway -> stage
 - `{"type":"perform","device":str,"track":Track}` stage this song (native playback starts by itself; the page follows its clock)
 - `{"type":"prepare","device":str,"track":Track}` get the next song's performance ready
 - `{"type":"clear","device":str}`
+- `{"type":"question","device":str,"id":str,"text":str,"buttons":[{"label","answer"}]}` a question that waits for the boss (#86). The stage server keeps it above every screen and
+  gives it to a page that comes back, until `{"type":"question","device":str,"id":str,"done":true}`. Its buttons are drawn by the page itself (`#question`), not by the
+  screen's model: the question is a property of the pending question, not of any one screen. A touch on one is sent to the gateway as the answer
 
 stage -> gateway
 

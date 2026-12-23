@@ -77,6 +77,26 @@ object VoiceEndpoint {
     }
 }
 
+/** What the gateway link tells its owner; a test link answers the same calls. */
+class VoiceLinkHooks(
+    val onEvent: (ServerEvent) -> Unit,
+    val onAudio: (ByteArray) -> Unit,
+    val onOpen: () -> Unit,
+    val onConnection: (Connection) -> Unit,
+    val onFailure: (String?) -> Unit,
+)
+
+/** The gateway link as the controller uses it. */
+interface VoiceLink {
+    val isOnline: Boolean
+
+    fun connect(host: String, token: String)
+
+    fun sendText(text: String): Boolean
+
+    fun sendBinary(bytes: ByteArray): Boolean
+}
+
 /**
  * OkHttp WebSocket to the voice gateway. Owns reconnect with backoff 1 -> 2 -> 5 -> 10 s while
  * the app wants a connection. All callbacks run on background threads.
@@ -88,7 +108,8 @@ class VoiceSocket(
     private val onConnection: (Connection) -> Unit,
     private val onFailure: (String?) -> Unit,
     private val client: OkHttpClient = defaultClient(),
-) {
+) : VoiceLink {
+
     private val lock = Any()
     private val scheduler = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "velody-ws-scheduler").apply { isDaemon = true }
@@ -100,10 +121,10 @@ class VoiceSocket(
     private var generation = 0L
     private var reconnectFuture: ScheduledFuture<*>? = null
 
-    val isOnline: Boolean
+    override val isOnline: Boolean
         get() = synchronized(lock) { webSocket != null && wanted }
 
-    fun connect(host: String, token: String) {
+    override fun connect(host: String, token: String) {
         val target = VoiceEndpoint.buildUrl(host, token)
         if (target == null) {
             synchronized(lock) {
@@ -146,12 +167,12 @@ class VoiceSocket(
         onConnection(Connection.OFFLINE)
     }
 
-    fun sendText(text: String): Boolean {
+    override fun sendText(text: String): Boolean {
         val ws = synchronized(lock) { webSocket }
         return ws?.send(text) ?: false
     }
 
-    fun sendBinary(bytes: ByteArray): Boolean {
+    override fun sendBinary(bytes: ByteArray): Boolean {
         val ws = synchronized(lock) { webSocket } ?: return false
         return ws.send(bytes.toByteString())
     }

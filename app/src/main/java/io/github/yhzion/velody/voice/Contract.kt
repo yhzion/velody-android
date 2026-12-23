@@ -44,6 +44,12 @@ data class Heard(
 
 data class ModelItem(val id: String, val name: String, val provider: String)
 
+/** One button of a question: what it shows and the answer it sends. */
+data class Choice(val label: String, val answer: String)
+
+/** A question that waits for the boss (#86). The conversation stays open and muted until it ends. */
+data class Question(val id: String, val text: String, val buttons: List<Choice>)
+
 /** The language models the boss can choose from, and the present choice for thinking and for drawing. */
 data class ModelCatalog(
     val items: List<ModelItem> = emptyList(),
@@ -94,6 +100,8 @@ data class UiState(
     val settings: Settings = Settings(),
     val error: String? = null,
     val needsPermission: Boolean = false,
+    /** The question that waits; null when none does. */
+    val question: Question? = null,
 )
 
 /** The state after [event], for the events that only change what is shown. */
@@ -103,13 +111,16 @@ fun UiState.after(event: ServerEvent): UiState = when (event) {
     is ServerEvent.UserText -> copy(heard = heard.then(event.text, event.sentence))
     is ServerEvent.Models -> copy(models = models.answer(event.catalog))
     is ServerEvent.Error -> copy(error = event.message.ifBlank { "오류 (${event.code})" })
+    is ServerEvent.Question ->
+        if (event.done) (if (question?.id == event.id) copy(question = null) else this)
+        else copy(question = Question(event.id, event.text, event.buttons))
     else -> this
 }
 
 /** The state after the gateway link changed. The conversation ends with the link: a new session begins idle and says nothing of it. */
 fun UiState.linked(connection: Connection): UiState = when (connection) {
     Connection.ONLINE -> copy(connection = connection, error = null, heard = heard.copy(sentence = null))
-    else -> copy(connection = connection, state = VoiceState.IDLE)
+    else -> copy(connection = connection, state = VoiceState.IDLE, question = null)
 }
 
 /** What the screen may ask of the controller. */
@@ -124,6 +135,9 @@ interface VoiceControllerApi {
 
     /** The boss touched something on the page that speaks for him. */
     fun say(text: String)
+
+    /** The boss touched a button of the question [id]. The answer is bound to it and is not speech. */
+    fun answer(id: String, answer: String)
     fun music(action: String)
 
     /** A video with sound started or stopped on the page. */
@@ -137,7 +151,7 @@ interface VoiceControllerApi {
 }
 
 /** Static controller for previews and UI tests. */
-class PreviewVoiceController(initial: UiState = UiState()) : VoiceControllerApi {
+open class PreviewVoiceController(initial: UiState = UiState()) : VoiceControllerApi {
     private val state = MutableStateFlow(initial)
     override val ui: StateFlow<UiState> = state
     fun set(value: UiState) {
@@ -147,6 +161,10 @@ class PreviewVoiceController(initial: UiState = UiState()) : VoiceControllerApi 
     override fun onOrbTap() {}
     override fun onOrbLongPress() {}
     override fun say(text: String) {}
+    val answers = mutableListOf<Pair<String, String>>()
+    override fun answer(id: String, answer: String) {
+        answers.add(id to answer)
+    }
     override fun music(action: String) {}
     override fun video(playing: Boolean) {}
     override fun requestModels() {}
