@@ -1294,6 +1294,18 @@ class SeveralRequestsTest(ActionsCase):
         self.assertEqual(self.ordered(), ["빌드 탭에 테스트 돌리라고 해"])
         self.assertIn("세 곡 들으셨어요.", " ".join(session.reports))
 
+    def test_a_request_left_open_before_the_doubt_is_still_answered(self):
+        """Real mind, 2026-12-23: "하던 거 마저 해 줘" was named and left open, then doubted, and he heard that no model answers."""
+        a, session = self.scripted()
+        writes = iter([[{"template": "recall"}], [{"template": "unable"}, {"say": "못 해요."}], [{"say": "빌드 탭 테스트를 마저 할까요?"}]])
+
+        def stream(role, messages, max_tokens=600, thinks=False):
+            yield " ".join(json.dumps(part, ensure_ascii=False) for part in next(writes))
+
+        a.roles.stream_role = stream
+        run(self.say(a, session, "하던 거 마저 해 줘"))
+        self.assertEqual(session.reports, ["빌드 탭 테스트를 마저 할까요?"])
+
     def test_the_second_request_is_guarded_like_the_first(self):
         a, session = self.scripted([{"template": "chat"}, {"say": "네."}, {"template": "approve"}, {"action": {"target": "dev"}, "say": "적용할게요."}],
                                    [{"template": "approve"}, {"action": {"target": "dev"}, "say": "적용할게요."}], [{"say": "직접 말씀해 주세요."}], devloop=FakeDevLoop())

@@ -595,7 +595,8 @@ class Answer:
     async def _read(self) -> None:
         """One call of the mind, read while it is written."""
         reader, self.step, self._raw = ObjectReader(), None, ""
-        thinks, settled = self._thinks(), [step for step in self.turn.steps if step.answered or step.facts]
+        thinks, before = self._thinks(), list(self.turn.steps)
+        settled = sum(step.answered or bool(step.facts) for step in before)
         stream = written(self.actions.roles, self.messages, thinks=thinks)
         if not thinks:
             stream = self._checked(stream)
@@ -609,9 +610,10 @@ class Answer:
             log.info("%r: a second look: %s", self.turn.heard[:60], doubt)
             self.careful = True
             now = [step for step in self.turn.steps if step.answered or step.facts]
-            self.turn.steps[:] = now
-            if len(now) == len(settled):
+            if len(now) == settled:
+                self.turn.steps[:] = before
                 return await self._read()  # the same call once more: nothing of it has been said or done
+            self.turn.steps[:] = now
             # What came before the doubt has been: the rest is asked for once that is settled.
             self.turn.requests, self.rested = max(self.turn.requests, len(now) + 1), False
             self._raw = self._raw[:self._raw.rfind("}") + 1]
