@@ -1,0 +1,146 @@
+"""The letters of a song as bodies: what a hand may write about them, and what stands there when no hand is in time.
+
+A line is one cue, <cue layer="letters" in="..." hold="..." out="...">words</cue>. The page (web/type.js) knows how letters come, stay
+and go, holds every number within its limits and keeps the words readable while they are sung; here a cue is only brought into its form,
+gets the outlines of its letters, and is written by rule when nobody else has written it."""
+from __future__ import annotations
+
+import html
+import re
+from collections import Counter
+
+import glyphs
+from cues import MARK, TAG, attr, with_attr
+
+MATTERS = ("paper", "ink", "neon", "clay", "metal", "water", "chalk", "glass", "print")
+# What a matter does by itself when nobody has said how the letters of a song behave: quiet first, then loud.
+NATURE = {"paper": ("blow", "jamo", "drop"), "ink": ("brush", "still", "ribbon"), "neon": ("still", "echo", "magnet"), "clay": ("drop", "inflate", "throw"), "metal": ("swing", "magnet", "drop"),
+          "water": ("float", "melt", "merge"), "chalk": ("still", "stretch", "drop"), "glass": ("float", "drop", "shatter"), "print": ("push", "stack", "drop")}
+CALM = ("float", "still", "brush", "ribbon", "swing", "melt", "echo", "blow")
+ACTS = {*CALM, "drop", "stack", "push", "magnet", "throw", "shatter", "merge", "inflate", "jamo", "stretch"}
+UPWARDS = {"up": "0,-.25", "none": "0,0", "left": "-.6,.1", "right": ".6,.1"}
+# Korean typeface and weight, and its Latin companion, by what somebody has said about the lettering.
+FACES = (
+    (r"brush|calligra|ink|raw|grunge", ("East Sea Dokdo", 400), ("East Sea Dokdo", 400)),
+    (r"hand|script|diary|pencil|marker", ("Nanum Pen Script", 400), ("Nanum Pen Script", 400)),
+    (r"round|cute|bubbl|soft|playful|kawaii|puffy", ("Jua", 400), ("Bagel Fat One", 400)),
+    (r"futur|digital|tech|pixel|cyber|geometric|sci-?fi", ("Orbit", 400), ("Unbounded", 600)),
+    (r"(?<!sans.)(?<!sans)serif|elegan|editorial|classic|literar|romantic|roman\b", ("Noto Serif KR", 600), ("Playfair Display", 700)),
+    (r"condens|narrow|tall|poster|bold|heavy|black|impact|block", ("Black Han Sans", 400), ("Anton", 400)),
+    (r"neon|sign|retro|80s|synth", ("Do Hyeon", 400), ("Bebas Neue", 400)),
+)
+USUAL = ("Do Hyeon", 400), ("Bebas Neue", 400)
+ANY = (("Noto Sans KR", 700), ("Noto Serif KR", 700))  # they have nearly every letter there is
+OWN = re.compile(r"(size|at|turn|as|color|in|hold|out)$")
+ALLOWED = re.compile(r"(id|line|place|at|until|font|weight|set|align|path|matter|color|in|hold|out)$")
+SAFE = re.compile(r"[\w\s.,:;>=#()+|/-]*$")  # numbers, names and paths: nothing in a cue needs more
+SMALL = set("the a an of to in on at and or is are be i you it my me we so but for with 그 이 저 수 것 난 넌 내 네 너 나 더 또 좀 다".split())
+
+
+def letters_line(sheet: dict | None) -> dict[str, str]:
+    """The LETTERS line of a song's sheet, {matter, gravity, acts, why}, as far as it is there."""
+    text = (sheet or {}).get("LETTERS", "")
+    found = {m[1].lower(): m[2].strip(" ;,") for m in re.finditer(r"(\w+)\s*=\s*(.*?)(?=\s+\w+\s*=|$)", text)}
+    if found.get("matter", "").lower() not in MATTERS:
+        found.pop("matter", None)
+    found["acts"] = " ".join(a for a in re.findall(r"[a-z]+", found.get("acts", "").lower()) if a in ACTS)
+    return found
+
+
+def faces(kind: str) -> tuple[tuple[str, int], tuple[str, int]]:
+    """The Korean and the Latin typeface that a description of lettering asks for."""
+    return next(((korean, latin) for words, korean, latin in FACES if re.search(words, kind, re.I)), USUAL)
+
+
+# ------------------------------------------------------------------ what a hand has written
+
+def is_typed(cue: str) -> bool:
+    return attr(cue, "layer") == "letters"
+
+
+def typed(cue: str) -> str:
+    """A hand's cue in its form: the words, <b> with what belongs to a word, <br>, and nothing else."""
+    head = TAG.match(cue)
+    body = re.sub(r"(?is)<(style|script|svg|figure)\b.*?</\1\s*>|</cue\s*>$", "", cue[head.end():])
+    out, depth = [], 0
+    for part in re.split(f"({MARK.pattern})", body, flags=re.I):
+        if not part.startswith("<"):
+            out.append(part)
+        elif re.match(r"<br\b", part, re.I):
+            out.append("<br>")
+        elif re.match(r"</b\s*>", part, re.I):
+            if depth:
+                out.append("</b>")
+                depth -= 1
+        elif re.match(r"<b[\s>]", part, re.I):
+            out.append(f"<b{_attributes(part, OWN)}>")
+            depth += 1
+    out.append("</b>" * depth)
+    return f"<cue layer=\"letters\"{_attributes(head[0], ALLOWED)}>{''.join(out).strip()}</cue>"
+
+
+def _attributes(tag: str, allowed: re.Pattern) -> str:
+    found = re.findall(r"""([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""", tag)
+    kept = {name.lower(): (a or b).strip() for name, a, b in found if allowed.match(name.lower())}
+    kept |= {name: " ".join(re.sub(r"\S*[()/|+]\S*", " ", kept[name]).split()) for name in ("in", "hold", "out") if name in kept}
+    return "".join(f' {name}="{value}"' for name, value in kept.items() if len(value) < 1700 and SAFE.match(value))
+
+
+def outlines(cue: str) -> tuple[str, dict | None]:
+    """The cue with a typeface that can draw all of it, and those outlines; None when no typeface can."""
+    text = html.unescape(MARK.sub(" ", cue))
+    wanted = attr(cue, "font") or ""
+    weight = int(re.sub(r"\D", "", attr(cue, "weight") or "") or 600)
+    for family, w in ((wanted.split("|")[0], weight), *(ANY[::-1] if "erif" in wanted or "Batang" in wanted or "yeong" in wanted else ANY)):
+        if family and (found := glyphs.letters(family, w, text)):
+            return with_attr(cue, "font", found["font"]), found
+    return cue, None
+
+
+def as_text(cue: str) -> str:
+    """The same words as text, for letters that no typeface of the stage has."""
+    head = TAG.match(cue)[0]
+    text = MARK.sub(lambda m: m[0] if m[0] == "<br>" else "", cue[len(head):])
+    return with_attr(with_attr(f'{head}<p class="v1" style="margin:0">{text}</p></cue>', "layer", "text"), "split", "words")
+
+
+# ------------------------------------------------------------------ by rule
+
+def key_word(words: list[str], known: Counter) -> int:
+    """The word that carries a line: one that comes back in the song but is no small word; else the longest."""
+    def weight(k: int) -> float:
+        w = re.sub(r"\W", "", words[k].lower())
+        return 0 if not w or w in SMALL else min(len(w), 6) + 1.5 * min(known[w] - 1, 3) + 0.4 * k / len(words)
+    return max(range(len(words)), key=weight)
+
+
+def plain(n: int, text: str, sheet: dict | None, loud: float | None, *, before: str = "", song: dict[int, str] | None = None, section: int = 0) -> str:
+    """A line as the rules of this song would set it: in its one matter, with what its letters do by nature. A louder section takes
+    the wilder of its habits, a line that comes back does what it did, and now and then nothing happens at all."""
+    law = letters_line(sheet)
+    kind = " ".join(filter(None, ((sheet or {}).get("TYPE", ""), (sheet or {}).get("STYLE", ""))))
+    matter = law.get("matter") or "paper"
+    acts = law["acts"].split() or list(NATURE[matter])
+    loud = 0.5 if loud is None else loud
+    acts.sort(key=lambda a: a not in CALM)
+    ring = acts if len(acts) < 3 else acts[: -1] if loud < 0.55 else acts[1:]
+    first = next((k for k, t in (song or {}).items() if t == text), n)  # the same words, the same way
+    act = ring[(section + first) % len(ring)]
+    if loud < 0.45 and first % 4 == 3:
+        act = "still"
+    words = text.split()
+    known = Counter(re.sub(r"\W", "", w.lower()) for t in dict.fromkeys((song or {n: text}).values()) for w in t.split())
+    k = key_word(words, known)
+    size = 1.5 if loud < 0.45 else 2.0 if loud < 0.75 else 2.5
+    latin = not re.search(r"[^\x00-\u024f\u2000-\u206f]", text)
+    font, weight = faces(kind)[latin]
+    accent = ' color="3"' if matter in ("neon", "clay", "metal", "print") and act != "still" else ""
+    body = " ".join(f'<b size="{size}"{accent}>{html.escape(w)}</b>' if i == k and len(words) > 1 else html.escape(w) for i, w in enumerate(words))
+    out = act
+    if (g := UPWARDS.get(law.get("gravity", ""))) and act not in ("still", "echo", "brush", "melt"):
+        out += f" g:{g}"
+    look = f'font="{font}" weight="{weight}" matter="{matter}" set="{"even" if act in ("still", "ribbon") else "fill"}"' + (' color="1"' if matter == "neon" else "")
+    if act == "ribbon":
+        look += ' path="M2 64 C22 26 40 26 52 48 S82 74 98 34"'
+    come = "from:old law:spring time:.6 spread:.25" if before and (first + section) % 5 == 2 and act not in ("still", "brush", "echo") else act
+    return f'<cue layer="letters" {look} in="{come}" hold="{act}" out="{out}">{body}</cue>'

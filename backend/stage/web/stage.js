@@ -7,6 +7,8 @@ import { Score } from './score.js';
 import { Dancer } from './dance.js';
 import { dress, mindGround, ownShadow, pass } from './ground.js';
 import { MIDDLE, Pace } from './pace.js';
+import { Letters, ready as lettersReady } from './letters.js';
+import { spell as readSpelling } from './spell.js';
 
 const Q = new URLSearchParams(location.search);
 const APP = Q.get('app') === '1';
@@ -1471,6 +1473,8 @@ function carry() {
   streams.clear();
   got = {};
   scene = null;
+  letters?.clear();
+  spelled.clear();
   camera.want = 0;
   for (const id of [...pending.keys()]) arrived(id);
   handsUp = false;
@@ -1538,6 +1542,11 @@ function brightness(color) {
   const [r, g, b] = parts.map((c) => (parseInt(c, 16) / 255) ** 2.2);
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
+const rgb = (hex) => {
+  const h = hex.slice(1);
+  return (h.length < 6 ? [...h].slice(0, 3).map((c) => c + c) : h.match(/../g).slice(0, 3)).map((c) => parseInt(c, 16) / 255);
+};
+const look = () => ({ ink: rgb(paint.ink), ground: rgb(paint.ground), colors: paint.colors.map(rgb) }); // the same for the letters
 function setPalette(colors, ink) {
   colors.slice(0, 5).forEach((c, i) => document.body.style.setProperty(`--c${i + 1}`, (paint.colors[i] = c)));
   if (ink && ink !== paint.ink) {
@@ -1548,6 +1557,7 @@ function setPalette(colors, ink) {
     tell({ type: 'ink', color: ink });
   }
   solids?.light(paint.colors, paint.ink);
+  letters?.light(look());
 }
 
 const oldScenes = new Set();
@@ -1879,9 +1889,9 @@ function caption() {
   return [{ el, x: r.left, y: r.top, w: r.width, h: r.height }];
 }
 /** What waits to be performed and is measured already. */
-const ahead = () => queue.flatMap((q) => q.marks ?? []);
+const ahead = () => queue.flatMap((q) => q.marks ?? []).concat(letters ? letters.type.words(now(), FORESIGHT).map((w) => ({ x: w.x, y: w.y, w: w.w, h: w.h, coming: true })) : []);
 /** Whether she stands on something that is to be read or seen; what is only a breath of ink does not count. */
-const covers = (list, spot) => list.some((m) => inTheWay(m, spot, 0.92) && (m.el.checkVisibility() && stance(m.el, new Map()).o > 0.3 || m.coming));
+const covers = (list, spot) => list.some((m) => inTheWay(m, spot, 0.92) && (m.coming || (m.el.checkVisibility() && stance(m.el, new Map()).o > 0.3)));
 
 /** Velody makes room: she stays in the place she was given if there is a free spot in it, smaller if she must, and
  *  otherwise goes to the freest spot on the screen. */
@@ -2046,6 +2056,9 @@ function receiveCue(stream, xml) {
   if (!id) return;
   const at = el.getAttribute('at');
   if (op === 'add' && expired({ el, stream })) return; // drawn too late: nobody needs its pictures any more
+  if (op === 'add' && el.getAttribute('layer') === 'letters' && !spell(stream, el)) plainly(el);
+  if (el.getAttribute('layer') === 'letters') return;
+  if (op === 'add' || op === 'remove') unspell(`${stream}/${id}`);
   const item = { el, stream, xml, id, op, at, came: wall(), ready: op !== 'add' && op !== 'patch' && op !== 'scene' };
   const ready = () => (item.ready = true);
   if (!item.ready) prepare(el).then(ready, ready);
@@ -2061,6 +2074,85 @@ function receiveCue(stream, xml) {
   } else queue.push(item);
   if (item.room && !base.home && item.room.w * item.room.h < 0.7 * V.safe.w * V.safe.h && (inTheWay(item.room, base.target) || inTheWay(item.room, base.pos))) giveWay();
 }
+// ---- words that are bodies
+
+const roomOfLetters = () => ({ w: V.w, h: V.h, floor: V.h, safe: V.safe, dpr: devicePixelRatio });
+let letters = null; // see letters.js; null while there is nothing to draw them with
+const spelled = new Map(); // name -> [stream, cue], to be timed again when the song is measured better
+const hers = new Float32Array(24);
+
+/** A cue of the letters. False when they cannot be drawn on this phone. */
+function spell(stream, el) {
+  const name = `${stream}/${el.id}`;
+  if (!letters?.able) return false;
+  const start = () => now() + Math.max(0, left(el.getAttribute('at') || 'now', stream) ?? 0);
+  const end = () => (el.hasAttribute('until') ? now() + (left(el.getAttribute('until'), stream) ?? 6) : Infinity);
+  const n = parseInt(el.getAttribute('line'), 10);
+  const from = start(); // on the clock of the moment, whenever it is asked again
+  const cue = readSpelling(el);
+  const texts = cue.words.map((w) => w.text);
+  const line = media.data?.lyrics?.[n];
+  if (!texts.length || (!Number.isNaN(n) && !line)) return true; // nothing to say, or a line that this song does not have
+  if (!letters.line(name, cue, line ? sungAt(line, media.data.lyrics[n + 1], texts, end()) : shownAt(from, texts, end()))) return false;
+  spelled.set(name, [stream, el]);
+  const i = queue.findIndex((q) => nameOf(q) === name && q.op === 'add'); // it stood there as plain text until now
+  if (i >= 0) drop(i);
+  cues.get(name)?.leave();
+  return true;
+}
+function unspell(name) {
+  if (spelled.delete(name)) letters?.drop(name);
+}
+
+/** When each word and syllable of a line is sung. */
+function sungAt(line, next, words, until) {
+  const all = words.map((w) => [...w].length);
+  const over = line.end ?? next?.t ?? line.t + 4;
+  let chars = line.chars;
+  const n = all.reduce((a, b) => a + b, 0);
+  if (!chars || chars.length !== n) { // not measured, or written in another way: evenly
+    const spread = Math.min((over - line.t) * 0.8, 0.22 * n);
+    chars = Array.from({ length: n }, (_, k) => line.t + (spread * k) / n);
+  }
+  until = Math.min(until, over + 1.2, next ? Math.max(next.t - 0.1, chars.at(-1) + 0.2) : Infinity);
+  let k = 0;
+  const out = all.map((size, i) => {
+    const own = chars.slice(k, k + size);
+    k += size;
+    return { t: own[0], end: Math.min(chars[k] ?? Math.min(over, until), own.at(-1) + (i === all.length - 1 ? 9 : 0.7)), chars: own };
+  });
+  return { words: out, until };
+}
+/** Words that nobody sings come one after another. */
+function shownAt(from, words, until) {
+  let at = from + 0.5;
+  return { until: Number.isFinite(until) ? until : from + 3600, words: words.map((w) => {
+    const t = at;
+    at += 0.12 + 0.03 * [...w].length;
+    return { t, end: at, chars: [...w].map((_, i) => t + i * 0.03) };
+  }) };
+}
+
+/** The same words as text, for a phone that cannot draw letters, and for letters that a typeface does not have. */
+function plainly(el) {
+  el.setAttribute('layer', 'text');
+  el.setAttribute('split', 'words');
+  const p = document.createElement('p');
+  p.className = 'v1';
+  p.style.margin = '0';
+  for (const b of el.querySelectorAll('b')) b.replaceWith(b.textContent);
+  p.append(...el.childNodes);
+  el.append(p);
+}
+
+/** Her body as circles, for the letters to bounce off. */
+function herBody() {
+  if (!media.data || !base.pos.r) return 0;
+  if (base.colliders) return Math.min(8, base.colliders(hers));
+  hers.set([base.pos.x, base.pos.y, base.pos.r * 0.95]);
+  return 1;
+}
+
 /** What is to be read or seen waits a moment until she has stepped aside. */
 const blocked = (item) => {
   const inWay = item.marks ? (spot) => covers(item.marks, spot) : (spot) => !base.home && !!item.room && inTheWay(item.room, spot);
@@ -2167,6 +2259,7 @@ function refold() {
   const was = V;
   measure();
   if (was.w === V.w && was.h === V.h && JSON.stringify(was.safe) === JSON.stringify(V.safe)) return;
+  letters?.size(roomOfLetters());
   // The first frame on the new screen is the old one, whole and centred; from there everything goes to its new place.
   const k = Math.min(1, V.w / was.w, V.h / was.h);
   const [dx, dy] = [(V.w - was.w * k) / 2, (V.h - was.h * k) / 2];
@@ -2202,6 +2295,14 @@ const engine = import('./solids.js').then((m) => {
   m.warm();
   solids = m;
 }).catch(() => {}); // without WebGL the flat pictures stay
+const alphabet = lettersReady().then(() => {
+  const canvas = Object.assign(document.createElement('canvas'), { id: 'letters' });
+  layerEl.text.before(canvas);
+  letters = new Letters({ canvas });
+  letters.size(roomOfLetters());
+  letters.light(look());
+  if (media.data) letters.music(media.data.beats);
+}).catch((e) => console.warn('letters', e)); // without them words are text
 function syncSolids(dt) {
   const spots = new Map();
   if (!media.data || pace.has.solid) for (const c of cues.values()) {
@@ -2583,7 +2684,7 @@ const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get(
 
 // The page lives as long as the app. When the server comes back with other files, the page makes room for its successor as
 // soon as nobody would notice: no song, nobody speaking, no question waiting, nothing on the screen that he may be reading.
-const FILES = ['./', 'stage.js', 'pace.js', 'velody.js', 'body.js', 'face.js', 'score.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js'];
+const FILES = ['./', 'stage.js', 'pace.js', 'velody.js', 'body.js', 'face.js', 'score.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js', 'letters.js', 'type.js', 'ink.js', 'field.js', 'signs.js', 'tumble.js', 'core.wasm', 'spell.js'];
 const versions = () => Promise.all(FILES.map((f) => fetch(f, { cache: 'no-cache' }).then((r) => (r.ok ? r.headers.get('etag') : null)))).then((v) => (v.includes(null) ? null : v.join()), () => null);
 let version = versions();
 let outgrown = 0;
@@ -2631,12 +2732,15 @@ function handle(msg) {
     } else {
       later(() => [...streams.values()].some((s) => s.open) || settle(), 600);
     }
-  } else if (msg.type === 'data' && msg.key === 'music') {
+  } else if (msg.type === 'data' && msg.key?.startsWith('glyphs')) letters?.learn(msg.value);
+  else if (msg.type === 'data' && msg.key === 'music') {
     if (media.data?.id && media.data.id === msg.value.id) { // measured better meanwhile; the song goes on
       Object.assign(media.data, msg.value);
       score.set(media.data, plan(media.data.id));
       choreograph();
       for (const c of [...cues.values(), ...queue.map((q) => q.set).filter(Boolean)]) c.time();
+      letters?.music(media.data.beats);
+      for (const [stream, el] of [...spelled.values()]) spell(stream, el);
       return;
     }
     account();
@@ -2644,6 +2748,7 @@ function handle(msg) {
     score.set(media.data, plan(media.data.id));
     choreograph();
     pace.start(performance.now(), MIDDLE); // in the middle, whatever came before it, and more as soon as there is room
+    letters?.music(media.data.beats);
     tune();
     if (msg.value.url && !APP) media.audio = Object.assign(new Audio(msg.value.url), { preload: 'auto' });
   } else if (msg.type === 'dance') {
@@ -2840,6 +2945,12 @@ function loop(ts) {
   }
   done('Velody');
   if (base.dancer.queue?.length && performance.now() - ts < 6) base.dancer.prepare();
+  if (letters?.type.order?.length) {
+    letters.move(t, pace.step, hers, herBody());
+    done('letters moved');
+    letters.draw();
+    done('letters');
+  }
   pump();
   done('pump');
   syncSolids(dt); // last: whatever goes wrong in there, the screen goes on
@@ -2850,7 +2961,7 @@ frame = requestAnimationFrame(loop);
 
 window.__stage = {
   handle, open, media, cues, queue, velodies, sig, streams, ghosts, pace,
-  get V() { return V; }, get solids() { return solids?.state?.(); }, get video() { return video; }, get frames() { return frames; },
+  get V() { return V; }, get solids() { return solids?.state?.(); }, get letters() { return letters; }, get video() { return video; }, get frames() { return frames; },
 };
 window.__frames = () => frames;
 
@@ -2859,7 +2970,7 @@ if (replay) fetch(replay).then((r) => r.text()).then((s) => s.split('\n').filter
 else connect();
 const wish = Q.get('ask');
 if (wish) ws.addEventListener('open', () => open({ ask: wish }), { once: true });
-engine.then(() => requestAnimationFrame((ts) => {
+Promise.all([engine, alphabet]).then(() => requestAnimationFrame((ts) => {
   pace.to(0); // opening the graphics was slow, the phone need not be
   pace.resume(ts);
   tell({ type: 'ready' });
