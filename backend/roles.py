@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import json
+import logging
 import socket
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 
 import model_choice
 
+log = logging.getLogger("velody.roles")
 ROLES_PATH = Path(__file__).with_name("model_roles.json")
 REST_S = 60.0  # a model that was silent or refused is asked last for this long: he waits for it once, not at every step
 _resting: dict[str, float] = {}
@@ -44,6 +48,10 @@ def load_roles(path: str | Path | None = None) -> dict[str, list[dict]]:
             if "slot" in entry:
                 entry["model"] = chosen[entry.pop("slot")]
     return data
+
+
+class CutShort(ValueError):
+    """The answer ends in the middle."""
 
 
 def extract_json_object(text: str) -> dict | None:
@@ -131,3 +139,112 @@ def call_role(
         f"all attempts failed for role {role}: " + "; ".join(attempts),
         attempts=attempts,
     )
+
+
+# --- An answer as it is written ---
+
+# The chat template of Muse Glimmer 1.5 draws this as a thought that is finished, so the model writes its answer at once (#94).
+# Sent only to the model an entry names in ``finished_thought``: another one chosen for the slot gets the messages as they are.
+FINISHED_THOUGHT = {"role": "assistant", "content": "", "reasoning_content": "Answer now.", "reasoning": "Answer now."}
+
+_refused_thoughts: set[str] = set()  # models whose server does not take it (any more)
+
+Connect = Callable[[str, dict, dict, float], AbstractContextManager[Iterable[bytes]]]
+
+
+def _connect(url: str, payload: dict, headers: dict, timeout: float) -> AbstractContextManager[Iterable[bytes]]:
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    return urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers, method="POST"), timeout=timeout)
+
+
+def _skips_thought(entry: dict, thinks: bool) -> bool:
+    return entry.get("finished_thought") == entry["model"] and not thinks and entry["model"] not in _refused_thoughts
+
+
+def _pieces(entry: dict, messages: list[dict], max_tokens: int, connect: Connect, thinks: bool = False) -> Iterator[str]:
+    """What one model writes, piece by piece; "" whenever it has only been thinking."""
+    model, effort, timeout = entry["model"], entry.get("reasoning_effort"), entry.get("timeout", 30)
+    if effort and (model, effort) in model_choice._refused_efforts:
+        effort = None
+    if _skips_thought(entry, thinks):
+        messages = [*messages, FINISHED_THOUGHT]
+    # Left to itself a model may think at length.
+    room = model_choice.REASONING_HEADROOM.get(effort or "high", 0) if entry.get("reasoning_effort") else 0
+    payload = {"model": model, "messages": messages, "max_tokens": max_tokens + room, "stream": True}
+    if effort:
+        payload["reasoning_effort"] = effort
+    deadline = time.monotonic() + timeout
+    written = finished = False
+    with connect(model_choice.CHAT_URL, payload, model_choice.HEADERS, timeout) as lines:
+        for line in lines:
+            line = line.strip()
+            if not line.startswith(b"data:"):
+                if line:  # a server that only keeps the line open
+                    if not written and time.monotonic() > deadline:
+                        raise TimeoutError("still thinking")
+                    yield ""
+                continue
+            line = line[5:].strip()
+            if line == b"[DONE]":
+                break
+            event = json.loads(line)
+            if event.get("error"):
+                raise ValueError("malformed response")
+            why = next((choice.get("finish_reason") for choice in event.get("choices") or []), None)
+            if why == "length":
+                raise CutShort("the answer ran into the token limit")
+            finished = finished or bool(why)
+            text = next((choice.get("delta", {}).get("content") for choice in event.get("choices") or []), None) or ""
+            written = written or bool(text)
+            if not written and time.monotonic() > deadline:
+                raise TimeoutError("still thinking")
+            yield text
+        else:
+            if not finished:
+                raise CutShort("the connection ended before the answer")
+
+
+def stream_role(role: str, messages: list[dict], max_tokens: int = 600, connect: Connect | None = None, thinks: bool = False,
+                served: Callable[[str, bool], None] | None = None) -> Iterator[str]:
+    """The answer of ``role`` while it is being written. "" means that the model is still thinking, so the caller
+    can give up between two pieces. The next model is asked only as long as nothing was written: half an answer
+    may already have been spoken. ``thinks``: this one needs thought, also where an entry would skip it. ``served(model, thought)`` is called before the first piece of text: who writes, and whether it was given time to think. One that breaks off raises ``RoleError`` after what there was of it."""
+    entries = load_roles().get(role) or []
+    now = time.monotonic()
+    attempts: list[str] = []
+    for entry in sorted(entries, key=lambda e: _resting.get(e["model"], 0.0) > now):
+        model, effort = entry["model"], entry.get("reasoning_effort")
+        written = without = dropped = False
+        for _ in range(3):  # a request that is refused is sent again without the finished thought, then without the effort
+            try:
+                for text in _pieces(entry, messages, max_tokens, connect or _connect, thinks or without):
+                    if text and not written and served is not None:
+                        served(model, not _skips_thought(entry, thinks or without) and effort not in (None, "none"))
+                    if text and without and not written and not dropped:
+                        _refused_thoughts.add(model)
+                        log.warning("%s refuses the finished thought: it thinks before every answer now", model)
+                    written = written or bool(text)
+                    yield text
+                if written:
+                    return
+                attempts.append(f"{model}: empty content")
+            except Exception as exc:
+                attempts.append(f"{model}: {_reason_for(exc)}")
+                wrong_request = getattr(exc, "code", None) in (400, 422)
+                if isinstance(exc, urllib.error.HTTPError):
+                    exc.close()
+                if isinstance(exc, OSError) and not wrong_request:
+                    _resting[model] = time.monotonic() + REST_S
+                if written:
+                    break
+                if wrong_request and not without and _skips_thought(entry, thinks):
+                    without = True
+                    continue
+                if wrong_request and effort and (model, effort) not in model_choice._refused_efforts:
+                    model_choice._refused_efforts.add((model, effort))
+                    dropped = True
+                    continue
+            break
+        if written:
+            break
+    raise RoleError(f"all attempts failed for role {role}: " + "; ".join(attempts), attempts=attempts)

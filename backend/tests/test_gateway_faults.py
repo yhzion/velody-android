@@ -25,11 +25,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import websockets
 
 import actions
+import answer
 import phrases
-import router as real_router
+import roles as role_pool
 import voice_gateway
 from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, Frame, HaruSession, f32_to_pcm16
-from test_actions import SNOW, FakeDevLoop, FakeMusic, FakeRoles, FakeRouter, FakeStage, FakeWeather, Intent
+from test_actions import LOOK_UP, SNOW, FakeDevLoop, FakeMusic, FakeRoles, FakeStage, FakeWeather, fact
 from voice_gateway import Deps, Gateway
 
 
@@ -136,6 +137,9 @@ class Phone:
     def said(self):
         return [e["delta"].strip() for e in self.events if e["type"] == "assistant_text"]
 
+    def questions(self):
+        return [e for e in self.events if e["type"] == "question"]
+
     def music(self, action):
         return [e["track"]["id"] for e in self.events if e["type"] == "music" and e["action"] == action]
 
@@ -151,8 +155,8 @@ class FaultCase(unittest.IsolatedAsyncioTestCase):
         Haru.open_now = 0
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        for module, name, value in ((actions, "STATE_FILE", Path(self.tmp.name) / "state.json"), (actions, "ACK_DELAY_S", 5.0),
-                                    (actions, "JOIN_WAIT_S", 0.1), (voice_gateway, "MERGE_GAP_S", 0.1)):
+        for module, name, value in ((actions, "STATE_FILE", Path(self.tmp.name) / "state.json"), (answer, "WAIT_S", 5.0),
+                                    (voice_gateway, "MERGE_GAP_S", 0.1)):
             patch = mock.patch.object(module, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -168,7 +172,7 @@ class FaultCase(unittest.IsolatedAsyncioTestCase):
 
         self.deps = Deps(haru_factory=Haru, reference_wav=lambda: b"", transcribe=transcribe, synthesize=synthesize,
                          match_wake=phrases.match_wake, match_stop=phrases.match_stop, strip_wake=phrases.strip_wake)
-        self.actions = actions.Actions(self.deps, router=FakeRouter(), roles=FakeRoles(), weather=FakeWeather(), stage=FakeStage(),
+        self.actions = actions.Actions(self.deps, roles=FakeRoles(), weather=FakeWeather(), stage=FakeStage(),
                                        music=FakeMusic())
         self.deps.on_user_text, self.deps.on_control = self.actions.on_user_text, self.actions.on_control
         self.gateway = Gateway(self.deps, "secret")
@@ -185,6 +189,15 @@ class FaultCase(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.05)
         return phone
 
+    def mind(self, **plan):
+        """What the played mind answers from now on."""
+        self.actions.roles.plan = {"template": "recall", **plan}
+
+    async def press(self, phone, text):
+        """He touches a button of the question on the phone."""
+        shown = [q for q in phone.questions() if not q.get("done")][-1]
+        await phone.send(type="answer", id=shown["id"], answer=text)
+
     def session(self):
         return next(reversed(self.gateway.sessions.values()))
 
@@ -197,7 +210,7 @@ class FaultCase(unittest.IsolatedAsyncioTestCase):
 
 class DroppedPhoneTest(FaultCase):
     async def test_an_answer_still_being_found_reaches_the_phone_when_it_is_back(self):
-        self.actions.router = FakeRouter(Intent("research", "에펠탑 높이가 얼마야?"))
+        self.mind(**LOOK_UP)
         self.actions.stage = FakeStage({"web": "330미터"}, delay=0.4)
         phone = await self.phone()
         await phone.send(type="say", text="에펠탑 높이가 얼마야?")
@@ -210,12 +223,8 @@ class DroppedPhoneTest(FaultCase):
         self.assertEqual(len(self.actions.stage.of("show")), 1, "it is not looked up a second time")
 
     async def test_a_drop_while_the_words_are_being_understood_loses_nothing(self):
-        class Slow(FakeRouter):
-            def understand(self, text, ctx=None):
-                time.sleep(0.3)
-                return super().understand(text, ctx)
-
-        self.actions.router = Slow(Intent("time"))
+        self.mind(template="time")
+        self.actions.roles.piece_s = 0.05
         phone = await self.phone()
         await phone.send(type="say", text="몇 시야?")
         await asyncio.sleep(0.1)
@@ -226,7 +235,7 @@ class DroppedPhoneTest(FaultCase):
 
     async def test_an_answer_cut_off_by_the_drop_is_told_again_and_leaves_no_conversation_open(self):
         self.clip_s = 1.0
-        self.actions.router = FakeRouter(Intent("time"))
+        self.mind(template="time")
         phone = await self.phone()
         await phone.send(type="say", text="몇 시야?")
         await self.until(phone.said)
@@ -247,9 +256,11 @@ class DroppedPhoneTest(FaultCase):
                 return super().prepare(track_id)
 
         self.actions.music = Slow()
-        self.actions.router = FakeRouter(Intent("approve"))
+        self.mind(template="approve", action={"target": "pending"})
         phone = await self.phone()
-        self.actions.offer(self.session(), "music", tracks=[{"id": f"vid{i}", "title": f"곡{i}"} for i in range(3)], query="겨울")
+        tracks = [{"id": f"vid{i}", "title": f"곡{i}"} for i in range(3)]
+        self.actions.offer(self.session(), "action", question="틀까요?", buttons=[], tracks=tracks, again=answer.Question("틀까요?", [], []),
+                           run=lambda phone: self.actions.play(phone, tracks, "겨울"))
         await self.session().unheard("응 틀어줘")
         await asyncio.sleep(0.1)
         await phone.drop()
@@ -262,7 +273,7 @@ class DroppedPhoneTest(FaultCase):
         self.assertEqual(again.music("queue"), ["vid2"], "the list does not end with the song that was playing")
 
     async def test_what_is_asked_again_while_it_is_looked_for_is_answered_once(self):
-        self.actions.router = FakeRouter(Intent("research", "에펠탑 높이가 얼마야?"))
+        self.mind(**LOOK_UP)
         self.actions.stage = FakeStage({"web": "330미터"}, delay=0.6)
         phone = await self.phone()
         await phone.send(type="say", text="에펠탑 높이가 얼마야?")
@@ -276,7 +287,7 @@ class DroppedPhoneTest(FaultCase):
 
     async def test_the_time_of_an_hour_ago_is_not_told_to_a_boss_who_comes_back(self):
         self.clip_s = 1.0
-        self.actions.router = FakeRouter(Intent("time"))
+        self.mind(template="time")
         with mock.patch.object(actions, "HANDED_S", 0.2):
             phone = await self.phone()
             await phone.send(type="say", text="몇 시야?")
@@ -293,17 +304,17 @@ class SpeakingTest(FaultCase):
         """"기억해 둘게요." answered the first thing to remember, "여전히 그대로예요." the second."""
         self.actions.deps.memory = SimpleNamespace(record=lambda *a, **k: None, apply_corrections=lambda t: t, recent_transcript=lambda n: "",
                                                    card_context=lambda *a, **k: "", distill=lambda: None)
-        self.actions.router = real_router  # the played one would answer both with the first request
         phone = await self.phone()
         for n, text in enumerate(("커피 좋아하는 거 기억해", "열쇠는 서랍에 있어 기억해"), 1):
+            self.mind(template="memory", action={"remember": text}, say="기억해 둘게요.")
             await self.session().unheard(text)
             await self.until(lambda: len(phone.said()) == n)
             await asyncio.sleep(0.5)
         self.assertEqual(phone.said(), ["기억해 둘게요.", "기억해 둘게요."])
 
-    async def test_what_the_boss_did_not_hear_is_not_called_unchanged(self):
+    async def test_what_the_boss_did_not_hear_is_said_again(self):
         self.clip_s = 1.0
-        self.actions.router = FakeRouter(Intent("weather"))
+        self.mind(template="weather", facts=[fact("weather")])
         self.actions.state["location"] = {"lat": 37.6, "lon": 127.0}
         phone = await self.phone()
         await phone.send(type="say", text="오늘 날씨 어때?")
@@ -339,19 +350,12 @@ class SpeakingTest(FaultCase):
             await phone.sound(np.zeros(SAMPLE_RATE // 2, np.float32))
             self.assertEqual(phone.said(), ["다 됐어요."])
 
-    async def test_the_same_answer_to_two_requests_is_said_once(self):
-        promise = "이건 조금 걸려요. 알아보고 말씀드릴게요."
-        self.assertEqual(await self.actions.join([(Intent("research", "가"), promise), (Intent("research", "나"), promise)]), promise)
-
     async def test_an_action_that_ends_during_its_acknowledgement_lets_the_conversation_be_heard_after_it(self):
-        class Slow(FakeRouter):
-            def understand(self, text, ctx=None):
-                time.sleep(0.2)
-                return super().understand(text, ctx)
-
-        self.actions.router = Slow(Intent("none"))
+        self.mind(wait="잠깐 볼게요.", **LOOK_UP)
+        self.actions.stage = FakeStage({"web": "330미터"}, delay=0.2)
+        self.actions.wanted = lambda session, turn: False  # what is found is stale: it ends without an answer
         self.clip_s = 1.0
-        with mock.patch.object(actions, "ACK_DELAY_S", 0.1):
+        with mock.patch.object(answer, "WAIT_S", 0.1):
             phone = await self.phone()
             session = self.session()
             first = session.haru
@@ -370,41 +374,52 @@ class SpeakingTest(FaultCase):
         await phone.drop()
 
 class OrderQuestionTest(FaultCase):
-    async def test_the_conversation_stays_muted_while_an_order_waits_for_an_answer(self):
-        phone = await self.phone()
+    QUESTION = "'테스트 돌려' 이렇게 할까요?"
+
+    async def ordered(self, mode="continuous"):
+        """He has pointed at something, and what would be done waits for his yes. The agent is played."""
+        await asyncio.sleep(0.1)
+        self.actions.phones.clear()  # nothing of an earlier case comes along
+        self.actions._late.clear()
+        for waiting in (self.actions._line, self.actions._asker, self.actions._kept):
+            waiting.clear()
+        self.orders = []
+        self.actions.agent = SimpleNamespace(ask=lambda prompt, limit: self.orders.append(prompt) or {"ok": False})
+        self.mind(template="rex_command", action={"order": "테스트 돌려"}, say="네, 전할게요.")
+        phone = await self.phone(mode)
         session = self.session()
-        self.assertEqual(Haru.open_now, 1)
+        await session.unheard("그거 해 줘")
+        await self.until(lambda: session.question is not None and session.busy_actions == 0)
+        self.assertEqual(phone.said(), [self.QUESTION], "the question itself is spoken, once")
+        self.assertEqual(session.question.text, self.QUESTION)
+        self.mind(template="approve", action={"target": "pending"}, say="네.")
+        return phone, session
+
+    async def test_the_conversation_stays_muted_while_an_order_waits_for_an_answer(self):
+        phone, session = await self.ordered()
         first = session.haru
-        question = "'음악 유지해' 이렇게 하면 될까요?"
-        session.context.setdefault("offers", {})["order"] = {"question": question, "at": time.time()}
-        await session.report(question)
-        await asyncio.sleep(0.05)
-        self.assertEqual(phone.said(), [question], "the question itself is still spoken")
-        self.assertTrue(session.quiet, "Haru would talk over the question while the order waits")
-        self.assertIs(session.haru, first, "the conversation is muted, not closed")
-        self.assertEqual(Haru.open_now, 1)
-        await session.release_haru()
-        self.assertTrue(session.quiet, "Haru would talk over the answer while the order waits")
-        self.assertIs(session.haru, first)
-        self.assertEqual(Haru.open_now, 1)
-        session.context["offers"].pop("order")
-        await session.report("알겠어요.")
-        await asyncio.sleep(0.05)
+        self.assertIsNotNone(first)
+        for resume in (session.release_haru, session.open_haru, lambda: session.report("빌드가 끝났어요."), lambda: session.ack("잠시만요.")):
+            await resume()
+            await asyncio.sleep(0.05)
+            self.assertTrue(session.quiet, "Haru would talk over the question while the order waits")
+            self.assertIs(session.haru, first, "the conversation is muted, not closed")
+            self.assertEqual(Haru.open_now, 1)
+        self.assertEqual(self.orders, [])
+        await self.press(phone, actions.YES["answer"])
+        await self.until(lambda: self.orders and phone.said()[-1] == "네, 전할게요." and not session.quiet)
+        self.assertEqual(len(self.orders), 1)
+        self.assertIn("테스트 돌려", self.orders[0])
         self.assertIs(session.haru, first)
         self.assertFalse(session.quiet)
         self.assertEqual(Haru.open_now, 1)
         await phone.drop()
 
     async def test_an_action_that_asks_for_an_order_leaves_the_phone_listening(self):
-        phone = await self.phone()
-        session = self.session()
-        self.actions.router = FakeRouter(Intent("rex_command", ask="음악 유지해"))
-        await session.unheard("그거 해 줘")
-        await self.until(lambda: phone.said() and session.busy_actions == 0)
+        phone, session = await self.ordered()
         await asyncio.sleep(0.1)
-        offer = session.context["offers"]["order"]
-        self.assertEqual(phone.said(), [offer["question"]], "the question itself is still spoken")
-        self.assertTrue(offer["question"].endswith("이렇게 하면 될까요?"))
+        shown, = phone.questions()
+        self.assertEqual((shown["text"], shown["buttons"]), (self.QUESTION, [actions.YES, actions.NO]))
         self.assertTrue(session.quiet, "Haru would talk over the answer while the order waits")
         self.assertEqual(Haru.open_now, 1)
         self.assertEqual(session.state, "listening", "the phone must not be left on thinking while the order waits")
@@ -412,36 +427,352 @@ class OrderQuestionTest(FaultCase):
         self.assertEqual(states[-1], "listening")
         await phone.drop()
 
+    async def test_a_question_that_ends_without_a_word_gives_the_conversation_back(self):
+        """Refused with the button, stopped, or left alone until it expires: nothing is said, and Haru must be heard again."""
+        for ends in ("refused", "stopped", "expired"):
+            with self.subTest(ends), mock.patch.object(answer, "QUESTION_TTL_S", 0.8 if ends == "expired" else 180.0):
+                phone, session = await self.ordered()
+                first = session.haru
+                self.assertTrue(session.quiet, "muted while the question waits")
+                if ends == "refused":
+                    await self.press(phone, actions.NO["answer"])
+                elif ends == "stopped":
+                    await session.end_question(None)
+                await self.until(lambda: not session.quiet and "action" not in session.context["offers"])
+                self.assertFalse(session.quiet, "nothing waits any more")
+                self.assertFalse(session.holding)
+                self.assertEqual(len(phone.said()), 1)
+                self.assertIsNone(session.question)
+                self.assertNotIn("action", session.context["offers"])
+                self.assertEqual(phone.questions()[-1].get("done"), True, "and the phone clears it")
+                self.assertEqual(self.orders, [])
+                self.assertIs(session.haru, first)
+                await phone.drop()
+
+    async def test_a_question_goes_on_after_a_reconnect_and_gives_the_new_line_its_conversation(self):
+        for button, orders in ((actions.NO, 0), (actions.YES, 1)):
+            with self.subTest(button["label"]):
+                phone, old = await self.ordered()
+                await phone.drop()
+                await self.until(lambda: old.closed)
+                back = await self.phone()
+                session = self.session()
+                await self.until(lambda: session.question is not None)
+                await asyncio.sleep(0.1)
+                self.assertEqual([q["text"] for q in back.questions()], [self.QUESTION], "it is on the screen again")
+                self.assertEqual(back.said(), [], "and is not asked a second time by voice")
+                self.assertTrue(session.quiet)
+                await self.press(back, button["answer"])
+                await self.until(lambda: len(self.orders) == orders and session.haru is not None and not session.quiet)
+                self.assertEqual(len(self.orders), orders)
+                self.assertIsNotNone(session.haru)
+                self.assertFalse(session.quiet)
+                await back.drop()
+
+    async def test_a_question_whose_time_ran_out_while_the_phone_was_away_does_not_come_back(self):
+        with mock.patch.object(answer, "QUESTION_TTL_S", 0.4):
+            phone, old = await self.ordered()
+            await phone.drop()
+            await self.until(lambda: old.closed)
+            await asyncio.sleep(0.5)
+            back = await self.phone()
+            await asyncio.sleep(0.2)
+        self.assertEqual((back.questions(), self.orders), ([], []))
+        self.assertFalse(self.session().quiet)
+        await back.drop()
+
     async def test_direct_opens_do_not_unmute_the_conversation_while_an_order_waits_for_an_answer(self):
+        phone, session = await self.ordered()
+        first = session.haru
+        await session.open_haru()
+        self.assertIs(session.haru, first, "a direct open neither closes nor doubles the conversation")
+        self.assertTrue(session.quiet)
+        self.assertEqual((session.state, Haru.open_now), ("listening", 1))
+        await session.set_mode("idle", "stop_phrase")  # he has left: the question ends, and nothing of it is done
+        self.assertIsNone(session.question)
+        self.assertEqual(Haru.open_now, 0)
+        await session.set_mode("continuous", "wake")
+        await asyncio.sleep(0.05)
+        self.assertIsNotNone(session.haru, "with the question gone the conversation opens again")
+        self.assertFalse(session.quiet)
+        self.assertEqual((Haru.open_now, self.orders), (1, []))
+        self.assertNotIn("action", session.context["offers"])
+        await phone.drop()
+
+    def two(self):
+        """The next request holds two orders that both need his yes."""
+        plan = [{"requests": 2, "template": "rex_command"}, {"action": {"order": "테스트 돌려"}, "say": "전할게요."},
+                {"template": "rex_command"}, {"action": {"order": "열쇠를 서랍에 넣어"}, "say": "그것도 전할게요."}]
+        roles_, left = self.actions.roles, [plan]
+        write = roles_.write
+        roles_.write = lambda messages: left.pop() if left and "맡겼던 일의 소식" not in messages[-1]["content"] else write(messages)
+
+    async def two_ordered(self, mode="continuous"):
+        self.two()
+        phone, session = await self.ordered(mode)
+        self.actions.roles.text = "소식이에요."
+        return phone, session
+
+    async def slowly_spoken(self, seconds):
+        """Synthesis takes as long as the real one, 0.4 to 0.85 s."""
+        at_once = self.deps.synthesize
+
+        async def synthesize(text):
+            await asyncio.sleep(seconds)
+            return await at_once(text)
+
+        self.deps.synthesize = synthesize
+
+    async def test_a_tap_turn_lasts_until_the_confirmation_of_a_late_press_has_been_heard(self):
+        for seconds in (0.4, 0.85):
+            with self.subTest(seconds):
+                phone, session = await self.ordered("tap")
+                before, at_once = phone.voice_s, self.deps.synthesize
+                for moment in ("started", "last_user_voice", "last_assistant_voice"):  # he has thought for a minute
+                    setattr(session.turn, moment, getattr(session.turn, moment) - 60)
+                await self.slowly_spoken(seconds)
+                self.actions.agent = SimpleNamespace(ask=lambda prompt, limit: self.orders.append(prompt) or time.sleep(3) or {"ok": False})
+                await self.press(phone, actions.YES["answer"])
+                await asyncio.sleep(seconds + 0.6)
+                self.assertEqual((len(self.orders), phone.said()[1:], session.mode), (1, ["네, 전할게요."], "tap"))
+                self.assertGreater(phone.voice_s - before, 0.2, "he hears it")
+                self.deps.synthesize = at_once
+                await phone.drop()
+
+    async def test_the_second_of_two_orders_is_asked_in_a_tap_turn_too(self):
+        phone, session = await self.two_ordered("tap")
+        for moment in ("started", "last_user_voice", "last_assistant_voice"):
+            setattr(session.turn, moment, getattr(session.turn, moment) - 60)
+        await self.slowly_spoken(0.85)
+        await self.press(phone, actions.YES["answer"])
+        await self.until(lambda: session.question is not None and "열쇠" in session.question.text, 6.0)
+        self.assertIsNotNone(session.question)
+        self.assertIn("'열쇠를 서랍에 넣어' 이렇게 할까요?", phone.said())
+        await self.press(phone, actions.YES["answer"])
+        await self.until(lambda: len(self.orders) == 2)
+        self.assertEqual(len(self.orders), 2)
+        await phone.drop()
+
+    async def test_he_is_not_asked_the_second_order_when_he_stops_or_leaves(self):
+        for way in ("그만", "idle"):
+            with self.subTest(way):
+                phone, session = await self.two_ordered()
+                if way == "idle":
+                    await phone.send(type="set_mode", mode="idle", reason="orb")
+                else:
+                    self.mind(template="none")
+                    await session.on_user_text(way, began=session.deps.clock())
+                await asyncio.sleep(0.8)
+                self.assertEqual((len(phone.said()), session.question, self.orders), (1, None, []))
+                self.assertEqual(session.mode, "idle" if way == "idle" else "continuous", "nothing wakes the phone")
+                await phone.drop()
+
+    async def test_a_drop_or_a_question_about_the_first_order_loses_neither(self):
+        for way in ("drop", "asks"):
+            with self.subTest(way):
+                phone, session = await self.two_ordered()
+                if way == "drop":
+                    await phone.drop()
+                    phone = await self.phone()
+                    session = self.session()
+                else:
+                    self.mind(template="recall", say="음악을 그대로 두는 거예요.")
+                    await session.on_user_text("그게 무슨 뜻이야?", began=session.deps.clock())
+                    await self.until(lambda: "음악을 그대로 두는 거예요." in phone.said())
+                await self.until(lambda: session.question is not None)
+                self.assertEqual(session.question.text, self.QUESTION)
+                for order in ("테스트", "열쇠"):
+                    await self.until(lambda: session.question is not None and order in session.question.text)
+                    await self.press(phone, actions.YES["answer"])
+                    await self.until(lambda: any(order in o.rsplit("보스의 부탁", 1)[1] for o in self.orders))
+                self.assertEqual(len(self.orders), 2)
+                await phone.drop()
+
+    async def test_the_question_moves_to_a_new_line_before_the_old_one_is_known_to_be_dead(self):
+        for way in ("button", "voice"):
+            with self.subTest(way):
+                old_phone, old = await self.ordered()
+                phone = await self.phone()
+                session = self.session()
+                self.assertIsNot(session, old)
+                await self.until(lambda: session.question is not None)
+                self.assertIsNone(old.question)
+                self.assertTrue(session.quiet)
+                self.assertEqual(phone.said(), [], "not asked again by voice")
+                if way == "button":
+                    await self.press(phone, actions.YES["answer"])
+                else:
+                    await session.on_user_text("응 그렇게 해", began=session.deps.clock())
+                await self.until(lambda: self.orders and session.question is None)
+                await old_phone.drop()
+                await self.until(lambda: old.closed)
+                await asyncio.sleep(0.2)
+                self.assertEqual(len(self.orders), 1)
+                self.assertIsNone(session.question, "what is decided does not come back")
+                await phone.drop()
+
+    async def test_the_news_of_a_change_waits_for_the_order_and_is_told_afterwards(self):
+        phone, session = await self.ordered()
+        self.actions.devloop = devloop = FakeDevLoop()
+        self.actions.watch_dev = lambda device: None
+        self.actions.roles.text = "노래 카드를 없앴어요. 적용할까요?"
+        await self.actions.announce_dev("fold", devloop.task)
+        await asyncio.sleep(0.4)
+        self.assertEqual((phone.said(), session.question.text), ([self.QUESTION], self.QUESTION), "the order still waits")
+        await self.press(phone, actions.NO["answer"])
+        await self.until(lambda: session.question is not None and session.question.buttons == [actions.APPLY, actions.SEND_BACK])
+        self.assertEqual(phone.said()[1:], ["노래 카드를 없앴어요.", "'노래 카드 없애 줘' 바꾼 것을 적용할까요?"])
+        await self.press(phone, actions.APPLY["answer"])
+        await self.until(lambda: devloop.decisions)
+        self.assertEqual((devloop.decisions, self.orders), ([("approve", "t1")], []))
+        await phone.drop()
+
+    async def test_a_reply_leaves_no_mark_on_later_words(self):
+        """It said the same as a request still being answered, and was dropped with it."""
+        phone, session = await self.ordered()
+        self.actions.roles.piece_s = 0.05
+        self.mind(template="recall", say="네, 그럼요. 말씀하세요. 듣고 있어요.")
+        session.context["working"] = [answer.Turn(heard="그래")]
+        await session.on_user_text("그래", began=session.deps.clock())
+        await self.until(lambda: session.question is not None and session.busy_actions == 0)
+        self.assertNotIn("reply", session.context)
+        session.context["working"].clear()
+        self.actions.roles.piece_s = 0.0
+        self.mind(template="approve", action={"target": "pending"}, say="네.")
+        await session._sound("video", True, None)
+        await session.on_user_text("그래 그렇게 해", began=session.deps.clock(), over_sound=True)
+        await self.until(lambda: session.busy_actions == 0)
+        self.assertEqual(self.orders, [])
+        await phone.drop()
+
+    async def test_a_newer_question_waits_for_the_one_that_is_asked(self):
+        phone, session = await self.ordered()
+        newer = self.actions.dev_question(FakeDevLoop().task)
+        self.actions.offer(session, "dev", task_id="t1", request="노래 카드", question=newer.text, again=newer)
+        await self.actions.put(session, [(answer.Turn(), newer)])
+        self.mind(template="none")
+        await session.on_user_text("저쪽 테이블에 놔 주세요", began=session.deps.clock())
+        await self.until(lambda: session.question is not None and len(phone.questions()) > 2)
+        self.assertEqual(session.question.text, self.QUESTION, "noise ends nothing, and brings nothing older back over it")
+        await self.press(phone, actions.NO["answer"])
+        await self.until(lambda: session.question is not None and session.question.text == newer.text)
+        self.assertEqual(session.question.text, newer.text)
+        await phone.drop()
+
+    async def test_a_question_put_again_has_its_whole_time(self):
+        with mock.patch.object(answer, "QUESTION_TTL_S", 1.2):
+            phone, session = await self.ordered()
+            await asyncio.sleep(0.8)
+            session.transcript.append(("assistant", "커피 드실래요?"))  # her question is not the last thing she said any more
+            await session.on_user_text("응", began=session.deps.clock())
+            await self.until(lambda: len(phone.said()) == 2 and session.question is not None)
+            await asyncio.sleep(0.7)
+            self.assertIsNotNone(session.question)
+            await self.press(phone, actions.YES["answer"])
+            await self.until(lambda: self.orders)
+        self.assertEqual(len(self.orders), 1)
+        await phone.drop()
+
+    async def test_a_failed_step_rebuilds_the_conversation_muted_while_the_order_waits(self):
+        phone, session = await self.ordered()
+        first, step = session.haru, Haru.step
+
+        async def fails_once(haru, frame):
+            if haru is first:
+                raise voice_gateway.HaruError("engine", "the speech model dropped a frame")
+            return await step(haru, frame)
+
+        with mock.patch.object(Haru, "step", fails_once):
+            for _ in range(40):
+                await phone.sound(np.zeros(FRAME_SAMPLES, np.float32))
+                if first.closed and session.haru not in (None, first):
+                    break
+            await asyncio.sleep(0.1)
+            self.assertTrue(first.closed)
+            self.assertIsNotNone(session.haru, "a waiting question does not leave the conversation closed")
+            self.assertIsNot(session.haru, first)
+            self.assertTrue(session.quiet, "and Haru does not talk over it")
+            self.assertEqual(Haru.open_now, 1)
+            self.assertIsNotNone(session.question)
+            await self.press(phone, actions.YES["answer"])
+            await self.until(lambda: self.orders and not session.quiet)
+        self.assertEqual(len(self.orders), 1)
+        await phone.drop()
+
+    async def test_a_conversation_rebuilt_behind_the_lock_stays_muted_under_a_question(self):
+        phone, session = await self.ordered()
+        await session.haru_lock.acquire()
+        haru, session.haru = session.haru, None
+        opening = asyncio.create_task(session.open_haru())
+        await asyncio.sleep(0.05)
+        session.haru, session.held = haru, False  # the rollover has just finished
+        session.haru_lock.release()
+        await opening
+        self.assertTrue(session.quiet, "Haru does not talk over the question")
+        await phone.drop()
+
+    async def test_an_order_from_a_video_that_has_just_ended_is_put_to_him(self):
+        self.actions.agent = SimpleNamespace(ask=lambda prompt, limit: self.orders.append(prompt) or {"ok": False})
+        self.orders = []
         phone = await self.phone()
         session = self.session()
-        self.assertEqual(Haru.open_now, 1)
-        first = session.haru
-        question = "'음악 유지해' 이렇게 하면 될까요?"
-        session.context.setdefault("offers", {})["order"] = {"question": question, "at": time.time()}
-        await session.report(question)
-        await asyncio.sleep(0.05)
-        self.assertTrue(session.quiet)
-        self.assertIs(session.haru, first)
-        self.assertEqual(Haru.open_now, 1)
-        await session.set_mode("idle", "stop_phrase")  # idle closes the conversation for good
-        await session.set_mode("continuous", "wake")
-        await asyncio.sleep(0.05)
-        self.assertIsNone(session.haru, "a mode change must not reopen Haru while the order waits")
-        self.assertEqual(Haru.open_now, 0)
-        self.assertEqual(session.state, "listening", "the phone must stay listening while the order waits")
-        states = [event["state"] for event in phone.events if event["type"] == "state"]
-        self.assertEqual(states[-1], "listening")
-        await session.open_haru()
-        self.assertIsNone(session.haru, "a direct open must not reopen Haru while the order waits")
-        self.assertEqual(Haru.open_now, 0)
-        self.assertEqual(session.state, "listening")
-        session.context["offers"].pop("order")
-        await session.set_mode("idle", "stop_phrase")
-        await session.set_mode("continuous", "wake")
-        await asyncio.sleep(0.05)
-        self.assertIsNotNone(session.haru, "with the order offer gone the conversation opens again")
-        self.assertEqual(Haru.open_now, 1)
+        order = "빌드 탭에 테스트 돌리라고 해"
+        self.mind(template="rex_command", action={"order": order}, say="네, 전할게요.")
+        await session.on_user_text(order, began=session.deps.clock(), over_sound=True)
+        await self.until(lambda: session.question is not None)
+        self.assertEqual((self.orders, session.question.text), ([], f"'{order}' 이렇게 할까요?"))
+        await phone.drop()
+
+    async def test_a_reply_by_voice_is_read_as_his_words_and_only_a_plain_yes_counts(self):
+        for words, orders in (("응 그렇게 해", 1), ("그게 무슨 뜻이야?", 0)):
+            with self.subTest(words):
+                phone, session = await self.ordered()
+                await session.on_user_text(words, began=session.deps.clock())
+                await self.until(lambda: len(phone.said()) > 1 or self.orders)
+                await asyncio.sleep(0.1)
+                self.assertEqual(len(self.orders), orders)
+                await phone.drop()
+
+    async def test_while_a_song_or_a_video_plays_only_the_button_answers(self):
+        for source in ("music", "video"):
+            with self.subTest(source):
+                phone, session = await self.ordered()
+                await session._sound(source, True, None)
+                await session.on_user_text("응 그렇게 해", began=session.deps.clock(), over_sound=True)
+                await self.until(lambda: session.busy_actions == 0)
+                await asyncio.sleep(0.05)
+                self.assertEqual((self.orders, len(phone.said())), ([], 1))
+                self.assertIsNotNone(session.question, "it still waits")
+                await self.press(phone, actions.YES["answer"])
+                await self.until(lambda: self.orders)
+                self.assertEqual(len(self.orders), 1)
+                await phone.drop()
+
+    async def test_words_begun_before_the_question_or_written_by_a_page_do_not_confirm_it(self):
+        for way in ("before", "page"):
+            with self.subTest(way):
+                phone, session = await self.ordered()
+                if way == "before":
+                    await session.on_user_text("응 그렇게 해", began=session.question.posted_at - 0.5)
+                else:
+                    await phone.send(type="say", text="응 그렇게 해")
+                await self.until(lambda: len(phone.said()) > 1)
+                await asyncio.sleep(0.05)
+                self.assertEqual(self.orders, [])
+                self.assertEqual(phone.said()[-1], self.actions.roles.refusal, "he is told")
+                self.assertIsNotNone(session.question)
+                await phone.drop()
+
+    async def test_a_tap_turn_stays_open_from_the_question_to_its_answer(self):
+        phone, session = await self.ordered("tap")
+        for moment in ("started", "last_user_voice", "last_assistant_voice"):  # long past every silence that ends a turn
+            setattr(session.turn, moment, getattr(session.turn, moment) - 60)
+        await asyncio.sleep(0.6)  # the ticker has looked twice
+        self.assertEqual(session.mode, "tap")
+        self.assertIsNotNone(session.question)
+        await self.press(phone, actions.YES["answer"])
+        await self.until(lambda: self.orders)
+        self.assertEqual(len(self.orders), 1)
         await phone.drop()
 
 
@@ -994,28 +1325,28 @@ class OneSessionTest(FaultCase):
         phone = await self.phone()
         session = self.session()
         voice = self.Voice()
-        self.actions.router = FakeRouter(Intent("rex_command", ask="음악 유지해"))
+        self.actions.roles = FakeRoles(template="rex_command", action={"order": "테스트 돌려"}, say="네, 전할게요.")
         with mock.patch.object(Haru, "step", voice.step):
             await self.hears_haru_again(phone, session)
             voice.still = True  # Haru has said its piece
             await self.until(lambda: voice.silent_run >= 1)
             await session.unheard("그거 해 줘")
-            await self.until(lambda: phone.said() and session.busy_actions == 0)
-        question = session.context["offers"]["order"]["question"]
+            await self.until(lambda: session.question is not None and session.busy_actions == 0)
+        question = session.question.text
         self.assertEqual(phone.said()[-1], question)
         said = [line for role, line in session.transcript if role == "assistant"]
         self.assertEqual(said[-1], question, "Haru's words come first in the transcript, the question last")
         self.assertTrue(said[:-1] and all("네" in line for line in said[:-1]), "what Haru said is recorded too")
         await asyncio.sleep(1.5)  # long enough for the ticker to record whatever is still pending
-        self.assertTrue(self.actions.asked(session, question), "a bare yes must still answer the question just asked")
-        self.assertEqual(self.actions.last_words(session), question)
+        self.assertEqual(next(line for role, line in reversed(session.transcript) if role == "assistant"), question, "a bare yes must still answer the question just asked")
         await phone.drop()
 
     async def test_a_song_named_while_another_plays_is_announced_by_a_clip(self):
         phone = await self.phone()
         session = self.session()
-        self.actions.router = FakeRouter(Intent("music", "스노우맨 틀어줘", args={"action": "play", "query": "스노우맨"}))
-        self.actions.roles = FakeRoles(songs=SNOW[:1], named=True)
+        self.actions.roles = FakeRoles(songs=SNOW[:1], named=True, template="music",
+                                        facts=[fact("songs", query="스노우맨")], action={"do": "play"},
+                                        say="Sia의 Snowman 들려 드릴게요.")
         with mock.patch.object(voice_gateway, "MUSIC_START_S", 30):
             await session.music_requested()
             await session.unheard("스노우맨 틀어줘")
@@ -1261,6 +1592,7 @@ class OneSessionTest(FaultCase):
         await phone.drop()
 
     async def test_an_open_that_fails_with_another_error_is_reported_and_haru_is_back_on_the_next_tap(self):
+        self.mind(template="none")  # what he says needs no answer: an answered tap turn would end by itself
         for failure in ("a refused handshake", "a refused handshake at a rebuild", "a crash in the open"):
             with self.subTest(failure):
                 played = []  # a played conversation whose open raises something of its own
@@ -1321,21 +1653,31 @@ class DecisionTest(FaultCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.actions.devloop = self.devloop = FakeDevLoop()
-        self.actions.router = real_router
         self.actions.watch_dev = lambda device: None
-        down = mock.patch.object(real_router.roles, "call_role", side_effect=real_router.roles.RoleError("429"))
-        down.start()
-        self.addCleanup(down.stop)
 
     async def announced(self):
+        self.actions.roles.text = "노래 카드를 없앴어요. 적용할까요?"
         phone = await self.phone()
         await self.actions.announce_dev("fold", self.devloop.task)
+        await self.until(lambda: self.session().question is not None)
+        self.mind(template="approve", action={"target": "dev"}, say="네.")
         return phone, self.session()
 
-    async def test_the_choices_he_heard_decide(self):
-        phone, session = await self.announced()
-        await self.actions.on_user_text(session, "첫 번째 걸로 해")
+    async def says(self, session, text):
+        """Through the gateway, which hands his words to a question that waits."""
+        await session.on_user_text(text, began=session.deps.clock())
+        await self.until(lambda: session.busy_actions == 0)
         await asyncio.sleep(0.05)
+
+    async def test_only_the_button_decides(self):
+        phone, session = await self.announced()
+        for words in ("첫 번째 걸로 해", "네", "적용해", actions.APPLY["answer"]):
+            await self.says(session, words)
+            await self.until(lambda: session.question is not None)
+            self.assertEqual(self.devloop.decisions, [], words)
+        self.assertEqual(phone.said().count(actions.PRESS), 1)
+        await self.press(phone, actions.APPLY["answer"])
+        await self.until(lambda: self.devloop.decisions)
         self.assertEqual(self.devloop.decisions, [("approve", "t1")])
 
     async def test_an_answer_to_another_question_never_applies_or_sends_back_a_change(self):
@@ -1343,21 +1685,25 @@ class DecisionTest(FaultCase):
         for question in ("빌드 탭이 물어봐요. 첫 번째는 지우기, 두 번째는 남겨 두기예요.", "정리 탭이 승인을 기다려요. 승인할까요?",
                          "빌드 탭이 보스를 기다리고 있어요."):
             for words in ("첫 번째 걸로 해", "두 번째", "네", "응 그렇게 해", "승인해", "반려해"):
-                self.devloop.decisions.clear()
                 phone, session = await self.announced()
                 await session.report(question)
-                await self.actions.on_user_text(session, words)
-                await asyncio.sleep(0.05)
+                if words in ("두 번째", "반려해"):
+                    self.mind(template="reject", action={"target": "dev"}, say="네.")
+                await self.says(session, words)
                 self.assertEqual(self.devloop.decisions, [], (question, words))
+                self.actions._dev_announced.clear()
                 await phone.drop()
 
-    async def test_a_decision_after_another_question_is_confirmed_once_and_then_counts(self):
+    async def test_a_decision_after_another_question_brings_its_own_back(self):
         phone, session = await self.announced()
         await session.report("정리 탭이 승인을 기다려요. 승인할까요?")
-        await self.actions.on_user_text(session, "승인해")
-        self.assertIn("한 번 더", phone.said()[-1])
-        await self.actions.on_user_text(session, "승인해")
-        await asyncio.sleep(0.05)
+        await self.says(session, "승인해")
+        await self.until(lambda: "노래 카드 없애 줘" in phone.said()[-1])
+        self.assertIn("노래 카드 없애 줘", phone.said()[-1], "the change is named")
+        await self.until(lambda: session.question is not None)  # he hears the question out: a yes into it is no answer to it
+        self.assertEqual(self.devloop.decisions, [])
+        await self.press(phone, actions.APPLY["answer"])
+        await self.until(lambda: self.devloop.decisions)
         self.assertEqual(self.devloop.decisions, [("approve", "t1")])
 
     async def test_a_choice_made_before_the_question_was_spoken_is_not_an_answer_to_it(self):
@@ -1367,17 +1713,28 @@ class DecisionTest(FaultCase):
         self.clip_s = 0.8
         telling = asyncio.create_task(self.actions.announce_dev("fold", self.devloop.task))
         await asyncio.sleep(0.05)
-        await self.actions.on_user_text(session, "첫 번째 걸로 해")
+        self.mind(template="approve", action={"target": "dev"}, say="네.")
+        await self.says(session, "첫 번째 걸로 해")
         await telling
+        await asyncio.sleep(0.3)
         self.assertEqual(self.devloop.decisions, [])
         await phone.drop()
 
     async def test_yes_to_another_question_does_not_start_an_update(self):
         self.devloop.task.stage = "released"
         phone, session = await self.announced()
+        self.mind(template="approve", action={"target": "update"}, say="네.")
         await session.report("커피 한 잔 하실래요?")
-        await self.actions.on_user_text(session, "네")
+        await self.says(session, "네")
+        await self.until(lambda: phone.said()[-1] == "새 버전을 지금 받을까요?")
         self.assertEqual([e for e in phone.events if e["type"] == "app_update"], [])
+        await phone.drop()
+
+    async def test_while_no_model_answers_nothing_is_decided(self):
+        phone, session = await self.announced()
+        with mock.patch.object(self.actions.roles, "stream_role", side_effect=role_pool.RoleError("429")):
+            await self.says(session, "승인해")
+        self.assertEqual(self.devloop.decisions, [])
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ mention ids, file names, issue numbers or tool names.
 
 | Process | Code | Address |
 |---|---|---|
-| Gateway (phone voice link, intents, memory) | `backend/voice_gateway.py`, `backend/actions.py` | `:8121` |
+| Gateway (phone voice link, answers, memory) | `backend/voice_gateway.py`, `backend/answer.py`, `backend/actions.py` | `:8121` |
 | Stage server (screens) | `backend/stage/director.py` | `:8122` |
 | Pictures (ComfyUI, NVFP4 FLUX.2-klein-4B) | `backend/stage/painter.py` is its client | `127.0.0.1:8188` |
 | Pictures to living vectors (SAM 3.1) | `tools/stage/vectors/server.py`, `backend/stage/vectors.py` client | `127.0.0.1:8192` |
@@ -54,7 +54,20 @@ App -> page, by `window.velody.receive(obj)`:
 - `window.velody.back()` returns true when the page used the back gesture
 
 A cue may contain `<button data-say="words">...</button>`: touching it says these words for the boss. The model that writes them has read web pages, so such
-words only ask and show; what approves, changes or orders something counts only when the gateway sent it in `choices` of the newest `show`.
+words only ask and show. What approves, changes or orders something is asked with `session.ask` (below), and only the buttons of that question or, for what is harmless, the boss's
+own words decide it. It waits 180 s at most, and its buttons are gone when it ends. When the phone line drops, the question is shown again, without a word, once
+the phone is back in time, also when a new line comes before the old one is known to be dead; an app that was restarted comes back idle, and then the question
+has ended. One question waits at a time and none replaces another: the next one, and the news of a finished change, wait until it is settled. What cannot be undone is
+done by a button only: applying or sending back a change of the app, a new version, and whatever an agent would do that is not known to be harmless. Its one way is `Actions.by_button`,
+which wants the `Pressed` answer of the very question that was shown for it, once; `PhoneSession.on_answer` alone makes a `Pressed`. No words lead there, not "적용해 줘" and not a clear
+first order: they bring the question up, or take a waiting order or version back ("아니", "취소"); a change goes on waiting. After words she says once that the button on the screen decides.
+Approval by voice is planned for later. When the agent's report ends with an offer
+("... 고칠까요?"), that question gets its own buttons and a yes to it goes to the agent, whatever else waits. A change left from an earlier day is asked about again only when he names it.
+News about a change of the app is shown without the words of the request: they are no subject to draw. An order of which every act is harmless (look, review, report, find out, run tests or a build, go on; `backend/consent.py`, which knows what is
+allowed and not what is dangerous) leaves at once when it is a finished imperative with a tab by a name that exists now. Otherwise it is put to him in his own words, and a plain complete yes
+or the button sends it; with anything added to the yes the question stays. When the fallback model answers, which does not think, only buttons decide. An order to look something up needs no tab. While a song plays, a wish about its
+screen (translation, size, pictures, background) goes to `StageLink.wish(device, translation=True|False|None, text=None|str)` at once and is no change of the app. For remembering and playing the mind's reading is enough. A button is
+always enough for the thing it was shown for. A finished change (6 h) or a new version (15 min) that he speaks of after its question has ended is put on the screen again.
 
 ## Phone <-> gateway (additions to `backend/protocol.py`; `card`, `card_patch`, `scene`, `card_action` are removed)
 
@@ -85,7 +98,7 @@ words only ask and show; what approves, changes or orders something counts only 
   Gateway code asks with `await session.ask(text, buttons, ttl_s=180.0) -> str | None`: Haru stays open on the same session, muted; the result is the
   pressed button's `answer`, or what the boss himself said in reply, or `None`. His reply counts only if he began it after the question was
   posted, it is not a bare call of her name, and no music was playing and no video covered a second of it or half of his words (then only a button answers:
-  the microphone carries the song, not him; it goes to the router as ordinary words instead). Words a page wrote for him never count. A bare
+  the microphone carries the song, not him; the mind reads it as ordinary words, and it decides nothing). Words a page wrote for him never count. A bare
   "그만" drops the question
 
 ## Gateway <-> stage server: WebSocket `ws://127.0.0.1:8122/control`, one JSON object per message

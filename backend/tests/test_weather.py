@@ -16,9 +16,6 @@ from weather import (
     forecast,
     look,
     place_name,
-    tell_days,
-    tell_now,
-    temp_ko,
 )
 
 VALID_CONDITIONS = {
@@ -322,22 +319,6 @@ class LookTest(unittest.TestCase):
 
         with self.assertRaises(WeatherError):
             look(37.6, 127.0, fetch=fetch)
-
-    def test_now_is_told_in_one_or_two_sentences(self) -> None:
-        raining = look(37.6, 127.0, place="대전", fetch=self.fetch(temp=-0.4, feels=-4.2))
-        self.assertEqual(tell_now(raining), "지금 대전은 비가 오고 0도예요. 체감은 영하 4도예요.")
-        dry = look(37.6, 127.0, place="제주", fetch=self.fetch(code=0, temp=12.4, feels=9.0))
-        self.assertEqual(tell_now(dry), "지금 제주는 맑고 12도예요. 체감은 9도고, 오후 11시쯤 비가 올 확률이 92퍼센트예요.")
-
-    def test_a_coming_day_is_told_with_its_own_numbers(self) -> None:
-        facts = look(37.6, 127.0, place="대전", fetch=self.fetch())
-        self.assertEqual(tell_days(facts, [1]), "대전 내일은 비가 오겠고 5도에서 16도 사이예요. 오후 11시쯤 비가 올 확률이 92퍼센트예요.")
-        for day in facts["days"]:
-            day.update(condition="clear", rain_chance=0)
-        self.assertEqual(tell_days(facts, [0, 1]), "대전 화요일은 맑고 5도에서 16도 사이예요. 수요일은 맑고 5도에서 16도 사이예요. 비 소식은 없어요.")
-
-    def test_temperatures_are_spoken_in_korean(self) -> None:
-        self.assertEqual([temp_ko(t) for t in (-2.4, -0.4, 12.6)], ["영하 2도", "0도", "13도"])
 
 
 if __name__ == "__main__":

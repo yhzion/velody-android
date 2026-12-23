@@ -41,7 +41,7 @@ from websockets.exceptions import ConnectionClosed
 
 from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, FrameAssembler, HaruError, HaruSession, f32_to_pcm16, pcm16_to_f32
 import phrases
-from protocol import FEATURES, GATEWAY_PORT, SERVER_VERSION, TAP_IDLE_SECONDS, msg
+from protocol import FEATURES, GATEWAY_PORT, SERVER_VERSION, TAP_IDLE_SECONDS, Pressed, msg
 
 log = logging.getLogger("velody.gateway")
 
@@ -67,7 +67,6 @@ WITHHELD_FRAMES = 15  # two seconds of Haru's voice wait for recognition, no mor
 INVITATION_S = 6.0  # Haru may start to speak this long after the boss's words
 REPEAT_S = 120.0  # within this time Velody does not say the same sentence again
 STEER_S = 90.0  # how long a background fact ("the song is starting") is news for the conversation
-UNCHANGED = ("아까와 같아요.", "여전히 그대로예요.")
 GOODBYES = ("네, 보스. 이따 또 불러 주세요.", "네, 쉬고 있을게요. 언제든 부르세요.")
 GREETINGS = ("네, 보스.", "네, 듣고 있어요.")
 
@@ -578,12 +577,6 @@ class PhoneSession:
                 self.drain_frames()
                 await self.set_state("listening")
                 return
-            if self.question is None and self.question_waits() and report is None:
-                # Only the actions' own order question keeps Haru closed. A question of ``ask`` keeps it open and
-                # muted (#86), also when the rollover or a failure rebuilds the session under it.
-                self.held = True
-                await self.rest()
-                return
             await self._close_haru_locked()
             if self.closed:
                 return  # the phone has gone: nobody would ever close this conversation
@@ -683,13 +676,9 @@ class PhoneSession:
         return self.mode == "tap" or self.deps.clock() - self.called_at < CALL_WINDOW_S
 
     def question_waits(self) -> bool:
-        """Whether a question still waits for the boss's answer: a pending ``ask``, or a fresh order
-        confirmation made by the actions (``context["offers"]["order"]``). The conversation stays
-        muted so Haru cannot talk over the question or his yes."""
-        if self.question is not None:
-            return True
-        offer = self.context.get("offers", {}).get("order")
-        return offer is not None and time.time() - offer.get("at", 0) <= 180
+        """Whether a question (``ask``) still waits for the boss's answer. The conversation stays muted
+        so Haru cannot talk over the question or his yes."""
+        return self.question is not None
 
     # --------------------------------------------------------- questions
 
@@ -698,7 +687,7 @@ class PhoneSession:
 
         The question is shown on the phone and on the stage; Haru stays open on this session and is muted
         meanwhile, so nothing is asked again by voice. Resolves with the ``answer`` of the button he
-        touched, or with what he said in reply, or None when the question expires, is stopped, the
+        touched, as ``Pressed``, or with what he said in reply, or None when the question expires, is stopped, the
         conversation goes idle, the phone drops or a newer question replaces it."""
         if self.closed or self.mode == "idle":
             return None
@@ -766,7 +755,7 @@ class PhoneSession:
             return
         log.info("session %s question %s answered by touch: %r", self.id, question.id, answer[:60])
         self.transcript.append(("user", answer))  # the conversation knows what he chose; it is not speech
-        await self.end_question(answer)
+        await self.end_question(Pressed(answer, question.id))
 
     # -------------------------------------------------------------- music
     #
@@ -842,7 +831,7 @@ class PhoneSession:
         while not self.frames.empty():
             self.frames.get_nowait()
 
-    async def report(self, speech: str, again: bool = False, unchanged: bool = False) -> bool:
+    async def report(self, speech: str, again: bool = False) -> bool:
         """Make Velody say ``speech`` exactly, then keep the conversation going. False when the phone
         went away before all of it was said.
 
@@ -850,13 +839,13 @@ class PhoneSession:
         numbers and names are never paraphrased; a fresh Haru session that
         knows what was just said picks up the follow-up conversation. Sentences she
         has just said are left out, unless the boss asked for them ``again``. When all of it was just
-        said, it is said again, or, for the state of something (``unchanged``), that it is still so.
+        said, it is said again.
         """
         if self.closed:
             return False
         speech = phrases.spoken(speech)
         if not again and self.deps.clock() - self.said_at < REPEAT_S:
-            speech = phrases.not_yet_said(speech, self.said) or (phrases.another(UNCHANGED, self.said) if unchanged else speech)
+            speech = phrases.not_yet_said(speech, self.said) or speech
         if self.mode == "idle":
             self.mode = "tap"
             self.turn = TurnClock(started=self.deps.clock())
@@ -1388,6 +1377,8 @@ class PhoneSession:
             self.busy_actions += 1
             if touched:
                 self.context.setdefault("touched", []).append(text)
+            if over_sound:
+                self.context.setdefault("over_sound", []).append(text)  # it may be the song or the video that said it
             self._spawn(self.act(text))
 
     async def act(self, text: str) -> None:

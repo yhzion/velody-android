@@ -532,12 +532,12 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
             await asyncio.sleep(0.2)
             session = next(iter(holder["gw"].sessions.values()))
             await session.report("이슈 #41 부탁하신 정리가 다 끝났어요. 이제 남은 일은 하나뿐이에요.")
-            await session.report("부탁하신 정리가 다 끝났어요. 이제 남은 일은 하나뿐이에요.", unchanged=True)
+            await session.report("부탁하신 정리가 다 끝났어요. 이제 남은 일은 하나뿐이에요. 이건 새 소식이에요.")
             await session.report("부탁하신 정리가 다 끝났어요. 이제 남은 일은 하나뿐이에요.", again=True)
 
         self.run_gateway_with_holder(script, synthesize, holder)
         self.assertEqual(spoken[:2], ["부탁하신 정리가 다 끝났어요.", "이제 남은 일은 하나뿐이에요."])
-        self.assertIn(spoken[2], voice_gateway.UNCHANGED)
+        self.assertEqual(spoken[2], "이건 새 소식이에요.")
         self.assertEqual(spoken[3:], spoken[:2], "unless he asked to hear it again")
 
     def test_a_result_waits_for_the_end_of_the_boss_s_sentence(self):

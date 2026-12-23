@@ -91,15 +91,26 @@ def requests(text: str) -> bool:
     return bool(_REQUEST_RE.search(normalize(text)))
 
 
-_NTH = (("첫번째", "첫째", "1번", "일번"), ("두번째", "둘째", "2번"), ("세번째", "셋째", "3번", "삼번"))  # not "이번": "이번 걸로" is this one
-_NTH_RE = re.compile("^(?:응|네|그럼|나는|난)?(" + "|".join(w for ways in _NTH for w in ways) + ")"
-                     "(?:걸로|거로|것으로|으로|로|거|꺼|것)?(?:해|해줘|할게|하자|갈게|가자|부탁해|틀어|틀어줘|좋아|좋겠어|요)*$")
+def needs_checking(text: str) -> bool:
+    """True when the words so far already ask for a fact or an errand, which the conversation must
+    not answer by itself. It runs while the boss is still speaking, so no model is asked."""
+    return asks(text) or requests(text)
 
 
-def nth_choice(text: str) -> int | None:
-    """0 for "첫 번째 걸로 해", 1 for "두 번째": the answer to a question with numbered choices."""
-    match = _NTH_RE.match(_strip_address(normalize(text)))
-    return next(i for i, ways in enumerate(_NTH) if match[1] in ways) if match else None
+_NTH = (("첫번째", "첫째", "1번", "일번"), ("두번째", "둘째", "2번"), ("세번째", "셋째", "3번", "삼번"), ("네번째", "넷째", "4번", "사번"))
+_NTH_END = "(?:걸로|거로|것으로|으로|로|거|꺼|것)?(?:해|해줘|할게|할래|하자|갈게|가자|부탁해|틀어|틀어줘|좋아|좋겠어|요)*$"
+_NTH_RE = re.compile("^(?:응|네|그럼|나는|난)?(" + "|".join(w for ways in _NTH for w in ways) + ")" + _NTH_END)
+_SECOND_RE = re.compile("^(?:응|네|그럼|나는|난)?이번(?=으로|$)" + _NTH_END)  # else "이번 걸로": this one
+
+
+def nth_choice(text: str, numbered: bool = False) -> int | None:
+    """0 for "첫 번째 걸로 해", 1 for "두 번째": the answer to a question with numbered choices. ``numbered``: it answers one
+    for certain, so "이 번으로 할게" is number two."""
+    said = _strip_address(normalize(text))
+    match = _NTH_RE.match(said)
+    if match is None:
+        return 1 if numbered and _SECOND_RE.match(said) else None
+    return next(i for i, ways in enumerate(_NTH) if match[1] in ways)
 
 
 # Whisper writes these on silence, music and noise; said alone they are almost never the boss.
@@ -191,30 +202,6 @@ def match_stop(text: str) -> bool:
 # ------------------------------------------------------------- Velody's words
 
 
-def _has_batchim(word: str) -> bool:
-    """True when the last spoken syllable ends in a consonant (받침).
-
-    Hangul uses the jamo; digits and Latin letters use their Korean reading."""
-    for ch in reversed(word.strip()):
-        if "가" <= ch <= "힣":
-            return (ord(ch) - 0xAC00) % 28 != 0
-        if ch.isdigit():
-            return ch in "013678"
-        if ch.isalpha():
-            return ch.lower() in "lmnr"
-        if ch in ")]}\"'」』":
-            continue
-        return False
-    return False
-
-
-def josa(word: str, with_batchim: str, without: str) -> str:
-    """Attach the particle that fits ``word`` (은/는, 이/가, 으로/로, 이에요/예요)."""
-    if with_batchim == "으로" and word and "가" <= word[-1] <= "힣" and (ord(word[-1]) - 0xAC00) % 28 == 8:
-        return word + without
-    return word + (with_batchim if _has_batchim(word) else without)
-
-
 def hour_ko(hour: int) -> str:
     return f"{'오전' if hour < 12 else '오후'} {hour % 12 or 12}시"
 
@@ -288,3 +275,51 @@ def not_yet_said(text: str, before: str) -> str:
 def another(ways: tuple[str, ...], before: str) -> str:
     """One of several ways to say the same, not the one just used."""
     return next(way for way in ways if way != before)
+
+
+_DIGITS = {**{c: n for n, c in enumerate("0123456789")}, **{c: n for n, c in enumerate("영일이삼사오육칠팔구")}, "공": 0, "륙": 6}
+_UNITS = {"십": 10, "백": 100, "천": 1000, "만": 10**4, "억": 10**8}
+_COUNTS = (("한", 1), ("하나", 1), ("두", 2), ("둘", 2), ("세", 3), ("셋", 3), ("네", 4), ("넷", 4), ("다섯", 5), ("여섯", 6), ("일곱", 7), ("여덟", 8),
+           ("아홉", 9), ("열", 10), ("스물", 20), ("스무", 20), ("서른", 30), ("마흔", 40), ("쉰", 50))
+_NUMBER_RE = re.compile(r"\d[\d,]*(?:[십백천만억][\d,십백천만억]*)?|[영공일이삼사오육륙칠팔구십백천만억]+")
+_COUNT_RE = re.compile("(열|스물|서른|마흔|쉰)?(" + "|".join(sorted((w for w, _ in _COUNTS), key=len, reverse=True)) + ")")
+
+
+def _value(digits: str) -> int:
+    """"4721", "사칠이일", "2만5천" and "이만 오천" as numbers."""
+    total = part = last = 0
+    for char in digits:
+        if char in _DIGITS:
+            last = last * 10 + _DIGITS[char]
+        elif (unit := _UNITS.get(char, 0)) >= 10**4:
+            total, part, last = total + (part + last or 1) * unit, 0, 0
+        elif unit:
+            part, last = part + (last or 1) * unit, 0
+    return total + part + last
+
+
+def _numbers_that_may_be_in(text: str) -> set[int]:
+    """Every reading of the numbers in ``text``: "사칠 이일이야" is 4721 as well as 47 and 47212."""
+    found = set()
+    for way in (text, re.sub(r"\s+", "", text)):
+        for match in _NUMBER_RE.finditer(way):
+            run = match[0]
+            if run[-1] == "일" and len(run) > 1 and way[:match.start()].rstrip().endswith("월"):
+                found.add(_value(run[:-1]))  # "십이월 삼십일" is the thirtieth
+                continue
+            found |= {_value(run[:end]) for end in range(len(run) - (len(run) > 1 and run[-1] in "이만"), len(run) + 1)}
+        counts = dict(_COUNTS)
+        found |= {counts.get(m[1], 0) + counts[m[2]] for m in _COUNT_RE.finditer(way)}
+    return found
+
+
+def misquotes(said: str, words: str) -> bool:
+    """Whether ``said`` has a number in it that ``words`` do not: "5711" for "사칠이일". Of the numbers written in Hangul only
+    long ones, and pieces of his, are looked at; "이" and "일" are words, too."""
+    known = _numbers_that_may_be_in(words)
+    for run in _NUMBER_RE.findall(re.sub(r"(?<=[만억천])\s+(?=\d)", "", said)):
+        read = {_value(run)} | ({_value(run[:-1])} if len(run) > 2 and run[-1] in "이만" else set())
+        piece = len(run) == 2 and any(str(_value(run)) in str(number) for number in known if number > 99)
+        if (run[0].isdigit() or len(run) > 2 or piece) and not read & known:
+            return True
+    return False

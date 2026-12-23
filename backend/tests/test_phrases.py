@@ -145,13 +145,6 @@ class PhantomTest(unittest.TestCase):
 
 
 class SpokenTest(unittest.TestCase):
-    def test_particles_follow_final_sound(self):
-        cases = [("서울 중구", "은", "는", "서울 중구는"), ("서울", "은", "는", "서울은"), ("GitHub", "으로", "로", "GitHub로"),
-                 ("Rex 세션", "을", "를", "Rex 세션을"), ("서울", "으로", "로", "서울로"), ("좋은 날", "이에요", "예요", "좋은 날이에요"),
-                 ("나비야", "이에요", "예요", "나비야예요"), ("Snow", "이에요", "예요", "Snow예요"), ("버전 3", "은", "는", "버전 3은")]
-        for word, a, b, expected in cases:
-            self.assertEqual(phrases.josa(word, a, b), expected)
-
     def test_identifiers_are_never_said(self):
         """All of these were said aloud on 2026-12-22, or stood in the facts Velody speaks from."""
         cases = {
@@ -217,6 +210,18 @@ class StopTest(unittest.TestCase):
     def test_telling_velody_not_to_stop_is_not_a_stop(self):
         for text in ("연속 대화 중지하지 마", "그만하지 마", "대화 끝내지 마세요"):
             self.assertFalse(phrases.match_stop(text), text)
+
+
+class NumbersTest(unittest.TestCase):
+    def test_a_number_said_in_another_way_is_the_same_number(self):
+        for said, words in (("끝자리 4721이요.", "끝자리 사칠이일이야"), ("4721", "사칠 이일"), ("사칠이일이에요", "4721"), ("6시 10분", "여섯 시 십 분"),
+                            ("2만 5천 원", "이만 오천 원"), ("25,000원", "2만 5천원"), ("12시", "열두 시"), ("120개", "백이십 개"), ("010 1234", "공일공 일이삼사"),
+                            ("네, 이 일은 기억할게요.", "이거 기억해")):
+            self.assertFalse(phrases.misquotes(said, words), (said, words))
+
+    def test_another_number_is_noticed(self):
+        for said, words in (("5711으로요", "사칠이일인 거"), ("4711", "4721"), ("사칠일일", "사칠이일"), ("끝자리 사칠인 거", "사칠이일인 거"), ("472", "사칠이일"), ("7시", "여섯 시"), ("3만 원", "이만 원"), ("4721", "내 차 번호")):
+            self.assertTrue(phrases.misquotes(said, words), (said, words))
 
 
 if __name__ == "__main__":
