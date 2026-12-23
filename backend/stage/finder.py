@@ -861,9 +861,9 @@ def pokemon(name_en: str, name_ko: str) -> list[dict]:
             for m in candidates([name_en], 3) if m["source"] == "Pokémon 3D API" and (name_ko in m["tags"].split() or "pok" in f"{name_en} {name_ko}".lower())]
 
 
-def web(name: str) -> list[dict]:
-    """Pictures from all over the web whose page title carries the name."""
-    page = fetch("https://www.bing.com/images/async?" + urllib.parse.urlencode({"q": name, "first": 0, "count": 35}), 5).decode("utf-8", "ignore")
+def web(name: str, query: str = "") -> list[dict]:
+    """Pictures from all over the web whose page title carries the name, asked for by it or in other words."""
+    page = fetch("https://www.bing.com/images/async?" + urllib.parse.urlencode({"q": query or name, "first": 0, "count": 35}), 5).decode("utf-8", "ignore")
     out = []
     for m in re.findall(r'class="iusc"[^>]*? m="([^"]+)"', page):
         e = json.loads(html.unescape(m))

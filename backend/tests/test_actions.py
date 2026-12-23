@@ -1665,6 +1665,22 @@ class SaidAndDoneTest(ActionsCase):
             run(self.say(a, session, "그래 어떻게 해?"))
             self.assertEqual(session.reports, [say])
 
+    def test_a_song_chosen_before_anybody_looked_is_looked_for(self):
+        """Live, 2026-12-23: "엔젤바이트" -> play number 1, of nothing, and she said that she could not find it."""
+        for action in ({"do": "play", "songs": [1]}, {"do": "play"}):
+            play = [{"template": "music"}, {"action": action, "say": "엔젤바이트 틀게요."}]
+            a, session = self.scripted(play, play)
+            MusicTest.named(a)
+            run(self.say(a, session, "엔젤바이트", settle=0.1))
+            self.assertEqual((session.reports, [m["action"] for m in session.of("music")][:1]), (["엔젤바이트 틀게요."], ["play"]), action)
+
+    def test_nothing_is_looked_for_twice_when_nothing_was_found(self):
+        play = [{"template": "music"}, {"action": {"do": "play", "songs": [1]}, "say": "틀게요."}]
+        a, session = self.scripted(play, play, [{"say": "그 노래는 못 찾았어요."}])
+        with mock.patch.object(a, "find_songs", mock.AsyncMock(return_value={"not_found": "엔젤바이트"})) as looked:
+            run(self.say(a, session, "엔젤바이트", settle=0.1))
+        self.assertEqual((looked.await_count, session.reports, session.of("music")), (1, ["그 노래는 못 찾았어요."], []))
+
     def test_one_look_up_may_lead_to_another(self):
         a, session = self.scripted([{"template": "music", "facts": [fact("look_up", question="멜론 차트")]}], [{"template": "music", "facts": [fact("songs", query="멜론 차트 일 위부터 오 위")]}],
                                    [{"template": "music"}, {"action": {"do": "play"}, "say": "차트 틀게요."}], stage=FakeStage({"web": "1. 곡"}))
@@ -1704,7 +1720,7 @@ class SaidAndDoneTest(ActionsCase):
 
 class ActionTableTest(ActionsCase):
     def test_a_malformed_payload_is_refused_and_the_refusal_is_worded(self):
-        bad = {"music": ["play", {}, {"do": "explode"}, {"do": "play"}, {"do": "play", "songs": [7]}, {"do": "play", "songs": "all"}],
+        bad = {"music": ["play", {}, {"do": "explode"}, {"do": "play", "songs": [7]}, {"do": "play", "songs": "all"}],
                "rex_command": [{}, {"order": ""}, {"order": 3}, {"order": ["x"]}], "dev": [{"request": "x"}], "memory": [{}, {"remember": None}],
                "approve": [{"target": "everything"}, {"target": "dev"}, {}], "research": [{"order": 1}]}
         for template, payloads in bad.items():

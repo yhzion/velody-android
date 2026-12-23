@@ -23,7 +23,7 @@ TOKEN = "the-right-token"
 (HOME / ".config/velody").mkdir(parents=True)
 (HOME / ".config/velody/gateway.token").write_text(TOKEN + "\n")
 ALONE = {"HOME": str(HOME), "CUE_DATA": str(HOME / "stage")}
-SCRIPTS = {"align", "analyze"}  # run by songs.py in environments of their own, never imported
+SCRIPTS = {"align", "analyze", "depth"}  # run by songs.py and painter.py in environments of their own, never imported
 
 sys.path.insert(0, str(STAGE))
 with mock.patch.dict(os.environ, ALONE):
