@@ -117,6 +117,15 @@ class SourcesTest(ConceptTest):
             sheet = song_concept.draw_up(TRACK, found(official=False), "m")
         self.assertEqual(1, len(sheet["ARTWORK"].split()))  # the cover alone
 
+    def test_the_video_is_the_one_that_the_artist_has_published(self) -> None:
+        def video(n, title, channel, seen):
+            return {"id": n, "title": title, "channel": channel, "duration": 200, "view_count": seen}
+        for videos, wanted in (([video("ai", "머무르 - 꿈꾸던 어른이 되었나요 AI MV", "Wondong", 900), video("own", "꿈꾸던 어른이 되었나요?", "머무르", 5)], "own"),
+                               ([video("own", "꿈꾸던 어른이 되었나요?", "머무르", 5), video("mv", "꿈꾸던 어른이 되었나요? Official MV", "머무르", 1)], "mv")):
+            self.assertEqual(wanted, song_concept._official(videos, "꿈꾸던 어른이 되었나요?", "머무르")["id"])
+        self.assertTrue(song_concept._published(video("a", "[MV] IU(아이유) _ Through the Night(밤편지)", "1theK (원더케이)", 1), "아이유"))
+        self.assertFalse(song_concept._published(video("a", "머무르 - 꿈꾸던 어른이 되었나요?", "NN Music", 1), "머무르"))
+
 
 class SheetTest(ConceptTest):
     def test_it_grows_line_by_line_and_holds_files_of_fitting_artwork_only(self) -> None:

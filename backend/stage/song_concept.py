@@ -82,7 +82,8 @@ class Evidence:
     frames: list[Image.Image] = field(default_factory=list)  # of the video, in its order
     texts: list[tuple[str, str]] = field(default_factory=list)  # where it was read, what it says
     video: str = ""
-    official: bool = False  # it is the one that was made for the song
+    official: bool = False  # the artist or the label has published it for the song
+    names: set[str] = field(default_factory=set)  # of the artist, as the catalogues write them
 
 
 # ------------------------------------------------------------------ where a song has pictures and is talked about
@@ -108,6 +109,7 @@ def _shop(country: str, title: str, artist: str, found: Evidence) -> None:
             if (sure := _sure(song["trackName"], song["artistName"], title, artist))]
     by = Counter(song["artistName"] for song, _ in fits)  # a name in other letters is the artist's own when it comes again and again
     if song := next((song for wanted in (2, 1) for song, sure in fits if sure == wanted and (sure == 2 or by[song["artistName"]] > 1)), None):
+        found.names.add(song["artistName"])
         cover = _picture(song["artworkUrl100"].replace("100x100", "600x600"))
         found.pictures.append((f'cover of "{song.get("collectionName", "")}" by {song["artistName"]}, {song["releaseDate"][:4]}, {song["primaryGenreName"]}', cover))
 
@@ -122,6 +124,7 @@ def _annotated(title: str, artist: str, found: Evidence) -> None:
             break
     else:
         return
+    found.names.add(song["artist_names"])
     with ThreadPoolExecutor(3, "concept") as pool:
         cover = pool.submit(_picture, song["song_art_image_thumbnail_url"].replace(".300x300x", ".1000x1000x"))
         about = pool.submit(_json, f"https://genius.com/api/songs/{song['id']}?text_format=plain")
@@ -166,7 +169,7 @@ def _wiki(title: str, artist: str, found: Evidence) -> None:
 
 
 _COVERED = re.compile(r"\bcover|tribute|karaoke|커버|노래방|\bmr\b", re.I)
-_OTHER_VIDEO = re.compile(r"가사|lyric|\blive\b|방송|performance|reaction|리액션|teaser|티저|behind|practice|remix|\bver\b|version|버전|orchestra|sped up|slowed|直拍|직캠", re.I)
+_OTHER_VIDEO = re.compile(r"가사|lyric|\blive\b|방송|performance|reaction|리액션|teaser|티저|behind|practice|\bai\b|remix|\bver\b|version|버전|orchestra|sped up|slowed|直拍|직캠", re.I)
 _VIDEO = re.compile(r"\bm/?v\b|music video|official video|뮤직비디오|ミュージックビデオ", re.I)
 
 
@@ -174,8 +177,14 @@ def _official(videos: list[dict], title: str, artist: str) -> dict | None:
     """The video the song was made for, among search results; else the one of the song that most people have seen."""
     def worth(v: dict) -> tuple:
         name = v["title"]
-        return bool(_VIDEO.search(name)) - bool(_OTHER_VIDEO.search(name)), v.get("view_count") or 0
+        return not _OTHER_VIDEO.search(name), _published(v, artist), bool(_VIDEO.search(name)), v.get("view_count") or 0
     return max((v for v in videos if (v.get("duration") or 0) < 900 and _sure(v["title"], v.get("channel") or "", title, artist)), key=worth, default=None)
+
+
+def _published(video: dict, artist: str) -> bool:
+    """Whether the artist or the label has put it there, and not somebody who liked the song."""
+    channel = "".join(music._tokens(video.get("channel") or ""))
+    return any(name in channel for name in music._called(artist)) or bool(re.search(r"official|^\[(?:MV|M/V)\]", video["title"], re.I))
 
 
 def _video(title: str, artist: str, found: Evidence) -> None:
@@ -183,14 +192,13 @@ def _video(title: str, artist: str, found: Evidence) -> None:
     video = _official(json.loads(listed)["entries"], title, artist)
     if not video:
         return
-    found.official = bool(_VIDEO.search(video["title"]) and not _OTHER_VIDEO.search(video["title"]))
     found.video, about = video["id"], f'"{video["title"]}" by {video.get("channel")}'
     still = f"https://i.ytimg.com/vi/{video['id']}/"
 
     def thumbnail() -> None:
         for name in ("maxresdefault", "hqdefault"):  # old videos have no large one
             with contextlib.suppress(OSError):
-                found.pictures.append((f"thumbnail of {'the official' if found.official else 'a'} video {about}", _picture(f"{still}{name}.jpg")))
+                found.pictures.append((f"thumbnail of the video {about}", _picture(f"{still}{name}.jpg")))
                 return
 
     def moments() -> None:
@@ -198,6 +206,7 @@ def _video(title: str, artist: str, found: Evidence) -> None:
         few = [_picture(f"{still}hq{n}.jpg") for n in (1, 2, 3)]
         found.frames = found.frames or [f.crop((0, f.height // 8, f.width, f.height * 7 // 8)) for f in few]
 
+    found.official = not _OTHER_VIDEO.search(video["title"]) and any(_published(video, name) for name in {artist, *found.names})  # which are there by now
     with ThreadPoolExecutor(4, "concept") as pool:
         for one in [pool.submit(thumbnail), pool.submit(moments), pool.submit(_frames, video["id"], found), pool.submit(_comments, video["id"], about, found)]:
             if why := one.exception():
@@ -343,20 +352,19 @@ def draw_up(track: dict, found: Evidence, model: str, growing: Callable[[dict[st
 def _keep_artwork(track: dict, sheet: dict[str, str], found: Evidence, pictures: list[tuple[str, Image.Image]]) -> str:
     """The pictures that the painter gets beside his words, as files next to the sheet: only the cover and what the official video shows. Whatever is
     not said to be empty of people goes as a blur of colours, in which nobody can be recognised or copied."""
-    wrong, names = re.findall(r"\d+", sheet.get("WRONG", "")), []
-    mine = [p for caption, p in pictures if caption.startswith("cover") or found.official], found.frames if found.official else []
-    everything = [p for _, p in pictures] + found.frames
-    for n, empty in dict(re.findall(r"(\d+)\W*(empty)?", sheet.get("ARTWORK", ""))).items():
-        if n in wrong or not 0 < int(n) <= len(everything) or not any(everything[int(n) - 1] is p for some in mine for p in some):
-            continue
+    wrong = set(re.findall(r"\d+", sheet.get("WRONG", "")))
+    covers = [str(n) for n, (caption, _) in enumerate(pictures, 1) if caption.startswith("cover") and str(n) not in wrong]
+    everything = [p for _, p in pictures] + (found.frames if found.official else [])
+    known = [str(n) for n in range(1, len(everything) + 1) if str(n) not in wrong] if found.official else covers
+    named = {n: empty for n, empty in re.findall(r"(\d+)\W*(empty)?", sheet.get("ARTWORK", "")) if n in known}
+    names = []
+    for n, empty in list((named or dict.fromkeys(covers, "")).items())[:2]:
         picture = everything[int(n) - 1]
         scale = (ARTWORK_AREA / (picture.width * picture.height)) ** 0.5
+        piece = picture.resize((round(picture.width * scale / 16) * 16, round(picture.height * scale / 16) * 16), Image.Resampling.LANCZOS)
         names.append(f"{_named(track)}-art{len(names) + 1}.png")
         KEPT.mkdir(exist_ok=True)
-        piece = picture.resize((round(picture.width * scale / 16) * 16, round(picture.height * scale / 16) * 16), Image.Resampling.LANCZOS)
         (piece if empty else piece.filter(ImageFilter.GaussianBlur(BLUR))).save(KEPT / names[-1])
-        if len(names) == 2:
-            break
     return " ".join(names)
 
 
