@@ -134,15 +134,15 @@ export class Verses extends Case {
   move(t, step, boards, lyrics, camera, hers, space) {
     this.time = t;
     this.step = step;
-    let laid = 0;
+    let laid = false;
     for (const b of boards) {
       if (b.shown - AHEAD > t) break;
       if (b.till < t) continue;
       const s = this.sheets.find((q) => q.board.n === b.n);
       if (s && s.board === b && !s.stale) continue;
-      if (!s && b.t1 < t - 14) continue; // wound to here: what was sung long before is not laid again
+      if (!s && b.t1 < t - (camera(b.scene) ? 14 : 1)) continue; // sung long before one was wound to here, or in a scene that is behind: it is not laid again
       if (s?.stale && t > b.t0 - 0.1 && t < b.t1) continue;
-      if (laid++ < 1) this.sheet(b, lyrics, t);
+      if (!laid) laid = !!this.sheet(b, lyrics, t); // one in a frame; one that can not be laid yet keeps none waiting
     }
     for (let i = this.sheets.length - 1; i >= 0; i--) {
       const s = this.sheets[i];

@@ -1176,7 +1176,7 @@ export class Type {
       if (l.waits && t < c.T) {
         this.pose(l, w, c, null, c.T, POSE);
         POSE.heat = 0;
-        POSE.dim = 0.66 * (1 - smooth((t - c.T + LEAD) / LEAD));
+        POSE.dim = 0.52 * (1 - smooth((t - c.T + LEAD) / LEAD));
         POSE.see = 0.85 * smooth((t - l.shown) / 0.6);
         this.put(c.glyph, c.glyph.whole[0], POSE, c.em, color, l.seed + c.k);
         continue;

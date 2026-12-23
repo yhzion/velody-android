@@ -202,7 +202,7 @@ export class Way {
       for (const s of this.scenes.slice(from)) this.look(s);
     }
     for (const s of this.scenes.slice(kept.length)) for (const b of s.boards) b.fit = clamp(1 / this.reaches(s, b), 0.5, 1);
-    for (const s of this.scenes.slice(kept.length)) this.tidy(s);
+    for (const s of this.scenes.slice(from)) this.tidy(s);
     for (const s of this.scenes.slice(from)) this.lead(s);
     for (const s of this.scenes.slice(from)) this.her(s);
   }
@@ -666,8 +666,16 @@ export class Way {
     const hM = this.ahead(s, (t0 + t1) / 2);
     const mode = l.on === 'road' && M[1] < 2.8 ? 'stand' : l.on; // on the ground it can only be read from above
     const seen = past.at(-1);
-    const looked = seen ? Math.atan2(seen.z - A[2], seen.x - A[0]) : this.ahead(s, t0);
-    const able = ((QUICK * Math.PI) / 180) * 0.8 * Math.max(0.1, seen ? t0 + 0.1 - seen.read : Math.min(2, t0 - s.t + 1)); // how far the camera can turn until it is sung
+    const prev = seen ? null : this.scenes[s.k - 1]; // through a link the camera still looks at the last line of the scene before
+    const old = prev?.boards.at(-1);
+    let looked = seen ? Math.atan2(seen.z - A[2], seen.x - A[0]) : this.ahead(s, t0);
+    if (old && old.read > s.t - 1.5) {
+      const e = this.read(prev, 'at', old.read);
+      const d = prev.leave.fit.unturn([old.x - e[0], 0, old.z - e[2]]);
+      if (Math.hypot(d[0], d[2]) > 0.3) looked = Math.atan2(d[2], d[0]);
+    }
+    const read = seen?.read ?? (old && old.read > s.t - 1.5 ? old.read : s.t - 1); // since when it may turn
+    const able = ((QUICK * Math.PI) / 180) * 0.8 * Math.max(0.1, Math.min(3, t0 + 0.1 - read)); // how far the camera can turn until it is sung
     const inward = Math.atan2(s.heart[1] - M[2], s.heart[0] - M[0]);
     const share = tall ? 0.94 : l.long > 22 ? 0.9 : 0.76;
     const before = this.scenes[s.k - 1]?.leave;
@@ -808,7 +816,7 @@ export class Way {
           const p = after.kind === 'into' ? after.at.map((v, c) => v + after.into[c] * after.w * 2) : after.fit.point([5, 0.9, 0]);
           look = unit(p.map((v, c) => v - e[c]));
         } else if (after.kind === 'out') look = f;
-        else if (after.kind === 'lift') look = unit([s.middle[0] - e[0], 0.4 - e[1], s.middle[1] - e[2]].map((v, c) => v + f[c] * 11));
+        else if (after.kind === 'lift' && t < (this.scenes[s.k + 1].lines?.[0]?.t ?? Infinity) - 1.2) look = unit([s.middle[0] - e[0], 0.4 - e[1], s.middle[1] - e[2]].map((v, c) => v + f[c] * 11));
       }
       if (after?.kind === 'under') { // it turns over on its way through the surface
         const a = smooth((t - s.end - after.late + 2.1) / 4.2) * Math.PI;
@@ -870,6 +878,15 @@ export class Way {
         if (over) b.till = Math.min(b.till, Math.max(b.t1 + 0.35, o.t0));
       }
     });
+    const next = this.scenes[s.k + 1]; // and what is still seen of it behind the first lines of the next scene
+    for (const o of next?.boards?.slice(0, 2) ?? []) for (const b of s.boards) {
+      const over = [0, 0.5, 1].some((u) => {
+        const cam = this.at(lerp(o.t0 - 0.2, o.t1, u), next);
+        const [p, q] = [area(this.through(cam, next, false), b), area(cam, o)];
+        return p && q && Math.min(p[2], q[2]) - Math.max(p[0], q[0]) > 0 && Math.min(p[3], q[3]) - Math.max(p[1], q[1]) > 0;
+      });
+      if (over) b.till = Math.min(b.till, Math.max(b.t1 + 0.35, o.shown));
+    }
   }
 
   /** How much of the picture a board needs while it is sung, 1 when it just fits in. */

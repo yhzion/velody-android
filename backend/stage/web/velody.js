@@ -1795,7 +1795,7 @@ export class Velody {
     u.set([...this.color[0], this.turn], 12);
     u.set([...this.color[1], this.think], 16);
     u.set([...this.color[2], this.parent ? 0 : this.listen], 20);
-    u.set([this.slosh.x.x, this.slosh.y.x, this.parent ? 0 : this.speak, halo], 24);
+    u.set([this.slosh.x.x, this.slosh.y.x, this.parent || !this.painter.canvas ? 0 : this.speak, halo], 24); // in the space of a song nothing is drawn round her
     u.set([ink.x, ink.y, ink.r, ink.a], 28);
     u.set([...ink.color, this.bond], 32);
     u.set([ripple.x, ripple.y, ripple.r, ripple.a], 36);

@@ -364,6 +364,7 @@ export class Wardrobe {
     else if (at === 'over') [x, y, a, sx, sy] = [side * 42, -74 + float * 0.5, side * -0.2, 1.45, 1.45];
     else if (at === 'balloon') [x, y, a, sx, sy] = [side * 84, -58 + float * 1.6, side * 0.06, 1.25, 1.25];
     if (at === 'balloon' || at === 'ears' || w.piece.slot === 'neck') a += w.swing * 0.35;
+    if (w.piece.slot === 'head' && !v.painter.canvas) y -= 13; // in the space of a song she is small, and her eyes must be seen
     if (at === 'drop') x += Math.sin(v.facing.yaw + v.head.yaw.x) * (w.piece.behind ? -4 : 5);
     switch (q ? w.piece.play : '') {
       case 'tip': y -= q * 9; a += q * 0.24; break;

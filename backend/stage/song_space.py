@@ -75,6 +75,8 @@ shade, haze and reflections; the camera walks through it at 1.6 m over the groun
 The director's words are your brief: his idea must be understood at first sight. Compose like a film: ONE great thing that carries the idea (the hero), beside which the way leads; near things that pass close by,
 in a row or as gates, to give rhythm and depth; one simple great silhouette far away. Few forms, each well built, repeated with order. Never strew small things on a plain. A lit frame: strong light
 from one side with long shadows, or lamps in the dark that light walls and floor; never a black hole, never everything in one tone: the hero stands out by light or colour.
+One hue may rule, but the frame needs its whole scale: something close to black, something close to white, and the hue in between. So low stays deep (at night darker than #2a2a2a in weight), most matters are
+either clearly darker or clearly lighter than it, and lamps, lit panes or a wet floor bring the light.
 Give things real sizes (a door 2.1, a table .75, a column 7, a house 9, a tree 8), or on purpose wrong ones where the idea is about scale, and then one ordinary thing beside it that shows the scale.
 Build things from several parts so that they are recognised by their outline: a clock has a rim, numbers' ticks and two hands; a piano has keys, legs and a lid.
 
@@ -380,6 +382,11 @@ def whole(plan: dict, ink: str, palette: list[str]) -> dict | None:
     plan.setdefault("sky", {"top": by[0], "low": by[1], "stars": 0, "clouds": 0.2, "disc": False})
     plan.setdefault("light", {"color": by[-1], "from": 40, "height": 35, "strong": 0.6, "fill": 0.35})
     plan |= {"haze": plan.get("haze", 0.35), "air": plan.get("air", "dust"), "move": plan.get("move", "glide"), "words": plan.get("words") or ["stand"], "ink": _ink(ink, plan["sky"]["low"], palette), "palette": palette}
+    if light_of(ink) > 0.4:  # light letters need depth behind them
+        for name, most in (("low", 0.055), ("top", 0.03)):
+            while light_of(plan["sky"][name]) > most:
+                h, l, sat = _hls(plan["sky"][name])
+                plan["sky"][name] = _hue(h, l * 0.93, sat)
     if plan.get("ground", {}).get("matter") not in plan["matters"]:
         dark = min(plan["matters"], key=lambda n: light_of(plan["matters"][n]["color"]) + 9 * (plan["matters"][n]["kind"] in ("light", "leaf", "windows", "cloth")))
         plan["ground"] = {**{"wet": 0.0, "relief": 0.0}, **plan.get("ground", {}), "matter": dark}
