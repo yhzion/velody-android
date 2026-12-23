@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import phrases
-from test_actions import ActionsCase, FakeRoles, FakeSession, run
+from test_actions import ActionsCase, FakeMusic, FakeRoles, FakeSession, run
 from voice_gateway import PhoneSession, STEER_S
 
 
@@ -66,7 +66,7 @@ class SongChoiceTest(ActionsCase):
         model = Model()
         model.songs = [{"title": "밤편지", "artist": "아이유"}]
         model.named = True
-        class Music:
+        class Music(FakeMusic):
             def search(self, query, limit=5):
                 return [{"id": "iu1aaaaaa", "title": "아이유 밤편지 [가사/Lyrics]", "artist": "fan", "duration_ms": 200000}] if "밤편지" in query else []
 

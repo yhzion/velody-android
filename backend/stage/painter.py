@@ -57,7 +57,7 @@ def painter(path: str, body: dict | None = None) -> dict | None:
 
 
 def order(graph: dict, front: bool) -> str:
-    return painter("/prompt", {"front": front, "prompt": {**MODELS, **reel, **graph}})["prompt_id"]
+    return painter("/prompt", {"front": front, "prompt": {**MODELS, **graph}})["prompt_id"]
 
 
 def result(pid: str) -> dict | None:

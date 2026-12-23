@@ -19,6 +19,15 @@ class OrderPicturesTest(StageTest):
             job.exception(10)  # the painter is not there; the order must be over before the network comes back
         return key
 
+    def test_an_order_reaches_the_painter_with_its_models(self) -> None:
+        """The other tests have no painter, and there any mistake looks like his absence."""
+        with mock.patch.object(painter, "painter", return_value={"prompt_id": "7"}) as sent:
+            self.assertEqual(painter.order({"out": painter.node("SaveImage")}, front=True), "7")
+        path, body = sent.call_args.args
+        self.assertEqual(path, "/prompt")
+        self.assertTrue(body["front"])
+        self.assertEqual(set(body["prompt"]), {*painter.MODELS, "out"})
+
     def test_a_description_becomes_a_file_the_stage_can_wait_for(self) -> None:
         cue = ordered('<figure class="big" data-picture="a red fox in snow"></figure>')
         key = cue.split('data-material="')[1].split('"')[0]

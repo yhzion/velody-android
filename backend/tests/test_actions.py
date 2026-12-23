@@ -18,6 +18,7 @@ import actions
 import answer
 import phrases
 import protocol
+import music as real_music
 import roles as role_pool
 import weather as weather_mod
 from actions import Actions
@@ -128,6 +129,9 @@ class FakeStage:
 
     def wish(self, device, translation=None, text=None):
         self.sent.append(("wish", device, translation, text))
+
+    def lyrics(self, track):
+        self.sent.append(("lyrics", track["id"], list(track["lyrics"])))
 
     def clear(self, device):
         self.sent.append(("clear", device))
@@ -244,6 +248,8 @@ class FakeWeather:
 
 
 class FakeMusic:
+    fitting = staticmethod(real_music.fitting)
+
     def __init__(self):
         self.prepared = []
 
@@ -2033,6 +2039,43 @@ class MusicTest(ActionsCase):
         self.assertEqual(a.stage.of("perform"), [("fold", "vid0aaaa"), ("fold", "vid1aaaa")])
         self.assertEqual(a.stage.of("prepare")[-1], ("fold", "vid2aaaa"))
 
+    def test_the_song_he_named_is_played_or_nothing_is(self):
+        """2026-12-23: for ILLIT's "Alfie" he heard "RUN-AWAY!" by a band called Oh! Alfie."""
+        wrong = [{"id": "mL_ixGah8Bw", "title": "Oh! Alfie - RUN-AWAY!", "artist": "Oh! Alfie", "duration_ms": 160000}]
+        right = [{"id": "A0NTxWrHynQ", "title": "ILLIT (아일릿) '체포하겠어 (You’re Under Arrest)' (Color Coded Lyrics)", "artist": "Jaeguchi",
+                  "duration_ms": 181000}]
+
+        class Music(FakeMusic):
+            def search(self, query, limit=5):
+                return {"ILLIT Alfie 가사": wrong, "ILLIT You're Under Arrest 가사": right}.get(query, [])
+
+        arrest, alfie = {"title": "You're Under Arrest", "artist": "ILLIT"}, {"title": "Alfie", "artist": "ILLIT"}
+        for songs, played in (([arrest, alfie], ["A0NTxWrHynQ"]), ([alfie, arrest], [])):
+            a = self.make({**self.PLAY, "songs": songs, "named": True}, music=Music())
+            session = self.phone(a)
+            run(self.say(a, session, "그 노래 틀어줘", settle=0.2))
+            self.assertEqual([m["track"]["id"] for m in session.of("music") if m["action"] in ("play", "queue")], played)
+
+    def test_lyrics_that_come_after_the_song_has_begun_are_handed_on_and_kept(self):
+        class SlowLyrics(FakeMusic):
+            def lyrics(self, title, artist, duration_ms):
+                time.sleep(0.15)
+                return super().lyrics(title, artist, duration_ms)
+
+        a = self.make(music=SlowLyrics())
+        session = self.phone(a)
+        track = {"id": "vid0aaaa", "title": "곡0", "artist": "가수0", "duration_ms": 200000}
+
+        async def flow():
+            with mock.patch.object(actions, "LYRICS_WAIT_S", 0.01):
+                await a.play(session, [track], "겨울")
+            self.assertEqual((track["lyrics"], track["lyrics_late"]), ([], True), "the song does not wait for them")
+            await asyncio.sleep(0.3)
+
+        run(flow())
+        self.assertEqual(a.stage.of("lyrics"), [("vid0aaaa", [{"t_ms": 0, "text": "라라"}])])
+        self.assertEqual(track["lyrics"], [{"t_ms": 0, "text": "라라"}], "the next play has them at once")
+        self.assertNotIn("lyrics_late", track)
 
     def test_tracks_evicted_from_the_cache_are_downloaded_again(self):
         a = self.make()
