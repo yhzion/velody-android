@@ -45,6 +45,16 @@ class EagerTest(unittest.TestCase):
         self.assertEqual(self.listen(True, 0.0), ("call 0", 1))
         self.assertEqual(self.listen(False, 0.3), ("call 0", 1))
 
+    def test_a_model_that_is_done_at_once_is_heard_whole(self) -> None:
+        """Its thread has ended before the loop looks at it: the end must not overtake the words."""
+        async def done_at_once(work, *args):
+            thread = threading.Thread(target=work, args=args)
+            thread.start()
+            thread.join()
+
+        with mock.patch.object(models.asyncio, "to_thread", done_at_once):
+            self.assertEqual(self.listen(True, 0.0), ("call 0", 1))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -209,9 +209,9 @@ class _Voice:
             await asyncio.to_thread(stream_model, self.model, who.system, prompt,
                                     lambda text: tell(heard.put_nowait, (self, text)), who.stop, who.limit,
                                     lambda sock: setattr(self, "sock", sock), lambda: tell(heard.put_nowait, (self, self.TAKEN)))
-            heard.put_nowait((self, self.END))
+            tell(heard.put_nowait, (self, self.END))  # the way the words went: a quick thread is done before they are in line
         except Exception as exc:  # noqa: BLE001 - whatever ends a model, the next one has to know
-            heard.put_nowait((self, exc))
+            tell(heard.put_nowait, (self, exc))
         finally:
             self.give_way()
 
