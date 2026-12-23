@@ -29,6 +29,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable
 
+import handover
 import model_choice
 import phrases
 
@@ -42,7 +43,6 @@ EAR_MODEL = "datamaker/bunker-flash"  # whatever he has chosen for the mind: a s
 EAR_S = 0.6  # the ear answers in 0.27 s (90 %: 0.33 s); later than this he is not made to wait for it
 EAR_ASIDE_S = 2.0  # ... but while they talk among themselves the only other one to tell is the router
 WAIT_FRAMES = 38  # five seconds of Haru's voice wait for the router
-AHEAD_FRAMES = 4  # of a late answer sent at once: the phone keeps nine (1.2 s) and drops the oldest of more
 MERGING_S = 2.0  # words not handed over so long after they were recognised never will be: a phantom, her own echo
 
 FOLLOWS = "follows after"
@@ -81,6 +81,7 @@ class Words:
     text: str = ""  # as it was handed over
     line: tuple[str, str] | None = None  # in the conversation
     show: Callable[[], Any] | None = None  # puts the caption up, until it has
+    unshow: Callable[[], Any] | None = None  # takes it down again
     keep: Callable[[], None] | None = None  # writes them to the memory
     asked: asyncio.Task | None = None  # the question to the ear
     denied: bool = False  # the ear took them for somebody else's
@@ -96,6 +97,7 @@ class SideTalk:
         self.session = session
         self.speaking: Words | None = None  # what he is saying now
         self.waiting: list[Words] = []  # handed over; the router has not told yet
+        self.unsettled: list[Words] = []  # for her without doubt, but he may still go on with them
         self.aside_at: float | None = None  # since when they talk among themselves
         self.for_her_at = -math.inf  # his last words to her
         self.pressed_at = -math.inf
@@ -206,7 +208,8 @@ class SideTalk:
 
     # --------------------------------------------- once he has finished
 
-    def handed_over(self, text: str, line: tuple[str, str], show: Callable[[], Any], keep: Callable[[], None], typed: bool) -> Words:
+    def handed_over(self, text: str, line: tuple[str, str], show: Callable[[], Any], keep: Callable[[], None], typed: bool,
+                    unshow: Callable[[], Any] | None = None) -> Words:
         """``text`` goes to the router. ``show`` puts the caption up and ``keep`` writes the words to the memory; both are
         called when it is known that they are for her. ``typed``: they did not come through the microphone."""
         if typed:
@@ -217,15 +220,67 @@ class SideTalk:
             if not words.sure:
                 why, words.sure = self.evidence(text, words.began)
                 words.why = why or words.why
-        words.text, words.line, words.show, words.keep = text, line, show, keep
+        words.text, words.line, words.show, words.keep, words.unshow = text, line, show, keep, unshow
         if words.why:
             words.show = None
             show()
-        if words.sure:
+        if not words.sure:
+            self.waiting.append(words)
+        elif handover.is_over():
             self._for_her(words, "")
         else:
-            self.waiting.append(words)
+            self.unsettled.append(words)
+            self._once_over(lambda: self._for_her(words, ""))
         return words
+
+    # He may go on with his sentence (``handover``): until it is over nothing is written down, and he has not turned to her or away.
+
+    def _once_over(self, do: Callable[[], Any]) -> None:
+        async def then():
+            await handover.sentence_over()
+            do()
+
+        self.session._spawn(then())
+
+    def taken_back(self, line: tuple[str, str], answered: bool) -> None:
+        """He goes on, and ``line`` was only the beginning. What she has ``answered`` of it was for her; else it is forgotten."""
+        for words in [words for words in [*self.waiting, *self.unsettled] if words.line is line]:
+            if answered:
+                self._for_her(words, "answered")
+            else:
+                self._forget(words)
+
+    def _forget(self, words: Words) -> None:
+        for some in (self.waiting, self.unsettled):
+            if words in some:
+                some.remove(words)
+        if words.asked is not None:
+            words.asked.cancel()
+        words.known = True
+
+    async def reads(self, text: str, kind: str) -> bool:
+        """``judged``, once his sentence is over. When something tells already that the words are for her, the answer need not wait."""
+        words = next((words for words in self.waiting if words.text == text), None)
+        if words is None:
+            return True
+        if not handover.is_over() and self._hers(words, kind):
+            self._believe(words, "the router")
+            self._once_over(lambda: self.judged(text, kind))
+            return True
+        await handover.sentence_over()
+        return self.judged(text, kind)
+
+    def done_with(self, text: str) -> None:
+        """The request made of ``text`` has ended."""
+        if handover.is_over():
+            self.judged(text, "done")
+        else:
+            self._once_over(lambda: self.judged(text, "done"))
+
+    @staticmethod
+    def _hers(words: Words, kind: str) -> bool:
+        asks_nothing = kind in ("chat", "wish")
+        return words.why == "the ear" or kind != "none" and not (asks_nothing and words.denied and not words.why and not words.followed)
 
     def judged(self, text: str, kind: str) -> bool:
         """The router has read ``text``: ``none`` is side talk, ``wish`` changes how the song's screen looks. Words whose request ends without that were for her.
@@ -241,25 +296,26 @@ class SideTalk:
         if kind == "wish" and not words.why:
             words.why = "it names what to change" if WISH_RE.search(phrases.normalize(text)) else ""
             words.denied, words.followed = not words.why, False  # "퓨어 차일드가 잘하는 편이네" asks for nothing, whether the ear was there or not
-        asks_nothing = kind in ("chat", "wish")
-        if words.why == "the ear" or kind != "none" and not (asks_nothing and words.denied and not words.why and not words.followed):
+        if self._hers(words, kind):
             self._for_her(words, kind)
             return True
         self.aside_at = self.now()
         session = self.session
         session.transcript[:] = [line for line in session.transcript if line is not words.line]
         if session.assistant_last_voice > words.began:
-            session.assistant_text = ""  # what she has said to it is no part of the conversation either
-        if words.why:
-            session._spawn(session.unshow_said(words.text))
+            session.assistant_text, session.said_aside = "", True  # what she says to it is no part of the conversation either
+        if words.unshow is not None:
+            words.unshow()
         words.known = True
         self._tell(words, "side talk", kind)
         return False
 
     def _for_her(self, words: Words, kind: str) -> None:
+        self._forget(words)
         self.aside_at = None
         self.for_her_at = max(self.for_her_at, words.heard_at)
         if not words.why:
+            words.known = False
             self._believe(words, "the router")
         words.known = True
         words.keep()
@@ -268,16 +324,3 @@ class SideTalk:
     def _tell(self, words: Words, what: str, kind: str) -> None:
         log.info("session %s %r is %s: %s", self.session.id, words.text[:80], what,
                  "; ".join(filter(None, (words.why or "nothing speaks for her", words.ear, kind and f"the router says {kind}"))))
-
-    # ------------------------------------------------------ Haru's voice
-
-    @staticmethod
-    def paced(withheld: list, voiced: Callable[[Any], bool], begins: bool) -> list:
-        """The frames of ``withheld`` to send now. What had to wait is late. Sent in one burst the phone would drop its
-        beginning, so it goes out at the pace it is played and catches up in its pauses. ``begins``: nothing of it was sent yet."""
-        out: list = []
-        while withheld and len(out) < (AHEAD_FRAMES if begins else 1):
-            frame = withheld.pop(0)
-            if voiced(frame) or not withheld:
-                out.append(frame)
-        return out

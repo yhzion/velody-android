@@ -23,6 +23,7 @@ from datetime import datetime
 from typing import Any
 
 import phrases
+from handover import sentence_over
 from roles import RoleError
 from consent import TIME_RE, TURNS_READ, requests_in, wonders
 
@@ -186,6 +187,7 @@ class Turn:
     sent: list = field(default_factory=list)  # the orders of this utterance so far, whichever request they came from
     choices: str = ""  # what it offered to choose from
     reply_to: str = ""  # the question of Velody's that this answers
+    follows: Any = None  # the request he goes on with, when she had begun to answer it (``handover.Handed``)
     others: list = field(default_factory=list)  # those requests, as the mind was shown them
     corrected: bool = False  # he said it again, better, or left; an order in it still counts
     requests: int = 1  # how many requests the mind counts in it
@@ -204,6 +206,8 @@ class Turn:
     dropped: bool = False  # not for Velody, or not wanted any more
     again: bool = False  # more facts have been asked for
     found: bool = False  # the facts it asked for are here
+    finding: list = field(default_factory=list)  # the look-ups for them, one task each
+    draws: list = field(default_factory=list)  # what is to be drawn of them once his sentence is over
     answered: bool = False
     action: Any = None  # the answer as the mind wrote it
     say: str = ""
@@ -213,6 +217,12 @@ class Turn:
     taken: int = 0  # how much of ``say`` has gone to the voice
     screen: Any = None
     question: Any = None
+
+    def draw(self) -> None:
+        """Puts what was found on the screen, once."""
+        draws, self.draws = self.draws, []
+        for show in draws:
+            self.moment = show()
 
 
 # ------------------------------------------------------- reading a stream
@@ -308,19 +318,34 @@ async def written(roles, messages: list[dict], max_tokens: int = 700, thinks: bo
 # -------------------------------------------------------- what it is told
 
 
+class Lines(str):
+    """What one of the two has said until the other spoke. Of Velody's lines it is known how far he has ``heard`` them."""
+
+    heard = ""
+    told = ""  # as the mind reads it: with where she was cut off
+
+
+def as_said(line: str) -> str:
+    """A line of the conversation. How far one of Velody's got before the boss spoke into it stands with it."""
+    if getattr(line, "given", True):
+        return line
+    return f"{line} ({f'\"{line.heard}\"까지만 들리고' if line.heard else '거의 들리기 전에'} 끊겼다)"
+
+
 def merged(transcript: list[tuple[str, str]]) -> list[tuple[str, str]]:
     """The conversation turn by turn: an answer spoken sentence by sentence is one turn."""
     out: list[tuple[str, str]] = []
     for role, line in transcript:
-        if out and out[-1][0] == role:
-            out[-1] = (role, f"{out[-1][1]} {line}")
-        else:
-            out.append((role, line))
+        before = [out.pop()[1]] if out and out[-1][0] == role else []
+        lines = Lines(" ".join([*before, line]))
+        lines.heard = " ".join([*(part.heard for part in before), getattr(line, "heard", line)])
+        lines.told = " ".join([*(part.told for part in before), as_said(line)])
+        out.append((role, lines))
     return out
 
 
 def history(turns: list[tuple[str, str]], limit: int = 0) -> str:
-    lines = [" ".join(phrases.spoken(line).split()) for _, line in turns]
+    lines = [" ".join(phrases.spoken(getattr(line, "told", line)).split()) for _, line in turns]
     return "\n".join(f"{'보스' if role == 'user' else '슬라임'}: {line[-limit:]}" for (role, _), line in zip(turns, lines)) or "(없음)"
 
 
@@ -339,6 +364,12 @@ def situation(turn: Turn, on_hand: dict[str, str]) -> str:
     if turn.reply_to:
         lines.append(f"아래 말은 슬라임이 물은 \"{turn.reply_to}\"에 대한 보스의 대답이다. 그 대답에 이어서 답한다."
                      + (f" 고를 것: {turn.choices}" if turn.choices else ""))
+    if turn.follows is not None:
+        answers = turn.follows.answers
+        lines.append(f"(보스가 \"{turn.follows.all_words}\"까지 말했을 때 슬라임이 \"{' '.join(map(as_said, answers))}\"라고 먼저 대답했고, 보스는 말을 이어서 마쳤다. "
+                     + ("이미 한 대답은 되풀이하지 않는다. " if all(said.given for said in answers) else
+                        "보스는 끊긴 대답을 듣지 못했다. 이미 말했다고 여기지 말고 그 대답부터 처음부터 다시 한 다음, 이어진 말에 답한다. ")
+                     + "대답 말고는 아직 아무 일도 하지 않았다. 이어진 말까지 듣고 답한다.)")
     lines.append(f"보스의 말: {turn.heard}")
     return "\n".join(lines)
 
@@ -471,7 +502,6 @@ class Answer:
         self.unsure = False  # the last call was answered by a model that does not think
         self.rested = False  # the mind has been asked for what it left open
         self._raw = ""
-        self._started = time.monotonic()
         self._word: asyncio.Task | None = None  # bridges a long wait, once
 
     async def run(self) -> None:
@@ -486,8 +516,9 @@ class Answer:
             await self.actions.tell(self.session, NO_MODEL, passing=True)
             await self.actions.put(self.session, self.questions)
         finally:
-            if self._word is not None:
-                self._word.cancel()
+            for task in [self._word, *(task for step in self.turn.steps for task in step.finding)]:
+                if task is not None:
+                    task.cancel()
 
     async def _run_calls(self) -> None:
         turn = self.turn
@@ -554,7 +585,7 @@ class Answer:
     def _open(self, template: str = "") -> Turn:
         """A new request of the utterance."""
         turn = self.turn
-        self.step = replace(turn, template=template, ask=turn.ask if not turn.steps else turn.heard, facts=[], songs={}, steps=[], began=False)
+        self.step = replace(turn, template=template, ask=turn.ask if not turn.steps else turn.heard, facts=[], songs={}, finding=[], draws=[], steps=[], began=False)
         self.step.voice = Voice(self.actions, self.session, passing=True)
         turn.steps.append(self.step)
         return self.step
@@ -571,7 +602,7 @@ class Answer:
     async def _checked(self, stream: AsyncIterator[str]) -> AsyncIterator[str]:
         """The quick answer, let through as soon as nothing speaks against it. ``Doubt`` before anything of it is said or done, when
         it orders, changes, removes or refuses something, counts fewer requests than he made, or answers from nothing about his work."""
-        heard, first = self.turn.heard, not self.turn.steps
+        heard, first = self.turn.words or self.turn.heard, not self.turn.steps
         several = first and requests_in(heard) > 1
         work = first and _WORK_RE.search(heard) is not None and wonders(heard)
         peek, held, free = ObjectReader(), "", False
@@ -612,7 +643,7 @@ class Answer:
         if not thinks:
             stream = self._checked(stream)
         try:
-            async for piece in stream:
+            async for piece in self._as_long_as_needed(stream):
                 self._raw += piece
                 for key, value, complete in reader.feed(piece):
                     if not await self._take(key, value, complete):
@@ -634,6 +665,27 @@ class Answer:
             log.warning("the mind's answer ended early: %s", exc)
         finally:
             await stream.aclose()
+
+    async def _as_long_as_needed(self, stream: AsyncIterator[str]) -> AsyncIterator[str]:
+        """The answer, until the facts for the only request are there: what is still written then is the word that bridges the wait."""
+        turn, several = self.turn, requests_in(self.turn.words or self.turn.heard) > 1
+        while True:
+            piece = asyncio.ensure_future(anext(stream, None))
+            try:
+                if not several and turn.requests == 1 and len(turn.steps) == 1 and turn.steps[0].finding and not turn.steps[0].found:
+                    step = turn.steps[0]
+                    found = asyncio.gather(*step.finding, return_exceptions=True)
+                    await asyncio.wait({piece, found}, return_when=asyncio.FIRST_COMPLETED)
+                    if not piece.done():
+                        self._raw = json.dumps({"template": step.template, "facts": step.facts}, ensure_ascii=False)
+                        return
+                if (text := await piece) is None:
+                    return
+            finally:
+                if not piece.done():
+                    piece.cancel()
+                    await asyncio.wait({piece})  # the stream cannot be closed while it is being read
+            yield text
 
     async def _take(self, key: str, value: Any, complete: bool) -> bool:
         """One thing the mind wrote. False when nothing more is needed from this call."""
@@ -669,6 +721,10 @@ class Answer:
                             return True
                         step.found, step.again = False, True
                     step.facts = [f for f in value if isinstance(f, dict) and f.get("tool")][:FACTS_AT_ONCE] if isinstance(value, list) else []
+                    if step.template and not step.began:
+                        await self._begin(step)
+                    if not step.dropped:
+                        self._find(step)  # at once: what the mind writes after them is only the word that bridges the wait
                 elif isinstance(value, str) and value.strip():
                     setattr(step, key, value.strip())
                 return True
@@ -748,6 +804,8 @@ class Answer:
         step.voice.close()
 
     async def _act(self, step: Turn) -> None:
+        await sentence_over()  # he may still change what is to be done
+        step.draw()
         actions, session, step.unsure = self.actions, self.session, self.unsure
         if not actions.meant(session, step, step.action):
             step.dropped = step.answered = True
@@ -796,7 +854,7 @@ class Answer:
                 self.reworded.append((step, ready.done or f"{CARRIED.get(step.template, '했다')}: {ready.told or step.ask}"))
             else:
                 step.voice.add(first_sentence(step.say))
-        self._done(step)
+        await self._done(step)
 
     async def _run(self, step: Turn, ready: Ready) -> bool:
         try:
@@ -811,6 +869,7 @@ class Answer:
         self._speak(step)
         question = read_question(step.question)
         if question is not None:
+            await sentence_over()  # from here on it waits for him
             question.heard = step.voice.last if step.voice.last.endswith("?") else ""
             if (own := await self.actions.own_question(self.session, step, question, " ".join(phrases.sentences(step.say)[-2:]))) is not None:
                 question = own
@@ -822,17 +881,20 @@ class Answer:
         elif not step.voice.said:
             return self._refuse(step, f"\"{step.say.strip()[:120]}\"라고 했지만 action이 없어서 한 일도 할 일도 없다. 했다거나 하겠다고 하지 말고 답한다"
                                 if step.promised else "할 말을 쓰지 않았다. 지금 답한다")
-        self._done(step)
+        await self._done(step)
 
     async def _asked_aloud(self, step: Turn, sentence: str, say: str) -> Question | None:
         """The buttons for a decision about a change or a new version that she has asked for without any."""
         if not re.search(r"(?:까요|래요|시겠어요|나요)\?$", sentence):
             return None
+        await sentence_over()
         return await self.actions.own_question(self.session, step, Question(sentence, [], [], heard=sentence), " ".join(phrases.sentences(say)[-2:]))
 
-    def _done(self, step: Turn) -> None:
-        step.answered = True
+    async def _done(self, step: Turn) -> None:
         step.voice.close()
+        await sentence_over()  # the screen and a question wait for his whole sentence; the words do not
+        step.draw()
+        step.answered = True
         if step.template in OWN_WORDS and phrases.misquotes(step.ask, step.heard):
             step.ask = step.heard
         self.actions.present(self.session, step, step.screen, step.say.strip())
@@ -850,15 +912,26 @@ class Answer:
                 else:
                     step.voice.add(sentence)
 
+    def _find(self, step: Turn) -> None:
+        for task in step.finding:
+            task.cancel()
+        step.finding = [asyncio.create_task(self.actions.find(self.session, step, fact)) for fact in step.facts]
+
     async def _look_up(self, waiting: list[Turn]) -> None:
-        """The facts asked for, side by side."""
+        """The facts asked for, side by side. What only reads is looked up while he may still go on; whatever a look-up changes
+        waits for the end of his sentence (``Actions.find``)."""
+        for step in waiting:
+            if len(step.finding) != len(step.facts):
+                self._find(step)
         asked = [(step, fact) for step in waiting for fact in step.facts]
         if self._word is None:
             self._word = asyncio.create_task(self._wait_word(" ".join(step.wait for step in waiting)))
-        found = await asyncio.gather(*(self.actions.find(self.session, step, fact) for step, fact in asked))
+        found = await asyncio.gather(*(task for step in waiting for task in step.finding))
         text = as_facts({f"{n}. {fact['tool']}": data for n, ((_, fact), data) in enumerate(zip(asked, found), 1)})
+        if any(step.draws for step in waiting):
+            self.actions.spawn(self._draws(waiting))
         for step in waiting:
-            step.found = True
+            step.found, step.finding = True, []
             step.read += "\n" + text
             if not self.actions.wanted(self.session, step) or turn_over(self.turn, step):
                 step.dropped = step.answered = True
@@ -866,10 +939,19 @@ class Answer:
         self._raw = self._raw or json.dumps({"template": waiting[0].template, "facts": waiting[0].facts}, ensure_ascii=False)
         self._say_to_mind(WITH_FACTS.format(facts=text))
 
+    @staticmethod
+    async def _draws(steps: list[Turn]) -> None:
+        await sentence_over()
+        for step in steps:
+            step.draw()
+
     async def _wait_word(self, word: str) -> None:
         """One short word when the first sentence is late. It says that she is looking, never what comes of it."""
-        await asyncio.sleep(self._started + WAIT_S - time.monotonic())
+        await sentence_over()
+        await asyncio.sleep(WAIT_S)
         steps = self.turn.steps
+        if all(step.found or not step.facts for step in steps):
+            await asyncio.sleep(WAIT_S)  # the answer is being written: a word now would only keep it waiting
         if any(step.voice.said for step in steps) or not any(step.facts and not step.answered for step in steps):
             return  # the answer has begun, or is not wanted any more
         word = first_sentence(phrases.spoken(word))

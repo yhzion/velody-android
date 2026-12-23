@@ -53,8 +53,17 @@ class FakeSession:
         self.judgements.append((text, kind))
         return kind != "none" and text not in getattr(self, "aside", ())
 
+    async def reads(self, text, kind):
+        return self.judged(text, kind)
+
     async def hold_haru(self):
         self.held = True
+
+    async def let_boss_finish(self):
+        pass
+
+    async def haru_answers(self):
+        return True
 
     async def release_haru(self):
         self.held = self.busy_actions > 0 or self.music_playing
@@ -582,7 +591,20 @@ class AnswerTest(ActionsCase):
         a.roles.write = write
         session = self.phone(a)
         run(self.say(a, session, "에펠탑 높이가 얼마야?"))
-        self.assertEqual(session.acks, ["탑 높이 볼게요."])
+        self.assertIn(session.acks, (["탑 높이 볼게요."], [answer.WAIT_WORD]), "what is found at once is not kept waiting for the mind's own word")
+
+    def test_an_answer_that_is_being_written_is_not_kept_waiting_by_a_word(self):
+        a = self.make({**LOOK_UP, "wait": "탑 높이 볼게요."}, stage=FakeStage({"web": "330"}))
+
+        def write(messages, first=a.roles.write):
+            time.sleep(0.35 if messages[-1]["content"].startswith("청한 자료") else 0)
+            return first(messages)
+
+        a.roles.write = write
+        session = self.phone(a)
+        with mock.patch.object(answer, "WAIT_S", 0.25):
+            run(self.say(a, session, "에펠탑 높이가 얼마야?"))
+        self.assertEqual((session.acks, session.reports), ([], ["요약된 답이에요."]))
 
     def test_no_word_bridges_an_answer_that_came_first(self):
         a = self.make({**LOOK_UP, "wait": "탑 높이 볼게요."}, stage=FakeStage({"web": "330"}))

@@ -40,7 +40,9 @@ from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 
 from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, FrameAssembler, HaruError, HaruSession, f32_to_pcm16, pcm16_to_f32
+import handover
 import phrases
+from handover import Handed, Said, Sentence, Stretch
 import side_talk
 from protocol import FEATURES, GATEWAY_PORT, SERVER_VERSION, TAP_IDLE_SECONDS, Pressed, msg
 from side_talk import WAIT_FRAMES, SideTalk
@@ -62,10 +64,15 @@ EARLY_EVERY_FRAMES = 9  # then one look-ahead per 1.2 s of speech (#89: one reco
 MUSIC_GAP_S = 3.0  # between two songs the phone reports a stop; the conversation reopens only after this
 MUSIC_START_S = 15.0  # a song sent to the phone that never plays gives the conversation back after this
 CALL_WINDOW_S = 15.0  # while music plays, small talk is answered this long after the boss calls Velody by name
-MERGE_GAP_S = 0.8  # a pause shorter than this keeps the boss's words in one request
+MERGE_GAP_S = 0.8  # words that begin sooner than this after the last ones were recognised belong to the same request
+TALK_S = 15.0  # an answer waits this long in all for somebody who goes on talking (of the boss's utterances 99% are under 9 s)
+THINKS_TIMES = 2  # so often a sound without words ("음", a cough) lets him go on with his sentence for another MERGE_GAP_S
+PATIENCE_S = 5.0  # ... and this long for a sound in which no words are recognised
 VOICE_RMS = 0.012
 DISTILL_EVERY = 6
 WITHHELD_FRAMES = 15  # two seconds of Haru's voice wait for recognition, no more
+AHEAD_FRAMES = 4  # of a late answer sent before they are played: the phone keeps 9 (1.2 s) and drops the oldest of more
+HARU_BEGINS_S = 1.3  # Haru has this long after his last word to begin its answer to small talk
 INVITATION_S = 6.0  # Haru may start to speak this long after the boss's words
 REPEAT_S = 120.0  # within this time Velody does not say the same sentence again
 STEER_S = 90.0  # how long a background fact ("the song is starting") is news for the conversation
@@ -98,6 +105,20 @@ def wav_bytes(audio: np.ndarray, rate: int = SAMPLE_RATE) -> bytes:
 
 
 @dataclass
+class Segment:
+    """One utterance of the voice detector, on its way to recognition: the first ``size`` frames of ``stretch``."""
+
+    sentence: Sentence
+    stretch: Stretch
+    size: int
+    began: float  # when he started to speak
+    ended: float  # his last voiced frame
+    over: bool  # music or a video played on the phone meanwhile
+    short: bool = False  # too short to be an utterance by itself
+    last: bool = True  # nothing more will belong to ``stretch``
+
+
+@dataclass
 class Question:
     """A question with buttons that waits for the boss (#86). Haru stays open and muted meanwhile."""
 
@@ -110,10 +131,18 @@ class Question:
 
 QUESTION_TTL_S = 180.0  # a question nobody answers expires quietly
 BARE_STOPS = ("그만", "그만해", "그만해요", "그만하세요", "그만해줘", "대화종료")  # to a waiting question: no, and stop
+STOPPED = ("네, 하지 않을게요.", "네, 그만둘게요.")  # what he had asked for and has taken back
+STOP_WHAT = "앞에 하신 말씀은 아직 하지 않았어요. 그만둘까요, 그대로 할까요?"
 REPORT_START_S = INVITATION_S + 1.0  # a report Haru should speak itself has this long to begin before it is given up
 SOUND_MIN_S = 1.0  # sound that played this long over his words makes them not surely his; a shorter ad does not
 ECHO_LEAD_S = 0.2  # his last voiced frame at least this long ago: he has stopped, and what follows is her echo
 ECHO_TAIL_S = 1.0  # without a playback reference: words that end this close to Velody's own voice are it coming back
+
+
+# So many frames without a voice end an utterance: 0.67 s, or 0.40 s where it is surely the boss's. The quicker one cuts more
+# sentences at a pause (13% of 240 readings of FLEURS, 2% without), so their pieces are recognised together. Read as a whole
+# the cut ones have as many wrong characters as uncut (4.5%); read piece by piece and put together, 5.2%.
+END_FRAMES, QUICK_FRAMES = 5, 3
 
 
 class VadSegmenter:
@@ -125,7 +154,7 @@ class VadSegmenter:
     when the phone stops sending (its wake gate only sends voiced audio).
     """
 
-    def __init__(self, start_frames: int = 2, end_frames: int = 5, preroll: int = 3, min_frames: int = 3,
+    def __init__(self, start_frames: int = 2, end_frames: int = END_FRAMES, preroll: int = 3, min_frames: int = 3,
                  max_frames: int = 225, ratio: float = 3.0, floor: float = 0.004):
         self.start_frames = start_frames
         self.end_frames = end_frames
@@ -136,13 +165,19 @@ class VadSegmenter:
         self.noise = floor
         self.floor = floor
         self._recent: list[np.ndarray] = []
-        self._speech: list[np.ndarray] = []
+        self.speech: list[np.ndarray] = []
         self._voiced_run = 0
         self._quiet_run = 0
         self.active = False
+        self.tail = 0  # how many quiet frames were at the end of the last one
 
     def threshold(self) -> float:
         return max(self.noise * self.ratio, self.floor * 2.5)
+
+    @property
+    def begins(self) -> bool:
+        """Whether the last frame was voiced or an utterance is open: one more voiced frame opens it."""
+        return self._voiced_run > 0
 
     def feed(self, frame: np.ndarray) -> list[np.ndarray]:
         level = rms(frame)
@@ -159,13 +194,13 @@ class VadSegmenter:
                 self._recent = list(self._recent[-self.preroll:])
             if self._voiced_run >= self.start_frames:
                 self.active = True
-                self._speech = list(self._recent)
+                self.speech = list(self._recent)
                 self._recent = []
                 self._quiet_run = 0
             return out
-        self._speech.append(frame)
+        self.speech.append(frame)
         self._quiet_run = 0 if voiced else self._quiet_run + 1
-        if self._quiet_run >= self.end_frames or len(self._speech) >= self.max_frames:
+        if self._quiet_run >= self.end_frames or len(self.speech) >= self.max_frames:
             seg = self.flush()
             if seg is not None:
                 out.append(seg)
@@ -174,9 +209,9 @@ class VadSegmenter:
     def flush(self) -> np.ndarray | None:
         if not self.active:
             return None
-        speech = self._speech
-        quiet = self._quiet_run
-        self._speech = []
+        speech = self.speech
+        quiet = self.tail = self._quiet_run
+        self.speech = []
         self.active = False
         self._voiced_run = 0
         self._quiet_run = 0
@@ -414,7 +449,7 @@ class PhoneSession:
         self.haru: HaruSession | None = None
         self.haru_lock = asyncio.Lock()
         self.frames: asyncio.Queue[np.ndarray] = asyncio.Queue(maxsize=64)
-        self.segments: asyncio.Queue[np.ndarray] = asyncio.Queue(maxsize=16)
+        self.segments: asyncio.Queue[Segment] = asyncio.Queue(maxsize=16)
         self.uplink = FrameAssembler()
         self.vad = self._new_vad()
         self.ear = HearingGate()
@@ -427,6 +462,8 @@ class PhoneSession:
         self.close_after_speech = False
         self.clip_playing = False
         self._cut = False  # the boss cut the clip that is being spoken
+        self._waits: asyncio.Task | None = None  # the answer that waits for him to finish, how long it has in all,
+        self._waited_s = self._wordless_s = 0.0  # and how long since words of his were recognised
         self.user_turns = 0
         self.busy_actions = 0
         self.state = "idle"
@@ -438,10 +475,9 @@ class PhoneSession:
         self._opening = False  # a session is being opened: do not open another one meanwhile
         self.wake_request = ""
         self.early_held = False
-        self._heard: list[str] = []
-        self._last_heard = 0.0
         self._transcribing = False
-        self._merge: asyncio.Task | None = None
+        self._sentence: Sentence | None = None  # what he is saying, as long as he may still go on with it
+        self._turn = asyncio.Lock()  # requests are taken up in the order he said them, however long one takes to open Haru
         self._said_seq = 0
         self._shown = ""
         self._speech: list[np.ndarray] = []
@@ -455,21 +491,22 @@ class PhoneSession:
         self.said = ""
         self.said_at = -math.inf
         self.invited_at = -math.inf
-        self._haru_voice_at = -math.inf
+        self.words_at = -math.inf  # when words were last recognised, whomever they were for
+        self._haru_voice_at = -math.inf  # when Haru last said something he may hear: whose turn it is goes by this
+        self._haru_played_at = -math.inf  # when the last of it went to the phone, which is later for a withheld answer
         self._withheld: list[Any] = []  # Haru's voice until it is known whether the boss said anything
+        self._withheld_since = 0.0  # when the first of it came
+        self._waiting: deque[Any] = deque()  # Haru's voice that he may hear, on its way to the phone
         self._hushed = False  # Haru is saying something nobody asked for
         self._quiet_frames = 0
-        self._behind = 0  # frames the phone plays late after withheld ones were let go
+        self._ahead = 0.0  # frames of Haru's voice the phone has been sent and has not played yet
+        self._paused_at = 0.0  # when a sound came into it; what it was is not known yet
+        self._paused_with = 0  # how many frames waited then
         self._early_words: deque[str] = deque(maxlen=5)  # Haru's text runs a little ahead of its voice
         self.called_at = -math.inf
         self._sound_ends: dict[str, asyncio.Task] = {}
         self.steering: list[tuple[float, str]] = []
         self.question: Question | None = None
-        self._heard_began = 0.0  # when the words waiting in ``_heard`` began
-        self._heard_over = False  # whether anything played on the phone while they were heard
-        self._began: deque[float] = deque()  # of the segments waiting in ``segments``, in step with them
-        self._ended: deque[float] = deque()  # when each of them stopped speaking (its last voiced frame)
-        self._over: deque[bool] = deque()  # whether music or a video played while each of them was heard
         self._sound_frames = 0  # frames of his segment heard while music or a video played
         self._voiced_frames = 0  # his voiced frames since the utterance began
         self._remute_task: asyncio.Task | None = None  # the one watcher that mutes again after Haru's own report
@@ -478,6 +515,7 @@ class PhoneSession:
         self._voiced_at = 0.0  # the last frame that carried his voice
         self.aecho = False  # the phone cancels Velody's own voice with its playback reference
         self.side = SideTalk(self)
+        self.said_aside = False  # what Haru is saying answers side talk
         self._aecho_declared = False  # ... said so for a conversation in hello; a report of its real state replaces it
 
     @staticmethod
@@ -510,9 +548,10 @@ class PhoneSession:
         self.mode = mode
         self.side.begins(reason)
         if mode == "idle":
+            self.vad = self._new_vad()
+            await self.sentence_ends()
             await self.end_question(None)
             await self.close_haru()
-            self.vad = self._new_vad()
             await self.set_state("idle")
         elif previous == "idle" or self.haru is None:
             self.turn = TurnClock(started=self.deps.clock())
@@ -522,6 +561,7 @@ class PhoneSession:
                 await self.open_haru(report=report, greeting=(reason == "wake"))
         if mode == "tap" and previous != "tap":
             self.turn = TurnClock(started=self.deps.clock())
+            self._waiting.clear()  # he begins something new: what is left of a late answer is stale
         await self.send_json(msg("mode", mode=mode, reason=reason))
         log.info("session %s mode %s -> %s (%s)", self.id, previous, mode, reason)
 
@@ -635,7 +675,6 @@ class PhoneSession:
         has paused: the boss must not hear a guess from its middle, nor the words held back before a clip."""
         self.held = False
         self._withheld.clear()
-        self._behind = 0
         self._hushed, self._quiet_frames = True, 0
         self.invited_at = -math.inf  # the boss's last words were answered by the clip: Haru speaks when he does
         self.drain_frames()
@@ -821,6 +860,7 @@ class PhoneSession:
             await self.release_haru(action_done=False)  # it may have ended without a word meanwhile
 
     async def _close_haru_locked(self) -> None:
+        self.drain_frames()
         if self.haru is not None:
             haru, self.haru = self.haru, None
             await haru.close()
@@ -834,8 +874,10 @@ class PhoneSession:
             log.warning("distill failed: %s", exc)
 
     def drain_frames(self) -> None:
+        """The conversation is closed, muted or begins anew: what was said so far goes neither to Haru nor to the boss."""
         while not self.frames.empty():
             self.frames.get_nowait()
+        self._waiting.clear()
 
     async def report(self, speech: str, again: bool = False) -> bool:
         """Make Velody say ``speech`` exactly, then keep the conversation going. False when the phone
@@ -866,15 +908,63 @@ class PhoneSession:
                 return
             await asyncio.sleep(0.05)
 
-    async def let_boss_finish(self, limit: float = 5.0) -> None:
-        """Do not start to speak into the boss's sentence."""
-        deadline = self.deps.clock() + limit
-        while self.vad.active and self.deps.clock() < deadline:
+    def boss_goes_on(self) -> bool:
+        """Whether he is speaking, is just beginning to, or has spoken and it is not known yet what."""
+        begins = self.vad.begins and self.deps.clock() - self.last_uplink < 3 * FRAME_SECONDS
+        return self.vad.active or begins or self._transcribing or not self.segments.empty()
+
+    def unsettled(self, but: Handed | None = None) -> bool:
+        """Whether he may still go on with words of his, other than the request ``but``."""
+        sentence = self._sentence
+        return sentence is not None and (sentence.fresh or sentence.handed is not None and sentence.handed is not but)
+
+    async def let_boss_finish(self, unless_words_since: float = math.inf) -> None:
+        """Do not start to speak into the boss's sentence, nor between two halves of it: only what answers the first half
+        may come before the second. Noise opens the voice detector as well, a television talks on and a song never ends:
+        one answer, whatever the number of its pieces, waits for them ``PATIENCE_S`` or ``TALK_S`` in all."""
+        if not self.aecho:
+            await handover.sentence_over()  # on this phone a short second half would be taken for the echo of her answer
+        if (answer := asyncio.current_task()) is not self._waits:
+            self._waits, self._waited_s, self._wordless_s = answer, 0.0, 0.0
+        then = self.deps.clock()
+        while self.boss_goes_on() or self.unsettled(but=handover.current()):
+            if handover.withdrawn():
+                raise asyncio.CancelledError  # this answers a half sentence, and must not hold up the answer to the whole
+            if self.closed or self.out_of_patience() or self.invited_at >= unless_words_since:
+                return
             await asyncio.sleep(0.05)
+            now = self.deps.clock()
+            self._waited_s += now - then
+            # An early hold has recognised words in what he is saying, and there is no look-ahead after it.
+            words = self.words_at > then or self.early_held and self.vad.active
+            self._wordless_s = 0.0 if words and not self.music_playing else self._wordless_s + now - then
+            then = now
+
+    async def haru_answers(self) -> bool:
+        """Whether Haru has begun to answer his last words ``HARU_BEGINS_S`` after their end. In a tap turn Velody says her own answer
+        otherwise: of ten remarks of small talk Haru answered one within 1.3 s, five after 1.7 to 4.1 s, and four not at all."""
+        while not (begun := bool(self._withheld or self._waiting) or self._haru_voice_at > self._voiced_at):
+            if self.haru is None or self.deps.clock() - self._voiced_at > HARU_BEGINS_S:
+                break
+            await asyncio.sleep(0.05)
+        return begun
+
+    def out_of_patience(self) -> bool:
+        return self._waited_s > TALK_S or self._wordless_s > PATIENCE_S
+
+    def words_begin(self, text: str) -> Said:
+        said = Said(text)
+        if (handed := handover.current()) is not None:
+            handed.speaks(said)
+            if self._sentence is not None and self._sentence.handed is handed:
+                self._sentence.answered()
+        return said
 
     async def speak(self, text: str, then_idle: bool = False, reopen: bool = True) -> bool:
         """False when the phone went away before all of ``text`` was said."""
         if self.deps.synthesize is None:
+            await self.let_boss_finish()
+            self.words_begin(text).give()  # Haru says it, and how far he gets is not known
             await self.open_haru(report=text)
             self.watch_remute()
             return not self.closed
@@ -920,13 +1010,19 @@ class PhoneSession:
             log.warning("tts failed: %s", exc)
             if then_idle:
                 self.close_after_speech = True
+            await self.let_boss_finish()
+            self.words_begin(text).give()
             await self.open_haru(report=text)
             self.watch_remute()
             return not self.closed
         await self.let_boss_finish()
-        await self.let_haru_finish()
+        await self.let_haru_finish()  # his words may be for Haru, who answers them first
+        await self.let_boss_finish()  # last: from here to the first sound nothing is waited for
+        said = self.words_begin(text)
         self.drain_frames()
         self.flush_assistant_turn()  # Haru's earlier words are recorded before the clip that answers the boss
+        line = ("assistant", said)
+        self.transcript.append(line)  # at once: what he says into it must find it there
         # the live session stays open and muted while the clip plays (#87)
         self.held = True
         self.clip_playing = True
@@ -942,11 +1038,13 @@ class PhoneSession:
         try:
             for piece, after in zip(pieces, [*pieces[1:], None]):
                 following = asyncio.create_task(self.deps.synthesize(after)) if after else None
-                while (cut := not await self.play_clip(audio)) and noises and await self.was_noise():
+                said.piece = piece
+                while (cut := not await self.play_clip(audio, said)) and noises and await self.was_noise():
                     noises -= 1
                 if cut:
                     break
                 played.append(piece)
+                said.before, said.piece = " ".join(played), ""
                 if following is not None:
                     audio = await following
         except Exception as exc:
@@ -958,9 +1056,11 @@ class PhoneSession:
         if len(played) < len(pieces):
             self.said = " ".join(played)  # what the boss did not hear may be said again
             if self.closed:
+                self.transcript[:] = [other for other in self.transcript if other is not line]
                 return False
+        else:
+            said.give()
         await self.rest()
-        self.transcript.append(("assistant", text))
         if self.deps.memory is not None:
             with contextlib.suppress(Exception):
                 self.deps.memory.record("assistant", text, self.id)
@@ -970,16 +1070,20 @@ class PhoneSession:
         # Reopening (when wanted) happens in ``speak`` after the speech lock is released.
         return True
 
-    async def play_clip(self, audio: np.ndarray) -> bool:
-        """Send one clip at the pace it is played; False when it was cut short."""
+    async def play_clip(self, audio: np.ndarray, said: Said) -> bool:
+        """Send one piece of ``said`` at the pace it is played; False when it was cut short."""
         start = self.deps.clock()
         interruptible = False
+        noisy = self.out_of_patience()  # she speaks into a sound that does not end: words cut her short, more of it does not
         for i in range(math.ceil(len(audio) / FRAME_SAMPLES)):
             interruptible = interruptible or not self.vad.active  # noise that was there before is no interruption
-            if interruptible and self.vad.active and i > 3 or self._stopped():
+            if noisy and self.invited_at > start:
+                self._cut = True
+            if interruptible and self.vad.active and i > 3 and not noisy or self._stopped():
                 return False
             chunk = audio[i * FRAME_SAMPLES:(i + 1) * FRAME_SAMPLES]
             await self.send_audio(f32_to_pcm16(np.pad(chunk, (0, FRAME_SAMPLES - len(chunk)))))
+            said.share = min(1.0, (i + 1) * FRAME_SAMPLES / len(audio))
             now = self.deps.clock()
             self.turn.assistant_voice(now)
             self.assistant_last_voice = now
@@ -996,10 +1100,11 @@ class PhoneSession:
         """Whether a sound without words cut the clip (a cough, a door, Velody herself): then she goes on
         with what she was saying, or the boss would never hear the rest."""
         cut_at = self.deps.clock()
-        await self.let_boss_finish()
-        while (self._transcribing or not self.segments.empty()) and not self._stopped():
+        await self.let_boss_finish(unless_words_since=cut_at)  # his words are answered next: nothing of this holds that up
+        while (self._transcribing or not self.segments.empty()) and not self._stopped() and self.invited_at < cut_at:
             await asyncio.sleep(0.05)
-        return not self._stopped() and not self.vad.active and self.invited_at < cut_at
+        ended = not self.vad.active or self.out_of_patience()  # or it goes on without a word in it
+        return not self._stopped() and ended and self.invited_at < cut_at
 
     # -------------------------------------------------------------- audio
 
@@ -1011,12 +1116,19 @@ class PhoneSession:
         for frame in self.uplink.push(audio):
             level = rms(frame)
             was_active = self.vad.active
-            for seg in self.vad.feed(frame):
-                self.enqueue_segment(seg)
+            if self._sentence is not None and self._sentence.current is not None:
+                self._sentence.current.frames.append(frame)
+            cut = self.vad.feed(frame)
+            if was_active and not self.vad.active:
+                self.piece_ends(cut[0] if cut else None)
             if self.vad.active:
                 if not was_active:
+                    self.piece_begins()
                     self._voiced_since = now
                     self._sound_frames = self._voiced_frames = 0
+                    if self._waiting and self.aecho:  # without the reference it may be her own voice
+                        self._paused_at = now  # a sound into an answer that is late already: his words, or a door
+                        self._paused_with = len(self._waiting)
                 if level > self.vad.threshold():
                     self._voiced_at = now
                     self._sound_frames += int(bool(self.sounds))
@@ -1064,13 +1176,19 @@ class PhoneSession:
             return
         if not text or not self.vad.active or phrases.is_hallucination(text):
             return
-        self.side.hears(" ".join([*self._heard, text]), self._voiced_since)
+        self.words_at = self.deps.clock()
+        sentence = self._sentence
+        self.side.hears(" ".join(filter(None, (sentence and sentence.text, text))), sentence and sentence.open and sentence.began or self._voiced_since)
+        self.end_late_answer()
         await self.hold_if_checked(text)
 
     async def hold_if_checked(self, text: str) -> None:
         """Stop the conversation the moment what the boss is saying needs checking or asks
         something, so it cannot answer first with a guess. In continuous mode the Omni
-        conversation stays live; the action runs in the background and steers it."""
+        conversation stays live; the action runs in the background and steers it.
+
+        The mind decides later than Haru speaks: of 24 questions and orders put to the real Haru without this, it had begun
+        to answer 11 by 1.2 s after his last word, 4 of them with a wrong or invented fact ("오후의 비 소식은 없어요")."""
         if self.mode == "continuous":
             return
         if self.early_held or self.mode == "idle" or self.deps.is_check is None or not self.deps.is_check(text):
@@ -1086,26 +1204,61 @@ class PhoneSession:
             self.early_held = False
             await self.release_haru()
 
+    def piece_begins(self) -> None:
+        """He starts to speak: a new sentence, or more of the one he may still go on with."""
+        sentence = self.open_sentence()
+        if not sentence.open:  # and it stays so to the end of the sentence
+            # A wake call, a song and, without the playback reference, her own voice are left the longer pause.
+            sentence.quick = self.aecho and not self.sounds and self.answers_at_once()
+            if not sentence.quick:
+                sentence.current = None
+        self.vad.end_frames = QUICK_FRAMES if sentence.quick else END_FRAMES
+        if sentence.quick and sentence.current is None:
+            sentence.current = Stretch(list(self.vad.speech))
+            sentence.stretches.append(sentence.current)
+
+    def piece_ends(self, audio: np.ndarray | None) -> None:
+        """He pauses, or has finished. ``audio``: what he has just said; None when it is too short to be an utterance."""
+        sentence = self._sentence
+        if sentence is None:
+            return
+        if (stretch := sentence.current) is None:
+            if audio is not None:
+                self.enqueue_segment(audio)
+            return
+        size = len(stretch.frames) - self.vad.tail
+        last = len(stretch.frames) - stretch.skip >= self.vad.max_frames  # 30 s: what follows is recognised by itself
+        if last:
+            sentence.current = None
+        self.recognise(sentence, stretch, size, short=audio is None, last=last)
+
     def close_speech(self) -> None:
         """Hand over what the boss said so far as it is."""
-        seg = self.vad.flush()
-        if seg is not None:
-            self.enqueue_segment(seg)
+        if self.vad.active:
+            self.piece_ends(self.vad.flush())
 
-    def enqueue_segment(self, seg: np.ndarray) -> None:
+    def open_sentence(self) -> Sentence:
+        if self._sentence is None:
+            self._sentence = Sentence(heard_at=self.deps.clock())
+            self._spawn(self.follow(self._sentence))
+        return self._sentence
+
+    def enqueue_segment(self, audio: np.ndarray) -> None:
+        """An utterance that is recognised by itself."""
+        sentence, stretch = self.open_sentence(), Stretch([audio])
+        sentence.stretches.append(stretch)
+        self.recognise(sentence, stretch, 1)
+
+    def recognise(self, sentence: Sentence, stretch: Stretch, size: int, short: bool = False, last: bool = True) -> None:
         if self.segments.full():
             self.segments.get_nowait()
-            if self._began:
-                self._began.popleft()
-                self._ended.popleft()
-                self._over.popleft()
-        self.segments.put_nowait(seg)
-        self._began.append(self._voiced_since or self.deps.clock() - len(seg) / SAMPLE_RATE)
-        self._ended.append(self._voiced_at or self.deps.clock())
+        now = self.deps.clock()
         # Sound over his words makes them not surely his: a second of it, or half of what he said (a video's short
         # last line), whichever is less. A shorter ad over a longer answer does not.
-        self._over.append(bool(self.sounds)
-                         or self._sound_frames * FRAME_SECONDS >= min(SOUND_MIN_S, self._voiced_frames * FRAME_SECONDS / 2) > 0)
+        over = self._sound_frames * FRAME_SECONDS >= min(SOUND_MIN_S, self._voiced_frames * FRAME_SECONDS / 2) > 0
+        seconds = sum(map(len, stretch.frames[stretch.skip:size])) / SAMPLE_RATE
+        self.segments.put_nowait(Segment(sentence, stretch, size, began=self._voiced_since or now - seconds, ended=self._voiced_at or now,
+                                         over=bool(self.sounds) or over, short=short, last=last))
 
     async def pump(self) -> None:
         while True:
@@ -1124,9 +1277,11 @@ class PhoneSession:
                     if self.mode != "idle":
                         await self.open_haru()
                 continue
+            if haru is not self.haru:
+                continue  # closed while it was answering: this frame belongs to no conversation
             now = self.deps.clock()
-            for item in self.heard_from_haru(out, now):
-                await self.play_haru(item, now)
+            self._waiting.extend(self.heard_from_haru(out, now))
+            await self.play_waiting(now, 1)  # Haru says one frame for each that passes
             if self.state == "speaking" and not self.clip_playing and now - self.assistant_last_voice > 0.6:
                 await self.rest()
             if haru.index >= ROLLOVER_FRAMES and not self.clip_playing and (self.quiet or now - max(self.turn.last_user_voice, self.assistant_last_voice) > 2):
@@ -1134,6 +1289,16 @@ class PhoneSession:
                 await self.close_haru()
                 if self.mode != "idle":  # the tap turn ended while the old session was closing
                     await self.open_haru()
+
+    async def play_waiting(self, now: float, passed: float) -> None:
+        """Send what he may hear at the pace it is played, a little ahead of it. An answer that was withheld is late:
+        sent in one burst, the phone would drop its beginning. ``passed``: the frames of time since the last call."""
+        self._ahead = max(0.0, self._ahead - passed)
+        if self._paused_at and self.boss_goes_on() and now - self._paused_at < PATIENCE_S:
+            return
+        self._paused_at = 0.0
+        while self._waiting and self._ahead < AHEAD_FRAMES:
+            await self.play_haru(self._waiting.popleft(), now)
 
     def heard_from_haru(self, frame, now: float) -> list:
         """The frames the boss may hear now. Haru answers whatever reaches the microphone, so what
@@ -1148,18 +1313,38 @@ class PhoneSession:
             self._hushed = self._quiet_frames < 4
             return []
         in_turn = self.haru_speaks(now)
-        if in_turn or self.invited_at > self._haru_voice_at and now - self.invited_at < INVITATION_S:
-            self._withheld.append(frame)
-            frames = self.side.paced(self._withheld, lambda item: rms(item.audio) > VOICE_RMS, begins=not in_turn)
-            self._behind += len(frames) - 1
+        # Going on with his sentence takes the invitation back until it is known whether he said anything.
+        goes_on = self.unsettled() and self.boss_goes_on()
+        invited = self.invited_at > self._haru_voice_at and now - self.invited_at < INVITATION_S and not goes_on
+        if in_turn or invited:
+            frames, self._withheld = [*self._withheld, frame], []
+            if voiced or len(frames) > 1:  # what was withheld began with a voiced frame
+                self._haru_voice_at = now
             return frames
         if not voiced and not self._withheld:
             return [frame]
         undecided = self.ear.is_open or self.vad.active or self._transcribing or not self.segments.empty()
-        if self.side.undecided and len(self._withheld) < WAIT_FRAMES or undecided and len(self._withheld) < WITHHELD_FRAMES:
+        undecided = undecided or self.side.undecided
+        if undecided and len(self._withheld) < (WAIT_FRAMES if self.side.undecided else WITHHELD_FRAMES):
+            if not self._withheld:
+                self._withheld_since = now
             self._withheld.append(frame)
         else:
-            self._withheld.clear()
+            begun = self.next_answer([*self._withheld, frame])
+            self._withheld = begun if undecided else []
+            self._withheld_since = now - len(begun) * FRAME_SECONDS
+        return []
+
+    def next_answer(self, frames: list) -> list:
+        """What Haru has begun to say after half a second of silence in ``frames``: the answer to the boss's last words,
+        given before they were recognised. Without such a silence it is still saying something else, and is hushed."""
+        quiet = 0
+        for n, frame in enumerate(frames):
+            voiced = rms(frame.audio) > VOICE_RMS
+            if voiced and quiet >= 4:
+                return frames[n:]
+            quiet = 0 if voiced else quiet + 1
+        if quiet < 4:
             self._hushed, self._quiet_frames = True, 0
         return []
 
@@ -1168,15 +1353,18 @@ class PhoneSession:
 
     def withhold_haru(self) -> None:
         """What she is saying may be no answer to him after all: the rest of it waits until that is known."""
+        self._withheld, self._withheld_since = [*self._waiting, *self._withheld], self.deps.clock()
+        self._waiting.clear()
         self.invited_at = self._haru_voice_at = -math.inf
 
     async def play_haru(self, frame, now: float) -> None:
         voiced = rms(frame.audio) > VOICE_RMS
-        if self._behind and not voiced:
-            self._behind -= 1  # catch up in the pauses
-        else:
+        if voiced or self._ahead < 2:  # late: catch up in the pauses
+            self._ahead += 1
             await self.send_audio(f32_to_pcm16(frame.audio))
         if voiced:
+            if now - self._haru_played_at > ASSISTANT_TURN_GAP:
+                self.said_aside = False  # she says something else
             if (not self.aecho and self.vad.active and self._voiced_at and now - self._voiced_at > ECHO_LEAD_S
                     and not self.velody_spoke_around(self._voiced_at)):
                 # Without a playback reference: her voice is heard while a segment of his is open (it waits for quiet)
@@ -1185,11 +1373,12 @@ class PhoneSession:
                 # While he is still talking nothing is cut, and with the reference the phone cancels her voice itself.
                 self.close_speech()
             self.turn.assistant_voice(now)
-            self.assistant_last_voice = self._haru_voice_at = now
+            self.assistant_last_voice = self._haru_played_at = now
             self._voice_marks.append(now)
-            await self.set_state("speaking")
+            if self.mode != "idle" and not self.quiet:  # ended or muted while the frame was on its way
+                await self.set_state("speaking")
         # Text counts only when Haru is actually speaking (not a clip just before): on silence it can emit phantom words.
-        if now - self._haru_voice_at < 0.8:
+        if now - self._haru_played_at < 0.8:
             words = "".join(self._early_words) + frame.text
             self._early_words.clear()
             if words:
@@ -1199,7 +1388,7 @@ class PhoneSession:
             self._early_words.append(frame.text)
 
     def flush_assistant_turn(self) -> None:
-        text = self.assistant_text.strip()
+        text = "" if self.said_aside else self.assistant_text.strip()
         self.assistant_text = ""
         if not text:
             return
@@ -1209,14 +1398,20 @@ class PhoneSession:
             with contextlib.suppress(Exception):
                 self.deps.memory.record("assistant", text, self.id)
 
+    def end_late_answer(self) -> None:
+        """He has spoken into an answer of Haru's that is late already: the rest of it is stale."""
+        if self._paused_at:
+            self._paused_at = 0.0
+            self._waiting = deque(self.next_answer(list(self._waiting)[self._paused_with:]))
+
     async def ticker(self) -> None:
         while True:
             await asyncio.sleep(0.25)
             now = self.deps.clock()
-            if self.vad.active and now - self.last_uplink > 0.6:
-                seg = self.vad.flush()
-                if seg is not None:
-                    self.enqueue_segment(seg)
+            if now - self.last_uplink > 0.25:  # the microphone is silent and Haru with it: what waits is played all the same
+                await self.play_waiting(now, 0.25 / FRAME_SECONDS)
+            if now - self.last_uplink > 0.6:
+                self.close_speech()
             if self.assistant_text and now - self.assistant_last_voice > ASSISTANT_TURN_GAP and not self.side.open_words():
                 self.flush_assistant_turn()
             if self.mode == "tap" and not self.clip_playing:
@@ -1233,25 +1428,37 @@ class PhoneSession:
     async def hearing(self) -> None:
         while True:
             seg = await self.segments.get()
+            sentence, stretch = seg.sentence, seg.stretch
+            if sentence is not self._sentence:
+                continue  # he has taken it back
             heard_at = self.deps.clock()
-            began = self._began.popleft() if self._began else heard_at
-            ended = self._ended.popleft() if self._ended else heard_at
-            over = self._over.popleft() if self._over else bool(self.sounds)
+            audio = np.concatenate(stretch.frames[stretch.skip:seg.size])
+            if seg.last:
+                stretch.frames = []
             self._transcribing = True
             try:
-                text = (await self.deps.transcribe(wav_bytes(seg))).strip()
+                text = (await self.deps.transcribe(wav_bytes(audio))).strip()
             except Exception as exc:
                 log.warning("stt failed: %s", exc)
                 self.invited_at = self.deps.clock()  # without ears of our own, Haru's must do
                 continue
             finally:
                 self._transcribing = False
+                stretch.read = seg.size
+                if not sentence.open:
+                    sentence.heard_at = self.deps.clock()  # a sound that he may still go on from
+            if sentence is not self._sentence:
+                continue  # and so he has while it was recognised
+            if sentence.open:
+                text = phrases.without_fillers(text)
             if not text:
+                self.still_thinks(sentence)
                 continue
-            seconds = len(seg) / SAMPLE_RATE
+            seconds = len(audio) / SAMPLE_RATE
             log.info("session %s heard %.1fs in %.2fs: %r", self.id, seconds, self.deps.clock() - heard_at, text[:80])
             if phrases.is_hallucination(text):
                 log.info("session %s dropped a speech recognition phantom: %r", self.id, text)
+                self.still_thinks(sentence)
                 continue
             # Her own voice coming back through the microphone is told by timing alone: she was speaking in the
             # second before he stopped, so what was heard while he "spoke" was her. Judged by when he stopped
@@ -1259,35 +1466,170 @@ class PhoneSession:
             # long recognition took, and a slow recognition does not let her voice pass as his. A phone with a
             # playback reference cancels it there (``aecho``), and what shares words with her last sentence is never
             # dropped for that (measured 2026-12-22: the text rule caught no echo and dropped 5 real utterances).
-            if not self.aecho and self.velody_spoke_around(ended):
+            if not self.aecho and self.velody_spoke_around(seg.ended):
                 log.info("session %s dropped words heard while Velody speaks: %s", self.id, text)
                 continue
-            self._heard.append(text)
-            self._last_heard = self.deps.clock()
-            self._heard_began = min(began, self._heard_began) if self._heard_began and len(self._heard) > 1 else began
-            self._heard_over = self._heard_over or over
-            # Before anything below can fail: words nobody hands over would be glued to the next utterance.
-            if self._merge is None or self._merge.done():
-                self._merge = self._spawn(self.merge_heard())
-            self.side.hears(" ".join(self._heard), began)  # invites Haru to answer when they are for her
-            await self.hold_if_checked(" ".join(self._heard))
+            if seg.short and not sentence.open and phrases.normalize(text) not in phrases.ALONE:
+                log.info("session %s dropped a short sound taken for %r", self.id, text)
+                continue
+            was_open, before, was_fresh = sentence.open, sentence.text, sentence.fresh
+            stretch.text = text
+            if phrases.normalize(sentence.text) == phrases.normalize(before):
+                self.still_thinks(sentence)
+                continue
+            kind = words = ""
+            if was_open:
+                said = before or sentence.handed.all_words
+                # A reply to a question is a sentence by itself, and so is a stop word.
+                whole = self.question is not None or phrases.normalize(said) in phrases.CANCELS or phrases.complete(said)
+                kind, words = self.closing(sentence.text, before) if whole is not False else ("", "")
+            if kind == "cancel":
+                log.info("session %s stopped: %s", self.id, said[:60])
+                sentence.stop(stretch, seg.size, words, phrases.another(STOPPED, self.said) if whole else STOP_WHAT)
+            if kind == "farewell":
+                sentence.closes(stretch, seg.size, before, words)
+            else:
+                sentence.farewell = None
+            if not kind and (stop := sentence.stop_word) is not None and phrases.complete(text) and not phrases.leans(text):
+                stop.text, sentence.stop_word = "", None  # it has done its work, and what he says now stands alone
+            if not was_open or kind == "cancel":
+                sentence.began, sentence.over_sound = seg.began, False
+            sentence.over_sound = sentence.over_sound or seg.over
+            sentence.fresh = was_fresh or kind != "farewell"
+            self.end_late_answer()
+            # What Haru began before these words answers something else (a noise, the first half of the sentence).
+            if self._withheld and self._withheld_since < seg.began - FRAME_SECONDS:  # the detector opens a frame late
+                self._withheld = self.next_answer(self._withheld)
+            sentence.heard_at, sentence.waited = self.deps.clock(), 0
+            self.words_at = self.deps.clock()
+            self.side.hears(" ".join(filter(None, (sentence.text, words if kind == "farewell" else ""))), sentence.began)  # invites Haru to answer when they are for her
+            await self.hold_if_checked(sentence.text)
+            self.advance(sentence)
 
-    async def merge_heard(self) -> None:
-        """Hand what the boss said over as one utterance once he has stopped: a pause in the
-        middle of a sentence cuts it into segments, and each piece alone makes a wrong request."""
-        while True:
-            while (self.vad.active or self._transcribing or not self.segments.empty()
-                   or self.deps.clock() - self._last_heard < MERGE_GAP_S):
-                await asyncio.sleep(0.1)
-            if not self._heard:
-                return
-            text, began, over = " ".join(self._heard), self._heard_began, self._heard_over
-            self._heard.clear()
-            self._heard_began, self._heard_over = 0.0, False
-            try:
-                await self.on_user_text(text, began=began, over_sound=over)
-            except Exception:
-                log.exception("session %s failed to handle %r", self.id, text[:60])
+    def still_thinks(self, sentence: Sentence) -> None:
+        """A sound without words after what he has said: he may be looking for the rest of it. With a pause of 0.7 to 1.0 s on
+        either side of an "음" half an order went out in 24 of 60 sentences. Coughs do not hold an order up for ever."""
+        if sentence.open and sentence.waited < THINKS_TIMES:
+            sentence.waited += 1
+            sentence.heard_at = self.deps.clock()
+
+    def answers_at_once(self) -> bool:
+        """Whether his words are for Velody whatever they are: he tapped, or a conversation is open. While music plays
+        in one, what is heard may be the song."""
+        return self.mode == "tap" or self.mode == "continuous" and (not self.music_playing or self.addressed())
+
+    async def follow(self, sentence: Sentence) -> None:
+        while self._sentence is sentence:
+            left = sentence.heard_at + self.window(sentence) - self.deps.clock()
+            await asyncio.sleep(left if 0 < left < 0.05 else 0.05)
+            self.advance(sentence)
+
+    @staticmethod
+    def window(sentence: Sentence) -> float:
+        """He may go on with it so long after its last words were recognised. What is found out sooner by the quicker detector is
+        waited for longer: he may pause as long as ever."""
+        return MERGE_GAP_S + (END_FRAMES - QUICK_FRAMES) * FRAME_SECONDS * sentence.quick
+
+    def advance(self, sentence: Sentence) -> None:
+        """Hand over what the boss said. A pause in the middle of a sentence cuts it into pieces, and each piece alone makes a
+        wrong request: words that are not surely for Velody wait until he has stopped for ``MERGE_GAP_S``. Those that are go
+        out at once, and until then the request may be taken back (``handover``)."""
+        if self._sentence is not sentence or self.boss_goes_on():
+            return
+        over = self.deps.clock() - sentence.heard_at >= self.window(sentence)
+        if over:
+            self._sentence = None
+        if sentence.fresh and (over or self.answers_at_once()):
+            self.hand_over(sentence)
+        if over and (request := sentence.handed) is not None:
+            request.settle()
+            if sentence.farewell is not None:
+                bye = Handed(sentence.farewell.text, sentence.heard_at, sentence.over_sound)
+                bye.settle()
+                self.busy_actions += 1
+                self._spawn(self.take(bye, request))
+
+    def hand_over(self, sentence: Sentence) -> None:
+        """Hand the words of ``sentence`` over, in the place of the request that was made of its beginning."""
+        text, earlier, stopped, reply = sentence.text, sentence.handed, sentence.stopped, sentence.reply
+        sentence.fresh, sentence.stopped, sentence.reply = False, False, ""
+        if self.assistant_text and self.assistant_last_voice < sentence.heard_at:
+            self.flush_assistant_turn()  # what Haru had said before he spoke comes before his words
+        if earlier is None or stopped:
+            seq = earlier.seq if earlier is not None and not earlier.said else None
+            only_stops = phrases.normalize(text) in phrases.CANCELS and self.question is None
+            handed = Handed(text, sentence.began, sentence.over_sound, sentence, seq=seq, reply=reply if only_stops else "")
+        else:
+            handed = earlier.goes_on(text, sentence.over_sound)
+        if earlier is not None:
+            log.info("session %s goes on with %r: %s", self.id, earlier.text[:60],
+                     "stopped" if stopped else "answered already" if earlier.said else "taken back")
+            self.busy_actions += 1  # until ``take`` ends: the conversation is not given back between the two
+            self.take_back(earlier)
+        sentence.handed = handed
+        self._spawn(self.take(handed, earlier))
+
+    def closing(self, text: str, before: str) -> tuple[str, str]:
+        """What ``text`` ends with after ``before``, the part of it he had said already (it may be spelled a little differently
+        now): ("cancel", "그만"), ("farewell", "잘자"), or two empty strings when he has said anything else."""
+        words, said = phrases.without_call(text).split(), len(phrases.normalize(before))
+        for n in reversed(range(len(words))):
+            if abs(len(phrases.normalize(" ".join(words[:n]))) - said) <= said // 6 + bool(said):
+                rest = " ".join(words[n:])
+                if phrases.normalize(rest) in phrases.CANCELS:
+                    return "cancel", rest
+                if self.deps.match_stop(rest) or phrases.normalize(rest) in BARE_STOPS:
+                    return "farewell", rest
+        return "", ""
+
+    def take_back(self, handed: Handed) -> None:
+        """Nothing more is done for ``handed``. Unless she has begun to answer it, no trace of it is left."""
+        handed.withdraw()
+        if handed.line is not None:
+            self.side.taken_back(handed.line, answered=bool(handed.said))
+        if not handed.said:
+            self.transcript[:] = [line for line in self.transcript if line is not handed.line]
+
+    async def take(self, handed: Handed, earlier: Handed | None) -> None:
+        """Handle one request, once nothing works for the one it replaces any more, and after the ones he said before."""
+        try:
+            handed.enter()
+            if earlier is not None:
+                await earlier.gone()
+            async with self._turn:
+                if handed.reply:
+                    await self.tell_stopped(handed)
+                else:
+                    await self.on_user_text(handed.text, began=handed.began, over_sound=handed.over_sound)
+        except Exception:
+            log.exception("session %s failed to handle %r", self.id, handed.text[:60])
+        finally:
+            if earlier is not None:
+                await self.work_ends()
+
+    async def tell_stopped(self, handed: Handed) -> None:
+        """What he had asked for is not done: he hears that, and the conversation keeps it."""
+        handed.words = handed.text
+        await self.show_said(handed.text, handed)
+        await handover.sentence_over()
+        self.early_held = False
+        self.transcript.append(("user", handed.text))
+        self.keep_said(handed.text, False)
+        await self.report(handed.reply)
+
+    async def sentence_ends(self, line_lost: bool = False) -> None:
+        """He cannot go on. When he has left himself, what he has just said is cancelled with the conversation. When the
+        line has dropped, a request he had finished is still carried out, and half of one is not."""
+        sentence, self._sentence = self._sentence, None  # what is still being recognised of it belongs to nobody
+        if sentence is None:
+            return
+        if (handed := sentence.handed) is None:
+            return
+        if line_lost and not self.boss_goes_on() and not sentence.fresh:
+            handed.settle()
+            return
+        self.take_back(handed)
+        await handed.gone()
 
     def velody_spoke_around(self, ended: float) -> bool:
         """Whether Velody's own voice was heard in the ECHO_TAIL_S before ``ended`` (the moment the boss stopped speaking)."""
@@ -1295,15 +1637,21 @@ class PhoneSession:
             self._voice_marks.popleft()
         return any(ended - ECHO_TAIL_S <= at <= ended + FRAME_SECONDS for at in self._voice_marks)
 
-    async def show_said(self, text: str) -> None:
-        """Show the boss's words at once, then swap in the corrected sentence when it is ready."""
-        self._said_seq += 1
-        self._shown = text
-        await self.send_json(msg("user_text", text=text, final=True, seq=self._said_seq))
+    async def show_said(self, text: str, handed: Handed | None = None) -> None:
+        """Show the boss's words at once, then swap in the corrected sentence when it is ready. When he goes on with a
+        sentence, the whole of it takes the place of its first half."""
+        seq = handed.seq if handed is not None else None
+        if seq is None:
+            self._said_seq += 1
+            seq = self._said_seq
+            if handed is not None:
+                handed.seq = seq
+        await self.send_json(msg("user_text", text=text, final=True, seq=seq))
         if self.deps.polish is not None:
-            self._spawn(self.show_polished(text, self._said_seq))
+            self._spawn(self.show_polished(text, seq))
 
     async def show_polished(self, text: str, seq: int) -> None:
+        await handover.sentence_over()  # half a sentence is not worth a call of the model
         try:
             polished = (await self.deps.polish(text, list(self.transcript[-6:]))).strip()
         except Exception as exc:
@@ -1312,9 +1660,9 @@ class PhoneSession:
         if polished and polished != text and seq == self._said_seq:  # a newer sentence may be on screen
             await self.send_json(msg("user_text", text=polished, final=True, seq=seq))
 
-    async def unshow_said(self, text: str) -> None:
+    async def unshow_said(self, handed: Handed | None) -> None:
         """Take the caption down again: the words were not for Velody. A newer one stays."""
-        if self._shown == text:
+        if handed is not None and handed.seq == self._said_seq:
             await self.send_json(msg("user_text", text="", final=True, seq=self._said_seq))
             self._said_seq += 1  # a corrected sentence that comes now is not shown
 
@@ -1333,8 +1681,7 @@ class PhoneSession:
                 await self.hold_haru()
             await self.on_user_text(text, touched, began=self.deps.clock(), over_sound=bool(self.sounds))
         finally:
-            self.busy_actions -= 1
-        await self.release_haru()
+            await self.work_ends()
 
     async def on_user_text(self, text: str, touched: bool = False, began: float | None = None,
                            over_sound: bool = False) -> None:
@@ -1346,24 +1693,29 @@ class PhoneSession:
         if self.deps.match_wake(text) or phrases.called(text):
             self.called_at = self.deps.clock()
         request = text
-        show = lambda: self._spawn(self.show_said(text))
+        handed = handover.current()
+        show = lambda: self._spawn(self.show_said(text, handed))
         if self.mode == "idle":
             if not (self.wake and self.deps.match_wake(text)):
                 return
             # "헤이 슬라임, 날씨 알려줘": wake, then handle what was asked as if said next.
             stripped = self.deps.strip_wake(text)
             request = stripped if stripped is not None else phrases.without_call(text)  # "날씨 알려줘 슬라임"
-            await self.show_said(text)
+            await self.show_said(text, handed)
+            show = lambda: None
             self.wake_request = request
             await self.set_mode("continuous", "wake")
             self.wake_request = ""
             if not request:
                 return
-            show = lambda: None
         line = ("user", text)
         self.transcript.append(line)
+        if handed is not None:
+            handed.words, handed.line = text, line
         self.side.handed_over(request, line, show, lambda: self.keep_said(text, touched),
-                              typed=touched or self.context.get("unheard") == text)
+                              typed=touched or self.context.get("unheard") == text, unshow=lambda: self._spawn(self.unshow_said(handed)))
+        if self.mode == "continuous" and self.deps.match_stop(text) or self.question is not None and not touched:
+            await handover.sentence_over()  # neither a goodbye nor an answer can be taken back
         if self.mode == "continuous" and self.deps.match_stop(text):
             if self.deps.on_control is not None:
                 await self.deps.on_control(self, {"type": "goodbye"})
@@ -1395,7 +1747,7 @@ class PhoneSession:
             self.busy_actions += 1
             if touched:
                 self.context.setdefault("touched", []).append(text)
-            if over_sound:
+            if over_sound and handed is None:  # else the request knows it
                 self.context.setdefault("over_sound", []).append(text)  # it may be the song or the video that said it
             self._spawn(self.act(text))
         else:
@@ -1413,14 +1765,23 @@ class PhoneSession:
 
     async def act(self, text: str) -> None:
         try:
+            if (handed := handover.current()) is not None:
+                handed.enter()
             await self.deps.on_user_text(self, text)
         except Exception:
             log.exception("session %s action failed", self.id)
             await self.report("앗, 그건 하다가 막혔어요. 한 번만 다시 말씀해 주세요.")
         finally:
-            self.busy_actions -= 1
-            self.side.judged(text, "done")  # unless the router has told before
+            if not handover.withdrawn():
+                self.side.done_with(text)  # unless the router has told before
+            await self.work_ends()
+
+    async def work_ends(self) -> None:
+        """Whatever was counted in ``busy_actions`` ends here, done or taken back: the last one gives the conversation back."""
+        self.busy_actions -= 1
         await self.release_haru()
+        if self.state == "thinking" and not self.busy_actions:
+            await self.rest()  # a conversation that was not muted has nothing to be given back
 
     # ------------------------------------------------------------ control
 
@@ -1508,6 +1869,7 @@ class PhoneSession:
         finally:
             self.closed = True
             self.last_active = time.monotonic()
+            await self.sentence_ends(line_lost=True)
             await self.end_question(None)  # nobody is left to answer
             for task in self._tasks:
                 task.cancel()

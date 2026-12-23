@@ -74,10 +74,10 @@ always enough for the thing it was shown for. A finished change (6 h) or a new v
 - phone -> gateway: `{"type":"say","text"}` is handled as if the boss had said it; `{"type":"video","playing":bool}` is
   treated like music playing (the Haru session stays open and muted meanwhile); `{"type":"models"}`; `{"type":"set_model","slot":"mind"|"screen","id":str}`
 - gateway -> phone: `{"type":"models","items":[{"id","name","provider"}],"current":{"mind":id,"screen":id},"error":str|null}` as the answer to both; `error` is the Korean reason why a choice was refused
-- `user_text` carries `"seq"`: a correction of the same words keeps its number
+- `user_text` carries `"seq"`: a correction of the same words keeps its number, and so does the whole sentence that takes the place of its first half
 - `hello` and `set_mode` carry `"aecho": bool`: whether the phone cancels Velody's own voice with its playback reference
   (the call audio mode's echo canceller, fed by her voice track; #90). With it the gateway drops nothing by timing. Without it the gateway drops
-  words of the boss whose last voiced frame lies within one second after Velody's own voice, or up to 0.13 s before it, i.e. what was heard
+  words of the boss whose last voiced frame lies within one second after Velody's own voice was sent, or up to 0.13 s before it, i.e. what was heard
   while she was speaking or just after: her echo, and on such a phone a barge-in too. Words he finished earlier are his. When her voice is heard
   while a segment of his is open and he has stopped, that segment is closed at his own last voiced frame, so her echo cannot be counted as his last
   words; while he is still talking nothing is cut, nor when he barges in over her voice. Known limit: when her echo
@@ -96,10 +96,26 @@ always enough for the thing it was shown for. A finished change (6 h) or a new v
   phone -> gateway `{"type":"answer","id":str,"answer":str}` (#86). One question waits at a time; it ends by an answer, by expiry (180 s), by a stop
   phrase, by idle, by a phone drop or by a newer question. An answer that names an ended question, or is not one of its buttons, is dropped.
   Gateway code asks with `await session.ask(text, buttons, ttl_s=180.0) -> str | None`: Haru stays open on the same session, muted; the result is the
-  pressed button's `answer`, or what the boss himself said in reply, or `None`. His reply counts only if he began it after the question was
-  posted, it is not a bare call of her name, and no music was playing and no video covered a second of it or half of his words (then only a button answers:
+  pressed button's `answer`, or what the boss himself said in reply, or `None`. His reply counts once his sentence is over (below), with all of it, and only if he began the sentence, its first piece, after the question was
+  posted, it is not a bare call of her name, and no music was playing and no video covered a second of any piece of it or half of his words (then only a button answers:
   the microphone carries the song, not him; the mind reads it as ordinary words, and it decides nothing). Words a page wrote for him never count. A bare
   "그만" drops the question
+- When a sentence of his is over (#88). In push-to-talk and an open conversation without music his words are handed over as soon as they are recognised, and a pause may turn out to
+  be the middle of the sentence. Until 0.8 s have passed after a recognition without another word (1.07 s where the end of his words is found after 0.40 s: with `aecho`, no music and no video) nothing is
+  done for them: no action, no screen (so no look-up by the stage), no answer to a question, no goodbye. What only reads (the weather, his tabs, the search for songs) and her spoken answer may begin, the
+  answer not without `aecho`. New code that has an effect waits with `await handover.sentence_over()`. `EffectsTest` runs one answer of every template, and a bare "꺼", "그만" and "멈춰" over a song, and fails when the
+  screen, the phone, an agent, the memory, the music, a question, a note for Haru or the saved state is touched before. An effect that only comes with other words, or in the gateway itself, it does not see.
+  All that is kept of a sentence (sound, words, request) belongs to one `handover.Sentence` and ends with it, so no sound is acted on twice
+  - A sound without words ("음", a cough) begins the wait again, twice at most until he says a word (`THINKS_TIMES`); it is no text of the request
+  - He goes on and she has said nothing: the request is taken back, and the whole sentence is one request
+  - He goes on and she has begun to answer: his further words are a request of their own that knows what he had said, and how much of the answer he heard. An answer cut off counts as not given
+  - He says "그만" or "취소" after a pause (`phrases.CANCELS`): after a whole request it is cancelled and he is told so; after half a one ("돌고 있는 테스트 ... 그만") it is the end
+    of the sentence; when `phrases.complete` cannot tell, nothing is done and he is asked. While a question waits, it drops the question as before
+  - He says good night after a request: the request is carried out, then the farewell is handled as if said alone
+  - What he says while an older order is still being carried out does not end that order when it only adds to it (`Actions.replaces`): "그 그룹이야" after a search for songs. The search made of what he adds
+    counts when it finds something; else what the order has found does. "아니 됐어", "틀지 마" and the like (`phrases.withdraws`) take the order back
+  - He taps to cancel or goes idle: the request is cancelled, and what is still being recognised is dropped. The line drops: a sentence he had finished is still carried out, half of one is not
+  - A sound of less than 0.67 s counts only as part of a sentence that is open, or as one of the words in `phrases.ALONE`
 
 ## Gateway <-> stage server: WebSocket `ws://127.0.0.1:8122/control`, one JSON object per message
 
