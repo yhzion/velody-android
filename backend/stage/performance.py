@@ -956,7 +956,7 @@ class Performance:
         _, y, _, h = self._room(p)
         top, foot = max(0.0, y - 0.16), min(1.0, y + h + 0.16)  # from side to side: whatever ends beside the words is a stain
         stops = "".join(f'<stop offset="{at}" stop-opacity="{deep * k:.2f}"/>' for at, k in ((0, 0), (0.12, 0.2), (0.3, 0.82), (0.5, 1), (0.7, 0.82), (0.88, 0.2), (1, 0)))
-        return (f'<cue id="shade" layer="art" place="{spot((0.0, top, 1.0, foot - top))}" at="{p.at}" until="t:{self._leaves(n):.2f}" out="0.4s">'
+        return (f'<cue id="shade" layer="art" place="{spot((0.0, top, 1.0, foot - top))}" at="{p.at or f"t:{self._appears(n):.2f}"}" until="t:{self._leaves(n):.2f}" out="0.4s">'
                 f'<style>stop{{stop-color:color-mix(in oklab,{color} 70%,{"#000" if dark else "#fff"})}}</style>'
                 f'<svg viewBox="0 0 100 100" preserveAspectRatio="none"><defs><linearGradient id="g" x2="0" y2="1">{stops}</linearGradient></defs>'
                 '<rect width="100" height="100" fill="url(#g)"/></svg></cue>')

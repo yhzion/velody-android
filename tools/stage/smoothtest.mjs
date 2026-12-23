@@ -62,6 +62,23 @@ async function open(messages, { step, from = 0, w = 475, h = 751 } = {}) {
 }
 const until = (page, t) => page.waitForFunction((t) => now() >= t, t, { polling: 'raf' });
 
+/** How many tiles the browser paints for one frame of the page, over `ms`. */
+async function tiles(page, ms) {
+  const cdp = await browser.newBrowserCDPSession();
+  const events = [];
+  cdp.on('Tracing.dataCollected', (e) => events.push(...e.value));
+  await cdp.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: ['cc', 'blink.user_timing'], excludedCategories: ['*'] } });
+  await page.waitForTimeout(500); // to begin a trace makes the browser paint everything once
+  const n = await page.evaluate(() => { performance.mark('counted'); return __stage.frames; });
+  await page.waitForTimeout(ms);
+  const frames = (await page.evaluate(() => __stage.frames)) - n;
+  const done = new Promise((ok) => cdp.once('Tracing.tracingComplete', ok));
+  await cdp.send('Tracing.end');
+  await done;
+  const { ts } = events.find((e) => e.name === 'counted');
+  return events.filter((e) => e.name === 'RasterTask' && e.ts > ts).length / frames;
+}
+
 const { MIDDLE, Pace, STEPS } = await import(fs.existsSync(`${WEB}/pace.js`) ? `${WEB}/pace.js` : 'data:text/javascript,export const MIDDLE = 0, STEPS = [], Pace = null');
 /** Feeds a pace with ticks of the screen: `gap(t)` ms after each other for `s` seconds. Returns when it changed. */
 function run(pace, from, s, gap, quiet = () => true) {
@@ -185,19 +202,25 @@ const TESTS = {
     const page = await open([SONG, cue('<cue id="scene" op="scene" camera="0.8" palette="#111 #222 #333 #444 #555"></cue>'),
       cue(`<cue id="world" layer="back" place="full"><style>.c{position:absolute;inset:-10%;transform:scale(calc(1 + var(--pulse)*.1))}.c i{position:absolute;inset:0;background:repeating-linear-gradient(45deg,#123,#456 40px)}</style><div class="c"><i></i></div></cue>`), LINE]);
     await until(page, 2.5);
-    const cdp = await browser.newBrowserCDPSession();
-    const events = [];
-    cdp.on('Tracing.dataCollected', (e) => events.push(...e.value));
-    await cdp.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: ['cc'], excludedCategories: ['*'] } });
-    const n = await page.evaluate(() => __stage.frames);
-    await page.waitForTimeout(1500);
-    const frames = (await page.evaluate(() => __stage.frames)) - n;
-    const done = new Promise((ok) => cdp.once('Tracing.tracingComplete', ok));
-    await cdp.send('Tracing.end');
-    await done;
-    const painted = events.filter((e) => e.name === 'RasterTask').length / frames;
+    const painted = await tiles(page, 1500);
     page.numbers = `${painted.toFixed(2)} tiles per frame`;
     check(painted < 2, `${painted.toFixed(1)} tiles painted per frame`);
+    return page;
+  },
+  'a sung line, its shade and a section of the song do not make the page paint itself anew': async (check) => {
+    const shade = (y, at, end) => cue(`<cue id="shade" layer="art" place="0 ${y} 1 0.713" at="t:${at}" until="t:${end}"><svg viewBox="0 0 100 100" preserveAspectRatio="none"><defs><linearGradient id="g" x2="0" y2="1"><stop offset="0" stop-opacity="0"/><stop offset="1" stop-opacity=".6"/></linearGradient></defs><rect width="100" height="100" fill="url(#g)"/></svg></cue>`);
+    const page = await open([{ ...SONG, value: { ...SONG.value, beats: { ...SONG.value.beats, sections: [0, 3] } } }, cue('<cue id="scene" op="scene" camera="0.8" palette="#111 #222 #333 #444 #555"><style>.v1{scale:calc(1 + var(--pulse)*.02)}</style></cue>'),
+      cue('<cue id="world" layer="back" place="0 0.013 1 0.871"><svg viewBox="0 0 100 100"><defs><radialGradient id="r"><stop stop-color="#fa0"/><stop offset="1" stop-color="#024"/></radialGradient></defs><rect width="100" height="100" fill="url(#r)"/></svg></cue>'),
+      shade(0.011, 0.5, 3.3), shade(0.247, 3.3, 9), cue('<cue id="l0-x" layer="art" place="0.2 0.2 0.5 0.5" at="t:1" until="t:9"><div style="width:9em;height:9em;background:#fa0"></div></cue>'), cue('<cue id="l0" layer="text" line="0" split="words" place="0 0.4 1 0.3" at="t:1" until="t:9"><p class="v1">words that stay</p></cue>')]);
+    await until(page, 2);
+    await page.evaluate(() => { window.first = document.querySelector('[data-cue="s/shade"]'); });
+    const painted = await tiles(page, 2500); // the section begins, and the shade goes elsewhere
+    page.numbers = `${painted.toFixed(2)} tiles per frame`;
+    check(painted < 0.5, `${painted.toFixed(2)} tiles painted per frame`);
+    const [same, y, want] = await page.evaluate(() => [first === document.querySelector('[data-cue="s/shade"]') && first.isConnected, first.getBoundingClientRect().top, __stage.V.safe.y + 0.247 * __stage.V.safe.h]);
+    check(same, 'the shade is still the same thing');
+    check(await page.evaluate(() => !first.nextElementSibling), 'and lies over the picture that came before it moved');
+    check(Math.abs(y - want) < 12, `and stands where the new one was to be: ${y.toFixed(0)}, not ${want.toFixed(0)}`); // the camera may be moving it
     return page;
   },
   'a song has no more ornaments than there is room for, and its words': async (check) => {

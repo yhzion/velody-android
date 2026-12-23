@@ -1426,10 +1426,11 @@ class Actions:
         self.forget_private(session)
         if not private and self.confides(session):
             turns = [line for line in turns if line[0] == "user"]  # she may have told what stands in his mail
+        asked_again = after is not None and _norm(order) == _norm(after.order)  # what was seen then may be wrong or have changed
         # What an earlier job has read in his files goes along only when he speaks of it, and then this one has read them, too.
         read = any(job.read for job in self.agent.recent()) and (after is not None or consent.points(order) or any(who != "user" for who, _ in turns))
         prompt = self.agent_prompt(session, order, turns, found=session.context.get("research", "") if private and after is not None or private and turns else "", read=read)
-        job = await asyncio.to_thread(partial(self.agent.start, order, prompt, device=session.device, tabs=kind == "order", agreed=proof is not None, private=private, read=read, after=after))
+        job = await asyncio.to_thread(partial(self.agent.start, order, prompt, device=session.device, tabs=kind == "order", agreed=proof is not None, private=private, read=read, after=None if asked_again else after))
         self.spawn(self.follow(job, moment))
 
     async def follow(self, job, moment: str = "") -> None:
