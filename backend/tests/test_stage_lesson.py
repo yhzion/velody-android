@@ -184,6 +184,12 @@ class LectureTest(unittest.IsolatedAsyncioTestCase):
                 keys = [lesson.keep(ask, Script(GOOD, "", SIZE), "fake/one") for ask in "가나다"]
             self.assertEqual(sorted(p.stem for p in Path(folder).iterdir()), keys[1:])
 
+    async def test_what_is_counted_by_an_angle_is_not_drawn_as_one(self) -> None:
+        script = Script(GOOD, "", SIZE)
+        paths = {about: lesson.beside(script, about, 4, 2, HELLO).count('fill="none" stroke=') for about in ("degrees(A, B, C)", "degrees(A, B, C) / 45", "length(A, B)")}
+        self.assertEqual(paths["degrees(A, B, C) / 45"], paths["length(A, B)"])
+        self.assertGreater(paths["degrees(A, B, C)"], paths["length(A, B)"])
+
     async def test_without_a_page_the_voice_hears_that_there_is_no_lesson(self) -> None:
         session = director.Session("nobody")
         with mock.patch.object(director, "PAGE_S", 0.01), mock.patch.object(session, "tell", mock.AsyncMock()) as tell:

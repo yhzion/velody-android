@@ -67,6 +67,15 @@ class ConstructionTest(unittest.TestCase):
         self.assertEqual(f.faults, [])
         self.assertIn("while a point runs along the circle, degrees of white corner u stays 70", f.told(1))
 
+    def test_the_name_of_a_whole_does_not_stand_on_one_of_its_parts(self) -> None:
+        whole = ("w = polygon(point(0, 0), point(7, 0), point(7, 7), point(0, 7))", "q = polygon(point(0, 2), point(5, 2), point(5, 7), point(0, 7), color='yellow', fill=True)")
+        svg = figures.draw(board((*whole, "label(q, 'b²')", "label(w, 'sum')")), 730, 600)[0]
+        size = 600 - 8
+        at = {text: (float(x), float(y)) for x, y, text in re.findall(r'<text x="([\d.-]+)" y="([\d.-]+)"[^>]*>([^<]*)</text>', svg)}
+        left, scale = (730 - size) / 2, size / 7
+        on = {text: left < x < left + 5 * scale and 4 < y < 4 + 5 * scale for text, (x, y) in at.items()}
+        self.assertEqual(on, {"b²": True, "sum": False})
+
     def test_a_point_that_runs_again_and_again_costs_no_more_each_time(self) -> None:
         f, carried = Figure(), []
         whole = Figure._carry_out

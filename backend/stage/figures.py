@@ -1054,6 +1054,17 @@ def _within(corners: list[Point], w: float, h: float):
     yield from (p for near in itertools.zip_longest(*outside) for p in near if p is not None)  # the closest on any side
 
 
+def _own(spots, others: list[list[Point]]):
+    """Those outside the areas of others first."""
+    later = []
+    for p in spots:
+        if any(_inside(p, area) for area in others):
+            later.append(p)
+        else:
+            yield p
+    yield from later
+
+
 def _bounds(points: list[Point]) -> Rect:
     return min(p.real for p in points), min(p.imag for p in points), max(p.real for p in points), max(p.imag for p in points)
 
@@ -1217,7 +1228,18 @@ def _plane(parts: list[Part], labels: list[Part], room: Rect, size: float, shrin
             return lambda w, h: (p for spot in ((p for p in _within(points[:-1], w, h) if _inside(p, points)),
                                                 (o + d * cmath.rect(1, side) * (r + reach + abs(d.real) * w / 2 + abs(d.imag) * h / 2) for reach in (8, 14, 22, 32, 46) for side in (0, 0.2, -0.2, 0.4, -0.4)),
                                                 _within(points[:-1], w, h)) for p in spot)
-        return lambda w, h: _within(points[:-1], w, h)
+        return lambda w, h: _own(_within(points[:-1], w, h), others(label, points))
+
+    def others(label: Part, points: list[Point]) -> list[list[Point]]:
+        """The smaller areas that lie there while a name is there: what is written on one of them names that one."""
+        found = []
+        for p in parts:
+            if p.fill and p.shape is not label.shape.target and isinstance(p.shape, (Polygon, Circle)):
+                stages = [(p.first, p.drawn), *p.moves]
+                for (since, stage), until in zip(stages, [*(when for when, _ in p.moves), p.last]):
+                    if since < label.last and label.first < until and _area(area := outline(stage)[:-1]) < 0.98 * _area(points[:-1]):
+                        found.append(area)
+        return found
 
     def follow(label: Part, written: Point) -> None:
         """A name goes along when its thing is moved."""

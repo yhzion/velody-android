@@ -421,7 +421,7 @@ def cues(script: Script, hello: dict) -> list[str]:
 
 
 def beside(script: Script, about: str, his: float, truth: float, hello: dict) -> str | None:
-    """His answer and the true one side by side, to scale: as areas, lengths, angles, or else as bars."""
+    """His answer and the true one side by side, to scale: as areas, lengths, angles, or else as bars. What is divided is a number, no angle or area any more."""
     at = place_of(hello)["aside"]
     safe = hello.get("safe") or {}
     w, h = (round(float(v) * (safe.get(k) or hello[k])) for v, k in zip(at.split()[2:], "wh"))
@@ -429,11 +429,12 @@ def beside(script: Script, about: str, his: float, truth: float, hello: dict) ->
         return None
     paper = Figure()
     mine, true = f'"말씀하신 {his:,.10g}"', '"실제 크기"'
-    if "area" in about or "count" in about:
+    kind = "" if "/" in about else about
+    if "area" in kind or "count" in kind:
         a, b = math.sqrt(his), math.sqrt(truth)
         paper.add(f"x = square(point(0, 0), point({a}, 0), away=point(0, -1), color='pink', dashed=True)", 1)
         paper.add(f"y = square(point({a + 0.9 * max(a, b)}, 0), point({a + 0.9 * max(a, b) + b}, 0), away=point(0, -1), color='yellow')", 1)
-    elif "degrees" in about and his < 360:
+    elif "degrees" in kind and his < 360:
         for name, x, degrees, look in (("x", 0, his, "color='pink', dashed=True"), ("y", 3, truth, "color='yellow'")):
             paper.add(f"{name}o = point({x}, 0)", 1)
             paper.add(f"{name}a = shift({name}o, 1.4, 0)", 1)
