@@ -7,7 +7,8 @@
 // painted together by one fragment shader (the Painter below). What a cue draws for her stays
 // real SVG in front of the body; when it covers her, she takes its shape and it shows through
 // her as through glass. All lengths of the body are in the units of the cue language: 60 is her skin.
-import { FACE_DATA, Feeling, KEY, KEYS, lay, Mask, pull, REST, RIG } from './face.js';
+import { AT, Body, LIMBS, REST } from './body.js';
+import { FACE_DATA, Feeling, KEY, KEYS, lay, Mask, pull, REST as PLAIN, RIG } from './face.js';
 
 const TAU = Math.PI * 2;
 const SKIN = 60;
@@ -41,7 +42,7 @@ const MOODS = Object.fromEntries(Object.entries({
   dance: { in: 0.45, out: 0.4, lidD: 0.26, size: 1.08, corner: 1, width: 0.6, jaw: 0.45, teeth: 1, blush: 1, light: 1, glow: 1.15, wob: 0.9, swirl: 1, pace: 2.4 },
   sleepy: { in: 0.1, out: -0.4, lidU: 1, glint: 0, corner: 0.35, width: -0.35, round: 0.4, jaw: 0.05, blush: 0.75, pitch: 0.16, roll: 0.07, light: 0.3, glow: 0.45, wob: 0.14, swirl: 0.1, breath: 0.045, pace: 0.95, wide: 0.085, drop: 0.045 },
   surprise: { in: 1, out: 0.95, lidU: -0.25, size: 1.34, pupil: 0.6, corner: 0, width: -0.35, open: 0.5, jaw: 0.75, round: 1, blush: 0.4, pitch: -0.05, light: 1.05, glow: 1.2, wob: 0.9, wide: -0.04 },
-}).map(([name, own]) => [name, pull(Float64Array.from(REST), own)]));
+}).map(([name, own]) => [name, pull(Float64Array.from(PLAIN), own)]));
 
 // ------------------------------------------------------------------ skin
 
@@ -167,10 +168,11 @@ function relax(form, sweeps) {
 
 // ------------------------------------------------------------------ painter
 
-const VEC = 10; // vec4 per creature in the shader
+const VEC = 13; // vec4 per creature in the shader
 const CROWD = 5; // a parent and the children that are attached to it at the same moment
 const SLOTS = 16;
 const DROPS = 6;
+const STROKES = [LIMBS, LIMBS * 3]; // painted at most, by herself and in a crowd; children far down the list go without for that moment
 
 const FRAG = `
 precision highp float;
@@ -183,6 +185,10 @@ uniform sampler2D uRing;
 uniform sampler2DArray uField;
 uniform float uT;
 uniform float uPx;
+uniform vec4 uL[LIMBS * 2]; // strokes of her arms, legs and trunk: from x y z r, to x y z r
+uniform vec4 uS[LIMBS]; // the colour of each, and how much of it is cloth
+uniform int uLs;
+uniform float uHead; // how near her head is
 in vec2 vP;
 out vec4 outColor;
 #define B(i, k) uB[(i) * ${VEC} + (k)]
@@ -221,7 +227,16 @@ float dist[N];
 vec2 local(int i, vec2 p) {
   vec4 m = B(i, 1);
   vec2 r = p - B(i, 0).xy;
-  return vec2(m.x * r.x + m.z * r.y, m.y * r.x + m.w * r.y);
+  vec2 at = vec2(m.x * r.x + m.z * r.y, m.y * r.x + m.w * r.y), q = at;
+  vec4 aside = B(i, 11), wide = B(i, 12); // how she bends: Body.skin() in body.js, backwards
+  vec2 tilt = B(i, 10).yz;
+  for (int k = 0; k < 3; k++) {
+    float v = q.y / 60., v4 = v * v * v * v, t = .5 - .5 * v / sqrt(sqrt(sqrt(1. + v4 * v4))), g = 1. - t; // around her it ends softly
+    vec4 b = vec4(g * g * g, 3. * g * g * t, 3. * g * t * t, t * t * t);
+    q.x = (at.x - dot(aside, b)) / dot(wide, b);
+    q.y = at.y - mix(tilt.x, tilt.y, t) * q.x;
+  }
+  return q;
 }
 // x: depth under the skin in px, y: height of the liquid (1 in the middle of a round body, 0 at its edge)
 vec2 creature(int i, vec2 p) {
@@ -323,16 +338,80 @@ vec3 inside(int i, vec2 p, vec3 n, float h) {
 
 float over(float d) { return smoothstep(-.7, .7, d / uPx); }
 
+// Her limbs and her trunk are rounded strokes at different depths. Every pixel sees the nearest surface, and surfaces that
+// are equally near flow into each other. Beyond its edge a stroke falls away steeply, so that joints close smoothly.
+struct Flesh { float d, z, at, h; vec3 n; vec4 tint; };
+const float SOFT = 2.6;
+Flesh limbs(vec2 p, float unit) {
+  float top = -1e5, sum = 1e-6, d = -1e5, deep = 0.;
+  vec4 nh = vec4(0), tint = vec4(0);
+  for (int i = 0; i < uLs; i++) {
+    vec4 a = uL[i * 2], b = uL[i * 2 + 1];
+    vec2 ab = b.xy - a.xy, ap = p - a.xy;
+    float L = max(length(ab), .1);
+    float t = clamp(dot(ap, ab) / (L * L), 0., 1.);
+    vec4 c = mix(a, b, t);
+    vec2 e = p - c.xy;
+    float q = c.w - length(e), qa = a.w - length(ap), qb = b.w - length(p - b.xy);
+    if (qa > q || qb > q) { t = qb > qa ? 1. : 0.; c = qb > qa ? b : a; e = p - c.xy; q = max(qa, qb); } // the thicker end covers more than its own side
+    float lean = (b.z - a.z) / L; // what we see of a stroke that points at us lies nearer to its near end
+    c = mix(a, b, clamp(t + sqrt(max(c.w * c.w - dot(e, e), 0.)) * lean / sqrt(1. + lean * lean) / L, 0., 1.));
+    e = p - c.xy;
+    float l = length(e), x = min(l / c.w, 1.);
+    float nz = sqrt(1. - x * x);
+    float soft = min(5. * unit, c.w * .6);
+    float k = max(soft - abs(d - q), 0.) / soft;
+    d = max(d, q) + k * k * soft * .25;
+    float face = c.z + c.w * nz, z = face + min(q, 0.) * 60.;
+    float up = max(z - top, 0.), w = exp((min(z - top, 0.)) / (SOFT * unit));
+    float fade = exp(-up / (SOFT * unit));
+    top = max(top, z);
+    sum = sum * fade + w;
+    deep = deep * fade + face * w;
+    nh = nh * fade + vec4(e / max(l, .001) * x, nz, 1. - x * x) * w;
+    tint = tint * fade + uS[i] * w;
+  }
+  nh /= sum;
+  return Flesh(d, top, deep / sum, clamp(nh.w, 0., 1.), normalize(nh.xyz + vec3(0, 0, 1e-4)), tint / sum);
+}
+/** How much of the light the nearer limbs keep from a surface at depth z. */
+float shaded(vec2 p, float z, float unit) {
+  float s = 1.;
+  for (int i = 0; i < uLs; i++) {
+    vec4 a = uL[i * 2], b = uL[i * 2 + 1];
+    vec2 ab = b.xy - a.xy, ap = p + vec2(-1.5, -2.5) * unit - a.xy;
+    float t = clamp(dot(ap, ab) / max(dot(ab, ab), .01), 0., 1.);
+    vec4 c = mix(a, b, t);
+    s = min(s, 1. - .42 * smoothstep(-6. * unit, 1. * unit, c.w - length(ap - ab * t)) * smoothstep(5. * unit, 13. * unit, c.z + c.w * .6 - z));
+  }
+  return s;
+}
+/** The liquid of the limbs: both arms have one colour, both legs one; near and far differ by light alone. */
+vec3 vein(Flesh f, float unit) {
+  vec3 c = f.tint.rgb;
+  vec3 full = max(vec3(0), mix(vec3(dot(c, vec3(.3, .59, .11))), c, 1.5));
+  vec3 wet = mix(mix(full * .85, c, smoothstep(.1, .8, f.h)), mix(c, vec3(1), .6), f.h * f.h * f.h * .45 * B(0, 2).z);
+  c = mix(wet, c * (.66 + .4 * f.h), f.tint.a);
+  return mix(c, full * .5, .72 * smoothstep(4., -36., f.at / unit));
+}
+
 void main() {
   vec2 p = vP;
   vec2 m = body(p);
   float R = 60. * B(0, 0).z;
+  float unit = B(0, 10).x; // pixels per unit of her figure
+  Flesh f = limbs(p, unit);
+  float drop = m.x;
+  { // the drop and the limbs have one outline
+    float k = max(5. * unit - abs(m.x - f.d), 0.) / (5. * unit);
+    m.x = max(m.x, f.d) + k * k * unit * 1.25;
+  }
   vec4 o = vec4(0);
 
   // ---- around her: light, and the voices on their way
   if (m.x < uPx) {
     for (int i = 0; i < uCount; i++) {
-      float D = max(0., -(i == 0 && uDrops > 0 ? m.x : dist[i])) / (60. * B(i, 0).z) * B(i, 6).w;
+      float D = max(0., -(i == 0 ? m.x : dist[i])) / (60. * B(i, 0).z) * B(i, 6).w;
       if (D > 1.15) continue;
       vec3 A = B(i, 3).rgb, M = B(i, 4).rgb, C = B(i, 5).rgb;
       float edge = smoothstep(1.12, .45, D);
@@ -360,13 +439,17 @@ void main() {
   }
 
   // ---- her
+  vec2 e = vec2(1.1 * B(0, 0).z, 0), mx = vec2(0), my = vec2(0);
+  if (m.x > -4. * uPx) { mx = body(p + e.xy); my = body(p + e.yx); }
+  if (abs(m.x) < 4. * uPx && f.d < m.x) m.x /= clamp(length(vec2(mx.x, my.x) - drop) / e.x, .4, 2.5); // where she is stretched her edge stays as fine
   float cover = over(m.x);
   if (cover > .0) {
-    float e = 1.1 * B(0, 0).z;
     float d0[N];
     for (int i = 0; i < uCount; i++) d0[i] = dist[i];
-    vec2 slope = vec2(body(p + vec2(e, 0)).y, body(p + vec2(0, e)).y) - m.y;
-    vec3 n = vec3(-slope / e * R * .5, 0);
+    float front = uHead + R * sqrt(clamp(m.y, 0., 1.)) + min(drop, 0.) * 60.;
+    float mine = smoothstep(-2.2, 2.2, (front - f.z) / unit); // the drop is nearer than any limb
+    vec2 slope = vec2(mx.y, my.y) - m.y;
+    vec3 n = vec3(-slope / e.x * R * .5, 0);
     float len = length(n.xy);
     n.xy *= min(1., .999 / max(len, .001));
     n.z = sqrt(max(0., 1. - dot(n.xy, n.xy)));
@@ -375,7 +458,7 @@ void main() {
     vec3 c = vec3(0), A = vec3(0), M = vec3(0), C = vec3(0);
     float sum = 0., glass = 0., own[N];
     for (int i = 0; i < uCount; i++) {
-      own[i] = exp(clamp((d0[i] - m.x) / (R * .15), -20., 0.)) + 1e-6;
+      own[i] = exp(clamp((d0[i] - drop) / (R * .15), -20., 0.)) + 1e-6;
       sum += own[i];
     }
     float flash = 0.;
@@ -405,6 +488,12 @@ void main() {
         flash += exp(-q * q) * rip.w * w;
       }
     }
+    if (mine < 1.) {
+      c = mix(vein(f, unit), c, mine);
+      n = normalize(mix(f.n, n, mine) + vec3(0, 0, 1e-4));
+      h = mix(sqrt(f.h), h, mine);
+      glass *= mine;
+    }
     vec3 white = mix(A, vec3(1), .6);
     // Towards the edge light has come a longer way through her: deeper and purer in colour, never grey.
     vec3 deep = mix(C, M, .4);
@@ -426,6 +515,9 @@ void main() {
     spec += smoothstep(1., .55, pane) * (.62 + .3 * smoothstep(.06, -.09, win.y));
     spec += smoothstep(1., .3, length((n.xy - vec2(-.66, -.3)) / .06)) * .75;
     c = mix(c, vec3(1), clamp(spec, 0., 1.));
+    float seen = mix(f.at, front, mine);
+    float dim = shaded(p, seen, unit) * mix(1. - .4 * smoothstep(-7. * unit, 0., drop) * smoothstep(2. * unit, 8. * unit, front - min(drop, 0.) * 60. - f.at), 1., mine);
+    c = mix(pure * .5, c, dim); // a shadow in her is a deeper colour, never grey
     float a = mix(1., clamp(.05 + rim * .6 + bounce * .14 + spec + flash * .4, 0., 1.), glass);
     a *= cover;
     o = vec4(c * a, a) + o * (1. - a);
@@ -457,6 +549,9 @@ class Painter {
     this.slots = new Array(SLOTS).fill(null);
     this.rings = new Float32Array(RING * (SLOTS + 2));
     this.uniforms = new Float32Array(CROWD * VEC * 4);
+    this.strokes = new Float32Array((STROKES[1] + LIMBS) * 8);
+    this.paints = new Float32Array((STROKES[1] + LIMBS) * 4);
+    this.boxes = new Float32Array(4);
     this.time = 0;
     this.canvas = document.createElement('canvas');
     this.canvas.style.cssText = 'position:absolute;left:0;top:0;pointer-events:none;will-change:transform';
@@ -502,7 +597,7 @@ class Painter {
     this.parallel = gl.getExtension('KHR_parallel_shader_compile');
     this.programs = [1, CROWD].map((n) => {
       const program = gl.createProgram();
-      for (const [type, src] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, `#define N ${n}\n${FRAG}`]]) {
+      for (const [type, src] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, `#define N ${n}\n#define LIMBS ${STROKES[n > 1 ? 1 : 0]}\n${FRAG}`]]) {
         const s = gl.createShader(type);
         gl.shaderSource(s, `#version 300 es\n${src}`);
         gl.compileShader(s);
@@ -537,7 +632,7 @@ class Painter {
       this.lost = true; // this graphics card cannot paint her: said once, then the stage goes on without her body
       throw new Error(gl.getAttachedShaders(p.program).map((s) => gl.getShaderInfoLog(s)).join('\n') + gl.getProgramInfoLog(p.program));
     }
-    p.at = Object.fromEntries(['uB', 'uCount', 'uDrop', 'uDrops', 'uRing', 'uField', 'uT', 'uPx', 'uBox', 'uView'].map((n) => [n, gl.getUniformLocation(p.program, n)]));
+    p.at = Object.fromEntries(['uB', 'uCount', 'uDrop', 'uDrops', 'uRing', 'uField', 'uT', 'uPx', 'uBox', 'uView', 'uL', 'uS', 'uLs', 'uHead'].map((n) => [n, gl.getUniformLocation(p.program, n)]));
     gl.useProgram(p.program);
     gl.uniform1i(p.at.uRing, 0);
     gl.uniform1i(p.at.uField, 1);
@@ -566,7 +661,10 @@ class Painter {
     const fits = box.w >= Math.min(w, x1 - x0 + 2) && box.h >= Math.min(h, y1 - y0 + 2);
     if (fits && box.w * box.h <= 1.8 * w * h) this.loose = this.time;
     if (!fits || this.time - (this.loose ?? this.time) > 1.5 || !box.w) {
-      this.dpr = Math.min(devicePixelRatio, this.fine);
+      // Stretched wide or tall she is painted a little coarser, so that a picture never costs more than that of the round drop.
+      let round = 0;
+      for (const v of this.crowd) round += 27 * v.pos.r ** 2;
+      this.dpr = Math.min(devicePixelRatio, this.fine) * clamp(Math.sqrt(round / (w * h)), 0.8, 1);
       [box.w, box.h] = [w, h];
       this.canvas.width = Math.round(w * this.dpr);
       this.canvas.height = Math.round(h * this.dpr);
@@ -614,14 +712,10 @@ class Painter {
     }
     gl.activeTexture(gl.TEXTURE0);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, RING, SLOTS + 2, gl.RED, gl.FLOAT, this.rings);
-    const all = [1e9, 1e9, -1e9, -1e9];
-    for (const v of this.crowd) {
-      all[0] = Math.min(all[0], v.at.x - v.reach);
-      all[1] = Math.min(all[1], v.at.y - v.reach);
-      all[2] = Math.max(all[2], v.at.x + v.reach);
-      all[3] = Math.max(all[3], v.at.y + v.reach);
-    }
-    this.frame([Math.max(0, all[0]), Math.max(0, all[1]), Math.min(this.w, all[2]), Math.min(this.h, all[3])].map((v, i, b) => (i > 1 ? Math.max(v, b[i - 2] + 1) : v)));
+    const all = this.around(this.crowd);
+    all[2] = Math.max(all[2], all[0] + 1);
+    all[3] = Math.max(all[3], all[1] + 1);
+    this.frame(all);
     gl.clear(gl.COLOR_BUFFER_BIT);
 
     const together = new Map();
@@ -631,31 +725,46 @@ class Painter {
       if (host && !(host.bond > 0) && together.get(host)?.length < CROWD) together.get(host).push(v);
       else together.set(v, [v]);
     }
-    for (const group of together.values()) {
-      this.draw(group);
-      for (const v of group) this.mask.draw(v, this.time, this.dpr, this.box);
-    }
+    for (const group of together.values()) this.draw(group);
+  }
+
+  /** What some of them cover together, as far as it is on the stage. */
+  around(group) {
+    const box = this.boxes;
+    box[0] = box[1] = 1e9;
+    box[2] = box[3] = -1e9;
+    for (const v of group) for (let i = 0; i < 4; i++) box[i] = i < 2 ? Math.min(box[i], v.box[i]) : Math.max(box[i], v.box[i]);
+    box[0] = Math.max(0, box[0]);
+    box[1] = Math.max(0, box[1]);
+    box[2] = Math.min(this.w, box[2]);
+    box[3] = Math.min(this.h, box[3]);
+    return box;
   }
 
   draw(group) {
     const gl = this.gl;
     const { program, at: u } = this.programs[group.length > 1 ? 1 : 0];
-    const box = [1e9, 1e9, -1e9, -1e9];
+    const box = this.around(group);
+    if (box[0] >= box[2] || box[1] >= box[3]) return;
+    const most = STROKES[group.length > 1 ? 1 : 0];
+    let limbs = 0;
     group.forEach((v, i) => {
       this.uniforms.set(v.data, i * VEC * 4);
-      const r = v.reach;
-      box[0] = Math.min(box[0], v.at.x - r);
-      box[1] = Math.min(box[1], v.at.y - r);
-      box[2] = Math.max(box[2], v.at.x + r);
-      box[3] = Math.max(box[3], v.at.y + r);
+      const { count, strokes, paint } = v.body;
+      if (!count || limbs + count > most) return;
+      this.strokes.set(strokes, limbs * 8); // more than there are; the rest is not read
+      this.paints.set(paint, limbs * 4);
+      limbs += count;
     });
-    box[0] = Math.max(0, box[0]);
-    box[1] = Math.max(0, box[1]);
-    box[2] = Math.min(this.w, box[2]);
-    box[3] = Math.min(this.h, box[3]);
-    if (box[0] >= box[2] || box[1] >= box[3]) return;
+    group[0].behind?.(gl, this);
     gl.useProgram(program);
     gl.uniform4fv(u.uB, this.uniforms, 0, group.length * VEC * 4);
+    if (limbs) {
+      gl.uniform4fv(u.uL, this.strokes, 0, limbs * 8);
+      gl.uniform4fv(u.uS, this.paints, 0, limbs * 4);
+    }
+    gl.uniform1i(u.uLs, limbs);
+    gl.uniform1f(u.uHead, group[0].body.at.head.z * group[0].data[40]);
     gl.uniform1i(u.uCount, group.length);
     const drops = group[0].drops;
     gl.uniform1i(u.uDrops, drops.length);
@@ -665,6 +774,8 @@ class Painter {
     gl.uniform4fv(u.uBox, box);
     gl.uniform4f(u.uView, this.box.x, this.box.y, this.box.w, this.box.h);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    for (const v of group) this.mask.draw(v, this.time, this.dpr, this.box);
+    for (const v of group) v.front?.(gl, this);
   }
 }
 
@@ -769,7 +880,15 @@ export class Velody {
     this.target = { x: 0, y: 0, r: SKIN };
     this.vel = { x: 0, y: 0, r: 0 };
     this.at = { x: 0, y: 0 }; // where she is painted: pos plus hops and dance
-    this.reach = 0;
+    this.body = new Body();
+    this.frameM = new Float64Array(4); // from her units to the stage: her body, and her head with all she wears on it
+    this.roundM = new Float64Array(4);
+    this.headM = new Float64Array(4);
+    this.facing = { yaw: 0, pitch: 0 }; // where her body turns her face
+    this.under = REST.slice(); // what she does by herself, under `act`
+    this.box = new Float32Array(4); // what is painted of her, with the light around her
+    this.act = null; // a pose that lies over whatever else she does: { pose, armL, armR, legs, trunk, head, shapeL, shapeR, scaleL, scaleR }
+    this.limbs = { armL: 0, armR: 0, legs: 0 }; // what has grown out of the drop, 0..1: none, unless a moment needs it
     this.data = new Float32Array(VEC * 4); // as the shader reads her
 
     this.mood = 'calm';
@@ -806,6 +925,8 @@ export class Velody {
     this.delight = { x: 0, until: 0 };
     this.nod = { x: 0, v: 0 };
     this.groove = 0;
+    this.dancer = null; // whoever knows the dances, see dance.js
+    this.dances = 0; // how much of the choreography is in her, 0..1
     this.moves = [1, 0, 0, 0];
     this.time = 0;
 
@@ -858,6 +979,11 @@ export class Velody {
   /** Something worth looking at, in stage pixels: what has just appeared, or a finger. */
   look(x, y, seconds = 1.3) {
     this.interest = { x, y, until: this.time + seconds };
+  }
+
+  /** Circles x, y, r in stage pixels that stand for her as she is drawn: head, hips, hands, feet. Returns how many. */
+  colliders(out) {
+    return this.body.colliders(out);
   }
 
   /** The live voices: levels 0..1 and the last 32 levels of each, newest last. */
@@ -951,7 +1077,13 @@ export class Velody {
     const steps = Math.max(1, Math.ceil(dt * 120));
     const h = dt / steps;
     const dance = this.dance(dt, sig);
-    for (let i = 0; i < steps; i++) this.move(t - dt + h * (i + 1), h, dance);
+    this.perform(dt, sig);
+    this.body.aim(this.under, this.act);
+    this.body.grow(this.limbs, dt, this.dances > 0.5 ? this.dancer.limbs : null);
+    for (let i = 0; i < steps; i++) {
+      this.move(t - dt + h * (i + 1), h, dance);
+      this.body.move(h);
+    }
     this.melt(t, dt);
     this.skin(t);
     this.show(t, dt, sig, dance);
@@ -1103,7 +1235,8 @@ export class Velody {
   dance(dt, sig) {
     const playing = sig && sig.beat >= 0 && sig.phase !== this.phase;
     this.phase = sig?.phase;
-    if (playing) this.heardBeat = this.time;
+    if (playing) [this.heardBeat, this.heardAt] = [this.time, sig.t];
+    const free = 1 - this.dances; // what she does without a choreography
     const music = this.time - (this.heardBeat ?? -9) < 0.3;
     const dancing = this.felt === 'dance';
     const want = !music ? (dancing ? 0.5 : 0) : dancing ? 1 : this.felt === 'sleepy' ? 0.1 : 0.3;
@@ -1121,12 +1254,12 @@ export class Velody {
     } else if (sig.hit > 0.9 && this.time - (this.hitAt ?? -9) > 1) {
       this.hitAt = this.time;
       if (dancing) {
-        this.spin = 1;
+        if (free > 0.5) this.spin = 1;
         this.splash(5, 5.2);
         this.kick(-Math.PI / 2, 2);
       }
     }
-    if (dancing && music && n !== this.beatWas && n % 16 === 15) this.spin = 1; // a turn into every fourth bar
+    if (free > 0.5 && dancing && music && n !== this.beatWas && n % 16 === 15) this.spin = 1; // a turn into every fourth bar
     this.beatWas = n;
     const which = Math.floor(n / 8) % 4;
     this.moves = this.moves.map((w, i) => approach(w, i === which ? 1 : 0, 6, dt));
@@ -1138,16 +1271,32 @@ export class Velody {
     const air2 = 4 * p2 * (1 - p2);
     const a = (n + p) * Math.PI * 0.5;
     return {
-      x: A * (side * (0.1 * bounce + 0.06 * shimmy + 0.34 * slide) + Math.cos(a) * 0.2 * roll),
-      y: -A * (air * (0.34 * bounce + 0.13 * slide) + air2 * 0.13 * shimmy + (0.1 + Math.sin(a) * 0.14) * roll),
-      roll: A * (side * (0.13 * bounce + 0.05 * shimmy - 0.2 * slide) + Math.sin(a) * 0.17 * roll),
-      squash: A * ((bounce + slide) * (0.2 * Math.exp(-p * 8) - 0.07 * air) + shimmy * (0.13 * Math.exp(-p2 * 6) - 0.04) + roll * 0.05 * Math.cos(TAU * p)),
-      shear: A * (shimmy * 0.16 * Math.sin(TAU * p) * (n % 2 ? 1 : -1) - side * 0.06 * bounce),
-      yaw: A * (side * 0.3 * (bounce + slide) + Math.cos(a) * 0.4 * roll),
+      x: free * A * (side * (0.1 * bounce + 0.06 * shimmy + 0.34 * slide) + Math.cos(a) * 0.2 * roll),
+      y: -free * A * (air * (0.34 * bounce + 0.13 * slide) + air2 * 0.13 * shimmy + (0.1 + Math.sin(a) * 0.14) * roll),
+      roll: free * A * (side * (0.13 * bounce + 0.05 * shimmy - 0.2 * slide) + Math.sin(a) * 0.17 * roll),
+      squash: free * A * ((bounce + slide) * (0.2 * Math.exp(-p * 8) - 0.07 * air) + shimmy * (0.13 * Math.exp(-p2 * 6) - 0.04) + roll * 0.05 * Math.cos(TAU * p)),
+      shear: free * A * (shimmy * 0.16 * Math.sin(TAU * p) * (n % 2 ? 1 : -1) - side * 0.06 * bounce),
+      yaw: free * A * (side * 0.3 * (bounce + slide) + Math.cos(a) * 0.4 * roll),
       light: A * bass * Math.exp(-p * 5) * 0.5,
       size: 1 + A * bass * 0.05 * Math.exp(-p * 6),
       joy: dancing ? A * smooth(0.55, 0.95, air) * (n % 4 === 3 || slide > 0.5 ? 1 : 0) : 0,
     };
+  }
+
+  /** Her choreography, if there is a song to dance to: written into `under`. While somebody speaks she keeps still, nearly. */
+  perform(dt, sig) {
+    const { under, dancer, body } = this;
+    const on = dancer?.score && this.time - (this.heardBeat ?? -9) < 0.3;
+    const calm = this.said && this.said.state !== 'idle' ? 0.35 : this.felt === 'sleepy' ? 0.4 : 1;
+    this.dances = approach(this.dances, on ? calm : 0, on ? 6 : 2.5, dt);
+    if (this.dances > 0.01 && dancer?.at(sig?.t ?? 0, under, this.dances)) return;
+    under.set(REST);
+    if (this.dances < 0.01) body.angle *= Math.exp(-dt * 4);
+  }
+
+  /** One move of the repertoire from the next one on, by its name; null: the choreography goes on. */
+  set dancing(name) {
+    this.dancer?.ask(name, this.heardAt ?? 0);
   }
 
   move(t, h, dance) {
@@ -1496,24 +1645,52 @@ export class Velody {
     const qx = 1 + flat * 0.62;
     const qy = 1 - flat;
     const lag = 0.3 * Math.tanh(this.shear.x / 0.3);
-    const roll = g(KEY.roll) + char.tilt + (dance?.roll ?? 0) + Math.sin(t * 0.8 + this.slot) * 0.025 + clamp(vel.x / (pos.r * 40 + 1), -0.25, 0.25);
+    const { body } = this;
+    const lean = g(KEY.roll) + char.tilt + (dance?.roll ?? 0) + Math.sin(t * 0.8 + this.slot) * 0.025 + clamp(vel.x / (pos.r * 40 + 1), -0.25, 0.25);
     // shear × stretch × squash, then turned and scaled
     const a = (v00 + lag * v01) * qx;
     const b = v01 * qx;
     const c = (v01 + lag * v11) * qy;
     const d = v11 * qy;
-    const cs = Math.cos(roll) * size;
-    const sn = Math.sin(roll) * size;
-    const m = [cs * a - sn * b, sn * a + cs * b, cs * c - sn * d, sn * c + cs * d];
+    const turned = (out, angle, k) => {
+      const cs = Math.cos(angle) * k;
+      const sn = Math.sin(angle) * k;
+      out[0] = cs * a - sn * b;
+      out[1] = sn * a + cs * b;
+      out[2] = cs * c - sn * d;
+      out[3] = sn * c + cs * d;
+      return out;
+    };
     // how much shorter her local lengths can be than on screen; the glow is round in screen space
     const tr = a * a + b * b + c * c + d * d;
     const det2 = (a * d - b * c) ** 2;
     const halo = Math.sqrt(Math.max(0.09, (tr - Math.sqrt(Math.max(0, tr * tr - 4 * det2))) / 2));
+    const x = pos.x + ((dance?.x ?? 0) + g(KEY.shake) * 0.022 * Math.sin(t * 74)) * pos.r;
+    const y = pos.y + (this.hop.y + (dance?.y ?? 0) + flat * 0.55 + this.nod.x * 0.12) * pos.r;
+    body.solve();
+    const frame = turned(this.frameM, lean, size);
+    body.project(frame, x, y, this.act, dt, this.color);
+    body.matrices(frame, this.roundM, this.headM);
+    const { head } = body.at;
+    const own = head.r / SKIN;
+    const m = this.roundM;
     const det = m[0] * m[3] - m[1] * m[2] || 1;
-    this.at.x = pos.x + ((dance?.x ?? 0) + g(KEY.shake) * 0.022 * Math.sin(t * 74)) * pos.r;
-    this.at.y = pos.y + (this.hop.y + (dance?.y ?? 0) + flat * 0.55 + this.nod.x * 0.12) * pos.r;
-    const wide = this.form ? 2.8 : this.drops.length ? 3.1 : 2.6;
-    this.reach = SKIN * size * wide * (1 + e);
+    this.at.x = head.x;
+    this.at.y = head.y;
+    const { box } = this;
+    // Her light reaches farther where she is stretched, and only there.
+    const reach = SKIN * own * 1.16 * (1 + e) * (1 + Math.abs(flat) * 0.6);
+    const across = body.wide * Math.max(1, body.shape[4], body.shape[5], body.shape[6], body.shape[7]), up = Math.max(1, body.high);
+    const [ca, sa] = [Math.abs(Math.cos(body.angle + lean)), Math.abs(Math.sin(body.angle + lean))];
+    const form = this.form ? SKIN * own * 2.8 * (1 + e) * (1 + flat * 0.6) : 0;
+    for (let i = 0; i < 4; i++) {
+      const o = i < 2 ? -1 : 1;
+      const at = i % 2 ? head.y : head.x;
+      const light = reach * Math.max(1, i % 2 ? Math.hypot(ca * up, sa * across) : Math.hypot(ca * across, sa * up));
+      box[i] = body.box[i] + o * light;
+      if (form) box[i] = o * Math.max(o * box[i], o * at + form);
+      for (const q of this.drops) box[i] = o * Math.max(o * box[i], o * (i % 2 ? q.y : q.x) + q.r + reach);
+    }
 
     // ---- light
     this.lit *= Math.exp(-dt * 5);
@@ -1529,7 +1706,8 @@ export class Velody {
     ripple.r += dt * 2.6;
     ripple.a *= Math.exp(-dt * 2.6);
 
-    u.set([this.at.x, this.at.y, size, this.slot], 0);
+    const near = body.near;
+    u.set([x + (frame[0] * body.x + frame[2] * body.y) * near, y + (frame[1] * body.x + frame[3] * body.y) * near, own, this.slot], 0);
     u.set([m[3] / det, -m[1] / det, -m[2] / det, m[0] / det], 4);
     u.set([this.form ? 1 : 0, this.glass, light, g(KEY.glow) + this.lit * 0.5 + (dance?.light ?? 0)], 8);
     u.set([...this.color[0], this.turn], 12);
@@ -1539,11 +1717,17 @@ export class Velody {
     u.set([ink.x, ink.y, ink.r, ink.a], 28);
     u.set([...ink.color, this.bond], 32);
     u.set([ripple.x, ripple.y, ripple.r, ripple.a], 36);
-    this.matrix = m;
-    this.scale = size;
+    u[40] = own;
+    u[41] = body.shape[8];
+    u[42] = body.shape[9];
+    for (let i = 0; i < 8; i++) u[44 + i] = body.shape[i];
+    const fx = body.pose[AT.face], fy = body.pose[AT.face + 1], fz = body.pose[AT.face + 2];
+    this.facing.yaw = (dance?.yaw ?? 0) + Math.atan2(fx, fz);
+    this.facing.pitch = Math.atan2(fy, Math.hypot(fx, fz));
+    this.headR = own; // pixels per unit of her head
     this.express(t, dt, g, dance);
 
-    if (this.worn.length || this.old.length) this.carry(m, size);
+    if (this.worn.length || this.old.length) this.carry(this.headM);
   }
 
   /** The face: every feature sits on a ball that turns, the eyes a little ahead of it. */
@@ -1552,8 +1736,8 @@ export class Velody {
     this.spin = Math.max(0, this.spin - dt / 0.62);
     const s = 1 - this.spin;
     const whirl = this.spin ? TAU * s * s * (3 - 2 * s) : 0;
-    const yaw = this.head.yaw.x + (dance?.yaw ?? 0) + whirl;
-    const pitch = this.head.pitch.x + g(KEY.pitch) + this.nod.x * 0.35;
+    const yaw = this.head.yaw.x + this.facing.yaw + whirl;
+    const pitch = this.head.pitch.x + this.facing.pitch + g(KEY.pitch) + this.nod.x * 0.35;
     const small = 1 + 0.34 * (1 - smooth(20, 62, this.pos.r)); // like small type, a small face is drawn larger
     const k = small * this.nest.k.x;
     const ox = this.nest.x.x;
@@ -1595,7 +1779,7 @@ export class Velody {
     for (const s of [...this.worn, ...this.old]) s.style.width = s.style.height = `${side.toFixed(1)}px`;
   }
 
-  carry(m, size) {
+  carry(m) {
     if (Math.abs(this.sheetR - this.target.r) > 1 && Math.abs(this.pos.r - this.target.r) < this.target.r * 0.03) this.fit();
     const k = SKIN / this.sheetR;
     const half = (this.sheetR * 100) / SKIN;

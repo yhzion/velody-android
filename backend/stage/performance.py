@@ -18,6 +18,7 @@ import re
 import time
 from collections.abc import AsyncIterator
 
+import choreo
 import models
 import painter
 import song_concept
@@ -118,6 +119,7 @@ class Performance:
         self.media_seen = 0
         self.pace = 16.0  # seconds from asking a hand to its first cue, measured
         self.at, self.since = 0.0, None  # the page's clock: position, and when it was there; None while it stands still
+        self.dance = choreo.by_rule(track)  # what she dances until somebody has thought about it
         self.look = song_concept.Look(track, model, self.wishes["looks"])  # the hand of this play, and with it
         self.concept = self.look.concept  # the world that the song has for those who know it, found meanwhile
         self.media: dict[str, song_media.Beat] = {}  # what is planned, by the name of its cue
@@ -131,6 +133,7 @@ class Performance:
                 self.listening = self.group.create_task(self._listen())
                 tasting = self.group.create_task(self._taste())
                 self.group.create_task(self._direct())
+                self.group.create_task(self._choreograph())
                 self.group.create_task(self._light_up())
                 self.planning = self.group.create_task(self._media())
                 self.group.create_task(self._fill_silence())
@@ -992,6 +995,18 @@ class Performance:
                 await self._tell(with_attr(self.lead, "until", f"t:{min(first, 14.0):.2f}"))
                 self.titled = True
 
+    async def _choreograph(self) -> None:
+        """Which dances suit the song, and its signature move. The page makes the choreography from it, and has one without it."""
+        await self.heard.wait()
+        await self.concept.known.wait()
+        if self.sections:
+            self.dance = await choreo.plan(self.track, self.sections, self.text, self.concept.sheet, self.beats)
+            await self._tell_dance()
+
+    async def _tell_dance(self) -> None:
+        if self.session and self.dance:
+            await self.session.send({"type": "dance", "id": self.track["id"], "plan": self.dance})
+
     async def _tell_music(self) -> None:
         if self.session:
             beats = self.beats or songs.unheard(self.track, [])["beats"]  # its measurements follow in a moment
@@ -1011,6 +1026,7 @@ class Performance:
         if (wanted := wishes.of(session.device)) != self.wishes:
             self.wish(wanted)
         await session.send({"type": "moment"})
+        await self._tell_dance()
         await self._tell_music()
         await session.send({"type": "stream", "id": "song", "state": "start", "model": self.model})
         if self.scene:

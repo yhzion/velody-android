@@ -4,6 +4,7 @@
 import { Velody, VELODY_MOODS } from './velody.js';
 import { lipsAt } from './face.js';
 import { Score } from './score.js';
+import { Dancer } from './dance.js';
 import { dress, mindGround, ownShadow, pass } from './ground.js';
 import { MIDDLE, Pace } from './pace.js';
 
@@ -596,6 +597,10 @@ let serial = 0;
 
 const base = new Velody(velodySvg, 'velody', {});
 velodies.set('velody', base);
+base.dancer = new Dancer();
+base.dancer.repertoire.ready.then(() => base.dancer.warm());
+const dances = new Map(); // song id -> what the server has chosen for her to dance; it may come before the song
+const choreograph = () => base.dancer.repertoire.ready.then(() => media.data ? base.dancer.learn(media.data, dances.get(media.data.id)) : base.dancer.forget());
 const middle = () => [V.w / 2, V.h * 0.46, Math.min(V.w, V.h) * 0.13];
 base.place(...middle(), true);
 
@@ -1452,6 +1457,7 @@ function carry() {
   account();
   if (media.audio) fadeOut(media.audio);
   media.audio = media.data = null;
+  base.dancer.forget();
   document.body.classList.remove('performing');
   const past = [...cues.values()];
   cues.clear();
@@ -1786,6 +1792,7 @@ function apply(item, key) {
     if (art) receiveCue('__scene', art.outerHTML);
     return;
   }
+  if (op === 'dance') return base.dancer.ask(el.getAttribute('moves'), now(), el.getAttribute('limbs') ?? '');
   if (op === 'velody') {
     applyVelody(el, stream, xml);
     return;
@@ -2033,6 +2040,7 @@ function receiveCue(stream, xml) {
   const el = parse(xml);
   if (!el) return;
   const op = el.getAttribute('op') || 'add';
+  if (op === 'dance') el.id = 'dance';
   if (op === 'velody' && !el.id) el.id = el.hasAttribute('parent') ? 'child' : 'velody';
   const { id } = el;
   if (!id) return;
@@ -2080,7 +2088,7 @@ function expired({ el, stream }) {
 /** Joining late (seek, reconnect, a slow model): what has passed is not shown, and nothing older replaces something newer. */
 function outdated(item, name) {
   if (expired(item)) return true;
-  if (!/^(add|scene|velody)$/.test(item.op)) return false;
+  if (!/^(add|scene|velody|dance)$/.test(item.op)) return false;
   const when = dueOf(item);
   if (queue.some((q) => q.id === item.id && q.stream === item.stream && q.op === item.op && q.ready && due(q) <= 0 && after(dueOf(q), when))) return true;
   return applied.has(name) && after(applied.get(name).due, when) && (item.op !== 'add' || cues.get(name)?.leaving === null);
@@ -2575,7 +2583,7 @@ const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get(
 
 // The page lives as long as the app. When the server comes back with other files, the page makes room for its successor as
 // soon as nobody would notice: no song, nobody speaking, no question waiting, nothing on the screen that he may be reading.
-const FILES = ['./', 'stage.js', 'pace.js', 'velody.js', 'face.js', 'score.js', 'ground.js', 'solids.js'];
+const FILES = ['./', 'stage.js', 'pace.js', 'velody.js', 'body.js', 'face.js', 'score.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js'];
 const versions = () => Promise.all(FILES.map((f) => fetch(f, { cache: 'no-cache' }).then((r) => (r.ok ? r.headers.get('etag') : null)))).then((v) => (v.includes(null) ? null : v.join()), () => null);
 let version = versions();
 let outgrown = 0;
@@ -2627,17 +2635,23 @@ function handle(msg) {
     if (media.data?.id && media.data.id === msg.value.id) { // measured better meanwhile; the song goes on
       Object.assign(media.data, msg.value);
       score.set(media.data, plan(media.data.id));
+      choreograph();
       for (const c of [...cues.values(), ...queue.map((q) => q.set).filter(Boolean)]) c.time();
       return;
     }
     account();
     media.data = msg.value;
-      score.set(media.data, plan(media.data.id));
+    score.set(media.data, plan(media.data.id));
+    choreograph();
     pace.start(performance.now(), MIDDLE); // in the middle, whatever came before it, and more as soon as there is room
     tune();
     if (msg.value.url && !APP) media.audio = Object.assign(new Audio(msg.value.url), { preload: 'auto' });
   } else if (msg.type === 'data' && msg.key === 'taste') {
     if (media.data?.id === msg.value.id) media.data.taste = msg.value; // what kind of music it is; the music itself goes on
+  } else if (msg.type === 'dance') {
+    dances.set(msg.id, msg.plan);
+    if (dances.size > 8) dances.delete(dances.keys().next().value);
+    if (media.data?.id === msg.id) choreograph();
   } else if (msg.type === 'play') {
     if (!media.audio) return;
     media.audio.onplaying = () => document.body.classList.add('performing');
@@ -2827,6 +2841,7 @@ function loop(ts) {
     owed = 0;
   }
   done('Velody');
+  if (base.dancer.queue?.length && performance.now() - ts < 6) base.dancer.prepare();
   pump();
   done('pump');
   syncSolids(dt); // last: whatever goes wrong in there, the screen goes on
