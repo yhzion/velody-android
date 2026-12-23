@@ -24,12 +24,13 @@ import actions
 import answer
 import consent
 import handover
+import means
 import phrases
 import voice_gateway
 from handover import Handed, Said
 from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, Frame, f32_to_pcm16, pcm16_to_f32
 from roles import RoleError
-from test_actions import HOME, LOOK_UP, ActionsCase, FakeDevLoop, FakeRoles, FakeStage, FakeTabs, fact
+from test_actions import HOME, LOOK_UP, ActionsCase, FakeAgent, FakeDevLoop, FakeRoles, FakeStage, FakeTabs, fact
 from side_by_side import SideBySide
 from test_gateway_faults import FaultSetting, Haru, tone
 
@@ -37,7 +38,7 @@ FRAME_S = FRAME_SAMPLES / SAMPLE_RATE
 RECOGNITION_S = 0.2
 WINDOW_S = 0.8
 NOISE = ""  # a piece of sound without words
-COMMAND = "rex_command"  # the template of an order to a tab
+COMMAND = "agent"  # the template of an order to a tab
 
 
 def voice(seconds: float, pitch: float) -> np.ndarray:
@@ -95,8 +96,9 @@ class HandoverCase(FaultSetting, SideBySide):
         self.orders = []  # (when, what) the agent was told to do
         self.actions.roles = self.mind_ = Mind()
         self.actions.stage = self.stage = FakeStage({"web": "자료"})
-        self.actions.agent = SimpleNamespace(ask=lambda prompt, limit: self.orders.append(
-            (time.monotonic(), prompt.rsplit("보스의 부탁(음성): ", 1)[1].split("\n")[0])) or {"ok": False})
+        self.actions.agent = agent = FakeAgent()
+        agent.heard = SimpleNamespace(append=lambda told: self.orders.append((time.monotonic(), told)))
+        agent.recent = list  # each of these orders is one of its own, also when he says the same again
         lane = self.actions.on_user_text
 
         async def on_user_text(session, text):
@@ -590,7 +592,7 @@ class OwnerTest(HandoverCase):
         self.assertLess(self.orders[0][0] - ended, 5.5, "two of them may be him looking for words")
 
     async def test_a_stop_withdraws_all_that_was_said_before_it(self):
-        stop, lean = ("그만", 0.5), "하라고 전해"
+        stop, lean = ("그만", 0.5), "하라고 빌드 탭에 전해"
         self.mind_.plans = {self.A: order(self.A), self.B: order(self.B), f"그만 {lean}": order(f"그만 {lean}")}
         for name, self.recognition_s, parts, told in (("he goes on after it", 0.2, (self.A, 1.0, stop, 1.0, self.B), [self.B]),
                                                       ("and before it is recognised", 0.9, (self.A, 1.0, stop, 0.6, self.B), [self.B]),
@@ -999,7 +1001,8 @@ class EffectsTest(ActionsCase):
         "unable": [{"question": {"text": text, "buttons": [{"label": "네", "answer": "그렇게 해 줘"}, {"label": "아니요", "answer": "아니"}]}}
                    for text in ("메모로 남길까요?", "새 버전으로 지금 업데이트할까요?")],
         "research": [{"facts": [fact("look_up", question="에펠탑 높이")]}, {"facts": [fact("memory")], "action": {"order": "에펠탑 높이 조사해 줘"}}],
-        COMMAND: [{"action": {"order": "빌드 탭에 테스트 돌리라고 해"}}, {"action": {"order": "빌드 탭에 배포하라고 해"}}], "dev": [{"action": {"order": "시계 글자를 키워 줘"}}],
+        COMMAND: [{"action": {"order": "빌드 탭에 테스트 돌리라고 해"}}, {"action": {"order": "빌드 탭에 배포하라고 해"}}, {"action": {"order": "다운로드 폴더에서 계약서 찾아 줘"}}],
+        "job": [{"action": {"stop": 1}}], "allow": [{"action": {"means": "mail", "on": True}}], "dev": [{"action": {"order": "시계 글자를 키워 줘"}}],
         "music": [{"action": {"do": "stop"}}, {"action": {"do": "play"}}, {"action": {"do": "wish", "text": "글자를 더 크게"}}, {"facts": [fact("songs", query="겨울 노래")], "action": {"do": "play"}}],
         "song": [{"action": {"do": "make"}}], "clear": [{"action": {"do": "clear"}}],
         "memory": [{"action": {"remember": "내일 저녁 약속이 있어"}}, {"action": {"correct": True}}],
@@ -1008,11 +1011,11 @@ class EffectsTest(ActionsCase):
         "none": [],
     }
     WORDS = {"chat": "오늘 좀 피곤하네", COMMAND: "빌드 탭에 테스트 돌리라고 해", "dev": "시계 글자를 키워 줘", "memory": "내일 저녁 약속이 있어 기억해 줘",
-             "approve": "지금 업데이트해", "research": "에펠탑 높이 조사해 줘"}
+             "approve": "지금 업데이트해", "research": "에펠탑 높이 조사해 줘", "job": "그거 그만해", "allow": "이제 메일 읽어도 돼"}
 
     def test_nothing_happens_for_any_template_before_the_sentence_is_over(self):
         self.assertEqual(set(self.ANSWERS), set(answer.TEMPLATES), "a new template needs its answer here")
-        cases = [(template, plan, self.WORDS.get(template, "그거 해 줘"), True) for template, answers in self.ANSWERS.items() for plan in answers]
+        cases = [(template, plan, plan["action"]["order"] if template == COMMAND and "탭" not in str(plan) else self.WORDS.get(template, "그거 해 줘"), True) for template, answers in self.ANSWERS.items() for plan in answers]
         cases += [(template, {}, words, False) for words in self.BARE for template in ("none", "chat")]
 
         async def side_by_side():
@@ -1030,8 +1033,12 @@ class EffectsTest(ActionsCase):
                                  learn_correction=lambda *a: kept.append(a), agent_context=lambda n: "기억")
         roles = FakeRoles(**{"template": template, "say": "네, 그래요.", **plan})
         lane = self.make(roles=roles, stage=FakeStage({"web": "자료"}), devloop=FakeDevLoop(), memory=memory,
-                         agent=SimpleNamespace(ask=lambda prompt, limit: asked.append(prompt) or {"ok": False}))
+                         agent=FakeAgent(heard=asked))
         lane.watch_dev = lambda device: None
+        lane.agent.running = True
+        job = lane.agent.start("사진 정리해 줘", "\n보스의 부탁(음성): 사진 정리해 줘\n")
+        if template == "allow":
+            means.PATH.unlink(missing_ok=True)
         lane.state["lessons"] = [{"key": "k1", "title": "에펠탑", "ask": "에펠탑이 왜 서 있는지", "day": "2026-12-23"}]
         session = self.phone(lane, held=template != "chat", location=HOME)
         session.music_playing = words in self.BARE or plan.get("action", {}).get("do") == "wish"
@@ -1042,7 +1049,7 @@ class EffectsTest(ActionsCase):
 
         def effects():
             return repr((lane.stage.sent, session.sent, session.questions, lane.music.prepared, getattr(lane.music, "queries", []), asked, kept,
-                         lane.devloop.decisions, lane.devloop.task.request, session.mode, getattr(session, "steered", []),
+                         lane.devloop.decisions, lane.devloop.task.request, session.mode, getattr(session, "steered", []), job.state, template == "allow" and means.PATH.exists(),
                          {key: value for key, value in lane.state.items() if key not in self.HARMLESS},
                          {key: value for key, value in session.context.items() if key not in self.HARMLESS}))
 

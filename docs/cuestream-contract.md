@@ -58,7 +58,8 @@ words only ask and show. What approves, changes or orders something is asked wit
 own words decide it. It waits 180 s at most, and its buttons are gone when it ends. When the phone line drops, the question is shown again, without a word, once
 the phone is back in time, also when a new line comes before the old one is known to be dead; an app that was restarted comes back idle, and then the question
 has ended. One question waits at a time and none replaces another: the next one, and the news of a finished change, wait until it is settled. What cannot be undone is
-done by a button only: applying or sending back a change of the app, a new version, and whatever an agent would do that is not known to be harmless. Its one way is `Actions.by_button`,
+done by a button only: applying or sending back a change of the app, a new version, and whatever an agent would do that is not known to be harmless. What a job of the boss's own agent wants done outside its box is frozen when it is
+proposed, and the question is written from what is frozen (`backend/agent_acts.py`), never by the agent. Its one way is `Actions.by_button`,
 which wants the `Pressed` answer of the very question that was shown for it, once; `PhoneSession.on_answer` alone makes a `Pressed`. No words lead there, not "적용해 줘" and not a clear
 first order: they bring the question up, or take a waiting order or version back ("아니", "취소"); a change goes on waiting. After words she says once that the button on the screen decides.
 Approval by voice is planned for later. When the agent's report ends with an offer
@@ -121,10 +122,11 @@ always enough for the thing it was shown for. A finished change (6 h) or a new v
 
 gateway -> stage
 
-- `{"type":"show","id":str,"device":str,"ask":str,"data":obj|null,"look_up":bool,"choices":[{"label","say"}],"optional":bool,"location":{lat,lon}|null}`
+- `{"type":"show","id":str,"device":str,"ask":str,"data":obj|null,"look_up":bool,"choices":[{"label","say"}],"optional":bool,"location":{lat,lon}|null,"private":bool}`
   Put this answer on that phone's screen. `look_up`: find the facts yourself. `optional`: draw only if a screen adds something.
   Several `show` close together are answered side by side (child Velodys), not one after the other.
-- `{"type":"facts","id":str,"data":obj}` more true data for a moment that is already on screen: it transforms, it does not restart
+  `private`: it may hold what stands in his files. It is drawn, but not kept as what a later look-up starts from.
+- `{"type":"facts","id":str,"data":obj,"private":bool}` more true data for a moment that is already on screen: it transforms, it does not restart
 - `{"type":"perform","device":str,"track":Track}` stage this song (native playback starts by itself; the page follows its clock)
 - `{"type":"prepare","device":str,"track":Track}` get the next song's performance ready
 - `{"type":"clear","device":str}`

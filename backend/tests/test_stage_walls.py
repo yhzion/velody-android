@@ -4,6 +4,7 @@ import contextlib
 import errno
 import io
 import json
+import tempfile
 import threading
 import time
 import unittest
@@ -173,6 +174,40 @@ class SessionTest(SessionCase):
             return set(s.tasks), [m["id"] for m in gateway.got]
         with mock.patch.object(foresight, "match", slow), mock.patch("lookup.look_up_stream", looked_up):
             self.assertEqual(asyncio.run(day()), (set(), ["m1"]))
+
+    def test_what_stands_in_his_files_is_drawn_and_nothing_is_looked_up_from_it(self) -> None:
+        """The report of a job was kept as the data at hand, from which the next look-up writes its search words."""
+        async def day(private: bool) -> str:
+            s = self.session(Page())
+            asking = s.spawn(s.ask({"id": "m1", "ask": "계약서 읽어 줘", "data": {"state": "하는 중"}}))
+            await asyncio.sleep(0.05)
+            await s.more({"id": "m1", "data": {"result": "계좌 110-123"}, "private": private})
+            await asyncio.wait_for(asking, 5)
+            self.assertIn("110-123", str(s.answers[-1].data))
+            return str([s.data, self.store.just])
+        self.assertNotIn("110-123", asyncio.run(day(True)))
+        self.assertIn("110-123", asyncio.run(day(False)))
+
+    def test_what_stands_in_his_files_and_what_he_is_asked_is_not_recorded(self) -> None:
+        def recorded() -> str:
+            return "".join(path.read_text() for path in director.RECORDINGS.glob("*.jsonl"))
+
+        async def day(private: bool) -> None:
+            async def speak(who):
+                yield "".join(DRAWN) + '<cue id="lead"><p>계좌 110-123</p></cue>'
+            page = Page()
+            s = self.session(page)
+            with mock.patch.object(streams.models, "speak", speak):
+                await asyncio.wait_for(s.spawn(s.ask({"id": "m1", "ask": "계약서", "data": {"result": "계좌 110-123"}, "private": private})), 5)
+                await s.send({"type": "question", "id": "q", "text": "계좌 110-456로 보낼까요?", "buttons": []})
+            self.assertIn("110-123", str(page.got))
+            self.assertIn("110-456", str(page.got))
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(director, "RECORDINGS", Path(folder)):
+            asyncio.run(day(True))
+            self.assertNotIn("110-", recorded())
+            asyncio.run(day(False))
+            self.assertIn("110-123", recorded())
+            self.assertNotIn("110-456", recorded())
 
     def test_without_a_screen_the_voice_still_gets_its_facts(self) -> None:
         async def day() -> list[dict]:
