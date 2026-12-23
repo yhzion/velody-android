@@ -115,7 +115,7 @@ const tests = {
       v.painter.paint();
       ctx.drawImage(v.painter.canvas, 0, 0);
       const dark = (x, y) => {
-        const p = ctx.getImageData(Math.round((v.at.x + (v.matrix[0] * x + v.matrix[2] * y) - v.painter.box.x) * v.painter.dpr), Math.round((v.at.y + (v.matrix[1] * x + v.matrix[3] * y) - v.painter.box.y) * v.painter.dpr), 1, 1).data;
+        const p = ctx.getImageData(Math.round((v.at.x + (v.headM[0] * x + v.headM[2] * y) - v.painter.box.x) * v.painter.dpr), Math.round((v.at.y + (v.headM[1] * x + v.headM[3] * y) - v.painter.box.y) * v.painter.dpr), 1, 1).data;
         return p[3] > 200 && p[0] + p[1] + p[2] < 260;
       };
       return [0, 1].map((s) => dark((v.face[40 + s * 4] + v.face[42 + s * 4]) / 2, (v.face[41 + s * 4] + v.face[43 + s * 4]) / 2 - 2.6));

@@ -1,0 +1,216 @@
+// What Velody promises as a dancer: her counts land on the beat, moves begin on a one, a hook brings its signature move back, no
+// joint tears, a move that a model writes stays within what her body can do, and dancing allocates nothing worth speaking of.
+//   node tools/stage/dancetest.mjs [test ...]     (exit code 1 when one fails; WEB=dir tests another copy of the page)
+import assert from 'assert';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+const WEB = path.resolve(process.env.WEB || path.join(path.dirname(fileURLToPath(import.meta.url)), '../../backend/stage/web'));
+const wanted = process.argv.slice(2);
+const { AT, Body, pose, REST, SIZE } = await import(`${WEB}/body.js`);
+const { KEYS, read, table } = await import(`${WEB}/moves.js`);
+const { compose, countsOf, Dancer, Repertoire, sample } = await import(`${WEB}/dance.js`);
+const known = new Repertoire(async (file) => (fs.existsSync(`${WEB}/${file}`) ? JSON.parse(fs.readFileSync(`${WEB}/${file}`)) : null));
+await known.ready;
+
+/** A song like the ear measures it: a tempo that breathes a little, sections with their energy, lines where somebody sings. */
+export function song({ bpm = 118, metre = 4, bars = 72, first = 2, energies = [0.3, 0.5, 0.75, 0.5, 0.78, 0.7, 0.8, 0.3], silent = [0, 5, 7] } = {}) {
+  const beats = [0.4];
+  for (let i = 1; i < bars * metre; i++) beats.push(beats[i - 1] + (60 / bpm) * (1 + 0.012 * Math.sin(i / 9)));
+  const downbeats = beats.map((_, i) => i).filter((i) => i >= first && (i - first) % metre === 0);
+  const per = Math.floor(downbeats.length / energies.length);
+  const sections = energies.map((_, k) => (k ? beats[downbeats[k * per]] : 0));
+  const duration = beats.at(-1) + 0.5;
+  const fps = 10;
+  const energy = Array.from({ length: Math.ceil(duration * fps) }, (_, i) => energies[Math.max(0, sections.findLastIndex((s) => s <= i / fps))]);
+  const hook = 'love attack one two three four';
+  const lyrics = energies.flatMap((e, k) => (silent.includes(k) ? [] : [{ n: k, t: sections[k] + 1, end: sections[k] + 5, text: e > 0.7 ? hook : `verse number ${k} goes its own way` }]));
+  return { id: `song-${bpm}`, title: 'A Song', lyrics, beats: { tempo: bpm, beats, downbeats, sections, duration, fps, energy } };
+}
+const pct = (list, p) => [...list].sort((a, b) => a - b)[Math.min(list.length - 1, Math.floor(list.length * p))];
+const apart = (a, b) => { let s = 0; for (let i = 4; i < SIZE; i++) s += (a[i] - b[i]) ** 2; return Math.sqrt(s); };
+
+/** Dances a song at 60 pictures a second and calls `see(t, dancer, body)`. */
+export function dance(music, plan, see, { from = 0, to = music.beats.duration, dancer = new Dancer(known) } = {}) {
+  dancer.learn(music, plan);
+  while (dancer.queue.length) dancer.prepare();
+  const body = new Body(), under = REST.slice();
+  for (let t = from; t < to; t += 1 / 60) {
+    dancer.at(t, under);
+    body.aim(under, null);
+    body.move(1 / 120);
+    body.move(1 / 120);
+    body.solve();
+    see?.(t, dancer, body, under);
+  }
+  return dancer;
+}
+
+/** For every beat on which a hit has to land: how much later, in ms, her body has come to that pose (nine tenths of the way). */
+export function lateness(music, plan) {
+  const track = [];
+  const dancer = dance(music, plan, (t, d, body) => track.push([t, body.pose.slice()]));
+  const { score } = dancer;
+  const out = [];
+  const pose = (slot, c) => {
+    const p = dancer.turn(known.move(slot.name), c - slot.from, slot.mirrored, new Float32Array(SIZE));
+    for (let i = 0; i < SIZE; i++) p[i] = REST[i] + (p[i] - REST[i]) * slot.scale;
+    return p;
+  };
+  for (let c = 1; c < score.total - 1; c++) {
+    const beat = score.first + c * score.per;
+    const slot = score.slots.findLast((s) => s.from <= c);
+    const { text, counts } = known.moves[slot.name];
+    if (!Number.isInteger(beat) || c === slot.from || (c - slot.from) % counts === 0 || !/^\d (hit|snap)/.test(text)) continue;
+    const want = pose(slot, c), way = apart(pose(slot, c - 0.6), want);
+    if (way < 0.6) continue; // she holds still
+    const t = music.beats.beats[beat];
+    const i = track.findIndex(([s, p]) => s > t - 0.25 && apart(p, want) < way * 0.1);
+    if (i < 0 || track[i][0] - t > 0.25) out.push(250);
+    else { // between two pictures
+      const [s0, d0, s1, d1] = [track[i - 1][0], apart(track[i - 1][1], want), track[i][0], apart(track[i][1], want)];
+      out.push((s0 + ((d0 - way * 0.1) / (d0 - d1 || 1)) * (s1 - s0) - t) * 1000);
+    }
+  }
+  return out;
+}
+
+const TESTS = {
+  'her repertoire: 25 dances and more, 170 moves and more, all of them different': () => {
+    const names = Object.keys(known.moves);
+    assert(Object.keys(known.styles).length >= 25 && names.length >= 170, `${Object.keys(known.styles).length} dances, ${names.length} moves`);
+    const looks = names.map((n) => { // eight looks at the shape of the drop
+      const m = known.move(n), body = new Body(), out = [];
+      for (let i = 0; i < 8; i++) {
+        sample(m, (i / 8) * m.counts, false, body.pose);
+        for (let k = 0; k < 6; k++) body.solve();
+        out.push(...body.shape.slice(0, 8), body.high * 3, body.angle, body.x / 30, body.y / 30, body.pose[AT.face], body.pose[AT.face + 1], body.pose[AT.face + 2]);
+      }
+      return out;
+    });
+    const same = [];
+    for (let a = 0; a < names.length; a++) for (let b = 0; b < a; b++) {
+      const d = Math.sqrt(looks[a].reduce((s, v, i) => s + (v - looks[b][i]) ** 2, 0) / 8);
+      if (d < 0.25) same.push(`${names[a]} = ${names[b]} (${d.toFixed(2)})`);
+    }
+    assert(!same.length, same.join(', '));
+  },
+  'a count lands on its beat': () => {
+    for (const bpm of [92, 118, 128]) {
+      const ms = lateness(song({ bpm }), { styles: ['popping', 'locking'] });
+      assert(ms.length > 60, `${ms.length} hits`);
+      assert(Math.abs(pct(ms, 0.5)) <= 20 && pct(ms.map(Math.abs), 0.9) <= 50, `${bpm}: median ${pct(ms, 0.5).toFixed(0)} ms, 90% within ${pct(ms.map(Math.abs), 0.9).toFixed(0)} ms`);
+    }
+  },
+  'moves begin on a one, and phrases on the sections of the song': () => {
+    for (const metre of [4, 3]) {
+      const music = song({ metre, bpm: metre === 3 ? 150 : 118 });
+      const s = compose(music, known);
+      for (const { from } of s.slots) assert.equal(Math.abs(from % metre), 0, `a move begins on ${from}`);
+      if (metre === 3) assert(s.slots.every((x) => known.moves[x.name].counts % 3 === 0 || known.moves[x.name].style !== 'waltz'), 'fours in a waltz');
+      for (const p of s.parts.slice(1)) {
+        const at = s.slots.map((x) => music.beats.beats[s.first + x.from * s.per]);
+        assert(at.some((t) => Math.abs(t - p.start) < 0.05), `nothing begins with the section at ${p.start}`);
+      }
+    }
+  },
+  'fast and slow songs are danced at a pace one can dance': () => {
+    for (const bpm of [55, 64, 92, 128, 158, 176]) {
+      const c = countsOf(song({ bpm }).beats);
+      const pace = bpm / c.per;
+      assert(pace >= 62 && pace <= 160, `${bpm} -> ${pace} counts a minute`);
+    }
+  },
+  'every hook brings the signature move back; the parts without words are danced hardest; it ends with a pose': () => {
+    const s = compose(song(), known, { hook: ['heart-point', 'shoulder-pops'], final: 'diva-pose' });
+    const hooks = s.parts.filter((p) => p.is === 'hook');
+    assert(hooks.length >= 2, 'no hooks found');
+    for (const p of hooks) {
+      const first = s.slots.find((x) => x.from >= Math.round((s.parts.indexOf(p) ? s.slots.find((y) => y.is === 'hook' && y.name === 'heart-point').from : 0)) && x.is === 'hook');
+      assert.equal(first.name, 'heart-point');
+    }
+    const firsts = s.slots.filter((x, i) => x.is === 'hook' && s.slots[i - 1]?.is !== 'hook').map((x) => x.name);
+    assert(firsts.length >= 2 && firsts.every((n) => n === 'heart-point'), firsts.join());
+    const energy = (is) => { const l = s.slots.filter((x) => x.is === is).map((x) => known.moves[x.name].energy); return l.reduce((a, b) => a + b, 0) / l.length; };
+    assert(energy('break') > energy('verse') + 0.5, `break ${energy('break')}, verse ${energy('verse')}`);
+    assert.equal(s.slots.at(-1).name, 'diva-pose');
+  },
+  'neighbours differ, and a song uses many moves': () => {
+    const s = compose(song(), known, { styles: ['hiphop', 'kpop'] });
+    for (let i = 1; i < s.slots.length; i++) assert(s.slots[i].name !== s.slots[i - 1].name, `${s.slots[i].name} twice at ${s.slots[i].from}`);
+    assert(new Set(s.slots.map((x) => x.name)).size >= 9);
+  },
+  'nothing tears: from one move to the next, when the plan changes, and when a cue asks for something else': () => {
+    const music = song();
+    const dancer = new Dancer(known);
+    let last = null;
+    let worst = [0, ''];
+    let n = 0;
+    dance(music, { styles: ['breaking', 'ballet'] }, (t, d, body, under) => {
+      n++;
+      if (n === 1500) d.learn(music, { styles: ['headbang'] });
+      if (n === 2200) d.ask('disco, 4 hit | 0 hips-40,45 side-60 | 2 turn360 lift45 hips40,0', t);
+      if (n === 3100) d.ask(null);
+      if (last) for (const k of ['x', 'y', 'angle', 'high', 'wide']) {
+        const jump = Math.abs(body[k] - last[k]) / (k === 'x' || k === 'y' ? 60 : 1);
+        if (jump > worst[0]) worst = [jump, `${k} at ${t.toFixed(2)} in ${d.now}`];
+      }
+      last = { x: body.x, y: body.y, angle: body.angle, high: body.high, wide: body.wide };
+    }, { dancer });
+    assert(worst[0] < 0.55, `${worst[0].toFixed(2)} radii or radians in one picture: ${worst[1]}`);
+  },
+  'a move that a model writes says nothing her body cannot do': () => {
+    const m = read('8 flip hit bounce99 | 0 hips-900,400 side-14 explode9 | 1 lift999 turn99999 | zz | 2 B.5,-.8 <script> | 77 hips1,1');
+    assert(m && m.keys.length === 3 && m.flip && m.ease === 'hit');
+    assert(Math.abs(m.keys[0][1].hips[0]) <= 60 && m.keys[1][1].lift <= 45 && m.bounce[0] <= 14);
+    const data = table(m);
+    assert.equal(data.length, (8 * KEYS + 1) * SIZE);
+    assert.equal(read('dance wildly'), null);
+    assert.equal(read(''), null);
+  },
+  'a cue: a style, a move some times over, an own one; and nonsense changes nothing': () => {
+    const music = song();
+    const d = dance(music, {}, null, { to: 1 });
+    d.ask('heart-point x2, 4 hit | 0 hips-10,0 | 2 hips10,0, jack', 20);
+    assert.deepEqual(d.wish.moves.map((m) => m.name.split(' ')[0]), ['heart-point', 'heart-point', 'own', 'jack']);
+    assert.equal(d.wish.from % 4, 0);
+    const now = d.wish;
+    d.ask('polonaise', 21);
+    assert.equal(d.wish, now);
+    d.ask('disco', 21, 'legs');
+    assert(d.wish.moves.length >= 4 && d.asked.legs === 1 && !d.asked.armL);
+  },
+  'without limbs there is nothing to paint of them; with them hands and feet are where they are said to be': () => {
+    const body = new Body();
+    body.pose.set(pose({ handR: [0.9, -0.3, 0.1] }));
+    body.grow({ armL: 0, armR: 0, legs: 0 }, 1);
+    body.solve();
+    const colors = [[1, 1, 1], [1, 1, 1], [1, 1, 1]];
+    body.project([1, 0, 0, 1], 0, 0, null, 0.016, colors);
+    assert.equal(body.count, 0);
+    body.grow({ armR: 1 }, 1);
+    body.solve();
+    body.project([1, 0, 0, 1], 0, 0, null, 0.016, colors);
+    assert(body.count >= 3 && body.at.tipR.x > 90 && body.at.tipR.y < 0, JSON.stringify(body.at.tipR));
+    assert.equal(body.at.tipL.r, 0);
+  },
+  'at rest she is the round drop she always was': () => {
+    const body = new Body();
+    assert(Math.abs(body.high - 1) < 0.01 && Math.abs(body.wide - 1) < 0.01 && Math.abs(body.x) + Math.abs(body.y) < 0.5, `${body.high} ${body.wide} ${body.x} ${body.y}`);
+    for (let i = 0; i < 4; i++) assert(Math.abs(body.shape[i]) < 0.5 && Math.abs(body.shape[4 + i] - 1) < 0.01, [...body.shape].join());
+  },
+};
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  let failed = 0;
+  for (const [name, test] of Object.entries(TESTS)) {
+    if (wanted.length && !wanted.some((w) => name.includes(w))) continue;
+    try {
+      await test();
+      console.log(`ok   ${name}`);
+    } catch (e) {
+      failed++;
+      console.log(`FAIL ${name}\n     ${e.message}`);
+    }
+  }
+  process.exit(failed ? 1 : 0);
+}

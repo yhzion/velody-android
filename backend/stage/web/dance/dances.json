@@ -1,0 +1,246 @@
+{
+"kpop": {"about": "sharp point choreography, every count a picture", "show": ["heart-point", "knee-drop-hit"], "moves": {
+  "shoulder-pops": {"energy": 3, "says": "shoulders pop left right on the beat", "text": "8 hit flip bounce4 | 0 hips-6,4 side-10 shrug-9,6 B.3,.7 | 1 hips6,4 side10 shrug6,-9 | 2 hips-12,10 side-16 head-15,0,-8 | 3 hips12,2 side14 head15,0,8"},
+  "heart-point": {"energy": 3, "says": "reach up into a point, hips answer", "text": "8 hit flip | 0 hips-14,8 side-8 R.35,-.92 L.3,.6 | 1 hips14,4 side8 | 2 hips-16,10 R.8,-.4 | 3 hips0,2 B.35,.3 head0,-10,12", "limbs": "armR"},
+  "wave-roll": {"energy": 2, "says": "a wave runs from the head to the hips", "text": "4 smooth | 0 lean-14 ribs0,-8 hips0,0 head0,-18 | 1 lean18 ribs0,10 hips0,6 head0,20 | 2 lean-4 hips0,20 pelvis24 | 3 lean-10 hips0,8 pelvis-10"},
+  "knee-drop-hit": {"energy": 5, "says": "sink deep, shoot up on the hit", "text": "4 hit | 0 hips0,34 F.55 B.6,.5 head0,16 | 1 hips0,30 lean14 | 2 lift18 hips0,0 F.2 B.5,-.85 head0,-12 | 3 hips0,6 F.3 B.8,-.1"},
+  "slide-step": {"energy": 3, "says": "glide aside and snap back", "text": "8 snap flip | 0 go-14 hips0,4 side-8 L.9,.1 | 1 go-34 hips-8,10 side-18 | 2 go-34 hips8,2 side12 R.6,-.6 | 3 go-14 hips0,8 twist30"},
+  "chest-hit-turn": {"energy": 4, "says": "two chest hits, then a quick turn", "text": "8 hit | 0 ribs9,4 side6 | 1 ribs-9,4 side-6 | 2 ribs0,12 lean-8 B.7,.1 | 3 hips0,12 twist-40 | 4 turn180 hips0,2 B.3,.2 | 5 turn360 hips0,2 | 6 turn360 hips-14,14 side-14 R.5,-.85 | 7 turn360 hips-12,10 side-12"},
+  "hair-flip-pose": {"energy": 4, "says": "throw the head round and freeze", "text": "4 hit | 0 hips12,16 lean36 head0,40,20 side14 | 1 hips0,6 lean-16 head0,-26 lift6 | 2 hips-16,8 side-18 L.05,.5 R.6,-.7 | 3 hips-16,8 side-18"},
+  "cute-hop-sway": {"energy": 3, "says": "small hops with the head rocking", "text": "4 smooth bounce-5 | 0 side-14 head0,0,-16 hips-8,4 B.35,.2 | 1 side14 head0,0,16 hips8,4 | 2 side-14 head0,0,-16 hips-8,4 | 3 side14 lift9 head0,0,16 hips8,4"}
+}},
+"hiphop": {"about": "heavy bounce into the ground, laid back", "show": ["lean-back", "bounce-rock"], "moves": {
+  "bounce-rock": {"energy": 2, "says": "deep bounce, body rocks back and down", "text": "4 smooth bounce12 | 0 lean16 hips-6,8 head0,14 | 1 lean-8 hips-6,6 head0,-6 | 2 lean16 hips6,8 head0,14 | 3 lean-8 hips6,6 head0,-6"},
+  "two-step": {"energy": 2, "says": "step and close, side to side", "text": "4 smooth bounce8 | 0 go-16 hips-6,6 side-8 L.5,.4 | 1 go-20 hips0,4 side4 | 2 go16 hips6,6 side8 R.5,.4 | 3 go20 hips0,4 side-4"},
+  "lean-back": {"energy": 3, "says": "shoulders fall far back, one after the other", "text": "8 smooth flip bounce5 | 0 side-20 lean-14 hips8,10 shrug-8,8 | 1 side-24 lean-20 hips10,14 | 2 side-8 lean4 hips0,6 | 3 side6 lean10 hips-4,12"},
+  "running-man": {"energy": 4, "says": "run on the spot, sliding back", "text": "2 snap bounce7x2 | 0 lift8 lean14 hips0,10 l.1,.4 B.4,.3 legs | 1 lift8 lean-4 hips0,4 r.1,.4"},
+  "crisscross-jump": {"energy": 4, "says": "jump the feet apart and across", "text": "4 hit | 0 F.6 hips0,20 B.7,.1 | 1 lift16 F.05 hips0,0 | 2 F.05 hips0,16 twist30 | 3 lift18 F.5 hips0,0 twist0"},
+  "shoulder-lean": {"energy": 2, "says": "lean one way, brush the shoulder", "text": "8 smooth flip bounce6 | 0 side-18 hips10,8 shrug-10,4 R-.5,.1 | 1 side-22 hips12,12 | 2 side-18 hips10,6 R.5,.3 | 3 side0 hips0,14 lean10"},
+  "stomp-drop": {"energy": 5, "says": "stomp, drop low, come up slowly", "text": "4 hit | 0 hips-10,30 F.6 lean20 head0,20 | 1 hips10,34 F.6 lean20 | 2 hips0,16 lean-6 B.7,-.1 | 3 hips0,4 lean-12 lift6"}
+}},
+"popping": {"about": "the body snaps tight and lets go; angles, waves", "show": ["body-wave", "fresno"], "moves": {
+  "fresno": {"energy": 3, "says": "pop left, pop right", "text": "4 snap | 0 hips-12,8 side-14 L.7,.5 ribs-6,6 | 1 hips0,0 side0 ribs0,0 | 2 hips12,8 side14 R.7,.5 ribs6,6 | 3 hips0,0 side0 ribs0,0"},
+  "body-wave": {"energy": 2, "says": "one slow wave through all of her", "text": "8 smooth | 0 lean20 head0,30 hips0,4 | 1 ribs0,13 lean-4 head0,0 | 2 ribs0,-10 pelvis28 hips0,14 | 3 pelvis-14 hips0,26 | 4 pelvis28 hips0,14 | 5 ribs0,13 pelvis0 hips0,6 | 6 lean-14 head0,-24 | 7 lean0 head0,0 hips0,2"},
+  "side-wave": {"energy": 3, "says": "a wave runs across her", "text": "4 smooth | 0 hips-18,6 ribs12 side16 head0,0,18 | 1 hips0,2 ribs-12 side0 head0,0,-10 | 2 hips18,6 ribs-12 side-16 head0,0,-18 | 3 hips0,2 ribs12 side0 head0,0,10"},
+  "twist-o-flex": {"energy": 3, "says": "head, chest and hips turn one after another", "text": "8 snap | 0 head70 | 1 twist60 | 2 turn50 twist20 | 3 turn50 twist0 head0 | 4 head-70 turn50 | 5 twist-60 | 6 turn-50 twist-20 | 7 turn0 twist0 head0"},
+  "tick": {"energy": 4, "says": "many tiny stops on the way down and up", "text": "4 even | 0 hips-8,4 side-6 | .5 hips-4,10 side0 | 1 hips0,16 side6 | 1.5 hips4,22 side10 | 2 hips8,28 side14 | 2.5 hips4,20 side6 | 3 hips0,12 side0 | 3.5 hips-4,8 side-4"},
+  "dime-stop": {"energy": 4, "says": "a fast glide that stops dead", "text": "4 hit | 0 go-34 side-16 hips-8,10 | 1 go-34 side-16 hips-8,10 | 2 go34 side16 hips8,10 | 3 go34 side16 hips8,10"}
+}},
+"locking": {"about": "points, freezes and happy bounces", "show": ["lock", "point"], "moves": {
+  "lock": {"energy": 4, "says": "double lock: drop into the round freeze", "text": "4 hit | 0 hips0,26 lean26 F.5 B.75,.25 head0,-10 | 1 hips0,26 lean26 | 2 hips0,0 lean-8 lift8 B.4,-.7 | 3 hips0,26 lean26 B.75,.25"},
+  "point": {"energy": 4, "says": "throw a point high to one side", "text": "4 hit flip | 0 hips-10,14 side-12 R-.4,.2 | 1 hips12,0 side16 R.75,-.65 lift6 head30,-14", "limbs": "armR"},
+  "scooby-doo": {"energy": 4, "says": "kick, step back, lock", "text": "4 hit | 0 lift10 lean-22 r.2,.6,.5 hips-6,4 | 1 hips-10,10 lean8 side-10 | 2 hips10,10 side12 | 3 hips0,28 lean28 F.5 B.75,.3", "limbs": "legs"},
+  "twirl-pace": {"energy": 3, "says": "wrists twirl up while she marches", "text": "4 smooth bounce7 | 0 hips-10,4 side-8 L.4,-.5 R.3,.4 | 1 hips10,4 side8 R.4,-.5 L.3,.4 | 2 hips-10,4 side-8 B.5,-.8 | 3 hips0,20 lean20 B.7,.2"},
+  "leo-walk": {"energy": 3, "says": "strut with the knees pumping", "text": "4 snap bounce8 | 0 go-10 lean-12 l.1,.3 hips0,2 | 1 go0 lean10 hips0,12 | 2 go10 lean-12 r.1,.3 hips0,2 | 3 go0 lean10 hips0,12"}
+}},
+"breaking": {"about": "top rock, down to the floor, freezes", "show": ["windmill", "baby-freeze"], "moves": {
+  "indian-step": {"energy": 3, "says": "top rock: step across, open the chest", "text": "4 smooth bounce6 | 0 hips-12,6 side-10 twist-35 B-.2,.3 | 1 hips0,2 twist0 lean-10 B.9,0 | 2 hips12,6 side10 twist35 B-.2,.3 | 3 hips0,2 twist0 lean-10 B.9,0"},
+  "drop-to-floor": {"energy": 5, "says": "a fall that is caught low", "text": "4 hit | 0 lift14 hips0,0 lean-10 | 1 hips0,44 lean30 F.7 | 2 hips-14,46 side-40 lean20 | 3 hips0,40 lean10"},
+  "six-step": {"energy": 5, "says": "circling low over the floor", "text": "4 even | 0 hips-14,44 side-45 turn-30 | .66 hips-6,46 side-20 lean30 | 1.33 hips10,46 side30 lean30 turn20 | 2 hips16,44 side45 turn40 | 2.66 hips6,46 side15 lean-20 | 3.33 hips-10,46 side-25 lean-10 turn0"},
+  "windmill": {"energy": 5, "says": "rolling over the back, round and round", "text": "2 even | 0 hips0,46 side0 lean60 | .5 hips8,46 side90 lean20 | 1 hips0,46 side180 lean-20 | 1.5 hips-8,46 side270 lean20 | 2 side360"},
+  "baby-freeze": {"energy": 5, "says": "tips over and stands on her head", "text": "4 hit | 0 hips0,36 side40 F.6 | 1 hips0,30 side140 | 2 hips0,30 side150 | 3 hips0,34 side60"},
+  "back-spin": {"energy": 5, "says": "whirls on the floor like a top", "text": "4 even | 0 hips0,48 turn0 lean20 | 1 turn360 hips0,48 | 2 turn720 hips0,48 | 3 turn720 hips0,30 lean0"}
+}},
+"house": {"about": "quick feet, the chest rolls (jack) over them", "show": ["jack", "skate"], "moves": {
+  "jack": {"energy": 2, "says": "the chest rolls forward and back all the time", "text": "2 smooth bounce7 | 0 ribs0,13 lean10 pelvis-16 head0,10 | 1 ribs0,-12 lean-8 pelvis20 head0,-10"},
+  "shuffle-step": {"energy": 4, "says": "quick steps from side to side", "text": "4 even bounce5x2 | 0 go-12 side-8 ribs0,8 | 1 go12 side8 ribs0,-6 | 2 go20 side-8 ribs0,8 | 3 go-4 side8 ribs0,-6"},
+  "pas-de-bourree": {"energy": 3, "says": "behind, side, front with a rolling chest", "text": "4 smooth bounce6 | 0 go-18 twist-30 side-10 ribs0,8 | 1 go-6 twist10 ribs0,-8 | 2 go14 twist30 side10 ribs0,8 | 3 go20 twist0 ribs0,-8"},
+  "skate": {"energy": 3, "says": "long gliding pushes", "text": "4 smooth | 0 go-26 hips10,12 side-22 | 1 go-10 hips0,4 side0 | 2 go26 hips-10,12 side22 | 3 go10 hips0,4 side0"},
+  "loose-legs": {"energy": 4, "says": "low, legs flick out in turn", "text": "4 hit bounce5x2 | 0 hips-10,26 side-14 F.5 | 1 hips0,18 lean10 | 2 hips10,26 side14 | 3 hips0,18 lean-6"},
+  "farmer": {"energy": 3, "says": "stomps round herself, chest pumping", "text": "8 snap bounce8 | 0 turn0 ribs0,12 | 1 turn45 ribs0,-10 | 2 turn90 ribs0,12 | 3 turn135 ribs0,-10 | 4 turn180 ribs0,12 | 5 turn225 ribs0,-10 | 6 turn270 ribs0,12 | 7 turn315 ribs0,-10"}
+}},
+"krump": {"about": "chest, stomps, attack", "show": ["chest-pop", "buck-hop"], "moves": {
+  "chest-pop": {"energy": 5, "says": "the chest is thrown out, again and again", "text": "2 hit | 0 ribs0,14 lean-22 head0,-24 B.7,.3 | 1 ribs0,-12 lean24 head0,20 hips0,14"},
+  "stomp": {"energy": 5, "says": "heavy stomps that shake her", "text": "4 hit | 0 hips-14,18 side-16 F.55 shrug-8,-8 | 1 hips-10,6 lift6 | 2 hips14,18 side16 | 3 hips10,6 lift6"},
+  "arm-swing": {"energy": 5, "says": "huge swings that pull the body with them", "text": "4 hit | 0 twist-65 side-18 hips-12,16 R-.7,.2 L.9,-.2 | 1 twist0 hips0,6 lift5 | 2 twist65 side18 hips12,16 L-.7,.2 R.9,-.2 | 3 twist0 hips0,6 lift5"},
+  "jab": {"energy": 5, "says": "quick jabs from a low stand", "text": "4 hit bounce6x2 | 0 hips0,20 F.6 twist45 lean20 | 1 twist-45 lean20 | 2 twist45 lean26 hips0,26 | 3 twist0 lean-26 head0,-24 ribs0,14"},
+  "buck-hop": {"energy": 5, "says": "bucking hops, back arched", "text": "2 hit | 0 hips0,22 lean32 F.6 head0,26 | 1 lift24 hips0,0 lean-24 head0,-24"}
+}},
+"waacking": {"about": "arms whirl round a proud chest", "show": ["whirl", "diva-pose"], "moves": {
+  "whirl": {"energy": 4, "says": "arms circle over the shoulders", "text": "4 smooth bounce4 | 0 L.6,-.75 R.3,.5 side-12 hips10,4 | 1 L.7,.5 R.4,-.2 side0 hips0,8 | 2 R.6,-.75 L.3,.5 side12 hips-10,4 | 3 R.7,.5 L.4,-.2 side0 hips0,8", "limbs": "arms"},
+  "over-head-double": {"energy": 5, "says": "both arms lash over the head", "text": "4 hit | 0 B.5,-.85 lean-10 hips0,0 lift5 | 1 B.6,.5 lean8 hips0,12 | 2 B-.3,-.6 side14 hips-10,4 | 3 B.9,-.1 side-14 hips10,8", "limbs": "arms"},
+  "diva-pose": {"energy": 3, "says": "a pose as in an old film, held", "text": "4 snap | 0 hips-18,6 side18 head-40,-14,-14 R.4,-.88 L.05,.55 | 1 hips-18,6 side18 | 2 hips18,6 side-18 head40,-14,14 L.4,-.88 R.05,.55 | 3 hips18,6 side-18", "limbs": "arms"},
+  "strut": {"energy": 3, "says": "walks proudly, shoulders first", "text": "4 snap bounce5 | 0 go-14 twist-35 hips-10,2 side8 | 1 go0 twist35 hips10,2 side-8 | 2 go14 twist-35 hips-10,2 side8 | 3 go0 twist35 hips10,2 side-8"}
+}},
+"voguing": {"about": "poses of a catwalk, clicks and falls", "show": ["frame-poses", "dip"], "moves": {
+  "catwalk": {"energy": 3, "says": "crosses her steps, hips swing wide", "text": "4 smooth bounce3 | 0 hips-22,2 side14 twist25 | 1 hips0,0 side0 | 2 hips22,2 side-14 twist-25 | 3 hips0,0 side0"},
+  "frame-poses": {"energy": 4, "says": "a new framed picture every count", "text": "4 hit | 0 B.25,-.6 head30 side10 hips-10,2 | 1 L.95,0 R.1,-.5 side-14 hips10,4 | 2 B.05,.1 head0,-20 lean-12 | 3 R.4,-.9 L.6,.6 side16 hips-16,10", "limbs": "arms"},
+  "duckwalk": {"energy": 5, "says": "bobs forward deep on her heels", "text": "4 even bounce8x2 | 0 hips0,40 go-20 lean-6 | 1 go-6 | 2 go8 | 3 go20"},
+  "dip": {"energy": 5, "says": "falls back flat, one leg in the air", "text": "4 hit | 0 hips0,4 B.5,-.8 | 1 hips0,48 lean-70 side10 | 2 hips0,48 lean-70 side10 | 3 hips0,24 lean-20"},
+  "spin-dip": {"energy": 5, "says": "spins and drops", "text": "4 hit | 0 turn0 hips0,2 lift4 | 1 turn360 hips0,0 | 2 turn720 hips0,46 side-50 | 3 turn720 hips0,46 side-50"}
+}},
+"jazz": {"about": "long lines, turns and kicks", "show": ["fan-kick", "pirouette"], "moves": {
+  "pirouette": {"energy": 4, "says": "gathers herself, turns twice on the spot", "text": "4 smooth | 0 hips0,14 twist-40 B.6,.2 | 1 turn200 hips0,-2 B.2,.2 lift3 | 2 turn540 hips0,-2 lift3 | 3 turn720 hips0,8 B.8,.1"},
+  "jazz-square": {"energy": 2, "says": "crosses, back, side, front", "text": "4 snap | 0 go14 hips0,4 twist25 side8 | 1 go14,-24 lean8 | 2 go-14,-24 side-10 twist-20 | 3 go-14,10 lean-10 B.8,.1"},
+  "hip-roll": {"energy": 3, "says": "slow circle of the hips, chest still", "text": "4 smooth | 0 hips-20,4 side12 | 1 hips0,14 pelvis24 | 2 hips20,4 side-12 | 3 hips0,2 pelvis-24"},
+  "fan-kick": {"energy": 5, "says": "swings up and over in an arc", "text": "4 smooth | 0 hips-10,12 side-20 | 1 lift14 side-30 hips-10,0 B.9,-.2 | 2 lift18 side30 hips10,0 | 3 hips10,12 side20", "limbs": "legs"},
+  "ball-change-hit": {"energy": 4, "says": "ball change, then a hit to the side", "text": "4 hit | 0 hips-8,8 lean8 | .5 hips8,8 lean0 | 1 hips18,4 side20 B.95,-.05 head30 | 3 hips0,14 lean18 B.1,.3"}
+}},
+"contemporary": {"about": "weight, breath, falling and catching", "show": ["fall-recover", "floor-roll"], "moves": {
+  "fall-recover": {"energy": 3, "says": "falls to one side, is caught by her breath", "text": "8 smooth | 0 hips0,0 lift2 B.5,-.6 lean-10 | 1.5 hips26,26 side38 lean10 | 3 hips14,30 side20 lean30 head0,30 | 4 hips0,0 lift4 lean-12 B.5,-.6 | 5.5 hips-26,26 side-38 lean10 | 7 hips-14,30 side-20 lean30 head0,30"},
+  "contraction": {"energy": 2, "says": "folds round an empty middle, opens again", "text": "4 smooth | 0 ribs0,-14 lean34 head0,34 hips0,16 | 1 ribs0,-14 lean38 hips0,20 | 2 ribs0,12 lean-20 head0,-24 hips0,2 B.9,-.2 | 3 ribs0,8 lean-10 hips0,4"},
+  "spiral": {"energy": 3, "says": "winds down to the floor and up", "text": "8 smooth | 0 turn0 hips0,2 B.5,-.7 | 2 turn180 hips0,22 side20 | 4 turn360 hips0,44 lean24 | 6 turn540 hips0,20 side-20 | 7 turn690 hips0,2 lift4"},
+  "suspended-reach": {"energy": 2, "says": "leans out and hangs in the air", "text": "8 smooth flip | 0 hips-10,8 side10 | 2 hips26,0 side30 R.8,-.6 lift3 head20,-14 | 3 hips28,2 side36 R.85,-.6"},
+  "floor-roll": {"energy": 4, "says": "rolls along the floor", "text": "4 smooth | 0 hips0,40 go-30 side-20 lean20 | 1 hips0,48 go-12 side90 | 2 hips0,48 go10 side200 | 3 hips0,44 go28 side330"}
+}},
+"ballet": {"about": "light, upright, up from the ground", "show": ["plie-releve", "grand-jete"], "moves": {
+  "plie-releve": {"energy": 1, "says": "bends and rises tall", "text": "4 smooth | 0 hips0,18 F.4 B.4,.6 | 1 hips0,18 F.4 | 2 hips0,-3 lift5 F.08 B.35,-.88 head0,-10 | 3 hips0,-3 lift5 F.08"},
+  "arabesque": {"energy": 2, "says": "one long line, tipped forward and held", "text": "8 smooth flip | 0 hips0,4 B.5,.3 | 1 hips-6,0 side26 lean8 R.95,-.4 L.9,.1 lift3 | 3 hips-6,0 side30 lean10 lift4", "limbs": "arms"},
+  "grand-jete": {"energy": 5, "says": "a wide leap through the air", "text": "4 smooth | 0 go-34 hips0,18 lean8 | 1 go-12 lift40 F.95 B.95,-.2 lean-6 | 2 go16 lift34 F.95 | 3 go34 hips0,16 F.3 B.5,.2"},
+  "bourree": {"energy": 2, "says": "tiny steps, she floats aside", "text": "8 even bounce1.5x4 | 0 go-30 lift4 F.05 B.35,-.88 | 4 go30 head20,-8,8 lift4 F.05 B.35,-.88"},
+  "fouette": {"energy": 5, "says": "whips round on one toe", "text": "4 smooth | 0 turn0 hips0,8 B.9,.05 | 1 turn180 lift5 hips0,-3 B.25,.1 | 2 turn360 hips0,8 B.9,.05 | 3 turn540 lift5 hips0,-3 B.25,.1 | 4 turn720"},
+  "port-de-bras": {"energy": 1, "says": "arms open like wings, the body bows over", "text": "8 smooth flip | 0 B.35,.55 | 1 L.4,-.9 R.7,.3 side-4 | 2 side24 L.2,-.95 head10,0,16 | 3 side12 B.8,0", "limbs": "arms"}
+}},
+"waltz": {"about": "rise and fall in three", "show": ["waltz-box", "natural-turn"], "moves": {
+  "waltz-box": {"energy": 1, "says": "down on one, up on two and three", "text": "6 smooth | 0 go-14 hips-8,16 side-10 B.75,.1 | 1 go-8 hips0,2 lift4 side0 | 2 go0 hips0,-2 lift7 side6 | 3 go14 hips8,16 side10 | 4 go8 hips0,2 lift4 side0 | 5 go0 hips0,-2 lift7 side-6"},
+  "natural-turn": {"energy": 2, "says": "turns while she rises and falls", "text": "6 smooth | 0 turn0 hips0,16 go-16 B.75,.05 side-8 | 1 turn90 lift5 hips0,0 | 2 turn180 lift8 hips0,-2 | 3 turn200 hips0,16 go16 side8 | 4 turn290 lift5 hips0,0 | 5 turn360 lift8 hips0,-2"},
+  "hesitation": {"energy": 1, "says": "steps, then hangs over two beats", "text": "6 smooth flip | 0 go-16 hips-4,14 side-12 B.75,.05 | 1 go-20 lift4 hips0,0 side-18 | 2 go-20 lift5 side-20"},
+  "sway-line": {"energy": 1, "says": "long side sway like a tree in wind", "text": "6 smooth | 0 hips-14,8 side20 B.8,0 | 2 hips-16,4 side28 | 3 hips14,8 side-20 | 5 hips16,4 side-28"},
+  "spin-turn": {"energy": 3, "says": "one fast turn on the rise", "text": "6 smooth | 0 hips0,18 twist-30 | 1 turn180 lift6 hips0,-3 | 2 turn360 lift9 hips0,-3 | 3 turn360 hips0,18 side-10 | 4 turn360 hips0,4 side4 | 5 turn360 lift3 side10"}
+}},
+"tango": {"about": "low, sudden, still", "show": ["corte", "ocho"], "moves": {
+  "corte": {"energy": 3, "says": "lunges, holds, looks over the shoulder", "text": "4 hit | 0 hips-22,22 side18 F.75 lean-8 head-50 | 1 hips-24,24 side22 | 2 hips-24,24 side22 head50 | 3 hips0,8 side0 F.2"},
+  "stalk": {"energy": 2, "says": "slow, slow like a cat", "text": "4 snap | 0 go-22 hips0,14 twist-25 lean6 | 1 go-22 hips0,12 | 2 go4 hips0,14 twist25 | 3 go4 hips0,12"},
+  "quick-quick-slow": {"energy": 3, "says": "two quick steps and a long one", "text": "4 hit | 0 go-20 hips-6,12 twist-20 | .5 go-8 hips6,12 twist20 | 1 go14 hips-8,16 twist-35 | 3 go14 hips0,10 twist35 head-40"},
+  "ocho": {"energy": 3, "says": "swivels in eights", "text": "4 smooth | 0 twist-20 turn-55 hips-10,10 | 1 turn0 hips0,14 | 2 twist20 turn55 hips10,10 | 3 turn0 hips0,14"},
+  "gancho-kick": {"energy": 4, "says": "a flick between two frozen moments", "text": "4 hit | 0 hips0,12 head-40 | 1 hips0,12 | 1.5 lift7 side-22 twist50 | 2 hips0,14 head40 | 3 hips0,14"}
+}},
+"salsa": {"about": "hips figure eight over one two three, five six seven", "show": ["basic-on-one", "suzy-q"], "moves": {
+  "basic-on-one": {"energy": 3, "says": "forward, back, hips rolling", "text": "8 smooth | 0 hips-14,6 go0,16 side10 | 1 hips14,6 go0,4 side-10 | 2 hips-14,8 go0,0 side10 | 3 hips-14,4 side6 | 4 hips14,6 go0,-16 side-10 | 5 hips-14,6 go0,-4 side10 | 6 hips14,8 go0,0 side-10 | 7 hips14,4 side-6"},
+  "cumbia-step": {"energy": 3, "says": "opens behind, one side then the other", "text": "8 smooth | 0 hips-16,8 twist-45 side10 L.9,.1 | 1 hips10,4 twist-10 | 2 hips-8,8 twist0 side6 | 3 hips0,4 | 4 hips16,8 twist45 side-10 R.9,.1 | 5 hips-10,4 twist10 | 6 hips8,8 twist0 side-6 | 7 hips0,4"},
+  "salsa-turn": {"energy": 4, "says": "spins on five six seven", "text": "8 smooth | 0 hips-14,8 side8 | 1 hips14,8 side-8 | 2 hips-14,8 side8 | 3 twist-40 hips0,10 | 4 turn120 hips0,0 lift2 | 5 turn360 hips0,0 lift2 | 6 turn360 hips14,8 side-8 B.8,0 | 7 turn360 hips0,4"},
+  "suzy-q": {"energy": 4, "says": "crosses and twists on the spot", "text": "4 snap | 0 turn-35 hips-14,10 twist40 | 1 turn35 hips14,6 twist-40 | 2 turn-35 hips-14,10 twist40 | 3 turn0 hips12,4 twist0"},
+  "shimmy": {"energy": 4, "says": "shoulders shake fast", "text": "4 even | 0 twist-28 hips0,10 lean-6 | .5 twist28 | 1 twist-28 | 1.5 twist28 | 2 twist-28 lean8 hips0,14 | 2.5 twist28 | 3 twist-28 | 3.5 twist28"}
+}},
+"bachata": {"about": "three steps and a hip lifted on four", "show": ["basic-tap", "hip-circle"], "moves": {
+  "basic-tap": {"energy": 2, "says": "three to the side, the hip pops up on four", "text": "8 smooth | 0 go-10 hips-10,8 side8 | 1 go-20 hips8,8 side-6 | 2 go-28 hips-10,8 side8 | 3 go-28 hips18,-1 side-24 | 4 go-18 hips10,8 side-8 | 5 go-8 hips-8,8 side6 | 6 go0 hips10,8 side-8 | 7 go0 hips-18,-1 side24"},
+  "body-roll": {"energy": 3, "says": "a slow roll from chest to hips", "text": "4 smooth | 0 ribs0,13 lean-14 head0,-12 | 1 ribs0,2 hips0,14 pelvis28 | 2 ribs0,-10 hips0,22 pelvis10 lean14 | 3 hips0,6 pelvis-14"},
+  "hip-circle": {"energy": 3, "says": "hips draw a wide circle", "text": "4 smooth | 0 hips-24,10 side14 | 1 hips0,18 pelvis26 | 2 hips24,10 side-14 | 3 hips0,4 pelvis-26"},
+  "romantic-sway": {"energy": 1, "says": "close and slow", "text": "4 smooth | 0 hips-14,8 side12 head0,8,10 | 2 hips14,8 side-12 head0,8,-10"}
+}},
+"samba": {"about": "quick bounce, hips tick back and forth", "show": ["carnival-arms", "samba-no-pe"], "moves": {
+  "samba-no-pe": {"energy": 5, "says": "tiny fast steps, hips flutter", "text": "2 even bounce6x2 | 0 hips-12,6 pelvis18 twist-14 | .5 hips0,2 pelvis-14 | 1 hips12,6 pelvis18 twist14 | 1.5 hips0,2 pelvis-14"},
+  "volta": {"energy": 4, "says": "crosses along with a bounce", "text": "4 smooth bounce8 | 0 go-24 twist-25 side10 | 1 go-8 side-4 | 2 go8 side10 twist-25 | 3 go24 side-4"},
+  "botafogo": {"energy": 4, "says": "cross, side, and open", "text": "4 smooth bounce7 | 0 go-16 twist35 side-12 | 1 go-4 twist0 hips10,6 | 2 go16 twist-35 side12 | 3 go4 twist0 hips-10,6"},
+  "carnival-arms": {"energy": 5, "says": "arms up, hips never stop", "text": "4 even | 0 B.55,-.8 hips-18,8 side6 | .5 hips18,8 side-6 | 1 hips-18,8 side6 | 1.5 hips18,8 side-6 | 2 hips-18,14 side6 B.9,-.2 | 2.5 hips18,14 side-6 | 3 hips-18,14 side6 | 3.5 hips18,8 side-6"}
+}},
+"swing": {"about": "bouncy triple steps, kicks and Charleston", "show": ["charleston", "jump-jive"], "moves": {
+  "charleston": {"energy": 4, "says": "kick forward, step back, knees swing", "text": "4 smooth bounce7x2 | 0 go0,0 lean8 hips-6,6 | 1 lean-26 lift7 r.1,.5,.7 hips0,0 | 2 lean8 hips6,6 | 3 lean26 l.1,.4,-.6 hips0,8", "limbs": "legs"},
+  "lindy-triple": {"energy": 3, "says": "triple step, rock back", "text": "8 smooth bounce6 | 0 go-16 side-14 | 1 go-20 side-6 | 2 go16 side14 | 3 go20 side6 | 4 go0 lean-20 hips0,6 | 5 lean10 hips0,8 | 6 lean-20 hips0,6 | 7 lean10 hips0,8"},
+  "swing-out": {"energy": 5, "says": "flung out and pulled back in a spin", "text": "8 smooth bounce5 | 0 go-30 side24 L.95,-.1 | 1 go-32 side28 | 2 go-6 turn120 side0 | 3 turn300 go14 | 4 turn360 go30 side-24 R.95,-.1 | 5 go32 side-28 turn360 | 6 go6 side0 turn360 | 7 go0 turn360 hips0,8"},
+  "suzie-q-swing": {"energy": 3, "says": "heel and toe twist along", "text": "4 snap bounce5 | 0 go-22 turn-40 | 1 go-6 turn40 | 2 go10 turn-40 | 3 go24 turn40"},
+  "jump-jive": {"energy": 5, "says": "jumps with both knees up", "text": "2 hit | 0 hips0,18 lean10 F.3 | 1 lift30 hips0,0 lean-6 B.7,-.3"}
+}},
+"disco": {"about": "hips and pointing at the ceiling", "show": ["saturday-point", "hip-bump"], "moves": {
+  "saturday-point": {"energy": 4, "says": "points up right, down left", "text": "4 hit | 0 hips16,2 side16 R.72,-.68 head24,-14 | 1 hips-14,12 side-16 R-.5,.6 head-20,14 | 2 hips16,2 side16 R.72,-.68 head24,-14 | 3 hips-14,12 side-16 R-.5,.6 head-20,14", "limbs": "armR armL"},
+  "hustle": {"energy": 3, "says": "three steps aside and a clap", "text": "8 smooth bounce5 | 0 go-10 hips-8,4 side6 | 1 go-20 hips8,4 side-6 | 2 go-30 hips-8,4 side6 | 3 go-30 lift6 B.1,-.3 | 4 go-20 hips8,4 side-6 | 5 go-10 hips-8,4 side6 | 6 go0 hips8,4 side-6 | 7 go0 lift6 B.1,-.3"},
+  "rolling-arms": {"energy": 3, "says": "arms roll, she sinks and rises", "text": "4 smooth bounce6 | 0 lean10 hips-6,6 B.25,.1 | 1 lean16 hips6,16 | 2 lean10 hips-6,26 | 3 lean-6 hips6,10"},
+  "hip-bump": {"energy": 3, "says": "bumps two left, two right", "text": "4 hit | 0 hips-24,4 side14 | 1 hips-24,8 side16 | 2 hips24,4 side-14 | 3 hips24,8 side-16"},
+  "disco-spin": {"energy": 4, "says": "one spin, then a pose", "text": "4 hit | 0 twist-40 hips0,14 | 1 turn180 lift3 hips0,-2 | 2 turn360 hips14,4 side18 R.6,-.78 | 3 turn360 hips14,4 side18"}
+}},
+"reggaeton": {"about": "dembow in the hips, low", "show": ["perreo", "low-wine"], "moves": {
+  "perreo": {"energy": 4, "says": "low, the hips push back and forth", "text": "2 snap bounce5x2 | 0 hips0,28 lean24 pelvis-34 F.5 | .75 pelvis30 hips0,24 | 1 pelvis-34 hips0,30 | 1.5 pelvis30 hips0,24"},
+  "dembow-step": {"energy": 3, "says": "step and bounce on three against four", "text": "4 even bounce5 | 0 hips-16,14 side12 | .75 hips0,8 side0 | 1.5 hips16,14 side-12 | 2 hips-16,14 side12 | 2.75 hips0,8 side0 | 3.5 hips16,14 side-12"},
+  "shoulder-roll": {"energy": 2, "says": "shoulders roll one after the other", "text": "4 smooth bounce6 | 0 shrug-12,4 side-12 hips6,12 | 1 shrug0,0 ribs0,10 | 2 shrug4,-12 side12 hips-6,12 | 3 shrug0,0 ribs0,-6"},
+  "low-wine": {"energy": 4, "says": "circles the hips on the way down", "text": "8 smooth | 0 hips-18,6 side8 | 1 hips0,14 pelvis22 | 2 hips18,20 side-8 | 3 hips0,26 pelvis-22 | 4 hips-18,32 side8 | 5 hips0,34 pelvis22 | 6 hips18,24 side-8 | 7 hips0,10 pelvis-22"}
+}},
+"dancehall": {"about": "knees wide, waist loose", "show": ["bogle", "butterfly"], "moves": {
+  "wine": {"energy": 3, "says": "the waist winds in circles, knees wide", "text": "2 smooth | 0 hips-18,20 F.65 pelvis-10 | .5 hips0,24 pelvis28 | 1 hips18,20 pelvis-10 | 1.5 hips0,16 pelvis-26"},
+  "bogle": {"energy": 3, "says": "the whole body waves back and forth, arms float", "text": "4 smooth | 0 lean-24 B.75,-.3 hips0,10 head0,-14 | 1 ribs0,12 hips0,18 | 2 lean20 hips0,22 B.6,.2 head0,18 | 3 ribs0,-10 lean0 hips0,14"},
+  "willie-bounce": {"energy": 4, "says": "bounces with one shoulder down", "text": "4 smooth bounce10 | 0 side-22 hips8,12 go-10 | 1 side-22 hips8,12 go-16 | 2 side22 hips-8,12 go10 | 3 side22 hips-8,12 go16"},
+  "butterfly": {"energy": 4, "says": "knees open and close", "text": "2 smooth bounce4 | 0 F.75 hips0,32 kneesout side6 | 1 F.35 hips0,20 side-6"},
+  "row-the-boat": {"energy": 3, "says": "rows with a deep rock", "text": "4 smooth | 0 lean30 hips0,20 F.6 B.4,.2 | 1 lean-26 hips0,26 B.3,.5 | 2 lean30 hips0,20 B.4,.2 | 3 lean-26 hips0,26 B.3,.5"}
+}},
+"afrobeats": {"about": "weight low, the chest and the shoulders talk", "show": ["shoki", "azonto"], "moves": {
+  "shaku": {"energy": 3, "says": "crossed arms, legs gallop", "text": "4 smooth bounce9 | 0 hips-10,18 side-12 B-.2,.3 lean10 | 1 hips0,12 | 2 hips10,18 side12 lean10 | 3 hips0,12"},
+  "zanku": {"energy": 5, "says": "stomp, stomp, kick", "text": "4 hit | 0 hips-6,16 lean16 F.4 | 1 hips6,20 lean20 | 2 lift12 lean-24 r.2,.6,.6 | 3 hips0,24 lean24 B.6,.3"},
+  "azonto": {"energy": 3, "says": "twists on one foot, one hand works", "text": "4 smooth bounce6 | 0 twist-32 hips-10,12 pelvis14 R.4,-.2 | 1 twist32 hips6,8 pelvis-10 | 2 twist-32 hips-10,12 R.2,.3 | 3 twist32 hips6,8"},
+  "shoki": {"energy": 4, "says": "swings low and pulls up", "text": "4 smooth | 0 hips-18,30 side-20 lean24 L.4,.8 | 1 hips0,2 side10 lift5 R.5,-.8 | 2 hips18,30 side20 lean24 R.4,.8 | 3 hips0,2 side-10 lift5 L.5,-.8"},
+  "gwara": {"energy": 4, "says": "hops and leans from leg to leg", "text": "4 smooth bounce-9 | 0 go-14 side-24 hips-4,6 | 1 go0 side0 hips0,10 | 2 go14 side24 hips4,6 | 3 go0 side0 hips0,10"}
+}},
+"bollywood": {"about": "shoulders, bulbs and happy jumps", "show": ["thumka", "bhangra-bounce"], "moves": {
+  "bhangra-bounce": {"energy": 5, "says": "arms up, shoulders bounce, hop hop", "text": "2 smooth bounce-12 | 0 B.6,-.75 shrug-8,-8 hips-6,6 | 1 B.6,-.75 shrug6,6 hips6,6 side6", "limbs": "arms"},
+  "screw-the-bulb": {"energy": 3, "says": "one hand turns a bulb, the hip answers", "text": "8 smooth flip bounce5 | 0 R.55,-.8 L.05,.5 hips-16,8 side18 | 1 hips-6,4 side10 | 2 hips-16,8 side18 | 3 hips-6,4 side10", "limbs": "armR"},
+  "thumka": {"energy": 3, "says": "the hip flicks sharply up to the side", "text": "4 hit | 0 hips-22,0 side20 twist15 B.2,-.2 | 1 hips-4,10 side0 | 2 hips22,0 side-20 twist-15 | 3 hips4,10 side0"},
+  "head-slide": {"energy": 2, "says": "the head slides over still shoulders", "text": "4 snap | 0 head0,0,-20 side8 B.3,-.8 hips0,6 | 1 head0,0,20 side-8 | 2 head0,0,-20 side8 | 3 head0,0,20 side-8 hips0,14"},
+  "garba-turn": {"energy": 4, "says": "claps and turns in a ring", "text": "8 smooth bounce6 | 0 side-20 B.6,.4 | 1 side0 B.05,-.2 | 2 side20 B.6,.4 | 3 side0 B.05,-.2 | 4 turn90 side-14 | 5 turn180 | 6 turn270 side14 | 7 turn360 B.05,-.2"}
+}},
+"flamenco": {"about": "proud, drawn up tall, stamping", "show": ["braceo", "desplante"], "moves": {
+  "zapateado": {"energy": 5, "says": "a storm of stamps under a still body", "text": "4 even bounce4x4 | 0 ribs0,8 lean-12 hips0,8 B.05,.45 | 2 ribs0,8 lean-14 hips0,12 head-30"},
+  "braceo": {"energy": 2, "says": "arms rise in a slow curl, the back arches", "text": "8 smooth | 0 B.6,.6 hips0,10 | 2 B.5,-.6 ribs0,10 lean-14 | 4 B.15,-.95 lean-20 head-20,-20 hips0,0 | 6 B.7,-.2 lean-6 side10", "limbs": "arms"},
+  "vuelta-quebrada": {"energy": 4, "says": "a turn bent deeply sideways", "text": "4 smooth | 0 side-34 hips12,14 turn0 L.6,.6 R.3,-.9 | 1 side-34 turn120 | 2 side34 turn240 hips-12,14 | 3 side10 turn360 hips0,2"},
+  "desplante": {"energy": 5, "says": "stamp, stamp, freeze with the chin up", "text": "4 hit | 0 hips-10,16 side-10 | .5 hips10,16 side10 | 1 hips0,0 lean-20 ribs0,12 head-40,-22 R.3,-.9 L.05,.45 | 3 hips0,0 lean-20"},
+  "palmas": {"energy": 2, "says": "claps beside the cheek, hips sway", "text": "4 snap bounce4 | 0 B-.1,-.35 side12 hips-10,6 | 1 B.1,-.35 side4 | 2 B-.1,-.35 side-12 hips10,6 | 3 B.1,-.35 side-4"}
+}},
+"irish": {"about": "straight as a candle, feet flying", "show": ["jig-hop", "leap-over"], "moves": {
+  "jig-hop": {"energy": 4, "says": "hops on every beat, body dead straight", "text": "2 smooth bounce-11 | 0 hips0,4 F.05 B.12,.98 head0,-6 | 1 hips0,4 F.05 lift4", "limbs": "legs"},
+  "sevens": {"energy": 4, "says": "seven quick steps aside, like on rails", "text": "8 even bounce-5x2 | 0 go-34 lift3 F.05 B.12,.98 | 3.5 go34 | 4 go34 | 7.5 go-34"},
+  "treble": {"energy": 5, "says": "fast beats of the feet, then a leap", "text": "4 even | 0 lift5 F.05 B.12,.98 | .25 hips0,4 lift0 | .5 lift5 hips0,0 | .75 hips0,4 lift0 | 1 lift5 hips0,0 | 1.25 hips0,4 lift0 | 2 lift30 hips0,0 | 3 hips0,10 lift0", "limbs": "legs"},
+  "leap-over": {"energy": 5, "says": "a high leap with legs like scissors", "text": "4 smooth | 0 go-26 hips0,12 B.12,.98 | 1 go-6 lift44 F.8 hips0,0 | 2 go20 hips0,10 F.05 lift0 | 3 go26 lift8 hips0,0"}
+}},
+"folk": {"about": "grapevines, stomps and heel digs", "show": ["heel-dig", "kick-line"], "moves": {
+  "grapevine": {"energy": 2, "says": "side, behind, side, touch", "text": "8 smooth bounce4 | 0 go-10 twist-20 | 1 go-20 twist25 side-8 | 2 go-30 twist0 | 3 go-32 side14 hips8,6 | 4 go-20 twist20 | 5 go-10 twist-25 side8 | 6 go0 twist0 | 7 go2 side-14 hips-8,6"},
+  "heel-dig": {"energy": 3, "says": "leans back on each dug heel", "text": "4 smooth bounce5 | 0 lean-20 side12 hips-8,8 B.05,.5 | 1 lean4 side0 hips0,4 | 2 lean-20 side-12 hips8,8 | 3 lean4 side0 hips0,4"},
+  "polka-hop": {"energy": 4, "says": "hop and gallop round", "text": "4 smooth bounce-10 | 0 turn0 side-14 go-14 | 1 turn90 side0 | 2 turn180 side14 go14 | 3 turn270 side0 | 4 turn360"},
+  "stomp-clap": {"energy": 4, "says": "stomp, stomp, clap high", "text": "4 hit | 0 hips-10,16 side-14 | 1 hips10,16 side14 | 2 lift8 hips0,0 B.1,-.7 | 3 hips0,10 lean10"},
+  "kick-line": {"energy": 4, "says": "kicks to both sides in a row", "text": "4 smooth | 0 hips0,10 | 1 lift7 side-20 r.6,.6 B.8,.05 | 2 hips0,10 side0 | 3 lift7 side20 l.6,.6", "limbs": "legs"},
+  "cossack-squat": {"energy": 5, "says": "kicks out of a deep squat", "text": "2 hit | 0 hips-6,38 side12 B.15,.2 lean-8 | .5 lift7 hips0,28 | 1 hips6,38 side-12 | 1.5 lift7 hips0,28", "limbs": "legs"}
+}},
+"korean-mask": {"about": "Korean mask dance (talchum): big flung sleeves, hops, drunken swagger", "show": ["sleeve-fling", "shoulder-shrug"], "moves": {
+  "sleeve-fling": {"energy": 4, "says": "flings the long sleeves up and over, knee high", "text": "4 smooth | 0 hips-8,18 side-20 lean14 L.5,.7 R.2,.5 | 1 lift16 side16 lean-12 L.4,-.9 R.8,-.4 l.2,.5 | 2 hips8,18 side20 lean14 | 3 lift16 side-16 lean-12 R.4,-.9 L.8,-.4 r.2,.5", "limbs": "arms"},
+  "swagger-walk": {"energy": 3, "says": "a stiff old man struts, the belly first", "text": "4 smooth bounce8 | 0 go-14 lean-22 side-16 pelvis-14 B.3,.4 | 1 go-6 lean-10 side0 | 2 go8 lean-22 side16 | 3 go14 lean-10 side0"},
+  "shoulder-shrug": {"energy": 2, "says": "shoulders lift and drop with the drum", "text": "4 smooth | 0 shrug-12,-12 hips0,14 B.8,0 | 1 shrug12,12 hips0,2 lift4 | 2 shrug-12,-12 hips0,14 side-14 | 3 shrug12,12 hips0,2 lift4 side14"},
+  "squat-and-shake": {"energy": 4, "says": "squats low and shakes the head", "text": "4 hit | 0 hips0,36 F.6 head-40,10 | 1 hips0,38 head40,10 | 2 hips0,36 head-40,10 | 3 lift12 hips0,0 B.6,-.75 head0,-14"},
+  "one-leg-turn": {"energy": 4, "says": "hops round on one leg", "text": "4 smooth bounce-10 | 0 turn0 side-18 B.85,-.2 | 1 turn90 side18 | 2 turn180 side-18 | 3 turn270 side18 | 4 turn360"}
+}},
+"korean-fan": {"about": "Korean fan dance (buchaechum): slow breath, fans open like flowers", "show": ["flower-opens", "breath-sink"], "moves": {
+  "flower-opens": {"energy": 1, "says": "folds low, then opens wide like a flower", "text": "8 smooth | 0 hips0,30 lean24 head0,24 B.05,.2 | 2 hips0,16 lean8 B.4,-.2 | 4 hips0,-2 lift4 lean-12 head0,-16 B.75,-.65 | 6 hips0,8 B.9,.1 lean0", "limbs": "arms"},
+  "breath-sink": {"energy": 1, "says": "sinks and rises with one long breath", "text": "8 smooth flip | 0 hips-6,4 shrug4,4 B.6,.2 | 1.5 hips-10,24 side-10 head0,12,-8 | 3 hips0,-1 lift3 side6 B.7,-.3"},
+  "gliding-circle": {"energy": 1, "says": "tiny steps in a circle, skirt floating", "text": "8 even | 0 turn0 go-26 B.85,.1 | 2 turn90 go0,-20 side8 | 4 turn180 go26 | 6 turn270 go0,20 side-8 | 8 turn360"},
+  "fan-wave": {"energy": 2, "says": "the fans make a wave from side to side", "text": "4 smooth | 0 L.8,-.5 R.6,.4 side-18 hips8,8 | 1 B.6,-.1 side0 hips0,14 | 2 R.8,-.5 L.6,.4 side18 hips-8,8 | 3 B.6,-.1 side0 hips0,14", "limbs": "arms"}
+}},
+"shuffle": {"about": "running man and T-step at speed", "show": ["kick-side", "running-man-fast"], "moves": {
+  "running-man-fast": {"energy": 5, "says": "the running man on every beat", "text": "1 even bounce-9 | 0 lean16 hips0,10 ribs0,6 l.1,.4 | .5 lift9 lean4 r.1,.4", "limbs": "legs"},
+  "t-step": {"energy": 5, "says": "glides aside, heel and toe turning", "text": "4 even bounce-7 | 0 go-30 turn-28 side10 | 1 go-10 turn28 side14 | 2 go10 turn-28 side10 | 3 go30 turn28 side14 | 3.9 go30 turn-28"},
+  "spin-shuffle": {"energy": 5, "says": "spins out of the run", "text": "4 even bounce-8 | 0 turn0 lean10 | 1 turn180 | 2 turn360 | 3 turn360 lean-10 lift6"},
+  "kick-side": {"energy": 5, "says": "kicks out left and right", "text": "2 hit bounce-8 | 0 side-24 hips8,6 lift4 | 1 side24 hips-8,6 lift4", "limbs": "legs"}
+}},
+"robot": {"about": "stops, straight lines, one part at a time", "show": ["quarter-turns", "piston"], "moves": {
+  "arm-swing-robot": {"energy": 2, "says": "swings and stops like a machine", "text": "4 snap | 0 side0 turn30 L.6,.1 | 1 turn30 lean22 | 2 turn-30 lean0 R.6,.1 | 3 turn-30 lean22", "limbs": "arms"},
+  "quarter-turns": {"energy": 2, "says": "turns in clean quarters", "text": "4 snap | 0 turn90 | 1 turn180 | 2 turn270 | 3 turn360 hips0,14"},
+  "piston": {"energy": 3, "says": "goes down and up in steps", "text": "4 snap | 0 hips0,16 | 1 hips0,34 | 2 hips0,16 side14 | 3 hips0,0 side-14"},
+  "glitch": {"energy": 4, "says": "stuck, shakes, jumps on", "text": "4 snap | 0 side-20 hips-10,6 | .25 side-14 | .5 side-20 | .75 side-14 | 1 side-20 | 2 side20 hips10,6 head60 | 3 head0 lean26 side0 hips0,14"}
+}},
+"moonwalk": {"about": "glides backwards, leans past what is possible", "show": ["anti-gravity-lean", "moonwalk"], "moves": {
+  "moonwalk": {"energy": 3, "says": "glides sideways without a step", "text": "4 smooth | 0 go34 lean8 hips6,8 turn-70 head20 | 1 go12 hips-6,4 lean4 | 2 go-12 hips6,8 lean8 | 3 go-34 hips-6,4 lean4 stay"},
+  "anti-gravity-lean": {"energy": 3, "says": "leans over stiffly and comes back", "text": "4 smooth | 0 side0 F.15 | 1 side42 hips20,0 | 2 side46 hips22,0 | 3 side8 hips4,0"},
+  "crotch-hit": {"energy": 4, "says": "toe stand, hat down, hip thrust", "text": "4 hit | 0 lift8 hips0,-3 lean-8 head0,24 | 1 pelvis-34 hips-8,14 twist25 R.1,-.5 | 2 pelvis24 hips8,14 twist-25 | 3 hips14,6 side18 head-40,20 L.6,-.7"},
+  "spin-freeze": {"energy": 5, "says": "three turns, up on the toes", "text": "4 hit | 0 twist-45 hips0,12 | 1 turn540 hips0,-3 lift3 | 2 turn1080 lift9 hips0,-3 | 3 turn1080 lift9 hips0,-3"}
+}},
+"headbang": {"about": "the head falls and is thrown back", "show": ["headbang", "side-bang"], "moves": {
+  "headbang": {"energy": 5, "says": "head and body crash down on every beat", "text": "1 hit | 0 lean52 head0,50 hips0,18 F.5 | .5 lean-10 head0,-26 hips0,8"},
+  "half-time-bang": {"energy": 4, "says": "slow heavy bangs", "text": "2 smooth | 0 lean56 head0,50 hips0,24 F.55 | 1 lean-14 head0,-28 hips0,6"},
+  "windmill-hair": {"energy": 5, "says": "the head whirls round in circles", "text": "2 even | 0 lean44 head0,44 hips0,18 F.6 | .5 side34 lean6 hips-8,14 | 1 lean-22 head0,-28 hips0,10 | 1.5 side-34 lean6 hips8,14"},
+  "side-bang": {"energy": 4, "says": "bangs to the left and to the right", "text": "4 hit | 0 side-34 lean30 hips8,16 head0,34 | 1 side0 lean-10 hips0,8 head0,-20 | 2 side34 lean30 hips-8,16 head0,34 | 3 side0 lean-10 hips0,8 head0,-20"},
+  "pogo": {"energy": 5, "says": "jumps up and down in the crowd", "text": "1 smooth | 0 hips0,16 lean4 F.15 | .5 lift34 hips0,-2 head0,-10"},
+  "air-guitar": {"energy": 4, "says": "leans back over a guitar solo", "text": "4 snap | 0 lean-30 hips-10,22 F.65 L.8,-.1 R-.1,.55 side-14 | 1 lean-34 hips-8,26 | 2 lean20 hips8,16 side14 head0,24 | 3 lean20 hips8,22", "limbs": "arms"}
+}},
+"sway": {"about": "slow songs: breath, weight from side to side", "show": ["slow-sway", "lean-on-air"], "moves": {
+  "slow-sway": {"energy": 1, "says": "rocks gently from side to side", "text": "4 smooth | 0 hips-14,6 side10 head0,4,10 | 2 hips14,6 side-10 head0,4,-10"},
+  "breathing": {"energy": 1, "says": "grows and sinks with a breath", "text": "8 smooth | 0 hips0,14 lean8 head0,14 | 4 hips0,-3 ribs0,8 lean-10 head0,-14 B.6,-.3"},
+  "figure-eight": {"energy": 1, "says": "her weight draws a lying eight", "text": "8 smooth | 0 hips-16,4 side8 | 1 hips-20,12 side12 | 2 hips0,6 side0 | 4 hips16,4 side-8 | 5 hips20,12 side-12 | 6 hips0,6 side0"},
+  "slow-turn": {"energy": 1, "says": "turns once round, lost in thought", "text": "8 smooth | 0 turn0 hips-6,6 head0,10,8 | 4 turn180 hips6,2 | 8 turn360"},
+  "lean-on-air": {"energy": 1, "says": "leans into the voice and stays there", "text": "8 smooth flip | 0 hips0,4 | 1.5 hips12,4 side22 lean8 head10,10,14 | 3 hips14,6 side26 lean10"},
+  "hug-rock": {"energy": 1, "says": "holds herself and rocks", "text": "4 smooth | 0 hips-10,14 lean16 side-8 head0,20,-10 B-.4,.3 | 2 hips10,14 lean16 side8 head0,20,10"},
+  "candle": {"energy": 1, "says": "stands and flickers like a flame", "text": "8 smooth | 0 hips0,-3 lift2 side4 ribs4 | 1 side-6 ribs-6 | 2.5 side8 ribs3 | 4 side-3 ribs-5 hips0,2 | 5 side7 ribs7 | 6.5 side-8 ribs-2"}
+}},
+"silly": {"about": "nobody is watching", "show": ["chicken", "bounce-ball"], "moves": {
+  "jelly": {"energy": 3, "says": "wobbles like a pudding", "text": "2 smooth bounce9x2 | 0 side-14 hips10,12 | .5 side14 hips-10,8 | 1 side-14 hips10,12 | 1.5 side14 hips-10,8"},
+  "chicken": {"energy": 4, "says": "flaps, pecks, shakes the tail", "text": "4 hit | 0 B.5,.1 lean20 head0,30 | 1 B.3,.3 lean0 head0,0 | 2 hips-14,24 side10 pelvis26 | 2.5 hips14,24 side-10 | 3 hips-14,20 side10 | 3.5 hips0,4 pelvis0"},
+  "worm-up": {"energy": 3, "says": "worms from the floor to the ceiling", "text": "4 smooth | 0 hips0,44 lean30 | 1 hips-10,24 ribs12 side-20 | 2 hips10,8 ribs-12 side20 | 3 hips0,-3 lift8 lean-10"},
+  "helicopter": {"energy": 5, "says": "whirls until she is dizzy", "text": "4 smooth | 0 turn0 B.95,0 | 1 turn360 lift4 | 2 turn720 lift4 | 3 turn720 side22 hips-14,16 head0,10,20"},
+  "penguin": {"energy": 3, "says": "waddles stiffly", "text": "2 snap | 0 side-24 go-8 lift2 F.1 B.25,.9 | 1 side24 go8 lift2 F.1"},
+  "bounce-ball": {"energy": 5, "says": "bounces like a ball, flat and long", "text": "2 smooth | 0 hips0,40 F.5 | 1 lift42 hips0,-3 F.1"},
+  "sneaky": {"energy": 2, "says": "tiptoes along, then looks back", "text": "4 snap | 0 go-22 lift6 lean16 | 1 go-6 hips0,14 lean16 | 2 go10 lift6 lean16 | 3 go22 hips0,14 turn-60 head-40"}
+}}
+}

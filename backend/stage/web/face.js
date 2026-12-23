@@ -201,14 +201,49 @@ export function lipsAt(line, t, out = { k: 0, jaw: 0, width: 0, round: 0, teeth:
 // ------------------------------------------------------------------ drawing
 
 const VEC = 16;
+// What lies on her is hidden where a hand or a leg of hers is nearer than it: `hidden` tells how much, for a point of the stage and a depth.
+const MOST_NEAR = 14;
+export const NEAR = `
+uniform vec4 uN[${MOST_NEAR * 2}];
+uniform int uNs;
+uniform vec2 uFine; // the size of a pixel, and of a unit of her figure
+float hidden(vec2 p, float z) {
+  float k = 0.;
+  for (int i = 0; i < uNs; i++) {
+    vec4 a = uN[i * 2], b = uN[i * 2 + 1];
+    vec2 ab = b.xy - a.xy;
+    vec4 c = mix(a, b, clamp(dot(p - a.xy, ab) / max(dot(ab, ab), .01), 0., 1.));
+    float d = length(p - c.xy);
+    k = max(k, smoothstep(-.7, .7, (c.w - d) / uFine.x) * smoothstep(-2.2, 2.2, (c.z + sqrt(max(c.w * c.w - d * d, 0.)) - z) / uFine.y));
+  }
+  return k;
+}`;
+const near = new Float32Array(MOST_NEAR * 8);
+/** Tells a shader with NEAR which of her limbs may be before something at x, y with the radius r and the depth z. */
+export function before(gl, u, v, x, y, r, z, dpr) {
+  const s = v.body.strokes;
+  let n = 0;
+  const end = v.body.count * 8;
+  for (let k = 0; k < end && n < MOST_NEAR; k += 8) {
+    const w = Math.max(s[k + 3], s[k + 7]);
+    if (Math.max(s[k + 2], s[k + 6]) + w < z) continue;
+    if (Math.min(s[k], s[k + 4]) - w > x + r || Math.max(s[k], s[k + 4]) + w < x - r || Math.min(s[k + 1], s[k + 5]) - w > y + r || Math.max(s[k + 1], s[k + 5]) + w < y - r) continue;
+    for (let i = 0; i < 8; i++) near[n * 8 + i] = s[k + i];
+    n++;
+  }
+  gl.uniform1i(u.uNs, n);
+  if (n) gl.uniform4fv(u.uN, near);
+  gl.uniform2f(u.uFine, 1 / dpr, v.data[40]);
+}
+
 const VERT = `#version 300 es
 uniform vec4 uM; // her matrix
 uniform vec4 uAt; // where she is, and the half size of the sheet in her units
 uniform vec4 uView;
-out vec2 vQ;
+out vec2 vQ, vP;
 void main() {
   vQ = (vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2. - 1.) * uAt.zw;
-  vec2 p = uAt.xy + vec2(uM.x * vQ.x + uM.z * vQ.y, uM.y * vQ.x + uM.w * vQ.y);
+  vec2 p = vP = uAt.xy + vec2(uM.x * vQ.x + uM.z * vQ.y, uM.y * vQ.x + uM.w * vQ.y);
   gl_Position = vec4((p - uView.xy) / uView.zw * vec2(2, -2) + vec2(-1, 1), 0, 1);
 }`;
 
@@ -216,8 +251,9 @@ const FRAG = `#version 300 es
 precision highp float;
 uniform vec4 uF[${VEC}];
 uniform vec3 uC, uHot;
-uniform float uT, uPx;
-in vec2 vQ;
+uniform float uT, uPx, uHead, uR;
+in vec2 vQ, vP;
+${NEAR}
 out vec4 outColor;
 vec4 o = vec4(0);
 void lay(vec3 c, float k) { k = clamp(k, 0., 1.); o = vec4(c * k, k) + o * (1. - k); }
@@ -434,7 +470,7 @@ void main() {
   eye(1, q, ink);
   brow(0, q, ink);
   brow(1, q, ink);
-  outColor = o * uF[9].w;
+  outColor = o * uF[9].w * (1. - hidden(vP, uHead + uR * sqrt(max(0., 1. - dot(q, q) / 3600.))));
 }`;
 
 /** Draws the faces: one small sheet for each, over a body that is painted already. */
@@ -458,14 +494,14 @@ export class Mask {
     const { gl, program } = this;
     if (this.parallel && !gl.getProgramParameter(program, this.parallel.COMPLETION_STATUS_KHR)) return false;
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getAttachedShaders(program).map((s) => gl.getShaderInfoLog(s)).join('\n') + gl.getProgramInfoLog(program));
-    this.at = Object.fromEntries(['uM', 'uAt', 'uView', 'uF', 'uC', 'uHot', 'uT', 'uPx'].map((n) => [n, gl.getUniformLocation(program, n)]));
+    this.at = Object.fromEntries(['uM', 'uAt', 'uView', 'uF', 'uC', 'uHot', 'uT', 'uPx', 'uHead', 'uR', 'uN', 'uNs', 'uFine'].map((n) => [n, gl.getUniformLocation(program, n)]));
     return true;
   }
 
   draw(v, time, dpr, view) {
     if (!this.ready() || v.face[39] < 0.01) return;
     const { gl, at: u } = this;
-    const [m, scale, c, a] = [v.matrix, v.scale, v.color[2], v.color[0]];
+    const [m, scale, c, a] = [v.headM, v.headR, v.color[2], v.color[0]];
     gl.useProgram(this.program);
     gl.uniform4fv(u.uM, m);
     gl.uniform4f(u.uAt, v.at.x, v.at.y, 60, 60);
@@ -475,6 +511,10 @@ export class Mask {
     gl.uniform3f(u.uHot, a[0] * 0.45 + 0.55, a[1] * 0.45 + 0.55, a[2] * 0.45 + 0.55);
     gl.uniform1f(u.uT, time % 1000);
     gl.uniform1f(u.uPx, 1 / dpr / scale);
+    const z = v.body.at.head.z * v.data[40];
+    gl.uniform1f(u.uHead, z);
+    gl.uniform1f(u.uR, 60 * scale);
+    before(gl, u, v, v.at.x, v.at.y, 60 * scale, z + 20 * scale, dpr);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 }
