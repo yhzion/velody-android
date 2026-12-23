@@ -148,23 +148,25 @@ export function improvise(music = {}, heart = heartOf(music)) {
   for (const l of lyrics) times.set(plain(l.text), (times.get(plain(l.text)) ?? 0) + 1);
   const hook = [...times].filter(([s, n]) => n > 1 && s.length > 3).sort((a, b) => b[1] - a[1])[0]?.[0];
   const acts = [];
-  let last = ''; // the colour of the act before
+  let last = []; // the colours of the two acts before
+  let again = 0; // how often the hook has just been sung in a row: its answer comes in between
   /** A face at a time: the feeling of that part of the song, and a colour on it, one of `some` or whichever comes. */
   const put = (t, some, seed, more, l = level(t)) => {
     const lead = leads[l];
-    const fit = some.filter((c) => colours.includes(c));
-    const from = (fit.length ? fit : colours).filter((c) => c !== lead);
-    const colour = more.hook || !from.length ? from[seed % from.length] : from[(seed + +(from[seed % from.length] === last)) % from.length];
-    last = colour;
-    acts.push({ t, mix: { [lead]: 0.75 + 0.1 * l, ...(colour && { [colour]: fit.length ? deep : deep * 0.85 }) }, ...more });
+    const free = colours.filter((c) => c !== lead && (more.hook || !last.includes(c)));
+    const fit = free.filter((c) => some.includes(c));
+    const from = fit.length ? fit : free;
+    const colour = from[seed % from.length];
+    last = [last.at(-1), colour];
+    acts.push({ t, mix: { [lead]: 0.7 + 0.1 * l, ...(colour && { [colour]: deep * (0.85 + 0.1 * (seed % 4)) }) }, ...more });
   };
-  const dance = (from, to) => { // sixteen beats a face
+  const dance = (from, to) => { // sixteen beats a face; nobody sings, so her mouth is not wide open
     const b = beats?.beats ?? [];
-    for (let i = b.findIndex((t) => t > from + 0.6); i >= 0 && b[i] < to - 1.2; i += 16) put(b[i], [], hash(`${i}`), { dance: true });
+    for (let i = b.findIndex((t) => t > from + 0.6); i >= 0 && b[i] < to - 1.2; i += 16) put(b[i], [], hash(`${i}`), { dance: true }, Math.min(1, level(b[i])));
   };
   const seen = new Map(); // how often a word has moved her already
   let free = 0;
-  put(0.1, [], hash(plain(lyrics[0]?.text ?? '')), { dance: true });
+  put(0.1, [], hash(plain(lyrics[0]?.text ?? '')), { dance: true }, Math.min(1, level(0.1)));
   for (const line of lyrics) {
     if (line.t - free > 3.5) dance(free, line.t);
     const words = wordsOf(line);
@@ -172,9 +174,10 @@ export function improvise(music = {}, heart = heartOf(music)) {
     if (!words.length) continue;
     const seed = hash(plain(line.text) || String(line.t));
     if (plain(line.text) === hook) {
-      put(words[0].t, [], hash(hook), { line: line.n, hook: true }, 2);
+      if (words[0].t - acts.at(-1).t >= APART) put(words[0].t, [], hash(hook) + again++, { line: line.n, hook: true }, 2);
       continue;
     }
+    again = 0;
     let w = words.find((q) => WORDS.some(([re]) => re.test(q.text)));
     const [re, ...ways] = WORDS.find(([one]) => one.test(w?.text ?? line.text)) ?? []; // a word, or a phrase of several
     w ??= words[re ? 0 : Math.min(words.length - 1, seed % 2)];
