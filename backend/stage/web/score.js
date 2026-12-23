@@ -1,55 +1,47 @@
 // What she plays while a song is sung: a list of acts, each at the moment of a word. The hands that stage the song write them (op="act");
-// wherever there is none yet, a rule reads the words, the loudness and the beat, so that she always acts.
+// wherever there is none yet, a rule reads the words, the sound and the beat, so that she always acts. A song has one heart: what she feels
+// underneath turns only where a part of the song begins, and never far. The words colour it.
 import { FEELINGS, rise, tempo } from './face.js';
 
 const hash = (s) => [...s].reduce((h, c) => Math.imul(h ^ c.codePointAt(0), 16777619), 2166136261) >>> 0;
 const plain = (s) => s.toLowerCase().replace(/\([^)]*\)/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
-// What a word lets her feel, the first that fits: [the word, feelings, ...others for the next time it comes].
+// What she can feel in a song: `leads`, in its quiet, usual and loud parts, and the `colours` that go with them, `deep` as they may be.
+// The faces of one heart lie close together: none of them weeps where another one laughs.
+const HEARTS = {
+  dark: { leads: ['sad', 'longing', 'passion'], colours: ['longing', 'sad', 'tender', 'weary', 'dream', 'resolve', 'pain'], deep: 0.55 },
+  bittersweet: { leads: ['dream', 'longing', 'passion'], colours: ['cool', 'tender', 'longing', 'dream', 'resolve', 'passion'], deep: 0.6 }, // sad words to dance to
+  bright: { leads: ['bliss', 'joy', 'joy'], colours: ['tender', 'mischief', 'love', 'shy', 'pride', 'awe', 'cool', 'mirth', 'dream', 'passion'], deep: 0.75 },
+  tough: { leads: ['cool', 'cool', 'defiance'], colours: ['pride', 'mischief', 'resolve', 'passion', 'defiance', 'cool'], deep: 0.7 },
+  easy: { leads: ['cool', 'cool', 'cool'], colours: ['tender', 'dream', 'bliss'], deep: 0.6 }, // nobody knows yet what it is about
+};
+// Which colours a word may give: those that the heart of the song has.
+const CRYING = /울지|tears?\b|cry|crying|눈물|울어|울고|울었|泣|涙/i;
 const WORDS = [
-  [/울지|tears?\b|cry|crying|눈물|울어|울고|울었|泣|涙/i, { sad: 0.9, longing: 0.4 }, { grief: 0.8, tender: 0.3 }, { longing: 0.9, sad: 0.5 }],
-  [/웃|smil|laugh|하하|haha|笑/i, { joy: 1, mirth: 0.3 }, { mirth: 0.95 }, { bliss: 0.9, tender: 0.3 }, { mischief: 0.6, joy: 0.7 }],
-  [/사랑|\blov(e|er|ing|in)\b|♥|愛|恋|好き|좋아/i, { love: 1 }, { tender: 0.7, bliss: 0.6 }, { love: 0.8, shy: 0.7 }, { passion: 0.6, love: 0.8 }],
-  [/싫|미워|hate|짜증|지겨|닥쳐|shut up|嫌/i, { disgust: 0.9, anger: 0.3 }, { anger: 0.9 }, { defiance: 0.8, disgust: 0.5 }],
-  [/아파|아픈|hurt|pain|broke|break|부서|무너|짓누르|痛/i, { pain: 0.9 }, { sad: 0.8, pain: 0.5 }, { grief: 0.7, defiance: 0.3 }],
-  [/그리|보고 ?싶|miss you|기다|wait|돌아|come back|会いたい/i, { longing: 1 }, { longing: 0.8, tender: 0.5 }, { sad: 0.6, dream: 0.5 }],
-  [/무서|두려|scared|afraid|fear|귀신|ghost|怖/i, { fear: 0.9 }, { fear: 0.6, resolve: 0.7 }],
-  [/깜짝|놀라|surpris|갑자기|suddenly|\bwow\b|\boh my\b|\bomg\b|驚/i, { surprise: 1 }, { surprise: 0.8, joy: 0.6 }, { awe: 0.9 }],
-  [/꿈|dream|구름|cloud|둥둥|float|夢/i, { dream: 1 }, { dream: 0.7, awe: 0.4 }, { dream: 0.7, longing: 0.6 }],
-  [/별|\bstars?\b|하늘|\bsky\b|달빛|moon|반짝|shin(e|ing)|눈부|blind|빛|星|空/i, { awe: 0.9 }, { awe: 0.6, dream: 0.6 }, { joy: 0.6, awe: 0.6 }],
-  [/부끄|수줍|shy|두근|설레|butterfl|blush|ドキ/i, { shy: 1 }, { shy: 0.7, joy: 0.6 }, { love: 0.6, shy: 0.8 }],
-  [/혼자|외로|alone|lonely|empty|텅|한숨|ひとり/i, { sad: 0.8, weary: 0.4 }, { longing: 0.7, sad: 0.6 }, { weary: 0.8 }],
-  [/지쳐|지친|피곤|tired|졸려|sleep|잠들|자장/i, { weary: 1 }, { weary: 0.7, bliss: 0.5 }],
-  [/왜|\bwhy\b|몰라|모르|don'?t know|누구|\bwho\b|뭐|what\b|どうして|なに/i, { confusion: 0.9 }, { confusion: 0.7, sad: 0.5 }, { cool: 0.6, confusion: 0.5 }],
-  [/거짓|\bli(e|ar|es)\b|속여|뻔|fake|pretend|척/i, { disgust: 0.7, sad: 0.5 }, { cool: 0.8, disgust: 0.5 }, { sad: 0.7, anger: 0.7 }],
-  [/절대|never|포기|\bno\b|안 ?돼|아니|stop|그만/i, { defiance: 0.9 }, { resolve: 0.9 }, { anger: 0.6, resolve: 0.6 }],
-  [/미친|crazy|미쳐|\bmad\b|wild|몰아|터져|\bboom\b|bang|狂/i, { mirth: 0.7, defiance: 0.6 }, { passion: 0.9, anger: 0.3 }, { surprise: 0.6, mirth: 0.7 }],
-  [/이겨|이기|\bwin\b|최고|\bbest\b|queen|king|boss|여왕|세상에서|world/i, { pride: 1 }, { pride: 0.7, cool: 0.6 }, { resolve: 0.8, pride: 0.5 }],
-  [/비밀|secret|쉿|몰래|속삭|whisper|秘密/i, { mischief: 0.7, cool: 0.4 }, { shy: 0.5, mischief: 0.6 }],
-  [/춤|danc|move|흔들|shake|踊/i, { joy: 0.9, cool: 0.3 }, { mirth: 0.6, passion: 0.5 }, { cool: 0.8, joy: 0.4 }],
-  [/심장|가슴|\bheart|맘|마음|心/i, { love: 0.7, longing: 0.5 }, { tender: 0.9 }, { passion: 0.8, tender: 0.3 }],
-  [/달콤|sweet|candy|사탕|honey|baby|cute|귀여|예쁘|pretty|甘|かわい/i, { mischief: 0.7, love: 0.4 }, { bliss: 0.7, shy: 0.5 }, { joy: 0.7, shy: 0.4 }],
-  [/안녕|good ?bye|\bbye\b|떠나|leave|멀어|さよなら/i, { longing: 0.6, tender: 0.6 }, { sad: 0.7, tender: 0.5 }],
+  [CRYING, 'sad', 'longing', 'tender'],
+  [/웃|smil|laugh|하하|haha|笑/i, 'mirth', 'bliss', 'tender'],
+  [/사랑|\blov(e|er|ing|in)\b|♥|愛|恋|好き|좋아/i, 'love', 'tender', 'longing', 'passion'],
+  [/싫|미워|hate|짜증|지겨|닥쳐|shut up|嫌/i, 'defiance', 'mischief', 'cool'],
+  [/아파|아픈|hurt|pain|broke|break|부서|무너|짓누르|痛/i, 'pain', 'longing', 'passion'],
+  [/그리|보고 ?싶|miss you|기다|wait|돌아|come back|会いたい/i, 'longing', 'dream', 'tender'],
+  [/무서|두려|scared|afraid|fear|귀신|ghost|怖/i, 'resolve', 'awe', 'longing'],
+  [/깜짝|놀라|surpris|갑자기|suddenly|\bwow\b|\boh my\b|\bomg\b|驚/i, 'awe', 'mischief', 'dream'],
+  [/꿈|dream|구름|cloud|둥둥|float|夢/i, 'dream', 'awe'],
+  [/별|\bstars?\b|하늘|\bsky\b|달빛|moon|반짝|shin(e|ing)|눈부|blind|빛|星|空/i, 'awe', 'dream'],
+  [/부끄|수줍|shy|두근|설레|butterfl|blush|ドキ/i, 'shy', 'tender'],
+  [/혼자|외로|alone|lonely|empty|텅|한숨|ひとり/i, 'sad', 'weary', 'longing', 'dream'],
+  [/지쳐|지친|피곤|tired|졸려|sleep|잠들|자장/i, 'weary', 'dream'],
+  [/왜|\bwhy\b|몰라|모르|don'?t know|누구|\bwho\b|뭐|what\b|どうして|なに/i, 'cool', 'longing', 'mischief'],
+  [/거짓|\bli(e|ar|es)\b|속여|뻔|fake|pretend|척/i, 'cool', 'defiance', 'sad'],
+  [/절대|never|포기|\bno\b|안 ?돼|아니|stop|그만/i, 'resolve', 'defiance', 'pride'],
+  [/미친|crazy|미쳐|\bmad\b|wild|몰아|터져|\bboom\b|bang|狂/i, 'passion', 'mirth', 'defiance'],
+  [/이겨|이기|\bwin\b|최고|\bbest\b|queen|king|boss|여왕|세상에서|world/i, 'pride', 'resolve'],
+  [/비밀|secret|쉿|몰래|속삭|whisper|秘密/i, 'mischief', 'shy', 'cool'],
+  [/춤|danc|move|흔들|shake|踊/i, 'cool', 'mirth', 'passion'],
+  [/심장|가슴|\bheart|맘|마음|心/i, 'love', 'tender', 'passion'],
+  [/달콤|sweet|candy|사탕|honey|baby|cute|귀여|예쁘|pretty|甘|かわい/i, 'mischief', 'shy', 'love', 'tender'],
+  [/안녕|good ?bye|\bbye\b|떠나|leave|멀어|さよなら/i, 'longing', 'tender'],
 ];
-// And when no word says it: by how loud it is, in a song that is sad, bright or tough.
-const POOLS = {
-  dark: [[{ longing: 0.8 }, { sad: 0.7 }, { tender: 0.6, sad: 0.4 }, { dream: 0.7 }, { weary: 0.6, longing: 0.4 }, { resolve: 0.4, sad: 0.5 }],
-    [{ longing: 0.9, passion: 0.4 }, { sad: 0.8, resolve: 0.4 }, { defiance: 0.6, sad: 0.5 }, { tender: 0.8 }, { pain: 0.6, longing: 0.5 }, { dream: 0.6, longing: 0.6 }],
-    [{ passion: 1 }, { grief: 0.8 }, { passion: 0.7, sad: 0.6 }, { anger: 0.6, sad: 0.7 }, { passion: 0.7, resolve: 0.6 }, { longing: 1, passion: 0.5 }]],
-  bright: [[{ tender: 0.8 }, { shy: 0.7 }, { dream: 0.7 }, { mischief: 0.6 }, { bliss: 0.7 }, { cool: 0.6 }],
-    [{ joy: 0.8 }, { mischief: 0.8 }, { shy: 0.6, joy: 0.5 }, { cool: 0.7 }, { bliss: 0.8 }, { awe: 0.7 }, { pride: 0.7 }],
-    [{ joy: 1 }, { passion: 0.9 }, { mirth: 0.9 }, { love: 0.9 }, { awe: 0.9 }, { mischief: 0.6, joy: 0.8 }, { surprise: 0.5, joy: 0.8 }]],
-  tough: [[{ cool: 0.9 }, { defiance: 0.6 }, { mischief: 0.6 }, { resolve: 0.6 }, { confusion: 0.5, cool: 0.5 }],
-    [{ cool: 1 }, { defiance: 0.9 }, { mischief: 0.8 }, { pride: 0.8 }, { disgust: 0.5, cool: 0.6 }, { resolve: 0.9 }],
-    [{ defiance: 1 }, { anger: 0.8, joy: 0.3 }, { passion: 0.9 }, { mirth: 0.7, defiance: 0.5 }, { pride: 1 }, { anger: 0.6, resolve: 0.7 }]],
-};
-const BETWEEN = { // nobody sings: she dances
-  dark: [{ dream: 0.9 }, { longing: 0.8 }, { tender: 0.8 }, { resolve: 0.6, sad: 0.4 }, { weary: 0.5, dream: 0.5 }, { bliss: 0.6, sad: 0.3 }],
-  bright: [{ joy: 0.9 }, { cool: 0.9 }, { bliss: 0.9 }, { mischief: 0.8 }, { passion: 0.5, joy: 0.7 }, { mirth: 0.8 }, { pride: 0.8 }],
-  tough: [{ cool: 1 }, { defiance: 0.8 }, { mirth: 0.8 }, { pride: 0.9 }, { mischief: 0.8 }, { resolve: 0.8 }],
-};
-
-const main = (mix) => Object.keys(mix).reduce((a, b) => (mix[b] > mix[a] ? b : a));
 
 // A thing that is named is worn, held or done on that very word: [the word, what she does, how long, whether it suits a sad song].
 const THINGS = [
@@ -73,11 +65,12 @@ const KITS = {
 
 const MOST_THINGS = 3;
 /** Her looks by rule: a kit from the beginning, and every named thing on its word, one in a line and none twice in a row. */
-function props(lyrics, kind, hook) {
+function props(lyrics, heart, hook) {
   if (!lyrics.length) return [];
-  const kits = KITS[kind];
+  const kits = KITS[heart] ?? KITS[heart === 'easy' ? 'bright' : 'dark'];
   const out = [{ t: Math.max(0.1, Math.min(lyrics[0].t - 0.6, 3)), look: kits[hash(lyrics[0].text) % kits.length], kit: true }];
-  const named = (text) => THINGS.find(([re, , , sad]) => (kind !== 'dark' || sad) && re.test(text));
+  const sombre = heart === 'dark' || heart === 'bittersweet';
+  const named = (text) => THINGS.find(([re, , , sad]) => (!sombre || sad) && re.test(text));
   let last = '';
   let free = -9;
   for (const line of lyrics) {
@@ -106,8 +99,7 @@ export function readFeel(said) {
   }
   return Object.keys(mix).length ? mix : null;
 }
-const LONG = 3.4; // seconds of a line that hold more than one act
-const APART = 1.1; // between two acts
+const APART = 2.4; // seconds between two acts at least
 
 /** When each word of a line is sung: [{ text, t }]. */
 export function wordsOf(line) {
@@ -121,82 +113,86 @@ export function wordsOf(line) {
   });
 }
 
-/** Whether a song is dark, bright or tough, as far as its words tell. */
-function temper(lyrics) {
+/** The heart of a song, from what its words speak of and how it sounds (track["taste"] of taste.py). */
+export function heartOf({ lyrics = [], taste } = {}) {
   const all = lyrics.map((l) => l.text).join('\n');
   const count = (re) => (all.match(re) ?? []).length;
   const dark = count(/울|눈물|tears?|cry|아프|아파|외로|alone|lonely|그리|이별|한숨|miss|sorry|미안|sad|無|涙/gi);
   const tough = count(/boss|\bbad\b|싫|fight|싸|fire|불태|\bgun|bang|crown|money|\bbow\b|whip|\brun\b|killer|미친|crazy|don'?t care/gi);
   const bright = count(/웃|smile|사랑|love|sweet|달콤|예쁘|cute|baby|happy|행복|설레|sunshine|두근|la la/gi);
-  return dark > bright && dark >= tough ? 'dark' : tough > bright ? 'tough' : 'bright';
+  const sound = taste?.mood;
+  if (!sound && !dark && !tough && !bright) return 'easy';
+  if (dark > bright && dark >= tough) return sound && (sound.valence > 0.5 || (taste.dance > 0.7 && sound.arousal > 0.5)) ? 'bittersweet' : 'dark';
+  if (tough > bright) return 'tough';
+  return sound && sound.valence < 0.35 ? 'bittersweet' : 'bright';
 }
 
 /** A whole song played by rule: every line gets an act at the word that carries it, the hook its own face each time it returns. */
-export function improvise({ lyrics = [], beats } = {}) {
-  const acts = [];
-  const kind = temper(lyrics);
-  const pools = POOLS[kind];
+export function improvise(music = {}, heart = heartOf(music)) {
+  const { lyrics = [], beats } = music;
+  const { leads, colours, deep } = HEARTS[heart];
+  const over = beats?.duration ?? (lyrics.at(-1)?.end ?? 0);
+  const starts = beats?.sections?.length ? beats.sections : [0];
+  const loud = starts.map((from, k) => {
+    const part = beats?.energy?.slice(Math.floor(from * beats.fps), Math.ceil((starts[k + 1] ?? over) * beats.fps)) ?? [];
+    return part.length ? part.reduce((s, v) => s + v, 0) / part.length : 0.5;
+  });
+  const order = [...loud].sort((a, b) => a - b);
+  const [quiet, high] = [order[Math.floor(order.length * 0.25)], order[Math.floor(order.length * 0.66)]];
+  /** 0 in the quiet parts of the song, 2 in the loud ones. */
   const level = (t) => {
-    const e = beats?.energy;
-    if (!e?.length) return 1;
-    const v = e[Math.min(e.length - 1, Math.max(0, Math.floor(t * beats.fps)))];
-    return v < 0.45 ? 0 : v < 0.72 ? 1 : 2;
+    const v = loud[Math.max(0, starts.findLastIndex((from) => from <= t + 0.3))];
+    return high - quiet < 0.05 ? 1 : v >= high ? 2 : v <= quiet ? 0 : 1;
   };
   const times = new Map(); // how often a line is sung
   for (const l of lyrics) times.set(plain(l.text), (times.get(plain(l.text)) ?? 0) + 1);
   const hook = [...times].filter(([s, n]) => n > 1 && s.length > 3).sort((a, b) => b[1] - a[1])[0]?.[0];
-  const seen = new Map(); // how often a word has moved her already
-  const last = []; // main feelings of the last acts
-  const put = (t, mix, more) => {
-    acts.push({ t, mix, ...more });
-    last.push(main(mix));
-    if (last.length > 3) last.shift();
+  const acts = [];
+  let last = []; // the colours of the two acts before
+  let again = 0; // how often the hook has just been sung in a row: its answer comes in between
+  /** A face at a time: the feeling of that part of the song, and a colour on it, one of `some` or whichever comes. */
+  const put = (t, some, seed, more, l = level(t)) => {
+    const lead = leads[l];
+    const free = colours.filter((c) => c !== lead && (more.hook || !last.includes(c)));
+    const fit = free.filter((c) => some.includes(c));
+    const from = fit.length ? fit : free;
+    const colour = from[seed % from.length];
+    last = [last.at(-1), colour];
+    acts.push({ t, mix: { [lead]: 0.7 + 0.1 * l, ...(colour && { [colour]: deep * (0.85 + 0.1 * (seed % 4)) }) }, ...more });
   };
-  const choose = (pool, seed) => {
-    for (let i = 0; i < pool.length; i++) {
-      const mix = pool[(seed + i) % pool.length];
-      if (!last.includes(main(mix))) return mix;
-    }
-    return pool[seed % pool.length];
-  };
-  const dance = (from, to) => { // eight beats a face
+  const dance = (from, to) => { // sixteen beats a face; nobody sings, so her mouth is not wide open
     const b = beats?.beats ?? [];
-    for (let i = b.findIndex((t) => t > from + 0.6); i >= 0 && b[i] < to - 1.2; i += 8) put(b[i], choose(BETWEEN[kind], hash(`${i}`)), { dance: true });
+    for (let i = b.findIndex((t) => t > from + 0.6); i >= 0 && b[i] < to - 1.2; i += 16) put(b[i], [], hash(`${i}`), { dance: true }, Math.min(1, level(b[i])));
   };
+  const seen = new Map(); // how often a word has moved her already
   let free = 0;
+  put(0.1, [], hash(plain(lyrics[0]?.text ?? '')), { dance: true }, Math.min(1, level(0.1)));
   for (const line of lyrics) {
     if (line.t - free > 3.5) dance(free, line.t);
     const words = wordsOf(line);
-    const own = plain(line.text) === hook;
-    let hits = own ? [] : words.map((w) => ({ w, on: WORDS.findIndex(([re]) => re.test(w.text)) })).filter((h) => h.on >= 0);
-    if (!hits.length && !own) { // a phrase of several words
-      const on = WORDS.findIndex(([re]) => re.test(line.text));
-      if (on >= 0) hits = [{ w: words[0], on }];
-    }
+    free = line.end ?? line.t + 4;
+    if (!words.length) continue;
     const seed = hash(plain(line.text) || String(line.t));
-    const end = line.end ?? line.t + 4;
-    const most = end - line.t > LONG ? 2 : 1;
-    let n = 0;
-    let at = -9;
-    for (const { w, on } of hits) {
-      if (n >= most || w.t - at < APART) continue;
-      const [, ...ways] = WORDS[on];
-      const k = seen.get(on) ?? 0;
-      seen.set(on, k + 1);
-      put((at = w.t), last.includes(main(ways[k % ways.length])) ? choose(ways, k + 1) : ways[k % ways.length], { line: line.n });
-      n++;
+    if (plain(line.text) === hook) {
+      if (words[0].t - acts.at(-1).t >= APART) put(words[0].t, [], hash(hook) + again++, { line: line.n, hook: true }, 2);
+      continue;
     }
-    if (own) put((at = words[0]?.t ?? line.t), pools[2][hash(hook) % pools[2].length], { line: line.n, hook: true });
-    else if (!n) put((at = words[Math.min(words.length - 1, seed % 2)]?.t ?? line.t), choose(pools[level(line.t)], seed), { line: line.n });
-    if (n < most && end - at > LONG * 0.8) {
-      const w = words.find((q) => q.t > at + Math.max(APART, (end - at) * 0.45));
-      if (w && end - w.t > 0.5) put(w.t, choose(pools[level(w.t)], seed >>> 3), { line: line.n });
-    }
-    free = end;
+    again = 0;
+    let w = words.find((q) => WORDS.some(([re]) => re.test(q.text)));
+    const [re, ...ways] = WORDS.find(([one]) => one.test(w?.text ?? line.text)) ?? []; // a word, or a phrase of several
+    w ??= words[re ? 0 : Math.min(words.length - 1, seed % 2)];
+    if (w.t - (acts.at(-1)?.t ?? -9) < APART) continue;
+    const k = seen.get(re) ?? 0;
+    if (re) seen.set(re, k + 1);
+    put(w.t, ways, re ? k : seed, { line: line.n, crying: re === CRYING });
   }
-  const over = beats?.duration ?? free;
   if (over - free > 4) dance(free, over);
-  return [...acts, ...props(lyrics, kind, hook)].sort((a, b) => a.t - b.t);
+  if (heart === 'dark') { // tears once in a song, and only when it speaks of them: at the last time where it is loudest
+    const cries = acts.filter((a) => a.crying);
+    const peak = cries.findLast((a) => level(a.t) === 2) ?? cries.at(-1);
+    if (peak) peak.mix = { grief: 0.85, [leads[level(peak.t)]]: 0.5 };
+  }
+  return [...acts, ...props(lyrics, heart, hook)].sort((a, b) => a.t - b.t);
 }
 
 /** Acts as rows, for few words: `7:3 joy6 longing4 | +cap:front #4a2c23, -scarf | #hex #hex #hex`. In front stands the line and the word in it,
@@ -223,6 +219,9 @@ export class Score {
     this.ahead = 0; // up to which act the looks have been drawn
     this.last = -1;
     this.through = -Infinity; // the song time up to which acts have been handed over
+    this.song = null; // whose heart it is
+    this.heart = null;
+    this.over = 0; // when the song ends
   }
 
   /** The song as it was heard, and the acts of its plan: { at: a time of the song, mix, look, tint, hold }. `when` reads such a time in
@@ -246,7 +245,11 @@ export class Score {
       for (const [o, k] of [[was, 0.75], [will, 0.4]]) for (const name in o?.mix) mix[name] = Math.max(mix[name] ?? 0, o.mix[name] * k);
       return { ...a, mix, pull: undefined };
     };
-    this.acts = [...own, ...improvise(music).filter(free).map(between)].sort((a, b) => a.t - b.t);
+    if (this.song !== music?.id) [this.song, this.heart] = [music?.id, null];
+    const heart = this.heart ?? heartOf(music);
+    if (music?.lyrics?.length && music.taste) this.heart = heart; // now it is known, and stays the same to the end
+    this.over = music?.beats?.duration ?? music?.duration ?? 0;
+    this.acts = [...own, ...improvise(music, heart).filter(free).map(between)].sort((a, b) => a.t - b.t);
     this.seek(this.through);
   }
 
@@ -285,7 +288,9 @@ export class Score {
   step(t, play) {
     if (t < this.last || t > this.last + 1.5) { // another place of the song
       this.seek(t - 0.4);
-      play({ look: this.worn(t - 0.4), whole: true }, 0, 4);
+      const was = this.acts.slice(0, this.at).findLast((a) => a.mix); // she comes with the feeling of this place, not with a smile of her own
+      const next = this.acts.slice(this.at).find((a) => a.mix);
+      play({ look: this.worn(t - 0.4), mix: was?.mix, whole: true }, 0, next ? next.t - t + 0.1 : 4);
     }
     this.last = t;
     for (let a = this.acts[this.at]; a; a = this.acts[this.at]) {
@@ -293,8 +298,8 @@ export class Score {
       if (a.t - lead > t) return;
       this.at++;
       this.through = a.t;
-      const next = this.acts.slice(this.at, this.at + 4).find((n) => n.mix);
-      play(a, a.t - t, a.hold ?? (next ? Math.min(6, next.t - a.t + 0.1) : 6));
+      const next = this.acts.slice(this.at).find((n) => n.mix);
+      play(a, a.t - t, a.hold ?? (next ? next.t - a.t + 0.1 : Math.max(6, this.over - a.t))); // it stays until the next: between two feelings there is no other face
     }
   }
 }

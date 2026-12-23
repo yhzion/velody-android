@@ -243,7 +243,7 @@ def world_prompt(song: dict, hello: dict, scene: str, world: str, index: int, se
         f"Its shot: {shot['brief'] or 'yours to invent'}\nThe world before it: {before}\nThe world after it: {after}\n"
         "Send up to three cues, in this order:\n"
         '<cue id="scene" op="scene" palette ink bg camera></cue> only if the light changes here; no style.\n'
-        f'<cue id="velody" op="velody" place="{shot["place"]}" mood="dance|happy|calm|focus|surprise|sleepy" shape="0..1, how liquid" palette="#hex #hex #hex">: you, a luminous liquid creature with a small face, dancing here. The '
+        f'<cue id="velody" op="velody" place="{shot["place"]}" mood="dance|happy|calm|focus|sleepy" shape="0..1, how liquid" palette="#hex #hex #hex">: you, a luminous liquid creature with a small face, dancing here. The '
         "stage draws body and face; what you put in is an accessory, held or done, in viewBox -100 -100 200 200 where radius 60 is your skin: no "
         "clothes, no hair or wig, no glasses, nothing over the eyes.\n"
         '<cue id="world" layer="back" place="full">: the world itself, under 2200 characters. It begins as the world before it ends, the same space, light and '
