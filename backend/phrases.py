@@ -91,6 +91,12 @@ def requests(text: str) -> bool:
     return bool(_REQUEST_RE.search(normalize(text)))
 
 
+def needs_checking(text: str) -> bool:
+    """True when the words so far already ask for a fact or an errand, which the conversation must
+    not answer by itself. It runs while the boss is still speaking, so no model is asked."""
+    return asks(text) or requests(text)
+
+
 _NTH = (("첫번째", "첫째", "1번", "일번"), ("두번째", "둘째", "2번"), ("세번째", "셋째", "3번", "삼번"), ("네번째", "넷째", "4번", "사번"))
 _NTH_END = "(?:걸로|거로|것으로|으로|로|거|꺼|것)?(?:해|해줘|할게|할래|하자|갈게|가자|부탁해|틀어|틀어줘|좋아|좋겠어|요)*$"
 _NTH_RE = re.compile("^(?:응|네|그럼|나는|난)?(" + "|".join(w for ways in _NTH for w in ways) + ")" + _NTH_END)

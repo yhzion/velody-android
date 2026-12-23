@@ -23,11 +23,11 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 import answer
+import consent
 import phrases
 import protocol
 import roles as role_pool
 from answer import NO_MODEL, Answer, Question, Ready, Refused, Turn, as_facts, history, merged, tell_about
-from router import Intent, agrees_to_order, changed_order, decides_change, names_something, names_object, needs_checking, order_part, own_order, refuses, wants_update
 
 log = logging.getLogger("velody.actions")
 
@@ -37,9 +37,7 @@ MEDIA_DIR = Path.home() / ".local/share/velody/music"  # what the bridge serves 
 STATE_FILE = Path.home() / ".local/share/velody/state.json"
 
 OFFER_TTL_S = {"action": 180, "update": 900, "dev": 6 * 3600}
-CHANGE_WORDS = "바꾼 것을 적용 적용해 적용할까요 변경 변경을 반영 반영해"  # what a yes to a change may say besides
 STOPS = {"종료", "정지", "멈춰", "그만", "그만해", "조용히해", "조용히해줘", "꺼", "꺼줘"}  # said while music plays, and nothing else: it stops
-UPDATE_WORDS = "앱 새 버전 업데이트 받아 받을게 설치 설치해"  # what a yes to an update may say besides
 ORDER_CHARS = 120  # an order longer than this is no short question
 # What a button may ask for by itself. The model that writes the buttons reads web pages, so whatever changes something or reaches
 # the agent has to be said aloud, unless the gateway itself put that choice on the screen.
@@ -60,6 +58,7 @@ _ONLY_RE = re.compile(r"만(?=\s|$|[요.])|한\s*곡|하나만")
 # The questions the code itself puts, since what he agrees to has to be shown to the letter.
 YES = {"label": "네", "answer": "네, 이대로 하기"}
 NO = {"label": "아니요", "answer": "아니요, 하지 않기"}
+KINDS = {"rex_command": "order", "dev": "build", "research": "research", "memory": "memory"}  # what an order is about, for ``consent``
 LISTEN = {"label": "이대로 듣기", "answer": "이대로 틀어 줘"}
 OTHERS = {"label": "다른 곡으로", "answer": "다른 곡으로 골라 줘"}
 APPLY = {"label": "바로 적용", "answer": "이 변경을 적용하기"}
@@ -238,7 +237,7 @@ class Actions:
         reply_to, touched = reply.get("to", ""), strange or reply.get("pressed", False)
         # The gateway hands a reply to the one who asked. Words that come here while a question waits are no answer to it.
         no_answer = session.question is not None and not reply_to
-        turn = Turn(ask=text.strip(), reply_to=reply_to, choices=reply.get("choices", ""), at=time.time(), change=self.live_offers(session).get("dev", {}).get("task_id", ""), words="" if touched else text, turns=merged(session.transcript[:-1]), heard=text.strip(),
+        turn = Turn(ask=text.strip(), reply_to=reply_to, on=reply.get("on"), choices=reply.get("choices", ""), at=time.time(), words="" if touched else text, turns=merged(session.transcript[:-1]), heard=text.strip(),
                     touched=touched, strange=strange, unheard=unheard, no_answer=no_answer, sounded=(over or session.music_playing) and not reply_to and not touched, task=asyncio.current_task())
         if any(_norm(ask) == _norm(text) for ask in self.prepared.get(session.device, ())):
             turn.template, turn.facts = "research", [{"tool": "look_up", "args": {"question": text}}]
@@ -260,7 +259,7 @@ class Actions:
 
     async def begin(self, session, turn: Turn) -> tuple[bool, str]:
         """The mind has chosen the template. Returns whether the turn ends here, and why it is refused, if it is."""
-        if turn.template in ("none", "chat") and session.music_playing and _norm(turn.heard) in STOPS:
+        if turn.template in ("none", "chat") and session.music_playing and _norm(phrases.without_call(turn.heard)) in STOPS:
             await self.stop_music(session)  # the silence is the answer
             return True, ""
         if turn.template == "none":
@@ -287,7 +286,7 @@ class Actions:
             self.drop(turn.others[turn.instead - 1])
         if turn.strange and turn.template not in TOUCHABLE:
             return False, "화면의 버튼만으로는 할 수 없는 일이다. 보스가 직접 말해야 한다."
-        if not self.live(session) and (turn.template != "chat" or needs_checking(turn.heard)):
+        if not self.live(session) and (turn.template != "chat" or phrases.needs_checking(turn.heard)):
             await session.hold_haru()
         if turn.template == "chat" and not session.held and not turn.unheard:
             self.show(session, turn.ask, optional=True)
@@ -299,7 +298,7 @@ class Actions:
         or they only point at something ("이거 해 줘"). Haru answers what it has heard, and lyrics are nobody's request."""
         if self.live(session) or turn.reply_to or not phrases.requests(turn.words):
             return False
-        return session.addressed() or not session.music_playing and not names_something(turn.words)
+        return session.addressed() or not session.music_playing and not consent.names_something(turn.words)
 
     @staticmethod
     def live(session) -> bool:
@@ -394,13 +393,6 @@ class Actions:
         news to a boss who comes back later."""
         await self.deliver(session.device, lambda back: self.tell(back, words, passing), HANDED_S if passing else LATE_S)
 
-    @staticmethod
-    def asked(session, question: str | None) -> bool:
-        """Whether ``question`` is the last thing Velody said. Only then is a bare "네" or "승인해" its answer:
-        a decision waits for hours, and she says other things meanwhile."""
-        last = next((line for role, line in reversed(session.transcript) if role == "assistant"), "")
-        return bool(question) and question in last
-
     def present(self, session, turn: Turn, screen: Any, said: str) -> None:
         """The screen beside the words. What was looked up has drawn it already; the answer adds to that."""
         screen = screen if isinstance(screen, dict) else {}
@@ -493,7 +485,8 @@ class Actions:
             if facts := await self.stage.looked_up(moment, LOOKUP_S):
                 session.context["research"] = as_facts(facts)
                 unknown, named, tracks = await self.curate(session, query, turn.ask, declined)
-            if unknown and (order := own_order(turn)):  # a summary is not the list; ``unknown`` was written by a model that read video titles
+            mine, order = consent.whose_order(turn.words, turn.ask, turn.turns, turn.read, turn.part, may_ask=True)
+            if unknown and mine == consent.RUN:  # a summary is not the list; ``unknown`` was written by a model that read video titles
                 songs = await self.ask_agent(session, order,
                                              more="음악은 틀지 말고 여기서 말한 차트나 목록만 알아내 '순위. 가수 - 제목'으로 한 줄씩 빠짐없이 쓴다.\n", limit=120.0)
                 if songs:
@@ -529,28 +522,33 @@ class Actions:
             raise Refused("action의 모양이 틀려서 할 수 없었다")
         return await checks[turn.template](session, turn, raw)
 
-    def own(self, turn: Turn, raw: Any, run: Callable[..., Awaitable[Any]], way: str = "이렇게 할까요?") -> Ready | Question:
-        """Makes what the model wrote an order in the boss's own words. When they only point at something in the conversation,
-        which may have come from a web page or another agent, it is he who has to say yes to it, and what he is shown is
-        what will be done, to the letter. ``run(session, order, agreed)``."""
+    def own(self, session, turn: Turn, raw: Any, run: Callable[..., Awaitable[Any]], way: str = "이렇게 할까요?") -> Ready | Question:
+        """Makes what the mind wrote an order of the boss's: carried out at once when it stands in his own words, and otherwise
+        put to him to the letter, which is then what is done. ``run(session, order, agreed)``."""
         if not isinstance(raw, str) or not raw.strip():
             raise Refused("무엇을 하라는 것인지 적히지 않아서 할 수 없었다")
-        words = order_part(turn.words, raw)
-        if turn.template != "research" and phrases.asks(words) and not phrases.requests(words):
-            raise Refused("보스는 물었을 뿐 시키지 않았다. 그 물음에 답한다")
         if turn.strange:
             raise Refused("화면의 버튼만으로는 할 수 없는 일이다. 보스가 직접 말해야 한다")
+        kind = KINDS[turn.template]
+        offer = self.live_offers(session).get("action", {})
+        if turn.on is not None and turn.on.told and offer.get("again") is turn.on and consent.replies(turn.words, turn.on.kind, turn.on.told, raw):
+            return self.decide(session, turn, turn.on, True)  # his yes to that order, repeated in part or with something added
 
         def ask(told: str) -> Question:
             does = partial(run, order=told, agreed=True)
-            return Question(f"'{told}' {way}", [YES, NO], [does, None], does, order=True, say=answer.AGREED, told=told, remake=ask)
+            return Question(f"'{told}' {way}", [YES, NO], [does, None], does, kind=kind, say=answer.AGREED, told=told, remake=ask)
 
-        intent = Intent(turn.template, raw.strip(), words, turn.turns, part=turn.part, read=turn.read)
-        if (order := own_order(intent)) and not turn.overheard:
-            return Ready(partial(run, order=order, agreed=False), told=order, remake=ask)
-        told = phrases.spoken(intent.ask).rstrip(" .!")
-        if not names_object(told) or len(told) > ORDER_CHARS:
+        verdict = consent.weigh(turn.words, "order", kind, raw.strip(), turns=turn.turns, read=turn.read, part=turn.part)
+        if verdict.does == consent.REFUSE:
+            raise Refused("보스는 물었을 뿐 시키지 않았다. 그 물음에 답한다")
+        told = verdict.order if verdict.does == consent.RUN else phrases.spoken(verdict.order).rstrip(" .!")
+        if verdict.does != consent.RUN and (not consent.names_object(told) or len(told) > ORDER_CHARS):
             raise Refused("무엇을 하면 되는지 보스의 말에 없다. 한 문장으로 말해 달라고 한다")
+        if any(_norm(told) in _norm(before) or _norm(before) in _norm(told) for before in turn.sent):
+            raise Refused("한 문장에 든 두 부탁이 같은 말로 적혀서 하나만 했다. 나머지 하나를 따로 말해 달라고 한다")
+        turn.sent.append(told)
+        if verdict.does == consent.RUN and not turn.overheard:
+            return Ready(partial(run, order=told, agreed=False), told=told, remake=ask)
         return ask(told)
 
     async def check_order(self, session, turn: Turn, raw: dict) -> Ready | Question:
@@ -562,7 +560,7 @@ class Actions:
                 self.show(phone, order, data={"request": order, "state": "만들기 시작함"})
                 self.spawn(self._start_dev(phone, order))
 
-            return self.own(turn, raw.get("order"), change)
+            return self.own(session, turn, raw.get("order"), change)
 
         async def hand_over(phone, order: str, agreed: bool) -> None:
             """Real work goes to the agent, which takes a minute or more. The conversation goes on meanwhile; the
@@ -570,7 +568,7 @@ class Actions:
             moment = turn.moment or self.show(phone, order, data={"state": "전하는 중" if turn.template == "rex_command" else "알아보는 중"})
             self.spawn(self._agent_work(phone, order, agreed, turn.turns, moment))
 
-        return self.own(turn, raw.get("order"), hand_over, "이걸 더 알아볼까요?" if turn.template == "research" else "이렇게 할까요?")
+        return self.own(session, turn, raw.get("order"), hand_over, "이걸 더 알아볼까요?" if turn.template == "research" else "이렇게 할까요?")
 
     async def check_memory(self, session, turn: Turn, raw: dict) -> Ready | Question:
         memory = self.deps.memory
@@ -591,7 +589,7 @@ class Actions:
             memory.record("user", order, phone.id, source="remember")
             self.show(phone, order, data={"remembered": order}, optional=True)
 
-        return self.own(turn, raw.get("remember"), remember, "이걸 기억할까요?")
+        return self.own(session, turn, raw.get("remember"), remember, "이걸 기억할까요?")
 
     async def check_clear(self, session, turn: Turn, raw: dict) -> Ready:
         async def clear(phone) -> None:
@@ -649,70 +647,81 @@ class Actions:
         return Ready(play, after_words=True, propose=propose)
 
     async def check_decision(self, session, turn: Turn, raw: dict) -> Ready | Question:
-        """His yes or no to something that waits. What it is decides how plain he has to be."""
-        approved = turn.template == "approve"
-        offers = self.live_offers(session)
-        target = raw.get("target", "pending")
-        # What he decides on is what waits, whatever the mind calls it.
-        waits = [name for name, kind in (("pending", "action"), ("dev", "dev"), ("update", "update")) if kind in offers]
-        said = decides_change(turn.words)
-        if "dev" in waits and said is not None:
-            target, approved = "dev", said
-        elif target not in waits and waits and not (target == "update" and wants_update(turn.words)):
-            target = next((name for name in waits if self.asked(session, offers["action" if name == "pending" else name]["question"])), waits[0])
-        if target == "dev":
-            if (offer := offers.get("dev")) is None:
-                raise Refused("승인을 기다리는 변경이 없다")
-            task = await self.waiting_change(offer["task_id"])
+        """His yes or no to something that waits, as the mind reads it. It is about the question on the screen that he answers,
+        whatever the mind calls it; without one, what the mind means is put to him again."""
+        approved, on, offers = turn.template == "approve", turn.on, self.live_offers(session)
+        name = {"pending": "action"}.get(target := raw.get("target", "pending"), target)
+        if name not in ("action", "dev", "update"):
+            raise Refused("무엇에 대한 대답인지 틀리게 적혀서 할 수 없었다")
+        if on is not None and on.does is not None:
+            name = on.waits
+            if offers.get(name, {}).get("again") is not on:
+                raise Refused("그 일은 이미 정리됐다")
+        else:
+            on = None
+            if name not in offers and not (name == "update" and approved):
+                name = "update" if name == "update" else next((kind for kind in ("dev", "action", "update") if kind in offers), "")
+            last = turn.on.text if turn.on is not None else next((line for role, line in reversed(turn.turns) if role == "assistant"), "")
+            kind = {"dev": "change"}.get(name, name)
+            if (last.rstrip().endswith("?") and not turn.touched and not last.rstrip().endswith(str(offers.get(name, {}).get("question")))
+                    and not consent.hear(turn.words, kind, "").acts):
+                raise Refused("방금 물은 것은 다른 일이고, 그 일은 이 대답만으로 할 수 없다. 무엇을 어떻게 할지 한 문장으로 말해 달라고 한다")
+        if name == "dev":
+            task = await self.waiting_change(offers["dev"]["task_id"])
             if task is None:
                 offers.pop("dev", None)
                 raise Refused("그 변경은 이미 정리됐다")
-            plain = said if said is not None else True if agrees_to_order(turn.words, CHANGE_WORDS) else False if refuses(turn.words) else None
-            if turn.change == offer["task_id"] and plain is not None and self.asked(session, offer["question"]) and not turn.sounded:
-                approved = plain
-                return Ready(partial(self.decide_dev, task=task, approved=approved))
-            question = self.dev_question(task)  # he may be answering something else that waits for him
-            offer.update(question=question.text, again=question)
-            return question
-        if target == "update":
-            offer = offers.get("update", {})
-            plain = wants_update(turn.words) or agrees_to_order(turn.words, UPDATE_WORDS) and self.asked(session, offer.get("question"))
-            if not turn.sounded and (plain or not approved):
-                return Ready(partial(self.update, version=offer.get("version", "") if approved else None))
+            if on is None:
+                question = self.dev_question(task)
+                offers["dev"].update(question=question.text, again=question)
+                return question
+            return self.decide(session, turn, on, approved, partial(self.decide_dev, task=task, approved=approved))
+        if name == "update":
+            if on is not None:
+                return self.decide(session, turn, on, approved, on.does if approved else partial(self.update, version=None))
+            if not approved:
+                return Ready(partial(self.update, version=None))
             if answer.declines(turn.words):
                 raise Refused("보스가 업데이트하라고 분명히 말하지 않았다")
-            return self.update_question(session, offer.get("version", ""))
-        if target != "pending":
-            raise Refused("무엇에 대한 대답인지 틀리게 적혀서 할 수 없었다")
+            return self.update_question(session, offers.get("update", {}).get("version", ""))
         if (offer := offers.get("action")) is None:
             raise Refused("기다리는 제안이 없다")
-        if offer["order"] and (turn.sounded or approved and not (agrees_to_order(turn.words, offer["again"].told) and self.asked(session, offer["question"]))):
-            del offers["action"]
-            return dataclasses.replace(offer["again"], heard="")
-        if not approved:
-            return Ready(self.decline)
+        return self.decide(session, turn, offer["again"], approved, on_screen=on is not None)
 
-        async def go(phone) -> None:
-            await self.carry_out(phone, offer, offer["run"])
+    def decide(self, session, turn: Turn, question: Question, approved: bool, run: Callable | None = None, on_screen: bool = True) -> Ready | Question:
+        """What his words, read as a yes or a no by the mind, do to ``question``: ``consent.weigh`` has the last word."""
+        offer = self.live_offers(session)[question.waits]
+        last = next((line for role, line in reversed(turn.turns) if role == "assistant"), "").rstrip()
+        if last.endswith("?") and not any(put and last.endswith(put) for put in (question.text, question.heard)):
+            on_screen = False  # she has asked something else since: his words may be the answer to that
+        does = consent.weigh(turn.words, "yes" if approved else "no", question.kind, question.told, on_screen=on_screen and not turn.sounded, part=turn.part)
+        if turn.sounded and question.kind:
+            does = consent.Verdict(consent.ASK)  # a song or a video may have said it
+        if does.does == consent.RUN:
+            if run is None:
+                async def run(phone) -> None:
+                    await (self.carry_out(phone, offer, offer["run"]) if approved else self.decline(phone))
 
-        return Ready(go, after_words=bool(offer.get("tracks")))
+            return Ready(run, after_words=approved and bool(offer.get("tracks")))
+        if question.waits == "action":
+            del session.context["offers"]["action"]
+        if does.does == consent.ASK and does.order and len(does.order) <= 2 * ORDER_CHARS:
+            return question.remake(does.order)
+        if does.does == consent.NAME_IT:
+            hint = f"버튼을 누르거나 {consent.how_to_say(question.kind, question.told)}라고 말씀해 주세요."
+            again = dataclasses.replace(question, hint=hint, hinted=True, heard=question.text if question.hinted else "")
+        else:
+            again = dataclasses.replace(question, hint="", heard="", until=0.0)
+        if question.waits != "action":
+            offer.update(question=again.text, again=again)
+        return again
 
-    def changed(self, session, turn: Turn) -> Question | None:
-        """The order that waits, changed by what he added to his yes ("응 근데 개발 서버만"): he agrees to that first."""
-        offer = self.live_offers(session).get("action")
-        if (offer is None or not offer["order"] or not offer["again"].remake or turn.touched or turn.sounded or turn.no_answer
-                or not self.asked(session, offer["question"])):
-            return None
-        told = changed_order(turn.words, offer["again"].told)
-        if not told or len(told) > 2 * ORDER_CHARS:
-            return None
-        del session.context["offers"]["action"]
-        return offer["again"].remake(told)
-
-    async def own_question(self, session, question: Question, about: str = "") -> Question | None:
+    async def own_question(self, session, turn: Turn, question: Question, about: str = "") -> Question | None:
         """The code's own question, when the mind asks him for a decision about a change of the app or a new version: only its
-        buttons decide that."""
+        buttons decide that. What a tab waits for, or a fact about some version, is another matter."""
         text = " ".join([about, question.text, *(b["answer"] for b in question.buttons)])
+        if turn.template in ("rex_command", "research", "music", "song", "weather", "screen") or re.search(r"탭|세션", text):
+            return None
         offers = self.live_offers(session)
         if "dev" in offers and re.search(r"적용|돌려보|반영|승인|반려", text) and (task := await self.waiting_change(offers["dev"]["task_id"])):
             own = self.dev_question(task)
@@ -726,7 +735,7 @@ class Actions:
 
     def update_question(self, session, version: str, heard: str = "", **about) -> Question:
         does = partial(self.update, version=version)
-        question = Question("새 버전을 지금 받을까요?", [UPDATE, LATER], [does, partial(self.update, version=None)], does, waits="update", order=True, heard=heard)
+        question = Question("새 버전을 지금 받을까요?", [UPDATE, LATER], [does, partial(self.update, version=None)], does, waits="update", kind="update", heard=heard)
         self.offer(session, "update", version=version, question=heard or question.text, again=question, **about)
         return question
 
@@ -814,7 +823,7 @@ class Actions:
             return None
         tracks = list(turn.songs.values()) if turn.template == "music" else []
         offer = self.offer(session, "action", question=question.heard or question.text, buttons=question.buttons, run=question.does,
-                           order=question.order, again=question, tracks=tracks)
+                           again=question, tracks=tracks)
         if tracks:
             self.spawn(self.send(session, protocol.msg("music", action="offer", track=None, tracks=tracks)))
         return offer
@@ -828,11 +837,11 @@ class Actions:
 
     async def _ask(self, phone, shown: asyncio.Event, turn: Turn | None, question: Question) -> bool:
         """Put one question and carry its answer out. True when he has stopped it or left."""
-        if question.order and not question.heard:
-            await self.tell(phone, question.text, passing=True)
+        if question.kind and not question.heard:
+            await self.tell(phone, question.hint or question.text, passing=True)
             phone = self.phone(phone)
         offer = self.offer_for(phone, turn, question)
-        question.until = time.monotonic() + answer.QUESTION_TTL_S
+        question.until = question.until or time.monotonic() + answer.QUESTION_TTL_S
         while (left := question.until - time.monotonic()) > 0 and self.undecided(phone, question, offer):
             self._let_go(phone)
             shown.set()  # ``ask`` has the question waiting before anybody else runs
@@ -862,15 +871,13 @@ class Actions:
         pressed = reply in answers
         if pressed:
             nth = answers.index(reply)
-        elif not question.order:
-            nth = phrases.nth_choice(reply, numbered=True)
-        else:  # somebody acts on it: only when he has heard it last
-            nth = phrases.nth_choice(reply) if self.asked(phone, question.heard or question.text) else None
+        else:  # a number in his reply to an order belongs to the order
+            nth = None if question.kind else phrases.nth_choice(reply, numbered=True)
         if nth is None or nth >= len(answers):
             if not await self.go_on(phone, reply, question):
                 return False  # somebody else's words, or noise
             # He asked about the order, and has not decided.
-            return not (question.order and question.waits == "action" and phrases.asks(reply) and self.undecided(phone, question, offer))
+            return not (question.kind and consent.asks(reply) and self.undecided(phone, question, offer))
         if run := question.pressed[nth]:
             if offer is None:
                 await run(phone)
@@ -894,7 +901,7 @@ class Actions:
         """The boss's reply to a question. The conversation was muted while it waited and has not heard the reply, so it is
         answered here whatever the mind calls it. False when the words were not meant for Velody."""
         reply = {"to": question.heard or question.text, "pressed": pressed, "meant": True,
-                 "choices": "" if question.order else ", ".join(f"{n}. {b['label']}" for n, b in enumerate(question.buttons, 1))}
+                 "on": question, "choices": "" if question.kind else ", ".join(f"{n}. {b['label']}" for n, b in enumerate(question.buttons, 1))}
         session.context.update(unheard=text, reply=reply)
         session.busy_actions += 1  # ``act`` takes it back
         await session.act(text)
@@ -1229,7 +1236,7 @@ class Actions:
     def dev_question(self, task) -> Question:
         does = partial(self.settle_dev, task=task, approved=True)
         return Question(f"'{phrases.spoken(task.request)[:40]}' 바꾼 것을 적용할까요?", [APPLY, SEND_BACK],
-                        [does, partial(self.settle_dev, task=task, approved=False)], does, waits="dev", order=True)
+                        [does, partial(self.settle_dev, task=task, approved=False)], does, waits="dev", kind="change", told=phrases.spoken(task.request)[:40])
 
     async def announce_dev(self, device: str, task) -> None:
         """What the boss sees and hears when his request reaches a stage that matters to him."""
@@ -1366,6 +1373,6 @@ def install(deps) -> Actions:
     deps.on_start = start
     deps.on_user_text = actions.on_user_text
     deps.polish = actions.polish
-    deps.is_check = needs_checking
+    deps.is_check = phrases.needs_checking
     deps.on_control = actions.on_control
     return actions
