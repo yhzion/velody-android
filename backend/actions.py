@@ -35,7 +35,7 @@ MEDIA_BASE = f"http://{PUBLIC_HOST}:8120/media/"
 MEDIA_DIR = Path.home() / ".local/share/velody/music"  # what the bridge serves under /media/
 STATE_FILE = Path.home() / ".local/share/velody/state.json"
 
-OFFER_TTL_S = {"action": 180, "update": 900, "dev": 6 * 3600, "order": 180}
+OFFER_TTL_S = {"action": 180, "update": 900, "dev": 6 * 3600}
 ORDER_CHARS = 120  # an order longer than this is no short question
 # What a button may ask for by itself. The model that writes the buttons reads web pages, so whatever changes something or reaches
 # the agent has to be said aloud, unless the gateway itself put that choice on the screen.
@@ -145,11 +145,9 @@ class Actions:
             return loc
         return self.state.get("location")
 
-    def show(self, session, ask: str, *, choices: list[dict] = (), **what) -> str:
+    def show(self, session, ask: str, **what) -> str:
         """Put the answer to ``ask`` on the phone's screen; returns its id."""
-        if choices or not what.get("optional"):
-            session.context["buttons"] = [c["say"] for c in choices]
-        return self.stage.show(session.device, ask, choices=choices, location=self.location(session), **what)
+        return self.stage.show(session.device, ask, location=self.location(session), **what)
 
     # ------------------------------------------------- phones come and go
 
@@ -201,18 +199,11 @@ class Actions:
 
     async def on_user_text(self, session, text: str) -> None:
         """Returns when the request is done with. The phone may drop meanwhile; the request does not go with it."""
-        touched = text in session.context.get("touched", ())
-        if touched:
+        strange = text in session.context.get("touched", ())  # a page wrote these words; the buttons of a question come through ``ask``
+        if strange:
             session.context["touched"].remove(text)
-        strange = touched and text not in session.context.get("buttons", ())
-        if touched and not strange and (pressed := self.standing(session, text)):
-            return await pressed(session)
-        asking = session.context.get("asking")
-        if asking is not None and not asking.done() and not strange:
-            session.context.pop("unheard", None)
-            asking.set_result(text)  # whoever asked decides what it means
-            return
-        task = asyncio.ensure_future(self._handle(session, text, touched, strange))
+        pressed = session.context.pop("pressed", None) == text
+        task = asyncio.ensure_future(self._handle(session, text, strange or pressed, strange))
         self._background.add(task)
         task.add_done_callback(self._background.discard)
         await asyncio.wait({task})
@@ -228,8 +219,10 @@ class Actions:
         if any(_norm(turn.heard) == _norm(text) and not turn.answered for turn in working):
             return
         reply_to = session.context.pop("reply_to", "")
+        # The gateway hands a reply to the one who asked. Words that come here while a question waits are no answer to it.
+        no_answer = session.question is not None and not reply_to
         turn = Turn(ask=text.strip(), reply_to=reply_to, at=time.time(), change=self.live_offers(session).get("dev", {}).get("task_id", ""), words="" if touched else text, turns=merged(session.transcript[:-1]), heard=text.strip(),
-                    touched=touched, strange=strange, unheard=unheard, task=asyncio.current_task())
+                    touched=touched, strange=strange, unheard=unheard, no_answer=no_answer, task=asyncio.current_task())
         if any(_norm(ask) == _norm(text) for ask in self.prepared.get(session.device, ())):
             turn.template, turn.facts = "research", [{"tool": "look_up", "args": {"question": text}}]
         working.append(turn)
@@ -259,6 +252,10 @@ class Actions:
         turn.overheard = session.music_playing and not session.addressed() and not turn.reply_to and not turn.touched
         if turn.overheard and turn.template in ("chat", "recall", "memory"):
             return True, ""  # the microphone hears lyrics too
+        if turn.no_answer and turn.template in ("approve", "reject"):
+            if turn.overheard:
+                return True, ""
+            return False, "질문이 화면에 떠 있는데, 이 말은 소리에 섞였거나 질문보다 먼저 시작돼서 대답으로 치지 않았다. 버튼을 눌러 달라고 한다"
         working = session.context.get("working", [])
         if any(other.task is not turn.task and not step.answered and step.template == turn.template and _norm(step.ask) == _norm(turn.ask)
                for other in working for step in other.steps):
@@ -698,30 +695,21 @@ class Actions:
                 self.spawn(self.send(session, protocol.msg("music", action="offer", track=None, tracks=tracks)))
         return offer
 
-    def standing(self, session, text: str) -> Callable[[Any], Awaitable[Any]] | None:
-        """What the button does of an offer that outlives its question: a change of the app or a new version may be decided as long
-        as it is offered, though the question has expired or other words have ended it."""
-        waiting = session.context.get("question")
-        for kind in ("dev", "update"):
-            question = self.live_offers(session).get(kind, {}).get("again")
-            if question is not None and question is not waiting:
-                for button, does in zip(question.buttons, question.pressed):
-                    if button["answer"] == text:
-                        return does
-        return None
-
     async def _put(self, session, question: Question, offer: dict | None = None) -> None:
         phone = self.phone(session)
         question.until = question.until or time.monotonic() + answer.QUESTION_TTL_S
         left = question.until - time.monotonic()
-        phone.context["question"] = question
-        try:
-            reply = await answer.ask(self, phone, question.text, question.buttons, left) if left > 0 else None
-        finally:
-            if phone.context.get("question") is question:
-                del phone.context["question"]
+        reply = await phone.ask(question.text, question.buttons, left) if left > 0 else None
         offers = phone.context.setdefault("offers", {})
+        if reply is None and phone.closed and (left := question.until - time.monotonic()) > 0:
+            # The line dropped. The question is on the screen again, without a word, when the phone is back in time.
+            async def again(back) -> None:
+                self.spawn(self._put(back, question, offer))
+
+            return await self.deliver(phone.device, again, left)
         phone = self.phone(phone)
+        phone.context.pop("unheard", None)
+        phone.early_held = False  # as with any request: from here on the answer decides when the conversation resumes
         if reply is None:  # expired, stopped or replaced by a newer question: never acted on
             if offer is not None and offers.get("action") is offer:
                 offers.pop("action")
@@ -748,8 +736,7 @@ class Actions:
             if offer is not None and offers.get("action") is offer:
                 offers.pop("action")
             return
-        phone.context.setdefault("touched", []).append(answers[nth])
-        phone.context.setdefault("buttons", []).append(answers[nth])
+        phone.context["pressed"] = answers[nth]
         await self.go_on(phone, answers[nth], question)
 
     async def go_on(self, session, text: str, question: Question) -> bool:

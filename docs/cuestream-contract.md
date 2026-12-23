@@ -54,9 +54,9 @@ App -> page, by `window.velody.receive(obj)`:
 - `window.velody.back()` returns true when the page used the back gesture
 
 A cue may contain `<button data-say="words">...</button>`: touching it says these words for the boss. The model that writes them has read web pages, so such
-words only ask and show; what approves, changes or orders something counts only when the gateway sent it in `choices` of the newest `show`.
-The gateway sends `choices` for a question that waits for the boss (`backend/answer.py`): a touch answers that question, as long as it waits, for 180 s at most.
-The buttons of a finished change ("바로 적용", "돌려보내기") and of a new version ("지금 업데이트", "나중에") count as long as that offer stands.
+words only ask and show. What approves, changes or orders something is asked with `session.ask` (below), and only the buttons of that question or the boss's
+own words decide it. It waits 180 s at most, and its buttons are gone when it ends. When the phone line drops, the question is shown again, without a word, once
+the phone is back in time. A finished change (6 h) and a new version (15 min) can still be decided by voice after their question has ended.
 
 ## Phone <-> gateway (additions to `backend/protocol.py`; `card`, `card_patch`, `scene`, `card_action` are removed)
 

@@ -150,6 +150,7 @@ class Turn(Intent):
     touched: bool = False
     strange: bool = False  # touched, and not offered by the gateway itself
     overheard: bool = False  # music plays and nobody called Velody: it may be the song
+    no_answer: bool = False  # said while a question waited, and not taken as the reply to it
     unheard: bool = False  # Haru did not hear them, so it cannot answer them
     instead: int = 0  # which of the requests still being worked on it corrects, from 1
     at: float = 0.0  # when he spoke
@@ -377,31 +378,6 @@ class Voice:
 
 
 # --------------------------------------------------------------- questions
-
-
-async def ask(actions, session, text: str, buttons: list[dict], ttl_s: float = QUESTION_TTL_S) -> str | None:
-    """The boss's answer to a question with buttons: ``PhoneSession.ask`` (#86).
-
-    A session without it keeps the question as an order offer, which mutes Haru, and draws the buttons on the stage;
-    ``Actions.on_user_text`` then hands his next words over."""
-    if hasattr(session, "ask"):
-        return await session.ask(text, buttons, ttl_s)
-    offers = session.context.setdefault("offers", {})
-    if (before := session.context.pop("asking", None)) is not None and not before.done():
-        before.set_result(None)
-    answer = session.context["asking"] = asyncio.get_running_loop().create_future()
-    offer = offers["order"] = {"question": text, "at": time.time()}
-    actions.show(session, text, choices=[{"label": b["label"], "say": b["answer"]} for b in buttons], data={"question": text})
-    try:
-        return await asyncio.wait_for(answer, ttl_s)
-    except asyncio.TimeoutError:
-        return None
-    finally:
-        if session.context.get("asking") is answer:
-            del session.context["asking"]
-        if offers.get("order") is offer:
-            del offers["order"]
-            await actions.phone(session).release_haru()  # the question was what kept Haru muted; nothing may be said after it
 
 
 def read_question(raw: Any, run: Callable[[Any], Awaitable[Any]] | None) -> Question | None:

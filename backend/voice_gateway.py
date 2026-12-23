@@ -577,12 +577,6 @@ class PhoneSession:
                 self.drain_frames()
                 await self.set_state("listening")
                 return
-            if self.question is None and self.question_waits() and report is None:
-                # Only the actions' own order question keeps Haru closed. A question of ``ask`` keeps it open and
-                # muted (#86), also when the rollover or a failure rebuilds the session under it.
-                self.held = True
-                await self.rest()
-                return
             await self._close_haru_locked()
             if self.closed:
                 return  # the phone has gone: nobody would ever close this conversation
@@ -682,13 +676,9 @@ class PhoneSession:
         return self.mode == "tap" or self.deps.clock() - self.called_at < CALL_WINDOW_S
 
     def question_waits(self) -> bool:
-        """Whether a question still waits for the boss's answer: a pending ``ask``, or a fresh order
-        confirmation made by the actions (``context["offers"]["order"]``). The conversation stays
-        muted so Haru cannot talk over the question or his yes."""
-        if self.question is not None:
-            return True
-        offer = self.context.get("offers", {}).get("order")
-        return offer is not None and time.time() - offer.get("at", 0) <= 180
+        """Whether a question (``ask``) still waits for the boss's answer. The conversation stays muted
+        so Haru cannot talk over the question or his yes."""
+        return self.question is not None
 
     # --------------------------------------------------------- questions
 
