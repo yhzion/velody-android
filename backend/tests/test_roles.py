@@ -354,6 +354,25 @@ class StreamTest(unittest.TestCase):
             self.assertEqual(asked[1]["messages"], plain)
         self.assertEqual(plain, [{"role": "user", "content": "안녕"}], "the caller's messages stay as they are")
 
+    def test_a_server_that_refuses_the_finished_thought_keeps_its_effort(self):
+        self.addCleanup(roles._refused_thoughts.clear)
+        entry = {"model": "a", "reasoning_effort": "low", "finished_thought": "a", "timeout": 1}
+        with mock.patch.object(roles, "load_roles", lambda: {"mind": [entry, {"model": "b", "timeout": 1}]}):
+            with self.assertLogs("velody.roles", "WARNING"):
+                self.assertEqual("".join(self.stream(http_error("u", 400, "bad"), self.lines({"content": "네"}))), "네END")
+            self.assertEqual("".join(self.stream(self.lines({"content": "네"}))), "네END")
+        self.assertEqual([(p["model"], p.get("reasoning_effort"), roles.FINISHED_THOUGHT in p["messages"]) for p in self.asked],
+                         [("a", "low", True), ("a", "low", False), ("a", "low", False)], "asked again at once, and from then on without it")
+        self.assertNotIn(("a", "low"), model_choice._refused_efforts)
+
+    def test_a_server_that_refuses_the_effort_too_is_asked_a_third_time(self):
+        self.addCleanup(roles._refused_thoughts.clear)
+        entry = {"model": "a", "reasoning_effort": "low", "finished_thought": "a", "timeout": 1}
+        with mock.patch.object(roles, "load_roles", lambda: {"mind": [entry]}):
+            self.assertEqual("".join(self.stream(http_error("u", 400, "bad"), http_error("u", 400, "bad"), self.lines({"content": "네"}))), "네END")
+        self.assertEqual(self.asked[-1].get("reasoning_effort"), None)
+        self.assertEqual(roles._refused_thoughts, set(), "it is not known to be the reason")
+
     def test_a_model_that_only_keeps_the_line_open_is_given_up(self):
         given = []
 

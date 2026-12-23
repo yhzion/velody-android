@@ -76,6 +76,7 @@ _DO = ("해|해요|해줘요?|해주세요|해줄래|해라|하자|하세요|하
        "|줘요?|주세요|주라|줄래")
 _BESIDES = "그렇게|이렇게|그대로|이대로|그걸로|이걸로|그거|그걸|이거|이걸|알아서|니가|네가|좀|꼭|빨리|얼른|어서|전부|다|모두|이제|음|자|고마워요?|고맙습니다|감사합니다|감사해요|알겠어요?|알겠습니다"
 _NO = "아니|아뇨|아냐|아니야|아니요|안|못|말고|말아|말라고|말자|마|마요|마세요|하지|하지마|하지마세요|않아요?|않을래|됐어요?|싫어요?|취소|그만|관둬|놔둬|냅둬|둬"
+WORD_CHARS = 14  # "그렇게해주시면됩니다" has ten
 _YES_RE = re.compile(f"(?:{_YES})(?:{_YES}|{_DO}|{_BESIDES})*")
 _DO_RE = re.compile(f"(?:{_BESIDES})*(?:{_DO})+")
 _BESIDES_RE = re.compile(f"(?:{_BESIDES})+")
@@ -87,6 +88,11 @@ _ENDING_RE = re.compile("(?:(?:에)?(?:을|를|이|가|은|는|에|의|에게|�
                         "|하세요|해주세요|할게|하고|줘|라|라고|라고해|라고해줘|라고전해줘|고|고해|고해줘)?")
 _SAID_AGAIN_RE = re.compile(r"(?:해|해줘|하자|줘|라고해|[려워켜춰쳐겨])$")
 _ASKS_RE = re.compile(r"(?:까|까요|나요|되나|될지|려나)[.!,\s]*$")
+
+
+def _is(pattern: re.Pattern, word: str) -> bool:
+    """Whether the whole word is of this kind. A long one never is: trying every way to cut it would take for ever."""
+    return len(word) <= WORD_CHARS and pattern.fullmatch(word) is not None
 
 
 def asks(words: str) -> bool:
@@ -126,17 +132,17 @@ def hear(words: str, kind: str, shown: str) -> Heard:
     for match in _WORD_RE.finditer(said.lower()):
         word = match[0]
         act = next((act for act in acts if re.fullmatch(f"(?:{ACTS[act][0]}){_ACT_FORM}", word)), None)
-        if _NO_RE.fullmatch(word):
+        if _is(_NO_RE, word):
             heard.no = True
-        elif _YES_RE.fullmatch(word):
+        elif _is(_YES_RE, word):
             heard.yes = True
             if not (rest or named or heard.no):
                 heard.after_yes = said[match.end():].strip(" ,.!")
         elif act is not None:
             found.add(act)
-        elif _DO_RE.fullmatch(word):
+        elif _is(_DO_RE, word):
             heard.yes = True
-        elif _BESIDES_RE.fullmatch(word) or _AT_ONCE_RE.fullmatch(word) and not TIME_RE.search(shown):
+        elif _is(_BESIDES_RE, word) or _is(_AT_ONCE_RE, word) and not TIME_RE.search(shown):
             continue
         elif mine := _of(word, order):
             named.append(mine)
@@ -250,7 +256,7 @@ def names_something(text: str) -> bool:
 
 def names_object(order: str) -> bool:
     """Whether an order says what is to be handled. "지워 줘", "두 번 돌리라고 해" and "그거 해 줘" do not."""
-    return any(word not in _HOW and not any(way.fullmatch(word) for way in (_VERB_RE, _YES_RE, _DO_RE, _BESIDES_RE, _NO_RE)) for word in _telling(order))
+    return any(word not in _HOW and not any(_is(way, word) for way in (_VERB_RE, _YES_RE, _DO_RE, _BESIDES_RE, _NO_RE)) for word in _telling(order))
 
 
 def _sounds_like(word: str, words: list[str]) -> bool:

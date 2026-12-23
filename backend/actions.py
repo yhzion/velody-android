@@ -692,8 +692,8 @@ class Actions:
         """What his words, read as a yes or a no by the mind, do to ``question``: ``consent.weigh`` has the last word."""
         offer = self.live_offers(session)[question.waits]
         last = next((line for role, line in reversed(turn.turns) if role == "assistant"), "").rstrip()
-        if last.endswith("?") and not any(put and last.endswith(put) for put in (question.text, question.heard)):
-            on_screen = False  # she has asked something else since: his words may be the answer to that
+        if not any(put and last.endswith(put) for put in (question.text, question.heard, question.hint)):
+            on_screen = False  # she has said something else since, and his words may be about that
         does = consent.weigh(turn.words, "yes" if approved else "no", question.kind, question.told, on_screen=on_screen and not turn.sounded, part=turn.part)
         if turn.sounded and question.kind:
             does = consent.Verdict(consent.ASK)  # a song or a video may have said it
@@ -766,7 +766,8 @@ class Actions:
         they come out of his reply to the one that waits, and go before the others."""
         device = session.device
         line = self._line.setdefault(device, [])
-        line[:0 if first else len(line)] = jobs
+        at = 0 if first else len(line)
+        line[at:at] = jobs
         if (asker := self._asker.get(device)) is None or asker.done():
             shown = asyncio.Event()
             self._asker[device] = self.spawn(self._work_line(session, line, shown))
@@ -777,6 +778,8 @@ class Actions:
             while line:
                 question, job = line.pop(0)
                 if (phone := await self.back(session, answer.QUESTION_TTL_S)) is None:
+                    for told in [job for asked, job in [(question, job), *line] if asked is None]:  # news keeps; a question does not
+                        await self.deliver(session.device, lambda phone, told=told: self.in_line(phone, [(None, told)]))
                     line.clear()
                     return
                 try:

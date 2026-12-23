@@ -707,8 +707,8 @@ class Answer:
             self.questions.append((step, question))
         elif ready.after_words:
             sentence = first_sentence(step.say)
-            if misstates(step, sentence):
-                pass  # the song itself is the answer
+            if misstates(step, sentence) or deed(sentence):
+                pass  # it has not begun yet, and may fail; the song itself is the answer
             elif actions.live(session):
                 session.steer(step.say.strip())  # the talk is not cut for announcing it
             else:
@@ -881,7 +881,7 @@ def unbacked(step: Turn, sentence: str) -> bool:
         return True
     if step.template == "unable":
         return claims_done(sentence)
-    return (step.template == "chat" or bool(step.action)) and deed(sentence)
+    return (step.template != "research" and (step.template == "chat" or TEMPLATES[step.template]) or bool(step.action)) and deed(sentence)
 
 
 def misstates(step: Turn, sentence: str, words: str = "") -> bool:

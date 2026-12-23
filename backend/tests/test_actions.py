@@ -466,7 +466,7 @@ class AnswerTest(ActionsCase):
     def test_only_words_that_refer_to_something_are_thought_about(self):
         a = self.make({"template": "chat", "say": "네."})
         for words, before, thinks in (("오늘 좀 피곤하네", None, False), ("음악 꺼 줘", None, False), ("저장된 파일들 전부 지워도 돼?", None, True), ("그거 해 줘", None, True), ("아까 하던 거 마저 해", None, True),
-                                      ("응", "offer", True), ("오늘 며칠이야?", "offer", True), ("차로 해 줘", "reply", True), ("아니 음악", "working", True)):
+                                      ("응", "offer", True), ("오늘 며칠이야?", "offer", True), ("차로 해 줘", "reply", True), ("차로 해 줘", "page", True), ("아니 음악", "working", True)):
             session = self.phone(a)
             if before == "offer":
                 a.offer(session, "update", version="1", question="받을까요?")
@@ -475,7 +475,7 @@ class AnswerTest(ActionsCase):
             elif before == "working":
                 session.context["working"] = [answer.Turn(ask="날씨", heard="날씨")]
             a.roles.thought.clear()
-            run(self.say(a, session, words))
+            run(self.say(a, session, words, touched=before == "page"))
             self.assertEqual(a.roles.thought[0], thinks, words)
 
     def test_the_songs_found_and_a_refusal_are_thought_about_and_other_facts_are_not(self):
@@ -944,10 +944,14 @@ class QuestionTest(ActionsCase):
             return reply
 
         session.ask = ask
+
+        async def flow():
+            await self.say(a, session, "뭐 마실까?", settle=0.8)
+            self.assertEqual([t for t in a._background if not t.done()], [], "it has ended")
+
         with mock.patch.object(answer, "QUESTION_TTL_S", 0.3):
-            run(self.say(a, session, "뭐 마실까?", settle=0.8))
+            run(flow())
         self.assertLess(len(session.questions), 8)
-        self.assertEqual([t for t in a._background if not t.done()], [], "it has ended")
 
     def test_an_expired_question_does_nothing(self):
         a, session = self.asked(None, template="music", facts=[fact("songs", query="겨울")], action={"do": "play"})
@@ -1427,6 +1431,25 @@ class SaidAndDoneTest(ActionsCase):
         self.assertIn(words, agent.ask.call_args[0][0])
         self.assertIn("네, 다섯 시에 하라고 전했어요.", " ".join(session.reports))
         self.assertNotIn("지금 바로", " ".join(session.reports))
+
+    def test_a_song_is_not_said_to_play_before_it_does(self):
+        class Broken(FakeMusic):
+            def prepare(self, track_id):
+                raise OSError("disk full")
+
+        for say, said in (("네, 틀었어요.", []), ("겨울 노래 들려 드릴게요.", ["겨울 노래 들려 드릴게요."])):
+            a = self.make({"template": "music", "facts": [fact("songs", query="겨울")], "action": {"do": "play"}, "say": say}, music=Broken())
+            MusicTest.named(a)
+            session = self.phone(a)
+            run(self.say(a, session, "스노우맨 틀어 줘"))
+            self.assertEqual(session.reports, [*said, "요약된 답이에요."], "and he is told that it failed")
+
+    def test_a_question_without_an_action_claims_no_deed(self):
+        """Real mind, 2026-12-23: "네, 업데이트할지 버튼으로 물어보게 바꿨어요.", and nothing had been changed."""
+        a, session = self.scripted([{"template": "approve"}, {"say": "네, 버튼으로 물어보게 바꿨어요. 새 버전을 받을까요?", "question": {"text": "새 버전을 받을까요?", "buttons": [
+            {"label": "네", "answer": "받아"}, {"label": "나중에", "answer": "나중에"}]}}])
+        run(self.say(a, session, "업데이트 어떻게 해"))
+        self.assertEqual(session.reports, ["새 버전을 받을까요?"])
 
     def test_what_was_done_is_told_beside_what_was_refused(self):
         words = "3번 테스트 돌리라고 빌드 탭에 전하고 그거 기억해"
@@ -1931,6 +1954,120 @@ class TouchTest(ActionsCase):
 
         run(flow())
         self.assertEqual(a.devloop.task.request, "노래 카드 없애 줘")
+
+
+class LineTest(ActionsCase):
+    """What is to be settled with him waits in one line, and nothing in it is lost."""
+
+    def failed(self, n):
+        return SimpleNamespace(id=f"f{n}", stage="failed", version="", request=f"부탁 {n}", error="막혔다", summary="")
+
+    def told(self, a):
+        return [n for text in a.roles.minds for n in "123" if f"맡긴 일: 부탁 {n}" in text]
+
+    def world(self, *orders):
+        a = self.make(devloop=FakeDevLoop())
+        a.watch_dev = lambda device: None
+        session, done = self.phone(a), []
+
+        def question(told):
+            async def run_it(phone):
+                done.append(told)
+
+            return answer.Question(f"'{told}' 이렇게 할까요?", [actions.YES, actions.NO], [run_it, None], run_it, kind="order", told=told, remake=question)
+
+        return a, session, done, [(answer.Turn(), question(order)) for order in orders]
+
+    def test_three_changes_that_finished_while_the_phone_was_away_are_all_told(self):
+        a, session, _, _ = self.world()
+
+        async def flow():
+            session.closed = True
+            for n in "123":
+                await a.announce_dev("fold", self.failed(n))
+            self.assertEqual(self.told(a), [])
+            session.closed = False
+            a.phone_arrived(session)
+            await asyncio.sleep(0.2)
+
+        run(flow())
+        self.assertEqual(self.told(a), ["1", "2", "3"])
+
+    def test_two_orders_and_the_news_that_comes_between_them_all_have_their_turn(self):
+        a, session, done, orders = self.world("불 켜", "문 열어")
+
+        async def flow():
+            await a.put(session, orders)
+            for n in "12":
+                await a.announce_dev("fold", self.failed(n))
+            self.assertEqual((session.busy_actions, self.told(a)), (0, []), "his turn is his while a question is up")
+            await self.press(session, actions.YES["answer"], settle=0.1)
+            self.assertEqual((session.question.text, session.busy_actions), ("'문 열어' 이렇게 할까요?", 0))
+            await self.press(session, actions.YES["answer"], settle=0.2)
+
+        run(flow())
+        self.assertEqual((done, self.told(a), session.busy_actions), (["불 켜", "문 열어"], ["1", "2"], 0))
+
+    def test_what_follows_from_his_reply_comes_before_the_others(self):
+        a, session, done, orders = self.world("불 켜", "문 열어")
+        a.roles.plan = {"template": "approve", "action": {"target": "pending"}, "say": "네."}
+
+        async def flow():
+            await a.put(session, orders)
+            await self.say(a, session, "응 근데 거실만", settle=0.1)
+            self.assertEqual(session.question.text, "'불 켜, 근데 거실만' 이렇게 할까요?")
+            await self.press(session, actions.YES["answer"], settle=0.1)
+            self.assertEqual(session.question.text, "'문 열어' 이렇게 할까요?")
+            await self.press(session, actions.NO["answer"])
+
+        run(flow())
+        self.assertEqual(done, ["불 켜, 근데 거실만"])
+
+    def test_the_news_is_told_when_he_stops_the_questions(self):
+        a, session, done, orders = self.world("불 켜", "문 열어")
+
+        async def flow():
+            await a.put(session, orders)
+            await a.announce_dev("fold", self.failed(1))
+            session.finish(None)
+            await asyncio.sleep(0.2)
+
+        run(flow())
+        self.assertEqual((done, len(session.questions), self.told(a)), ([], 1, ["1"]))
+
+    def test_one_that_fails_does_not_stop_the_line(self):
+        a, session, done, orders = self.world("불 켜")
+
+        async def broken(phone, shown):
+            raise OSError("disk")
+
+        async def flow():
+            await a.in_line(session, [(None, broken)])
+            await a.put(session, orders)
+            await asyncio.sleep(0.05)
+            await self.press(session, actions.YES["answer"])
+
+        with self.assertLogs("velody.actions", "ERROR"):
+            run(flow())
+        self.assertEqual(done, ["불 켜"])
+
+    def test_news_behind_a_question_outlives_a_phone_that_stays_away(self):
+        a, session, _, orders = self.world("불 켜")
+
+        async def flow():
+            await a.put(session, orders)
+            await a.announce_dev("fold", self.failed(1))
+            session.closed = True
+            session.finish(None)
+            await asyncio.sleep(0.4)
+            self.assertEqual(self.told(a), [])
+            session.closed = False
+            a.phone_arrived(session)
+            await asyncio.sleep(0.1)
+
+        with mock.patch.object(answer, "QUESTION_TTL_S", 0.1):
+            run(flow())
+        self.assertEqual((self.told(a), len(session.questions)), (["1"], 1))
 
 
 class DecisionTest(ActionsCase):
