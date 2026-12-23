@@ -199,6 +199,27 @@ def known_chart(words: str) -> bool:
         word.isdigit() or word in _HOW or word in _OF_CHARTS or _PARTICLE_RE.sub("", word) in _OF_CHARTS for word in found[:-1])
 
 
+_SEARCHES = r"(?:조사|검색|알아[보봐내볼]|찾아)"
+_SEARCH_TAIL_RE = re.compile(rf"(?:(?:^|\s)(?:깊이|자세히|꼼꼼히|한번|한\s번|좀|더))*(?:^|\s){_SEARCHES}[가-힣]*(?:\s(?:{_SEARCHES}|봐|보고|정리|요약)[가-힣]*)*"
+                             r"(?:\s(?:줘|줄래|주세요|달라고))?[\s.!]*$")
+
+
+def searched(words: str, order: str) -> str:
+    """The thing to be looked up, when he has told her to look something up and the order is nothing but that; "" otherwise.
+    Only the thing goes to the agent: whatever verb stands beside it is not carried out."""
+    tail = _SEARCH_TAIL_RE.search(order)
+    if tail is None or not re.search(_SEARCHES, words) or re.search(r"지\s?(?:마|말)|말고|필요\s?없", words):
+        return ""
+    thing = order[:tail.start()].strip(" ,.")
+    return thing if thing and only_a_thing(thing) else ""
+
+
+def only_a_thing(order: str) -> bool:
+    """Whether nothing in it could be meant as something to be done. Names may end like verbs do ("루꼴라", "바다")."""
+    words = _glued(_WORD_RE.findall(order.lower()))
+    return not _acts(words, _RUNS + _BUILDS + _REMOVES, False) and not any(re.search(r"(?:고|(?<!대해)(?<!관해)서|줘|해|[려켜춰쳐겨져워꺼])$", w) for w in words)
+
+
 def harmless(kind: str, order: str) -> bool:
     """Whether every part of an order is known and does no harm, whether or not it names a tab. ``kind``: "order" to a tab,
     "research", "chart", "build" (work on the app)."""

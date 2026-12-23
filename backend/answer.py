@@ -138,6 +138,7 @@ class Ready:
     done: str = ""  # what has come of it, when its template does not tell
     remake: Callable[[str], Question] | None = None  # the same with another order, as a question
     propose: Question | None = None  # what he is asked first when the mind asks him nothing
+    settled: bool = False  # he has told her to do it: whatever she asks beside it is not put to him
 
 
 @dataclass
@@ -683,7 +684,7 @@ class Answer:
                 if self._talks(step):
                     self._speak(step)
             elif key in ("action", "screen", "question"):
-                setattr(step, key, value)
+                setattr(step, key, value or None)  # it often writes an empty action when there is nothing to do
         return True
 
     async def _object_ends(self) -> bool:
@@ -755,7 +756,7 @@ class Answer:
             ready = await actions.check(session, step, step.action)
         except Refused as exc:
             return self._refuse(step, str(exc))
-        asked = None if step.template in ("approve", "reject") else read_question(step.question, None if isinstance(ready, Question) or ready.told else ready)
+        asked = None if step.template in ("approve", "reject") or isinstance(ready, Ready) and ready.settled else read_question(step.question, None if isinstance(ready, Question) or ready.told else ready)
         if isinstance(ready, Ready) and ready.told and asked is not None:
             if sum(not declines(f"{b['label']} {b['answer']}") for b in asked.buttons) == 1:
                 ready = ready.remake(ready.told)  # what he says yes to is the order, to the letter
@@ -769,7 +770,7 @@ class Answer:
             self.questions.append((step, ready))
         elif (question := asked or ready.propose) is not None:
             self._speak(step)
-            if question is ready.propose and not step.voice.last.endswith("?"):
+            if question is ready.propose and not step.voice.last.endswith("?") or not step.voice.said:
                 step.voice.add(question.text)
             question.heard = step.voice.last if step.voice.last.endswith("?") else ""
             self.questions.append((step, question))
@@ -791,7 +792,7 @@ class Answer:
             step.told = ready.told
             said = first_sentence(step.say)
             step.done = ready.done
-            if misstates(step, said):
+            if misstates(step, said) or ready.settled and said.endswith("?"):
                 self.reworded.append((step, ready.done or f"{CARRIED.get(step.template, '했다')}: {ready.told or step.ask}"))
             else:
                 step.voice.add(first_sentence(step.say))
