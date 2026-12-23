@@ -84,6 +84,7 @@ class Words:
     unshow: Callable[[], Any] | None = None  # takes it down again
     keep: Callable[[], None] | None = None  # writes them to the memory
     asked: asyncio.Task | None = None  # the question to the ear
+    asked_about: str = ""  # ... and the words it was about
     denied: bool = False  # the ear took them for somebody else's
     followed: bool = False  # they came right after her answer
     into_hers: bool = False  # said while she was speaking: what she says is no answer to them
@@ -130,7 +131,10 @@ class SideTalk:
         if self.session.deps.for_her is None:
             return self._no_ear(words)
         if words.asked is not None:
+            if phrases.normalize(text) == phrases.normalize(words.asked_about):
+                return  # the look ahead has read the whole sentence already: asking again would only start the wait anew
             words.asked.cancel()
+        words.asked_about = text
         words.asked = self.session._spawn(self._ask(words, text))
 
     def evidence(self, text: str, began: float) -> tuple[str, bool]:
