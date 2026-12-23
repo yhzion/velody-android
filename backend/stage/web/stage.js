@@ -257,6 +257,24 @@ class Listener {
     }
   }
 }
+/** A shape that moves and is cut out of something, or filtered, is cut again in every frame, on a surface of its own. So the picture goes into
+ *  a child that lies still in it and is painted once, and the shape itself has only the movement. */
+const CUTS = ['clip-path', 'mask', 'filter'];
+const PICTURE = [...CUTS, 'background', 'box-shadow', 'border-radius'];
+function cutOnce(body) {
+  const changes = new Map(); // what its animations change of each thing
+  for (const a of body.getAnimations({ subtree: true })) if (!a.effect?.pseudoElement) changes.set(a.effect.target, `${changes.get(a.effect.target) ?? ''} ${a.effect.getKeyframes().flatMap(Object.keys)}`);
+  for (const e of body.querySelectorAll(':not(svg, svg *)')) {
+    if (e.childNodes.length) continue;
+    const cs = getComputedStyle(e);
+    if (CUTS.every((p) => /^(none|)$/.test(cs.getPropertyValue(p === 'mask' ? 'mask-image' : p))) || !(changes.has(e) || cs.willChange !== 'auto') || /clip|mask|filter|background/i.test(changes.get(e))) continue;
+    if (cs.borderTopWidth !== '0px' || ['::before', '::after'].some((p) => getComputedStyle(e, p).content !== 'none')) continue;
+    const inner = document.createElement('i');
+    inner.style.cssText = `position:absolute;inset:0;${PICTURE.map((p) => `${p}:${cs.getPropertyValue(p)}`).join(';')}`;
+    for (const p of PICTURE) e.style.setProperty(p, p === 'border-radius' ? '0' : 'none', 'important');
+    e.append(inner);
+  }
+}
 /** The gradients of a drawing live beside the stage. A signal that is written on a cue or the stage goes down to everything in it, and
  *  a gradient that is reached by one is thrown away: whatever it fills would be painted anew in every frame. Null when there is none. */
 function gradients(el, cls, css) {
@@ -419,6 +437,7 @@ function disarm(style) {
 const MOVES = ['transform', 'translate', 'scale', 'rotate'];
 function steady(style) {
   if (media.data && /\d/.test(style.textShadow)) style.textShadow = hard(style.textShadow);
+  if (media.data && style.mixBlendMode) style.mixBlendMode = ''; // what is mixed with the world behind it needs that world as a picture, in every frame; light with soft edges looks nearly the same without
   if (MOVES.some((p) => style.getPropertyValue(p).includes('var(--'))) style.setProperty('will-change', 'transform');
 }
 const RULES = [CSSStyleRule, CSSKeyframesRule, CSSKeyframeRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule, CSSLayerBlockRule, CSSNestedDeclarations];
@@ -756,6 +775,7 @@ class Cue {
     this.listener.write();
     this.sing(now());
     this.layout();
+    if (media.data && /clip-path|mask|filter/.test(xml)) cutOnce(this.body);
     if (media.data) this.weigh();
     if (blind()) dress([...this.words, ...drawnWords(this)], paint.ground);
   }
