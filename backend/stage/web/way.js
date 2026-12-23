@@ -32,6 +32,7 @@ const unit = (v) => {
 /** How the camera goes through a scene: its height at the beginning and the end, how much the way turns, and how fast. */
 const TOGETHER = 0.6; // s without a voice: when it rests less, the next line stands with the one before it
 const SOON = 0.8; // s: a line that begins so soon after a link is looked at from before it
+const LYING = 0.003; // m that a scene lies above the thing on which it lies, so that one can tell which of the two is on top
 const CLIMB = 6; // m: how high a thing is at most onto which the camera goes, or from which it comes
 const MOVES = {
   walk: [EYE, EYE, 0.35, 1], glide: [1.9, 2.2, 0.6, 1.1], low: [0.7, 0.85, 0.4, 0.9], rise: [1.6, 4.6, 0.7, 1], sink: [4.8, 1.7, 0.6, 1], high: [4.4, 4.8, 0.5, 1.1], fly: [3.2, 6.5, 0.8, 1.35], push: [1.8, 1.6, 0.05, 0.75],
@@ -232,7 +233,9 @@ export class Way {
     }
     for (const s of this.scenes.slice(from)) this.tidy(s);
     for (const s of this.scenes.slice(from)) this.lead(s);
+    for (const s of this.scenes.slice(from)) this.known(s);
     for (const s of this.scenes.slice(from)) this.her(s);
+    for (const s of this.scenes.slice(from)) this.crosses(s);
   }
 
   /** A new scene comes in the place of one to which the camera is on its way already: out of the same thing, and along the same line on the ground. */
@@ -359,9 +362,9 @@ export class Way {
     } else if (kind === 'onto') { // the next scene lies on the upper side of a thing
       const { top } = a;
       const s = top.r / b.round;
-      const at = [x + f[0] * (2.2 + top.r), top.y, z + f[2] * (2.2 + top.r)];
+      const at = [x + f[0] * (2.2 + top.r), top.y + LYING, z + f[2] * (2.2 + top.r)];
       const m = this.aside(f, 1);
-      link.fit = new Fit(s, f, UP, [at[0] - s * (f[0] * b.middle[0] + m[0] * b.middle[1]), top.y, at[2] - s * (f[2] * b.middle[0] + m[1] * b.middle[1])]);
+      link.fit = new Fit(s, f, UP, [at[0] - s * (f[0] * b.middle[0] + m[0] * b.middle[1]), at[1], at[2] - s * (f[2] * b.middle[0] + m[1] * b.middle[1])]);
       link.at = at;
       a.stand = { x: at[0], z: at[2], yaw: -a.exit - Math.PI / 2 };
     } else if (kind === 'lift') { // this whole scene was lying on a thing of the next
@@ -371,7 +374,7 @@ export class Way {
       const m = this.aside(bx, 1);
       // the thing stands behind the beginning of the next way
       const c = [-2.3 - top.r * 0.4, 0];
-      link.fit = new Fit(s, bx, UP, [a.middle[0] - s * (bx[0] * c[0] + m[0] * c[1]), -s * top.y, a.middle[1] - s * (bx[2] * c[0] + m[1] * c[1])]);
+      link.fit = new Fit(s, bx, UP, [a.middle[0] - s * (bx[0] * c[0] + m[0] * c[1]), -s * (top.y + LYING), a.middle[1] - s * (bx[2] * c[0] + m[1] * c[1])]);
       b.stand0 = { x: c[0], z: c[1], yaw: Math.PI / 2 };
     } else if (kind === 'under') { // what looks like a mirror image is another place that stands on its head
       const at = [x + f[0] * 3.4, 0, z + f[2] * 3.4];
@@ -1030,6 +1033,58 @@ export class Way {
     }
   }
 
+  /** Whether something of radius r at a point is to be seen, and is larger than a point of the screen. */
+  sees(cam, p, r) {
+    const [x, y, z] = this.seen(cam, p);
+    const { tx, ty } = this.lens;
+    return z > -r && r / Math.max(z, r) > 0.004 && Math.abs(x) - z * tx * 1.04 < r * Math.hypot(1, tx) && Math.abs(y) - z * ty * 1.04 < r * Math.hypot(1, ty);
+  }
+
+  /** Whether the camera, in the measure of a scene, is through the opening or the surface by which it leaves it. */
+  passed({ leave }, { eye }) {
+    if (leave.kind === 'under') return eye[1] < 0.012;
+    const d = (eye[0] - leave.at[0]) * leave.into[0] + (eye[2] - leave.at[2]) * leave.into[2];
+    return leave.kind === 'into' ? d > 0 : d < 0;
+  }
+
+  /** What is up for her in a scene: where the world turns over she turns with it. */
+  upright(s, t) {
+    const [prev] = [this.scenes[s.k - 1]];
+    const turn = ({ kind, she, fit, into }) => {
+      const a = /under|tilt/.test(kind) ? (smooth((t - she + 0.7) / 1.4) * Math.PI) / (kind === 'tilt' ? 2 : 1) : 0;
+      const to = kind === 'tilt' ? fit.y : into;
+      return a && UP.map((v, c) => v * Math.cos(a) + to[c] * Math.sin(a));
+    };
+    if (/under|tilt/.test(prev?.leave.kind) && t < prev.leave.she + 0.7) return prev.leave.fit.unturn(turn(prev.leave) || UP);
+    return (s.leave && turn(s.leave)) || UP;
+  }
+
+  /** How long a scene and the next one are drawn together: nothing comes into the picture or goes out of it at once. `leave.from`: since when the next one
+   *  lies there; its place was not to be seen just before. `leave.till`: until when this one is there; then one has turned away from it. */
+  known(s) {
+    const { leave } = s;
+    if (!leave) return;
+    const next = this.scenes[s.k + 1];
+    leave.from = s.t - PAD;
+    leave.till = next.end;
+    if (/into|onto/.test(leave.kind)) {
+      const r = leave.kind === 'into' ? Math.hypot(leave.w, leave.h) / 2 : s.top.r;
+      for (let t = next.t - 0.5; t > s.t; t -= 0.1) if (!this.sees(this.at(t, s), leave.at, r)) {
+        leave.from = t;
+        break;
+      }
+    } else if (/out|lift/.test(leave.kind)) {
+      const { hole, top } = next.from;
+      const [p, r] = leave.kind === 'out' ? [[0, hole.y, 0], Math.hypot(hole.w, hole.h) / 2] : [[next.stand0.x, top.y + top.r * 0.25, next.stand0.z], top.r * 1.2];
+      for (let t = next.t + 2; t < next.end; t += 0.1) if (!this.sees(this.at(t, next), p, r)) {
+        leave.till = t;
+        break;
+      }
+      const cam = this.at(next.t, next);
+      leave.reach = Math.hypot(...cam.eye.map((v, c) => v - p[c])) * leave.fit.s; // from here the air of that scene begins
+    }
+  }
+
   /** How much of the picture a board needs while it is sung, 1 when it just fits in. */
   reaches(s, o) {
     const { tx, ty } = this.lens;
@@ -1089,7 +1144,12 @@ export class Way {
     else if (before) { // she comes out of the small world as small as she was in it
       const last = this.scenes[s.k - 1].spots.at(-1);
       put(s.t - 9, ...before.fit.back([last.x, last.y, last.z]), last.r / before.fit.s);
-      put(s.t + 0.9, ...forward(s.t + 1.8));
+      if (before.kind === 'out') {
+        const { hole } = s.from;
+        put(s.t + 0.5, -hole.w * 0.3, hole.y - hole.h * 0.45, 0, last.r / before.fit.s); // through the opening after the camera
+        put(s.t + 0.95, hole.w * 0.6, hole.y - hole.h * 0.45, 0, last.r / before.fit.s);
+      }
+      put(s.t + (before.kind === 'out' ? 1.4 : 0.9), ...forward(s.t + 1.8));
     } else put(s.t - 9, ...forward(s.t + 1));
     const verses = this.stanzas(s);
     verses.forEach((o, i) => {
@@ -1132,7 +1192,10 @@ export class Way {
     if (after) { // she is the first through it
       const f = level(s.exit);
       const k = after.fit.s;
-      if (after.kind === 'into') put(s.end - 1.7, ...after.fit.point([5.5, 0, -1.4]), R * k);
+      if (after.kind === 'into') {
+        put(s.end - 2.7, ...after.fit.point([-1.6, 0.1, 0]), R * k); // small enough she waits before the opening, and goes through it
+        put(s.end - 1.7, ...after.fit.point([5.5, 0, -1.4]), R * k);
+      }
       else if (after.kind === 'under') put(s.end - 2.6, ...after.fit.point([6.5, 0, -1.8]));
       else if (after.kind === 'tilt') put(s.end - 1.4, ...after.fit.point([7.5, 0, -1.4 * this.scenes[s.k + 1].side]));
       else if (after.kind === 'onto') put(s.end - 1.6, ...after.fit.point([6.5, 0, -1.6 * this.scenes[s.k + 1].side]), R * k);
@@ -1152,6 +1215,21 @@ export class Way {
       if (far < 1.5 || spots[q].r !== R) continue;
       const [a, n] = [Math.round((spots[q].t - s.t - 0.5) * RATE), RATE];
       for (let i = Math.max(0, a); i < Math.min(s.n, a + n); i++) s.hers[i * 5 + 4] = Math.max(s.hers[i * 5 + 4], Math.sin(((i - a) / n) * Math.PI) ** 2 * Math.min(1.5, far * 0.16));
+    }
+  }
+
+  /** When she goes over from a scene into the next one. */
+  crosses(s) {
+    const { leave } = s;
+    if (!leave) return;
+    const next = this.scenes[s.k + 1];
+    leave.she = leave.kind === 'onto' ? s.end - 1.2 : s.end;
+    if (!/into|out|under/.test(leave.kind)) return;
+    const from = leave.kind === 'out' ? s.end : s.end - 2.3; // before that she may stand beside the opening
+    for (let t = from; t < s.end + PAD - 1; t += 1 / RATE) {
+      const p = this.read(leave.kind === 'out' ? next : s, 'she', t, [0, 0, 0, 0, 0], 5);
+      const gone = leave.kind === 'out' ? p[0] > 0 : leave.kind === 'under' ? p[1] < 0 : (p[0] - leave.at[0]) * leave.into[0] + (p[2] - leave.at[2]) * leave.into[2] > 0;
+      if (gone) return void (leave.she = t);
     }
   }
 

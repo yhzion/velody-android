@@ -197,7 +197,8 @@ void main() {
   float far = length(aAt.xyz - uEye);
   vec3 to = normalize(uEye - aAt.xyz);
   float r = aAt.w * (1. + .12 * uPulse);
-  vQ = q; vC = vec4(aColor.rgb, aColor.a * (1. - air(aAt.xyz)) * smoothstep(.6, 3., far));
+  vQ = q; float before = dot(aAt.xyz - uEye, cross(uUp, uRight)); // it goes before it is behind the lens
+  vC = vec4(aColor.rgb, aColor.a * (1. - air(aAt.xyz)) * smoothstep(.6, 3., far) * smoothstep(0., 1. + r * .6, before));
   gl_Position = uView * vec4(aAt.xyz + (uRight * q.x + uUp * q.y) * r + to * min(aAt.w * .25, far * .4), 1.);
 }`;
 const HALO_FRAG = `${COMMON}
@@ -290,15 +291,6 @@ const mul = (a, b, out = new Float32Array(16)) => {
   }
   return out;
 };
-function inverse(m, out = new Float32Array(16)) {
-  const [a, b, c, d, e, f, g, h, i, j, k, l, n, o, p, q] = m;
-  const [A, B, C, D, E, F] = [a * f - b * e, a * g - c * e, a * h - d * e, b * g - c * f, b * h - d * f, c * h - d * g];
-  const [G, H, I, J, K, L] = [i * o - j * n, i * p - k * n, i * q - l * n, j * p - k * o, j * q - l * o, k * q - l * p];
-  const t = 1 / (A * L - B * K + C * J + D * I - E * H + F * G);
-  out.set([(f * L - g * K + h * J) * t, (c * K - b * L - d * J) * t, (o * F - p * E + q * D) * t, (k * E - j * F - l * D) * t, (g * I - e * L - h * H) * t, (a * L - c * I + d * H) * t, (p * C - n * F - q * B) * t, (i * F - k * C + l * B) * t,
-    (e * K - f * I + h * G) * t, (b * I - a * K - d * G) * t, (n * E - o * C + q * A) * t, (j * C - i * E - l * A) * t, (f * H - e * J - g * G) * t, (a * J - b * H + c * G) * t, (o * B - n * D - p * A) * t, (i * D - j * B + k * A) * t]);
-  return out;
-}
 const linear = (hex) => [1, 3, 5].map((k) => (parseInt(hex.slice(k, k + 2), 16) / 255) ** 2.2);
 /** Where a thing that moves is at a second of the song. It begins at `from` and, when that is known, ends at `till`. */
 export function moved({ kind, from = -20, till = Infinity, x, y, z, yaw, high, half, seed }, time, pulse, out) {
@@ -575,7 +567,9 @@ export class Space {
     const [a, b] = [(f + n) / (f - n), (-2 * f * n) / (f - n)];
     for (let c = 0; c < 3; c++) m.set([r[c] / tx, up[c] / ty, look[c] * a, look[c]], c * 4);
     m.set([dot(r) / tx, dot(up) / ty, dot(look) * a + b, dot(look)], 12);
-    layer.back = inverse(m, layer.back);
+    const b0 = (layer.back ??= new Float32Array(16)); // from a point of the picture to a point before the lens: exact, however near the nearest and far the farthest thing is
+    for (let c = 0; c < 3; c++) [b0[c], b0[4 + c], b0[12 + c]] = [r[c] * tx, up[c] * ty, eye[c] + look[c]];
+    b0[15] = 1;
     layer.flipped ??= new Float32Array(16); // the same seen in a floor at height 0: the place upside down
     layer.flipped.set(m);
     for (let k = 4; k < 8; k++) layer.flipped[k] = -m[k];
@@ -671,9 +665,11 @@ export class Space {
 
   heaven(layer, flip) {
     const { gl } = this;
-    const s = this.use('sky', layer);
-    gl.uniformMatrix4fv(s.uBack, false, layer.back);
-    gl.uniform4fv(s.uHeaven, layer.weather.heaven);
+    const by = layer.under ?? layer; // the scene that this is around: from now on its own sky is above it
+    const weather = layer.heaven ?? layer.weather;
+    const s = this.use('sky', { ...by, weather });
+    gl.uniformMatrix4fv(s.uBack, false, by.back);
+    gl.uniform4fv(s.uHeaven, weather.heaven);
     gl.uniform2f(s.uSize, flip ? this.mw : this.dw, flip ? this.mh : this.dh);
     gl.uniform1f(s.uLift, flip ? 1 : 0);
     gl.bindVertexArray(this.empty);
@@ -697,10 +693,11 @@ export class Space {
     gl.bindVertexArray(null);
   }
 
-  /** A square with a picture that stands upright in the place: Velody. `shadow`: how dark, then it lies on the ground. */
-  card(layer, view, { texture, at, x, y, lit, side = [0, 0], part = [0, 0, 1, 1], shadow = 0, flip = false }) {
+  /** A square with a picture that stands upright in the place: Velody. `shadow`: how dark, then it lies on the ground; `clear`: without the air before it. */
+  card(layer, view, { texture, at, x, y, lit, side = [0, 0], part = [0, 0, 1, 1], shadow = 0, clear = 0, flip = false }) {
     const { gl } = this;
     const c = this.use('card', layer, flip);
+    gl.uniform1f(c.uAir, layer.weather.haze * (1 - clear));
     gl.uniformMatrix4fv(c.uView, false, view);
     gl.uniform3fv(c.uAt, at);
     gl.uniform3fv(c.uX, x);
@@ -738,17 +735,9 @@ export class Space {
   }
 
   /** Gives the points of an opening free, and everything after it is drawn only there, until `close`. */
-  open(layer, { at, x, y, shape }) {
+  open(layer, pane) {
     const { gl } = this;
-    gl.useProgram(this.programs.pane.program);
-    const c = this.programs.pane.at;
-    gl.uniformMatrix4fv(c.uView, false, layer.view);
-    gl.uniform3fv(c.uAt, at);
-    gl.uniform3fv(c.uX, x);
-    gl.uniform3fv(c.uY, y);
-    gl.uniform1f(c.uShape, Math.max(0, SHAPES.indexOf(shape)));
-    gl.uniform1f(c.uTime, this.time % 3600);
-    gl.bindVertexArray(this.empty);
+    this.pane(layer, pane);
     gl.enable(gl.STENCIL_TEST);
     gl.stencilMask(255);
     gl.clear(gl.STENCIL_BUFFER_BIT);
@@ -771,8 +760,36 @@ export class Space {
     gl.bindVertexArray(null);
   }
 
-  /** One picture of all `layers`, the farthest first: {place, weather, cam, near, far, start, veil, cut, beam, lamps, sky, over, pane, motes}. `over`: it lies before all
-   *  that was drawn; `pane`: it is seen only through this opening of the layer before it. `among(layer, view, flip)` draws what is not of the place but in it. */
+  pane(layer, { at, x, y, shape }) {
+    const { gl } = this;
+    gl.useProgram(this.programs.pane.program);
+    const c = this.programs.pane.at;
+    gl.uniformMatrix4fv(c.uView, false, layer.view);
+    gl.uniform3fv(c.uAt, at);
+    gl.uniform3fv(c.uX, x);
+    gl.uniform3fv(c.uY, y);
+    gl.uniform1f(c.uShape, Math.max(0, SHAPES.indexOf(shape)));
+    gl.uniform1f(c.uTime, this.time % 3600);
+    gl.bindVertexArray(this.empty);
+  }
+
+  /** What lies behind the opening has been drawn; from now on it is as far away as the opening itself. */
+  close(layer, pane) {
+    const { gl } = this;
+    this.pane(layer, pane);
+    gl.colorMask(false, false, false, false);
+    gl.depthMask(true);
+    gl.depthFunc(gl.ALWAYS);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.depthFunc(gl.LEQUAL);
+    gl.colorMask(true, true, true, true);
+    gl.bindVertexArray(null);
+    gl.disable(gl.STENCIL_TEST);
+  }
+
+  /** One picture of all `layers`, the farthest first: {place, weather, cam, near, far, start, veil, cut, beam, lamps, sky, heaven, under, over, pane, motes}. `heaven`: another weather above it, seen as from the layer `under` it. `over`: it lies before all
+   *  that was drawn; `pane`: it is seen only through this opening in the layer `of`; `bare`: only its sky is there. `among(layer, view, flip)` draws what is not of
+   *  the place but in it. */
   draw(layers, { time, pulse, rich, motes, scale, lens }, among) {
     const { gl, canvas } = this;
     Object.assign(this, { time, pulse, scale, lens, drawn: 0 });
@@ -802,20 +819,30 @@ export class Space {
     gl.viewport(0, 0, this.dw, this.dh);
     gl.depthMask(true);
     gl.clear(gl.DEPTH_BUFFER_BIT);
-    let before = null;
-    for (const layer of layers) {
-      if (layer.over) {
+    for (let k = 0; k < layers.length; ) { // those that share a depth: first all their matter, then what is seen through openings, and then whatever stands or shines in them
+      const group = [];
+      do group.push(layers[k++]);
+      while (k < layers.length && !layers[k].over);
+      const solid = group.filter((l) => !l.pane);
+      if (group[0].over) {
         gl.depthMask(true);
         gl.clear(gl.DEPTH_BUFFER_BIT);
       }
-      if (layer.pane) this.open(before, layer.pane);
-      this.world(layer, false, rich);
-      if (layer.sky) this.heaven(layer, false);
-      this.glow(layer, layer.view, false);
-      among(layer, layer.view, false);
-      if (layer.motes) this.motes(layer, motes);
-      if (layer.pane) gl.disable(gl.STENCIL_TEST);
-      else before = layer;
+      for (const l of solid) if (!l.bare) this.world(l, false, rich);
+      for (const l of solid) if (l.sky) this.heaven(l, false);
+      for (const l of group) if (l.pane) {
+        this.open(l.of, l.pane);
+        this.world(l, false, rich);
+        if (l.sky) this.heaven(l, false);
+        this.glow(l, l.view, false);
+        among(l, l.view, false);
+        this.close(l.of, l.pane);
+      }
+      for (const l of solid) if (!l.bare) {
+        this.glow(l, l.view, false);
+        among(l, l.view, false);
+        if (l.motes) this.motes(l, motes);
+      }
     }
     gl.depthMask(true);
     gl.disable(gl.DEPTH_TEST);

@@ -10,6 +10,7 @@ import { lens, linesOf, Way } from './way.js';
 
 const HER = { x: PICTURE / 2, y: PICTURE * 0.54, r: 92 }; // where and how large she is in the picture of her
 const AHEAD = 2; // scenes that are built before the camera is in them
+const FAR = 240; // m that can be seen
 const SOON = 7; // s; what begins sooner than that stays as it is when the song or its description is another
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -225,58 +226,89 @@ export class Take {
   /** The scenes that can be seen at a moment, the farthest first, each with the camera in its own measure. */
   layers(t, sig) {
     const { way } = this;
-    const s = way.scene(t);
-    const cam = way.at(t, s);
+    let s = way.scene(t);
+    let cam = way.at(t, s);
     if (!this.still) this.breathe(cam, t, sig);
-    const layer = (scene, own) => ({ scene, place: this.sets.get(scene), weather: scene.weather, cam, near: 0.09, far: 240, start: 0, sky: true, ...own });
+    const shaped = (q) => q && this.sets.get(q)?.shaped;
+    // The camera is in another scene when it is through the surface between them, not when the table of that one begins.
+    const passes = (q) => q?.leave && /into|out|under/.test(q.leave.kind);
+    const last = way.scenes[s.k - 1];
+    if (passes(s) && s.end - t < 3 && shaped(way.scenes[s.k + 1]) && way.passed(s, cam)) [cam, s] = [way.through(cam, s, true), way.scenes[s.k + 1]];
+    else if (passes(last) && t - s.t < 3 && shaped(last)) {
+      const c = way.through(cam, s, false);
+      if (!way.passed(last, c)) [cam, s] = [c, last];
+    }
+    const layer = (scene, own) => ({ scene, place: this.sets.get(scene), weather: scene.weather, cam, near: 0.09, far: FAR, start: 0, sky: true, ...own });
     const main = layer(s, { lamps: true, motes: true, beam: 0 });
     const out = [main];
     const [prev, next] = [way.scenes[s.k - 1], way.scenes[s.k + 1]];
-    const shaped = (q) => q && this.sets.get(q)?.shaped;
-    if (shaped(next) && s.leave) { // where it goes
-      const { kind, fit } = s.leave;
-      const left = s.end - t;
-      const c = way.through(cam, s, true);
-      if (kind === 'into' || kind === 'under') {
-        const pane = opening(s.leave);
-        const d = far(cam.eye, pane.at);
-        if (left < (kind === 'under' ? 6 : 9) && d < 40) {
-          main.near = clamp(d * 0.12, 0.0008, 0.09);
-          const start = Math.max(0, d / fit.s - 1);
-          out.push(layer(next, { cam: c, start: kind === 'under' ? 0 : start, pane, cut: kind === 'under' ? [0, 1, 0, 0.05] : [1, 0, 0, -0.4] }));
-          if (kind === 'into' && left < 1 && covers(this.lens, cam, pane)) { // nothing of this scene is to be seen any more
-            out.shift();
-            out[0].pane = null;
-          }
-        }
-      } else if (kind === 'onto' && left < 9) {
-        main.near = clamp((cam.eye[1] - s.leave.at[1]) * 0.12, 0.0006, 0.09);
-        out.push(layer(next, { cam: c, start: Math.max(0, far(c.eye, [0, 1.6, 0]) - 2), sky: false, over: true }));
-      } else if (kind === 'lift' && left < 5) {
-        Object.assign(main, { sky: false, over: true });
-        out.unshift(layer(next, { cam: c, near: 0.004, veil: smooth((left - 0.6) / 3.5) }));
-      } else if (kind === 'tilt' && left < 10) out.push(layer(next, { cam: c, sky: false, veil: smooth((left - 7) / 3) }));
-    }
+    /** What lies on something, or on which one stands, is drawn with the same depth as that: each hides the other as it is in the way. */
+    const together = (l, [x, y, z], r, fit) => {
+      const d = Math.hypot(cam.eye[1] - y, Math.max(0, Math.hypot(cam.eye[0] - x, cam.eye[2] - z) - r));
+      main.near = Math.min(main.near, clamp(d * 0.12, 0.0006, 0.09));
+      return Object.assign(l, { near: main.near * fit, far: FAR * fit });
+    };
+    /** And what is around the thing on which one stands, `fit` times as large. */
+    const around = (l, fit) => {
+      Object.assign(main, { sky: false, far: FAR * fit });
+      return Object.assign(l, { near: main.near / fit });
+    };
     if (shaped(prev)) { // where it came from
-      const { kind, fit } = prev.leave;
+      const { leave } = prev;
+      const { kind, fit } = leave;
       const since = t - s.t;
       const c = way.through(cam, s, false);
-      if (kind === 'out') {
+      if (kind === 'out' && t < Math.max(leave.till, leave.she + 1.2)) {
         const pane = opening({ at: [0, s.from.hole.y, 0], into: [-1, 0, 0], w: s.from.hole.w, h: s.from.hole.h, shape: s.from.hole.shape });
         const d = far(cam.eye, pane.at);
-        if (d < 14) {
-          main.near = Math.min(main.near, clamp(d * 0.12, 0.0008, 0.09));
-          const { into, at } = prev.leave;
-          const old = layer(prev, { cam: c, start: Math.max(0, d * fit.s - 1), pane, cut: [...into, into[0] * at[0] + into[1] * at[1] + into[2] * at[2]] });
-          if (covers(this.lens, cam, pane)) out.splice(out.indexOf(main), 1, Object.assign(old, { pane: null }));
-          else out.splice(out.indexOf(main) + 1, 0, old);
+        main.near = Math.min(main.near, clamp(cam.eye[0] * 0.12, 0.0008, 0.09));
+        const { into, at } = leave;
+        const old = layer(prev, { cam: c, of: main, start: Math.max(0, d * fit.s - leave.reach), pane, cut: [...into, into[0] * at[0] + into[1] * at[1] + into[2] * at[2]] });
+        if (covers(this.lens, cam, pane)) out[0] = Object.assign(old, { pane: null });
+        else out.push(old);
+      } else if (kind === 'onto') { // what was around goes in the air of this scene
+        const u = clamp((since - 0.3) / Math.min(9, (s.end - s.t) * 0.45), 0, 1);
+        if (u < 1) {
+          const above = heaven(prev.weather, s.weather, u);
+          out.unshift(layer(prev, { cam: c, heaven: above, ...(u < 0.5 ? thick(above, u * 2) : { bare: true, under: main }) }));
+          around(out[0], 1 / fit.s);
         }
-      } else if (kind === 'onto') {
-        Object.assign(main, { sky: false, over: true });
-        out.unshift(layer(prev, { cam: c, near: 0.0006, far: 90, start: 0 }));
-      } else if (kind === 'lift' && far(cam.eye, [s.stand0.x, s.from.top.y, s.stand0.z]) < 14) out.push(layer(prev, { cam: c, start: Math.max(0, far(c.eye, prev.leave.at ?? [prev.middle[0], 1, prev.middle[1]]) - 20), sky: false, over: true, far: 2400, near: 0.4 }));
-      else if (kind === 'under' && since < 9) out.push(layer(prev, { cam: c, pane: opening({ kind, at: [0, 0, 0], r: prev.leave.r }), cut: [0, 1, 0, 0.05] }));
-      else if (kind === 'tilt' && since < 9) out.push(layer(prev, { cam: c, sky: false, veil: smooth((since - 5) / 4) }));
+      } else if (kind === 'lift' && t < leave.till) {
+        const d = far(cam.eye, [s.stand0.x, s.from.top.y, s.stand0.z]);
+        out.push(together(layer(prev, { cam: c, start: Math.max(0, d * fit.s - leave.reach), sky: false }), [s.stand0.x, s.from.top.y, s.stand0.z], s.from.top.r, fit.s));
+      } else if (kind === 'under') { // the pool closes again
+        const long = Math.min(9, s.end - s.t - 1);
+        const r = leave.r * (1 - smooth((since - long * 0.45) / (long * 0.55)));
+        main.near = Math.min(main.near, clamp(cam.eye[1] * 0.12, 0.0008, 0.09));
+        if (r > 0.01) out.push(layer(prev, { cam: c, of: main, pane: opening({ kind, at: [0, 0, 0], r }), cut: [0, 1, 0, 0.05] }));
+      } else if (kind === 'tilt' && since < 9) out.push(layer(prev, { cam: c, sky: false, veil: smooth((since - 5) / 4) }));
+    }
+    if (shaped(next) && s.leave) { // where it goes
+      const { leave } = s;
+      const { kind, fit } = leave;
+      const left = s.end - t;
+      const c = way.through(cam, s, true);
+      if (kind === 'into' && t >= leave.from) {
+        const pane = opening(leave);
+        const d = far(cam.eye, pane.at);
+        const before = (pane.at[0] - cam.eye[0]) * leave.into[0] + (pane.at[2] - cam.eye[2]) * leave.into[2];
+        main.near = Math.min(main.near, clamp(before * 0.12, 0.0008, 0.09));
+        const beyond = layer(next, { cam: c, of: main, start: Math.max(0, d / fit.s - 1), pane, cut: [1, 0, 0, -0.4] });
+        if (left < 1 && covers(this.lens, cam, pane)) return [Object.assign(beyond, { pane: null })]; // nothing of this scene is to be seen any more
+        out.push(beyond);
+      } else if (kind === 'under' && left < 6) { // it opens before one's feet
+        const pane = opening({ ...leave, r: leave.r * smooth((6 - left) / 2.5) });
+        main.near = Math.min(main.near, clamp(cam.eye[1] * 0.12, 0.0008, 0.09));
+        out.push(layer(next, { cam: c, of: main, pane, cut: [0, 1, 0, 0.05] }));
+      } else if (kind === 'onto' && t >= leave.from) out.push(together(layer(next, { cam: c, start: Math.max(0, far(c.eye, [0, 1.6, 0]) - 2), sky: false }), leave.at, s.top.r, 1 / fit.s));
+      else if (kind === 'lift') { // what is around all of this comes out of the air
+        const u = clamp(1 - (left - 0.6) / Math.min(7, (s.end - s.t) * 0.45), 0, 1);
+        if (u > 0) {
+          const above = heaven(s.weather, next.weather, u);
+          out.unshift(layer(next, { cam: c, heaven: above, ...(u > 0.5 ? thick(above, 2 - u * 2) : { bare: true, under: main }) }));
+          around(out[0], fit.s);
+        }
+      } else if (kind === 'tilt' && left < 10) out.push(layer(next, { cam: c, sky: false, veil: smooth((left - 7) / 3) }));
     }
     // What is above does not leap when the ground becomes another.
     if (s.leave?.kind === 'tilt' || prev?.leave.kind === 'tilt') {
@@ -339,23 +371,27 @@ export class Take {
       if (!alive) return null;
       if (!places.has(scene)) {
         const h = way.read(scene, 'she', t, [0, 0, 0, 0, 0], 5);
-        places.set(scene, { x: h[0], y: h[1] + h[4] + h[3] * 1.08, z: h[2], r: h[3], foot: h[1], leap: h[4] });
+        const up = way.upright(scene, t);
+        const k = h[4] + h[3] * 1.08;
+        places.set(scene, { x: h[0] + up[0] * k, y: h[1] + up[1] * k, z: h[2] + up[2] * k, r: h[3], foot: h[1], leap: h[4], up });
       }
       return places.get(scene);
     };
     if (alive) this.painter.paint();
-    const home = alive ? this.home(layers, s, t, hers) : null;
-    if (home) {
+    // At the moment in which she goes over from one scene into another neither the air nor the light of the one or the other is on her.
+    const goes = Math.max(...[way.scenes[s.k - 1], s].map((q) => (q?.leave ? smooth(1.15 - Math.abs(t - q.leave.she)) : 0)));
+    const homes = alive ? this.homes(layers, s, t) : [];
+    if (alive) {
       const at = hers(s);
-      space.lamps.set([at.x, at.y, at.z, (0.55 + 0.2 * sig.pulse) * own], 0);
+      space.lamps.set([at.x, at.y, at.z, (0.55 + 0.2 * sig.pulse) * own * (1 - goes)], 0);
       const c = v.color?.[0] ?? [0.8, 0.8, 1];
       space.lampColors.set([c[0] ** 2.2, c[1] ** 2.2, c[2] ** 2.2], 0);
     }
     // the words; those that are sung light up what is around them
     const byScene = new Map(layers.map((l) => [l.scene, l]));
     verses.move(t, step, this.boards, this.lines, (q) => byScene.get(q), hers, space);
-    const sung = verses.sheets.find((q) => q.board.scene === s && t > q.board.t0 - 0.1 && t < q.board.t1 + 0.3);
-    const glow = sung ? smooth((t - sung.board.t0) / 0.5) * smooth((sung.board.t1 + 0.3 - t) / 0.5) : 0;
+    const sung = verses.sheets.find((q) => q.board.scene === s && t > q.board.t0 && t < q.board.t1);
+    const glow = sung ? smooth((t - sung.board.t0) / 0.35) * smooth((sung.board.t1 - t) / 0.35) : 0;
     space.lamps[7] = 0;
     if (sung) space.lamps.set([sung.board.x + sung.n[0] * 1.2, sung.board.y0 + sung.board.h * 0.5, sung.board.z + sung.n[1] * 1.2, glow * (verses.kind === 'neon' ? 1.6 : /wall|wrap|shadow/.test(sung.board.on) ? 1.1 : 0.45) * (0.8 + 0.5 * sig.pulse) * own], 4);
     space.lampColors.set((verses.kind === 'neon' && s.weather.colors.length ? brightest(s.weather.colors) : s.weather.ink).map((c) => c ** 2.2), 3);
@@ -366,7 +402,7 @@ export class Take {
       gl.depthMask(false);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      const card = layer === home ? this.card(layer, v, hers(layer.scene)) : null;
+      const card = homes.includes(layer) ? this.card(layer, v, hers(layer.scene), goes) : null;
       let done = !card;
       for (const q of verses.sheets) {
         if (!q.shown || q.board.scene !== layer.scene) continue;
@@ -381,45 +417,35 @@ export class Take {
     return true;
   }
 
-  /** The layer in which she is: on this side of an opening or beyond it. */
-  home(layers, s, t, hers) {
-    const main = layers.find((l) => l.scene === s);
-    const leave = s.leave;
-    const next = leave && layers.find((l) => l.scene.k === s.k + 1);
-    const at = hers(s);
-    if (next) {
-      const { kind } = leave;
-      const beyond = kind === 'into' ? (at.x - leave.at[0]) * leave.into[0] + (at.z - leave.at[2]) * leave.into[2] > 0 : kind === 'under' ? at.y < 0 : kind === 'onto' ? s.end - t < 1.2 : false;
-      if (beyond) return next;
-    }
-    const prev = layers.find((l) => l.scene.k === s.k - 1);
-    if (prev && s.k) {
-      const { kind } = prev.scene.leave;
-      if (kind === 'out' && at.x < 0) return prev;
-      if (kind === 'lift' && t - s.t < 1) return prev;
-    }
-    return main ?? layers.at(-1);
+  /** The layers in which she is drawn: on this side of a link or beyond it, and while she goes through an opening on both, for she is partly here and partly there. */
+  homes(layers, s, t) {
+    const { scenes } = this.way;
+    const [prev, next] = [scenes[s.k - 1], scenes[s.k + 1]];
+    const k = prev && t < prev.leave.she ? s.k - 1 : next && t >= s.leave.she ? s.k + 1 : s.k;
+    const link = [prev, s].find((q) => q?.leave && /into|out|under/.test(q.leave.kind) && Math.abs(t - q.leave.she) < 1.1);
+    const of = layers.filter((l) => l.scene.k === k || (link && (l.scene === link || l.scene.k === link.k + 1)));
+    return of.length ? of : [layers.find((l) => l.scene === s) ?? layers.at(-1)];
   }
 
   /** Her picture as a card that stands in the place and turns to the camera. */
-  card(layer, v, at) {
+  card(layer, v, at, goes) {
     const m = at.r / HER.r;
     const { eye, up, look } = layer.cam;
     const right = norm([look[1] * up[2] - look[2] * up[1], look[2] * up[0] - look[0] * up[2], look[0] * up[1] - look[1] * up[0]]);
-    const Y = norm([up[0] * 0.6, up[1] * 0.6 + 0.4 * Math.sign(up[1] || 1), up[2] * 0.6]);
+    const Y = norm(up.map((v, k) => v * 0.6 + at.up[k] * 0.4));
     const [x0, y0, x1, y1] = this.painter.around([v]);
     const [mx, my] = [((x0 + x1) / 2 - HER.x) * m, (HER.y - (y0 + y1) / 2) * m];
     const c = [at.x, at.y, at.z];
     return { far: Math.hypot(eye[0] - at.x, eye[2] - at.z), texture: this.painter.picture, at: c.map((q, k) => q + right[k] * mx + Y[k] * my), x: right.map((q) => q * (x1 - x0) * m), y: Y.map((q) => q * (y1 - y0) * m),
-      part: [x0 / PICTURE, 1 - y1 / PICTURE, x1 / PICTURE, 1 - y0 / PICTURE], lit: layer.weather.day.map((q) => lerp(0.98, q, 0.6)), side: [0, 1].map((k) => { const d = [right, Y][k]; const { sun } = layer.weather; return d[0] * sun[0] + d[1] * sun[1] + d[2] * sun[2]; }), mine: at, hop: Math.max(0, HER.y - v.pos.y) * m };
+      part: [x0 / PICTURE, 1 - y1 / PICTURE, x1 / PICTURE, 1 - y0 / PICTURE], lit: layer.weather.day.map((q) => lerp(0.98, q, 0.6 * (1 - goes))), clear: goes, side: [0, 1].map((k) => { const d = [right, Y][k]; const { sun } = layer.weather; return d[0] * sun[0] + d[1] * sun[1] + d[2] * sun[2]; }), mine: at, hop: Math.max(0, HER.y - v.pos.y) * m };
   }
 
   put(layer, view, flip, card) {
     const { space } = this;
     const { mine: at } = card;
     const w = layer.weather;
-    const low = at.foot > -0.05 && at.foot < 0.2 ? 1 / (1 + (at.leap + card.hop) * 1.4) : 0;
-    if (!flip && low > 0.05) { // where she stands the ground is a little darker, and what light there is throws her shadow
+    const low = (Math.max(0, at.up[1]) * (1 - card.clear) * smooth(1.6 - at.foot) * smooth(1 + at.foot * 4)) / (1 + (Math.max(0, at.foot) + at.leap + card.hop) * 1.4);
+    if (!flip && low > 0.01) { // where she stands the ground is a little darker, and what light there is throws her shadow
       space.card(layer, view, { texture: this.blot(), at: [at.x, 0.02, at.z], x: [at.r * 2.6, 0, 0], y: [0, 0, at.r * 2.6], shadow: 0.8 * low });
       const { sun } = w;
       if (sun[1] > 0.2 && w.strong > 0.15) {
@@ -451,6 +477,13 @@ export class Take {
 const norm = (v) => {
   const l = Math.hypot(...v) || 1;
   return v.map((x) => x / l);
+};
+/** A scene that goes into the air, `u` from 0 to 1: what is far goes first, and in the end it is like the sky behind it. */
+const thick = (weather, u) => ({ weather: { ...weather, haze: weather.haze * (1.2 / weather.haze) ** (u * u) }, veil: smooth(u * 2 - 1) });
+/** What is above while that happens: the lights of the one sky go out, and then those of the other come. */
+const heaven = (a, b, u) => {
+  const [w, k] = u < 0.5 ? [a, 1 - u * 2] : [b, u * 2 - 1];
+  return { ...w, ...blend(a, b, u), heaven: w.heaven.map((v, c) => (c < 3 ? v * k : v)), sunny: w.sunny.map((v) => v * k) };
 };
 const brightest = (colors) => colors.reduce((a, b) => (Math.max(...b) * 2 - Math.min(...b) > Math.max(...a) * 2 - Math.min(...a) ? b : a));
 const blend = (a, b, u) => Object.fromEntries(['top', 'low', 'haze', 'heaven', 'hazy'].map((k) => [k, Array.isArray(a[k]) ? a[k].map((v, c) => lerp(v, b[k][c], u)) : lerp(a[k], b[k], u)]));
