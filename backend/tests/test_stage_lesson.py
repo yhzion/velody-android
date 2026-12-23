@@ -194,6 +194,19 @@ class LectureTest(unittest.IsolatedAsyncioTestCase):
                 keys = [lesson.keep(ask, Script(GOOD, "", SIZE), "fake/one") for ask in "가나다"]
             self.assertEqual(sorted(p.stem for p in Path(folder).iterdir()), keys[1:])
 
+    async def test_each_length_has_its_own_name_beside_it_on_every_screen(self) -> None:
+        import re
+        for w, h in ((821, 1088), (411, 960), (1088, 821)):
+            hello = {"w": w, "h": h, "safe": {"w": w - 28, "h": h - 126}}
+            for his, truth in ((17, 13), (100, 10), (3, 5), (1, 40)):
+                with self.subTest(w=w, his=his, truth=truth):
+                    svg = lesson.beside(Script(GOOD, "", SIZE), "length(A, B)", his, truth, hello)
+                    lines = [float(y) for y in re.findall(r'<path d="M[\d.-]+[ ,]([\d.-]+)', svg)]
+                    names = {text[:2]: float(y) - 6 for y, text in re.findall(r'<text x="[\d.-]+" y="([\d.-]+)"[^>]*>([^<]*)<', svg)}
+                    self.assertEqual((len(lines), set(names)), (2, {"말씀", "실제"}))
+                    self.assertLess(abs(names["말씀"] - lines[0]), abs(names["말씀"] - lines[1]))
+                    self.assertLess(abs(names["실제"] - lines[1]), abs(names["실제"] - lines[0]))
+
     async def test_what_is_counted_by_an_angle_is_not_drawn_as_one(self) -> None:
         script = Script(GOOD, "", SIZE)
         paths = {about: lesson.beside(script, about, 4, 2, HELLO).count('fill="none" stroke=') for about in ("degrees(A, B, C)", "degrees(A, B, C) / 45", "length(A, B)")}

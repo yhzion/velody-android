@@ -38,6 +38,7 @@ DONT_KNOW = "이건 제가 찾은 자료만으로는 틀림없이 설명해 드�
 
 # On a tall screen the board is above the words, on a wide one beside them.
 TALL = {"title": "0.02 0 0.96 0.055", "board": "0.01 0.07 0.98 0.585", "aside": "0.05 0.66 0.9 0.12", "lead": "0.2 0.785 0.78 0.125", "velody": "0 0.795 0.18 0.12", "buttons": "0.2 0.915 0.6 0.06"}
+NARROW = {**TALL, "board": "0.01 0.07 0.98 0.54", "aside": "0.05 0.61 0.9 0.12"}  # folded: the card of a question is higher there
 WIDE = {"title": "0.64 0.02 0.35 0.12", "board": "0 0 0.62 1", "aside": "0.64 0.6 0.35 0.18", "lead": "0.64 0.17 0.35 0.4", "velody": "0.72 0.79 0.18 0.13", "buttons": "0.64 0.92 0.35 0.08"}
 SCENE = ('<cue id="scene" op="scene" palette="#1b2833 #8ec5ff #ffd479 #ff9fb2 #9be3b0" ink="#f4f1e8" '
          'bg="radial-gradient(130% 100% at 50% 30%,#22323f,#18232d 70%)"></cue>')
@@ -393,7 +394,8 @@ async def prepare(ask: str, facts: dict, size: tuple[int, int], tell: Callable[[
 # ------------------------------------------------------------------ on the screen
 
 def place_of(hello: dict) -> dict[str, str]:
-    return WIDE if hello.get("w", 1) > hello.get("h", 2) else TALL
+    w, h = hello.get("w", 1), hello.get("h", 2)
+    return WIDE if w > h else NARROW if w < 600 else TALL
 
 
 def board_size(hello: dict) -> tuple[int, int]:
@@ -448,7 +450,8 @@ def beside(script: Script, about: str, his: float, truth: float, hello: dict) ->
             paper.add(f"segment({name}o, {name}b, {look})", 1)
             paper.add(f"{name} = angle({name}a, {name}o, {name}b, {look})", 1)
     else:
-        paper.add(f"x = segment(point(0, 0.12 * {max(his, truth)}), point({his}, 0.12 * {max(his, truth)}), color='pink', dashed=True)", 1)
+        up = max(his, truth) * min(h - 8, 76) / (w - 8)  # room for both names between the lines, each beside its own
+        paper.add(f"x = segment(point(0, {up}), point({his}, {up}), color='pink', dashed=True)", 1)
         paper.add(f"y = segment(point(0, 0), point({truth}, 0), color='yellow')", 1)
     paper.add(f"label(x, {mine})", 1)
     paper.add(f"label(y, {true})", 1)
