@@ -1791,7 +1791,7 @@ export class Velody {
     const near = body.near;
     u.set([x + (frame[0] * body.x + frame[2] * body.y) * near, y + (frame[1] * body.x + frame[3] * body.y) * near, own, this.slot], 0);
     u.set([m[3] / det, -m[1] / det, -m[2] / det, m[0] / det], 4);
-    u.set([this.form ? 1 : 0, this.glass, light, g(KEY.glow) + this.lit * 0.5 + (dance?.light ?? 0)], 8);
+    u.set([this.form ? 1 : 0, this.glass, light, (g(KEY.glow) + this.lit * 0.5 + (dance?.light ?? 0)) * (this.painter.canvas ? 1 : 0.3)], 8);
     u.set([...this.color[0], this.turn], 12);
     u.set([...this.color[1], this.think], 16);
     u.set([...this.color[2], this.parent ? 0 : this.listen], 20);

@@ -1,7 +1,10 @@
-// The mason and the lamplighter of a song's space, beside the page: makes triangles of the forms (forms.js) of a scene, and then works out for
-// every corner how much light comes to it from the sky, from the lamps and from what stands around it.
-// In: {scene, items, matters, light, ground}, or {drop: scene}. Out: {scene, id, bytes, n, box, moves, lit} for every piece, first without and then with its light.
-import { boxes, build, hills, meets, Mesh, STRIDE } from './forms.js';
+// The surveyor, the mason and the lamplighter of a song's space, beside the page: lays the way (way.js), puts the things of a scene where they belong,
+// makes triangles of their forms (forms.js), and then works out for every corner how much light comes to it from the sky, from the lamps and from
+// what stands around it.
+// In: {lay: what a Way is made of, keep, anew}, {scene, light}, or {drop: scene}. Out: {way}; {scene, lamps}; {scene, id, bytes, n, box, moves, lit} for every piece,
+// first without and then with its light.
+import { boxes, build, meets, Mesh, STRIDE } from './forms.js';
+import { planned, Way } from './way.js';
 
 const PIECE = 9; // things in a piece
 const RAYS = 26;
@@ -15,6 +18,7 @@ const rays = Array.from({ length: RAYS }, (_, k) => { // over a half ball, more 
   return [Math.cos(a) * r, Math.sin(a) * r, Math.sqrt(1 - u)];
 });
 
+let way = null;
 const queue = [];
 let working = false;
 onmessage = ({ data }) => {
@@ -22,9 +26,37 @@ onmessage = ({ data }) => {
     for (const job of queue) if (job.scene === data.drop) job.dropped = true;
     return;
   }
-  queue.push(data);
+  if (data.lay) {
+    way = new Way(planned(data.lay), data.anew ? null : way, data.keep);
+    postMessage({ way: way.plain(), anew: data.anew });
+    return;
+  }
+  const job = furnished(data);
+  if (!job) return; // there is another way by now
+  queue.push(job);
   if (!working) work();
 };
+
+/** The things of a scene, where they stand, and its lamps. */
+function furnished({ scene, light }) {
+  const s = way.scenes.find((q) => q.id === scene);
+  if (!s) return null;
+  const { own } = s;
+  const { matters } = own;
+  const ground = { relief: 0, wet: 0, ...own.ground };
+  const items = [...s.boards.flatMap((b) => way.host(b).map((it) => ({ ...it, parts: it.parts.map((p) => ({ ...p, matter: own.board })) }))), ...way.things(s, { ...own, ground })];
+  const lamps = [];
+  for (const it of items) for (const p of it.parts) {
+    const m = matters[p.matter];
+    if (!(m?.glow > 0.2) || !/ball|post|block|ring|disc|dome|crystal|cone|tube/.test(p.kind)) continue;
+    const [c, z, k] = [Math.cos(it.yaw), Math.sin(it.yaw), it.size];
+    const large = Math.max(p.w, Math.min(p.h, 3), 0.2) * k;
+    lamps.push({ x: it.x + (c * p.x + z * p.z) * k, y: it.y + (p.y + p.h / 2) * k, z: it.z + (c * p.z - z * p.x) * k, r: large * (p.kind === 'ring' ? 1.1 : 1.9) + 0.25, color: [m.r, m.g, m.b].map(linear), glow: Math.min(0.9, m.glow * (p.kind === 'ring' || large > 3 ? 0.12 : 0.34)) });
+  }
+  postMessage({ scene, lamps });
+  const g = matters[ground.matter];
+  return { scene, items, matters, light: { ...light, floor: [g.r, g.g, g.b].map(linear) }, ground: { ...way.relief(s, ground.relief), matter: ground.matter } };
+}
 
 async function work() {
   working = true;
@@ -82,7 +114,7 @@ function send(job, id, lit) {
   const bytes = mesh.bytes.slice(0, mesh.n * STRIDE);
   const one = id ? job.lists[id - 1][0] : null;
   const box = extent(mesh);
-  postMessage({ scene: job.scene, id, n: mesh.n, bytes, lit, box, moves: one?.moves ? { kind: one.moves, x: one.x, y: one.moves === 'swinging' ? box[4] : one.y, z: one.z, seed: one.seed % 7 } : null }, [bytes.buffer]);
+  postMessage({ scene: job.scene, id, n: mesh.n, bytes, lit, box, moves: one?.moves ? { ...one.moves, x: one.x, y: one.moves.kind === 'swinging' ? box[4] : one.y, z: one.z, yaw: one.yaw, high: box[4] - box[1], half: ((box[3] - box[0]) * Math.abs(Math.cos(one.yaw)) + (box[5] - box[2]) * Math.abs(Math.sin(one.yaw))) / 2, seed: one.seed % 7 } : null }, [bytes.buffer]);
 }
 const breath = () => new Promise((ok) => setTimeout(ok));
 

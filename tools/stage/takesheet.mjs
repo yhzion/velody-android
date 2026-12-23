@@ -23,10 +23,10 @@ await feed(rows, song);
 const dir = KEEP || fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'sheet-'));
 fs.mkdirSync(dir, { recursive: true });
 await page.evaluate((t) => player.to(t), Math.max(0, times[0] - 1));
-await page.waitForFunction(() => __stage.take?.done === __stage.take?.world && __stage.take.way, null, { timeout: 60000 });
+await page.waitForFunction(() => __stage.take?.way, null, { timeout: 60000 });
 for (const [k, t] of times.entries()) {
-  await page.evaluate((t) => player.to(Math.max(0, t - 1.6)), t); // the last second before it is played, so that everything is on its way
-  await page.waitForFunction((t) => player.now() >= t, t, { polling: 'raf' });
+  await page.evaluate((t) => player.to(Math.max(0, t - 2.4)), t); // the last seconds before it is played, so that everything is on its way
+  await page.waitForFunction((t) => player.now() >= t && __stage.take.sets.get(__stage.take.way.scene(t))?.done, t, { polling: 'raf' });
   await page.screenshot({ path: path.join(dir, `${String(k).padStart(3, '0')}.jpg`), type: 'jpeg', quality: 92 });
 }
 await close();

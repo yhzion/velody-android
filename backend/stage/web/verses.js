@@ -95,14 +95,13 @@ export class Verses extends Case {
     const line = lyrics[at];
     const own = said.cue;
     const falls = !!own.out; // it goes when it has been sung; the others stand there for good
-    const comes = /\S/.test(own.in);
     const korean = said.korean && this.knows(said.korean) ? said.korean : null;
     const foot = korean ? Math.min(bh * 0.2, WIDE * 0.085) : 0;
-    const times = sungAt(line, lyrics[at + 1], own.words.map((w) => w.text), falls ? board.t1 : Infinity);
-    if (!falls) times.until = Infinity;
+    const times = sungAt(line, null, own.words.map((w) => w.text), Infinity);
+    times.until = falls ? Math.max(...times.words.flatMap((w) => w.chars)) + 0.8 : Infinity; // no letter leaves before the voice has left it
     const align2 = ['center', align];
     const area = { ...box, h: bh - foot * 1.25 };
-    put('line', { ...own, align: align2 }, area, { waits: !comes, shown: board.shown, over: falls ? undefined : board.t1 + 0.3 }, times);
+    put('line', { ...own, in: '', align: align2 }, area, { waits: true, shown: board.shown, over: falls ? undefined : board.t1 + 0.3 }, times);
     if (korean) put('korean', { ...korean, align: ['center', 'center'], in: '', hold: '', out: '' }, { x: box.x, y: box.y + bh - foot, w: bw, h: foot }, { waits: true, shown: board.shown, over: board.t1 + 0.3 }, { until: Infinity, words: korean.words.map(() => ({ t: line.t, end: line.end, chars: [line.t] })) });
     for (const l of type.lines.values()) { // where the words really are, for the lamp, for her and for whoever measures
       if (l.name !== 'line') continue;
@@ -197,7 +196,7 @@ export class Verses extends Case {
     const { board: b, type } = s;
     const { eye, deep } = b.scatter;
     const wall = b.on === 'shadow';
-    const k = wall ? 1 : 1 - smooth((t - b.t0 - 0.15) / 0.8);
+    const k = wall ? 1 : 1 - smooth((t - b.t0 + 0.7) / 0.8); // they are the line when the voice comes
     const [dx, dz] = [eye[0] - b.x, eye[2] - b.z];
     const e = [s.W / 2 + (dx * s.r[0] + dz * s.r[1]) / s.k, s.H - eye[1] / s.k, (dx * s.n[0] + dz * s.n[1]) / s.k];
     const from = type.pieces;

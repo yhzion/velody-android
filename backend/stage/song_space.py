@@ -26,8 +26,10 @@ HOWS = "one ring both left right over scatter far".split()
 BOARDS = "stand wall hang wrap float door scatter shadow road".split()  # how a line can stand in the place
 LINKS = "into out onto lift under tilt".split()  # how one scene leads into the next, see web/way.js
 SHAPES = "round square arch keyhole".split()
-LIVELY = "turning swinging floating beating".split()
+LIVELY = "turning swinging floating beating toppling rising growing shrinking".split()
+DEEDS = "on push before behind above inside".split()  # what Velody does with the great thing of a scene, see web/way.js
 ACTS = "drop stack push swing float magnet blow throw shatter melt merge ribbon inflate jamo brush stretch echo".split()
+REST_S = 2.6  # without a word, for the world to turn over or the camera to turn round
 LEAST_S = 11.0  # a scene that is shorter has no time to be understood
 WRITER_S = 60.0  # a description that takes longer comes too late for most of the song
 MOST_FORMS, MOST_PARTS, MOST_SETS = 14, 14, 6
@@ -40,8 +42,10 @@ real light, so think in things, scale, light and movement, never in effects.
 What makes such a take great:
 - The world has ONE RULE of its own, stated by the first scene, kept strictly, and its consequence is the climax. Time and scale are material. Things are built and heavy, not decoration.
 - Near and far change roles in one movement. We see her react before we see what she sees. A small human detail carries the large picture. Light has a source inside the scene.
-- One ruling colour for a chapter; its change is the turn of the story. Mass, repetition and symmetry, and one thing that breaks them. Cloth, water, leaves move as one body.
+- Two chapters of colour in a song, three at most, each ruled by one hue in shade and light. The change of colour is THE turn of the story and comes once, so it must not come early. When the course of the
+  official video is given, its chapters are yours: the same ruling hues, turning at the same scene. Inside a chapter only the amount of light changes: verses hold back, hooks burst with light. Mass, repetition and symmetry, and one thing that breaks them. Cloth, water, leaves move as one body.
 - Every scene has one witty idea that only a camera in space can tell, and that comes out of what its lines say here: something is first seen as one thing and turns out to be another, by scale, viewpoint, gravity, inside and outside, reflection or shadow. Say it in one plain sentence that a child would understand and be surprised by.
+- Velody is never a bystander: in every scene she causes what happens to the great thing, is caught in it, rides it, hides behind it or is surprised by it.
 - The way out of a scene is an idea, too: a thing of this scene is or holds the next world. It lands on an accent and means something. The last scene answers the first.
 
 The links the camera can fly, each a real movement through space:
@@ -51,7 +55,7 @@ onto THING: THING has a flat round or square upper side (a table, a drum, a coin
 lift THING: the camera rises, and all of this scene was a small world on the upper side of THING, which stands in the NEXT scene
 under: the floor is a surface; the camera rolls over through it, and what looked like the mirror image is the next scene, upside down until one is there
 tilt: the wall ahead becomes the ground; gravity turns by a quarter, and one walks on along it
-Never the same kind twice in a row, and at least four kinds in a song that has six scenes or more.
+Never the same kind twice in a row, only what is possible after that scene, and as many different kinds as the song allows.
 
 Answer in English, exactly in this form, no other text. First two journeys that are quite different in rule and world, in four lines each, then the bolder one that tells THIS song better, worked out:
 A RULE: ...   A WORLD: ...   A IMAGE: ...   A END: ...
@@ -59,11 +63,11 @@ B RULE: ...   B WORLD: ...   B IMAGE: ...   B END: ...
 CHOSEN: A or B, and why in one line
 RULE: the one rule of this world
 WORLD: where all of this is, the matter it is made of, with era
-COLOURS: the ruling colour of every chapter with a hex value for shade and one for light, and at which scene and why it turns
+COLOURS: S0-S5 #shade #light; S6-S8 #shade #light; why it turns there       (every scene is in one chapter)
 IMAGE: the one image people will remember, and in which scene
 END: what the last picture says that the first did not
 then for every scene that is listed, one line each:
-S0: SEEN first ... TURNS OUT ... | LINE how that comes from its words, by number | HERO the one great thing that carries it, with its size in metres | SHE what Velody does | LINK kind THING: what becomes what, and why here
+S0: SEEN first ... TURNS OUT ... | LINE how that comes from its words, by number | HERO the one great thing that carries it, with its size in metres | SHE what Velody does with the hero, and at which line | LINK kind THING: what becomes what, and why here
 The last scene has no link. Under 60 words for a scene."""
 
 SCENE = """You build one scene of a music video that is one single take in real 3D space. A program makes it from your description, in metres, out of simple parts of matter, with real light,
@@ -91,10 +95,13 @@ FORM name: part; part; part       3 to 5 forms of 3 to 12 parts
         arch and ring stand upright and one can go through them; sheet is hanging cloth; gable is a roof; rope sags between two ends; tree takes "leaf matter" for its crown; leafs is a bush;
         tuft is grass; tube lies on its side; disc is a flat round slab; crystal is a tall six-sided stone; cone stands on its wide end; bell also makes lamps, skirts and hanging coats; cup is open above, a bowl
         when it is flat; drop is a tear with its point up; wheel stands upright, with spokes
-SET: form how [every m] [distance m] [xsize] [turning|swinging|floating|beating]; ...       2 to 4 in all. how is one of
+SET: form how [every m] [distance m] [xsize] [turning|swinging|floating|beating|toppling|rising|growing|shrinking] [L12]; ...       2 to 4 in all. toppling: they fall like dominoes, one after the other; rising: they come out of
+        the ground; growing, shrinking: over ten seconds, from or to a fifth of the size you give; with a line's number it begins when that line is sung. how is one of
         one (the hero, once; do this first), ring (around the hero), both, left, right (rows along the way), over (across the way: one goes through or under it), far (on the horizon)
-WORDS: 2 or 3 of {BOARDS}       how the lines stand: stand (free letters on the ground), wall (painted on a wall), hang (high in the air), wrap (around a pillar), float (over water), door (in a gate one
+WORDS: 2 or 3 of {BOARDS}       how the lines stand: stand (free letters on the ground), wall (painted on a wall, for one line of the whole song that is worth it), hang (high in the air), wrap (around a pillar), float (over water), door (in a gate one
         goes through), scatter (letters at all depths that are the line from one single point only), shadow (a tangle of letters throws the line on a wall), road (painted on the ground; only with rise, high, fly)
+SHE: act [L12]; act [L14]       1 to 3 things Velody does with the hero, by line number or, without one, while nobody sings: on (sits on top of it), push (leans against its side), before (tiny in front of it),
+        behind (looks out from behind it), above (floats over it), inside (in the middle of it)
 L12: board act       optional, for at most 2 lines, by number: how it stands and what its letters do when sung, one of {ACTS}. Only where the words tell it."""
 SCENE = (SCENE.replace("{AIRS}", " | ".join(AIRS)).replace("{KINDS}", ", ".join(KINDS)).replace("{PARTS}", ", ".join(PARTS)).replace("{MOVES}", ", ".join(MOVES))
          .replace("{BOARDS}", ", ".join(BOARDS)).replace("{ACTS}", ", ".join(ACTS)))
@@ -127,8 +134,9 @@ def hooks(sections: list[dict], text: dict[int, str]) -> set[int]:
     return {k for k, w in worth.items() if w >= best * 0.72}
 
 
-def scenes_of(sections: list[dict], text: dict[int, str]) -> list[dict]:
-    """The scenes of the take: {t, end, hook, energy, lines, sections}, energy from 0 to 1 within this song. A section is one, unless it is too short for it."""
+def scenes_of(sections: list[dict], text: dict[int, str], lyrics: list[dict]) -> list[dict]:
+    """The scenes of the take: {t, end, hook, energy, lines, sections, links}, energy from 0 to 1 within this song. A section is one, unless it is too short
+    for it. `links`: how the camera can go over into the next: the world turns over, or the camera turns round, only while nobody sings."""
     known = [s["energy"] for s in sections if s.get("energy") is not None]
     low, high = (min(known), max(known)) if known else (0, 1)
     middle = hooks(sections, text)
@@ -145,6 +153,12 @@ def scenes_of(sections: list[dict], text: dict[int, str]) -> list[dict]:
             last |= {"end": one["end"], "hook": last["hook"] or one["hook"], "energy": round((last["energy"] * a + loud * b) / (a + b), 2), "lines": last["lines"] + one["lines"], "sections": last["sections"] + [k]}
         else:
             out.append(one)
+    sung = {l["n"]: (l["t"], (l.get("chars") or [l.get("end") or l["t"] + 3])[-1]) for l in lyrics if l.get("t") is not None}
+    for one, after in zip(out, out[1:]):
+        last = max((sung[n][1] for n in one["lines"] if n in sung), default=one["end"] - 9)
+        rows = [sung[n] for n in after["lines"] if n in sung]
+        rests = [b - a for a, b in zip([max(last, one["end"] - 1), *(end for _, end in rows)], [*(start for start, _ in rows), after["end"] - 3])]
+        one["links"] = ["into", "onto", *(["under", "tilt"] if rests[0] >= REST_S else []), *(["out", "lift"] if max(rests) >= REST_S else [])]
     return out
 
 
@@ -163,12 +177,13 @@ def journey_prompt(song: str, scenes: list[dict], text: dict[int, str], sheet: d
         rows.append("The last songs were these journeys; this one is another in rule, world and links:\n- " + "\n- ".join(past))
     rows.append("The scenes of the take:")
     for k, s in enumerate(scenes):
-        rows.append(f"S{k}{' (hook)' if s['hook'] else ''}, {s['end'] - s['t']:.0f} s, energy {round(s['energy'] * 10)}: " + (" / ".join(f"{n}: {text[n]}" for n in s["lines"] if n in text) or "nobody sings"))
+        rows.append(f"S{k}{' (hook)' if s['hook'] else ''}, {s['end'] - s['t']:.0f} s, energy {round(s['energy'] * 10)}{', possible links ' + ', '.join(s['links']) if s.get('links') else ''}: " + (" / ".join(f"{n}: {text[n]}" for n in s["lines"] if n in text) or "nobody sings"))
     return "\n".join(rows)
 
 
-def read_journey(text: str, count: int) -> dict | None:
+def read_journey(text: str, scenes: list[dict]) -> dict | None:
     """{rule, world, colours, image, end, scenes: [{told, link, thing}]}, or None when it is no journey."""
+    count = len(scenes)
     at = text.find("CHOSEN")
     text = text[max(0, at):]
     out: dict = {"scenes": [{"told": "", "link": None, "thing": ""} for _ in range(count)]}
@@ -181,13 +196,15 @@ def read_journey(text: str, count: int) -> dict | None:
             link = re.search(r"LINK\W+(\w+)\s*([^:|]*)", told)
             kind = link[1].lower() if link else ""
             out["scenes"][k] = {"told": told, "link": kind if kind in LINKS else None, "thing": _word(re.sub(r"(?i)^(the|a|an)\s+", "", link[2].strip()))[:30] if link else ""}
+    out["chapters"] = [(int(m[1]), int(m[2] or m[1]), m[3].lower(), m[4].lower()) for m in re.finditer(r"S(\d+)(?:\s*[-\u2013]\s*S?(\d+))?\W*?(#[0-9a-fA-F]{6})\W+(#[0-9a-fA-F]{6})", out.get("colours", ""))]
     known = sum(bool(s["told"]) for s in out["scenes"])
     if known < max(1, count * 0.7):
         return None
     used: list[str] = []
-    for k, s in enumerate(out["scenes"][:-1]):  # never the same twice in a row
-        if not s["link"] or used[-1:] == [s["link"]]:
-            s["link"] = next(kind for kind in LINKS[k % len(LINKS):] + LINKS if kind != (used or [None])[-1] and (kind != out["scenes"][k + 1]["link"]))
+    for k, s in enumerate(out["scenes"][:-1]):  # never the same twice in a row, and the world does not turn over while somebody sings
+        able = scenes[k].get("links") or LINKS
+        if s["link"] not in able or used[-1:] == [s["link"]]:
+            s["link"] = next((kind for kind in able[k % len(able):] + able if kind not in ((used or [None])[-1], out["scenes"][k + 1]["link"])), able[0])
         used.append(s["link"])
         s["thing"] = s["thing"] or "opening"
     out["scenes"][-1]["link"] = None
@@ -198,7 +215,9 @@ def scene_prompt(journey: dict, k: int, one: dict, text: dict[int, str], ink: st
     """What the hand gets that builds scene k: the whole journey in short, its own part of it, and the things of the links that it has to make."""
     here, before = journey["scenes"][k], journey["scenes"][k - 1] if k else None
     rows = [f"{name.upper()}: {journey[name]}" for name in ("rule", "world", "colours", "image") if name in journey]
-    rows += [f"The palette of the song: {' '.join(palette)}; its lettering is {ink}, so keep a calm part of the picture clearly {'darker' if light_of(ink) > 0.3 else 'lighter'}. The hex values of COLOURS for this chapter rule; be bold with them."]
+    rows += [f"The palette of the song: {' '.join(palette)}; its lettering is {ink}, so keep a calm part of the picture clearly {'darker' if light_of(ink) > 0.3 else 'lighter'}."]
+    if chapter := _chapter(journey, k):
+        rows.append(f"The colour of this chapter rules sky, ground and most matters: shade {chapter[2]}, light {chapter[3]}. At most one small thing has another colour, and it means something.")
     if before:
         rows.append(f"The scene before: {before['told']}")
     rows += [f"YOUR SCENE, S{k}, {one['end'] - one['t']:.0f} s, energy {round(one['energy'] * 10)} of 10{', the hook: the largest and brightest of all' if one['hook'] else ''}: {here['told']}",
@@ -212,6 +231,10 @@ def scene_prompt(journey: dict, k: int, one: dict, text: dict[int, str], ink: st
     if here["link"] == "under":
         rows.append("The floor is the surface through which one leaves: a dark, wet, shining ground.")
     return "\n".join(rows)
+
+
+def _chapter(journey: dict, k: int) -> tuple | None:
+    return next((c for c in journey.get("chapters", []) if c[0] <= k <= c[1]), None)
 
 
 # ------------------------------------------------------------------ reading a description
@@ -291,7 +314,7 @@ def _sets(text: str, forms: dict, ring: bool = False) -> list[dict]:
         n = [float(w) for w in words if NUMBER.fullmatch(w) and float(w) >= 0]
         size = next((float(w[1:]) for w in words if re.fullmatch(r"x\d*\.?\d+", w)), 1.0)
         every, off = (_named(one, "every", 0, 80, 0), _named(one, "distance", 0, 90, 0)) if "every" in one or "distance" in one else (n[1] if len(n) > 1 else 0, n[0] if n else 0) if ring else (n[0] if n else 0, n[1] if len(n) > 1 else 0)
-        out.append({"form": name, "how": how, "every": min(80.0, every), "off": min(90.0, off), "size": min(3.0, max(0.3, size)), **({"moves": moves} if (moves := next((w for w in words if w in LIVELY), None)) else {})})
+        out.append({"form": name, "how": how, "every": min(80.0, every), "off": min(90.0, off), "size": min(3.0, max(0.3, size)), **({"moves": moves} if (moves := next((w for w in words if w in LIVELY), None)) else {}), **({"at": int(m[1])} if (m := re.search(r"\bL(\d+)\b", one)) else {})})
     return out[:MOST_SETS]
 
 
@@ -325,6 +348,8 @@ def read_scene(text: str) -> dict:
             plan["move"] = next((w for w in re.findall(r"[a-z]+", low) if w in MOVES), "glide")
         elif key == "SET":
             plan["set"] = [*plan.get("set", []), *_sets(value, plan["forms"])][:MOST_SETS]
+        elif key == "SHE":
+            plan["she"] = [{"act": m[1], **({"at": int(m[2])} if m[2] else {})} for m in re.finditer(rf"\b({'|'.join(DEEDS)})\b[^;]*?(?:\bL(\d+)|;|$)", value)][:4]
         elif key == "WORDS":
             plan["words"] = [w for w in re.findall(r"[a-z]+", low) if w in BOARDS]
         elif re.fullmatch(r"L\d+", key):
@@ -371,6 +396,13 @@ def whole(plan: dict, ink: str, palette: list[str]) -> dict | None:
 def chain(scenes: list[dict], journey: dict, written: list[dict]) -> list[dict]:
     """The scenes of a song with what was written about each, linked: the thing through which one leaves a scene stands in it, or in the next one if one comes out of it."""
     out = [{**{key: one[key] for key in ("t", "end", "hook", "energy")}, **plan, "link": told["link"], "thing": None, "entry": None, "told": told["told"]} for one, plan, told in zip(scenes, written, journey["scenes"])]
+    for k, scene in enumerate(out):  # a chapter has one colour, whoever has written its scenes
+        if chapter := _chapter(journey, k):
+            _, _, shade, light = chapter
+            for name in ("top", "low"):
+                h, l, sat = _hls(scene["sky"][name])
+                if sat > 0.15 and l > 0.03 and min(_apart(h, _hls(c)[0]) for c in (shade, light)) > 0.09:
+                    scene["sky"][name] = _hue(_hls(light if _hls(light)[2] > 0.15 else shade)[0], l, min(sat, max(_hls(shade)[2], _hls(light)[2])))
     for k, told in enumerate(journey["scenes"][: len(out) - 1]):
         inside = told["link"] in ("into", "onto")
         if told["link"] in ("into", "out", "onto", "lift"):
@@ -381,6 +413,15 @@ def chain(scenes: list[dict], journey: dict, written: list[dict]) -> list[dict]:
         for name in filter(None, (scene["thing"], scene["entry"])):
             scene["set"] = [s for s in scene["set"] if s["form"] != name] or scene["set"]
     return out
+
+
+def _hls(color: str) -> tuple[float, float, float]:
+    return colorsys.rgb_to_hls(*(int(color[i: i + 2], 16) / 255 for i in (1, 3, 5)))
+
+
+def _apart(a: float, b: float) -> float:
+    """How far two hues are from each other, 0 to 0.5."""
+    return abs((a - b + 0.5) % 1 - 0.5)
 
 
 def _named_form(scene: dict, name: str) -> str | None:
@@ -536,10 +577,12 @@ def _hue(h: float, l: float, s: float) -> str:
 
 # ------------------------------------------------------------------ asking for one
 
-def write(system: str, question: str, model: str, stop: threading.Event, most: int = 6000) -> str:
+def write(system: str, question: str, model: str, stop: threading.Event, most: int = 14000) -> str:
     """One model at it, and the next one when it fails; blocking."""
     t0 = time.monotonic()
-    said = models.complete(model, system, question, most, stop=stop)
+    said = models.complete(model, system, question, most, effort="low", stop=stop)
+    if not said.strip():
+        raise ValueError(f"{model} said nothing")
     log.info("written in %.1fs, %d characters", time.monotonic() - t0, len(said))
     return said
 

@@ -33,16 +33,14 @@ vec3 shown(vec3 c) { // the lens is a little darker towards its edge, and film h
 
 const WORLD_VERT = `${COMMON}
 layout(location=0) in vec3 aP; layout(location=1) in vec4 aN; layout(location=2) in vec4 aC; layout(location=3) in uvec4 aM; layout(location=4) in vec2 aU; layout(location=5) in vec4 aL;
-uniform mat4 uView, uShade; uniform vec4 uTurn, uHang; // a thing that moves: round the upright through x z by an angle, up by so much; swinging from x y z
+uniform mat4 uView, uShade, uMove; // uMove: how a thing has moved from where it was built
 out vec3 vP, vN, vC, vL; out vec2 vU; out vec4 vS; flat out vec4 vM;
 void main() {
   vec3 p = aP;
   float w = aN.w; // wind
   p.xz += w * vec2(sin(uTime * 1.3 + p.x * .5 + p.y * .4), cos(uTime * 1.1 + p.z * .6)) * .13;
   vec3 n = aN.xyz;
-  if (uHang.w != 0.) { vec2 q = p.xy - uHang.xy, c = vec2(cos(uHang.w), sin(uHang.w)); p.xy = uHang.xy + vec2(q.x * c.x - q.y * c.y, q.x * c.y + q.y * c.x); }
-  if (uTurn.z != 0.) { vec2 q = p.xz - uTurn.xy, c = vec2(cos(uTurn.z), sin(uTurn.z)); p.xz = uTurn.xy + vec2(q.x * c.x + q.y * c.y, q.y * c.x - q.x * c.y); n.xz = vec2(n.x * c.x + n.z * c.y, n.z * c.x - n.x * c.y); }
-  p.y += uTurn.w;
+  p = (uMove * vec4(p, 1.)).xyz; n = mat3(uMove) * n;
   vP = p; vN = n; vC = pow(aC.rgb, vec3(2.2)); vL = aL.rgb * aL.rgb * 8.; vU = aU;
   vM = vec4(float(aM.x), float(aM.y) / 32., float(aM.z) / 255., float(aM.w) / 255.);
   vS = uShade * vec4(p + n * .05, 1.);
@@ -62,7 +60,7 @@ vec3 bump(vec3 n, float h) {
   float det = dot(dx, a);
   return normalize(abs(det) * n - sign(det) * (dFdx(h) * a + dFdy(h) * b));
 }
-float line(float x, float w, float every) { float d = abs(fract(x / every + .5) - .5) * every; float f = fwidth(x); return (1. - smoothstep(w, w + f + 1e-4, d)) * clamp(1.5 - f / (every * .3), 0., 1.); }
+float line(float x, float w, float every) { float d = abs(fract(x / every + .5) - .5) * every, f = fwidth(x), W = max(w, f * .75); return (1. - smoothstep(W - f * .5, W + f * .5 + 1e-4, d)) * (w / W) * clamp(1.6 - f / (every * .3), 0., 1.); } // never thinner than a point; fainter instead
 float shade() {
   vec3 s = vS.xyz * .5 + .5;
   vec2 q = abs(s.xy - .5);
@@ -85,15 +83,15 @@ void main() {
   vec3 c = vC; float rough = .82, metal = 0., h = 0., through = 0., wet = 0., clear = 0.;
   c *= .86 + .3 * big.r; // nothing is of one colour
   if (${is('plaster')}) { c *= .93 + .12 * mid.r; float run = texture(uNoise, vec2(u.x * .9, u.y * .05)).r; c *= 1. - .22 * smoothstep(.5, .75, run); h = mid.r * .012; }
-  else if (${is('stone')}) { float r = floor(u.y / .62), j = max(line(u.y, .008, .62), line(u.x + mod(r, 2.) * .55, .008, 1.1)); c *= .78 + .4 * chance(vec2(floor((u.x + mod(r, 2.) * .55) / 1.1 + .5), r)) * .5 + .12 * mid.r; c *= 1. - .55 * j; h = mid.r * .02 + small.r * .006 - j * .02; }
-  else if (${is('concrete')}) { float j = max(line(u.x, .006, 2.4), line(u.y, .006, 1.2)); c *= .85 + .2 * mid.r; c *= 1. - .4 * j; float run = texture(uNoise, vec2(u.x * .7, u.y * .04)).r; c *= 1. - .3 * smoothstep(.48, .72, run); h = mid.r * .012 + small.g * .001 - j * .01; rough = .7; }
+  else if (${is('stone')}) { float r = floor(u.y / .62), j = max(line(u.y, .008, .62), line(u.x + mod(r, 2.) * .55, .008, 1.1)); c *= .78 + .4 * chance(vec2(floor((u.x + mod(r, 2.) * .55) / 1.1 + .5), r)) * .5 + .12 * mid.r; c *= 1. - .55 * j; h = mid.r * .02 + small.r * .006; }
+  else if (${is('concrete')}) { float j = max(line(u.x, .006, 2.4), line(u.y, .006, 1.2)); c *= .85 + .2 * mid.r; c *= 1. - .4 * j; float run = texture(uNoise, vec2(u.x * .7, u.y * .04)).r; c *= 1. - .3 * smoothstep(.48, .72, run); h = mid.r * .012 + small.g * .001; rough = .7; }
   else if (${is('marble')}) { vec2 q = u * .22 + (mid.r - .5) * .35; float v = abs(texture(uNoise, q).r - .5) * 2.; c = mix(c * .55, c * 1.05, smoothstep(.0, .13, v)); c *= .92 + .1 * mid.b; rough = .22; }
-  else if (${is('wood')}) { float r = floor(u.x / .19); vec4 g = texture(uNoise, vec2(u.x * 1.6 + r * .31, u.y * .11 + r * .57)); float j = line(u.x, .004, .19); c *= .66 + .5 * g.b + .16 * chance(vec2(r, 3.)); c *= 1. - .6 * j; h = g.b * .004 - j * .008; rough = .5; }
+  else if (${is('wood')}) { float r = floor(u.x / .19); vec4 g = texture(uNoise, vec2(u.x * 1.6 + r * .31, u.y * .11 + r * .57)); float j = line(u.x, .004, .19); c *= .66 + .5 * g.b + .16 * chance(vec2(r, 3.)); c *= 1. - .6 * j; h = g.b * .004; rough = .5; }
   else if (${is('metal')}) { metal = 1.; rough = .26 + .2 * mid.r; c *= .9 + .16 * texture(uNoise, vec2(u.x * .3, u.y * 7.)).b; h = small.r * .0012; }
   else if (${is('glass')}) { rough = .05; clear = 1.; }
   else if (${is('cloth')}) { c *= .82 + .25 * small.b; h = small.b * .003; rough = .95; through = .35; }
-  else if (${is('brick')}) { float r = floor(u.y / .085), x = u.x + mod(r, 2.) * .12, j = max(line(u.y, .006, .085), line(x, .006, .24)); c *= .6 + .7 * chance(vec2(floor(x / .24 + .5), r)); c = mix(c, vec3(.32, .3, .28) * (vC.r + .4), j * .7); h = -j * .012 + small.r * .004; }
-  else if (${is('tile')}) { vec2 q = floor(u / .42 + .5); float j = max(line(u.x, .005, .42), line(u.y, .005, .42)); c *= .8 + .3 * chance(q); c *= 1. - .6 * j; rough = mix(.16, .8, j); h = -j * .006; wet = .35 * (1. - j); }
+  else if (${is('brick')}) { float r = floor(u.y / .085), x = u.x + mod(r, 2.) * .12, j = max(line(u.y, .006, .085), line(x, .006, .24)); c *= .6 + .7 * chance(vec2(floor(x / .24 + .5), r)); c = mix(c, vec3(.32, .3, .28) * (vC.r + .4), j * .7); h = small.r * .004; }
+  else if (${is('tile')}) { vec2 q = floor(u / .42 + .5); float j = max(line(u.x, .005, .42), line(u.y, .005, .42)); c *= .8 + .3 * chance(q); c *= 1. - .6 * j; rough = mix(.16, .8, j); wet = .35 * (1. - j); }
   else if (${is('asphalt')}) { c *= .6 + .7 * small.g * fine + .3 * mid.r + .1; h = small.g * .004 * fine; rough = .85; }
   else if (${is('sand')}) { float r = sin(u.x * 5. + mid.r * 6. + big.r * 9.); c *= .88 + .1 * r * fine + .2 * mid.r; h = r * .008 + small.g * .002; }
   else if (${is('leaf')}) { c *= .6 + .8 * own + .3 * chance(floor(u)); through = .8; rough = .6; }
@@ -264,7 +262,7 @@ uniform mat4 uView; uniform vec3 uAt, uX, uY; uniform vec4 uPart;
 out vec2 vQ; out vec3 vP;
 void main() { vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1); vQ = mix(uPart.xy, uPart.zw, q); vP = uAt + uX * (q.x - .5) + uY * (q.y - .5); gl_Position = uView * vec4(vP, 1.); }`;
 const CARD_FRAG = `${COMMON}
-uniform sampler2D uPicture; uniform vec4 uLit; uniform vec3 uCast; uniform float uKind; uniform vec4 uCut;
+uniform sampler2D uPicture; uniform vec4 uLit, uPart; uniform vec2 uSide; uniform float uKind; uniform vec4 uCut;
 in vec2 vQ; in vec3 vP; out vec4 o;
 void main() {
   if (dot(vP, uCut.xyz) < uCut.w) discard;
@@ -276,7 +274,9 @@ void main() {
     o = vec4(film(mix(l, sky(normalize(vP - uEye)), max(w, 1. - uLit.a))), 1.); return;
   }
   float w = air(vP) * .8;
-  c.rgb = mix(c.rgb * uLit.rgb, film(uLow) * c.a, w); // she shines by herself, and the place gives her its colour
+  vec2 q = (vQ - uPart.xy) / (uPart.zw - uPart.xy) * 2. - 1.;
+  c.rgb *= uLit.rgb * (1. + .42 * clamp(dot(q, uSide), -1., 1.)); // the light of the place comes from where it comes from
+  c.rgb = mix(c.rgb, film(uLow) * c.a, w);
   o = c;
 }`;
 
@@ -300,6 +300,43 @@ function inverse(m, out = new Float32Array(16)) {
   return out;
 }
 const linear = (hex) => [1, 3, 5].map((k) => (parseInt(hex.slice(k, k + 2), 16) / 255) ** 2.2);
+/** Where a thing that moves is at a second of the song. It begins at `from` and, when that is known, ends at `till`. */
+export function moved({ kind, from = -20, till = Infinity, x, y, z, yaw, high, half, seed }, time, pulse, out) {
+  const t = Math.max(0, Math.min(time, till) - from);
+  const about = (a, px, py, pz, ax, az) => { // by an angle round a level axis, or round the upright
+    const [c, s] = [Math.cos(a), Math.sin(a)];
+    const up = !ax && !az;
+    const [xx, xy, xz, yy, yz, zz] = up ? [c, 0, -s, 1, 0, c] : [ax * ax * (1 - c) + c, az * s, ax * az * (1 - c), c, ax * s, az * az * (1 - c) + c];
+    out.set(up ? [xx, 0, xz, 0, 0, 1, 0, 0, s, 0, zz, 0] : [xx, xy, xz, 0, -az * s, yy, ax * s, 0, xz, -ax * s, zz, 0]);
+    out[15] = 1;
+    for (let k = 0; k < 3; k++) out[12 + k] = [px, py, pz][k] - out[k] * px - out[4 + k] * py - out[8 + k] * pz;
+    return out;
+  };
+  if (kind === 'turning') { // it takes three seconds to come to its speed
+    const ease = (v) => (v <= 0 ? 0 : v < 3 ? (v * v) / 6 : v - 1.5);
+    return about(-0.45 * ease(t), x, y, z, 0, 0);
+  }
+  if (kind === 'swinging') return about(0.24 * Math.min(1, t / 3) * Math.sin(time * 1.4 + seed), x, y, z, Math.sin(yaw), Math.cos(yaw));
+  if (kind === 'toppling') { // over its edge, to its own right, faster and faster, and it rocks once
+    const u = t / (0.75 + high * 0.05);
+    const a = u < 1 ? 1.5 * u * u * u : 1.5 - 0.1 * Math.exp(-(u - 1) * 5) * Math.abs(Math.sin((u - 1) * 7));
+    const [rx, rz] = [Math.cos(yaw), -Math.sin(yaw)];
+    return about(-a, x + rx * half, y, z + rz * half, Math.sin(yaw), Math.cos(yaw));
+  }
+  out.set(STILL);
+  if (kind === 'growing' || kind === 'shrinking') { // on its foot, over some ten seconds
+    const u = Math.min(1, t / 10);
+    const k = 0.18 + 0.82 * (kind === 'growing' ? u * u * (3 - 2 * u) : 1 - u * u * (3 - 2 * u));
+    out[0] = out[5] = out[10] = k;
+    out[12] = x * (1 - k); out[13] = y * (1 - k); out[14] = z * (1 - k);
+    return out;
+  }
+  if (kind === 'rising') { // out of the ground
+    const u = Math.min(1, t / (1.2 + high * 0.08));
+    out[13] = -(high + 0.2) * (1 - u) ** 3;
+  } else out[13] = kind === 'floating' ? Math.sin(time * 0.8 + seed) * 0.22 : pulse * 0.16;
+  return out;
+}
 const MOTE = { // drift in m/s, size in m, number
   dust: [0.05, -0.02, 0.03, 0.012, 0], rain: [0.4, -11, 0, 0.012, 1], snow: [0.25, -0.75, 0.1, 0.026, 2], ash: [0.2, 0.25, 0, 0.018, 3], petals: [0.7, -0.6, 0.2, 0.055, 4], leaves: [0.9, -0.8, 0.3, 0.075, 5], sparks: [0.1, 0.8, 0, 0.016, 6], bubbles: [0, 0.45, 0, 0.03, 7],
 };
@@ -333,7 +370,7 @@ class Place {
       for (let k = 0; k < 6; k++) gl.enableVertexAttribArray(k);
       gl.bindVertexArray(null);
       if (moves) { // it needs room for its way
-        const r = Math.max(box[3] - box[0], box[5] - box[2], moves.kind === 'swinging' ? box[4] - box[1] : 0) * 0.6 + 0.3;
+        const r = Math.max(box[3] - box[0], box[5] - box[2], /swinging|toppling/.test(moves.kind) ? (box[4] - box[1]) * 1.7 : 0) * 0.6 + 0.3;
         p.box = [moves.x - r, box[1] - 0.5, moves.z - r, moves.x + r, box[4] + 0.5, moves.z + r];
       }
       this.shadow = null;
@@ -603,13 +640,10 @@ export class Space {
     place.pieces.forEach((p, id) => {
       if ((flip && id === 0) || !this.inSight(layer, p.box, flip)) return;
       if (p.moves) {
-        const { kind, x, y, z, seed } = p.moves;
-        gl.uniform4f(at.uTurn, x, z, kind === 'turning' ? time * 0.45 : 0, kind === 'floating' ? Math.sin(time * 0.8 + seed) * 0.22 : kind === 'beating' ? pulse * 0.16 : 0);
-        gl.uniform4f(at.uHang, x, y, z, kind === 'swinging' ? 0.24 * Math.sin(time * 1.4 + seed) : 0);
+        gl.uniformMatrix4fv(at.uMove, false, moved(p.moves, time, pulse, this.motion ??= new Float32Array(16)));
         still = false;
       } else if (!still) {
-        gl.uniform4f(at.uTurn, 0, 0, 0, 0);
-        gl.uniform4f(at.uHang, 0, 0, 0, 0);
+        gl.uniformMatrix4fv(at.uMove, false, STILL);
         still = true;
       }
       gl.bindVertexArray(p.vao);
@@ -664,7 +698,7 @@ export class Space {
   }
 
   /** A square with a picture that stands upright in the place: Velody. `shadow`: how dark, then it lies on the ground. */
-  card(layer, view, { texture, at, x, y, lit, part = [0, 0, 1, 1], shadow = 0, flip = false }) {
+  card(layer, view, { texture, at, x, y, lit, side = [0, 0], part = [0, 0, 1, 1], shadow = 0, flip = false }) {
     const { gl } = this;
     const c = this.use('card', layer, flip);
     gl.uniformMatrix4fv(c.uView, false, view);
@@ -673,6 +707,7 @@ export class Space {
     gl.uniform3fv(c.uY, y);
     gl.uniform4fv(c.uPart, part);
     gl.uniform4f(c.uLit, ...(lit ?? [1, 1, 1]), shadow);
+    gl.uniform2fv(c.uSide, side);
     gl.uniform1f(c.uKind, shadow ? 2 : 0);
     gl.uniform4fv(c.uCut, flip ? [0, 1, 0, 0] : NOWHERE);
     gl.uniform1i(c.uPicture, HERS);
@@ -787,4 +822,5 @@ export class Space {
   }
 }
 const ABOVE = [0, 1, 0];
+const STILL = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 export { mul };

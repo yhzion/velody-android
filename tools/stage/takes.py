@@ -32,7 +32,7 @@ sections = []
 for start, end in zip(b["sections"], [*b["sections"][1:], b["duration"]]):
     level = b["energy"][int(start * b["fps"]): int(end * b["fps"])] or [0.5]
     sections.append({"start": start, "end": end, "energy": sum(level) / len(level), "lines": [l["n"] for l in lines if start - 0.6 <= l["t"] < end - 0.6]})
-scenes = song_space.scenes_of(sections, text)
+scenes = song_space.scenes_of(sections, text, lines)
 ink, palette = sheet.get("INK", "#f4f1ea").lower(), [c.lower() for c in sheet.get("PALETTE", "#101418 #2a3a44 #8a5a3a #d8c8a8 #f4f1ea").split()]
 folder = Path(a.said)  # keeps what the models have said, so that the page can be changed without asking again
 folder.mkdir(parents=True, exist_ok=True)
@@ -49,7 +49,7 @@ def told(name: str, ask) -> str:
 
 seen = None if a.blind else song_concept.course(song, scenes, a.model)
 about = f'The song: "{song["title"]}" by {song.get("artist")}, {round(song["tempo"])} BPM, {song["duration"]:.0f} s'
-journey = song_space.read_journey(told("journey.txt", lambda: song_space.write(song_space.JOURNEY, song_space.journey_prompt(about, scenes, text, sheet, seen, []), a.model, threading.Event())), len(scenes))
+journey = song_space.read_journey(told("journey.txt", lambda: song_space.write(song_space.JOURNEY, song_space.journey_prompt(about, scenes, text, sheet, seen, []), a.model, threading.Event())), scenes)
 with ThreadPoolExecutor(12) as pool:
     said = list(pool.map(lambda k: told(f"s{k}.txt", lambda: song_space.write(song_space.system_of(ink), song_space.scene_prompt(journey, k, scenes[k], text, ink, palette), a.hands, threading.Event())), range(len(scenes))))
 written = [song_space.whole(song_space.read_scene(one), ink, palette) for one in said]

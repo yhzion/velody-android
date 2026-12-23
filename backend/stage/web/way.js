@@ -6,13 +6,14 @@
 // thing of the one before, so a link is no cut and no trick but a place the camera goes through. What a scene is to its neighbour is one matrix
 // (size, turn, shift). The tables of a scene reach over its ends with what its neighbours do, in its own measure; smoothing them is linear, so
 // both sides of a link get the very same camera.
-import { boxes, chance, hills, meets } from './forms.js';
+import { boxes, chance, hills, KINDS, meets } from './forms.js';
 
 export const RATE = 30; // moments a second in the tables
 export const LINKS = ['into', 'out', 'onto', 'lift', 'under', 'tilt'];
 const TAU = Math.PI * 2;
 const EYE = 1.65; // m over the ground
 const CLEAR = 1.4; // m to either side of the way that stay free
+const rgb = (hex) => [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16) / 255);
 const PAD = 5; // s that a table reaches into the neighbours
 const DOOR = 7; // m; how wide the opening is, seen from inside
 const QUICK = 60; // degrees in a second, at most, that the camera turns
@@ -54,6 +55,60 @@ function eased(from, width, sigma) {
     out[i * width + c] = s / all;
   }
   return out;
+}
+
+// ---------------------------------------------------------------- what a way is made of
+
+const HOLE = { x: 0, y: 1.5, z: 0, w: 0.9, h: 0.9, d: 1.2, shape: 'round' };
+const TOP = { y: 0.8, r: 0.5 };
+const MOST = { wall: 1, shadow: 1, scatter: 2, road: 2, door: 2, wrap: 3 }; // how often lines of one song may stand like that
+/** What a Way needs, from what is known of a song: its measurements and lines, the descriptions [{from, plan}] of its scenes, the screen. */
+export function planned({ music, plans, screen }) {
+  const scenes = [];
+  plans.forEach(({ from, plan }, k) => {
+    const until = plans[k + 1]?.from ?? Infinity;
+    plan.scenes.forEach((s, i) => {
+      if (s.t >= until - 0.05 || (plan.scenes[i + 1]?.t ?? Infinity) <= from + 0.05) return;
+      const own = matter(s);
+      const [thing, entry] = [own.forms[s.thing], own.forms[s.entry]];
+      scenes.push({ ...s, t: k ? Math.max(s.t, from) : i ? s.t : 0, set: s.set ?? [], link: s.link ?? 'into', hole: thing?.hole ?? HOLE, top: thing?.top ?? TOP, own,
+        from: scenes.length ? { thing: s.entry, hole: entry?.hole ?? HOLE, top: entry?.top ?? TOP, room: entry?.r ?? 1, high: entry?.high ?? 1 } : null, heartRoom: own.heart?.r, thingRoom: thing?.r, thingHigh: thing?.high });
+    });
+  });
+  const used = {};
+  const sung = new Map();
+  const lines = (music.lyrics ?? []).filter((l) => l.t != null).map((l) => {
+    const s = scenes.findLast((q) => q.t <= l.t + 0.6) ?? scenes[0];
+    const n = sung.get(s) ?? 0;
+    sung.set(s, n + 1);
+    const ways = s.words?.length ? s.words : ['stand'];
+    const free = (on) => on && (used[on] ?? 0) < (MOST[on] ?? Infinity);
+    const on = [s.lines?.[l.n]?.on, ...ways.map((_, k) => ways[(n + k) % ways.length]), 'stand'].find(free);
+    used[on] = (used[on] ?? 0) + 1;
+    return { n: l.n, t: l.t, end: l.end, chars: l.chars, text: l.text, on, long: l.text.length };
+  });
+  const seed = Math.floor(chance([...String(music.id ?? music.title)].reduce((a, c) => (Math.imul(a, 31) + c.codePointAt(0)) | 0, 7)) * 1e6);
+  return { music: { beats: music.beats, duration: music.duration ?? music.beats.duration }, scenes, lines, screen, seed };
+}
+
+/** The matters and forms of a scene as the page needs them, with the opening or the upper side that a form has. */
+function matter(s) {
+  const matters = {};
+  for (const [name, m] of Object.entries(s.matters)) {
+    const [r, g, b] = rgb(m.color);
+    matters[name] = { k: KINDS.indexOf(m.kind), r, g, b, glow: m.glow ?? 0, shine: m.shine ?? 0 };
+  }
+  const forms = {};
+  for (const [name, all] of Object.entries(s.forms)) {
+    const parts = all.filter((p) => p.kind !== 'hole');
+    const hole = all.find((p) => p.kind === 'hole');
+    const deep = Math.max(0, ...parts.map((p) => p.z + p.d / 2));
+    const top = parts.length ? parts.reduce((a, b) => (b.y + b.h > a.y + a.h ? b : a)) : null;
+    forms[name] = { parts, r: Math.max(0.3, ...parts.map((p) => Math.hypot(p.x, p.z) + Math.max(p.w, /rope|sheet|arch|ring|tube/.test(p.kind) ? 0 : p.d) / 2)), high: Math.max(0, ...parts.map((p) => p.y + p.h)),
+      hole: hole ? { x: hole.x, y: hole.y + hole.h / 2, z: hole.z, w: hole.w, h: hole.h, d: Math.min(4, 0.4 + deep - hole.z + hole.w * 1.2), shape: hole.shape ?? 'round' } : null, top: top ? { y: top.y + top.h, r: Math.min(top.w, top.d) / 2 } : null };
+  }
+  const one = s.set?.find((q) => q.how === 'one');
+  return { matters, forms, ground: s.ground, board: s.board, heart: one && forms[one.form] ? { r: forms[one.form].r * one.size, high: forms[one.form].high * one.size } : null };
 }
 
 // ---------------------------------------------------------------- from one measure to another
@@ -108,11 +163,14 @@ export class Way {
     const last = kept.at(-1);
     this.scenes = [...kept, ...scenes.filter((s) => !last || s.t >= Math.max(last.end - 1, keep)).map((s) => ({ ...s }))];
     this.lines = lines;
+    this.serial = old?.serial ?? 0;
     this.scenes.forEach((s, k) => (s.k = k));
+    for (const s of this.scenes) s.id ??= ++this.serial;
     this.cuts(kept.length);
     for (const s of this.scenes.slice(kept.length)) this.route(s);
     const from = Math.max(0, kept.length - 1); // the last that is kept gets its new neighbour's tail; what it does itself does not change
     for (let k = from; k < this.scenes.length - 1; k++) if (k >= kept.length - 1) this.fit(k);
+    for (const s of this.scenes) s.small = (s.link === 'lift' && this.scenes[s.k + 1]) || this.scenes[s.k - 1]?.link === 'onto' ? s.round : 0; // it lies on something, and ends where that ends
     for (const s of this.scenes.slice(kept.length)) this.travel(s);
     for (const s of this.scenes.slice(from)) this.place(s);
     for (const s of this.scenes.slice(kept.length)) this.turns(s);
@@ -120,10 +178,44 @@ export class Way {
     for (const s of this.scenes.slice(kept.length)) this.words(s);
     for (const s of this.scenes.slice(from)) this.gaze(s);
     for (const s of this.scenes.slice(from)) this.look(s);
-    for (const s of this.scenes.slice(kept.length)) for (const b of s.boards) b.fit = this.fits(s, b);
+    let moved = false;
+    for (const s of this.scenes.slice(kept.length)) { // what does not fit into the picture stands farther away, as far as nothing is before it there
+      for (const b of s.boards) {
+        const most = this.reaches(s, b);
+        if (most < 1.08) continue;
+        const e = this.read(s, 'at', (b.t0 + b.read) / 2);
+        for (const k of [Math.min(2, most * 1.05), Math.min(1.6, 1 + (most - 1) * 0.6)]) {
+          const far = { ...b, x: e[0] + (b.x - e[0]) * k, z: e[2] + (b.z - e[2]) * k };
+          const eyes = [0, 0.5, 1].map((u) => this.read(s, 'at', lerp(b.t0, b.t1, u)));
+          const others = [...s.solid, ...s.boards.filter((o) => o !== b).flatMap((o) => o.stones)];
+          if (this.stopped(s, far.x, far.z, 0.5) || s.boards.some((o) => o !== b && crossed(o, far)) || eyes.some((p) => aims(far, 7, 3).some((a) => others.some((q) => blocks(q, p, a))))) continue;
+          Object.assign(b, { x: far.x, z: far.z });
+          b.stones = this.host(b).flatMap((it) => boxes(it, HOST));
+          moved = true;
+          break;
+        }
+      }
+    }
+    if (moved) {
+      for (const s of this.scenes.slice(kept.length)) this.gates(s);
+      for (const s of this.scenes.slice(from)) this.gaze(s);
+      for (const s of this.scenes.slice(from)) this.look(s);
+    }
+    for (const s of this.scenes.slice(kept.length)) for (const b of s.boards) b.fit = clamp(1 / this.reaches(s, b), 0.5, 1);
     for (const s of this.scenes.slice(kept.length)) this.tidy(s);
     for (const s of this.scenes.slice(from)) this.lead(s);
     for (const s of this.scenes.slice(from)) this.her(s);
+  }
+
+  /** What the page needs of it, as plain data; `Way.of` makes a way of that again. */
+  plain() {
+    const scenes = this.scenes.map(({ raw, see, top3, hers, spots, points, heroStones, solid, ...s }) => ({ ...s, boards: s.boards.map(({ stones, ...b }) => b) }));
+    return { ...this, scenes };
+  }
+
+  static of(data) {
+    for (const s of data.scenes) if (s.leave) Object.setPrototypeOf(s.leave.fit, Fit.prototype);
+    return Object.setPrototypeOf(data, Way.prototype);
   }
 
   // ---------------------------------------------------------------- when
@@ -436,9 +528,9 @@ export class Way {
       const read = Math.max(least, (l.chars?.at(-1) ?? l.end) + 0.3);
       const gap = Math.min(3, (s.lines[i + 1]?.t ?? s.end - 3) - read);
       const worth = gap - 0.06 * (read - s.t);
-      if (!best || worth > best.worth) best = { worth, read };
+      if (!best || worth > best.worth) best = { worth, read, gap };
     });
-    s.backTill = best.read;
+    s.backTill = best.gap > 2 ? best.read : Math.max(least, (first.chars?.at(-1) ?? first.end) + 0.2); // no rest long enough: it comes round from line to line
   }
 
   /** The direction in which the camera looks when nothing else draws it: where the way goes on, or, going backwards, where it came from. */
@@ -476,8 +568,8 @@ export class Way {
         const aside = off * (r + 3.5);
         const [x, z] = s.move === 'orbit' && u === 0.35 ? s.heart : [p[0] + Math.cos(h) * more - Math.sin(h) * aside, p[1] + Math.sin(h) * more + Math.cos(h) * aside];
         const face = eyes[Math.floor(eyes.length * 0.35)];
-        const item = { name: set.form, parts: form.parts, x, y: 0, z, yaw: Math.PI / 2 - Math.atan2(face[2] - z, face[0] - x), size: set.size * size, moves: set.moves };
-        const all = boxes(item, s.own.matters);
+        const item = { name: set.form, parts: form.parts, x, y: 0, z, yaw: Math.PI / 2 - Math.atan2(face[2] - z, face[0] - x), size: set.size * size };
+        const all = set.moves === 'turning' ? [column(x, z, r, high)] : boxes(item, s.own.matters);
         if (this.stopped(s, x, z, r * 0.8)) continue;
         if (way.some((e) => Math.hypot(e[0] - x, e[2] - z) < r + 3 && all.some((b) => b.y - reachY(b) < e[1] + 0.6 && b.y + reachY(b) > e[1] - 1.2 && near(b, e[0], e[2]) < CLEAR))) continue;
         let score = 0;
@@ -515,11 +607,9 @@ export class Way {
   /** Every line gets a place where the camera is going to look when it is sung. */
   words(s) {
     s.boards = [];
-    const solid = []; // the great things that stand for certain
-    const pillar = (x, z, r, h) => solid.push({ x, y: h / 2, z, ax: [1, 0, 0], ay: UP, az: [0, 0, 1], hx: r * 0.8, hy: h / 2, hz: r * 0.8 });
+    const solid = (s.solid = []); // the great things that stand for certain
     if (s.hero) solid.push(...s.heroStones);
-    if (s.stand) pillar(s.stand.x, s.stand.z, s.thingRoom, s.thingHigh);
-    if (s.stand0) pillar(s.stand0.x, s.stand0.z, s.from.room, s.from.high);
+    for (const [at, name] of [[s.stand, s.thing], [s.stand0, s.from?.thing]]) if (at && s.own.forms[name]) solid.push(...boxes({ parts: s.own.forms[name].parts, ...at, y: 0, size: 1 }, s.own.matters));
     s.lines.forEach((l, i) => {
       const next = s.lines[i + 1]?.t ?? this.lines.find((o) => o.t > l.t)?.t ?? Infinity;
       const t1 = Math.max(l.t + 0.9, Math.min(next, (l.chars?.at(-1) ?? l.end) + 0.6));
@@ -527,6 +617,7 @@ export class Way {
       b.stones = this.host(b).flatMap((it) => boxes(it, HOST));
       s.boards.push(b);
     });
+    this.gates(s);
     s.boards.forEach((b, i) => { // when it may be seen: from the end of the line before it, until another needs its place
       const prev = s.boards[i - 1];
       b.shown = Math.min(b.t0 - 0.3, Math.max(b.t0 - (b.scatter ? 3 : 1.6), prev ? prev.t1 - 0.15 : b.t0 - 3));
@@ -535,6 +626,21 @@ export class Way {
     s.boards.forEach((b, i) => {
       const o = s.boards.slice(i + 1).find((q) => Math.hypot(b.x - q.x, b.z - q.z) < (b.w + q.w) * 0.3 || crossed(b, q));
       if (o) b.till = Math.max(b.t1 + 0.4, o.shown - 0.4);
+    });
+  }
+
+  /** A gate, or a wall, through which a later line can not be read is none. */
+  gates(s) {
+    s.boards.forEach((b, i) => {
+      if (!b.stones.length) return;
+      const hides = s.boards.slice(i + 1, i + 6).some((o) => [0, 0.25, 0.5, 0.75, 1].some((u) => {
+        const e = this.read(s, 'at', lerp(o.t0, o.t1, u));
+        return aims(o, 17, 3).some((p) => b.stones.some((q) => blocks(q, e, p)));
+      }));
+      if (!hides) return;
+      Object.assign(b, { on: 'stand', curve: 0, y0: Math.min(b.y0, 0.6) });
+      delete b.scatter;
+      b.stones = this.host(b).flatMap((it) => boxes(it, HOST));
     });
   }
 
@@ -561,15 +667,23 @@ export class Way {
     const mode = l.on === 'road' && M[1] < 2.8 ? 'stand' : l.on; // on the ground it can only be read from above
     const seen = past.at(-1);
     const looked = seen ? Math.atan2(seen.z - A[2], seen.x - A[0]) : this.ahead(s, t0);
+    const able = ((QUICK * Math.PI) / 180) * 0.8 * Math.max(0.1, seen ? t0 + 0.1 - seen.read : Math.min(2, t0 - s.t + 1)); // how far the camera can turn until it is sung
     const inward = Math.atan2(s.heart[1] - M[2], s.heart[0] - M[0]);
     const share = tall ? 0.94 : l.long > 22 ? 0.9 : 0.76;
     const before = this.scenes[s.k - 1]?.leave;
     const door = before?.kind === 'into' && t0 < s.t ? before : null; // it is read through the opening already
     const leaving = s.leave && s.end - t1 < 2.4 ? s.leave : null; // the last one stands where the way goes on
-    const goal = leaving?.at ? Math.atan2(leaving.at[2] - M[2], leaving.at[0] - M[0]) : null;
-    let best = null;
-    for (const beta of door ? [0, 0.12, 0.25] : [0.1, 0.22, 0.36, 0.52, 0.72, 1]) for (const side of [-1, 1]) for (const near of [5.5, 7.5, 10, 13]) for (const twist of /wall|shadow/.test(mode) ? [0.2, 0.42, 0.6] : [0, 0.2, 0.38]) {
-      const a = (goal ?? (s.move === 'orbit' ? hM + turned(inward - hM) * 0.5 : hM)) + side * beta;
+    const goal = !leaving ? null : /out|lift/.test(leaving.kind) ? s.exit : Math.atan2(leaving.at[2] - M[2], leaving.at[0] - M[0]);
+    const eye = (A[1] + B[1]) / 2;
+    const foot = (h) => (mode === 'hang' ? Math.max(1.1, eye - h * 0.1) : mode === 'float' ? 0.22 : /wall|shadow/.test(mode) ? Math.max(0.6, eye - h * 0.42) : mode === 'road' ? 0.1 : Math.max(0.1, eye - h * 0.6));
+    const tries = [];
+    const middle = s.move === 'orbit' ? hM + turned(inward - hM) * 0.5 : hM;
+    const turns = (door ? [0, 0.12, 0.25] : [0.1, 0.22, 0.36, 0.52, 0.72, 1]).flatMap((v) => [middle - v, middle + v]);
+    if (goal !== null) for (const v of [0.12, 0.3, 0.5]) turns.push(goal - v, goal + v);
+    if (Math.abs(turned(looked - middle)) > 0.5) for (const v of [0.05, 0.35, 0.65, 0.95]) turns.push(looked + v, looked - v); // it has to come round first, line by line
+    const left = ((QUICK * Math.PI) / 180) * 0.8 * Math.max(0.2, s.end - t1 + 0.3); // and how far until it leaves
+    for (const a of turns) for (const near of [5.5, 7.5, 10, 13]) for (const twist of /wall|shadow/.test(mode) ? [0.2, 0.42, 0.6] : [0, 0.2, 0.38]) for (const large of [1, 0.74]) {
+      const side = turned(a - middle) < 0 ? -1 : 1;
       const [ux, uz] = [Math.cos(a), Math.sin(a)];
       const gone = (B[0] - M[0]) * ux + (B[2] - M[2]) * uz;
       const D = near + Math.max(0, gone); // so far away that it is `near` at the end
@@ -581,9 +695,9 @@ export class Way {
       const least = Math.min(slant(A), slant(B));
       if (least < 0.5 || dB < 3.6) continue;
       const close = Math.min(dA, dB);
-      const [w, h] = block(l, (2 * tx * share * close) / Math.max(0.8, slant(M)), 2 * ty * close * (tall ? 0.44 : 0.5));
-      let score = 2.4 * Math.min(1, dB / dA, dA / dB) + 0.8 * least - 0.6 * Math.abs(turned(aA - looked)) - 0.5 * Math.abs(turned(aB - aA)) - 0.3 * Math.abs(turned(aB - this.ahead(s, t1))) + 0.35 * chance(this.seed, l.n * 8 + side, near * 4 + beta * 50);
-      const me = { x, z, w, h, facing, y0: 0.5, t0, t1, n: l.n, on: mode, curve: 1 / (w * 0.52) };
+      const [w, h] = block(l, (2 * tx * share * large * close) / Math.max(0.8, slant(M)), 2 * ty * close * large * (tall ? 0.44 : 0.5));
+      let score = (large - 1) * 3 + 2.4 * Math.min(1, dB / dA, dA / dB) + 0.8 * least - 0.6 * Math.abs(turned(aA - looked)) - 5 * Math.max(0, Math.abs(turned(aA - looked)) - able) - 0.5 * Math.abs(turned(aB - aA)) - 0.3 * Math.abs(turned(aB - this.ahead(s, t1))) - (goal === null ? 0 : 0.8 * Math.abs(turned(aB - goal)) + 3 * Math.max(0, Math.abs(turned(aB - goal)) - left)) + 0.35 * chance(this.seed, l.n * 8 + side, Math.round(near * 4 + a * 50));
+      const me = { x, z, w, h, facing, y0: foot(h), t0, t1, n: l.n, on: mode, curve: 1 / (w * 0.52) };
       if (door) score -= 3 * Math.max(0, (w * 0.5) / (dA) - DOOR * 0.46 / Math.max(0.5, -A[0]));
       for (const o of past) { // not behind the last one, nor through it
         if (crossed(me, o)) score -= 4;
@@ -605,27 +719,32 @@ export class Way {
       }
       if (s.sunny) score -= 1.6 * smooth(1 - Math.abs(turned(Math.atan2(z - M[2], x - M[0]) - s.sunAt)) / 0.75); // light letters drown in the sun
       if (/wall|shadow|wrap/.test(mode)) score += 1.6 * Math.min(0.45, Math.cos(turned(facing - s.sunAt))) + (mode === 'wall' && s.heartRoom && Math.hypot(s.heart[0] - M[0], s.heart[1] - M[2]) > D && Math.abs(turned(inward - a)) < 0.5 ? -1.2 : 0);
-      if (score < (best?.score ?? -99)) continue;
-      const eyes = [A, M, B];
-      for (const e of eyes) for (const p of aims(me)) if (solid.some((q) => blocks(q, e, p))) score -= 0.3; // or behind a great thing
-      for (const o of past) if (o.stones.length) for (const e of eyes) for (const p of aims(me)) if (o.stones.some((q) => blocks(q, e, p))) score -= 0.25; // behind the wall of another
+      tries.push({ score, me, side, d: close });
+    }
+    tries.sort((a, b) => b.score - a.score);
+    let best = null;
+    const eyes = [A, at(lerp(t0, t1, 0.25)), M, at(lerp(t0, t1, 0.75)), B];
+    for (const { score: hoped, me, side, d } of tries) { // what stands before it only takes from its worth
+      if (best && hoped <= best.score) break;
+      let score = hoped;
+      for (const e of eyes) for (const p of aims(me, 7, 3)) if (solid.some((q) => blocks(q, e, p))) score -= 0.8; // or behind a great thing
+      for (const o of past) if (o.stones.length) for (const e of eyes) for (const p of aims(me, 9, 3)) if (o.stones.some((q) => blocks(q, e, p))) score -= 0.6; // behind the wall of another
       const stones = mode === 'stand' ? [] : this.host(me).flatMap((it) => boxes(it, HOST));
       if (stones.length) for (const o of past) for (const u of [0, 0.5, 1]) { // nor before it
         const e = at(lerp(o.t0, o.t1, u));
-        for (const p of aims(o)) if (stones.some((q) => blocks(q, e, p))) score -= 0.35;
+        for (const p of aims(o)) if (stones.some((q) => blocks(q, e, p))) score -= 0.8;
       }
       if (leaving?.at && leaving.kind !== 'out') { // and not before the thing of the link
         const p = [leaving.at[0], Math.max(0.5, leaving.at[1]), leaving.at[2]];
         for (const u of [0.2, 0.9]) if (blocks(plate(me), at(lerp(t1, s.end, u)), p)) score -= 2;
       }
-      if (!best || score > best.score) best = { score, x, z, w, h, facing, side, d: close };
+      if (!best || score > best.score) best = { score, x: me.x, z: me.z, w: me.w, h: me.h, facing: me.facing, side, d };
     }
     best ??= { score: -9, x: M[0] + Math.cos(hM) * 10, z: M[2] + Math.sin(hM) * 10, w: 18 * tx * share, h: 7 * ty, facing: hM + Math.PI, side: 1, d: 9 };
-    const eye = (A[1] + B[1]) / 2;
     if (mode === 'road') best.h = Math.min(best.h, eye * 0.78);
-    const y0 = mode === 'hang' ? Math.max(1.1, eye - best.h * 0.1) : mode === 'float' ? 0.22 : /wall|shadow/.test(mode) ? Math.max(0.6, eye - best.h * 0.42) : mode === 'road' ? 0.1 : Math.max(0.1, eye - best.h * 0.6);
+    const y0 = foot(best.h);
     const b = { n: l.n, t0, t1, read: Math.min(t1, (l.chars?.at(-1) ?? l.end - 0.3) + 0.15), on: mode, ...best, y0, curve: mode === 'wrap' ? 1 / (best.w * 0.52) : 0 };
-    if (mode === 'scatter') b.scatter = { eye: at(t0 + 0.12), deep: 0.55 }; // seen from here, and from nowhere else, the letters are the line
+    if (mode === 'scatter') b.scatter = { eye: at(t0 - 0.35), deep: 0.55 }; // seen from here, and from nowhere else, the letters are the line
     if (mode === 'shadow') { // a lamp stands to the side of the camera's way; before it hangs a tangle that throws the line on the wall
       const [nx, nz] = [Math.cos(best.facing), Math.sin(best.facing)];
       b.scatter = { eye: [best.x + nx * best.w * 0.75 - nz * best.side * best.w * 0.5, y0 + best.h * 1.15, best.z + nz * best.w * 0.75 + nx * best.side * best.w * 0.5], deep: 0.35 };
@@ -658,7 +777,10 @@ export class Way {
     const before = this.scenes[s.k - 1]?.leave;
     const after = s.leave;
     const f = level(s.exit);
-    let was = s.k ? before.fit.unturn(this.scenes[s.k - 1].see.slice(-3)) : null; // where the camera was looking a moment ago
+    if (after) { // the world turns when the last word has been read, and before the first of the next scene
+      const [last, first] = [boards.at(-1)?.read ?? -Infinity, this.scenes[s.k + 1].lines?.[0]?.t ?? Infinity];
+      after.late = clamp(last + 0.1 - (s.end - 2.5), 0, clamp(first - 0.4 - (s.end + 0.3), 0, after.kind === 'tilt' ? 2.2 : 1));
+    }
     let b = -1;
     const all = [...boards, ...(this.scenes[s.k + 1]?.boards ?? []).filter((o) => o.t0 < s.end).map((o) => ({ ...o, far: true }))];
     for (let i = 0; i < s.n; i++) {
@@ -689,28 +811,38 @@ export class Way {
         else if (after.kind === 'lift') look = unit([s.middle[0] - e[0], 0.4 - e[1], s.middle[1] - e[2]].map((v, c) => v + f[c] * 11));
       }
       if (after?.kind === 'under') { // it turns over on its way through the surface
-        const a = smooth((t - s.end + 2.1) / 4.2) * Math.PI;
+        const a = smooth((t - s.end - after.late + 2.1) / 4.2) * Math.PI;
         const r = [-f[2], 0, f[0]];
-        if (a > 0) [look, up] = [unit(look.map((v, c) => lerp(v, f[c] - UP[c] * 0.12, smooth((t - s.end + 2.8) / 2)))), UP.map((v, c) => v * Math.cos(a) + r[c] * Math.sin(a))];
+        if (a > 0) [look, up] = [unit(look.map((v, c) => lerp(v, f[c] - UP[c] * 0.12, smooth((t - s.end - after.late + 2.8) / 2)))), UP.map((v, c) => v * Math.cos(a) + r[c] * Math.sin(a))];
       } else if (after?.kind === 'tilt') {
-        const a = (smooth((t - s.end + 2.7) / 3) * Math.PI) / 2; // it looks where the next way leads before it is there
+        const a = (smooth((t - s.end - after.late + 2.7) / 3) * Math.PI) / 2; // it looks where the next way leads before it is there
         if (a > 0) [look, up] = [f.map((v, c) => v * Math.cos(a) + UP[c] * Math.sin(a)), f.map((v, c) => -v * Math.sin(a) + UP[c] * Math.cos(a))];
       }
       if (before?.kind === 'under') {
-        const a = (1 - smooth((t - s.t + 2.1) / 4.2)) * Math.PI;
-        if (a > 1e-6) [look, up] = [unit(look.map((v, c) => lerp(v, level(0)[c] + UP[c] * 0.12, 1 - smooth((t - s.t - 0.3) / 1.6)))), [0, Math.cos(a), -Math.sin(a)]];
+        const a = (1 - smooth((t - s.t - before.late + 2.1) / 4.2)) * Math.PI;
+        if (a > 1e-6) [look, up] = [unit(look.map((v, c) => lerp(v, level(0)[c] + UP[c] * 0.12, 1 - smooth((t - s.t - before.late - 0.3) / 1.6)))), [0, Math.cos(a), -Math.sin(a)]];
       } else if (before?.kind === 'tilt') {
-        const a = ((1 - smooth((t - s.t + 2.7) / 3)) * Math.PI) / 2;
+        const a = ((1 - smooth((t - s.t - before.late + 2.7) / 3)) * Math.PI) / 2;
         const x = level(0);
         if (a > 1e-6) [look, up] = [x.map((v, c) => v * Math.cos(a) - UP[c] * Math.sin(a)), x.map((v, c) => v * Math.sin(a) + UP[c] * Math.cos(a))];
       } else if (t < Math.min(s.backTill, (boards[0]?.t0 ?? Infinity) - 0.4, s.t + 5)) { // at what all of that was
         const back = before.kind === 'out' ? [-e[0], s.from.hole.y - e[1], -e[2]] : [s.stand0.x - e[0], s.from.top.y - e[1], s.stand0.z - e[2]];
         look = unit(back.map((v, c) => v + (c ? 0 : -0.4)));
       }
-      if (was) look = toward(was, look, (QUICK / RATE) * Math.PI / 180);
-      was = look;
       looks.set(look, i * 3);
       ups.set(up, i * 3);
+    }
+    // It turns so early that it is there when a line begins, but not before the one before it has been read; and never quicker than is pleasant.
+    const most = ((QUICK / RATE) * Math.PI) / 180;
+    boards.forEach((o, k) => {
+      const from = Math.round((o.t0 - 0.35 - s.t) * RATE);
+      const least = Math.max(0, Math.round(((boards[k - 1]?.read ?? -1) - s.t) * RATE));
+      for (let i = Math.min(s.n - 2, from - 1); i >= least; i--) looks.set(toward(looks.slice(i * 3 + 3, i * 3 + 6), looks.slice(i * 3, i * 3 + 3), most * 0.9), i * 3);
+    });
+    let was = s.k ? before.fit.unturn(this.scenes[s.k - 1].see.slice(-3)) : null;
+    for (let i = 0; i < s.n; i++) {
+      if (was) looks.set(toward(was, looks.slice(i * 3, i * 3 + 3), most), i * 3);
+      was = looks.slice(i * 3, i * 3 + 3);
     }
   }
 
@@ -740,8 +872,8 @@ export class Way {
     });
   }
 
-  /** How much smaller a board has to be to be seen whole while it is sung. */
-  fits(s, o) {
+  /** How much of the picture a board needs while it is sung, 1 when it just fits in. */
+  reaches(s, o) {
     const { tx, ty } = this.lens;
     let most = 0;
     for (const t of [0.12, 0.4, 0.7, 1].map((u) => lerp(o.t0, o.read, u))) {
@@ -751,7 +883,7 @@ export class Way {
         most = Math.max(most, p[2] < 0.5 ? 9 : Math.abs(p[0] / p[2]) / tx / 0.95, p[2] < 0.5 ? 9 : Math.abs(p[1] / p[2]) / ty / 0.95);
       }
     }
-    return clamp(1 / most, 0.55, 1);
+    return most;
   }
 
   /** A point as the camera sees it: to the right, up, and how far away. */
@@ -775,6 +907,23 @@ export class Way {
       const side = chance(this.seed, Math.round(t * 3)) < 0.5 ? -1 : 1;
       return [c.eye[0] + (c.look[0] / l) * 6 - (c.look[2] / l) * 6 * tx * 0.32 * side, 0, c.eye[2] + (c.look[2] / l) * 6 + (c.look[0] / l) * 6 * tx * 0.32 * side];
     };
+    const acts = s.she ?? [];
+    const free = acts.filter((a) => !a.at);
+    let done = 0;
+    const rest = (from, to) => { // nobody sings: she does with the great thing what the scene is about, if one can see it, or she goes ahead
+      for (let t = from; t < to; t += 1.3) {
+        const act = s.hero && (free[done % Math.max(1, free.length)] ?? acts[0])?.act;
+        const cam = this.at(t + 0.9, s);
+        const deed = act && this.deed(s, act, cam.eye);
+        const q = deed && this.seen(cam, [deed.p[0], deed.p[1] + deed.r, deed.p[2]]);
+        if (!q || q[2] < 3 || Math.abs(q[0] / q[2]) > tx * 0.85 || Math.abs(q[1] / q[2]) > ty * 0.85) put(t, ...forward(t));
+        else {
+          put(t, ...deed.p, deed.r);
+          t += 2.6;
+          done++;
+        }
+      }
+    };
     const before = this.scenes[s.k - 1]?.leave;
     if (before && /into|under|tilt|onto/.test(before.kind)) put(s.t - 9, 6.5, 0, -1.6 * s.side);
     else put(s.t - 9, ...forward(s.t + 1));
@@ -788,9 +937,13 @@ export class Way {
       if (/stand|wall|float/.test(o.on)) for (const side of [-0.3, 0, 0.32]) tries.push([side * w, o.y0 + h * 0.98, 0.15]);
       for (const front of [2.6, 4]) for (const side of [-0.34, 0, 0.34]) tries.push([side * w, 0, front]);
       const frames = [0.15, 0.6, 1].map((u) => this.at(lerp(o.t0, o.t1, u), s));
+      const own = s.hero && acts.find((a) => a.at === o.n);
+      const deed = own && this.deed(s, own.act, frames[1].eye);
+      if (deed) tries.push([null, deed.p, deed.r]);
       for (const [side, y, front] of tries) {
-        const p = [o.x - nz * side + nx * front, y, o.z + nx * side + nz * front];
-        let score = 0.25 * chance(this.seed, o.n, Math.round(side * 9 + front * 5)) + (y > 0 ? 0.25 : 0);
+        const p = side === null ? y : [o.x - nz * side + nx * front, y, o.z + nx * side + nz * front];
+        const R = side === null ? front : 0.8;
+        let score = (side === null ? 3.5 : 0) + 0.25 * chance(this.seed, o.n, Math.round(side * 9 + front * 5)) + (y > 0 ? 0.25 : 0);
         for (const cam of frames) {
           const q = this.seen(cam, [p[0], p[1] + R, p[2]]);
           if (q[2] < 2.2) { score -= 3; continue; }
@@ -802,18 +955,18 @@ export class Way {
           const [ox, oy] = [Math.min(mx + mr, x1) - Math.max(mx - mr, x0), Math.min(my + mr, y1) - Math.max(my - mr, y0)];
           if (ox > 0 && oy > 0) score -= 1.8 * Math.min(1, (Math.min(ox, oy) / mr) * 0.8);
         }
-        if (!best || score > best.score) best = { score, p };
+        if (!best || score > best.score) best = { score, p, r: R };
       }
-      put(o.t0 - 0.35, ...best.p);
-      if ((next?.t0 ?? s.end) - o.t1 > 2.4) for (let t = o.t1 + 0.5; t < (next?.t0 ?? s.end) - 1.6; t += 1.3) put(t, ...forward(t));
+      put(o.t0 - 0.35, ...best.p, best.r);
+      if ((next?.t0 ?? s.end) - o.t1 > 2.4) rest(o.t1 + 0.5, (next?.t0 ?? s.end) - 1.6);
     });
-    if (!s.boards.length) for (let t = s.t + 1.5; t < s.end - 2; t += 1.3) put(t, ...forward(t));
+    if (!s.boards.length) rest(s.t + 1.5, s.end - 2);
     const after = s.leave;
     if (after) { // she is the first through it
       const f = level(s.exit);
       const k = after.fit.s;
       if (after.kind === 'into') put(s.end - 1.7, ...after.fit.point([5.5, 0, -1.4]), R * k);
-      else if (after.kind === 'under') put(s.end - 1.3, ...after.fit.point([6.5, 0, -1.8]));
+      else if (after.kind === 'under') put(s.end - 2.6, ...after.fit.point([6.5, 0, -1.8]));
       else if (after.kind === 'tilt') put(s.end - 1.4, ...after.fit.point([7.5, 0, -1.4 * this.scenes[s.k + 1].side]));
       else if (after.kind === 'onto') put(s.end - 1.6, ...after.fit.point([6.5, 0, -1.6 * this.scenes[s.k + 1].side]), R * k);
       else if (after.kind === 'out') put(s.end - 2.2, after.at[0] + f[0] * 5.5 - f[2] * 1.3, 0, after.at[2] + f[2] * 5.5 + f[0] * 1.3);
@@ -832,6 +985,25 @@ export class Way {
       const [a, n] = [Math.round((spots[q].t - s.t - 0.5) * RATE), RATE];
       for (let i = Math.max(0, a); i < Math.min(s.n, a + n); i++) s.hers[i * 5 + 4] = Math.max(s.hers[i * 5 + 4], Math.sin(((i - a) / n) * Math.PI) ** 2 * Math.min(1.5, far * 0.16));
     }
+  }
+
+  /** Where she is when she does something with the great thing of a scene, seen from `eye`: {p, r}. She is as large there as her face needs. */
+  deed(s, act, eye) {
+    const { x, z } = s.hero;
+    const [r, high] = [s.heartRoom, s.heartHigh];
+    const d = Math.hypot(eye[0] - x, eye[2] - z) || 1;
+    const [ux, uz] = [(eye[0] - x) / d, (eye[2] - z) / d]; // from it to the camera
+    const [vx, vz] = [-uz * s.side, ux * s.side];
+    const at = (front, side, y) => {
+      const p = [x + ux * front + vx * side, y, z + uz * front + vz * side];
+      return { p, r: clamp(Math.hypot(eye[0] - p[0], eye[2] - p[2]) * this.lens.ty * 0.17, 0.8, 2.4) };
+    };
+    if (act === 'on') return at(0, 0, high);
+    if (act === 'push') return at(r * 0.45, r * 0.95 + 0.7, 0);
+    if (act === 'behind') return at(-r * 0.3, r * 0.92, 0);
+    if (act === 'above') return at(r * 0.5, 0, high + 1.4);
+    if (act === 'inside') return at(r * 0.2, 0, Math.max(0, high * 0.3 - 0.8));
+    return at(r + 1.6, 0, 0); // before
   }
 
   her(s) {
@@ -894,6 +1066,11 @@ export class Way {
       if (!form) return false;
       const item = { name, parts: form.parts, x, z, yaw, size, moves, seed: (this.seed ^ Math.imul(id + s.k * 1000 + 1, 2654435761)) >>> 8, when, y: how.over ? 0 : this.ground(s, x, z, plan.ground.relief) - (plan.ground.relief ? 0.1 : 0) };
       const wide = form.r * size;
+      if (sure && form.parts.length > 7) { // of what is repeated in it, the piece that stands before a line is left out
+        const many = (p) => form.parts.filter((o) => o.kind === p.kind && Math.abs(o.h - p.h) < 0.1).length > 3;
+        const kept = form.parts.filter((p) => !many(p) || !boxes({ ...item, parts: [p] }, plan.matters).some((q) => sights.some((g) => g.eyes.some((e) => g.aims.some((a) => blocks(q, e, a))))));
+        if (kept.length >= form.parts.length * 0.6) item.parts = kept;
+      }
       if (!sure && !free(item, wide, how)) return false;
       if (how.crowd !== false) taken.push({ x, z, r: wide * 0.8 });
       out.push(item);
@@ -912,10 +1089,13 @@ export class Way {
     for (const set of sets) {
       const form = plan.forms[set.form];
       if (!form) continue;
-      const { size, how, moves } = set;
+      const { size, how } = set;
+      const at = set.at && this.lines.find((l) => l.n === set.at)?.t;
+      let n = 0;
+      const go = () => (set.moves ? { kind: set.moves, from: at || /toppling|rising|growing|shrinking/.test(set.moves) ? (at || lerp(s.t, s.end, 0.4)) + (n++) * 0.32 : undefined } : null); // one after the other
       const r = form.r * size;
       if (how === 'one') {
-        if (s.hero && set.form === s.hero.name) stand(set.form, s.hero.x, s.hero.z, s.hero.yaw, time(0.5), { size: s.hero.size, id: id++, moves, sure: true });
+        if (s.hero && set.form === s.hero.name) stand(set.form, s.hero.x, s.hero.z, s.hero.yaw, time(0.5), { size: s.hero.size, id: id++, moves: go(), sure: true });
         continue;
       }
       if (how === 'ring') {
@@ -923,7 +1103,7 @@ export class Way {
         const m = clamp(Math.round((TAU * R) / Math.max(r * 2.1, set.every || r * 3)), 3, 36);
         for (let k = 0; k < m; k++) {
           const a = (k / m) * TAU + chance(this.seed, 12, s.k);
-          stand(set.form, s.heart[0] + Math.cos(a) * R, s.heart[1] + Math.sin(a) * R, -Math.PI / 2 - a, time(0.5), { size, id: id++, moves });
+          stand(set.form, s.heart[0] + Math.cos(a) * R, s.heart[1] + Math.sin(a) * R, -Math.PI / 2 - a, time(0.5), { size, id: id++, moves: go() });
         }
         continue;
       }
@@ -937,17 +1117,106 @@ export class Way {
         const [rx, rz] = [-Math.sin(h), Math.cos(h)];
         const yaw = -h - Math.PI / 2; // its front looks back along the way
         const when = time(clamp(m / s.long, 0, 1));
-        if (how === 'over') stand(set.form, x, z, yaw, when, { size, id, over: true, crowd: false, moves });
+        if (how === 'over') stand(set.form, x, z, yaw, when, { size, id, over: true, crowd: false, moves: go() });
         else if (how === 'scatter' || how === 'far') {
           const side = chance(this.seed, id + s.k * 99, 31) < 0.5 ? -1 : 1;
           const off = how === 'far' ? Math.max(24, set.off) + 26 * chance(this.seed, id, 32) : r + 2.2 + (base + 13) * chance(this.seed, id + s.k * 99, 32) ** 1.6;
-          stand(set.form, x + rx * off * side, z + rz * off * side, how === 'far' ? yaw - (side * Math.PI) / 2 : chance(this.seed, id, 33) * TAU, when, { size: size * lerp(0.75, 1.3, chance(this.seed, id, 34)), id, moves });
+          stand(set.form, x + rx * off * side, z + rz * off * side, how === 'far' ? yaw - (side * Math.PI) / 2 : chance(this.seed, id, 33) * TAU, when, { size: size * lerp(0.75, 1.3, chance(this.seed, id, 34)), id, moves: go() });
         } else for (const side of how === 'left' ? [-1] : how === 'right' ? [1] : [-1, 1]) for (const more of [0, 1.2, 2.8, 5]) // further out where it would stand in a look
-          if (stand(set.form, x + rx * (base + more) * side, z + rz * (base + more) * side, yaw - (side * Math.PI) / 2, when, { size, id: id * 3 + side + 1, gap: 0.05, moves })) break;
+          if (stand(set.form, x + rx * (base + more) * side, z + rz * (base + more) * side, yaw - (side * Math.PI) / 2, when, { size, id: id * 3 + side + 1, gap: 0.05, moves: go() })) break;
         id++;
       }
     }
+    return this.composed(s, out, plan, (name, x, z, yaw, t) => stand(name, x, z, yaw, t, { id: id++, gap: 0.05 }), sets);
+  }
+
+  /** Looks at the scene second by second as the camera will: whatever fills the picture from near by goes, and where there is nothing to be seen something
+   *  is put, as far away as it looks well. */
+  composed(s, out, plan, stand, sets) {
+    const { tx, ty } = this.lens;
+    const sure = new Set([s.thing && s.stand ? out[0] : null, ...out.filter((it) => it.name === s.hero?.name || it.name === s.from?.thing)]);
+    const stones = new Map(out.map((it) => [it, boxes(it, plan.matters)]));
+    const hosts = s.boards.flatMap((b) => b.stones);
+    const more = sets.filter((q) => /both|left|right|ring|scatter|far/.test(q.how)).map((q) => q.form).filter((f, k, all) => all.indexOf(f) === k);
+    const tilted = this.scenes[s.k - 1]?.leave.kind === 'tilt';
+    let quiet = -Infinity;
+    for (let t = s.t + (tilted ? -3 : 1); t < s.end - 0.8; t += 1) {
+      const { eye, look, up } = this.at(t, s);
+      const r = cross3(look, up);
+      const near = new Map();
+      let [full, all] = [0, 0];
+      for (let i = -3; i <= 3; i++) for (let j = -2; j <= 2; j++) {
+        const d = [0, 1, 2].map((c) => look[c] + (r[c] * tx * i) / 3.3 + (up[c] * ty * j) / 2.4);
+        all++;
+        let [least, first] = [50, null];
+        for (const [it, list] of stones) {
+          if (Math.hypot(it.x - eye[0], it.z - eye[2]) > 60) continue;
+          for (const q of list) {
+            const at = meets(q, ...eye, ...d);
+            if (at < least) [least, first] = [at, it];
+          }
+        }
+        for (const q of hosts) if (meets(q, ...eye, ...d) < least) [least, first] = [0, 'host'];
+        if (first) full++;
+        if (first && least < 5.5) near.set(first, (near.get(first) ?? 0) + 1);
+      }
+      for (const [it, n] of near) if (it !== 'host' && !sure.has(it) && n > all * 0.42) {
+        stones.delete(it);
+        out.splice(out.indexOf(it), 1);
+      }
+      if (full > all * 0.1 || t < quiet || !more.length) continue;
+      if (Math.abs(look[1]) > 0.6) { // it looks at what will be the ground: there something stands out from it
+        if (look[1] > 0) continue;
+        const c = [0, 2].map((q) => eye[q] - (look[q] * eye[1]) / look[1]);
+        for (const [i, j] of [[0.3, 0.5], [0.3, -0.5], [-0.4, 0.4], [-0.4, -0.4], [0.7, 0.2], [0.7, -0.2]]) {
+          const form = plan.forms[more[Math.abs(Math.round(i * 10 + j * 30)) % more.length]];
+          const d = eye[1] * tx;
+          if (stand(Object.keys(plan.forms).find((n) => plan.forms[n] === form), c[0] + i * d * 1.4 + form.r, c[1] + j * d * 1.6, chance(this.seed, Math.round(i * 90), Math.round(j * 90)) * TAU, t)) stones.set(out.at(-1), boxes(out.at(-1), plan.matters));
+        }
+        quiet = t + 4;
+        continue;
+      }
+      const a = Math.atan2(look[2], look[0]);
+      search: for (const far of [1, 1.4, 1.9]) for (const side of chance(this.seed, Math.round(t)) < 0.5 ? [0.4, -0.4, 0.1] : [-0.4, 0.4, -0.1]) for (const name of [...more.slice(Math.round(t) % more.length), ...more]) {
+        const form = plan.forms[name];
+        const d = clamp(Math.max(form.high * 1.3, form.r * 2), 7, 26) * far;
+        const b = a + Math.atan(tx * side);
+        const [x, z] = [eye[0] + Math.cos(b) * d, eye[2] + Math.sin(b) * d];
+        if (s.small && Math.hypot(x - s.middle[0], z - s.middle[1]) > s.round - form.r - 0.6) continue;
+        if (!stand(name, x, z, Math.PI / 2 - Math.atan2(-Math.sin(b), -Math.cos(b)), t)) continue;
+        stones.set(out.at(-1), boxes(out.at(-1), plan.matters));
+        quiet = t + 1.5;
+        break search;
+      }
+    }
     return out;
+  }
+
+  /** The heights of the ground of a scene, and how far it goes. */
+  relief(s, relief) {
+    const { small } = s;
+    const step = small ? 0.8 : 1.25;
+    const reach = 44;
+    const [cx, cz] = s.middle;
+    const before = this.scenes[s.k - 1]?.link;
+    const xs = s.points.map((p) => p[0]);
+    const zs = s.points.map((p) => p[1]);
+    const [x0, z0] = [Math.floor((Math.min(...xs) - reach) / step) * step, Math.floor((Math.min(...zs) - reach) / step) * step];
+    const [nx, nz] = [Math.ceil((Math.max(...xs) + reach - x0) / step) + 1, Math.ceil((Math.max(...zs) + reach - z0) / step) + 1];
+    const near = new Uint8Array(nx * nz);
+    const heights = new Float32Array(nx * nz);
+    const wall = s.leave?.kind === 'tilt' ? s.leave.at : null;
+    const f = level(s.exit);
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+      const [x, z] = [x0 + i * step, z0 + j * step];
+      const k = j * nx + i;
+      if (small ? Math.hypot(x - cx, z - cz) > small + step * 0.5 : this.away(s, x, z) > reach) continue;
+      if (before === 'tilt' && x < -step) continue;
+      if (wall && (x - wall[0]) * f[0] + (z - wall[2]) * f[2] > step) continue;
+      near[k] = 1;
+      if (relief && !wall && before !== 'tilt') heights[k] = this.ground(s, x, z, relief);
+    }
+    return { heights, near, x0, z0, step, nx, nz };
   }
 }
 
@@ -974,6 +1243,7 @@ function block(l, w, h) {
   return best.slice(1);
 }
 const HOST = { board: { glow: 0 } };
+const column = (x, z, r, h) => ({ x, y: h / 2, z, ax: [1, 0, 0], ay: UP, az: [0, 0, 1], hx: r * 0.85, hy: h / 2, hz: r * 0.85, m: HOST.board });
 const reachY = (b) => Math.abs(b.ax[1]) * b.hx + Math.abs(b.ay[1]) * b.hy + Math.abs(b.az[1]) * b.hz;
 const blocks = (q, e, p) => meets(q, ...e, p[0] - e[0], p[1] - e[1], p[2] - e[2]) < 0.985;
 /** How far a point of the ground is from a box, seen from above. */

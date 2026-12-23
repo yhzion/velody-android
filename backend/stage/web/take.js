@@ -2,11 +2,11 @@
 // lines, its pictures), lays the way through them (way.js), has them built beside the page (bake.js) some time before the camera comes, and draws
 // one picture in every frame (space.js), with the lines (verses.js) and Velody in it. Everything is a function of the song's time, so winding and
 // reloading need nothing.
-import { chance, KINDS } from './forms.js';
+import { KINDS } from './forms.js';
 import { Space } from './space.js';
 import { Painter, PICTURE } from './velody.js';
 import { Verses } from './verses.js';
-import { Way } from './way.js';
+import { lens, Way } from './way.js';
 
 const HER = { x: PICTURE / 2, y: PICTURE * 0.54, r: 92 }; // where and how large she is in the picture of her
 const AHEAD = 2; // scenes that are built before the camera is in them
@@ -59,7 +59,7 @@ export class Take {
 
   /** Nothing is known of any song. */
   end() {
-    this.music = this.way = null;
+    this.music = this.way = this.next = null;
     this.plans = [];
     this.verses.clear();
     for (const set of this.sets.values()) set.dispose();
@@ -89,7 +89,7 @@ export class Take {
 
   size(w, h, dpr) {
     this.turned = this.w !== w || this.h !== h;
-    Object.assign(this, { w, h, dpr });
+    Object.assign(this, { w, h, dpr, lens: lens(w, h) });
     this.space.size(w, h, Math.min(dpr, 2));
     if (this.turned) this.changed = true;
   }
@@ -98,83 +98,72 @@ export class Take {
 
   lay(now) {
     this.changed = false;
-    const { music, plans } = this;
-    const scenes = [];
-    plans.forEach(({ from, plan }, k) => {
-      const until = plans[k + 1]?.from ?? Infinity;
-      plan.scenes.forEach((s, i) => {
-        if (s.t >= until - 0.05 || (plan.scenes[i + 1]?.t ?? Infinity) <= from + 0.05) return;
-        const own = (s.made ??= matter(s));
-        const last = scenes.at(-1);
-        const thing = own.forms[s.thing];
-        scenes.push({ ...s, t: k ? Math.max(s.t, from) : i ? s.t : 0, set: s.set ?? [], link: s.link ?? 'into', hole: thing?.hole ?? HOLE, top: thing?.top ?? TOP, own,
-          from: last ? { thing: s.entry, hole: own.forms[s.entry]?.hole ?? HOLE, top: own.forms[s.entry]?.top ?? TOP, room: own.forms[s.entry]?.r ?? 1, high: own.forms[s.entry]?.high ?? 1 } : null, heartRoom: own.heart?.r, thingRoom: thing?.r, thingHigh: thing?.high });
-      });
-    });
-    const lines = (music.lyrics ?? []).filter((l) => l.t != null).map((l) => {
-      const s = scenes.findLast((q) => q.t <= l.t + 0.6) ?? scenes[0];
-      s.sung = (s.sung ?? -1) + 1;
-      const ways = s.words?.length ? s.words : ['stand'];
-      return { ...l, on: s.lines?.[l.n]?.on ?? ways[s.sung % ways.length], long: l.text.length };
-    });
-    const seed = Math.floor(chance([...String(music.id ?? music.title)].reduce((a, c) => (Math.imul(a, 31) + c.codePointAt(0)) | 0, 7)) * 1e6);
-    const old = this.turned || now < 0.5 ? null : this.way;
+    const anew = this.turned || now < 0.5 || !this.way;
     this.turned = false;
-    this.way = new Way({ music: { ...music, duration: music.duration ?? music.beats.duration }, scenes, lines, screen: { w: this.w, h: this.h }, seed }, old, now + SOON);
-    for (const s of this.way.scenes) {
-      s.weather ??= this.weather(s);
-      for (const b of s.boards) b.scene = s;
-    }
-    const stay = new Set(this.way.scenes);
-    for (const [s, set] of this.sets) if (!stay.has(s)) this.forget(s, set);
-    this.boards = this.way.scenes.flatMap((s) => s.boards);
+    this.worker ??= Object.assign(new Worker(new URL('bake.js', import.meta.url), { type: 'module' }), { onmessage: ({ data }) => this.built(data) });
+    this.worker.postMessage({ lay: { music: this.music, plans: this.plans, screen: { w: this.w, h: this.h } }, keep: now + SOON, anew });
   }
 
-  forget(s, set) {
+  /** The way has been laid. What of it is as before stays the very same; a wholly new one is taken when its first scene stands, so that nobody looks at nothing. */
+  walk(data, anew) {
+    const way = Way.of(data);
+    const old = new Map(anew ? [] : (this.next ?? this.way)?.scenes.map((s) => [s.id, s]));
+    way.scenes = way.scenes.map((s) => {
+      const was = old.get(s.id);
+      if (!was) return s;
+      s.boards.forEach((b, k) => Object.assign(was.boards[k], b));
+      return Object.assign(was, s, { boards: was.boards });
+    });
+    for (const s of way.scenes) {
+      s.weather ??= this.weather(way, s);
+      for (const b of s.boards) b.scene = s;
+    }
+    if (this.way && (anew || this.next)) this.next = way;
+    else this.take(way);
+  }
+
+  take(way) {
+    this.way = way;
+    this.next = null;
+    this.laid = (this.laid ?? 0) + 1;
+    for (const s of this.sets.keys()) if (!way.scenes.includes(s)) this.forget(s);
+    this.boards = way.scenes.flatMap((s) => s.boards);
+  }
+
+  forget(s) {
+    const set = this.sets.get(s);
     this.sets.delete(s);
-    this.worker?.postMessage({ drop: set.key });
+    this.worker?.postMessage({ drop: s.id });
     set.dispose();
     this.uploads = this.uploads.filter((u) => u.set !== set);
   }
 
   /** Has the scenes built that are near, and lets go of those that lie behind. */
   furnish(t) {
-    const { way } = this;
-    const k = way.scene(t).k;
-    for (const [s, set] of this.sets) if (s.k < k - 1 || s.k > k + AHEAD) this.forget(s, set);
+    const { way, next } = this;
+    const { k } = way.scene(t);
+    for (const s of this.sets.keys()) if ((s.k < k - 1 || s.k > k + AHEAD) && !next?.scenes.includes(s)) this.forget(s);
+    if (next) {
+      const s = next.scene(t);
+      if (this.sets.get(s)?.shaped) this.take(next);
+      else if (!this.sets.has(s)) this.order(s);
+      return;
+    }
     for (const s of way.scenes.slice(Math.max(0, k - 1), k + AHEAD + 1)) if (!this.sets.has(s)) this.order(s);
   }
 
   order(s) {
-    const { way, space } = this;
-    const { own, weather: w } = s;
-    const next = way.scenes[s.k + 1];
-    const small = s.link === 'lift' && next ? s.round : way.scenes[s.k - 1]?.link === 'onto' ? s.round : 0; // it lies on something, and ends where that ends
-    s.small = !!small;
-    const set = space.scene();
-    set.key = ++this.serial;
-    this.sets.set(s, set);
-    const plan = { ...own, ground: { relief: 0, wet: 0, ...own.ground } };
-    const items = [...s.boards.flatMap((b) => way.host(b).map((it) => ({ ...it, parts: it.parts.map((p) => ({ ...p, matter: own.board })) }))), ...way.things(s, plan)];
-    const lamps = [];
-    for (const it of items) for (const p of it.parts) {
-      const m = own.matters[p.matter];
-      if (!(m?.glow > 0.2) || !/ball|post|block|ring|disc|dome|crystal|cone|tube/.test(p.kind)) continue;
-      const [c, z, k] = [Math.cos(it.yaw), Math.sin(it.yaw), it.size];
-      const large = Math.max(p.w, Math.min(p.h, 3), 0.2) * k;
-      lamps.push({ x: it.x + (c * p.x + z * p.z) * k, y: it.y + (p.y + p.h / 2) * k, z: it.z + (c * p.z - z * p.x) * k, r: large * (p.kind === 'ring' ? 1.1 : 1.9) + 0.25, color: [m.r ** 2.2, m.g ** 2.2, m.b ** 2.2], glow: Math.min(0.9, m.glow * (p.kind === 'ring' || large > 3 ? 0.12 : 0.34)) });
-    }
-    set.shine(lamps);
-    const g = own.matters[plan.ground.matter];
-    this.worker ??= Object.assign(new Worker(new URL('bake.js', import.meta.url), { type: 'module' }), { onmessage: ({ data }) => this.built(data) });
-    this.worker.postMessage({ scene: set.key, items, matters: own.matters, ground: { ...this.relief(s, plan.ground.relief, small), matter: plan.ground.matter },
-      light: { top: w.top, low: w.low, sun: w.sun, sunny: w.sunny, fill: w.fill, floor: [g.r ** 2.2, g.g ** 2.2, g.b ** 2.2] } });
+    const w = s.weather;
+    this.sets.set(s, Object.assign(this.space.scene(), { key: s.id }));
+    this.worker.postMessage({ scene: s.id, light: { top: w.top, low: w.low, sun: w.sun, sunny: w.sunny, fill: w.fill } });
   }
 
   built(data) {
+    if (data.way) return this.walk(data.way, data.anew);
     const set = [...this.sets.values()].find((q) => q.key === data.scene);
     if (!set) return;
-    if (data.shaped) this.uploads.push({ set, last: 'shaped' });
+    if (data.lamps) set.shine(data.lamps);
+    else if (data.shaped) this.uploads.push({ set, last: 'shaped' });
     else if (data.done) this.uploads.push({ set, last: 'done' });
     else this.uploads.push({ set, data });
   }
@@ -197,36 +186,9 @@ export class Take {
     }
   }
 
-  /** The heights of the ground of a scene, and how far it goes. */
-  relief(s, relief, small) {
-    const { way } = this;
-    const step = small ? 0.8 : 1.25;
-    const reach = 44;
-    const [cx, cz] = s.middle;
-    const before = way.scenes[s.k - 1]?.link;
-    const xs = s.points.map((p) => p[0]);
-    const zs = s.points.map((p) => p[1]);
-    const [x0, z0] = [Math.floor((Math.min(...xs) - reach) / step) * step, Math.floor((Math.min(...zs) - reach) / step) * step];
-    const [nx, nz] = [Math.ceil((Math.max(...xs) + reach - x0) / step) + 1, Math.ceil((Math.max(...zs) + reach - z0) / step) + 1];
-    const near = new Uint8Array(nx * nz);
-    const heights = new Float32Array(nx * nz);
-    const wall = s.leave?.kind === 'tilt' ? s.leave.at : null;
-    const f = [Math.cos(s.exit), Math.sin(s.exit)];
-    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
-      const [x, z] = [x0 + i * step, z0 + j * step];
-      const k = j * nx + i;
-      if (small ? Math.hypot(x - cx, z - cz) > small + step * 0.5 : way.away(s, x, z) > reach) continue;
-      if (before === 'tilt' && x < -step) continue;
-      if (wall && (x - wall[0]) * f[0] + (z - wall[2]) * f[1] > step) continue;
-      near[k] = 1;
-      if (relief && !wall && before !== 'tilt') heights[k] = way.ground(s, x, z, relief);
-    }
-    return { heights, near, x0, z0, step, nx, nz };
-  }
-
-  weather(s) {
+  weather(way, s) {
     const { sky, light, haze, air } = s;
-    const a = this.way.sunward(s, light.from ?? 40);
+    const a = way.sunward(s, light.from ?? 40);
     const e = ((light.height ?? 35) * Math.PI) / 180;
     const strong = light.strong ?? 0.6;
     const w = this.space.weather({ top: sky.top, low: sky.low, sun: light.color, strong, from: [Math.cos(a) * Math.cos(e), Math.sin(e), Math.sin(a) * Math.cos(e)], fill: [0, 0, 0], haze: 0.003 + 0.05 * (haze ?? 0.4) ** 1.6,
@@ -237,7 +199,8 @@ export class Take {
     w.hazy = w.low.map((v) => film(v * 1.1));
     const day = [0, 1, 2].map((c) => w.sunny[c] * 0.5 + w.low[c] * 0.6 + w.top[c] * 0.3 + w.fill[c]);
     const most = Math.max(...day, 0.02);
-    w.lamp = day.map((v) => lerp(1, v / most, 0.3)); // letters keep their brightness and take the colour of the light
+    w.day = day.map((v) => v / most);
+    w.lamp = w.day.map((v) => lerp(1, v, 0.3)); // letters keep their brightness and take the colour of the light
     w.ink = rgb(s.ink ?? '#ffffff');
     w.colors = (s.palette ?? []).map(rgb);
     w.wetness = Math.max(w.wet, KINDS[s.own.matters[s.ground?.matter]?.k] === 'water' || KINDS[s.own.matters[s.ground?.matter]?.k] === 'lacquer' ? 1 : 0);
@@ -280,7 +243,7 @@ export class Take {
           main.near = clamp(d * 0.12, 0.0008, 0.09);
           const start = Math.max(0, d / fit.s - 1);
           out.push(layer(next, { cam: c, start: kind === 'under' ? 0 : start, pane, cut: kind === 'under' ? [0, 1, 0, 0.05] : [1, 0, 0, -0.4] }));
-          if (kind === 'into' && left < 1 && covers(way, cam, pane)) { // nothing of this scene is to be seen any more
+          if (kind === 'into' && left < 1 && covers(this.lens, cam, pane)) { // nothing of this scene is to be seen any more
             out.shift();
             out[0].pane = null;
           }
@@ -304,7 +267,7 @@ export class Take {
           main.near = Math.min(main.near, clamp(d * 0.12, 0.0008, 0.09));
           const { into, at } = prev.leave;
           const old = layer(prev, { cam: c, start: Math.max(0, d * fit.s - 1), pane, cut: [...into, into[0] * at[0] + into[1] * at[1] + into[2] * at[2]] });
-          if (covers(way, cam, pane)) out.splice(out.indexOf(main), 1, Object.assign(old, { pane: null }));
+          if (covers(this.lens, cam, pane)) out.splice(out.indexOf(main), 1, Object.assign(old, { pane: null }));
           else out.splice(out.indexOf(main) + 1, 0, old);
         }
       } else if (kind === 'onto') {
@@ -343,6 +306,7 @@ export class Take {
     if (!this.ready) return false;
     t = Math.max(0, t);
     if (this.changed) this.lay(t);
+    if (!this.way) return false;
     this.furnish(t);
     this.upload(t);
     const { way, space, verses } = this;
@@ -360,8 +324,9 @@ export class Take {
     this.many = to(this.many, has.motes, 0.5);
     this.scale = to(this.scale, has.points, 0.12);
     const open = this.still ? 1 : 1 + 0.02 * (sig.energy - 0.6) - 0.012 * sig.pulse * sig.bass;
-    const lens = { tx: way.lens.tx * open, ty: way.lens.ty * open };
-    space.lens = lens;
+    const { tx, ty } = this.lens; // that of this screen, even while the way is still that of another
+    const view = { tx: tx * open, ty: ty * open };
+    space.lens = view;
     space.time = t;
     for (const l of layers) space.aim(l);
     // her
@@ -391,7 +356,7 @@ export class Take {
     space.lamps[7] = 0;
     if (sung) space.lamps.set([sung.board.x + sung.n[0] * 1.2, sung.board.y0 + sung.board.h * 0.5, sung.board.z + sung.n[1] * 1.2, glow * (verses.kind === 'neon' ? 1.6 : /wall|wrap|shadow/.test(sung.board.on) ? 1.1 : 0.45) * (0.8 + 0.5 * sig.pulse)], 4);
     space.lampColors.set((verses.kind === 'neon' && s.weather.colors.length ? brightest(s.weather.colors) : s.weather.ink).map((c) => c ** 2.2), 3);
-    space.draw(layers, { time: t, pulse: sig.pulse * (0.4 + 0.6 * sig.bass), rich: this.rich, motes: this.many, scale: this.scale, lens }, (layer, view, flip) => {
+    space.draw(layers, { time: t, pulse: sig.pulse * (0.4 + 0.6 * sig.bass), rich: this.rich, motes: this.many, scale: this.scale, lens: view }, (layer, view, flip) => {
       const { gl } = space;
       gl.enable(gl.DEPTH_TEST);
       gl.depthFunc(gl.LEQUAL);
@@ -443,7 +408,7 @@ export class Take {
     const [mx, my] = [((x0 + x1) / 2 - HER.x) * m, (HER.y - (y0 + y1) / 2) * m];
     const c = [at.x, at.y, at.z];
     return { far: Math.hypot(eye[0] - at.x, eye[2] - at.z), texture: this.painter.picture, at: c.map((q, k) => q + right[k] * mx + Y[k] * my), x: right.map((q) => q * (x1 - x0) * m), y: Y.map((q) => q * (y1 - y0) * m),
-      part: [x0 / PICTURE, 1 - y1 / PICTURE, x1 / PICTURE, 1 - y0 / PICTURE], lit: layer.weather.lamp.map((q) => lerp(1, q, 0.6)), mine: at, hop: Math.max(0, HER.y - v.pos.y) * m };
+      part: [x0 / PICTURE, 1 - y1 / PICTURE, x1 / PICTURE, 1 - y0 / PICTURE], lit: layer.weather.day.map((q) => lerp(0.98, q, 0.6)), side: [0, 1].map((k) => { const d = [right, Y][k]; const { sun } = layer.weather; return d[0] * sun[0] + d[1] * sun[1] + d[2] * sun[2]; }), mine: at, hop: Math.max(0, HER.y - v.pos.y) * m };
   }
 
   put(layer, view, flip, card) {
@@ -452,7 +417,7 @@ export class Take {
     const w = layer.weather;
     const low = at.foot > -0.05 && at.foot < 0.2 ? 1 / (1 + (at.leap + card.hop) * 1.4) : 0;
     if (!flip && low > 0.05) { // where she stands the ground is a little darker, and what light there is throws her shadow
-      space.card(layer, view, { texture: this.blot(), at: [at.x, 0.02, at.z], x: [at.r * 2.6, 0, 0], y: [0, 0, at.r * 2.6], shadow: 0.62 * low });
+      space.card(layer, view, { texture: this.blot(), at: [at.x, 0.02, at.z], x: [at.r * 2.6, 0, 0], y: [0, 0, at.r * 2.6], shadow: 0.8 * low });
       const { sun } = w;
       if (sun[1] > 0.2 && w.strong > 0.15) {
         const k = card.y[1] / sun[1];
@@ -480,8 +445,6 @@ export class Take {
   }
 }
 
-const HOLE = { x: 0, y: 1.5, z: 0, w: 0.9, h: 0.9, d: 1.2, shape: 'round' };
-const TOP = { y: 0.8, r: 0.5 };
 const norm = (v) => {
   const l = Math.hypot(...v) || 1;
   return v.map((x) => x / l);
@@ -496,14 +459,14 @@ function opening({ kind, at, into, w, h, r, shape }) {
 }
 
 /** Whether nothing but the opening is to be seen: every corner of the picture looks through it. */
-function covers(way, cam, pane) {
+function covers({ tx, ty }, cam, pane) {
   const n = norm([pane.x[1] * pane.y[2] - pane.x[2] * pane.y[1], pane.x[2] * pane.y[0] - pane.x[0] * pane.y[2], pane.x[0] * pane.y[1] - pane.x[1] * pane.y[0]]);
   const r = [cam.look[1] * cam.up[2] - cam.look[2] * cam.up[1], cam.look[2] * cam.up[0] - cam.look[0] * cam.up[2], cam.look[0] * cam.up[1] - cam.look[1] * cam.up[0]];
   const d = [0, 1, 2].map((c) => pane.at[c] - cam.eye[c]);
   const away = d[0] * n[0] + d[1] * n[1] + d[2] * n[2];
   const inside = pane.shape === 'square' ? 0.98 : pane.shape === 'pool' ? 0.7 : pane.shape === 'keyhole' ? 0.4 : 0.98;
   return [[-1, -1], [1, -1], [-1, 1], [1, 1]].every(([i, j]) => {
-    const v = [0, 1, 2].map((c) => cam.look[c] + r[c] * way.lens.tx * 1.04 * i + cam.up[c] * way.lens.ty * 1.04 * j);
+    const v = [0, 1, 2].map((c) => cam.look[c] + r[c] * tx * 1.04 * i + cam.up[c] * ty * 1.04 * j);
     const k = away / (v[0] * n[0] + v[1] * n[1] + v[2] * n[2]);
     if (!(k > 0)) return false;
     const p = [0, 1, 2].map((c) => v[c] * k - d[c]);
@@ -511,24 +474,4 @@ function covers(way, cam, pane) {
     const [x, y] = [on(pane.x), on(pane.y)];
     return pane.shape === 'square' ? Math.max(Math.abs(x), Math.abs(y)) < inside : Math.hypot(x, y) < inside;
   });
-}
-
-/** The matters and forms of a scene as the page needs them, with the opening or the upper side that a form has. */
-function matter(s) {
-  const matters = {};
-  for (const [name, m] of Object.entries(s.matters)) {
-    const [r, g, b] = rgb(m.color);
-    matters[name] = { k: KINDS.indexOf(m.kind), r, g, b, glow: m.glow ?? 0, shine: m.shine ?? 0 };
-  }
-  const forms = {};
-  for (const [name, all] of Object.entries(s.forms)) {
-    const parts = all.filter((p) => p.kind !== 'hole');
-    const hole = all.find((p) => p.kind === 'hole');
-    const deep = Math.max(0, ...parts.map((p) => p.z + p.d / 2));
-    const top = parts.length ? parts.reduce((a, b) => (b.y + b.h > a.y + a.h ? b : a)) : null;
-    forms[name] = { parts, r: Math.max(0.3, ...parts.map((p) => Math.hypot(p.x, p.z) + Math.max(p.w, /rope|sheet|arch|ring|tube/.test(p.kind) ? 0 : p.d) / 2)), high: Math.max(0, ...parts.map((p) => p.y + p.h)),
-      hole: hole ? { x: hole.x, y: hole.y + hole.h / 2, z: hole.z, w: hole.w, h: hole.h, d: Math.min(4, 0.4 + deep - hole.z + hole.w * 1.2), shape: hole.shape ?? 'round' } : null, top: top ? { y: top.y + top.h, r: Math.min(top.w, top.d) / 2 } : null };
-  }
-  const one = s.set?.find((q) => q.how === 'one');
-  return { matters, forms, ground: s.ground, board: s.board, heart: one && forms[one.form] ? { r: forms[one.form].r * one.size, high: forms[one.form].high * one.size } : null };
 }

@@ -80,8 +80,9 @@ const [before, after] = await page.evaluate(async ([f, near, rows, id, now]) => 
   const m = structuredClone(rows.find((r) => r.type === 'space'));
   const cut = m.plan.scenes.findIndex((s) => s.t > now + 15);
   m.plan.scenes = m.plan.scenes.slice(cut).reverse().map((s, k) => ({ ...s, t: m.plan.scenes[cut + k].t, link: 'into', thing: null, entry: null }));
+  const { laid } = __stage.take;
   __stage.handle({ ...m, id, from: m.plan.scenes[0].t });
-  await new Promise((ok) => setTimeout(ok, 400));
+  while (__stage.take.laid === laid) await new Promise(requestAnimationFrame);
   return [old, near.map(eval(f))];
 }, [String(place), near, rows, song.id, now]);
 after.forEach((p, k) => same(p, before[k], 'when the rest is another'));
