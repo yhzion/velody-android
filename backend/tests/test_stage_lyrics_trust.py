@@ -113,9 +113,7 @@ class SongsHearTest(StageTest):
         with mock.patch.object(songs, "ear", fake):
             parts = collect(songs.hear(track))
         self.assertEqual(fake.calls, [])
-        self.assertEqual(len(parts), 1)
-        self.assertEqual(parts[0]["beats"], BEATS)
-        self.assertEqual(parts[0]["lines"], [])
+        self.assertEqual(parts, [{"beats": BEATS}, {"lines": [], "match": 0.9}])
 
     def test_known_web_lyrics_without_times_are_passed_for_alignment(self) -> None:
         track = {"id": "web-1", "title": "노래", "path": "/tmp/web.m4a",

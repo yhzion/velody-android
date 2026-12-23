@@ -80,6 +80,10 @@ class StageLink:
     def prepare(self, device: str, track: dict) -> None:
         self._send({"type": "prepare", "device": device, "track": track})
 
+    def lyrics(self, track: dict) -> None:
+        """The words of a song that was sent without them; whoever performs it, or is about to, takes them up."""
+        self._send({"type": "lyrics", "track": track})
+
     def clear(self, device: str) -> None:
         self._send({"type": "clear", "device": device})
 

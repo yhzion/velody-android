@@ -7,8 +7,11 @@ import os
 import re
 import shutil
 import subprocess
+import time
+import unicodedata
 import urllib.request
 import uuid
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -134,6 +137,7 @@ def _to_track(entry: dict) -> dict | None:
         "artist": _clean_artist(str(raw_artist)),
         "duration_ms": duration_ms,
         "thumbnail": _thumbnail(entry, video_id),
+        "video": {"title": title, "channel": _clean_artist(str(raw_artist))},  # a song may be called otherwise, its video never is
     }
 
 
@@ -294,6 +298,70 @@ def _normalize_title(title: str) -> str:
     return re.sub(r"\s+", " ", normalized).strip()
 
 
+_NOISE_RE = re.compile(r"\b(?:official|audio|video|lyrics?|mv|m v|hd|4k|eng|rom|han|sub)\b|가사|해석|번역|자막|뮤비|발음|듣기", re.IGNORECASE)
+
+
+def _tokens(text: str) -> list[str]:
+    bare = "".join(c for c in unicodedata.normalize("NFKD", text or "") if unicodedata.category(c) != "Mn")
+    bare = re.sub(r"['’‘`]", "", unicodedata.normalize("NFC", bare).lower())
+    return re.findall(r"[^\W_]+", bare)
+
+
+def _called(name: str) -> set[str]:
+    """Every way a name is written: "아일릿 (ILLIT)" is all of it, 아일릿, and illit."""
+    names = [name, *_apart(re.sub(r"[(\[]?\b(?:feat|ft|with|prod)\b\.?.*", "", name, flags=re.IGNORECASE))]
+    return {"".join(_tokens(n)) for n in names} - {""}
+
+
+def _run_of(tokens: list[str], names: set[str]) -> slice | None:
+    """Where one of the names stands as whole words, however they are spaced."""
+    for i in range(len(tokens)):
+        for j in range(i + 1, len(tokens) + 1):
+            if "".join(tokens[i:j]) in names:
+                return slice(i, j)
+    return None
+
+
+def _scripts(text: str) -> set[str]:
+    return {unicodedata.name(c, "").split(" ")[0] for c in text if c.isalpha()}
+
+
+def _fits(name: str, channel_name: str, title: str, artist: str) -> int | None:
+    """Whether this video is that song: None when its own title names another; else how sure the artist is: 2 named there, 1 written in
+    another script there (아이유 for IU), 0 somebody else."""
+    channel = "".join(_tokens(channel_name))
+    singers = set().union(*map(_called, [artist, *re.split(r"\s*(?:,|&|\bx\b|\bfeat\b\.?|\bft\b\.?)\s*", artist, flags=re.IGNORECASE)]))
+    parts = [part for part in re.split(r"\s+[-–—|:]\s+|[|ㅣ]", _NOISE_RE.sub(" ", _clean_title(name))) if _tokens(part)]
+    band = [part for part in parts if _called(part) & (singers | {channel})]
+    if len(parts) > 1 and not band:  # "band - song" is how it is mostly written; the other way round the song stands there alone
+        band = [part for part in parts[1:] if _called(parts[0]) & _called(title)][:1] or parts[:1]
+    songs = [part for part in parts if part not in band] or parts
+    wanted, named = _called(title), False
+    rest = " ".join(band)
+    for part in songs:
+        tokens = _tokens(part)
+        for names in (singers, {channel}):  # "IU 좋은 날": the band stands before the song
+            if (at := _run_of(tokens, names)) and at.stop - at.start < len(tokens) and not names & wanted:
+                named |= names is singers
+                del tokens[at]
+        if at := _run_of(tokens, wanted):
+            if not band:
+                rest = " ".join(tokens[: at.start] + tokens[at.stop:])
+            break
+    else:
+        return None
+    if not singers or named or _run_of(_tokens(rest), singers) or any(name == channel or len(name) > 2 and name in channel for name in singers):
+        return 2
+    others = _scripts(rest or channel_name)
+    return 1 if others - _scripts(artist) and not (band and others & _scripts(artist)) else 0
+
+
+def fitting(videos: list[dict], title: str, artist: str, *, by_anyone: bool = False) -> dict | None:
+    """Which of these search results is this song by this artist. `by_anyone`: rather another's than none."""
+    fits = [(sure, video) for video in videos if (sure := _fits(video["title"], video["artist"], title, artist)) is not None and (sure or by_anyone)]
+    return max(fits, key=lambda fit: fit[0])[1] if fits else None
+
+
 def playlist(mood_query: str, count: int = 6, runner=None) -> list[dict]:
     if count <= 0:
         return []
@@ -417,30 +485,31 @@ def _clean_title(title: str) -> str:
     return cleaned.strip(" -–—|").strip()
 
 
+_LABEL = (r"(?:(?:pre|post)[\s-]*)?(?:verse|chorus|hook|bridge|break|drop|intro|outro|interlude|refrain|instrumental|solo|rap|part)"
+          r"|전주|간주|후주|후렴|벌스|코러스|브릿지|인트로|아웃트로")
+_BRACKETED_RE = re.compile(r"^[\[【<][^\]】>]*[\]】>][:.]?$")
+_LABEL_RE = re.compile(rf"^(?:\((?:{_LABEL})\b[^)]*\)|(?:{_LABEL})(?:\s*\d+\s*:?|\s*:)(?:\s*[x×]\s*\d+)?"
+                       r"|(?:pre|post)[\s-]*chorus|chorus|verse|outro|interlude|refrain|instrumental|전주|간주|후주|후렴)$", re.IGNORECASE)
+_CREDIT_RE = re.compile(r"^(?:작사|작곡|편곡|노래|가수|lyrics?|music|composed|written|produced|arranged)\s*(?:by)?\s*[:：]", re.IGNORECASE)
+_LINKED_LINE_RE = re.compile(r"\[([^\]]+)\]\(https?://genius\.com/\d[^)]*\)")  # a line of lyrics that somebody has explained
+
+
+def _lyric(line: str) -> str:
+    """A line as it is sung: without the markup it was published in. Empty when nobody sings it: a section label, a credit."""
+    text = re.sub(r"\\([\[\]()*_#.!-])", r"\1", line).strip()
+    text = _LINKED_LINE_RE.sub(r"\1", text)
+    text = re.sub(r"(?<!\w)[*_]{1,3}|[*_]{1,3}(?!\w)|</?(?:b|i|em|strong|br)\s*/?>", "", text)
+    text = re.sub(r"\s+", " ", re.sub(r"^\s*\[[^\]]{1,20}\]\s*(?=\w)", "", text)).strip()  # nor who sings it
+    if not re.search(r"\w", text) or _BRACKETED_RE.match(text) or _LABEL_RE.match(text) or _CREDIT_RE.match(text):
+        return ""
+    return text
+
+
 def _lrclib_get_url(title: str, artist: str, duration_ms: int) -> str:
     params = {"track_name": title, "artist_name": artist}
     if isinstance(duration_ms, (int, float)) and duration_ms > 0:
         params["duration"] = str(int(round(duration_ms / 1000)))
     return "https://lrclib.net/api/get?" + urlencode(params)
-
-
-def _pick_search_result(results: list, duration_ms: int, field: str = "syncedLyrics") -> dict | None:
-    target_s = duration_ms / 1000.0 if isinstance(duration_ms, (int, float)) and duration_ms > 0 else None
-    best: tuple[float, dict] | None = None
-    for item in results:
-        if not isinstance(item, dict):
-            continue
-        lrc = item.get(field)
-        if not isinstance(lrc, str) or not lrc.strip():
-            continue
-        duration = item.get("duration")
-        if target_s is not None and isinstance(duration, (int, float)):
-            distance = abs(float(duration) - target_s)
-        else:
-            distance = float("inf")
-        if best is None or distance < best[0]:
-            best = (distance, item)
-    return best[1] if best else None
 
 
 def parse_lrc(text: str) -> list[dict]:
@@ -452,7 +521,7 @@ def parse_lrc(text: str) -> list[dict]:
         match = _LRC_LINE_RE.match(raw)
         if not match:
             continue
-        tags, lyric = match.group(1), match.group(2).strip()
+        tags, lyric = match.group(1), _lyric(match.group(2))
         if not lyric:
             continue
         for tag in _LRC_TAG_RE.finditer(tags):
@@ -475,32 +544,6 @@ def _lyrics_fetch(url: str):
         return json.loads(response.read().decode("utf-8"))
 
 
-def _search_lrclib(fetch, query: str, duration_ms: int) -> tuple[str | None, str | None]:
-    url = "https://lrclib.net/api/search?" + urlencode({"q": query})
-    try:
-        results = fetch(url)
-    except Exception:
-        return None, None
-    if not isinstance(results, list):
-        return None, None
-    chosen = _pick_search_result(results, duration_ms)
-    if chosen is not None:
-        lrc = chosen.get("syncedLyrics")
-        if isinstance(lrc, str) and lrc:
-            return lrc, None
-    plain_choice = _pick_search_result(results, duration_ms, "plainLyrics")
-    if plain_choice is not None:
-        plain = plain_choice.get("plainLyrics")
-        if isinstance(plain, str) and plain.strip():
-            return None, plain
-    return None, None
-
-
-def _search_synced(fetch, query: str, duration_ms: int) -> str | None:
-    synced, _ = _search_lrclib(fetch, query, duration_ms)
-    return synced
-
-
 def _plain_lyric_lines(text: str) -> list[str]:
     lines: list[str] = []
     for raw in (text or "").splitlines():
@@ -509,36 +552,38 @@ def _plain_lyric_lines(text: str) -> list[str]:
             continue
         match = _LRC_LINE_RE.match(line)
         if match:
-            line = match.group(2).strip()
-            if not line:
-                continue
+            line = match.group(2)
         elif _LRC_META_RE.match(line):
             continue
-        lines.append(line)
+        if line := _lyric(line):
+            lines.append(line)
     return lines
 
 
+def _apart(name: str) -> list[str]:
+    """A name that is written twice, "아일릿 (ILLIT)": without the brackets, and what is in them."""
+    inner = [part.strip() for part in re.findall(r"[(\[]([^)\]]+)[)\]]", name)]
+    outer = re.sub(r"\s*[(\[][^)\]]*[)\]]\s*", " ", name).strip()
+    return [part for part in (outer, *inner) if part and part != name]
+
+
 def _lyric_candidates(title: str, artist: str) -> list[tuple[str, str]]:
-    """(title, artist) pairs to try: the upload's own, then "Artist - Title" splits."""
+    """(title, artist) pairs to try: the upload's own, then the title and the artist that an upload's title is made of."""
     clean_title = _clean_title(title) or (title or "").strip()
     clean_artist = _clean_artist(artist)
     pairs = [(clean_title, clean_artist)]
+    quoted = re.fullmatch(r"(.+?)\s+['‘\"“](.+)['’\"”]", clean_title)
     if " - " in clean_title:
         left, right = (part.strip() for part in clean_title.split(" - ", 1))
-        if left and right:
-            pairs.append((right, left))
-            inner = re.findall(r"\(([^)]+)\)", left)
-            outer = re.sub(r"\s*\(.*?\)\s*", "", left).strip()
-            pairs += [(right, name.strip()) for name in inner if name.strip()]
-            if outer:
-                pairs.append((right, outer))
+    else:
+        left, right = quoted.groups() if quoted else ("", "")
+    if left and right:
+        pairs += [(right, left), *((right, name) for name in _apart(left)), *((name, _apart(left)[0] if _apart(left) else left) for name in _apart(right))]
+        if not quoted:
             pairs.append((left, right))
-    seen, out = set(), []
-    for pair in pairs:
-        if pair[0] and pair not in seen:
-            seen.add(pair)
-            out.append(pair)
-    return out
+    else:
+        pairs += [(name, clean_artist) for name in _apart(clean_title)]
+    return list(dict.fromkeys(pair for pair in pairs if pair[0]))[:LYRIC_NAMES]
 
 
 def _web_lyric_identity(title: str, artist: str) -> tuple[str, str]:
@@ -644,254 +689,206 @@ def _search_lyrics(query: str) -> str:
         return ""
 
 
-_LYRICS_HEADING_HASH_RE = re.compile(r"^#+\s*(?:가사|lyrics)\b", re.IGNORECASE)
+_LYRICS_HEADING_RE = re.compile(r"^(?:#+\s*)?(?:가사|lyrics)\s*:?$|^#+\s*(?:가사|lyrics)\b|^#+.*\blyrics$|\s가사$", re.IGNORECASE)
 _DURATION_META_RE = re.compile(r"\s-\s*\d{1,2}:\d{2}\s*$")
 _RESULT_HEADER_RE = re.compile(r"\s-\s(?:지니|Genie|멜론|Melon|벅스|Bugs|FLO)(?:\s|$)", re.IGNORECASE)
 _MZ_TAG_RE = re.compile(r"</?\s*MZ\s*>|\[/?\s*MZ\s*\]", re.IGNORECASE)
-
-
-def _is_lyrics_heading(line: str) -> bool:
-    text = line.strip()
-    if not text:
-        return False
-    lowered = text.lower()
-    if lowered in ("가사", "lyrics"):
-        return True
-    if _LYRICS_HEADING_HASH_RE.match(text):
-        return True
-    return text.endswith(" 가사")
+WEB_LINES = 4  # fewer are a snippet, not the words of a song
 
 
 def _is_lyrics_boilerplate(line: str) -> bool:
+    """What stands between the lyrics on a web page and is none of them."""
     text = line.strip()
-    if not text:
-        return True
-    if text.startswith("```") or "http" in text:
-        return True
-    if _DURATION_META_RE.search(text):
-        return True
-    if "가사오류신고" in text or "프린트" in text or "[전체선택]" in text:
-        return True
-    if _MZ_TAG_RE.fullmatch(text) or text.upper() == "MZ":
-        return True
-    return False
+    return bool(not text or text.startswith(("```", "* ")) or re.search(r"http|\]\(", _LINKED_LINE_RE.sub("", text)) or _DURATION_META_RE.search(text)
+                or "가사" in text or "프린트" in text or "[전체선택]" in text or text.upper() == "MZ"
+                or re.match(r"sign in to view|advertisement\b|you might also like|\d+ ?embed$", text, re.IGNORECASE))
 
 
-def _next_non_empty_line(lines: list[str], start: int) -> str:
-    for line in lines[start:]:
-        stripped = line.strip()
-        if stripped:
-            return stripped
-    return ""
-
-
-def _lyrics_from_reference(reference: str) -> list[str]:
-    """Deterministically pull lyric lines from a web-search reference excerpt block."""
-    if not isinstance(reference, str) or not reference.strip():
-        return []
-    raw_lines = reference.splitlines()
-    start = None
-    for index, line in enumerate(raw_lines):
-        if _is_lyrics_heading(line):
-            start = index + 1
-            break
-    if start is None:
-        return []
-    collected: list[str] = []
-    started = False
-    for index in range(start, len(raw_lines)):
-        text = raw_lines[index].strip()
+def _lyrics_from_reference(reference: str, names: set[str] = frozenset()) -> list[list[str]]:
+    """The lyrics in the excerpts of web pages, page by page. A page counts only when its title or a heading on it is one of the
+    `names` of the song: a search for a song that nobody knows brings others by the same artist."""
+    rows = [row.strip() for row in (reference or "").splitlines()]
+    found: list[list[str]] = []
+    block: list[str] | None = None  # the page's own, from its heading on
+    ours = True
+    for index, text in enumerate(rows):
         if not text:
             continue
-        if _is_lyrics_heading(text):
-            if started:
-                break
+        titled = next(filter(None, rows[index + 1:]), "").startswith("http")  # here another page begins
+        if names and (titled or text.startswith("#")):
+            ours = _run_of(_tokens(text), names) is not None or ours and not titled
+        if _LYRICS_HEADING_RE.search(text) and not titled:
+            if not block and ours:
+                found.append(block := [])
             continue
-        next_line = _next_non_empty_line(raw_lines, index + 1)
-        if next_line.startswith("http"):
-            if started:
-                break
+        if block is None:
             continue
-        if started and _RESULT_HEADER_RE.search(text):
-            break
-        if _is_lyrics_boilerplate(text) or text.startswith("#"):
-            continue
-        cleaned = _MZ_TAG_RE.sub("", text).strip()
-        if not cleaned:
-            continue
-        started = True
-        collected.append(cleaned)
-    if len(collected) < 4:
-        return []
-    return collected
+        if titled or block and (text.startswith("#") or _RESULT_HEADER_RE.search(text)):
+            block = None  # the next page, or what follows the lyrics on this one
+        elif not _is_lyrics_boilerplate(text) and not text.startswith("#") and (line := _lyric(_MZ_TAG_RE.sub("", text))):
+            title = not block and re.fullmatch(r"[*_]*[\"“].*[\"”][*_]*", text)  # in quotes above the first line
+            if not title:
+                block.append(line)
+    return [block for block in found if len(block) >= WEB_LINES]
 
 
-def _mend_lyrics(title: str, artist: str, lines: list[str], reference: str) -> list[str]:
-    """Ask the fast model to fix lyric lines against web excerpts. Never raises."""
+def _read_lyrics(title: str, artist: str, reference: str) -> list[str]:
+    """The lyrics in excerpts that have no headings, read out by the fast model. Never raises."""
     try:
         import model_choice
 
         song = f"{title} - {artist}".strip(" -")
-        if lines:
-            instruction = (
-                "Fix typos, misheard words, wrong words and stray other-language or wrong-song text in these "
-                f"lyrics for {song}. Use ONLY the web search excerpts as evidence. Keep the exact line count and "
-                "line order; timestamps are stored separately. Return JSON {\"lines\": [...]} with one corrected "
-                "string per input line."
-            )
-            numbered = "\n".join(f"{index + 1}. {line}" for index, line in enumerate(lines))
-            user = f"{instruction}\n\nInput lines:\n{numbered}\n\nWeb search excerpts:\n{reference}"
-        else:
-            instruction = (
-                f"Extract the full lyrics of the song {song} in order from the web search excerpts below. "
-                "Use ONLY the excerpts as evidence. Return JSON {\"lines\": [...]} with one lyric line per string."
-            )
-            user = f"{instruction}\n\nWeb search excerpts:\n{reference}"
-        if lines:
-            max_tokens = max(600, min(4000, len(lines) * 80 + 400))
-            timeout = 8
-        else:
-            max_tokens = max(2400, min(4000, len(lines) * 80 + 400))
-            timeout = 15
         result = model_choice.ask(
             "datamaker/bunker-flash",
             [
                 {
                     "role": "system",
                     "content": (
-                        "You correct song lyrics against web evidence. "
+                        "You extract song lyrics from web evidence. "
                         "Respond with exactly one JSON object {\"lines\": [...]} and nothing else."
                     ),
                 },
-                {"role": "user", "content": user},
+                {
+                    "role": "user",
+                    "content": (
+                        f"Extract the full lyrics of the song {song} in order from the web search excerpts below. "
+                        "Use ONLY the excerpts as evidence. Return JSON {\"lines\": [...]} with one lyric line per string; "
+                        f"an empty list when they are not there.\n\nWeb search excerpts:\n{reference}"
+                    ),
+                },
             ],
-            max_tokens,
+            2400,
             "low",
-            timeout=timeout,
+            timeout=15,
         )
-        if not isinstance(result, str) or not result.strip():
-            return list(lines)
-        payload = json.loads(result)
-        if not isinstance(payload, dict) or not isinstance(payload.get("lines"), list):
-            return list(lines)
-        fixed = [item.strip() for item in payload["lines"] if isinstance(item, str)]
-        if len(fixed) != len(payload["lines"]):
-            return list(lines)
-        if lines and (not fixed or len(fixed) != len(lines)):
-            return list(lines)
-        return fixed if fixed and all(fixed) else list(lines)
+        lines = json.loads(result)["lines"]
+        return [line for item in lines if (line := _lyric(item))] if isinstance(lines, list) else []
     except Exception:
-        return list(lines)
+        return []
 
 
-def _corrected_lines(title: str, artist: str, lines: list[str], reference: str, correct) -> list[str] | None:
-    try:
-        corrected = correct(title, artist, list(lines), reference)
-    except Exception:
-        return None
-    if not isinstance(corrected, list) or not corrected or len(corrected) != len(lines):
-        return None
-    if not all(isinstance(text, str) for text in corrected):
-        return None
-    return [text.strip() for text in corrected]
+# ------------------------------------------------------------------ the lyrics of a song, from wherever they come first
+
+LYRIC_NAMES = 6  # so many ways to call a song are tried
+SOURCES_S = 4.0  # what has not answered by then is not waited for, if there are lyrics already
+OTHERS_S = 12.0  # the same for the look-up of other lyrics, while the song is playing
+_FOREIGN_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3\u0400-\u04ff\u0e00-\u0e7f]")
+_ENGLISH = frozenset("the and you your to a i i'm i'll me my it it's in of on is that we be for don't can't with so all know no but just".split())
 
 
-def _extract_from_reference(reference: str, title: str, artist: str, correct) -> list[str] | None:
-    try:
-        extracted = correct(title, artist, [], reference)
-    except Exception:
-        return None
-    if not isinstance(extracted, list):
-        return None
-    texts = [text.strip() for text in extracted if isinstance(text, str) and text.strip()]
-    return texts or None
+def _own_script(lines: list[dict]) -> bool:
+    """Whether a good part of these lines is in letters that a romanisation would not have."""
+    return sum(1 for line in lines if _FOREIGN_RE.search(line["text"])) >= 0.3 * len(lines)
 
 
-def _mend_synced(lines: list[dict], title: str, artist: str, search, correct) -> list[dict]:
-    clean_title, clean_artist = _web_lyric_identity(title, artist)
-    reference = _search_reference(clean_title, clean_artist, search)
-    if not reference:
-        return lines
-    corrected = _corrected_lines(clean_title, clean_artist, [line["text"] for line in lines], reference, correct)
-    if corrected is None:
-        return lines
-    if all("t_ms" in line for line in lines):
-        return [{"t_ms": line["t_ms"], "text": text} for line, text in zip(lines, corrected)]
-    return [{"text": text} for text in corrected]
+def _english(lines: list[dict]) -> bool:
+    words = [word for line in lines for word in re.findall(r"[a-z']+", line["text"].lower().replace("’", "'"))]
+    return sum(word in _ENGLISH for word in words) > 0.15 * len(words)
 
 
-def _extract_lyrics(title: str, artist: str, search, correct) -> list[dict] | None:
-    clean_title, clean_artist = _web_lyric_identity(title, artist)
-    reference = _search_reference(clean_title, clean_artist, search)
-    if not reference:
-        return None
-    direct = _lyrics_from_reference(reference)
-    if len(direct) >= 4:
-        return [{"text": line} for line in direct]
-    texts = _extract_from_reference(reference, clean_title, clean_artist, correct)
-    if not texts:
-        return None
-    return [{"text": text} for text in texts]
+def _same_words(one: list[dict], other: list[dict]) -> bool:
+    a, b = ({re.sub(r"\W", "", line["text"].lower()) for line in lines} for lines in (one, other))
+    return len(a & b) >= 0.6 * min(len(a), len(b))
 
 
-def _plain_lyrics_with_web(lines: list[str], title: str, artist: str, search, correct) -> list[dict]:
-    clean_title, clean_artist = _web_lyric_identity(title, artist)
-    reference = _search_reference(clean_title, clean_artist, search)
-    if reference:
-        texts = _extract_from_reference(reference, clean_title, clean_artist, correct)
-        if texts:
-            return [{"text": text} for text in texts]
-        corrected = _corrected_lines(clean_title, clean_artist, lines, reference, correct)
-        if corrected:
-            return [{"text": text} for text in corrected]
-    return [{"text": line} for line in lines]
+def _ranked(found: list[tuple[int, float, list[dict]]]) -> list[list[dict]]:
+    """The best first: with times in the song's own script, without times in it, with times but romanised. `found` holds where the
+    lyrics come from (0: LRCLIB, 1: the web), how many seconds their recording differs from this one, and the lines."""
+    store = [lines for origin, _, lines in found if origin == 0]
+    foreign = any(map(_own_script, store)) or not any(map(_english, store))  # a web page may bring a translation of an English song
+
+    def rank(item) -> tuple:
+        origin, gap, lines = item
+        romanised = _own_script(lines) != (foreign and any(_own_script(other) for _, _, other in found))
+        kind = 2 * romanised + ("t_ms" not in lines[0])
+        return kind + 2 * (gap > 15), origin, gap, -len(lines)
+
+    best: list[list[dict]] = []
+    for _, _, lines in sorted(found, key=rank):
+        if not any(_same_words(lines, other) for other in best):
+            best.append(lines)
+    return best
 
 
-def lyrics(title: str, artist: str, duration_ms: int, fetch=None, *, search=None, correct=None) -> list[dict] | None:
-    production = fetch is None
-    if fetch is None:
-        fetch = _lyrics_fetch
-    use_web = production or search is not None
-    if use_web:
-        if search is None:
-            search = _search_lyrics
-        if correct is None:
-            correct = _mend_lyrics
+def _lrclib(fetch, url: str, duration_ms: int) -> list[tuple[int, float, list[dict]]]:
+    items = fetch(url)
+    found = []
+    for item in items if isinstance(items, list) else [items]:
+        if not isinstance(item, dict):
+            continue
+        length = item.get("duration")
+        gap = abs(length - duration_ms / 1000) if duration_ms and isinstance(length, (int, float)) else 0.0
+        lines = parse_lrc(item.get("syncedLyrics") or "") or [{"text": line} for line in _plain_lyric_lines(item.get("plainLyrics") or "")]
+        if lines:
+            found.append((0, gap, lines))
+    return found
+
+
+def _sources(title: str, artist: str, duration_ms: int, fetch, search, read) -> list[list[dict]]:
+    """Every source is asked at once, and what they know of the song is told, the best first."""
+    found: list[tuple[int, float, list[dict]]] = []
     candidates = _lyric_candidates(title, artist)
-    if not candidates:
-        return None
-    synced = None
-    plain = None
-    for clean_title, clean_artist in candidates:
-        try:
-            data = fetch(_lrclib_get_url(clean_title, clean_artist, duration_ms))
-        except Exception:
-            data = None
-        if isinstance(data, dict):
-            if data.get("syncedLyrics"):
-                synced = data["syncedLyrics"]
+    names = set().union(*(_called(name) for name, _ in candidates))
+    pages: list[str] = []
+    asked = []
+
+    def web() -> list[tuple[int, float, list[dict]]]:
+        pages.append(_search_reference(*_web_lyric_identity(title, artist), search))
+        return [(1, 0.0, [{"text": line} for line in lines]) for lines in _lyrics_from_reference(pages[0], names)]
+
+    for name, by in candidates:
+        asked.append(lambda url=_lrclib_get_url(name, by, duration_ms): _lrclib(fetch, url, duration_ms))
+        query = urlencode({"q": f"{name} {by}".strip()})
+        asked.append(lambda url=f"https://lrclib.net/api/search?{query}": _lrclib(fetch, url, duration_ms))
+    if search and asked:
+        asked.append(web)
+    pool = ThreadPoolExecutor(max(1, len(asked)), "lyrics")
+    started, waiting = time.monotonic(), {pool.submit(ask) for ask in asked}
+    try:
+        while waiting:
+            left = max(0.0, started + SOURCES_S - time.monotonic()) if found else None
+            done, waiting = wait(waiting, left, FIRST_COMPLETED)
+            if not done:
                 break
-            candidate_plain = data.get("plainLyrics")
-            if plain is None and isinstance(candidate_plain, str) and candidate_plain.strip():
-                plain = candidate_plain
-    if not synced:
-        for clean_title, clean_artist in candidates:
-            found_synced, found_plain = _search_lrclib(fetch, f"{clean_title} {clean_artist}".strip(), duration_ms)
-            if found_synced:
-                synced = found_synced
-                break
-            if plain is None and found_plain:
-                plain = found_plain
-    lines: list[dict] = []
-    if isinstance(synced, str):
-        lines = parse_lrc(synced)
-    if lines:
-        if use_web:
-            return _mend_synced(lines, title, artist, search, correct)
-        return lines
-    if use_web:
-        plain_lines = _plain_lyric_lines(plain) if plain else []
-        if plain_lines:
-            return _plain_lyrics_with_web(plain_lines, title, artist, search, correct)
-        return _extract_lyrics(title, artist, search, correct)
-    return None
+            for one in done:
+                if one.exception() is None:
+                    found += one.result()
+            if any(origin == 0 and gap <= 3 and "t_ms" in lines[0] and (_own_script(lines) or _english(lines)) for origin, gap, lines in found):
+                break  # nothing can be better
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    if not found and any(pages):  # it takes a model seconds to read them: only when there is nothing else
+        lines = read(*_web_lyric_identity(title, artist), pages[0])
+        return [[{"text": line} for line in lines]] if lines else []
+    return _ranked(found)
+
+
+def lyrics(title: str, artist: str, duration_ms: int, fetch=None, *, search=None, read=None) -> list[dict] | None:
+    """The words of a song as {"text"} and, where they are known, their times as {"t_ms"}."""
+    if fetch is None:
+        fetch, search = _lyrics_fetch, search or _search_lyrics
+    return next(iter(_sources(title, artist, duration_ms, fetch, search, read or _read_lyrics)), None)
+
+
+def _description(track_id: str, runner=None) -> list[list[dict]]:
+    """The lyrics that stand under the video itself."""
+    text = _run_ytdlp(["--skip-download", "--print", "description", f"https://www.youtube.com/watch?v={track_id}"], runner)
+    return [[{"text": line} for line in lines] for lines in _lyrics_from_reference(text)]
+
+
+def other_lyrics(track: dict, wrong: list[list[dict]], fetch=None, *, search=None, read=None, runner=None) -> list[list[dict]]:
+    """For a recording in which `wrong` is not what is sung: what the video says itself, and what is known under its own name."""
+    video = track["video"]
+    if fetch is None:
+        fetch, search = _lyrics_fetch, search or _search_lyrics
+    names = dict.fromkeys([(video["title"], video["channel"]), (track["title"], track.get("artist", ""))])
+    pool = ThreadPoolExecutor(1 + len(names), "lyrics")
+    asked = [pool.submit(_description, track["id"], runner),
+             *(pool.submit(_sources, title, artist, track.get("duration_ms", 0), fetch, search, read or _read_lyrics) for title, artist in names)]
+    wait(asked, OTHERS_S)
+    pool.shutdown(wait=False, cancel_futures=True)
+    others: list[list[dict]] = []
+    for lines in (lines for one in asked if one.done() and one.exception() is None for lines in one.result()):
+        if not any(_same_words(lines, known) for known in [*wrong, *others]):
+            others.append(lines)
+    return others

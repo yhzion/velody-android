@@ -928,11 +928,12 @@ class Actions:
                                        for s in songs), return_exceptions=True)
         tracks, seen = [], set()
         for song, hits in zip(songs, found):
-            if isinstance(hits, BaseException) or not hits:
-                continue
-            key = _norm(song["title"])
-            hit = next((h for h in hits if key and key in _norm(h["title"]) and h["id"] not in seen), None)
+            asked = song is songs[0] and data.get("named") and _norm(song["title"]) not in _norm(session.context.get("research", ""))
+            hits = [h for h in hits if h["id"] not in seen] if isinstance(hits, list) else []
+            hit = self.music.fitting(hits, song["title"], song["artist"], by_anyone=bool(asked))
             if hit is None:
+                if asked:
+                    return "", False, []  # what would follow is not what he asked for
                 continue
             seen.add(hit["id"])
             tracks.append({**hit, "title": song["title"].strip(), "artist": song["artist"].strip()})
@@ -969,7 +970,14 @@ class Actions:
                 lyrics = None
             lyrics_state = f"{len(lyrics) if isinstance(lyrics, list) else 0} lines"
         else:
-            lyrics_task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+            def late(task) -> None:  # the stage takes them up wherever the song is, and the next play has them at once
+                track["lyrics"] = [] if task.cancelled() or task.exception() else task.result() or []
+                del track["lyrics_late"]
+                log.info("late lyrics for %s: %d lines in %.1fs", track["id"], len(track["lyrics"]), time.monotonic() - started)
+                self.stage.lyrics(track)
+
+            track["lyrics_late"] = True
+            lyrics_task.add_done_callback(late)
             lyrics = None
             lyrics_state = "late"
         log.info("prepared %s in %.1fs (lyrics %s in %.1fs)", track["id"], prepared - started,
