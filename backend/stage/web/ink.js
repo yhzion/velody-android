@@ -239,6 +239,9 @@ void main() {
   float under = smoothstep(-px, px, s) * (1. - a);
   sa = under; sideC = uC[1]; thick = 1.;
 #endif
+#ifdef METAL
+  if (uBright > .5) c = max(c, base * .62); // a mirror of a dark place is dark, but these are words
+#endif
   c = clear(c * uLamp.rgb, base);
   sideC *= uLamp.rgb;
   c = mix(c, uBright > .5 ? min(vec3(1.), c * 1.25 + .12) : c * .8, heat * .7);

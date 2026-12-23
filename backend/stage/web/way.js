@@ -84,7 +84,7 @@ export function planned({ music, plan, screen }) {
   plan.scenes.forEach((s, i) => {
     const own = matter(s);
     if (s.link === 'onto') lower(own, s, s.thing);
-    if (plan.scenes[i - 1]?.link === 'lift') lower(own, s, s.entry);
+    if (plan.scenes[i - 1]?.link === 'lift') lower(own, s, s.entry, 1.1); // going backwards from it the camera looks over it
     const [thing, entry] = [own.forms[s.thing], own.forms[s.entry]];
     scenes.push({ ...s, t: i ? s.t : 0, set: own.set ?? s.set ?? [], link: s.link ?? 'into', hole: thing?.hole ?? HOLE, top: thing?.top ?? TOP, own,
       from: scenes.length ? { thing: s.entry, hole: entry?.hole ?? HOLE, top: entry?.top ?? TOP, room: entry?.r ?? 1, high: entry?.high ?? 1 } : null, heartRoom: own.heart?.r, thingRoom: thing?.r, thingHigh: thing?.high });
@@ -126,7 +126,7 @@ function matter(s) {
 }
 
 /** A tower takes too long to climb while somebody sings: as the thing of a link it is a small one. Where else it stands in the scene it stays as it was. */
-function lower(own, s, name) {
+function lower(own, s, name, most = CLIMB) {
   let form = own.forms[name];
   if (!form?.top) return;
   form = own.forms[name] = { ...form, parts: form.parts.map((p) => { // and nothing of it is higher than its upper side, on which the other scene lies
@@ -136,8 +136,8 @@ function lower(own, s, name) {
     for (let v = 0; v < mesh.n; v++) over = Math.max(over, mesh.f[v * (STRIDE >> 2) + 1] - form.top.y);
     return over > 1e-3 ? { ...p, y: p.y - over } : p;
   }) };
-  if (!(form.top.y > CLIMB)) return;
-  const k = CLIMB / form.top.y;
+  if (!(form.top.y > most)) return;
+  const k = most / form.top.y;
   const small = (o, keys) => o && { ...o, ...Object.fromEntries(keys.map((c) => [c, o[c] * k])) };
   own.forms[name] = { ...form, r: form.r * k, high: form.high * k, top: small(form.top, ['y', 'r']), hole: small(form.hole, ['x', 'y', 'z', 'w', 'h', 'd']), parts: form.parts.map((p) => small(p, ['x', 'y', 'z', 'w', 'h', 'd'])) };
   own.set = (own.set ?? s.set ?? []).map((q) => (q.form === name ? { ...q, size: q.size / k } : q));
