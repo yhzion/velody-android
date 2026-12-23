@@ -180,11 +180,11 @@ class OrderTable(unittest.TestCase):
 
     def test_a_number_the_mind_shortens_is_not_kept(self):
         words = "내 차 번호 47212 기억하고 음악 꺼 줘"
-        self.assertNotEqual(self.verdict(words, "내 차 번호 4721", "memory", part=True).does, RUN)
+        self.assertEqual(self.verdict(words, "내 차 번호 4721", "memory", part=True), consent.Verdict(RUN, "내 차 번호 47212 기억하고"))
         self.assertEqual(self.verdict(words, "내 차 번호 47212 기억", "memory", part=True).does, RUN)
         words = "택시 불러 주고 엄마 생신 십이월 삼십일인 거 기억해"
-        for date, does in (("12월 30일", RUN), ("12월 31일", ASK)):
-            self.assertEqual(self.verdict(words, f"엄마 생신은 {date}이다", "memory", part=True).does, does, date)
+        for date, kept in (("12월 30일", "엄마 생신은 12월 30일이다"), ("12월 31일", "엄마 생신 십이월 삼십일인 거 기억해")):
+            self.assertEqual(self.verdict(words, f"엄마 생신은 {date}이다", "memory", part=True), consent.Verdict(RUN, kept))
 
     def test_a_word_said_over_and_over_does_not_stop_the_clock(self):
         started = time.monotonic()

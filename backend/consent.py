@@ -371,8 +371,8 @@ def whose_order(words: str, order: str, turns: list = (), read: str = "", part: 
     talk = {word[:2] for line in [*(line for _, line in turns[-TURNS_READ:]), read] for word in _telling(line)}
     if any(_DOING_RE.fullmatch(word) and word[:2] in talk and not word.startswith(("전해", "전달")) for word in added):
         return ASK, ""  # what is to be done with it was read somewhere, and not said by him
-    if kind == "memory" and part:  # his words in another order do no harm, another number does
-        return (ASK if phrases.misquotes(order, words) else RUN), order
+    if kind == "memory" and part:  # his words in another order do no harm; another number does, and then his own part is kept
+        return RUN, max(parts(words), key=lambda p: sum(_sounds_like(word, _telling(p)) for word in asked_for)) if phrases.misquotes(order, words) else order
     if bool(_NEGATION_RE.search(clause)) != bool(_NEGATION_RE.search(order)) and part:
         return ASK, ""
     if not added and not phrases.misquotes(order, clause) and (part or all(_sounds_like(word, asked_for) for word in said)):

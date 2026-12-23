@@ -1281,6 +1281,19 @@ class SeveralRequestsTest(ActionsCase):
         run(self.say(a, session, "노래 끄고 화면도 치워 줘"))
         self.assertEqual(session.reports, ["네, 껐어요."])
 
+    def test_the_same_order_written_twice_is_carried_out_once(self):
+        """Real mind, 2026-12-23: "..., 서버도 재시작하라고 해" restarted it twice, 9 times of 12."""
+        for second in ("빌드 탭에 테스트 돌리라고 해", "빌드 탭에 테스트 돌리라고"):
+            a, session = self.scripted([{"requests": 2, "template": "rex_command"}, self.ORDER[1], {"template": "rex_command"}, {"action": {"order": second}, "say": "전할게요."}], [{"say": "하나만 전했어요."}])
+            run(self.say(a, session, "빌드 탭에 테스트 돌리라고 해"))
+            self.assertEqual(self.ordered(), ["빌드 탭에 테스트 돌리라고 해"], second)
+
+    def test_a_doubt_in_the_call_for_the_rest_loses_no_request(self):
+        a, session = self.scripted([{"requests": 3, **self.STOP[0]}, self.STOP[1]], [{"template": "recall"}, {"say": "세 곡 들으셨어요."}, *self.ORDER], self.ORDER)
+        run(self.say(a, session, "음악 끄고 들은 곡 말하고 빌드 탭에 테스트 돌리라고 해"))
+        self.assertEqual(self.ordered(), ["빌드 탭에 테스트 돌리라고 해"])
+        self.assertIn("세 곡 들으셨어요.", " ".join(session.reports))
+
     def test_the_second_request_is_guarded_like_the_first(self):
         a, session = self.scripted([{"template": "chat"}, {"say": "네."}, {"template": "approve"}, {"action": {"target": "dev"}, "say": "적용할게요."}],
                                    [{"template": "approve"}, {"action": {"target": "dev"}, "say": "적용할게요."}], [{"say": "직접 말씀해 주세요."}], devloop=FakeDevLoop())
@@ -1419,7 +1432,7 @@ class OverMusicTest(ActionsCase):
 
     def test_a_bare_stop_stops_the_music_whatever_the_mind_calls_it(self):
         for template in ("chat", "none"):
-            for words, stops in (("종료", 1), ("조용히 해", 1), ("그만", 1), ("이제 종료하고 싶은 밤", 0)):
+            for words, stops in (("종료", 1), ("조용히 해", 1), ("그만", 1), ("슬라임, 종료", 1), ("슬라임 조용히 해", 1), ("이제 종료하고 싶은 밤", 0)):
                 a, session = self.playing([{"template": template}, {"say": "네."}])
                 run(self.say(a, session, words))
                 self.assertEqual(len(session.of("music")), stops, words)
@@ -2145,6 +2158,41 @@ class LineTest(ActionsCase):
 
 
 class DecisionTest(ActionsCase):
+    def test_a_song_does_not_agree_to_a_memory_whose_question_is_gone(self):
+        for sounds, kept in ((True, 0), (False, 1)):
+            a = self.make({"template": "memory", "action": {"remember": "열쇠는 서랍에 있다"}, "say": "기억할게요."}, memory=FakeMemory())
+            session = self.phone(a)
+            session.transcript = [("assistant", "열쇠는 서랍에 있다고 해요.")]
+
+            async def flow():
+                await self.say(a, session, "그거 기억해")
+                waiting = session.context["offers"]["action"]
+                session.finish(None)
+                await asyncio.sleep(0.05)
+                session.context["offers"]["action"] = waiting
+                session.called, session.music_playing = True, sounds
+                a.roles.plan = {"template": "approve", "action": {"target": "pending"}, "say": "기억할게요."}
+                await self.say(a, session, "응 그렇게 해")
+
+            run(flow())
+            self.assertEqual(len(a.deps.memory.recorded), kept)
+
+    def test_a_reply_to_what_was_settled_meanwhile_decides_nothing(self):
+        devloop = FakeDevLoop()
+        a, session = self.announced(devloop)
+
+        async def flow():
+            await a.announce_dev("fold", devloop.task)
+            await asyncio.sleep(0.05)
+            a.roles.plan, a.roles.piece_s = {"template": "approve", "action": {"target": "dev"}, "say": "적용할게요."}, 0.02
+            said = asyncio.create_task(self.say(a, session, "적용해", settle=0.6))
+            await asyncio.sleep(0.05)
+            session.context["offers"].pop("dev")
+            await said
+
+        run(flow())
+        self.assertEqual((devloop.decisions, session.reports[-1]), ([], a.roles.refusal))
+
     def announced(self, devloop):
         a = self.make({"template": "chat"}, devloop=devloop)
         a.roles.text = "화면 아래 노래 카드를 없앴어요. 적용할까요?"
@@ -2193,7 +2241,7 @@ class DecisionTest(ActionsCase):
                     self.assertEqual(session.question is None, decision is not None, "otherwise it still waits")
 
     def test_a_no_in_her_own_words_leaves_the_change_waiting(self):
-        for words, say, said in (("적용하지 마", "네, 적용하지 않을게요.", "네, 적용하지 않을게요."), ("됐어", "네, 돌려보냈어요.", "네, 그대로 둘게요."), ("적용 안 해", "네, 적용했어요.", "네, 그대로 둘게요.")):
+        for words, say, said in (("적용하지 마", "네, 적용하지 않을게요.", "네, 적용하지 않을게요."), ("됐어", "네, 돌려보냈어요.", "네, 그대로 둘게요."), ("적용 안 해", "네, 적용했어요.", "네, 그대로 둘게요."), ("취소해", "네, 거절로 처리할게요.", "네, 그대로 둘게요.")):
             devloop = FakeDevLoop()
             a, session = self.announced(devloop)
 

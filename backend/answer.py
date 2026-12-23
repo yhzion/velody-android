@@ -115,7 +115,7 @@ REFUSED = "하지 않은 일이 있다.\n{why}\n그것에 대해 보스에게 �
 NO_MODEL = "지금은 제가 생각을 잇지 못하고 있어요. 몇 분 뒤에 다시 말씀해 주세요."  # no model is there to write an answer
 AGAIN = "그 say는 하지 않은 일을 했다거나 하겠다고 했거나, 한 일과 다르거나, 비어 있다. 사실대로 say만 다시 쓴다."
 # Said only when the mind has twice claimed what is not so.
-NOT_DONE, DONE, HANDED_ON = "그건 하지 못했어요.", "네, 말씀하신 대로 해 뒀어요.", "네, 말씀하신 대로 맡겼어요."
+NOT_DONE, DONE, HANDED_ON, KEPT = "그건 하지 못했어요.", "네, 말씀하신 대로 해 뒀어요.", "네, 말씀하신 대로 맡겼어요.", "네, 그대로 둘게요."
 CALLS = 5  # of the mind for one utterance
 EVENT = "보스의 말이 아니라 맡겼던 일의 소식이다.\n맡긴 일: {ask}\n소식:\n{facts}\n\n보스에게 먼저 알리는 말을 둘째 객체로, say만 쓴다. {note}"
 
@@ -510,7 +510,7 @@ class Answer:
             log.info("%r: said otherwise than done: %s", turn.heard[:60], [step.say[:80] for step, _ in self.reworded])
             handed = any(step.template in DELEGATED for step, _ in self.reworded)
             await self._tell(REWORD.format(done="\n".join(f"- {done}" for _, done in self.reworded)),
-                             lambda sentence: not any(misstates(step, sentence) for step, _ in self.reworded), HANDED_ON if handed else DONE)
+                             lambda sentence: not any(misstates(step, sentence) for step, _ in self.reworded), KEPT if any(step.done for step, _ in self.reworded) else HANDED_ON if handed else DONE)
         if self.refusals:
             log.info("%r: refused: %s", turn.heard[:60], self.refusals)
             await self._tell(REFUSED.format(why="\n".join(f"- {why}" for why in self.refusals)),
@@ -903,7 +903,7 @@ _DEEDS = {
     "update": r"업데이트했|업데이트해\s*(?:드렸|뒀)|적용했|돌려보냈|승인했", "music": r"틀었|틀어\s*(?:드렸|뒀|놨)|재생했|껐|꺼\s*(?:드렸|뒀)|멈췄",
     "other": r"맞췄|지웠|예약했|바꿨|고쳤|추가했|실행했|재시작했|등록했|설정했|만들었|닫았|열었|취소했|처리했|진행했|완료했|켰|해\s*(?:드렸|뒀|놨)",
 }
-_SETTLES_RE = re.compile(r"돌려|되돌|취소|없앨|없앴|반려|적용(?!하지|\s*안)")  # said of a change that only goes on waiting
+_SETTLES_RE = re.compile(r"돌려|돌릴|되돌|취소|거절|거부|없던|없앨|없앴|반려|적용(?!하지|\s*안)")  # said of a change that only goes on waiting
 _DEED_RE = re.compile(rf"(?:{'|'.join(_DEEDS.values())})(?:어요|습니다|죠|네요|답니다|고요|어)$|(?:진행|처리|전달|실행|적용|업데이트|재시작)(?:을|를)?\s*(?:하고\s*있|중이|했)[가-힣]*$")
 _DOES = {"clear": {"clear"}, "memory": {"memory"}, "music": {"music", "clear"}, "song": {"music"}, "approve": {"hand", "update", "music", "memory"},
          "reject": {"update", "music"}}
