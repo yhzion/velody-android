@@ -286,7 +286,7 @@ class CourseTest(ConceptTest):
 
     def test_it_turns_where_the_hues_change_and_nowhere_else(self) -> None:
         teal, dark, rust = "#1e5a60", "#123a44", "#7a3a16"
-        for colours, turns in (((teal, dark, teal, dark, rust, rust), [0, 4]), ((teal, dark) * 3, [0]), ((teal, teal, rust, rust, teal, dark), [0, 2, 4]), (("#404040",) * 6, [0])):
+        for colours, turns in (((teal, dark, teal, dark, rust, rust), [0, 4]), ((teal, dark) * 3, [0]), ((teal, teal, rust, rust, teal, dark), [0, 2, 4]), (("#404040",) * 6, [])):
             chapters = song_concept.chapters(self.stills(*colours), self.SCENES, [])
             self.assertEqual(turns, [c["from"] for c in chapters], colours)
         self.assertEqual([], song_concept.chapters(self.stills(*["#0a0a0b", "#c8c8c8"] * 3), self.SCENES, []))  # black and white

@@ -581,7 +581,7 @@ def chapters(stills: list[tuple[float, Image.Image]], scenes: list[dict], palett
     for a, z in zip(borders, borders[1:]):
         hues = _hues([shot for part in shots[a:z] for shot in part])
         if not any(hues):
-            return []  # the lyrics say what colour it has
+            continue  # the lyrics say what colour it has
         k = max(range(HUES), key=lambda i: hues[i - 1] + hues[i] + hues[(i + 1) % HUES])
         hue = (k + (hues[(k + 1) % HUES] - hues[k - 1]) / (hues[k - 1] + hues[k] + hues[(k + 1) % HUES] or 1)) / HUES % 1
         near = [h for c in palette if (h := colorsys.rgb_to_hls(*(int(c[i: i + 2], 16) / 255 for i in (1, 3, 5))))[2] > 0.25 and abs((h[0] - hue + 0.5) % 1 - 0.5) < 0.09]
