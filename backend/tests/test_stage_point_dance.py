@@ -4,6 +4,7 @@ import importlib.util
 import json
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -136,6 +137,43 @@ class PointTest(Dances):
         t = np.arange(0, 96, 0.5)
         rows = point_dance.phrases(invented(), at, LINES, "", 8, (), (t, np.exp(-((t - 20) / 3) ** 2)))
         self.assertAlmostEqual(at[rows[0].count], 20.0, delta=2.1)
+
+    def test_the_eights_are_counted_from_where_the_part_begins(self) -> None:
+        b = beats()
+        at, _ = point_dance.grid(b)
+        t = np.arange(0, 96, 0.5)
+        flat = (t, np.full(len(t), 0.5))
+        for begins, step in ((32.0, 0), (34.0, 4)):
+            rows = point_dance.phrases(invented(), at, [], "", 8, (), flat, [0.0, begins])
+            inside = [p for p in rows if at[p.count] >= begins]
+            worth = {k: np.mean([p.worth for p in inside if p.count % 8 == k]) for k in (0, 4)}
+            self.assertGreater(worth[step], worth[4 - step], begins)
+
+    def test_the_rows_to_choose_from_show_different_things(self) -> None:
+        row = lambda count, *again: point_dance.Phrase(count, list(again), 1.0, 0.5, 0.9)  # noqa: E731
+        got = point_dance._apart([row(64, 128), row(68), row(60), row(128, 64), row(80), row(88), row(84)])
+        self.assertEqual([p.count for p in got], [64, 80, 88])
+
+    def test_a_lesson_filmed_from_behind_loses_to_a_smaller_dancer_seen_from_the_front(self) -> None:
+        class Seen:
+            def read(self, video, windows, out):
+                tall, back = {"behind": (420, 0.95), "front": (260, 0.1)}[video.name]
+                yield {"file": "x", "dancer": [0, 0, 100, tall], "seen": 0.8, "whole": 1.0, "people": 1.0, "back": back}
+        videos = [point_dance.Video(n, n, "", 96, 5.0, spans=[[0.0, 96.0]], match=1.0) for n in ("behind", "front")]
+        files = {n: mock.Mock(result=lambda n=n: Path(n)) for n in ("behind", "front")}
+        self.assertEqual(point_dance._sample(videos, 32.0, Seen(), files, self.folder).id, "front")
+
+    def test_two_of_three_looks_decide(self) -> None:
+        rows = [point_dance.Phrase(c, [], 1.0, 0.5, 0.9, worth=9 - c / 16) for c in (16, 32, 64)]
+        said = iter(["ROW: 1\nSURE: 9\nNAME: a wave", "ROW: 3\nSURE: 6\nNAME: Arm Eight\nLONG: 16", "ROW: 3\nSURE: 7\nNAME: Arm Eight\nLONG: 8"])
+        lock = threading.Lock()
+
+        def model(name, system, ask, told, stop, most) -> None:
+            with lock:
+                told(next(said))
+        with mock.patch.object(point_dance, "_strips", return_value=b""), mock.patch.object(point_dance.models, "stream_model", model):
+            row, about = point_dance.choose(rows, np.arange(200.0), self.folder, 0.0, False, TRACK, "")
+        self.assertEqual((row.count, about["name"], about["sure"], about["long"]), (64, "Arm Eight", 7, 8))
 
     def test_a_sound_lies_where_it_belongs_and_another_speed_nowhere(self) -> None:
         rng = np.random.default_rng(1)

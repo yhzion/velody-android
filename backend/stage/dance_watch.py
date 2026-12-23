@@ -243,7 +243,9 @@ def watch(video: str, windows: list, out: Path, people, body, pool: ThreadPoolEx
         crowd = [len(l[0]) for l in looks]
         print(json.dumps({"window": [a, b], "file": str(file), "people": float(np.median(crowd)), "dancer": [round(float(v)) for v in np.median(box, 0)],
                           "seen": round(float(there.mean() * np.median(score[there][:, :23])), 3) if there.any() else 0.0,
-                          "whole": round(float((score[:, 15:17].min(1) > 0.4).mean()), 3), "took": round(time.monotonic() - t0, 1)}), flush=True)
+                          "whole": round(float((score[:, 15:17].min(1) > 0.4).mean()), 3),
+                          "back": round(float((xy[there][:, 5, 0] < xy[there][:, 6, 0]).mean()), 3) if there.any() else 0.0,  # how long the left shoulder is on the left
+                          "took": round(time.monotonic() - t0, 1)}), flush=True)
 
 
 if __name__ == "__main__":

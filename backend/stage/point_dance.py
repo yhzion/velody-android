@@ -368,7 +368,8 @@ def _heat(told: list[tuple[Video, list]], end: float) -> Heat | None:
     return (t, np.mean(rows, 0)) if rows else None
 
 
-def phrases(body: dict, at: np.ndarray, lines: list[dict], title: str, long: int = 8, loud: list[tuple[float, float]] = (), heat: Heat | None = None) -> list[Phrase]:
+def phrases(body: dict, at: np.ndarray, lines: list[dict], title: str, long: int = 8, loud: list[tuple[float, float]] = (), heat: Heat | None = None,
+            sections: list[float] = ()) -> list[Phrase]:
     """The phrases that begin on a one, those that come back most exactly, move most and are sung to the hook first."""
     n = len(at) - long
     fine = np.interp(np.arange(0, len(at) - 1, 0.25), np.arange(len(at)), at)
@@ -392,10 +393,13 @@ def phrases(body: dict, at: np.ndarray, lines: list[dict], title: str, long: int
         said = " / ".join(l["text"] for l in lines if a - 0.8 <= l["t"] < z - 0.5)
         out.append(Phrase(c, sorted(again), round(far, 2), round(amount[c], 2), round(float(sure[c * 4: c * 4 + w].mean()), 2), said))
     named = re.sub(r"[\W_]+", "", re.sub(r"[(\[].*?[)\]]", "", title)).lower()
+    begins = [round(float(np.interp(s, at, np.arange(len(at))))) for s in sections]
     for p in out:
+        eights = next((b for b in reversed(begins) if b <= p.count + 1), None)  # a dance is counted in eights from where its part begins
+        in_step = eights is not None and (p.count - eights + 1) % long <= 2
         hook = any(a - 1 <= at[p.count] < z for a, z in loud)
         p.heat = round(float(heat[1][(heat[0] >= at[p.count] - 1.5) & (heat[0] < at[p.count] + 2.5)].mean()), 2) if heat else 0.0  # they go back to where it begins
-        p.worth = round(3 * p.heat ** 2 + (1.4 - min(p.far, 1.4)) * 1.5 + min(p.moves, 0.6) + (0.5 if hook else 0) + (0.5 if named and named in re.sub(r"[\W_]+", "", p.lines).lower() else 0), 2)
+        p.worth = round(3 * p.heat ** 2 + (1.4 - min(p.far, 1.4)) * 1.5 + min(p.moves, 0.6) + (0.5 if hook else 0) + (0.6 if in_step else 0) + (0.5 if named and named in re.sub(r"[\W_]+", "", p.lines).lower() else 0), 2)
     return sorted(out, key=lambda p: -p.worth)
 
 
@@ -491,16 +495,26 @@ def _strips(rows: list[Phrase], at: np.ndarray, long: int, pictures: Path, offse
     return out.getvalue()
 
 
+def _apart(rows: list[Phrase], most: int = 6, long: int = 8) -> list[Phrase]:
+    """The best of them that show different things: none lies over another, and what comes back is there once."""
+    out: list[Phrase] = []
+    for p in rows:
+        if len(out) < most and all(abs(p.count - q.count) >= long and p.count not in q.again for q in out):
+            out.append(p)
+    return out
+
+
 def choose(rows: list[Phrase], at: np.ndarray, pictures: Path, offset: float, mirrored: bool, track: dict, said: str) -> tuple[Phrase, dict]:
-    """Which of them people mean: a model that sees them and has read about it; without one, the first."""
-    rows = sorted(rows[:6], key=lambda p: p.count)
+    """Which of them people mean: the majority of three looks by a model that sees them and has read about it; without one, the first."""
+    rows = sorted(_apart(rows), key=lambda p: p.count)
     likeliest = max(rows, key=lambda p: p.worth)
     told = {"name": "", "says": "", "sure": 0, "long": 8, "by": "rule"}
     if len(rows) > 1 or said:
         image = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(_strips(rows, at, 8, pictures, offset, mirrored)).decode()}}
         about = "\n".join(f"{k}: begins at {at[p.count]:.0f} s, {f'watched again {round(p.heat * 100)}, ' if p.heat else ''}danced {1 + len(p.again)} times, sung to it: {p.lines or 'nothing'}" for k, p in enumerate(rows, 1))
         ask = [image, {"type": "text", "text": f'The song: "{track.get("title")}" by {track.get("artist")}\n\nThe rows:\n{about}\n\nWhat the web says:\n{said or "(nothing)"}'}]
-        for model in EYES:
+
+        def look(model: str) -> tuple[Phrase, dict] | None:
             heard, stop = [], threading.Event()
             late = threading.Timer(25, stop.set)
             late.start()
@@ -508,15 +522,22 @@ def choose(rows: list[Phrase], at: np.ndarray, pictures: Path, offset: float, mi
                 models.stream_model(model, CHOOSE, ask, heard.append, stop, 1200)
             except Exception as why:  # noqa: BLE001  the other one may see it
                 log.info("%s did not look at the dance: %s", model, str(why)[:120])
-                continue
+                return None
             finally:
                 late.cancel()
             got = {m[1]: m[2].strip() for m in re.finditer(r"^\W*(ROW|SURE|NAME|SAYS|LONG)\W*:\s*(.+)$", "".join(heard), re.M)}
             number = re.search(r"\d+", got.get("ROW", ""))
-            if number and 1 <= int(number[0]) <= len(rows):
-                told = {"name": got.get("NAME", "")[:60], "says": got.get("SAYS", "")[:240], "sure": int((re.findall(r"\d", got.get("SURE", "")) or ["5"])[0]),
-                        "long": 16 if "16" in got.get("LONG", "") else 8, "by": model}
-                return rows[int(number[0]) - 1], told
+            if not number or not 1 <= int(number[0]) <= len(rows):
+                return None
+            return rows[int(number[0]) - 1], {"name": got.get("NAME", "")[:60], "says": got.get("SAYS", "")[:240], "sure": int((re.findall(r"\d", got.get("SURE", "")) or ["5"])[0]),
+                                              "long": 16 if "16" in got.get("LONG", "") else 8, "by": model}
+        for model in EYES:
+            with ThreadPoolExecutor(VOTES) as pool:
+                votes = [v for v in pool.map(look, [model] * VOTES) if v]
+            if votes:
+                many = lambda p: (sum(q is p for q, _ in votes), p.worth)  # noqa: E731
+                row = max((p for p, _ in votes), key=many)
+                return row, max((t for p, t in votes if p is row), key=lambda t: t["sure"])
     return likeliest, told
 
 
@@ -587,7 +608,8 @@ def _sample(videos: list[Video], a: float, watcher: Watcher, files: dict, folder
             continue
         x0, y0, x1, y1 = row["dancer"]
         clear = row["seen"] * (0.4 + 0.6 * row["whole"]) * min(1.0, (y1 - y0) / 420) / (1 + 0.12 * (row["people"] - 1)) * (0.5 + 0.5 * v.match)
-        log.info("%s: seen %.2f whole %.2f people %s tall %s -> %.2f", v.title[:60], row["seen"], row["whole"], row["people"], y1 - y0, clear)
+        clear *= 1 - 0.75 * max(0.0, row["back"] - 0.25) / 0.75  # a turn is part of a dance; a lesson filmed from behind shows neither face nor hands
+        log.info("%s: seen %.2f whole %.2f back %.2f people %s tall %s -> %.2f", v.title[:60], row["seen"], row["whole"], row["back"], row["people"], y1 - y0, clear)
         if clear > worth:
             best, worth = v, clear
         if clear > 0.55:
@@ -688,7 +710,7 @@ def learn(track: dict, song: Callable[[], Song], step: Callable[[str, float], No
         mirrored = bool(re.search(r"mirror|거울|좌우 ?반전", best.title, re.I))
         body = _joined(seen, best.offset, mirrored)
         told("watched")
-        rows = phrases(body, at, heard.lines, title, 8, first, heat)
+        rows = phrases(body, at, heard.lines, title, 8, first, heat, heard.beats["sections"])
         if not rows:
             raise Unlearned("the dancer is not seen clearly for eight counts")
         if os.environ.get("VELODY_DANCE_LOOK"):
