@@ -754,7 +754,7 @@ def policy(page: Path, changed: int) -> str:
     own = re.search(r'<script type="importmap">(.*?)</script>', page.read_text(), re.S)
     known = f"'sha256-{base64.b64encode(hashlib.sha256(own[1].encode()).digest()).decode()}' " if own else ""
     return (f"default-src 'none'; script-src 'self' {known}'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
-            "media-src 'self'; font-src 'self'; connect-src 'self' data: blob:; worker-src blob:; frame-src https://www.youtube.com; "
+            "media-src 'self'; font-src 'self'; connect-src 'self' data: blob:; worker-src 'self' blob:; frame-src https://www.youtube.com; "
             "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 

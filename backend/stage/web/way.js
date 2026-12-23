@@ -156,6 +156,8 @@ class Fit {
 const level = (a) => [Math.cos(a), 0, Math.sin(a)];
 const UP = [0, 1, 0];
 
+let serial = 0; // of all scenes that were ever laid, so that nothing that is built for one is taken for another
+
 export class Way {
   /** `scenes`: [{t, end, energy, move, link, thing, hole, top, words, set, ...}]: `link` is how the camera leaves it, `thing` the form through or onto which,
    *  or out of which it goes, with its opening `hole` {x, y, z, w, h} or its upper side `top` {y, r}; `lines`: [{n, t, end, chars, on, long}]; `screen`: {w, h};
@@ -167,11 +169,11 @@ export class Way {
     this.lens = lens(screen.w, screen.h);
     const kept = old ? old.scenes.filter((s) => s.t < keep) : [];
     const last = kept.at(-1);
-    this.scenes = [...kept, ...scenes.filter((s) => !last || s.t >= Math.max(last.end - 1, keep)).map((s) => ({ ...s }))];
+    const till = last ? Math.max(last.end, keep) : 0; // what is kept is kept to its end; a scene that would have begun before that begins then
+    this.scenes = [...kept, ...scenes.filter((s, k) => !last || (scenes[k + 1]?.t ?? Infinity) > till + 5).map((s) => ({ ...s, t: Math.max(s.t, till) }))];
     this.lines = lines;
-    this.serial = old?.serial ?? 0;
     this.scenes.forEach((s, k) => (s.k = k));
-    for (const s of this.scenes) s.id ??= ++this.serial;
+    for (const s of this.scenes) s.id ??= ++serial;
     this.cuts(kept.length);
     for (const s of this.scenes.slice(kept.length)) this.route(s);
     const from = Math.max(0, kept.length - 1); // the last that is kept gets its new neighbour's tail; what it does itself does not change
