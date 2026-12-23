@@ -3,14 +3,16 @@
 // what stands around it.
 // In: {lay: what a Way is made of, keep, anew}, {scene, light}, or {drop: scene}. Out: {way}; {scene, lamps}; {scene, id, bytes, n, box, moves, lit} for every piece,
 // first without and then with its light.
-import { boxes, build, meets, Mesh, STRIDE } from './forms.js';
+import { boxes, build, chance, meets, Mesh, placed, STRIDE } from './forms.js';
 import { planned, Way } from './way.js';
 
 const PIECE = 9; // things in a piece
-const CORNERS = 110000; // of the triangles of a scene, about, and 80 for every box that may stand in the light; what stands there many times gives way
+const CORNERS = 90000; // of the triangles of a scene, about, and 80 for every box that may stand in the light; what stands there many times gives way
+const [BEAMS, PEARLS] = [8, 8]; // beams of light in a scene, and of how many spots one is made
 const RAYS = 26;
 const FAR = 26; // m a look for light goes
 const CELL = 4; // m
+const TAU = Math.PI * 2;
 const linear = (v) => v ** 2.2;
 
 const rays = Array.from({ length: RAYS }, (_, k) => { // over a half ball, more of them where they count more
@@ -46,17 +48,29 @@ function furnished({ scene, light }) {
   const { matters } = own;
   const ground = { relief: 0, wet: 0, ...own.ground };
   const items = thinned([...s.boards.flatMap((b) => way.host(b).map((it) => ({ ...it, parts: it.parts.map((p) => ({ ...p, matter: own.board })) }))), ...way.things(s, { ...own, ground })], matters);
-  const lamps = [];
+  items.push(...backdrop(s, ground));
+  const [lamps, beams] = [[], []];
   for (const it of items) for (const p of it.parts) {
     const m = matters[p.matter];
+    if (p.kind === 'beam' && m && beams.length < BEAMS) {
+      const at = placed(p, it);
+      const [long, wide] = [p.h * it.size, (p.w * it.size) / 2];
+      const down = [1, 4, 7].map((c) => -at[c] / it.size);
+      beams.push({ from: [9, 10, 11].map((c, k) => at[c] - down[k] * long), down, long, wide, color: [m.r, m.g, m.b].map(linear), glow: m.glow });
+    }
     if (!(m?.glow > 0.2) || !/ball|post|block|ring|disc|dome|crystal|cone|tube/.test(p.kind)) continue;
     const [c, z, k] = [Math.cos(it.yaw), Math.sin(it.yaw), it.size];
     const large = Math.max(p.w, Math.min(p.h, 3), 0.2) * k;
     lamps.push({ x: it.x + (c * p.x + z * p.z) * k, y: it.y + (p.y + p.h / 2) * k, z: it.z + (c * p.z - z * p.x) * k, r: large * (p.kind === 'ring' ? 1.1 : 1.9) + 0.25, color: [m.r, m.g, m.b].map(linear), glow: Math.min(0.9, m.glow * (p.kind === 'ring' || large > 3 ? 0.12 : 0.34)) });
   }
+  for (const { from, down, long, wide, color, glow } of beams) for (let k = 0; k < PEARLS; k++) { // light in the air, a chain of soft spots that grow as they come down
+    const u = 0.06 + (0.9 * k) / (PEARLS - 1);
+    const [x, y, z] = from.map((v, c) => v + down[c] * long * u);
+    lamps.push({ x, y, z, r: Math.max((long / PEARLS) * 0.95, wide * (0.25 + u) * 1.25), color, glow: -Math.min(0.3, glow * 0.085 * (1.15 - u)) });
+  }
   postMessage({ scene, lamps });
   const g = matters[ground.matter];
-  return { scene, items, matters, light: { ...light, floor: [g.r, g.g, g.b].map(linear) }, ground: { ...way.relief(s, ground.relief), matter: ground.matter } };
+  return { scene, items, matters, beams, light: { ...light, floor: [g.r, g.g, g.b].map(linear) }, ground: { ...way.relief(s, ground.relief), matter: ground.matter } };
 }
 
 async function work() {
@@ -68,6 +82,41 @@ async function work() {
     queue.shift();
   }
   working = false;
+}
+
+/** What is behind everything, all round the way: the walls of a hall, or the city, the mountains and the wood; between them, wherever one looks, the great thing of
+ *  the scene as a giant. It stands behind all lines and never where a link needs the room. A scene that lies on a thing has that thing's scene around it. */
+function backdrop(s, ground) {
+  const { back, middle: [mx, mz] } = s;
+  if (!back || s.small) return [];
+  const out = [];
+  const off = Math.max(back.off, ...[...s.boards, ...(s.hero ? [{ x: s.heart[0], z: s.heart[1], w: s.heartRoom * 2 }] : [])].map((b) => way.away(s, b.x, b.z) + b.w / 2 + 2));
+  const rim = Array.from({ length: 121 }, (_, k) => { // so far from the way in every direction
+    const a = (k / 120) * TAU;
+    let r = off;
+    while (way.away(s, mx + Math.cos(a) * r, mz + Math.sin(a) * r) < off) r += 1;
+    return [mx + Math.cos(a) * r, mz + Math.sin(a) * r];
+  });
+  const put = (name, size, k, more) => {
+    const form = s.own.forms[name];
+    const [x, z] = rim[k % 120].map((v, c) => v + (v - s.middle[c]) * more);
+    if (!form || way.stopped(s, x, z, back.close ? 0.5 : 3)) return;
+    const [p, q] = [rim[(k + 118) % 120], rim[(k + 2) % 120]];
+    out.push({ name, back: true, parts: form.parts, x, y: way.ground(s, x, z, ground.relief) - (ground.relief ? 0.6 : 0), z, yaw: back.close ? Math.atan2(p[1] - q[1], q[0] - p[0]) : Math.PI / 2 - Math.atan2(mz - z, mx - x), size, seed: way.seed + k * 13 });
+  };
+  let [free, n] = [0, 0];
+  for (let k = 0; k < 120; k++) { // one beside the other
+    if (k) free -= Math.hypot(rim[k][0] - rim[k - 1][0], rim[k][1] - rim[k - 1][1]);
+    if (free > 0) continue;
+    const { form, size } = back.forms[(n + (back.close ? 0 : Math.floor(chance(way.seed, n, s.k) * 2))) % back.forms.length];
+    const wide = 2 * (s.own.forms[form]?.r ?? 8) * size;
+    const large = back.close ? size : size * (0.85 + 0.4 * chance(way.seed, n, s.k + 9));
+    put(form, large, k, back.close ? 0 : 0.12 * chance(way.seed, n, s.k + 5));
+    free += back.close ? wide : wide * 1.05 + 5 * chance(way.seed, n, s.k + 7);
+    n++;
+  }
+  if (back.giant) for (let k = 0; k < 6; k++) put(back.giant.form, back.giant.size, Math.round(k * 20 + 14 * chance(way.seed, k, s.k + 3)), back.close ? -0.12 : -0.08);
+  return out;
 }
 
 /** So many copies of a form as a phone can draw: they stay spread as they were, only wider apart. */
@@ -98,10 +147,12 @@ function thinned(items, matters) {
 /** The triangles of a scene. */
 async function shape(job) {
   const { items, matters, ground } = job;
-  const still = items.filter((it) => !it.moves);
+  const still = items.filter((it) => !it.moves && !it.back);
   job.lists = [];
   for (let k = 0; k < still.length; k += PIECE) job.lists.push(still.slice(k, k + PIECE));
   job.lists.push(...items.filter((it) => it.moves).map((it) => [it])); // what moves is a piece of its own
+  const behind = items.filter((it) => it.back);
+  for (let k = 0; k < behind.length; k += 5) job.lists.push(behind.slice(k, k + 5)); // it stands in the order in which one looks round
   job.made = [floor(job)];
   for (const list of job.lists) {
     const mesh = new Mesh();
@@ -127,7 +178,7 @@ async function enlighten(job) {
       const twin = known.get(key);
       if (twin === undefined) {
         known.set(key, v);
-        shine(mesh, v, grid, lamps, job.light);
+        shine(mesh, v, grid, lamps, job.beams, job.light);
       } else mesh.s.copyWithin((o + 32) >> 1, (twin * STRIDE + 32) >> 1, (twin * STRIDE + 40) >> 1);
       if (v % 256 === 255 && performance.now() - since > 40) {
         await breath();
@@ -147,7 +198,7 @@ function send(job, id, lit) {
   const bytes = mesh.bytes.slice(0, mesh.n * STRIDE);
   const one = id ? job.lists[id - 1][0] : null;
   const box = extent(mesh);
-  postMessage({ scene: job.scene, id, n: mesh.n, bytes, lit, box, moves: one?.moves ? { ...one.moves, x: one.x, y: one.moves.kind === 'swinging' ? box[4] : one.y, z: one.z, yaw: one.yaw, high: box[4] - box[1], half: ((box[3] - box[0]) * Math.abs(Math.cos(one.yaw)) + (box[5] - box[2]) * Math.abs(Math.sin(one.yaw))) / 2, seed: one.seed % 7 } : null }, [bytes.buffer]);
+  postMessage({ scene: job.scene, id, n: mesh.n, bytes, lit, box, back: !!one?.back, moves: one?.moves ? { ...one.moves, x: one.x, y: one.moves.kind === 'swinging' ? box[4] : one.y, z: one.z, yaw: one.yaw, high: box[4] - box[1], half: ((box[3] - box[0]) * Math.abs(Math.cos(one.yaw)) + (box[5] - box[2]) * Math.abs(Math.sin(one.yaw))) / 2, seed: one.seed % 7 } : null }, [bytes.buffer]);
 }
 const breath = () => new Promise((ok) => setTimeout(ok));
 
@@ -227,7 +278,7 @@ function look(grid, x, y, z, dx, dy, dz, most, except = null) {
   return best;
 }
 
-function shine(mesh, v, grid, lamps, light) {
+function shine(mesh, v, grid, lamps, beams, light) {
   const f = v * (STRIDE >> 2);
   const o = v * STRIDE;
   const n = [mesh.b[o + 12] / 127, mesh.b[o + 13] / 127, mesh.b[o + 14] / 127];
@@ -281,6 +332,15 @@ function shine(mesh, v, grid, lamps, light) {
     const d = Math.hypot(dx, dy, dz) || 1;
     const hit = look(grid, x, y, z, dx / d, dy / d, dz / d, d * 0.97, b);
     if (hit && hit.m !== b.m) for (let c = 0; c < 3; c++) sum[c] -= b.lit[c] * b.sends * hit.thin;
+  }
+  for (const { from, down, long, wide, color, glow } of beams) {
+    const d = [x - from[0], y - from[1], z - from[2]];
+    const t = d[0] * down[0] + d[1] * down[1] + d[2] * down[2];
+    if (t < 0.3 || t > long * 1.2) continue;
+    const r = Math.hypot(d[0] - down[0] * t, d[1] - down[1] * t, d[2] - down[2] * t) / (wide * (0.12 + (0.88 * t) / long));
+    if (r > 1.25) continue;
+    const e = glow * 0.8 * Math.min(1, (1.25 - r) / 0.6) * Math.max(0.12, -(n[0] * down[0] + n[1] * down[1] + n[2] * down[2]));
+    for (let c = 0; c < 3; c++) sum[c] += color[c] * e;
   }
   put(mesh, v, ...sum);
 }

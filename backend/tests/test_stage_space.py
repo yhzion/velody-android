@@ -8,61 +8,94 @@ from test_stage_late_lyrics import LENGTH, SYNCED, WORDS, LateCase, checked, set
 
 import performance
 import song_space
+import song_stock as stock
 
 SCENE = """IDEA: a well is the inside of a bell
 MOVE: glide
-SKY: top #0b1e22 low #1f5558 stars 0.2
-LIGHT: #a9e2da from 290 height 28 strong 1.2 fill 0.4
-MATTER stone: marble #0b1e22 shine 0.9
-MATTER brass: metal #4f8478
-MATTER drop: glass #b3121f glow 1
-GROUND: stone wet 0.8
-BOARD: stone
-FORM bell: post brass 0 0 0 .2 3 .2; bell brass 0 3 0 4 3 4
-FORM lamp: post brass 0 0 0 .1 3 .1; ball drop 0 3 0 .4 .4 .4
-SET: bell one; lamp both every 6 toppling L2
+HERO: drum beating L1
+SET: umbrella both every 9 distance 5; domino left every 6 distance 4 toppling L2
 WORDS: stand, hang
 SHE: push L2"""
-JOURNEY = """A RULE: x\nB RULE: y\nCHOSEN: B, it is bolder
-RULE: what is dropped rises
+JOURNEY = """RULE: what is dropped rises
 WORLD: a foundry
-COLOURS: S0-S0 #0b1e22 #3a8580; S1-S1 #120d0a #b8641e; it turns when the bell falls
-S0: SEEN a TURNS OUT b | LINE 1 | HERO bell | SHE pushes | LINK into BELL: its mouth is a hall
-S1: SEEN c TURNS OUT d | LINE 2 | HERO well | SHE waits"""
+STUFF: brick, metal, velvet
+COLOURS: S0-S0 #0b1e22 #3a8580 #c94a2c; S1-S1 #120d0a #b8641e #4584a1
+S0: PLACE bunker | LIGHT fire | HERO drum | WITH siren, banner | IDEA a drum as large as a house, line 1 | SHE on L1 | LINK into drum
+S1: PLACE shore | LIGHT moon | HERO lighthouse | WITH umbrella | IDEA a lighthouse looks for her, line 2 | SHE behind L2"""
 PARTS = [{"t": 0.0, "end": 30.0, "hook": False, "energy": 0.4, "lines": [0, 1, 2]}, {"t": 30.0, "end": 60.0, "hook": True, "energy": 0.9, "lines": [3]}]
 PALETTE = ["#101418", "#2a3a44", "#8a5a3a", "#d8c8a8", "#f4f1ea"]
+NIGHT = {"shade": "#0b1e22", "light": "#3a8580", "other": "#c94a2c", "day": False}
+
+
+def dressed(text: str = SCENE, look: dict = NIGHT, part: int = 0, **more) -> dict:
+    """A scene that somebody has written, in its place and light."""
+    return song_space.whole({"place": "bunker", "mood": "fire", "hero": {"form": "drum"}, **song_space.read_scene(text), **more}, "#f4f1ea", PALETTE, look, ["brick", "metal", "velvet"], PARTS[part])
 
 
 class DescriptionTest(unittest.TestCase):
-    def scene(self, text: str = SCENE) -> dict:
-        return song_space.whole(song_space.read_scene(text), "#f4f1ea", PALETTE)
-
     def test_a_bad_line_costs_only_itself(self) -> None:
-        good, spoilt = self.scene(), self.scene(SCENE.replace("LIGHT: #a9e2da", "LIGHT: moon") + "\nFORM: nonsense\nSET: ghost one\nL9: dance wildly")
-        self.assertEqual(good["forms"], spoilt["forms"])
-        self.assertEqual(good["set"], spoilt["set"])
-        self.assertTrue(spoilt["light"]["color"])
-        self.assertIsNone(self.scene("I am sorry, I can not do that."))
-        self.assertEqual(([{"act": "push", "at": 2}], "toppling", 2), (good["she"], good["set"][1]["moves"], good["set"][1]["at"]))
+        good, spoilt = dressed(), dressed(SCENE.replace("MOVE: glide", "MOVE:") + "\nFORM: nonsense\nSET: ghost one\nL9: dance wildly")
+        self.assertEqual((good["forms"], good["set"], good["she"]), (spoilt["forms"], spoilt["set"], spoilt["she"]))
+        self.assertEqual("drum", dressed("I am sorry, I can not do that.")["set"][0]["form"], "what nobody wrote stays as it was")
+        falls = next(q for q in good["set"] if q["form"] == "domino")
+        self.assertEqual(([{"act": "push", "at": 2}], "toppling", 2), (good["she"], falls["moves"], falls["at"]))
+
+    def test_a_form_of_ones_own_can_be_the_hero(self) -> None:
+        made = dressed("FORM kite: star accent 0 2 0 2 2 .2; rope dark 0 0 0 .1 2 .1; heart pale 0 2.5 .2 1 1 .1\nHERO: kite floating")
+        self.assertEqual(("kite", "one", "floating"), tuple(made["set"][0][k] for k in ("form", "how", "moves")))
+        self.assertEqual(3, len(made["forms"]["kite"]))
 
     def test_every_link_has_its_thing_whatever_was_written(self) -> None:
         for kind in song_space.LINKS:
-            told = [{"link": kind, "thing": "nobody-has-built-it", "told": "a"}, {"link": None, "thing": "", "told": "b"}]
-            first, second = song_space.chain([], list(zip(PARTS, told, [self.scene(), self.scene()])))
-            there, name = (first, first["thing"]) if kind in ("into", "onto") else (second, second["entry"])
-            if kind in ("under", "tilt"):
-                self.assertEqual((None, None), (first["thing"], second["entry"]))
-                continue
-            self.assertIn(name, there["forms"], kind)
-            self.assertNotIn(name, [q["form"] for q in there["set"]], "it stands there once")
-            self.assertEqual(kind in ("into", "out"), any(p["kind"] == "hole" for p in there["forms"][name]))
+            for name in ("nobody-has-built-it", "a giant teacup", "keyhole"):
+                told = [{"link": kind, "thing": name, "told": "a"}, {"link": None, "thing": "", "told": "b"}]
+                first, second = song_space.chain([], list(zip(PARTS, told, [dressed(), dressed()])))
+                there, thing = (first, first["thing"]) if kind in ("into", "onto") else (second, second["entry"])
+                if kind in ("under", "tilt"):
+                    self.assertEqual((None, None), (first["thing"], second["entry"]))
+                    continue
+                self.assertIn(thing, there["forms"], kind)
+                self.assertNotIn(thing, [q["form"] for q in there["set"]], "it stands there once")
+                self.assertEqual(kind in ("into", "out"), any(p["kind"] == "hole" for p in there["forms"][thing]))
 
-    def test_a_chapter_has_one_colour_but_for_one_small_thing(self) -> None:
-        told = {"link": None, "thing": "", "told": "", "chapter": ("#120d0a", "#b8641e")}
-        made = song_space.chain([], [(PARTS[0], told, self.scene())])[0]
-        warm = [c for c in (made["sky"]["low"], made["light"]["color"], *(m["color"] for m in made["matters"].values())) if song_space._apart(song_space._hls(c)[0], 0.08) < 0.1]
-        self.assertGreaterEqual(len(warm), 4)
-        self.assertEqual("#b3121f", made["matters"]["drop"]["color"], "the smallest thing keeps its own")
+    def test_everything_in_the_store_can_be_built(self) -> None:
+        roles = dressed()["matters"].keys()
+        for name in stock.THINGS:
+            for p in stock.thing(name):
+                self.assertIn(p["kind"], (*song_space.PARTS, "hole"), name)
+                self.assertTrue(p["kind"] == "hole" or p["matter"] in roles and p.get("leaf", "body") in roles, name)
+        for place, q in stock.PLACES.items():
+            sets = "; ".join([q["set"], *q["extra"]])
+            self.assertEqual(len(sets.split(";")), len(song_space._sets(sets, {})), place)
+            self.assertLessEqual({*q["back"].split(), *q["heroes"].split()}, stock.THINGS.keys(), place)
+        for name in (*stock.TOPS, *stock.LIVES, *stock.ALONE):
+            self.assertIn(name, stock.THINGS)
+
+    def test_a_journey_is_read_with_and_without_the_names_of_its_fields(self) -> None:
+        links = [{"links": song_space.LINKS}] * 2
+        bare = JOURNEY
+        for name in song_space.FIELDS:
+            bare = bare.replace(f"{name} ", "")
+        for text in (JOURNEY, bare):
+            first, second = song_space.read_journey(text, links)["scenes"]
+            self.assertEqual(("bunker", "fire", "drum", ["siren", "banner"], "into", "drum", 1), tuple(first[k] for k in ("place", "light", "hero", "with", "link", "thing", "at")))
+            self.assertEqual(("shore", "lighthouse", None), (second["place"], second["hero"], second["link"]))
+        self.assertIsNone(song_space.read_journey("I am sorry.", links))
+
+    def test_the_chapters_are_those_of_the_video(self) -> None:
+        rows = {k: "bright daylight, open sky; colours: #4aa2b5, #e28b35" if k < 5 else "dark, magenta spots; colours: #a01860, #1b2a6b" for k in range(8)}
+        scenes = [dict(PARTS[0], t=k * 20.0, end=k * 20.0 + 20) for k in range(8)]
+        looks = song_space.looks_of(scenes, {"scenes": rows}, {}, PALETTE, bytes(20))
+        self.assertEqual([(0, 4, True), (5, 7, False)], [(a, z, q["day"]) for a, z, q in song_space._spans(looks)])
+        self.assertEqual(("#4aa2b5", "#a01860"), (looks[0]["light"], looks[7]["light"]))
+        self.assertFalse(any(q["day"] for q in song_space.looks_of(scenes, {"scenes": rows}, {"LETTERS": "matter=neon"}, PALETTE, bytes(20))), "letters of light need the night")
+
+    def test_letters_stand_out_from_what_is_behind_them_in_every_light(self) -> None:
+        for name, light in stock.LIGHTS.items():
+            for ink in ("#f4f1ea", "#14100e", "#8c1d2b"):
+                made = song_space.whole({"place": "street", "mood": name, "hero": {"form": "car"}}, ink, PALETTE, {**NIGHT, "day": light["day"]}, ["brick", "metal", "velvet"], PARTS[1])
+                a, b = sorted(song_space.light_of(c) for c in (made["ink"], made["sky"]["low"]))
+                self.assertGreater((b + 0.05) / (a + 0.05), 3, f"{ink} in {name}")
 
     def test_links_need_a_rest_where_the_world_turns(self) -> None:
         text = {n: f"line {n}" for n in range(4)}
@@ -79,6 +112,8 @@ class DescriptionTest(unittest.TestCase):
                 out = song_space.chain([], list(zip(scenes, journey["scenes"], plans)))
                 self.assertEqual(len(scenes), len(out))
                 self.assertTrue(all(any(q["how"] == "one" for q in s["set"]) for s in out))
+                self.assertFalse([k for k in range(1, len(plans)) if (plans[k]["place"], plans[k]["mood"]) == (plans[k - 1]["place"], plans[k - 1]["mood"])], "no two that follow each other are alike")
+                self.assertEqual(len(plans), len({p["set"][0]["form"] for p in plans}), "every scene is about something else")
             made.append(json.dumps(out))
         self.assertEqual(3, len(set(made)))
 
@@ -97,7 +132,7 @@ class EnteringTest(LateCase):
         async def described(*args, first=0, **more):
             await writing.wait()
             journey = song_space.read_journey(JOURNEY, [{"links": song_space.LINKS}] * 2)
-            yield journey, {k: song_space.whole(song_space.read_scene(SCENE), "#f4f1ea", PALETTE) for k in range(first, 2)}
+            yield journey, {k: dressed(part=k) for k in range(first, 2)}
 
         async def story(session, page):
             session.perform(self.track(lyrics=checked(SYNCED)))
@@ -109,7 +144,7 @@ class EnteringTest(LateCase):
             await settle()
             await asyncio.sleep(0.05)
             await settle()
-            self.assertEqual([(0.0, ""), (30.0, "SEEN c")], self.scenes(page)[-1])
+            self.assertEqual([(0.0, ""), (30.0, "PLACE ")], self.scenes(page)[-1])
             self.assertEqual(before, page.space()[-1]["scenes"][0], "where the camera is nothing changes")
             self.assertEqual(page.lines(), lines, "and no line is sent again")
 
