@@ -748,6 +748,9 @@ class Answer:
 
     async def _act(self, step: Turn) -> None:
         actions, session, step.unsure = self.actions, self.session, self.unsure
+        if not actions.meant(session, step, step.action):
+            step.dropped = step.answered = True
+            return step.voice.close()
         try:
             ready = await actions.check(session, step, step.action)
         except Refused as exc:

@@ -248,6 +248,19 @@ class MindTest(ActionsCase):
         a, session = self.say_one("양말은 어디 뒀어", plan, aside=("양말은 어디 뒀어",))
         self.assertEqual((session.reports, session.acks, a.stage.sent), ([], [], []))
 
+    def test_a_remark_over_a_song_does_not_change_its_screen(self):
+        for words, hers in (("퓨어 차일드가 잘하는 편이네", False), ("글자가 좀 컸으면 좋겠다 배경은 어둡게", True)):
+            plan = {"template": "music", "action": {"do": "wish", "text": "글자를 더 크게"}, "say": "네, 글자 크기를 키워 드릴게요."}
+            a = self.make(plan)
+            session = self.phone(a, music_playing=True)
+            session.side = SideTalk(SimpleNamespace(id="s", music_playing=True, transcript=[], assistant_last_voice=-1e9, assistant_text="", invited_at=0.0,
+                                                    deps=SimpleNamespace(clock=lambda: 100.0)))
+            line = ("user", words)
+            kept = []
+            session.side.waiting.append(side_talk.Words(99.0, 99.0, text=words, line=line, keep=lambda: kept.append(words)))
+            run(self.say(a, session, words))
+            self.assertEqual((bool(session.reports), any(sent[0] == "wish" for sent in a.stage.sent), bool(kept)), (hers,) * 3, words)
+
     def test_an_order_beside_side_talk_is_hers(self):
         a = self.make({})
         a.roles.write = lambda messages: [{"requests": 2, "template": "none"}, {"template": "music"}, {"action": {"do": "stop"}, "say": "네, 껐어요."}]

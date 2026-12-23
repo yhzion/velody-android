@@ -550,6 +550,14 @@ class Actions:
     # What an answer may do, template by template. Each checks the payload the model wrote and the guards, and returns
     # what is to be run, or the question the boss has to answer first; ``Refused`` tells the model why not.
 
+    @staticmethod
+    def meant(session, turn: Turn, raw: Any) -> bool:
+        """Whether what the mind is about to do was asked of Velody. Over a song a remark reads like a wish about its screen
+        (2026-12-23, "퓨어 타일드가 잘하는 편이네": "네, 글자 크기를 키워 드릴게요.")."""
+        if turn.template != "music" or turn.part:
+            return True
+        return session.side.judged(turn.heard, "wish" if isinstance(raw, dict) and raw.get("do") == "wish" else "an order to the player")
+
     async def check(self, session, turn: Turn, raw: Any) -> Ready | Question:
         checks = {"music": self.check_music, "song": self.check_song, "clear": self.check_clear, "memory": self.check_memory,
                   "research": self.check_order, "rex_command": self.check_order, "dev": self.check_order,

@@ -44,6 +44,7 @@ AHEAD_FRAMES = 4  # of a late answer sent at once: the phone keeps nine (1.2 s) 
 MERGING_S = 2.0  # words not handed over so long after they were recognised never will be: a phantom, her own echo
 
 FOLLOWS = "follows after"
+WISH_RE = re.compile(r"(?:번역|글자|글씨|자막|가사|배경|그림|화면|색).*(?:좋겠|싶|빼|없애|바꿔|바꾸|줄여|키워|크게|작게|밝|어둡|어두|안보|안나)")  # said of a song's screen
 ORDER_RE = re.compile(r"(?:줄수있|꺼(?:져|버려)?$|그만(?:해|하자|틀어)?$)")  # beside ``phrases.requests``
 
 EAR = """너는 음성 비서 슬라임의 귀다. 마이크가 늘 켜져 있어서 보스가 슬라임에게 하는 말뿐 아니라 옆 사람과 나누는 대화, 방송, 노랫말도 들린다. 음성 인식은 자주 틀리니 비슷한 소리로 바로잡아 읽는다.
@@ -223,15 +224,20 @@ class SideTalk:
         return words
 
     def judged(self, text: str, kind: str) -> bool:
-        """The router has read ``text``: ``none`` is side talk. Words whose request ends without that were for her.
+        """The router has read ``text``: ``none`` is side talk, ``wish`` changes how the song's screen looks. Words whose request ends without that were for her.
         Returns whether they are."""
         words = next((words for words in self.waiting if words.text == text), None)
         if words is None:
             return True
+        if kind == "music" and self.session.music_playing and not words.why:
+            return True  # an order or a wish: what it does will tell
         self.waiting.remove(words)
         if words.asked is not None:
             words.asked.cancel()
-        asks_nothing = kind in ("chat", "recall", "research", "unable")  # "신발 좀 정리해" is what she cannot do
+        if kind == "wish" and not words.why:
+            words.why = "it names what to change" if WISH_RE.search(phrases.normalize(text)) else ""
+            words.denied, words.followed = not words.why, False  # "퓨어 차일드가 잘하는 편이네" asks for nothing, whether the ear was there or not
+        asks_nothing = kind in ("chat", "recall", "research", "unable", "wish")  # "신발 좀 정리해" is what she cannot do
         if words.why == "the ear" or kind != "none" and not (asks_nothing and words.denied and not words.why and not words.followed):
             self._for_her(words, kind)
             return True
