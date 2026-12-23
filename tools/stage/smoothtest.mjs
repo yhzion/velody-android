@@ -252,6 +252,20 @@ const TESTS = {
     check(!(await isOld()), 'the new one comes when it is quiet');
     return page;
   },
+  'a question keeps the lines it was written in': async (check) => {
+    const page = await open([]);
+    const tall = await page.evaluate(() => {
+      const heights = ['one two three', 'one\ntwo\nthree'].map((text, n) => {
+        velody.receive({ type: 'question', id: `q${n}`, text, buttons: [{ label: 'yes', answer: 'yes' }] });
+        const height = document.querySelector('#question p').getBoundingClientRect().height;
+        velody.receive({ type: 'question', id: `q${n}`, done: true });
+        return height;
+      });
+      return heights[1] / heights[0];
+    });
+    check(tall > 2.5, `three lines are ${tall} times as high as one`);
+    return page;
+  },
   'nothing is taken from an answer': async (check) => {
     const page = await open([cue(`<cue id="fruit" layer="info" place="full"><div>${cuts(9, 'f')}</div></cue>`)]);
     await page.waitForTimeout(1500);

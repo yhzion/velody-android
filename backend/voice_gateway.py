@@ -746,7 +746,7 @@ class PhoneSession:
         # that nobody holds (an older ``end_question`` still sending its ``done`` would otherwise overwrite it).
         older, self.question = self.question, question
         self._spawn(self._question_expires(question.id, ttl_s))
-        log.info("session %s asks %r with %d buttons", self.id, text[:60], len(buttons))
+        log.info("session %s asks something of %d characters with %d buttons", self.id, len(text), len(buttons))
         try:
             if older is not None:
                 await self.end_question(None, older)

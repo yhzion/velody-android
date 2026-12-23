@@ -30,7 +30,7 @@ import phrases
 import roles as role_pool
 import voice_gateway
 from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, Frame, HaruSession, f32_to_pcm16
-from test_actions import LOOK_UP, SNOW, FakeDevLoop, FakeMusic, FakeRoles, FakeStage, FakeWeather, fact
+from test_actions import LOOK_UP, SNOW, FakeAgent, FakeDevLoop, FakeMusic, FakeRoles, FakeStage, FakeWeather, fact
 from voice_gateway import Deps, Gateway
 
 
@@ -178,7 +178,7 @@ class FaultSetting:
 
         self.deps = Deps(haru_factory=Haru, reference_wav=lambda: b"", transcribe=transcribe, synthesize=synthesize,
                          match_wake=phrases.match_wake, match_stop=phrases.match_stop, strip_wake=phrases.strip_wake)
-        self.actions = actions.Actions(self.deps, roles=FakeRoles(), weather=FakeWeather(), stage=FakeStage(),
+        self.actions = actions.Actions(self.deps, roles=FakeRoles(), agent=FakeAgent(), weather=FakeWeather(), stage=FakeStage(),
                                        music=FakeMusic())
         self.deps.on_user_text, self.deps.on_control = self.actions.on_user_text, self.actions.on_control
         self.gateway = Gateway(self.deps, "secret")
@@ -394,8 +394,8 @@ class OrderQuestionTest(FaultCase):
         for waiting in (self.actions._line, self.actions._asker, self.actions._kept):
             waiting.clear()
         self.orders = []
-        self.actions.agent = SimpleNamespace(ask=lambda prompt, limit: self.orders.append(prompt) or {"ok": False})
-        self.mind(template="rex_command", action={"order": "테스트 돌려"}, say="네, 전할게요.")
+        self.actions.agent = FakeAgent(heard=self.orders)
+        self.mind(template="agent", action={"order": "테스트 돌려"}, say="네, 전할게요.")
         phone = await self.phone(mode)
         session = self.session()
         await session.unheard("그거 해 줘")
@@ -511,8 +511,8 @@ class OrderQuestionTest(FaultCase):
 
     def two(self):
         """The next request holds two orders that both need his yes."""
-        plan = [{"requests": 2, "template": "rex_command"}, {"action": {"order": "테스트 돌려"}, "say": "전할게요."},
-                {"template": "rex_command"}, {"action": {"order": "열쇠를 서랍에 넣어"}, "say": "그것도 전할게요."}]
+        plan = [{"requests": 2, "template": "agent"}, {"action": {"order": "테스트 돌려"}, "say": "전할게요."},
+                {"template": "agent"}, {"action": {"order": "열쇠를 서랍에 넣어"}, "say": "그것도 전할게요."}]
         roles_, left = self.actions.roles, [plan]
         write = roles_.write
         roles_.write = lambda messages: left.pop() if left and "맡겼던 일의 소식" not in messages[-1]["content"] else write(messages)
@@ -541,7 +541,7 @@ class OrderQuestionTest(FaultCase):
                 for moment in ("started", "last_user_voice", "last_assistant_voice"):  # he has thought for a minute
                     setattr(session.turn, moment, getattr(session.turn, moment) - 60)
                 await self.slowly_spoken(seconds)
-                self.actions.agent = SimpleNamespace(ask=lambda prompt, limit: self.orders.append(prompt) or time.sleep(3) or {"ok": False})
+                self.actions.agent = FakeAgent(heard=self.orders, takes_s=3)
                 await self.press(phone, actions.YES["answer"])
                 await asyncio.sleep(seconds + 0.6)
                 self.assertEqual((len(self.orders), phone.said()[1:], session.mode), (1, ["네, 전할게요."], "tap"))
@@ -594,7 +594,7 @@ class OrderQuestionTest(FaultCase):
                 for order in ("테스트", "열쇠"):
                     await self.until(lambda: session.question is not None and order in session.question.text)
                     await self.press(phone, actions.YES["answer"])
-                    await self.until(lambda: any(order in o.rsplit("보스의 부탁", 1)[1] for o in self.orders))
+                    await self.until(lambda: any(order in o for o in self.orders))
                 self.assertEqual(len(self.orders), 2)
                 await phone.drop()
 
@@ -722,12 +722,12 @@ class OrderQuestionTest(FaultCase):
         await phone.drop()
 
     async def test_an_order_from_a_video_that_has_just_ended_is_put_to_him(self):
-        self.actions.agent = SimpleNamespace(ask=lambda prompt, limit: self.orders.append(prompt) or {"ok": False})
         self.orders = []
+        self.actions.agent = FakeAgent(heard=self.orders)
         phone = await self.phone()
         session = self.session()
         order = "빌드 탭에 테스트 돌리라고 해"
-        self.mind(template="rex_command", action={"order": order}, say="네, 전할게요.")
+        self.mind(template="agent", action={"order": order}, say="네, 전할게요.")
         await session.on_user_text(order, began=session.deps.clock(), over_sound=True)
         await self.until(lambda: session.question is not None)
         self.assertEqual((self.orders, session.question.text), ([], f"'{order}' 이렇게 할까요?"))
@@ -1335,7 +1335,7 @@ class OneSessionTest(FaultCase):
         phone = await self.phone()
         session = self.session()
         voice = self.Voice()
-        self.actions.roles = FakeRoles(template="rex_command", action={"order": "테스트 돌려"}, say="네, 전할게요.")
+        self.actions.roles = FakeRoles(template="agent", action={"order": "테스트 돌려"}, say="네, 전할게요.")
         with mock.patch.object(Haru, "step", voice.step):
             await self.hears_haru_again(phone, session)
             voice.still = True  # Haru has said its piece

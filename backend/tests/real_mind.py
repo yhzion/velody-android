@@ -19,7 +19,7 @@ import tempfile
 
 import actions
 import roles
-from test_actions import HOME, SNOW, FakeDevLoop, FakeMemory, FakeMusic, FakeRoles, FakeSession, FakeStage, FakeWeather
+from test_actions import HOME, SNOW, FakeAgent, FakeDevLoop, FakeMemory, FakeMusic, FakeRoles, FakeSession, FakeStage, FakeWeather
 
 SENTENCES = (
     "음악 끄고 빌드 탭에 테스트 돌리라고 해", "노래 하나 지어 주고 화면도 치워 줘", "커피 좋아하는 거 기억하고 음악 꺼 줘",
@@ -41,7 +41,7 @@ class Real(FakeRoles):
 
 async def one(text, music_playing=False, working=()):
     done = []
-    agent = SimpleNamespace(ask=lambda prompt, limit: done.append("agent: " + prompt.rsplit("보스의 부탁(음성): ", 1)[1].split("\n")[0]) or {"ok": False})
+    agent = FakeAgent(heard=done)
     a = actions.Actions(SimpleNamespace(memory=FakeMemory()), roles=Real(songs=SNOW, named="스노우맨" in text), weather=FakeWeather(), stage=FakeStage({"web": "자료"}), music=FakeMusic(),
                         agent=agent, devloop=FakeDevLoop())
     a.watch_dev = lambda device: None

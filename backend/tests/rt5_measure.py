@@ -90,6 +90,7 @@ async def serve(backend: Path, folder: Path, songs: bool) -> None:
     import voice_gateway
     import weather
     import websockets
+    from test_actions import FakeAgent
     from streams import is_look
 
     actions.STATE_FILE = folder / "state.json"
@@ -217,7 +218,8 @@ async def serve(backend: Path, folder: Path, songs: bool) -> None:
         import side_talk
         deps.for_her = side_talk.ask_ear
     lane = actions.Actions(deps, roles=Mind, weather=weather, stage=Stage(), music=played, observer=rex_observer.RexObserver(),
-                           agent=SimpleNamespace(ask=lambda prompt, limit: tell("effect", what="agent " + prompt.rsplit("보스의 부탁(음성): ", 1)[1].split("\n")[0]) or {"ok": False}))
+                           agent=FakeAgent())
+    lane.agent.heard = SimpleNamespace(append=lambda order: tell("effect", what=f"agent {order}"))
     lane.watch_dev = lambda device: None
     if songs:
         async def alone(*_):

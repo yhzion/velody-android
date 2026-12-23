@@ -5,6 +5,13 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 dest="$HOME/.config/systemd/user"
 mkdir -p "$dest"
+# The boss's agent works in a box; without bubblewrap it does not work at all.
+command -v bwrap >/dev/null || echo "bubblewrap is missing (apt install bubblewrap): the agent will refuse every job" >&2
+# What the agent reads and writes documents with. The box sees this folder and no other python packages of the user.
+libs="$HOME/.local/share/velody/agent-libs"
+if [ ! -d "$libs/openpyxl" ]; then
+  uv pip install --quiet --python /usr/bin/python3 --target "$libs" openpyxl python-docx python-pptx pypdf reportlab pandas
+fi
 for unit in velody-stt velody-bridge velody-gateway; do
   install -m 0644 "$here/systemd/$unit.service" "$dest/$unit.service"
 done
