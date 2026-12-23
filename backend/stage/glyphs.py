@@ -24,7 +24,7 @@ from common import DATA
 
 FONTS = DATA / "fonts"
 KEPT = DATA / "glyphs.db"
-MAKE = 5  # goes up when letters are cut another way, so that nothing old is used
+MAKE = 7  # goes up when letters are cut another way, so that nothing old is used
 STEPS = 6  # straight pieces for one curve at most
 FINE = 1.6  # how far a straight piece may be from its curve
 HULL = 8  # corners of a hull
@@ -106,6 +106,12 @@ def _flat(drawing: list, k: float) -> list[Contour]:
         at = points[-1]
 
     for op, args in drawing:
+        if op == "qCurveTo" and args[-1] is None:  # a round thing without a corner begins half way between two of its points
+            (ax, ay), (bx, by) = args[-2], args[0]
+            begin = (ax + bx) / 2, (ay + by) / 2
+            args = (*args[:-1], begin)
+            at = begin[0] * k, -begin[1] * k
+            out.append([at])
         args = [(x * k, -y * k) for x, y in filter(None, args)] if args else []
         if op == "moveTo":
             out.append([args[0]])
@@ -114,8 +120,6 @@ def _flat(drawing: list, k: float) -> list[Contour]:
             out[-1].append(args[0])
             at = args[0]
         elif op == "qCurveTo":
-            if len(out) == 0 or not out[-1]:
-                continue
             for i, p in enumerate(args[:-1]):
                 q = args[i + 1]
                 curve([p, q if i == len(args) - 2 else ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)])
@@ -182,6 +186,9 @@ def _blobs(contours: list[Contour]) -> list[Blob]:
         around = [i for i, c in enumerate(outer) if _inside(hole[0], c)]
         if around:
             holes[min(around, key=lambda i: abs(_area(outer[i])))].append(hole)
+        else:  # drawn the other way round, but no hole in anything
+            holes[len(outer)] = []
+            outer.append(hole[::-1])
     return [Blob(c, holes[i]) for i, c in enumerate(outer) if abs(_area(c)) > 40]
 
 

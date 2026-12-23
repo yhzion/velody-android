@@ -94,6 +94,12 @@ class ShapeTest(unittest.TestCase):
                 middle = [sum(p["h"][0][1::2]) / (len(p["h"][0]) / 2) for p in found[char]["p"]]
                 self.assertEqual(max(range(3), key=middle.__getitem__), last, f"{family} {char}")
 
+    def test_a_circle_without_corners_is_drawn(self) -> None:
+        for family, weight, chars in (("Monoton", 400, "OoQ08"), ("Unbounded", 700, "Oo"), ("Jua", 400, "ㅇ아응Oo"), ("Dongle", 700, "아오O")):
+            for char, glyph in glyphs.letters(family, weight, chars)["glyphs"].items():
+                xs = [x for p in glyph["p"] for b in p["c"] for x in b[0][::2]]
+                self.assertGreater(max(xs) - min(xs), 0.35 * glyph["w"], f"{family} {char}")
+
     def test_what_a_typeface_lacks_stands_in_another_or_as_text(self) -> None:
         self.assertIsNone(glyphs.letters("Anton", 400, "밤"))
         cue, shapes = type_direction.outlines('<cue layer="letters" font="Anton">밤 A</cue>')

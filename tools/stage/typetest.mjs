@@ -139,6 +139,26 @@ const tests = {
     }
   },
 
+  'nothing of an old line can be seen where a new one is read'() {
+    for (const out of ['still', 'melt', 'echo', 'g:0,0 drag:6 stay:9', 'drop', 'shatter']) {
+      const type = song(() => ({ in: 'still', hold: 'echo:3', out }));
+      const put = type.put.bind(type);
+      for (let t = 0; t < 11.9; t += 1 / 60) {
+        const old = [];
+        type.put = (glyph, piece, pose, em, color, seed) => {
+          if (type.drawing && pose.see > 0.08) old.push([pose.x, pose.y]);
+          put(glyph, piece, pose, em, color, seed);
+        };
+        const debris = type.debris;
+        type.debris = (...a) => ((type.drawing = true), debris.apply(type, a), (type.drawing = false));
+        type.step(t);
+        delete type.debris;
+        const line = type.order.find((l) => t > l.begins + 0.15 && t < l.gone);
+        for (const [x, y] of line ? old : []) for (const w of line.words) assert.ok(!(x > w.box.x0 && x < w.box.x1 && y > w.box.y0 && y < w.box.y1), `${out}: an old letter at ${t.toFixed(2)} s`);
+      }
+    }
+  },
+
   'only the last line lies about'() {
     const type = song('drop');
     for (let t = 0; t < 11.9; t += 1 / 60) {
@@ -162,6 +182,34 @@ const tests = {
         for (const [i, a] of l.words.entries()) for (const c of l.words.slice(i + 1)) assert.ok(Math.min(a.box.x1, c.box.x1) - Math.max(a.box.x0, c.box.x0) < 2 || Math.min(a.box.y1, c.box.y1) - Math.max(a.box.y0, c.box.y0) < 2, `${set}: two words on each other`);
       }
     }
+  },
+
+  'a word that grows or becomes a drawing covers no other word'() {
+    for (const hold of ['stretch:1>3 beat:0', 'zoom:1>1.6', 'wide:2', 'stretch:3 wide:2 zoom:1.6']) for (const set of ['fill', 'left', 'stairs']) {
+      const type = song(() => ({ in: 'still', hold, out: 'still' }), { extra: { set }, lines: 6 });
+      for (const l of type.order) {
+        const boxes = l.words.map((w) => {
+          const b = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity };
+          for (const c of w.letters) {
+            type.pose(l, w, c, null, w.release - 0.001, P);
+            const [hw, hh] = [((c.glyph.x1 - c.glyph.x0) / 2000) * c.em * P.sx, ((c.glyph.y1 - c.glyph.y0) / 2000) * c.em * P.sy];
+            Object.assign(b, { x0: Math.min(b.x0, P.x - hw), x1: Math.max(b.x1, P.x + hw), y0: Math.min(b.y0, P.y - hh), y1: Math.max(b.y1, P.y + hh) });
+          }
+          return b;
+        });
+        for (const [i, a] of boxes.entries()) for (const b of boxes.slice(i + 1)) {
+          const [x, y] = [Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0), Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0)];
+          assert.ok(Math.min(x, y) < 12, `${set}, ${hold}: ${x.toFixed(0)} by ${y.toFixed(0)} px on each other`);
+        }
+      }
+    }
+    const type = song(() => ({ in: '', hold: '', out: '' }), { lines: 1 });
+    const l = type.order[0];
+    l.words[1].as = 'sun';
+    type.line(l);
+    const [w, half] = [l.words[1], l.words[1].drawing / 2];
+    const [x, y] = [(w.box.x0 + w.box.x1) / 2, (w.box.y0 + w.box.y1) / 2];
+    for (const o of l.words) if (o !== w) assert.ok(Math.min(x + half, o.box.x1) - Math.max(x - half, o.box.x0) < 3 || Math.min(y + half, o.box.y1) - Math.max(y - half, o.box.y0) < 3, 'the drawing covers a word');
   },
 
   'a place that is too small gets larger'() {

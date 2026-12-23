@@ -969,7 +969,7 @@ class Performance:
     def _by_rule(self, n: int) -> str:
         """A line as the letters of this song behave, when nobody has staged it."""
         k = next((k for k, s in enumerate(self.sections) if n in s["lines"]), 0)
-        return type_direction.plain(n, self.text[n], self.concept.sheet, self.sections[k]["energy"] if self.sections else None,
+        return type_direction.plain(n, self.text[n], self.look.sheet(), self.sections[k]["energy"] if self.sections else None,
                                     before=self.text.get(n - 1, ""), song=self.text, section=k)
 
     async def _tell(self, cue: str) -> None:

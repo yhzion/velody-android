@@ -533,6 +533,7 @@ export class Type {
       w.let = w.release = clamp(at + num(w.go, 'late'), l.sung, Math.max(l.sung, l.until));
     });
     l.from = Math.min(...l.words.map((w) => w.from));
+    l.begins = Math.min(...l.words.map((w) => w.T));
     l.gone = Math.max(...l.words.map((w) => w.release));
     this.lay(l);
     const old = this.lines.get(l.name);
@@ -580,6 +581,26 @@ export class Type {
     }
     l.middle = [l.box.x + l.box.w / 2, l.box.y + l.box.h / 2];
     for (const w of l.words) w.box = extent(w);
+    // A word may grow while it is read, but only as far as it leaves the others and the edges of the screen alone.
+    const most = (w, key) => (w.stay[key] ? Math.max(1, w.stay[key][0][0], w.stay[key][0][1]) : 1);
+    const grown = (w) => {
+      const [zoom, sx, sy, b] = [(w.grow * (most(w, 'zoom') - 1) + 1) * (w.grow ? 1.05 : 1), w.grow * (most(w, 'wide') - 1) + 1, w.grow * (most(w, 'stretch') - 1) + 1, w.box];
+      const [mx, my, hw, hh] = [(b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, ((b.x1 - b.x0) / 2) * zoom * sx, ((b.y1 - b.y0) / 2) * zoom];
+      return { x0: mx - hw, x1: mx + hw, y0: my + hh - hh * 2 * sy, y1: my + hh };
+    };
+    const over = (a, b) => Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > 2 && Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > 2;
+    for (const w of l.words) w.grow = 1;
+    for (const w of l.words) for (; w.grow > 0; w.grow = Math.max(0, w.grow - 0.1)) {
+      const g = grown(w);
+      if (g.x0 >= 0 && g.x1 <= this.w && g.y0 >= 0 && g.y1 <= this.h && !l.words.some((o) => o !== w && over(g, o.k < w.k ? grown(o) : o.box))) break;
+    }
+    for (const w of l.words) if (w.sign) { // and the drawing it becomes is as large as there is room
+      const [mx, my, b] = [(w.box.x0 + w.box.x1) / 2, (w.box.y0 + w.box.y1) / 2, w.box];
+      let size = Math.max(b.y1 - b.y0, (b.x1 - b.x0) * 0.6);
+      const free = (s) => !l.words.some((o) => o !== w && over({ x0: mx - s / 2, x1: mx + s / 2, y0: my - s / 2, y1: my + s / 2 }, grown(o)));
+      while (size > 30 && !free(size)) size *= 0.92;
+      w.drawing = size;
+    }
     for (const w of l.words) { // an echo never sounds over another word of its line
       const [gx, gy] = [num(w.stay, 'gap', 0), num(w.stay, 'gap', 0.8, 1)];
       w.echoes = !l.words.some((o) => o !== w && ((gy > 0.2 && o.box.y0 > w.box.y1 - 2) || (gy < -0.2 && o.box.y1 < w.box.y0 + 2)) && o.box.x0 < w.box.x1 && w.box.x0 < o.box.x1)
@@ -976,13 +997,14 @@ export class Type {
     const beat = num(h, 'beat', 0) * this.pulse(t);
     const em = c.em;
     P.heat = hit;
-    const zoom = grow('zoom', 1) * (1 + 0.05 * hit + beat);
+    const room = (key) => 1 + (grow(key, 1) - 1) * (grow(key, 1) > 1 ? w.grow : 1);
+    const zoom = room('zoom') * (1 + 0.05 * hit + beat);
     if (zoom !== 1) { // the word grows as one
       const [mx, my] = [(w.box.x0 + w.box.x1) / 2, (w.box.y0 + w.box.y1) / 2];
       P.x = mx + (P.x - mx) * (1 + (zoom - 1) * 0.5);
       P.y = my + (P.y - my) * (1 + (zoom - 1) * 0.5);
     }
-    const [sx, sy] = [grow('wide', 1), grow('stretch', 1)];
+    const [sx, sy] = [room('wide'), room('stretch')];
     P.sx = zoom * sx;
     P.sy = zoom * sy;
     if (sy !== 1) P.y -= ((sy - 1) * (c.glyph.y1 - c.glyph.y0) * em) / 2000; // it grows from its foot
@@ -1008,7 +1030,7 @@ export class Type {
     const wave = grow('wave', 0);
     if (wave) {
       const at = c.x * 0.011 - t * 3.1;
-      P.y += Math.sin(at) * wave * em * 0.14;
+      P.y += Math.sin(at) * wave * em * 0.07; // less than the room between two rows
       P.a += Math.cos(at) * wave * 0.14;
       P.wave = wave * 0.5;
     }
@@ -1039,7 +1061,7 @@ export class Type {
       const m = smooth((t - Math.max(w.end + 0.12, w.t + 0.7)) / 0.5);
       if (m > 0) {
         const [mx, my] = [(w.box.x0 + w.box.x1) / 2, (w.box.y0 + w.box.y1) / 2];
-        const size = Math.max(w.box.y1 - w.box.y0, (w.box.x1 - w.box.x0) * 0.6) / 0.86;
+        const size = w.drawing / 0.86;
         P.mix = m;
         P.sign = w.sign.slot;
         P.x = lerp(P.x, mx, m);
@@ -1162,8 +1184,9 @@ export class Type {
           POSE.x = x + gx * c.em * n * open;
           POSE.y = y + gy * c.em * n * open;
           POSE.line = 1;
-          const her = this.her.n ? Math.hypot(POSE.x - this.her.c[0], POSE.y - this.her.c[1]) - this.her.c[2] - c.em * 0.5 : 1e3;
-          POSE.see = see * open * 0.62 * (1 - n / (echo + 1.5)) * smooth(her / 60); // not over her
+          let her = 1e3; // not over her
+          for (let k = 0; k < this.her.n; k++) if (this.her.c[k * 3 + 2] > 0) her = Math.min(her, Math.hypot(POSE.x - this.her.c[k * 3], POSE.y - this.her.c[k * 3 + 1]) - this.her.c[k * 3 + 2] - c.em * 0.5);
+          POSE.see = see * open * 0.62 * (1 - n / (echo + 1.5)) * smooth(her / 60);
           this.put(c.glyph, c.glyph.whole[0], POSE, c.em, color, l.seed + c.k);
         }
         Object.assign(POSE, { x, y, line, see });
@@ -1173,7 +1196,26 @@ export class Type {
     }
   }
 
+  /** How much of the debris in a point has to go, because a new line is read there: all of it, a moment after the line has begun. */
+  veil(x, y, reach, t) {
+    let most = 0;
+    for (const l of this.order ?? []) {
+      const since = t - l.begins;
+      if (since < -0.05) break;
+      if (t > l.gone) continue;
+      const open = smooth((since + 0.05) / 0.14);
+      for (const w of l.words) {
+        const b = w.box;
+        const deep = Math.min(x - b.x0, b.x1 - x, y - b.y0, b.y1 - y) + reach;
+        if (deep > 0) most = Math.max(most, open * smooth(deep / Math.min(24, reach)));
+      }
+    }
+    return most;
+  }
+
   debris(b, x, y, a, t, see) {
+    see *= 1 - this.veil(x, y, b.em * 0.45 * Math.max(b.sx, b.sy) * (b.piece.cut ? 0.5 : 1), t);
+    if (see <= 0.004) return;
     const P = POSE;
     Object.assign(P, NONE);
     const s = t - b.t;

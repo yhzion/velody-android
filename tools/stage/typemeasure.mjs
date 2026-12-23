@@ -51,6 +51,22 @@ await page.evaluate(([rows, from]) => {
   // Watched from inside, in every frame of the page.
   window.__seen = {};
   const P = {};
+  /** Where a word really is in this frame, as far as it has been sung. */
+  const boxOf = (l, w, t) => {
+    const b = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity };
+    for (const c of w.letters) if (t >= c.T) {
+      __stage.letters.type.pose(l, w, c, null, t, P);
+      if (P.one > 0.5) continue;
+      const [hw, hh] = [((c.glyph.x1 - c.glyph.x0) / 2000) * c.em * P.sx, ((c.glyph.y1 - c.glyph.y0) / 2000) * c.em * P.sy];
+      b.x0 = Math.min(b.x0, P.x - hw); b.x1 = Math.max(b.x1, P.x + hw); b.y0 = Math.min(b.y0, P.y - hh); b.y1 = Math.max(b.y1, P.y + hh);
+    }
+    return b.x1 > b.x0 ? b : null;
+  };
+  const covers = (a, b) => {
+    if (!b) return false;
+    const [x, y] = [Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0), Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0)];
+    return x > 0 && y > 0 && x * y > 0.12 * (a.x1 - a.x0) * (a.y1 - a.y0);
+  };
   const look = () => {
     requestAnimationFrame(look);
     const { letters, sig, velodies } = __stage;
@@ -60,9 +76,11 @@ await page.evaluate(([rows, from]) => {
     const her = velodies.get('velody').pos;
     for (const l of type.order ?? []) for (const w of l.words) {
       if (t < w.t - 0.02 || t > w.end) continue;
-      const s = (window.__seen[`${l.name} ${w.k}`] ??= { line: l.name, text: w.text, t: w.t, frames: 0, there: 0, upright: 0, near: 0, whole: 0, free: 0, large: 0, drawn: 0, clear: 0, hit: null });
+      const s = (window.__seen[`${l.name} ${w.k}`] ??= { line: l.name, text: w.text, t: w.t, frames: 0, there: 0, upright: 0, near: 0, whole: 0, free: 0, large: 0, apart: 0, drawn: 0, clear: 0, hit: null });
       s.frames++;
       let [there, upright, near, whole, large, drawn] = [true, true, true, true, true, true];
+      const mine = boxOf(l, w, t);
+      const apart = !mine || !type.order.some((m) => m.words.some((o) => o !== w && t >= o.T && t < o.release && covers(mine, boxOf(m, o, t))));
       for (const c of w.letters) {
         if (t < c.t) continue; // its own syllable has not been sung yet
         type.pose(l, w, c, null, t, P);
@@ -78,7 +96,7 @@ await page.evaluate(([rows, from]) => {
       const [x, y] = [Math.max(b.x0, Math.min(her.x, b.x1)), Math.max(b.y0, Math.min(her.y, b.y1))];
       const lum = (c) => c[0] ** 2.2 * 0.2126 + c[1] ** 2.2 * 0.7152 + c[2] ** 2.2 * 0.0722;
       const [ink, ground] = [lum(type.colorOf(l, w)), lum(type.look.ground)];
-      s.there += there; s.upright += upright; s.near += near; s.whole += whole; s.large += large; s.drawn += drawn;
+      s.there += there; s.upright += upright; s.near += near; s.whole += whole; s.large += large; s.drawn += drawn; s.apart += apart;
       s.free += Math.hypot(x - her.x, y - her.y) > her.r * 0.75;
       s.clear += (Math.max(ink, ground) + 0.05) / (Math.min(ink, ground) + 0.05) > 3;
       if (s.hit == null) {
@@ -105,7 +123,7 @@ await page.waitForFunction((t) => player.now() >= t, TO, { polling: 100, timeout
 const seen = Object.values(await page.evaluate(() => window.__seen)).filter((s) => s.frames > 2);
 await browser.close();
 server.close();
-const kinds = ['drawn', 'there', 'upright', 'near', 'whole', 'free', 'large', 'clear'];
+const kinds = ['drawn', 'there', 'upright', 'near', 'whole', 'free', 'apart', 'large', 'clear'];
 const good = seen.filter((s) => kinds.every((k) => s[k] >= s.frames * 0.9));
 const hits = seen.map((s) => s.hit).filter((h) => h != null).map((h) => h * 1000).sort((a, b) => a - b);
 console.log(`${seen.length} words; readable during their time: ${((100 * good.length) / seen.length).toFixed(1)} %`);

@@ -46,7 +46,7 @@ const red = (p, [x, y, w, h]) => p.screenshot({ clip: { x, y, width: w, height: 
 }, png.toString('base64')));
 const say = (p, xml, stream = 'a') => p.evaluate(([xml, stream]) => __stage.handle({ type: 'cue', stream, seq: 1, xml }), [xml, stream]);
 const top = [60, 90, 300, 130];
-const low = [60, 380, 300, 130];
+const low = [60, 340, 300, 140];
 
 const p = await page();
 await p.evaluate(() => {
