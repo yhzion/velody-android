@@ -1190,6 +1190,7 @@ class Actions:
         else:
             def late(task) -> None:  # the stage takes them up wherever the song is, and the next play has them at once
                 track["lyrics"] = [] if task.cancelled() or task.exception() else task.result() or []
+                track["lyrics_check"] = getattr(track["lyrics"], "check", None)
                 del track["lyrics_late"]
                 log.info("late lyrics for %s: %d lines in %.1fs", track["id"], len(track["lyrics"]), time.monotonic() - started)
                 self.stage.lyrics(track)
@@ -1201,6 +1202,7 @@ class Actions:
         log.info("prepared %s in %.1fs (lyrics %s in %.1fs)", track["id"], prepared - started,
                  lyrics_state, time.monotonic() - started)
         track["lyrics"] = lyrics if isinstance(lyrics, list) else []
+        track["lyrics_check"] = getattr(lyrics, "check", None)  # what speaks for them; the stage hears whether they are sung
         track["url"] = MEDIA_BASE + Path(path).name
         track["path"] = str(path)
         return track

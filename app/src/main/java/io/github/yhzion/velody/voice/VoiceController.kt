@@ -85,6 +85,7 @@ class VoiceController(
                     _ui.update { it.linked(connection) }
                     // The link coming back is handled by ``handleConnected``: hello first, then the audio.
                     if (connection != Connection.ONLINE) {
+                        musicPlayer.endTurn()
                         machine.onEvent(InteractionMachine.Event.Disconnected)
                         // The conversation ends with the link: the call audio mode and the microphone go with it (#90).
                         applyCapture(machine.capturePolicy())
@@ -103,16 +104,18 @@ class VoiceController(
             baseUrl = { VoiceEndpoint.httpBase(settings.serverHost.ifBlank { DEFAULT_HOST }) ?: "" },
             sendMessage = { json -> socket.sendText(json) },
             voiceLevel = { audio.voiceLevel },
+            heSpeaks = { audio.heSpeaks },
             onState = { musicState ->
                 _ui.update { it.copy(music = musicState) }
                 (musicState.current != null).let { if (it != songOn) syncService(songOn = it) }
             },
         )
 
+        audio.musicLoudness = { if (videoPlaying) 1f else musicPlayer.loudness }
         audio.listener = object : DuplexAudio.Listener {
-            override fun onEchoReference(on: Boolean) {
-                // What the phone really has now, told whenever a conversation's audio session starts or ends.
-                socket.sendText(WireCodec.aecho(on))
+            override fun onAudioInUse(now: AudioInUse) {
+                // What the phone really has now, told whenever an audio session starts or ends or its sound moves.
+                socket.sendText(WireCodec.aecho(now))
             }
 
             override fun onCapture(samples: ShortArray) {
@@ -149,12 +152,21 @@ class VoiceController(
         startLocationLoop()
     }
 
-    override fun onOrbTap() {
-        applyMachine(machine.onEvent(InteractionMachine.Event.OrbTap))
-    }
+    override fun onOrbTap() = changeMode(InteractionMachine.Event.OrbTap)
 
-    override fun onOrbLongPress() {
-        applyMachine(machine.onEvent(InteractionMachine.Event.OrbLongPress))
+    override fun onOrbLongPress() = changeMode(InteractionMachine.Event.OrbLongPress)
+
+    /** The orb or the gateway (a wake call) opens or closes the conversation. The music follows before anything else:
+     * opening the microphone takes a quarter of a second, and he may already be speaking. */
+    private fun changeMode(event: InteractionMachine.Event) {
+        val before = machine.mode
+        val transition = machine.onEvent(event)
+        if (transition.mode != before) when (transition.mode) {
+            Mode.IDLE -> musicPlayer.endTurn()
+            Mode.TAP -> if (socket.isOnline) musicPlayer.beginTurn() // the gateway ends it with the idle mode
+            Mode.CONTINUOUS -> if (socket.isOnline) musicPlayer.beginTurn(CONTINUOUS_TURN_MS)
+        }
+        applyMachine(transition)
     }
 
     override fun say(text: String) {
@@ -243,7 +255,7 @@ class VoiceController(
         applyMachine(machine.onEvent(InteractionMachine.Event.WakeToggle(false)))
         if (machine.mode != Mode.IDLE) {
             socket.sendText(WireCodec.setMode(Mode.IDLE, "service_stop"))
-            applyMachine(machine.onEvent(InteractionMachine.Event.ServerMode(Mode.IDLE, "service_stop")))
+            changeMode(InteractionMachine.Event.ServerMode(Mode.IDLE, "service_stop"))
         }
         musicPlayer.stop()
         syncService(listening = false, songOn = false)
@@ -323,9 +335,17 @@ class VoiceController(
     private fun handleServerEvent(event: ServerEvent) {
         when (event) {
             is ServerEvent.ModeChanged ->
-                applyMachine(machine.onEvent(InteractionMachine.Event.ServerMode(event.mode, event.reason)))
+                changeMode(InteractionMachine.Event.ServerMode(event.mode, event.reason))
 
-            is ServerEvent.Music -> musicPlayer.onServerMusic(event.action, event.track, event.tracks)
+            is ServerEvent.Music -> {
+                if (event.action == "play") musicPlayer.endTurn() // the song is the answer: it is not played low
+                musicPlayer.onServerMusic(event.action, event.track, event.tracks)
+            }
+
+            is ServerEvent.UserText -> {
+                if (machine.mode == Mode.CONTINUOUS) musicPlayer.extendTurn(CONTINUOUS_TURN_MS)
+                _ui.update { it.after(event) }
+            }
 
             is ServerEvent.AppUpdate -> installUpdate()
 
@@ -486,6 +506,9 @@ class VoiceController(
         /** Choosing a model includes a real trial answer from it. */
         private const val MODELS_LIMIT_MS = 60_000L
         private const val NOTICE_MS = 8_000L
+
+        /** A continuous conversation has no end of turn: the music stays low this long after it opened or he was heard. */
+        private const val CONTINUOUS_TURN_MS = 10_000L
         private val MUSIC_ACTIONS = setOf("pause", "resume", "next", "stop")
     }
 }

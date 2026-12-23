@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import collections
+import dataclasses
+import difflib
+import functools
 import json
 import logging
 import os
@@ -781,143 +785,255 @@ def _read_lyrics(title: str, artist: str, reference: str) -> list[str]:
         return []
 
 
-# ------------------------------------------------------------------ the lyrics of a song, from wherever they come first
+# ------------------------------------------------------------------ the lyrics of a song: who has them, and who agrees
 
 LYRIC_NAMES = 6  # so many ways to call a song are tried
-SAME = 0.6  # two versions with so many lines in common are the same words
 SOURCES_S = 4.0  # what has not answered by then is not waited for, if there are lyrics already
-OTHERS_S = 12.0  # the same for the look-up of other lyrics, while the song is playing
-_FOREIGN_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3\u0400-\u04ff\u0e00-\u0e7f]")
-_WESTERN = frozenset("the and you your you're to i'm i'll i've my it's in of is that we they for don't can't with all know but just this what when was are have like "
-                     "que los las una con por para ya tu te contigo est les des une pas dans und ich nicht der das ein che non sono você não".split())
+OTHERS_S = 15.0  # the same for the look-up of other lyrics, while the song is playing
+AGREE = 0.7  # of their text two versions of the same words have in common, however they break their lines; other songs below 0.1
+ROMANISED = 0.55  # so much of its consonants a romanisation has in common with the original, measured 0.74 to 0.78; other songs up to 0.37
+SUBTITLES = 3  # languages of a video's own subtitles that are looked at
+_OWN_SCRIPT_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3\u0400-\u04ff\u0e00-\u0e7f]")
+_SCRIPTS = (("Hangul", re.compile(r"[\uac00-\ud7a3]")), ("kana", re.compile(r"[\u3040-\u30ff]")), ("Han", re.compile(r"[\u3400-\u9fff]")))
+_FIRST = "k k n t t r m p p s s  j j j k t p h".split(" ")  # Hangul consonants as a romanisation has them, whatever its system
+_LAST = " k k k n n n t r r r r r r r r m p p s s n j j k t p ".split(" ")
+_KOREAN_WORDS = re.compile(r"\b(?:neun|eun|eul|reul|geu|nae|naega|neo|neoui|neol|nan|naui|uri|modeun|hana|jigeum|eopseo|\w*(?:eo|eu|ae)\w*(?:neun|eul|reul|go|ji|seo|ge|yo|da)|"
+                           r"\w{2,}(?:haneun|hago|eoyo|jima|neun|reul|ege|jana|eoseo|eojin|gesseo))\b")
+_JAPANESE_WORDS = re.compile(r"\b(?:wa|wo|ga|ni|kimi|boku|watashi|kokoro|sora|yume|\w+(?:nai|teru|tai|kara|masu|shite))\b")
+_ENGLISH_WORDS = re.compile(r"\b(?:the|and|you|your|to|i'm|my|it's|in|of|is|that|we|for|don't|can't|with|all|know|but|just|this|what|like)\b")
 
 
-def _own_script(lines: list[dict]) -> bool:
-    """Whether a good part of these lines is in letters that a romanisation would not have."""
-    return sum(1 for line in lines if _FOREIGN_RE.search(line["text"])) >= 0.3 * len(lines)
+@dataclasses.dataclass
+class Version:
+    """The words of a song as one contributor has written them; `copies` have the same letter by letter and count as one."""
+    by: str  # "LRCLIB", "the web", "the video", "its subtitles"
+    gap: float  # seconds by which their recording differs in length from this one
+    lines: list[dict]
+    copies: int = 1
+
+    @functools.cached_property
+    def bare(self) -> str:
+        return "".join(map(_bare, self.lines))
+
+    @functools.cached_property
+    def shingles(self) -> set[str]:
+        return {self.bare[i:i + 5] for i in range(max(1, len(self.bare) - 4))}
+
+    @functools.cached_property
+    def own(self) -> bool:
+        """Whether a good part of the lines is in letters that a romanisation does not have."""
+        return sum(1 for line in self.lines if _OWN_SCRIPT_RE.search(line["text"])) >= 0.3 * len(self.lines)
+
+    @functools.cached_property
+    def sounds(self) -> set[str]:
+        """Its consonants in threes, as a romanisation of it would have them. Han says nothing about its sound."""
+        out: list[str] = []
+        for c in "".join(line["text"].lower() for line in self.lines if not self.own or _OWN_SCRIPT_RE.search(line["text"])):
+            k = ord(c) - 0xAC00
+            if 0 <= k < 11172:
+                first = _FIRST[k // 588]
+                if first and out and out[-1][-1:] in ("s", "j"):  # 맛 is mat, 맛이 is masi
+                    out[-1] = out[-1][:-1] + "t"
+                out.append(first + " " + _LAST[k % 28])
+            elif "\u3040" <= c <= "\u30ff":
+                out.append(unicodedata.name(c, "").rpartition(" ")[2].lower())
+            elif c.isascii() and c.isalpha():
+                out.append(c)
+        text = re.sub(r"[aeiouwyh\s]", "", "".join(out).replace("ng", "n").replace("ch", "j")).translate(str.maketrans("gdblzcq", "ktprskk"))
+        text = re.sub(r"(.)\1+", r"\1", text)
+        return {text[i:i + 4] for i in range(len(text) - 3)}
+
+    @property
+    def timed(self) -> bool:
+        return "t_ms" in self.lines[0]
 
 
-def _western(lines: list[dict]) -> bool:
-    """Whether most of these lines have a word of a language that is written in Latin letters; a romanisation has none in most."""
-    return sum(1 for line in lines if _WESTERN & set(re.findall(r"[a-z']+", line["text"].lower().replace("’", "'")))) >= 0.6 * len(lines)
+class Lyrics(list):
+    """The lines of a song. `check` tells what speaks for them: {"by": [...], "agreement", "confirmed", "script"}."""
+
+    def __init__(self, lines: list[dict], check: dict):
+        super().__init__(lines)
+        self.check = check
 
 
 def _bare(line: dict) -> str:
-    return re.sub(r"\W", "", line["text"].lower())
+    return re.sub(r"[\W_]", "", line["text"].lower())
 
 
-def _shared(one: list[dict], other: list[dict]) -> float:
-    """How many of their lines two versions have in common, of those of the shorter one."""
-    a, b = ({_bare(line) for line in lines} for lines in (one, other))
-    return len(a & b) / min(len(a), len(b))
+def _overlap(one: set, other: set, whole=max) -> float:
+    return len(one & other) / max(1, whole(len(one), len(other)))
 
 
-def _native(versions: list[list[dict]]) -> bool:
-    """Whether the song is sung in a language with letters of its own. Its romanisation has the English lines in common with it and
-    others in no language; a translation of an English song stands beside lines that are English."""
-    own = [lines for lines in versions if _own_script(lines)]
-    known = {_bare(line) for lines in own for line in lines}
-    rest = [line for lines in versions if lines not in own for line in lines if _bare(line) not in known]
-    return bool(own or rest) and not (rest and _western(rest))
+def _agreement(one: Version, other: Version) -> float:
+    return _overlap(one.shingles, other.shingles)
 
 
-def _ranked(found: list[tuple[int, float, list[dict]]]) -> list[list[dict]]:
-    """The best first: with times in the song's own script, without times in it, with times but romanised. `found` holds where the
-    lyrics come from (0: LRCLIB, 1: the web), how many seconds their recording differs from this one, and the lines."""
-    native = _native([lines for origin, _, lines in found if origin == 0] or [lines for _, _, lines in found])
-    native = native and any(_own_script(lines) for _, _, lines in found)
+def _romanised(lines: list[dict]) -> bool:
+    """Whether these Latin letters are Korean or Japanese: of the lines without English at least a quarter have such words, in 16 songs
+    of seven other languages none."""
+    rest = [text for line in lines if not _ENGLISH_WORDS.search(text := line["text"].lower().replace("’", "'"))]
+    return len(rest) >= 4 and any(sum(1 for text in rest if words.search(text)) >= 0.2 * len(rest) for words in (_KOREAN_WORDS, _JAPANESE_WORDS))
 
-    def rank(item) -> tuple:
-        origin, gap, lines = item
-        kind = 2 * (_own_script(lines) != native) + ("t_ms" not in lines[0])
-        alike = round(sum(_shared(lines, text) for other, off, text in found if other == origin and off <= 2), 1)
-        return kind + 2 * (gap > 15), origin, max(gap, 2.0), -alike, gap, -len(lines)
 
-    best: list[list[dict]] = []
-    for _, _, lines in sorted(found, key=rank):
-        if not any(_shared(lines, other) >= SAME for other in best):
-            best.append(lines)
+def _native(versions: list[Version]) -> bool | None:
+    """Whether the song is sung in a language with letters of its own. Where some have it in Latin letters too, that is a romanisation
+    if it sounds the same, and otherwise the few have a translation of what the many have. None: only a romanisation is known."""
+    own, latin = [v for v in versions if v.own], [v for v in versions if not v.own]
+    if own and latin and not any(_overlap(a.sounds, b.sounds, min) >= ROMANISED for a in own for b in latin):
+        return sum(v.copies for v in own) > sum(v.copies for v in latin)
+    return True if own else None if latin and all(_romanised(v.lines) for v in latin) else False
+
+
+def _majority(version: Version, others: list[Version]) -> list[dict]:
+    """Its lines, each as most of these versions have it."""
+    lines = [dict(line) for line in version.lines]
+    mine = [_bare(line) for line in lines]
+    votes = [collections.Counter({text: 1}) for text in mine]
+    spelt = [{} for _ in lines]
+    for other in others:
+        theirs = [_bare(line) for line in other.lines]
+        for what, a, b, c, d in difflib.SequenceMatcher(None, mine, theirs, autojunk=False).get_opcodes():
+            if what == "equal" or what == "replace" and b - a == d - c:
+                for i, j in zip(range(a, b), range(c, d)):
+                    votes[i][theirs[j]] += 1
+                    spelt[i].setdefault(theirs[j], other.lines[j]["text"])
+    for line, own, count, texts in zip(lines, mine, votes, spelt):
+        text, most = count.most_common(1)[0]
+        if most > count[own]:
+            line["text"] = texts[text]
+    return lines
+
+
+def _agreed(found: list[Version], missing: tuple[str, ...] = ()) -> list[Lyrics]:
+    """What was found as the different words it is, the best first: confirmed by a second hand, then with times, then of the same length."""
+    different: dict[str, Version] = {}
+    for version in sorted(found, key=lambda v: (not v.timed, v.gap)):
+        if version.bare in different:
+            different[version.bare].copies += version.copies
+        else:
+            different[version.bare] = dataclasses.replace(version)
+    versions = list(different.values())
+    native = _native([v for v in versions if v.by == "LRCLIB"] or versions)
+    if native is None:
+        native = True  # its romanisation is not what he can read; the web or the video may have the words themselves
+        log.info("only a romanisation is known: %s", versions[0].lines[0]["text"])
+    versions = [v for v in versions if v.own == native]
+    friends = {id(v): [w for w in versions if w is not v and _agreement(v, w) >= AGREE] for v in versions}
+
+    def rank(v: Version) -> tuple:
+        return not friends[id(v)], v.gap > 15, not v.timed, v.gap > 3, -v.copies - sum(w.copies for w in friends[id(v)]), v.gap
+
+    best: list[Lyrics] = []
+    taken: list[Version] = []
+    for version in sorted(versions, key=rank):
+        if any(_agreement(version, known) >= AGREE for known in taken):
+            continue
+        taken.append(version)
+        alike = [version, *friends[id(version)]]
+        by = collections.Counter({name: sum(1 for v in alike if v.by == name) for name in dict.fromkeys(v.by for v in alike)})
+        lines = _majority(version, alike[1:])
+        script = next((name for name, letters in _SCRIPTS if any(letters.search(line["text"]) for line in lines)), "Latin")
+        best.append(Lyrics(lines, {
+            "by": [f"{name} x{n}" if n > 1 else name for name, n in by.items()], "confirmed": len(alike) > 1, "script": script,
+            "agreement": round(max((_agreement(version, v) for v in alike[1:]), default=0.0), 2)}))
     return best
 
 
-def _lrclib(fetch, url: str, duration_ms: int) -> list[tuple[int, float, list[dict]]]:
+def _lrclib(fetch, url: str, duration_ms: int, names: set[str]) -> list[Version]:
     items = fetch(url)
     found = []
     for item in items if isinstance(items, list) else [items]:
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or names and item.get("trackName") and not _run_of(_tokens(item["trackName"]), names):
             continue
         length = item.get("duration")
         gap = abs(length - duration_ms / 1000) if duration_ms and isinstance(length, (int, float)) else 0.0
         lines = parse_lrc(item.get("syncedLyrics") or "") or [{"text": line} for line in _plain_lyric_lines(item.get("plainLyrics") or "")]
         if lines:
-            found.append((0, gap, lines))
+            found.append(Version("LRCLIB", gap, lines))
     return found
 
 
-def _sources(title: str, artist: str, duration_ms: int, fetch, search, read) -> list[list[dict]]:
-    """Every source is asked at once, and what they know of the song is told, the best first."""
-    found: list[tuple[int, float, list[dict]]] = []
+def _store(title: str, artist: str, duration_ms: int, fetch) -> list[Version]:
+    """What LRCLIB has under every way the song may be called, all asked at once: by the exact name, and by search."""
     candidates = _lyric_candidates(title, artist)
     names = set().union(*(_called(name) for name, _ in candidates))
-    pages: list[str] = []
-    asked = []
-
-    def web() -> list[tuple[int, float, list[dict]]]:
-        pages.append(_search_reference(*_web_lyric_identity(title, artist), search))
-        return [(1, 0.0, [{"text": line} for line in lines]) for lines in _lyrics_from_reference(pages[0], names)]
-
-    for name, by in candidates:
-        asked.append(lambda url=_lrclib_get_url(name, by, duration_ms): _lrclib(fetch, url, duration_ms))
-        query = urlencode({"q": f"{name} {by}".strip()})
-        asked.append(lambda url=f"https://lrclib.net/api/search?{query}": _lrclib(fetch, url, duration_ms))
-    pool = ThreadPoolExecutor(len(asked) + 1, "lyrics")
-    store = {pool.submit(ask) for ask in asked}
-    waiting = store | ({pool.submit(web)} if search and asked else set())
+    asked = [_lrclib_get_url(name, by, duration_ms) for name, by in candidates]
+    asked += ["https://lrclib.net/api/search?" + urlencode({"q": f"{name} {by}".strip()}) for name, by in candidates]
+    if not asked:
+        return []
+    pool = ThreadPoolExecutor(len(asked), "lyrics")
+    waiting = {pool.submit(_lrclib, fetch, url, duration_ms, names) for url in asked}
+    found: list[Version] = []
     end = time.monotonic() + SOURCES_S
     try:
         while waiting:
             done, waiting = wait(waiting, max(0.0, end - time.monotonic()) if found else None, FIRST_COMPLETED)
             if not done:
                 break
-            for one in done:
-                if one.exception() is None:
-                    found += one.result()
-            if not store & waiting and any(gap <= 3 and "t_ms" in lines[0] for _, gap, lines in found):
-                break  # every entry of LRCLIB is there, in whatever script: a web page has nothing better than words with their times
+            found += [version for one in done if one.exception() is None for version in one.result()]
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
-    if not found and any(pages):  # it takes a model seconds to read them: only when there is nothing else
-        lines = read(*_web_lyric_identity(title, artist), pages[0])
-        return [[{"text": line} for line in lines]] if lines else []
-    return _ranked(found)
+    return found
 
 
-def lyrics(title: str, artist: str, duration_ms: int, fetch=None, *, search=None, read=None) -> list[dict] | None:
-    """The words of a song as {"text"} and, where they are known, their times as {"t_ms"}."""
+def _web(title: str, artist: str, search, read) -> list[Version]:
+    name, by = _web_lyric_identity(title, artist)
+    page = _search_reference(name, by, search)
+    texts = _lyrics_from_reference(page, set().union(*(_called(called) for called, _ in _lyric_candidates(title, artist))))
+    if not texts and page and (lines := read(name, by, page)):  # a model reads them: that takes seconds
+        texts = [lines]
+    return [Version("the web", 0.0, [{"text": line} for line in lines]) for lines in texts]
+
+
+def _video(track_id: str, runner, fetch) -> list[Version]:
+    """The words that stand under the video itself, and the subtitles that somebody has written for it; never automatic ones."""
+    info = json.loads(_run_ytdlp(["--skip-download", "--dump-single-json", f"https://www.youtube.com/watch?v={track_id}"], runner))
+    found = [Version("the video", 0.0, [{"text": line} for line in lines]) for lines in _lyrics_from_reference(info.get("description") or "")]
+    subtitles = {tongue: kinds for tongue, kinds in (info.get("subtitles") or {}).items() if tongue != "live_chat"}
+    for tongue in sorted(subtitles, key=lambda t: (t != info.get("language"), t[:2] not in ("ko", "ja", "en")))[:SUBTITLES]:
+        url = next((kind["url"] for kind in subtitles[tongue] if kind.get("ext") == "json3"), None)
+        if not url:
+            continue
+        lines = []
+        for event in (fetch(url) or {}).get("events", []):
+            for row in "".join(part.get("utf8", "") for part in event.get("segs") or []).splitlines():
+                if text := _lyric(row):
+                    lines.append({"t_ms": event["tStartMs"], "text": text})
+        if len(lines) >= WEB_LINES:
+            found.append(Version("its subtitles", 0.0, lines))
+    return found
+
+
+def lyrics(title: str, artist: str, duration_ms: int, fetch=None, *, search=None, read=None) -> Lyrics | None:
+    """The words of a song as {"text"} and, where they are known, their times as {"t_ms"}; what speaks for them is in their `check`.
+    The web is asked only for what LRCLIB does not have: its search has a small quota."""
     if fetch is None:
         fetch, search = _lyrics_fetch, search or _search_lyrics
-    return next(iter(_sources(title, artist, duration_ms, fetch, search, read or _read_lyrics)), None)
+    best = _agreed(_store(title, artist, duration_ms, fetch))
+    if not best and search:
+        best = _agreed(_web(title, artist, search, read or _read_lyrics))
+    return best[0] if best else None
 
 
-def _description(track_id: str, runner=None) -> list[list[dict]]:
-    """The lyrics that stand under the video itself."""
-    text = _run_ytdlp(["--skip-download", "--print", "description", f"https://www.youtube.com/watch?v={track_id}"], runner)
-    return [[{"text": line} for line in lines] for lines in _lyrics_from_reference(text)]
-
-
-def other_lyrics(track: dict, wrong: list[list[dict]], fetch=None, *, search=None, read=None, runner=None) -> list[list[dict]]:
-    """For a recording in which `wrong` is not what is sung: what the video says itself, and what is known under its own name."""
+def other_lyrics(track: dict, wrong: list[list[dict]], fetch=None, *, search=None, read=None, runner=None) -> tuple[list[Lyrics], list[str]]:
+    """For a recording of which `wrong` is not what is sung: what the video says itself, and what is known under its own name and the
+    song's. And which sources could not be asked, so that it is worth trying again."""
     video = track["video"]
     if fetch is None:
         fetch, search = _lyrics_fetch, search or _search_lyrics
     names = dict.fromkeys([(video["title"], video["channel"]), (track["title"], track.get("artist", ""))])
-    pool = ThreadPoolExecutor(1 + len(names), "lyrics")
-    asked = [pool.submit(_description, track["id"], runner),
-             *(pool.submit(_sources, title, artist, track.get("duration_ms", 0), fetch, search, read or _read_lyrics) for title, artist in names)]
-    wait(asked, OTHERS_S)
+    pool = ThreadPoolExecutor(2 + len(names), "lyrics")
+    asked = {"the video": [pool.submit(_video, track["id"], runner, fetch)],
+             "LRCLIB": [pool.submit(_store, title, artist, track.get("duration_ms", 0), fetch) for title, artist in names]}
+    if search:
+        asked["the web"] = [pool.submit(_web, video["title"], video["channel"], search, read or _read_lyrics)]
+    wait([one for some in asked.values() for one in some], OTHERS_S)
     pool.shutdown(wait=False, cancel_futures=True)
-    others: list[list[dict]] = []
-    for lines in (lines for one in asked if one.done() and one.exception() is None for lines in one.result()):
-        if not any(_shared(lines, known) >= SAME for known in [*wrong, *others]):
-            others.append(lines)
-    return others
+    silent = [name for name, some in asked.items() if any(not one.done() or one.exception() for one in some)]
+    if time.monotonic() < _search_rests and search:
+        silent.append("the web")
+    found = [version for some in asked.values() for one in some if one.done() and not one.exception() for version in one.result()]
+    known = [Version("", 0.0, lines) for lines in wrong if lines]
+    others = [lines for lines in _agreed(found) if not any(_agreement(Version("", 0.0, lines), old) >= AGREE for old in known)]
+    others.sort(key=lambda lines: not {"the video", "its subtitles"} & {by.partition(" x")[0] for by in lines.check["by"]})
+    return others, silent

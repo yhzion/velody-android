@@ -5,6 +5,7 @@ import android.content.Intent
 import io.github.yhzion.velody.VelodyService
 import android.media.AudioManager
 import android.media.audiofx.AcousticEchoCanceler
+import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -22,6 +23,8 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowApplication
 import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowMediaPlayer
+import java.time.Duration
 
 /** The canceller's native side, which Robolectric lacks: switching it on succeeds. */
 @Implements(android.media.audiofx.AudioEffect::class)
@@ -170,5 +173,94 @@ class VoiceControllerTest {
         val types = link.sent.map { it.optString("type") }
         assertTrue("hello is the first word of the new link", types.first() == "hello")
         assertTrue("the real state of the audio session follows the declaration", types.indexOf("hello") < types.indexOfFirst { it == "aecho" })
+    }
+
+    /** A song of the gateway, playing. */
+    private fun playSong(): ShadowMediaPlayer {
+        lateinit var song: ShadowMediaPlayer
+        ShadowMediaPlayer.setCreateListener { _, shadow -> song = shadow }
+        ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(200_000, 0) }
+        hooks.onEvent(ServerEvent.Music("play", Track("t1", 200_000, "http://bridge/media/t1"), emptyList()))
+        pass(1_100)
+        assertTrue(controller.ui.value.music.playing)
+        return song
+    }
+
+    private fun pass(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+
+    @Test
+    fun theMusicGoesDownTheMomentTheOrbOpensAndComesBackASecondAfterTheTurn() {
+        goOnline()
+        val song = playSong()
+        controller.onOrbTap()
+        assertEquals("before the microphone is open and before anyone is heard", 0.15f, song.leftVolume)
+        pass(30_000)
+        assertEquals("for as long as the turn lasts", 0.15f, song.leftVolume)
+        hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
+        pass(900)
+        assertEquals(0.15f, song.leftVolume)
+        pass(200)
+        assertEquals(1f, song.leftVolume)
+    }
+
+    @Test
+    fun holdingTheOrbAndCallingHerLowerTheMusicToo() {
+        goOnline()
+        val song = playSong()
+        for (open in listOf({ controller.onOrbLongPress() }, { hooks.onEvent(ServerEvent.ModeChanged(Mode.CONTINUOUS, "wake")) })) {
+            open()
+            assertEquals(0.15f, song.leftVolume)
+            pass(8_000)
+            hooks.onEvent(ServerEvent.UserText("가사를 번역해 줘", 1)) // he was heard: his turn goes on
+            pass(8_000)
+            assertEquals(0.15f, song.leftVolume)
+            pass(2_100)
+            assertEquals("a continuous conversation does not keep the song low for ever", 1f, song.leftVolume)
+            hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "stop_phrase"))
+            pass(1_100)
+        }
+    }
+
+    @Test
+    fun theMusicGoesDownAgainWhenHeSpeaksLaterInAContinuousConversation() {
+        goOnline()
+        val song = playSong()
+        var loudness: Short = 600 // the song in the microphone
+        DuplexAudio.debugCapture = { Thread.sleep(2); ShortArray(2400) { loudness } }
+        try {
+            controller.onOrbLongPress()
+            pass(10_100)
+            Thread.sleep(300) // more than the two seconds of sound that teach the gate the song
+            pass(300)
+            assertEquals("the opening is over and only the song is heard", 1f, song.leftVolume)
+            loudness = 12_000 // his voice over it
+            val until = System.nanoTime() + 5_000_000_000
+            while (song.leftVolume != 0.15f && System.nanoTime() < until) {
+                Thread.sleep(10)
+                pass(10)
+            }
+            assertEquals(0.15f, song.leftVolume)
+        } finally {
+            DuplexAudio.debugCapture = null
+            hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "stop_phrase"))
+        }
+    }
+
+    @Test
+    fun aSongHeAskedForIsNotPlayedLow() {
+        goOnline()
+        controller.onOrbTap()
+        val song = playSong() // the answer to his turn; checks the volume a second after it began
+        hooks.onEvent(ServerEvent.UserText("노래 틀어 줘", 1)) // the corrected words come late
+        assertEquals(1f, song.leftVolume)
+    }
+
+    @Test
+    fun theGatewayIsToldWhichMicrophoneAndOutputAreInUse() {
+        goOnline()
+        controller.onOrbTap()
+        val told = link.sent("aecho").last()
+        assertEquals("builtin_mic", told.getString("mic"))
+        assertEquals("builtin_speaker", told.getString("output"))
     }
 }

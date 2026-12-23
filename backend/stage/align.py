@@ -13,7 +13,8 @@
 
 A resident process, because its models take longer to load than to work. One JSON request per line on stdin
 ({"id", "audio", "lines": [{"text", "t"?}] | null, "partial": the recording is still growing}), answered on stdout by {"id", "beats"} and then
-{"id", "lines", "match"}: known words are placed by forced alignment against the isolated voice; unknown words are taken
+{"id", "lines", "match", "order", "fits"}: known words are placed by forced alignment against the isolated voice, and `fits` tells
+whether they are what is sung (None: they are in letters whose sound cannot be told); unknown words are taken
 from the transcription service and kept only where the voice agrees with them.
 
 It lives in ~/.local/share/velody/ear, installed (and repaired) by
@@ -25,6 +26,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import random
 import re
 import select
 import subprocess
@@ -44,7 +46,11 @@ from analyze import RATE, Pulse, loudness, measure
 
 STT = "http://127.0.0.1:8130/transcribe"
 IDLE = 1800  # seconds without a song after which the graphics memory is given back
-SURE = 0.3  # mean certainty of right words is 0.31 to 0.57, of wrong ones 0.17 to 0.27
+SURE = 0.3  # mean certainty of right words in a clear recording is 0.31 to 0.57, of wrong ones 0.17 to 0.27
+# In a loud one right words get 0.18, too. What tells them from others is their order: they fit so much better as they are than with
+# their lines backwards or shuffled, because the sounds are the same and only the song is not. Measured on 18 recordings (Korean,
+# English, Japanese) with the words of all 18: the right ones 1.31 to 2.3 times better, the 306 wrong pairs at most 1.12 times.
+ORDER = 1.2
 NOTE = re.compile(r"[\[<].*[\]>]$|(작사|작곡|편곡|노래|lyrics?|music|composed|written|produced)\s*(by)?\s*:", re.I)  # written beside the words
 FINE = 100  # steps per second of the voice envelope used for word ends
 
@@ -148,22 +154,28 @@ class Ear:
             out.append({"chars": [float(a) for a in at], "sure": float(np.mean([s for c in chars.values() for _, s in c]))})
         return out
 
-    def follow(self, p: torch.Tensor, step: float, lines: list[dict], env: np.ndarray) -> tuple[list[dict], float]:
-        """Known words, found in the voice. Times that came with them may belong to another recording of the song: they
-        only say where to look, and how far they are off is learnt from the lines that are unmistakable."""
-        found = self.place(p, step, [l["text"] for l in lines], unsung=True)
-        sung = [f["sure"] for f in found if f]
-        match = float(np.mean(sung)) if sung else 0.0
+    def follow(self, p: torch.Tensor, step: float, lines: list[dict], env: np.ndarray) -> tuple[list[dict], float, float | None]:
+        """Known words, found in the voice; how certain they are, and how much better they fit than in another order. Times that came
+        with them may belong to another recording of the song: they only say where to look, and how far they are off is learnt from the
+        lines that are unmistakable."""
+        texts = [l["text"] for l in lines]
+        letters = "".join(map(tight, texts))
+        if sum(1 for ch in letters if spell(ch)) < 0.3 * len(letters):
+            return [], 0.0, None
+        found = self.place(p, step, texts, unsung=True)
+        match = certainty(found)
+        others = [texts[::-1], random.Random(1).sample(texts, len(texts))]
+        order = match / max(0.01, float(np.mean([certainty(self.place(p, step, other, unsung=True)) for other in others])))
         if all(l.get("t") is not None for l in lines) and (near := self.near(p, step, lines, found, env)):
             found = near
-        elif match < SURE:
-            return [], match
+        elif match < SURE and order < ORDER:
+            return [], match, order
         out = []
         for f, l in zip(found, lines):
             if not f or f["sure"] < 0.06 or out and f["chars"][0] <= out[-1]["t"] + 0.2:
                 continue  # not sung in this recording, or not where the song goes on
             out.append({"n": l["n"], "t": f["chars"][0], "text": l["text"], "chars": f["chars"]})
-        return out, match
+        return out, match, order
 
     def near(self, p: torch.Tensor, step: float, lines: list[dict], found: list[dict | None], env: np.ndarray) -> list[dict | None] | None:
         """The same lines looked for again around the times they came with; None when those times are wrong for this recording."""
@@ -238,16 +250,21 @@ class Ear:
         beats = measure(mix, voice, self.pulse)
         yield {"beats": beats}
         p, step = self.sounds(voice, mix.mean(0))
-        lines, match, env = [], 0.0, loudness(voice, RATE // FINE)
+        lines, match, order, env = [], 0.0, 0.0, loudness(voice, RATE // FINE)
         self.hush(p, step, env)
         trusted = bool(request.get("lines"))
         if trusted:
             known = [{**l, "n": n} for n, l in enumerate(request["lines"]) if tight(l["text"]) and not NOTE.match(l["text"].strip())]
-            lines, match = self.follow(p, step, known, env)
+            lines, match, order = self.follow(p, step, known, env)
         if not lines and not trusted and not request.get("partial") and request.get("transcribe", True) is not False:
             lines, match = self.overhear(p, step, voice, env)
         finish(lines, env, beats["duration"])
-        yield {"lines": lines, "match": round(match, 2)}
+        yield {"lines": lines, "match": round(match, 2), **({"order": order and round(order, 2), "fits": order and order >= ORDER} if trusted else {})}
+
+
+def certainty(found: list[dict | None]) -> float:
+    sung = [f["sure"] for f in found if f]
+    return float(np.mean(sung)) if sung else 0.0
 
 
 def phrase(text: str, chars: list[float]) -> list[dict]:

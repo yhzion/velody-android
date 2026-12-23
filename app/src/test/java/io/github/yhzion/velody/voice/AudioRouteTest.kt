@@ -1,0 +1,61 @@
+package io.github.yhzion.velody.voice
+
+import android.bluetooth.BluetoothClass.Device
+import android.media.AudioDeviceInfo
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class AudioRouteTest {
+    private val speaker = SoundDevice(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+
+    private fun calls(deviceClass: Int?) = SoundDevice(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, deviceClass)
+
+    private fun music(deviceClass: Int?) = SoundDevice(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, deviceClass)
+
+    @Test
+    fun `only what is worn or built into a car is talked through`() {
+        val expected = mapOf(
+            Device.AUDIO_VIDEO_WEARABLE_HEADSET to AudioRoute.HEADSET,
+            Device.AUDIO_VIDEO_HANDSFREE to AudioRoute.HEADSET,
+            Device.AUDIO_VIDEO_HEADPHONES to AudioRoute.HEADSET,
+            Device.AUDIO_VIDEO_CAR_AUDIO to AudioRoute.HEADSET,
+            Device.AUDIO_VIDEO_LOUDSPEAKER to AudioRoute.LOUDSPEAKER,
+            Device.AUDIO_VIDEO_PORTABLE_AUDIO to AudioRoute.LOUDSPEAKER,
+            Device.AUDIO_VIDEO_HIFI_AUDIO to AudioRoute.LOUDSPEAKER,
+            Device.COMPUTER_DESKTOP to AudioRoute.LOUDSPEAKER, // his workstation offers itself as a hands-free device too
+            Device.AUDIO_VIDEO_UNCATEGORIZED to AudioRoute.LOUDSPEAKER,
+            null to AudioRoute.LOUDSPEAKER,
+        )
+        for ((deviceClass, route) in expected) {
+            assertEquals("class $deviceClass", route, chooseRoute(listOf(speaker, calls(deviceClass)), music(deviceClass)).route)
+        }
+    }
+
+    @Test
+    fun `a loudspeaker with its calls switched off and headphones without a microphone keep the phone's microphone`() {
+        assertEquals(AudioRoute.LOUDSPEAKER, chooseRoute(listOf(speaker), music(Device.AUDIO_VIDEO_LOUDSPEAKER)).route)
+        assertEquals(AudioRoute.LOUDSPEAKER, chooseRoute(listOf(speaker), music(Device.AUDIO_VIDEO_CAR_AUDIO)).route)
+        assertEquals(AudioRoute.HEADPHONES, chooseRoute(listOf(speaker), music(Device.AUDIO_VIDEO_HEADPHONES)).route)
+    }
+
+    @Test
+    fun `a hands-free link of something that is no headset is never used, whether or not it plays music`() {
+        assertEquals(RouteChoice(AudioRoute.PHONE, speaker), chooseRoute(listOf(calls(Device.COMPUTER_DESKTOP), speaker), null))
+    }
+
+    @Test
+    fun `a headset that is only connected does not take the music off the loudspeaker`() {
+        val route = chooseRoute(listOf(speaker, calls(Device.AUDIO_VIDEO_WEARABLE_HEADSET)), music(Device.AUDIO_VIDEO_LOUDSPEAKER))
+        assertEquals(AudioRoute.LOUDSPEAKER, route.route)
+    }
+
+    @Test
+    fun `an LE Audio headset, a cable and the bare phone keep the call audio mode`() {
+        val le = SoundDevice(AudioDeviceInfo.TYPE_BLE_HEADSET)
+        assertEquals(RouteChoice(AudioRoute.HEADSET, le), chooseRoute(listOf(speaker, le), le))
+        val cable = SoundDevice(AudioDeviceInfo.TYPE_WIRED_HEADSET)
+        assertEquals(RouteChoice(AudioRoute.HEADSET, cable), chooseRoute(listOf(speaker, cable), null))
+        assertEquals(RouteChoice(AudioRoute.PHONE, speaker), chooseRoute(listOf(speaker), null))
+        assertEquals(AudioRoute.LOUDSPEAKER, chooseRoute(listOf(speaker), SoundDevice(AudioDeviceInfo.TYPE_BLE_SPEAKER)).route)
+    }
+}
