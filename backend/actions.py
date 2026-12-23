@@ -71,8 +71,8 @@ SONG_S = 600.0  # writing and singing a song never takes longer
 
 
 _SWITCH_RE = re.compile(r"(?:음악|노래|소리)\S*\s*(?:좀\s*|다\s*|이제\s*)?(?:꺼|끄|멈|정지|그만|중지)")
-SONG_SCREEN = ('지금 나오는 노래의 화면에 대한 바람(가사 번역을 보이거나 끄기, 글자 크기, 그림, 배경, 색)은 dev도 screen도 아니고 music이다. facts도 question도 없이 바로 한다: '
-               'action {"do": "wish", "translation": true 또는 false, "text": "글자를 더 크게"}. translation은 번역을 말했을 때만, text는 그 밖의 바람을 말했을 때만 쓴다. say는 "네, 번역도 보여 드릴게요."처럼 짧게.')
+SONG_SCREEN = ('A wish about how the screen of this song looks (show or hide the translation of the lyrics, size of the letters, pictures, background, colours) is music, not dev and not screen. '
+               'Do it at once, without facts or question: action {"do":"wish","translation":true or false,"text":"글자를 더 크게"}; translation only if he spoke of the translation, text only for any other wish. Keep say short: "네, 번역도 보여 드릴게요."')
 _OFFERS_RE = re.compile(r"[가-힣]까요\?$")
 _OPEN_RE = re.compile(r"어느|무엇|무얼|뭐|뭘|어떤|어떻게|몇|언제|누구|누가|어디|왜|아니면")  # a yes does not answer these
 _OF_A_CHANGE_RE = re.compile(r"적용|승인|머지|돌려보|반려")
@@ -495,23 +495,23 @@ class Actions:
         waiting = []
         offers = self.live_offers(session)
         if offer := offers.get("action"):
-            waiting.append(f"pending: \"{offer['question']}\" 버튼: {', '.join(b['label'] for b in offer['buttons'])}")
+            waiting.append(f"pending: \"{offer['question']}\" buttons: {', '.join(b['label'] for b in offer['buttons'])}")
             waiting += [f"  {n}. {song_name(t)}" for n, t in enumerate(offer.get("tracks", ()), 1)]
         if offer := offers.get("dev"):
-            waiting.append(f"dev: 슬라임을 바꾼 것을 적용할지 돌려보낼지. 부탁: {str(offer.get('request', ''))[:120]}{' (전날부터 기다림)' if offer.get('old') else ''}")
+            waiting.append(f"dev: whether to apply a change made to 슬라임 or send it back. His request: {str(offer.get('request', ''))[:120]}{' (waiting since an earlier day)' if offer.get('old') else ''}")
         if "update" in offers:
-            waiting.append("update: 앱의 새 버전을 받을지")
+            waiting.append("update: whether to install the new version of the app")
         return {
-            "있는 곳": self.place(session),
-            "음악": session.music_playing and f"재생 중 {playing}. 노랫말이 섞여 들릴 수 있다. 부탁이 아니면 none이다. "
+            "Where he is": self.place(session),
+            "Music": session.music_playing and f"playing {playing}. Its lyrics may be heard among his words. What is no request is none. "
                                              + SONG_SCREEN,
-            "맡긴 일": await asyncio.to_thread(self.jobs_in_view, turn),
-            "보스에 대해 아는 것": about,
-            "마지막으로 찾은 자료": turn.read,
-            "준비하고 있는 설명": ", ".join(lesson.ask for lesson in self.lessons if lesson.preparing),
-            "전에 한 설명": "".join(f"\n{n}. {old['title']}: {old['ask']} ({old['day']})" for n, old in enumerate(self.state.get("lessons", [])[-SHOWN_LESSONS:], 1)),
-            "처리 중인 요청": " ".join(f"{n}. {other.ask}" for n, other in enumerate(turn.others, 1)),
-            "기다리는 것": "\n".join(waiting) or "없음",
+            "Handed over": await asyncio.to_thread(self.jobs_in_view, turn),
+            "What you know about him": about,
+            "Last facts found": turn.read,
+            "Lessons being prepared": ", ".join(lesson.ask for lesson in self.lessons if lesson.preparing),
+            "Lessons he has had": "".join(f"\n{n}. {old['title']}: {old['ask']} ({old['day']})" for n, old in enumerate(self.state.get("lessons", [])[-SHOWN_LESSONS:], 1)),
+            "Requests in progress": " ".join(f"{n}. {other.ask}" for n, other in enumerate(turn.others, 1)),
+            "Waiting for him": "\n".join(waiting) or "nothing",
         }
 
     def jobs_in_view(self, turn: Turn) -> str:
@@ -1009,7 +1009,8 @@ class Actions:
 
     async def check_clear(self, session, turn: Turn, raw: dict) -> Ready:
         async def clear(phone) -> None:
-            self.clear_stage(phone)
+            if not turn.sings:  # the song he asked for in the same breath has the screen already, and would be lost with it
+                self.clear_stage(phone)
 
         return Ready(clear)
 
@@ -1020,6 +1021,7 @@ class Actions:
         async def make(phone) -> None:
             self.show(phone, turn.ask, look_up=True)
             self.song_due(phone, turn.ask)
+            turn.sings.append(turn.ask)
 
         return Ready(make)
 
@@ -1608,27 +1610,27 @@ class Actions:
         worded = asyncio.create_task(self._search(f"{query} 가사", 8))
         hits = await self._search(query, 8)
         likely = asyncio.create_task(self._likely(hits, worded))
-        heard = "\n".join(f"- {h['title']} ({h.get('artist', '')})" for h in hits) or "(없음)"
+        heard = "\n".join(f"- {h['title']} ({h.get('artist', '')})" for h in hits) or "(none)"
         turns, found = session.transcript[-10:], session.context.get("research", "")
         if self.confides(session):  # what is chosen here is searched for on YouTube
             turns, found = [line for line in turns if line[0] == "user"], ""
         prompt = (
-            f"보스가 음악을 요청했다: \"{text}\" (핵심: {query}).\n"
-            f"최근 대화:\n{history(turns)}\n"
-            f"최근 조사 결과(전문):\n{found[:4000] or '(없음)'}\n"
-            f"유튜브에서 같은 말로 찾은 영상:\n{heard}\n"
-            "말은 음성 인식을 거쳤으니 가수나 곡 이름의 철자가 틀렸을 수 있다(예: '리셋느'는 '리센느'). 가수나 곡을 "
-            "말했으면 위 검색 결과에서 그 가수와 곡을 찾아 정확한 이름으로 쓴다.\n"
-            "보스가 대화나 조사 결과에 나온 차트나 목록을 말하면('아까 그 차트', '1위부터 10위까지', '탑텐') 새로 고르지 "
-            "말고 그 곡을 그 순서 그대로, 말한 수만큼 쓴다. 차트나 순위를 말했는데 최근 대화와 조사 결과에 그 목록이 "
-            "없으면 songs를 비우고 need_list에 그 목록을 알아볼 물음을 한 문장으로 쓴다(예: '지금 멜론 차트 1위부터 10위까지 알려 줘').\n"
-            f"보스에 대해 아는 것: {taste or '아직 없음'}\n"
-            f"최근에 들었거나 싫다고 한 곡(겹치지 않게): {', '.join(played) or '없음'}\n"
-            "특정 곡을 말했으면 그 곡을 첫 번째로 넣고 어울리는 곡을 잇는다. 가수를 말했으면 그 가수의 곡으로 고른다. "
-            f"분위기 요청이면 실제로 존재하는 곡 {count + 2}개를 다양한 가수로 고른다. 지난번과 똑같은 선곡은 피한다. "
-            "원곡 제목과 원곡 가수를 정확히 쓴다. count에는 틀 곡 수를 쓴다(목록이면 그 길이, 아니면 "
-            f"{count}). 보스가 곡, 가수, 차트, 목록을 콕 집어 말했으면 named를 true로, 분위기나 장르만 말했으면 false로 둔다.\n"
-            '반드시 JSON 하나만: {"need_list": "", "named": false, "count": 6, "songs": [{"title": "...", "artist": "..."}]}'
+            f"He asked for music: \"{text}\" (in short: {query}).\n"
+            f"Recent talk:\n{history(turns)}\n"
+            f"Last facts found (in full):\n{found[:4000] or '(none)'}\n"
+            f"Videos YouTube found for the same words:\n{heard}\n"
+            "His words come from speech recognition, so a singer or song may be misspelled ('리셋느' is '리센느'): find the singer or song "
+            "he named among the videos above and write its right name.\n"
+            "If he means a chart or list from the talk or the facts ('아까 그 차트', '1위부터 10위까지', '탑텐'), choose nothing new: write "
+            "those songs in that order, as many as he said. If he names a chart or ranking that is in neither, leave songs empty and write "
+            "in need_list one Korean sentence asking for that list ('지금 멜론 차트 1위부터 10위까지 알려 줘').\n"
+            f"What you know about him: {taste or 'nothing yet'}\n"
+            f"Heard lately or not liked (do not repeat): {', '.join(played) or 'nothing'}\n"
+            "If he named a song, put it first and go on with songs that fit. If he named a singer, choose songs of that singer. "
+            f"For a mood choose {count + 2} songs that really exist, by different singers, not the same choice as last time. "
+            "Write the original title and the original singer exactly. count: how many songs to play (the length of a list, else "
+            f"{count}). named: true if he named a song, singer, chart or list, false if only a mood or genre.\n"
+            'Only one JSON object, without spaces between its parts: {"need_list":"","named":false,"count":6,"songs":[{"title":"...","artist":"..."}]}'
         )
         picks: asyncio.Queue = asyncio.Queue()
         reading = self.spawn(self._read_picks(prompt, _ANY_SONG_RE.fullmatch(text) is None, likely, picks))

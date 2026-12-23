@@ -269,8 +269,24 @@ class DayForecast:
     label_ko: str = ""
 
 
-def forecast(lat: float, lon: float, day: int, fetch=None, today: date | None = None, label: str | None = None) -> DayForecast:
-    """One day of the hourly forecast (``day`` days after ``today``), named as the boss named it."""
+FALLS = ("drizzle", "rain", "snow", "heavy_rain", "thunderstorm")  # the heavier the later
+
+
+def _falls(hours: list[tuple[int, str, float]]) -> list[tuple[str, int, int]]:
+    """What falls, from when and until when, out of (hour, condition, chance). A dry hour in between does not end it; what is unlikely is left out."""
+    spans: list[list] = []
+    for hour in hours:
+        if hour[1] not in FALLS:
+            continue
+        if spans and hour[0] - spans[-1][-1][0] <= 2:
+            spans[-1].append(hour)
+        else:
+            spans.append([hour])
+    return [(max((c for _, c, _ in span), key=FALLS.index), span[0][0], span[-1][0]) for span in spans if max(chance for *_, chance in span) >= 30]
+
+
+def forecast(lat: float, lon: float, day: int, fetch=None, today: date | None = None, label: str | None = None, since: int = 0) -> DayForecast:
+    """One day of the hourly forecast (``day`` days after ``today``), named as the boss named it. Rain before the hour ``since`` is over."""
     url = _forecast_url(lat, lon)
     if fetch is None:
         def fetch(u):
@@ -293,7 +309,7 @@ def forecast(lat: float, lon: float, day: int, fetch=None, today: date | None = 
     temps = hourly.get("temperature_2m") or []
     probs = hourly.get("precipitation_probability") or []
     codes = hourly.get("weather_code") or []
-    points, day_codes = [], []
+    points, day_codes, hours = [], [], []
     for i in rows:
         points.append(HourPoint(
             hour=f"{int(str(times[i])[11:13]):02d}시",
@@ -302,9 +318,15 @@ def forecast(lat: float, lon: float, day: int, fetch=None, today: date | None = 
         ))
         if i < len(codes) and codes[i] is not None:
             day_codes.append(int(codes[i]))
-    peak = max(points, key=lambda point: point.precip_prob)
+            hours.append((int(points[-1].hour[:-1]), condition_from_code(codes[i]), points[-1].precip_prob))
+    peak = max((point for point in points if int(point.hour[:-1]) >= since), key=lambda point: point.precip_prob, default=points[-1])
     code = max(set(day_codes), key=day_codes.count) if day_codes else 0
     condition = condition_from_code(code)
+    sky = LABELS_KO[condition]
+    if falls := _falls([hour for hour in hours if hour[0] >= since]):  # most hours of a day are dry, and still it is no clear day
+        dry = [c for _, c, _ in hours if c not in FALLS]
+        sky = ", ".join(f"{hour_ko(a)}{f'부터 {hour_ko(z)}까지' if z > a else '쯤'} {LABELS_KO[c]}" for c, a, z in falls) + (f", 그 밖에는 {LABELS_KO[max(set(dry), key=dry.count)]}" if dry else "")
+        condition = max((c for c, _, _ in falls), key=FALLS.index)
     labels = {1: "내일", 2: "모레", 3: "글피"}
     weekday = "월화수목금토일"[date.fromisoformat(target).weekday()]
     label = label or labels.get(day) or f"{target[5:7]}/{target[8:10]} ({weekday})"
@@ -312,7 +334,7 @@ def forecast(lat: float, lon: float, day: int, fetch=None, today: date | None = 
         label=label, date=target,
         temp_max=max(point.temp_c for point in points), temp_min=min(point.temp_c for point in points),
         precip_max=peak.precip_prob, peak_hour=peak.hour, code=code, condition=condition,
-        is_snow=condition == "snow", hourly=points, label_ko=LABELS_KO[condition],
+        is_snow=condition == "snow", hourly=points, label_ko=sky,
     )
 
 
@@ -423,7 +445,8 @@ def look(lat: float, lon: float, place: str | None = None, fetch=None) -> dict:
     days = []
     for offset in range(7):
         try:
-            f = forecast(lat, lon, offset, fetch=lambda _: data, today=first, label="오늘" if offset == 0 else None)
+            f = forecast(lat, lon, offset, fetch=lambda _: data, today=first, label="오늘" if offset == 0 else None,
+                         since=0 if offset else int(str(data["current"]["time"])[11:13]))
         except WeatherError:
             break  # the forecast ends here
         days.append({"day": f.label, "date": f.date, "weekday": "월화수목금토일"[date.fromisoformat(f.date).weekday()] + "요일",

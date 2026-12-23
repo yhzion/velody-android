@@ -214,13 +214,13 @@ class FakeRoles:
         last = messages[-1]["content"]
         whole = {key: self.plan[key] for key in ("action", "say", "screen", "question") if key in self.plan}
         whole.setdefault("say", self.text)
-        if last.startswith("이미 한 일이다"):
+        if last.startswith("This has been done"):
             return [{"say": self.reworded}]
-        if last.startswith("하지 않은 일이 있다"):
+        if last.startswith("This has not been done"):
             return [{"say": self.refusal}]
-        if "맡겼던 일의 소식" in last:
+        if "news of work he handed over" in last:
             return [{"say": self.text}]
-        if last.startswith("청한 자료"):
+        if last.startswith("The facts you asked for"):
             return [whole]
         head = {key: self.plan[key] for key in ("template", "ask", "instead", "kept", "anew", "facts", "wait") if key in self.plan}
         return [head] if head.get("facts") or head["template"] == "none" else [head, whole]
@@ -535,7 +535,7 @@ class AnswerTest(ActionsCase):
         session = self.phone(a)
         run(self.say(a, session, "몇 시야?"))
         self.assertEqual((session.reports, len(a.roles.minds)), (["지금 오후 세 시예요."], 1))
-        self.assertIn("보스의 말: 몇 시야?", a.roles.minds[0])
+        self.assertIn("His words now: 몇 시야?", a.roles.minds[0])
 
     def test_the_first_sentence_is_spoken_while_the_rest_is_written(self):
         a = self.make({"say": "첫 문장이에요. " + "그리고 아주 길게 이어지는 둘째 문장이에요."})
@@ -611,9 +611,9 @@ class AnswerTest(ActionsCase):
         def write(messages):
             last = messages[-1]["content"]
             asked.append(last)
-            if last.startswith("청한 자료"):
+            if last.startswith("The facts you asked for"):
                 return [{"template": "research"}, {"say": "창문은 이래요."}]
-            return [{"template": "recall", "instead": 1}, {"say": "차트는 이래요."}] if "아니 차트" in last.rsplit("보스의 말", 1)[-1] else parts
+            return [{"template": "recall", "instead": 1}, {"say": "차트는 이래요."}] if "아니 차트" in last.rsplit("His words now", 1)[-1] else parts
 
         a.roles.write = write
         session = self.phone(a)
@@ -675,7 +675,7 @@ class AnswerTest(ActionsCase):
         run(self.say(a, session, order))
         self.assertEqual(session.reports[:2], ["좋은 생각이에요.", "네, 전할게요."])
         self.assertIn(order, agent.prompts[-1])
-        self.assertIn("2가지인데 1가지만", a.roles.minds[1])
+        self.assertIn("He asked for 2 things and you have answered 1", a.roles.minds[1])
 
     def test_the_songs_found_and_a_refusal_are_thought_about_and_other_facts_are_not(self):
         for plan, thought in (({**LOOK_UP, "say": "330미터예요."}, [False, False]), ({"template": "music", "facts": [fact("songs", query="겨울")], "action": {"do": "play"}}, [False, True]),
@@ -695,7 +695,7 @@ class AnswerTest(ActionsCase):
         a = self.make({**LOOK_UP, "wait": "탑 높이 볼게요."}, stage=FakeStage({"web": "330"}))
 
         def write(messages, first=a.roles.write):
-            time.sleep(0.15 if messages[-1]["content"].startswith("청한 자료") else 0)
+            time.sleep(0.15 if messages[-1]["content"].startswith("The facts you asked for") else 0)
             return first(messages)
 
         a.roles.write = write
@@ -707,7 +707,7 @@ class AnswerTest(ActionsCase):
         a = self.make({**LOOK_UP, "wait": "탑 높이 볼게요."}, stage=FakeStage({"web": "330"}))
 
         def write(messages, first=a.roles.write):
-            time.sleep(0.35 if messages[-1]["content"].startswith("청한 자료") else 0)
+            time.sleep(0.35 if messages[-1]["content"].startswith("The facts you asked for") else 0)
             return first(messages)
 
         a.roles.write = write
@@ -742,7 +742,7 @@ class AnswerTest(ActionsCase):
             await asyncio.sleep(0.1)
             a.roles.plan = {"template": "recall", "instead": 1, "say": "차트는 이래요."}
             await self.say(a, session, "아니 노래 차트")
-            self.assertIn("처리 중인 요청: 1. 인기 있는 창", a.roles.minds[1])
+            self.assertIn("Requests in progress: 1. 인기 있는 창", a.roles.minds[1])
             await wrong
             await asyncio.sleep(0.2)
 
@@ -752,7 +752,7 @@ class AnswerTest(ActionsCase):
     def slow_first(self, a, first, then):
         """The mind needs 0.2 s for the first utterance; the next one overtakes it."""
         def write(messages):
-            slow = "보스의 말: 첫 부탁" in messages[1]["content"]
+            slow = "His words now: 첫 부탁" in messages[1]["content"]
             time.sleep(0.2 if slow else 0)
             return first if slow else then
         a.roles.write = write
@@ -1087,7 +1087,7 @@ class QuestionTest(ActionsCase):
         run(self.say(a, session, "뭐 마실까?"))
         self.assertEqual(session.questions, [("어느 쪽으로 할까요?", ["커피", "차"])])
         self.assertEqual(session.reports, ["어느 쪽으로 할까요?", "차가 좋겠네요."], "asked once by voice")
-        self.assertIn("보스의 말: 차로 해 줘", a.roles.minds[-1])
+        self.assertIn("His words now: 차로 해 줘", a.roles.minds[-1])
 
     def test_a_reply_is_answered_although_the_conversation_is_open_again(self):
         """The real gateway releases Haru when the question ends, and small talk stays with a Haru that is not on hold;
@@ -1103,7 +1103,7 @@ class QuestionTest(ActionsCase):
             session.ask = ask
             run(self.say(a, session, "뭐 마실까?"))
             self.assertEqual(session.reports, ["어느 쪽으로 할까요?", "차가 좋겠네요."], reply)
-            self.assertIn('슬라임이 물은 "어느 쪽으로 할까요?"에 대한 보스의 대답', a.roles.minds[-1])
+            self.assertIn('his reply to your question "어느 쪽으로 할까요?"', a.roles.minds[-1])
 
     def test_what_the_mind_wrote_on_a_button_is_not_an_order_in_his_own_words(self):
         """It has read web pages. A touch answers the question; an order in it is shown to him to the letter first."""
@@ -1378,8 +1378,8 @@ class QuestionTest(ActionsCase):
             a, session = self.asked(reply)
             session.transcript = [("assistant", "전혀 다른 말로 물었어요.")]
             run(self.say(a, session, "뭐 마실까?"))
-            self.assertIn(f"보스의 말: {picked}", a.roles.minds[-1], reply)
-            self.assertIn("고를 것: 1. 커피, 2. 차", a.roles.minds[-1])
+            self.assertIn(f"His words now: {picked}", a.roles.minds[-1], reply)
+            self.assertIn("The choices: 1. 커피, 2. 차", a.roles.minds[-1])
 
     def test_a_question_without_two_buttons_is_only_said(self):
         for raw in ({"text": "할까요?", "buttons": []}, {"text": "할까요?"}, "할까요?", {"text": "", "buttons": self.QUESTION["buttons"]},
@@ -1450,7 +1450,7 @@ class SeveralRequestsTest(ActionsCase):
         self.agent = FakeAgent("끝")
         a = self.make(agent=self.agent, **parts)
         left = list(calls)
-        a.roles.write = lambda messages: [{"say": "소식이에요."}] if "맡겼던 일의 소식" in messages[-1]["content"] else left.pop(0)
+        a.roles.write = lambda messages: [{"say": "소식이에요."}] if "news of work he handed over" in messages[-1]["content"] else left.pop(0)
         return a, self.phone(a, speaking_s=0.02)
 
     def ordered(self):
@@ -1474,7 +1474,7 @@ class SeveralRequestsTest(ActionsCase):
     def test_a_request_the_mind_counted_and_left_out_is_asked_for(self):
         a, session = self.scripted([{"requests": 2, **self.STOP[0]}, {**self.STOP[1], "say": "네, 음악 껐어요. 테스트도 돌리라고 할게요."}], self.ORDER)
         run(self.say(a, session, self.WORDS))
-        self.assertIn("2가지인데 1가지만", a.roles.minds[1])
+        self.assertIn("He asked for 2 things and you have answered 1", a.roles.minds[1])
         self.assertEqual(self.ordered(), ["빌드 탭에 테스트 돌리라고 해"])
         self.assertEqual(" ".join(session.reports[:2]), "네, 음악 껐어요. 테스트 돌리라고 전할게요.")
 
@@ -1694,7 +1694,7 @@ class BareOrderTest(ActionsCase):
         self.assertEqual(len(a.agent.jobs), 2, "another matter")
         a.agent.jobs.clear()
         a.agent.start(words, f"\n보스의 부탁(음성): {words}\n")
-        self.assertIn("루꼴라가 왜 품절인지", run(a.on_hand(session, SimpleNamespace(others=[], read="")))["맡긴 일"])
+        self.assertIn("루꼴라가 왜 품절인지", run(a.on_hand(session, SimpleNamespace(others=[], read="")))["Handed over"])
 
     def test_an_order_does_not_run_while_she_asks_whether_to_send_it(self):
         """Real mind, 2026-12-23: "그래도 전할까요?", and it had been sent already."""
@@ -1765,7 +1765,7 @@ class SaidAndDoneTest(ActionsCase):
     def scripted(self, *calls, **parts):
         left = list(calls)
         a = self.make(**parts)
-        a.roles.write = lambda messages: [{"say": "소식이에요."}] if "맡겼던 일의 소식" in messages[-1]["content"] else left.pop(0) if left else []
+        a.roles.write = lambda messages: [{"say": "소식이에요."}] if "news of work he handed over" in messages[-1]["content"] else left.pop(0) if left else []
         return a, self.phone(a)
 
     def agent(self):
@@ -1968,7 +1968,7 @@ class ActionTableTest(ActionsCase):
 
     def test_words_written_before_a_refused_action_are_not_spoken_either(self):
         a = self.make(roles=FakeRoles())
-        a.roles.write = lambda messages: ([{"say": "못 해요."}] if messages[-1]["content"].startswith("하지 않은 일이 있다") else
+        a.roles.write = lambda messages: ([{"say": "못 해요."}] if messages[-1]["content"].startswith("This has not been done") else
                                           [{"template": "music", "say": "네, 틀었어요.", "action": {"do": "explode"}}])
         session = self.phone(a)
         run(self.say(a, session, "틀어 줘"))
@@ -2146,7 +2146,7 @@ class MusicTest(ActionsCase):
 
         def write(messages, first=a.roles.write):
             last = messages[-1]["content"]
-            if last.startswith("청한 자료"):
+            if last.startswith("The facts you asked for"):
                 found = json.loads(last.split("\n", 2)[1])
                 a.roles.plan["action"] = {"do": "play", "songs": [found["1. songs"]["songs"][0]["n"], found["2. songs"]["songs"][1]["n"]], "only": True}
             return first(messages)
@@ -2591,6 +2591,18 @@ class SongTest(ActionsCase):
                 run(flow(then))
             self.assertEqual("노래를 짓다가 막혔다" in a.roles.minds[-1], told, then)
 
+    def test_clearing_the_screen_in_the_same_breath_does_not_lose_the_song(self):
+        clear = [{"template": "clear"}, {"action": {"do": "clear"}, "say": "화면도 치웠어요."}]
+        song = [{"template": "song"}, {"action": {"about": "고래"}, "say": "고래 노래 지어 볼게요."}]
+        for objects in ([*song, *clear], [*clear, *song]):
+            a = self.make()
+            a.roles.write = lambda messages, objects=objects: [{"requests": 2, **objects[0]}, *objects[1:]]
+            session = self.phone(a, speaking_s=0.02)
+            run(self.say(a, session, "고래 노래 하나 지어 주고 화면도 치워 줘"))
+            self.assertIn("fold", a._songs_due)
+            a.clear_stage(session)
+            self.assertNotIn("fold", a._songs_due, "said later, it means the song, too")
+
     def test_the_next_song_of_a_list_does_not_take_the_stage_from_the_one_she_is_making(self):
         a = self.make(self.PLAN)
         session = self.phone(a)
@@ -2915,7 +2927,7 @@ class LineTest(ActionsCase):
         return SimpleNamespace(id=f"f{n}", stage="failed", version="", request=f"부탁 {n}", error="막혔다", summary="")
 
     def told(self, a):
-        return [n for text in a.roles.minds for n in "123" if f"맡긴 일: 부탁 {n}" in text]
+        return [n for text in a.roles.minds for n in "123" if f"The work: 부탁 {n}" in text]
 
     def world(self, *orders):
         a = self.make(devloop=FakeDevLoop())

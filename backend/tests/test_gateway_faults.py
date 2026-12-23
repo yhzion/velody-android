@@ -515,7 +515,7 @@ class OrderQuestionTest(FaultCase):
                 {"template": "agent"}, {"action": {"order": "열쇠를 서랍에 넣어"}, "say": "그것도 전할게요."}]
         roles_, left = self.actions.roles, [plan]
         write = roles_.write
-        roles_.write = lambda messages: left.pop() if left and "맡겼던 일의 소식" not in messages[-1]["content"] else write(messages)
+        roles_.write = lambda messages: left.pop() if left and "news of work he handed over" not in messages[-1]["content"] else write(messages)
 
     async def two_ordered(self, mode="continuous"):
         self.two()

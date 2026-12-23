@@ -148,8 +148,8 @@ async def serve(backend: Path, folder: Path, songs: bool) -> None:
             finally:
                 tell("mind", start=start, first=first, thinks=bool(how.get("thinks")))
 
-    played = SimpleNamespace(search=music.search, playlist=music.playlist, fitting=music.fitting, lyrics=lambda *a: [],
-                             prepare=lambda track: folder / f"{track}.m4a")
+    played = SimpleNamespace(**{name: getattr(music, name) for name in dir(music) if not name.startswith("__")})
+    played.lyrics, played.prepare, played.warm, played.here = lambda *a: [], lambda track: folder / f"{track}.m4a", lambda: None, lambda track: False
     transcribe, cache, words = voice_gateway.stt_transcribe, folder / "music", {}
     if songs:
         shutil.copy(Path.home() / ".local/share/velody/state.json", folder / "state.json")  # what he has heard lately is not picked again
@@ -164,7 +164,6 @@ async def serve(backend: Path, folder: Path, songs: bool) -> None:
 
             return wrapped
 
-        played = SimpleNamespace(**{name: getattr(music, name) for name in dir(music) if not name.startswith("__")})
         played.here = lambda track: (cache / f"{track}.m4a").exists()
         played.search = noted("search", music.search, lambda args: args[0])
         played.lyrics = noted("lyrics", music.lyrics, lambda args: args[0])
@@ -484,7 +483,7 @@ def spread(values: list) -> str:
 
 async def boss(what: str, folder: Path, dirs: list[str], mode: str, most: int) -> None:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    where = json.loads((Path.home() / ".local/share/velody/state.json").read_text()).get("location") or {}
+    where = json.loads((Path.home() / ".local/share/velody/state.json").read_text()).get("location") or {"lat": 36.35, "lon": 127.38}  # a phone always tells it
     sides = [await Side(directory).start(folder / f"side{n}", what) for n, directory in enumerate(dirs)]
     log = Path(os.environ.get("RT5_LOG") or folder / "log.jsonl").open("a")
     try:
