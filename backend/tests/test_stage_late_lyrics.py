@@ -84,8 +84,9 @@ class LateCase(StageTest):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.others = mock.Mock(return_value=([], []))
-        for patch in (mock.patch.object(songs, "HEARD", Path(temp.name) / "heard"), mock.patch.object(performance, "PAST", Path(temp.name) / "past.json"),
-                      mock.patch.object(performance.Performance, "_read", hands), mock.patch.object(performance, "system_text", lambda: ""),
+        self.read = mock.patch.object(performance.Performance, "_read", hands)
+        for patch in (self.read, mock.patch.object(songs, "HEARD", Path(temp.name) / "heard"), mock.patch.object(performance, "PAST", Path(temp.name) / "past.json"),
+                      mock.patch.object(performance, "system_text", lambda: ""),
                       mock.patch.object(music, "other_lyrics", self.others), mock.patch.object(director, "screen_model", lambda: "test/model"),
                       mock.patch.object(director.Session, "record", lambda *a: None), mock.patch.dict(performance._known, clear=True)):
             patch.start()

@@ -21,7 +21,7 @@ DEFAULT_REPO = "yhzion/velody-android"
 DEFAULT_CHECKOUT = "/home/feel_so_good/yhzion/velody-android"
 DEFAULT_WT_ROOT = "/home/feel_so_good/yhzion/velody-wt"
 DEFAULT_STATE_DIR = "~/.local/state/velody/dev"
-IMPLEMENTER_MODEL = "opencodex/anthropic/claude-opus-5-6"
+IMPLEMENTER_MODEL = "opencodex/datamaker/bunker-flash"
 
 TERMINAL_STAGES = ("released", "failed")
 ACTIVE_BLOCK_STATES = ("working", "blocked", "waiting_user", "waiting_external", "running", "starting")

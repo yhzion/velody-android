@@ -74,7 +74,9 @@ class ModelChoiceTest(unittest.TestCase):
         self.assertIn("opencode-go/minimax-m4", ids)
 
     def test_the_default_leads_then_size_then_the_newest(self):
-        self.assertEqual(self.ids(), [
+        with mock.patch.dict(model_choice.DEFAULTS, mind="anthropic/claude-opus-5-6"):
+            ids = self.ids()
+        self.assertEqual(ids, [
             "anthropic/claude-opus-5-6",
             "anthropic/claude-fable-5-2",
             "anthropic/claude-opus-5-5",

@@ -49,6 +49,7 @@ class Stream:
         self.system = system or system_text()
         self.rank, self.limit = rank, limit
         self.eager = False  # he waits for its first word
+        self.dress = None  # changes a cue before the pictures it asks for are ordered
         self.cues: list[str] = []
         self.nexts: list[dict] = []
         self.subs: list[asyncio.Queue] = []
@@ -97,7 +98,7 @@ class Stream:
                     self.first_word = time.monotonic() - self.started
                 self.chars += len(text)
                 for raw in parser.feed(text):
-                    cue = clean(raw)
+                    cue = clean(self.dress(raw) if self.dress else raw)
                     if cue is None:
                         continue
                     if attr(cue, "op") == "next":

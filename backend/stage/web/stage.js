@@ -2,6 +2,8 @@
 // drawn the moment they are due. Nothing on this stage ever cuts: whatever comes grows out of what is there, by one
 // mechanism (`transform`), and everything that moves is driven by one frame loop that stops when nobody is looking.
 import { Velody, VELODY_MOODS } from './velody.js';
+import { lipsAt } from './face.js';
+import { Score } from './score.js';
 import { dress, mindGround, ownShadow, pass } from './ground.js';
 import { MIDDLE, Pace } from './pace.js';
 
@@ -23,7 +25,12 @@ const tell = (m) => window.velodyNative?.postMessage(JSON.stringify(m));
 
 // What the page did in this frame, for the account of late ones.
 let doing = [];
-const did = (what, since) => performance.now() - since > 3 && doing.push(`${what} ${Math.round(performance.now() - since)}`);
+function did(what, since) {
+  const ms = performance.now() - since;
+  if (ms < 1) return;
+  if (ms > 3) doing.push(`${what} ${Math.round(ms)}`);
+  console.timeStamp(`${what} ${ms.toFixed(1)}`); // for whoever is tracing
+}
 
 // ------------------------------------------------------------------ geometry
 
@@ -104,7 +111,10 @@ function sendClock() {
 
 // ------------------------------------------------------------------ live signals
 
-const sig = { t: 0, beat: -1, phase: 0, pulse: 0, down: 0, bar: 0, energy: 0, bass: 0, mid: 0, high: 0, onset: 0, section: 0, hit: 0, line: -1, lineP: 0, voice: 0, mic: 0 };
+const sig = { t: 0, beat: -1, phase: 0, pulse: 0, down: 0, bar: 0, energy: 0, bass: 0, mid: 0, high: 0, onset: 0, section: 0, hit: 0, line: -1, lineP: 0, voice: 0, mic: 0, lips: { k: 0, jaw: 0, width: 0, round: 0, teeth: 0, open: 0 } };
+const score = new Score(); // what she plays to the words
+const plans = new Map(); // song id -> rows of the server's plan; it may come before the song
+const plan = (id) => plans.get(id) ?? [];
 const SIGNALS = { t: 't', beat: 'beat', phase: 'phase', pulse: 'pulse', down: 'down', bar: 'bar', energy: 'energy', bass: 'bass', mid: 'mid', high: 'high', onset: 'onset', section: 'section', hit: 'hit', line: 'line', 'line-p': 'lineP', voice: 'voice', mic: 'mic' };
 const rising = new Set(); // blows on their way up
 const level = { voice: 0, mic: 0, state: 'idle' }; // as the app hears it
@@ -169,6 +179,8 @@ function updateSignals(t, dt) {
   if (L) {
     const li = (sig.line = lastBefore(L.length, (k) => L[k].t, t + 0.03));
     if (li >= 0) sig.lineP = clamp((t - L[li].t) / ((L[li].end ?? L[li + 1]?.t ?? L[li].t + 4) - L[li].t), 0, 1);
+    if (li >= 0 && playing()) lipsAt(L[li], t, sig.lips);
+    else sig.lips.k = 0;
   }
   const k = 1 - Math.exp(-dt * 18);
   const sung = level.state === 'idle' && playing() ? sample('vocal', t) : 0; // while a song plays she sings along
@@ -609,6 +621,7 @@ function show(el) {
   el.style.transition = '';
 }
 
+let cleared = -1; // the frame in which the last one was taken away
 class Cue {
   constructor(key, stream, el, xml) {
     this.key = key;
@@ -852,7 +865,8 @@ class Cue {
   frame(t) {
     const w = wall();
     if (this.leaving != null) {
-      if (w - this.leaving >= this.out && this.fade?.playState !== 'running') { // a slow frame can start a fade late
+      if (w - this.leaving >= this.out && this.fade?.playState !== 'running' && cleared !== frames) { // a slow frame can start a fade late
+        cleared = frames; // clearing up takes time and nobody sees it: one in a frame
         this.gone();
         return false;
       }
@@ -1783,6 +1797,7 @@ function apply(item, key) {
     return;
   }
   const there = alike(item, key);
+  if (there) item.set?.gone(); // set for nothing
   if (there?.stale) { // it means the same in this moment too
     for (const [k, o] of cues) if (o === there) cues.delete(k);
     cues.set(key, Object.assign(there, { key, stream, stale: false }));
@@ -1884,10 +1899,31 @@ let ownPlace = null; // announced for her, before she is drawn there
 let gaveWay = 0;
 let watched = 0;
 const FORESIGHT = 1.4; // s
-/** A sung line cannot wait for her: it is set once for measure before its time, so that she is out of its way when it comes. */
+const nameOf = (q) => `${q.stream}/${q.id}`;
+/** What a song brings is set out of sight before its time, one thing after another, so that nothing but its appearance is
+ *  left to do on the beat; and as a sung line cannot wait for her, she is out of its way when it comes. */
 function foresee() {
+  if (queue.some((q) => q.set && due(q) < 0.08)) return; // that frame has enough to do
   const next = queue.find((q) => q.op === 'add' && q.ready && !q.marks && ofSong(q.at) && due(q) < FORESIGHT);
   if (!next) return;
+  const when = due(next);
+  if (!next.set && when > 0.3 && !alike(next, nameOf(next)) && !queue.some((q) => q !== next && (q.op === 'scene' || nameOf(q) === nameOf(next)) && due(q) <= when)) {
+    next.set = new Cue(nameOf(next), next.stream, next.el, next.xml);
+    return;
+  }
+  if (next.set) { // where its words will be is measured in a frame of its own
+    const c = next.set;
+    if (when > 0.3 && c.speaks) { // as large and as far as singing makes it
+      c.root.classList.add('is-in', 'is-now');
+      for (const u of c.units) u.classList.add('on');
+      for (const x of finite(c.root)) x.finish();
+    }
+    next.marks = marks(c).map((m) => ({ ...m, coming: true }));
+    c.root.classList.remove('is-in', 'is-now');
+    for (const u of c.units) u.classList.remove('on');
+    for (const s of c.sung ?? []) if (s.on) s.u.classList.add('on'); // sung already, in a line that comes late
+    return;
+  }
   const trial = new Cue(`${next.stream}/${next.id}`, next.stream, next.el.cloneNode(true), next.xml);
   trial.root.classList.add('is-in', 'is-now'); // as large and as far as singing makes it
   for (const u of trial.units) u.classList.add('on');
@@ -1981,6 +2017,7 @@ function receiveCue(stream, xml) {
   const { id } = el;
   if (!id) return;
   const at = el.getAttribute('at');
+  if (op === 'add' && expired({ el, stream })) return; // drawn too late: nobody needs its pictures any more
   const item = { el, stream, xml, id, op, at, came: wall(), ready: op !== 'add' && op !== 'patch' && op !== 'scene' };
   const ready = () => (item.ready = true);
   if (!item.ready) prepare(el).then(ready, ready);
@@ -2013,11 +2050,16 @@ const after = (a, b) => (a.song != null && b.song != null ? a.song > b.song + 0.
 /** A world that is being replaced stays until the picture of the next one is there. */
 const unpainted = (item) => !item.painted && wall() - item.came < WORLD_WAIT && [...cues.values()].some((c) => c.layer === 'back' && c.leaving == null);
 
+/** Its part of the song is over already. */
+function expired({ el, stream }) {
+  const L = el.getAttribute('line');
+  const until = el.getAttribute('until') || (L && media.data?.lyrics?.[+L + 1] ? `line:${+L + 1}` : null);
+  return !!until && ofSong(until) && left(until, stream) < 0;
+}
+
 /** Joining late (seek, reconnect, a slow model): what has passed is not shown, and nothing older replaces something newer. */
 function outdated(item, name) {
-  const L = item.el.getAttribute('line');
-  const until = item.el.getAttribute('until') || (L && media.data?.lyrics?.[+L + 1] ? `line:${+L + 1}` : null);
-  if (until && ofSong(until) && left(until, item.stream) < 0) return true;
+  if (expired(item)) return true;
   if (!/^(add|scene|velody)$/.test(item.op)) return false;
   const when = dueOf(item);
   if (queue.some((q) => q.id === item.id && q.stream === item.stream && q.op === item.op && q.ready && due(q) <= 0 && after(dueOf(q), when))) return true;
@@ -2041,6 +2083,8 @@ function appear(c, name) {
 }
 
 function pump() {
+  const sung = queue.findIndex((q, i) => q.op === 'add' && q.ready && q.el.hasAttribute('line') && due(q) <= 0 && !queue.slice(0, i).some((o) => nameOf(o) === nameOf(q)));
+  if (sung > 0) queue.unshift(...queue.splice(sung, 1)); // words come before anything else that is due
   const held = new Set(); // later cues of the same name wait for the earlier one
   for (let i = 0; i < queue.length; ) {
     const item = queue[i];
@@ -2132,7 +2176,7 @@ const engine = import('./solids.js').then((m) => {
 }).catch(() => {}); // without WebGL the flat pictures stay
 function syncSolids(dt) {
   const spots = new Map();
-  for (const c of cues.values()) {
+  if (!media.data || pace.has.solid) for (const c of cues.values()) {
     if (c.leaving != null) continue;
     for (const f of c.body.querySelectorAll('[data-material$=".glb"]')) if (!spots.has(f.dataset.material) || !c.stale) spots.set(f.dataset.material, f);
   }
@@ -2510,7 +2554,7 @@ const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get(
 
 // The page lives as long as the app. When the server comes back with other files, the page makes room for its successor as
 // soon as nobody would notice: no song, nobody speaking, no question waiting, nothing on the screen that he may be reading.
-const FILES = ['./', 'stage.js', 'pace.js', 'velody.js', 'ground.js', 'solids.js'];
+const FILES = ['./', 'stage.js', 'pace.js', 'velody.js', 'face.js', 'score.js', 'ground.js', 'solids.js'];
 const versions = () => Promise.all(FILES.map((f) => fetch(f, { cache: 'no-cache' }).then((r) => (r.ok ? r.headers.get('etag') : null)))).then((v) => (v.includes(null) ? null : v.join()), () => null);
 let version = versions();
 let outgrown = 0;
@@ -2561,12 +2605,14 @@ function handle(msg) {
   } else if (msg.type === 'data' && msg.key === 'music') {
     if (media.data?.id && media.data.id === msg.value.id) { // measured better meanwhile; the song goes on
       Object.assign(media.data, msg.value);
-      for (const c of cues.values()) c.time();
+      score.set(media.data, plan(media.data.id));
+      for (const c of [...cues.values(), ...queue.map((q) => q.set).filter(Boolean)]) c.time();
       return;
     }
     account();
     media.data = msg.value;
-    pace.to(Math.max(pace.step, MIDDLE)); // a song begins with little and gets more when there is room
+      score.set(media.data, plan(media.data.id));
+    pace.start(performance.now(), MIDDLE); // in the middle, whatever came before it, and more as soon as there is room
     tune();
     if (msg.value.url && !APP) media.audio = Object.assign(new Audio(msg.value.url), { preload: 'auto' });
   } else if (msg.type === 'play') {
@@ -2691,12 +2737,20 @@ function account() {
   pace.begin();
 }
 
-/** Nothing is sung, and nothing is about to come: the only time something may come back. */
+let lineSeen = -1;
+/** Between two lines: the only time something may come back. Most lines follow each other without a rest, so the change
+ *  itself counts, too. */
 function quiet() {
-  if (queue.some((q) => Math.abs(due(q)) < 1)) return false;
-  if (!media.data?.lyrics || sig.line < 0 || !playing()) return true;
-  return sig.lineP >= 1;
+  const changed = sig.line !== lineSeen;
+  lineSeen = sig.line;
+  return !media.data?.lyrics || sig.line < 0 || !playing() || changed || sig.lineP >= 1;
 }
+
+// How long the page's own thread is taken by one frame: script, style, layout and paint. A message sent from the frame comes after them.
+let busy = 0;
+let started = 0;
+const painted = new MessageChannel();
+painted.port1.onmessage = () => (busy = Math.max(busy, performance.now() - started));
 
 let last = performance.now();
 let frame = 0;
@@ -2707,7 +2761,11 @@ function loop(ts) {
   if (!pace.due(ts)) return;
   const what = doing.join(', ');
   doing = [];
-  if (pace.frame(ts, what) || (frames % 30 === 0 && quiet() && pace.rise(ts))) tune();
+  started = performance.now();
+  const between = quiet();
+  if (pace.frame(ts, Math.max(busy, started - ts), what) || (between && pace.rise(ts))) tune();
+  busy = 0;
+  painted.port2.postMessage(0);
   const dt = clamp((ts - last) / 1000, 0.001, 0.05);
   last = ts;
   frames++;
@@ -2734,6 +2792,7 @@ function loop(ts) {
   for (let i = ghosts.length - 1; i >= 0; i--) if (!stepGhost(ghosts[i])) ghosts.splice(i, 1);
   visit();
   done('cues');
+  if (media.data && playing()) score.step(t, (act, wait, hold) => base.feel(act.mix, { at: wall() + wait, hold, pull: act.pull }));
   owed += dt;
   if (frames % pace.has.rate === 0) {
     for (const [id, v] of velodies) {

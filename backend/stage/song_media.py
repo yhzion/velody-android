@@ -14,6 +14,7 @@ import common
 import cues
 import finder
 import painter
+import song_concept
 
 log = logging.getLogger("song_media")
 
@@ -37,6 +38,10 @@ class Beat:
     place: str = ""
     caption: str = ""
     on: str = ""
+    means: str = ""  # what the line says in this song
+    idea: str = ""  # and the image that carries it
+    world: str = ""  # the look that all pictures of the song have in common
+    artwork: str = ""  # and the files that show it
     raw: str = ""
 
 
@@ -96,7 +101,7 @@ def parse_beat(cue: str, text: dict[int, str] | None = None) -> Beat | None:
         name = html.unescape(cues.attr(raw, "name") or "").strip()
         en = html.unescape(cues.attr(raw, "en") or "").strip()
         query = html.unescape(cues.attr(raw, "query") or "").strip()
-        prompt = html.unescape(cues.attr(raw, "prompt") or "").strip()
+        prompt = song_concept.decent(html.unescape(cues.attr(raw, "prompt") or "").strip())
         caption = html.unescape(cues.attr(raw, "caption") or "").strip()[:30]
         on = html.unescape(cues.attr(raw, "on") or "").strip()
         if on != "velody":
@@ -107,8 +112,9 @@ def parse_beat(cue: str, text: dict[int, str] | None = None) -> Beat | None:
             return None
         if kind in {"picture", "cutout"} and not prompt:
             return None
-        return Beat(line=line, kind=kind, name=name, en=en, query=query, prompt=prompt,
-                    shape=shape, effect=effect, place=place, caption=caption, on=on, raw=raw)
+        means, idea = (html.unescape(cues.attr(raw, k) or "").strip() for k in ("means", "idea"))
+        return Beat(line=line, kind=kind, name=name, en=en, query=query, prompt=prompt, shape=shape, effect=effect, place=place,
+                    caption=caption, on=on, means=means, idea=idea, raw=raw)
     except Exception:  # noqa: BLE001  an unreadable line is never a beat
         return None
 
@@ -177,7 +183,7 @@ def collect(beat: Beat, timeout: float = 45.0) -> Asset | None:
         if beat.kind in {"picture", "cutout"}:
             if not beat.prompt:
                 return None
-            key = painter.picture(beat.prompt, beat.shape, None, cut=(beat.kind == "cutout"))
+            key = painter.picture(beat.prompt, beat.shape, beat.world or None, cut=(beat.kind == "cutout"), artwork=tuple(beat.artwork.split()))
             if not _key_ok(key) or not _wait((common.MATERIALS / key,), deadline):
                 return None
             return Asset(key=key, kind=beat.kind)

@@ -72,6 +72,19 @@ Live signals of the music, CSS variables that change every frame, for calc():
 Typefaces on this device (the Latin ones cannot draw Korean):
 {FONTS}
 
+# What the words mean
+Lyrics are metaphors. Before anything is pictured, settle what the line really says in this song, what a listener feels there, and which image of
+this song's world carries that, with a twist of popular taste: what people would post, wear or remember. The dictionary sense of a
+word is the wrong picture: a song that arrests somebody is a crush or a quarrel, not a police station; lights that blind are longing at night, not lamps.
+
+# How a picture is described
+The painter takes words literally and the first ones most seriously. Begin with the one object, space, light or graphic form that carries the meaning,
+near and large: he sees it on a phone, for seconds, under words, so it fills the frame or its front third; wide only where the line is about distance. One
+thing, not many: counted things, rows, hands and fingers go wrong. Leave a calm, even part for the words to stand on; at most one picture in three is
+crowded. People are never the subject, whoever sings: at most a small, fully dressed silhouette far away and from behind, and mostly nobody. No part of a
+body, no face, no likeness, never a word about an age or a body. Whatever people do in the song, show what they leave, hold up or wear: the thing alone.
+Nothing you paint has lettering or a logo.
+
 # What always holds
 - A word can be read at arm's length from the moment it is sung until its line leaves: big, whole, clearly lighter or darker than
   what is behind it, not covered, not spinning, not blurred. An attack lasts at most 0.12 s. Before it is sung it may be
@@ -107,6 +120,22 @@ def _json(data) -> str:
     return json.dumps(data, ensure_ascii=False)
 
 
+CONCEPT = """This song has artwork and a world already, read off its cover, its official video and what its listeners say. A background is one more piece of that
+release: the same kind of image, palette, material, light, graphic treatment and motifs as the cover and the key visual, so that whoever knows the song
+recognises it at once. The artwork comes first; what a line means only chooses the motif and the moment, and does not turn the picture into an
+illustration of a story. New pieces, never a copy: not the cover, no frame of the video, no logo. PALETTE and INK are those of the scene, TYPE is
+its lettering, ABOUT and SIGNS tell what the words mean, NEVER is out, and what is TAKEN is a scene of the
+video or the cover itself: choose another motif from the same world. The painter sees the artwork and hears PAINT with every
+picture and STUFF with every cut-out: describe only the motif and where it is, under 30 words, never the style."""
+
+
+def _song(song: dict) -> str:
+    """The song, and the sheet of its world if there is one (song_concept.py)."""
+    sheet = song.get("concept")
+    name = f"The song: {_json({k: v for k, v in song.items() if k != 'concept'})}"
+    return "\n".join([name, "", CONCEPT, *(f"{k}: {v}" for k, v in sheet.items() if k not in ("WRONG", "ARTWORK", "SURE"))]) if sheet else name
+
+
 def screen(hello: dict) -> str:
     w, h = hello.get("w", 475), hello.get("h", 751)
     return f"The screen is {w}x{h} px, {'wider than tall' if w > h else 'taller than wide'}."
@@ -137,11 +166,13 @@ STORYBOARD = """You direct this song. The curtain is up; your hands draw at the 
   (far/mid/near depth, foreground silhouettes/particles, layered light, glow, gradients, atmosphere, parallax) develops from verse to
   chorus to the end matching the lyrics' mood/genre and abstraction level, and what the camera does with the live signals. Every
   chorus is a release, larger than what came before; the end goes further than the beginning.
+  It tells one story, as this song's listeners know it: who or what we follow, what changes, how it ends. Every scene grows out of the
+  one before, and a viewer knows why it is there; nothing out of nowhere. Light, palette, matter and lens stay one from start to end.
 Then the storyboard, in the order of the song, one short cue for every section and every line{FROM}:
-<cue op="shot" id="s0" place="x y w h">...</cue> for section 0, before its lines: in under 25 English words what the world becomes now, and
-  what you do in it. The place is where your body floats; it is somewhere else, and of another size, in every section.
-<cue op="shot" id="l0" place="x y w h" voice="1" from="">...</cue> for line 0: in under 16 English words the one gesture that makes these
-  words felt. Think in physics and staging, and let every shot live by another principle: mass, depth, scale, gravity, path,
+<cue op="shot" id="s0" place="x y w h">...</cue> for section 0, before its lines: in under 40 English words: what these
+  lines really say and make one feel, the image of this song's world that carries it, what the world becomes now, and what you do in it. The place is where your body floats; it is somewhere else, and of another size, in every section.
+<cue op="shot" id="l0" place="x y w h" voice="1" from="">...</cue> for line 0: in under 22 English words what the line means here and the one
+  gesture that makes that felt. Think in physics and staging, and let every shot live by another principle: mass, depth, scale, gravity, path,
   mask, echo, swarm, tension, silence, a word that becomes the thing it names. The place is where the line stands: never the
   same twice in a row, from a strip to the whole screen ("0 0 1 1" when words themselves are the picture), at least {W} wide
   and {H} high, clear of your body. voice is its type. from="last" lets the line grow out of the one before it: for shared
@@ -152,13 +183,13 @@ Worlds are refined, medium-or-higher level design, never sparse flat motion grap
 (perspective, preserve-3d, far/mid/near translateZ layers, foreground silhouettes/particles), layered lighting, glow, gradients,
 atmospheric texture and camera-like rotateX/rotateY parallax; flat 2D SVG and primitive clipart are only accents, never the main
 world; always legible behind the words. Match palette, pattern, matter and abstraction to each lyric's mood and genre: abstract
-light fields, particles and morphing forms for abstract/electronic/ambient lines; corresponding imagery for narrative lyrics; never
+light fields, particles and morphing forms for abstract/electronic/ambient lines; for narrative lyrics the image that carries what they mean; never
 generic preset backgrounds. Every background, camera, texture and film motion is driven by live signals (--beat --pulse --down
 --bar --phase --t --bass --mid --high --onset --energy --hit), not only fixed loops: camera, scale, glow and particles respond on
-beats, downbeats and sections. Actively call for lyric-matched generated pictures
-(<figure data-picture="..." data-shape="tall|wide|square">), now and then a single transparent cut-out (data-cut), and collected
-photos/memes/3D solids (<figure data-material="...">) where a line names
-a real person, place, character or thing or begs for a living image. About every second line needs no picture at all: there the
+beats, downbeats and sections. A picture is the exception, never wallpaper or filler: only where a line says something that light, space,
+shapes, letters and you cannot, it may have one lyric-matched generated picture (<figure data-picture="..." data-shape="tall|wide|square">)
+or a single transparent cut-out (data-cut), or, where it names a real person, place, character or thing, a collected
+photo/meme/3D solid (<figure data-material="...">). Most lines have no picture at all: there the
 letters themselves are the show. A new section, a new picture and a 3D solid never come at the same moment.
 Typography for every shot: never 800/900/black weights on Korean or negative tracking; prefer weights 300-600 or lighter display/serif
 voices, letter-spacing 0 to +0.02em, line-height >= 1.05, separate legible strokes, no thick outlines covering counters, no overlapping
@@ -167,9 +198,10 @@ glyphs; create impact with scale, colour and depth."""
 
 def curtain_prompt(song: dict, text: dict[int, str], hello: dict, past: list[str]) -> str:
     """The idea, its light, its type and its title. Deliberately little to think about: the song may be playing already."""
-    parts = [screen(hello), f"The song: {_json(song)}\nIt goes: " + (" / ".join(list(text.values())[:16]) or "without words that are known")]
+    parts = [screen(hello), f"{_song(song)}\nIt goes: " + (" / ".join(list(text.values())[:16]) or "without words that are known")]
     if past:
-        parts.append("Your last performances were these; this one is unlike all of them in idea, colour and type:\n- " + "\n- ".join(past))
+        parts.append("Your last performances were these; this one is unlike all of them in idea"
+                     + (", within its own world" if song.get("concept") else ", colour and type") + ":\n- " + "\n- ".join(past))
     return "\n\n".join([*parts, CURTAIN.replace("{ARTIST}", "Under it, small, the artist." if song.get("artist") else "")])
 
 
@@ -209,9 +241,9 @@ def _is_number(value) -> bool:
 
 def _around(song: dict, hello: dict, scene: str, world: str) -> str:
     if not scene:
-        return "\n".join([screen(hello), f"The song: {_json(song)}", "It has begun this second and its light is not up yet: every letter is var(--ink), "
+        return "\n".join([screen(hello), _song(song), "It has begun this second and its light is not up yet: every letter is var(--ink), "
                           "without a box or background behind it, and the classes .v1 to .v4 do not exist."])
-    return "\n".join([screen(hello), f"The song: {_json(song)}", f"The scene, already up; its classes .v1 to .v4 are yours to use:\n{scene}",
+    return "\n".join([screen(hello), _song(song), f"The scene, already up; its classes .v1 to .v4 are yours to use:\n{scene}",
                       f"The idea: {world}"])
 
 
@@ -270,8 +302,8 @@ def world_prompt(song: dict, hello: dict, scene: str, world: str, index: int, se
         "and abstraction to this section's mood, lyric and genre: abstract light fields, particles and morphing forms for abstract, electronic "
         "or ambient songs; corresponding imagery for narrative lyrics; never a generic preset. Build multi-plane 3D depth: perspective, "
         "preserve-3d, far/mid/near translateZ layers, foreground silhouettes/particles, layered lighting, glow, gradients, atmospheric texture "
-        "and a camera-like parallax move with the music; never primitive flat SVG/clipart or a flat world. Prefer generated media: "
-        'lyric-matched picture <figure data-picture="subject, style, light, composition, in English; no lettering" data-shape="tall|wide|square"></figure>, '
+        "and a camera-like parallax move with the music; never primitive flat SVG/clipart or a flat world. Build it in code; only where this section turns on something code cannot show, one "
+        'generated picture <figure data-picture="subject, style, light, composition, in English; no lettering" data-shape="tall|wide|square"></figure>, '
         'with at most one transparent cut-out <figure data-picture="..." data-cut data-shape="square"></figure> before it, or a 3D solid '
         "instead of both: "
         '<figure data-material="3d-....glb"></figure> with depth layers moving '
@@ -286,29 +318,32 @@ phone performance of this song shows while it plays. Work out the whole plan now
 the collectors fetch and generate assets in parallel as soon as the song begins, and any asset not ready at its line is simply skipped.
 
 Rules:
-- Output only media beat cues, one per line, at most 8 beats, in increasing order of `line`. No commentary, no other cues, no text.
+- Output only media beat cues, one per line, at most 3 beats in the whole song, in increasing order of `line`. No commentary, no other cues, no text.
 - Every beat uses exactly this form (empty attributes may be omitted):
-  <cue op="media" line="3" kind="meme" name="강동원" en="Kang Dong-won" query="강동원 짤" prompt="" shape="wide" effect="punch" place="" caption="강동원?!"></cue>
+  <cue op="media" line="3" means="" idea="" kind="meme" name="강동원" en="Kang Dong-won" query="강동원 짤" prompt="" shape="wide" effect="punch" place="" caption="강동원?!"></cue>
   `line` is the 0-based lyric line index and is required.
+- means and idea come first and are thought out before the prompt, in English, each at most 8 words. means: what the line really says in this
+  song and the feeling it carries. idea: the image from this song's world that carries it, with a twist people would post, wear or remember.
 - kind is one of:
   photo   internet photo of a real named person, place, character, product or thing
   meme    internet reaction image/짤; query like "강동원 짤", name/en identify the entity, falls back to photo
-  picture lyric-matched generated image (prompt required, English, fitted literally and emotionally to the lyric)
+  picture generated image of the idea (prompt required, English)
   solid   3D model from the stage's library for a single real named subject (name/en required)
   cutout  small transparent-background cut-out/texture generated from prompt (prompt required), for layered 3D motion or sticker overlay
-- A phone shows two or three pictures at once without stuttering, and the lines bring their own: a beat is for a moment that needs
-  one, never two in neighbouring lines, at most one `solid` in a song. Prefer internet photos/memes wherever a line names or clearly
+- All pictures of the song share one light, palette, matter and lens, and each is a moment of the song's story, never a thing out of nowhere.
+- A picture is the exception: only for the moments that light, space, shapes, letters and you cannot carry, the opening image, the
+  hook or the climax first. None at all is a good plan. Never two in neighbouring lines, at most one `solid` in a song. Prefer internet photos/memes wherever a line names or clearly
   alludes to a real person, place, character, product or meme. Only real things use internet photos/memes; never invent real people.
   For example the lyric "강동원 살짝 닮고" must get a meme or photo beat with name="강동원" en="Kang Dong-won" query="강동원 짤"
   and effect="punch" and a caption, because a real person cannot be painted from memory:
   <cue op="media" line="3" kind="meme" name="강동원" en="Kang Dong-won" query="강동원 짤" shape="wide" effect="punch" caption="강동원?!"></cue>
   Captions stay inside the lyric's sentiment; no fabricated claims about real people.
-- Another line that begs for an image gets one lyric-matched generated picture or cut-out; prompts are English and say what the lyric
-  literally or emotionally looks like. `solid` for a single real named subject, `cutout` for one thing that stands free,
+- Another such moment gets one generated picture or cut-out; prompts are English and show the idea, never the words in
+  their dictionary sense. The pictures of one song differ in place, distance and thing. `solid` for a single real named subject, `cutout` for one thing that stands free,
   `picture` otherwise; `photo`/`meme` for real entities.
 - Background mood and palette: write prompts from each line's mood, genre and energy — palette, light,
   pattern, matter, multi-plane depth, texture and abstraction fitted to the lyric; abstract light fields, particles and morphing
-  forms for abstract/electronic/ambient lines, concrete corresponding imagery for narrative lyrics; never generic preset
+  forms for abstract/electronic/ambient lines, concrete imagery for narrative lyrics; never generic preset
   backgrounds or sparse flat layouts; stay legible behind words. This planner emits media cues only (no other cue op); encode
   background knowledge in prompt fields.
 - shape is tall | wide | square, chosen for the line and effect (square is natural for small texture cutouts). effect is a fast Korean
@@ -318,13 +353,10 @@ Rules:
 - caption is an optional short Korean reaction, 30 characters or less, no IDs or hashes."""
 
 
-def media_prompt(song: dict, text: dict[int, str], sections: list[dict], hello: dict) -> str:
-    """The media plan for the whole song, written before it plays: pictures, cut-outs, solids, photos and memes per lyric line."""
-    title = song.get("title") or ""
-    artist = song.get("artist") or ""
-    head = "The song: " + title + (f" by {artist}" if artist else "")
+def media_prompt(song: dict, text: dict[int, str], sections: list[dict], hello: dict, first: int | None = None) -> str:
+    """The media plan for the song, from line `first` on when it is playing already: pictures, cut-outs, solids, photos and memes per lyric line."""
     lines = "\n".join(f"{n}: {s}" for n, s in sorted(text.items())) or "(no lyrics are known)"
-    parts = [screen(hello), head, "Lyrics, with 0-based line index:\n" + lines]
+    parts = [screen(hello), _song(song), "Lyrics, with 0-based line index:\n" + lines]
     rows = []
     for k, sec in enumerate(sections or []):
         if not isinstance(sec, dict):
@@ -340,4 +372,6 @@ def media_prompt(song: dict, text: dict[int, str], sections: list[dict], hello: 
     if rows:
         parts.append("Sections (start-end, loudness):\n" + "\n".join(rows))
     parts.append(MEDIA)
+    if first is not None:
+        parts.append(f"The song is playing already: whatever belongs to a line before line {first} comes too late.")
     return "\n\n".join(parts)

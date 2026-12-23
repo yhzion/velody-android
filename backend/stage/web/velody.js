@@ -7,6 +7,8 @@
 // painted together by one fragment shader (the Painter below). What a cue draws for her stays
 // real SVG in front of the body; when it covers her, she takes its shape and it shows through
 // her as through glass. All lengths of the body are in the units of the cue language: 60 is her skin.
+import { FACE_DATA, Feeling, KEY, KEYS, lay, Mask, pull, REST, RIG } from './face.js';
+
 const TAU = Math.PI * 2;
 const SKIN = 60;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -25,31 +27,21 @@ function spring(s, target, w, z, dt) {
 
 // ------------------------------------------------------------------ moods
 
-// A mood is only a direction every feature is pulled in, each by its own spring, so moods never
-// switch. Eyes lead, the mouth follows, the body arrives last.
-const POSE = {
-  // [at rest, which spring]
-  eyeW: [6.6, 'eye'], eyeH: [9, 'eye'], bend: [0, 'eye'], glint: [1, 'eye'],
-  browA: [0, 'eye'], browY: [0, 'eye'], browT: [0, 'eye'],
-  mouthW: [7, 'mouth'], smile: [4.2, 'mouth'], open: [0, 'mouth'], round: [0.15, 'mouth'], cheek: [0.55, 'mouth'],
-  pitch: [0, 'body'], roll: [0, 'body'], light: [0.75, 'body'], glow: [0.8, 'body'], swirl: [0.35, 'body'],
-  wob: [0.5, 'body'], breath: [0.016, 'body'], pace: [1.7, 'body'], wide: [0, 'body'], drop: [0.012, 'body'], size: [1, 'body'],
-};
-const RATE = { eye: [24, 0.8], mouth: [17, 0.72], body: [8, 0.62] };
-const KEYS = Object.keys(POSE);
-const RATES = KEYS.map((k) => RATE[POSE[k][1]]);
+// A mood is only a direction every muscle (face.js) is pulled in, each by its own spring, so moods never switch. Eyes lead, the
+// mouth follows, the body arrives last. What she feels at a moment, a mixture of emotions, takes the place of the mood.
+const RATE = { brow: [1.1, 0.78], eye: [1.1, 0.8], cheek: [0.7, 0.9], mouth: [0.95, 0.74], body: [0.42, 0.62] }; // [of the speed of the feeling, damping]
+const RATES = KEYS.map((k) => RATE[RIG[k][1]]);
 const MOODS = Object.fromEntries(Object.entries({
   calm: {},
-  happy: { eyeH: 8.2, eyeW: 7.2, bend: 1.6, smile: 6.4, mouthW: 8.6, open: 0.22, cheek: 1, light: 0.95, glow: 1, wob: 0.75, pace: 2.3, drop: 0.02 },
-  focus: { eyeH: 6.6, eyeW: 6.8, browA: 0.6, browT: 0.13, browY: 1, smile: 2, mouthW: 4.6, pitch: 0.02, light: 0.85, wob: 0.25, swirl: 0.7, size: 0.98, wide: -0.012 },
-  listen: { eyeH: 10.4, eyeW: 7.2, browA: 0.35, browY: -3, smile: 3.2, mouthW: 5.4, cheek: 0.65, roll: 0.13, pitch: 0.04, light: 0.62, wob: 0.22, swirl: 0.15, wide: -0.02, pace: 1.3 },
-  think: { eyeH: 8.4, browA: 0.7, browT: -0.22, browY: -2, smile: 0.4, mouthW: 4, round: 0.4, roll: -0.09, light: 0.6, swirl: 2.6, wob: 0.55, pace: 1.4, cheek: 0.4 },
-  talk: { eyeH: 9.2, smile: 5, mouthW: 7.4, cheek: 0.75, light: 0.9, glow: 1, wob: 0.5, pace: 2 },
-  dance: { eyeH: 8.4, eyeW: 7.4, bend: 1.8, smile: 6.6, mouthW: 8.8, open: 0.3, cheek: 1, light: 1, glow: 1.15, wob: 0.9, swirl: 1, pace: 2.4 },
-  sleepy: { eyeH: 1.5, eyeW: 7.8, bend: -4, glint: 0, smile: 2.4, mouthW: 4.4, round: 0.5, cheek: 0.75, pitch: 0.16, roll: 0.07, light: 0.3, glow: 0.45, wob: 0.14, swirl: 0.1, breath: 0.045, pace: 0.95, wide: 0.085, drop: 0.045 },
-  surprise: { eyeH: 12.4, eyeW: 8.6, browA: 0.6, browY: -6, smile: 0.4, mouthW: 4.6, open: 0.62, round: 1, cheek: 0.5, pitch: -0.05, light: 1.05, glow: 1.2, wob: 0.9, wide: -0.04 },
-}).map(([name, own]) => [name, KEYS.map((k) => own[k] ?? POSE[k][0])]));
-const KEY = Object.fromEntries(KEYS.map((k, i) => [k, i]));
+  happy: { in: 0.35, out: 0.25, lidD: 0.3, size: 1.06, corner: 1, width: 0.45, jaw: 0.36, teeth: 1, blush: 1, light: 0.95, glow: 1, wob: 0.75, pace: 2.3, drop: 0.02 },
+  focus: { in: -0.4, out: 0.15, knit: 0.25, lidU: 0.2, lidD: 0.14, corner: 0.05, width: -0.3, press: 0.6, pitch: 0.02, light: 0.85, wob: 0.25, swirl: 0.7, size_: 0.98, wide: -0.012 },
+  listen: { in: 0.6, out: 0.45, size: 1.14, corner: 0.4, width: -0.2, blush: 0.65, roll: 0.13, pitch: 0.04, light: 0.62, wob: 0.22, swirl: 0.15, wide: -0.02, pace: 1.3 },
+  think: { inL: -0.35, outL: 0, inR: 0.55, outR: 0.85, lidUL: 0.16, cornerL: -0.1, cornerR: 0.2, width: -0.45, round: 0.4, roll: -0.09, light: 0.6, swirl: 2.6, wob: 0.55, pace: 1.4, blush: 0.4 },
+  talk: { in: 0.2, out: 0.15, corner: 0.7, width: 0.12, blush: 0.75, light: 0.9, glow: 1, pace: 2 },
+  dance: { in: 0.45, out: 0.4, lidD: 0.26, size: 1.08, corner: 1, width: 0.6, jaw: 0.45, teeth: 1, blush: 1, light: 1, glow: 1.15, wob: 0.9, swirl: 1, pace: 2.4 },
+  sleepy: { in: 0.1, out: -0.4, lidU: 1, glint: 0, corner: 0.35, width: -0.35, round: 0.4, jaw: 0.05, blush: 0.75, pitch: 0.16, roll: 0.07, light: 0.3, glow: 0.45, wob: 0.14, swirl: 0.1, breath: 0.045, pace: 0.95, wide: 0.085, drop: 0.045 },
+  surprise: { in: 1, out: 0.95, lidU: -0.25, size: 1.34, pupil: 0.6, corner: 0, width: -0.35, open: 0.5, jaw: 0.75, round: 1, blush: 0.4, pitch: -0.05, light: 1.05, glow: 1.2, wob: 0.9, wide: -0.04 },
+}).map(([name, own]) => [name, pull(Float64Array.from(REST), own)]));
 
 // ------------------------------------------------------------------ skin
 
@@ -175,7 +167,7 @@ function relax(form, sweeps) {
 
 // ------------------------------------------------------------------ painter
 
-const VEC = 19; // vec4 per creature in the shader
+const VEC = 10; // vec4 per creature in the shader
 const CROWD = 5; // a parent and the children that are attached to it at the same moment
 const SLOTS = 16;
 const DROPS = 6;
@@ -331,85 +323,6 @@ vec3 inside(int i, vec2 p, vec3 n, float h) {
 
 float over(float d) { return smoothstep(-.7, .7, d / uPx); }
 
-// Distance to the arc y = a (1 - (x/w)^2) between its two ends.
-float arcTo(vec2 p, float w, float a) {
-  float x = clamp(p.x, -w, w), k = a / (w * w);
-  for (int i = 0; i < 4; i++) {
-    float y = a - k * x * x - p.y;
-    float f = x - p.x - 2. * k * x * y;
-    float g = 1. - 2. * k * y + 4. * k * k * x * x;
-    x = clamp(x - f / max(g, .5), -w, w);
-  }
-  return length(p - vec2(x, a - k * x * x));
-}
-
-void face(int i, vec2 p, inout vec3 c, inout float a, float under) {
-  vec4 look = B(i, 11);
-  if (look.w < .01) return;
-  float px = uPx / B(i, 0).z; // units per pixel
-  vec2 q = local(i, p);
-  vec3 C = B(i, 5).rgb;
-  vec3 ink = mix(vec3(.055, .045, .11), C * .25, .35);
-  // cheeks
-  vec4 ck = B(i, 16);
-  for (int s = 0; s < 2; s++) {
-    vec4 e = B(i, 9 + s);
-    vec2 r = (q - (s == 0 ? ck.xy : ck.zw)) / vec2(8.5 * e.z / 6.6, 5.2);
-    c = mix(c, mix(vec3(1., .42, .55), C, .25), exp(-dot(r, r) * 1.3) * look.z * .95 * look.w * B(i, 18)[s]);
-  }
-  for (int s = 0; s < 2; s++) {
-    vec4 e = B(i, 9 + s);
-    float vis = look.w * B(i, 18)[s];
-    if (vis < .01) continue;
-    vec2 r = q - e.xy;
-    r.y -= look.x * (r.x * r.x / (e.z * e.z) - .5);
-    vec2 u = r / e.zw;
-    float l = length(u);
-    float d = l < .001 ? -min(e.z, e.w) : l * (l - 1.) / length(u / e.zw);
-    c = mix(c, hot(i), exp(-max(d, 0.) * .28) * .35 * vis); // a little light around them keeps them readable on anything
-    float tall = smoothstep(3., 8., e.w);
-    vec3 eye = ink + C * .75 * smoothstep(-.1, 1.1, u.y) * smoothstep(1.05, .55, l) * tall;
-    float m = smoothstep(px * .7, -px * .7, d) * vis;
-    c = mix(c, eye, m);
-    a = max(a, m);
-    vec2 g = u - vec2(-.26, -.42);
-    float k = smoothstep(.36, .27, length(g * vec2(1., e.w / e.z))) + .75 * smoothstep(.2, .1, length((u - vec2(.34, .36)) * vec2(1., e.w / e.z)));
-    c = mix(c, vec3(1), min(1., k) * m * look.y * tall);
-  }
-  // mouth
-  vec4 mo = B(i, 12), mp = B(i, 13);
-  float vis = look.w * mp.z;
-  vec2 r = q - mo.xy;
-  if (abs(r.x) < mo.z + 5. && vis > .01) {
-    // two arcs that share their corners; the pen that draws them is round, and thicker for a round mouth
-    float pen = 1.25 * mix(1., B(i, 18).z, .5) + mp.y * min(mp.x, 5.) * .3;
-    float hiA = mo.w * (1. - .7 * smoothstep(0., 5., mp.x)) - mp.x * mp.y * .5, loA = mo.w + mp.x * (1. - mp.y * .5);
-    vec2 e = vec2(r.x, r.y + mo.w * .5);
-    float x = clamp(r.x / mo.z, -1., 1.), arc = 1. - x * x;
-    float d = min(arcTo(e, mo.z, hiA), arcTo(e, mo.z, loA));
-    if (abs(r.x) < mo.z && e.y > hiA * arc && e.y < loA * arc) d = -d;
-    d -= pen;
-    float hi = hiA * arc - pen - mo.w * .5, lo = loA * arc + pen - mo.w * .5;
-    float m = smoothstep(px * .7, -px * .7, d) * vis;
-    vec3 deep = mix(ink, vec3(.93, .36, .46), smoothstep(.45, 1., (r.y - hi) / max(lo - hi, 1.)) * smoothstep(4., 8., lo - hi) * .85);
-    c = mix(c, deep, m);
-    a = max(a, m);
-  }
-  // brows
-  if (mp.w > .01) {
-    for (int s = 0; s < 2; s++) {
-      vec4 b = B(i, 14 + s);
-      vec2 dir = vec2(cos(b.z), sin(b.z));
-      vec2 e = q - b.xy;
-      float along = clamp(dot(e, dir), -b.w, b.w);
-      float d = length(e - dir * along + vec2(0, 1.6) * (1. - along * along / (b.w * b.w))) - 1.35;
-      float m = smoothstep(px * .7, -px * .7, d) * mp.w * vis;
-      c = mix(c, ink, m);
-      a = max(a, m);
-    }
-  }
-}
-
 void main() {
   vec2 p = vP;
   vec2 m = body(p);
@@ -486,7 +399,7 @@ void main() {
       C += B(i, 5).rgb * w;
       glass += B(i, 2).y * w;
       // a ring of light running through her from where something entered
-      vec4 rip = B(i, 17);
+      vec4 rip = B(i, 9);
       if (rip.w > .01) {
         float q = (length(local(i, p) / 60. - rip.xy) - rip.z) / .13;
         flash += exp(-q * q) * rip.w * w;
@@ -514,7 +427,6 @@ void main() {
     spec += smoothstep(1., .3, length((n.xy - vec2(-.66, -.3)) / .06)) * .75;
     c = mix(c, vec3(1), clamp(spec, 0., 1.));
     float a = mix(1., clamp(.05 + rim * .6 + bounce * .14 + spec + flash * .4, 0., 1.), glass);
-    for (int i = 0; i < uCount; i++) face(i, p, c, a, h);
     a *= cover;
     o = vec4(c * a, a) + o * (1. - a);
   }
@@ -599,6 +511,7 @@ class Painter {
       gl.linkProgram(program);
       return { program, at: null };
     });
+    this.mask = new Mask(gl, this.parallel);
     const texture = (unit, kind) => {
       gl.activeTexture(gl.TEXTURE0 + unit);
       gl.bindTexture(kind, gl.createTexture());
@@ -692,7 +605,7 @@ class Painter {
 
   paint() {
     const gl = this.gl;
-    if (this.lost || !this.w || !this.ready(this.programs[0])) return;
+    if (this.lost || !this.w || !this.ready(this.programs[0]) || !this.mask.ready()) return;
     gl.activeTexture(gl.TEXTURE1);
     for (const v of this.crowd) {
       if (!v.formChanged) continue;
@@ -718,7 +631,10 @@ class Painter {
       if (host && !(host.bond > 0) && together.get(host)?.length < CROWD) together.get(host).push(v);
       else together.set(v, [v]);
     }
-    for (const group of together.values()) this.draw(group);
+    for (const group of together.values()) {
+      this.draw(group);
+      for (const v of group) this.mask.draw(v, this.time, this.dpr, this.box);
+    }
   }
 
   draw(group) {
@@ -840,17 +756,6 @@ function characterOf(id, child) {
     quick: lerp(1.1, 1.6, r()), wide: build[0], drop: build[1], square: build[2], tilt: lerp(-0.08, 0.08, r()) };
 }
 
-// Her arms and legs live in the same local coordinates as her face and props (her skin radius is 60):
-// long rounded liquid strokes growing from shoulder and hip pivots, mirrored left and right.
-const LIMBS = {
-  la: { d: 'M0 0 C-19 -9 -41 -2 -54 25', w: 11, x: -42, y: -14 },
-  ra: { d: 'M0 0 C19 -9 41 -2 54 25', w: 11, x: 42, y: -14 },
-  ll: { d: 'M0 0 C-2 15 -4 32 -11 46', w: 15, x: -22, y: 36 },
-  rl: { d: 'M0 0 C2 15 4 32 11 46', w: 15, x: 22, y: 36 },
-};
-const LIMB_ORDER = ['la', 'ra', 'll', 'rl'];
-const LIMB_HUE = { la: 0, ra: 1, ll: 0, rl: 1 }; // her left limbs take the first palette colour, right the second
-
 export class Velody {
   constructor(root, id, { palette = ['#9fe8ff', '#b8a6ff', '#ff9ec7'], parent = null } = {}) {
     this.id = id;
@@ -869,9 +774,12 @@ export class Velody {
 
     this.mood = 'calm';
     this.shape = 0.35;
-    this.pose = new Float64Array(MOODS.calm);
+    this.pose = Float64Array.from(MOODS.calm);
     this.poseV = new Float64Array(KEYS.length);
-    this.goal = MOODS.calm;
+    this.feeling = new Feeling(this.rand);
+    this.face = new Float32Array(FACE_DATA); // as its shader reads it
+    this.spot = new Float64Array(4);
+    this.how = { k: 1, small: 1, apart: 17.5, low: this.char.low, eyes: this.char.eyes, mouth: this.char.mouth, cheek: 1, lid: 0, joy: 0, out: 1, yaw: 0, pitch: 0, lips: { k: 0, jaw: 0, width: 0, round: 0, teeth: 0, open: 0 } };
     this.setPalette(palette);
     this.color = (parent ? parent.color : this.targetColor).map((c) => c.slice());
 
@@ -917,7 +825,6 @@ export class Velody {
     this.born = null;
     this.leaving = null;
     this.alive = true;
-    this.buildLimbs(); // glowing liquid arms and legs, dancing over the stage beside her body
   }
 
   // ---- what the stage asks of her
@@ -929,7 +836,6 @@ export class Velody {
     // The face is dark, so the light behind it may never be: a dark first colour still glows.
     this.targetColor = this.targetColor.map((c, i) => glowing(c, [0.66, 0.36, 0.2][i]));
     if (now) this.color = this.targetColor.map((c) => c.slice());
-    if (this.limbSvg) this.tintLimbs();
   }
 
   place(x, y, r, immediate = false) {
@@ -1053,6 +959,11 @@ export class Velody {
     return this.alive;
   }
 
+  /** What she feels: a mixture like { joy: 0.6, longing: 0.4 } that is there at a moment `at` of her clock and stays for `hold` seconds. */
+  feel(mix, { at = this.time + 0.2, hold, pull } = {}) {
+    this.feeling.show(mix, { at, hold, pull });
+  }
+
   /** Moods, attention, blinking: everything that is about being someone. */
   mind(t, dt, sig) {
     const state = this.said?.state;
@@ -1064,10 +975,11 @@ export class Velody {
     if (mood !== this.felt) {
       const was = this.felt;
       this.felt = mood;
-      this.goal = MOODS[mood] ?? MOODS.calm;
       this.gaze.until = 0; // a new thought, a new look
       if (was) this.react(mood, was);
     }
+    const heard = state === 'listening' || state === 'thinking'; // then she is with him, whatever she felt
+    this.feeling.step(t, MOODS[mood] ?? MOODS.calm, heard);
 
     // attention
     if (this.interest?.until > t) {
@@ -1079,7 +991,8 @@ export class Velody {
 
     if (t > this.blinkAt) {
       this.blink = 0;
-      this.blinkAt = t + (this.rand() < 0.16 ? 0.24 : (mood === 'listen' ? 3.4 : 2.2) + this.rand() * 3.6);
+      const often = this.feeling.blinks ?? (mood === 'listen' ? 0.19 : 0.25);
+      this.blinkAt = t + (this.rand() < 0.16 ? 0.24 : Math.min(9, (0.45 + this.rand() * 1.1) / Math.max(0.05, often)));
     }
     if (this.blink >= 0) {
       this.blink += dt / (mood === 'sleepy' ? 0.5 : 0.24);
@@ -1166,9 +1079,24 @@ export class Velody {
     this.level = approach(this.level ?? 0, mic, 5, dt);
     if (mic > 0.35) this.spoke = this.time;
     if (was > 0.12 && this.level * this.listen <= 0.12 && this.time - (this.spoke ?? 0) < 1.5) this.nod.v += 1.5;
-    // The mouth follows the syllables; while a line of a song is sung she sings along.
-    const sing = sig && sig.line >= 0 && sig.lineP < 0.92 && !this.parent && this.speak < 0.1 && this.groove > 0.2 ? clamp(sig.mid * 0.75 + sig.onset * 0.35, 0, 0.85) : 0;
-    this.mouthing = approach(this.mouthing, Math.max(clamp((own - 0.1) * 1.35, 0, 1) * this.speak, sing), 30, dt);
+    // The mouth follows the syllables of what she says; in a song it sings the vowels of the line, or the voice when nobody knows the words.
+    const sung = this.parent ? null : sig?.lips;
+    const hum = sig && sig.line >= 0 && sig.lineP < 0.92 && !this.parent && this.speak < 0.1 && this.groove > 0.2 ? clamp(sig.mid * 0.75 + sig.onset * 0.35, 0, 0.85) : 0;
+    this.mouthing = approach(this.mouthing, Math.max(clamp((own - 0.1) * 1.35, 0, 1) * this.speak, sung?.k ? 0 : hum), 30, dt);
+    const { lips } = this.how;
+    const says = this.mouthing > 0.03;
+    const quick = 1 - Math.exp(-dt * 30);
+    const toward = (name, to) => (lips[name] += (to - lips[name]) * quick);
+    if (sung?.k && this.speak < 0.1) for (const name in lips) toward(name, sung[name]);
+    else {
+      const v = this.time * 7;
+      toward('k', says ? 1 : 0);
+      toward('jaw', this.mouthing * 0.95);
+      toward('open', this.mouthing * 0.3);
+      toward('width', 0.35 * Math.sin(v) + 0.2 * Math.sin(v * 1.7));
+      toward('round', 0.3 + 0.3 * Math.sin(v * 0.8 + 1));
+      toward('teeth', 0.4);
+    }
   }
 
   /** Steps that land on the beat. Knowing the phase, she can be in the air before it and down on it. */
@@ -1274,16 +1202,18 @@ export class Velody {
       spring(m.a, 0, w, z, h);
       spring(m.b, 0, w, z, h);
     }
-    spring(this.eyes.yaw, this.gaze.yaw, 34, 0.85, h);
-    spring(this.eyes.pitch, this.gaze.pitch, 34, 0.85, h);
+    spring(this.eyes.yaw, this.gaze.yaw + this.pose[KEY.lookX] * 0.42, 34, 0.85, h);
+    spring(this.eyes.pitch, this.gaze.pitch + this.pose[KEY.lookY] * 0.34, 34, 0.85, h);
     spring(this.head.yaw, this.gaze.yaw * 0.62, 10, 0.75, h);
     spring(this.head.pitch, this.gaze.pitch * 0.62, 10, 0.75, h);
     spring(this.nest.x, this.nestAt[0], 9, 0.7, h);
     spring(this.nest.y, this.nestAt[1], 9, 0.7, h);
     spring(this.nest.k, this.nestAt[2], 9, 0.7, h);
+    const { w: quick, goal } = this.feeling;
     for (let i = 0; i < KEYS.length; i++) {
-      const [w, z] = RATES[i];
-      this.poseV[i] += (w * w * (this.goal[i] - this.pose[i]) - 2 * z * w * this.poseV[i]) * h;
+      const [follows, z] = RATES[i];
+      const w = Math.min(48, quick * follows);
+      this.poseV[i] += (w * w * (goal[i] - this.pose[i]) - 2 * z * w * this.poseV[i]) * h;
       this.pose[i] += this.poseV[i] * h;
     }
     for (let i = this.drops.length - 1; i >= 0; i--) {
@@ -1548,13 +1478,13 @@ export class Velody {
 
   show(t, dt, sig, dance) {
     const p = this.pose;
-    const g = (k) => p[KEY[k]];
+    const g = (i) => p[i];
     const { pos, vel, char, data: u } = this;
     for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) this.color[i][j] = approach(this.color[i][j], this.targetColor[i][j], 3.2, dt);
 
     // ---- the body as a matrix: tilt, lag, stretch along the way, squash
-    const breathe = Math.sin((this.air = (this.air ?? this.slot) + dt * g('pace')));
-    const size = (pos.r / SKIN) * (g('size') + this.swell.x + breathe * g('breath') * 0.6) * (dance?.size ?? 1);
+    const breathe = Math.sin((this.air = (this.air ?? this.slot) + dt * g(KEY.pace)));
+    const size = (pos.r / SKIN) * (g(KEY.size_) + this.swell.x + breathe * g(KEY.breath) * 0.6) * (dance?.size ?? 1);
     const speed = Math.hypot(vel.x, vel.y);
     const e = 0.36 * Math.tanh(speed / (Math.max(pos.r, 12) * 16));
     const dx = speed > 1 ? vel.x / speed : 1;
@@ -1562,11 +1492,11 @@ export class Velody {
     const v00 = 1 + e * dx * dx - e * 0.55 * dy * dy;
     const v11 = 1 + e * dy * dy - e * 0.55 * dx * dx;
     const v01 = e * 1.55 * dx * dy;
-    const flat = 0.34 * Math.tanh((this.squash.x - breathe * g('breath')) / 0.34);
+    const flat = 0.34 * Math.tanh((this.squash.x - breathe * g(KEY.breath)) / 0.34);
     const qx = 1 + flat * 0.62;
     const qy = 1 - flat;
     const lag = 0.3 * Math.tanh(this.shear.x / 0.3);
-    const roll = g('roll') + char.tilt + (dance?.roll ?? 0) + Math.sin(t * 0.8 + this.slot) * 0.025 + clamp(vel.x / (pos.r * 40 + 1), -0.25, 0.25);
+    const roll = g(KEY.roll) + char.tilt + (dance?.roll ?? 0) + Math.sin(t * 0.8 + this.slot) * 0.025 + clamp(vel.x / (pos.r * 40 + 1), -0.25, 0.25);
     // shear × stretch × squash, then turned and scaled
     const a = (v00 + lag * v01) * qx;
     const b = v01 * qx;
@@ -1580,16 +1510,16 @@ export class Velody {
     const det2 = (a * d - b * c) ** 2;
     const halo = Math.sqrt(Math.max(0.09, (tr - Math.sqrt(Math.max(0, tr * tr - 4 * det2))) / 2));
     const det = m[0] * m[3] - m[1] * m[2] || 1;
-    this.at.x = pos.x + (dance?.x ?? 0) * pos.r;
+    this.at.x = pos.x + ((dance?.x ?? 0) + g(KEY.shake) * 0.022 * Math.sin(t * 74)) * pos.r;
     this.at.y = pos.y + (this.hop.y + (dance?.y ?? 0) + flat * 0.55 + this.nod.x * 0.12) * pos.r;
     const wide = this.form ? 2.8 : this.drops.length ? 3.1 : 2.6;
     this.reach = SKIN * size * wide * (1 + e);
 
     // ---- light
     this.lit *= Math.exp(-dt * 5);
-    this.turn += dt * g('swirl');
+    this.turn += dt * g(KEY.swirl);
     const talk = this.speak * this.own[WAVE - 1];
-    const light = g('light') + breathe * 0.05 + this.lit * 0.35 + (dance?.light ?? 0) + talk * 0.35 + this.listen * at(this.mic, 0.4) * 0.5 + this.delight.x * 0.2;
+    const light = g(KEY.light) + breathe * 0.05 + this.lit * 0.35 + (dance?.light ?? 0) + talk * 0.35 + this.listen * at(this.mic, 0.4) * 0.5 + this.delight.x * 0.2;
     this.think = approach(this.think ?? 0, this.felt === 'think' ? 1 : 0, 4, dt);
     const { ink, ripple } = this;
     ink.a *= Math.exp(-dt * 2.4);
@@ -1601,34 +1531,36 @@ export class Velody {
 
     u.set([this.at.x, this.at.y, size, this.slot], 0);
     u.set([m[3] / det, -m[1] / det, -m[2] / det, m[0] / det], 4);
-    u.set([this.form ? 1 : 0, this.glass, light, g('glow') + this.lit * 0.5 + (dance?.light ?? 0)], 8);
+    u.set([this.form ? 1 : 0, this.glass, light, g(KEY.glow) + this.lit * 0.5 + (dance?.light ?? 0)], 8);
     u.set([...this.color[0], this.turn], 12);
     u.set([...this.color[1], this.think], 16);
     u.set([...this.color[2], this.parent ? 0 : this.listen], 20);
     u.set([this.slosh.x.x, this.slosh.y.x, this.parent ? 0 : this.speak, halo], 24);
     u.set([ink.x, ink.y, ink.r, ink.a], 28);
     u.set([...ink.color, this.bond], 32);
-    u.set([ripple.x, ripple.y, ripple.r, ripple.a], 68);
-    this.express(t, dt, g, u, dance);
+    u.set([ripple.x, ripple.y, ripple.r, ripple.a], 36);
+    this.matrix = m;
+    this.scale = size;
+    this.express(t, dt, g, dance);
 
     if (this.worn.length || this.old.length) this.carry(m, size);
-    this.tintLimbs();
-    this.poseLimbs(t, m, dance, sig);
   }
 
   /** The face: every feature sits on a ball that turns, the eyes a little ahead of it. */
-  express(t, dt, g, u, dance) {
-    const { char } = this;
+  express(t, dt, g, dance) {
+    const { char, spot } = this;
     this.spin = Math.max(0, this.spin - dt / 0.62);
     const s = 1 - this.spin;
     const whirl = this.spin ? TAU * s * s * (3 - 2 * s) : 0;
     const yaw = this.head.yaw.x + (dance?.yaw ?? 0) + whirl;
-    const pitch = this.head.pitch.x + g('pitch') + this.nod.x * 0.35;
+    const pitch = this.head.pitch.x + g(KEY.pitch) + this.nod.x * 0.35;
     const small = 1 + 0.34 * (1 - smooth(20, 62, this.pos.r)); // like small type, a small face is drawn larger
     const k = small * this.nest.k.x;
     const ox = this.nest.x.x;
     const oy = this.nest.y.x + (1 - small) * 4;
-    const on = (x, y, yw, pt) => {
+    const [ey, ep] = [yaw + (this.eyes.yaw.x - this.head.yaw.x) * 0.8, pitch + (this.eyes.pitch.x - this.head.pitch.x) * 0.8];
+    const on = (x, y, eyes) => {
+      const [yw, pt] = eyes ? [ey, ep] : [yaw, pitch];
       const X = x / SKIN;
       const Y = y / SKIN;
       const Z = Math.sqrt(1 - X * X - Y * Y);
@@ -1636,45 +1568,24 @@ export class Velody {
       const z1 = Z * Math.cos(yw) - X * Math.sin(yw);
       const y1 = Y * Math.cos(pt) + z1 * Math.sin(pt);
       const z2 = z1 * Math.cos(pt) - Y * Math.sin(pt);
-      return [ox + x1 * SKIN * k, oy + y1 * SKIN * k, clamp(z2 / Z, 0.2, 1.12), smooth(0, 0.3, z2)];
+      spot[0] = ox + x1 * SKIN * k;
+      spot[1] = oy + y1 * SKIN * k;
+      spot[2] = clamp(z2 / Z, 0.2, 1.12);
+      spot[3] = smooth(0, 0.3, z2);
     };
-    const ey = yaw + (this.eyes.yaw.x - this.head.yaw.x) * 0.8;
-    const ep = pitch + (this.eyes.pitch.x - this.head.pitch.x) * 0.8;
-    const joy = Math.max(this.delight.x, dance?.joy ?? 0);
-    const lid = this.blink < 0 ? 0 : this.blink < 0.3 ? smooth(0, 0.3, this.blink) : 1 - smooth(0.42, 1, this.blink);
-    const low = char.low;
-    let w = lerp(g('eyeW'), 8.4, joy) * char.eyes;
-    let h = lerp(g('eyeH'), 2.5, joy) * char.eyes;
-    let bend = lerp(g('bend'), 7, joy);
-    if (h > 2.6) {
-      h = lerp(h, 1.4, lid);
-      bend = lerp(bend, -2.2, lid);
-      w = lerp(w, w * 1.12, lid);
-    }
-    h = Math.max(1.3, h * (1 + this.speak * 0.05));
-    const apart = 17.5 * char.apart;
-    const L = on(-apart, -3 + low, ey, ep);
-    const R = on(apart, -3 + low, ey, ep);
-    u.set([L[0], L[1], w * k * L[2], h * k], 36);
-    u.set([R[0], R[1], w * k * R[2], h * k], 40);
     // Inside the parent there is only liquid: a child's face is there as far as the child is out of her.
     const P = this.bond > 0 ? this.host : null;
-    const out = P ? smooth(0.3, 1.05, (Math.hypot(this.pos.x - P.pos.x, this.pos.y - P.pos.y) - P.pos.r) / this.pos.r) : 1;
-    u.set([bend * k, clamp(g('glint'), 0, 1) * (1 - lid) * (1 - joy), clamp(g('cheek') + joy * 0.4, 0, 1.6) * char.cheek * 0.6, out], 44);
-
-    const open = clamp(g('open') + this.mouthing * 1.05 + joy * 0.35, 0, 1.1);
-    const round = clamp(g('round') + this.mouthing * 0.35 * (0.5 + 0.5 * Math.sin(t * 9)), 0, 1);
-    const M = on(0, 13 + low, yaw, pitch);
-    u.set([M[0], M[1], Math.max(3, lerp(g('mouthW'), 9, joy) * (1 + 0.12 * open - round * open * 0.3)) * char.mouth * k * M[2], (g('smile') * 0.8 + joy * 1.6) * (1 - open * 0.45) * char.mouth * k], 48);
-    const browA = clamp(g('browA'), 0, 1) * (1 - joy);
-    u.set([open * 8.5 * char.mouth * k, round, M[3], browA], 52);
-    for (const [s, e, o] of [[-1, L, 56], [1, R, 60]]) {
-      u.set([e[0], e[1] + (-h - 6.5 + g('browY') * 0.8 + s * Math.min(0, g('browT')) * 12) * k, g('browT') < 0 ? 0.1 : -s * g('browT'), 6 * k * e[2]], o);
-    }
-    const cl = on(-apart - 13, 10 + low, yaw, pitch);
-    const cr = on(apart + 13, 10 + low, yaw, pitch);
-    u.set([cl[0], cl[1], cr[0], cr[1]], 64);
-    u.set([L[3], R[3], small, 0], 72);
+    const { how } = this;
+    how.cheek = char.cheek;
+    how.out = P ? smooth(0.3, 1.05, (Math.hypot(this.pos.x - P.pos.x, this.pos.y - P.pos.y) - P.pos.r) / this.pos.r) : 1;
+    how.joy = Math.max(this.delight.x, dance?.joy ?? 0);
+    how.lid = this.blink < 0 ? 0 : this.blink < 0.3 ? smooth(0, 0.3, this.blink) : 1 - smooth(0.42, 1, this.blink);
+    how.k = k;
+    how.small = small;
+    how.apart = 17.5 * char.apart;
+    how.yaw = this.eyes.yaw.x;
+    how.pitch = this.eyes.pitch.x;
+    lay(this.face, g, on, spot, how);
   }
 
   /** What she wears is drawn at the size she is going to have, and scaled only on the way there. */
@@ -1692,107 +1603,9 @@ export class Velody {
     for (const s of [...this.worn, ...this.old]) s.style.transform = css;
   }
 
-  /** One lightweight SVG per creature for her limbs, kept behind the WebGL skin and worn sheets. */
-  buildLimbs() {
-    const svg = document.createElementNS(NS, 'svg');
-    svg.setAttribute('aria-hidden', 'true');
-    svg.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none';
-    const root = document.createElementNS(NS, 'g');
-    svg.append(root);
-    this.limbs = {};
-    for (const k of LIMB_ORDER) {
-      const { d, w, x, y } = LIMBS[k];
-      const g = document.createElementNS(NS, 'g');
-      const glow = document.createElementNS(NS, 'path');
-      const core = document.createElementNS(NS, 'path');
-      // A wide translucent stroke for the liquid light and a bright narrow stroke inside it.
-      for (const [p, sw, a] of [[glow, w * 2.1, 0.24], [core, w, 0.96]]) {
-        p.setAttribute('d', d);
-        p.setAttribute('fill', 'none');
-        p.setAttribute('stroke-linecap', 'round');
-        p.setAttribute('stroke-linejoin', 'round');
-        p.setAttribute('stroke-width', sw);
-        p.setAttribute('opacity', a);
-      }
-      g.append(glow, core);
-      root.append(g);
-      this.limbs[k] = { g, glow, core, x, y };
-    }
-    this.limbRoot = root;
-    this.limbSvg = svg;
-    this.limbRgb = null;
-    this.painter.canvas.before(svg); // the liquid body and her worn drawings stay above the limbs
-    this.tintLimbs();
-  }
-
-  /** Colours the limb strokes from the palette she is showing; they ease with her body after setPalette. */
-  tintLimbs() {
-    if (!this.limbs) return;
-    const c = this.color;
-    const q = (v) => Math.round(clamp(v, 0, 1) * 255);
-    const rgb = [q(c[0][0]), q(c[0][1]), q(c[0][2]), q(c[1][0]), q(c[1][1]), q(c[1][2])];
-    const old = this.limbRgb;
-    if (old && rgb.every((v, i) => v === old[i])) return;
-    this.limbRgb = rgb;
-    const mix = (i, k) => `rgb(${Math.round(lerp(rgb[i * 3], 255, k))},${Math.round(lerp(rgb[i * 3 + 1], 255, k))},${Math.round(lerp(rgb[i * 3 + 2], 255, k))})`;
-    const glow = [mix(0, 0.06), mix(1, 0.06)];
-    const core = [mix(0, 0.28), mix(1, 0.28)];
-    for (const k of LIMB_ORDER) {
-      const hue = LIMB_HUE[k];
-      this.limbs[k].glow.setAttribute('stroke', glow[hue]);
-      this.limbs[k].core.setAttribute('stroke', core[hue]);
-    }
-  }
-
-  /** Poses the limbs with her body matrix and the melody: arms alternate raising, legs kick and step, calm sways. */
-  poseLimbs(t, m, dance, sig) {
-    if (!this.limbs) return;
-    const groove = clamp(this.groove, 0, 1);
-    const music = !!(sig && sig.beat >= 0 && t - (this.heardBeat ?? -9) < 0.3); // the same live-beat test as dance()
-    const beat = music ? sig.beat + (sig.phase ?? 0) : t * 1.7; // the quiet beat dance() keeps when no song plays
-    const phase = beat - Math.floor(beat);
-    const side = Math.cos(Math.PI * beat); // alternates sign on every beat
-    const bass = music ? clamp((sig.bass ?? 0) + (sig.energy ?? 0) * 0.4, 0, 1.2) : 0.35;
-    const pulse = clamp(music ? Math.max(sig.pulse ?? 0, Math.exp(-phase * 5)) : Math.exp(-phase * 5), 0, 1);
-    const bounce = groove * (0.25 + 0.75 * pulse) * (0.55 + 0.45 * clamp(bass, 0, 1)) + (music ? groove * clamp(sig.down ?? 0, 0, 1) * 0.15 : 0);
-    const sx = 1 + bounce * 0.075;
-    const sy = 1 - bounce * 0.055;
-    const calm = 1 - groove;
-    const seed = (this.slot ?? 0) * 1.9 + (this.parent ? 1.4 : 0);
-    const sway = Math.sin(t * 1.05 + seed);
-    const sway2 = Math.sin(t * 0.77 + seed * 1.6);
-    const amp = groove * clamp(0.55 + bass * 0.75, 0.45, 1.3) * (this.parent ? 0.88 : 1);
-    const wave = Math.sin(TAU * phase) * 0.08 * amp;
-    const joy = 1 + clamp(dance?.joy ?? 0, 0, 1) * 0.25;
-    // Arms: one rises on each beat while the other stays lower; at rest they sway gently from the shoulders.
-    const armL = amp * joy * (0.42 + 0.5 * side) + wave + calm * (0.06 * sway + 0.028 * sway2);
-    const armR = -amp * joy * (0.42 - 0.5 * side) + wave + calm * (-0.06 * sway - 0.028 * sway2);
-    // Legs: alternating outward kicks and small lifts, so one foot steps while the other plants.
-    const legL = amp * (0.24 + 0.4 * side) + groove * 0.1 * Math.sin(TAU * phase) + calm * 0.025 * sway2;
-    const legR = -amp * (0.24 - 0.4 * side) + groove * 0.1 * Math.sin(TAU * phase + Math.PI) - calm * 0.025 * sway2;
-    const step = groove * (3.5 + 4.5 * pulse) * clamp(0.55 + bass * 0.45, 0, 1);
-    const liftL = Math.max(0, side) * step;
-    const liftR = Math.max(0, -side) * step;
-    const deg = 180 / Math.PI;
-    const { x, y } = this.at;
-    this.limbRoot.setAttribute('transform',
-      `translate(${x.toFixed(2)} ${y.toFixed(2)}) matrix(${m[0].toFixed(4)} ${m[1].toFixed(4)} ${m[2].toFixed(4)} ${m[3].toFixed(4)} 0 0) scale(${sx.toFixed(4)} ${sy.toFixed(4)})`);
-    const place = (limb, angle, lift = 0) => {
-      limb.g.setAttribute('transform', `translate(${limb.x} ${(limb.y - lift).toFixed(2)}) rotate(${(angle * deg).toFixed(2)})`);
-    };
-    place(this.limbs.la, armL);
-    place(this.limbs.ra, armR);
-    place(this.limbs.ll, legL, liftL);
-    place(this.limbs.rl, legR, liftR);
-  }
-
   dispose() {
     this.alive = false;
     for (const s of [...this.worn, ...this.old]) s.remove();
-    this.limbSvg?.remove();
-    this.limbSvg = null;
-    this.limbRoot = null;
-    this.limbs = null;
     this.painter.leave(this);
   }
 }

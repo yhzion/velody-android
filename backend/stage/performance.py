@@ -19,11 +19,13 @@ from collections.abc import AsyncIterator
 
 import models
 import painter
+import song_concept
 import song_media
 import song_prompts
 import songs
+import wishes
 from common import DATA
-from cues import attr, box, outline, spot, with_attr, words
+from cues import attr, box, clean, outline, spot, with_attr, words
 from models import AHEAD, HANDS, RICHER
 from streams import Stream
 
@@ -32,13 +34,15 @@ PAST = DATA / "performances.json"  # the worlds of the last songs, so that the n
 LINES_AHEAD = 14
 WORLDS_AHEAD = 2
 HANDS_AT_ONCE = 10
-UNDERSTUDY = "opencode-go/hy4"  # writes a line in 5 to 7 s without thinking first, where the chosen model may take 20
+UNDERSTUDY = "datamaker/bunker-flash"  # a second try at a line, when the chosen model takes too long or hangs
 UNDERSTUDY_S = 7.0
-SPRINTER = "opencode-go/kimi-k3"  # plainer still, but its first line is there after 4 to 5 s
+SPRINTER = "datamaker/bunker-flash"  # plainer still, but it begins within 0.4 s
 SPRINTER_S = 4.5
+MEDIA_LEAD = 6.0  # what is planned for a line sooner than that is not painted in time
 WORLD_LEAD = 12.0  # a world is begun so much earlier than a line, because it takes a hand longer
 CURTAIN_S = 6.0  # a new song that can be played waits so long at most for its first lines
 MORPH = 0.45  # how long the stage takes to turn one line into the next
+KOREAN = 0.055, 0.09  # how high the Korean line is on a tall screen, and on a wide one
 TIGHT = 0.12  # a line is on the screen at least this long before it is sung
 VOICES = ("1", "2", "3", "4")
 PAGE_WAIT = 300.0  # a ready media asset waits this long for a page to be watching
@@ -64,14 +68,20 @@ class Piece:
         self.understudy: asyncio.Task | None = None
         self.tries = 0
         self.at = ""
+        self.before: Piece | None = None  # the same as it was before he wished it otherwise: it stays if this one is not ready in time
         self.sent = self.written = self.plain = False
 
 
 class Performance:
+    opening = ""  # the background until the first world is there
+
     def __init__(self, track: dict, hello: dict, model: str):
         self.track, self.hello, self.model = track, hello, model
         self.song = {k: track[k] for k in ("title", "artist") if track.get(k)}
         self.session = None
+        self.wishes = wishes.of(hello.get("device", ""))
+        self.korean: dict[int, str] = {}  # number -> what stands small under that line
+        self.translating: asyncio.Task | None = None
         self.beats: dict | None = None
         words = track.get("lyrics") or []
         self.unsure = bool(words and track.get("video") and not (track.get("lyrics_check") or {}).get("confirmed"))  # not to be used yet
@@ -96,11 +106,13 @@ class Performance:
         self.changed = asyncio.Event()
         self.heard = asyncio.Event()
         self.seen = asyncio.Event()  # somebody is watching
+        self.shown = asyncio.Event()  # and his page is ready for what comes
         self.ready = asyncio.Event()  # the beginning can be performed
         self.media_tasks: set[asyncio.Task] = set()
         self.media_seen = 0
         self.pace = 16.0  # seconds from asking a hand to its first cue, measured
         self.at, self.since = 0.0, None  # the page's clock: position, and when it was there; None while it stands still
+        self.concept = song_concept.of(track, model)  # the world that it has for those who know it, found meanwhile
         self.task = asyncio.create_task(self._run())
 
     # ------------------------------------------------------------------ the course of it
@@ -110,6 +122,7 @@ class Performance:
             async with asyncio.TaskGroup() as self.group:
                 self.listening = self.group.create_task(self._listen())
                 self.group.create_task(self._direct())
+                self.group.create_task(self._light_up())
                 self.planning = self.group.create_task(self._media())
                 await self._keep_ahead()
         except* Exception as group:
@@ -182,13 +195,15 @@ class Performance:
             for hand in filter(None, (p.work, p.understudy)):
                 hand.cancel()
         self.shots = {name: shot for name, shot in self.shots.items() if name[0] == "s"}
-        for task in filter(None, (self.boarding, self.planning, *self.media_tasks)):
+        for task in filter(None, (self.boarding, self.planning, self.translating, *self.media_tasks)):
             task.cancel()
-        self.planning = None
+        self.planning = self.translating = None
+        self.korean = {}
         self.boarded = False
 
     def _direct_words(self) -> None:
-        """The storyboard and the media again, when they were made for other words than these."""
+        """The storyboard and the media again, when they were made for other words than these; and their Korean, if he wants it."""
+        self._translate()
         if self.planning is None:
             self.planning = self.group.create_task(self._media())
             if self.boarding:  # else the director comes to it
@@ -223,19 +238,112 @@ class Performance:
                 section["energy"] = sum(level) / len(level) if level else None
             self.sections.append(section)
 
+    # ------------------------------------------------------------------ what he wishes meanwhile
+
+    def wish(self, wanted: dict, text: str | None = None) -> None:
+        """From the next line on it is as he wants it; what is ready stays in its place until the new one is."""
+        old, self.wishes = self.wishes, wanted
+        if self.listening is None:  # it has not begun
+            return
+        if wanted["translation"] != old["translation"]:
+            if wanted["translation"]:
+                self._translate()
+            else:
+                if self.translating:
+                    self.translating.cancel()
+                    self.translating = None
+                gone = [p for p in self._coming() if p.kind == "l" and p.sent and p.index in self.korean]
+                self.group.create_task(self._tell_all([self._korean_cue(p, "") for p in gone]))
+                self.korean = {}
+        if (wanted["size"], wanted["color"]) != (old["size"], old["color"]):
+            for p in self._coming():
+                if p.kind == "l" and p.shot:
+                    p.shot["place"], p.sent = self._shot(p)["place"], False
+        if wanted["looks"] != old["looks"] and not (text and wishes.at_once(text)):
+            for p in self._coming():
+                self._make_anew(p)
+        self.changed.set()
+
+    def _again_to_page(self, p: Piece) -> None:
+        """What waits for its time on the page is sent once more and takes its own place there."""
+        for q in filter(None, (p, p.before)):
+            q.sent = False
+        self.changed.set()
+
+    def _coming(self) -> list[Piece]:
+        """Whatever is on the screen or still to come."""
+        return [p for p in self.pieces.values() if self._over((p.kind, p.index)) > self.now()]
+
+    def _make_anew(self, p: Piece) -> None:
+        for hand in filter(None, (p.work, p.understudy)):
+            hand.cancel()
+        if not p.written:
+            p.work = p.understudy = None
+        else:
+            new = self.pieces[p.kind, p.index] = Piece(p.kind, p.index)
+            new.before, new.at, new.shot = p, p.at, p.shot  # under the same name and time it takes the other's place
+
+    def _translate(self) -> None:
+        if self.wishes["translation"] and self.text and not self.translating:
+            self.translating = self.group.create_task(self._write_korean())
+
+    async def _write_korean(self) -> None:
+        now = self.now() if self.session else 0
+        start = next((l["n"] for l in self.lines if self._leaves(l["n"]) > now + 1), 0)
+        try:
+            async for n, korean in wishes.translate(self.track, self.song, self.text, start):
+                self.korean[n] = korean
+                p = self.pieces.get(("l", n))
+                if not p or not p.sent or n not in self.place or self._leaves(n) < self.now():
+                    continue
+                if self._appears(n) > self.now() + 0.3:
+                    self._again_to_page(p)
+                else:  # it is being sung
+                    await self._tell_all([self._step_aside(p), self._shade(p), self._korean_cue(p, korean)])
+        except Exception:  # noqa: BLE001 - the song goes on without
+            log.exception("%s: no Korean lines", self.track["title"])
+
+    def _korean_cue(self, p: Piece, korean: str) -> str:
+        n = p.index
+        body = f'<p style="margin:0;color:{self.wishes["color"] or "var(--ink)"};opacity:.88;font-weight:500;line-height:1.25">{html.escape(korean)}</p>' if korean else ""
+        return (f'<cue id="l{n}-ko" layer="text" place="{spot(self._below(p))}" at="{p.at or f"t:{self._appears(n):.2f}"}" until="t:{self._leaves(n):.2f}" '
+                f'out="0.25s">{body}</cue>')
+
+    def _below(self, p: Piece) -> tuple[float, float, float, float]:
+        """Where the Korean stands: under the line, or above it where there is no room."""
+        x, y, w, h = box(p.shot["place"])
+        wide = self.hello.get("w", 475) > self.hello.get("h", 751)
+        width, height = max(w, 0.6 if wide else 0.88), KOREAN[wide]
+        top = y + h + 0.012 if y + h + 0.012 + height <= 0.985 else max(0.0, y - 0.012 - height)
+        return min(max(0.0, x + (w - width) / 2), 1 - width), top, width, height
+
+    def _room(self, p: Piece) -> tuple[float, float, float, float]:
+        """What a line takes of the screen, with the Korean if it has some."""
+        x, y, w, h = box(p.shot["place"])
+        if p.index not in self.korean:
+            return x, y, w, h
+        kx, ky, kw, kh = self._below(p)
+        left, top = min(x, kx), min(y, ky)
+        return left, top, max(x + w, kx + kw) - left, max(y + h, ky + kh) - top
+
+    async def _tell_all(self, cues: list[str]) -> None:
+        for cue in cues:
+            await self._tell(cue)
+
+    # ------------------------------------------------------------------ the director
+
     async def _direct(self) -> None:
         """The curtain first: light, type, title and one idea, from which the hands can begin. Then the storyboard."""
         if not self.text and not self.unsure:
             await self.heard.wait()
         past = self._past()
         t0 = time.monotonic()
-        prompt = song_prompts.curtain_prompt(self._brief(), self.text, self.hello, past)
-        raising = asyncio.create_task(self._raise_curtain(self.model, prompt))
+        raising = asyncio.create_task(self._raise(self.model, past))
         watched = asyncio.create_task(self.seen.wait())
         try:
             await asyncio.wait([raising, watched], return_when=asyncio.FIRST_COMPLETED)
             if not self.scene and not self.sung:  # the song is on and the screen still dark: whoever is first
-                racing = {raising, *(asyncio.create_task(self._raise_curtain(m, prompt)) for m in (UNDERSTUDY, SPRINTER))}
+                racing = {raising, *(asyncio.create_task(self._raise(m, past)) for m in {UNDERSTUDY, SPRINTER})}
                 try:
                     while racing and not self.scene:
                         _, racing = await asyncio.wait(racing, return_when=asyncio.FIRST_COMPLETED)
@@ -248,11 +356,38 @@ class Performance:
             raising.cancel()
             watched.cancel()
         log.info("%s: curtain up after %.1fs", self.track["title"], time.monotonic() - t0)
+        await self.concept.seen.wait()  # a moment at most; what is written next is written in that light
+        if self.scene and (scene := _relit(self.scene, self.concept.sheet)) != self.scene:
+            self.scene = scene
+            await self._tell(scene)
         self.directed.set()
         self.changed.set()
         if not self.sung:
             await self.heard.wait()
         self.boarding = self.group.create_task(self._board())
+
+    async def _raise(self, model: str, past: list[str]) -> None:
+        """The curtain, in the light that the song has already for those who know it if nobody is watching yet and it can wait for that."""
+        waits = [asyncio.create_task(event.wait()) for event in (self.concept.seen, self.seen)]
+        try:
+            await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for wait in waits:
+                wait.cancel()
+        await self._raise_curtain(model, song_prompts.curtain_prompt(self._brief(), self.text, self.hello, past))
+
+    async def _light_up(self) -> None:
+        """The colours of the release and a first background, as soon as they are known and somebody is watching: no hand has to write them."""
+        await self.shown.wait()
+        await self.concept.seen.wait()
+        sheet = self.concept.sheet
+        if not sheet or any(p.sent or p.written for (kind, _), p in self.pieces.items() if kind == "s"):
+            return
+        if not self.scene:
+            await self._tell(_relit('<cue id="scene" op="scene"></cue>', sheet))
+        if opening := self.concept.opening(self.hello.get("w", 475) > self.hello.get("h", 751)):
+            self.opening = clean(opening)
+            await self._tell(self.opening)
 
     @staticmethod
     def _past() -> list[str]:
@@ -307,13 +442,16 @@ class Performance:
                         await self.heard.wait()
                 if not self.text:
                     return
-            prompt = song_prompts.media_prompt(self._brief(), self.text, self.sections, self.hello)
+            await self.concept.known.wait()  # what it plans is needed at its lines only, and a picture from another world is worse than none
+            start = next((l["n"] for l in self.lines if self._appears(l["n"]) > self.now() + MEDIA_LEAD), None) if self.session else None
+            prompt = song_prompts.media_prompt(self._brief(), self.text, self.sections, self.hello, start)
             before = self.media_seen
             async for cue in self._directions("media", prompt, self.model):
                 beat = song_media.parse_beat(cue, self.text)
                 if beat is None or self.media_seen - before >= 16:
                     continue
                 self.media_seen += 1
+                beat.world, beat.artwork = self.concept.look(beat.prompt, beat.kind == "cutout")
                 task = asyncio.create_task(self._show_media(beat, f"m{self.media_seen}"))
                 self.media_tasks.add(task)
                 task.add_done_callback(self._media_done)
@@ -413,7 +551,7 @@ class Performance:
 
     def _brief(self) -> dict:
         b = self.beats or {}
-        return {**self.song, **({"style": self.track["style"]} if self.track.get("style") else {}),
+        return {**self.song, **({"concept": self.concept.sheet} if self.concept.sheet else {}), **({"style": self.track["style"]} if self.track.get("style") else {}),
                 **({"tempo": round(b["tempo"]), "seconds": round(b["duration"])} if b and self.whole else {})}
 
     # ------------------------------------------------------------------ time
@@ -498,6 +636,13 @@ class Performance:
                 if self.session and not p.sent and self._settled(key):
                     if p.written:
                         await self._send(p)
+                    elif p.before and left < 0.9 and (kind == "l" or not p.before.sent):  # what was there before he wished it otherwise
+                        if kind == "l":  # a line has its moment; a world may still change later
+                            if p.work:
+                                p.work.cancel()
+                            p = self.pieces[key] = p.before
+                        if not (old := p.before or p).sent:
+                            await self._send(old)
                     elif kind == "l" and left < 0.9:
                         if left > 0.45:
                             wait = left - 0.4
@@ -547,7 +692,9 @@ class Performance:
     async def _read(self, name: str, prompt: str, rank: int, model: str) -> AsyncIterator[str]:
         if not self.session and not self.sung:
             rank = AHEAD  # nobody waits for it yet
-        stream = Stream(f"{self.track['id'][-12:]}-{name}", model, f"{prompt}\n\n{song_prompts.AT_ONCE}", "music", system=system_text(), rank=rank)
+        prompt = "\n\n".join(filter(None, (prompt, wishes.asked(self.wishes["looks"]), song_prompts.AT_ONCE)))
+        stream = Stream(f"{self.track['id'][-12:]}-{name}", model, prompt, "music", system=system_text(), rank=rank)
+        stream.dress = self.concept.dress
         self.writing.add(stream)
         q = stream.subscribe()
         work = asyncio.create_task(stream.run())
@@ -575,7 +722,11 @@ class Performance:
             bw = min(bw, 0.74) if bh > 0.66 else bw
         else:
             bh = min(bh, 0.72)
-        b = min(b[0], 1 - bw), min(b[1], 1 - bh), bw, bh
+        if (size := self.wishes["size"]) != 1:
+            b = b[0] - bw * (size - 1) / 2, b[1] - bh * (size - 1) / 2
+            bw, bh = min(bw * size, 0.74 if wide else 0.96), min(bh * size, 0.8 if wide else 0.6)
+        foot = KOREAN[wide] + 0.027 if self.wishes["translation"] else 0.0
+        b = min(max(0.0, b[0]), 1 - bw), min(max(0.0, b[1]), 1 - bh - foot), bw, bh
         voice = shot.get("voice") if shot.get("voice") in VOICES else VOICES[p.index % 4]
         i = self.place.get(p.index, p.index)
         before = self.pieces.get(("l", self.lines[i - 1]["n"] if self.lines and i else i - 1))
@@ -621,6 +772,10 @@ class Performance:
                                            self._told("s", k + 1), " / ".join(self.text[n] for n in s["lines"]))
         made = [cue async for cue in self._written(f"s{k}", prompt, left, model)]
         p.cues, p.written = made, bool(made)
+        if made and p.before:  # the light is another than the coming lines were dressed for
+            for q in self._coming():
+                if q.kind == "l" and self._appears(q.index) > self.now() + 0.3:
+                    self._again_to_page(q)
         self._again(p)
 
     async def _written(self, name: str, prompt: str, left: float, model: str) -> AsyncIterator[str]:
@@ -658,7 +813,12 @@ class Performance:
             return with_attr(cue, "id", f"l{i}-x")
         for name, value in (("id", p.shot["id"]), ("line", str(self.place[i])), ("layer", "text"), ("place", p.shot["place"]), ("out", "0.25s")):
             cue = with_attr(cue, name, value)
+        if i in self.korean:  # close above it
+            side = next((word for word in (attr(cue, "align") or "").split() if word in ("left", "right")), "")
+            cue = with_attr(cue, "align", f"{side} {'bottom' if self._below(p)[1] > box(p.shot['place'])[1] else 'top'}".strip())
         cue = _readable(cue, *self._light_at(i)[1:])
+        if color := self.wishes["color"]:
+            cue = cue.replace("<style>", f"<style>.u{{color:{color}!important;-webkit-text-fill-color:{color}!important}}", 1)
         return cue if attr(cue, "split") in ("words", "chars") else with_attr(cue, "split", "words")
 
     def _light_at(self, n: int) -> tuple[int, str, list[str]]:
@@ -676,8 +836,8 @@ class Performance:
         dark = _light(ink) > 0.4
         color = min(colors, key=lambda c: _light(c) if dark else -_light(c), default="#000000")
         world = self.pieces.get(("s", k))
-        deep = 0.82 if world and any("data-material" in c for c in world.cues) else 0.4  # a drawn world is calm by itself, a painting is not
-        x, y, w, h = box(p.shot["place"])
+        deep = 0.82 if any("data-material" in c for c in (world.cues if world and world.sent else [self.opening])) else 0.4  # a drawn world is calm by itself, a painting is not
+        x, y, w, h = self._room(p)
         x0, y0, x1, y1 = max(0.0, x - 0.1), max(0.0, y - 0.07), min(1.0, x + w + 0.1), min(1.0, y + h + 0.07)
         return (f'<cue id="shade" layer="art" place="{spot((x0, y0, x1 - x0, y1 - y0))}" at="{p.at}" until="t:{self._leaves(n):.2f}" out="0.4s">'
                 f'<style>stop{{stop-color:color-mix(in oklab,{color} 45%,{"#000" if dark else "#fff"})}}</style>'
@@ -690,7 +850,7 @@ class Performance:
         """Velody never stands behind the words: for every line she moves to where it leaves her room, as near to her own place
         in this section as she can stay."""
         k = next((k for k, s in enumerate(self.sections) if p.index in s["lines"]), 0)
-        home = self._beside(box(self._shot(Piece("s", k))["place"]), box(p.shot["place"]))
+        home = self._beside(box(self._shot(Piece("s", k))["place"]), self._room(p))
         at = self._appears(p.index)
         start = self.sections[k]["start"] if self.sections else None
         if start is not None and abs(at - start) < 0.3:
@@ -725,8 +885,9 @@ class Performance:
                 out.append(f'<cue op="remove" id="lead" at="t:{self._appears(self.lines[0]["n"]):.2f}"></cue>')
             out += [self._step_aside(p), self._shade(p)]
         out += [self._dress(p, cue, n) for n, cue in enumerate(p.cues)]
-        for cue in out:  # all of it is ready before the first is told: other words may come at any moment
-            await self._tell(cue)
+        if p.kind == "l" and p.index in self.korean:
+            out.append(self._korean_cue(p, self.korean[p.index]))
+        await self._tell_all(out)  # all of it is ready before the first is told: other words may come at any moment
 
     async def _speak_plainly(self, p: Piece) -> None:
         """Its own form is not ready: the words come back as they were sung before, or stand in the voice that the director gave them."""
@@ -772,6 +933,8 @@ class Performance:
         models.promoted()
         self.seen.set()
         self.session = session  # the music stands still until the page says that it plays
+        if (wanted := wishes.of(session.device)) != self.wishes:
+            self.wish(wanted)
         await session.send({"type": "moment"})
         await self._tell_music()
         await session.send({"type": "stream", "id": "song", "state": "start", "model": self.model})
@@ -781,6 +944,7 @@ class Performance:
             await self._tell('<cue op="velody" id="velody" place="0.2 0.24 0.6 0.5" mood="dance" shape="0.7"></cue>')
         await self._tell_title()
         await session.send({"type": "play"})
+        self.shown.set()
         self.changed.set()
         await self.task
         await session.send({"type": "stream", "id": "song", "state": "end"})
@@ -794,6 +958,31 @@ def _light(color: str | None) -> float | None:
     return sum(k * (int(h[i: i + 2], 16) / 255) ** 2.2 for k, i in ((0.2126, 0), (0.7152, 2), (0.0722, 4)))
 
 
+def _relit(scene: str, sheet: dict[str, str]) -> str:
+    """A scene that was made before the colours of its song were known, in those colours. No words stand in it yet, so its ink may change too."""
+    colors = sheet.get("PALETTE", "").split()
+    if not colors or len(set(colors) & set((attr(scene, "palette") or "").split())) > 2:
+        return scene
+    ink, ground = sheet["INK"], colors[0]
+    if abs(_light(ink) - _light(ground)) < 0.35:
+        ground = max(colors, key=lambda c: abs(_light(c) - _light(ink)))
+        ink = ink if abs(_light(ink) - _light(ground)) > 0.35 else "#ffffff" if _light(ground) < 0.4 else "#0b0b0d"
+    bg = f"linear-gradient(170deg,{ground},color-mix(in oklab,{ground} 88%,{colors[1]}))"
+    for name, value in (("palette", " ".join(colors)), ("ink", ink), ("bg", bg)):
+        scene = with_attr(scene, name, value)
+    return _lettered(scene, ink, colors)
+
+
+def _lettered(css: str, ink: str, colors: list[str]) -> str:
+    """Letters in a colour that would drown in the ground get the ink instead."""
+    def letters(m: re.Match) -> str:
+        named = re.match(r"var\(--c([1-5])", m[2])
+        value = _light(colors[int(named[1]) - 1] if named and int(named[1]) <= len(colors) else m[2].strip())
+        drowned = value is not None and (value < 0.16 if _light(ink) > 0.4 else value > 0.4)
+        return f"{m[1]}var(--ink)" if drowned else m[0]
+    return re.sub(r"((?<![-\w])color\s*:\s*)([^;}!]+)", letters, css)
+
+
 def _readable(cue: str, ink: str, colors: list[str]) -> str:
     """What a line may look like has one limit, that it can be read: its smallest words are at least a third of its largest, its
     letters differ from the ground in lightness, and a word that is being sung is there. The stage makes the units; where a model wrote them itself, its own would never light up."""
@@ -803,12 +992,7 @@ def _readable(cue: str, ink: str, colors: list[str]) -> str:
     style = re.sub(r"([^{}]+)\{([^{}]*background-clip\s*:\s*text[^{}]*)\}", _solid, style)
     style = re.sub(r"margin-(left|right)\s*:\s*-[^;}]+", r"margin-\1:0", style)  # evens out letter-spacing, but hides from the stage how wide it is
     if not re.search(r"background(-color|-image)?\s*:", style):  # else the words bring a ground of their own
-        def letters(m: re.Match) -> str:
-            named = re.match(r"var\(--c([1-5])", m[2])
-            value = _light(colors[int(named[1]) - 1] if named and int(named[1]) <= len(colors) else m[2].strip())
-            drowned = value is not None and (value < 0.16 if _light(ink) > 0.4 else value > 0.4)
-            return f"{m[1]}var(--ink)" if drowned else m[0]
-        style = re.sub(r"((?<![-\w])color\s*:\s*)([^;}!]+)", letters, style)
+        style = _lettered(style, ink, colors)
     head = re.match(r"<[^>]*>", style or body)[0]
     rest = (style or body)[len(head):] + (body if style else "")
     return f"{head}<style>.is-in .u.on{{opacity:1!important}}{_struck(style)}</style>{rest}"
@@ -865,6 +1049,15 @@ def late_lyrics(track: dict) -> None:
     """The words of a song that was sent without them. Whatever is not performed any more does not need them."""
     if p := _known.get(track["id"]):
         p.take(track)
+
+
+def wish(session, translation: bool | None, text: str | None) -> None:
+    """What he asks of the songs, by itself or in his own words; it holds until he takes it back."""
+    wanted = wishes.add(session.device, translation, text)
+    log.info("he wishes: %s", json.dumps(wanted, ensure_ascii=False))
+    for p in _known.values():
+        if not p.task.done() and (p.session is session or p.session is None and p.hello.get("device", session.device) == session.device):
+            p.wish(wanted, text)
 
 
 def _forget(p: Performance) -> None:

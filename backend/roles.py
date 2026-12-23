@@ -17,6 +17,7 @@ import model_choice
 
 log = logging.getLogger("velody.roles")
 ROLES_PATH = Path(__file__).with_name("model_roles.json")
+RESERVE = "anthropic/claude-opus-5-6"  # stands in where the chosen model is the one that would
 REST_S = 60.0  # a model that was silent or refused is asked last for this long: he waits for it once, not at every step
 _resting: dict[str, float] = {}
 JSON_HINT = "Respond with exactly one JSON object and nothing else. No markdown fences."
@@ -44,9 +45,13 @@ def load_roles(path: str | Path | None = None) -> dict[str, list[dict]]:
         raise RoleError("model roles file must contain a JSON object")
     chosen = model_choice.current()
     for entries in data.values():
-        for entry in entries:
+        for i, entry in enumerate(entries):
             if "slot" in entry:
                 entry["model"] = chosen[entry.pop("slot")]
+            elif any(entry["model"] == e["model"] for e in entries[:i]):  # the chosen model cannot stand in for itself
+                entry["model"] = RESERVE
+                if entry.get("reasoning_effort") == "none":  # which this one does not take
+                    entry["reasoning_effort"] = "low"
     return data
 
 

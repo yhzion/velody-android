@@ -18,7 +18,7 @@ BASE_URL = "http://127.0.0.1:10100/v1"
 CHAT_URL = f"{BASE_URL}/chat/completions"
 HEADERS = {"Content-Type": "application/json", "Authorization": "Bearer opencodex-loopback"}
 PATH = Path.home() / ".config" / "velody" / "models.json"
-DEFAULTS = {"mind": "anthropic/claude-opus-5-6", "screen": "anthropic/claude-opus-5-6"}
+DEFAULTS = {"mind": "datamaker/bunker-flash", "screen": "datamaker/bunker-flash"}
 
 Transport = Callable[[str, dict, dict, float], dict]
 
