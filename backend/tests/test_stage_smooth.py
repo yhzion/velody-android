@@ -27,13 +27,13 @@ class AccountTest(StageTest):
     def test_how_a_song_went_is_one_line_in_the_log(self) -> None:
         async def link():
             yield json.dumps({"type": "pace", "song": "Starboy", "w": 821, "h": 1088, "dpr": 2.25, "frames": 9000, "late": 12, "over33": 2, "p99": 17,
-                              "beat": 16.7, "step": 2, "low": 4, "high": 2, "drops": 1, "heat": 3, "without": ["glow"], "worst": [[50, "l3 set 22"], [34, ""]]})
+                              "beat": 16.7, "step": 2, "at": [0, 0, 70, 30, 0, 0, 0], "own": 5, "drops": 1, "rises": 2, "heat": 3, "without": ["glow"], "worst": [[50, "l3 set 22", 24], [34, "", 3]]})
         logging.disable(logging.NOTSET)
         self.addCleanup(logging.disable, logging.CRITICAL)
         with self.assertLogs("director", "INFO") as logs, mock.patch.object(Page, "__aiter__", lambda _: link(), create=True):
             asyncio.run(director.page_link(Page(), "fold"))
         [line] = [r.getMessage() for r in logs.records if r.getMessage().startswith("pace")]
-        for part in ("fold", "Starboy", "9000 frames", "12 late", "p99 17 ms", "step 2", "heat 3", "without glow", "50 ms (l3 set 22)", "34 ms (not the page)"):
+        for part in ("fold", "Starboy", "9000 frames", "12 late", "p99 17 ms", "5 because the page was busy", "2: 70 %, 3: 30 %", "2 times up", "step 2", "heat 3", "without glow", "50 ms (l3 set 22, page busy 24 ms)", "34 ms (no script of the page, page busy 3 ms)"):
             self.assertIn(part, line)
 
 

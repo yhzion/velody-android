@@ -1921,6 +1921,7 @@ function foresee() {
     next.marks = marks(c).map((m) => ({ ...m, coming: true }));
     c.root.classList.remove('is-in', 'is-now');
     for (const u of c.units) u.classList.remove('on');
+    for (const s of c.sung ?? []) if (s.on) s.u.classList.add('on'); // sung already, in a line that comes late
     return;
   }
   const trial = new Cue(`${next.stream}/${next.id}`, next.stream, next.el.cloneNode(true), next.xml);
@@ -2610,9 +2611,8 @@ function handle(msg) {
     }
     account();
     media.data = msg.value;
-    score.set(media.data, plan(media.data.id));
-    pace.to(Math.max(pace.step, MIDDLE)); // a song begins with little and gets more when there is room
-    pace.begin();
+      score.set(media.data, plan(media.data.id));
+    pace.start(performance.now(), MIDDLE); // in the middle, whatever came before it, and more as soon as there is room
     tune();
     if (msg.value.url && !APP) media.audio = Object.assign(new Audio(msg.value.url), { preload: 'auto' });
   } else if (msg.type === 'play') {
@@ -2737,12 +2737,20 @@ function account() {
   pace.begin();
 }
 
-/** Nothing is sung, and nothing is about to come: the only time something may come back. */
+let lineSeen = -1;
+/** Between two lines: the only time something may come back. Most lines follow each other without a rest, so the change
+ *  itself counts, too. */
 function quiet() {
-  if (queue.some((q) => Math.abs(due(q)) < 1)) return false;
-  if (!media.data?.lyrics || sig.line < 0 || !playing()) return true;
-  return sig.lineP >= 1;
+  const changed = sig.line !== lineSeen;
+  lineSeen = sig.line;
+  return !media.data?.lyrics || sig.line < 0 || !playing() || changed || sig.lineP >= 1;
 }
+
+// How long the page's own thread is taken by one frame: script, style, layout and paint. A message sent from the frame comes after them.
+let busy = 0;
+let started = 0;
+const painted = new MessageChannel();
+painted.port1.onmessage = () => (busy = Math.max(busy, performance.now() - started));
 
 let last = performance.now();
 let frame = 0;
@@ -2753,7 +2761,11 @@ function loop(ts) {
   if (!pace.due(ts)) return;
   const what = doing.join(', ');
   doing = [];
-  if (pace.frame(ts, what) || (frames % 30 === 0 && quiet() && pace.rise(ts))) tune();
+  started = performance.now();
+  const between = quiet();
+  if (pace.frame(ts, Math.max(busy, started - ts), what) || (between && pace.rise(ts))) tune();
+  busy = 0;
+  painted.port2.postMessage(0);
   const dt = clamp((ts - last) / 1000, 0.001, 0.05);
   last = ts;
   frames++;

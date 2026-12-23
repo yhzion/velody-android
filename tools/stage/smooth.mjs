@@ -9,6 +9,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { room } from './room.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require('/home/feel_so_good/.nvm/versions/node/v26.13.0/lib/node_modules/playwright');
 const CHROME = '/home/feel_so_good/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome';
@@ -47,6 +48,10 @@ await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
 
 // Android gives a web view 20 screens of tiles (android_webview: kMemoryMultiplier), in steps of 5 MB.
 const LIMIT = Number(option('limit', Math.ceil((W * DPR * H * DPR * 4 * 20) / 5e6) * 5));
+if (GL === 'gl-egl' && !room()) {
+  console.log('Less than 7 GB are free on GPU 0: the live services need them. Nothing was measured.');
+  process.exit(2);
+}
 const browser = await chromium.launch({ executablePath: CHROME, headless: true,
   args: [`--use-angle=${GL}`, '--ignore-gpu-blocklist', '--enable-gpu-rasterization', '--enable-unsafe-swiftshader', `--force-gpu-mem-available-mb=${LIMIT}`] });
 const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: DPR });

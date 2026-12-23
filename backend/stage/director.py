@@ -600,10 +600,12 @@ async def inner_life():
 
 def how_it_went(m: dict) -> str:
     """One line about how smoothly a song ran on the phone, as its page counted it."""
-    slow = "; ".join(f"{gap} ms ({str(what)[:90] or 'not the page'})" for gap, what in m.get("worst", [])[:6])
-    return (f'"{str(m.get("song"))[:60]}" {m.get("w")}x{m.get("h")}@{m.get("dpr")}: {m.get("frames")} frames of {m.get("beat")} ms, {m.get("late")} late, '
-            f'{m.get("over33")} over 33 ms, p99 {m.get("p99")} ms; step {m.get("step")} at the end (between {m.get("high")} and {m.get("low")} of 6, '
-            f'{m.get("drops")} times down), heat {m.get("heat")}; without {", ".join(map(str, m.get("without", []))) or "nothing"}; slowest: {slow or "none"}')
+    slow = "; ".join(f"{gap} ms ({str(what)[:90] or 'no script of the page'}, page busy {busy} ms)" for gap, what, busy in m.get("worst", [])[:6])
+    steps = ", ".join(f"{k}: {share} %" for k, share in enumerate(m.get("at", [])) if share)
+    return (f'"{str(m.get("song"))[:60]}" {m.get("w")}x{m.get("h")}@{m.get("dpr")}: {m.get("frames")} frames of {m.get("beat")} ms, {m.get("late")} late '
+            f'({m.get("own")} because the page was busy), {m.get("over33")} over 33 ms, p99 {m.get("p99")} ms; time at each step of 0 (all) to 6 (least): {steps}; '
+            f'{m.get("drops")} times down, {m.get("rises")} times up, step {m.get("step")} at the end, heat {m.get("heat")}; '
+            f'mostly without {", ".join(map(str, m.get("without", []))) or "nothing"}; slowest: {slow or "none"}')
 
 
 async def page_link(ws, device: str):
