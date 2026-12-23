@@ -155,6 +155,14 @@ const SKIN = 60;
 const EDGE = 24; // points of her outline that are looked at for where she touches the ground and what she covers
 const COS = Float32Array.from({ length: EDGE }, (_, i) => SKIN * Math.cos((i / EDGE) * 2 * Math.PI));
 const SIN = Float32Array.from({ length: EDGE }, (_, i) => SKIN * Math.sin((i / EDGE) * 2 * Math.PI));
+/** How far down the drop a height is, 0 at the crown to 1 at the bottom, softly at both ends. */
+const along = (v) => 0.5 - (0.5 * v) / (1 + v ** 8) ** 0.125;
+// What each of these points takes from the four places of her line, and from the two tilts.
+const MIX = new Float32Array(EDGE * 6);
+for (let i = 0; i < EDGE; i++) {
+  const t = along(SIN[i] / SKIN), g = 1 - t;
+  MIX.set([g * g * g, 3 * g * g * t, 3 * g * t * t, t * t * t, g, t], i * 6);
+}
 const smooth = (a, b, v) => {
   const x = clamp((v - a) / (b - a), 0, 1);
   return x * x * (3 - 2 * x);
@@ -326,15 +334,22 @@ export class Body {
 
     // She stands on whatever of her is lowest; with legs these.
     this.x = this.y = 0;
-    edge[0] = edge[1] = 1e9;
-    edge[2] = edge[3] = -1e9;
-    for (let i = 0; i < EDGE; i++) {
-      this.skin(COS[i], SIN[i]);
-      edge[0] = Math.min(edge[0], this.spot[0]);
-      edge[1] = Math.min(edge[1], this.spot[1]);
-      edge[2] = Math.max(edge[2], this.spot[0]);
-      edge[3] = Math.max(edge[3], this.spot[1]);
+    let left = 1e9, top = 1e9, right = -1e9, low = -1e9;
+    const { wide, high } = this;
+    for (let i = 0, m = 0; i < EDGE; i++, m += 6) { // as skin() does it
+      const qx = COS[i], a = MIX[m], b = MIX[m + 1], c = MIX[m + 2], d = MIX[m + 3];
+      const ex = (s[0] * a + s[1] * b + s[2] * c + s[3] * d + (s[4] * a + s[5] * b + s[6] * c + s[7] * d) * qx) * wide;
+      const ey = (SIN[i] + (s[8] * MIX[m + 4] + s[9] * MIX[m + 5]) * qx) * high;
+      const px = cs * ex - sn * ey, py = sn * ex + cs * ey;
+      if (px < left) left = px;
+      if (px > right) right = px;
+      if (py < top) top = py;
+      if (py > low) low = py;
     }
+    edge[0] = left;
+    edge[1] = top;
+    edge[2] = right;
+    edge[3] = low;
     this.x = soft(p[AT.x], 52) * 0.85 + (hx * cs + mean * cs * 0.75);
     this.y = SKIN - edge[3] - p[AT.lift] * 0.85;
     if (this.grown[2] > 0) this.y -= Math.max(0, this.leg()) * smooth(0, 1, this.grown[2]);
@@ -357,7 +372,7 @@ export class Body {
   /** Where a point of the round drop is now, in units, into `spot`. The shader goes the same way back. */
   skin(qx, qy) {
     const { shape: s, spot } = this;
-    const v = qy / SKIN, t = 0.5 - (0.5 * v) / (1 + v ** 8) ** 0.125, g = 1 - t;
+    const t = along(qy / SKIN), g = 1 - t;
     const a = g * g * g, b = 3 * g * g * t, c = 3 * g * t * t, d = t * t * t;
     const x = (s[0] * a + s[1] * b + s[2] * c + s[3] * d + (s[4] * a + s[5] * b + s[6] * c + s[7] * d) * qx) * this.wide;
     const y = (qy + (s[8] * g + s[9] * t) * qx) * this.high;
@@ -417,7 +432,20 @@ export class Body {
       const l = smooth(0, 1, g), fat = Math.min(1, g * 2.4);
       this.skin(qx * lerp(0.8, 1, g), qy);
       let ux = spot[0], uy = spot[1], uz = arm ? 6 : 0;
-      put(at[joints[0]], ux, uy, uz, thick[0] * fat);
+      const root = at[joints[0]];
+      put(root, ux, uy, uz, thick[0] * fat);
+      if (!g) { // it is not there: all of it lies in her skin, where it would grow
+        for (let j = 1; j < 4; j++) {
+          const o = at[joints[j]];
+          o.x = root.x;
+          o.y = root.y;
+          o.z = root.z;
+          o.s = size;
+          o.r = o.a = 0;
+        }
+        root.a = 0;
+        continue;
+      }
       const [r, gr, b] = arm ? colors[0] : colors[2];
       const own = colors[1], k = arm ? SHADE.arm : SHADE.leg;
       const red = lerp(own[0], r, k), green = lerp(own[1], gr, k), blue = lerp(own[2], b, k);
@@ -432,11 +460,10 @@ export class Body {
         // a hand before her is before all of her
         put(to, ux, uy, arm && uz > 0 ? uz + 34 * smooth(2, 16, uz) : uz, thick[j + 1] * fat * (j === 2 ? big : 1));
         to.a = Math.atan2(to.y - from.y, to.x - from.x);
-        if (!g) continue;
         this.stroke(from.x, from.y, from.z * size, from.r, to.x, to.y, to.z * size, to.r, this.dress[dress[j]], red, green, blue);
       }
       at[joints[0]].a = at[joints[1]].a;
-      if (!g || !arm) continue;
+      if (!arm) continue;
       const f = this.shapes[name], from = at[joints[2]], to = at[joints[3]];
       const out = i ? 1 : -1; // thumbs point to her middle
       for (let n = 0; n < FINGERS; n++) {
