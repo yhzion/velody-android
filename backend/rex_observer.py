@@ -408,8 +408,9 @@ class RexObserver:
 
     def _collect_live(self) -> dict:
         data = self._rex_json(["ls", "--json"])
-        sessions = data.get("sessions") if isinstance(data, dict) else []
-        live: dict = {"sessions": [], "snapshot": []}
+        sessions = data.get("sessions") if isinstance(data, dict) else None
+        # "open" is every block Rex lists, blank ones too, and None when Rex did not say; "unread" is the sessions it did not say it for.
+        live: dict = {"sessions": [], "snapshot": [], "open": set() if isinstance(sessions, list) else None, "unread": set()}
         for session in sessions or []:
             if not isinstance(session, dict):
                 continue
@@ -421,7 +422,9 @@ class RexObserver:
                 block_data = self._rex_json(["block", "ls", "-s", sid, "--json"])
             except Exception:
                 block_data = None
-            blocks = block_data.get("blocks") if isinstance(block_data, dict) else []
+            blocks = block_data.get("blocks") if isinstance(block_data, dict) else None
+            if not isinstance(blocks, list):
+                live["unread"].add(sid)
             session_blocks: list[dict] = []
             snapshot_blocks: list[dict] = []
             for block in blocks or []:
@@ -430,6 +433,7 @@ class RexObserver:
                 bid = str(block.get("block_id") or "")
                 if not bid:
                     continue
+                live["open"].add(bid)
                 block_label = str(block.get("label") or "")
                 info = self._block_info(sid, label, bid, block_label)
                 if (
@@ -774,6 +778,7 @@ class RexObserver:
     def observe_once(self) -> dict:
         with self._lock:
             live = self._collect_live()
+            self._close_gone_tabs(live)
             counts = {"tabs": 0, "events": 0, "flow": 0, "captures": 0, "docs": 0}
             for session in live["sessions"]:
                 for info in session["blocks"]:
@@ -792,6 +797,18 @@ class RexObserver:
                 self._live_snapshot = None
             self._refresh_shell_tabs(live)
             return counts
+
+    def _close_gone_tabs(self, live: dict) -> None:
+        """A tab that is no longer in Rex asks nothing of the boss. What it did stays in the timeline."""
+        if live["open"] is None:
+            return
+        with self._db() as conn:
+            rows = conn.execute("SELECT tab_id, session_id FROM rex_tabs WHERE status != 'closed'").fetchall()
+            conn.executemany(
+                "UPDATE rex_tabs SET status='closed', waiting_question='', open_json='[]' WHERE tab_id=?",
+                [(row["tab_id"],) for row in rows
+                 if row["tab_id"] not in live["open"] and row["session_id"] not in live["unread"]],
+            )
 
     def _refresh_shell_tabs(self, live: dict) -> None:
         with self._db() as conn:
@@ -890,7 +907,8 @@ class RexObserver:
         try:
             rows = conn.execute(
                 "SELECT session_label, title, block_label, status, doing, next_step, waiting_question"
-                " FROM rex_tabs ORDER BY updated_at DESC, session_label ASC, title ASC LIMIT ?",
+                " FROM rex_tabs WHERE status != 'closed'"
+                " ORDER BY updated_at DESC, session_label ASC, title ASC LIMIT ?",
                 (int(limit),),
             ).fetchall()
         finally:

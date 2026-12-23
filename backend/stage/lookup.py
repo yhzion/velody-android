@@ -1118,7 +1118,7 @@ def money_and_sums(wanted: list[dict], sums: list[dict], elsewhere: Callable[[st
 
 # ---------------------------------------------------------------- the boss's own work
 
-STATES = {"working": "하는 중", "waiting_user": "결정을 기다림", "waiting_external": "다른 것을 기다림", "blocked": "막힘", "done": "끝남",
+STATES = {"working": "하는 중", "waiting_user": "결정을 기다림", "waiting_external": "다른 것을 기다림", "blocked": "막힘", "done": "끝남", "closed": "닫힌 탭",
           "failed": "실패", "idle": "쉬는 중"}
 
 
