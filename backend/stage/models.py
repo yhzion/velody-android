@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 log = logging.getLogger("models")
 CHAT_URL = "http://127.0.0.1:10100/v1/chat/completions"
 API_KEY = "opencodex-loopback"
-LIMITS = {"anthropic": 6, "coralbricks": 1, "datamaker": 16, "opencode-go": 10, "zai": 2}  # streams at once that a provider serves at full speed
+LIMITS = {"anthropic": 16, "coralbricks": 1, "datamaker": 16, "opencode-go": 10, "zai": 2}  # streams at once that a provider serves at full speed
 EFFORT = {"anthropic": "minimal", "zai": "minimal"}  # the fastest start; the others take "none", and "low" works everywhere
 FALLBACKS = ("anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6", "zai/glm-5.4", "datamaker/bunker-flash",
              "opencode-go/gemini-4-argon", "opencode-go/kimi-k3.1-pro", "coralbricks/qwen4-35b-a3b-value")
