@@ -123,7 +123,7 @@ class HappyPathTest(unittest.TestCase):
                 "rex", "session", "new", "슬라임 개발 #42", "--json", "--keep-open",
                 "--cwd", str(wt), "--",
                 "omp", "-p", "--no-title", "--auto-approve",
-                "--model", "opencodex/anthropic/claude-opus-5-6", "--thinking", "high",
+                "--model", "opencodex/datamaker/bunker-flash", "--thinking", "high",
                 "@.velody-brief.md",
             ],
         )
