@@ -779,6 +779,7 @@ class Actions:
             return {"not_found": query}
         if named:
             self.spawn(self.get_ready(session, tracks[0]))  # he will hear it: it is fetched while the answer is written
+        self.stage.scout([t for t in tracks if "id" in t])
         songs = {n: {"title": t["title"], "artist": t.get("artist", ""), "minutes": round(t.get("duration_ms", 0) / 60000, 1)}
                  for n, t in enumerate(tracks, first) if "id" in t}
         if not named and self.wanted(session, turn):

@@ -11,6 +11,7 @@ import logging
 import re
 import threading
 import time
+import zlib
 
 import models
 import songs
@@ -21,6 +22,7 @@ CHOREOGRAPHERS = ("datamaker/bunker-flash", "anthropic/claude-opus-5-6")
 EFFORT = "none"  # 11 to 20 s; with "low" 77, and no better
 PLAN_S = 40.0  # for one of them, and what is there by then counts; until then she dances by rule
 MOST = 420  # characters of a move of its own
+HANDS = ("soft", "open", "fist", "point", "gun", "vee", "thumb", "flat", "pinch")
 
 # kinds of music (the keys of track["taste"] and of the sheet's GENRE) -> dances, the most fitting first
 SUITS = {
@@ -39,8 +41,8 @@ SAID = re.compile(r"\b(salsa|bachata|samba|tango|reggaeton|flamenco|waltz|disco|
 KNOWN_FOR = ((re.compile(r"michael jackson|마이클 ?잭슨", re.I), ("moonwalk", "popping")), (re.compile(r"james brown|bruno mars", re.I), ("locking", "disco")),
              (re.compile(r"daft punk|kraftwerk", re.I), ("robot", "disco")))
 
-PROMPT = """You are a choreographer. The dancer is Velody: one drop of luminous liquid with a face, no arms, no legs. She dances with her whole body: weight, bounce, tilt,
-twist, stretch, travel, jumps, spins, what hips and chest do apart. Make the choreography that people would remember this song for: your best work, not a list of steps.
+PROMPT = """You are a choreographer. The dancer is Velody: one drop of luminous liquid with a face. She dances with her whole body: weight, bounce, tilt,
+twist, stretch, travel, jumps, spins, what hips and chest do apart. Only for the POINT, the one move of this song that everybody would imitate, she grows arms and legs. Make the choreography that people would remember this song for: your best work, not a list of steps.
 Think of how this song is danced by those who know it, its famous point move, its story, where it holds back and where it lets go.
 
 Her dances and their moves (name counts energy: what it is):
@@ -51,15 +53,20 @@ You may also write moves of your own; the signature move of a song is worth one.
 spin) lift (0..40, a jump) head yaw,nod,tilt ribs x,z (-14..14) go x (-40..40, travels) F width (0.1..0.8, how wide she stands) B x,y (0..1 outwards, -1 up..1 down: opens her sides; L, R one side).
 Example: 4 hit | 0 hips-14,8 side-16 | 1 hips14,8 side16 | 2 hips0,26 lean20 | 3 lift22 hips0,0 head0,-12
 
-Answer in exactly this form, at most 16 short lines, no other word. Moves are named, never described; only an OWN line has notation, and it needs it.
+The POINT is written in the same notation, eight counts, with limbs: L x,y,z and R x,y,z where the left and right hand of the picture are, seen from the shoulder in arm lengths, x outwards (-0.6: across the
+body), y -1 up to 1 down, z towards us; l x,up and r x,up where the feet are, x outwards 0..1.1, up 0..1. The hands make one clear picture on the count, hold it, and answer it: a real gesture that the words
+or the title of this song ask for. After the last count: hands left and right, each soft, open, fist, point, gun, vee, thumb, flat or pinch (a finger heart).
+
+Answer in exactly this form, at most 17 short lines, no other word. Moves are named, never described; only an OWN line has notation, and it needs it.
 STYLES: kpop, disco
 OWN star-catch: 4 hit | 0 hips-14,20 side-14 | 1 lift24 hips0,0 B.5,-.9 | 2 hips0,30 lean18 | 3 hips12,4 side16 head20,-12
+POINT phone-ring: 8 hit | 0 hips-14,14 side-12 L.7,.3 R.15,-.35,.4 l.5,0 r.3,0 | 2 hips14,14 side12 R.15,-.35,.4 L.8,-.5 | 4 hips0,28 B.5,-.8 l.7,0 r.7,0 | 5 lift18 B.2,-.95 | 6 hips-10,8 side-14 L.1,.5 R.9,-.3 r.9,.5 | hands soft gun
 HOOK: star-catch, shoulder-pops
 S0: slow-sway, wave-roll
 S1: slide-step, body-wave
 FINAL: star-catch
 
-STYLES: one to three dances, the leading one first. OWN: one to three moves of your own. HOOK: the signature move, and a second that answers it. S and its number: one to three moves,
+STYLES: one to three dances, the leading one first. OWN: one to three moves of your own. POINT: with a name of its own. HOOK: the signature move, and a second that answers it. S and its number: one to three moves,
 for the sections that are not a hook. FINAL: what she ends with. That was the form; the dances and moves are yours to choose, for this song."""
 
 
@@ -97,12 +104,27 @@ def by_rule(track: dict, sheet: dict | None = None) -> dict:
     return {"styles": list(styles)[:3]} if styles else {}
 
 
+def made(track: dict, plan: dict) -> dict:
+    """The signature move of a song for which nobody has written one: with limbs, out of its dances, the same every time."""
+    known = repertoire()
+    styles = [s for s in plan.get("styles") or [] if s in known] or ["kpop"]
+    moves = [(n, m) for s in [*styles, "kpop"] for n, m in known[s]["moves"].items() if "arm" in m.get("limbs", "") and m["energy"] >= 4 and m.get("text", "")[:1] in "48"]
+    name, m = moves[zlib.crc32(track["id"].encode()) % len(moves)]
+    return {"name": name, "text": m["text"], "hands": ["soft", "soft"], "kind": "made"}
+
+
 def read(text: str, sections: int) -> dict:
     """What a model has written, without whatever she does not know."""
     known = {n for d in repertoire().values() for n in d["moves"]}
     out: dict = {"styles": [], "own": {}, "sections": {}}
-    rows = [(m[1].strip(), m[2].strip()) for line in text.splitlines() if (m := re.match(r"[\s*`-]*([A-Za-z]+\d*(?: [\w-]+)?)\s*[*`]*:\s*(.+)", line))]
+    rows = [(m[1].strip(), m[2].strip()) for line in text.splitlines() if (m := re.match(r"[\s*`-]*([A-Za-z]+\d*(?: [\w-]+){0,3})\s*[*`]*:\s*(.+)", line))]
     for key, value in rows:
+        if key.upper().startswith("POINT") and "|" in value and "point" not in out:
+            told = re.search(r"\|\s*hands\s+(\w+)\W+(\w+)", value)
+            shapes = [w if w in HANDS else "soft" for w in told.groups()] if told else ["soft", "soft"]
+            text = re.sub(r"[^\w\s|.,:-]", "", re.sub(r"\|\s*hands\b.*", "", value)).strip()[:MOST]
+            if re.match(r"[48]\b[^|]*\|", text) and re.search(r"\b[LRB]\s*-?[\d.]", text):  # without arms it is no gesture
+                out["point"] = {"name": key[5:].strip().lower() or "point", "text": text, "hands": shapes, "kind": "made"}
         if key.upper().startswith("OWN ") and "|" in value and len(out["own"]) < 4 and (name := key[4:].lower()) not in known:
             out["own"][name] = re.sub(r"[^\w\s|.,:-]", "", value)[:MOST]
     known |= set(out["own"])

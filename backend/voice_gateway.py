@@ -61,6 +61,7 @@ ASSISTANT_TURN_GAP = 1.2
 EARLY_HOLD_S = 5.0  # an early stop that no request follows is lifted after this
 EARLY_FIRST_FRAMES = 11  # no look-ahead before the boss has spoken 1.5 s
 EARLY_EVERY_FRAMES = 9  # then one look-ahead per 1.2 s of speech (#89: one recognition per 3 frames starved the finals)
+TALKED_S = 180.0  # after his last words he may go on
 MUSIC_GAP_S = 3.0  # between two songs the phone reports a stop; the conversation reopens only after this
 MUSIC_START_S = 15.0  # a song sent to the phone that never plays gives the conversation back after this
 CALL_WINDOW_S = 15.0  # while music plays, small talk is answered this long after the boss calls Velody by name
@@ -539,6 +540,10 @@ class PhoneSession:
         async with self._send_lock:
             with contextlib.suppress(ConnectionClosed):
                 await self.ws.send(pcm16)
+
+    def busy(self) -> bool:
+        """Whether he talks, has just talked, hears something or waits for something: work that can wait gives way (tools/dance/learn.py)."""
+        return bool(self.sounds or self.busy_actions) or self.state in ("thinking", "speaking") or self.deps.clock() - self.said_at < TALKED_S
 
     async def set_state(self, state: str) -> None:
         if state != self.state:
@@ -1894,7 +1899,7 @@ class Gateway:
     def process_request(self, connection: ServerConnection, request):
         path, _, query = request.path.partition("?")
         if path == "/health":
-            return connection.respond(200, json.dumps({"ok": True, "sessions": len(self.sessions)}) + "\n")
+            return connection.respond(200, json.dumps({"ok": True, "sessions": len(self.sessions), "busy": any(s.busy() for s in self.sessions.values())}) + "\n")
         if path == "/v1/operator":
             host = (connection.remote_address or ("",))[0]
             if host not in ("127.0.0.1", "::1"):

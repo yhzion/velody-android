@@ -383,16 +383,17 @@ float shaded(vec2 p, float z, float unit) {
     vec2 ab = b.xy - a.xy, ap = p + vec2(-1.5, -2.5) * unit - a.xy;
     float t = clamp(dot(ap, ab) / max(dot(ab, ab), .01), 0., 1.);
     vec4 c = mix(a, b, t);
-    s = min(s, 1. - .42 * smoothstep(-6. * unit, 1. * unit, c.w - length(ap - ab * t)) * smoothstep(5. * unit, 13. * unit, c.z + c.w * .6 - z));
+    s = min(s, 1. - .55 * smoothstep(-6. * unit, 1. * unit, c.w - length(ap - ab * t)) * smoothstep(5. * unit, 13. * unit, c.z + c.w * .6 - z));
   }
   return s;
 }
 /** The liquid of the limbs: both arms have one colour, both legs one; near and far differ by light alone. */
-vec3 vein(Flesh f, float unit) {
+vec3 vein(Flesh f, float unit, float inner) {
   vec3 c = f.tint.rgb;
   vec3 full = max(vec3(0), mix(vec3(dot(c, vec3(.3, .59, .11))), c, 1.5));
   vec3 wet = mix(mix(full * .85, c, smoothstep(.1, .8, f.h)), mix(c, vec3(1), .6), f.h * f.h * f.h * .45 * B(0, 2).z);
   c = mix(wet, c * (.66 + .4 * f.h), f.tint.a);
+  c = mix(c, full * .42, .8 * smoothstep(.62, .1, f.h) * inner); // before her body it has a dark edge
   return mix(c, full * .5, .72 * smoothstep(4., -36., f.at / unit));
 }
 
@@ -490,7 +491,7 @@ void main() {
       }
     }
     if (mine < 1.) {
-      c = mix(vein(f, unit), c, mine);
+      c = mix(vein(f, unit, smoothstep(0., 5. * unit, drop)), c, mine);
       n = normalize(mix(f.n, n, mine) + vec3(0, 0, 1e-4));
       h = mix(sqrt(f.h), h, mine);
       glass *= mine;
@@ -1716,7 +1717,7 @@ export class Velody {
     const y = pos.y + (this.hop.y + (dance?.y ?? 0) + flat * 0.55 + this.nod.x * 0.12) * pos.r;
     body.solve();
     const frame = turned(this.frameM, lean, size);
-    body.project(frame, x, y, this.act, dt, this.color);
+    body.project(frame, x, y, this.act, dt, this.color, this.dances > 0.5 ? this.dancer.hands : null);
     body.matrices(frame, this.roundM, this.headM);
     const { head } = body.at;
     const own = head.r / SKIN;

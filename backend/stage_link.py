@@ -108,6 +108,10 @@ class StageLink:
     def prepare(self, device: str, track: dict) -> None:
         self._send({"type": "prepare", "device": device, "track": track})
 
+    def scout(self, tracks: list[dict]) -> None:
+        """Songs that are proposed: their dances are looked for, cheaply, before he has chosen one."""
+        self._send({"type": "scout", "tracks": [{k: t.get(k) for k in ("id", "title", "artist", "duration_ms")} for t in tracks]})
+
     def lyrics(self, track: dict) -> None:
         """The words of a song that was sent without them; whoever performs it, or is about to, takes them up."""
         self._send({"type": "lyrics", "track": track})

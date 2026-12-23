@@ -161,6 +161,9 @@ class FakeStage:
     def perform(self, device, track):
         self.sent.append(("perform", device, track["id"]))
 
+    def scout(self, tracks):
+        self.sent.append(("scout", [t["id"] for t in tracks]))
+
     def prepare(self, device, track):
         self.sent.append(("prepare", device, track["id"]))
 
@@ -2068,6 +2071,7 @@ class MusicTest(ActionsCase):
             await self.say(a, session, "신나는 겨울 노래 틀어줘")
             self.assertEqual([m["action"] for m in session.of("music")], ["offer"])
             self.assertEqual([song["title"] for song in a.stage.of("show")[0][2]["data"]["songs"]], ["곡0", "곡1", "곡2"])
+            self.assertEqual(a.stage.of("scout"), [(["vid0aaaa", "vid1aaaa", "vid2aaaa"],)], "the dances of all that are proposed are looked for")
             await self.press(session, "이대로 틀어 줘", settle=0.1)
 
         run(flow())
