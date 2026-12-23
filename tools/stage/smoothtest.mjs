@@ -220,7 +220,6 @@ const TESTS = {
     const [same, y, want] = await page.evaluate(() => [first === document.querySelector('[data-cue="s/shade"]') && first.isConnected, first.getBoundingClientRect().top, __stage.V.safe.y + 0.247 * __stage.V.safe.h]);
     check(same, 'the shade is still the same thing');
     check(Math.abs(y - want) < 12, `and stands where the new one was to be: ${y.toFixed(0)}, not ${want.toFixed(0)}`); // the camera may be moving it
-    check(await page.evaluate(() => getComputedStyle(document.querySelector('[data-cue="s/l0"] .u')).textShadow.split(/,(?![^(]*\))/).every((q) => / 0px$/.test(q.trim()))), 'the ground around the words has no blur');
     return page;
   },
   'a song has no more ornaments than there is room for, and its words': async (check) => {

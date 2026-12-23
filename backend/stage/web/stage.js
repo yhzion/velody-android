@@ -6,7 +6,7 @@ import { lipsAt } from './face.js';
 import { readFeel, readRows, Score } from './score.js';
 import { PIECES, readLook, tailored } from './wardrobe.js';
 import { Dancer } from './dance.js';
-import { dress, hard, mindGround, ownShadow, pass } from './ground.js';
+import { dress, mindGround, ownShadow, pass } from './ground.js';
 import { MIDDLE, Pace } from './pace.js';
 import { Letters, ready as lettersReady } from './letters.js';
 import { spell as readSpelling } from './spell.js';
@@ -436,9 +436,10 @@ function disarm(style) {
 // What a signal moves gets another size in every frame, and the browser would paint it anew at each of them: whole screens
 // sixty times a second, more than a phone has room for, so that parts of the picture stay away. Told beforehand, it paints
 // them once and only moves them.
+const LIVE = new RegExp(`var\\(--(?:${Object.keys(SIGNALS).join('|')})(?![\\w-])[^()]*\\)`, 'g');
 const MOVES = ['transform', 'translate', 'scale', 'rotate'];
 function steady(style) {
-  if (media.data && /\d/.test(style.textShadow)) style.textShadow = hard(style.textShadow);
+  if (media.data && style.textShadow.includes('var(--')) style.textShadow = style.textShadow.replace(LIVE, '.5'); // a shadow that moves with the music would paint its word in every frame
   if (media.data && style.mixBlendMode) style.mixBlendMode = ''; // what is mixed with the world behind it needs that world as a picture, in every frame; light with soft edges looks nearly the same without
   if (MOVES.some((p) => style.getPropertyValue(p).includes('var(--'))) style.setProperty('will-change', 'transform');
 }
