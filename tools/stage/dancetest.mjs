@@ -204,6 +204,16 @@ const TESTS = {
     d.ask('disco', 21, 'legs');
     assert(d.wish.moves.length >= 4 && d.asked.legs === 1 && !d.asked.armL);
   },
+  'she is a drop without limbs for most of every song, and has some only at the start of a hook or at the end': async () => {
+    const music = song();
+    for (const style of Object.keys(known.show)) {
+      const score = compose({ ...music, id: style }, known, { styles: [style] });
+      const limbed = score.slots.filter((s) => s.limbs);
+      const share = limbed.reduce((n, s) => n + s.counts, 0) / score.slots.reduce((n, s) => n + s.counts, 0);
+      assert(share <= 0.3, `${style}: ${share}`);
+      for (const s of limbed) assert(s.is === 'hook' || s.is === 'end', `${style}: ${s.name} in ${s.is}`);
+    }
+  },
   'without limbs there is nothing to paint of them; with them hands and feet are where they are said to be': () => {
     const body = new Body();
     body.pose.set(pose({ handR: [0.9, -0.3, 0.1] }));

@@ -87,7 +87,7 @@ export class Repertoire {
 
 // ------------------------------------------------------------------ choreography
 
-/** Which limbs a word like "armR legs" lets grow. Most moves need none; a signature step may, while it is the hook's. */
+/** Which limbs a word like "armR legs" lets grow. She is a drop without any; only where a hook begins, for two phrases, may a step have them that needs them, and the last pose. */
 function grown(limbs, mirrored = false) {
   if (!limbs) return null;
   const [l, r] = [+/arms|armL/.test(limbs), +/arms|armR/.test(limbs)];
@@ -186,8 +186,8 @@ export function compose({ beats, lyrics, id, title }, repertoire, plan = {}) {
   };
   const bar = clock.metre;
   const slots = [];
-  const put = (from, counts, m, is, mirrored = false) => {
-    slots.push({ from, counts, name: m.name, is, mirrored, scale: SCALE[is], limbs: is === 'hook' || is === 'end' ? grown(m.limbs, mirrored) : null });
+  const put = (from, counts, m, is, mirrored = false, signed = false) => {
+    slots.push({ from, counts, name: m.name, is, mirrored, scale: SCALE[is], limbs: signed ? grown(m.limbs, mirrored) : null });
     uses.set(m.name, (uses.get(m.name) ?? 0) + 1);
     [before, last] = [last, m.name];
   };
@@ -206,7 +206,7 @@ export function compose({ beats, lyrics, id, title }, repertoire, plan = {}) {
       if (own.length && p.is === 'hook' && n % 4 === 1) m = own[n % own.length];
       if (final) m = known([plan.final])[0] ?? signs[0];
       if (!m) break;
-      put(c, counts, m, final ? 'end' : p.is, n % 2 === 1 && p.is !== 'hook');
+      put(c, counts, m, final ? 'end' : p.is, n % 2 === 1 && p.is !== 'hook', final || (p.is === 'hook' && n % 4 < 2));
       c += counts;
     }
   });
