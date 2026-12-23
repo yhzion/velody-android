@@ -178,6 +178,7 @@ class PrepareTest(unittest.TestCase):
         self.assertTrue(path.exists())
         args = calls[0]
         self.assertIn("-x", args)
+        self.assertTrue(args[args.index("-f") + 1].startswith("bestaudio[ext=m4a]"), "no time is spent on turning one format into another")
         self.assertEqual(args[args.index("--audio-format") + 1], "m4a")
         self.assertEqual(args[args.index("-o") + 1], str(self.cache / "abc123.%(ext)s"))
         self.assertEqual(args[-1], "https://www.youtube.com/watch?v=abc123")

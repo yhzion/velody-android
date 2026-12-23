@@ -1665,6 +1665,19 @@ class SaidAndDoneTest(ActionsCase):
             run(self.say(a, session, "그래 어떻게 해?"))
             self.assertEqual(session.reports, [say])
 
+    def test_a_song_he_named_is_fetched_while_the_answer_is_written(self):
+        for named in (True, False):
+            a, session = self.scripted()
+            if named:
+                MusicTest.named(a)
+
+            async def flow():
+                found = await a.find_songs(session, answer.Turn(heard="겨울 노래", ask="겨울 노래"), {"query": "겨울"})
+                await asyncio.sleep(0.1)
+                return found["named"]
+
+            self.assertEqual((run(flow()), len(a.music.prepared)), (named, int(named)), "what he only might hear is not fetched")
+
     def test_a_song_chosen_before_anybody_looked_is_looked_for(self):
         """Live, 2026-12-23: "엔젤바이트" -> play number 1, of nothing, and she said that she could not find it."""
         for action in ({"do": "play", "songs": [1]}, {"do": "play"}):
