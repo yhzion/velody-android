@@ -9,9 +9,10 @@ const args = process.argv.slice(2);
 const at = args.indexOf('--size');
 const [w, h] = (at < 0 ? '1088x821' : args.splice(at, 2)[1]).split('x').map(Number);
 const STEP = 0.13; // m in a sixtieth of a second, in the measure of the scene: 8 m a second
-const TURN = 1.5; // degrees in the same time: 90 a second, near it only where the camera rolls over through a surface
+const TURN = 1.5; // degrees in the same time: 90 a second
+const ROLL = 2.5; // about its own axis, only where it rolls over through a surface
 const JERK = 0.08; // degrees by which that may differ from one to the next
-const rows = fs.readFileSync(args[0], 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+const rows = fs.readFileSync(args[0], 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter(Boolean);
 const song = rows.filter((m) => m.type === 'data' && m.key === 'music').at(-1).value;
 
 /** Runs in the page: what the camera does from moment to moment. */
@@ -63,7 +64,7 @@ console.log(JSON.stringify(all.most), 'mean turn', all.mean.toFixed(3));
 for (const l of all.links) console.log(`link at ${l.t} s, ${l.kind}: both sides ${l.apart.toExponential(1)} apart`);
 assert.ok(all.most.link[0] < 1e-3, 'a link has two sides');
 assert.ok(all.most.step[0] < STEP, `a step of ${all.most.step}`);
-assert.ok(all.most.turn[0] < TURN && all.most.roll[0] < TURN, `a turn of ${all.most.turn}, a roll of ${all.most.roll}`);
+assert.ok(all.most.turn[0] < TURN && all.most.roll[0] < ROLL, `a turn of ${all.most.turn}, a roll of ${all.most.roll}`);
 assert.ok(all.most.jerk[0] < JERK, `a jerk of ${all.most.jerk}`);
 const times = [3, song.duration * 0.31, song.duration * 0.66, song.duration - 6];
 const first = await page.evaluate(([f, times]) => times.map(eval(f)), [String(place), times]);

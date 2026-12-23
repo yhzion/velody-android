@@ -8,7 +8,7 @@ import { planned, Way } from '../../backend/stage/web/way.js';
 const args = process.argv.slice(2);
 const at = args.indexOf('--size');
 const [w, h] = (at < 0 ? '1088x821' : args.splice(at, 2)[1]).split('x').map(Number);
-const rows = fs.readFileSync(args[0], 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+const rows = fs.readFileSync(args[0], 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter(Boolean);
 const music = rows.filter((m) => m.type === 'data' && m.key === 'music').at(-1).value;
 const plan0 = rows.filter((m) => m.key === 'space').at(-1).value;
 let took = performance.now();
@@ -56,7 +56,7 @@ for (const s of way.scenes) {
         const p = at.map((v, c) => v + (c === 1 ? j * her[3] : 0) + i * her[3] * [-cam.look[2], 0, cam.look[0]][c]);
         if (stones.some(([, o]) => meets(o, ...cam.eye, ...p.map((v, c) => v - cam.eye[c])) < 0.96)) face++;
       }
-      for (const o of s.boards) if (o !== b && t > o.shown + 0.3 && t < o.till - 0.25) { // another line in the same part of the picture
+      for (const o of s.boards) if (o.verse !== b.verse && t > o.shown + 0.3 && t < o.till - 0.25) { // another line in the same part of the picture
         const box = (q) => [[-0.5, 0], [0.5, 0], [-0.5, 1], [0.5, 1]].map(([i, j]) => way.seen(cam, [q.x - Math.sin(q.facing) * q.w * q.fit * i, q.y0 + q.h * q.fit * j, q.z + Math.cos(q.facing) * q.w * q.fit * i]));
         const [m, k] = [box(b), box(o)];
         if (k.some((v) => v[2] < 0.5)) continue;

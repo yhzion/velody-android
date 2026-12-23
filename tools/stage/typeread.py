@@ -1,4 +1,4 @@
-"""Reads the frames of typemeasure.mjs by machine and tells how much of every line it found.
+"""Reads the frames of `takesheet.mjs <recording> - lines --keep <folder>` by machine and tells how much of every line it found.
   ~/.venvs/paddle-ocr/bin/python tools/stage/typeread.py <folder of shots>"""
 import json
 import re

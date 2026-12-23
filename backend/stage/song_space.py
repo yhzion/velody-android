@@ -33,7 +33,8 @@ DEEDS = "on push before behind above inside".split()  # what Velody does with th
 ACTS = "drop stack push swing float magnet blow throw shatter melt merge ribbon inflate jamo brush stretch echo".split()
 REST_S = 2.6  # without a word, for the world to turn over or the camera to turn round
 LEAST_S = 11.0  # a scene that is shorter has no time to be understood
-WRITER_S = 75.0  # a description that takes longer comes too late for most of the song
+WRITER_S = 150.0  # for the journey, and again for the scenes: a careful model needs 85 s for the first; what takes longer comes too late for most of a song
+SIDE_BY_SIDE = 8  # scenes that are written at once: a provider that is asked for more turns every call away for a while
 SPARE = "anthropic/claude-sonnet-5-6"  # writes what the chosen model could not
 MOST_FORMS, MOST_PARTS, MOST_SETS = 14, 14, 6
 SMALL = 0.02
@@ -664,7 +665,13 @@ async def described(about: str, scenes: list[dict], text: dict[int, str], sheet:
     ask, stop = ask or write, threading.Event()
     system, question = system_of(ink), journey_prompt(about, scenes, text, sheet, seen, past, wishes)
 
+    places, writing = asyncio.Semaphore(SIDE_BY_SIDE), []
+
     async def one(k: int) -> tuple[int, dict | None]:
+        async with places:  # in the order in which they are asked for: the next scene first
+            return await by_hands(k)
+
+    async def by_hands(k: int) -> tuple[int, dict | None]:
         for hand in (model, SPARE):
             try:
                 said = await asyncio.to_thread(ask, system, scene_prompt(journey, k, scenes[k], text, ink, palette, wishes), hand, stop)
@@ -692,7 +699,8 @@ async def described(about: str, scenes: list[dict], text: dict[int, str], sheet:
                     told["chapter"] = (chapter["shade"], chapter["light"])
             limit.reschedule(asyncio.get_running_loop().time() + WRITER_S)
             made: dict[int, dict] = {}
-            for work in asyncio.as_completed([one(k) for k in range(first, len(scenes))]):
+            writing += [asyncio.create_task(one(k)) for k in range(first, len(scenes))]
+            for work in asyncio.as_completed(writing):
                 k, plan = await work
                 if plan:
                     made[k] = plan
@@ -701,6 +709,8 @@ async def described(about: str, scenes: list[dict], text: dict[int, str], sheet:
         log.warning("the place of the song is not finished in time")
     finally:
         stop.set()
+        for task in writing:
+            task.cancel()
 
 
 def system_of(ink: str) -> str:
