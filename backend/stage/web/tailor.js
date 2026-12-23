@@ -1,10 +1,9 @@
 // Wears the wardrobe: what is on her, how it comes, swings, is played with and goes, and one draw call behind her and one before her.
 // Every piece is drawn once onto a sheet of the graphics card, some seconds before it is needed; from then on only numbers change.
 import { before, NEAR } from './face.js';
-import { artOf, COLOR, drawn, HAIR, PIECES, readLook, rgb, tailored } from './wardrobe.js';
+import { artOf, COLOR, drawn, PIECES, readLook, rgb, tailored } from './wardrobe.js';
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-const lerp = (a, b, t) => a + (b - a) * t;
 const ease = (p) => p * p * (3 - 2 * p);
 
 // ------------------------------------------------------------------ the sheet
@@ -12,69 +11,31 @@ const ease = (p) => p * p * (3 - 2 * p);
 const SHEET = 2048;
 const MIPS = 3;
 const MARGIN = 8; // around a piece, so that the smaller pictures of it do not touch
-const FLOATS = 11; // of a corner: x y, u v, colour and opacity, depth, what it is made of, how long it is
-const MOST = 2600; // corners of everything she wears
+const FLOATS = 6; // of a corner: x y, u v, opacity, depth
+const MOST = 600; // corners of everything she wears
 
 const VERT = `#version 300 es
 layout(location = 0) in vec4 aP;
-layout(location = 1) in vec4 aC;
-layout(location = 2) in vec3 aZ;
+layout(location = 1) in vec2 aZ;
 uniform vec4 uView;
 out vec2 vP, vU;
-out vec4 vC;
-flat out float vKind;
-out float vZ, vLong;
+out float vA, vZ;
 void main() {
   vP = aP.xy;
   vU = aP.zw;
-  vC = aC;
-  vZ = aZ.x;
-  vKind = aZ.y;
-  vLong = aZ.z;
+  vA = aZ.x;
+  vZ = aZ.y;
   gl_Position = vec4((aP.xy - uView.xy) / uView.zw * vec2(2, -2) + vec2(-1, 1), 0, 1);
 }`;
 const FRAG = `#version 300 es
 precision highp float;
 uniform sampler2D uSheet;
 in vec2 vP, vU;
-in vec4 vC;
-flat in float vKind;
-in float vZ, vLong;
+in float vA, vZ;
 ${NEAR}
 out vec4 outColor;
 void main() {
-  vec4 o;
-  if (vKind < .5) o = texture(uSheet, vU) * vC.a;
-  else { // a strand: across -1..1, along 0..1
-    float u = vU.x, v = vU.y, au = abs(u), soft = fwidth(u) * 1.2;
-    float body = sqrt(max(0., 1. - u * u));
-    vec3 c = vC.rgb, dark = c * c * .55 + c * .12, pale = mix(c, vec3(1), .5);
-    float edge = 1.;
-    if (vKind < 1.5) { // hair
-      float lock = .5 + .5 * sin(u * 8.5 + sin(v * 7.) * .8), fine = .5 + .5 * sin(u * 23. + v * 5.);
-      c = mix(dark, c, .3 + .7 * body * mix(.72, 1., lock));
-      c = mix(c, pale, smoothstep(.1, .0, abs(v - .24 - .05 * u * u - .02 * fine)) * (.35 + .4 * lock) * body);
-      c = mix(c, pale, smoothstep(.07, .0, abs(v - .62 + .05 * u)) * .25 * lock * body);
-    } else if (vKind < 2.5) { // a braid
-      float n = v * vLong * 1.15, side = u > 0. ? .5 : 0., f = fract(n + side + au * .42);
-      edge = .8 + .2 * sqrt(max(0., 1. - pow(abs(fract(n + side) * 2. - 1.), 2.)));
-      c = mix(dark, c, smoothstep(0., .16, f) * smoothstep(1., .8, f) * (.55 + .45 * body));
-      c = mix(c, pale, smoothstep(.2, .0, abs(f - .42)) * .4 * smoothstep(.9, .3, au));
-    } else if (vKind < 3.5) { // a chain of metal links
-      float n = v * vLong * .8, f = fract(n), odd = mod(floor(n), 2.);
-      float ring = length(vec2(u * mix(1., 1.9, odd), (f - .5) * 1.9));
-      float metal = smoothstep(.96, .86, ring) * smoothstep(.42, .52, ring);
-      if (metal < .02) discard;
-      c = mix(dark, c, .45 + .55 * smoothstep(.6, -.6, u + (f - .5)));
-      c = mix(c, vec3(1), smoothstep(.2, .0, abs(ring - .7)) * smoothstep(.1, -.7, u + (f - .5) * 1.4) * .8);
-      o = vec4(c, 1) * metal * vC.a;
-    } else c = mix(dark, mix(c, pale, smoothstep(.5, .0, abs(u + .35)) * .5), .35 + .65 * body); // a cord
-    if (vKind < 2.5 || vKind > 3.5) {
-      float a = smoothstep(edge, edge - soft, au);
-      c = mix(c, dark, smoothstep(edge - soft * 2.6, edge - soft * 1.2, au) * .75);
-      o = vec4(c, 1) * a * vC.a;
-    }
-  }
+  vec4 o = texture(uSheet, vU) * vA;
   if (o.a < .004) discard;
   outColor = o * (1. - hidden(vP, vZ));
 }`;
@@ -106,7 +67,7 @@ export class Tailor {
     gl.bindVertexArray(this.array);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
     gl.bufferData(gl.ARRAY_BUFFER, this.corners.byteLength, gl.DYNAMIC_DRAW);
-    for (const [i, n, at] of [[0, 4, 0], [1, 4, 4], [2, 3, 8]]) {
+    for (const [i, n, at] of [[0, 4, 0], [1, 2, 4]]) {
       gl.enableVertexAttribArray(i);
       gl.vertexAttribPointer(i, n, gl.FLOAT, false, FLOATS * 4, at * 4);
     }
@@ -226,114 +187,8 @@ export class Tailor {
 
 // ------------------------------------------------------------------ on her
 
-const NODES = 8;
-const EXTRAS = 4; // hats, glasses, jewels, shoes and the like at a time
+const EXTRAS = 4; // hats, jewels, shoes and the like at a time
 const leads = (w) => (w.text || w.piece.slot === 'head' ? 1 : 0);
-const STEPS = 20; // pieces of a painted strand
-const KINDS = { hair: 1, braid: 2, chain: 3, cord: 4 };
-/** How thick a strand is along its length. */
-const SHAPE = {
-  hair: (v) => 0.42 + 0.62 * Math.sin(Math.min(1, v * 1.9) * Math.PI * 0.5) - 1.0 * v ** 4.5,
-  braid: (v) => (v < 0.86 ? 1 - v * 0.25 : 0.62 + Math.sin(((v - 0.86) / 0.14) * Math.PI) * 0.3 - (v - 0.86) * 2.6),
-  chain: () => 1,
-  cord: () => 1,
-};
-
-/** A smooth line through the nodes of a strand: x (n = 0) or y (1) at the part q of its length. */
-function along(p, q, n) {
-  const f = q * (NODES - 1), i = Math.min(NODES - 2, Math.floor(f)), k = f - i;
-  const a = p[Math.max(0, i - 1) * 2 + n], b = p[i * 2 + n], d = p[(i + 1) * 2 + n], e = p[Math.min(NODES - 1, i + 2) * 2 + n];
-  return 0.5 * (2 * b + (d - a) * k + (2 * a - 5 * b + 4 * d - e) * k * k + (3 * (b - d) + e - a) * k * k * k);
-}
-
-class Strand {
-  constructor(how) {
-    this.how = how;
-    this.p = new Float64Array(NODES * 2);
-    this.o = new Float64Array(NODES * 2);
-    this.fresh = true;
-    // How it is combed: out of the tie in its own direction, then in an arc down her outer side. A direction for every piece, in the frame of her head.
-    this.comb = new Float64Array(NODES * 2);
-    const side = Math.sign(how.from[0]) || 1, [ox, oy] = how.to, from = Math.atan2(oy, ox * side), down = 1.42;
-    for (let i = 1; i < NODES; i++) {
-      const a = lerp(from, down, Math.min(1, (i - 1) / 3.5));
-      this.comb[i * 2] = Math.cos(a) * side;
-      this.comb[i * 2 + 1] = Math.sin(a);
-    }
-  }
-
-  /** `at`: the screen place of its root, `m`: the matrix of her head, `r`: pixels of a unit. */
-  step(dt, v, x, y, m, r, gravity) {
-    const { p, o, how } = this;
-    const part = (how.long * r) / (NODES - 1);
-    if (this.fresh || Math.hypot(x - p[0], y - p[1]) > r * 70) {
-      this.fresh = false;
-      p[0] = o[0] = x;
-      p[1] = o[1] = y;
-      for (let a = 2; a < NODES * 2; a += 2) {
-        p[a] = o[a] = p[a - 2] + ((m[0] * this.comb[a] + m[2] * this.comb[a + 1]) / r) * part;
-        p[a + 1] = o[a + 1] = p[a - 1] + ((m[1] * this.comb[a] + m[3] * this.comb[a + 1]) / r) * part;
-      }
-    }
-    const steps = Math.max(1, Math.min(4, Math.round(dt * 120)));
-    const h = dt / steps;
-    const g = gravity * r * h * h;
-    const keep = Math.exp(-h * 3.2);
-    for (let s = 1; s <= steps; s++) {
-      p[0] = o[0] = lerp(p[0], x, s / steps);
-      p[1] = o[1] = lerp(p[1], y, s / steps);
-      for (let i = 1; i < NODES; i++) {
-        const a = i * 2;
-        const vx = clamp(p[a] - o[a], -part, part) * keep, vy = clamp(p[a + 1] - o[a + 1], -part, part) * keep;
-        o[a] = p[a];
-        o[a + 1] = p[a + 1];
-        p[a] += vx;
-        p[a + 1] += vy + g;
-        const stiff = Math.max(0.03, 0.16 * (1 - i / 3.2)); // firm at the tie, loose at the end
-        const cx = (m[0] * this.comb[a] + m[2] * this.comb[a + 1]) / r, cy = (m[1] * this.comb[a] + m[3] * this.comb[a + 1]) / r;
-        p[a] += (p[a - 2] + cx * part - p[a]) * stiff;
-        p[a + 1] += (p[a - 1] + cy * part - p[a + 1]) * stiff;
-      }
-      for (let turn = 0; turn < 4; turn++) for (let i = 1; i < NODES; i++) {
-        const a = i * 2;
-        if (!how.behind) { // it hangs around her, not through her, whatever shape she has just now
-          const ex = p[a] - v.at.x, ey = p[a + 1] - v.at.y, det = m[0] * m[3] - m[1] * m[2] || 1;
-          const ux = (m[3] * ex - m[2] * ey) / det, uy = (m[0] * ey - m[1] * ex) / det, l = Math.hypot(ux, uy) || 1, off = (60 + how.wide * 0.55) / l - 1;
-          if (off > 0) {
-            p[a] += (m[0] * ux + m[2] * uy) * off;
-            p[a + 1] += (m[1] * ux + m[3] * uy) * off;
-          }
-        }
-        if (i > 1) { // hair bends, it does not fold
-          const bx = p[a] - p[a - 4], by = p[a + 1] - p[a - 3], b = Math.hypot(bx, by) || 1, short = part * 1.84 - b;
-          if (short > 0) {
-            p[a] += (bx / b) * short * 0.7;
-            p[a + 1] += (by / b) * short * 0.7;
-            if (i > 2) {
-              p[a - 4] -= (bx / b) * short * 0.3;
-              p[a - 3] -= (by / b) * short * 0.3;
-            }
-          }
-        }
-        const dx = p[a] - p[a - 2], dy = p[a + 1] - p[a - 1], l = Math.hypot(dx, dy) || 1, k = (l - part) / l;
-        const own = i === 1 ? 1 : 0.55;
-        p[a] -= dx * k * own;
-        p[a + 1] -= dy * k * own;
-        if (i > 1) {
-          p[a - 2] += dx * k * (1 - own);
-          p[a - 1] += dy * k * (1 - own);
-        }
-      }
-    }
-  }
-
-  push(x, y) {
-    for (let i = 2; i < NODES; i++) {
-      this.o[i * 2] -= (x * i) / NODES;
-      this.o[i * 2 + 1] -= (y * i) / NODES;
-    }
-  }
-}
 
 /** Everything one creature has on. */
 export class Wardrobe {
@@ -354,31 +209,15 @@ export class Wardrobe {
     return `${w.name}:${w.way ?? ''}:${w.colors.join()}:${w.pattern}:${w.text}`;
   }
 
-  /** The things of a look, ready to be put on: a hairdo is several pieces. */
+  /** The things of a look, ready to be put on: a hoodie is two pieces. */
   parts(l) {
-    const hair = HAIR[l.name];
-    if (!hair) {
-      const piece = this.own[l.name] ?? PIECES[l.name];
-      const colors = (piece.of?.[l.way] ?? piece.c).map((c, i) => l.colors[i] ?? c);
-      const base = { group: l.name, name: l.name, piece, way: l.way, colors, pattern: l.pattern, text: l.text };
-      return l.name === 'hoodie' ? [{ ...base, name: 'hood', piece: PIECES.hood }, base] : [base];
-    }
-    const { front, back, bun, tails } = hair.ways[l.way] ?? Object.values(hair.ways)[0];
-    const c = l.colors[0] ?? '#4a2c23';
-    const tie = l.colors[1] ?? '#ff5f8f';
-    const base = { group: 'hair', pattern: '', text: '' };
-    return [
-      ...(back ? [{ ...base, name: back, piece: PIECES[back], colors: [c] }] : []),
-      ...tails.map((how) => ({ ...base, name: 'strand', strand: new Strand(how), how, colors: [c, tie], piece: { slot: `strand${how.from}`, at: 'strand', behind: !!how.behind, z: 0.55 } })),
-      { ...base, name: 'fringe', piece: PIECES.fringe, way: front, colors: [c] },
-      ...(bun ? [{ ...base, name: 'bun', piece: PIECES.bun, way: bun, colors: [c, tie] }] : []),
-    ];
+    const piece = this.own[l.name] ?? PIECES[l.name];
+    const colors = (piece.of?.[l.way] ?? piece.c).map((c, i) => l.colors[i] ?? c);
+    const base = { group: l.name, name: l.name, piece, way: l.way, colors, pattern: l.pattern, text: l.text };
+    return l.name === 'hoodie' ? [{ ...base, name: 'hood', piece: PIECES.hood }, base] : [base];
   }
 
   draw(w, soon) {
-    if (w.strand) {
-      return w.how.tie ? this.tailor.drawing((w.id ??= `tie:${w.colors[1]}`), () => ({ svg: drawn(PIECES.scrunchie.art.scrunchie, PIECES.scrunchie.box, [w.colors[1]]), box: PIECES.scrunchie.box }), soon) : null;
-    }
     return this.tailor.drawing((w.id ??= this.key(w)), () => ({ svg: drawn(artOf(w.piece, w.way), w.piece.box, w.colors, w), box: w.piece.box }), soon);
   }
 
@@ -395,8 +234,7 @@ export class Wardrobe {
   do(said, hold = 2.5) {
     const l = typeof said === 'string' ? readLook(said, this.own) : said;
     if (!l || !this.tailor) return false;
-    const group = l.name in HAIR ? 'hair' : l.name;
-    const here = this.worn.filter((w) => w.group === group && w.gone == null);
+    const here = this.worn.filter((w) => w.group === l.name && w.gone == null);
     if (l.op === '-') this.away(here);
     else if (l.op === '~') for (const w of here.length ? here : this.put({ ...l, op: '!' }, hold)) w.play = 0;
     else this.put(l, l.op === '!' ? hold : null);
@@ -408,8 +246,7 @@ export class Wardrobe {
     if (before?.text && !l.text) l = { ...l, text: before.text, colors: l.colors.length ? l.colors : before.colors }; // the same cap, only turned
     const parts = this.parts(l);
     const slots = new Set(parts.map((w) => w.piece.slot));
-    const hair = parts[0].group === 'hair';
-    const same = (a, b) => a.group === b.group && !a.strand && this.key(a) === this.key(b);
+    const same = (a, b) => a.group === b.group && this.key(a) === this.key(b);
     const now = this.v.time;
     for (const w of parts) {
       const old = this.worn.find((o) => o.gone == null && same(o, w));
@@ -418,16 +255,16 @@ export class Wardrobe {
         w.already = true;
       }
     }
-    this.away(this.worn.filter((o) => o.gone == null && !parts.some((w) => w.already && same(o, w)) && (slots.has(o.piece.slot) || (hair && o.group === 'hair'))));
+    this.away(this.worn.filter((o) => o.gone == null && slots.has(o.piece.slot) && !parts.some((w) => w.already && same(o, w))));
     const fresh = parts.filter((w) => !w.already);
     for (const w of fresh) Object.assign(w, { k: 0, kv: 0, born: now, gone: null, until: hold == null ? null : now + hold, play: hold == null ? null : 0, swing: 0, swingV: 0, side: this.worn.length % 2 ? -1 : 1 });
     this.worn.push(...fresh);
     this.worn.sort((a, b) => (a.piece.z ?? 1.05) - (b.piece.z ?? 1.05)); // painted from her skin outwards
-    // Hair, clothes and a few things with character: with more on her nothing of it would be seen. Hats and lettering carry the idea, they go last.
-    const extra = [...new Set(this.worn.filter((w) => w.gone == null && w.until == null && w.group !== 'hair' && w.piece.slot !== 'body' && w.name !== 'hood' && w.name !== 'lips').sort((a, b) => leads(a) - leads(b) || a.born - b.born).map((w) => w.group))];
+    // Clothes and a few things with character: with more on her nothing of it would be seen. Hats and lettering carry the idea, they go last.
+    const extra = [...new Set(this.worn.filter((w) => w.gone == null && w.until == null && w.piece.slot !== 'body' && w.name !== 'hood' && w.name !== 'lips').sort((a, b) => leads(a) - leads(b) || a.born - b.born).map((w) => w.group))];
     for (const group of extra.slice(0, Math.max(0, extra.length - EXTRAS))) this.away(this.worn.filter((w) => w.group === group && w.gone == null));
     if (l.name === 'lips') this.lips = rgb(fresh[0]?.colors[0] ?? l.colors[0] ?? '#e8174b');
-    return fresh.length ? fresh : this.worn.filter((w) => w.group === (hair ? 'hair' : l.name) && w.gone == null);
+    return fresh.length ? fresh : this.worn.filter((w) => w.group === l.name && w.gone == null);
   }
 
   away(list) {
@@ -441,7 +278,7 @@ export class Wardrobe {
   /** Has on exactly these looks, whatever it was before: the song goes on from another place. */
   become(looks) {
     this.due.length = 0;
-    const names = new Set(looks.map((l) => (typeof l === 'string' ? readLook(l, this.own) : l)?.name).map((n) => (n in HAIR ? 'hair' : n)));
+    const names = new Set(looks.map((l) => (typeof l === 'string' ? readLook(l, this.own) : l)?.name));
     this.away(this.worn.filter((w) => w.gone == null && !names.has(w.group)));
     for (const l of looks) this.do(l);
   }
@@ -472,8 +309,7 @@ export class Wardrobe {
       }
       const to = w.gone == null ? 1 : 0;
       if (w.gone == null) {
-        const drawnYet = w.strand ? true : this.draw(w).ready;
-        if (drawnYet) {
+        if (this.draw(w).ready) {
           const a = 260 * (to - w.k) - 17 * w.kv; // a little over, and back
           w.kv += a * dt;
           w.k = Math.max(0, w.k + w.kv * dt);
@@ -492,13 +328,12 @@ export class Wardrobe {
 
   // ---- what the shader gets
 
-  corner(x, y, u, w, c, a, z, kind = 0, long = 0) {
+  corner(x, y, u, w, a, z) {
     const { corners } = this.tailor;
     const k = this.n * FLOATS;
     if (k + FLOATS > corners.length) return;
     corners[k] = x; corners[k + 1] = y; corners[k + 2] = u; corners[k + 3] = w;
-    corners[k + 4] = c[0]; corners[k + 5] = c[1]; corners[k + 6] = c[2]; corners[k + 7] = a;
-    corners[k + 8] = z; corners[k + 9] = kind; corners[k + 10] = long;
+    corners[k + 4] = a; corners[k + 5] = z;
     this.n++;
   }
 
@@ -508,48 +343,14 @@ export class Wardrobe {
     const ax = a * box[0], bx = b * box[0], cx = a * box[2], dx = b * box[2], ay = c * box[1], by = e * box[1], cy = c * box[3], dy = e * box[3];
     const px = x + ax + ay, py = y + bx + by, qx = x + cx + ay, qy = y + dx + by, rx = x + ax + cy, ry = y + bx + dy, sx = x + cx + cy, sy = y + dx + dy;
     this.reachTo(px, py); this.reachTo(qx, qy); this.reachTo(rx, ry); this.reachTo(sx, sy);
-    this.corner(px, py, d.u0, d.v0, WHITE, alpha, z); this.corner(qx, qy, d.u1, d.v0, WHITE, alpha, z); this.corner(rx, ry, d.u0, d.v1, WHITE, alpha, z);
-    this.corner(qx, qy, d.u1, d.v0, WHITE, alpha, z); this.corner(sx, sy, d.u1, d.v1, WHITE, alpha, z); this.corner(rx, ry, d.u0, d.v1, WHITE, alpha, z);
+    this.corner(px, py, d.u0, d.v0, alpha, z); this.corner(qx, qy, d.u1, d.v0, alpha, z); this.corner(rx, ry, d.u0, d.v1, alpha, z);
+    this.corner(qx, qy, d.u1, d.v0, alpha, z); this.corner(sx, sy, d.u1, d.v1, alpha, z); this.corner(rx, ry, d.u0, d.v1, alpha, z);
   }
 
   reachTo(x, y) {
     const { box } = this.v;
     if (x < box[0]) box[0] = x; else if (x > box[2]) box[2] = x;
     if (y < box[1]) box[1] = y; else if (y > box[3]) box[3] = y;
-  }
-
-  strand(w, m, r, z, dt) {
-    const { v } = this;
-    const { how, strand: s } = w;
-    const [fx, fy] = how.from;
-    const x = v.at.x + m[0] * fx + m[2] * fy, y = v.at.y + m[1] * fx + m[3] * fy;
-    const l = Math.hypot(...how.to) || 1;
-    const dir = [(m[0] * how.to[0] + m[2] * how.to[1]) / l / r, (m[1] * how.to[0] + m[3] * how.to[1]) / l / r];
-    if (w.play === 0 || (w.play != null && w.play - dt <= 0)) s.push(r * 2.4 * Math.sign(fx || 1), -r * 1.6);
-    s.step(dt, v, x, y, m, r, 520);
-    const c = (w.rgb ??= rgb(w.colors[0]));
-    const alpha = w.gone == null ? Math.min(1, w.k * 1.4) : clamp(1 - (v.time - w.gone) / 0.4, 0, 1);
-    const kind = KINDS[how.kind], wide = how.wide * r * Math.min(1, w.k), shape = SHAPE[how.kind];
-    const p = s.p;
-    const long = how.long / how.wide;
-    let [lx, ly, mx, my, lq] = [0, 0, 0, 0, 0]; // the last pair of points
-    for (let i = 0; i <= STEPS; i++) {
-      const q = i / STEPS, to = Math.min(1, q + 0.02), fro = Math.max(0, q - 0.02);
-      const px = along(p, q, 0), py = along(p, q, 1), dx = along(p, to, 0) - along(p, fro, 0), dy = along(p, to, 1) - along(p, fro, 1);
-      const k = (Math.max(0.04, shape(q)) * wide) / (Math.hypot(dx, dy) || 1);
-      const ax = px - dy * k, ay = py + dx * k, bx = px + dy * k, by = py - dx * k;
-      if (i) {
-        this.corner(lx, ly, -1, lq, c, alpha, z, kind, long); this.corner(mx, my, 1, lq, c, alpha, z, kind, long); this.corner(ax, ay, -1, q, c, alpha, z, kind, long);
-        this.corner(mx, my, 1, lq, c, alpha, z, kind, long); this.corner(bx, by, 1, q, c, alpha, z, kind, long); this.corner(ax, ay, -1, q, c, alpha, z, kind, long);
-      }
-      this.reachTo(ax, ay);
-      this.reachTo(bx, by);
-      lx = ax; ly = ay; mx = bx; my = by; lq = q;
-    }
-    if (how.tie) {
-      const k = r * 1.05 * w.k, a = Math.atan2(dir[1], dir[0]);
-      this.sheet(this.draw(w), PIECES.scrunchie.box, x + dir[0] * 4 * r, y + dir[1] * 4 * r, Math.cos(a) * k, Math.sin(a) * k, -Math.sin(a) * k, Math.cos(a) * k, alpha, z + r);
-    }
   }
 
   /** Where a piece is this moment: [x, y in her units, turn, size x, size y]. */
@@ -561,15 +362,7 @@ export class Wardrobe {
     const float = Math.sin(t * 1.9 + w.born * 3) * 2.2;
     let [x, y, a, sx, sy] = [0, 0, 0, 1, 1];
     const side = w.side;
-    const eyes = Math.hypot(f[4] - f[0], f[5] - f[1]) / 35;
-    if (at === 'eyes') {
-      x = (f[0] + f[4]) / 2;
-      y = (f[1] + f[5]) / 2;
-      a = Math.atan2(f[5] - f[1], f[4] - f[0]);
-      y -= 1.5;
-      sx = eyes * 0.92;
-      sy = v.how.k * 0.9;
-    } else if (at === 'cheeks') [x, y, sx, sy] = [f[52], f[53] + 1, v.how.k, v.how.k];
+    if (at === 'cheeks') [x, y, sx, sy] = [f[52], f[53] + 1, v.how.k, v.how.k];
     else if (at === 'mouth') [x, y, a, sx, sy] = [f[24] + side * 35, f[25] + 31 + float * 0.4, side * 0.2, 0.98, 0.98];
     else if (at === 'front') [x, y, a, sx, sy] = [side * 56, 42 + float, side * 0.1, 1.1, 1.1];
     else if (at === 'side') [x, y, sx, sy] = [side * 88, 34 + float, 1.1, 1.1];
@@ -579,7 +372,6 @@ export class Wardrobe {
     if (at === 'balloon' || at === 'ears' || w.piece.slot === 'neck') a += w.swing * 0.35;
     if (at === 'drop') x += Math.sin(v.facing.yaw + v.head.yaw.x) * (w.piece.behind ? -4 : 5);
     switch (q ? w.piece.play : '') {
-      case 'peek': y += q * 14; a += q * 0.05; break;
       case 'tip': y -= q * 9; a += q * 0.24; break;
       case 'bounce': y -= Math.abs(Math.sin(w.play * 9)) * 12 * q; break;
       case 'shake': a += Math.sin(w.play * 38) * 0.16 * q; break;
@@ -596,7 +388,7 @@ export class Wardrobe {
   }
 
   /** Corners for all of it, first what is behind her. */
-  build(t, dt) {
+  build(t) {
     const { v } = this;
     this.n = 0;
     this.count[0] = this.count[1] = 0;
@@ -608,10 +400,6 @@ export class Wardrobe {
       for (const w of this.worn) {
         if (!!w.piece.behind !== behind || w.k < 0.02) continue;
         const z = near + (w.piece.z ?? 1.05) * 60 * r;
-        if (w.strand) {
-          this.strand(w, m, r, z, dt);
-          continue;
-        }
         const age = w.gone == null ? 0 : t - w.gone;
         const alpha = clamp(w.k * 1.6, 0, 1) * (1 - ease(clamp(age / 0.6, 0, 1))) * v.how.out;
         const o = PLACE;
@@ -645,6 +433,5 @@ export class Wardrobe {
     if (this.count[1]) this.tailor.draw(this.v, this.count[0], this.count[1], painter, true);
   }
 }
-const WHITE = [1, 1, 1];
 const PLACE = new Float64Array(5);
 export { COLOR, readLook, tailored };

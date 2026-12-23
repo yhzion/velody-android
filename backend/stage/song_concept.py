@@ -74,7 +74,7 @@ IDEA: the one strong idea that space, letters, costume and dance of the whole so
 ABOUT: the story and feeling as listeners understand them, and what the hook means
 STORY: beginning; turn; end, as three moments of one journey through this world
 PLAY: double meanings and wordplay of title and hook, or none
-COSTUME: what a small singing mascot wears and holds because of PLAY or the look: shapes of garments and things, no brand marks
+COSTUME: what a small singing mascot without hair wears and holds because of PLAY or the look: shapes of garments and things, no brand marks, no wig, no glasses
 SIGNS: key images of the lyrics: image = meaning; ...
 NEVER: what would be wrong: dictionary senses, clichés, colours
 TAKEN: scenes of the video and cover that must not be shown again

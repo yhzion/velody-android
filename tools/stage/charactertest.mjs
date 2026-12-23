@@ -168,14 +168,19 @@ const tests = {
     await page.close();
   },
   'a named thing comes on its word, and stays only when it is worn'() {
-    const song = { ...SONG, lyrics: [line(0, 4, '너에게 갈게'), line(1, 8, 'Ponytail 앉아봐'), line(2, 12, '갑자기 우산 하나'), line(3, 16, '너와 나')] };
+    const song = { ...SONG, lyrics: [line(0, 4, '너에게 갈게'), line(1, 8, 'Sneakers 신어봐'), line(2, 12, '갑자기 우산 하나'), line(3, 16, '너와 나')] };
     const at = (name) => improvise(song).find((a) => a.look?.some((l) => l.includes(name)));
-    assert.equal(at('ponytail').t, wordsOf(song.lyrics[1])[0].t);
+    assert.equal(at('trainers').t, wordsOf(song.lyrics[1])[0].t);
     assert.equal(at('umbrella').t, wordsOf(song.lyrics[2])[1].t);
     const s = new Score();
     s.set(song);
-    assert(s.worn(17).some((l) => l.startsWith('+ponytail')));
+    assert(s.worn(17).some((l) => l.startsWith('+trainers')));
     assert(!s.worn(17).some((l) => l.includes('umbrella')));
+  },
+  'she has no hair and nothing over her eyes, and what she comes in is all there'() {
+    for (const l of ['+ponytail:high', '+pigtails', '+bun', '+bob', '+glasses:round', '+sunglasses', '+mask']) assert.equal(readLook(l), null, l);
+    const said = ['포니테일 묶어', '안경을 벗고', 'sunglasses on', '사랑해', '눈물이 나', 'fight for it'];
+    for (const text of said) for (const a of improvise({ ...SONG, lyrics: [line(0, 4, text), line(1, 8, text)] })) for (const l of a.look ?? []) assert(readLook(l), l);
   },
   'by rule a song has three things at most, those that it names most often'() {
     const said = ['우산', '전화', '우산', '커피', '열쇠', '시계', '우산', '전화', '케이크'];

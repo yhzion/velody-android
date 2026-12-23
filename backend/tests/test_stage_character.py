@@ -28,10 +28,10 @@ class NamesTest(unittest.TestCase):
         web = SCRIPT.parents[2] / "backend/stage/web"
         ask = (f"const w = await import('{web}/wardrobe.js'), f = await import('{web}/face.js');"
                "const ways = (o) => (o && typeof o === 'object' ? Object.keys(o) : []);"
-               "console.log(JSON.stringify([[...Object.entries(w.HAIR).map(([n, h]) => [n, ways(h.ways)]), ...Object.entries(w.PIECES).map(([n, p]) => [n, ways(p.art)])], f.FEELINGS]))")
+               "console.log(JSON.stringify([Object.entries(w.PIECES).map(([n, p]) => [n, ways(p.art)]), f.FEELINGS]))")
         run = subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", ask], capture_output=True, text=True, timeout=30, check=True)
         pieces, feelings = json.loads(run.stdout)
-        page = {n: w for n, w in pieces if n not in song_acting.INSIDE or n == "bob" and w}
+        page = {n: w for n, w in pieces if n not in song_acting.INSIDE}
         told = {n: ways.split("|") if ways else [] for n, _, ways in (one.partition(":") for one in song_acting.names().split())}
         self.assertEqual(told, page)
         self.assertEqual(song_acting.feelings().split(), feelings)

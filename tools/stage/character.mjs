@@ -1,5 +1,5 @@
 // Velody the actress, laid out as sheets to look at: her emotions, their mixtures, poses and wardrobe, painted by her own shaders.
-//   node tools/stage/character.mjs faces|blends|hair|wardrobe|all [out dir]
+//   node tools/stage/character.mjs faces|blends|wardrobe|all [out dir]
 //   node tools/stage/character.mjs film <out dir> <plan.json:from:seconds:audio file> ...
 //   node tools/stage/character.mjs strip <out dir> <plan.json of acting_try.py> ...
 import { createRequire } from 'module';
@@ -25,18 +25,18 @@ const BLENDS = [
 ];
 
 const COMBINATIONS = [
-  ['404 스트리트', ['+twintails:low #4a2c23', '+hoodie:zip #5b5bd6', '+cap:front #1c1d26 #e8323c "404"', '+headphones #e8323c'], { mischief: 0.7, cool: 0.6 }],
-  ['체리 슬러시', ['+ponytail:high #1d1a26 #ff5f8f', '+dress:flared #ff5f8f @dots', '+necklace:pearls', '!slush'], { bliss: 0.9 }],
-  ['밤의 발라드', ['+bob #2b2740', '+coat #39406b', '+scarf #c9b6ff', '!umbrella #7a8bd6'], { longing: 0.8, sad: 0.4 }],
-  ['록 스타', ['+bob #c2452f', '+jacket:leather', '+choker:spikes', '!guitar:electric #e8323c'], { passion: 0.9 }],
-  ['여왕', ['+bun #d9a05b', '+dress:flared #6a2fb0 @stars', '+crown', '+necklace:pearls'], { pride: 0.9 }],
-  ['첫사랑', ['+twintails:high #7a4bd6 #ffd23f', '+overalls', '+glasses', '!heart:full'], { love: 0.8, shy: 0.6 }],
-  ['겨울 산책', ['+braids #d9a05b', '+coat #b5563f', '+beanie:pompom', '+scarf #ffffff'], { tender: 0.8 }],
-  ['훈련', ['+ponytail:high #1d1a26 #1fd18a', '+tracksuit #1f9d6b', '+gloves #ffffff #1fd18a', '!whistle'], { resolve: 0.9 }],
-  ['파티', ['+bob #ff8fb8', '+dress:flared #1a1a2e @stars', '+party', '+sunglasses:heart'], { joy: 1 }],
-  ['마이크 앞', ['+ponytail:low #4a2c23', '+jacket:denim', '+earrings', '!mic:hand'], { passion: 0.7, tender: 0.4 }],
-  ['천사', ['+bob #f2d9a0', '+dress:flared #ffffff', '+wings:angel', '+halo'], { awe: 0.6, bliss: 0.5 }],
-  ['느긋한 오후', ['+bun #7b4a2f', '+hoodie:plain #f2a65a', '+earphones #ffffff', '!phone:smart'], { cool: 0.4, bliss: 0.5 }],
+  ['404 스트리트', ['+hoodie:zip #5b5bd6', '+cap:front #1c1d26 #e8323c "404"', '+headphones #e8323c'], { mischief: 0.7, cool: 0.6 }],
+  ['체리 슬러시', ['+ribbon #ff5f8f', '+dress:flared #ff5f8f @dots', '+necklace:pearls', '!slush'], { bliss: 0.9 }],
+  ['밤의 발라드', ['+beret #2b2740', '+coat #39406b', '+scarf #c9b6ff', '!umbrella #7a8bd6'], { longing: 0.8, sad: 0.4 }],
+  ['록 스타', ['+jacket:leather', '+choker:spikes', '!guitar:electric #e8323c'], { passion: 0.9 }],
+  ['여왕', ['+dress:flared #6a2fb0 @stars', '+crown', '+necklace:pearls'], { pride: 0.9 }],
+  ['첫사랑', ['+starpin', '+overalls', '!heart:full'], { love: 0.8, shy: 0.6 }],
+  ['겨울 산책', ['+coat #b5563f', '+beanie:pompom', '+scarf #ffffff'], { tender: 0.8 }],
+  ['훈련', ['+tracksuit #1f9d6b', '+gloves #ffffff #1fd18a', '!whistle'], { resolve: 0.9 }],
+  ['파티', ['+dress:flared #1a1a2e @stars', '+party'], { joy: 1 }],
+  ['마이크 앞', ['+jacket:denim', '+earrings', '!mic:hand'], { passion: 0.7, tender: 0.4 }],
+  ['천사', ['+dress:flared #ffffff', '+wings:angel', '+halo'], { awe: 0.6, bliss: 0.5 }],
+  ['느긋한 오후', ['+hoodie:plain #f2a65a', '+earphones #ffffff', '!phone:smart'], { cool: 0.4, bliss: 0.5 }],
 ];
 const PAGE = `<!doctype html><link rel=icon href=data:,><style>body{margin:0;overflow:hidden}#stage{position:fixed;inset:0;background:#0a0c16}.layer{position:absolute;inset:0}#velody{position:absolute;inset:0;width:100%;height:100%}</style>
 <div id=stage><div class=layer></div><svg id=velody xmlns="http://www.w3.org/2000/svg"><defs></defs></svg><div class=layer></div></div>
@@ -138,13 +138,8 @@ async function sheet(name, cells, { cols, w, h, title = '', settle = 0.45, colou
 
 const FEEL = [{ joy: 0.9 }, { cool: 1 }, { bliss: 0.9 }, { mischief: 0.8 }, { tender: 0.8 }, { pride: 0.9 }, { awe: 0.5, joy: 0.6 }, null];
 const scenes = {
-  async hair() {
-    const list = await page.evaluate(() => Object.entries(T.wardrobe.HAIR).flatMap(([n, h]) => Object.keys(h.ways).map((w) => [n, w])));
-    const C = ['#4a2c23', '#1d1a26', '#d9a05b', '#ff8fb8', '#7a4bd6', '#c2452f'];
-    await sheet('hair', list.map(([n, w], i) => ({ look: [`+${n}:${w} ${C[i % C.length]}`], mix: FEEL[i % FEEL.length], label: `${n} ${w}`, r: 44, y: -8 })), { cols: 6, w: 330, h: 370, title: '머리 모양' });
-  },
   async wardrobe() {
-    const list = await page.evaluate(() => Object.entries(T.wardrobe.PIECES).filter(([n]) => !['fringe', 'bun', 'bob', 'scrunchie', 'hood'].includes(n)).flatMap(([n, p]) => (typeof p.art === 'string' ? [[n, '']] : Object.keys(p.art).map((w) => [n, w]))));
+    const list = await page.evaluate(() => Object.entries(T.wardrobe.PIECES).filter(([n]) => n !== 'hood').flatMap(([n, p]) => (typeof p.art === 'string' ? [[n, '']] : Object.keys(p.art).map((w) => [n, w]))));
     for (let k = 0; k * 40 < list.length; k++) await sheet(`wardrobe-${k + 1}`, list.slice(k * 40, k * 40 + 40).map(([n, w], i) => ({ look: [`+${n}${w && `:${w}`}${/cap|sash|sign|varsity|plain/.test(n + w) ? ' "404"' : ''}`], mix: FEEL[i % FEEL.length], label: `${n} ${w}`, r: 36, y: /umbrella|bunnyears|tophat|party/.test(n) ? 18 : 4 })), { cols: 8, w: 250, h: 270 });
   },
   async faces() {

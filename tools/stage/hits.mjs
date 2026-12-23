@@ -70,7 +70,7 @@ const seen = await page.evaluate(async ({ music, raw, FOR, from }) => {
     for (const l of a.look ?? []) {
       const { op, name } = typeof l === 'string' ? readLook(l) ?? {} : l;
       if (op !== '+' && op !== '!') continue;
-      const w = worn.find(([g, t]) => (g === name || (g === 'hair' && !worn.some(([q]) => q === name))) && Math.abs(t - a.t) < 0.8);
+      const w = worn.find(([g, t]) => g === name && Math.abs(t - a.t) < 0.8);
       if (w) pieces.push(w[1] - a.t);
     }
   }
