@@ -288,18 +288,21 @@ class Figure:
 
     def add(self, statement: str, step: int) -> None:
         """Carries out one statement, or notes why not."""
-        if step != self.now[0]:
-            self.now = (step, 0)
         kept = copy.deepcopy((self.names, self.parts, self.scene, self.scenes, self.riding))
         try:
-            for node in ast.parse(statement.strip()).body:
-                self._do(node)
+            self._carry_out(statement, step)
         except TROUBLE as exc:
             self.names, self.parts, self.scene, self.scenes, self.riding = kept  # nothing half done
             why = str(exc) if isinstance(exc, Wrong) else "it cannot be read" if isinstance(exc, SyntaxError) else "its arguments do not fit"
             self.faults.append((step, f"{statement.strip()[:120]}: {why}"))
         else:
             self.made.append((statement, step))
+
+    def _carry_out(self, statement: str, step: int) -> None:
+        if step != self.now[0]:
+            self.now = (step, 0)
+        for node in ast.parse(statement.strip()).body:
+            self._do(node)
 
     def _do(self, node: ast.stmt) -> None:
         if isinstance(node, ast.Expr):
@@ -713,6 +716,8 @@ class Figure:
 
     def do_run(self, p: Point, first: float, last: float):
         """A point that was put on a circle runs along it, between two directions and back, and takes along what hangs on it."""
+        if self.moved:  # another point is being followed; this one comes home again, so nothing is elsewhere for it
+            return
         name = next((n for n in self.riding if self.names.get(n) == p), None)
         if name is None:
             raise Wrong("only a point made by name = on(circle, degrees) can run")
@@ -722,9 +727,12 @@ class Figure:
                 frame = Figure()
                 frame.moved = {name: start + (end - start) * i / RUN}
                 for statement, step in self.made:
-                    frame.add(statement, step)
-                if frame.faults or len(frame.parts) != len(self.parts):
-                    raise Wrong(f"it cannot run there: {frame.faults[0][1] if frame.faults else 'something is missing on the way'}")
+                    try:
+                        frame._carry_out(statement, step)
+                    except TROUBLE as exc:
+                        raise Wrong(f"it cannot run there: {statement.strip()[:120]}: {exc}") from exc
+                if len(frame.parts) != len(self.parts):
+                    raise Wrong("it cannot run there: something is missing on the way")
                 frames.append(frame)
         when = self._when()
         for i, part in enumerate(self.parts):

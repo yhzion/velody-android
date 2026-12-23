@@ -1,6 +1,7 @@
 """Figures by construction: what is drawn is right, and what cannot be is left out."""
 import re
 import unittest
+from unittest import mock
 
 from test_stage_sandbox import director  # noqa: F401 - puts the stage on the path
 
@@ -65,6 +66,16 @@ class ConstructionTest(unittest.TestCase):
         f = board(("O = point(0, 0)", "k = circle(O, 2)", "A = on(k, 200)", "B = on(k, 340)", "P = on(k, 80)", "u = angle(A, P, B)", "dot(P)", "run(P, 20, 150)"))
         self.assertEqual(f.faults, [])
         self.assertIn("while a point runs along the circle, degrees of white corner u stays 70", f.told(1))
+
+    def test_a_point_that_runs_again_and_again_costs_no_more_each_time(self) -> None:
+        f, carried = Figure(), []
+        whole = Figure._carry_out
+        with mock.patch.object(Figure, "_carry_out", lambda figure, *a: (carried.append(a), whole(figure, *a))):
+            for step, statement in enumerate(("O = point(0, 0)", "k = circle(O, 2)", "P = on(k, 80)", "dot(P)", *["run(P, 20, 150)"] * 6), 1):
+                f.add(statement, step)
+        self.assertEqual(f.faults, [])
+        self.assertEqual(len(f.parts[1].runs), 6)
+        self.assertLess(len(carried), 6 * 3 * figures.RUN * 10 + 11)
 
     def test_what_cannot_be_done_is_left_out_and_named(self) -> None:
         for bad, why in (("right(A, B, C)", "36.9 degrees, no right angle"), ("D = meet(line(A, B), parallel(C, A, B))", "parallel"), ("segment(A, Z)", "Z is not known"),

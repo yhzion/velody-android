@@ -346,7 +346,7 @@ async def prepare(ask: str, facts: dict, size: tuple[int, int], tell: Callable[[
     raw = await _say(writer, user)
     if raw.get("cannot"):
         raise Unknown(phrases.spoken(str(raw["cannot"])))
-    script = Script(raw, known, size)
+    script = await asyncio.to_thread(Script, raw, known, size)  # the stage has other screens to serve meanwhile
     wrote = time.monotonic() - began
     tell("checking")
     log.info("lesson on %r written in %.1fs: %d steps, code finds %s", ask[:60], wrote, len(script.steps), script.faults)
@@ -356,7 +356,7 @@ async def prepare(ask: str, facts: dict, size: tuple[int, int], tell: Callable[[
         tell("mending")
         listed = [f"step {k}: {why}" if k else why for k, why in [*script.faults, *faults]]
         try:
-            again = Script(await _say(writer, f"{user}\n\nThis is what you wrote:\n{json.dumps(raw, ensure_ascii=False)}\n\n{prompts.mend_prompt(listed)}"), known, size)
+            again = await asyncio.to_thread(Script, await _say(writer, f"{user}\n\nThis is what you wrote:\n{json.dumps(raw, ensure_ascii=False)}\n\n{prompts.mend_prompt(listed)}"), known, size)
             script = again if len(again.steps) >= 3 else script
         except (TimeoutError, ValueError) as exc:
             log.warning("the lesson was not mended: %s", str(exc)[:160])
@@ -366,7 +366,7 @@ async def prepare(ask: str, facts: dict, size: tuple[int, int], tell: Callable[[
             bad = {k for k, _ in [*script.faults, *faults] if k}
             if not bad:
                 break
-            script, faults = Script(script.without(bad), known, size), []
+            script, faults = await asyncio.to_thread(Script, script.without(bad), known, size), []
     if not heart or len(script.steps) < 3 or any(k for k, _ in script.faults):
         raise Unknown(DONT_KNOW)
     log.info("lesson on %r ready after %.1fs with %d steps", ask[:60], time.monotonic() - began, len(script.steps))
@@ -457,7 +457,7 @@ class Lecture:
         s = self.session
         self.ask, self.model = ask, author()["model"]
         if key := req.get("kept"):
-            self.script = kept(key, board_size(s.hello))
+            self.script = await asyncio.to_thread(kept, key, board_size(s.hello))
             if self.script is None:
                 return await self._tell(gone=key)
             return await self._ready(key)
@@ -472,7 +472,7 @@ class Lecture:
             facts = await look()
             await self._stage("writing")
             self.script = await prepare(ask, facts, board_size(s.hello), lambda what: loop.create_task(self._stage(what)),
-                                        kept(req["before"], board_size(s.hello)) if req.get("before") else None)
+                                        await asyncio.to_thread(kept, req["before"], board_size(s.hello)) if req.get("before") else None)
         except Exception as exc:  # noqa: BLE001 - whatever it was, he is waiting and has to know
             if not isinstance(exc, Unknown):
                 log.exception("no lesson on %r", ask[:60])
@@ -506,11 +506,11 @@ class Lecture:
         """The board goes up; from here on it follows her voice."""
         s = self.session
         if s.lecture is not self or not self.begun:
-            s.leave()
-            s.lecture, self.begun, self.over = self, True, False
             size = board_size(s.hello)
             if self.script.size != size:  # the phone has been folded or turned meanwhile
-                self.script = Script(self.script.raw, self.script.facts, size)
+                self.script = await asyncio.to_thread(Script, self.script.raw, self.script.facts, size)
+            s.leave()
+            s.lecture, self.begun, self.over = self, True, False
             s.record("lesson", self.model)
             await self._takes_screen()
             for cue in [SCENE, *cues(self.script, s.hello)]:
