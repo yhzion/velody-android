@@ -141,6 +141,10 @@ def call_role(
 
 # --- An answer as it is written ---
 
+# The chat template of Muse Glimmer 1.5 draws this as a thought that is finished, so the model writes its answer at once (#94).
+# Sent only to the model an entry names in ``finished_thought``: another one chosen for the slot gets the messages as they are.
+FINISHED_THOUGHT = {"role": "assistant", "content": "", "reasoning_content": "Answer now.", "reasoning": "Answer now."}
+
 Connect = Callable[[str, dict, dict, float], AbstractContextManager[Iterable[bytes]]]
 
 
@@ -149,11 +153,13 @@ def _connect(url: str, payload: dict, headers: dict, timeout: float) -> Abstract
     return urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers, method="POST"), timeout=timeout)
 
 
-def _pieces(entry: dict, messages: list[dict], max_tokens: int, connect: Connect) -> Iterator[str]:
+def _pieces(entry: dict, messages: list[dict], max_tokens: int, connect: Connect, thinks: bool = False) -> Iterator[str]:
     """What one model writes, piece by piece; "" whenever it has only been thinking."""
     model, effort, timeout = entry["model"], entry.get("reasoning_effort"), entry.get("timeout", 30)
     if effort and (model, effort) in model_choice._refused_efforts:
         effort = None
+    if entry.get("finished_thought") == model and not thinks:
+        messages = [*messages, FINISHED_THOUGHT]
     # Left to itself a model may think at length.
     room = model_choice.REASONING_HEADROOM.get(effort or "high", 0) if entry.get("reasoning_effort") else 0
     payload = {"model": model, "messages": messages, "max_tokens": max_tokens + room, "stream": True}
@@ -190,10 +196,10 @@ def _pieces(entry: dict, messages: list[dict], max_tokens: int, connect: Connect
                 raise CutShort("the connection ended before the answer")
 
 
-def stream_role(role: str, messages: list[dict], max_tokens: int = 600, connect: Connect | None = None) -> Iterator[str]:
+def stream_role(role: str, messages: list[dict], max_tokens: int = 600, connect: Connect | None = None, thinks: bool = False) -> Iterator[str]:
     """The answer of ``role`` while it is being written. "" means that the model is still thinking, so the caller
     can give up between two pieces. The next model is asked only as long as nothing was written: half an answer
-    may already have been spoken. One that breaks off raises ``RoleError`` after what there was of it."""
+    may already have been spoken. ``thinks``: this one needs thought, also where an entry would skip it. One that breaks off raises ``RoleError`` after what there was of it."""
     entries = load_roles().get(role) or []
     now = time.monotonic()
     attempts: list[str] = []
@@ -202,7 +208,7 @@ def stream_role(role: str, messages: list[dict], max_tokens: int = 600, connect:
         written = False
         for _ in range(2):  # a model that does not know this effort value answers with its own
             try:
-                for text in _pieces(entry, messages, max_tokens, connect or _connect):
+                for text in _pieces(entry, messages, max_tokens, connect or _connect, thinks):
                     written = written or bool(text)
                     yield text
                 if written:

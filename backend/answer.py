@@ -24,7 +24,7 @@ from typing import Any
 
 import phrases
 from roles import RoleError
-from router import TIME_RE, TURNS_READ, Intent
+from router import TIME_RE, TURNS_READ, Intent, points
 
 log = logging.getLogger("velody.answer")
 
@@ -254,8 +254,8 @@ class ObjectReader:
             yield key[1], value, True
 
 
-async def written(roles, messages: list[dict], max_tokens: int = 700) -> AsyncIterator[str]:
-    """The mind's answer piece by piece. Leaving the loop, or being cancelled, ends the call."""
+async def written(roles, messages: list[dict], max_tokens: int = 700, thinks: bool = False) -> AsyncIterator[str]:
+    """The mind's answer piece by piece; ``thinks``: it may take its time. Leaving the loop, or being cancelled, ends the call."""
     loop = asyncio.get_running_loop()
     pieces: asyncio.Queue = asyncio.Queue()
     given_up = threading.Event()
@@ -266,7 +266,7 @@ async def written(roles, messages: list[dict], max_tokens: int = 700) -> AsyncIt
 
     def read() -> None:
         try:
-            with contextlib.closing(roles.stream_role("mind", messages, max_tokens)) as stream:
+            with contextlib.closing(roles.stream_role("mind", messages, max_tokens, thinks=thinks)) as stream:
                 for piece in stream:
                     if given_up.is_set():
                         return
@@ -449,6 +449,7 @@ class Answer:
         self.questions: list[tuple[Turn, Question]] = []
         self.messages: list[dict] = []
         self.reworded: list[tuple[Turn, str]] = []  # what was done, but said in words that do not fit it
+        self.refers = bool(actions.live_offers(session))  # something waits for him: his words may be about it
         self.rested = False  # the mind has been asked for what it left open
         self._raw = ""
         self._started = time.monotonic()
@@ -518,7 +519,7 @@ class Answer:
         """What the mind says about something that is settled already. A sentence that is not so is left out."""
         for text in (prompt, AGAIN):
             self._say_to_mind(text)
-            words = await said_by(self.actions.roles, self.messages)
+            words = await said_by(self.actions.roles, self.messages, thinks=True)
             self._raw = json.dumps({"say": words}, ensure_ascii=False)
             if said := [s for s in phrases.sentences(words) if '{"' not in s and fits(s)]:
                 break
@@ -546,10 +547,18 @@ class Answer:
         turn.steps.append(self.step)
         return self.step
 
+    def _thinks(self) -> bool:
+        """Whether this call needs thought. What stands alone is answered as well without (56 utterances and 37 talks, three
+        rounds each, 2026-12-23). What refers to something is not: a plain "네" to an order was missed 3 times of 5. Nor is
+        what would remove something: "저장된 파일들 전부 지워도 돼?" was taken for an order 2 times of 3."""
+        turn = self.turn
+        return bool(turn.reply_to or turn.touched or turn.others or self.refers or points(turn.heard) or _REMOVES_RE.search(turn.heard)
+                    or any(step.songs for step in turn.steps))
+
     async def _read(self) -> None:
         """One call of the mind, read while it is written."""
         reader, self.step, self._raw = ObjectReader(), None, ""
-        stream = written(self.actions.roles, self.messages)
+        stream = written(self.actions.roles, self.messages, thinks=self._thinks())
         try:
             async for piece in stream:
                 self._raw += piece
@@ -803,6 +812,7 @@ class Answer:
             await self.actions.put(self.session, self.questions)
 
 
+_REMOVES_RE = re.compile(r"지우|지워|지울|삭제|초기화|포맷|닫|종료|없애|비우|비워|버려|버리")
 _PROMISE_RE = re.compile(r"([가-힣])게요?$|(?:하|드리|두|보|놓)겠습니다$")
 
 
@@ -887,12 +897,12 @@ def first_sentence(say: str) -> str:
     return next(iter(phrases.sentences(say)), "")
 
 
-async def said_by(roles, messages: list[dict]) -> str:
+async def said_by(roles, messages: list[dict], thinks: bool = False) -> str:
     """What one call of the mind says; "" when it breaks off or says nothing."""
     words = ""
     try:
         reader = ObjectReader()
-        async for piece in written(roles, messages):
+        async for piece in written(roles, messages, thinks=thinks):
             for key, value, complete in reader.feed(piece):
                 if key == "say" and complete and isinstance(value, str):
                     words = value

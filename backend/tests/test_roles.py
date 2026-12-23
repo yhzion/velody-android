@@ -333,6 +333,27 @@ class StreamTest(unittest.TestCase):
         self.assertTrue(self.asked[0]["stream"])
         self.assertEqual(self.asked[0]["reasoning_effort"], "low")
 
+    def test_the_finished_thought_goes_only_to_the_model_that_reads_it(self):
+        """Muse Glimmer answers at once after it (#94); another model chosen for the slot, and the fallback, get the messages as they are."""
+        plain = [{"role": "user", "content": "안녕"}]
+        for chosen, thinks, sent in (("local/dmvm-flash", False, True), ("local/dmvm-flash", True, False), ("anthropic/claude-opus-5-6", False, False)):
+            asked = []
+
+            @contextlib.contextmanager
+            def connect(url, payload, headers, timeout):
+                asked.append(payload)
+                if len(asked) == 1:
+                    raise TimeoutError
+                yield self.lines({"content": "네"})
+
+            roles._resting.clear()
+            with mock.patch.object(model_choice, "current", lambda: {"mind": chosen, "screen": chosen}):
+                self.assertEqual("".join(roles.stream_role("mind", plain, 100, connect, thinks=thinks)), "네")
+            self.assertEqual([p["model"] for p in asked], [chosen, "datamaker/bunker-flash"])
+            self.assertEqual(asked[0]["messages"], [*plain, roles.FINISHED_THOUGHT] if sent else plain)
+            self.assertEqual(asked[1]["messages"], plain)
+        self.assertEqual(plain, [{"role": "user", "content": "안녕"}], "the caller's messages stay as they are")
+
     def test_a_model_that_only_keeps_the_line_open_is_given_up(self):
         given = []
 

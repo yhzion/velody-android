@@ -1,5 +1,5 @@
 {
-  "mind": [{"slot": "mind", "reasoning_effort": "low", "timeout": 8}, {"model": "datamaker/bunker-flash", "reasoning_effort": "none", "timeout": 8}],
+  "mind": [{"slot": "mind", "reasoning_effort": "low", "timeout": 8, "finished_thought": "local/dmvm-flash"}, {"model": "datamaker/bunker-flash", "reasoning_effort": "none", "timeout": 8}],
   "quick": [{"slot": "mind", "reasoning_effort": "low", "timeout": 20}, {"model": "datamaker/bunker-flash", "reasoning_effort": "low", "timeout": 30}],
   "deep": [{"slot": "mind", "reasoning_effort": "high", "timeout": 120}, {"model": "datamaker/bunker-flash", "reasoning_effort": "high", "timeout": 120}],
   "hard": [{"slot": "mind", "reasoning_effort": "high", "timeout": 180}, {"model": "datamaker/bunker-flash", "reasoning_effort": "max", "timeout": 240}],

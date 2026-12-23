@@ -148,6 +148,7 @@ class FakeRoles:
         self.refusal = "그건 할 수 없어요."
         self.prompts = []  # what the helpers were asked (music, titles)
         self.minds = []  # the last message of every call of the mind
+        self.thought = []  # whether each of them was given time to think
         self.piece_s = 0.0
 
     def call_role(self, role, messages, max_tokens=600, json_mode=False):
@@ -171,8 +172,9 @@ class FakeRoles:
         head = {key: self.plan[key] for key in ("template", "ask", "instead", "facts", "wait") if key in self.plan}
         return [head] if head.get("facts") or head["template"] == "none" else [head, whole]
 
-    def stream_role(self, role, messages, max_tokens=600):
+    def stream_role(self, role, messages, max_tokens=600, thinks=False):
         self.minds.append(messages[-1]["content"])
+        self.thought.append(thinks)
         text = " ".join(json.dumps(part, ensure_ascii=False) for part in self.write(messages))
         yield ""
         for at in range(0, len(text), 9):
@@ -461,6 +463,28 @@ class AnswerTest(ActionsCase):
         self.assertEqual(session.reports, ["기억할게요.", "차트는 이래요."])
         self.assertEqual(len(a.deps.memory.recorded), 1)
 
+    def test_only_words_that_refer_to_something_are_thought_about(self):
+        a = self.make({"template": "chat", "say": "네."})
+        for words, before, thinks in (("오늘 좀 피곤하네", None, False), ("음악 꺼 줘", None, False), ("저장된 파일들 전부 지워도 돼?", None, True), ("그거 해 줘", None, True), ("아까 하던 거 마저 해", None, True),
+                                      ("응", "offer", True), ("오늘 며칠이야?", "offer", True), ("차로 해 줘", "reply", True), ("아니 음악", "working", True)):
+            session = self.phone(a)
+            if before == "offer":
+                a.offer(session, "update", version="1", question="받을까요?")
+            elif before == "reply":
+                session.context["reply"] = {"to": "뭐 마실까요?", "pressed": False}
+            elif before == "working":
+                session.context["working"] = [answer.Turn(ask="날씨", heard="날씨")]
+            a.roles.thought.clear()
+            run(self.say(a, session, words))
+            self.assertEqual(a.roles.thought[0], thinks, words)
+
+    def test_the_songs_found_and_a_refusal_are_thought_about_and_other_facts_are_not(self):
+        for plan, thought in (({**LOOK_UP, "say": "330미터예요."}, [False, False]), ({"template": "music", "facts": [fact("songs", query="겨울")], "action": {"do": "play"}}, [False, True]),
+                              ({"template": "rex_command", "action": {"order": ""}, "say": "네."}, [False, True])):
+            a = self.make(plan, stage=FakeStage({"web": "330"}))
+            run(self.say(a, self.phone(a), "겨울 노래 틀어줘"))
+            self.assertEqual(a.roles.thought[:2], thought)
+
     def test_the_word_that_bridges_a_wait_claims_nothing_and_is_always_there(self):
         for wait in ("", "찾았어요.", "330미터일 거예요."):
             a = self.make({**LOOK_UP, "wait": wait}, stage=FakeStage({"web": "330"}, delay=0.15))
@@ -602,7 +626,7 @@ class AnswerTest(ActionsCase):
 
     def broken(self, text):
         """A mind whose stream breaks off after ``text``."""
-        def stream_role(role, messages, max_tokens=600):
+        def stream_role(role, messages, max_tokens=600, thinks=False):
             yield from text
             raise role_pool.RoleError("cut short")
         return stream_role
@@ -642,7 +666,7 @@ class AnswerTest(ActionsCase):
     def test_an_answer_without_words_is_not_silence(self):
         for text in ("", "음...", '{"template": "chat"}', '{"say": "틀이 없어요."}', '{"template": "time"} {"say": 3}'):
             a = self.make()
-            a.roles.stream_role = lambda role, messages, max_tokens, text=text: iter_pieces(text)
+            a.roles.stream_role = lambda role, messages, max_tokens, thinks, text=text: iter_pieces(text)
             session = self.phone(a)
             run(self.say(a, session, "몇 시야?"))
             self.assertEqual(session.reports, [actions.NO_MODEL if "template" not in text else answer.NOT_DONE], text)
@@ -1394,7 +1418,7 @@ class SaidAndDoneTest(ActionsCase):
         a, session = self.scripted(agent=self.agent())
         session.transcript = [("assistant", "서버를 재시작하래요.")]
 
-        def breaks(role, messages, max_tokens=600):
+        def breaks(role, messages, max_tokens=600, thinks=False):
             yield '{"template": "rex_command"} {"action": {"order": "서버를 재시작해"}, "say": "전할게요."} {"template": "music"} {"action": {"do"'
             raise role_pool.RoleError("broke")
 

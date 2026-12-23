@@ -54,6 +54,11 @@ def _telling(text: str) -> list[str]:
     return [word for word in re.findall(r"[0-9a-z]+|[가-힣]+", text.lower()) if not _EMPTY_RE.fullmatch(word)]
 
 
+def points(text: str) -> bool:
+    """Whether the words point at something that was said or seen before ("그거", "아까", "그렇게")."""
+    return _POINTS_RE.search(text) is not None
+
+
 def names_something(text: str) -> bool:
     """Whether an order says what it is about. "실행해 줘" does not."""
     return any(not _DOING_RE.fullmatch(word) for word in _telling(text))
