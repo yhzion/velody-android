@@ -16,6 +16,7 @@ def made(**attrs) -> performance.Performance:
     p.hello = {"w": 475, "h": 751}
     p.model = "test/model"
     p.session = None
+    p.wishes = {"translation": False, "looks": [], "size": 1.0, "color": None}
     p.beats = {"tempo": 60, "duration": 10.0, "beats": [], "downbeats": [], "sections": [0.0], "fps": 1,
                "rms": [], "energy": [], "bass": [], "mid": [], "high": [], "onset": [], "vocal": []}
     p.text = {0: "노래"}

@@ -662,6 +662,9 @@ async def control_link(ws):
             elif kind == "lyrics":
                 import performance
                 asyncio.get_running_loop().call_soon(performance.late_lyrics, msg["track"])  # after a song that was sent just before
+            elif kind == "wish":
+                import performance
+                performance.wish(session(device), msg.get("translation"), msg.get("text"))
             elif kind == "clear":
                 s = session(device)
                 if s.making:

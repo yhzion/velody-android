@@ -84,6 +84,12 @@ class StageLink:
         """The words of a song that was sent without them; whoever performs it, or is about to, takes them up."""
         self._send({"type": "lyrics", "track": track})
 
+    def wish(self, device: str, *, translation: bool | None = None, text: str | None = None) -> None:
+        """What he asks of the songs while they play: a small Korean line under every foreign one, on or off, and in his own words how
+        it is to look ("글자 더 크게"); an empty text takes back all he has said about the looks. It holds for the song that is
+        playing, from the next line on, for those that follow and for the next session."""
+        self._send({"type": "wish", "device": device, "translation": translation, "text": text})
+
     def clear(self, device: str) -> None:
         self._send({"type": "clear", "device": device})
 
