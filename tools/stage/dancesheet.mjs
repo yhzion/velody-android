@@ -136,7 +136,7 @@ async function film() {
       d.learn({ id: id ?? style, beats, lyrics }, plan);
       if (style) { // its three moves, a third of the time each
         const each = Math.floor(d.score.total / 3), names = T.known.show[style];
-        d.score.slots = names.map((name, i) => ({ from: i * each, counts: i < 2 ? each : d.score.total, name, is: 'hook', mirrored: false, scale: 1, limbs: null }));
+        d.score.slots = names.map((name, i) => ({ from: i * each, counts: i < 2 ? each : d.score.total, name, is: 'hook', mirrored: false, scale: 1, limbs: T.dance.grown(T.known.moves[name].limbs) }));
       }
       if (colors) T.v.setPalette(colors, true);
       document.getElementById('say').textContent = say;

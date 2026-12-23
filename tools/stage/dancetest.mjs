@@ -76,9 +76,9 @@ export function lateness(music, plan) {
 }
 
 const TESTS = {
-  'her repertoire: 25 dances and more, 170 moves and more, all of them different': () => {
+  'her repertoire: 25 dances and more, 200 moves and more, all of them different': () => {
     const names = Object.keys(known.moves);
-    assert(Object.keys(known.styles).length >= 25 && names.length >= 170, `${Object.keys(known.styles).length} dances, ${names.length} moves`);
+    assert(Object.keys(known.styles).length >= 25 && names.length >= 200, `${Object.keys(known.styles).length} dances, ${names.length} moves`);
     const looks = names.map((n) => { // eight looks at the shape of the drop
       const m = known.move(n), body = new Body(), out = [];
       for (let i = 0; i < 8; i++) {

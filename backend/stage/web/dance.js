@@ -88,7 +88,7 @@ export class Repertoire {
 // ------------------------------------------------------------------ choreography
 
 /** Which limbs a word like "armR legs" lets grow. She is a drop without any; only where a hook begins, for two phrases, may a step have them that needs them, and the last pose. */
-function grown(limbs, mirrored = false) {
+export function grown(limbs, mirrored = false) {
   if (!limbs) return null;
   const [l, r] = [+/arms|armL/.test(limbs), +/arms|armR/.test(limbs)];
   return { armL: mirrored ? r : l, armR: mirrored ? l : r, legs: +/legs/.test(limbs) };
