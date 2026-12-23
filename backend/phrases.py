@@ -97,6 +97,45 @@ def needs_checking(text: str) -> bool:
     return asks(text) or requests(text)
 
 
+# "그만" after a whole request takes it back; after half a one it is the end of the sentence ("돌고 있는 테스트 ... 그만").
+CANCELS = frozenset(("그만", "그만해", "그만해요", "그만하세요", "그만해줘", "그만둬", "취소", "취소해", "취소해줘", "하지마", "하지마요", "하지마세요"))
+_WHOLE_RE = re.compile(r"(?:해|해요|해라|하자|할래|할까|까요?|나요|죠|[어아여]요|니다|세요|시켜|[려켜꺼쳐춰워]|둬|놔|넣어|열어|닫아|읽어|바꿔|있어|없어)$")
+_MAYBE_RE = re.compile(r"[라자다대야지나래네어아와봐]$")  # "바다" is a word, and "간다" a sentence
+_THING_RE = re.compile(r"(?:노래|카메라|메시지|이미지|페이지|편지|언어|영어|한국어|단어|바다)$")  # ... that he may well want stopped
+
+
+def complete(text: str) -> bool | None:
+    """Whether ``text`` is a request or a sentence by itself, by its last verb. None when that cannot be told."""
+    n = normalize(without_call(text))
+    if requests(text) or asks(text) or _WHOLE_RE.search(n):
+        return True
+    return None if _MAYBE_RE.search(n) and not _THING_RE.search(n) else False
+
+
+_WITHDRAWS_RE = re.compile(r"취소|그만|됐어|관둬|필요없|[가-힣]지마")
+
+
+def withdraws(text: str) -> bool:
+    """Whether ``text`` takes back what he has asked for ("아니 됐어", "틀지 마"), and does not only say more about it."""
+    return _WITHDRAWS_RE.search(normalize(text)) is not None
+
+
+_FILLER_RE = re.compile(r"(?:어+|으+음*|음+|흠+|엄+)[.,!…~]*")
+
+
+def without_fillers(text: str) -> str:
+    """``text`` without the sounds he makes while he thinks ("서버 탭에 어 재시작하라고 해", "... 음")."""
+    return " ".join(word for word in text.split() if not _FILLER_RE.fullmatch(word))
+
+
+_LEANS_RE = re.compile(r"^(?:하라|하자|하고|하는|하래|한다|한대|할지|라고|이라|이란)")
+
+
+def leans(text: str) -> bool:
+    """Whether ``text`` goes on with the word before it ("그만" ... "하라고 전해")."""
+    return _LEANS_RE.match(normalize(text)) is not None
+
+
 _NTH = (("첫번째", "첫째", "1번", "일번"), ("두번째", "둘째", "2번"), ("세번째", "셋째", "3번", "삼번"), ("네번째", "넷째", "4번", "사번"))
 _NTH_END = "(?:걸로|거로|것으로|으로|로|거|꺼|것)?(?:해|해줘|할게|할래|하자|갈게|가자|부탁해|틀어|틀어줘|좋아|좋겠어|요)*$"
 _NTH_RE = re.compile("^(?:응|네|그럼|나는|난)?(" + "|".join(w for ways in _NTH for w in ways) + ")" + _NTH_END)
@@ -156,6 +195,8 @@ def _stop_core(core: str) -> bool:
     if "이따다시부를게" in core or "나중에부를게" in core:
         return True
     if "이제됐어고마워" in core:
+        return True
+    if re.fullmatch(r"(?:나는|난|저는|전|오늘은|그럼)*이만(?:갈게|잘게|끊을게|들어갈게|가볼게)요?", core):
         return True
     if core == "잘자" or core.endswith("잘자"):
         return True
@@ -250,6 +291,19 @@ def breaths(text: str) -> list[str]:
         else:
             out.append(clause)
     return out
+
+
+def so_far(text: str, share: float) -> str:
+    """The whole words in the first ``share`` of ``text``: about what was heard when that much of it had been said."""
+    end = round(len(text) * share)
+    return text if end >= len(text) else text[:end + 1].rpartition(" ")[0]
+
+
+# What he may say in half a second, and nothing else. Any other word found in so short a sound is a cough or a door: of 180 of
+# those the recognizer made "아멘", "고맙습니다" and the like of 8.
+ALONE = frozenset(("네", "넵", "예", "응", "그래", "그래요", "좋아", "좋아요", "맞아", "맞아요", "오케이", "콜", "아니", "아니요", "아니오", "아뇨", "아냐", "아니야", "싫어",
+                   "안돼", "됐어", "그만", "그만해", "멈춰", "정지", "꺼", "꺼줘", "취소", "종료", "잠깐", "잠깐만", "다음", "계속", "다시", "왜", "뭐", "뭐야", "승인", "승인해", "슬라임",
+                   "슬라임아"))
 
 
 def brief(text: str, limit: int = 160) -> str:

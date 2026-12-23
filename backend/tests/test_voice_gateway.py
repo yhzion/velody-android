@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import websockets
 
+import handover
 import voice_gateway
 from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, Frame, f32_to_pcm16
 import phrases
@@ -427,6 +428,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
         heard = []
 
         async def on_user_text(session, text):
+            await handover.sentence_over()  # as every action does (#88); half a sentence never gets past it
             heard.append(text)
 
         async def script(ws):
@@ -438,7 +440,8 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
             await asyncio.sleep(2.0)
 
         holder = {}
-        self.run_session(["최신 차트 1위부터", "10위까지 틀어줘"], script, on_user_text=on_user_text, holder=holder)
+        whole = "최신 차트 1위부터 10위까지 틀어줘"  # the second recognition is given the audio of both halves
+        self.run_session(["최신 차트 1위부터", whole], script, on_user_text=on_user_text, holder=holder)
         self.assertEqual(heard, ["최신 차트 1위부터 10위까지 틀어줘"])
 
     def test_the_caption_shows_the_words_at_once_then_the_corrected_sentence(self):
@@ -589,6 +592,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
                 async with websockets.connect(f"ws://127.0.0.1:{port}/v1/voice?token=secret") as ws:
                     await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
                     await asyncio.sleep(0.2)
+                    next(iter(gw.sessions.values())).aecho = True  # Haru's answer to the first words has only just been played
                     await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE, np.float32)]))
                     await asyncio.sleep(2.0)
                     await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE, np.float32)]))
@@ -1380,13 +1384,18 @@ class QuestionTest(GatewayCase, unittest.TestCase):
         async def script(ws):
             session = await self.continuous(ws, holder)
             session.assistant_last_voice = -math.inf
-            session.enqueue_segment(tone(1.0))  # "네 좋아요" is said, and still waits to be handed over
-            await asyncio.sleep(0.35)  # recognised, not yet 0.8 s quiet
-            self.assertEqual(session._heard, ["네 좋아요"])
+            transcribe = session.deps.transcribe
+
+            async def slowly(wav):
+                await asyncio.sleep(0.3)
+                return await transcribe(wav)
+
+            session.deps.transcribe = slowly
+            session.enqueue_segment(tone(1.0))  # "네 좋아요" is said, and recognised only after she has asked
+            await asyncio.sleep(0.1)
             task = asyncio.create_task(self.ask(session, "전부 삭제할까요?"))
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(1.6)
             self.assertFalse(task.done(), "a yes said before the question was asked is not its answer")
-            await asyncio.sleep(1.2)
             self.assertEqual(handled, ["네 좋아요"], "it goes on as what it was: words with no question")
             await ws.send(json.dumps({"type": "set_mode", "mode": "idle", "reason": "orb_tap"}))
             await asyncio.wait_for(task, 1.0)

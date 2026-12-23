@@ -147,12 +147,14 @@ class Phone:
         return [e for e in self.events if e["type"] == "error"]
 
 
-class FaultCase(unittest.IsolatedAsyncioTestCase):
+class FaultSetting:
+    """The gateway and its phones, with everything around them played."""
+
     clip_s = 0.3
     aecho = True  # the phone cancels Velody's own voice with its playback reference (#90), as the Fold8 does
 
-    async def asyncSetUp(self):
-        Haru.open_now = 0
+    def shorten(self):
+        """Waits and files that are other ones in a test."""
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         for module, name, value in ((actions, "STATE_FILE", Path(self.tmp.name) / "state.json"), (answer, "WAIT_S", 5.0),
@@ -160,6 +162,10 @@ class FaultCase(unittest.IsolatedAsyncioTestCase):
             patch = mock.patch.object(module, name, value)
             patch.start()
             self.addCleanup(patch.stop)
+
+    async def asyncSetUp(self):
+        Haru.open_now = 0
+        self.shorten()
         self.heard = []  # what recognition makes of the next sounds
         self.spoken = []  # what was synthesized, in order
 
@@ -206,6 +212,10 @@ class FaultCase(unittest.IsolatedAsyncioTestCase):
             async with asyncio.timeout(limit):
                 while not condition():
                     await asyncio.sleep(0.01)
+
+
+class FaultCase(FaultSetting, unittest.IsolatedAsyncioTestCase):
+    pass
 
 
 class DroppedPhoneTest(FaultCase):
