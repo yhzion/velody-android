@@ -134,12 +134,13 @@ class Performance:
                 self.listening = self.group.create_task(self._listen())
                 tasting = self.group.create_task(self._taste())
                 self.group.create_task(self._direct())
-                self.group.create_task(self._choreograph())
+                dancing = self.group.create_task(self._choreograph())
                 self.group.create_task(self._light_up())
                 self.planning = self.group.create_task(self._media())
                 self.group.create_task(self._fill_silence())
                 await self._keep_ahead()
                 tasting.cancel()
+                dancing.cancel()
         except* Exception as group:
             log.exception("performance of %s failed", self.track["title"], exc_info=group)
         finally:
