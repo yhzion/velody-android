@@ -62,6 +62,20 @@ class ConsentTest(unittest.TestCase):
             self.assertIsNone(router.decides_change(words), words)
 
 
+class OrderPartTest(unittest.TestCase):
+    ORDER = "빌드 탭에 배포하라고 해"
+
+    def test_an_order_beside_a_question_is_judged_by_itself(self):
+        for words in ("지금 몇 시야, 빌드 탭에 배포하라고 해", "지금 몇 시야 빌드 탭에 배포하라고 해", "지금 몇 시야? 빌드 탭에 배포하라고 해.", "빌드 탭에 배포하라고 해, 지금 몇 시야?",
+                      "내일 날씨 어때? 빌드 탭에 배포하라고 해"):
+            self.assertEqual(router.order_part(words, self.ORDER), self.ORDER, words)
+
+    def test_a_question_about_the_order_is_read_with_it(self):
+        for words in ("빌드 탭에 배포하라고 할까?", "배포하면 어떻게 돼?", "빌드 탭에 배포하라고 하면 어때?", "빌드 탭에 배포하라고 해, 근데 괜찮을까?", "빌드 탭에 배포하라고 해, 근데 그거 언제 끝나?",
+                      "빌드 탭 어떻게 됐어, 배포하라고 할까?", "지금 몇 시야, 빌드 탭에 배포하라고 할까", "테스트 끝나면, 빌드 탭에 배포하라고 해", self.ORDER):
+            self.assertEqual(router.order_part(words, self.ORDER), words)
+
+
 class OwnOrderTest(unittest.TestCase):
     def test_explicit_order_survives_words_seen_in_recent_turns(self):
         turns = [("assistant", "슬라임를 부르는 말은 슬라임야. 접속 시도하던 작업은 그대로 둬.")]

@@ -1237,6 +1237,19 @@ class BareOrderTest(ActionsCase):
                         run(self.say(a, session, words))
                         self.assertEqual((gone(), session.question, len(session.reports)), ([], None, 1), (template, words, order))
 
+    def test_a_question_in_the_same_breath_does_not_lose_the_order(self):
+        """Real mind, 2026-12-23: refused 6 times of 6 with "시각만 물어보신 거군요. 배포는 안 했어요."."""
+        order = "빌드 탭에 배포하라고 해"
+        for words in ("지금 몇 시야, 빌드 탭에 배포하라고 해", "빌드 탭에 배포하라고 해, 지금 몇 시야?"):
+            a, session, gone = self.answered(words, order)
+            run(self.say(a, session, words))
+            self.assertEqual((gone(), session.question), ([order], None), words)
+        for words in ("빌드 탭에 배포하라고 할까?", "배포하면 어떻게 돼?", "지금 몇 시야, 빌드 탭에 배포하라고 할까?", "빌드 탭에 배포하라고 해, 근데 괜찮을까?"):
+            for template in ("rex_command", "dev", "memory"):
+                a, session, gone = self.answered(words, order, template)
+                run(self.say(a, session, words))
+                self.assertEqual((gone(), session.question), ([], None), words)
+
     def test_an_order_that_names_its_thing_still_leaves_at_once(self):
         for words in ("빌드 탭에 테스트 돌리라고 해", "로그 파일들 압축해서 나스로 옮겨", "정리 탭 닫아 줘", "응 빌드 탭에 테스트 돌리라고 해"):
             a, session, gone = self.answered(words, words)

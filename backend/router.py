@@ -93,6 +93,37 @@ def _answers(intent: Intent) -> bool:
     return last.rstrip().endswith("?") and _ANSWERS_RE.match(intent.words) is not None
 
 
+_BREAK_RE = re.compile(r"[,.?!…]$|(?<![라다자냐])고$")  # "..., ", "... 하고 ", but not "하라고"
+_ASKED_RE = re.compile(r"(?:야|까|까요|니|나요|지|죠|어때요?|돼요?|예요|에요)[?.!,]*$")
+
+
+def _asks(clause: str) -> bool:
+    return phrases.asks(clause) or re.search(r"(?:까|까요|나요)[.!,\s]*$", clause) is not None
+
+
+def order_part(words: str, order: str) -> str:
+    """The part of what he said that ``order`` comes from, when he has asked something else in the same breath ("지금 몇 시야,
+    빌드 탭에 배포하라고 해"). All of it when the question may be about the order ("배포하라고 해, 근데 괜찮을까?")."""
+    parts, part = [], []
+    for word in words.split():
+        part.append(word)
+        if _BREAK_RE.search(word) or phrases.asks(" ".join(part)) and _ASKED_RE.search(word):
+            parts.append(" ".join(part))
+            part = []
+    parts += [" ".join(part)] if part else []
+    if len(parts) < 2 or not any(map(_asks, parts)):
+        return words
+    read = _telling(order)
+    of_order = [sum(_sounds_like(word, _telling(p)) for word in read) for p in parts]
+    at = max(range(len(parts)), key=lambda n: (of_order[n], n))
+    if not of_order[at] or _asks(parts[at]):
+        return words
+    for n, p in enumerate(parts):
+        if n != at and not (_asks(p) and len(_telling(p)) > 1 and phrases.asks(p.rstrip("?")) and (n < at or not _POINTS_RE.search(p))):
+            return words  # a condition, a doubt or a second order: read with the rest
+    return parts[at].rstrip(" ,.")
+
+
 def own_order(intent: Intent) -> str:
     """The order in the boss's own words, or "" when they only point at something in the conversation or leave it to be guessed.
 

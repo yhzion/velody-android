@@ -27,7 +27,7 @@ import phrases
 import protocol
 import roles as role_pool
 from answer import NO_MODEL, Answer, Question, Ready, Refused, Turn, as_facts, history, merged, tell_about
-from router import Intent, agrees_to_order, changed_order, decides_change, names_something, names_object, needs_checking, own_order, refuses, wants_update
+from router import Intent, agrees_to_order, changed_order, decides_change, names_something, names_object, needs_checking, order_part, own_order, refuses, wants_update
 
 log = logging.getLogger("velody.actions")
 
@@ -535,7 +535,8 @@ class Actions:
         what will be done, to the letter. ``run(session, order, agreed)``."""
         if not isinstance(raw, str) or not raw.strip():
             raise Refused("무엇을 하라는 것인지 적히지 않아서 할 수 없었다")
-        if turn.template != "research" and phrases.asks(turn.words) and not phrases.requests(turn.words):
+        words = order_part(turn.words, raw)
+        if turn.template != "research" and phrases.asks(words) and not phrases.requests(words):
             raise Refused("보스는 물었을 뿐 시키지 않았다. 그 물음에 답한다")
         if turn.strange:
             raise Refused("화면의 버튼만으로는 할 수 없는 일이다. 보스가 직접 말해야 한다")
@@ -544,7 +545,7 @@ class Actions:
             does = partial(run, order=told, agreed=True)
             return Question(f"'{told}' {way}", [YES, NO], [does, None], does, order=True, say=answer.AGREED, told=told, remake=ask)
 
-        intent = Intent(turn.template, raw.strip(), turn.words, turn.turns, part=turn.part, read=turn.read)
+        intent = Intent(turn.template, raw.strip(), words, turn.turns, part=turn.part, read=turn.read)
         if (order := own_order(intent)) and not turn.overheard:
             return Ready(partial(run, order=order, agreed=False), told=order, remake=ask)
         told = phrases.spoken(intent.ask).rstrip(" .!")
