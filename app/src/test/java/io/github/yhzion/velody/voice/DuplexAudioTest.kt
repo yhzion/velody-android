@@ -7,7 +7,6 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AudioEffect
-import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -72,7 +71,7 @@ internal fun bluetooth(type: Int, deviceClass: Int?): AudioDeviceInfo {
 
 /** The real audio path of [DuplexAudio] on Robolectric: the call audio mode of a conversation and what the phone tells the gateway. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], shadows = [ShadowEchoCanceler::class, ShadowAudioEffectSwitch::class])
+@Config(sdk = [34], shadows = [WatchedAudioManager::class, ShadowEchoCanceler::class, ShadowAudioEffectSwitch::class])
 class DuplexAudioTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val shadow get() = shadowOf(context.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
@@ -88,7 +87,23 @@ class DuplexAudioTest {
         shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>()).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
     }
 
-    private fun audio(): DuplexAudio = DuplexAudio(context).also {
+    private val thread = AudioThread()
+
+    private fun idle() = shadowOf(thread.looper).idle()
+
+    /** Asks for [mode] and waits until the audio thread is there. */
+    private fun DuplexAudio.switch(mode: CaptureMode) {
+        setCaptureMode(mode)
+        idle()
+    }
+
+    private fun DuplexAudio.hear(mode: Int) {
+        onAudioModeChanged(mode)
+        idle()
+    }
+
+    private fun audio(): DuplexAudio = DuplexAudio(context, thread).also {
+        idle()
         it.listener = object : DuplexAudio.Listener {
             override fun onAudioInUse(now: AudioInUse) {
                 told.add(now.cancelsEcho)
@@ -104,14 +119,14 @@ class DuplexAudioTest {
     @Test
     fun aWakeCallThatTheGatewayOpensKeepsTheReferenceThePhoneDeclared() {
         val audio = audio()
-        audio.setCaptureMode(CaptureMode.GATED) // idle, waiting for "헤이 슬라임": `hello` is sent from here
+        audio.switch(CaptureMode.GATED) // idle, waiting for "헤이 슬라임": `hello` is sent from here
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
         assertFalse("the idle mode itself has no reference", audio.echoReference(CaptureMode.GATED))
         assertTrue("hello declares the reference a conversation has, not the mode of this moment", audio.declaredEchoReference)
-        audio.setCaptureMode(CaptureMode.FULL) // the gateway opens the conversation by itself
+        audio.switch(CaptureMode.FULL) // the gateway opens the conversation by itself
         assertTrue("the conversation's session really cancels", audio.cancelsEcho)
         assertEquals("and the gateway is told what the phone has now, with no moment of none in between", listOf(false, true), told)
-        audio.setCaptureMode(CaptureMode.OFF)
+        audio.switch(CaptureMode.OFF)
         assertEquals(listOf(false, true, false), told)
     }
 
@@ -119,12 +134,12 @@ class DuplexAudioTest {
     fun theCallAudioModeIsEnteredOncePerConversationAndLeftWhenTheLinkOrTheConversationEnds() {
         val audio = audio()
         val normal = manager.mode
-        audio.setCaptureMode(CaptureMode.FULL)
+        audio.switch(CaptureMode.FULL)
         assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
         repeat(20) { audio.enqueuePlayback(ByteArray(4800) { 1 }) } // her voice, frame after frame
-        audio.setCaptureMode(CaptureMode.FULL) // the boss switches between push-to-talk and continuous
+        audio.switch(CaptureMode.FULL) // the boss switches between push-to-talk and continuous
         assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
-        audio.setCaptureMode(CaptureMode.OFF) // the link is lost, or the conversation ends
+        audio.switch(CaptureMode.OFF) // the link is lost, or the conversation ends
         assertEquals(normal, manager.mode)
         assertFalse(audio.cancelsEcho)
         assertEquals(listOf(true, false), told)
@@ -137,22 +152,22 @@ class DuplexAudioTest {
     fun theRouteVelodyAskedForIsGivenBackAfterAPhoneCallWhetherTheConversationGoesOnOrEnded() {
         val audio = audio()
         shadow.addAvailableCommunicationDevice(speaker(), true)
-        audio.setCaptureMode(CaptureMode.FULL)
+        audio.switch(CaptureMode.FULL)
         assertEquals("the conversation routes through the speaker", AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, manager.communicationDevice?.type)
         manager.mode = AudioManager.MODE_IN_CALL
-        audio.onAudioModeChanged(AudioManager.MODE_IN_CALL)
+        audio.hear(AudioManager.MODE_IN_CALL)
         manager.mode = AudioManager.MODE_IN_COMMUNICATION // the call ends; the conversation goes on
-        audio.onAudioModeChanged(AudioManager.MODE_IN_COMMUNICATION)
+        audio.hear(AudioManager.MODE_IN_COMMUNICATION)
         assertEquals(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, manager.communicationDevice?.type)
-        audio.setCaptureMode(CaptureMode.OFF)
+        audio.switch(CaptureMode.OFF)
         assertNull("the route is given back with the conversation", manager.communicationDevice)
 
-        audio.setCaptureMode(CaptureMode.FULL)
+        audio.switch(CaptureMode.FULL)
         manager.mode = AudioManager.MODE_IN_CALL
-        audio.onAudioModeChanged(AudioManager.MODE_IN_CALL)
-        audio.setCaptureMode(CaptureMode.OFF) // the conversation ends during the call
+        audio.hear(AudioManager.MODE_IN_CALL)
+        audio.switch(CaptureMode.OFF) // the conversation ends during the call
         manager.mode = AudioManager.MODE_IN_COMMUNICATION
-        audio.onAudioModeChanged(AudioManager.MODE_IN_COMMUNICATION)
+        audio.hear(AudioManager.MODE_IN_COMMUNICATION)
         assertNull("and after a call that outlived the conversation", manager.communicationDevice)
     }
 
@@ -160,30 +175,30 @@ class DuplexAudioTest {
     fun aCancellerThatCannotBeSwitchedOnIsNoReference() {
         ShadowAudioEffectSwitch.switchesOn = false
         val audio = audio()
-        audio.setCaptureMode(CaptureMode.FULL)
+        audio.switch(CaptureMode.FULL)
         assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
         assertFalse("it does not cancel", audio.cancelsEcho)
         assertEquals("and the gateway is told so", listOf(false), told)
-        audio.setCaptureMode(CaptureMode.OFF)
+        audio.switch(CaptureMode.OFF)
         ShadowAudioEffectSwitch.switchesOn = true
     }
 
     @Test
     fun aPhoneCallTakesTheAudioModeAndAnOpenConversationGetsItBackAfterwards() {
         val audio = audio()
-        audio.setCaptureMode(CaptureMode.FULL)
+        audio.switch(CaptureMode.FULL)
         assertTrue(audio.inCallMode)
         manager.mode = AudioManager.MODE_RINGTONE // as telephony does it: it takes the audio mode from Velody
-        audio.onAudioModeChanged(AudioManager.MODE_RINGTONE)
+        audio.hear(AudioManager.MODE_RINGTONE)
         manager.mode = AudioManager.MODE_IN_CALL
-        audio.onAudioModeChanged(AudioManager.MODE_IN_CALL)
+        audio.hear(AudioManager.MODE_IN_CALL)
         assertFalse("given up for the call", audio.inCallMode)
         assertTrue("and still listening for the call to end", audio.hearsAudioModes)
         assertEquals(AudioManager.MODE_IN_CALL, manager.mode) // Velody puts nothing of its own back over the call
         manager.mode = AudioManager.MODE_IN_COMMUNICATION // the call is over; the system returns to our own request
-        audio.onAudioModeChanged(AudioManager.MODE_IN_COMMUNICATION)
+        audio.hear(AudioManager.MODE_IN_COMMUNICATION)
         assertTrue("the conversation that is still open is a call again", audio.inCallMode)
-        audio.setCaptureMode(CaptureMode.OFF)
+        audio.switch(CaptureMode.OFF)
         assertFalse("nothing listens once no conversation is open", audio.hearsAudioModes)
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
     }
@@ -191,13 +206,13 @@ class DuplexAudioTest {
     @Test
     fun aConversationThatEndsDuringAPhoneCallLeavesNothingBehindAfterwards() {
         val audio = audio()
-        audio.setCaptureMode(CaptureMode.FULL)
+        audio.switch(CaptureMode.FULL)
         manager.mode = AudioManager.MODE_IN_CALL
-        audio.onAudioModeChanged(AudioManager.MODE_IN_CALL)
-        audio.setCaptureMode(CaptureMode.OFF) // the link drops, or the boss goes idle, while the call lasts
+        audio.hear(AudioManager.MODE_IN_CALL)
+        audio.switch(CaptureMode.OFF) // the link drops, or the boss goes idle, while the call lasts
         assertFalse(audio.inCallMode)
         manager.mode = AudioManager.MODE_IN_COMMUNICATION // the system would hand the mode back to a session that is gone
-        audio.onAudioModeChanged(AudioManager.MODE_IN_COMMUNICATION)
+        audio.hear(AudioManager.MODE_IN_COMMUNICATION)
         assertFalse(audio.inCallMode)
         assertEquals("the phone is a normal phone again", AudioManager.MODE_NORMAL, manager.mode)
     }
@@ -214,12 +229,12 @@ class DuplexAudioTest {
         connectBluetooth(BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER)
         val audio = audio()
         assertFalse("hello promises no canceller", audio.declaredEchoReference)
-        audio.setCaptureMode(CaptureMode.FULL)
+        audio.switch(CaptureMode.FULL)
         assertNull("its call link is never asked for", manager.communicationDevice)
         assertEquals("the call audio mode would take the music off it", AudioManager.MODE_NORMAL, manager.mode)
         assertFalse(audio.inCallMode)
         assertEquals(listOf(AudioInUse(false, "builtin_mic", "bt_a2dp")), inUse)
-        audio.setCaptureMode(CaptureMode.OFF)
+        audio.switch(CaptureMode.OFF)
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
     }
 
@@ -227,11 +242,11 @@ class DuplexAudioTest {
     fun aBluetoothHeadsetStillTalksThroughItsOwnMicrophone() {
         connectBluetooth(BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET)
         val audio = audio()
-        audio.setCaptureMode(CaptureMode.FULL)
+        audio.switch(CaptureMode.FULL)
         assertEquals(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, manager.communicationDevice?.type)
         assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
         assertEquals(listOf(AudioInUse(true, "bt_sco", "bt_sco")), inUse)
-        audio.setCaptureMode(CaptureMode.OFF)
+        audio.switch(CaptureMode.OFF)
         assertNull(manager.communicationDevice)
     }
 
@@ -239,12 +254,12 @@ class DuplexAudioTest {
     fun aBluetoothDeviceThatDoesNotSayWhatItIsIsTakenForALoudspeaker() {
         connectBluetooth(null)
         val audio = audio()
-        audio.setCaptureMode(CaptureMode.FULL)
+        audio.switch(CaptureMode.FULL)
         assertNull(manager.communicationDevice)
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
     }
 
-    private fun settle() = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+    private fun settle() = shadowOf(thread.looper).idleFor(Duration.ofSeconds(1))
 
     /** The loudspeaker goes: Android takes its calls and its music from the list. */
     private fun switchBluetoothOff() {
@@ -257,7 +272,7 @@ class DuplexAudioTest {
     fun aLoudspeakerSwitchedOffDuringAConversationLeavesItToThePhoneAndItsCanceller() {
         connectBluetooth(BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER)
         val audio = audio()
-        audio.setCaptureMode(CaptureMode.FULL)
+        audio.switch(CaptureMode.FULL)
         settle()
         inUse.clear()
         switchBluetoothOff()
@@ -265,7 +280,7 @@ class DuplexAudioTest {
         assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
         assertEquals(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, manager.communicationDevice?.type)
         assertEquals("told once, with no moment of nothing", listOf(AudioInUse(true, "builtin_mic", "builtin_speaker")), inUse)
-        audio.setCaptureMode(CaptureMode.OFF)
+        audio.switch(CaptureMode.OFF)
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
     }
 
@@ -273,7 +288,7 @@ class DuplexAudioTest {
     fun aHeadsetPutOnDuringAConversationTakesOverFromTheLoudspeaker() {
         connectBluetooth(BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER)
         val audio = audio()
-        audio.setCaptureMode(CaptureMode.FULL)
+        audio.switch(CaptureMode.FULL)
         settle()
         switchBluetoothOff() // the headset takes the music, then the calls
         val worn = BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET
@@ -290,7 +305,7 @@ class DuplexAudioTest {
     fun aLoudspeakerSwitchedOnDuringAConversationGetsTheMusicBack() {
         shadow.addAvailableCommunicationDevice(speaker(), false)
         val audio = audio()
-        audio.setCaptureMode(CaptureMode.FULL)
+        audio.switch(CaptureMode.FULL)
         assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
         shadow.addOutputDevice(bluetooth(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER), true)
         settle()
@@ -303,18 +318,18 @@ class DuplexAudioTest {
     fun aPhoneCallDuringALoudspeakerConversationIsLeftAloneAndTheRouteIsChosenAnewAfterIt() {
         connectBluetooth(BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER)
         val audio = audio()
-        audio.setCaptureMode(CaptureMode.FULL)
+        audio.switch(CaptureMode.FULL)
         settle()
         manager.mode = AudioManager.MODE_IN_CALL
-        audio.onAudioModeChanged(AudioManager.MODE_IN_CALL)
+        audio.hear(AudioManager.MODE_IN_CALL)
         switchBluetoothOff() // the loudspeaker goes during the call
         settle()
         assertEquals("nothing of ours over the call", AudioManager.MODE_IN_CALL, manager.mode)
         manager.mode = AudioManager.MODE_NORMAL
-        audio.onAudioModeChanged(AudioManager.MODE_NORMAL)
+        audio.hear(AudioManager.MODE_NORMAL)
         assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
         assertEquals(AudioInUse(true, "builtin_mic", "builtin_speaker"), inUse.last())
-        audio.setCaptureMode(CaptureMode.OFF)
+        audio.switch(CaptureMode.OFF)
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
     }
 
@@ -322,7 +337,7 @@ class DuplexAudioTest {
     fun herVoiceFromALoudspeakerDoesNotReachTheGatewayAndHisVoiceBeforeAndAfterDoes() {
         connectBluetooth(BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER)
         val heard = java.util.concurrent.ConcurrentLinkedQueue<Boolean>()
-        val audio = DuplexAudio(context)
+        val audio = DuplexAudio(context, thread)
         audio.listener = object : DuplexAudio.Listener {
             override fun onCapture(samples: ShortArray) {
                 heard.add(samples.any { it.toInt() != 0 })
@@ -338,14 +353,94 @@ class DuplexAudioTest {
         }
         DuplexAudio.debugCapture = { Thread.sleep(100); ShortArray(2400) { 8000 } } // a microphone that is never quiet
         try {
-            audio.setCaptureMode(CaptureMode.FULL)
+            audio.switch(CaptureMode.FULL)
             waitFor(true)
             repeat(3) { audio.enqueuePlayback(ByteArray(6400) { 20 }) }
             waitFor(false)
             waitFor(true)
         } finally {
             DuplexAudio.debugCapture = null
-            audio.release()
+            audio.switch(CaptureMode.OFF)
+        }
+    }
+
+    /** Keeps the audio thread busy until [release]: what is asked for meanwhile waits, as behind a slow opening. */
+    private class Busy(thread: AudioThread) {
+        private val gate = java.util.concurrent.CountDownLatch(1)
+
+        init {
+            thread.handler.post { gate.await() }
+        }
+
+        fun release() = gate.countDown()
+    }
+
+    @Test
+    fun aCloseRightAfterAnOpenEndsClosedAndOpensNothing() {
+        val audio = audio()
+        val busy = Busy(thread)
+        audio.setCaptureMode(CaptureMode.FULL)
+        audio.setCaptureMode(CaptureMode.OFF)
+        busy.release()
+        idle()
+        assertFalse(audio.inCallMode)
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+        assertEquals("nobody waited for microphones that were not wanted any more", emptyList<AudioInUse>(), inUse)
+    }
+
+    @Test
+    fun whateverIsAskedForInAHurryTheLastWordCounts() {
+        val audio = audio()
+        audio.switch(CaptureMode.FULL)
+        inUse.clear()
+        val busy = Busy(thread)
+        audio.setCaptureMode(CaptureMode.OFF)
+        audio.setCaptureMode(CaptureMode.GATED)
+        audio.setCaptureMode(CaptureMode.OFF)
+        audio.setCaptureMode(CaptureMode.FULL)
+        busy.release()
+        idle()
+        assertTrue(audio.inCallMode)
+        assertEquals("the old conversation ended and a new one began", listOf(AudioInUse(false), AudioInUse(true, "builtin_mic", "builtin_speaker")), inUse)
+        audio.switch(CaptureMode.OFF)
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+    }
+
+    @Test
+    fun aRouteChangeWaitsForTheOpeningAndDoesNotOutliveTheClosing() {
+        connectBluetooth(BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER)
+        val audio = audio()
+        val busy = Busy(thread)
+        audio.setCaptureMode(CaptureMode.FULL)
+        switchBluetoothOff() // while it is still opening
+        busy.release()
+        settle()
+        assertEquals(AudioInUse(true, "builtin_mic", "builtin_speaker"), inUse.last())
+        shadow.addOutputDevice(bluetooth(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER), true)
+        audio.switch(CaptureMode.OFF) // before the new route has settled
+        inUse.clear()
+        settle()
+        assertEquals("no session is built for a conversation that is over", emptyList<AudioInUse>(), inUse)
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+    }
+
+    @Test
+    fun herFirstWordsAreKeptWhileTheConversationIsStillOpening() {
+        val audio = audio()
+        val played = java.util.concurrent.atomic.AtomicInteger()
+        DuplexAudio.debugPlaybackTap = { _, n -> played.addAndGet(n) }
+        try {
+            val busy = Busy(thread)
+            audio.setCaptureMode(CaptureMode.FULL)
+            repeat(2) { audio.enqueuePlayback(ByteArray(6400) { 20 }) }
+            busy.release()
+            idle()
+            val until = System.nanoTime() + 5_000_000_000
+            while (played.get() < 6400 && System.nanoTime() < until) Thread.sleep(10)
+            assertEquals(6400, played.get())
+        } finally {
+            DuplexAudio.debugPlaybackTap = null
+            audio.switch(CaptureMode.OFF)
         }
     }
 
@@ -353,9 +448,9 @@ class DuplexAudioTest {
     fun aRingingPhoneLeavesAConversationThatBeginsAnywayNormalAtItsEnd() {
         val audio = audio()
         manager.mode = AudioManager.MODE_RINGTONE // saved by nobody: the conversation opens during the ring
-        audio.onAudioModeChanged(AudioManager.MODE_RINGTONE)
-        audio.setCaptureMode(CaptureMode.FULL)
-        audio.setCaptureMode(CaptureMode.OFF)
+        audio.hear(AudioManager.MODE_RINGTONE)
+        audio.switch(CaptureMode.FULL)
+        audio.switch(CaptureMode.OFF)
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
     }
 }
@@ -369,11 +464,16 @@ class DuplexAudioOnAndroid11Test {
         val context: Context = ApplicationProvider.getApplicationContext()
         shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>()).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
         val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val audio = DuplexAudio(context)
-        audio.setCaptureMode(CaptureMode.FULL)
+        val thread = AudioThread()
+        val audio = DuplexAudio(context, thread)
+        fun DuplexAudio.switch(mode: CaptureMode) {
+            setCaptureMode(mode)
+            shadowOf(thread.looper).idle()
+        }
+        audio.switch(CaptureMode.FULL)
         assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
         assertTrue(audio.inCallMode)
-        audio.setCaptureMode(CaptureMode.OFF)
+        audio.switch(CaptureMode.OFF)
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
     }
 }

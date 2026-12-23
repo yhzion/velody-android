@@ -109,6 +109,9 @@ sealed interface PageMessage {
     }
 }
 
+/** Tells the page how warm the phone is (PowerManager's thermal status, 3 is severe). */
+internal fun heatScript(status: Int): String = """window.velody.receive({"type":"heat","status":$status})"""
+
 /**
  * Tells the page what is new. Each kind of message is compared with the last one told, so silence costs
  * nothing and a moving voice does not repeat the music; all news of one tick travels in one script.
