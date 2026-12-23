@@ -54,7 +54,7 @@ async function open(messages, { step, from = 0, w = 475, h = 751 } = {}) {
       if (m.key === 'music') tell();
       if (m.key === 'music' && step != null && __stage.pace) Object.assign(__stage.pace, { step, frame(ts) { this.drawn = ts; return false; }, rise: () => false }); // held there
     }
-    window.shown = () => [...document.querySelectorAll('.cue [data-material]')].filter((f) => f.checkVisibility()).map((f) => f.dataset.material);
+    window.shown = () => [...document.querySelectorAll('.cue [data-material]')].filter((f) => f.checkVisibility({ visibilityProperty: true })).map((f) => f.dataset.material);
   }, [messages, from, step]);
   page.errors = errors;
   return page;
@@ -168,6 +168,18 @@ const TESTS = {
     await until(page, 5.6);
     const after = (await page.evaluate(() => shown())).length;
     check(before > 0 && after === before, `the world has its own again when the line has gone: ${before} before, ${after} after`);
+    return page;
+  },
+  'a line is set before its time and lights up on it': async (check) => {
+    const page = await open([SONG, cue('<cue id="l0" layer="text" line="0" split="words" place="0 0.4 1 0.3" at="t:2" until="t:5"><p>words that stay</p></cue>'), cue('<cue id="old" layer="art" place="full" at="t:0.1" until="t:0.2"><figure data-material="pic-old.webp"></figure></cue>')], { from: 0.5 });
+    await until(page, 1.6);
+    const ahead = await page.evaluate(() => [...document.querySelectorAll('[data-cue="s/l0"]')].map((c) => [getComputedStyle(c).visibility, c.querySelectorAll('.on').length]));
+    check(JSON.stringify(ahead) === '[["hidden",0]]', `set out of sight, once, unlit: ${JSON.stringify(ahead)}`);
+    check(await page.evaluate(() => !performance.getEntriesByType('resource').some((r) => r.name.includes('pic-old'))), 'what comes after its time does not even load its picture');
+    await until(page, 2.2);
+    check(await page.evaluate(() => { const c = document.querySelectorAll('[data-cue="s/l0"]'); return c.length === 1 && getComputedStyle(c[0]).visibility === 'visible' && c[0].querySelectorAll('.on').length === 3; }), 'there and lit on its moment');
+    await until(page, 5.8);
+    check(await page.evaluate(() => !document.querySelector('[data-cue="s/l0"]')), 'and gone after it');
     return page;
   },
   'a page makes room for a newer one when no song plays': async (check) => {

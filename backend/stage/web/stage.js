@@ -23,7 +23,12 @@ const tell = (m) => window.velodyNative?.postMessage(JSON.stringify(m));
 
 // What the page did in this frame, for the account of late ones.
 let doing = [];
-const did = (what, since) => performance.now() - since > 3 && doing.push(`${what} ${Math.round(performance.now() - since)}`);
+function did(what, since) {
+  const ms = performance.now() - since;
+  if (ms < 1) return;
+  if (ms > 3) doing.push(`${what} ${Math.round(ms)}`);
+  console.timeStamp(`${what} ${ms.toFixed(1)}`); // for whoever is tracing
+}
 
 // ------------------------------------------------------------------ geometry
 
@@ -609,6 +614,7 @@ function show(el) {
   el.style.transition = '';
 }
 
+let cleared = -1; // the frame in which the last one was taken away
 class Cue {
   constructor(key, stream, el, xml) {
     this.key = key;
@@ -852,7 +858,8 @@ class Cue {
   frame(t) {
     const w = wall();
     if (this.leaving != null) {
-      if (w - this.leaving >= this.out && this.fade?.playState !== 'running') { // a slow frame can start a fade late
+      if (w - this.leaving >= this.out && this.fade?.playState !== 'running' && cleared !== frames) { // a slow frame can start a fade late
+        cleared = frames; // clearing up takes time and nobody sees it: one in a frame
         this.gone();
         return false;
       }
@@ -1783,6 +1790,7 @@ function apply(item, key) {
     return;
   }
   const there = alike(item, key);
+  if (there) item.set?.gone(); // set for nothing
   if (there?.stale) { // it means the same in this moment too
     for (const [k, o] of cues) if (o === there) cues.delete(k);
     cues.set(key, Object.assign(there, { key, stream, stale: false }));
@@ -1884,10 +1892,30 @@ let ownPlace = null; // announced for her, before she is drawn there
 let gaveWay = 0;
 let watched = 0;
 const FORESIGHT = 1.4; // s
-/** A sung line cannot wait for her: it is set once for measure before its time, so that she is out of its way when it comes. */
+const nameOf = (q) => `${q.stream}/${q.id}`;
+/** What a song brings is set out of sight before its time, one thing after another, so that nothing but its appearance is
+ *  left to do on the beat; and as a sung line cannot wait for her, she is out of its way when it comes. */
 function foresee() {
+  if (queue.some((q) => q.set && due(q) < 0.08)) return; // that frame has enough to do
   const next = queue.find((q) => q.op === 'add' && q.ready && !q.marks && ofSong(q.at) && due(q) < FORESIGHT);
   if (!next) return;
+  const when = due(next);
+  if (!next.set && when > 0.3 && !alike(next, nameOf(next)) && !queue.some((q) => q !== next && (q.op === 'scene' || nameOf(q) === nameOf(next)) && due(q) <= when)) {
+    next.set = new Cue(nameOf(next), next.stream, next.el, next.xml);
+    return;
+  }
+  if (next.set) { // where its words will be is measured in a frame of its own
+    const c = next.set;
+    if (when > 0.3 && c.speaks) { // as large and as far as singing makes it
+      c.root.classList.add('is-in', 'is-now');
+      for (const u of c.units) u.classList.add('on');
+      for (const x of finite(c.root)) x.finish();
+    }
+    next.marks = marks(c).map((m) => ({ ...m, coming: true }));
+    c.root.classList.remove('is-in', 'is-now');
+    for (const u of c.units) u.classList.remove('on');
+    return;
+  }
   const trial = new Cue(`${next.stream}/${next.id}`, next.stream, next.el.cloneNode(true), next.xml);
   trial.root.classList.add('is-in', 'is-now'); // as large and as far as singing makes it
   for (const u of trial.units) u.classList.add('on');
@@ -1981,6 +2009,7 @@ function receiveCue(stream, xml) {
   const { id } = el;
   if (!id) return;
   const at = el.getAttribute('at');
+  if (op === 'add' && expired({ el, stream })) return; // drawn too late: nobody needs its pictures any more
   const item = { el, stream, xml, id, op, at, came: wall(), ready: op !== 'add' && op !== 'patch' && op !== 'scene' };
   const ready = () => (item.ready = true);
   if (!item.ready) prepare(el).then(ready, ready);
@@ -2013,11 +2042,16 @@ const after = (a, b) => (a.song != null && b.song != null ? a.song > b.song + 0.
 /** A world that is being replaced stays until the picture of the next one is there. */
 const unpainted = (item) => !item.painted && wall() - item.came < WORLD_WAIT && [...cues.values()].some((c) => c.layer === 'back' && c.leaving == null);
 
+/** Its part of the song is over already. */
+function expired({ el, stream }) {
+  const L = el.getAttribute('line');
+  const until = el.getAttribute('until') || (L && media.data?.lyrics?.[+L + 1] ? `line:${+L + 1}` : null);
+  return !!until && ofSong(until) && left(until, stream) < 0;
+}
+
 /** Joining late (seek, reconnect, a slow model): what has passed is not shown, and nothing older replaces something newer. */
 function outdated(item, name) {
-  const L = item.el.getAttribute('line');
-  const until = item.el.getAttribute('until') || (L && media.data?.lyrics?.[+L + 1] ? `line:${+L + 1}` : null);
-  if (until && ofSong(until) && left(until, item.stream) < 0) return true;
+  if (expired(item)) return true;
   if (!/^(add|scene|velody)$/.test(item.op)) return false;
   const when = dueOf(item);
   if (queue.some((q) => q.id === item.id && q.stream === item.stream && q.op === item.op && q.ready && due(q) <= 0 && after(dueOf(q), when))) return true;
@@ -2041,6 +2075,8 @@ function appear(c, name) {
 }
 
 function pump() {
+  const sung = queue.findIndex((q, i) => q.op === 'add' && q.ready && q.el.hasAttribute('line') && due(q) <= 0 && !queue.slice(0, i).some((o) => nameOf(o) === nameOf(q)));
+  if (sung > 0) queue.unshift(...queue.splice(sung, 1)); // words come before anything else that is due
   const held = new Set(); // later cues of the same name wait for the earlier one
   for (let i = 0; i < queue.length; ) {
     const item = queue[i];
@@ -2132,7 +2168,7 @@ const engine = import('./solids.js').then((m) => {
 }).catch(() => {}); // without WebGL the flat pictures stay
 function syncSolids(dt) {
   const spots = new Map();
-  for (const c of cues.values()) {
+  if (!media.data || pace.has.solid) for (const c of cues.values()) {
     if (c.leaving != null) continue;
     for (const f of c.body.querySelectorAll('[data-material$=".glb"]')) if (!spots.has(f.dataset.material) || !c.stale) spots.set(f.dataset.material, f);
   }
@@ -2561,12 +2597,13 @@ function handle(msg) {
   } else if (msg.type === 'data' && msg.key === 'music') {
     if (media.data?.id && media.data.id === msg.value.id) { // measured better meanwhile; the song goes on
       Object.assign(media.data, msg.value);
-      for (const c of cues.values()) c.time();
+      for (const c of [...cues.values(), ...queue.map((q) => q.set).filter(Boolean)]) c.time();
       return;
     }
     account();
     media.data = msg.value;
     pace.to(Math.max(pace.step, MIDDLE)); // a song begins with little and gets more when there is room
+    pace.begin();
     tune();
     if (msg.value.url && !APP) media.audio = Object.assign(new Audio(msg.value.url), { preload: 'auto' });
   } else if (msg.type === 'play') {

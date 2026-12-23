@@ -2,12 +2,13 @@
 // it takes something away within half a second, in a fixed order, and gives it back after a long calm, one thing at a time.
 // Words, their moments and the clock of the music are not in the list: they are never taken.
 
-/** What each step has. `each`, `all`: painted ornaments of a song in one cue and on the whole screen; `glow`: filters and
+/** What each step has. `each`, `all`: painted ornaments of a song in one cue and on the whole screen; `solid`: 3D things in a song turn, instead of
+ *  their picture; `glow`: filters and
  *  blending; `drift`: the worlds move with the music; `fine`: pixels of Velody's body per CSS pixel; `rate`: of her frames one in so many. */
 export const STEPS = [
-  { each: 4, all: 7, glow: true, drift: true, fine: 2, rate: 1 },
-  { each: 3, all: 5, glow: true, drift: true, fine: 2, rate: 1 },
-  { each: 3, all: 3, glow: true, drift: true, fine: 2, rate: 1 },
+  { each: 4, all: 7, solid: true, glow: true, drift: true, fine: 2, rate: 1 },
+  { each: 3, all: 5, solid: true, glow: true, drift: true, fine: 2, rate: 1 },
+  { each: 3, all: 3, solid: true, glow: true, drift: true, fine: 2, rate: 1 },
   { each: 2, all: 2, glow: false, drift: true, fine: 2, rate: 1 },
   { each: 1, all: 1, glow: false, drift: false, fine: 2, rate: 1 },
   { each: 1, all: 1, glow: false, drift: false, fine: 1.25, rate: 1 },
@@ -128,7 +129,7 @@ export class Pace {
     let p99 = 250;
     while (p99 > 0 && (left -= gaps[p99]) > 0) p99--;
     const [all, least] = [STEPS[0], STEPS[low]];
-    const without = [least.all < all.all && `${all.all - least.all} of ${all.all} ornaments`, !least.glow && 'glow', !least.drift && 'moving worlds', least.fine < all.fine && 'fine body', least.rate > 1 && 'half of her frames'].filter(Boolean);
+    const without = [least.all < all.all && `${all.all - least.all} of ${all.all} ornaments`, !least.solid && 'turning 3D things', !least.glow && 'glow', !least.drift && 'moving worlds', least.fine < all.fine && 'fine body', least.rate > 1 && 'half of her frames'].filter(Boolean);
     return { without, frames, late, over33: gaps.slice(35).reduce((a, b) => a + b, 0), p99, step: this.step, low, high, drops, heat: this.heat, beat: Math.round(this.beat * 10) / 10, worst: this.worst(6) };
   }
 }
