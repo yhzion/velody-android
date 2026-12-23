@@ -2574,13 +2574,14 @@ const send = (m) => ws?.readyState === 1 && ws.send(JSON.stringify(m));
 const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get('device') || 'browser', app: APP, w: V.w, h: V.h, safe: V.safe, dpr: devicePixelRatio, have: got, moment: screenId, seen: leftAt == null });
 
 // The page lives as long as the app. When the server comes back with other files, the page makes room for its successor as
-// soon as nobody would notice: no song, nobody speaking, no question waiting, nothing on the screen that he may be reading.
+// soon as nobody would notice: no song, nobody speaking, no question waiting, nothing on the screen that he may be reading, now or
+// when he comes back.
 const FILES = ['./', 'stage.js', 'pace.js', 'velody.js', 'face.js', 'score.js', 'ground.js', 'solids.js'];
 const versions = () => Promise.all(FILES.map((f) => fetch(f, { cache: 'no-cache' }).then((r) => (r.ok ? r.headers.get('etag') : null)))).then((v) => (v.includes(null) ? null : v.join()), () => null);
 let version = versions();
 let outgrown = 0;
 const resting = () => streams.size > 0 && [...streams.keys()].every((id) => id === 'rest'); // her own world: nothing in it is to be read
-const idle = () => !playing() && level.state === 'idle' && !question && !sounding && !heard.letters.length && !pending.size && (leftAt != null || resting() || !(cues.size || queue.length));
+const idle = () => !playing() && level.state === 'idle' && !question && !sounding && !heard.letters.length && !pending.size && (resting() || !(cues.size || queue.length));
 async function compare() {
   const [mine, now] = [await version, await versions()];
   if (!mine) version = Promise.resolve(now); // it was not there to be asked when this page began
