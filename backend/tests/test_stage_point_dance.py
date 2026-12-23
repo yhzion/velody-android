@@ -2,6 +2,7 @@
 import asyncio
 import importlib.util
 import json
+import socket
 import sys
 import tempfile
 import threading
@@ -163,6 +164,13 @@ class PointTest(Dances):
         files = {n: mock.Mock(result=lambda n=n: Path(n)) for n in ("behind", "front")}
         self.assertEqual(point_dance._sample(videos, 32.0, Seen(), files, self.folder).id, "front")
 
+    def test_a_phrase_that_never_comes_back_is_not_the_point_while_others_do(self) -> None:
+        at = np.arange(0, 100, 0.5)
+        lines = [{"n": 0, "t": 10.0, "text": "only once"}, {"n": 1, "t": 20.0, "text": "Hook, hook!"}, {"n": 2, "t": 60.0, "text": "hook hook"}]
+        once, sung, danced = (point_dance.Phrase(c, again, 1.0, 0.5, 0.9) for c, again in ((20, []), (40, []), (80, [160])))
+        self.assertEqual(point_dance._returning([once, sung, danced], at, lines), [sung, danced])
+        self.assertEqual(point_dance._returning([once], at, lines), [once])
+
     def test_two_of_three_looks_decide(self) -> None:
         rows = [point_dance.Phrase(c, [], 1.0, 0.5, 0.9, worth=9 - c / 16) for c in (16, 32, 64)]
         said = iter(["ROW: 1\nSURE: 9\nNAME: a wave", "ROW: 3\nSURE: 6\nNAME: Arm Eight\nLONG: 16", "ROW: 3\nSURE: 7\nNAME: Arm Eight\nLONG: 8"])
@@ -258,6 +266,54 @@ class PointTest(Dances):
         self.assertEqual(got[:2], ["solo", "group"])
         self.assertNotIn("other", got)
         self.assertNotIn("long", got)
+
+
+class GivesWayTest(Dances):
+    """The watcher shares its graphics card with the voice and the pictures."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        spec = importlib.util.spec_from_file_location("dance_watch_here", Path(point_dance.__file__).with_name("dance_watch.py"))
+        self.watch = importlib.util.module_from_spec(spec)
+        with mock.patch.dict(sys.modules, {} if importlib.util.find_spec("cv2") else {"cv2": mock.MagicMock()}):
+            spec.loader.exec_module(self.watch)
+
+    def test_somebody_who_speaks_is_heard_of_and_one_who_has_spoken_is_not(self) -> None:
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            port = server.getsockname()[1]
+            self.assertFalse(self.watch.spoken(port), "it only listens")
+            with socket.create_connection(("127.0.0.1", port)), server.accept()[0]:
+                self.assertTrue(self.watch.spoken(port))
+            self.assertFalse(self.watch.spoken(port))
+
+    def test_it_stands_still_while_the_card_is_needed_but_not_for_something_that_hangs(self) -> None:
+        still, asked = threading.Event(), []
+
+        class Over(Exception):
+            pass
+
+        def run(answers: list, most: float) -> list[bool]:
+            seen, clock = [], iter(np.arange(0, 100, 1.0))
+            answers = iter(answers)
+
+            def ask():
+                if asked:
+                    seen.append(still.is_set())
+                asked.append(1)
+                try:
+                    now = next(answers)
+                except StopIteration:
+                    raise Over from None
+                if isinstance(now, Exception):
+                    raise now
+                return now
+            asked.clear()
+            with mock.patch.object(self.watch.time, "monotonic", lambda: next(clock)), mock.patch.object(self.watch.time, "sleep"), self.assertRaises(Over):
+                self.watch.give_way(ask, 0.03, still, most)
+            return seen
+        self.assertEqual(run([False, True, True, False], 50), [True, False, False, True])
+        self.assertEqual(run([True] * 6, 3.5)[-1], True, "it hangs")
+        self.assertEqual(run([True, OSError("away")], 50), [False, True], "a server that is away needs nothing")
 
 
 class PreparedTest(Dances):

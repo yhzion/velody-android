@@ -22,6 +22,7 @@ import io
 import json
 import os
 import sys
+import threading
 import time
 import urllib.request
 import zipfile
@@ -40,6 +41,11 @@ FPS = 30  # of the body
 LOOK = 6  # people are looked for in every sixth picture; between two of them they move on straight lines
 CARD = 3 << 30  # bytes that a model may take of the graphics card
 THREADS = 4
+VOICE = int(os.environ.get("VELODY_DANCE_VOICE", "18765"))  # the port of the server that speaks, on the same card
+PAINTER = "http://127.0.0.1:8188/queue"  # and of the one that paints the pictures of the stage
+unspoken, unpainted = threading.Event(), threading.Event()  # set while nothing is
+unspoken.set()
+unpainted.set()
 MEAN, STD = np.array([123.675, 116.28, 103.53], np.float32), np.array([58.395, 57.12, 57.375], np.float32)
 W, H = 288, 384  # of the picture that the body is read from
 Z_RANGE = 2.1744869
@@ -75,12 +81,43 @@ def network(name: str):
 
 # ------------------------------------------------------------------ who is there
 
+def spoken(port: int, table: str = "/proc/net/tcp") -> bool:
+    """Whether somebody is connected to the server that speaks. It says a sentence at a time and closes, so that is while it speaks."""
+    with open(table) as f:
+        return any(row[1].endswith(f":{port:04X}") and row[3] == "01" for row in map(str.split, f))
+
+
+def painted() -> bool:
+    with urllib.request.urlopen(PAINTER, timeout=2) as r:
+        return bool(json.load(r)["queue_running"])
+
+
+def give_way(ask, pause: float, still: threading.Event, most: float = 8.0) -> None:
+    """The voice and the pictures come first: beside this work she began to speak a quarter of a second later, and a picture took a
+    quarter longer. What is busy for longer than `most` hangs, or is no sentence and no picture, and is not waited for."""
+    since = None
+    while True:
+        try:
+            busy = ask()
+        except (OSError, ValueError, KeyError):
+            busy = False
+        since = (since or time.monotonic()) if busy else None
+        (still.clear if busy and time.monotonic() - since < most else still.set)()
+        time.sleep(pause)
+
+
+def quiet() -> None:
+    unspoken.wait()
+    unpainted.wait()
+
+
 def boxes_in(picture: np.ndarray, people) -> np.ndarray:
     """x0 y0 x1 y1 of everybody in it, clear ones only."""
     k = min(640 / picture.shape[0], 640 / picture.shape[1])
     small = cv2.resize(picture, None, fx=k, fy=k)
     padded = np.full((640, 640, 3), 114, np.uint8)
     padded[:small.shape[0], :small.shape[1]] = small
+    quiet()
     found, kind = people(padded.transpose(2, 0, 1)[None].astype(np.float32))
     found = found[0][(kind[0] == 0) & (found[0][:, 4] > 0.35)] if len(found[0]) else np.zeros((0, 5))
     return found[:, :4] / k
@@ -230,6 +267,7 @@ def watch(video: str, windows: list, out: Path, people, body, pool: ThreadPoolEx
             if not ahead:
                 break
             i, x, corner, k = ahead.popleft().result()
+            quiet()
             xy[i], z[i], score[i] = read_body(body(x), corner, k)
             if i % 3 == 0:
                 for first in (91, 112):
@@ -253,6 +291,8 @@ if __name__ == "__main__":
         install()
     else:
         t = time.monotonic()
+        threading.Thread(target=give_way, args=(lambda: spoken(VOICE), 0.03, unspoken), daemon=True).start()
+        threading.Thread(target=give_way, args=(painted, 0.06, unpainted), daemon=True).start()
         with ThreadPoolExecutor(THREADS) as threads:
             nets = list(threads.map(network, MODELS))
             print(json.dumps({"loaded": round(time.monotonic() - t, 1)}), flush=True)

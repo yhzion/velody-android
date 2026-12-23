@@ -713,6 +713,7 @@ def learn(track: dict, song: Callable[[], Song], step: Callable[[str, float], No
         rows = phrases(body, at, heard.lines, title, 8, first, heat, heard.beats["sections"])
         if not rows:
             raise Unlearned("the dancer is not seen clearly for eight counts")
+        rows = _returning(rows, at, heard.lines)
         if os.environ.get("VELODY_DANCE_LOOK"):
             (folder / "rows.jpg").write_bytes(_strips(rows[:8], at, 8, shots, best.offset, mirrored))
             (folder / "rows.txt").write_text("\n".join(f"{k} {at[p.count]:.1f} s {p}" for k, p in enumerate(rows[:12], 1)) + "\n" + said.result(20))
@@ -848,6 +849,11 @@ def _sung_again(count: int, long: int, at: np.ndarray, lines: list[dict]) -> lis
                         out.append(c)
             break
     return out
+
+
+def _returning(rows: list[Phrase], at: np.ndarray, lines: list[dict], long: int = 8) -> list[Phrase]:
+    """Those that come back, danced or sung: a point is there with every hook. All of them when none does."""
+    return [p for p in rows if p.again or _sung_again(p.count, long, at, lines)] or rows
 
 
 def _print_of(sound: np.ndarray) -> str:
