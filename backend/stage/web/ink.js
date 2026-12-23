@@ -120,6 +120,7 @@ void main() {
 #endif
     float h = smoothstep(-.17, .0, d); h = (h * h * .3 + smoothstep(-.075, .0, d) * .45) * (1. - .75 * fInk.w); // close to the edge the ground is itself, whatever the world does
 #ifdef NEON
+    if (uBright < .5) { o = vec4(uGround * h * .7, h * .7) * see * uLamp.a; return; }
     float glow = exp(min(0., d) * 17.) * (1. - smoothstep(-.12, -.17, d)); // light needs dark around it
     vec3 c = base * glow * .5;
     o = vec4(uGround * h * .35 + c * (.6 + fInk.y * .6), min(1., h * .7 + glow * .16)) * see; return;
@@ -183,6 +184,7 @@ void main() {
   a = max(max(core, glow * .8), body * mix(.5, .95, little));
   c += mix(base, vec3(1.), .5 * little) * body * mix(.3, .85, little);
   see *= mix(1., .35, fInk.w);
+  if (uBright < .5) { c = mix(base, vec3(1.), .12 * core); a = body; } // before a bright place a tube is dark glass: light would not be seen there
 #elif defined(CLAY)
   float w = .06 + .03 * fShape.y, k = clamp(d / w, 0., 1.), h = sqrt(1. - (1. - k) * (1. - k));
   vec2 g = slope(vUv);

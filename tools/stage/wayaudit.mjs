@@ -23,6 +23,7 @@ for (const s of way.scenes) {
   const items = way.things(s, plan);
   ms = performance.now() - ms;
   const stones = [...items.flatMap((it) => boxes(it, plan.matters).map((b) => [it.name, b])), ...s.boards.flatMap((b) => way.host(b).flatMap((it) => boxes(it, { board: { glow: 0 } }).map((q) => [`host ${b.n}`, q])))];
+  if (s.leave?.kind === 'tilt') stones.push(['the next ground', way.wall(s)]);
   const count = {};
   for (const it of items) count[it.name] = (count[it.name] ?? 0) + 1;
   const [empty, blind] = [[], []];
@@ -44,6 +45,7 @@ for (const s of way.scenes) {
   for (const b of s.boards) {
     kinds[b.on] = (kinds[b.on] ?? 0) + 1;
     const [bw, bh] = [b.w * b.fit, b.h * b.fit];
+    const foot = b.y0 + (b.h - bh) * (b.on === 'hang' ? 1 : /wall|wrap/.test(b.on) ? 0.5 : 0); // as verses.js sets it on its board
     let [all, inside, hidden, hers, face, double] = [0, 0, 0, 0, 0, 0];
     const by = {};
     for (const u of [0.05, 0.3, 0.55, 0.8, 1]) {
@@ -64,7 +66,7 @@ for (const s of way.scenes) {
         if ([0, 1].every((c) => Math.min(span(m, c)[1], span(k, c)[1]) - Math.max(span(m, c)[0], span(k, c)[0]) > 0.02)) double++;
       }
       for (let i = 0; i < 9; i++) for (let j = 0; j < 4; j++) {
-        const p = [b.x - Math.sin(b.facing) * bw * (i / 8 - 0.5) * 0.96, b.y0 + (b.h - bh) / 2 + bh * (0.06 + (j / 3) * 0.88), b.z + Math.cos(b.facing) * bw * (i / 8 - 0.5) * 0.96];
+        const p = [b.x - Math.sin(b.facing) * bw * (i / 8 - 0.5) * 0.96, foot + bh * (0.06 + (j / 3) * 0.88), b.z + Math.cos(b.facing) * bw * (i / 8 - 0.5) * 0.96];
         const q = way.seen(cam, p);
         all++;
         if (h[2] > 0.3 && h[2] < q[2] && Math.hypot(q[0] / q[2] - h[0] / h[2], q[1] / q[2] - h[1] / h[2]) < (her[3] * 1.05) / h[2]) hers++;

@@ -212,22 +212,20 @@ export class Way {
     for (const s of this.scenes.slice(from)) this.gaze(s);
     for (const s of this.scenes.slice(from)) this.look(s);
     let moved = false;
-    for (const s of this.scenes.slice(kept.length)) { // what does not fit into the picture stands farther away, as far as nothing is before it there
-      for (const v of this.stanzas(s)) {
-        const most = Math.max(...v.mates.map((b) => this.reaches(s, b)));
-        if (most < 1.08) continue;
-        const e = this.read(s, 'at', (v.t0 + v.read) / 2);
-        for (const k of [Math.min(2, most * 1.05), Math.min(1.6, 1 + (most - 1) * 0.6)]) {
-          const far = { ...v, x: e[0] + (v.x - e[0]) * k, z: e[2] + (v.z - e[2]) * k };
-          const eyes = [0, 0.5, 1].map((u) => this.read(s, 'at', lerp(v.t0, v.t1, u)));
-          const rest = s.boards.filter((o) => o.verse !== v.verse);
-          const others = [...s.solid, ...rest.flatMap((o) => o.stones)];
-          if (this.stopped(s, far.x, far.z, 0.5) || rest.some((o) => crossed(o, far)) || eyes.some((p) => aims(far, 7, 3).some((a) => others.some((q) => blocks(q, p, a))))) continue;
-          for (const b of v.mates) Object.assign(b, { x: far.x, z: far.z });
-          this.stones(v);
-          moved = true;
-          break;
-        }
+    for (const s of this.scenes.slice(kept.length)) for (const v of this.stanzas(s)) {
+      const e = this.read(s, 'at', (v.t0 + v.read) / 2);
+      const eyes = [0, 0.5, 1].map((u) => this.read(s, 'at', lerp(v.t0, v.t1, u)));
+      const rest = s.boards.filter((o) => o.verse !== v.verse);
+      const others = [...s.solid, ...rest.flatMap((o) => o.stones)];
+      for (const [k, a] of this.better(s, v)) {
+        const [dx, dz, c, n] = [(v.x - e[0]) * k, (v.z - e[2]) * k, Math.cos(a), Math.sin(a)];
+        const to = { x: e[0] + dx * c - dz * n, z: e[2] + dx * n + dz * c, facing: v.facing + a };
+        const there = { ...v, ...to };
+        if (this.stopped(s, to.x, to.z, 0.5) || rest.some((o) => crossed(o, there)) || eyes.some((p) => aims(there, 7, 3).some((q) => others.some((o) => blocks(o, p, q))))) continue;
+        for (const b of v.mates) Object.assign(b, to);
+        this.stones(v);
+        moved = true;
+        break;
       }
     }
     if (moved) {
@@ -655,6 +653,12 @@ export class Way {
     Object.assign(s, { hero: best.item, heroStones: best.all, heart: [best.item.x, best.item.z], heartRoom: best.r, heartHigh: best.high });
   }
 
+  /** The ground of the next scene as it stands before the camera in this one. */
+  wall({ leave, exit }) {
+    const f = level(exit);
+    return { x: leave.at[0] + f[0], y: 0, z: leave.at[2] + f[2], ax: [-f[2], 0, f[0]], ay: UP, az: f, hx: 60, hy: 60, hz: 1, m: HOST.board };
+  }
+
   /** Where nothing may stand because a link needs the room. */
   stopped(s, x, z, r) {
     const before = this.scenes[s.k - 1]?.leave.kind;
@@ -677,6 +681,7 @@ export class Way {
     const solid = (s.solid = []); // the great things that stand for certain
     if (s.hero) solid.push(...s.heroStones);
     for (const [at, name] of [[s.stand, s.thing], [s.stand0, s.from?.thing]]) if (at && s.own.forms[name]) solid.push(...boxes({ parts: s.own.forms[name].parts, ...at, y: 0, size: 1 }, s.own.matters));
+    if (s.leave?.kind === 'tilt') solid.push(this.wall(s)); // the next ground stands there already
     const done = [];
     const verses = this.verses(s);
     for (const [q, lines] of verses.entries()) {
@@ -1097,6 +1102,20 @@ export class Way {
     }
   }
 
+  /** Where a stanza would be seen better than where it stands: [how much farther away, how far round the camera], the best first. What does not fit into the
+   *  picture stands farther away; one at which the camera arrives too late stands where the camera comes from. */
+  better(s, v) {
+    const most = Math.max(...v.mates.map((b) => this.reaches(s, b)));
+    const farther = most < 1.08 ? [] : [[Math.min(2, most * 1.05), 0], [Math.min(1.6, 1 + (most - 1) * 0.6), 0]];
+    const { eye, look } = this.at(Math.min(v.t0 + 0.25, v.read), s);
+    const late = turned(Math.atan2(look[2], look[0]) - Math.atan2(v.z - eye[2], v.x - eye[0]));
+    const free = Math.atan(this.lens.tx) - Math.atan((v.w * v.fit || v.w) / 2 / Math.hypot(v.x - eye[0], v.z - eye[2])); // so far aside it is still whole
+    const over = Math.abs(late) - Math.max(0, free);
+    if (over < 0.06) return farther;
+    const round = [1.05, 0.7, 0.4].map((u) => Math.sign(late) * Math.min(1.4, over * u));
+    return [...round.map((a) => [Math.max(1, Math.min(1.5, most * 1.02)), a]), ...round.map((a) => [1, a]), ...farther];
+  }
+
   /** How much of the picture a board needs while it is sung, 1 when it just fits in. */
   reaches(s, o) {
     const { tx, ty } = this.lens;
@@ -1192,7 +1211,7 @@ export class Way {
           const c = [[-0.5, 0], [0.5, 0], [-0.5, 1], [0.5, 1]].map(([a, b]) => this.seen(cam, [o.x - nz * w * a, o.y0 + h * b, o.z + nx * w * a])); // not on the words
           const [x0, x1, y0, y1] = [Math.min(...c.map((v) => v[0] / v[2])), Math.max(...c.map((v) => v[0] / v[2])), Math.min(...c.map((v) => v[1] / v[2])), Math.max(...c.map((v) => v[1] / v[2]))];
           const [ox, oy] = [Math.min(mx + mr, x1) - Math.max(mx - mr, x0), Math.min(my + mr, y1) - Math.max(my - mr, y0)];
-          if (ox > 0 && oy > 0) score -= 1.8 * Math.min(1, (Math.min(ox, oy) / mr) * 0.8);
+          if (ox > 0 && oy > 0) score -= 1.2 * Math.min(1, (Math.min(ox, oy) / mr) * 0.8) + (y === 0 || side === null ? 5 : 1) * Math.min(1, ((ox * oy) / (x1 - x0) / (y1 - y0)) * 4); // sitting on them hides none
           if (before.some((g) => blocks(g, cam.eye, [p[0], p[1] + R * 1.2, p[2]]))) score -= 2.5; // nobody sees her there
         }
         if (!best || score > best.score) best = { score, p, r: R, deed: side === null ? own.at : undefined };
@@ -1206,7 +1225,7 @@ export class Way {
       const f = level(s.exit);
       const k = after.fit.s;
       if (after.kind === 'into') {
-const before = -Math.max(1.6, 0.6 / k); // small enough she waits before the opening, and goes through it
+        const before = -Math.max(1.6, 0.6 / k); // small enough she waits before the opening, and goes through it
         put(s.end - 3.2, ...after.fit.point([before, 0.1, 0]), R * k);
         put(s.end - 1.7, ...after.fit.point([5.5, 0, -1.4]), R * k);
       }
