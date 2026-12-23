@@ -26,18 +26,18 @@ class ParseBeatTest(unittest.TestCase):
 
     def test_a_planner_line_becomes_a_beat(self) -> None:
         cue = ('<cue op="media" line="3" kind="meme" name="강동원" en="Kang Dong-won" query="강동원 짤" prompt="" '
-               'shape="wide" effect="punch" place="" caption="강동원?!"> </cue>')
+               'shape="wide" effect="punch" place=""> </cue>')
         beat = song_media.parse_beat(cue, self.TEXT)
         self.assertIsNotNone(beat)
         self.assertEqual((beat.line, beat.kind, beat.name, beat.en, beat.query),
                          (3, "meme", "강동원", "Kang Dong-won", "강동원 짤"))
-        self.assertEqual((beat.shape, beat.effect, beat.place, beat.caption), ("wide", "punch", "", "강동원?!"))
+        self.assertEqual((beat.shape, beat.effect, beat.place), ("wide", "punch", ""))
         self.assertEqual(beat.raw, cue.strip())
 
     def test_defaults_and_op_may_be_absent(self) -> None:
         beat = song_media.parse_beat('<cue line="0" kind="picture" prompt="a red fox"></cue>', self.TEXT)
         self.assertIsNotNone(beat)
-        self.assertEqual((beat.shape, beat.effect, beat.place, beat.caption), ("tall", "cutin", "", ""))
+        self.assertEqual((beat.shape, beat.effect, beat.place), ("tall", "cutin", ""))
         self.assertEqual((beat.name, beat.en, beat.query), ("", "", ""))
 
 
@@ -61,23 +61,16 @@ class ParseBeatTest(unittest.TestCase):
                 cue = f'<cue op="media" line="0" kind="picture" prompt="x" place="{bad}"></cue>'
                 self.assertEqual(song_media.parse_beat(cue, self.TEXT).place, "")
 
-    def test_caption_is_stripped_and_limited_to_thirty_characters(self) -> None:
-        cue = '<cue op="media" line="0" kind="picture" prompt="x" caption="  ' + "가" * 40 + '  "></cue>'
-        self.assertEqual(song_media.parse_beat(cue, self.TEXT).caption, "가" * 30)
 
     def test_escaped_planner_values_are_unescaped_once(self) -> None:
         cue = ('<cue op="media" line="0" kind="photo" name="A &amp; B" en="C &amp; D" query="x &amp; y" '
                'prompt="p &amp; q" place="0.1 0.2 0.3 0.4" '
-               'caption="강동원 &amp; 친구"></cue>')
+               '></cue>')
         beat = song_media.parse_beat(cue, self.TEXT)
         self.assertIsNotNone(beat)
         self.assertEqual((beat.name, beat.en, beat.query), ("A & B", "C & D", "x & y"))
         self.assertEqual(beat.prompt, "p & q")
-        self.assertEqual((beat.place, beat.caption), ("0.1 0.2 0.3 0.4", "강동원 & 친구"))
-        asset = song_media.Asset(key="x.jpg", kind="photo")
-        out = song_media.build_cue(beat, asset, start=0, until=1, place="full", cue_id="m1")
-        self.assertIn('<div class="cap">강동원 &amp; 친구</div>', out)
-        self.assertNotIn("&amp;amp;", out)
+        self.assertEqual(beat.place, "0.1 0.2 0.3 0.4")
 
     def test_photo_and_meme_need_any_one_name_or_query(self) -> None:
         for kind in ("photo", "meme"):
@@ -96,7 +89,7 @@ class ParseBeatTest(unittest.TestCase):
                 self.assertIsNotNone(beat)
                 self.assertEqual(beat.kind, "solid")
         for cue in ('<cue op="media" line="0" kind="solid"></cue>',
-                    '<cue op="media" line="0" kind="solid" caption="no source"></cue>',
+                    '<cue op="media" line="0" kind="solid"></cue>',
                     '<cue op="media" line="0" kind="solid" prompt="a brass teapot"></cue>',
                     '<cue op="media" line="0" kind="solid" query="a brass teapot"></cue>',
                     '<cue op="media" line="0" kind="film" prompt="x" motion="waves roll"></cue>'):
@@ -189,15 +182,14 @@ class ChoosePlaceTest(unittest.TestCase):
 
 
 class BuildCueTest(unittest.TestCase):
-    def test_cutin_photo_cue_has_stage_attrs_material_caption_and_3d_css(self) -> None:
-        beat = song_media.Beat(line=2, kind="photo", effect="cutin", caption="강동원?!")
+    def test_cutin_photo_cue_has_stage_attrs_material_and_3d_css(self) -> None:
+        beat = song_media.Beat(line=2, kind="photo", effect="cutin")
         asset = song_media.Asset(key="abc123.jpg", kind="photo", source="naver", of="강동원")
         cue = song_media.build_cue(beat, asset, start=12.34, until=14.5, place="0.04 0.04 0.42 0.32", cue_id="m1")
         self.assertTrue(cue.startswith('<cue id="m1" layer="info" place="0.04 0.04 0.42 0.32"'
                                        ' at="t:12.34" until="t:14.50" out="0.18s">'))
         self.assertTrue(cue.endswith("</cue>"))
         self.assertIn('<figure data-material="abc123.jpg"></figure>', cue)
-        self.assertIn('<div class="cap">강동원?!</div>', cue)
         css = css_of(cue)
         self.assertLess(len(css), 2500)
         for needle in ("perspective: 900px", "transform-style: preserve-3d", "rotateY", "rotateX", "translateZ", "@keyframes"):
@@ -209,7 +201,7 @@ class BuildCueTest(unittest.TestCase):
         styles = {}
         for effect in sorted(song_media.EFFECTS):
             with self.subTest(effect=effect):
-                beat = song_media.Beat(line=0, kind="picture", effect=effect, caption="짤")
+                beat = song_media.Beat(line=0, kind="picture", effect=effect)
                 asset = song_media.Asset(key="pic-0123456789ab.webp", kind="picture")
                 cue = song_media.build_cue(beat, asset, start=0, until=2, place="0.04 0.04 0.4 0.4", cue_id="m1")
                 css = css_of(cue)
@@ -236,14 +228,12 @@ class BuildCueTest(unittest.TestCase):
         self.assertTrue(cue.startswith('<cue id="m2" layer="front" place="0.1 0.1 0.5 0.5"'))
         self.assertIn('<figure data-material="3d-abc123.glb"></figure>', cue)
         self.assertIn('at="t:1.50" until="t:4.00"', cue)
-        self.assertNotIn('<div class="cap">', cue)
 
     def test_glb_solid_is_not_transformed_and_keeps_perspective(self) -> None:
-        beat = song_media.Beat(line=2, kind="solid", effect="portal", caption="입체")
+        beat = song_media.Beat(line=2, kind="solid", effect="portal")
         asset = song_media.Asset(key="3d-deadbeef.glb", kind="solid")
         cue = song_media.build_cue(beat, asset, start=3, until=6, place="0.3 0.1 0.5 0.5", cue_id="m3")
         self.assertIn('<figure data-material="3d-deadbeef.glb"></figure>', cue)
-        self.assertIn('<div class="cap">입체</div>', cue)
         css = css_of(cue)
         self.assertIn("perspective: 900px", css)
         self.assertIn("transform-style: preserve-3d", css)
@@ -256,33 +246,17 @@ class BuildCueTest(unittest.TestCase):
         self.assertNotIn("url(", css)
         self.assertLess(len(css), 2500)
 
-    def test_every_caption_avoids_ultra_bold_and_negative_tracking(self) -> None:
-        cases = [(effect, "pic-0123456789ab.webp", "picture") for effect in sorted(song_media.EFFECTS)]
-        cases += [(effect, "3d-deadbeef.glb", "solid") for effect in sorted(song_media.EFFECTS)]
-        for effect, key, kind in cases:
-            with self.subTest(effect=effect, kind=kind):
-                beat = song_media.Beat(line=0, kind=kind, effect=effect, caption="캡션")
-                cue = song_media.build_cue(beat, song_media.Asset(key=key, kind=kind),
-                                           start=0, until=2, place="0.04 0.04 0.4 0.4", cue_id="m1")
-                css = css_of(cue)
-                self.assertNotRegex(css, r"font-weight\s*:\s*[89]00\b")
-                self.assertNotRegex(css, r"letter-spacing\s*:\s*-")
-                weights = [int(v) for v in re.findall(r"font-weight\s*:\s*(\d+)", css)]
-                self.assertTrue(weights)
-                self.assertTrue(all(600 <= w <= 700 for w in weights), weights)
-                tracking = re.findall(r"letter-spacing\s*:\s*([^;}]+)", css)
-                self.assertTrue(tracking)
-                self.assertTrue(all(not v.strip().startswith("-") for v in tracking), tracking)
-                heights = [float(v) for v in re.findall(r"line-height\s*:\s*([\d.]+)", css)]
-                self.assertTrue(heights)
-                self.assertTrue(all(v >= 1.1 for v in heights), heights)
+    def test_a_picture_brings_no_words_of_its_own(self) -> None:
+        beat = song_media.parse_beat('<cue op="media" line="0" kind="photo" name="강동원" caption="강동원?!"></cue>', {0: "강동원 살짝 닮고"})
+        cue = song_media.build_cue(beat, song_media.Asset(key="x.jpg", kind="photo"), start=0, until=2, place="full", cue_id="m1")
+        self.assertEqual(cues.words(cue), "")
 
     def test_every_effect_responds_to_live_melody_signals_without_external_loads(self) -> None:
         cases = [(effect, "pic-0123456789ab.webp", "picture") for effect in sorted(song_media.EFFECTS)]
         cases += [(effect, "3d-deadbeef.glb", "solid") for effect in sorted(song_media.EFFECTS)]
         for effect, key, kind in cases:
             with self.subTest(effect=effect, kind=kind):
-                beat = song_media.Beat(line=0, kind=kind, effect=effect, caption="박자")
+                beat = song_media.Beat(line=0, kind=kind, effect=effect)
                 cue = song_media.build_cue(beat, song_media.Asset(key=key, kind=kind),
                                            start=0, until=2, place="0.04 0.04 0.4 0.4", cue_id="m1")
                 css = css_of(cue)
@@ -300,12 +274,6 @@ class BuildCueTest(unittest.TestCase):
                     figure = css.split(".m figure{", 1)[1].split("}", 1)[0]
                     self.assertNotIn("transform", figure)
 
-    def test_caption_is_escaped(self) -> None:
-        beat = song_media.Beat(line=0, kind="photo", caption='<b>"밤" &</b>')
-        cue = song_media.build_cue(beat, song_media.Asset(key="x.jpg", kind="photo"),
-                                   start=0, until=1, place="full", cue_id="m1")
-        self.assertIn('<div class="cap">&lt;b&gt;&quot;밤&quot; &amp;&lt;/b&gt;</div>', cue)
-        self.assertNotIn("<b>", cue)
 
     def test_unsafe_keys_ids_and_layers_are_refused(self) -> None:
         beat = song_media.Beat(line=0, kind="photo")

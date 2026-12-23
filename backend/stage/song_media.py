@@ -23,6 +23,7 @@ EFFECTS = {"cutin", "punch", "fullbleed", "split", "sticker", "portal"}
 SHAPES = {"tall", "wide", "square"}
 KEY = re.compile(r"^[\w.-]+$")
 POLL = 0.1
+HANDS = re.compile(r"(?<!-)\b(?:hands?|fingers?)\b(?!-)", re.I)  # the painter cannot draw them
 
 
 @dataclass
@@ -36,8 +37,8 @@ class Beat:
     shape: str = "tall"
     effect: str = "cutin"
     place: str = ""
-    caption: str = ""
     on: str = ""
+    why: str = ""  # what only a picture can say here
     means: str = ""  # what the line says in this song
     idea: str = ""  # and the image that carries it
     world: str = ""  # the look that all pictures of the song have in common
@@ -102,7 +103,6 @@ def parse_beat(cue: str, text: dict[int, str] | None = None) -> Beat | None:
         en = html.unescape(cues.attr(raw, "en") or "").strip()
         query = html.unescape(cues.attr(raw, "query") or "").strip()
         prompt = song_concept.decent(html.unescape(cues.attr(raw, "prompt") or "").strip())
-        caption = html.unescape(cues.attr(raw, "caption") or "").strip()[:30]
         on = html.unescape(cues.attr(raw, "on") or "").strip()
         if on != "velody":
             on = ""
@@ -110,11 +110,11 @@ def parse_beat(cue: str, text: dict[int, str] | None = None) -> Beat | None:
             return None
         if kind == "solid" and not (name or en):
             return None
-        if kind in {"picture", "cutout"} and not prompt:
+        if kind in {"picture", "cutout"} and (not prompt or HANDS.search(prompt)):
             return None
-        means, idea = (html.unescape(cues.attr(raw, k) or "").strip() for k in ("means", "idea"))
+        why, means, idea = (song_concept.english(html.unescape(cues.attr(raw, k) or "")) for k in ("why", "means", "idea"))
         return Beat(line=line, kind=kind, name=name, en=en, query=query, prompt=prompt, shape=shape, effect=effect, place=place,
-                    caption=caption, on=on, means=means, idea=idea, raw=raw)
+                    on=on, why=why, means=means, idea=idea, raw=raw)
     except Exception:  # noqa: BLE001  an unreadable line is never a beat
         return None
 
@@ -274,23 +274,16 @@ _CSS: dict[str, tuple[str, ...]] = {
         "transform:scale(calc(1 + var(--pulse, 0) * .035)) rotate(calc(var(--bass, 0) * -.8deg + var(--energy, 0) * .4deg))}",
         ".m figure{position:absolute;inset:0;margin:0;width:100%;height:100%;border:5px solid #fff;border-radius:20px;overflow:hidden;"
         "box-shadow:0 18px 40px #000c;transform:rotateY(-8deg) rotateX(4deg) translateZ(30px);animation:m-cutin .25s cubic-bezier(.2,1.5,.35,1) both}",
-        ".m .cap{position:absolute;left:6%;bottom:6%;max-width:88%;padding:6px 14px;border-radius:999px;background:#ffe500;color:#111;"
-        "font-weight:700;font-size:clamp(15px,4.2vw,30px);line-height:1.2;letter-spacing:0;box-shadow:0 4px 12px #0008;transform:rotate(-3deg);"
-        "animation:m-cutin-cap .22s .08s ease-out both}",
         "@keyframes m-cutin{from{opacity:0;transform:rotateY(-8deg) rotateX(4deg) translateZ(30px) scale(.55) rotate(-8deg)}"
         "to{opacity:1;transform:rotateY(-8deg) rotateX(4deg) translateZ(30px) scale(1) rotate(0deg)}}",
-        "@keyframes m-cutin-cap{from{opacity:0;translate:0 18px}to{opacity:1;translate:0 0}}",
     ),
     "punch": (
         ".m{position:relative;width:100%;height:100%;perspective: 900px; transform-style: preserve-3d;"
         "transform:scale(calc(1 + var(--pulse, 0) * .06)) rotate(calc((var(--bass, 0) - var(--energy, 0)) * 1.2deg))}",
         ".m figure{position:absolute;inset:0;margin:0;width:100%;height:100%;border-radius:10px;overflow:hidden;"
         "box-shadow:0 12px 34px #000c;transform:rotateY(4deg) rotateX(-2deg) translateZ(18px);animation:m-punch .3s cubic-bezier(.15,.9,.2,1) both}",
-        ".m .cap{position:absolute;left:0;right:0;bottom:2%;padding:0 4%;text-align:center;font-weight:700;font-size:clamp(22px,6vw,46px);"
-        "line-height:1.1;color:#fff;letter-spacing:0;text-shadow:0 3px 0 #000,0 0 18px #000;animation:m-punch-cap .28s ease-out both}",
         "@keyframes m-punch{from{opacity:.3;transform:rotateY(4deg) rotateX(-2deg) translateZ(18px) scale(1.3) rotate(-3deg)}"
         "to{opacity:1;transform:rotateY(4deg) rotateX(-2deg) translateZ(18px) scale(1) rotate(0deg)}}",
-        "@keyframes m-punch-cap{from{opacity:0;transform:scale(1.6)}to{opacity:1;transform:scale(1)}}",
     ),
     "fullbleed": (
         ".m{position:relative;width:100%;height:100%;perspective: 900px; transform-style: preserve-3d;"
@@ -298,22 +291,16 @@ _CSS: dict[str, tuple[str, ...]] = {
         ".m figure{position:absolute;inset:0;margin:0;width:100%;height:100%;overflow:hidden;"
         "transform:rotateY(-3deg) rotateX(1deg) translateZ(12px);animation:m-full .3s ease-out both}",
         ".m figure img{object-fit: cover !important}",
-        ".m .cap{position:absolute;left:8%;bottom:7%;max-width:84%;padding:6px 14px;border-radius:8px;background:#000c;color:#fff;"
-        "font-weight:700;font-size:clamp(16px,4.4vw,32px);line-height:1.2;letter-spacing:0;animation:m-full-cap .25s .06s ease-out both}",
         "@keyframes m-full{from{opacity:0;transform:rotateY(-3deg) rotateX(1deg) translateZ(12px) scale(1.12)}"
         "to{opacity:1;transform:rotateY(-3deg) rotateX(1deg) translateZ(12px) scale(1)}}",
-        "@keyframes m-full-cap{from{opacity:0;translate:0 14px}to{opacity:1;translate:0 0}}",
     ),
     "split": (
         ".m{position:relative;width:100%;height:100%;perspective: 900px; transform-style: preserve-3d;"
         "transform:scale(calc(1 + var(--pulse, 0) * .035)) rotate(calc(var(--bass, 0) * -.6deg + var(--energy, 0) * 1.1deg))}",
         ".m figure{position:absolute;inset:0;margin:0;width:100%;height:100%;border:3px solid #fff;border-radius:16px;overflow:hidden;"
         "background:#000;box-shadow:0 12px 30px #0009;transform:rotateY(6deg) rotateX(-2deg) translateZ(20px);animation:m-split .3s ease-out both}",
-        ".m .cap{position:absolute;left:0;right:0;bottom:4%;padding:0 6%;text-align:center;font-weight:700;font-size:clamp(15px,4vw,28px);"
-        "line-height:1.2;letter-spacing:0;color:#fff;text-shadow:0 2px 8px #000;animation:m-split-cap .25s .05s ease-out both}",
         "@keyframes m-split{from{opacity:0;transform:rotateY(6deg) rotateX(-2deg) translateZ(20px) translateX(-10%)}"
         "to{opacity:1;transform:rotateY(6deg) rotateX(-2deg) translateZ(20px) translateX(0)}}",
-        "@keyframes m-split-cap{from{opacity:0;translate:0 10px}to{opacity:1;translate:0 0}}",
     ),
     "sticker": (
         ".m{position:relative;width:100%;height:100%;perspective: 900px; transform-style: preserve-3d;"
@@ -321,12 +308,8 @@ _CSS: dict[str, tuple[str, ...]] = {
         ".m figure{position:absolute;inset:0;margin:0;width:100%;height:100%;border:0;background:none;overflow:visible;"
         "filter:drop-shadow(0 12px 16px #000a);transform:rotateY(-6deg) rotateX(3deg) translateZ(40px);animation:m-sticker 3s ease-in-out infinite alternate}",
         ".m figure img{object-fit: contain}",
-        ".m .cap{position:absolute;left:6%;bottom:4%;padding:5px 12px;border-radius:999px;background:#fff;color:#111;font-weight:700;"
-        "font-size:clamp(14px,4vw,28px);line-height:1.2;letter-spacing:0;box-shadow:0 4px 10px #0007;transform:rotate(-4deg);"
-        "animation:m-sticker-cap .24s ease-out both}",
         "@keyframes m-sticker{from{transform:rotateY(-6deg) rotateX(3deg) translateZ(40px) translateY(-3%) rotate(-3deg)}"
         "to{transform:rotateY(6deg) rotateX(-2deg) translateZ(40px) translateY(3%) rotate(3deg)}}",
-        "@keyframes m-sticker-cap{from{opacity:0;scale:.8}to{opacity:1;scale:1}}",
     ),
     "portal": (
         ".m{position:relative;width:100%;height:100%;perspective: 900px; transform-style: preserve-3d;"
@@ -334,11 +317,8 @@ _CSS: dict[str, tuple[str, ...]] = {
         ".m figure{position:absolute;inset:0;margin:0;width:100%;height:100%;border-radius:16px;overflow:hidden;"
         "box-shadow:0 16px 40px #000b;transform-origin:50% 50%;transform:rotateY(-10deg) rotateX(4deg) translateZ(24px);"
         "animation:m-portal 4s ease-in-out infinite alternate}",
-        ".m .cap{position:absolute;left:8%;bottom:6%;padding:6px 14px;border-radius:10px;background:#000b;color:#fff;font-weight:700;"
-        "font-size:clamp(15px,4vw,30px);line-height:1.2;letter-spacing:0;animation:m-portal-cap .3s ease-out both}",
         "@keyframes m-portal{from{transform:rotateY(-18deg) rotateX(6deg) translateZ(10px)}"
         "to{transform:rotateY(18deg) rotateX(-6deg) translateZ(30px)}}",
-        "@keyframes m-portal-cap{from{opacity:0;translate:0 12px}to{opacity:1;translate:0 0}}",
     ),
 }
 
@@ -355,17 +335,13 @@ def _css(effect: str, solid: bool) -> str:
             "transform:scale(calc(1 + var(--pulse, 0) * .045)) rotate(calc(var(--bass, 0) * -.8deg + var(--energy, 0) * .5deg));"
             "animation:m-solid .28s ease-out both}"
             ".m figure{position:absolute;inset:0;margin:0;width:100%;height:100%}" + extra +
-            ".m .cap{position:absolute;left:6%;bottom:6%;max-width:88%;padding:6px 14px;border-radius:999px;background:#ffe500;color:#111;"
-            "font-weight:700;font-size:clamp(15px,4.2vw,30px);line-height:1.2;letter-spacing:0;box-shadow:0 4px 12px #0008;"
-            "animation:m-solid-cap .22s .08s ease-out both}"
             "@keyframes m-solid{from{opacity:0;scale:.88}to{opacity:1;scale:1}}"
-            "@keyframes m-solid-cap{from{opacity:0;translate:0 14px}to{opacity:1;translate:0 0}}"
         )
     return "".join(_CSS.get(effect, _CSS["cutin"]))
 
 
 def build_cue(beat: Beat, asset: Asset, *, start: float, until: float, place: str, cue_id: str, layer: str = "info") -> str:
-    """The stage cue for a collected asset, in the spirit of a film recap: 3D stage, fast effect, short caption."""
+    """The stage cue for a collected asset, in the spirit of a film recap: 3D stage, fast effect. It has no words of its own: the line is being sung beside it."""
     if not _key_ok(asset.key):
         raise ValueError(f"bad material key: {asset.key!r}")
     if not _key_ok(cue_id):
@@ -373,12 +349,10 @@ def build_cue(beat: Beat, asset: Asset, *, start: float, until: float, place: st
     if not re.fullmatch(r"[\w-]+", layer or ""):
         raise ValueError(f"bad layer: {layer!r}")
     solid = asset.key.endswith(".glb")
-    caption = beat.caption.strip()
-    cap = f'<div class="cap">{html.escape(caption)}</div>' if caption else ""
     figure = f'<figure data-material="{html.escape(asset.key)}"></figure>'
     css = _css(beat.effect, solid)
     return (
         f'<cue id="{html.escape(cue_id)}" layer="{html.escape(layer)}" place="{html.escape(place.strip(), quote=True)}"'
         f' at="t:{start:.2f}" until="t:{until:.2f}" out="0.18s">'
-        f'<style>{css}</style><div class="m">{figure}{cap}</div></cue>'
+        f'<style>{css}</style><div class="m">{figure}</div></cue>'
     )

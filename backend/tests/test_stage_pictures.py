@@ -1,3 +1,5 @@
+import subprocess
+import sys
 import unittest
 from unittest import mock
 
@@ -94,6 +96,78 @@ class OrderPicturesTest(StageTest):
             self.assertNotEqual(keys[shape, False], keys[shape, True])
             self.assertLess(painter.CUT_SHAPES[shape][0] * painter.CUT_SHAPES[shape][1],
                             painter.SHAPES[shape][0] * painter.SHAPES[shape][1])
+
+
+class DepthTest(StageTest):
+    """A map lies beside a painted picture as soon as a page asks for it."""
+    WORKER = """import json, sys
+for line in sys.stdin:
+    picture, target = json.loads(line)
+    if open(picture).read() == "spoiled":
+        print("cannot read it", flush=True)
+    else:
+        open(target, "w").write("map of " + picture.rsplit("/", 1)[1])
+        print(flush=True)
+"""
+
+    def setUp(self) -> None:
+        popen = subprocess.Popen
+        super().setUp()
+        self.program.side_effect = popen
+        for name, value in (("SURVEYOR", [sys.executable, "-c", self.WORKER]), ("surveying", None)):
+            patch = mock.patch.object(painter, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.addCleanup(self.leave)
+
+    def leave(self) -> None:
+        if painter.surveying:
+            painter.surveying.communicate()
+
+    def picture(self, name: str, content: str = "painted"):
+        f = common.MATERIALS / f"{name}.webp"
+        f.write_text(content)
+        self.addCleanup(f.unlink)
+        depth = common.MATERIALS / f"{name}.depth.webp"
+        self.addCleanup(depth.unlink, missing_ok=True)
+        self.addCleanup(painter.painting.pop, depth.name, None)
+        return depth
+
+    def test_a_map_is_made_when_it_is_asked_for_and_only_once(self) -> None:
+        depth = self.picture("pic-aaaa")
+        painter.job(depth).result(10)
+        self.assertEqual("map of pic-aaaa.webp", depth.read_text())
+        depth.write_text("kept")
+        painter.job(depth).result(10)
+        self.assertEqual("kept", depth.read_text())
+
+    def test_one_process_makes_them_all_and_a_dead_one_is_replaced(self) -> None:
+        first, second, third = (self.picture(f"pic-bbb{n}") for n in range(3))
+        painter.job(first).result(10)
+        painter.job(second).result(10)
+        self.assertEqual(1, self.program.call_count)
+        painter.surveying.communicate()
+        painter.job(third).result(10)
+        self.assertTrue(third.is_file())
+
+    def test_a_picture_that_cannot_be_read_does_not_spoil_the_next(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "cannot read it"):
+            painter.job(self.picture("pic-cccc", "spoiled")).result(10)
+        good = self.picture("pic-dddd")
+        painter.job(good).result(10)
+        self.assertTrue(good.is_file())
+
+    def test_it_waits_for_a_picture_that_is_still_being_painted(self) -> None:
+        depth = self.picture("pic-eeee", "spoiled")
+        source = common.MATERIALS / "pic-eeee.webp"
+        painter.painting[source.name] = painter.painters.submit(lambda: source.write_text("painted") and None)
+        self.addCleanup(painter.painting.pop, source.name, None)
+        painter.job(depth).result(10)
+        self.assertTrue(depth.is_file())
+
+    def test_nothing_is_begun_for_a_picture_that_does_not_exist(self) -> None:
+        self.assertIsNone(painter.job(common.MATERIALS / "pic-ffff.depth.webp"))
+        self.program.assert_not_called()
 
 
 if __name__ == "__main__":

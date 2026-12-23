@@ -728,6 +728,10 @@ class Answer:
         if step.template == "research" and step.action is None and not step.found:
             step.facts, step.say, step.question = [{"tool": "look_up", "args": {"question": step.ask}}], "", None
             return  # what nobody has looked up is not told as a fact
+        if step.template == "music" and isinstance(step.action, dict) and step.action.get("do") == "play" and not step.found \
+                and not self.actions.live_offers(self.session).get("action", {}).get("tracks"):
+            step.facts, step.say, step.action, step.question = [{"tool": "songs", "args": {"query": step.ask}}], "", None, None
+            return  # it chose among songs that nobody has looked for yet
         if step.template == "music" and step.action is None and step.songs and read_question(step.question) is not None:
             step.action = {"do": "play"}  # what else could he be asked about them
         if step.action is not None and TEMPLATES[step.template]:

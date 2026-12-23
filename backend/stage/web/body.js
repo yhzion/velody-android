@@ -182,8 +182,8 @@ const TALL = { spine: 2 * SPINE + 43, legs: LEG * 0.985 + 3 };
 const LIMB = [
   { name: 'L', arm: true, x: -50, y: -4, bones: ['upperL', 'foreL', 'handL'], long: [40, 38, 6], thick: [9, 6.6, 5.6, 8.4], joints: ['shoulderL', 'elbowL', 'handL', 'tipL'], dress: ['upperArm', 'foreArm', 'hand'] },
   { name: 'R', arm: true, x: 50, y: -4, bones: ['upperR', 'foreR', 'handR'], long: [40, 38, 6], thick: [9, 6.6, 5.6, 8.4], joints: ['shoulderR', 'elbowR', 'handR', 'tipR'], dress: ['upperArm', 'foreArm', 'hand'] },
-  { name: 'L', arm: false, x: -22, y: 46, bones: ['thighL', 'shinL', 'footL'], long: [27, 25, 9], thick: [12, 8.6, 6.8, 8.2], joints: ['hipL', 'kneeL', 'footL', 'toeL'], dress: ['thigh', 'shin', 'foot'] },
-  { name: 'R', arm: false, x: 22, y: 46, bones: ['thighR', 'shinR', 'footR'], long: [27, 25, 9], thick: [12, 8.6, 6.8, 8.2], joints: ['hipR', 'kneeR', 'footR', 'toeR'], dress: ['thigh', 'shin', 'foot'] },
+  { name: 'L', arm: false, x: -22, y: 46, bones: ['thighL', 'shinL', 'footL'], long: [33, 31, 10], thick: [12, 8.6, 6.8, 8.2], joints: ['hipL', 'kneeL', 'footL', 'toeL'], dress: ['thigh', 'shin', 'foot'] },
+  { name: 'R', arm: false, x: 22, y: 46, bones: ['thighR', 'shinR', 'footR'], long: [33, 31, 10], thick: [12, 8.6, 6.8, 8.2], joints: ['hipR', 'kneeR', 'footR', 'toeR'], dress: ['thigh', 'shin', 'foot'] },
 ];
 export const JOINTS = ['head', 'chest', 'hips', ...LIMB.flatMap((l) => l.joints)];
 const TRUNK = [['head', 0], ['chest', 8], ['hips', 34]]; // where on the drop
@@ -311,6 +311,13 @@ export class Body {
     raw[6] = (0.86 + 0.13 * Math.abs(flat)) * (1 + 0.24 * (outL + outR));
     raw[7] = clamp(0.95 + (u[G.head + 2] - u[G.hips + 2]) / 190 - 0.2 * arms, 0.68, 1.35);
     raw[8] = clamp(0.4 * spine + 0.85 * legs - 0.25 + 0.32 * arms, 0.56, 1.42);
+    // What her arms and legs show themselves while they are there, the drop need not say as well.
+    const { grown } = this;
+    const legged = smooth(0, 1, grown[2]), armed = smooth(0, 1, (grown[0] + grown[1]) / 2);
+    raw[4] = lerp(raw[4], round[4], legged * 0.7);
+    raw[6] = lerp(raw[6], round[6], armed * 0.6);
+    raw[7] = lerp(raw[7], round[7], armed * 0.5);
+    raw[8] = lerp(raw[8], round[8], Math.max(legged * 0.72, armed * 0.45));
     const f0 = soft((raw[0] - round[0]) * LOUD, 38), f1 = soft((raw[1] - round[1]) * LOUD, 32), f2 = soft((raw[2] - round[2]) * LOUD, 32), f3 = soft((raw[3] - round[3]) * LOUD, 38);
     const w0 = raw[4] / round[4], w1 = raw[5] / round[5], w2 = raw[6] / round[6], w3 = raw[7] / round[7];
     this.high = raw[8] / round[8];

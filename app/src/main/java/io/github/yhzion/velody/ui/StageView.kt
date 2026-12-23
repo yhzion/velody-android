@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import android.view.View
@@ -20,6 +22,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.webkit.WebViewRenderProcess
 import android.webkit.WebViewRenderProcessClient
+import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -43,7 +46,10 @@ import io.github.yhzion.velody.voice.VoiceEndpoint
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
@@ -54,6 +60,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayInputStream
 
 private const val TAG = "Stage"
+/** The page draws no more frames than this either (pace.js). */
+private const val PAGE_FRAME_RATE = 60f
 private const val DEFAULT_INK = 0xFFF3F5FFL
 
 /** How long a page may take from its first byte to its first frame before another is tried. */
@@ -119,7 +127,10 @@ class StageState {
                 PageMessage.Ready -> {
                     telling?.cancel()
                     feed.restart(controller.ui.value)
-                    telling = launch { feed.follow(controller.ui, visible, current::tell) }
+                    telling = launch {
+                        launch { warmth(context).collect { current.tell(heatScript(it)) } }
+                        feed.follow(controller.ui, visible, current::tell)
+                    }
                     ready = true
                     arrived.complete(true)
                 }
@@ -158,6 +169,14 @@ class StageState {
     }
 }
 
+/** How warm the phone says it is: at once, and whenever that changes. The page then asks less of it. */
+private fun warmth(context: Context): Flow<Int> = callbackFlow {
+    val power = context.getSystemService(PowerManager::class.java)
+    val listener = PowerManager.OnThermalStatusChangedListener { trySend(it) }
+    power.addThermalStatusListener(listener)
+    awaitClose { power.removeThermalStatusListener(listener) }
+}.conflate()
+
 /** The full-screen page. It fills everything; whatever native lies above it lets touches through. */
 @Composable
 fun StageView(
@@ -185,7 +204,12 @@ internal class StagePage(
     /** Completes when the page could not be fetched or its renderer is gone. */
     val lost = CompletableDeferred<Unit>()
 
-    val view = WebView(context).apply {
+    val view = object : WebView(context) {
+        /** The web engine asks for the highest rate of the screen; what moves by itself in the page would then be drawn 120
+         *  times a second, which nobody sees and which makes the phone hot. */
+        @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
+        override fun setRequestedFrameRate(frameRate: Float) = super.setRequestedFrameRate(PAGE_FRAME_RATE)
+    }.apply {
         layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         setBackgroundColor(Color.TRANSPARENT)
         setLayerType(View.LAYER_TYPE_HARDWARE, null)

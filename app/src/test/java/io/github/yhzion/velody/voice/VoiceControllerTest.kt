@@ -5,7 +5,6 @@ import android.content.Intent
 import io.github.yhzion.velody.VelodyService
 import android.media.AudioManager
 import android.media.audiofx.AcousticEchoCanceler
-import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -49,7 +48,7 @@ class Canceller : EffectSwitch() {
 
 /** The gateway link as a test owns it: nothing leaves the phone, everything the controller sends is kept. */
 private class FakeLink(private val hooks: VoiceLinkHooks) : VoiceLink {
-    val sent = mutableListOf<JSONObject>()
+    val sent = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
     override var isOnline = false
 
     override fun connect(host: String, token: String) {}
@@ -83,10 +82,15 @@ class VoiceControllerTest {
         }
     }
 
+    /** Waits until the audio thread has done what it was asked for. */
+    private fun idle() = shadowOf(controller.audioThread.looper).idle()
+
     private fun goOnline() {
+        idle()
         link.isOnline = true
         hooks.onConnection(Connection.ONLINE)
         hooks.onOpen()
+        idle()
     }
 
     private val app: ShadowApplication get() = ApplicationProvider.getApplicationContext<android.app.Application>().let { shadowOf(it) }
@@ -117,6 +121,7 @@ class VoiceControllerTest {
         goOnline()
         assertEquals("the idle session has no canceller", listOf(false), link.sent("aecho").map { it.getBoolean("aecho") })
         controller.onOrbLongPress()
+        idle()
         val told = link.sent("aecho").map { it.getBoolean("aecho") }
         assertEquals("the idle session has none and the conversation's has, with no moment of none in between", listOf(false, true), told)
         assertTrue(link.sent("set_mode").last().getBoolean("aecho"))
@@ -132,9 +137,11 @@ class VoiceControllerTest {
     fun aLostLinkKeepsTheServiceRunningSoItNeedNotBeStartedFromTheBackgroundLater() {
         goOnline()
         controller.onOrbLongPress()
+        idle()
         drainStarted()
         link.isOnline = false
         hooks.onConnection(Connection.OFFLINE)
+        idle()
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
         goOnline()
         assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
@@ -145,9 +152,12 @@ class VoiceControllerTest {
     fun resumingTheAppWhileTheLinkIsDownDoesNotOpenTheMicrophoneOrTheCallMode() {
         goOnline()
         controller.onOrbLongPress()
+        idle()
         link.isOnline = false
         hooks.onConnection(Connection.OFFLINE)
+        idle()
         controller.onPermissionsChanged() // every onResume
+        idle()
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
     }
 
@@ -156,9 +166,12 @@ class VoiceControllerTest {
         goOnline()
         link.isOnline = false
         hooks.onConnection(Connection.OFFLINE)
+        idle()
         controller.onOrbLongPress()
+        idle()
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
         controller.onOrbTap()
+        idle()
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
     }
 
@@ -166,8 +179,10 @@ class VoiceControllerTest {
     fun afterAReconnectHelloComesBeforeWhatTheAudioReports() {
         goOnline()
         controller.onOrbLongPress()
+        idle()
         link.isOnline = false
         hooks.onConnection(Connection.OFFLINE)
+        idle()
         link.sent.clear()
         goOnline()
         val types = link.sent.map { it.optString("type") }
@@ -186,17 +201,19 @@ class VoiceControllerTest {
         return song
     }
 
-    private fun pass(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+    private fun pass(ms: Long) = shadowOf(controller.audioThread.looper).idleFor(Duration.ofMillis(ms))
 
     @Test
     fun theMusicGoesDownTheMomentTheOrbOpensAndComesBackASecondAfterTheTurn() {
         goOnline()
         val song = playSong()
         controller.onOrbTap()
+        idle()
         assertEquals("before the microphone is open and before anyone is heard", 0.15f, song.leftVolume)
         pass(30_000)
         assertEquals("for as long as the turn lasts", 0.15f, song.leftVolume)
         hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
+        idle()
         pass(900)
         assertEquals(0.15f, song.leftVolume)
         pass(200)
@@ -209,14 +226,17 @@ class VoiceControllerTest {
         val song = playSong()
         for (open in listOf({ controller.onOrbLongPress() }, { hooks.onEvent(ServerEvent.ModeChanged(Mode.CONTINUOUS, "wake")) })) {
             open()
+            idle()
             assertEquals(0.15f, song.leftVolume)
             pass(8_000)
             hooks.onEvent(ServerEvent.UserText("가사를 번역해 줘", 1)) // he was heard: his turn goes on
+            idle()
             pass(8_000)
             assertEquals(0.15f, song.leftVolume)
             pass(2_100)
             assertEquals("a continuous conversation does not keep the song low for ever", 1f, song.leftVolume)
             hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "stop_phrase"))
+            idle()
             pass(1_100)
         }
     }
@@ -229,6 +249,7 @@ class VoiceControllerTest {
         DuplexAudio.debugCapture = { Thread.sleep(2); ShortArray(2400) { loudness } }
         try {
             controller.onOrbLongPress()
+            idle()
             pass(10_100)
             Thread.sleep(300) // more than the two seconds of sound that teach the gate the song
             pass(300)
@@ -243,6 +264,7 @@ class VoiceControllerTest {
         } finally {
             DuplexAudio.debugCapture = null
             hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "stop_phrase"))
+            idle()
         }
     }
 
@@ -250,8 +272,10 @@ class VoiceControllerTest {
     fun aSongHeAskedForIsNotPlayedLow() {
         goOnline()
         controller.onOrbTap()
+        idle()
         val song = playSong() // the answer to his turn; checks the volume a second after it began
         hooks.onEvent(ServerEvent.UserText("노래 틀어 줘", 1)) // the corrected words come late
+        idle()
         assertEquals(1f, song.leftVolume)
     }
 
@@ -259,6 +283,7 @@ class VoiceControllerTest {
     fun theGatewayIsToldWhichMicrophoneAndOutputAreInUse() {
         goOnline()
         controller.onOrbTap()
+        idle()
         val told = link.sent("aecho").last()
         assertEquals("builtin_mic", told.getString("mic"))
         assertEquals("builtin_speaker", told.getString("output"))

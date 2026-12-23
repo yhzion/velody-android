@@ -17,6 +17,7 @@ import model_choice
 
 log = logging.getLogger("velody.roles")
 ROLES_PATH = Path(__file__).with_name("model_roles.json")
+EAGER = "datamaker/bunker-flash"  # with effort low it thinks for up to 7 s before its first word, with none it has begun after 0.2 to 1.2
 RESERVE = "anthropic/claude-opus-5-6"  # stands in where the chosen model is the one that would
 REST_S = 60.0  # a model that was silent or refused is asked last for this long: he waits for it once, not at every step
 _resting: dict[str, float] = {}
@@ -48,6 +49,8 @@ def load_roles(path: str | Path | None = None) -> dict[str, list[dict]]:
         for i, entry in enumerate(entries):
             if "slot" in entry:
                 entry["model"] = chosen[entry.pop("slot")]
+                if entry["model"] == EAGER and entry.get("reasoning_effort") == "low":
+                    entry.update(reasoning_effort="none", thinks_with="low")
             elif any(entry["model"] == e["model"] for e in entries[:i]):  # the chosen model cannot stand in for itself
                 entry["model"] = RESERVE
                 if entry.get("reasoning_effort") == "none":  # which this one does not take
@@ -166,9 +169,13 @@ def _skips_thought(entry: dict, thinks: bool) -> bool:
     return entry.get("finished_thought") == entry["model"] and not thinks and entry["model"] not in _refused_thoughts
 
 
+def _effort(entry: dict, thinks: bool) -> str | None:
+    return thinks and entry.get("thinks_with") or entry.get("reasoning_effort")
+
+
 def _pieces(entry: dict, messages: list[dict], max_tokens: int, connect: Connect, thinks: bool = False) -> Iterator[str]:
     """What one model writes, piece by piece; "" whenever it has only been thinking."""
-    model, effort, timeout = entry["model"], entry.get("reasoning_effort"), entry.get("timeout", 30)
+    model, effort, timeout = entry["model"], _effort(entry, thinks), entry.get("timeout", 30)
     if effort and (model, effort) in model_choice._refused_efforts:
         effort = None
     if _skips_thought(entry, thinks):
@@ -218,7 +225,7 @@ def stream_role(role: str, messages: list[dict], max_tokens: int = 600, connect:
     now = time.monotonic()
     attempts: list[str] = []
     for entry in sorted(entries, key=lambda e: _resting.get(e["model"], 0.0) > now):
-        model, effort = entry["model"], entry.get("reasoning_effort")
+        model, effort = entry["model"], _effort(entry, thinks)
         written = without = dropped = False
         for _ in range(3):  # a request that is refused is sent again without the finished thought, then without the effort
             try:

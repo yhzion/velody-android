@@ -35,7 +35,9 @@ def made(**attrs) -> performance.Performance:
     p.seen.set()
     p.media_tasks = set()
     p.media_seen = 0
-    p.concept = SimpleNamespace(sheet={}, known=asyncio.Event(), look=lambda words, cut: ("", ""))
+    p.concept = SimpleNamespace(known=asyncio.Event())
+    p.look = SimpleNamespace(sheet=dict)
+    p.media = {}
     p.concept.known.set()
     p.__dict__.update(attrs)
     return p
@@ -216,7 +218,7 @@ class MediaPlanTest(StageTest):
             asyncio.run(p._media())
         prompt.assert_not_called()
 
-    def test_at_most_sixteen_beats_are_taken_and_each_is_its_own_task(self) -> None:
+    def test_only_the_first_beats_of_a_plan_are_taken_and_each_is_its_own_task(self) -> None:
         p = made()
         spawned = []
 
@@ -229,7 +231,7 @@ class MediaPlanTest(StageTest):
 
         p._directions = directions
         p._show_media = show
-        beats = [SimpleNamespace(line=0, kind="photo", prompt="") for _ in range(18)]
+        beats = [SimpleNamespace(line=0, kind="photo", prompt="", why="the hook") for _ in range(18)]
 
         async def run():
             await p._media()
@@ -240,8 +242,8 @@ class MediaPlanTest(StageTest):
             asyncio.run(run())
         prompt.assert_called_once_with(p._brief(), p.text, p.sections, p.hello, None)
         self.assertEqual(parse.call_count, 18)
-        self.assertEqual(p.media_seen, 16)
-        self.assertEqual(spawned, [f"m{i}" for i in range(1, 17)])
+        self.assertEqual(p.media_seen, performance.MEDIA_MOST)
+        self.assertEqual(spawned, ["m1", "m2"])
 
     def test_a_planner_failure_is_contained(self) -> None:
         p = made()

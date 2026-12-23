@@ -210,7 +210,18 @@ let propsListener = null;
 
 // The camera moves with the beat as strongly as the scene asks for.
 const camera = { want: 0, is: 0, flash: byId('flash') };
+/** The eye wanders through the world and back; it never stands still while music plays. The compositor does it alone, no frame is spent on it. */
+const wander = matchMedia('(prefers-reduced-motion: reduce)').matches ? null : layerEl.back.animate([[0, 0, 1.03], [1.1, -0.9, 1.09], [-0.7, 1.2, 1.12], [-1.2, -0.6, 1.05], [0, 0, 1.03]].map(([x, y, k]) => ({ translate: `${x}% ${y}%`, scale: String(k), easing: 'ease-in-out' })),
+  { duration: 64000, iterations: Infinity });
+wander?.cancel();
+function wanders() {
+  if (!wander) return;
+  const want = !!media.data && playing() && pace.has.drift;
+  if (want && wander.playState !== 'running') wander.play();
+  else if (!want && wander.playState === 'running') media.data ? wander.pause() : wander.cancel();
+}
 function moveCamera(dt) {
+  wanders();
   const want = pace.has.drift ? camera.want : 0;
   if (!want && camera.is < 0.002) {
     if (camera.is) {
