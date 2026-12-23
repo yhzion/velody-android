@@ -240,9 +240,9 @@ void main() {
 
 // An opening: where it can be seen the picture is given free for what lies behind it.
 const PANE_VERT = `#version 300 es
-uniform mat4 uView; uniform vec3 uAt, uX, uY; uniform float uAway;
+uniform mat4 uView; uniform vec3 uAt, uX, uY;
 out vec2 vQ;
-void main() { vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2. - 1.; vQ = q; gl_Position = uView * vec4(uAt + uX * q.x + uY * q.y, 1.); if (uAway > .5) gl_Position.z = gl_Position.w * .99999; }`;
+void main() { vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2. - 1.; vQ = q; gl_Position = uView * vec4(uAt + uX * q.x + uY * q.y, 1.); }`;
 const PANE_FRAG = `#version 300 es
 precision highp float;
 uniform float uShape, uTime; in vec2 vQ; out vec4 o;
@@ -758,14 +758,14 @@ export class Space {
     gl.depthFunc(gl.LEQUAL);
     gl.stencilFunc(gl.ALWAYS, 1, 255);
     gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
-    gl.uniform1f(c.uAway, 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.stencilFunc(gl.EQUAL, 1, 255);
     gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
     gl.depthMask(true);
     gl.depthFunc(gl.ALWAYS);
-    gl.uniform1f(c.uAway, 1);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); // as if nothing had been drawn there
+    gl.depthRange(1, 1); // as far away as can be, exactly: the sky behind it has to pass, too
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.depthRange(0, 1);
     gl.depthFunc(gl.LEQUAL);
     gl.colorMask(true, true, true, true);
     gl.bindVertexArray(null);
@@ -809,7 +809,7 @@ export class Space {
         gl.clear(gl.DEPTH_BUFFER_BIT);
       }
       if (layer.pane) this.open(before, layer.pane);
-      this.world(layer, false, layer.beam === undefined ? rich * 0.5 : rich);
+      this.world(layer, false, rich);
       if (layer.sky) this.heaven(layer, false);
       this.glow(layer, layer.view, false);
       among(layer, layer.view, false);

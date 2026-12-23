@@ -318,9 +318,11 @@ export class Take {
     const main = layers.find((l) => l.scene === s);
     // What the pace takes away goes slowly, so that nobody sees the step.
     const to = (from, want, rate) => from + clamp(want - from, -rate * dt, rate * dt);
+    // What only the scene has in which the camera is, a mirror, motes and the light of her and of the words, is gone when it goes over into another.
+    const own = (s.k ? smooth((t - s.t) / 1.2) : 1) * (s.leave ? smooth((s.end - t) / 1.2) : 1);
     const alone = layers.length < 2 || !layers.some((l) => l.pane || l.over);
     this.beam = to(this.beam, main && has.mirror && alone && s.weather.wetness > 0.02 ? 1 : 0, 0.9);
-    if (main) main.beam = this.beam;
+    if (main) main.beam = this.beam * own;
     this.rich = to(this.rich, has.glow ? 1 : 0, 0.8);
     this.many = to(this.many, has.motes, 0.5);
     this.scale = to(this.scale, has.points, 0.12);
@@ -345,7 +347,7 @@ export class Take {
     const home = alive ? this.home(layers, s, t, hers) : null;
     if (home) {
       const at = hers(s);
-      space.lamps.set([at.x, at.y, at.z, 0.55 + 0.2 * sig.pulse], 0);
+      space.lamps.set([at.x, at.y, at.z, (0.55 + 0.2 * sig.pulse) * own], 0);
       const c = v.color?.[0] ?? [0.8, 0.8, 1];
       space.lampColors.set([c[0] ** 2.2, c[1] ** 2.2, c[2] ** 2.2], 0);
     }
@@ -355,9 +357,9 @@ export class Take {
     const sung = verses.sheets.find((q) => q.board.scene === s && t > q.board.t0 - 0.1 && t < q.board.t1 + 0.3);
     const glow = sung ? smooth((t - sung.board.t0) / 0.5) * smooth((sung.board.t1 + 0.3 - t) / 0.5) : 0;
     space.lamps[7] = 0;
-    if (sung) space.lamps.set([sung.board.x + sung.n[0] * 1.2, sung.board.y0 + sung.board.h * 0.5, sung.board.z + sung.n[1] * 1.2, glow * (verses.kind === 'neon' ? 1.6 : /wall|wrap|shadow/.test(sung.board.on) ? 1.1 : 0.45) * (0.8 + 0.5 * sig.pulse)], 4);
+    if (sung) space.lamps.set([sung.board.x + sung.n[0] * 1.2, sung.board.y0 + sung.board.h * 0.5, sung.board.z + sung.n[1] * 1.2, glow * (verses.kind === 'neon' ? 1.6 : /wall|wrap|shadow/.test(sung.board.on) ? 1.1 : 0.45) * (0.8 + 0.5 * sig.pulse) * own], 4);
     space.lampColors.set((verses.kind === 'neon' && s.weather.colors.length ? brightest(s.weather.colors) : s.weather.ink).map((c) => c ** 2.2), 3);
-    space.draw(layers, { time: t, pulse: sig.pulse * (0.4 + 0.6 * sig.bass), rich: this.rich, motes: this.many, scale: this.scale, lens: view }, (layer, view, flip) => {
+    space.draw(layers, { time: t, pulse: sig.pulse * (0.4 + 0.6 * sig.bass), rich: this.rich, motes: this.many * own, scale: this.scale, lens: view }, (layer, view, flip) => {
       const { gl } = space;
       gl.enable(gl.DEPTH_TEST);
       gl.depthFunc(gl.LEQUAL);
