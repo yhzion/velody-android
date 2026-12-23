@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import functools
 import html
 import json
@@ -38,6 +39,7 @@ UNDERSTUDY = "datamaker/bunker-flash"  # a second try at a line, when the chosen
 UNDERSTUDY_S = 7.0
 SPRINTER = "datamaker/bunker-flash"  # plainer still, but it begins within 0.4 s
 SPRINTER_S = 4.5
+MEDIA_MOST = 2  # pictures that a plan brings; with the opening a song has three
 MEDIA_LEAD = 6.0  # what is planned for a line sooner than that is not painted in time
 WORLD_LEAD = 12.0  # a world is begun so much earlier than a line, because it takes a hand longer
 CURTAIN_S = 6.0  # a new song that can be played waits so long at most for its first lines
@@ -114,7 +116,9 @@ class Performance:
         self.media_seen = 0
         self.pace = 16.0  # seconds from asking a hand to its first cue, measured
         self.at, self.since = 0.0, None  # the page's clock: position, and when it was there; None while it stands still
-        self.concept = song_concept.of(track, model)  # the world that it has for those who know it, found meanwhile
+        self.look = song_concept.Look(track, model, self.wishes["looks"])  # the hand of this play, and with it
+        self.concept = self.look.concept  # the world that the song has for those who know it, found meanwhile
+        self.media: dict[str, song_media.Beat] = {}  # what is planned, by the name of its cue
         self.task = asyncio.create_task(self._run())
 
     # ------------------------------------------------------------------ the course of it
@@ -262,10 +266,24 @@ class Performance:
             for p in self._coming():
                 if p.kind == "l" and p.shot:
                     p.shot["place"], p.sent = self._shot(p)["place"], False
+        if self.look.restyle(wanted["looks"]):
+            self._paint_anew()
         if wanted["looks"] != old["looks"] and not (text and wishes.at_once(text)):
             for p in self._coming():
                 self._make_anew(p)
         self.changed.set()
+
+    def _paint_anew(self) -> None:
+        """Another hand paints from here on: nothing of the old one is to appear beside it."""
+        self.opening = ""
+        self.group.create_task(self._light_up())
+        coming = {name: beat for name, beat in self.media.items() if beat.kind in ("picture", "cutout")
+                  and (beat.line not in self.place or self._appears(beat.line) > self.now() + 1)}
+        for task in self.media_tasks:
+            if task.get_name() in coming:
+                task.cancel()
+        for name, beat in coming.items():
+            self._order_media(beat, name)
 
     def _again_to_page(self, p: Piece) -> None:
         """What waits for its time on the page is sent once more and takes its own place there."""
@@ -388,8 +406,8 @@ class Performance:
             return
         if not self.scene:
             await self._tell(_relit('<cue id="scene" op="scene"></cue>', sheet))
-        if opening := self.concept.opening(self.hello.get("w", 475) > self.hello.get("h", 751)):
-            self.opening = clean(opening)
+        if opening := self.look.opening(self.hello.get("w", 475) > self.hello.get("h", 751)):
+            self.opening = clean(opening)  # the first of its pictures
             await self._tell(self.opening)
 
     @staticmethod
@@ -418,6 +436,7 @@ class Performance:
         async for cue in self._directions("curtain", prompt, model):
             if attr(cue, "op") == "scene" and not self.scene:
                 mine, self.world = True, attr(cue, "idea") or ""
+                self.look.prefer(attr(cue, "hand") or "")
                 self.scene = with_attr(cue, "id", "scene").replace("<style>", f"<style>{_struck(cue)}", 1)
                 await self._tell(self.scene)
             elif attr(cue, "op") is None and mine:
@@ -451,15 +470,22 @@ class Performance:
             before = self.media_seen
             async for cue in self._directions("media", prompt, self.model):
                 beat = song_media.parse_beat(cue, self.text)
-                if beat is None or self.media_seen - before >= 16:
-                    continue
+                if beat is None or not beat.why or self.media_seen - before >= MEDIA_MOST:
+                    continue  # a picture without a reason is wallpaper
+                log.info("%s: a %s at line %d, because: %s", self.track["title"], beat.kind, beat.line, beat.why)
                 self.media_seen += 1
-                beat.world, beat.artwork = self.concept.look(beat.prompt, beat.kind == "cutout")
-                task = asyncio.create_task(self._show_media(beat, f"m{self.media_seen}"))
-                self.media_tasks.add(task)
-                task.add_done_callback(self._media_done)
+                self._order_media(beat, f"m{self.media_seen}")
         except Exception:
             log.exception("%s: media planning failed", self.track["title"])
+
+    def _order_media(self, beat, name: str) -> None:
+        self.media[name] = beat
+        if beat.kind in ("picture", "cutout"):
+            words, world, artwork = self.look.order(beat.prompt, beat.kind == "cutout")
+            beat = dataclasses.replace(beat, prompt=words, world=world, artwork=artwork)
+        task = asyncio.create_task(self._show_media(beat, name), name=name)
+        self.media_tasks.add(task)
+        task.add_done_callback(self._media_done)
 
     def _media_done(self, task: asyncio.Task) -> None:
         self.media_tasks.discard(task)
@@ -554,7 +580,7 @@ class Performance:
 
     def _brief(self) -> dict:
         b = self.beats or {}
-        return {**self.song, **({"concept": self.concept.sheet} if self.concept.sheet else {}), **({"style": self.track["style"]} if self.track.get("style") else {}),
+        return {**self.song, **({"concept": sheet} if (sheet := self.look.sheet()) else {}), **({"style": self.track["style"]} if self.track.get("style") else {}),
                 **({"tempo": round(b["tempo"]), "seconds": round(b["duration"])} if b and self.whole else {})}
 
     def _silences(self) -> list[float]:
@@ -725,7 +751,7 @@ class Performance:
             rank = AHEAD  # nobody waits for it yet
         prompt = "\n\n".join(filter(None, (prompt, wishes.asked(self.wishes["looks"]), song_prompts.AT_ONCE)))
         stream = Stream(f"{self.track['id'][-12:]}-{name}", model, prompt, "music", system=system_text(), rank=rank)
-        stream.dress = self.concept.dress
+        stream.dress = self.look.bare
         self.writing.add(stream)
         q = stream.subscribe()
         work = asyncio.create_task(stream.run())

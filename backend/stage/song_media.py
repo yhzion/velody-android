@@ -37,6 +37,7 @@ class Beat:
     effect: str = "cutin"
     place: str = ""
     on: str = ""
+    why: str = ""  # what only a picture can say here
     means: str = ""  # what the line says in this song
     idea: str = ""  # and the image that carries it
     world: str = ""  # the look that all pictures of the song have in common
@@ -110,9 +111,9 @@ def parse_beat(cue: str, text: dict[int, str] | None = None) -> Beat | None:
             return None
         if kind in {"picture", "cutout"} and not prompt:
             return None
-        means, idea = (html.unescape(cues.attr(raw, k) or "").strip() for k in ("means", "idea"))
+        why, means, idea = (song_concept.english(html.unescape(cues.attr(raw, k) or "")) for k in ("why", "means", "idea"))
         return Beat(line=line, kind=kind, name=name, en=en, query=query, prompt=prompt, shape=shape, effect=effect, place=place,
-                    on=on, means=means, idea=idea, raw=raw)
+                    on=on, why=why, means=means, idea=idea, raw=raw)
     except Exception:  # noqa: BLE001  an unreadable line is never a beat
         return None
 

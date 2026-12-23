@@ -192,11 +192,11 @@ def named(kind: str, *what) -> str:
 
 def picture(words: str, shape: str = "tall", world: str | None = None, cut: bool = False, artwork: tuple[str, ...] = ()) -> str:
     """Starts painting what the words describe and returns the key of the file to come. With `artwork`, files of a release, it becomes one
-    more piece of it; `world` tells their look."""
+    more piece of it if `world` tells their look, and otherwise takes only their colours."""
     prompt = f"{words.rstrip(' .')}. {world.rstrip(' .')}" if world else words.rstrip(" .")
     prompt += ALONE if cut else WHOLE
-    if world and artwork and not cut:
-        like = RELEASE.format(look=world.rstrip(" ."), words=words.rstrip(" ."))
+    if artwork and not cut:
+        like = RELEASE.format(look=world.rstrip(" ."), words=words.rstrip(" .")) if world else words.rstrip(" .") + ". No lettering, no logo"
         return ask(named("pic", shape, like, *artwork), like, SHAPES[shape], artwork, prompt, by=paint_like)
     return ask(named("cut" if cut else "pic", shape, prompt), prompt, (CUT_SHAPES if cut else SHAPES)[shape], None, cut)
 
@@ -218,7 +218,7 @@ def order_pictures(cue: str) -> str:
         if said.get("picture"):
             shape = said.get("shape")
             key = picture(said["picture"], shape if shape in SHAPES else "tall", said.get("world"), cut,
-                          tuple(re.findall(r"[0-9a-f]{12}-art\d\.png", said.get("artwork", ""))))
+                          tuple(re.findall(r"[0-9a-f]{12}-(?:art\d|tone)\.png", said.get("artwork", ""))))
         elif said.get("edit") and re.fullmatch(r"[\w-]+\.(webp|jpe?g|png)", said.get("material", "")):
             cut, key = False, edit(said["material"], said["edit"])
         else:
