@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import http.client
 import json
 import logging
 import math
@@ -290,15 +291,26 @@ def author() -> dict:
     return roles.load_roles()["lesson"][0]
 
 
-async def _say(system: str, user: str, limit: float = math.inf) -> dict:
-    """What the author answers, as an object."""
+async def _ask(system: str, user: str, limit: float) -> str:
     who, stop, out = author(), threading.Event(), []
     try:
         async with asyncio.timeout(min(limit, who["timeout"])):
-            await asyncio.to_thread(models.stream_model, who["model"], system, user, out.append, stop, 24000, effort=who["reasoning_effort"])
+            try:
+                await asyncio.to_thread(models.stream_model, who["model"], system, user, out.append, stop, 24000, effort=who["reasoning_effort"])
+            except (OSError, http.client.HTTPException) as exc:
+                raise ConnectionError(f"{who['model']} was lost: {exc}") from exc
     finally:
         stop.set()
-    text = "".join(out)
+    return "".join(out)
+
+
+async def _say(system: str, user: str, limit: float = math.inf) -> dict:
+    """What the author answers, as an object. When the line is lost the same one is asked once more."""
+    try:
+        text = await _ask(system, user, limit)
+    except ConnectionError as exc:
+        log.warning("%s; once more", exc)
+        text = await _ask(system, user, limit)
     raw, _ = json.JSONDecoder(strict=False).raw_decode(text[max(0, text.find("{")):])  # some go on writing after it
     if not isinstance(raw, dict):
         raise ValueError("no object")

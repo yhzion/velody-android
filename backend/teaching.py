@@ -12,7 +12,7 @@ import numpy as np
 import phrases
 
 log = logging.getLogger("velody.teaching")
-PREPARE_S = 240.0  # longer than this he waits for no lesson
+PREPARE_S = 360.0  # longer than this he waits for no lesson: written, read, mended and read again, with one line lost on the way
 WORD_S = 40.0  # while it is prepared she says at most this often how far it is
 CALM_S = 10.0  # ... and not so soon after words of his
 BEGIN_S = 3.0  # how long the voice waits for the board

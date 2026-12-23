@@ -100,6 +100,19 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TimeoutError):
             await self.prepare(GOOD, TimeoutError(), TimeoutError())
 
+    async def test_when_the_line_is_lost_the_same_one_is_asked_once_more(self) -> None:
+        asked = []
+
+        def writes(model, system, user, on_text, *args, **kw):
+            asked.append(model)
+            on_text('{"steps": ')
+            if len(asked) == 1:
+                raise TimeoutError("timed out")
+            on_text("[]}")
+        with mock.patch.object(lesson.models, "stream_model", writes), self.assertLogs("lesson", "WARNING"):
+            self.assertEqual(await lesson._say("", ""), {"steps": []}, "nothing of the first try is left in it")
+        self.assertEqual(asked, ["anthropic/claude-opus-5-6"] * 2)
+
     async def test_nobody_stands_in_for_the_one_who_writes_lessons(self) -> None:
         asked, told = [], []
 
