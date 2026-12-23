@@ -100,7 +100,8 @@ export class Verses extends Case {
     const times = sungAt(line, null, own.words.map((w) => w.text), Infinity);
     times.until = falls ? Math.max(...times.words.flatMap((w) => w.chars)) + 0.8 : Infinity; // no letter leaves before the voice has left it
     const align2 = ['center', align];
-    const area = { ...box, h: bh - foot * 1.25 };
+    const air = board.h < board.whole.h * 0.99 ? bh * 0.04 : 0; // between lines that stand together
+    const area = { ...box, y: box.y + air, h: bh - foot * 1.25 - 2 * air };
     put('line', { ...own, in: '', align: align2 }, area, { waits: true, shown: board.shown, over: falls ? undefined : board.t1 + 0.3 }, times);
     if (korean) put('korean', { ...korean, align: ['center', 'center'], in: '', hold: '', out: '' }, { x: box.x, y: box.y + bh - foot, w: bw, h: foot }, { waits: true, shown: board.shown, over: board.t1 + 0.3 }, { until: Infinity, words: korean.words.map(() => ({ t: line.t, end: line.end, chars: [line.t] })) });
     for (const l of type.lines.values()) { // where the words really are, for the lamp, for her and for whoever measures
@@ -231,7 +232,8 @@ export class Verses extends Case {
     const haze = 1 - Math.exp(-w.haze * Math.max(0, s.far - 4 - layer.start) * (0.8 - 0.45 * s.clear));
     const { ink, ground, colors } = type.look;
     for (let k = 0; k < 5; k++) this.colors.set(colors[k] ?? ink, k * 3);
-    const how = { behind: type.behind, view: this.whole, eye: look, light, time: this.time, ink, ground, colors: this.colors, rich: flip ? 0 : HEAVY[this.step], shadows: this.step < 5, bend: s.bend,
+    const how = { behind: type.behind, view: this.whole, eye: look, light, time: this.time, ink, ground, colors: this.colors, rich: flip ? 0 : HEAVY[this.step], shadows: this.step < 5 && !flip, bend: s.bend, see: flip ? 0.3 : 1, // a mirror must not compete with what is read
+     
       air: [...w.hazy, Math.min(0.92, haze)], lamp: [...w.lamp, b.on === 'wall' ? 0.7 : 0.5] };
     if (!flip && sun[1] > 0.2 && w.strong > 0.12 && !/wall|float|road|shadow/.test(b.on) && this.step < 5) { // what stands throws a shadow on the ground
       const [x, z] = [sun[0] / sun[1], sun[2] / sun[1]];

@@ -57,6 +57,13 @@ class DescriptionTest(unittest.TestCase):
             self.assertNotIn(name, [q["form"] for q in there["set"]], "it stands there once")
             self.assertEqual(kind in ("into", "out"), any(p["kind"] == "hole" for p in there["forms"][name]))
 
+    def test_a_floor_mirrors_only_now_and_then(self) -> None:
+        def scene(wet: float, kind: str = "marble", link: str = "into") -> dict:
+            return {"ground": {"matter": "a", "wet": wet}, "matters": {"a": {"kind": kind, "color": "#101010", "glow": 0, "shine": 0.9}}, "link": link}
+        for one, before, stays in ((scene(0.9), [], True), (scene(0.9), [0.9], False), (scene(0.4), [], False), (scene(0.9, "water"), [0.9], True), (scene(0.9, link="under"), [0.9], True)):
+            song_space._dry(one, before)
+            self.assertEqual(stays, one["ground"]["wet"] > 0, (one, before))
+
     def test_a_long_chapter_turns_at_a_hook_into_another_hue_of_the_song(self) -> None:
         journey = {"scenes": [{"chapter": ("#050507", "#202552")} for _ in range(8)]}
         scenes = [{"hook": k in (1, 4, 7)} for k in range(8)]

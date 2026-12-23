@@ -81,7 +81,7 @@ The director's words are your brief: his idea must be understood at first sight.
 in a row or as gates, to give rhythm and depth; one simple great silhouette far away. Few forms, each well built, repeated with order. Never strew small things on a plain. A lit frame: strong light
 from one side with long shadows, or lamps in the dark that light walls and floor; never a black hole, never everything in one tone: the hero stands out by light or colour.
 One hue may rule, but the frame needs its whole scale: something close to black, something close to white, and the hue in between. So low stays deep (at night darker than #2a2a2a in weight), most matters are
-either clearly darker or clearly lighter than it, and lamps, lit panes or a wet floor bring the light.
+either clearly darker or clearly lighter than it, and lamps or lit panes bring the light.
 Give things real sizes (a door 2.1, a table .75, a column 7, a house 9, a tree 8), or on purpose wrong ones where the idea is about scale, and then one ordinary thing beside it that shows the scale.
 Build things from several parts so that they are recognised by their outline: a clock has a rim, numbers' ticks and two hands; a piano has keys, legs and a lid.
 
@@ -94,7 +94,7 @@ HAZE: 0..1
 AIR: {AIRS}
 MATTER name: kind #hex [glow 0..4] [shine 0..1]       4 to 7 of them; kind is one of {KINDS}
         light shines by itself (glow 1 to 3) and lights what is near; glass is clear; windows is a facade with lit windows
-GROUND: name wet 0..1 relief 0..1       a matter from above; wet floors mirror everything; relief: hills beside the way
+GROUND: name wet 0..1 relief 0..1       a matter from above; wet 0 is usual: only where water or a mirror is the idea of this scene is it more; relief: hills beside the way
 BOARD: name       the matter of walls on which lines are written, clearly {TONE} than the lettering
 FORM name: part; part; part       3 to 5 forms of 3 to 12 parts
         a part is: kind matter x y z width height depth [turn degrees] [tilt degrees] [leaf matter]
@@ -441,6 +441,7 @@ def chain(kept: list[dict], coming: list[tuple[dict, dict, dict]]) -> list[dict]
             scene["thing"] = (_opened if scene["link"] == "into" else _flat)(scene, scene["way"])
         placed = {scene["thing"], scene["entry"]}
         scene["set"] = [s for s in scene["set"] if s["form"] not in placed] or scene["set"]
+        _dry(scene, [q["ground"]["wet"] for q in out[-2:]])
         _mend(scene, told.get("chapter"), {q["form"] for before in out[-3:] for q in before["set"] if q["how"] == "one"})
         out.append(scene)
     return out
@@ -449,6 +450,18 @@ def chain(kept: list[dict], coming: list[tuple[dict, dict, dict]]) -> list[dict]
 def _bulk(parts: list[dict], matter: str) -> float:
     """How much of a form is seen of one matter, in square metres."""
     return sum(max(p["w"], p["d"]) * p["h"] for p in parts if p["matter"] == matter or p.get("leaf") == matter)
+
+
+def _dry(scene: dict, before: list[float]) -> None:
+    """A floor that mirrors is something special: water has it, and what one leaves through its surface, and else no scene in which there was one just `before`."""
+    ground = scene["ground"]
+    matter = scene["matters"][ground["matter"]]
+    if matter["kind"] == "water" or scene["link"] == "under" or ground["wet"] > 0.6 and max(before, default=0) < 0.3:
+        return
+    ground["wet"] = 0.0
+    matter["shine"] = min(matter.get("shine", 0), 0.2)
+    if matter["kind"] in ("lacquer", "glass", "tile", "marble"):
+        matter["kind"] = "stone"
 
 
 def _mend(scene: dict, chapter: tuple | None, seen: set[str]) -> None:

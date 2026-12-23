@@ -53,7 +53,7 @@ void main() {
 const FRAGMENT = `#version 300 es
 precision highp float; precision highp sampler2DArray;
 uniform sampler2DArray uField; uniform sampler2D uNoise;
-uniform vec3 uInk, uGround, uC[5], uLight; uniform float uTime, uRich, uBright; uniform int uPass; uniform vec2 uShade; uniform vec4 uAir, uLamp; // the haze before it, the light of its place and how dark its shadow is
+uniform vec3 uInk, uGround, uC[5], uLight; uniform float uTime, uRich, uBright, uSee; uniform int uPass; uniform vec2 uShade; uniform vec4 uAir, uLamp; // the haze before it, the light of its place and how dark its shadow is
 in vec2 vUv, vG, vWorld;
 flat in vec4 fColor, fShape, fInk, fMore, fCell; flat in vec3 fSide; flat in vec4 fTurn, fLeft, fRight;
 out vec4 o;
@@ -250,6 +250,7 @@ void main() {
   float all = a + sa * (1. - a);
   o = vec4(c * a + sideC * sa * (1. - a), all) * see;
   o.rgb = mix(o.rgb, uAir.rgb * o.a, uAir.a);
+  o *= uSee;
 }`;
 
 /** A small sheet of chance that repeats: soft clouds, grains, fibres. */
@@ -350,7 +351,7 @@ export class Ink {
   places(p) {
     const { gl } = this;
     if (!gl.getProgramParameter(p.program, gl.LINK_STATUS)) throw new Error(`letters: ${gl.getProgramInfoLog(p.program)} ${gl.getAttachedShaders(p.program).map((s) => gl.getShaderInfoLog(s)).join(' ')}`);
-    p.at = Object.fromEntries(['uView', 'uEye', 'uTime', 'uShift', 'uField', 'uNoise', 'uInk', 'uGround', 'uC', 'uLight', 'uRich', 'uBright', 'uPass', 'uShade', 'uBend', 'uAir', 'uLamp'].map((n) => [n, gl.getUniformLocation(p.program, n)]));
+    p.at = Object.fromEntries(['uView', 'uEye', 'uTime', 'uShift', 'uField', 'uNoise', 'uInk', 'uGround', 'uC', 'uLight', 'uRich', 'uBright', 'uPass', 'uShade', 'uBend', 'uAir', 'uLamp', 'uSee'].map((n) => [n, gl.getUniformLocation(p.program, n)]));
   }
 
   /** The field of one letter, into its layer. */
@@ -365,8 +366,8 @@ export class Ink {
 
   /** Draws `n` pieces into whatever is bound. The first `behind` are debris: they lie under everything else, shadows too.
    *  `view` is a column-major matrix, `eye` and `light` are points in the world, `rich` 0..1 what the phone can carry. `bend`: around a pillar; `air`: the haze
-   *  before them; `lamp`: the light where they stand, and how much lies under them; `thrown`: only their shadow, as `view` lays it on the ground. */
-  draw(pieces, n, { behind = 0, view, eye, light, time = 0, ink, ground, colors, rich = 1, shadows = true, bend = FLAT, air = CLEAR, lamp = PLAIN, thrown = false }) {
+   *  before them; `lamp`: the light where they stand, and how much lies under them; `thrown`: only their shadow, as `view` lays it on the ground; `see`: how much of them there is. */
+  draw(pieces, n, { behind = 0, view, eye, light, time = 0, ink, ground, colors, rich = 1, shadows = true, bend = FLAT, air = CLEAR, lamp = PLAIN, thrown = false, see = 1 }) {
     if (!n) return;
     const { gl } = this;
     const p = this.program(this.kind);
@@ -387,6 +388,7 @@ export class Ink {
     gl.uniform3f(u.uGround, ground[0], ground[1], ground[2]);
     gl.uniform3fv(u.uC, colors);
     gl.uniform1f(u.uRich, rich);
+    gl.uniform1f(u.uSee, see);
     gl.uniform2f(u.uBend, bend[0], bend[1]);
     gl.uniform4f(u.uAir, air[0], air[1], air[2], air[3]);
     gl.uniform4f(u.uLamp, lamp[0], lamp[1], lamp[2], lamp[3]);
