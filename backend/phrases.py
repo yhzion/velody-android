@@ -352,7 +352,7 @@ def _value(digits: str) -> int:
     return total + part + last
 
 
-def _numbers_that_may_be_in(text: str) -> set[int]:
+def numbers_in(text: str) -> set[int]:
     """Every reading of the numbers in ``text``: "사칠 이일이야" is 4721 as well as 47 and 47212."""
     found = set()
     for way in (text, re.sub(r"\s+", "", text)):
@@ -370,7 +370,7 @@ def _numbers_that_may_be_in(text: str) -> set[int]:
 def misquotes(said: str, words: str) -> bool:
     """Whether ``said`` has a number in it that ``words`` do not: "5711" for "사칠이일". Of the numbers written in Hangul only
     long ones, and pieces of his, are looked at; "이" and "일" are words, too."""
-    known = _numbers_that_may_be_in(words)
+    known = numbers_in(words)
     for run in _NUMBER_RE.findall(re.sub(r"(?<=[만억천])\s+(?=\d)", "", said)):
         read = {_value(run)} | ({_value(run[:-1])} if len(run) > 2 and run[-1] in "이만" else set())
         piece = len(run) == 2 and any(str(_value(run)) in str(number) for number in known if number > 99)

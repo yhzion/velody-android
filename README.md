@@ -167,7 +167,7 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 ## 모델과 기억
 
 - 화면과 대화는 기본으로 Claude Opus 5.6이 맡습니다. 설정에서 "대화와 판단", "화면 만들기" 모델을 따로 고를 수 있습니다.
-- 앞 모델이 실패하면 `backend/model_roles.json`에 적힌 다음 모델로 넘어갑니다.
+- 앞 모델이 실패하면 `backend/model_roles.json`에 적힌 다음 모델로 넘어갑니다. 단계별 설명(`lesson`)만은 정한 모델 하나가 쓰고, 그 모델이 답하지 않으면 지금은 준비할 수 없다고 말합니다.
 - 대화와 기억은 워크스테이션의 `~/.local/share/velody/memory.db`에 저장합니다. 잘못 들은 말을 바로잡으면 다음 전사부터 적용됩니다.
 
 ## 빌드와 테스트

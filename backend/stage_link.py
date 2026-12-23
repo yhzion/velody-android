@@ -29,14 +29,16 @@ KEPT_LOOKUPS = 64
 class StageLink:
     """Start it on the running loop with ``start``; every other call may come from that loop at any time.
 
-    ``on_song(device, track)`` and ``on_next(device, asks)`` receive what the stage offers by itself; ``on_back()`` tells that it
+    ``on_song(device, track)`` and ``on_next(device, asks)`` receive what the stage offers by itself, ``on_lesson(message)`` what
+    belongs to a lesson: its sentences, news of its making, and what he touches on the board; ``on_back()`` tells that it
     was away and has forgotten everything."""
 
     def __init__(self, url: str = STAGE_URL, *, on_song: Callable[[str, dict], Awaitable[None]] | None = None,
-                 on_next: Callable[[str, list[str]], None] | None = None, on_back: Callable[[], None] | None = None, connect=websockets.connect):
+                 on_next: Callable[[str, list[str]], None] | None = None, on_lesson: Callable[[dict], None] | None = None, on_back: Callable[[], None] | None = None, connect=websockets.connect):
         self.url = url
         self.on_song = on_song
         self.on_next = on_next
+        self.on_lesson = on_lesson
         self.on_back = on_back
         self.connected = False
         self._connect = connect
@@ -71,6 +73,30 @@ class StageLink:
         self._send({"type": "show", "id": moment, "device": device, "ask": ask, "data": data, "look_up": look_up,
                     "choices": list(choices), "optional": optional, "location": where})
         return moment
+
+    def teach(self, device: str, ask: str, wait: str, location: dict | None = None, kept: str = "", before: str = "") -> str:
+        """Have a lesson prepared for this phone and return its id; ``wait`` is what she has just said about it. Its sentences come to ``on_lesson``.
+        ``kept``: the key of one that has been given before and is to be given again; ``before``: of one that he wants in another way."""
+        moment = uuid.uuid4().hex[:12]
+        where = {"lat": location["lat"], "lon": location["lon"]} if location else None
+        self._send({"type": "show", "id": moment, "device": device, "ask": ask, "lesson": True, "wait": wait, "location": where, "kept": kept, "before": before})
+        return moment
+
+    def begin(self, moment: str) -> None:
+        """The lesson takes the screen now."""
+        self._send({"type": "begin", "id": moment})
+
+    def saying(self, moment: str, n: int, first: int, last: int, wait: float, lasts: float) -> None:
+        """The characters ``first`` to ``last`` of sentence ``n`` of a lesson sound in ``wait`` s, for ``lasts`` s."""
+        self._send({"type": "saying", "id": moment, "n": n, "from": first, "to": last, "wait": round(wait, 3), "lasts": round(lasts, 3)})
+
+    def said(self, moment: str) -> None:
+        """She does not go on: everything she has told of stands there whole."""
+        self._send({"type": "saying", "id": moment, "done": True})
+
+    def answered(self, moment: str, n: int, words: str) -> None:
+        """What he has answered to the question in sentence ``n``."""
+        self._send({"type": "answered", "id": moment, "n": n, "said": words})
 
     def facts(self, moment: str, data: dict) -> None:
         """More true data for an answer already on screen."""
@@ -183,5 +209,7 @@ class StageLink:
                 task = asyncio.ensure_future(self.on_song(str(message.get("device") or ""), message["track"]))
                 self._songs.add(task)
                 task.add_done_callback(self._songs.discard)
+            elif kind in ("lesson", "steer") and self.on_lesson is not None:
+                self.on_lesson(message)
             elif kind == "next" and self.on_next is not None:
                 self.on_next(str(message.get("device") or ""), [str(a) for a in message.get("asks") or []])

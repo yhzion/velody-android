@@ -41,6 +41,19 @@
   .v-measuring, .v-measuring * { animation: none !important; transition: none !important; transform: none !important; }
   .v-weighing * { transform: none !important; translate: none !important; scale: none !important; }
 
+  /* The board of a lesson: what is named is bright, what was told before steps back. */
+  .cue [data-id], .cue [data-in="tiles"] > * { transform-box: fill-box; transform-origin: center; }
+  .cue [data-id] { transition: opacity .35s; }
+  .cue [data-id] .area { transition: fill-opacity .35s; }
+  .v-pointing [data-id]:not(.v-lit, .v-new) { opacity: .5; }
+  .v-pointing [data-in="write"]:not(.v-lit) { opacity: .8; }
+  .v-lit > .area { fill-opacity: .5; }
+  .v-lit > path:not(.area) { stroke-width: 6; }
+  .cue [data-line] .u { opacity: .5; transition: opacity .16s; }
+  .cue [data-line] .u.on { opacity: 1; }
+  body.asked .cue:has([data-line]) { opacity: 0; }
+  .cue button[data-do] { display: inline-flex; flex-direction: column; align-items: center; min-width: 64px; min-height: 48px; opacity: .85; }
+
   /* Real things inside their figures. */
   .cue [data-material] { margin: 0; overflow: hidden; }
   :where(.cue [data-material]) { position: relative; }

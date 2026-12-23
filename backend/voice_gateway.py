@@ -464,6 +464,8 @@ class PhoneSession:
         self._cut = False  # the boss cut the clip that is being spoken
         self._waits: asyncio.Task | None = None  # the answer that waits for him to finish, how long it has in all,
         self._waited_s = self._wordless_s = 0.0  # and how long since words of his were recognised
+        self.on_clip: Callable[[str, np.ndarray, float], None] | None = None  # told when a piece of what she says begins to sound, and in how many seconds
+        self._plays_until = -math.inf  # when the phone will have played the clips it has been sent
         self.user_turns = 0
         self.busy_actions = 0
         self.state = "idle"
@@ -1070,9 +1072,15 @@ class PhoneSession:
         # Reopening (when wanted) happens in ``speak`` after the speech lock is released.
         return True
 
+    def stop_clip(self) -> None:
+        self._cut = True
+
     async def play_clip(self, audio: np.ndarray, said: Said) -> bool:
         """Send one piece of ``said`` at the pace it is played; False when it was cut short."""
-        start = self.deps.clock()
+        now = self.deps.clock()
+        start = max(now, self._plays_until)
+        if self.on_clip is not None:
+            self.on_clip(said.piece, audio, start - now)
         interruptible = False
         noisy = self.out_of_patience()  # she speaks into a sound that does not end: words cut her short, more of it does not
         for i in range(math.ceil(len(audio) / FRAME_SAMPLES)):
@@ -1085,6 +1093,7 @@ class PhoneSession:
             await self.send_audio(f32_to_pcm16(np.pad(chunk, (0, FRAME_SAMPLES - len(chunk)))))
             said.share = min(1.0, (i + 1) * FRAME_SAMPLES / len(audio))
             now = self.deps.clock()
+            self._plays_until = start + (i + 1) * FRAME_SECONDS
             self.turn.assistant_voice(now)
             self.assistant_last_voice = now
             self._voice_marks.append(now)

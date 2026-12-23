@@ -33,6 +33,7 @@ sys.path.append(str(Path(__file__).resolve().parent.parent))  # model_choice is 
 
 import painter
 import vectors
+import lesson
 import prompts
 from common import DATA, DEFAULT_MODEL, MATERIALS, PORT, RECORDINGS, SONGS, TOKEN_FILE, WEB
 from cues import FULL, TAG, attr, box, into, outline, share, spot, with_attr
@@ -98,6 +99,8 @@ class Session:
         self.inherited = False  # the page still shows what the stage before this one had sent
         self.sending = asyncio.Lock()  # what several answers put up reaches the page in order
         self.line = asyncio.Lock()  # what a page has missed reaches it before anything newer
+        self.lecture: lesson.Lecture | None = None  # the one on the screen, prepared or given
+        self.lectures: dict[str, lesson.Lecture] = {}  # those the voice may begin
         self.quiet: asyncio.Event | None = None
         self.ready: dict[str, str] = {}  # key of a predicted follow-up -> its question
         self.rec = None
@@ -127,6 +130,9 @@ class Session:
                 self.board[("stream", msg["id"])] = msg
             elif kind in ("data", "play"):
                 self.board[(kind, msg.get("key"))] = msg
+            elif kind in ("lesson", "saying"):  # of what she says only the last counts for a page that comes back
+                self.board.pop(kind, None)
+                self.board[kind] = msg
             elif kind == "cue":
                 sid = msg["stream"]
                 msg["seq"] = self.seqs[sid] = self.seqs.get(sid, START) + 1
@@ -265,6 +271,10 @@ class Session:
                 a.stop.set()
                 a.task.cancel()
         self.answers = [but] if but else []
+        if self.lecture:
+            if self.lecture.begun and not self.lecture.over:
+                self.spawn(self.tell({"type": "lesson", "id": self.lecture.req, "dropped": True}))
+            self.lecture = None
         if self.play:
             self.play.cancel()
             self.play = None
@@ -298,6 +308,8 @@ class Session:
                 async with asyncio.timeout(PAGE_S):
                     await self.there.wait()
             except TimeoutError:  # there is no screen, but the voice still waits for its facts
+                if req.get("lesson"):
+                    return await self.tell({"type": "lesson", "id": req.get("id"), "failed": "no page is open"})
                 if req.get("look_up"):
                     from lookup import look_up
                     data = await asyncio.to_thread(look_up, ask, screen_model(), self.data, self.location, self.said)
@@ -305,7 +317,9 @@ class Session:
                     if data.get("song"):
                         self._sing(data["song"], screen_model())
                 return
-        if req.get("optional") and (self.singing() or any(not (x.done.is_set() or x.optional) for x in self.answers)):
+        if req.get("lesson"):
+            return await self.teach(ask, req)
+        if req.get("optional") and (self.lecture and self.lecture.begun and not self.lecture.over or self.singing() or any(not (x.done.is_set() or x.optional) for x in self.answers)):
             return  # the voice says it; he is looking at what he asked for
         model = req.get("model") or screen_model()
         self.n += 1
@@ -339,6 +353,21 @@ class Session:
         if a.data and not a.optional:
             self.data, self.said = a.data, ask
             store().answered(ask, a.data, a.nexts)
+
+    async def teach(self, ask: str, req: dict):
+        """Prepares a lesson. What he asks meanwhile is answered on the same screen; the lesson waits until the voice begins it."""
+        from lookup import look_up
+        self.n += 1
+        model = req.get("model") or screen_model()
+        lecture = self.lectures[req.get("id") or ""] = lesson.Lecture(self, f"q{self.n}", req.get("id") or "")
+        while len(self.lectures) > ROOMS:
+            del self.lectures[next(iter(self.lectures))]
+        before, said, where = self.data, self.said, self.location
+
+        async def look() -> dict:
+            self.data, self.said = await asyncio.to_thread(look_up, ask, model, before, where, said), ask
+            return self.data
+        await lecture.prepare(ask, req, look)
 
     async def _look(self, a: Answer, first: asyncio.Future):
         """Looks up what is true. The drawing begins with the first facts that are there. The voice gets all of them at once, but
@@ -642,6 +671,8 @@ async def page_link(ws, device: str):
                         store().seen.set()
                         if s.over() and not s.resting:
                             await s.clear()
+            elif kind == "steer" and s.lecture:
+                await s.tell({"type": "steer", "id": s.lecture.req, "do": str(msg.get("do"))})
             elif kind in ("rest", "cleared"):
                 await s.clear()
             elif kind == "clock":
@@ -668,6 +699,14 @@ async def control_link(ws):
             elif kind == "facts":
                 for s in SESSIONS.values():
                     s.spawn(s.more(msg))
+            elif kind == "begin":
+                for s in SESSIONS.values():
+                    if msg["id"] in s.lectures:
+                        s.spawn(s.lectures[msg["id"]].begin())
+            elif kind in ("saying", "answered"):
+                for s in SESSIONS.values():
+                    if s.lecture and s.lecture.req == msg["id"]:
+                        s.spawn(s.lecture.saying(msg) if kind == "saying" else s.lecture.answered(msg["n"], msg["said"]))
             elif kind == "perform":
                 session(device).perform(msg["track"])
             elif kind == "prepare":

@@ -520,6 +520,7 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const HUD_H = 44;
 const dock = { offsetHeight: 78 };
 const velodySvg = { setAttribute() {} };
+const lesson = null; // no board: the card finds its own place
 """
     CLICK = """
 const press = (label) => { const b = box.buttons.find((x) => x.textContent === label); box.handlers.click({ target: { closest(s) { return s.includes('data-answer') ? b : null; } } }); };

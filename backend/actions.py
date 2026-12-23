@@ -28,6 +28,7 @@ import handover
 import phrases
 import protocol
 import roles as role_pool
+import teaching
 from answer import NO_MODEL, Answer, Question, Ready, Refused, Turn, as_facts, history, merged, tell_about, told_about
 
 log = logging.getLogger("velody.actions")
@@ -43,13 +44,15 @@ SCRAP_S = 180.0  # a scrap of an order belongs to the last one for this long
 ORDER_CHARS = 120  # an order longer than this is no short question
 # What a button may ask for by itself. The model that writes the buttons reads web pages, so whatever changes something or reaches
 # the agent has to be said aloud, unless the gateway itself put that choice on the screen.
-TOUCHABLE = {"none", "chat", "recall", "research", "weather", "time", "rex_status", "music", "song", "screen", "clear", "unable"}
+TOUCHABLE = {"none", "chat", "recall", "research", "explain", "weather", "time", "rex_status", "music", "song", "screen", "clear", "unable"}
 ORDERS = {"rex_command", "dev", "memory", "approve", "reject"}  # not given up when the boss says something else instead
 LOOKUP_S = 25.0  # what is found later is on the screen, but no news for the voice any more
 AGENT_S = 300.0
 LATE_S = 1800.0  # a result that finds no phone is still told when the phone comes back within this time
 HANDED_S = 60.0  # a command for the phone, a song to start for instance, is stale after this
 LYRICS_WAIT_S = 6.5  # how long a song waits for its lyrics before starting without them
+SHOWN_LESSONS = 20  # so many of those he has had are known by name
+OPEN_LESSONS = 4  # prepared, waiting for him or given
 QUEUED_S = 600.0  # the next songs of a list that is playing
 ADDS_S = 60.0  # what he says without an order this soon after a search for songs may be more about those
 SKY_S = 300.0  # the weather is fetched again after this
@@ -141,6 +144,7 @@ class Actions:
         self._songs_due: dict[str, asyncio.Event] = {}  # set when the song will not come
         self._ready: dict[str, asyncio.Future] = {}
         self.under_way: list[str] = []  # what the agent has been given and has not reported on
+        self.lessons: list[teaching.Teaching] = []  # the newest last
         self._playlist = 0  # which playlist prefetch work belongs to
         self._background: set[asyncio.Task] = set()
         self._skies: dict[tuple, tuple[float, asyncio.Future]] = {}
@@ -243,6 +247,7 @@ class Actions:
             session.context[name].remove(text)
             return True
 
+        session.context.update(words=session.context.get("words", 0) + 1, words_at=time.monotonic())
         strange, over = marked("touched"), marked("over_sound")  # words of a page; words a song or a video may have said
         if (handed := handover.current()) is not None:
             over = over or handed.over_sound
@@ -438,6 +443,8 @@ class Actions:
             "보스에 대해 아는 것": about,
             "마지막으로 찾은 자료": turn.read,
             "맡긴 일": self.under_way and "; ".join(self.under_way) + ". 아직 하는 중이다. 이것을 다시 맡기거나 맡길지 묻지 않는다. 재촉하면 하는 중이라고 답한다",
+            "준비하고 있는 설명": ", ".join(lesson.ask for lesson in self.lessons if lesson.preparing),
+            "전에 한 설명": "".join(f"\n{n}. {old['title']}: {old['ask']} ({old['day']})" for n, old in enumerate(self.state.get("lessons", [])[-SHOWN_LESSONS:], 1)),
             "처리 중인 요청": " ".join(f"{n}. {other.ask}" for n, other in enumerate(turn.others, 1)),
             "기다리는 것": "\n".join(waiting) or "없음",
         }
@@ -528,6 +535,57 @@ class Actions:
         if key not in self._skies:
             self._skies[key] = now, asyncio.ensure_future(asyncio.to_thread(self.weather.look, where["lat"], where["lon"], named or None))
         return asyncio.shield(self._skies[key][1])
+
+    def announce(self, session, turn: Turn, sentence: str) -> None:
+        """Says once that she prepares an explanation, and how long that takes, if there is a stage to prepare it on, as soon as his sentence is over."""
+        async def tell() -> None:
+            await handover.sentence_over()
+            await self.tell(session, f"{sentence} {teaching.LASTS} {teaching.BUSY}", passing=True)
+
+        if self.stage.connected and not turn.announced:
+            turn.announced = True
+            self.spawn(tell())
+
+    async def teach(self, session, turn: Turn, order: str, wait: str) -> bool:
+        """An explanation in steps, on the board. One that was given before begins at once; a new one is prepared beside the talk. False when
+        there is no stage to do it on."""
+        if not self.stage.connected:
+            return False
+        kept = self.state.get("lessons", [])[-SHOWN_LESSONS:]
+        old = kept[turn.kept - 1] if 0 < turn.kept <= len(kept) else None
+        lesson = teaching.Teaching(self, session)
+        self.lessons = [*self.lessons, lesson][-OPEN_LESSONS:]
+        if old and not turn.anew:
+            if await lesson.prepare(old["ask"], "", kept=old["key"]) == "":
+                await lesson.begin()
+                return True
+            if not self.stage.connected:
+                return False
+            self.state["lessons"].remove(old)  # the stage has it no more
+            order = old["ask"]
+        self.announce(session, turn, wait)
+        self.spawn(lesson.run(order, wait, old["key"] if old else ""))
+        return True
+
+    def keep_lesson(self, lesson) -> None:
+        """Remembers a lesson he may ask for again; the stage has put it away."""
+        if lesson.key:
+            self.state["lessons"] = [*self.state.get("lessons", []), {"key": lesson.key, "title": lesson.title, "ask": lesson.ask, "day": f"{date.today():%Y-%m-%d}"}][-SHOWN_LESSONS:]
+            save_state(self.state)
+
+    async def offer_lesson(self, lesson, text: str) -> None:
+        """He has gone on to something else meanwhile: it waits for his word or a touch."""
+        async def begin(phone) -> None:
+            self.spawn(lesson.begin())
+
+        await self.tell(lesson.session, text)
+        question = Question(text, [teaching.START, teaching.LATER], [begin, None], does=begin, heard=text)
+        await self.put(lesson.session, [(Turn(template="explain", ask=lesson.ask), question)])
+
+    def on_lesson(self, message: dict) -> None:
+        for lesson in self.lessons:
+            if lesson.moment == message.get("id"):
+                lesson.hears(message)
 
     async def find_out(self, session, turn: Turn, args: dict) -> dict:
         """The stage finds the facts for its screen, and the voice speaks from the same ones."""
@@ -1647,7 +1705,7 @@ def install(deps) -> Actions:
     stage = stage_link.StageLink()
     actions = Actions(deps, roles=roles, music=music, weather=weather, stage=stage,
                       observer=observer, devloop=devloop, agent=agent_tmux, models=model_choice)
-    stage.on_song, stage.on_next, stage.on_back = actions.on_song, actions.on_next, actions.stage_is_back
+    stage.on_song, stage.on_next, stage.on_lesson, stage.on_back = actions.on_song, actions.on_next, actions.on_lesson, actions.stage_is_back
 
     def start() -> None:
         stage.start()

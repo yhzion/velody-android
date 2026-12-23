@@ -991,7 +991,7 @@ class EffectsTest(ActionsCase):
 
     # Said while a song plays, these are its switch and need no action of the mind.
     BARE = ("꺼", "그만", "멈춰")
-    HARMLESS = ("working", "floor", "location", "place", "place_at")  # the request itself, whose turn it is to speak, where he is
+    HARMLESS = ("working", "floor", "location", "place", "place_at", "words", "words_at")  # the request itself, whose turn it is to speak, where he is, that he has spoken
     SCREEN = {"screen": {"ask": "보여 줄 것", "data": {"값": 1}}}
     ANSWERS = {
         "chat": [{}, {"say": "새 버전이 나왔어요. 지금 업데이트할까요?"}], "recall": [SCREEN, {"say": "새 버전이 나왔어요. 지금 업데이트할까요?"}], "time": [SCREEN], "screen": [SCREEN], "weather": [{"facts": [fact("weather")]}],
@@ -1004,6 +1004,7 @@ class EffectsTest(ActionsCase):
         "song": [{"action": {"do": "make"}}], "clear": [{"action": {"do": "clear"}}],
         "memory": [{"action": {"remember": "내일 저녁 약속이 있어"}}, {"action": {"correct": True}}],
         "approve": [{"action": {"target": "update"}}], "reject": [{"action": {"target": "pending"}}],
+        "explain": [{"wait": "에펠탑, 설명을 준비할게요.", "facts": [fact("look_up", question="에펠탑이 왜 서 있는지")]}, {"kept": 1}],
         "none": [],
     }
     WORDS = {"chat": "오늘 좀 피곤하네", COMMAND: "빌드 탭에 테스트 돌리라고 해", "dev": "시계 글자를 키워 줘", "memory": "내일 저녁 약속이 있어 기억해 줘",
@@ -1031,6 +1032,7 @@ class EffectsTest(ActionsCase):
         lane = self.make(roles=roles, stage=FakeStage({"web": "자료"}), devloop=FakeDevLoop(), memory=memory,
                          agent=SimpleNamespace(ask=lambda prompt, limit: asked.append(prompt) or {"ok": False}))
         lane.watch_dev = lambda device: None
+        lane.state["lessons"] = [{"key": "k1", "title": "에펠탑", "ask": "에펠탑이 왜 서 있는지", "day": "2026-12-23"}]
         session = self.phone(lane, held=template != "chat", location=HOME)
         session.music_playing = words in self.BARE or plan.get("action", {}).get("do") == "wish"
         session.called = True

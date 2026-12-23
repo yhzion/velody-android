@@ -173,12 +173,12 @@ def stream_model(model: str, system: str, user: str, on_text, stop: threading.Ev
         conn.close()
 
 
-def complete(model: str, system: str, user: str, max_tokens: int = 1200) -> str:
+def complete(model: str, system: str, user: str, max_tokens: int = 1200, effort: str | None = None, stop: threading.Event | None = None) -> str:
     """The whole reply at once, for code that runs in a thread."""
     for m in line_up(model):
         out: list[str] = []
         try:
-            stream_model(m, system, user, out.append, threading.Event(), max_tokens)
+            stream_model(m, system, user, out.append, stop or threading.Event(), max_tokens, effort=effort)
             return "".join(out)
         except (Refused, OSError, http.client.HTTPException) as exc:
             rest(m, exc)
