@@ -15,8 +15,9 @@ side talk a follow-up no longer counts: she listens and says nothing until somet
 taken out of the conversation again: no caption, nothing in the memory, nothing for later requests to read.
 
 When it is not clear, his request wins: an ear that does not answer changes nothing, and what the router wants done is done.
-Small talk and questions ask for no deed, and what people say to each other reads like them ("양말은 어디 뒀어?"): bunker-flash takes
-22 of 52 such sentences for small talk with Velody. So these are hers only when something else tells so too.
+Small talk asks for nothing, and what people say to each other reads like it ("양말은 어디 뒀어?"): bunker-flash takes 22 of 52 such
+sentences for small talk with Velody. So it is hers only when something else tells so too. A question about the world is not held to
+that: on 2026-12-23 the ear took "루꼴라 가격이 왜 이렇게 올랐어" for talk about the kitchen, and he had to ask again.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ log = logging.getLogger("velody.side_talk")
 FOLLOW_S = 8.0  # words that begin this soon after her voice, or after his own words to her, go on with that talk
 ANSWER_S = 30.0  # the first words this soon after a question of hers answer it; one that is up in ``ask`` waits as long as it is
 PRESS_S = 10.0  # the first words after the orb are for her
+OPENED_S = 60.0  # ... and most likely still when he takes his time, unless the router says otherwise
 EAR_MODEL = "datamaker/bunker-flash"  # whatever he has chosen for the mind: a slower one would tell too late
 EAR_S = 0.6  # the ear answers in 0.27 s (90 %: 0.33 s); later than this he is not made to wait for it
 EAR_ASIDE_S = 2.0  # ... but while they talk among themselves the only other one to tell is the router
@@ -142,6 +144,8 @@ class SideTalk:
             return "the orb was pressed", True
         if session.deps.match_stop(text):
             return "a goodbye", True
+        if self.pressed_at >= self.for_her_at and self.aside_at is None and began - self.pressed_at < OPENED_S:
+            return "the first words after the orb", False
         if phrases.requests(text) or ORDER_RE.search(phrases.normalize(text)):
             return "an order", False
         if (session.question_waits() or session.said.rstrip().endswith("?")) and self.for_her_at < session.said_at \
@@ -237,7 +241,7 @@ class SideTalk:
         if kind == "wish" and not words.why:
             words.why = "it names what to change" if WISH_RE.search(phrases.normalize(text)) else ""
             words.denied, words.followed = not words.why, False  # "퓨어 차일드가 잘하는 편이네" asks for nothing, whether the ear was there or not
-        asks_nothing = kind in ("chat", "recall", "research", "unable", "wish")  # "신발 좀 정리해" is what she cannot do
+        asks_nothing = kind in ("chat", "wish")
         if words.why == "the ear" or kind != "none" and not (asks_nothing and words.denied and not words.why and not words.followed):
             self._for_her(words, kind)
             return True

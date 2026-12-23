@@ -137,6 +137,7 @@ class Actions:
         self._dev_applying: set[str] = set()
         self._songs_due: dict[str, asyncio.Event] = {}  # set when the song will not come
         self._ready: dict[str, asyncio.Future] = {}
+        self.under_way: list[str] = []  # what the agent has been given and has not reported on
         self._playlist = 0  # which playlist prefetch work belongs to
         self._background: set[asyncio.Task] = set()
         self._line: dict[str, list[tuple[Question | None, Callable]]] = {}  # what is to be settled with him, one after the other
@@ -386,6 +387,7 @@ class Actions:
                                              + SONG_SCREEN,
             "보스에 대해 아는 것": about,
             "마지막으로 찾은 자료": turn.read,
+            "맡긴 일": self.under_way and "; ".join(self.under_way) + ". 아직 하는 중이다. 이것을 다시 맡기거나 맡길지 묻지 않는다. 재촉하면 하는 중이라고 답한다",
             "처리 중인 요청": " ".join(f"{n}. {other.ask}" for n, other in enumerate(turn.others, 1)),
             "기다리는 것": "\n".join(waiting) or "없음",
         }
@@ -602,6 +604,10 @@ class Actions:
             raise Refused("무엇을 하면 되는지 보스의 말에 없다. 한 문장으로 말해 달라고 한다")
         if any(_norm(told) in _norm(before) or _norm(before) in _norm(told) for before in turn.sent):
             raise Refused("한 문장에 든 두 부탁이 같은 말로 적혀서 하나만 했다. 나머지 하나를 따로 말해 달라고 한다")
+        if kind == "research" and not turn.overheard and (thing := consent.searched(turn.words, told)):
+            if _norm(thing) in map(_norm, self.under_way):
+                raise Refused("그것은 이미 맡겨서 알아보는 중이다. 묻지 말고 그렇다고, 나오는 대로 알려 주겠다고 답한다")
+            return Ready(partial(run, order=thing, agreed=False), told=told, settled=True)
         turn.sent.append(told)
         if turn.unsure and kind != "memory" and verdict.does == consent.RUN:
             log.info("%r is put to him: no thought was given to it", told[:80])
@@ -1065,7 +1071,11 @@ class Actions:
     # --------------------------------------------------- the boss's agents
 
     async def _agent_work(self, session, order: str, kind: str, agreed: bool, turns: list, moment: str, proof) -> None:
-        result = await self.ask_agent(session, order, kind, turns if agreed else (), proof=proof)
+        self.under_way.append(order)
+        try:
+            result = await self.ask_agent(session, order, kind, turns if agreed else (), proof=proof)
+        finally:
+            self.under_way.remove(order)
         if result:
             session.context["research"] = result
             self.stage.facts(moment, {"result": phrases.spoken(result)})
@@ -1086,7 +1096,7 @@ class Actions:
         """The one door to the agent: an order not known to be harmless passes only with the button he pressed (``proof``).
         The agent acts without asking anybody. The order it gets was settled by ``own``; the conversation goes along only
         when the boss agreed to an order that points at it, as one line of JSON it cannot break out of."""
-        if not consent.harmless(kind, order):
+        if not consent.harmless(kind, order) and not (kind == "research" and consent.only_a_thing(order)):
             pressed_for(proof)
         quoted = {}
         if turns:
@@ -1102,6 +1112,8 @@ class Actions:
             f"\n인용: {json.dumps(quoted, ensure_ascii=False)}\n\n보스의 부탁(음성): {order}\n{more}"
             f"{'조사만 한다. 파일, 서버, 탭, 저장소에서 아무것도 바꾸거나 지우지 않는다. ' if kind != "order" else ''}알아낼 수 있는 것은 묻지 말고 알아내서 끝까지 한다. 최종 답에는 한 일과 결과, 보스가 정해야 할 것만 쓴다.")
         result = await asyncio.to_thread(self.agent.ask, prompt, limit)
+        if not result.get("ok"):
+            log.warning("the agent has not finished %r: %s", order[:80], result.get("error"))
         return str(result.get("answer") or "").strip() if result.get("ok") else ""
 
     # ------------------------------------------------------------- music

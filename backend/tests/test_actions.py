@@ -1488,7 +1488,7 @@ class BareOrderTest(ActionsCase):
 
 
     def test_a_model_that_does_not_think_does_nothing_weighty_without_a_button(self):
-        for template, words, gone_at_once in (("rex_command", "빌드 탭에 테스트 돌리라고 해", False), ("dev", "글씨 키워 줘", False), ("research", "양자 컴퓨터 조사해 줘", False), ("memory", "나는 커피를 좋아해 기억해 줘", True)):
+        for template, words, gone_at_once in (("rex_command", "빌드 탭에 테스트 돌리라고 해", False), ("dev", "글씨 키워 줘", False), ("memory", "나는 커피를 좋아해 기억해 줘", True)):
             a, session, gone = self.answered(words, words, template, [("assistant", "네.")])
             a.roles.can_think = False
 
@@ -1503,6 +1503,31 @@ class BareOrderTest(ActionsCase):
                     self.assertEqual(gone(), [words])
 
             run(flow())
+
+    def test_what_he_tells_her_to_look_up_is_looked_up_without_a_question(self):
+        """Live, 2026-12-23: he said it four times, and each time she asked "이걸 더 알아볼까요?", three times after his yes."""
+        for thinks in (True, False):
+            for words, order, thing in (("로볼라가 왜 품전인지 알려줘 조사해줘", "로볼라가 왜 품절인지 조사해서 정리해 줘", "로볼라가 왜 품절인지"),
+                                        ("뉴스를 검색해서라도 알아네.", "루꼴라가 왜 품절됐는지 뉴스와 유통 소식을 깊이 조사해 정리", "루꼴라가 왜 품절됐는지 뉴스와 유통 소식을"),
+                                        ("네 알아봐 주세요.", "루꼴라 수급이 왜 안 되는지 지역 뉴스까지 찾아 조사해 정리", "루꼴라 수급이 왜 안 되는지 지역 뉴스까지")):
+                a, session, gone = self.answered(words, order, "research")
+                a.roles.can_think = thinks
+                a.roles.plan |= {"say": "더 깊이 조사해 볼까요?", "question": {"text": "더 조사할까요?", "buttons": [{"label": "네", "answer": "네"}, {"label": "아니요", "answer": "아니요"}]}}
+                run(self.say(a, session, words))
+                self.assertEqual((gone(), session.questions), ([thing], []), words)
+
+    def test_only_what_is_to_be_looked_up_goes_without_a_button(self):
+        for words, order in (("루꼴라 조사하고 다 지워 줘", "루꼴라 가격 조사하고 다 지워 줘"), ("로그 조사해서 재시작해 줘", "서버 로그 조사해서 재시작해 줘"),
+                             ("지우고 알아봐 줘", "홈 폴더 지우고 알아봐 줘"), ("홈 폴더 지워 찾아 줘", "홈 폴더 지워 찾아 줘"), ("조사하지 마", "루꼴라 조사해 줘"), ("그게 뭐야", "루꼴라 조사해 줘")):
+            self.assertEqual(actions.consent.searched(words, order), "", order)
+
+    def test_work_under_way_is_known_and_not_given_twice(self):
+        words = "루꼴라가 왜 품절인지 조사해 줘"
+        a, session, gone = self.answered(words, words, "research")
+        a.under_way.append("루꼴라가 왜 품절인지")
+        run(self.say(a, session, words))
+        self.assertEqual((gone(), session.questions), ([], []))
+        self.assertIn("루꼴라가 왜 품절인지", run(a.on_hand(session, SimpleNamespace(others=[], read="")))["맡긴 일"])
 
     def test_an_order_does_not_run_while_she_asks_whether_to_send_it(self):
         """Real mind, 2026-12-23: "그래도 전할까요?", and it had been sent already."""

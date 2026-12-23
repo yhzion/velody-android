@@ -148,14 +148,19 @@ class SideTalkTest(Talk, unittest.TestCase):
         self.assertLessEqual(sum(at < 0.1 for at in chat.first), side_talk.AHEAD_FRAMES + 1, "the phone would drop the beginning of a burst")
         self.assertEqual(chat.captions, ["자장가 하나 골라 볼까"])
 
-    def test_a_remark_or_a_question_is_hers_only_when_something_besides_the_router_says_so(self):
+    def test_a_question_about_the_world_is_his_even_when_the_ear_takes_it_for_kitchen_talk(self):
+        for kind in ("research", "recall", "unable"):
+            asked, = self.talk(("대파 값이 왜 이렇게 올랐어", kind), ear=self.ear())
+            self.assertGreater(asked.sounds, 0, kind)
+            self.assertEqual(self.notebook.turns[:1], [("user", "대파 값이 왜 이렇게 올랐어")], kind)
+
+    def test_a_remark_is_hers_only_when_something_besides_the_router_says_so(self):
         async def away(text, turns, music):
             raise OSError("no line")
 
         for ear, hers in ((self.ear(), False), (away, True), (self.ear("양말은 어디 뒀어"), True)):
-            for kind in ("chat", "research") if ear is not away else ("chat",):
-                words, = self.talk(("양말은 어디 뒀어", kind), ear=ear)
-                self.assertEqual((words.sounds > 0, bool(words.captions), ("user", "양말은 어디 뒀어") in self.notebook.turns), (hers,) * 3)
+            words, = self.talk(("양말은 어디 뒀어", "chat"), ear=ear)
+            self.assertEqual((words.sounds > 0, bool(words.captions), ("user", "양말은 어디 뒀어") in self.notebook.turns), (hers,) * 3)
 
     def test_her_name_counts_whatever_the_models_say(self):
         call, = self.talk(("슬라임 그거 말이야", "none"), ear=self.ear())
@@ -220,6 +225,9 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(evidence("바지는", offered=True, voice=80.0, spoken=90.0, aside=99.0), (False, False), "he has answered it, or turned away")
         self.assertEqual(evidence("바지는", offered=True, voice=60.0), (False, False), "she asked long ago")
         self.assertEqual(evidence("바지는", orb=95.0), (True, True))
+        self.assertEqual(evidence("바지는", orb=70.0), (True, False), "he takes his time after opening the conversation")
+        self.assertEqual(evidence("바지는", orb=70.0, aside=80.0), (False, False))
+        self.assertEqual(evidence("바지는", orb=30.0), (False, False))
         self.assertEqual(evidence("이제 대화 끝"), (True, True))
         self.assertEqual(evidence("자장가 불러 줄 수 있니", aside=99.0), (True, False))
         self.assertEqual(evidence("바지는", voice=95.0), (True, False))

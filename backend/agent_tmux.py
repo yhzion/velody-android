@@ -10,6 +10,7 @@ tab for every voice request.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import secrets
@@ -27,14 +28,18 @@ CWD = os.environ.get("VELODY_AGENT_CWD", str(Path.home() / ".local/share/velody/
 MODEL = os.environ.get("VELODY_AGENT_MODEL", "opencodex/datamaker/bunker-flash")
 THINKING = os.environ.get("VELODY_AGENT_THINKING", "high")
 SYSTEM_PROMPT = Path(__file__).with_name("agent_system_prompt.md")
+START_S = 35.0
+log = logging.getLogger("velody.agent")
 
 _lock = threading.Lock()
 _cancel_epoch = 0
 
 
 def _tmux(args: list[str], input_text: str | None = None, timeout: float = 12.0) -> subprocess.CompletedProcess:
+    # On a tmux server of its own: a session gets the environment of its server, and whoever has started the common one may live in
+    # another home (2026-12-23: a test had, and for an hour the agent stood before a setup screen).
     return subprocess.run(
-        [TMUX, *args],
+        [TMUX, "-L", SESSION, *args],
         input=input_text,
         capture_output=True,
         text=True,
@@ -68,9 +73,10 @@ def _kill() -> None:
         pass
 
 
-def ensure_session() -> None:
+def ensure_session() -> bool:
+    """Whether the agent is there and can take an order."""
     if _alive():
-        return
+        return True
     _kill()
     Path(CWD).mkdir(parents=True, exist_ok=True)
     command = (
@@ -79,14 +85,17 @@ def ensure_session() -> None:
     )
     # In a scope of its own: as a child of the gateway's service it would be killed with its work at every restart of the gateway.
     scope = [SYSTEMD_RUN, "--user", "--scope", "--collect", "--quiet"] if SYSTEMD_RUN else []
-    subprocess.run([*scope, TMUX, "new-session", "-d", "-s", SESSION, "-x", "160", "-y", "50", "-c", CWD, command],
+    subprocess.run([*scope, TMUX, "-L", SESSION, "new-session", "-d", "-s", SESSION, "-x", "160", "-y", "50", "-c", CWD, command],
                    capture_output=True, timeout=10)
-    deadline = time.time() + 35
+    deadline = time.time() + START_S
     while time.time() < deadline:
         cap = _capture(120)
-        if "╰─" in cap or "DeepSeek" in cap or "Claude" in cap or "GPT" in cap:
-            return
+        if "╰─" in cap and not re.search(r"no-model|Setup step", cap):
+            return True
         time.sleep(0.4)
+    log.error("the agent did not start: %s", " / ".join(line.strip() for line in _capture(0).splitlines() if re.search(r"[A-Za-z가-힣]{3}", line))[-300:])
+    _kill()
+    return False
 
 
 def interrupt() -> dict:
@@ -137,7 +146,8 @@ def _clean_answer(raw: str) -> str:
 def ask(prompt: str, timeout: float = 150.0) -> dict:
     global _cancel_epoch
     with _lock:
-        ensure_session()
+        if not ensure_session():
+            return {"ok": False, "error": "the agent did not start"}
         epoch = _cancel_epoch
         marker_start = f"VELODYREQ{secrets.token_hex(4)}"
         marker_end = f"VELODYEND{secrets.token_hex(4)}"
