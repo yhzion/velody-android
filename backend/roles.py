@@ -165,6 +165,10 @@ def _pieces(entry: dict, messages: list[dict], max_tokens: int, connect: Connect
         for line in lines:
             line = line.strip()
             if not line.startswith(b"data:"):
+                if line:  # a server that only keeps the line open
+                    if not written and time.monotonic() > deadline:
+                        raise TimeoutError("still thinking")
+                    yield ""
                 continue
             line = line[5:].strip()
             if line == b"[DONE]":

@@ -329,9 +329,24 @@ class StreamTest(unittest.TestCase):
 
     def test_the_answer_comes_piece_by_piece_and_thinking_as_nothing(self):
         out = self.stream(self.lines({"reasoning_content": "음"}, {"content": "안"}, {"content": "녕"}))
-        self.assertEqual(out, ["", "안", "녕", "", "END"])
+        self.assertEqual(out, ["", "", "안", "녕", "", "END"])
         self.assertTrue(self.asked[0]["stream"])
         self.assertEqual(self.asked[0]["reasoning_effort"], "low")
+
+    def test_a_model_that_only_keeps_the_line_open_is_given_up(self):
+        given = []
+
+        def pings():
+            while len(given) < 500:
+                given.append(1)
+                time.sleep(0.005)
+                yield b": ping\n"
+
+        with mock.patch.object(roles, "load_roles", lambda: {"mind": [{"model": "a", "timeout": 0.05}, {"model": "b", "timeout": 1}]}):
+            out = self.stream(pings(), self.lines({"content": "네"}))
+        self.assertEqual("".join(out), "네END")
+        self.assertLess(len(given), 100)
+        self.assertEqual([p["model"] for p in self.asked], ["a", "b"])
 
     def test_the_next_model_is_asked_only_as_long_as_nothing_was_written(self):
         out = self.stream(TimeoutError(), self.lines({"content": "네"}))
