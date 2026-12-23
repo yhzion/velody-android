@@ -104,7 +104,7 @@ class CallRoleTest(unittest.TestCase):
             first = roles.call_role("quick", [{"role": "user", "content": "x"}], transport=transport)
             second = roles.call_role("quick", [{"role": "user", "content": "x"}], transport=transport)
         self.assertEqual({first.model, second.model}, {"datamaker/bunker-flash"})
-        self.assertEqual(efforts, ["low", None, None])  # refused once, not asked again
+        self.assertEqual(efforts, ["none", None, None])  # refused once, not asked again
 
     def test_quick_role_falls_back_to_second_model_on_timeout(self):
         calls = []
@@ -131,8 +131,8 @@ class CallRoleTest(unittest.TestCase):
         self.assertEqual(headers["Authorization"], "Bearer opencodex-loopback")
         self.assertEqual(headers["Content-Type"], "application/json")
         self.assertEqual(payload["messages"], input_messages)
-        self.assertEqual(payload["max_tokens"], 123 + model_choice.REASONING_HEADROOM["low"])
-        self.assertEqual(payload["reasoning_effort"], "low")
+        self.assertEqual(payload["max_tokens"], 123)
+        self.assertEqual(payload["reasoning_effort"], "none")
         self.assertEqual(timeout, 20)
         self.assertEqual(calls[1][3], 30)
 
@@ -290,7 +290,7 @@ class CallRoleTest(unittest.TestCase):
         self.assertEqual(captured["headers"]["authorization"], "Bearer opencodex-loopback")
         self.assertEqual(captured["headers"]["content-type"], "application/json")
         self.assertEqual(captured["payload"]["model"], "datamaker/bunker-flash")
-        self.assertEqual(captured["payload"]["reasoning_effort"], "low")
+        self.assertEqual(captured["payload"]["reasoning_effort"], "none")
         self.assertEqual(captured["payload"]["messages"], [{"role": "user", "content": "hi"}])
         self.assertEqual(captured["timeout"], 8)
 
@@ -303,7 +303,7 @@ class StreamTest(unittest.TestCase):
             self.addCleanup(patch.stop)
         self.asked = []
 
-    def stream(self, *behaviours):
+    def stream(self, *behaviours, **how):
         """What the caller gets when the models, in the order they are asked, behave like this: an error or lines."""
         left = list(behaviours)
 
@@ -317,7 +317,7 @@ class StreamTest(unittest.TestCase):
 
         out = []
         with contextlib.suppress(roles.RoleError):
-            for piece in roles.stream_role("mind", [{"role": "user", "content": "안녕"}], 100, connect):
+            for piece in roles.stream_role("mind", [{"role": "user", "content": "안녕"}], 100, connect, **how):
                 out.append(piece)
             out.append("END")
         return out
@@ -331,7 +331,7 @@ class StreamTest(unittest.TestCase):
         out = self.stream(self.lines({"reasoning_content": "음"}, {"content": "안"}, {"content": "녕"}))
         self.assertEqual(out, ["", "", "안", "녕", "", "END"])
         self.assertTrue(self.asked[0]["stream"])
-        self.assertEqual(self.asked[0]["reasoning_effort"], "low")
+        self.assertEqual(self.asked[0]["reasoning_effort"], "none")
 
     def test_the_finished_thought_goes_only_to_the_model_that_reads_it(self):
         """Muse Glimmer answers at once after it (#94); another model chosen for the slot, and the fallback, get the messages as they are."""
@@ -353,6 +353,14 @@ class StreamTest(unittest.TestCase):
             self.assertEqual(asked[0]["messages"], [*plain, roles.FINISHED_THOUGHT] if sent else plain)
             self.assertEqual(asked[1]["messages"], plain)
         self.assertEqual(plain, [{"role": "user", "content": "안녕"}], "the caller's messages stay as they are")
+
+    def test_the_eager_model_thinks_only_where_it_is_asked_to(self):
+        """He waits for the first look; the second one, at what cannot be undone, may take its time."""
+        seen = []
+        for thinks in (False, True):
+            self.assertEqual("".join(self.stream(self.lines({"content": "네"}), thinks=thinks, served=lambda model, thought: seen.append(thought))), "네END")
+        self.assertEqual([(p["model"], p["reasoning_effort"]) for p in self.asked], [(roles.EAGER, "none"), (roles.EAGER, "low")])
+        self.assertEqual(seen, [False, True])
 
     def test_a_server_that_refuses_the_finished_thought_keeps_its_effort(self):
         self.addCleanup(roles._refused_thoughts.clear)
@@ -421,7 +429,7 @@ class StreamTest(unittest.TestCase):
         out = self.stream(http_error("u", 400, "bad"), self.lines({"content": "네"}))
         self.assertEqual("".join(out), "네END")
         self.assertEqual([(p["model"], p.get("reasoning_effort")) for p in self.asked],
-                         [("datamaker/bunker-flash", "low"), ("datamaker/bunker-flash", None)])
+                         [("datamaker/bunker-flash", "none"), ("datamaker/bunker-flash", None)])
 
 
 if __name__ == "__main__":
