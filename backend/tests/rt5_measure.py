@@ -149,7 +149,7 @@ async def serve(backend: Path, folder: Path, songs: bool) -> None:
                 tell("mind", start=start, first=first, thinks=bool(how.get("thinks")))
 
     played = SimpleNamespace(search=music.search, playlist=music.playlist, fitting=music.fitting, lyrics=lambda *a: [],
-                             prepare=lambda track: folder / f"{track}.m4a")
+                             prepare=lambda track: folder / f"{track}.m4a", warm=lambda: None)
     transcribe, cache, words = voice_gateway.stt_transcribe, folder / "music", {}
     if songs:
         shutil.copy(Path.home() / ".local/share/velody/state.json", folder / "state.json")  # what he has heard lately is not picked again

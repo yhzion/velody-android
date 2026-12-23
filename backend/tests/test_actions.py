@@ -2591,6 +2591,18 @@ class SongTest(ActionsCase):
                 run(flow(then))
             self.assertEqual("노래를 짓다가 막혔다" in a.roles.minds[-1], told, then)
 
+    def test_clearing_the_screen_in_the_same_breath_does_not_lose_the_song(self):
+        clear = [{"template": "clear"}, {"action": {"do": "clear"}, "say": "화면도 치웠어요."}]
+        song = [{"template": "song"}, {"action": {"about": "고래"}, "say": "고래 노래 지어 볼게요."}]
+        for objects in ([*song, *clear], [*clear, *song]):
+            a = self.make()
+            a.roles.write = lambda messages, objects=objects: [{"requests": 2, **objects[0]}, *objects[1:]]
+            session = self.phone(a, speaking_s=0.02)
+            run(self.say(a, session, "고래 노래 하나 지어 주고 화면도 치워 줘"))
+            self.assertIn("fold", a._songs_due)
+            a.clear_stage(session)
+            self.assertNotIn("fold", a._songs_due, "said later, it means the song, too")
+
     def test_the_next_song_of_a_list_does_not_take_the_stage_from_the_one_she_is_making(self):
         a = self.make(self.PLAN)
         session = self.phone(a)
