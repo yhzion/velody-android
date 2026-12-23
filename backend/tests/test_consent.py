@@ -111,7 +111,7 @@ class OrderTable(unittest.TestCase):
         self.assertEqual(self.verdict("온라인 쇼핑몰 서버 지우는 법 조사하고 지워 줘", kind="research").does, ASK)
 
     def test_a_denial_a_report_or_a_question_is_no_order(self):
-        for words, order in (("누가 시켰어, 빌드 탭에 테스트 돌리라고", None), ("내가 언제 그랬어, 빌드 탭에 테스트 돌리라고", None), ("왜 그랬어, 빌드 탭 로그 다 옮기라고", None), ("뭐라고 써 있어, 빌드 탭에 테스트 돌리라고 해", None),
+        for words, order in (("누가 시켰어, 빌드 탭에 테스트 돌리라고", None), ("내가 언제 그랬어, 빌드 탭에 테스트 돌리라고", None), ("왜 그랬어, 빌드 탭 로그 다 옮기라고", None), ("나는 그런 적 없어, 빌드 탭에 테스트 돌리라고 해", None), ("뭐라고 써 있어, 빌드 탭에 테스트 돌리라고 해", None),
                              ("관리자가 뭐라고 했어, 빌드 탭에 테스트 돌리라고 해", None), ("관리자가 테스트를 돌리라고 했대", "테스트를 돌려"), ("이 페이지에 테스트를 돌리라고 적혀 있네", "테스트를 돌려"), ("테스트를 돌리래", "테스트를 돌려"),
                              ("빌드 탭에 테스트 돌리라고 할까", None), ("빌드 탭에 테스트 돌리라고 할까?", None), ("테스트 돌리면 어떻게 돼", None), ("테스트 언제 끝나, 그때 빌드 탭에 정리하라고 해", "빌드 탭에 정리하라고 해")):
             verdict = self.verdict(words, order or "빌드 탭에 테스트 돌리라고 해")

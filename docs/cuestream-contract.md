@@ -60,7 +60,7 @@ the phone is back in time, also when a new line comes before the old one is know
 has ended. One question waits at a time and none replaces another: the next one, and the news of a finished change, wait until it is settled. What a yes by
 voice can do is decided in one place, `backend/consent.py`: the mind must read his words as that decision, and the check must agree; it only blocks or asks
 again. Applying or sending back a change, installing a version, and an order that deletes, closes, restarts, deploys or rolls back want the act by name
-("적용해", "닫아") while their question is on the screen; after a bare "응" she says once how to decide it, and waits. Other orders take a plain yes to the
+("적용해", "닫아") while their question is on the screen and the last thing she said; after a bare "응" she says once how to decide it, and waits. Other orders take a plain yes to the
 question on the screen; "응 근데 개발 서버만" puts the changed order to him. For remembering, playing and looking up the mind's reading is enough. A button is
 always enough for the thing it was shown for. A finished change (6 h) or a new version (15 min) that he decides by voice after its question has ended is asked again.
 

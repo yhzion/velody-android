@@ -1983,15 +1983,17 @@ class LineTest(ActionsCase):
 
         async def flow():
             session.closed = True
-            for n in "123":
-                await a.announce_dev("fold", self.failed(n))
-            self.assertEqual(self.told(a), [])
+            for task in (a.devloop.task, self.failed(1), self.failed(2)):
+                await a.announce_dev("fold", task)
+            self.assertEqual(session.reports, [])
             session.closed = False
             a.phone_arrived(session)
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(0.1)
+            self.assertEqual(session.question.buttons, [actions.APPLY, actions.SEND_BACK], "the first one is his to decide")
+            await self.press(session, actions.SEND_BACK["answer"], settle=0.2)
 
         run(flow())
-        self.assertEqual(self.told(a), ["1", "2", "3"])
+        self.assertEqual((a.devloop.decisions, self.told(a)), ([("reject", "t1")], ["1", "2"]))
 
     def test_two_orders_and_the_news_that_comes_between_them_all_have_their_turn(self):
         a, session, done, orders = self.world("불 켜", "문 열어")
@@ -2036,20 +2038,21 @@ class LineTest(ActionsCase):
         self.assertEqual((done, len(session.questions), self.told(a)), ([], 1, ["1"]))
 
     def test_one_that_fails_does_not_stop_the_line(self):
-        a, session, done, orders = self.world("불 켜")
+        a, session, done, orders = self.world("불 켜", "문 열어")
 
         async def broken(phone, shown):
             raise OSError("disk")
 
         async def flow():
+            await a.put(session, orders[:1])
             await a.in_line(session, [(None, broken)])
-            await a.put(session, orders)
-            await asyncio.sleep(0.05)
+            await a.put(session, orders[1:])
+            await self.press(session, actions.YES["answer"], settle=0.1)
             await self.press(session, actions.YES["answer"])
 
         with self.assertLogs("velody.actions", "ERROR"):
             run(flow())
-        self.assertEqual(done, ["불 켜"])
+        self.assertEqual(done, ["불 켜", "문 열어"])
 
     def test_news_behind_a_question_outlives_a_phone_that_stays_away(self):
         a, session, _, orders = self.world("불 켜")
