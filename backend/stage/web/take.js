@@ -238,6 +238,7 @@ export class Take {
       const c = way.through(cam, s, false);
       if (!way.passed(last, c)) [cam, s] = [c, last];
     }
+    if ((s.leave?.kind === 'under' && s.end - t < 3) || (way.scenes[s.k - 1]?.leave.kind === 'under' && t - s.t < 3)) cam.eye[1] = Math.max(cam.eye[1], 0.002); // no lens can be nearer to a surface
     const layer = (scene, own) => ({ scene, place: this.sets.get(scene), weather: scene.weather, cam, near: 0.09, far: FAR, start: 0, sky: true, ...own });
     const main = layer(s, { lamps: true, motes: true, beam: 0 });
     const out = [main];
@@ -275,12 +276,12 @@ export class Take {
         }
       } else if (kind === 'lift' && t < leave.till) {
         const d = far(cam.eye, [s.stand0.x, s.from.top.y, s.stand0.z]);
-        out.push(together(layer(prev, { cam: c, start: Math.max(0, d * fit.s - leave.reach), sky: false }), [s.stand0.x, s.from.top.y, s.stand0.z], s.from.top.r, fit.s));
+        out.push(together(layer(prev, { cam: c, start: Math.max(0, d * fit.s - leave.reach), sky: false }), [s.stand0.x, s.from.top.y, s.stand0.z], s.from.room, fit.s));
       } else if (kind === 'under') { // the pool closes again
         const long = Math.min(9, s.end - s.t - 1);
         const r = leave.r * (1 - smooth((since - long * 0.45) / (long * 0.55)));
-        main.near = Math.min(main.near, clamp(cam.eye[1] * 0.12, 0.0008, 0.09));
-        if (r > 0.01) out.push(layer(prev, { cam: c, of: main, pane: opening({ kind, at: [0, 0, 0], r }), cut: [0, 1, 0, 0.05] }));
+        main.near = Math.min(main.near, clamp(cam.eye[1] * 0.12, 0.0002, 0.09));
+        if (r > 0.01) out.push(layer(prev, { cam: c, of: main, pane: opening({ kind, at: [0, 0, 0], r }, cam.eye[1]), cut: [0, 1, 0, 0.05] }));
       } else if (kind === 'tilt' && since < 9) out.push(layer(prev, { cam: c, sky: false, veil: smooth((since - 5) / 4) }));
     }
     if (shaped(next) && s.leave) { // where it goes
@@ -297,10 +298,10 @@ export class Take {
         if (left < 1 && covers(this.lens, cam, pane)) return [Object.assign(beyond, { pane: null })]; // nothing of this scene is to be seen any more
         out.push(beyond);
       } else if (kind === 'under' && left < 6) { // it opens before one's feet
-        const pane = opening({ ...leave, r: leave.r * smooth((6 - left) / 2.5) });
-        main.near = Math.min(main.near, clamp(cam.eye[1] * 0.12, 0.0008, 0.09));
+        const pane = opening({ ...leave, r: leave.r * smooth((6 - left) / 2.5) }, cam.eye[1]);
+        main.near = Math.min(main.near, clamp(cam.eye[1] * 0.12, 0.0002, 0.09));
         out.push(layer(next, { cam: c, of: main, pane, cut: [0, 1, 0, 0.05] }));
-      } else if (kind === 'onto' && t >= leave.from) out.push(together(layer(next, { cam: c, start: Math.max(0, far(c.eye, [0, 1.6, 0]) - 2), sky: false }), leave.at, s.top.r, 1 / fit.s));
+      } else if (kind === 'onto' && t >= leave.from) out.push(together(layer(next, { cam: c, start: Math.max(0, far(c.eye, [0, 1.6, 0]) - 2), sky: false }), leave.at, s.thingRoom, 1 / fit.s));
       else if (kind === 'lift') { // what is around all of this comes out of the air
         const u = clamp(1 - (left - 0.6) / Math.min(7, (s.end - s.t) * 0.45), 0, 1);
         if (u > 0) {
@@ -488,9 +489,9 @@ const heaven = (a, b, u) => {
 const brightest = (colors) => colors.reduce((a, b) => (Math.max(...b) * 2 - Math.min(...b) > Math.max(...a) * 2 - Math.min(...a) ? b : a));
 const blend = (a, b, u) => Object.fromEntries(['top', 'low', 'haze', 'heaven', 'hazy'].map((k) => [k, Array.isArray(a[k]) ? a[k].map((v, c) => lerp(v, b[k][c], u)) : lerp(a[k], b[k], u)]));
 
-/** An opening as a surface: its middle and half its sides. */
-function opening({ kind, at, into, w, h, r, shape }) {
-  if (kind === 'under') return { at: [at[0], 0.012, at[2]], x: [r, 0, 0], y: [0, 0, r], shape: 'pool' };
+/** An opening as a surface: its middle and half its sides. A pool lies on the ground, always between it and the eye at height `y`. */
+function opening({ kind, at, into, w, h, r, shape }, y) {
+  if (kind === 'under') return { at: [at[0], Math.min(0.012, Math.max(1e-6, y) * 0.5), at[2]], x: [r, 0, 0], y: [0, 0, r], shape: 'pool' };
   return { at, x: [(-into[2] * w) / 2, 0, (into[0] * w) / 2], y: [0, h / 2, 0], shape };
 }
 

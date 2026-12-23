@@ -6,7 +6,7 @@
 // thing of the one before, so a link is no cut and no trick but a place the camera goes through. What a scene is to its neighbour is one matrix
 // (size, turn, shift). The tables of a scene reach over its ends with what its neighbours do, in its own measure; smoothing them is linear, so
 // both sides of a link get the very same camera.
-import { boxes, chance, hills, KINDS, meets } from './forms.js';
+import { boxes, build, chance, hills, KINDS, meets, Mesh, STRIDE } from './forms.js';
 
 export const RATE = 30; // moments a second in the tables
 export const LINKS = ['into', 'out', 'onto', 'lift', 'under', 'tilt'];
@@ -125,8 +125,16 @@ function matter(s) {
 
 /** A tower takes too long to climb while somebody sings: as the thing of a link it is a small one. Where else it stands in the scene it stays as it was. */
 function lower(own, s, name) {
-  const form = own.forms[name];
-  if (!(form?.top?.y > CLIMB)) return;
+  let form = own.forms[name];
+  if (!form?.top) return;
+  form = own.forms[name] = { ...form, parts: form.parts.map((p) => { // and nothing of it is higher than its upper side, on which the other scene lies
+    const mesh = new Mesh();
+    build(mesh, { parts: [p], x: 0, y: 0, z: 0, yaw: 0, size: 1, seed: 1 }, own.matters);
+    let over = -form.top.y;
+    for (let v = 0; v < mesh.n; v++) over = Math.max(over, mesh.f[v * (STRIDE >> 2) + 1] - form.top.y);
+    return over > 1e-3 ? { ...p, y: p.y - over } : p;
+  }) };
+  if (!(form.top.y > CLIMB)) return;
   const k = CLIMB / form.top.y;
   const small = (o, keys) => o && { ...o, ...Object.fromEntries(keys.map((c) => [c, o[c] * k])) };
   own.forms[name] = { ...form, r: form.r * k, high: form.high * k, top: small(form.top, ['y', 'r']), hole: small(form.hole, ['x', 'y', 'z', 'w', 'h', 'd']), parts: form.parts.map((p) => small(p, ['x', 'y', 'z', 'w', 'h', 'd'])) };
@@ -833,6 +841,10 @@ export class Way {
       let score = (large - 1) * 3 - (up > 0 ? 0.5 + 6 * Math.max(0, (up + h - eye) / close / ty - 1.1) : 0) + 2.4 * Math.min(1, dB / dA, dA / dB) + 0.8 * least - 0.6 * Math.abs(turned(aA - looked)) - 8 * Math.max(0, Math.abs(turned(aA - looked)) - able - 0.12) - 0.5 * Math.abs(turned(aB - aA)) - 0.3 * Math.abs(turned(aB - this.ahead(s, t1))) - (leaving ? 0.8 * Math.abs(turned(aB - goal)) : 0) - 13 * Math.max(0, Math.abs(turned(aB - goal)) - left) + 0.35 * chance(this.seed, l.n * 8 + side, Math.round(near * 4 + a * 50));
       const me = { x, z, w, h, parts, facing, y0: Math.max(up, foot(h)), t0, t1, n: l.n, verse: l.n, on: mode, curve: 1 / (w * 0.52) };
       if (door) score -= 3 * Math.max(0, (w * 0.5) / (dA) - DOOR * 0.46 / Math.max(0.5, -A[0]));
+      for (const [o, room] of [[s.stand, s.thingRoom], [s.stand0, s.from?.room]]) if (o) { // the camera comes down on the thing of a link, or up from it: no wall is so near to that
+        const along = clamp((o.x - x) * -Math.sin(facing) + (o.z - z) * Math.cos(facing), -w * 0.6, w * 0.6);
+        if (Math.hypot(o.x - x + Math.sin(facing) * along, o.z - z - Math.cos(facing) * along) < (room ?? 1) + 1.2) score -= 7;
+      }
       for (const o of past) { // not behind the last one, nor through it
         if (crossed(me, o)) score -= 4;
         for (const p of [A, M, B]) {
@@ -1042,7 +1054,7 @@ export class Way {
 
   /** Whether the camera, in the measure of a scene, is through the opening or the surface by which it leaves it. */
   passed({ leave }, { eye }) {
-    if (leave.kind === 'under') return eye[1] < 0.012;
+    if (leave.kind === 'under') return eye[1] < 0;
     const d = (eye[0] - leave.at[0]) * leave.into[0] + (eye[2] - leave.at[2]) * leave.into[2];
     return leave.kind === 'into' ? d > 0 : d < 0;
   }
@@ -1149,7 +1161,8 @@ export class Way {
         put(s.t + 0.5, -hole.w * 0.3, hole.y - hole.h * 0.45, 0, last.r / before.fit.s); // through the opening after the camera
         put(s.t + 0.95, hole.w * 0.6, hole.y - hole.h * 0.45, 0, last.r / before.fit.s);
       }
-      put(s.t + (before.kind === 'out' ? 1.4 : 0.9), ...forward(s.t + 1.8));
+      if (before.kind === 'out') put(s.t + 1.4, 1.2, 0, (s.from.room + 1.6) * s.side); // beside the thing out of which she came
+      else put(s.t + 0.9, ...forward(s.t + 1.8));
     } else put(s.t - 9, ...forward(s.t + 1));
     const verses = this.stanzas(s);
     verses.forEach((o, i) => {
@@ -1193,7 +1206,8 @@ export class Way {
       const f = level(s.exit);
       const k = after.fit.s;
       if (after.kind === 'into') {
-        put(s.end - 2.7, ...after.fit.point([-1.6, 0.1, 0]), R * k); // small enough she waits before the opening, and goes through it
+const before = -Math.max(1.6, 0.6 / k); // small enough she waits before the opening, and goes through it
+        put(s.end - 3.2, ...after.fit.point([before, 0.1, 0]), R * k);
         put(s.end - 1.7, ...after.fit.point([5.5, 0, -1.4]), R * k);
       }
       else if (after.kind === 'under') put(s.end - 2.6, ...after.fit.point([6.5, 0, -1.8]));
@@ -1225,12 +1239,12 @@ export class Way {
     const next = this.scenes[s.k + 1];
     leave.she = leave.kind === 'onto' ? s.end - 1.2 : s.end;
     if (!/into|out|under/.test(leave.kind)) return;
-    const from = leave.kind === 'out' ? s.end : s.end - 2.3; // before that she may stand beside the opening
-    for (let t = from; t < s.end + PAD - 1; t += 1 / RATE) {
-      const p = this.read(leave.kind === 'out' ? next : s, 'she', t, [0, 0, 0, 0, 0], 5);
-      const gone = leave.kind === 'out' ? p[0] > 0 : leave.kind === 'under' ? p[1] < 0 : (p[0] - leave.at[0]) * leave.into[0] + (p[2] - leave.at[2]) * leave.into[2] > 0;
-      if (gone) return void (leave.she = t);
+    if (leave.kind === 'out') { // after the camera, as soon as she is on the other side; what she does there later does not matter
+      while (leave.she < s.end + 3 && this.read(next, 'she', leave.she, [0, 0, 0, 0, 0], 5)[0] <= 0) leave.she += 1 / RATE;
+      return;
     }
+    const beyond = (p) => (leave.kind === 'under' ? p[1] < 0 : (p[0] - leave.at[0]) * leave.into[0] + (p[2] - leave.at[2]) * leave.into[2] > 0);
+    while (leave.she > s.end - 4 && beyond(this.read(s, 'she', leave.she, [0, 0, 0, 0, 0], 5))) leave.she -= 1 / RATE;
   }
 
   /** Where she is when she does something with the great thing of a scene, seen from `eye`: {p, r}. She is as large there as her face needs. */
@@ -1311,10 +1325,10 @@ export class Way {
       }
       return true;
     };
-    const stand = (name, x, z, yaw, when, { size = 1, id = 0, moves = null, sure = false, ...how } = {}) => {
+    const stand = (name, x, z, yaw, when, { size = 1, id = 0, moves = null, sure = false, level = false, ...how } = {}) => { // `level`: at height 0, for a link counts on it
       const form = plan.forms[name];
       if (!form) return false;
-      const item = { name, parts: form.parts, x, z, yaw, size, moves, seed: (this.seed ^ Math.imul(id + s.k * 1000 + 1, 2654435761)) >>> 8, when, y: how.over ? 0 : this.ground(s, x, z, plan.ground.relief) - (plan.ground.relief ? 0.1 : 0) };
+      const item = { name, parts: form.parts, x, z, yaw, size, moves, seed: (this.seed ^ Math.imul(id + s.k * 1000 + 1, 2654435761)) >>> 8, when, y: how.over || level ? 0 : this.ground(s, x, z, plan.ground.relief) - (plan.ground.relief ? 0.1 : 0) };
       const wide = form.r * size;
       if (sure && form.parts.length > 7) { // of what is repeated in it, the piece that stands before a line is left out
         const many = (p) => form.parts.filter((o) => o.kind === p.kind && Math.abs(o.h - p.h) < 0.1).length > 3;
@@ -1327,8 +1341,8 @@ export class Way {
       return true;
     };
     let id = 0;
-    if (s.stand && s.thing) stand(s.thing, s.stand.x, s.stand.z, s.stand.yaw, s.end, { sure: true, id: id++ });
-    if (s.stand0 && s.from.thing) stand(s.from.thing, s.stand0.x, s.stand0.z, s.stand0.yaw, s.t, { sure: true, id: id++ });
+    if (s.stand && s.thing) stand(s.thing, s.stand.x, s.stand.z, s.stand.yaw, s.end, { sure: true, level: true, id: id++ });
+    if (s.stand0 && s.from.thing) stand(s.from.thing, s.stand0.x, s.stand0.z, s.stand0.yaw, s.t, { sure: true, level: true, id: id++ });
     const time = (u) => lerp(s.t, s.end, u);
     const along = (m) => { // a point of the line, and the direction there
       const k = clamp(Math.round(m / 0.25), 0, s.points.length - 2);

@@ -69,19 +69,18 @@ await page.evaluate(([w, h]) => {
       return sum.map((v, k) => v / n[k]);
     },
     what: (t) => take.layers(t, sig).map((l) => `${l.scene.k}${l.pane ? 'p' : ''}${l.over ? 'o' : ''}${l.sky ? 's' : ''}`).join(' '),
-    /** Halves the time between two pictures until only what pops is left. */
-    halve(a, b) {
+    /** Halves the time between two pictures until of the change in one part only what pops is left. */
+    halve(a, b, part) {
       let [x, y] = [eye.shot(a, 0, false), eye.shot(b, 0, false)];
-      const first = [x, y];
       for (let k = 0; k < 9; k++) {
         const m = (a + b) / 2;
         const z = eye.shot(m, 0, false);
-        const [p, q] = [eye.apart(x, z), eye.apart(z, y)].map((d) => Math.max(...d));
+        const [p, q] = [eye.apart(x, z), eye.apart(z, y)].map((d) => d[part]);
         if (p > q) [b, y] = [m, z];
         else [a, x] = [m, z];
       }
       const d = eye.apart(x, y);
-      return { at: (a + b) / 2, most: Math.max(...d), parts: d.filter((v) => v > LEAST).length, pair: [x, y], first };
+      return { at: (a + b) / 2, most: d[part], parts: d.filter((v) => v > LEAST).length, pair: [x, y] };
     },
   });
   Object.assign(window, { gone: { old: null, before: [], names: '' } });
@@ -95,6 +94,7 @@ for (let t = from; t < end; ) {
   await page.waitForFunction((t) => eye.ready(t), t, { polling: 20, timeout: 60000 });
   const got = await page.evaluate(([from, to, STEP]) => {
     const { gone } = window;
+    const { take } = __stage;
     const out = { pops: [], words: [], t: to };
     const began = performance.now();
     for (let t = from; t < to; t += STEP) {
@@ -107,11 +107,12 @@ for (let t = from; t < end; ) {
         if (gone.before.length > 5) gone.before.shift();
         const [a, b, m, c, e] = gone.before;
         if (e) {
-          const jump = Math.max(...m.d.map((v, k) => v - 1.6 * Math.max(a.d[k], b.d[k], c.d[k], e.d[k])));
+          const jumps = m.d.map((v, k) => v - 1.6 * Math.max(a.d[k], b.d[k], c.d[k], e.d[k]));
+          const jump = Math.max(...jumps);
           if (jump > 5 || m.other) {
-            const r = eye.halve(m.t - STEP, m.t);
+            const r = eye.halve(m.t - STEP, m.t, jumps.indexOf(jump));
             const row = { t: +r.at.toFixed(3), most: +r.most.toFixed(1), parts: r.parts, names: m.names };
-            if (m.other && r.most <= LEAST && jump > 14) Object.assign(row, { most: +jump.toFixed(1), parts: '?', names: `${m.names} (let go: it does not come back)` });
+            if (jump > 14 && m.names.split(' > ')[0].match(/\d+/g).some((k) => ![...take.sets.keys()].some((q) => q.k === +k))) Object.assign(row, { most: +jump.toFixed(1), parts: '?', names: `${m.names} (let go: it does not come back)` });
             if (row.most > LEAST) out.pops.push({ ...row, pair: [...r.pair].map((p) => btoa(p.reduce((s, v) => s + String.fromCharCode(v), ''))) });
             else if (jump > 14) out.words.push({ t: +m.t.toFixed(2), jump: +jump.toFixed(0) });
             eye.shot(t, 0);
