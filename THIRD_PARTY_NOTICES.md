@@ -12,6 +12,8 @@ Server-side dependencies (not bundled in the APK):
 - NumPy — BSD-3-Clause License.
 - websockets — BSD-3-Clause License.
 - yt-dlp — The Unlicense.
+- MAEST (Music Technology Group, Universitat Pompeu Fabra) music model, CC BY-NC-SA 4.0. `backend/stage/palate_genres.npz` holds
+  weights of our own that were trained on its output; they are for non-commercial use only, too.
 - Haru (higurashi-ai) model and runtime — see the model card for its license.
 
 Online services queried at runtime: Open-Meteo (weather), OpenStreetMap Nominatim
