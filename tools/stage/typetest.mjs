@@ -112,6 +112,24 @@ const tests = {
     }
   },
 
+  'letters land on her and on the things of the scene'() {
+    const rest = (prepare) => {
+      const type = song('drop', { lines: 1, box: { x: 200, y: 60, w: 420, h: 260 }, extra: { out: 'g:0,1 stay:10 hop:0' } });
+      prepare(type);
+      for (let t = 0; t < 6.5; t += 1 / 60) type.step(t);
+      const at = type.body.flatMap((b, i) => (b ? [[type.world.x[i], type.world.y[i]]] : []));
+      assert.ok(at.length > 4, 'nothing fell');
+      return at;
+    };
+    const lowest = (at) => Math.min(...at.map((p) => p[1]));
+    const alone = lowest(rest(() => {}));
+    const thing = rest((type) => type.things.c.set([410, 800, 500, 200]) ?? (type.things.n = 1));
+    assert.ok(lowest(thing) < 720 && alone > 780, `the highest letter lies at ${lowest(thing).toFixed(0)}, without the thing at ${alone.toFixed(0)}`);
+    for (const [x, y] of thing) assert.ok(!(Math.abs(x - 410) < 190 && Math.abs(y - 800) < 70), 'a letter lies in the thing');
+    const her = rest((type) => type.her.c.set([410, 800, 150]) ?? (type.her.n = 1));
+    for (const [x, y] of her) assert.ok(Math.hypot(x - 410, y - 800) > 130, 'a letter lies in her');
+  },
+
   'nothing leaves the world, and there is never too much of it'() {
     const type = song('shatter', { lines: 16 });
     for (let t = 0; t < 33; t += 1 / 60) {

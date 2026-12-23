@@ -190,9 +190,12 @@ export class Letters {
 
   // ---- every frame
 
-  /** Works out this frame; `t` is the song's time, `step` that of the page's budget, `her` circles x, y, r of Velody in a flat list. */
-  move(t, step, her = null, count = 0) {
+  /** Works out this frame; `t` is the song's time, `step` that of the page's budget, `her` circles x, y, r of Velody in a flat list,
+   *  `things` the boxes of what stands in the scene: middle x, y, width, height. */
+  move(t, step, her = null, count = 0, things = null, standing = 0) {
     const { type } = this;
+    type.things.n = standing;
+    if (standing) type.things.c.set(things.subarray(0, standing * 4));
     type.cap = LOOSE[step];
     type.her.n = count;
     if (count) type.her.c.set(her.subarray(0, count * 3));

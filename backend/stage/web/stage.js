@@ -1833,6 +1833,7 @@ function apply(item, key) {
   } else if (!there) {
     const n = item.set;
     n.born = wall();
+    n.things = (item.marks ?? []).filter((m) => m.el?.matches('[data-material^="cut-"], [data-material$=".glb"]')); // measured before it came
     put(n);
     if (n.until && !ofSong(n.until) && n.rest() < READ) { // written for an earlier moment: it still gets its time
       const span = n.rest() - due(item);
@@ -2152,6 +2153,17 @@ function plainly(el) {
   for (const b of el.querySelectorAll('b')) b.replaceWith(b.textContent);
   p.append(...el.childNodes);
   el.append(p);
+}
+
+const standing = new Float32Array(32);
+/** The cut-out pictures and solid things of the scene as boxes, for the letters to fall on. */
+function inTheScene() {
+  let n = 0;
+  for (const c of cues.values()) if (c.leaving == null && c.things) for (const m of c.things) {
+    if (n === 8) return n;
+    if (!m.el.spared) standing.set([m.x + m.w / 2, m.y + m.h / 2, m.w, m.h], n++ * 4);
+  }
+  return n;
 }
 
 /** Her body as circles, for the letters to bounce off. */
@@ -2955,7 +2967,7 @@ function loop(ts) {
   done('Velody');
   if (base.dancer.queue?.length && performance.now() - ts < 6) base.dancer.prepare();
   if (letters?.type.order?.length || letters?.type.count) {
-    letters.move(t, pace.step, hers, herBody());
+    letters.move(t, pace.step, hers, herBody(), standing, inTheScene());
     done('letters moved');
     letters.draw();
     done('letters');

@@ -461,6 +461,7 @@ export class Type {
     this.look = { ink: [1, 1, 1], ground: [0, 0, 0], colors: [[1, 1, 1]] };
     this.matter = { hop: 0.5, glows: false }; // what it is made of has habits, too
     this.her = { n: 0, c: new Float32Array(24), last: new Float32Array(24) };
+    this.things = { n: 0, c: new Float32Array(32) }; // cut-out pictures and solid things of the scene: middle x, y, width, height
     this.signs = new Map(); // name -> Glyph
     this.tick = this.want = 0;
     this.behindTime = false; // the world is still catching up with a jump
@@ -709,6 +710,12 @@ export class Type {
         if (t < w.release) this.obstacle(l, w, t, was);
       }
     }
+    const words = B.n;
+    for (let k = 0; k < this.things.n && B.n < 24; k++) { // what stands in the scene is a rock, too
+      const n = B.n++;
+      const c = this.things.c;
+      [B.x[n], B.y[n], B.w[n], B.h[n], B.vx[n], B.vy[n]] = [c[k * 4], c[k * 4 + 1], c[k * 4 + 2] * 0.82, c[k * 4 + 3] * 0.82, 0, 0]; // a picture never fills its corners
+    }
     this.meetHer();
     for (let i = 0; i < MOST; i++) {
       const b = this.body[i];
@@ -720,7 +727,7 @@ export class Type {
       const b = this.body[i];
       if (!b) continue;
       let deep = false;
-      for (let k = 0; k < B.n && !deep; k++) deep = Math.abs(world.x[i] - B.x[k]) < B.w[k] / 2 - 8 && Math.abs(world.y[i] - B.y[k]) < B.h[k] / 2 - 8;
+      for (let k = 0; k < words && !deep; k++) deep = Math.abs(world.x[i] - B.x[k]) < B.w[k] / 2 - 8 && Math.abs(world.y[i] - B.y[k]) < B.h[k] / 2 - 8;
       b.under = deep ? b.under + TICK : 0;
       if (b.under > 0.12) this.leave(i, t);
     }
