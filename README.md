@@ -159,6 +159,7 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 | `backend/stage/maps.py` | 위치를 표시한 실제 지도 |
 | `backend/stage/painter.py`, `vectors.py` | 그림, 벡터 그림 만들기 |
 | `backend/stage/songs.py`, `performance.py`, `analyze.py`, `align.py` | 노래 쓰기와 녹음, 박자 분석, 공연 |
+| `backend/stage/taste.py`, `palate.py` | 노래의 소리로 장르, 분위기, 춤추기 좋은 정도, 목소리 알아내기 |
 | `backend/stage/foresight.py` | 물어보기 전에 준비하기 |
 | `backend/stage/web/` | 폰에서 도는 스테이지: 조각 공연(`stage.js`), 벨로디(`velody.js`), 3D(`solids.js`) |
 | `tools/stage/` | 설치, 상태 확인, 화면 검사 도구 |

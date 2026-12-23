@@ -11,8 +11,24 @@ Server-side dependencies (not bundled in the APK):
 - faster-whisper — MIT License.
 - NumPy — BSD-3-Clause License.
 - websockets — BSD-3-Clause License.
+- fontTools — MIT License; Brotli — MIT License (read the outlines of the stage's typefaces).
+- The stage's typefaces (tools/stage/fetch_fonts.py, from Google Fonts) — SIL Open Font License 1.1. The song screen draws
+  letters from their outlines; no font file is changed or passed on under its name.
 - yt-dlp — The Unlicense.
+- MAEST (Music Technology Group, Universitat Pompeu Fabra) music model, CC BY-NC-SA 4.0. `backend/stage/palate_genres.npz` holds
+  weights of our own that were trained on its output; they are for non-commercial use only, too.
 - Haru (higurashi-ai) model and runtime — see the model card for its license.
+
+Motion data (in `backend/stage/web/dance/recorded.json`, converted by `tools/dance/cmu.py`):
+
+- CMU Graphics Lab Motion Capture Database, http://mocap.cs.cmu.edu. Its FAQ says: "The motion capture data may be copied,
+  modified, or redistributed without permission"; its home page adds that the data may be included in products but not resold
+  directly, even in converted form (both read on 2026-12-23 in the Internet Archive's copies of 2022, because the site itself did
+  not answer). The data used in this project was obtained from mocap.cs.cmu.edu. The database was created with funding from NSF
+  EIA-0196217. Read from the BVH conversion by Bruce Hahne, who places no further restrictions on it.
+
+All other moves of the dances (`backend/stage/web/dance/dances.json`) are not recordings: they were written for this project in counts,
+from general knowledge of these dances.
 
 Online services queried at runtime: Open-Meteo (weather), OpenStreetMap Nominatim
 (place names), OpenStreetMap tiles (maps, © OpenStreetMap contributors, ODbL), LRCLIB (synced lyrics), YouTube (music search and audio).

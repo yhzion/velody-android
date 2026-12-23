@@ -13,7 +13,8 @@ const CHROME = '/home/feel_so_good/.cache/ms-playwright/chromium-1255/chrome-lin
 const WEB = path.resolve(process.env.WEB || path.join(path.dirname(fileURLToPath(import.meta.url)), '../../backend/stage/web'));
 const wanted = process.argv.slice(2);
 const { blend, FEELINGS, KEY, KEYS, lipsAt, mouthOf, REST } = await import(`${WEB}/face.js`);
-const { improvise, Score, wordsOf } = await import(`${WEB}/score.js`);
+const { improvise, readFeel, readRows, Score, wordsOf } = await import(`${WEB}/score.js`);
+const { artOf, drawn, PIECES, readLook, tailored } = await import(`${WEB}/wardrobe.js`);
 
 const face = (mix) => blend(mix, new Float64Array(KEYS.length));
 const line = (n, t, text, step = 0.2) => {
@@ -71,7 +72,7 @@ const tests = {
     assert.equal(lipsAt(l, 7).k, 0, 'she sings on after the line');
   },
   'every line is acted at one of its words, and neighbours differ'() {
-    const acts = improvise(SONG);
+    const acts = improvise(SONG).filter((a) => a.mix);
     for (const l of SONG.lyrics) {
       const own = acts.filter((a) => a.line === l.n);
       assert(own.length, `nothing happens at "${l.text}"`);
@@ -92,15 +93,15 @@ const tests = {
   },
   'a plan takes the place of the rule line by line, at the word it names'() {
     const s = new Score();
-    s.set(SONG, [{ line: 1, word: 2, mix: { pride: 1 } }]);
+    s.set(SONG, [{ at: wordsOf(SONG.lyrics[1])[2].t, line: 1, mix: { pride: 1 } }]);
     assert.deepEqual(s.acts.filter((a) => a.line === 1).map((a) => [a.t, a.mix]), [[wordsOf(SONG.lyrics[1])[2].t, { pride: 1 }]]);
     assert(s.acts.some((a) => a.line === 2), 'the lines without a plan are empty');
     const seen = [];
-    for (let t = 9; t < 30; t += 1 / 60) s.step(t, (a, wait) => seen.push([a, t + wait]));
+    for (let t = 9; t < 30; t += 1 / 60) s.step(t, (a, wait) => a.whole || seen.push([a, t + wait]));
     assert(seen.length > 5);
     for (const [a, at] of seen) assert(Math.abs(a.t - at) < 1e-6);
     const before = seen.length;
-    for (const t of [12.9, 13.2, 13.5]) s.step(t, (a) => seen.push([a]));
+    for (const t of [12.9, 13.2, 13.5]) s.step(t, (a) => a.whole || seen.push([a]));
     assert(seen.length > before && seen.at(-1)[0].t < 14.1, 'after going back in the song she waits');
   },
   async 'her brows can be seen at rest'() {
@@ -115,7 +116,7 @@ const tests = {
       v.painter.paint();
       ctx.drawImage(v.painter.canvas, 0, 0);
       const dark = (x, y) => {
-        const p = ctx.getImageData(Math.round((v.at.x + (v.matrix[0] * x + v.matrix[2] * y) - v.painter.box.x) * v.painter.dpr), Math.round((v.at.y + (v.matrix[1] * x + v.matrix[3] * y) - v.painter.box.y) * v.painter.dpr), 1, 1).data;
+        const p = ctx.getImageData(Math.round((v.at.x + (v.headM[0] * x + v.headM[2] * y) - v.painter.box.x) * v.painter.dpr), Math.round((v.at.y + (v.headM[1] * x + v.headM[3] * y) - v.painter.box.y) * v.painter.dpr), 1, 1).data;
         return p[3] > 200 && p[0] + p[1] + p[2] < 260;
       };
       return [0, 1].map((s) => dark((v.face[40 + s * 4] + v.face[42 + s * 4]) / 2, (v.face[41 + s * 4] + v.face[43 + s * 4]) / 2 - 2.6));
@@ -161,8 +162,107 @@ const tests = {
     await page.waitForTimeout(5200);
     const seen = await page.evaluate(() => window.seen);
     assert(seen.length >= 2, `${seen.length} acts in five seconds`);
-    const due = improvise(SONG).map((a) => a.t);
+    const due = improvise(SONG).filter((a) => a.mix).map((a) => a.t);
     for (const [t, wait] of seen) assert(Math.min(...due.map((d) => Math.abs(d - t - wait))) < 0.05, `an act ${t + wait} that is on no word`);
+    assert.deepEqual(page.errors, []);
+    await page.close();
+  },
+  'a named thing comes on its word, and stays only when it is worn'() {
+    const song = { ...SONG, lyrics: [line(0, 4, '너에게 갈게'), line(1, 8, 'Ponytail 앉아봐'), line(2, 12, '갑자기 우산 하나'), line(3, 16, '너와 나')] };
+    const at = (name) => improvise(song).find((a) => a.look?.some((l) => l.includes(name)));
+    assert.equal(at('ponytail').t, wordsOf(song.lyrics[1])[0].t);
+    assert.equal(at('umbrella').t, wordsOf(song.lyrics[2])[1].t);
+    const s = new Score();
+    s.set(song);
+    assert(s.worn(17).some((l) => l.startsWith('+ponytail')));
+    assert(!s.worn(17).some((l) => l.includes('umbrella')));
+  },
+  'by rule a song has three things at most, those that it names most often'() {
+    const said = ['우산', '전화', '우산', '커피', '열쇠', '시계', '우산', '전화', '케이크'];
+    const song = { ...SONG, lyrics: said.map((w, n) => line(n, 4 + n * 4, `너의 ${w} 하나`)) };
+    const own = new Set(improvise(song).filter((a) => a.look?.length && !a.kit).map((a) => a.look[0]));
+    assert.equal(own.size, 3);
+    assert([...own].some((l) => l.includes('umbrella')) && [...own].some((l) => l.includes('phone')));
+  },
+  'a plan is read however a model lays out its rows'() {
+    const rows = readRows('IDEA: a cap\n| t | feel | look |\n|---|---|---|\n| 2:3 | joy7 cool4 | cap:front "404", -scarf | #112233 |\n4 | +phone\n5:1 sad6 |');
+    assert.deepEqual(rows.map((r) => r.at), ['word:2:3', 'word:4:1', 'word:5:1']);
+    assert.deepEqual(rows[0].tint, ['#112233']);
+    assert.deepEqual(rows[0].look.map((l) => readLook(l)).map((l) => l.op + l.name + l.text), ['+cap404', '-scarf']);
+    assert.equal(readLook(rows[1].look[0]).op, '!', 'what she holds goes again');
+    assert.deepEqual([readLook('+tracksuit #1f9d6b'), readLook('+cap:sideways')].map((l) => [l.name, l.way]), [['jacket', 'track'], ['cap', undefined]]);
+    assert.deepEqual(readFeel('dreaming6 lonely4'), { dream: 0.6, longing: 0.4 });
+  },
+  async 'what she feels about an answer shows with her first word'() {
+    const page = await open();
+    const r = await page.evaluate(async () => {
+      const v = window.__stage.velodies.get('velody');
+      const later = (s) => new Promise((ok) => setTimeout(ok, s * 1000));
+      const say = (state) => velody.receive({ type: 'voice', state, voice: state === 'speaking' ? 0.4 : 0, mic: 0 });
+      say('thinking');
+      __stage.handle({ type: 'cue', stream: 'q1', xml: '<cue op="velody" id="velody" place="0.3 0.4 0.4 0.4" mood="calm" feel="joy8" gesture="nod"></cue>' });
+      await later(0.5);
+      const before = v.feeling.is?.mix ?? null;
+      say('speaking');
+      let nod = 0;
+      for (let i = 0; i < 30; i++) {
+        await later(1 / 60);
+        nod = Math.max(nod, Math.abs(v.nod.x));
+      }
+      const during = v.feeling.is?.mix ?? null;
+      v.feeling.is = null;
+      __stage.handle({ type: 'cue', stream: 'q1', xml: '<cue op="velody" id="velody" place="0.3 0.5 0.4 0.4" mood="calm" feel="joy8" gesture="nod"></cue>' });
+      await later(0.5);
+      return { before, during, nod, again: v.feeling.is?.mix ?? null };
+    });
+    assert.equal(r.before, null, 'her face tells it while she still thinks');
+    assert.deepEqual(r.during, { joy: 0.8 });
+    assert(r.nod > 0.05, `she does not nod: ${r.nod}`);
+    assert.equal(r.again, null, 'a new place is no new feeling');
+    assert.deepEqual(page.errors, []);
+    await page.close();
+  },
+  'what a plan leaves open stays in the feeling around it'() {
+    const s = new Score();
+    s.set(SONG, [{ at: 'word:0:1', mix: { joy: 0.8 } }, { at: 'word:2:1', mix: { pride: 0.6 } }]);
+    const open = s.acts.filter((a) => a.line === 1 && a.mix);
+    assert(open.length, 'nobody acts the line that the plan says nothing about');
+    for (const a of open) assert.deepEqual(Object.keys(a.mix).sort(), ['joy', 'pride']);
+  },
+  'every ready piece is drawn, and nothing but strokes gets in'() {
+    for (const [name, p] of Object.entries(PIECES)) for (const way of typeof p.art === 'string' ? [''] : Object.keys(p.art)) assert(drawn(artOf(p, way), p.box, p.c), `${name} ${way} is not in the notation`);
+    assert.deepEqual(readLook('+cap:back #222222 #e8323c "404"'), { op: '+', name: 'cap', way: 'back', colors: ['#222222', '#e8323c'], pattern: '', text: '404' });
+    assert.equal(readLook('+rocketship'), null);
+    assert(tailored({ name: 'radar', art: 'a o 0 0 20|lb2 M0 0L14 -14', c: ['#33ff88'] }));
+    for (const art of ['a M0 0"/><script>x</script>', 'a url(http://x)', '<svg/>', 'z M0 0L4 4', Array(30).fill('a o 0 0 3').join('|')]) assert.equal(tailored({ name: 'bad', art, c: ['#ffffff'] }), null, art);
+    assert(!drawn('a t 0 0 9', [0, 0, 9, 9], ['#ffffff'], { text: '<b>&"' }).includes('<b>'));
+  },
+  async 'an act of the plan dresses her on its word, and the song takes it off again'() {
+    const page = await open();
+    const cue = (xml) => ({ type: 'cue', stream: 'song', xml });
+    await page.evaluate(({ song, cues }) => {
+      __stage.handle({ type: 'data', key: 'music', value: song });
+      for (const c of cues) __stage.handle(c);
+      const zero = performance.now() - 8000;
+      const tell = () => velody.receive({ type: 'music', id: 'song', position: performance.now() - zero, playing: true });
+      tell();
+      window.telling = setInterval(tell, 250);
+      const v = __stage.velodies.get('velody');
+      window.come = {};
+      const look = () => {
+        for (const w of v.wardrobe.worn) if (w.k > 0.5) window.come[w.name] ??= (performance.now() - zero) / 1000;
+        requestAnimationFrame(look);
+      };
+      look();
+    }, { song: SONG, cues: [cue('<cue op="piece" id="radar" at="front" colors="#33ff88">a o 0 0 20|lb2 M0 0L14 -14</cue>'), cue('<cue op="act" id="a1" at="t:10.4" feel="cool8 joy3" look="+cap:back #222222 #e8323c; !radar" hold="1"/></cue>')] });
+    await page.waitForTimeout(4000);
+    const { come, now } = await page.evaluate(() => ({ come: window.come, now: __stage.velodies.get('velody').wardrobe.worn.filter((w) => w.gone == null).map((w) => w.name) }));
+    assert(Math.abs(come.cap - 10.4) < 0.12, `the cap comes at ${come.cap}`);
+    assert(Math.abs(come.radar - 10.4) < 0.2, `her own piece comes at ${come.radar}`);
+    assert.deepEqual(now, ['cap'], 'what was for a moment is still there');
+    await page.evaluate(() => { clearInterval(window.telling); __stage.handle({ type: 'moment', id: 'm' }); });
+    await page.waitForTimeout(1100);
+    assert.equal(await page.evaluate(() => __stage.velodies.get('velody').wardrobe.worn.length), 0, 'she keeps the costume of the last song');
     assert.deepEqual(page.errors, []);
     await page.close();
   },

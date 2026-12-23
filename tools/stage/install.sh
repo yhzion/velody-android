@@ -11,6 +11,7 @@ for tool in ffmpeg yt-dlp omp uv acemusic; do
   PATH="$HOME/.local/bin:$PATH" command -v "$tool" >/dev/null || echo "missing: $tool"
 done
 /usr/bin/python3 -c 'import websockets, PIL' 2>/dev/null || echo "missing: python3-websockets or python3-pil"
+/usr/bin/python3 -c 'import fontTools, brotli' 2>/dev/null || echo "missing: python3-fonttools or python3-brotli"
 
 /usr/bin/python3 "$here/fetch_fonts.py"
 
@@ -21,6 +22,12 @@ export PATH="$HOME/.local/bin:$PATH"
 uv venv -q --allow-existing --python 3.12 "$ear/venv"
 uv pip install -q --python "$ear/venv/bin/python" -r "$stage/align.py"
 TORCH_HOME="$ear/weights" "$ear/venv/bin/python" "$stage/align.py" </dev/null
+
+# What tells the genre and the mood of a song has a small one without the graphics card; its networks are fetched and shrunk once.
+palate="$HOME/.local/share/velody/palate"
+uv venv -q --allow-existing --python 3.12 "$palate/venv"
+uv pip install -q --python "$palate/venv/bin/python" -r "$stage/palate.py"
+uv run -q "$here/palate/weights.py"
 
 # What redraws pictures as living vectors has one, too; the models are fetched here, because the unit runs offline.
 drawing="$HOME/.local/share/velody/vectors/venv"

@@ -77,6 +77,17 @@ class StageLinkTest {
     }
 
     @Test
+    fun `only the page's own whole address means that it begins anew`() {
+        assertTrue(stage.isPage(stage.url))
+        assertTrue("as the web engine writes it", stage.isPage("http://100.97.34.29:8122/?app=1&device=samsung%20SM-F971N&token=a%20b%26c"))
+        for (other in listOf(
+            "http://100.97.34.29:8122/", "http://100.97.34.29:8122/?app=1&device=samsung%20SM-F971N&token=other", "${stage.url}&replay=x",
+            stage.url.replace("8122/", "8122/media/a.html"), stage.url.replace("http:", "https:"), stage.url.replace("8122", "8121"),
+            stage.url.replace("100.97.34.29", "evil.example"), "about:blank", "",
+        )) assertFalse(other, stage.isPage(other))
+    }
+
+    @Test
     fun `clear text loads from the configured host alone`() {
         assertTrue(stage.mayLoad("http://100.97.34.29:8122/media/materials/a.jpg"))
         assertTrue(stage.mayLoad("https://i.ytimg.com/vi/x/hq.jpg"))

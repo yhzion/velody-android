@@ -12,6 +12,7 @@ CUE_CLOSE = re.compile(r"</cue>", re.I)
 SCRIPT = re.compile(r"<script\b.*?(</script\s*>|$)", re.I | re.S)
 # As a browser reads it: a quote means something only behind "=". One that is not closed yet is no tag yet.
 TAG = re.compile(r"""<[a-z](?:[^>=]|=\s*+(?:"[^"]*"|'[^']*'|(?!["'])))*+>""", re.I)
+MARK = re.compile(TAG.pattern.replace("<[a-z]", "<[/!a-z]", 1), re.I)  # an end or a comment as well; "1>2" in an attribute ends nothing
 ATTR = re.compile(r"""([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?""")
 MAX_CUE = 24000
 
@@ -70,7 +71,7 @@ def with_attr(cue: str, name: str, value: str) -> str:
 
 def words(cue: str) -> str:
     """What can be read in a cue."""
-    return re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", re.sub(r"<style\b.*?(?:</style>|$)", " ", cue, flags=re.S | re.I))).strip()
+    return re.sub(r"\s+", " ", MARK.sub(" ", re.sub(r"<style\b.*?(?:</style>|$)", " ", cue, flags=re.S | re.I))).strip()
 
 
 def outline(cue: str) -> str:

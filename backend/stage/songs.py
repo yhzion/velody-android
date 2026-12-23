@@ -31,10 +31,11 @@ EAR = Path.home() / ".local/share/velody/ear"  # the listener's own interpreter 
 
 # ------------------------------------------------------------------ hearing
 
-class Ear:
-    """The resident listener (align.py), started when the first song comes."""
+class Resident:
+    """A process that is loaded once, when the first song comes, and then asked about one recording after the other."""
 
-    def __init__(self):
+    def __init__(self, home: Path, script: str, **env: str):
+        self.command, self.env = (str(home / "venv/bin/python"), str(Path(__file__).with_name(script))), env
         self.process: asyncio.subprocess.Process | None = None
         self.ids = itertools.count()
         self.asked: dict[int, asyncio.Queue] = {}
@@ -45,8 +46,7 @@ class Ear:
             if self.process and self.process.returncode is None:
                 return
             self.process = await asyncio.create_subprocess_exec(
-                str(EAR / "venv/bin/python"), str(Path(__file__).with_name("align.py")), stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE, limit=2**25, env={**os.environ, "CUDA_VISIBLE_DEVICES": "0", "TORCH_HOME": str(EAR / "weights")})
+                *self.command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, limit=2**25, env={**os.environ, **self.env})
             asyncio.create_task(self._listen(self.process))
 
     async def _listen(self, process: asyncio.subprocess.Process) -> None:
@@ -57,22 +57,33 @@ class Ear:
         for q in self.asked.values():
             q.put_nowait({"error": "the listener is gone"})
 
-    async def hear(self, audio: str, lines: list[dict] | None, partial: bool = False, transcribe: bool = True) -> AsyncIterator[dict]:
+    async def ask(self, last: str, patience: float, **question) -> AsyncIterator[dict]:
+        """The parts of its answer, until the one that has `last` in it."""
         await self.wake()
         n = next(self.ids)
         q = self.asked[n] = asyncio.Queue()
         try:
-            self.process.stdin.write((json.dumps({"id": n, "audio": audio, "lines": lines, "partial": partial, "transcribe": transcribe}) + "\n").encode())
-            async with asyncio.timeout(90):
+            self.process.stdin.write((json.dumps({"id": n, **question}) + "\n").encode())
+            async with asyncio.timeout(patience):
                 while True:
                     part = await q.get()
                     if "error" in part:
                         raise RuntimeError(part["error"])
                     yield part
-                    if "lines" in part:
+                    if last in part:
                         return
         finally:
             del self.asked[n]
+
+
+class Ear(Resident):
+    """The listener (align.py)."""
+
+    def __init__(self):
+        super().__init__(EAR, "align.py", CUDA_VISIBLE_DEVICES="0", TORCH_HOME=str(EAR / "weights"))
+
+    def hear(self, audio: str, lines: list[dict] | None, partial: bool = False, transcribe: bool = True) -> AsyncIterator[dict]:
+        return self.ask("lines", 90, audio=audio, lines=lines, partial=partial, transcribe=transcribe)
 
 
 ear = Ear()

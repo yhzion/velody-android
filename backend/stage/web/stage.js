@@ -3,9 +3,13 @@
 // mechanism (`transform`), and everything that moves is driven by one frame loop that stops when nobody is looking.
 import { Velody, VELODY_MOODS } from './velody.js';
 import { lipsAt } from './face.js';
-import { Score } from './score.js';
+import { readFeel, readRows, Score } from './score.js';
+import { PIECES, readLook, tailored } from './wardrobe.js';
+import { Dancer } from './dance.js';
 import { dress, mindGround, ownShadow, pass } from './ground.js';
 import { MIDDLE, Pace } from './pace.js';
+import { Letters, ready as lettersReady } from './letters.js';
+import { spell as readSpelling } from './spell.js';
 
 const Q = new URLSearchParams(location.search);
 const APP = Q.get('app') === '1';
@@ -113,8 +117,54 @@ function sendClock() {
 
 const sig = { t: 0, beat: -1, phase: 0, pulse: 0, down: 0, bar: 0, energy: 0, bass: 0, mid: 0, high: 0, onset: 0, section: 0, hit: 0, line: -1, lineP: 0, voice: 0, mic: 0, lips: { k: 0, jaw: 0, width: 0, round: 0, teeth: 0, open: 0 } };
 const score = new Score(); // what she plays to the words
-const plans = new Map(); // song id -> rows of the server's plan; it may come before the song
-const plan = (id) => plans.get(id) ?? [];
+const acts = []; // of the plan, as far as it has come: { id, at, mix, look, tint, hold }
+let patterns = {}; // pieces of the wardrobe drawn for this moment alone
+/** Her acts in the order of the song: again whenever more of the plan or a better measurement of the song has come. */
+const rehearse = () => {
+  score.set(media.data, acts, (at) => {
+    const rest = left(at, 'song');
+    return rest == null || !Number.isFinite(rest) ? null : rest + now();
+  });
+  score.early(Math.max(0, score.last), tailor);
+};
+const tailor = (look, soon) => base.wardrobe.prepare(look, soon);
+const TINT = 12; // s; her colour is who she is in a song, it turns with the story and not with the lines
+let tinted = -TINT;
+/** One act, `wait` seconds before it is to be at its height. */
+function perform(act, wait = 0.25, hold = act.hold ?? 4) {
+  const at = wall() + wait;
+  if (act.mix) base.feel(act.mix, { at, hold, pull: act.pull });
+  if (act.whole) base.wardrobe.become(act.look);
+  else for (const [i, l] of (act.look ?? []).entries()) base.wardrobe.due.push({ at: at - 0.12 + i * 0.05, what: [l, hold] });
+  if (act.tint && at - tinted > TINT) {
+    tinted = at;
+    base.setPalette(act.tint);
+  }
+}
+/** An act, many acts as rows, or a piece of the wardrobe, as a cue. */
+function cast(el, op, id, stream) {
+  const colors = (name) => (el.getAttribute(name) ?? '').match(/#[0-9a-f]{6}/gi) ?? [];
+  if (op === 'piece') {
+    const name = id.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const piece = tailored({ name, at: el.getAttribute('at') ?? 'front', c: colors('colors'), art: el.textContent.trim(), play: el.getAttribute('play') ?? 'bounce' });
+    if (piece && !(name in PIECES) && Object.keys(patterns).length < 12) patterns[name] = base.wardrobe.own[name] = piece;
+    return;
+  }
+  const rows = op === 'acts' ? readRows(el.textContent) : [{ at: el.getAttribute('at') ?? 'now', feel: el.getAttribute('feel'), look: (el.getAttribute('look') ?? '').split(/[;,]/), tint: colors('tint'), hold: parseFloat(el.getAttribute('hold')) }];
+  for (const { at, feel, look, tint, hold } of rows) {
+    const act = { id, at, mix: readFeel(feel), look: look.map((s) => readLook(s, patterns)).filter(Boolean).slice(0, 8), tint: tint.length ? tint : null, hold: hold > 0 ? hold : undefined };
+    if (!at.startsWith('word:') && !ofSong(at)) {
+      const wait = left(at, stream) ?? 0;
+      if (Number.isFinite(wait) && wait > 0.3) later(() => perform(act), (wait - 0.25) * 1000);
+      else perform(act);
+      continue;
+    }
+    const old = acts.findIndex((a) => a.id === id && a.at === at);
+    if (old >= 0) acts[old] = act;
+    else acts.push(act);
+  }
+  if (media.data) rehearse();
+}
 const SIGNALS = { t: 't', beat: 'beat', phase: 'phase', pulse: 'pulse', down: 'down', bar: 'bar', energy: 'energy', bass: 'bass', mid: 'mid', high: 'high', onset: 'onset', section: 'section', hit: 'hit', line: 'line', 'line-p': 'lineP', voice: 'voice', mic: 'mic' };
 const rising = new Set(); // blows on their way up
 const level = { voice: 0, mic: 0, state: 'idle' }; // as the app hears it
@@ -596,6 +646,10 @@ let serial = 0;
 
 const base = new Velody(velodySvg, 'velody', {});
 velodies.set('velody', base);
+base.dancer = new Dancer();
+base.dancer.repertoire.ready.then(() => base.dancer.warm());
+const dances = new Map(); // song id -> what the server has chosen for her to dance; it may come before the song
+const choreograph = () => base.dancer.repertoire.ready.then(() => media.data ? base.dancer.learn(media.data, dances.get(media.data.id)) : base.dancer.forget());
 const middle = () => [V.w / 2, V.h * 0.46, Math.min(V.w, V.h) * 0.13];
 base.place(...middle(), true);
 
@@ -1452,6 +1506,7 @@ function carry() {
   account();
   if (media.audio) fadeOut(media.audio);
   media.audio = media.data = null;
+  base.dancer.forget();
   document.body.classList.remove('performing');
   const past = [...cues.values()];
   cues.clear();
@@ -1463,8 +1518,14 @@ function carry() {
   while (queue.length) drop(0);
   applied.clear();
   streams.clear();
+  acts.length = 0;
+  tinted = -TINT;
+  patterns = {};
+  base.wardrobe.bare();
   got = {};
   scene = null;
+  letters?.clear();
+  spelled.clear();
   camera.want = 0;
   for (const id of [...pending.keys()]) arrived(id);
   handsUp = false;
@@ -1532,6 +1593,11 @@ function brightness(color) {
   const [r, g, b] = parts.map((c) => (parseInt(c, 16) / 255) ** 2.2);
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
+const rgb = (hex) => {
+  const h = hex.slice(1);
+  return (h.length < 6 ? [...h].slice(0, 3).map((c) => c + c) : h.match(/../g).slice(0, 3)).map((c) => parseInt(c, 16) / 255);
+};
+const look = () => ({ ink: rgb(paint.ink), ground: rgb(paint.ground), colors: paint.colors.map(rgb) }); // the same for the letters
 function setPalette(colors, ink) {
   colors.slice(0, 5).forEach((c, i) => document.body.style.setProperty(`--c${i + 1}`, (paint.colors[i] = c)));
   if (ink && ink !== paint.ink) {
@@ -1542,6 +1608,7 @@ function setPalette(colors, ink) {
     tell({ type: 'ink', color: ink });
   }
   solids?.light(paint.colors, paint.ink);
+  letters?.light(look());
 }
 
 const oldScenes = new Set();
@@ -1625,6 +1692,12 @@ function applyVelody(el, stream, xml) {
     base.home = true;
     mood(VELODY_MOODS.includes(m) ? m : cueMood === 'focus' || cueMood === 'think' ? 'calm' : cueMood);
   } else if (VELODY_MOODS.includes(m)) v.mood = m;
+  const [feel, gesture] = [el.getAttribute('feel') ?? '', el.getAttribute('gesture') ?? ''];
+  const felt = `${stream} ${feel} ${gesture}`;
+  if ((feel || gesture) && v.told !== felt) { // the same cue comes again when she only gets another place
+    v.told = felt;
+    v.mean(readFeel(feel), gesture.trim().toLowerCase());
+  }
   const shape = parseFloat(el.getAttribute('shape'));
   if (Number.isFinite(shape)) v.shape = clamp(shape, 0, 1);
   const place = el.getAttribute('place');
@@ -1786,6 +1859,7 @@ function apply(item, key) {
     if (art) receiveCue('__scene', art.outerHTML);
     return;
   }
+  if (op === 'dance') return base.dancer.ask(el.getAttribute('moves'), now(), el.getAttribute('limbs') ?? '');
   if (op === 'velody') {
     applyVelody(el, stream, xml);
     return;
@@ -1872,9 +1946,9 @@ function caption() {
   return [{ el, x: r.left, y: r.top, w: r.width, h: r.height }];
 }
 /** What waits to be performed and is measured already. */
-const ahead = () => queue.flatMap((q) => q.marks ?? []);
+const ahead = () => queue.flatMap((q) => q.marks ?? []).concat(letters ? letters.type.words(now(), FORESIGHT).map((w) => ({ x: w.x, y: w.y, w: w.w, h: w.h, coming: true })) : []);
 /** Whether she stands on something that is to be read or seen; what is only a breath of ink does not count. */
-const covers = (list, spot) => list.some((m) => inTheWay(m, spot, 0.92) && (m.el.checkVisibility() && stance(m.el, new Map()).o > 0.3 || m.coming));
+const covers = (list, spot) => list.some((m) => inTheWay(m, spot, 0.92) && (m.coming || (m.el.checkVisibility() && stance(m.el, new Map()).o > 0.3)));
 
 /** Velody makes room: she stays in the place she was given if there is a free spot in it, smaller if she must, and
  *  otherwise goes to the freest spot on the screen. */
@@ -1958,7 +2032,9 @@ function mindWords() {
   watched = wall();
   foresee();
   if (base.parent) return;
-  const list = [...allMarks(), ...ahead()];
+  const here = allMarks();
+  noteThings(here);
+  const list = [...here, ...ahead()];
   // Out of the way at once, back without haste.
   if (covers(list, base.target) || (wall() - gaveWay > 0.8 && base.moved && base.moved === base.placeExpr && !covers(list, given(base.moved)))) giveWay();
 }
@@ -2033,11 +2109,22 @@ function receiveCue(stream, xml) {
   const el = parse(xml);
   if (!el) return;
   const op = el.getAttribute('op') || 'add';
+  if (op === 'dance') el.id = 'dance';
   if (op === 'velody' && !el.id) el.id = el.hasAttribute('parent') ? 'child' : 'velody';
   const { id } = el;
   if (!id) return;
+  if (op === 'act' || op === 'acts' || op === 'piece') return cast(el, op, id, stream);
   const at = el.getAttribute('at');
   if (op === 'add' && expired({ el, stream })) return; // drawn too late: nobody needs its pictures any more
+  if (op === 'add' && el.getAttribute('layer') === 'letters' && !spell(stream, el)) plainly(el);
+  if (el.getAttribute('layer') === 'letters') return;
+  const spelt = op === 'patch' && spelled.get(`${stream}/${id}`);
+  if (spelt) { // the same word somewhere else
+    if (el.hasAttribute('place')) spelt[1].setAttribute('place', el.getAttribute('place'));
+    spell(...spelt);
+    return;
+  }
+  if (op === 'add' || op === 'remove') unspell(`${stream}/${id}`);
   const item = { el, stream, xml, id, op, at, came: wall(), ready: op !== 'add' && op !== 'patch' && op !== 'scene' };
   const ready = () => (item.ready = true);
   if (!item.ready) prepare(el).then(ready, ready);
@@ -2053,6 +2140,96 @@ function receiveCue(stream, xml) {
   } else queue.push(item);
   if (item.room && !base.home && item.room.w * item.room.h < 0.7 * V.safe.w * V.safe.h && (inTheWay(item.room, base.target) || inTheWay(item.room, base.pos))) giveWay();
 }
+// ---- words that are bodies
+
+const roomOfLetters = () => ({ w: V.w, h: V.h, floor: V.h, safe: V.safe, dpr: devicePixelRatio });
+let letters = null; // see letters.js; null while there is nothing to draw them with
+const spelled = new Map(); // name -> [stream, cue], to be timed again when the song is measured better
+const hers = new Float32Array(24);
+
+/** A cue of the letters. False when they cannot be drawn on this phone. */
+function spell(stream, el) {
+  const name = `${stream}/${el.id}`;
+  if (!letters?.able) return false;
+  const start = () => {
+    const wait = left(el.getAttribute('at') || 'now', stream) ?? 0;
+    return now() + (Number.isFinite(wait) ? Math.max(0, wait) : 0);
+  };
+  const end = () => (el.hasAttribute('until') ? now() + (left(el.getAttribute('until'), stream) ?? 6) : Infinity);
+  const n = parseInt(el.getAttribute('line'), 10);
+  const from = start(); // on the clock of the moment, whenever it is asked again
+  const cue = readSpelling(el);
+  const texts = cue.words.map((w) => w.text);
+  const line = media.data?.lyrics?.[n];
+  if (!texts.length || (!Number.isNaN(n) && !line)) return true; // nothing to say, or a line that this song does not have
+  if (!letters.line(name, cue, line ? sungAt(line, media.data.lyrics[n + 1], texts, end()) : shownAt(from, texts, end()))) return false;
+  spelled.set(name, [stream, el]);
+  const i = queue.findIndex((q) => nameOf(q) === name && q.op === 'add'); // it stood there as plain text until now
+  if (i >= 0) drop(i);
+  cues.get(name)?.leave();
+  return true;
+}
+function unspell(name) {
+  if (spelled.delete(name)) letters?.drop(name);
+}
+
+/** When each word and syllable of a line is sung. */
+function sungAt(line, next, words, until) {
+  const all = words.map((w) => [...w].length);
+  const over = line.end ?? next?.t ?? line.t + 4;
+  let chars = line.chars;
+  const n = all.reduce((a, b) => a + b, 0);
+  if (!chars || chars.length !== n) { // not measured, or written in another way: evenly
+    const spread = Math.min((over - line.t) * 0.8, 0.22 * n);
+    chars = Array.from({ length: n }, (_, k) => line.t + (spread * k) / n);
+  }
+  until = Math.min(until, over + 1.2, next ? Math.max(next.t - 0.1, chars.at(-1) + 0.2) : Infinity);
+  let k = 0;
+  const out = all.map((size, i) => {
+    const own = chars.slice(k, k + size);
+    k += size;
+    return { t: own[0], end: Math.min(chars[k] ?? Math.min(over, until), own.at(-1) + (i === all.length - 1 ? 9 : 0.7)), chars: own };
+  });
+  return { words: out, until };
+}
+/** Words that nobody sings come one after another. */
+function shownAt(from, words, until) {
+  let at = from + 0.5;
+  return { until: Number.isFinite(until) ? until : from + 3600, words: words.map((w) => {
+    const t = at;
+    at += 0.12 + 0.03 * [...w].length;
+    return { t, end: at, chars: [...w].map((_, i) => t + i * 0.03) };
+  }) };
+}
+
+/** The same words as text, for a phone that cannot draw letters, and for letters that a typeface does not have. */
+function plainly(el) {
+  el.setAttribute('layer', 'text');
+  el.setAttribute('split', 'words');
+  const p = document.createElement('p');
+  p.className = 'v1';
+  p.style.margin = '0';
+  for (const b of el.querySelectorAll('b')) b.replaceWith(b.textContent);
+  p.append(...el.childNodes);
+  el.append(p);
+}
+
+const standing = new Float32Array(32);
+let stands = 0;
+/** The cut-out pictures and solid things of the scene as boxes, for the letters to fall on. `list`: what has just been measured for her. */
+function noteThings(list) {
+  stands = 0;
+  for (const m of list) if (stands < 8 && !m.coming && m.h > 12 && !m.el.spared && m.el.matches('[data-material^="cut-"], [data-material$=".glb"]')) standing.set([m.x + m.w / 2, m.y + m.h / 2, m.w, m.h], stands++ * 4);
+}
+
+/** Her body as circles, for the letters to bounce off. */
+function herBody() {
+  if (!media.data || !base.pos.r) return 0;
+  if (base.colliders) return Math.min(8, base.colliders(hers));
+  hers.set([base.pos.x, base.pos.y, base.pos.r * 0.95]);
+  return 1;
+}
+
 /** What is to be read or seen waits a moment until she has stepped aside. */
 const blocked = (item) => {
   const inWay = item.marks ? (spot) => covers(item.marks, spot) : (spot) => !base.home && !!item.room && inTheWay(item.room, spot);
@@ -2080,7 +2257,7 @@ function expired({ el, stream }) {
 /** Joining late (seek, reconnect, a slow model): what has passed is not shown, and nothing older replaces something newer. */
 function outdated(item, name) {
   if (expired(item)) return true;
-  if (!/^(add|scene|velody)$/.test(item.op)) return false;
+  if (!/^(add|scene|velody|dance)$/.test(item.op)) return false;
   const when = dueOf(item);
   if (queue.some((q) => q.id === item.id && q.stream === item.stream && q.op === item.op && q.ready && due(q) <= 0 && after(dueOf(q), when))) return true;
   return applied.has(name) && after(applied.get(name).due, when) && (item.op !== 'add' || cues.get(name)?.leaving === null);
@@ -2159,6 +2336,7 @@ function refold() {
   const was = V;
   measure();
   if (was.w === V.w && was.h === V.h && JSON.stringify(was.safe) === JSON.stringify(V.safe)) return;
+  letters?.size(roomOfLetters());
   // The first frame on the new screen is the old one, whole and centred; from there everything goes to its new place.
   const k = Math.min(1, V.w / was.w, V.h / was.h);
   const [dx, dy] = [(V.w - was.w * k) / 2, (V.h - was.h * k) / 2];
@@ -2194,6 +2372,14 @@ const engine = import('./solids.js').then((m) => {
   m.warm();
   solids = m;
 }).catch(() => {}); // without WebGL the flat pictures stay
+const alphabet = lettersReady().then(() => {
+  const canvas = Object.assign(document.createElement('canvas'), { id: 'letters' });
+  layerEl.text.before(canvas);
+  letters = new Letters({ canvas });
+  letters.size(roomOfLetters());
+  letters.light(look());
+  if (media.data) letters.music(media.data.beats);
+}).catch((e) => console.warn('letters', e)); // without them words are text
 function syncSolids(dt) {
   const spots = new Map();
   if (!media.data || pace.has.solid) for (const c of cues.values()) {
@@ -2574,13 +2760,14 @@ const send = (m) => ws?.readyState === 1 && ws.send(JSON.stringify(m));
 const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get('device') || 'browser', app: APP, w: V.w, h: V.h, safe: V.safe, dpr: devicePixelRatio, have: got, moment: screenId, seen: leftAt == null });
 
 // The page lives as long as the app. When the server comes back with other files, the page makes room for its successor as
-// soon as nobody would notice: no song, nobody speaking, no question waiting, nothing on the screen that he may be reading.
-const FILES = ['./', 'stage.js', 'pace.js', 'velody.js', 'face.js', 'score.js', 'ground.js', 'solids.js'];
+// soon as nobody would notice: no song, nobody speaking, no question waiting, nothing on the screen that he may be reading, now or
+// when he comes back.
+const FILES = ['./', 'stage.js', 'pace.js', 'velody.js', 'body.js', 'face.js', 'score.js', 'tailor.js', 'wardrobe.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js', 'letters.js', 'type.js', 'ink.js', 'field.js', 'signs.js', 'tumble.js', 'core.wasm', 'spell.js'];
 const versions = () => Promise.all(FILES.map((f) => fetch(f, { cache: 'no-cache' }).then((r) => (r.ok ? r.headers.get('etag') : null)))).then((v) => (v.includes(null) ? null : v.join()), () => null);
 let version = versions();
 let outgrown = 0;
 const resting = () => streams.size > 0 && [...streams.keys()].every((id) => id === 'rest'); // her own world: nothing in it is to be read
-const idle = () => !playing() && level.state === 'idle' && !question && !sounding && !heard.letters.length && !pending.size && (leftAt != null || resting() || !(cues.size || queue.length));
+const idle = () => !playing() && level.state === 'idle' && !question && !sounding && !heard.letters.length && !pending.size && (resting() || !(cues.size || queue.length));
 async function compare() {
   const [mine, now] = [await version, await versions()];
   if (!mine) version = Promise.resolve(now); // it was not there to be asked when this page began
@@ -2623,19 +2810,32 @@ function handle(msg) {
     } else {
       later(() => [...streams.values()].some((s) => s.open) || settle(), 600);
     }
-  } else if (msg.type === 'data' && msg.key === 'music') {
+  } else if (msg.type === 'data' && msg.key?.startsWith('glyphs')) letters?.learn(msg.value);
+  else if (msg.type === 'data' && msg.key === 'music') {
     if (media.data?.id && media.data.id === msg.value.id) { // measured better meanwhile; the song goes on
       Object.assign(media.data, msg.value);
-      score.set(media.data, plan(media.data.id));
+      rehearse();
+      choreograph();
       for (const c of [...cues.values(), ...queue.map((q) => q.set).filter(Boolean)]) c.time();
+      letters?.music(media.data.beats);
+      for (const [stream, el] of [...spelled.values()]) spell(stream, el);
       return;
     }
     account();
     media.data = msg.value;
-      score.set(media.data, plan(media.data.id));
+    base.wardrobe.begin(patterns);
+    rehearse();
+    choreograph();
     pace.start(performance.now(), MIDDLE); // in the middle, whatever came before it, and more as soon as there is room
+    letters?.music(media.data.beats);
     tune();
     if (msg.value.url && !APP) media.audio = Object.assign(new Audio(msg.value.url), { preload: 'auto' });
+  } else if (msg.type === 'data' && msg.key === 'taste') {
+    if (media.data?.id === msg.value.id) media.data.taste = msg.value; // what kind of music it is; the music itself goes on
+  } else if (msg.type === 'dance') {
+    dances.set(msg.id, msg.plan);
+    if (dances.size > 8) dances.delete(dances.keys().next().value);
+    if (media.data?.id === msg.id) choreograph();
   } else if (msg.type === 'play') {
     if (!media.audio) return;
     media.audio.onplaying = () => document.body.classList.add('performing');
@@ -2813,7 +3013,10 @@ function loop(ts) {
   for (let i = ghosts.length - 1; i >= 0; i--) if (!stepGhost(ghosts[i])) ghosts.splice(i, 1);
   visit();
   done('cues');
-  if (media.data && playing()) score.step(t, (act, wait, hold) => base.feel(act.mix, { at: wall() + wait, hold, pull: act.pull }));
+  if (media.data && playing()) {
+    score.step(t, perform);
+    score.early(t, tailor);
+  }
   owed += dt;
   if (frames % pace.has.rate === 0) {
     for (const [id, v] of velodies) {
@@ -2825,6 +3028,13 @@ function loop(ts) {
     owed = 0;
   }
   done('Velody');
+  if (base.dancer.queue?.length && performance.now() - ts < 6) base.dancer.prepare();
+  if (letters?.type.order?.length || letters?.type.count) {
+    letters.move(t, pace.step, hers, herBody(), standing, stands);
+    done('letters moved');
+    letters.draw();
+    done('letters');
+  }
   pump();
   done('pump');
   syncSolids(dt); // last: whatever goes wrong in there, the screen goes on
@@ -2835,7 +3045,7 @@ frame = requestAnimationFrame(loop);
 
 window.__stage = {
   handle, open, media, cues, queue, velodies, sig, streams, ghosts, pace,
-  get V() { return V; }, get solids() { return solids?.state?.(); }, get video() { return video; }, get frames() { return frames; },
+  get V() { return V; }, get solids() { return solids?.state?.(); }, get letters() { return letters; }, get video() { return video; }, get frames() { return frames; },
 };
 window.__frames = () => frames;
 
@@ -2844,7 +3054,7 @@ if (replay) fetch(replay).then((r) => r.text()).then((s) => s.split('\n').filter
 else connect();
 const wish = Q.get('ask');
 if (wish) ws.addEventListener('open', () => open({ ask: wish }), { once: true });
-engine.then(() => requestAnimationFrame((ts) => {
+Promise.all([engine, alphabet]).then(() => requestAnimationFrame((ts) => {
   pace.to(0); // opening the graphics was slow, the phone need not be
   pace.resume(ts);
   tell({ type: 'ready' });
