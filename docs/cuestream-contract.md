@@ -78,7 +78,7 @@ words only ask and show; what approves, changes or orders something counts only 
   phrase, by idle, by a phone drop or by a newer question. An answer that names an ended question, or is not one of its buttons, is dropped.
   Gateway code asks with `await session.ask(text, buttons, ttl_s=180.0) -> str | None`: Haru stays open on the same session, muted; the result is the
   pressed button's `answer`, or what the boss himself said in reply, or `None`. His reply counts only if he began it after the question was
-  posted, it is not a bare call of her name, and no music or video was playing on the phone while it was heard (then only a button answers:
+  posted, it is not a bare call of her name, and no music was playing and no video covered a second of it or half of his words (then only a button answers:
   the microphone carries the song, not him; it goes to the router as ordinary words instead). Words a page wrote for him never count. A bare
   "그만" drops the question
 

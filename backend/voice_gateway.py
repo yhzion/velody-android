@@ -468,6 +468,7 @@ class PhoneSession:
         self._ended: deque[float] = deque()  # when each of them stopped speaking (its last voiced frame)
         self._over: deque[bool] = deque()  # whether music or a video played while each of them was heard
         self._sound_frames = 0  # frames of his segment heard while music or a video played
+        self._voiced_frames = 0  # his voiced frames since the utterance began
         self._remute_task: asyncio.Task | None = None  # the one watcher that mutes again after Haru's own report
         self._voice_marks: deque[float] = deque()  # when Velody's voice was last heard, frame by frame (3 s)
         self._voiced_since = 0.0
@@ -1020,10 +1021,11 @@ class PhoneSession:
             if self.vad.active:
                 if not was_active:
                     self._voiced_since = now
-                    self._sound_frames = 0
+                    self._sound_frames = self._voiced_frames = 0
                 if level > self.vad.threshold():
                     self._voiced_at = now
                     self._sound_frames += int(bool(self.sounds))
+                    self._voiced_frames += 1
             if self.vad.active or level > self.vad.threshold():
                 self.turn.user_voice(now)
             heard = self.ear.feed(frame)
@@ -1105,7 +1107,10 @@ class PhoneSession:
         self.segments.put_nowait(seg)
         self._began.append(self._voiced_since or self.deps.clock() - len(seg) / SAMPLE_RATE)
         self._ended.append(self._voiced_at or self.deps.clock())
-        self._over.append(bool(self.sounds) or self._sound_frames * FRAME_SECONDS >= SOUND_MIN_S)
+        # Sound over his words makes them not surely his: a second of it, or half of what he said (a video's short
+        # last line), whichever is less. A shorter ad over a longer answer does not.
+        self._over.append(bool(self.sounds)
+                         or self._sound_frames * FRAME_SECONDS >= min(SOUND_MIN_S, self._voiced_frames * FRAME_SECONDS / 2) > 0)
 
     async def pump(self) -> None:
         while True:

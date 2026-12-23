@@ -1600,7 +1600,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
             speaking = asyncio.create_task(self.speak(ws, 1.5, quiet=1.5))
             await asyncio.sleep(0.4)
             await ws.send(json.dumps({"type": "video", "playing": True}))  # longer than a second over his words
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(1.3)
             await ws.send(json.dumps({"type": "video", "playing": False}))
             await speaking
             await asyncio.sleep(1.0)
@@ -1846,6 +1846,27 @@ class QuestionTest(GatewayCase, unittest.TestCase):
 
         self.run_gateway_with_holder(script, lambda text: asyncio.sleep(0, tone(0.2)), holder, scripted=["네 그렇게 하겠습니다"],
                                      on_user_text=on_user_text)
+
+    def test_the_short_last_line_of_a_video_does_not_answer_a_question(self):
+        """Under a second of words: the rule takes half of what he said, not a full second of sound."""
+        for seconds, until in ((1.0, 1.35), (0.8, 1.15)):
+            holder = {}
+
+            async def script(ws):
+                session = await self.continuous(ws, holder)
+                session.aecho = True
+                await ws.send(json.dumps({"type": "video", "playing": True}))
+                await asyncio.sleep(0.1)
+                task = asyncio.create_task(self.ask(session))
+                await asyncio.sleep(0.2)
+                speaking = asyncio.create_task(self.speak(ws, seconds))
+                await asyncio.sleep(until)  # a moment after his last word, before the segment closes
+                await ws.send(json.dumps({"type": "video", "playing": False}))
+                await speaking
+                await asyncio.sleep(1.5)
+                self.assertFalse(task.done(), f"the last words of a video ({seconds} s) are not the boss's answer")
+
+            self.run_gateway_with_holder(script, lambda text: asyncio.sleep(0, tone(0.2)), holder, scripted=["네 그렇게 하겠습니다"])
 
     def test_a_spoken_stop_abides_by_the_same_rules_as_any_answer(self):
         handled = []
