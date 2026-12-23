@@ -36,7 +36,7 @@ STAGES = {"writing": "설명을 쓰고 있어요.", "checking": "다 썼고, 틀
 DONT_KNOW = "이건 제가 찾은 자료만으로는 틀림없이 설명해 드릴 수가 없어요. 잘못 알려 드리느니 모른다고 말씀드릴게요."
 
 # On a tall screen the board is above the words, on a wide one beside them.
-TALL = {"title": "0.02 0 0.96 0.055", "board": "0.01 0.07 0.98 0.61", "aside": "0.05 0.685 0.9 0.12", "lead": "0.2 0.81 0.78 0.125", "velody": "0 0.82 0.18 0.12", "buttons": "0.2 0.94 0.6 0.06"}
+TALL = {"title": "0.02 0 0.96 0.055", "board": "0.01 0.07 0.98 0.585", "aside": "0.05 0.66 0.9 0.12", "lead": "0.2 0.785 0.78 0.125", "velody": "0 0.795 0.18 0.12", "buttons": "0.2 0.915 0.6 0.06"}
 WIDE = {"title": "0.64 0.02 0.35 0.12", "board": "0 0 0.62 1", "aside": "0.64 0.6 0.35 0.18", "lead": "0.64 0.17 0.35 0.4", "velody": "0.72 0.79 0.18 0.13", "buttons": "0.64 0.92 0.35 0.08"}
 SCENE = ('<cue id="scene" op="scene" palette="#1b2833 #8ec5ff #ffd479 #ff9fb2 #9be3b0" ink="#f4f1e8" '
          'bg="radial-gradient(130% 100% at 50% 30%,#22323f,#18232d 70%)"></cue>')
@@ -295,8 +295,7 @@ async def _say(model: str, system: str, user: str, limit: float) -> dict:
             text = await asyncio.to_thread(models.complete, model, system, user, 24000, effort, stop)
     finally:
         stop.set()
-    start, end = text.find("{"), text.rfind("}")
-    raw = json.loads(text[start:end + 1], strict=False)
+    raw, _ = json.JSONDecoder(strict=False).raw_decode(text[max(0, text.find("{")):])  # some go on writing after it
     if not isinstance(raw, dict):
         raise ValueError("no object")
     return raw

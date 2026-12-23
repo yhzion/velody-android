@@ -84,6 +84,10 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("1897", " ".join(l.say for l in script.lines.values()))
         self.assertIn(">6</text>", script.svg, "what the board needs later is still put there")
 
+    async def test_what_a_model_writes_after_its_answer_is_not_read(self) -> None:
+        with mock.patch.object(lesson.models, "complete", return_value='Here: {"faults": [], "heart": true}\n{"faults": 1}\nDone.'):
+            self.assertEqual(await lesson._say("fake/one", "", "", 5), {"faults": [], "heart": True})
+
     async def test_without_its_heart_there_is_no_lesson(self) -> None:
         with self.assertRaises(lesson.Unknown):
             await self.prepare(GOOD, {"faults": [{"step": 2, "what": "x", "why": "y"}]}, GOOD, {"faults": [], "heart": False})
