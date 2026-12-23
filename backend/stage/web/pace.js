@@ -4,16 +4,17 @@
 // Words, their moments and the clock of the music are not in the list: they are never taken.
 
 /** What each step has. Of the space of a song: `points`, how much of its surface's width is really drawn; `mirror`: wet floors show what stands on them;
- *  `motes`: what floats in the air. `glow`: fine relief of matter, filters and blending; `fine`: pixels of Velody's body per CSS pixel; `rate`: of her
+ *  `motes`: what floats in the air. `glow`: fine relief of matter, filters and blending; `drift`: what an answer moves
+ *  endlessly goes on moving; `fine`: pixels of Velody's body per CSS pixel; `rate`: of her
  *  frames one in so many. */
 export const STEPS = [
-  { points: 1, mirror: true, motes: 1, glow: true, fine: 2, rate: 1 },
-  { points: 0.9, mirror: true, motes: 1, glow: true, fine: 2, rate: 1 },
-  { points: 0.8, mirror: true, motes: 0.7, glow: true, fine: 2, rate: 1 },
-  { points: 0.72, mirror: true, motes: 0.5, glow: false, fine: 2, rate: 1 },
-  { points: 0.66, mirror: false, motes: 0.4, glow: false, fine: 2, rate: 1 },
-  { points: 0.58, mirror: false, motes: 0.2, glow: false, fine: 1.25, rate: 1 },
-  { points: 0.5, mirror: false, motes: 0, glow: false, fine: 1.25, rate: 2 },
+  { points: 1, mirror: true, motes: 1, glow: true, drift: true, fine: 2, rate: 1 },
+  { points: 0.9, mirror: true, motes: 1, glow: true, drift: true, fine: 2, rate: 1 },
+  { points: 0.8, mirror: true, motes: 0.7, glow: true, drift: true, fine: 2, rate: 1 },
+  { points: 0.72, mirror: true, motes: 0.5, glow: false, drift: true, fine: 2, rate: 1 },
+  { points: 0.66, mirror: false, motes: 0.4, glow: false, drift: false, fine: 2, rate: 1 },
+  { points: 0.58, mirror: false, motes: 0.2, glow: false, drift: false, fine: 1.25, rate: 1 },
+  { points: 0.5, mirror: false, motes: 0, glow: false, drift: false, fine: 1.25, rate: 2 },
 ];
 export const MIDDLE = 3; // where every song begins
 

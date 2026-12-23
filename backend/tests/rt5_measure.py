@@ -4,6 +4,7 @@
     rt5_measure.py record                                                           Haru's answers, once
     rt5_measure.py times <backend dir> <backend dir> [tap|continuous] [how many]    whole sentences
     rt5_measure.py pauses <backend dir> <backend dir>                               sentences with a pause in the middle
+    rt5_measure.py songs <backend dir> <backend dir> [first] [behind the last]      from his words to the song (#156), as he said them and as they were heard; RT5_CACHED=1: with what he has heard before in the cache
 
 Every sentence goes to a private gateway of each commit in turn, the first one changing places. Real are recognition, the mind, the
 voice, the weather, his tabs, the look-ups of the stage and the search for songs. Played are what would have an effect: the agent, the
@@ -39,6 +40,11 @@ SENTENCES = {
     "research": ("에펠탑 높이가 얼마야?", "세종대왕은 언제 태어났어?", "지금 환율 얼마야?", "블랙홀은 어떻게 생기는 거야?", "대한민국 인구가 몇 명이야?",
                  "올해 노벨 문학상 누가 받았어?", "비트코인 지금 얼마야?", "한라산 높이 알려 줘.", "김치는 언제부터 빨개졌어?", "달까지 거리가 얼마나 돼?"),
 }
+# From the gateway's log of 2026-12-23. Every one costs about ten searches and a download from his address: a handful at a time.
+SONGS = ("여름 안에서 노래 틀어", "쿠바투의 엔젤 바이트 노래 틀어줘", "아이유 노래 틀어줘.", "이디엠 장르 이디엠 장르 노래", "유세라핌의 안티프레즐 노래 틀어줘", "난 알아요 노래 틀어 주",
+         "아일릿의 체포와 개서 노래 틀어줘", "Save your tears weekend의 노래 틀어줘", "탄 소년단의 보이스 윌 러브 노래 틀어", "노래 틀어줘", "2NE1 내가 제일 잘나가 노래 틀어줘",
+         "꿈꾸던 어른이 되었나요? 노래 틀어줘.", "류진스의 하우스윗 노래 틀어", "이 애매한 바빌론 노래 틀어", "크레이나의 사쿠란보 노래 틀어", "아기 상어 핑크퐁 노래 틀어줘.",
+         "위켄드의 대표적인 노래가 듣고 싶어", "응 다시 찾아줘 엔젤바이트 투머로우 바이 투게더의 엔젤바이트")
 HALVES = (("내일 부산에", "비 오는지 알려 줘."), ("빌드 탭에 테스트 돌리라고 해.", "그리고 배포는 하지 말라고 해."), ("에펠탑 말고", "남산타워 높이가 얼마야?"),
           ("아이유 노래 중에서", "밤편지 틀어 줘."), ("오늘 저녁에 말이야", "우산 챙겨야 될까?"), ("지금 돌아가는 작업 중에", "막혀 있는 거 있어?"),
           ("나 오늘 좀 피곤한데", "잔잔한 노래 하나 틀어 줘."), ("음악 꺼 줘.", "아니다 그냥 소리만 줄여 줘."), ("배포 탭에 재시작하라고 해", "줄 필요는 없어."),
@@ -67,7 +73,7 @@ def tell(kind: str, **about) -> None:
     print(json.dumps({"kind": kind, "at": time.monotonic(), **about}, ensure_ascii=False), flush=True)
 
 
-async def serve(backend: Path, folder: Path) -> None:
+async def serve(backend: Path, folder: Path, songs: bool) -> None:
     sys.path[:0] = [str(backend), str(backend / "stage")]
     os.environ["VELODY_MEMORY_DB"] = str(folder / "memory.db")
     shutil.copy(Path.home() / ".local/share/velody/memory.db", folder / "memory.db")
@@ -84,6 +90,7 @@ async def serve(backend: Path, folder: Path) -> None:
     import voice_gateway
     import weather
     import websockets
+    from test_actions import FakeAgent
     from streams import is_look
 
     actions.STATE_FILE = folder / "state.json"
@@ -143,6 +150,30 @@ async def serve(backend: Path, folder: Path) -> None:
 
     played = SimpleNamespace(search=music.search, playlist=music.playlist, fitting=music.fitting, lyrics=lambda *a: [],
                              prepare=lambda track: folder / f"{track}.m4a")
+    transcribe, cache, words = voice_gateway.stt_transcribe, folder / "music", {}
+    if songs:
+        shutil.copy(Path.home() / ".local/share/velody/state.json", folder / "state.json")  # what he has heard lately is not picked again
+
+        def noted(kind, call, name):
+            def wrapped(*args):
+                start = time.monotonic()
+                try:
+                    return call(*args)
+                finally:
+                    tell(kind, start=start, what=name(args))
+
+            return wrapped
+
+        played = SimpleNamespace(**{name: getattr(music, name) for name in dir(music) if not name.startswith("__")})
+        played.here = lambda track: (cache / f"{track}.m4a").exists()
+        played.search = noted("search", music.search, lambda args: args[0])
+        played.lyrics = noted("lyrics", music.lyrics, lambda args: args[0])
+        played.prepare = noted("fetch", lambda track: music.prepare(track, cache), lambda args: args[0])
+
+        async def transcribe(wav):
+            text = await voice_gateway.stt_transcribe(wav)
+            return words["text"] if len(wav) / 2 > 0.85 * words["long"] else text  # what was understood then, not what is understood now
+
     class Haru:
         """What it answered to this very sound when it was recorded."""
 
@@ -169,19 +200,32 @@ async def serve(backend: Path, folder: Path) -> None:
     async def on_control(session, data):
         if data.get("type") == "hello":
             Haru.now = np.load(data["device"].split(" ", 1)[1])
+            if songs:
+                shutil.rmtree(cache, ignore_errors=True)
+                if os.environ.get("RT5_CACHED"):  # as if his cache were here: of these files nothing but their names is needed
+                    cache.mkdir()
+                    for file in (Path.home() / ".local/share/velody/music").glob("*.m4a"):
+                        (cache / file.name).touch()
+                words.update(text=str(Haru.now["words"]), long=int(Haru.now["long"]))
         await lane.on_control(session, data)
 
     deps = voice_gateway.Deps(
         haru_factory=Haru, reference_wav=lambda: voice_gateway.REF_VOICE.read_bytes(),
-        transcribe=timed("heard", voice_gateway.stt_transcribe, lambda args, text: text),
+        transcribe=timed("heard", transcribe, lambda args, text: text),
         synthesize=timed("voiced", voice_gateway.tts_synthesize, lambda args, audio: args[0]),
         match_wake=phrases.match_wake, match_stop=phrases.match_stop, strip_wake=phrases.strip_wake, is_check=phrases.needs_checking, memory=memory.Memory(llm=lambda *a, **k: "{}"))
     with contextlib.suppress(ImportError):  # commits before #111 have none
         import side_talk
         deps.for_her = side_talk.ask_ear
     lane = actions.Actions(deps, roles=Mind, weather=weather, stage=Stage(), music=played, observer=rex_observer.RexObserver(),
-                           agent=SimpleNamespace(ask=lambda prompt, limit: tell("effect", what="agent " + prompt.rsplit("보스의 부탁(음성): ", 1)[1].split("\n")[0]) or {"ok": False}))
+                           agent=FakeAgent())
+    lane.agent.heard = SimpleNamespace(append=lambda order: tell("effect", what=f"agent {order}"))
     lane.watch_dev = lambda device: None
+    if songs:
+        async def alone(*_):
+            """The songs that follow are not fetched."""
+
+        lane.prefetch = alone
     handle, lane.find = lane.on_user_text, timed("found", lane.find, lambda args, result: args[2].get("tool"))
 
     async def handed(session, text):
@@ -220,7 +264,9 @@ async def serve(backend: Path, folder: Path) -> None:
 
     async def sent(self, payload):
         if '"type": "music"' in payload:
-            tell("effect", what=f"music {json.loads(payload)['action']}")
+            message = json.loads(payload)
+            tell("effect", what=f"music {message['action']}", track={key: (message.get("track") or {}).get(key) for key in ("id", "title", "artist", "video")},
+                 tracks=[f"{t.get('artist')} - {t.get('title')}" for t in message.get("tracks") or []])
         elif '"type": "error"' in payload:
             tell("trouble", what=payload)
         await send_json(self, payload)
@@ -241,9 +287,9 @@ class Side:
     def __init__(self, backend: str):
         self.backend, self.events, self.changed = backend, [], asyncio.Event()
 
-    async def start(self, folder: Path) -> "Side":
+    async def start(self, folder: Path, what: str) -> "Side":
         folder.mkdir()
-        self.process = await asyncio.create_subprocess_exec(sys.executable, __file__, "serve", self.backend, str(folder), stdout=asyncio.subprocess.PIPE,
+        self.process = await asyncio.create_subprocess_exec(sys.executable, __file__, "serve", self.backend, str(folder), what, stdout=asyncio.subprocess.PIPE,
                                                             stderr=(folder.parent / f"{folder.name}.log").open("w"), limit=1 << 24)
         self.reading = asyncio.create_task(self.read())
         while not self.events:
@@ -355,6 +401,61 @@ async def said(side: Side, parts: tuple, mode: str, where: dict) -> dict:
     return {"ends": [round(start + end - last, 3) for end in ends], "events": events}
 
 
+async def asks_for_a_song(side: Side, text: str, where: dict) -> dict:
+    """Says ``text`` and presses the first button 3 s after a proposal; when what happened, in seconds after his last word."""
+    import numpy as np
+    import websockets
+    from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, f32_to_pcm16
+    from voice_gateway import tts_synthesize
+
+    if not recording((text,)).exists():
+        audio = await tts_synthesize(text)
+        loud = np.nonzero(np.abs(audio) > 0.02)[0]
+        spoken = np.concatenate([np.zeros(int(0.8 * SAMPLE_RATE), np.float32), audio[loud[0]:loud[-1] + 1]])
+        np.savez_compressed(recording((text,)), said=spoken, voice=np.zeros((0, FRAME_SAMPLES), np.float32), text=np.array([], str), took=np.array([0.05]),
+                            words=text, long=loud[-1] + 1 - loud[0])
+    while side.events[-1]["at"] > time.monotonic() - 6:
+        await asyncio.sleep(0.2)  # a fetch of the sentence before
+    await nobody_talks()
+    spoken = np.load(recording((text,)))["said"]
+    audio = np.concatenate([spoken, np.zeros(60 * SAMPLE_RATE, np.float32)])
+    said.count = getattr(said, "count", 0) + 1
+    since, times = len(side.events), {}
+    async with websockets.connect(f"ws://127.0.0.1:{side.port}/v1/voice?token=measure", max_size=None) as phone:
+        async def listen():
+            async for raw in phone:
+                message = json.loads(raw) if isinstance(raw, str) else {}
+                if message.get("type") == "question" and message.get("buttons") and not message.get("done") and "asked" not in times:
+                    times["asked"], times["question"] = time.monotonic(), message["text"]
+                    await asyncio.sleep(3)
+                    times["pressed"] = time.monotonic()
+                    await phone.send(json.dumps({"type": "answer", "id": message["id"], "answer": message["buttons"][0]["answer"]}))
+                elif message.get("type") == "music" and message.get("action") == "play":
+                    times["played"], times["track"] = time.monotonic(), message["track"]
+
+        listening = asyncio.create_task(listen())
+        await phone.send(json.dumps({"type": "hello", "device": f"{said.count} {recording((text,))}", "mode": "tap", "wake": False, "aecho": True, "location": where}))
+        await asyncio.sleep(0.5)
+        start = time.monotonic()
+        for at in range(len(audio) // FRAME_SAMPLES):
+            await asyncio.sleep(start + (at + 1) * FRAME_SAMPLES / SAMPLE_RATE - time.monotonic())
+            await phone.send(f32_to_pcm16(audio[at * FRAME_SAMPLES:(at + 1) * FRAME_SAMPLES]))
+            if "played" in times:
+                break
+        listening.cancel()
+    last = start + len(spoken) / SAMPLE_RATE
+    after = lambda at: None if at is None else round(at - last, 2)
+    events = [{**e, "at": after(e["at"]), **({"start": after(e["start"])} if "start" in e else {})} for e in side.events[since:]]
+    track, first = times.get("track") or {}, lambda kind, key="at", **about: next((e[key] for e in events if e["kind"] == kind and all(e.get(k) == v for k, v in about.items())), None)
+    pressed = times.get("pressed")
+    return {"asked": text, "played": after(times.get("played")), "proposed": after(times.get("asked")), "question": times.get("question"),
+            "after_press": pressed and times.get("played") and round(times["played"] - pressed, 2),
+            "handed": first("handed"), "search_from": first("found", "start", what="songs"), "found": first("found", what="songs"),
+            "fetch_from": first("fetch", "start", what=track.get("id")), "fetched": first("fetch", what=track.get("id")), "searches": sum(e["kind"] == "search" for e in events),
+            "fetches": sum(e["kind"] == "fetch" for e in events), "track": f"{track.get('artist')} - {track.get('title')}", "video": [track.get("id"), (track.get("video") or {}).get("title")],
+            "said": [e.get("said") for e in events if e["kind"] == "sound"], "events": events}
+
+
 def result(events: list[dict]) -> dict:
     """What each step took. The real answer is what Velody says, or Haru when it is left to it; "잠시만요" is none."""
     first = lambda kind, what=None, after=-99.0: next((e for e in events if e["kind"] == kind and e["at"] >= after and what in (None, e["what"])), None)
@@ -384,10 +485,16 @@ def spread(values: list) -> str:
 async def boss(what: str, folder: Path, dirs: list[str], mode: str, most: int) -> None:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     where = json.loads((Path.home() / ".local/share/velody/state.json").read_text()).get("location") or {}
-    sides = [await Side(directory).start(folder / f"side{n}") for n, directory in enumerate(dirs)]
+    sides = [await Side(directory).start(folder / f"side{n}", what) for n, directory in enumerate(dirs)]
     log = Path(os.environ.get("RT5_LOG") or folder / "log.jsonl").open("a")
     try:
-        if what == "times":
+        if what == "songs":
+            for n, text in list(enumerate(SONGS))[int(mode) if mode.isdigit() else 0:most]:
+                for which in ((0, 1) if n % 2 else (1, 0)):
+                    row = {"side": which, **await asks_for_a_song(sides[which], text, where)}
+                    log.write(json.dumps(row, ensure_ascii=False) + "\n"), log.flush()
+                    print({k: v for k, v in row.items() if k not in ("events", "said")}, flush=True)
+        elif what == "times":
             asked = [(kind, texts[n]) for n in range(10) for kind, texts in SENTENCES.items()][:most]
             rows = [[], []]
             for n, (kind, text) in enumerate(asked):
@@ -429,9 +536,9 @@ async def boss(what: str, folder: Path, dirs: list[str], mode: str, most: int) -
 
 if __name__ == "__main__":
     if sys.argv[1] == "serve":
-        asyncio.run(serve(Path(sys.argv[2]).resolve(), Path(sys.argv[3])))
+        asyncio.run(serve(Path(sys.argv[2]).resolve(), Path(sys.argv[3]), sys.argv[4] == "songs"))
     elif sys.argv[1] == "record":
         asyncio.run(record())
     else:
-        with tempfile.TemporaryDirectory() as folder_, contextlib.suppress(KeyboardInterrupt):
+        with tempfile.TemporaryDirectory(delete="RT5_KEEP" not in os.environ) as folder_, contextlib.suppress(KeyboardInterrupt):
             asyncio.run(boss(sys.argv[1], Path(folder_), sys.argv[2:4], sys.argv[4] if len(sys.argv) > 4 else "tap", int(sys.argv[5]) if len(sys.argv) > 5 else 50))

@@ -138,6 +138,7 @@ export const REST = pose();
 const FINGERS = 4;
 const HANDS = Object.fromEntries(Object.entries({
   mitt: [[-1.05, 0.1, 4.5, 3.4]],
+  soft: [[-1, 0.15, 7, 3.5], [-0.36, 0.75, 6.5, 3.7], [0, 0.85, 7.5, 3.7], [0.36, 0.75, 6.5, 3.7]], // open and relaxed
   open: [[-1.25, 0.1, 10, 3.2], [-0.42, 0.8, 11, 3.1], [0, 0.9, 12, 3.1], [0.42, 0.8, 11, 3.1]],
   fist: [[-0.5, 0.55, 3.5, 4]],
   point: [[0, 0.8, 15, 3.3], [-0.9, 0.3, 4, 3.4]],
@@ -190,6 +191,7 @@ const TRUNK = [['head', 0], ['chest', 8], ['hips', 34]]; // where on the drop
 export const LIMBS = 2 * (3 + FINGERS) + 2 * 3; // strokes at most
 const SOLID = ['head', 'hips', 'tipL', 'tipR', 'toeL', 'toeR'];
 // How far the colour of a limb goes from her second colour towards her first (arms) or third (legs). Left and right are alike.
+const LEGGY = 0.16, ARMY = 0.16, HAND = 0.4; // so much more of them when they are bold
 const SHADE = { arm: 0.5, leg: 0.42 };
 
 export class Body {
@@ -205,6 +207,7 @@ export class Body {
     this.edge = new Float32Array(4);
     this.spot = new Float64Array(2);
     this.grown = new Float32Array(4); // arm, arm, leg, leg: 0 there is none
+    this.bold = 0; // for the point of a dance they are longer, thicker towards the hand, and the hands larger
     this.at = Object.fromEntries(JOINTS.map((n) => [n, { x: 0, y: 0, z: 0, r: 0, a: 0, s: 1 }]));
     this.count = 0; // strokes to be painted
     this.strokes = new Float32Array(LIMBS * 8); // as the shader reads them: from x y z r, to x y z r
@@ -254,6 +257,7 @@ export class Body {
       const step = dt / 0.25;
       grown[i] = clamp(to, grown[i] - step, grown[i] + step);
     }
+    this.bold = clamp(also?.bold ?? 0, this.bold - dt / 0.25, this.bold + dt / 0.25);
   }
 
   /** Where the dancer inside has her joints, around her hips. */
@@ -371,8 +375,9 @@ export class Body {
       const { x, y, bones, long, thick } = LIMB[i];
       this.skin(x, y);
       const a = AT[bones[0]], b = AT[bones[1]], c = AT[bones[2]];
-      const ankle = spot[1] + p[a + 1] * long[0] + p[b + 1] * long[1];
-      low = Math.max(low, ankle + thick[2], ankle + p[c + 1] * long[2] + thick[3]);
+      const far = 1 + LEGGY * this.bold;
+      const ankle = spot[1] + (p[a + 1] * long[0] + p[b + 1] * long[1]) * far;
+      low = Math.max(low, ankle + thick[2], ankle + p[c + 1] * long[2] * far + thick[3]);
     }
     return low - edge[3];
   }
@@ -407,7 +412,7 @@ export class Body {
   }
 
   /** On the stage: `m` is the matrix of her frame, x and y where her middle is when she stands still. */
-  project(m, x, y, act, dt, colors) {
+  project(m, x, y, act, dt, colors, hands) {
     const { at, box, edge, grown, near, spot, pose: p } = this;
     const size = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) * near;
     this.count = 0;
@@ -437,7 +442,7 @@ export class Body {
     for (let i = 0; i < 4; i++) {
       const { name, arm, x: qx, y: qy, bones, long, thick, joints, dress } = LIMB[i];
       const g = grown[i];
-      const l = smooth(0, 1, g), fat = Math.min(1, g * 2.4);
+      const l = smooth(0, 1, g) * (1 + (arm ? ARMY : LEGGY) * this.bold), fat = Math.min(1, g * 2.4);
       this.skin(qx * lerp(0.8, 1, g), qy);
       let ux = spot[0], uy = spot[1], uz = arm ? 6 : 0;
       const root = at[joints[0]];
@@ -457,8 +462,8 @@ export class Body {
       const [r, gr, b] = arm ? colors[0] : colors[2];
       const own = colors[1], k = arm ? SHADE.arm : SHADE.leg;
       const red = lerp(own[0], r, k), green = lerp(own[1], gr, k), blue = lerp(own[2], b, k);
-      const shape = arm ? HANDS[act?.[`shape${name}`]] ?? HANDS.mitt : null;
-      const big = arm ? act?.[`scale${name}`] ?? 1 : 1;
+      const shape = arm ? HANDS[act?.[`shape${name}`] ?? hands?.[i]] ?? HANDS.mitt : null;
+      const big = arm ? act?.[`scale${name}`] ?? 1 + HAND * this.bold : 1;
       for (let j = 0; j < 3; j++) {
         const d = AT[bones[j]];
         ux += p[d] * long[j] * l;
@@ -466,7 +471,7 @@ export class Body {
         uz += p[d + 2] * long[j] * l;
         const from = at[joints[j]], to = at[joints[j + 1]];
         // a hand before her is before all of her
-        put(to, ux, uy, arm && uz > 0 ? uz + 34 * smooth(2, 16, uz) : uz, thick[j + 1] * fat * (j === 2 ? big : 1));
+        put(to, ux, uy, arm && uz > 0 ? uz + 34 * smooth(2, 16, uz) : uz, thick[j + 1] * fat * (j === 2 ? big : 1 + 0.16 * (j + 1) * this.bold));
         to.a = Math.atan2(to.y - from.y, to.x - from.x);
         this.stroke(from.x, from.y, from.z * size, from.r, to.x, to.y, to.z * size, to.r, this.dress[dress[j]], red, green, blue);
       }

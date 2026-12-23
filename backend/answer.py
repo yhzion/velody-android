@@ -22,17 +22,18 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
+import means
 import phrases
 from handover import sentence_over
 from roles import RoleError
-from consent import TIME_RE, TURNS_READ, requests_in, wonders
+from consent import TIME_RE, TURNS_READ, about_tabs, requests_in, wonders
 
 log = logging.getLogger("velody.answer")
 
 # What each template is for, and whether its answer does something.
 TEMPLATES = {
     "chat": False, "recall": False, "weather": False, "time": False, "rex_status": False, "screen": False, "unable": False, "none": False,
-    "research": True, "explain": True, "rex_command": True, "music": True, "song": True, "clear": True, "dev": True, "memory": True,
+    "research": True, "explain": True, "agent": True, "job": True, "allow": True, "music": True, "song": True, "clear": True, "dev": True, "memory": True,
     "approve": True, "reject": True,
 }
 FACTS_AT_ONCE = 4
@@ -63,7 +64,7 @@ template:
 - recall: 이 대화에서 이미 말한 것을 다시 묻는다. 최근 대화에서 답한다. 거기 없으면 look_up.
 - time: 지금 시각과 날짜, 보스가 있는 곳. 아래에 있는 만큼만 바로 답한다.
 - weather: 날씨, 기온, 비, 미세먼지, 옷차림. facts weather.
-- research: 세상에 관한 물음(인물, 장소, 물건, 사건, 뉴스, 가격, 순위, 방법, 추천). facts look_up. 보고서처럼 몇 분 걸리는 깊은 조사를 원하거나 look_up이 못 찾았으면 action {"order": "조사할 것"}으로 에이전트에게 맡기고, 알아보고 말하겠다고 한다.
+- research: 세상에 관한 물음(인물, 장소, 물건, 사건, 뉴스, 가격, 순위, 방법, 추천). facts look_up. 여러 가지를 비교하거나 정리하는 깊은 조사, 결과를 파일이나 문서로 달라는 조사는 agent다. look_up이 못 찾았으면 action {"order": "조사할 것"}으로 에이전트에게 맡기고, 알아보고 말하겠다고 한다.
 - explain: he wants to understand something: what an idea, a law or a principle means, how something works, why it is so. He gets a lesson with a moving picture.
   A new one takes a while to prepare: wait, always before facts, is one short natural Korean sentence of your own that names the subject and says that you prepare the explanation; never that it is quick or takes
   a moment. facts look_up; its question is the order for the lesson: one full Korean sentence that says what he is to understand, about the subject itself, never about a lesson or ways of explaining it.
@@ -73,7 +74,9 @@ template:
   What stands under "준비하고 있는 설명" is on its way: when he asks for it again or how far it is, that is recall, and you say that it is still being prepared.
   A question with a short answer (a height, a date, a name, a price, who, when, how much) is research, also when he says "알려줘"; so is news about a person, product or event.
 - rex_status: 보스의 작업 탭과 세션이 무엇을 하는지, 보스의 결정을 기다리는 것. "배포 서버 재시작해도 되나"처럼 서버, 탭, 저장소, 디비를 지금 그렇게 해도 되는지 묻는 말도 여기다. 보지 않고 된다거나 안 된다고 하지 않는다. facts tabs.
-- rex_command: 작업 탭이나 세션에 지시를 전하기, 새로 만들기, 닫기. 컴퓨터의 파일, 폴더, 서버를 다루는 일(지우기, 옮기기, 재시작)도 에이전트가 하니 여기다. action {"order": "보스의 지시"}. 한 번에 둘을 시켰으면 order마다 그 부탁의 말만 쓴다.
+- agent: 다른 틀로 되지 않는 모든 할 일과 알아볼 일. 에이전트가 맡아서 끝내고 알린다. 에이전트가 할 수 있는 것: {means}. 이런 것을 묻는 말("새 메일 왔어?", "이번 주에 비는 날 있어?", "용량 얼마나 남았어?")도 facts 없이 여기다. 보스의 메일, 일정, 컴퓨터에 대한 것은 아래에 적혀 있지 않으면 모르는 것이니 짐작해 답하지 않는다. 못 한다고 하지 말고 맡긴다. action {"order": "보스의 부탁"}. order는 보스가 한 말 그대로, 한 번에 둘을 시켰으면 order마다 그 부탁의 말만 쓴다. 아래 '맡긴 일' 가운데 하나를 이어서 하라는 말이면 "job": 번호를 더한다. say는 해 보겠다거나 알아보겠다는 짧은 한 문장이다. 보내기나 지우기를 시켰어도 되묻지 않는다. 하기 직전에 에이전트가 버튼으로 묻는다.
+- job: 아래 '맡긴 일'이 어떻게 됐는지 묻는 말("그거 어떻게 됐어?", "다 됐어?")은 거기 적힌 것으로 바로 답한다. facts 없음. 그 일을 멈추라거나 그만두라는 말은 action {"stop": 번호}. '맡긴 일'에 없는 것을 물으면 rex_status다.
+- allow: 메일이나 일정을 읽어도 된다거나 이제 읽지 말라는 말. action {"means": "mail" 또는 "calendar", "on": true 또는 false}.
 - dev: 슬라임 앱이나 프로그램을 만들거나 고치기, 슬라임 화면과 동작을 바꿔 달라는 요구("그 카드는 이제 없어도 돼"). action {"order": "보스의 요구"}.
 - music: 있는 노래 틀기와 멈추기. 틀 때는 facts songs를 청하고, 찾은 뒤 action {"do": "play", "songs": [번호]}. 고른 노래 뒤에 찾은 나머지가 이어서 나온다. 보스가 한 곡만, 그 노래만처럼 고른 것만 틀라고 했을 때만 "only": true를 넣는다. 보스가 곡, 가수, 목록을 말했으면(named) 바로 틀고, 분위기만 말했으면 question으로 이대로 들을지 묻는다. 멈춤과 넘김은 facts 없이 action {"do": "stop"}, pause, resume, next.
 - song: 슬라임이 새 노래를 지어 부르기. action {"about": "노래 내용"}. 몇 분 걸린다.
@@ -81,8 +84,8 @@ template:
 - clear: 화면 치우기. action {"do": "clear"}.
 - memory: 기억해 달라는 부탁은 action {"remember": "기억할 것"}, 잘못 알아들은 낱말을 바로잡는 말은 action {"correct": true}.
 - approve, reject: 아래 '기다리는 것'에 대한 승낙과 거절. action {"target": "pending"}, "dev", "update" 중 하나. 기다리는 것이 없어도 앱을 업데이트하라는 말은 approve에 "update"다. 다른 노래를 골라 달라는 말은 music이다.
-- unable: 슬라임에게 없는 기능을 써 달라는 부탁. 슬라임이 할 수 있는 일은 위의 것이 전부다. 알람, 타이머, 일정, 전화, 문자, 메일, 주문, 결제, 휴대폰이나 집 안 기기 조작은 없다. 지금은 할 수 없다고 말한다. 없는 기능을 써 달라는 것은 dev도 rex_command도 아니다. dev는 슬라임을 고치거나 기능을 만들어 달라고 했을 때만이다.
-  "다섯 시에 배포 탭에 시작하라고 전해 줘"처럼 때가 들어 있어도 탭이나 세션에 전하라는 말은 rex_command다. order에 그때를 그대로 쓰고, 지금 한다고 말하지 않는다.
+- unable: 슬라임에게도 에이전트에게도 방법이 없는 것: {missing}. 지금은 할 수 없다고 말한다. 여기 없는 것은 agent에게 맡긴다. 없는 기능을 써 달라는 것은 dev가 아니다. dev는 슬라임을 고치거나 기능을 만들어 달라고 했을 때만이다.
+  "다섯 시에 배포 탭에 시작하라고 전해 줘"처럼 때가 들어 있어도 탭이나 세션에 전하라는 말은 agent다. order에 그때를 그대로 쓰고, 지금 한다고 말하지 않는다.
 - none: 슬라임에게 한 말이 아니다. 옆 사람과의 대화, 방송, 노래 가사, 뜻이 통하지 않는 조각. 둘째 객체를 쓰지 않는다. "이거 해 줘"처럼 부탁인데 무엇인지 알 수 없으면 none이 아니라 chat이고, 무엇을 할지 묻는다.
 
 tool:
@@ -110,11 +113,13 @@ say 쓰는 법:
 보스의 말: 다섯 시에 깨워 줘
 {"template": "unable"} {"say": "저한테는 알람이 없어서 깨워 드릴 수가 없어요."}
 보스의 말: 빌드 탭에 테스트 돌리라고 해
-{"template": "rex_command"} {"action": {"order": "빌드 탭에 테스트 돌리라고 해"}, "say": "네, 전하고 끝나면 말씀드릴게요."}
+{"template": "agent"} {"action": {"order": "빌드 탭에 테스트 돌리라고 해"}, "say": "네, 전하고 끝나면 말씀드릴게요."}
+보스의 말: 다운로드 폴더에서 계약서 좀 찾아 줘
+{"template": "agent"} {"action": {"order": "다운로드 폴더에서 계약서 좀 찾아 줘"}, "say": "네, 찾아보고 말씀드릴게요."}
 보스의 말: 음악 끄고 화면도 치워 줘
 {"requests": 2, "template": "music"} {"action": {"do": "stop"}, "say": "네, 음악 껐어요."} {"template": "clear"} {"action": {"do": "clear"}, "say": "화면도 치웠어요."}
 
-Reasoning strength: 1."""
+Reasoning strength: 1.""".replace("{means}", means.for_mind()).replace("{missing}", means.missing())
 # The last line is read by the chat template of Muse Glimmer 1.5, which writes it itself when it is missing: 8 for the
 # effort "low", the least a request can ask for. At 1 it thinks about a quarter less.
 
@@ -170,6 +175,7 @@ class Question:
     heard: str = ""  # how it was put by voice, when that has been done already
     told: str = ""  # the order in it, to the letter
     remake: Callable[[str], Question] | None = None  # the same question about another order
+    refused: Callable[[], Awaitable[Any]] | None = None  # who has to hear of a no in his words
 
 
 @dataclass
@@ -195,6 +201,7 @@ class Turn:
     on: Question | None = None  # the question on the screen that these words answer
     sent: list = field(default_factory=list)  # the orders of this utterance so far, whichever request they came from
     choices: str = ""  # what it offered to choose from
+    jobs: list = field(default_factory=list)  # the agent's jobs, as the mind was shown them
     reply_to: str = ""  # the question of Velody's that this answers
     follows: Any = None  # the request he goes on with, when she had begun to answer it (``handover.Handed``)
     others: list = field(default_factory=list)  # those requests, as the mind was shown them
@@ -606,7 +613,7 @@ class Answer:
         """Whether this call takes its time: the reply to a question, what a second look has begun, and a choice among songs
         for a mood. Everything else is answered quickly first (#94), and ``_checked`` decides whether that is good enough."""
         steps = self.turn.steps
-        return self.careful or any(step.songs and step.mood or step.template in WEIGHTY and not step.answered for step in steps)
+        return self.careful or any(step.songs and step.mood or weighty(step.template, step.heard) and not step.answered for step in steps)
 
     def _served(self, model: str, thought: bool) -> None:
         self.unsure = not thought
@@ -625,14 +632,15 @@ class Answer:
                 for key, value, _ in peek.feed(piece):
                     if key == "template":
                         templates.append(value)
-                        if value in WEIGHTY:
+                        if weighty(value, heard):
                             raise Doubt(value)
                     elif key == "requests" and isinstance(value, int):
                         count = value
-                    elif key == "action" and isinstance(value, dict) and value.get("order"):
+                    elif key == "action" and isinstance(value, dict) and value.get("order") and (templates[-1:] not in (["agent"], ["research"]) or about_tabs(str(value["order"]))):
                         raise Doubt("an order")
                     elif key == "facts":
                         looks = looks or bool(value)
+                looks = looks or "agent" in templates or "job" in templates  # somebody looks, or has looked
                 free = free or not several and (not first or bool(templates)) and count == 1 and (not work or looks)
                 if free:
                     yield held
@@ -794,7 +802,7 @@ class Answer:
         self.turn.template = self.turn.template or step.template
         step.instead, step.corrected = self.turn.instead, self.turn.corrected
         step.part = self.turn.requests > 1 or len(self.turn.steps) > 1
-        step.voice.passing = step.template in ("chat", "recall", "time", "weather", "rex_status")
+        step.voice.passing = step.template in ("chat", "recall", "time", "weather", "rex_status", "job")
         step.dropped, refused = await self.actions.begin(self.session, step)
         if refused:
             self.refusals.append(refused)
@@ -803,7 +811,7 @@ class Answer:
     @staticmethod
     def _talks(step: Turn) -> bool:
         """Whether its words may be said while they are written: no action of its own stands behind them."""
-        return not TEMPLATES[step.template] or step.template == "research" and step.found and step.action is None
+        return not TEMPLATES[step.template] or step.template == "research" and step.found and step.action is None or step.template == "job" and step.action is None
 
     async def _complete(self, step: Turn) -> None:
         """The answer to one request is written: do what it says, then say it."""
@@ -1027,12 +1035,20 @@ def promises(sentence: str) -> bool:
 
 
 # What is never spoken or done on the word of a quick answer.
-WEIGHTY = {"rex_command", "dev", "approve", "reject", "unable"}
+WEIGHTY = {"dev", "approve", "reject", "unable"}
+_STOPPED_RE = re.compile(r"멈|중단|취소|그만")
+
+
+def weighty(template: str, heard: str) -> bool:
+    """An order for a tab goes to an agent nobody holds back. The boss's own agent works in a box (``agent_box.py``)."""
+    return template in WEIGHTY or template == "agent" and about_tabs(heard)
+
+
 _WORK_RE = re.compile(r"서버|탭|세션|파일|폴더|디비|데이터베이스|서비스|배포|브랜치|깃|로그(?!인)|저장소|도커|백업|프로세스|커밋|푸시|컨테이너|클러스터")
 # What somebody else does later: the answer can say that it was handed over, not that it is done.
-DELEGATED = {"dev", "rex_command", "research"}
+DELEGATED = {"dev", "agent", "research"}
 OWN_WORDS = {"memory", *DELEGATED}  # what is kept or handed over is what the boss said, to the digit
-CARRIED = {"dev": "슬라임을 고치는 일로 맡겼다. 아직 고쳐지지 않았고, 없는 기능은 지금은 없다", "rex_command": "작업 탭에 전했다. 결과는 아직 없다",
+CARRIED = {"dev": "슬라임을 고치는 일로 맡겼다. 아직 고쳐지지 않았고, 없는 기능은 지금은 없다", "agent": "에이전트에게 맡겼다. 결과는 아직 없다",
            "research": "에이전트에게 조사를 맡겼다. 결과는 아직 없다", "memory": "기억했다"}
 _HANDED_RE = re.compile(r"전해|전했|전달|맡|시켰|시켜|알렸|알려|보냈|부탁|넘겼|시작했|말했|말해|적어|얘기|이야기|접수|넣었|요청|지시|라고\s*(?:했|해)")
 _DONE_RE = re.compile(r"([가-힣])(?:어요|습니다|죠|네요|답니다|고요|어)$")
@@ -1074,6 +1090,8 @@ def unbacked(step: Turn, sentence: str) -> bool:
     """Whether the words of an answer that has done nothing claim or promise that it has."""
     if step.backed:
         return False
+    if step.template == "job":  # it tells what the agent has done; only that something was stopped is a deed of hers
+        return _STOPPED_RE.search(sentence) is not None and (promises(sentence) or claims_done(sentence))
     if promises(sentence):
         return True
     if step.template == "unable":

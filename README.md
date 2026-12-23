@@ -153,7 +153,11 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 | `backend/protocol.py` | 폰과 게이트웨이 사이의 메시지 |
 | `backend/roles.py`, `model_roles.json`, `model_choice.py` | 역할별 모델과 대체 순서, 보스가 고른 모델 |
 | `backend/memory.py` | 대화 기록, 사실, 교정 사전, 말투 (SQLite) |
-| `backend/rex_observer.py`, `context_monitor.py`, `agent_tmux.py`, `dev_loop.py` | 작업 세션 관찰, 상주 에이전트, 음성 개발 루프 |
+| `backend/agent_jobs.py`, `agent_system_prompt.md`, `agent_private_prompt.md` | 보스의 비서 에이전트: 일마다 따로 도는 실행, 할 일의 규칙 |
+| `backend/agent_box.py`, `agent_inside.py`, `agent_tools.mjs` | 에이전트가 일하는 닫힌 상자(bubblewrap)와 거기서 밖으로 나가는 하나뿐인 길. 메일이나 일정을 읽는 일은 다른 일과 겹치지 않게 혼자 돌린다 |
+| `backend/agent_reach.py`, `agent_acts.py` | 상자 밖에서 볼 수 있는 것, 상자가 제안하면 게이트웨이가 굳혀 두고 버튼을 받은 뒤 대신 하는 일 |
+| `backend/means.py`, `google_read.py` | 에이전트가 쓸 수 있는 것의 목록(하나 더하려면 여기에 적기), 허용을 받고 읽기만 하는 메일과 일정 |
+| `backend/rex_observer.py`, `context_monitor.py`, `dev_loop.py` | 작업 세션 관찰, 음성 개발 루프 |
 | `backend/stage/director.py`, `streams.py`, `prompts.py`, `cues.py` | 화면을 쓰는 스트림, 프롬프트, 조각 해석, 서버 |
 | `backend/stage/lookup.py`, `finder.py` | 사실, 사진, 영상, 3D 자료 찾기 |
 | `backend/stage/maps.py` | 위치를 표시한 실제 지도 |

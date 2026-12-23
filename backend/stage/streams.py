@@ -124,6 +124,7 @@ class Answer(Stream):
         super().__init__(sid, model, "", situation, rank=rank)
         self.ask, self.data, self.hello, self.before = ask, data or {}, hello, before
         self.facts = facts  # awaited for them; None when they are all here
+        self.private = False  # it shows what stands in his files: nothing is looked up from it later
         self.choices, self.optional, self.past = list(choices or ()), optional, past
         self.asked = time.monotonic()
         self.room: Box = FULL
@@ -184,7 +185,7 @@ class Answer(Stream):
             self._emit(None)
             self.done.set()
         log.info("answer %s by %s done in %.1fs, first cue %.1fs: %s", self.id, "+".join(sorted(self.served)) or "nobody",
-                 time.monotonic() - self.started, self.first_cue or -1, self.idea)
+                 time.monotonic() - self.started, self.first_cue or -1, "" if self.private else self.idea)
 
     async def _know(self) -> bool:
         """Waits for the facts; meanwhile it is settled in which light and with which pictures they will be shown."""

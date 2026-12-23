@@ -126,17 +126,19 @@ function shade({ mean, ...parts }, ink, need) {
   return mean.map((v) => Math.round(v + (255 - v) * k));
 }
 
-function wear(el, ink, now = false) {
-  const drawn = el instanceof SVGElement;
+/** `now`: at once. `song`: with fewer blurs, for each of them takes the graphics card some surfaces of its own whenever the word is painted. */
+function wear(el, ink, now = false, song = false) {
+  const drawn = el instanceof SVGElement && !song; // in a song a drawing's words have the same shadow: a filter would be a surface
   const prop = drawn ? 'filter' : 'textShadow';
   const cs = getComputedStyle(el);
   const was = cs[prop];
   const own = halos.get(el)?.own ?? { css: was, inline: el.style[prop] };
   const c = ink && `rgb(${ink.join(' ')})`;
   el.style[prop] = !c ? own.inline
+    : song ? `0 0 .1em ${c}, 0 0 .1em ${c}, 0 0 .36em ${c}, 0 0 .36em ${c}${own.css === 'none' ? '' : `, ${own.css}`}`
     : drawn ? `drop-shadow(0 0 .07em ${c}) drop-shadow(0 0 .16em ${c}) drop-shadow(0 0 .3em ${c})`
       : `0 0 .06em ${c}, 0 0 .14em ${c}, 0 0 .3em ${c}, 0 0 .3em ${c}, 0 0 .7em ${c}${own.css === 'none' ? '' : `, ${own.css}`}`;
-  if (ink) halos.set(el, { ink, own });
+  if (ink) halos.set(el, { ink, own, song });
   else halos.delete(el);
   if (!now) el.animate([{ [prop]: was }, {}], { duration: 400, easing: 'ease-in-out' });
 }
@@ -154,7 +156,7 @@ export const ownShadow = (el, cs) => halos.get(bearer(el))?.own.css ?? cs.textSh
 /** The same word in the next moment keeps the ground it stood on. */
 export function pass(from, to) {
   const h = halos.get(bearer(from));
-  if (h && !halos.has(bearer(to)) && from instanceof SVGElement === to instanceof SVGElement) wear(bearer(to), h.ink, true);
+  if (h && !halos.has(bearer(to)) && from instanceof SVGElement === to instanceof SVGElement) wear(bearer(to), h.ink, true, h.song);
 }
 
 /** The words of a song get the scene's own dark or light around them before they are seen, without looking: a look costs a
@@ -166,7 +168,7 @@ export function dress(words, ground) {
     const cs = getComputedStyle(el);
     if (halos.has(el) || cs.webkitBackgroundClip.includes('text')) continue;
     const ink = rgba(el instanceof SVGElement ? cs.fill : cs.color);
-    if (ink && ratio(light(...ink.slice(0, 3)), light(...g.slice(0, 3))) >= 3) wear(el, g.slice(0, 3), true);
+    if (ink && ratio(light(...ink.slice(0, 3)), light(...g.slice(0, 3))) >= 3) wear(el, g.slice(0, 3), true, true);
   }
 }
 

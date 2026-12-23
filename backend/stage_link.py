@@ -61,9 +61,9 @@ class StageLink:
     # ------------------------------------------------------- to the stage
 
     def show(self, device: str, ask: str, *, data: dict | None = None, look_up: bool = False, choices: list[dict] = (),
-             optional: bool = False, location: dict | None = None) -> str:
+             optional: bool = False, location: dict | None = None, private: bool = False) -> str:
         """Put an answer on the phone's screen and return its id. With ``look_up`` the stage finds
-        the facts itself; ``looked_up`` hands them to the voice."""
+        the facts itself; ``looked_up`` hands them to the voice. ``private``: it may hold what stands in his files, and the stage looks nothing up from it later."""
         moment = uuid.uuid4().hex[:12]
         if look_up:
             while len(self._lookups) >= KEPT_LOOKUPS:
@@ -71,7 +71,7 @@ class StageLink:
             self._lookups[moment] = asyncio.get_running_loop().create_future()
         where = {"lat": location["lat"], "lon": location["lon"]} if location else None
         self._send({"type": "show", "id": moment, "device": device, "ask": ask, "data": data, "look_up": look_up,
-                    "choices": list(choices), "optional": optional, "location": where})
+                    "choices": list(choices), "optional": optional, "location": where, "private": private})
         return moment
 
     def teach(self, device: str, ask: str, wait: str, location: dict | None = None, kept: str = "", before: str = "") -> str:
@@ -98,15 +98,19 @@ class StageLink:
         """What he has answered to the question in sentence ``n``."""
         self._send({"type": "answered", "id": moment, "n": n, "said": words})
 
-    def facts(self, moment: str, data: dict) -> None:
+    def facts(self, moment: str, data: dict, private: bool = False) -> None:
         """More true data for an answer already on screen."""
-        self._send({"type": "facts", "id": moment, "data": data})
+        self._send({"type": "facts", "id": moment, "data": data, "private": private})
 
     def perform(self, device: str, track: dict) -> None:
         self._send({"type": "perform", "device": device, "track": track})
 
     def prepare(self, device: str, track: dict) -> None:
         self._send({"type": "prepare", "device": device, "track": track})
+
+    def scout(self, tracks: list[dict]) -> None:
+        """Songs that are proposed: their dances are looked for, cheaply, before he has chosen one."""
+        self._send({"type": "scout", "tracks": [{k: t.get(k) for k in ("id", "title", "artist", "duration_ms")} for t in tracks]})
 
     def lyrics(self, track: dict) -> None:
         """The words of a song that was sent without them; whoever performs it, or is about to, takes them up."""

@@ -14,8 +14,11 @@ import html
 import json
 import logging
 import time
+from pathlib import Path
 
 import choreo
+import music
+import point_dance
 import song_concept
 import song_space
 import songs
@@ -28,6 +31,7 @@ from cues import attr, with_attr
 log = logging.getLogger("performance")
 PAST = DATA / "performances.json"  # the journeys of the last songs, so that the next one is another
 AHEAD_S = 14.0  # what the camera reaches sooner stays as it is: the page has it built already
+HEARD_S = 12.0  # so long the learning of a dance waits for the words and the style of a song
 CURTAIN_S = 6.0  # a new song that can be played waits so long at most for its first lines
 TITLE_S = 4.0  # so much time before the first line is enough to read the title
 TITLE = -1  # its number among the lines
@@ -62,6 +66,9 @@ class Performance:
         self.ready = asyncio.Event()  # the beginning can be performed
         self.at, self.since = 0.0, None  # the page's clock: position, and when it was there; None while it stands still
         self.dance = choreo.by_rule(track)  # what she dances until somebody has thought about it
+        self.point: dict | None = None  # the real point choreography, once it is known
+        self.pointed: tuple[str, str] | None | bool = False  # what the page was last told of it
+        self.tasted = asyncio.Event()
         self.look = song_concept.Look(track, model, self.wishes["looks"])  # the hand of this play, and with it
         self.concept = self.look.concept  # the world that the song has for those who know it, found meanwhile
         self.task = asyncio.create_task(self._run())
@@ -72,7 +79,7 @@ class Performance:
         try:
             async with asyncio.TaskGroup() as self.group:
                 self.listening = self.group.create_task(self._listen())
-                beside = [self.group.create_task(work) for work in (self._taste(), self._choreograph(), self._color())]
+                beside = [self.group.create_task(work) for work in (self._taste(), self._choreograph(), self._learn_dance(), self._color())]
                 while not (self.session and self.whole and self.heard.is_set() and self.now() > self.beats["duration"] - 0.5):
                     await asyncio.sleep(0.5)
                 for task in filter(None, (*beside, self.describing, self.translating)):
@@ -103,6 +110,10 @@ class Performance:
             self.track["taste"] = told
             if self.session:
                 await self.session.send({"type": "data", "key": "taste", "value": {"id": self.track["id"], **told}})
+            if not self.tasted.is_set():
+                self.tasted.set()
+                await self._tell_dance()
+        self.tasted.set()
 
     async def _measured(self) -> dict:
         await self.measured.wait()
@@ -347,9 +358,39 @@ class Performance:
             self.dance = await choreo.plan(self.track, self.sections, self.text, self.concept.sheet, self.beats)
             await self._tell_dance()
 
+    async def _learn_dance(self) -> None:
+        """The point choreography that people know this song for, from a video of it (point_dance.py). Nothing of the song waits for this."""
+        if self.sung or not self.track.get("video"):
+            return  # nobody has danced it yet
+
+        async def heard() -> point_dance.Song:
+            await self.measured.wait()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(asyncio.gather(self.heard.wait(), self.tasted.wait()), HEARD_S)
+            if not point_dance.is_danced(self.track, self.concept.sheet):
+                raise point_dance.Unlearned("it is no dance song", 0)
+            path = self.track.get("path") or await asyncio.to_thread(music.prepare, self.track["id"])
+            return point_dance.Song(Path(path), self.beats, self.lines)
+        try:
+            async for point in point_dance.of(self.track, heard):
+                self.point = point
+                await self._tell_dance()
+        except point_dance.Unlearned as why:
+            log.info("%s: no point choreography: %s", self.track["title"], why)
+
     async def _tell_dance(self) -> None:
-        if self.session and self.dance:
-            await self.session.send({"type": "dance", "id": self.track["id"], "plan": self.dance})
+        """What she dances. Every dance song has a point: the real one, or until it is known (or if nobody shows it) one made for this song."""
+        plan = self.dance
+        if point_dance.is_danced(self.track, self.concept.sheet):
+            plan = {**plan, "point": self.point or plan.get("point") or choreo.made(self.track, plan)}
+        else:
+            plan = {**plan, "point": None}
+        if self.session:
+            told = plan["point"] and (plan["point"]["kind"], plan["point"]["name"])
+            if told != self.pointed:
+                self.pointed = told
+                log.info("%s: point choreography: %s", self.track["title"], f"{told[0]}, {told[1]}" if told else "none")
+            await self.session.send({"type": "dance", "id": self.track["id"], "plan": plan})
 
     async def _tell_music(self) -> None:
         beats = self.beats or songs.unheard(self.track, [])["beats"]  # its measurements follow in a moment

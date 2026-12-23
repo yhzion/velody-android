@@ -383,16 +383,17 @@ float shaded(vec2 p, float z, float unit) {
     vec2 ab = b.xy - a.xy, ap = p + vec2(-1.5, -2.5) * unit - a.xy;
     float t = clamp(dot(ap, ab) / max(dot(ab, ab), .01), 0., 1.);
     vec4 c = mix(a, b, t);
-    s = min(s, 1. - .42 * smoothstep(-6. * unit, 1. * unit, c.w - length(ap - ab * t)) * smoothstep(5. * unit, 13. * unit, c.z + c.w * .6 - z));
+    s = min(s, 1. - .55 * smoothstep(-6. * unit, 1. * unit, c.w - length(ap - ab * t)) * smoothstep(5. * unit, 13. * unit, c.z + c.w * .6 - z));
   }
   return s;
 }
 /** The liquid of the limbs: both arms have one colour, both legs one; near and far differ by light alone. */
-vec3 vein(Flesh f, float unit) {
+vec3 vein(Flesh f, float unit, float inner) {
   vec3 c = f.tint.rgb;
   vec3 full = max(vec3(0), mix(vec3(dot(c, vec3(.3, .59, .11))), c, 1.5));
   vec3 wet = mix(mix(full * .85, c, smoothstep(.1, .8, f.h)), mix(c, vec3(1), .6), f.h * f.h * f.h * .45 * B(0, 2).z);
   c = mix(wet, c * (.66 + .4 * f.h), f.tint.a);
+  c = mix(c, full * .42, .8 * smoothstep(.62, .1, f.h) * inner); // before her body it has a dark edge
   return mix(c, full * .5, .72 * smoothstep(4., -36., f.at / unit));
 }
 
@@ -490,7 +491,7 @@ void main() {
       }
     }
     if (mine < 1.) {
-      c = mix(vein(f, unit), c, mine);
+      c = mix(vein(f, unit, smoothstep(0., 5. * unit, drop)), c, mine);
       n = normalize(mix(f.n, n, mine) + vec3(0, 0, 1e-4));
       h = mix(sqrt(f.h), h, mine);
       glass *= mine;
@@ -672,23 +673,25 @@ export class Painter {
     this.box.w = 0;
   }
 
-  /** The canvas is only as large as what is on it: a sheet over the whole screen would be blended in every frame. It grows at
-   *  once and shrinks when it has been much too large for a while. */
+  /** The canvas is only as large as what is on it: a sheet over the whole screen would be blended in every frame. But another size means
+   *  new surfaces, and a dancer is wide in one beat and tall in the next: so it grows at once to what holds both, and shrinks only
+   *  when it has been much too large for a long while. */
   frame([x0, y0, x1, y1]) {
     const { box, gl } = this;
     const [w, h] = [x1 - x0, y1 - y0].map((v) => Math.ceil((v + 24) / 64) * 64);
     const fits = box.w >= Math.min(w, x1 - x0 + 2) && box.h >= Math.min(h, y1 - y0 + 2);
-    if (fits && box.w * box.h <= 1.8 * w * h) this.loose = this.time;
-    if (!fits || this.time - (this.loose ?? this.time) > 1.5 || !box.w) {
+    if (fits && box.w * box.h <= 2.4 * w * h) this.loose = this.time;
+    const shrinks = this.time - (this.loose ?? this.time) > 5;
+    if (!fits || shrinks || !box.w) {
       // Stretched wide or tall she is painted a little coarser, so that a picture never costs more than that of the round drop.
       let round = 0;
       for (const v of this.crowd) round += 27 * v.pos.r ** 2;
       this.dpr = Math.min(devicePixelRatio, this.fine) * clamp(Math.sqrt(round / (w * h)), 0.8, 1);
-      [box.w, box.h] = [w, h];
-      this.canvas.width = Math.round(w * this.dpr);
-      this.canvas.height = Math.round(h * this.dpr);
-      this.canvas.style.width = `${w}px`;
-      this.canvas.style.height = `${h}px`;
+      [box.w, box.h] = shrinks || w * h > 2.4 * box.w * box.h ? [w, h] : [Math.max(w, box.w), Math.max(h, box.h)];
+      this.canvas.width = Math.round(box.w * this.dpr);
+      this.canvas.height = Math.round(box.h * this.dpr);
+      this.canvas.style.width = `${box.w}px`;
+      this.canvas.style.height = `${box.h}px`;
       gl.viewport(0, 0, this.canvas.width, this.canvas.height);
       this.loose = this.time;
     }
@@ -1751,7 +1754,7 @@ export class Velody {
     const y = pos.y + (this.hop.y + (dance?.y ?? 0) + flat * 0.55 + this.nod.x * 0.12) * pos.r;
     body.solve();
     const frame = turned(this.frameM, lean, size);
-    body.project(frame, x, y, this.act, dt, this.color);
+    body.project(frame, x, y, this.act, dt, this.color, this.dances > 0.5 ? this.dancer.hands : null);
     body.matrices(frame, this.roundM, this.headM);
     const { head } = body.at;
     const own = head.r / SKIN;

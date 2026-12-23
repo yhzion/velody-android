@@ -1,0 +1,639 @@
+"""What a job of the agent wants done outside its box. The job only proposes it. The proposal is frozen the moment it is made: every value is
+checked, every file copied and hashed (``freeze``, called by the broker of the box). The gateway words the question from what is frozen
+(``question``), and after his press does exactly that, once (``do``). Nothing the job writes about its proposal is shown to him as fact.
+
+A kind of act is a pair of functions, ``freeze_<kind>`` and ``do_<kind>``, and its words in ``question``."""
+
+from __future__ import annotations
+
+import contextlib
+import ctypes
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import smtplib
+import ssl
+import stat
+import subprocess
+import threading
+import time
+import tomllib
+import unicodedata
+import urllib.request
+import uuid
+from email.message import EmailMessage
+from pathlib import Path
+
+import agent_jobs
+import agent_reach
+from agent_reach import HOME, UNSEEN_RE, Refused, in_home, line, told
+
+FOLDERS = {"Documents": "문서", "Downloads": "다운로드", "Desktop": "바탕화면", "Pictures": "사진", "Music": "음악", "Videos": "동영상"}
+OURS = Path("Documents/슬라임")  # new papers in here need no button
+# What is no paper might be run, or read as an order by some program: he sees all that stands in it.
+PAPERS = {".txt", ".md", ".csv", ".tsv", ".xlsx", ".docx", ".pptx", ".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp3", ".m4a", ".wav", ".mp4", ".srt", ".ics", ".zip"}
+ORDERS_RE = re.compile(r"(?i)^(?:agents?|claude|gemini|qwen|codex|skill|cursor|copilot|conventions|warp|makefile|cmakelists|requirements|constraints|readme\.agents?)\b.*\.(?:md|txt)$")  # what coding agents and builds take for their orders
+FILES, MOVES, TEXT, SCRIPT, COMMAND = 40, 500, 3000, 8000, 400
+JOB_BYTES = 1 << 30  # what the proposals of one job may hold in all
+MAIL_FILES = 20 << 20
+
+
+# --------------------------------------------------------------- freezing
+
+def _clean(value, what: str, limit: int, lines: bool = False, script: bool = False) -> str:
+    """Text as he will see it: nothing in it that is invisible, turns the direction of writing or pushes the rest out of sight."""
+    text = str(value or "").strip() if isinstance(value, (str, int)) else ""
+    if not text:
+        raise Refused(f"{what}: 비어 있다")
+    if len(text) > limit:
+        raise Refused(f"{what}: {limit}자까지만 된다. 보스가 다 읽고 정해야 한다")
+    if UNSEEN_RE.search(text) or not all(c.isprintable() or lines and c == "\n" or script and c == "\t" for c in text) or re.search(r"[^\S\n]{41,}|\n{4,}" if script else r"[^\S\n]{4,}|\n{4,}", text):
+        raise Refused(f"{what}: 보이지 않는 글자나 긴 빈칸이 들어 있다")
+    return text
+
+
+def _place(path) -> Path:
+    """Where something of his is, or is to be: in his home, not hidden, by a name he can read. The folder it stands in is the true one."""
+    asked = Path(agent_reach.as_his(_clean(path, "경로", 600)))
+    if ".." in asked.parts or not asked.is_absolute() or asked.name in ("", "."):
+        raise Refused(f"~/로 시작하는 온전한 경로로 쓴다: {path}")
+    place = in_home(str(asked.parent)) / asked.name
+    if place.parent == HOME and place.name in FOLDERS or place == HOME:
+        raise Refused("그 폴더 자체는 다룰 수 없다")
+    in_home(str(place)) if not place.is_symlink() else None
+    if place.name.startswith(".") or agent_reach.SECRET_NAME_RE.search(place.name):
+        raise Refused("숨은 파일이나 비밀은 다룰 수 없다")
+    return place
+
+
+def _same_name(place: Path) -> Path:
+    """The place as it is spelled on the disk. One name can be written in two ways that look the same (NFC, NFD): what is there in either is
+    this very place, and what is new is written in the usual one."""
+    at = HOME
+    for part in place.relative_to(HOME).parts:
+        if not os.path.lexists(at / part):
+            usual = unicodedata.normalize("NFC", part)
+            there = os.listdir(at) if at.is_dir() else []
+            part = next((name for name in there if unicodedata.normalize("NFC", name) == usual), usual)
+        at /= part
+    return at
+
+
+def _ours(place: Path) -> bool:
+    return HOME / OURS in (place, *place.parents)
+
+
+def _own(place: Path) -> bool:
+    return place.relative_to(HOME).parts[0] in FOLDERS
+
+
+def _paper(name: str) -> bool:
+    return Path(name).suffix.lower() in PAPERS and not ORDERS_RE.match(name)
+
+
+def _open_in(box: dict[str, Path], path) -> int:
+    """A regular file of the box, by the path it has there; no link on the way is followed, whatever the job does meanwhile."""
+    parts = Path(str(path)).parts
+    top, rest = (parts[1], parts[2:]) if parts and parts[0] == "/" and len(parts) > 2 else ("work", parts)
+    if top not in box or not rest or ".." in rest:
+        raise Refused(f"/work나 /in 안의 파일이어야 한다: {path}")
+    at = os.open(box[top], os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in rest[:-1]:
+            at, before = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=at), at
+            os.close(before)
+        found = os.open(rest[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=at)
+    except OSError as exc:
+        raise Refused(f"{path}: {exc.strerror}") from None
+    finally:
+        os.close(at)
+    if not stat.S_ISREG(os.fstat(found).st_mode):
+        os.close(found)
+        raise Refused(f"{path}: 파일이 아니다")
+    return found
+
+
+def _copy(source: int, target: Path) -> dict:
+    digest, size = hashlib.sha256(), 0
+    room = JOB_BYTES - sum(path.stat().st_size for path in target.parent.parent.glob("*/file*"))
+    with open(source, "rb") as reading, open(target, "xb") as writing:
+        while piece := reading.read(1 << 20):
+            digest.update(piece)
+            size += len(piece)
+            if size > room:
+                raise Refused(f"한 일에서 내놓는 파일은 모두 합쳐 {_size(JOB_BYTES)}까지다")
+            writing.write(piece)
+    target.chmod(0o400)
+    return {"size": size, "sha": digest.hexdigest()}
+
+
+def _sha(path: Path) -> str:
+    with open(path, "rb") as reading:
+        return hashlib.file_digest(reading, "sha256").hexdigest()
+
+
+def _state(place: Path) -> dict:
+    """What stands at a place now, so that nothing else is touched after his press: all of it, however deep."""
+    about = os.lstat(place)
+    digest, files, size = hashlib.sha256(f"{about.st_dev} {about.st_ino} {about.st_mode}".encode()), 0, 0
+    until = time.monotonic() + 120
+    left = [place]
+    while left:
+        at = left.pop()
+        here = os.lstat(at)
+        digest.update(f"{at}\0{here.st_ino} {here.st_size} {here.st_mtime_ns}".encode("utf-8", "surrogateescape"))
+        if stat.S_ISDIR(here.st_mode):
+            left += sorted((Path(entry.path) for entry in os.scandir(at)), reverse=True)
+        else:
+            files, size = files + 1, size + here.st_size
+        if time.monotonic() > until:
+            raise Refused("너무 커서 다 세지 못했다. 더 작은 단위로 나눈다")
+    return {"folder": stat.S_ISDIR(about.st_mode), "files": files, "size": size, "sha": digest.hexdigest()}
+
+
+def _holds(place: Path) -> dict:
+    """The files in a folder, for him to read before it is moved or thrown away. In ``OURS``, where jobs lay files without asking, all of them, with
+    what stands in those that are text."""
+    if not place.is_dir() or place.is_symlink():
+        return {}
+    found = sorted(Path(top, name) for top, _, names in os.walk(place) for name in names)
+    if _ours(place) and len(found) > FILES:
+        raise Refused(f"{told(place)}: 파일이 {FILES}개가 넘는 폴더는 여기서 통째로 옮길 수 없다. 나눠서 옮긴다")
+    held = []
+    for file in found[:FILES]:
+        text = _text(file, file.name) if _ours(place) and file.is_file() and not file.is_symlink() else None
+        held.append({"name": line(file.relative_to(place), 200), **({"text": text} if text is not None else {})})
+    return {"holds": held, "more": len(found) - len(held)}
+
+
+def _frozen_copy(box: dict[str, Path], path, name: str, folder: Path, n: int, shown: bool = True) -> dict:
+    """A file of the box, copied for an act. ``is``: the file of his that it is a copy of, when it goes by another name;
+    ``text``: all that stands in it, when it is text and ``shown`` to him."""
+    file = {"file": f"file{n}", **_copy(_open_in(box, path), folder / f"file{n}")}
+    if shown and (text := _text(folder / file["file"], name)) is not None:
+        file["text"] = text
+    brought = box["in"] / "files" if "in" in box else None
+    for top, _, names in os.walk(brought) if brought is not None and file["size"] else ():
+        for his in (Path(top) / one for one in names if one != name):
+            if his.stat().st_size == file["size"] and _sha(his) == file["sha"]:
+                file["is"] = str(HOME / his.relative_to(brought))
+    return file
+
+
+# How a paper that is no plain text begins. Anything else under such a name is text, or nothing that he should be told is a paper.
+BEGINS = {".pdf": (b"%PDF-",), ".png": (b"\x89PNG",), ".jpg": (b"\xff\xd8\xff",), ".jpeg": (b"\xff\xd8\xff",), ".gif": (b"GIF8",), ".webp": (b"RIFF",), ".wav": (b"RIFF",), ".mp3": (b"ID3", b"\xff\xfb", b"\xff\xf3", b"\xff\xf2"),
+          **dict.fromkeys((".xlsx", ".docx", ".pptx", ".zip"), (b"PK\x03\x04", b"PK\x05\x06")), **dict.fromkeys((".mp4", ".m4a"), (b"\0\0\0",))}
+
+
+def _text(path: Path, name: str) -> str | None:
+    """All that stands in a file, to the last sign; None for a picture, a sound or a document that begins as its name says."""
+    with open(path, "rb") as reading:
+        head = reading.read(8)
+    if _paper(name) and head.startswith(BEGINS.get(Path(name).suffix.lower()) or ()):
+        return None
+    if path.stat().st_size > SCRIPT * 4:
+        raise Refused(f"{name}: 글로 된 파일은 보스가 다 읽어야 해서 {SCRIPT}자까지만 된다. 더 긴 글은 ~/Documents/슬라임/에 놓는다")
+    try:
+        raw = path.read_bytes().decode()
+    except UnicodeDecodeError:
+        raise Refused(f"{name}: 보스가 읽을 수 있는 글이 아니고, 이름과 같은 종류의 문서도 아니다") from None
+    raw = raw.removeprefix("\ufeff").replace("\r\n", "\n")
+    text = _clean(raw, name, SCRIPT, lines=True, script=True)
+    if text != raw.removesuffix("\n"):
+        raise Refused(f"{name}: 앞이나 뒤에 빈칸이나 빈 줄이 붙어 있다")
+    return text
+
+
+def _attached(given, box, folder: Path, limit: int, shown: bool = False) -> list[dict]:
+    files = []
+    for n, path in enumerate(given or []):
+        if n >= 10:
+            raise Refused("파일은 열 개까지다")
+        name = _clean(Path(str(path)).name, "파일 이름", 120)
+        files.append({"name": name, **_frozen_copy(box, path, name, folder, n, shown=shown or not _paper(name))})
+    if sum(file["size"] for file in files) > limit:
+        raise Refused("파일이 너무 크다")
+    return files
+
+
+def freeze_place(given: dict, box: dict, folder: Path) -> dict:
+    items = given.get("files")
+    if not isinstance(items, list) or not 0 < len(items) <= FILES:
+        raise Refused(f"files에 {{from, to}}를 {FILES}개까지 적는다")
+    out, left = [], _left(folder)
+    for n, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise Refused("files의 모양이 틀렸다")
+        place = _same_name(_place(item.get("to")))
+        if place.is_symlink() or place.exists() and not place.is_file():
+            raise Refused(f"{told(place)}: 폴더나 바로가기를 파일로 바꿀 수 없다")
+        if str(place) in [other["to"] for other in out]:
+            raise Refused("같은 곳이 두 번 나온다")
+        ours = HOME / OURS in place.parents and _paper(place.name) and not place.exists()
+        out.append({"to": str(place), **_frozen_copy(box, item.get("from"), place.name, folder, n, shown=not ours),
+                    "over": {"size": place.stat().st_size, "sha": _sha(place)} if place.exists() else None, "left": unicodedata.normalize("NFC", str(place)) in left})
+    return {"files": out}
+
+
+def _left(folder: Path) -> set[str]:
+    """The places that a job has cleared lately, or has asked to: what comes there now takes the place of something of his."""
+    out = set()
+    for path in folder.parents[2].glob("*/acts/*/act.json"):
+        with contextlib.suppress(OSError, ValueError):
+            act = json.loads(path.read_text())
+            out.update(unicodedata.normalize("NFC", path) for path in [move["from"] for move in act.get("moves", ())] + [item["path"] for item in act.get("paths", ())])
+    return out
+
+
+def freeze_move(given: dict, box: dict, folder: Path) -> dict:
+    items = given.get("moves")
+    if not isinstance(items, list) or not 0 < len(items) <= MOVES:
+        raise Refused(f"moves에 {{from, to}}를 {MOVES}개까지 적는다")
+    out, left = [], _left(folder)
+    for item in items:
+        source, place = _place((item or {}).get("from")), _same_name(_place((item or {}).get("to")))
+        if not _own(source) or not _own(place):
+            raise Refused("문서, 다운로드, 바탕화면, 사진, 음악, 동영상 안에서만 옮길 수 있다")
+        if not os.path.lexists(source):
+            raise Refused(f"없다: {told(source)}")
+        if os.path.lexists(place):
+            raise Refused(f"그 자리에 이미 있다: {told(place)}")
+        if source.name != place.name and (source.is_dir() or not _paper(place.name) or source.suffix.lower() != place.suffix.lower()):
+            raise Refused(f"이렇게 이름을 바꿀 수는 없다: {place.name}")
+        plain = (source.name == place.name and _paper(place.name) and source.is_file() and not source.is_symlink() and unicodedata.normalize("NFC", str(place)) not in left
+                 and not _ours(source))  # what jobs have laid there without a press does not get further without one
+        text = _text(source, source.name) if _ours(source) and source.is_file() and not source.is_symlink() else None
+        out.append({"from": str(source), "to": str(place), "asks": not plain, "sha": _state(source)["sha"], **_holds(source), **({"text": text} if text is not None else {})})
+    if sum(move["asks"] for move in out) > FILES:
+        raise Refused(f"이름을 바꾸거나 문서가 아닌 것을 옮기는 일은 한 번에 {FILES}개까지다. 보스가 다 읽고 정해야 한다")
+    return {"moves": out}
+
+
+def freeze_delete(given: dict, box: dict, folder: Path) -> dict:
+    paths = given.get("paths")
+    if not isinstance(paths, list) or not 0 < len(paths) <= FILES:
+        raise Refused(f"paths에 {FILES}개까지 적는다. 더 많으면 폴더째로 적는다")
+    out = []
+    for path in paths:
+        place = _place(path)
+        if not os.path.lexists(place):
+            raise Refused(f"없다: {told(place)}")
+        if any(place == Path(o["path"]) or Path(o["path"]) in place.parents or place in Path(o["path"]).parents for o in out):
+            raise Refused("같은 것이 두 번 나온다")
+        out.append({"path": str(place), **_state(place), **_holds(place)})
+    return {"paths": out}
+
+
+_ADDRESS_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+")
+
+
+def freeze_mail(given: dict, box: dict, folder: Path) -> dict:
+    people = {}
+    for key in ("to", "cc", "bcc"):
+        named = given.get(key) or []
+        people[key] = [named] if isinstance(named, str) else list(named) if isinstance(named, list) else []
+        if not all(isinstance(one, str) and _ADDRESS_RE.fullmatch(one) for one in people[key]):
+            raise Refused(f"{key}에는 메일 주소만 적는다")
+    if not people["to"] or sum(map(len, people.values())) > 10:
+        raise Refused("받는 사람은 한 명에서 열 명까지다")
+    subject = _clean(given.get("subject"), "제목", 150)
+    if "=?" in subject:
+        raise Refused("제목: =?는 쓸 수 없다. 받는 쪽에서 다른 글자로 풀린다")
+    return {**people, "subject": subject, "body": _clean(given.get("body"), "내용", TEXT, lines=True), "files": _attached(given.get("files"), box, folder, MAIL_FILES)}
+
+
+def freeze_telegram(given: dict, box: dict, folder: Path) -> dict:
+    return {"body": _clean(given.get("text"), "내용", TEXT, lines=True), "files": _attached(given.get("files"), box, folder, 45 << 20)}
+
+
+def freeze_command(given: dict, box: dict, folder: Path) -> dict:
+    command = _clean(given.get("command"), "명령", COMMAND)
+    if re.search(r"[^\x20-\x7e가-힣ㄱ-ㅎㅏ-ㅣ]", command):
+        raise Refused("명령에는 영문자, 한글, 보통 기호만 쓴다")
+    # Only words that say what they are: nothing that the shell makes something else of, and no program that has others run something outside.
+    if re.search(r"[*?\[\]{}$`\\]", command):
+        raise Refused("명령에는 *, ?, [ ], { }, $, `, \\를 쓸 수 없다. 보스가 읽는 그대로여야 한다")
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        raise Refused("명령의 따옴표가 맞지 않는다") from None
+    if re.search(r"(?:^|[;|&(]\s*|(?<!\w)(?:-c|sudo|env|exec|nohup|time|xargs)\s+)(?:\S*/)?(?:tmux|screen|systemd-run|at|batch|crontab|busctl|gdbus|dbus-send|docker\s+(?:run|exec|create))(?:\s|$)", " ".join(words)):
+        raise Refused("다른 프로그램에게 시켜서 돌리는 명령은 쓸 수 없다")
+    if re.search(r"velody/(?:jobs|work)|velody-jobs|/proc\b|/work/|/in/|" + "|".join(FOLDERS), f"{command} {' '.join(words)}"):
+        raise Refused("명령은 상자 안이나 문서, 다운로드 같은 폴더의 파일을 쓸 수 없다. 그 파일은 상자 안으로 가져와 다루고 place, move, delete로 바꾼다")
+    if given.get("where", "here") not in ("here", "mac"):
+        raise Refused("where는 here나 mac이다")
+    return {"command": command, "where": given.get("where", "here")}
+
+
+def freeze_mac_place(given: dict, box: dict, folder: Path) -> dict:
+    to = _clean(given.get("to"), "경로", 300)
+    agent_reach.mac_path(to)
+    return {"to": "~/" + re.sub(r"^(?:~|/Users/[^/]+)/", "", to), "files": _attached([given.get("from")], box, folder, 1 << 30, shown=True)}
+
+
+def _words(value, what: str, limit: int) -> str:
+    """Words for a tab: a program there takes a line that begins with a sign for a command or a file."""
+    text = _clean(value, what, limit)
+    if not text[0].isalnum():
+        raise Refused(f"{what}: 글자나 숫자로 시작해야 한다")
+    return text
+
+
+def _tab(block) -> dict:
+    found = next((tab for tab in agent_reach.tabs() if tab["block"] == block), None)
+    if found is None:
+        raise Refused("그런 탭이 없다. rex_tabs로 먼저 찾는다")
+    return {key: found[key] for key in ("block", "session_id")} | {key: line(found[key]) for key in ("session", "tab", "title")}  # whoever has named it: a name must not look like a question
+
+
+def freeze_tab_say(given: dict, box: dict, folder: Path) -> dict:
+    return {"tab": _tab(given.get("block")), "body": _words(given.get("text"), "전할 말", 600)}
+
+
+def freeze_tab_close(given: dict, box: dict, folder: Path) -> dict:
+    return {"tab": _tab(given.get("block"))}
+
+
+def freeze_tab_new(given: dict, box: dict, folder: Path) -> dict:
+    return {"name": _words(given.get("name"), "이름", 40), "body": _words(given["text"], "시킬 일", 600) if given.get("text") else ""}
+
+
+def freeze_web(given: dict, box: dict, folder: Path) -> dict:
+    """Asked by the broker, not by the job: whether a job that has read his files may use the web."""
+    return {"what": "페이지" if given.get("what") == "open_page" else "검색", "body": _clean(given.get("text"), "찾을 말", 500), **{key: given[key] for key in ("searches", "pages", "more")}}
+
+
+KINDS = {name.removeprefix("freeze_"): make for name, make in list(globals().items()) if name.startswith("freeze_")}
+
+
+def freeze(kind: str, given: dict, box: dict[str, Path], folder: Path, read: list[str] = ()) -> dict:
+    """The proposal as it will be shown and done; ``folder`` is a new one that the box never sees, ``read`` what the job has read of his. ``Refused`` tells the job what is wrong with it."""
+    if kind not in KINDS or not isinstance(given, dict):
+        raise Refused(f"그런 일은 없다: {kind}")
+    with _FREEZING:
+        return _freeze(kind, given, box, folder, read)
+
+
+_FREEZING = threading.Lock()  # one after the other: each has to know how much room the one before has taken, and which places it has cleared
+
+
+def _freeze(kind: str, given: dict, box: dict[str, Path], folder: Path, read: list[str]) -> dict:
+    folder.mkdir(parents=True, mode=0o700)
+    try:
+        act = {"id": uuid.uuid4().hex, "kind": kind, "at": time.time(), "read": list(read), **KINDS[kind](given, box, folder)}
+        (folder / "act.part").write_text(json.dumps(act, ensure_ascii=False))
+        (folder / "act.part").rename(folder / "act.json")
+        return act
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+
+
+# ------------------------------------------------------------- his question
+
+def _size(size: int) -> str:
+    return next(f"{size / unit:.1f}{name}" for unit, name in ((1e9, "GB"), (1e6, "MB"), (1e3, "KB"), (1, "B")) if size >= unit or unit == 1)
+
+
+def _named(path: str) -> str:
+    """A path the way he knows it: 문서/보고서/표.csv."""
+    parts = Path(path).relative_to(HOME).parts
+    return "/".join([FOLDERS.get(parts[0], parts[0]) if len(parts) > 1 else f"홈/{parts[0]}", *parts[1:]])
+
+
+def _is(file: dict) -> str:
+    return f", '{_named(file['is'])}'의 사본" if file.get("is") else ""
+
+
+def _texts(files: list[tuple[str, dict]]) -> str:
+    """What stands in files that are asked about, and of which it cannot be seen here."""
+    files = [(f"{name}/{held['name']}", held) for name, file in files for held in file.get("holds", ())] + [(name, file) for name, file in files if "holds" not in file]
+    unseen = [name for name, file in files if "text" not in file]
+    return "".join(f"\n{name}에 적힌 것 전부:\n{file['text']}" for name, file in files if "text" in file) + (f"\n내용을 여기서 볼 수 없는 파일: {', '.join(unseen)}" if unseen else "")
+
+
+def _inside(items: list[tuple[str, dict]]) -> str:
+    """The files in the folders among them."""
+    return "".join(f"\n{name} 폴더에 든 파일: {', '.join(held['name'] for held in item['holds']) or '없음'}" + (f" 외 {item['more']:,}개" if item["more"] else "") for name, item in items if "holds" in item)
+
+
+def _files(files: list[dict]) -> str:
+    return (f"\n붙이는 파일 {len(files)}개: " + ", ".join(f"{file['name']} ({_size(file['size'])}{_is(file)})" for file in files) + _texts([(file["name"], file) for file in files])) if files else ""
+
+
+def _read(act: dict) -> str:
+    """What of his the job has read: any of it can stand in what goes out, changed as it may be."""
+    names = [line(_named(str(HOME / one[2:])) if one.startswith("~/") else re.sub(r"~/(\w+)", lambda at: FOLDERS.get(at[1], at[0]), one), 120) for one in act.get("read", ())]
+    return f"\n이 일이 읽은 것: {', '.join(names[:12])}" + (f" 외 {len(names) - 12}개" if len(names) > 12 else "") if names else ""
+
+
+def question(act: dict) -> tuple[str, str, str] | None:
+    """(what is shown, the button, what is said), all of it from what is frozen; None when it needs no press: a new paper in ``OURS``, or
+    papers that keep their names and only go to another of his folders, where nothing of his has just been."""
+    kind = act["kind"]
+    if kind == "place":
+        over = [file for file in act["files"] if file["over"] or file["left"]]
+        strange = [file for file in act["files"] if file not in over and not (HOME / OURS in Path(file["to"]).parents and _paper(Path(file["to"]).name))]
+        if not over and not strange:
+            return None
+        text = f"파일 {len(over)}개를 새 내용으로 바꿀까요? 전 것은 따로 남아 있어요: " + ", ".join(_named(file["to"]) + _is(file) for file in over) if over else ""
+        text += ("\n" if over and strange else "") + (f"새 파일 {len(strange)}개를 여기에 놓을까요? " + ", ".join(_named(file["to"]) + _is(file) for file in strange) if strange else "") + _texts([(_named(file["to"]), file) for file in over + strange])
+        return text, "바꾸기" if over else "놓기", f"파일 {len(over) + len(strange)}개를 {'바꿀까요' if over else '놓을까요'}?"
+    if kind == "move":
+        asked = [move for move in act["moves"] if move["asks"]]
+        if not asked:
+            return None
+        named = [(_named(move["from"]), move) for move in asked]
+        rest = f"\n그 밖에 {len(act['moves']) - len(asked)}개는 이름 그대로 옮겨요." if len(asked) < len(act["moves"]) else ""
+        return (f"{len(asked)}개를 옮기거나 이름을 바꿀까요?" + "".join(f"\n{_named(move['from'])} → {_named(move['to'])}" for move in asked) + rest + _inside(named) + _texts(named),
+                "옮기기", f"{len(asked)}개를 옮기거나 이름을 바꿀까요?")
+    if kind == "delete":
+        names = ", ".join(f"{_named(p['path'])}{' 폴더 전체' if p['folder'] else ''} (파일 {p['files']:,}개, {_size(p['size'])})" if p["folder"] else f"{_named(p['path'])} ({_size(p['size'])})" for p in act["paths"])
+        count = sum(p["files"] for p in act["paths"])
+        return f"파일 {count:,}개, {_size(sum(p['size'] for p in act['paths']))}를 휴지통에 버릴까요? {names}{_inside([(_named(p['path']), p) for p in act['paths']])}", "휴지통에 버리기", f"파일 {count:,}개를 휴지통에 버릴까요?"
+    if kind == "mail":
+        people = ", ".join(act["to"]) + (f", 참조 {', '.join(act['cc'])}" if act["cc"] else "") + (f", 숨은 참조 {', '.join(act['bcc'])}" if act["bcc"] else "")
+        return f"{people}에게 메일을 보낼까요?\n제목: {act['subject']}{_files(act['files'])}{_read(act)}\n내용: {act['body']}", "메일 보내기", f"{len(act['to']) + len(act['cc']) + len(act['bcc'])}명에게 메일을 보낼까요? 받는 사람과 내용은 화면에 있어요."
+    if kind == "telegram":
+        return f"보스의 텔레그램으로 보낼까요?{_files(act['files'])}{_read(act)}\n내용: {act['body']}", "텔레그램 보내기", "보스의 텔레그램으로 보낼까요? 내용은 화면에 있어요."
+    if kind == "web":
+        asks = "그 사이 보스의 것을 더 읽었어요. 인터넷에서 계속 찾아볼까요?" if act["more"] else "보스의 파일이나 탭을 읽은 일이에요. 이제 인터넷에서도 찾아볼까요?"
+        return (f"{asks} 검색 {act['searches']}번, 페이지 {act['pages']}쪽까지예요. 찾는 말에 읽은 내용이 섞일 수 있고, 어느 페이지를 여는지로도 조금은 새어 나갈 수 있어요.{_read(act)}\n첫 {act['what']}: {act['body']}", "찾아보기",
+                "보스의 파일이나 탭을 읽은 일인데 인터넷에서도 찾아볼까요? 읽은 것과 처음 찾을 말은 화면에 있어요.")
+    if kind == "command":
+        where = "맥에서" if act["where"] == "mac" else "컴퓨터에서"
+        return f"{where} 이 명령을 그대로 실행할까요? 무엇을 하는 명령인지 모르시면 누르지 마세요.\n{act['command']}", "명령 실행하기", f"{where} 명령 하나를 실행할까요? 명령은 화면에 그대로 있어요."
+    if kind == "mac_place":
+        return f"맥의 {act['to']}에 파일을 놓을까요?{_files(act['files'])}", "맥에 놓기", "맥에 파일을 놓을까요?"
+    if kind == "tab_new":
+        return f"'{act['name']}' 탭을 새로 만들까요?" + (f"\n시킬 일: {act['body']}" if act["body"] else ""), "탭 만들기", f"'{act['name']}' 탭을 새로 만들까요?"
+    tab = "'" + " / ".join(filter(None, (act["tab"]["session"], act["tab"]["tab"]))) + "' 탭" + (f"({act['tab']['title']})" if act["tab"]["title"] else "")
+    if kind == "tab_say":
+        return f"{tab}에 이렇게 전할까요?\n{act['body']}", "전하기", f"'{act['tab']['tab']}' 탭에 전할까요? 전할 말은 화면에 있어요."
+    return f"{tab}을 닫을까요? 거기서 돌던 일도 끝나요.", "탭 닫기", f"'{act['tab']['tab']}' 탭을 닫을까요?"
+
+
+# ---------------------------------------------------------------- doing it
+
+class Changed(Exception):
+    """What he has agreed to is not what is there any more; nothing was done."""
+
+
+def _frozen(file: dict, folder: Path) -> Path:
+    path = folder / file["file"]
+    if path.stat().st_size != file["size"] or _sha(path) != file["sha"]:
+        raise Changed("준비해 둔 파일이 달라졌다")
+    return path
+
+
+def _rename_new(source: Path, place: Path) -> None:
+    """Rename that never replaces anything (RENAME_NOREPLACE)."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.renameat2(-100, os.fsencode(source), -100, os.fsencode(place), 1):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), str(place))
+
+
+def do_place(act: dict, folder: Path, before: Path) -> str:
+    for file in act["files"]:  # all of them are looked at before the first is touched
+        place = _place(file["to"])
+        there = {"size": place.stat().st_size, "sha": _sha(place)} if place.is_file() and not place.is_symlink() else None
+        if there != file["over"] or os.path.lexists(place) and there is None or str(place) != file["to"]:
+            raise Changed(f"{told(place)}: 그 사이 달라졌다")
+        _frozen(file, folder)
+    for file in act["files"]:
+        place = Path(file["to"])
+        place.parent.mkdir(parents=True, exist_ok=True)
+        fresh = place.with_name(f".{place.name[:80]}.{act['id'][:8]}")
+        shutil.copyfile(folder / file["file"], fresh)
+        if file["over"]:
+            kept = before / str(place.relative_to(HOME)).replace("/", "%")
+            before.mkdir(parents=True, exist_ok=True, mode=0o700)
+            shutil.copy2(place, kept)
+            shutil.copymode(place, fresh)
+            os.replace(fresh, place)
+        else:
+            try:
+                _rename_new(fresh, place)
+            finally:
+                fresh.unlink(missing_ok=True)
+    return "놓았다: " + ", ".join(told(Path(file["to"])) for file in act["files"])
+
+
+def do_move(act: dict, folder: Path, before: Path) -> str:
+    done = []
+    for move in act["moves"]:
+        source, place = _place(move["from"]), _place(move["to"])
+        try:
+            if (str(source), str(place)) != (move["from"], move["to"]) or _state(source)["sha"] != move["sha"]:
+                raise OSError(0, "그 사이 달라졌다")
+            place.parent.mkdir(parents=True, exist_ok=True)
+            _rename_new(source, place)
+        except OSError as exc:
+            return f"{len(done)}개를 옮기고 멈췄다. {told(source)}: {exc.strerror}"
+        done.append(f"{told(source)} -> {told(place)}")
+    return f"{len(done)}개를 옮겼다:\n" + "\n".join(done[:100])
+
+
+def do_delete(act: dict, folder: Path, before: Path) -> str:
+    for item in act["paths"]:
+        place = _place(item["path"])
+        if str(place) != item["path"] or not os.path.lexists(place) or _state(place) != {key: item[key] for key in ("folder", "files", "size", "sha")}:
+            raise Changed(f"{told(place)}: 그 사이 달라졌다")
+    subprocess.run(["gio", "trash", "--", *(item["path"] for item in act["paths"])], check=True, capture_output=True, text=True, timeout=600)
+    return "휴지통으로 옮겼다: " + ", ".join(told(Path(item["path"])) for item in act["paths"])
+
+
+def _login_env(*names: str) -> dict[str, str]:
+    """What his login shell sets and a service does not know."""
+    out = subprocess.run(["bash", "-lc", 'for n in "$@"; do printf "%s\\0" "${!n}"; done', "-", *names], capture_output=True, text=True, timeout=20).stdout
+    return dict(zip(names, out.split("\0")))
+
+
+def do_mail(act: dict, folder: Path, before: Path) -> str:
+    env = _login_env("CLAUDE_SMTP_USER", "CLAUDE_SMTP_PASSWORD")
+    mail = EmailMessage()
+    mail["From"], mail["To"], mail["Subject"], mail["Message-ID"] = env["CLAUDE_SMTP_USER"], ", ".join(act["to"]), act["subject"], f"<{act['id']}@velody>"
+    if act["cc"]:
+        mail["Cc"] = ", ".join(act["cc"])
+    mail.set_content(act["body"])
+    for file in act["files"]:
+        mail.add_attachment(_frozen(file, folder).read_bytes(), maintype="application", subtype="octet-stream", filename=file["name"])
+    with smtplib.SMTP("smtp.gmail.com", 587, timeout=60) as server:
+        server.starttls(context=ssl.create_default_context())
+        server.login(env["CLAUDE_SMTP_USER"], env["CLAUDE_SMTP_PASSWORD"])
+        refused = server.send_message(mail, to_addrs=[*act["to"], *act["cc"], *act["bcc"]])
+    return "보냈다" + (f". 받지 않은 주소: {', '.join(refused)}" if refused else "")
+
+
+def do_telegram(act: dict, folder: Path, before: Path) -> str:
+    home = HOME / ".config/codex/telegram"
+    token = re.search(r"TELEGRAM_BOT_TOKEN=[\"']?([^\"'\s]+)", (home / "token.env").read_text())[1]
+    profiles = tomllib.loads((home / "profiles.toml").read_text())
+    chat = profiles["profiles"][profiles["default_profile"]]["chat_id"]
+    for method, file in [("sendMessage", None), *(("sendDocument", file) for file in act["files"])]:
+        edge = uuid.uuid4().hex
+        fields = {"chat_id": str(chat), **({} if file else {"text": act["body"]})}
+        body = b"".join(f'--{edge}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode() for key, value in fields.items())
+        if file:
+            name = file["name"].replace('"', "'")
+            body += f'--{edge}\r\nContent-Disposition: form-data; name="document"; filename="{name}"\r\nContent-Type: application/octet-stream\r\n\r\n'.encode() + _frozen(file, folder).read_bytes() + b"\r\n"
+        try:
+            with urllib.request.urlopen(urllib.request.Request(f"https://api.telegram.org/bot{token}/{method}", body + f"--{edge}--\r\n".encode(), {"Content-Type": f"multipart/form-data; boundary={edge}"}), timeout=120):
+                pass
+        except OSError as exc:
+            raise RuntimeError(f"telegram: {type(exc).__name__}") from None  # its address holds the token
+    return "보냈다"
+
+
+def do_command(act: dict, folder: Path, before: Path) -> str:
+    """The line he has read, as it stood there. What lies in the boxes of the jobs, and in his folders, where they may lay new files without a
+    press, is out of its reach: it can run nothing he was not shown."""
+    if act["where"] == "mac":
+        done = agent_reach.mac(act["command"], 600)
+    else:
+        shut = [folder.parents[3], *([agent_jobs.RUN] if agent_jobs.RUN.is_dir() else []), *(HOME / name for name in FOLDERS if (HOME / name).is_dir())]  # the state of all jobs, and his folders
+        # The files of a box can be had through its processes, too; only a line that does nothing but end some sees them.
+        own = [] if re.fullmatch(r"(?:kill|pkill|killall)(?: [\w.:/=-]+)+", act["command"]) else ["--unshare-pid", "--proc", "/proc"]
+        done = subprocess.run(["bwrap", "--dev-bind", "/", "/", *own, *(arg for place in shut for arg in ("--tmpfs", str(place), "--remount-ro", str(place))), "--chdir", str(HOME), "--die-with-parent", "bash", "-lc", act["command"]], capture_output=True, timeout=600, stdin=subprocess.DEVNULL)
+    said = (done.stdout + done.stderr).decode("utf-8", "replace").strip()
+    return f"끝났다(코드 {done.returncode}). {said[-6000:]}"
+
+
+def do_mac_place(act: dict, folder: Path, before: Path) -> str:
+    with open(_frozen(act["files"][0], folder), "rb") as source:
+        done = agent_reach.mac(f"set -C; cat > {agent_reach.mac_path(act['to'])}", 900, stdin=source)
+    if done.returncode:
+        raise Changed("맥에 닿지 않거나 그 자리에 이미 파일이 있다")
+    return "맥에 놓았다"
+
+
+def do_web(act: dict, folder: Path, before: Path) -> str:
+    return "찾아봐도 된다"
+
+
+def do_tab_say(act: dict, folder: Path, before: Path) -> str:
+    if _tab(act["tab"]["block"])["session_id"] != act["tab"]["session_id"]:
+        raise Changed("탭이 달라졌다")
+    agent_reach.rex("send", "-s", act["tab"]["session_id"], "-b", act["tab"]["block"], "--submit", "--", act["body"])
+    return "전했다"
+
+
+def do_tab_close(act: dict, folder: Path, before: Path) -> str:
+    _tab(act["tab"]["block"])
+    agent_reach.rex("block", "close", "-s", act["tab"]["session_id"], act["tab"]["block"])
+    return "닫았다"
+
+
+def do_tab_new(act: dict, folder: Path, before: Path) -> str:
+    agent_reach.rex("session", "new", act["name"], *(["--keep-open", "--", "omp", act["body"]] if act["body"] else []))
+    return "만들었다"
+
+
+def do(act: dict, folder: Path, before: Path) -> str:
+    """Do a frozen act; ``before`` keeps what it replaces."""
+    return globals()[f"do_{act['kind']}"](act, folder, before)

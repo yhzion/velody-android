@@ -122,7 +122,8 @@ class EnteringTest(LateCase):
     def test_a_page_that_comes_back_gets_the_whole_song_in_one_message(self) -> None:
         async def story(session, page):
             session.perform(self.track(lyrics=checked(SYNCED)))
-            await settle()
+            while len(page.lines()) < len(WORDS):  # their letters are cut in a thread
+                await settle()
             again = type(page)()
             session.pages = [again]
             await session.arrive(again, {**session.hello, "have": {}})
