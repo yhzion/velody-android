@@ -70,6 +70,9 @@ class GeneratedOrders(unittest.TestCase):
     def test_without_tabs_nothing_leaves(self):
         self.assertEqual(consent.weigh(TEST[1], TEST[1], "order").does, ASK)
 
+    def test_an_order_that_points_at_something_is_put_to_him(self):
+        self.assertEqual(order("그거 조사해 줘", kind="research", turns=[("assistant", "양자 컴퓨터 이야기예요.")]).does, ASK)
+
     def test_a_particle_written_apart(self):
         self.assertEqual(order("전설의 포켓몬 뮤 에 대해서 조사해", "전설의 포켓몬 뮤에 대해서 조사해", "research").does, RUN)
         self.assertEqual(order("빌드 탭 에 테스트 돌리라고 해", TEST[1]).does, RUN)

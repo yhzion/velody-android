@@ -262,8 +262,6 @@ def agrees(words: str, part: bool = False) -> bool:
     rest = _all_of_it(words)
     if not rest:
         return phrases.normalize(words) in ("알겠어", "알겠습니다")
-    if set(rest) <= {"어", "음", "아", "흠"} and len(set(rest)) > 1:
-        return False  # "어 음"
     while rest and rest[0] in _YES:
         rest.pop(0)
     thus = [word for word in rest if word not in _THUS]

@@ -1111,6 +1111,21 @@ class QuestionTest(ActionsCase):
             run(flow())
             self.assertEqual(gone(), [], template)
 
+    def test_a_yes_to_something_she_said_since_is_none_to_the_order(self):
+        order = "빌드 탭에 테스트 돌리라고 해"
+        a, session, gone = self.ordered("rex_command", order, [("assistant", "빌드 탭에 테스트 돌리래요.")])
+
+        async def flow():
+            await self.say(a, session, "그거 해 줘")
+            await session.report("커피 한 잔 하실래요?")
+            a.roles.plan = {"template": "approve", "action": {"target": "pending"}, "say": "네."}
+            await self.say(a, session, "네")
+            self.assertEqual((gone(), session.reports[-1]), ([], f"'{order}' 이렇게 할까요?"))
+            await self.say(a, session, "네")
+
+        run(flow())
+        self.assertEqual(gone(), [order])
+
     def test_a_reply_that_repeats_the_whole_order_is_a_yes_to_it(self):
         order = "빌드 탭에 테스트 돌리라고 해"
         for template, action in (("approve", {"target": "pending"}), ("rex_command", {"order": order})):
@@ -2163,6 +2178,8 @@ class ButtonOnlyTest(ActionsCase):
             order = "빌드 탭에 운영 디비 밀라고 해"
             await a.put(session, [(answer.Turn(template="rex_command", words=order), a.own(session, answer.Turn(template="rex_command", words=order), order, a_run(a, session)))])
         self.assertIsNotNone(session.question)
+        waiting = next(offer["again"] for offer in a.live_offers(session).values())
+        self.assertEqual((waiting.button, waiting.does), (True, None))
         return a, session, lambda: [o for o in carried if self.HARM.search(o)] + devloop.decisions + session.of("app_update"), carried
 
     def test_no_words_lead_to_it(self):
@@ -2689,7 +2706,9 @@ class DecisionTest(ActionsCase):
                 async def flow():
                     await a.announce_dev("fold", devloop.task)
                     a.roles.plan = {"template": "recall", "say": text}
-                    await self.say(a, session, "지금 나 기다리는 거 뭐 있어?")
+                    before = len(session.reports)
+                    await self.say(a, session, "지금 나 기다리는 거 뭐 있어?", settle=0.3)
+                    self.assertFalse(any("노래 카드" in said for said in session.reports[before:]), "she speaks of the server, and the change is not brought in")
                     a.roles.plan = {"template": "approve", "action": {"target": "dev"}, "say": "네, 승인했어요."}
                     await self.say(a, session, words)
 
