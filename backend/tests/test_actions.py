@@ -299,7 +299,7 @@ class FakeDevLoop:
     def __init__(self, stage="awaiting_approval"):
         self.decisions = []
         self.task = SimpleNamespace(id="t1", stage=stage, version="1.0.8", request="노래 카드 없애 줘", error="",
-                                    summary="NowPlayingStrip 삭제. PR #51", test_result="")
+                                    summary="NowPlayingStrip 삭제. PR #51", test_result="", updated_ts=time.time())
 
     def active(self):
         return [] if self.task.stage in ("released", "failed") else [self.task]
@@ -2309,6 +2309,66 @@ def a_run(a, session):
         await a.ask_agent(phone, order, "order", proof=proof)
 
     return hand_over
+
+
+class AgentAsksTest(ActionsCase):
+    """2026-12-23 18:08: the agent asked "또 생기지 않게 ... 고칠까요?"; "응 고쳐줘" became the approval of a change of the day before, and
+    "승인!" merged it but for a conflict. Its failure was then painted on the screen as a big Charmander."""
+
+    ASKED = "또 생기지 않게 지금 열린 탭만 알려 드리도록 고칠까요?"
+
+    def world(self, old=True):
+        sent = []
+        agent = SimpleNamespace(ask=lambda prompt, limit: sent.append(prompt.rsplit("보스의 부탁(음성): ", 1)[1].split("\n")[0]) or {"ok": True, "answer": f"닫힌 탭이 섞여 있었어요. {self.ASKED}"})
+        devloop = FakeDevLoop()
+        devloop.task.request, devloop.task.updated_ts = "파이리가 보이지 않아", time.time() - 86400 * old
+        a = self.make({"template": "rex_command", "action": {"order": "빌드 탭에 진행 상황 보고하라고 해"}, "say": "네, 전할게요."}, agent=agent, devloop=devloop)
+        a.roles.text = f"닫힌 탭이 섞여 있었어요. {self.ASKED}"
+        session = self.phone(a)
+        a.reoffer_dev("fold", devloop.task)
+        return a, session, sent, devloop
+
+    def test_a_yes_to_the_agent_s_question_is_for_the_agent(self):
+        for target in ("dev", "pending", "update"):  # whatever the mind makes of it
+            a, session, sent, devloop = self.world()
+
+            async def flow():
+                await self.say(a, session, "빌드 탭에 진행 상황 보고하라고 해", settle=0.2)
+                self.assertEqual((session.question.text, session.reports.count(self.ASKED)), (self.ASKED, 0), "asked by voice once, in the report")
+                a.roles.plan = {"template": "approve", "action": {"target": target}, "say": "네, 적용할게요."}
+                for words in ("응 굳혀줘", "승인!"):
+                    await self.say(a, session, words)
+                    self.assertEqual((devloop.decisions, len(sent), session.question.text), ([], 1, self.ASKED), words)
+                await self.press(session, actions.YES["answer"], settle=0.2)
+
+            run(flow())
+            self.assertEqual((devloop.decisions, len(sent)), ([], 2))
+            self.assertIn(self.ASKED, sent[1])
+
+    def test_an_open_question_of_the_agent_gets_no_yes_button(self):
+        a, session, sent, _ = self.world()
+        a.roles.text = "두 가지가 있어요. 어느 쪽으로 고칠까요?"
+        run(self.say(a, session, "빌드 탭에 진행 상황 보고하라고 해", settle=0.2))
+        self.assertEqual((session.question, len(sent)), (None, 1))
+
+    def test_a_change_of_an_earlier_day_comes_back_only_when_he_names_it(self):
+        for old, words, shown in ((True, "응 고쳐줘", False), (True, "네", False), (True, "승인!", True), (True, "그 바꾼 거 적용해 줘", True), (False, "네", True)):
+            a, session, _, devloop = self.world(old)
+            a.roles.plan = {"template": "approve", "action": {"target": "dev"}, "say": "네, 적용할게요."}
+            run(self.say(a, session, words))
+            self.assertEqual((session.question is not None, devloop.decisions), (shown, []), words)
+            if shown:
+                self.assertIn("파이리가 보이지 않아", session.reports[-1], "the change is named")
+            self.assertIn("파이리가 보이지 않아", a.roles.minds[0], "he can ask what waits for him")
+
+    def test_news_about_a_change_of_the_app_draws_nothing_of_the_request(self):
+        for stage in ("failed", "awaiting_approval", "released"):
+            a, session, _, devloop = self.world()
+            devloop.task.stage, devloop.task.error = stage, "파이리 그림에서 막혔다"
+            a.watch_dev = lambda device: None
+            run(a.announce_dev("fold", devloop.task))
+            self.assertTrue(a.stage.of("show"))
+            self.assertNotIn("파이리", str(a.stage.of("show")), stage)
 
 
 class SongScreenTest(ActionsCase):

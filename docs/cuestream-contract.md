@@ -61,7 +61,9 @@ has ended. One question waits at a time and none replaces another: the next one,
 done by a button only: applying or sending back a change of the app, a new version, and whatever an agent would do that is not known to be harmless. Its one way is `Actions.by_button`,
 which wants the `Pressed` answer of the very question that was shown for it, once; `PhoneSession.on_answer` alone makes a `Pressed`. No words lead there, not "적용해 줘" and not a clear
 first order: they bring the question up, or take a waiting order or version back ("아니", "취소"); a change goes on waiting. After words she says once that the button on the screen decides.
-Approval by voice is planned for later. An order of which every act is harmless (look, review, report, find out, run tests or a build, go on; `backend/consent.py`, which knows what is
+Approval by voice is planned for later. When the agent's report ends with an offer
+("... 고칠까요?"), that question gets its own buttons and a yes to it goes to the agent, whatever else waits. A change left from an earlier day is asked about again only when he names it.
+News about a change of the app is shown without the words of the request: they are no subject to draw. An order of which every act is harmless (look, review, report, find out, run tests or a build, go on; `backend/consent.py`, which knows what is
 allowed and not what is dangerous) leaves at once when it is a finished imperative with a tab by a name that exists now. Otherwise it is put to him in his own words, and a plain complete yes
 or the button sends it; with anything added to the yes the question stays. When the fallback model answers, which does not think, only buttons decide. An order to look something up needs no tab. While a song plays, a wish about its
 screen (translation, size, pictures, background) goes to `StageLink.wish(device, translation=True|False|None, text=None|str)` at once and is no change of the app. For remembering and playing the mind's reading is enough. A button is

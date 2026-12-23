@@ -988,8 +988,13 @@ async def said_by(roles, messages: list[dict], thinks: bool = False) -> str:
 
 
 async def tell_about(actions, session, about: str, facts: Any, note: str = "", plain: str = "", keep: bool = True, asks: bool = True) -> bool:
+    return (await told_about(actions, session, about, facts, note, plain, keep, asks))[0]
+
+
+async def told_about(actions, session, about: str, facts: Any, note: str = "", plain: str = "", keep: bool = True, asks: bool = True) -> tuple[bool, str]:
     """News about something the boss asked for earlier, worded by the model. ``plain`` is said when no model answers.
-    ``asks``: it may end in a question. False when the phone went away before all of it was said; with ``keep`` the rest is told when it is back."""
+    ``asks``: it may end in a question. Returns False when the phone went away before all of it was said (with ``keep`` the rest is told when it
+    is back), and the last sentence."""
     voice = Voice(actions, session, passing=False, keep=keep)
     turn = Turn(turns=merged(session.transcript), heard="")
     text = situation(turn, {}).rsplit("\n", 1)[0] + "\n\n" + EVENT.format(ask=about, facts=as_facts(facts), note=note)
@@ -997,4 +1002,4 @@ async def tell_about(actions, session, about: str, facts: Any, note: str = "", p
     sentences = [s for s in phrases.sentences(said or plain) if asks or not s.endswith("?")] or phrases.sentences(plain)
     for sentence in [s for s in sentences if not promises(s)] or sentences:
         voice.add(sentence)
-    return await voice.done()
+    return await voice.done(), voice.last

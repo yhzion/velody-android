@@ -27,7 +27,7 @@ import consent
 import phrases
 import protocol
 import roles as role_pool
-from answer import NO_MODEL, Answer, Question, Ready, Refused, Turn, as_facts, history, merged, tell_about
+from answer import NO_MODEL, Answer, Question, Ready, Refused, Turn, as_facts, history, merged, tell_about, told_about
 
 log = logging.getLogger("velody.actions")
 
@@ -56,6 +56,10 @@ SONG_S = 600.0  # writing and singing a song never takes longer
 _SWITCH_RE = re.compile(r"(?:음악|노래|소리)\S*\s*(?:좀\s*|다\s*|이제\s*)?(?:꺼|끄|멈|정지|그만|중지)")
 SONG_SCREEN = ('지금 나오는 노래의 화면에 대한 바람(가사 번역을 보이거나 끄기, 글자 크기, 그림, 배경, 색)은 dev도 screen도 아니고 music이다. facts도 question도 없이 바로 한다: '
                'action {"do": "wish", "translation": true 또는 false, "text": "글자를 더 크게"}. translation은 번역을 말했을 때만, text는 그 밖의 바람을 말했을 때만 쓴다. say는 "네, 번역도 보여 드릴게요."처럼 짧게.')
+_OFFERS_RE = re.compile(r"[가-힣]까요\?$")
+_OPEN_RE = re.compile(r"어느|무엇|무얼|뭐|뭘|어떤|어떻게|몇|언제|누구|누가|어디|왜|아니면")  # a yes does not answer these
+_OF_A_CHANGE_RE = re.compile(r"적용|승인|머지|돌려보|반려")
+APP_NEWS = "슬라임 앱을 고치는 일의 소식"  # on the screen; the words of the request are no subject to draw
 _ONLY_RE = re.compile(r"만(?=\s|$|[요.])|한\s*곡|하나만")
 
 # The questions the code itself puts, since what he agrees to has to be shown to the letter.
@@ -363,7 +367,7 @@ class Actions:
             waiting.append(f"pending: \"{offer['question']}\" 버튼: {', '.join(b['label'] for b in offer['buttons'])}")
             waiting += [f"  {n}. {song_name(t)}" for n, t in enumerate(offer.get("tracks", ()), 1)]
         if offer := offers.get("dev"):
-            waiting.append(f"dev: 슬라임을 바꾼 것을 적용할지 돌려보낼지. 부탁: {str(offer.get('request', ''))[:120]}")
+            waiting.append(f"dev: 슬라임을 바꾼 것을 적용할지 돌려보낼지. 부탁: {str(offer.get('request', ''))[:120]}{' (전날부터 기다림)' if offer.get('old') else ''}")
         if "update" in offers:
             waiting.append("update: 앱의 새 버전을 받을지")
         return {
@@ -593,7 +597,7 @@ class Actions:
             async def change(phone, order: str, agreed: bool, proof=None) -> None:
                 if not consent.harmless("build", order):
                     pressed_for(proof)
-                self.show(phone, order, data={"request": order, "state": "만들기 시작함"})
+                self.show(phone, APP_NEWS, data={"state": "만들기 시작함"})
                 self.spawn(self._start_dev(phone, order))
 
             return self.own(session, turn, raw.get("order"), change)
@@ -732,6 +736,8 @@ class Actions:
                 raise Refused("그 변경은 이미 정리됐다")
             if on is not None:
                 return self.decide(session, turn, on, approved)
+            if offers["dev"].get("old") and not _OF_A_CHANGE_RE.search(turn.words):
+                raise Refused("전부터 기다리던 변경은 보스가 그것을 적용하거나 돌려보내라고 말할 때만 다시 묻는다. 무엇에 대한 대답인지 묻는다")
             if not approved and consent.refuses(turn.words):
                 async def nothing(phone) -> None:
                     """The change goes on waiting."""
@@ -1043,8 +1049,18 @@ class Actions:
         if result:
             session.context["research"] = result
             self.stage.facts(moment, {"result": phrases.spoken(result)})
-        await tell_about(self, session, order, {"result": result} if result else {"failed": "끝내지 못했다. 다시 말하면 한 번 더 해 본다"},
-                         plain=phrases.brief(phrases.spoken(result)) or NO_MODEL)
+        told, last = await told_about(self, session, order, {"result": result} if result else {"failed": "끝내지 못했다. 다시 말하면 한 번 더 해 본다"},
+                                      plain=phrases.brief(phrases.spoken(result)) or NO_MODEL)
+        if told and result and _OFFERS_RE.search(last) and not _OPEN_RE.search(last):
+            await self.agent_asks(session, last, moment)
+
+    async def agent_asks(self, session, asked: str, moment: str) -> None:
+        """The agent's report has ended with an offer to do something. His yes to it is for the agent and for nothing else that waits."""
+        async def go_ahead(phone, *, proof) -> None:
+            self.spawn(self._agent_work(phone, f"네 보고 끝에 물은 \"{asked}\"에 보스가 버튼을 눌러 그렇게 하라고 했다.", "order", True, merged(phone.transcript), moment, proof))
+
+        question = Question(asked, [YES, NO], [go_ahead, None], kind="order", told=asked, say=answer.AGREED, heard=asked, button=True)
+        await self.in_line(session, [(question, partial(self._ask, turn=Turn(template="rex_command"), question=question))])
 
     async def ask_agent(self, session, order: str, kind: str, turns: list = (), more: str = "", limit: float = AGENT_S, proof=None) -> str:
         """The one door to the agent: an order not known to be harmless passes only with the button he pressed (``proof``).
@@ -1349,7 +1365,8 @@ class Actions:
         """A decision outlives a restart of this gateway, though it was announced before it."""
         session = self.phones.get(device)
         if session is not None and "dev" not in self.live_offers(session):
-            self.offer(session, "dev", task_id=task.id, request=task.request, question=None, again=self.dev_question(task))
+            old = date.fromtimestamp(task.updated_ts) != date.today()  # he can ask for it, but a yes to something else never means it
+            self.offer(session, "dev", task_id=task.id, request=task.request, question=None, again=self.dev_question(task), old=old)
 
     def dev_question(self, task) -> Question:
         return Question(f"'{phrases.spoken(task.request)[:40]}' 바꾼 것을 적용할까요?", [APPLY, SEND_BACK],
@@ -1378,7 +1395,7 @@ class Actions:
             else:
                 question = self.update_question(session, task.version)
                 note = "부탁한 변경이 든 새 버전이 나왔다고만 한 문장으로 말한다. 묻지 않는다. 지금 받을지는 이어서 따로 묻는다."
-            self.show(session, task.request, data=facts)
+            self.show(session, APP_NEWS, data={"state": {"failed": "끝내지 못함", "awaiting_approval": "적용할지 보스의 결정을 기다림"}.get(task.stage, "새 버전이 나옴")})
             plain = phrases.brief(facts["problem"] if task.stage == "failed" else facts["done"])
             if not await tell_about(self, session, task.request, facts, note, plain or ("부탁하신 일이 다 됐어요." if question else NO_MODEL),
                                     keep=False, asks=question is None):
