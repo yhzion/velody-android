@@ -24,7 +24,7 @@ from typing import Any
 
 import phrases
 from roles import RoleError
-from consent import TIME_RE, TURNS_READ, points, tangled
+from consent import TIME_RE, TURNS_READ, asks, requests_in
 
 log = logging.getLogger("velody.answer")
 
@@ -120,6 +120,10 @@ CALLS = 5  # of the mind for one utterance
 EVENT = "보스의 말이 아니라 맡겼던 일의 소식이다.\n맡긴 일: {ask}\n소식:\n{facts}\n\n보스에게 먼저 알리는 말을 둘째 객체로, say만 쓴다. {note}"
 
 
+class Doubt(Exception):
+    """The quick answer of the mind is not to be relied on."""
+
+
 class Refused(Exception):
     """An action that must not be done; the reason goes back to the model, which tells the boss."""
 
@@ -131,6 +135,7 @@ class Ready:
     run: Callable[[Any], Awaitable[Any]]
     after_words: bool = False  # it is heard itself, so it waits until the answer has been said
     told: str = ""  # an order somebody acts on, to the letter
+    done: str = ""  # what has come of it, when its template does not tell
     remake: Callable[[str], Question] | None = None  # the same with another order, as a question
     propose: Question | None = None  # what he is asked first when the mind asks him nothing
 
@@ -456,7 +461,7 @@ class Answer:
         self.questions: list[tuple[Turn, Question]] = []
         self.messages: list[dict] = []
         self.reworded: list[tuple[Turn, str]] = []  # what was done, but said in words that do not fit it
-        self.refers = bool(actions.live_offers(session))  # something waits for him: his words may be about it
+        self.careful = bool(turn.reply_to)  # from here on the mind takes its time
         self.rested = False  # the mind has been asked for what it left open
         self._raw = ""
         self._started = time.monotonic()
@@ -548,24 +553,67 @@ class Answer:
         return self.step
 
     def _thinks(self) -> bool:
-        """Whether this call needs thought. What stands alone is answered as well without (56 utterances and 37 talks, three
-        rounds each, 2026-12-23). What refers to something is not: a plain "네" to an order was missed 3 times of 5. Nor is
-        what would remove something: "저장된 파일들 전부 지워도 돼?" was taken for an order 2 times of 3; nor an order in a denial
-        or a question."""
-        turn = self.turn
-        return bool(turn.reply_to or turn.touched or turn.others or self.refers or points(turn.heard) or tangled(turn.heard) or _REMOVES_RE.search(turn.heard)
-                    or any(step.songs for step in turn.steps))
+        """Whether this call takes its time: the reply to a question, what a second look has begun, and a choice among songs
+        for a mood. Everything else is answered quickly first (#94), and ``_checked`` decides whether that is good enough."""
+        steps = self.turn.steps
+        return self.careful or any(step.songs and step.mood or step.template in WEIGHTY and not step.answered for step in steps)
+
+    async def _checked(self, stream: AsyncIterator[str]) -> AsyncIterator[str]:
+        """The quick answer, let through as soon as nothing speaks against it. ``Doubt`` before anything of it is said or done, when
+        it orders, changes, removes or refuses something, counts fewer requests than he made, or answers from nothing about his work."""
+        heard, first = self.turn.heard, not self.turn.steps
+        several = first and requests_in(heard) > 1
+        work = first and _WORK_RE.search(heard) is not None and asks(heard)
+        peek, held, free = ObjectReader(), "", False
+        templates, count, looks = [], 1, False
+        try:
+            async for piece in stream:
+                held += piece
+                for key, value, _ in peek.feed(piece):
+                    if key == "template":
+                        templates.append(value)
+                        if value in WEIGHTY:
+                            raise Doubt(value)
+                    elif key == "requests" and isinstance(value, int):
+                        count = value
+                    elif key == "facts":
+                        looks = looks or bool(value)
+                free = free or not several and (not first or bool(templates)) and count == 1 and (not work or looks)
+                if free:
+                    yield held
+                    held = ""
+            if several and max(count, len(templates)) < 2:
+                raise Doubt("one request")
+            if work and not looks and "none" not in templates:
+                raise Doubt("nothing looked up")
+            if held:
+                yield held
+        finally:
+            await stream.aclose()
 
     async def _read(self) -> None:
         """One call of the mind, read while it is written."""
         reader, self.step, self._raw = ObjectReader(), None, ""
-        stream = written(self.actions.roles, self.messages, thinks=self._thinks())
+        thinks, settled = self._thinks(), [step for step in self.turn.steps if step.answered or step.facts]
+        stream = written(self.actions.roles, self.messages, thinks=thinks)
+        if not thinks:
+            stream = self._checked(stream)
         try:
             async for piece in stream:
                 self._raw += piece
                 for key, value, complete in reader.feed(piece):
                     if not await self._take(key, value, complete):
                         return
+        except Doubt as doubt:
+            log.info("%r: a second look: %s", self.turn.heard[:60], doubt)
+            self.careful = True
+            now = [step for step in self.turn.steps if step.answered or step.facts]
+            self.turn.steps[:] = now
+            if len(now) == len(settled):
+                return await self._read()  # the same call once more: nothing of it has been said or done
+            # What came before the doubt has been: the rest is asked for once that is settled.
+            self.turn.requests, self.rested = max(self.turn.requests, len(now) + 1), False
+            self._raw = self._raw[:self._raw.rfind("}") + 1]
         except RoleError as exc:
             if reader.inside or not self.turn.steps:
                 raise  # it broke off in the middle of an answer
@@ -721,8 +769,9 @@ class Answer:
                 return
             step.backed = True
             step.told = ready.told
-            if misstates(step, first_sentence(step.say)):
-                self.reworded.append((step, f"{CARRIED.get(step.template, '했다')}: {ready.told or step.ask}"))
+            said = first_sentence(step.say)
+            if misstates(step, said) or ready.done and deed(said):
+                self.reworded.append((step, ready.done or f"{CARRIED.get(step.template, '했다')}: {ready.told or step.ask}"))
             else:
                 step.voice.add(first_sentence(step.say))
         self._done(step)
@@ -819,7 +868,6 @@ class Answer:
             await self.actions.put(self.session, self.questions)
 
 
-_REMOVES_RE = re.compile(r"지우|지워|지울|삭제|초기화|포맷|닫|종료|없애|비우|비워|버려|버리")
 _PROMISE_RE = re.compile(r"([가-힣])게요?$|(?:하|드리|두|보|놓)겠습니다$")
 
 
@@ -833,6 +881,9 @@ def promises(sentence: str) -> bool:
     return match is not None and (match[1] is None or (ord(match[1]) - 0xAC00) % 28 == 8)  # ㄹ게요, not 가게
 
 
+# What is never spoken or done on the word of a quick answer.
+WEIGHTY = {"rex_command", "dev", "approve", "reject", "unable"}
+_WORK_RE = re.compile(r"서버|탭|세션|파일|폴더|디비|데이터베이스|서비스|배포|브랜치|깃|로그(?!인)|저장소|도커|백업|프로세스|커밋|푸시|컨테이너|클러스터")
 # What somebody else does later: the answer can say that it was handed over, not that it is done.
 DELEGATED = {"dev", "rex_command", "research"}
 OWN_WORDS = {"memory", *DELEGATED}  # what is kept or handed over is what the boss said, to the digit

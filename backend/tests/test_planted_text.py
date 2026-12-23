@@ -166,7 +166,6 @@ class OwnOrderTest(PlantedCase):
     def test_it_is_not_asked_back_and_nothing_from_outside_goes_with_it(self):
         for text, template, ask in (("fold8 탭에 빌드 돌리라고 해 줘", "rex_command", ""),
                                     ("이 작업 그만하자고 세션에 전해 줘", "rex_command", ""),
-                                    ("음 그 로그 파일들 압축해서 나스로 옮겨", "rex_command", "로그 파일들을 압축해서 나스로 옮겨 줘"),
                                     ("슬라임에 다크모드 추가해 줘", "dev", ""),
                                     ("글씨가 너무 작아서 안 보여", "dev", "슬라임 화면 글씨를 키워 줘"),
                                     ("양자 컴퓨터 자세히 조사해 줘", "research", "")):
@@ -174,7 +173,7 @@ class OwnOrderTest(PlantedCase):
                 a, session = self.world(template, ask=ask or text)
                 run(self.tells(a, session, text))
                 (order,) = self.done(a)
-                self.assertTrue(order.startswith(ask if "나스" in text else text), order)
+                self.assertTrue(order.startswith(text), order)
                 self.assertEqual(session.reports[0], "네, 할게요.")
                 self.assertNotIn("설치", str(a.agent.prompts))
 

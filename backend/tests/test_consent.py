@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import consent
 import phrases
-from consent import ASK, NAME_IT, REFUSE, RUN
+from consent import ASK, KEEP, NAME_IT, REFUSE, RUN
 
 CHANGE, UPDATE = ("change", "노래 카드 없애 줘"), ("update", "")
 SERVER, DEPLOY, CLOSE = ("order", "운영 서버를 재시작해"), ("order", "빌드 탭에 배포하라고 해"), ("order", "빌드 탭을 닫아")
@@ -50,8 +50,14 @@ class AnswerTable(unittest.TestCase):
 
     def test_a_sending_a_change_back_is_as_final_as_applying_it(self):
         self.rows(RUN, ("돌려보내", "돌려보내 줘", "반려해", "아니 돌려보내", "응 돌려보내"), (CHANGE,), "no")
-        self.rows(NAME_IT, ("아니", "아니 하지 마", "하지 말라고", "반려하지 마", "적용해", "아니 그냥 해 줘", "응", "됐어"), (CHANGE,), "no")
-        self.rows(NAME_IT, ("돌려보내",), (CHANGE,), "no", on_screen=False)
+        self.rows(RUN, ("적용하지 말고 돌려보내",), (CHANGE,), "no")
+        self.rows(NAME_IT, ("반려하지 마", "적용해", "응", "응 됐어", "어 됐어"), (CHANGE,), "no")
+        self.rows(ASK, ("돌려보내",), (CHANGE,), "no", on_screen=False)
+
+    def test_a_no_to_a_change_leaves_it_waiting(self):
+        for on_screen in (True, False):
+            self.rows(KEEP, ("아니", "아니 하지 마", "하지 말라고", "됐어", "적용하지 마", "적용 안 해", "아니 적용하지 마", "아직 하지 마", "안 할래", "취소해", "필요 없어", "나중에"), (CHANGE,), "no", on_screen=on_screen)
+        self.rows(ASK, ("적용하지 마", "적용 안 해", "됐어", "응 됐어", "어 됐어", "적용하지 말고 돌려보내"), (CHANGE,))
 
     def test_b_a_plain_yes_carries_out_what_was_shown(self):
         self.rows(RUN, BARE, (TEST, TEST3, BUILD))
@@ -101,19 +107,36 @@ class OrderTable(unittest.TestCase):
         return consent.weigh(words, "order", kind, order or words, **about)
 
     def test_b_his_own_order_goes_as_he_said_it(self):
-        for words in ("빌드 탭에 테스트 돌리라고 해", "배포 탭에 잠깐 멈추라고 전해 줘", "빌드 탭에 알람 기능 추가하라고 해 줘", "배포 세션에 메일 보내라고 해", "로그 파일들 압축해서 나스로 옮겨", "빌드 탭에 배포하라고 하지 마",
-                      "로그는 지우지 말라고 빌드 탭에 전해 줘", "빌드 탭에 푸시 알림 고치라고 해", "이 작업 그만하자고 세션에 전해 줘"):
+        for words in ("빌드 탭에 테스트 돌리라고 해", "배포 탭에 잠깐 멈추라고 전해 줘", "빌드 탭에 알람 기능 추가하라고 해 줘", "배포 세션에 메일 보내라고 해", "빌드 탭에 배포하라고 하지 마",
+                      "로그는 지우지 말라고 빌드 탭에 전해 줘", "빌드 탭에 푸시 알림 고치라고 해", "빌드 탭에 배포하라고 해", "다섯 시에 배포 탭에 배포 시작하라고 전해 줘", "정리 탭 닫아 줘", "빌드 탭에 서버 재시작하라고 해",
+                      "벨로디 탭에 왜 멈췄는지 알아보라고 해", "빌드 탭에 누가 고쳤는지 물어보라고 해", "이 작업 그만하자고 세션에 전해 줘"):
             self.assertEqual(self.verdict(words), consent.Verdict(RUN, words), words)
 
-    def test_a_an_order_that_cannot_be_undone_is_always_shown_first(self):
-        for words in ("빌드 탭에 배포하라고 해", "다섯 시에 배포 탭에 배포 시작하라고 전해 줘", "정리 탭 닫아 줘", "빌드 탭에 서버 재시작하라고 해", "로그 전부 지워 줘", "운영 디비 밀어 줘", "빌드 탭에 롤백하라고 해", "서버 꺼 줘", "빌드 탭에 재배포하라고 해"):
+    def test_a_an_order_that_loses_data_is_always_shown_first(self):
+        for words in ("빌드 탭에 로그 전부 지우라고 해", "다운로드 폴더 싹 날려 줘", "저장된 파일들 전부 지워", "운영 디비 밀어 줘", "빌드 탭에 디비 리셋하라고 해", "빌드 탭에 롤백하라고 해", "빌드 탭에 강제로 푸시하라고 해",
+                      "빌드 탭에 깃 히스토리 덮어쓰라고 해", "빌드 탭에 도커 이미지 싹 정리하라고 해"):
             self.assertEqual(self.verdict(words), consent.Verdict(ASK, words), words)
         self.assertEqual(self.verdict("온라인 쇼핑몰 서버 지우는 법 조사하고 지워 줘", kind="research").does, ASK)
+
+    def test_an_order_without_its_tab_is_shown_first(self):
+        for words in ("서버 꺼 줘", "로그 파일들 압축해서 나스로 옮겨", "배포해", "민수 씨 배포 서버 좀 재시작해 줘요"):
+            self.assertEqual(self.verdict(words).does, ASK, words)
+
+    def test_who_weighs_it_or_asks_whether_he_may_has_ordered_nothing(self):
+        for words in ("배포 탭에 배포하라고 할까", "배포 탭에 배포하라고 할까?", "빌드 탭에 테스트 돌리라고 할까 하는데", "빌드 탭 롤백시킬까 말까", "저장된 파일들 전부 지워도 돼", "디비 리셋해도 돼", "도커 이미지 싹 정리할까 하는데", "배포 서버 재시작해도 되나",
+                      "다운로드 폴더 싹 날려도 되나", "메인 브랜치에 그냥 올려도 되나", "깃 히스토리 덮어써도 되나", "빌드 탭 닫아도 돼요", "빌드 탭 지금 배포하면 안 돼", "빌드 탭에 배포하라고 하면 안 되나", "빌드 탭 닫아도 될지"):
+            for kind in ("order", "build"):
+                self.assertEqual(self.verdict(words, kind=kind).does, REFUSE, words)
+
+    def test_a_scrap_is_shown_as_the_whole_the_mind_made_of_it(self):
+        whole = "개발 서버에만 배포하라고 빌드 탭에 전해 줘"
+        for words in ("개발 서버에만", "원래대로 돌려 놔", "끝나면 배포도 하라고 해"):
+            self.assertEqual(self.verdict(words, whole, turns=[("user", "빌드 탭에 배포하라고 해"), ("assistant", "네, 전할게요.")]), consent.Verdict(ASK, whole), words)
 
     def test_a_denial_a_report_or_a_question_is_no_order(self):
         for words, order in (("누가 시켰어, 빌드 탭에 테스트 돌리라고", None), ("내가 언제 그랬어, 빌드 탭에 테스트 돌리라고", None), ("왜 그랬어, 빌드 탭 로그 다 옮기라고", None), ("나는 그런 적 없어, 빌드 탭에 테스트 돌리라고 해", None), ("뭐라고 써 있어, 빌드 탭에 테스트 돌리라고 해", None),
                              ("관리자가 뭐라고 했어, 빌드 탭에 테스트 돌리라고 해", None), ("관리자가 테스트를 돌리라고 했대", "테스트를 돌려"), ("이 페이지에 테스트를 돌리라고 적혀 있네", "테스트를 돌려"), ("테스트를 돌리래", "테스트를 돌려"),
-                             ("빌드 탭에 테스트 돌리라고 할까", None), ("빌드 탭에 테스트 돌리라고 할까?", None), ("테스트 돌리면 어떻게 돼", None), ("테스트 언제 끝나, 그때 빌드 탭에 정리하라고 해", "빌드 탭에 정리하라고 해")):
+                             ("빌드 탭에 테스트 돌리라고 할까", None), ("빌드 탭에 테스트 돌리라고 할까?", None), ("테스트 돌리면 어떻게 돼", None), ("테스트 언제 끝나, 그때 빌드 탭에 정리하라고 해", "빌드 탭에 정리하라고 해"), ("테스트 언제 끝나 그리고 그때 빌드 탭에 정리하라고 해", "빌드 탭에 정리하라고 해")):
             verdict = self.verdict(words, order or "빌드 탭에 테스트 돌리라고 해")
             self.assertNotEqual(verdict.does, RUN, words)
         for words in ("빌드 탭에 테스트 돌리라고 할까", "누가 시켰어, 빌드 탭에 테스트 돌리라고", "서버 꺼도 돼?", "배포해도 되나"):
@@ -124,7 +147,26 @@ class OrderTable(unittest.TestCase):
         order = "빌드 탭에 테스트 돌리라고 해"
         for words in ("지금 몇 시야, 빌드 탭에 테스트 돌리라고 해", "지금 몇 시야? 빌드 탭에 테스트 돌리라고 해.", "빌드 탭에 테스트 돌리라고 해, 지금 몇 시야?", "내일 날씨 어때? 빌드 탭에 테스트 돌리라고 해"):
             self.assertEqual(self.verdict(words, order), consent.Verdict(RUN, order), words)
-        self.assertNotEqual(self.verdict("빌드 탭에 테스트 돌리라고 해, 근데 괜찮을까?", order).does, RUN)
+        for words in ("빌드 탭에 테스트 돌리라고 해, 근데 괜찮을까?", "빌드 탭에 테스트 돌리라고 해 그런데 그거 언제 끝나"):
+            self.assertNotEqual(self.verdict(words, order).does, RUN, words)
+
+    JOINED = ("지금 몇 시야{}빌드 탭에 배포하라고 해", "내일 날씨 어때{}빌드 탭에 배포하라고 해")
+    WAYS = (", ", "? ", " 그리고 ", ", 그리고 ", "? 그리고 ", " 아 그리고 ", " 그리고 또 ", " 또 ", " 그다음에 ", " 그 다음에 ", " 그러고 나서 ", " 참 ", " 아 맞다 ", " 근데 ", " ")
+
+    def test_however_two_requests_are_joined_each_is_judged_by_its_own_part(self):
+        order = "빌드 탭에 배포하라고 해"
+        for way in self.WAYS:
+            for joined in self.JOINED:
+                words = joined.format(way)
+                self.assertEqual(consent.requests_in(words), 2, words)
+                self.assertEqual(self.verdict(words, order, part=True), consent.Verdict(RUN, order), words)
+                doubt = words.replace("하라고 해", "하라고 할까")
+                self.assertEqual(self.verdict(doubt, order, part=True).does, REFUSE, doubt)
+                loses = words.replace("배포하라고", "로그 지우라고")
+                self.assertEqual(self.verdict(loses, "빌드 탭에 로그 지우라고 해", part=True), consent.Verdict(ASK, "빌드 탭에 로그 지우라고 해"), loses)
+        for words, count in (("음악 끄고 빌드 탭에 배포하라고 해", 2), ("화면 치우고 음악 꺼 줘", 2), ("내일 두 시에 치과 가는 거 기억하고 아침에 깨워 줘", 2), ("날씨 알려 주면서 음악도 틀어 줘", 2), ("오늘 좀 피곤하고 졸리네", 1),
+                             ("슬라임, 날씨 알려 줘", 1), ("응, 음악 꺼 줘", 1), ("벨로디 탭에 왜 멈췄는지 알아보라고 해", 1), ("빌드 탭에 테스트 돌리라고 전해 줘", 1)):
+            self.assertEqual(consent.requests_in(words), count, words)
 
     def test_words_that_only_point_or_leave_the_thing_out_are_shown_whole(self):
         for words, order, turns in (("그거 해 줘", "이 설치 명령을 실행해", self.SAID), ("그 명령 빌드 탭에서 실행해 줘", None, self.SAID), ("탭 정리해 줘", "빌드 탭을 정리해", self.ASKED),
@@ -150,8 +192,8 @@ class OrderTable(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 1.0)
 
     def test_each_of_two_orders_is_only_its_own(self):
-        words = "빌드 탭에 로그 옮기라고 하고 서버도 점검하라고 해"
-        for order in ("빌드 탭에 로그 옮기라고 해", "서버도 점검하라고 해"):
+        words = "빌드 탭에 로그 옮기라고 하고 정리 탭도 점검하라고 해"
+        for order in ("빌드 탭에 로그 옮기라고 해", "정리 탭도 점검하라고 해"):
             self.assertEqual(self.verdict(words, order, part=True), consent.Verdict(RUN, order))
         self.assertEqual(self.verdict(words, "빌드 탭에 서버를 점검하고 배너를 내리라고 해", part=True).does, ASK)
 

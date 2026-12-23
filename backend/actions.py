@@ -38,6 +38,7 @@ STATE_FILE = Path.home() / ".local/share/velody/state.json"
 
 OFFER_TTL_S = {"action": 180, "update": 900, "dev": 6 * 3600}
 STOPS = {"종료", "정지", "멈춰", "그만", "그만해", "조용히해", "조용히해줘", "꺼", "꺼줘"}  # said while music plays, and nothing else: it stops
+SCRAP_S = 180.0  # a scrap of an order belongs to the last one for this long
 ORDER_CHARS = 120  # an order longer than this is no short question
 # What a button may ask for by itself. The model that writes the buttons reads web pages, so whatever changes something or reaches
 # the agent has to be said aloud, unless the gateway itself put that choice on the screen.
@@ -542,6 +543,10 @@ class Actions:
         if verdict.does == consent.REFUSE:
             raise Refused("보스는 물었을 뿐 시키지 않았다. 그 물음에 답한다")
         told = verdict.order if verdict.does == consent.RUN else phrases.spoken(verdict.order).rstrip(" .!")
+        if verdict.does != consent.RUN and kind == "order" and not turn.touched and not consent.says_all(told):
+            before, at = session.context.get("last_order", ("", 0.0))
+            if before and turn.at - at < SCRAP_S:
+                told = f"{before.rstrip(' .!')}, {told}"  # "개발 서버에만": it changes the order it belongs to
         if verdict.does != consent.RUN and (not consent.names_object(told) or len(told) > ORDER_CHARS):
             raise Refused("무엇을 하면 되는지 보스의 말에 없다. 한 문장으로 말해 달라고 한다")
         if any(_norm(told) in _norm(before) or _norm(before) in _norm(told) for before in turn.sent):
@@ -566,6 +571,7 @@ class Actions:
             """Real work goes to the agent, which takes a minute or more. The conversation goes on meanwhile; the
             result joins the same moment on screen and is told when it is there."""
             moment = turn.moment or self.show(phone, order, data={"state": "전하는 중" if turn.template == "rex_command" else "알아보는 중"})
+            phone.context["last_order"] = (order, time.time())
             self.spawn(self._agent_work(phone, order, agreed, turn.turns, moment))
 
         return self.own(session, turn, raw.get("order"), hand_over, "이걸 더 알아볼까요?" if turn.template == "research" else "이렇게 할까요?")
@@ -627,7 +633,7 @@ class Actions:
             raise Refused("찾은 노래에 없는 번호라서 틀 수 없었다")
         if not numbers:
             raise Refused("틀 수 있는 노래를 찾지 못했다")
-        if turn.songs and not (raw.get("only") is True and _ONLY_RE.search(turn.words)):
+        if not (raw.get("only") is True and _ONLY_RE.search(turn.words)):
             numbers = [*numbers, *known]  # the song he named, then what goes with it
         tracks = [known[n] for n in dict.fromkeys(numbers)]
         self.spawn(self.get_ready(session, tracks[0]))  # downloads while the answer is spoken
@@ -671,10 +677,13 @@ class Actions:
             if task is None:
                 offers.pop("dev", None)
                 raise Refused("그 변경은 이미 정리됐다")
-            if on is None:
+            if on is None and approved:
                 question = self.dev_question(task)
                 offers["dev"].update(question=question.text, again=question)
                 return question
+            if on is None:
+                on, offers["dev"]["again"] = self.dev_question(task), None
+                return self.decide(session, turn, on, False, on_screen=False)
             return self.decide(session, turn, on, approved, partial(self.decide_dev, task=task, approved=approved))
         if name == "update":
             if on is not None:
@@ -697,6 +706,11 @@ class Actions:
         does = consent.weigh(turn.words, "yes" if approved else "no", question.kind, question.told, on_screen=on_screen and not turn.sounded, part=turn.part)
         if turn.sounded and question.kind:
             does = consent.Verdict(consent.ASK)  # a song or a video may have said it
+        if does.does == consent.KEEP:
+            async def nothing(phone) -> None:
+                """The change goes on waiting."""
+
+            return Ready(nothing, done="변경을 적용하지 않았다. 돌려보내지도 않았고, 그 변경은 그대로 보스의 결정을 기다린다")
         if does.does == consent.RUN:
             if run is None:
                 async def run(phone) -> None:
@@ -726,7 +740,7 @@ class Actions:
         if "dev" in offers and re.search(r"적용|돌려보|반영|승인|반려", text) and (task := await self.waiting_change(offers["dev"]["task_id"])):
             own = self.dev_question(task)
             offers["dev"].update(question=question.heard or own.text, again=own)
-        elif re.search(r"업데이트|버전", text) or "update" in offers and re.search(r"받[을아기]|설치", text):
+        elif re.search(r"업데이트|버전", text) or "update" in offers and re.search(r"받[을아기으]|설치", text):
             own = self.update_question(session, offers.get("update", {}).get("version", ""), question.heard)
         else:
             return None
