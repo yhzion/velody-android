@@ -5,7 +5,9 @@ but itself. Until it is there, or when nobody writes one, the same description i
 (web/take.js) builds the place from it, lays the camera's way through it and finds a place for every line that is sung."""
 from __future__ import annotations
 
+import asyncio
 import colorsys
+import copy
 import hashlib
 import json
 import logging
@@ -13,7 +15,7 @@ import re
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import AsyncIterator
 
 import models
 
@@ -31,7 +33,8 @@ DEEDS = "on push before behind above inside".split()  # what Velody does with th
 ACTS = "drop stack push swing float magnet blow throw shatter melt merge ribbon inflate jamo brush stretch echo".split()
 REST_S = 2.6  # without a word, for the world to turn over or the camera to turn round
 LEAST_S = 11.0  # a scene that is shorter has no time to be understood
-WRITER_S = 60.0  # a description that takes longer comes too late for most of the song
+WRITER_S = 75.0  # a description that takes longer comes too late for most of the song
+SPARE = "anthropic/claude-sonnet-5-6"  # writes what the chosen model could not
 MOST_FORMS, MOST_PARTS, MOST_SETS = 14, 14, 6
 SMALL = 0.02
 
@@ -167,7 +170,7 @@ def scenes_of(sections: list[dict], text: dict[int, str], lyrics: list[dict]) ->
 SHEET = "PALETTE INK COLOURS IDEA ABOUT STORY PLAY SIGNS PLACES SPACE LIGHT SHAPE THINGS MOOD NEVER TAKEN STYLE".split()
 
 
-def journey_prompt(song: str, scenes: list[dict], text: dict[int, str], sheet: dict[str, str], seen: dict | None, past: list[str]) -> str:
+def journey_prompt(song: str, scenes: list[dict], text: dict[int, str], sheet: dict[str, str], seen: dict | None, past: list[str], wishes: str = "") -> str:
     """What the director gets: the song, its world, what its official video does with light, and its scenes with their lines. `seen`: see song_concept.course."""
     rows = [song]
     if sheet:
@@ -177,6 +180,8 @@ def journey_prompt(song: str, scenes: list[dict], text: dict[int, str], sheet: d
                  *(f"S{k}: {seen['scenes'][k]}" for k in range(len(scenes)) if k in seen["scenes"]), *([f"TURN: {seen['turn']}"] if seen.get("turn") else [])]
     if past:
         rows.append("The last songs were these journeys; this one is another in rule, world and links:\n- " + "\n- ".join(past))
+    if wishes:
+        rows.append(wishes)
     rows.append("The scenes of the take:")
     for k, s in enumerate(scenes):
         rows.append(f"S{k}{' (hook)' if s['hook'] else ''}, {s['end'] - s['t']:.0f} s, energy {round(s['energy'] * 10)}{', possible links ' + ', '.join(s['links']) if s.get('links') else ''}: " + (" / ".join(f"{n}: {text[n]}" for n in s["lines"] if n in text) or "nobody sings"))
@@ -198,7 +203,9 @@ def read_journey(text: str, scenes: list[dict]) -> dict | None:
             link = re.search(r"LINK\W+(\w+)\s*([^:|]*)", told)
             kind = link[1].lower() if link else ""
             out["scenes"][k] = {"told": told, "link": kind if kind in LINKS else None, "thing": _word(re.sub(r"(?i)^(the|a|an)\s+", "", link[2].strip()))[:30] if link else ""}
-    out["chapters"] = [(int(m[1]), int(m[2] or m[1]), m[3].lower(), m[4].lower()) for m in re.finditer(r"S(\d+)(?:\s*[-\u2013]\s*S?(\d+))?\W*?(#[0-9a-fA-F]{6})\W+(#[0-9a-fA-F]{6})", out.get("colours", ""))]
+    for m in re.finditer(r"S(\d+)(?:\s*[-\u2013]\s*S?(\d+))?\W*?(#[0-9a-fA-F]{6})\W+(#[0-9a-fA-F]{6})", out.get("colours", "")):
+        for s in out["scenes"][int(m[1]): int(m[2] or m[1]) + 1]:
+            s["chapter"] = (m[3].lower(), m[4].lower())
     known = sum(bool(s["told"]) for s in out["scenes"])
     if known < max(1, count * 0.7):
         return None
@@ -213,13 +220,13 @@ def read_journey(text: str, scenes: list[dict]) -> dict | None:
     return out
 
 
-def scene_prompt(journey: dict, k: int, one: dict, text: dict[int, str], ink: str, palette: list[str]) -> str:
+def scene_prompt(journey: dict, k: int, one: dict, text: dict[int, str], ink: str, palette: list[str], wishes: str = "") -> str:
     """What the hand gets that builds scene k: the whole journey in short, its own part of it, and the things of the links that it has to make."""
     here, before = journey["scenes"][k], journey["scenes"][k - 1] if k else None
     rows = [f"{name.upper()}: {journey[name]}" for name in ("rule", "world", "colours", "image") if name in journey]
     rows += [f"The palette of the song: {' '.join(palette)}; its lettering is {ink}, so keep a calm part of the picture clearly {'darker' if light_of(ink) > 0.3 else 'lighter'}."]
-    if chapter := _chapter(journey, k):
-        rows.append(f"The colour of this chapter rules sky, ground and most matters: shade {chapter[2]}, light {chapter[3]}. At most one small thing has another colour, and it means something.")
+    if chapter := here.get("chapter"):
+        rows.append(f"The colour of this chapter rules sky, ground and most matters: shade {chapter[0]}, light {chapter[1]}. At most one small thing has another colour, and it means something.")
     if before:
         rows.append(f"The scene before: {before['told']}")
     rows += [f"YOUR SCENE, S{k}, {one['end'] - one['t']:.0f} s, energy {round(one['energy'] * 10)} of 10{', the hook: the largest and brightest of all' if one['hook'] else ''}: {here['told']}",
@@ -232,11 +239,9 @@ def scene_prompt(journey: dict, k: int, one: dict, text: dict[int, str], ink: st
         rows.append(f"You also make FORM {before['thing']}, out of which one has just come: the whole scene before was {'inside' if before['link'] == 'out' else 'on top of'} it. Do not put it into SET. " + ("In it " + DOOR if before["link"] == "out" else "On it: " + FLAT))
     if here["link"] == "under":
         rows.append("The floor is the surface through which one leaves: a dark, wet, shining ground.")
+    if wishes:
+        rows.append(wishes)
     return "\n".join(rows)
-
-
-def _chapter(journey: dict, k: int) -> tuple | None:
-    return next((c for c in journey.get("chapters", []) if c[0] <= k <= c[1]), None)
 
 
 # ------------------------------------------------------------------ reading a description
@@ -400,25 +405,25 @@ def whole(plan: dict, ink: str, palette: list[str]) -> dict | None:
     return plan
 
 
-def chain(scenes: list[dict], journey: dict, written: list[dict]) -> list[dict]:
-    """The scenes of a song with what was written about each, linked: the thing through which one leaves a scene stands in it, or in the next one if one comes out of it."""
-    out = [{**{key: one[key] for key in ("t", "end", "hook", "energy")}, **plan, "link": told["link"], "thing": None, "entry": None, "told": told["told"]} for one, plan, told in zip(scenes, written, journey["scenes"])]
-    for k, scene in enumerate(out):  # a chapter has one colour, whoever has written its scenes
-        if chapter := _chapter(journey, k):
-            _, _, shade, light = chapter
+def chain(kept: list[dict], coming: list[tuple[dict, dict, dict]]) -> list[dict]:
+    """The scenes of a song, linked: the thing through which one leaves a scene stands in it, or in the next one if one comes out of it. `kept`: the first of them as
+    they are, which stay so, also in how the last of them is left. `coming`: (its time and energy, what the journey says of it, what was written about it)."""
+    out = list(kept)
+    for one, told, plan in coming:
+        scene = {**{key: one[key] for key in ("t", "end", "hook", "energy")}, **copy.deepcopy(plan), "link": told["link"], "way": told["thing"], "thing": None, "entry": None, "told": told["told"]}
+        if told.get("chapter"):  # a chapter has one colour, whoever has written its scenes
+            shade, light = map(_hls, told["chapter"])
             for name in ("top", "low"):
                 h, l, sat = _hls(scene["sky"][name])
-                if sat > 0.15 and l > 0.03 and min(_apart(h, _hls(c)[0]) for c in (shade, light)) > 0.09:
-                    scene["sky"][name] = _hue(_hls(light if _hls(light)[2] > 0.15 else shade)[0], l, min(sat, max(_hls(shade)[2], _hls(light)[2])))
-    for k, told in enumerate(journey["scenes"][: len(out) - 1]):
-        inside = told["link"] in ("into", "onto")
-        if told["link"] in ("into", "out", "onto", "lift"):
-            there = out[k if inside else k + 1]
-            make = _opened if told["link"] in ("into", "out") else _flat
-            there["thing" if inside else "entry"] = make(there, told["thing"])
-    for scene in out:
-        for name in filter(None, (scene["thing"], scene["entry"])):
-            scene["set"] = [s for s in scene["set"] if s["form"] != name] or scene["set"]
+                if sat > 0.15 and l > 0.03 and min(_apart(h, shade[0]), _apart(h, light[0])) > 0.09:
+                    scene["sky"][name] = _hue((light if light[2] > 0.15 else shade)[0], l, min(sat, max(shade[2], light[2])))
+        if out and out[-1]["link"] in ("out", "lift"):
+            scene["entry"] = (_opened if out[-1]["link"] == "out" else _flat)(scene, out[-1]["way"])
+        if scene["link"] in ("into", "onto"):
+            scene["thing"] = (_opened if scene["link"] == "into" else _flat)(scene, scene["way"])
+        placed = {scene["thing"], scene["entry"]}
+        scene["set"] = [s for s in scene["set"] if s["form"] not in placed] or scene["set"]
+        out.append(scene)
     return out
 
 
@@ -543,39 +548,54 @@ def _tint(color: str, light: float, most: float) -> str:
     return "#" + "".join(f"{round(v * 255):02x}" for v in colorsys.hls_to_rgb(h, light, min(s, most)))
 
 
-def by_rule(track: dict, parts: list[dict], sheet: dict[str, str], genre: str | None, text: dict[int, str]) -> dict:
-    """A place for a song that nobody has described: chosen by its words and its music, in its colours, and never quite the same twice."""
+def by_rule(track: dict, scenes: list[dict], sheet: dict[str, str], genre: str | None, text: dict[int, str]) -> tuple[dict, list[dict]]:
+    """The journey and its scenes for a song that nobody has described: places chosen by its words and its music, in its colours, and never quite the same twice."""
     seed = hashlib.sha1(f"{track.get('title')}{track.get('artist')}".encode()).digest()
     told = " ".join(sheet.get(k, "") for k in ("PLACES", "OPENING", "SPACE", "LIGHT"))
     words = Counter()
     for weight, said in ((3, told), (1, f"{track.get('title', '')} " + " ".join(text.values()))):
         for k, (pattern, *_) in enumerate(PLACES):
             words[k] += weight * len(re.findall(pattern, said, re.I))
-    best = words.most_common(1)[0] if words else (0, 0)
-    n = best[0] if best[1] else KINDS_OF_MUSIC.get(genre or "", seed[0] % len(PLACES))
-    _, rows, over, scattered, far, middle, (ground, relief, wet), stands = PLACES[n]
-    palette = [c.lower() for c in sheet.get("PALETTE", "").split()] or [c for c in ((lambda h: [_hue(h, 0.12, 0.4), _hue(h, 0.3, 0.45), _hue(h + 0.08, 0.55, 0.5), _hue(h + 0.5, 0.6, 0.6), _hue(h, 0.86, 0.3)])(seed[1] / 255))]
-    ink = sheet.get("INK", "#f4f1ea").lower()
-    night = light_of(ink) > 0.4 and not re.search(r"\b(noon|daylight|morning|day)\b", sheet.get("LIGHT", ""), re.I)
-    strong = max(palette, key=lambda c: (lambda h, l, s: s * (1 - abs(2 * l - 1)))(*colorsys.rgb_to_hls(*(int(c[i: i + 2], 16) / 255 for i in (1, 3, 5)))))
-    sky = {"top": _tint(palette[0], 0.05 if night else 0.45, 0.6), "low": _tint(strong, 0.17 if night else 0.8, 0.45), "stars": 0.6 if night else 0, "clouds": 0.4 + seed[2] / 640, "disc": seed[3] % 2 == 0}
-    pick = lambda options, k: options[(seed[4 + k % 8] + k) % len(options)]  # noqa: E731
-    forms = {name: PIECES[name] for name in {*rows, *over, *scattered, *far, *middle}}
-    matters = _matters(palette, ink, ground, night)
-    forms = {name: [p for one in value.split(";") if (p := part(one.strip(), matters))] for name, value in forms.items()}
-    out = []
-    for k, p in enumerate(parts):
-        near = pick(rows, k)
-        sets = [{"form": near, "how": "both" if k % 3 != 1 else ("left", "right")[seed[k % 20] % 2], "every": 0, "off": 0}, {"form": pick(scattered, k), "how": "scatter", "every": 5, "off": 8}, {"form": pick(far, k), "how": "far", "every": 14, "off": 40}]
-        if k % 2 == 0 or p["energy"] > 0.7:
-            sets.append({"form": pick(over, k), "how": "over", "every": 9 + seed[k % 20] % 6, "off": 0})
-        if p["hook"]:
-            sets = [{"form": pick(middle, 0), "how": "one", "every": 0, "off": 0}, {"form": rows[0], "how": "ring", "every": 0, "off": 21}, *sets[1:3]]
-        move = "rise" if p["hook"] and k > len(parts) / 2 else ("glide", "walk", "low", "sink", "glide", "high")[(seed[9] + k) % 6] if k else "glide"
-        out.append({**p, "move": move, "set": [{"size": 1.0, **s} for s in sets], "words": [*stands[k % len(stands):], *stands[:k % len(stands)]]})
-    return {"place": f"by rule, {PLACES[n][0].split('|')[0]}", "sky": sky, "light": {"color": _tint(strong, 0.8, 0.4), "from": 20 + seed[5] % 70 * (1 if seed[6] % 2 else -1), "height": 24 + seed[7] % 30, "strong": 0.45 if night else 1.1, "fill": 0.4 if night else 0.5},
-            "haze": 0.5, "air": {"snow": "snow", "grass": "petals", "sand": "dust"}.get(ground, "dust"), "ground": {"matter": "ground", "wet": wet, "relief": relief}, "matters": matters, "forms": forms, "board": "board",
-            "ink": ink, "palette": palette, "size": 1.0, "lines": {}, "parts": out}
+    usual = KINDS_OF_MUSIC.get(genre or "", seed[0] % len(PLACES))
+    found = [k for k, n in words.most_common() if n]
+    places = list(dict.fromkeys([*found[:2], usual, (usual + 1 + seed[10] % 7) % len(PLACES), (usual + 4) % len(PLACES)]))[:3]
+    ink, palette = colours(sheet, seed)
+    night = light_of(ink) > 0.4
+    by = sorted(palette, key=light_of)
+    rich = sorted(palette, key=lambda c: (lambda h, l, sat: -sat * (1 - abs(2 * l - 1)))(*_hls(c)))
+    turn = next((k for k, s in enumerate(scenes) if s["t"] > 0.62 * scenes[-1]["end"]), len(scenes))  # the light becomes another once, late
+    heroes = list(dict.fromkeys(name for n in places for name in PLACES[n][5])) + ["great-tree", "stones", "fountain", "stage", "moon", "dome"]
+    heroes = list(dict.fromkeys(heroes[seed[11] % 2:] + heroes[:1]))
+    out, journey = [], {"scenes": []}
+    for k, one in enumerate(scenes):
+        _, rows, over, _, far, _, (ground, relief, wet), stands = PLACES[places[k % len(places)]]
+        strong = rich[k >= turn]
+        hero = heroes[k % len(heroes)]
+        near, gate, away = rows[(seed[4] + k) % len(rows)], over[(seed[5] + k) % len(over)], far[(seed[6] + k) % len(far)]
+        matters = _matters([*palette[:4], strong], ink, ground, night)
+        forms = {name: [p for part_ in PIECES[name].split(";") if (p := part(part_.strip(), matters))] for name in {hero, near, gate, away}}
+        sets = [{"form": hero, "how": "one"}, {"form": near, "how": "ring" if one["hook"] else "both", "off": 21 if one["hook"] else 0}, {"form": away, "how": "far", "every": 14, "off": 40}]
+        if near != gate and (k % 2 == 0 or one["energy"] > 0.7):
+            sets.append({"form": gate, "how": "over", "every": 10 + seed[k % 20] % 6})
+        links = one.get("links") or LINKS
+        before = journey["scenes"][-1]["link"] if journey["scenes"] else None
+        link = next((kind for kind in [*links[(seed[7] + k) % len(links):], *links] if kind != before), links[0]) if k + 1 < len(scenes) else None
+        journey["scenes"].append({"link": link, "thing": ("ring", "table")[link in ("onto", "lift")] if link else "", "told": ""})
+        sky = {"top": _tint(by[0], 0.05 if night else 0.45, 0.6), "low": _tint(strong, 0.15 if night else 0.8, 0.45), "stars": 0.5 if night and k % 2 else 0, "clouds": 0.2 + seed[(2 + k) % 20] / 640, "disc": (seed[3] + k) % 3 == 0}
+        plan = {"matters": matters, "forms": forms, "sky": sky, "lines": {}, "board": "board", "ground": {"matter": "ground", "wet": wet, "relief": relief},
+                "light": {"color": _tint(strong, 0.8, 0.4), "from": (40 + (seed[5] + 97 * k) % 110) * (1 if (seed[6] + k) % 2 else -1), "height": 20 + seed[(7 + k) % 20] % 25, "strong": 0.9 if night else 1.2, "fill": 0.4},
+                "haze": 0.35, "air": {"snow": "snow", "grass": "petals"}.get(ground, "dust"), "set": [{"every": 0, "off": 0, "size": 1.0, **q} for q in sets],
+                "move": "rise" if one["hook"] and k > len(scenes) / 2 else ("glide", "walk", "low", "push", "sink")[(seed[9] + k) % 5],
+                "words": [w for w in (*stands[k % len(stands):], *stands[:k % len(stands)])], "she": [{"act": DEEDS[(seed[8] + k) % len(DEEDS)]}]}
+        out.append(whole(plan, ink, palette))
+    return journey, out
+
+
+def colours(sheet: dict[str, str], seed: bytes) -> tuple[str, list[str]]:
+    """The ink and the five colours of a song: those of its sheet, else of a hue of its own."""
+    h = seed[1] / 255
+    palette = [c.lower() for c in sheet.get("PALETTE", "").split()] or [_hue(h, 0.12, 0.4), _hue(h, 0.3, 0.45), _hue(h + 0.08, 0.55, 0.5), _hue(h + 0.5, 0.6, 0.6), _hue(h, 0.86, 0.3)]
+    return sheet.get("INK", "#f4f1ea").lower(), palette
 
 
 def _hue(h: float, l: float, s: float) -> str:
@@ -584,19 +604,59 @@ def _hue(h: float, l: float, s: float) -> str:
 
 # ------------------------------------------------------------------ asking for one
 
-def write(system: str, question: str, model: str, stop: threading.Event, most: int = 14000) -> str:
-    """One model at it, and the next one when it fails; blocking."""
+def write(system: str, question: str, model: str, stop: threading.Event) -> str:
+    """One model at it, and those that stand in for it; blocking. Without an effort: the chosen model thinks three minutes with one, and writes no better."""
     t0 = time.monotonic()
-    said = models.complete(model, system, question, most, effort="low", stop=stop)
+    said = models.complete(model, system, question, 14000, effort="none", stop=stop)
     if not said.strip():
         raise ValueError(f"{model} said nothing")
-    log.info("written in %.1fs, %d characters", time.monotonic() - t0, len(said))
+    log.info("written by %s in %.1fs, %d characters", model, time.monotonic() - t0, len(said))
     return said
+
+
+async def described(about: str, scenes: list[dict], text: dict[int, str], sheet: dict[str, str], ink: str, palette: list[str], *, seen: dict | None, past: list[str], wishes: str, model: str,
+                    first: int = 0, ask=write) -> AsyncIterator[tuple[dict, dict[int, dict]]]:
+    """The journey of a song, and then more and more of its scenes from number `first` on, written side by side: (journey, {number: scene}) with every one that
+    comes. What nobody can write is not among them. `ask`: who asks a model, see write()."""
+    stop = threading.Event()
+    system, question = system_of(ink), journey_prompt(about, scenes, text, sheet, seen, past, wishes)
+
+    async def one(k: int) -> tuple[int, dict | None]:
+        for hand in (model, SPARE):
+            try:
+                said = await asyncio.to_thread(ask, system, scene_prompt(journey, k, scenes[k], text, ink, palette, wishes), hand, stop)
+                if plan := whole(read_scene(said), ink, palette):
+                    return k, plan
+                log.warning("scene %d by %s is no place: %s", k, hand, said[:120])
+            except Exception as why:  # noqa: BLE001  whatever it is, the next one may do it
+                log.warning("scene %d was not written by %s: %s", k, hand, str(why)[:160])
+        return k, None
+
+    try:
+        async with asyncio.timeout(WRITER_S) as limit:
+            journey = None
+            for hand in (model, SPARE):
+                try:
+                    journey = read_journey(await asyncio.to_thread(ask, JOURNEY, question, hand, stop), scenes)
+                except Exception as why:  # noqa: BLE001
+                    log.warning("no journey by %s: %s", hand, str(why)[:160])
+                if journey:
+                    break
+            if not journey:
+                return
+            limit.reschedule(asyncio.get_running_loop().time() + WRITER_S)
+            made: dict[int, dict] = {}
+            for work in asyncio.as_completed([one(k) for k in range(first, len(scenes))]):
+                k, plan = await work
+                if plan:
+                    made[k] = plan
+                    yield journey, made
+    except TimeoutError:
+        log.warning("the place of the song is not finished in time")
+    finally:
+        stop.set()
 
 
 def system_of(ink: str) -> str:
     return SCENE.replace("{TONE}", "darker" if light_of(ink) > 0.3 else "lighter")
 
-
-if __name__ == "__main__":
-    print(json.dumps({"kinds": KINDS, "parts": PARTS}))

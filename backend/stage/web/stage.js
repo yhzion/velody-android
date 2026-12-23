@@ -2074,7 +2074,6 @@ function receiveCue(stream, xml) {
 const roomOfLetters = () => ({ w: V.w, h: V.h, floor: V.h, safe: V.safe, dpr: devicePixelRatio });
 let letters = null; // see letters.js; null while there is nothing to draw them with
 let take = null; // the space of a song, see take.js
-const places = new Map(); // song id -> descriptions of its place, which may come before the song
 
 const spelled = new Map(); // name -> [stream, cue], to be timed again when the song is measured better
 
@@ -2109,14 +2108,16 @@ function unspell(name) {
 /** What is known of the song goes to its take. */
 function enterSpace() {
   if (!take?.able) return;
-  for (const m of places.get(media.data.id) ?? []) settleIn(m);
   take.play(media.data);
+  settleIn();
 }
-/** A description of the place, and its colours for whatever the page itself writes over it. */
-function settleIn(m) {
-  take?.learn(m.plan, m.from);
-  setPalette(m.plan.palette, m.plan.ink);
-  base.setPalette(m.plan.palette.slice(1, 4));
+let surroundings = null; // the description of the space, as the server has sent it last
+/** What the space is like, and its colours for whatever the page itself writes over it. */
+function settleIn() {
+  if (!surroundings || surroundings.id !== media.data?.id) return;
+  take?.learn(surroundings);
+  setPalette(surroundings.palette, surroundings.ink);
+  base.setPalette(surroundings.palette.slice(1, 4));
 }
 let inSpace = false;
 /** Its surface comes up over what was there, once, when its first picture is drawn; from then on there is no change of scene until the song is over. */
@@ -2779,11 +2780,9 @@ function handle(msg) {
       media.data.taste = msg.value;
       rehearse();
     }
-  } else if (msg.type === 'space') {
-    if (msg.from <= 0) places.delete(msg.id);
-    places.set(msg.id, [...(places.get(msg.id) ?? []), msg]);
-    if (places.size > 4) places.delete(places.keys().next().value);
-    if (media.data?.id === msg.id) settleIn(msg);
+  } else if (msg.type === 'data' && msg.key === 'space') {
+    surroundings = msg.value;
+    settleIn();
   } else if (msg.type === 'dance') {
     dances.set(msg.id, msg.plan);
     if (dances.size > 8) dances.delete(dances.keys().next().value);
@@ -2984,9 +2983,9 @@ function loop(ts) {
   done('Velody');
   if (base.dancer.queue?.length && performance.now() - ts < 6) base.dancer.prepare();
   if (inside) {
-    take.frame(t, dt, sig, pace.has, base, pace.step);
+    const drawn = take.frame(t, dt, sig, pace.has, base, pace.step);
     done('space');
-    showSpace(true);
+    if (drawn) showSpace(true);
   }
   if (letters?.type.order?.length || letters?.type.count) {
     letters.move(t, pace.step, null, 0, standing, stands);

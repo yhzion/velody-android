@@ -6,7 +6,7 @@ import { KINDS } from './forms.js';
 import { Space } from './space.js';
 import { Painter, PICTURE } from './velody.js';
 import { Verses } from './verses.js';
-import { lens, Way } from './way.js';
+import { lens, linesOf, Way } from './way.js';
 
 const HER = { x: PICTURE / 2, y: PICTURE * 0.54, r: 92 }; // where and how large she is in the picture of her
 const AHEAD = 2; // scenes that are built before the camera is in them
@@ -60,7 +60,7 @@ export class Take {
   /** Nothing is known of any song. */
   end() {
     this.music = this.way = this.next = null;
-    this.plans = [];
+    this.plan = null;
     this.verses.clear();
     for (const set of this.sets.values()) set.dispose();
     this.sets.clear();
@@ -73,13 +73,14 @@ export class Take {
   /** The song, or better measurements of it. */
   play(music) {
     this.music = music;
+    this.lines = linesOf(music);
     this.verses.beats = music.beats;
     this.changed = true;
   }
 
-  /** The scenes from second `from` on; what is near stays as it is. */
-  learn(plan, from) {
-    this.plans = this.plans.filter((p) => p.from < from - 0.01).concat([{ from, plan }]);
+  /** The scenes of the song; what is near stays as it is. */
+  learn(plan) {
+    this.plan = plan;
     this.changed = true;
   }
 
@@ -101,7 +102,7 @@ export class Take {
     const anew = this.turned || now < 0.5 || !this.way;
     this.turned = false;
     this.worker ??= Object.assign(new Worker(new URL('bake.js', import.meta.url), { type: 'module' }), { onmessage: ({ data }) => this.built(data) });
-    this.worker.postMessage({ lay: { music: this.music, plans: this.plans, screen: { w: this.w, h: this.h } }, keep: now + SOON, anew });
+    this.worker.postMessage({ lay: { music: this.music, plan: this.plan, screen: { w: this.w, h: this.h } }, keep: now + SOON, anew });
   }
 
   /** The way has been laid. What of it is as before stays the very same; a wholly new one is taken when its first scene stands, so that nobody looks at nothing. */
@@ -210,7 +211,7 @@ export class Take {
   // ---------------------------------------------------------------- every frame
 
   get ready() {
-    return this.able && !!this.music && this.plans.length > 0 && this.w > 0 && this.space.ready();
+    return this.able && !!this.music && !!this.plan && this.w > 0 && this.space.ready();
   }
 
   /** Before she moves: her place on the stage that she believes to be on. */
@@ -350,7 +351,7 @@ export class Take {
     }
     // the words; those that are sung light up what is around them
     const byScene = new Map(layers.map((l) => [l.scene, l]));
-    verses.move(t, step, this.boards, this.music.lyrics ?? [], (q) => byScene.get(q), hers, space);
+    verses.move(t, step, this.boards, this.lines, (q) => byScene.get(q), hers, space);
     const sung = verses.sheets.find((q) => q.board.scene === s && t > q.board.t0 - 0.1 && t < q.board.t1 + 0.3);
     const glow = sung ? smooth((t - sung.board.t0) / 0.5) * smooth((sung.board.t1 + 0.3 - t) / 0.5) : 0;
     space.lamps[7] = 0;

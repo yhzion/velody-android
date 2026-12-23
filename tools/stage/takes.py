@@ -1,13 +1,13 @@
 """Writes the recording of a song as the stage would send it, without a server: its measurements, its place and its lines. film.mjs, taketest.mjs and
 others play it. The place comes from a model, from a file with what a model once wrote, or from the rules.
-  python3 tools/stage/takes.py <songs.json> <track id> <out.jsonl> [--model datamaker/bunker-flash] [--hands model] --said folder [--blind] [--korean file]"""
+  python3 tools/stage/takes.py <songs.json> <track id> <out.jsonl> [--model datamaker/bunker-flash] [--rule] --said folder [--blind] [--korean file]"""
 import argparse
+import asyncio
+import hashlib
 import json
 import re
 import sys
-import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[2] / "backend"
@@ -20,7 +20,7 @@ from cues import with_attr  # noqa: E402
 
 args = argparse.ArgumentParser()
 args.add_argument("songs"), args.add_argument("id"), args.add_argument("out")
-args.add_argument("--model", default="datamaker/bunker-flash"), args.add_argument("--hands", default="datamaker/bunker-flash")
+args.add_argument("--model", default="datamaker/bunker-flash"), args.add_argument("--rule", action="store_true")
 args.add_argument("--said", required=True), args.add_argument("--blind", action="store_true"), args.add_argument("--korean")
 a = args.parse_args()
 song = next(s for s in json.loads(Path(a.songs).read_text()) if s["id"] == a.id)
@@ -33,7 +33,7 @@ for start, end in zip(b["sections"], [*b["sections"][1:], b["duration"]]):
     level = b["energy"][int(start * b["fps"]): int(end * b["fps"])] or [0.5]
     sections.append({"start": start, "end": end, "energy": sum(level) / len(level), "lines": [l["n"] for l in lines if start - 0.6 <= l["t"] < end - 0.6]})
 scenes = song_space.scenes_of(sections, text, lines)
-ink, palette = sheet.get("INK", "#f4f1ea").lower(), [c.lower() for c in sheet.get("PALETTE", "#101418 #2a3a44 #8a5a3a #d8c8a8 #f4f1ea").split()]
+ink, palette = song_space.colours(sheet, hashlib.sha1(f"{song['title']}{song.get('artist')}".encode()).digest())
 folder = Path(a.said)  # keeps what the models have said, so that the page can be changed without asking again
 folder.mkdir(parents=True, exist_ok=True)
 
@@ -47,18 +47,33 @@ def told(name: str, ask) -> str:
     return file.read_text()
 
 
-seen = None if a.blind else song_concept.course(song, scenes, a.model)
-about = f'The song: "{song["title"]}" by {song.get("artist")}, {round(song["tempo"])} BPM, {song["duration"]:.0f} s'
-journey = song_space.read_journey(told("journey.txt", lambda: song_space.write(song_space.JOURNEY, song_space.journey_prompt(about, scenes, text, sheet, seen, []), a.model, threading.Event())), scenes)
-with ThreadPoolExecutor(12) as pool:
-    said = list(pool.map(lambda k: told(f"s{k}.txt", lambda: song_space.write(song_space.system_of(ink), song_space.scene_prompt(journey, k, scenes[k], text, ink, palette), a.hands, threading.Event())), range(len(scenes))))
-written = [song_space.whole(song_space.read_scene(one), ink, palette) for one in said]
-if missing := [k for k, w in enumerate(written) if not w]:
-    sys.exit(f"no place was written for {missing}")
-plan = {"ink": ink, "palette": palette, "scenes": song_space.chain(scenes, journey, written)}
+def ask(system: str, question: str, model: str, stop) -> str:
+    """Asks a model, or takes what one has said to the same question before."""
+    name = "journey" if system == song_space.JOURNEY else re.search(r"YOUR SCENE, (S\d+)", question)[1].lower()
+    return told(f"{name}{'' if model == a.model else '-spare'}.txt", lambda: song_space.write(system, question, model, stop))
+
+
+async def written() -> list[dict]:
+    seen = None if a.blind else song_concept.course(song, scenes, a.model)
+    about = f'The song: "{song["title"]}" by {song.get("artist")}, {round(song["tempo"])} BPM, {song["duration"]:.0f} s'
+    journey, plans = song_space.by_rule(song, scenes, sheet, sheet.get("GENRE", "").split(" ")[0].lower(), text)
+    if a.rule:
+        return song_space.chain([], list(zip(scenes, journey["scenes"], plans)))
+    made = {}
+    async for journey, made in song_space.described(about, scenes, text, sheet, ink, palette, seen=seen, past=[], wishes="", model=a.model, ask=ask):
+        pass
+    if by_rule := [k for k in range(len(scenes)) if k not in made]:
+        print(f"by rule: {by_rule}")
+    return song_space.chain([], [(scenes[k], journey["scenes"][k], made.get(k, plan)) for k, plan in enumerate(plans)])
+
+
+plan = {"ink": ink, "palette": palette, "scenes": asyncio.run(written())}
 rows = [{"type": "moment", "id": 1}, {"type": "data", "key": "music", "value": {k: song[k] for k in ("id", "title", "artist", "tempo", "duration", "url", "beats", "lyrics") if k in song}},
-        {"type": "space", "id": song["id"], "from": 0, "plan": plan}]
+        {"type": "data", "key": "space", "value": {"id": song["id"], **plan}}]
 korean = json.loads(Path(a.korean).read_text()) if a.korean else {}
+if lines and lines[0]["t"] > 4:
+    cue, shapes = type_direction.ready(with_attr(with_attr(type_direction.title(song, sheet), "id", "title"), "line", "-1"))
+    rows += [shapes, {"type": "cue", "stream": "song", "seq": 0, "xml": cue}]
 for k, s in enumerate(sections):
     for n in s["lines"]:
         cues = [(f"l{n}", type_direction.verse(n, text[n], sheet, s["energy"], act=next((l["act"] for c in plan["scenes"] if (l := c["lines"].get(str(n))) and "act" in l), None), song=text))]

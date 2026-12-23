@@ -77,11 +77,14 @@ await page.waitForTimeout(500);
 const near = [0, 1, 2, 4].map((d) => now + d);
 const [before, after] = await page.evaluate(async ([f, near, rows, id, now]) => {
   const old = near.map(eval(f));
-  const m = structuredClone(rows.find((r) => r.type === 'space'));
-  const cut = m.plan.scenes.findIndex((s) => s.t > now + 15);
-  m.plan.scenes = m.plan.scenes.slice(cut).reverse().map((s, k) => ({ ...s, t: m.plan.scenes[cut + k].t, link: 'into', thing: null, entry: null }));
+  const m = structuredClone(rows.find((r) => r.key === 'space'));
+  const cut = m.value.scenes.findIndex((s) => s.t > now + 15);
+  const rest = m.value.scenes.splice(cut);
+  const times = rest.map((s) => s.t);
+  m.value.scenes.push(...rest.reverse().map((s, k) => ({ ...s, t: times[k], link: 'into', thing: null, entry: null })));
+  Object.assign(m.value, { id });
   const { laid } = __stage.take;
-  __stage.handle({ ...m, id, from: m.plan.scenes[0].t });
+  __stage.handle(m);
   while (__stage.take.laid === laid) await new Promise(requestAnimationFrame);
   return [old, near.map(eval(f))];
 }, [String(place), near, rows, song.id, now]);

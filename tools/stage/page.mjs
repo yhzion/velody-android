@@ -47,7 +47,7 @@ export async function open({ w, h, dpr = 1, args = [], init = null, web = WEB, l
     });
     for (const m of rows) {
       if (m.type === 'play') continue;
-      if (m.type === 'data' && m.key === 'music') m.value.id = id;
+      if (m.type === 'data' && /^(music|space)$/.test(m.key)) m.value.id = id;
       __stage.handle(m);
     }
     player.to(0, false);

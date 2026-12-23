@@ -152,6 +152,14 @@ def verse(n: int, text: str, sheet: dict | None, loud: float | None, *, act: str
     return f'<cue layer="letters" {look} in="{come}" hold="{hold}" out="{out}">{body}</cue>'
 
 
+def title(song: dict, sheet: dict | None) -> str:
+    """What is sung, before anybody sings: it stands in the space like a line."""
+    said = f"{song.get('title', '')} {song.get('artist', '')}"
+    font, weight = faces(" ".join(filter(None, ((sheet or {}).get("TYPE", ""), (sheet or {}).get("STYLE", "")))))[_latin(said)]
+    artist = f'<br><b size=".5">{html.escape(song["artist"])}</b>' if song.get("artist") else ""
+    return f'<cue layer="letters" font="{font}" weight="{weight}" matter="{letters_line(sheet).get("matter") or "paper"}" set="fill" in="" hold="" out="">{html.escape(song.get("title", ""))}{artist}</cue>'
+
+
 def below(korean: str) -> str:
     """The Korean of a line: quiet, under it."""
     return f'<cue layer="letters" font="Noto Sans KR" weight="500" set="even" in="" hold="" out="">{html.escape(korean)}</cue>'
