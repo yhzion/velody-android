@@ -51,7 +51,7 @@ class DescriptionTest(unittest.TestCase):
                 told = [{"link": kind, "thing": name, "told": "a"}, {"link": None, "thing": "", "told": "b"}]
                 first, second = song_space.chain([], list(zip(PARTS, told, [dressed(), dressed()])))
                 there, thing = (first, first["thing"]) if kind in ("into", "onto") else (second, second["entry"])
-                if kind in ("under", "tilt"):
+                if kind == "under":
                     self.assertEqual((None, None), (first["thing"], second["entry"]))
                     continue
                 self.assertIn(thing, there["forms"], kind)
@@ -102,11 +102,11 @@ class DescriptionTest(unittest.TestCase):
         sections = [{"start": 0.0, "end": 30.0, "energy": 0.4, "lines": [0, 1]}, {"start": 30.0, "end": 60.0, "energy": 0.9, "lines": [2, 3]}]
         for last, turns in ((29.5, False), (24.0, True)):
             lyrics = [{"n": 0, "t": 5.0, "end": 8.0}, {"n": 1, "t": 20.0, "end": last}, {"n": 2, "t": 30.2, "end": 40.0}, {"n": 3, "t": 41.0, "end": 57.0}]
-            self.assertEqual(turns, "tilt" in song_space.scenes_of(sections, text, lyrics)[0]["links"], last)
+            self.assertEqual(turns, "under" in song_space.scenes_of(sections, text, lyrics)[0]["links"], last)
 
     def test_a_short_scene_has_no_two_openings(self) -> None:
         scenes = [dict(PARTS[0], t=0.0, end=20.0), dict(PARTS[0], t=20.0, end=32.0), dict(PARTS[0], t=32.0, end=60.0)]
-        for before, wanted in (("onto", "under"), ("under", "tilt")):
+        for before, wanted in (("onto", "under"), ("under", "lift")):
             links = [{"link": k, "thing": "door"} for k in (before, "out", "into", None)]
             song_space._turned(links, [NIGHT] * 4, [scenes[0], *scenes])
             self.assertEqual([before, wanted, "into", None], [q["link"] for q in links])

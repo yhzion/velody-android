@@ -28,7 +28,7 @@ AIRS = "dust rain snow ash petals leaves sparks bubbles none".split()
 MOVES = "walk glide low rise sink high fly push still".split()
 HOWS = "one ring both left right over scatter far".split()
 BOARDS = "stand wall hang wrap float door scatter shadow road".split()  # how a line can stand in the place
-LINKS = "into out onto lift under tilt".split()  # how one scene leads into the next, see web/way.js
+LINKS = "into out onto lift under".split()  # how one scene leads into the next, see web/way.js; while it tilts there is nothing to be seen but the ground
 SHAPES = "round square arch keyhole".split()
 LIVELY = "turning swinging floating beating toppling rising growing shrinking".split()
 DEEDS = "on push before behind above inside".split()  # what Velody does with the great thing of a scene, see web/way.js
@@ -64,7 +64,6 @@ out THING: it draws back through an opening: all of this scene was inside THING,
 onto THING: it lands on THING, and the next scene is a whole world on top of it. THING is one of {TOPS}
 lift THING: it rises, and all of this scene was a small world on top of THING, which stands in the next scene. The same things
 under: it rolls over through the floor, and the mirror image is the next scene
-tilt: the wall ahead becomes the ground
 Only links that are possible after that scene, never the same twice in a row, as many different ones as the song allows.
 
 Answer in English, exactly in this form, no other text:
@@ -133,7 +132,7 @@ def hooks(sections: list[dict], text: dict[int, str]) -> set[int]:
 
 def scenes_of(sections: list[dict], text: dict[int, str], lyrics: list[dict]) -> list[dict]:
     """The scenes of the take: {t, end, hook, energy, lines, sections, links}, energy from 0 to 1 within this song. A section is one, unless it is too short
-    for it. `links`: how the camera can go over into the next: the world turns over, or the camera turns round, only while nobody sings."""
+    for it. `links`: how the camera can go over into the next: the world turns over only while nobody sings."""
     known = [s["energy"] for s in sections if s.get("energy") is not None]
     low, high = (min(known), max(known)) if known else (0, 1)
     middle = hooks(sections, text)
@@ -155,7 +154,7 @@ def scenes_of(sections: list[dict], text: dict[int, str], lyrics: list[dict]) ->
         last = max((sung[n][1] for n in one["lines"] if n in sung), default=one["end"] - 9)
         rows = [sung[n] for n in after["lines"] if n in sung]
         rests = [b - a for a, b in zip([max(last, one["end"] - 2.5), *(end for _, end in rows)], [*(start for start, _ in rows), after["end"] - 3])]
-        one["links"] = ["into", "onto", *(["under", "tilt"] if rests[0] >= REST_S else []), *(["out"] if rests[0] >= REST_S else []), *(["lift"] if max(rests) >= REST_S else [])]
+        one["links"] = ["into", "onto", *(["under"] if rests[0] >= REST_S else []), *(["out"] if rests[0] >= REST_S else []), *(["lift"] if max(rests) >= REST_S else [])]
     return out
 
 
@@ -601,13 +600,13 @@ def _under_the_sky_of(scene: dict, before: dict) -> None:
 
 def _turned(links: list[dict], looks: list[dict], scenes: list[dict]) -> None:
     """Where the colours turn the camera does not land on a thing: the old sky would stay above the new chapter. And a short scene is not both come into out of a
-    thing and left through one: the two openings would be before the camera at once. It turns over instead, which needs the same rest."""
+    thing and left through one: the two openings would be before the camera at once. It turns over or rises instead, which needs no more rest."""
     for q, now, after in zip(links, looks, looks[1:]):
         if q["link"] == "onto" and now != after:
             q |= {"link": "into", "thing": stock.called(q["thing"], stock.HOLES) or "door"}
     for k in range(1, len(links)):
         if links[k - 1]["link"] == "out" and links[k]["link"] == "into" and scenes[k]["end"] - scenes[k]["t"] < CRAMPED_S:
-            links[k - 1] |= {"link": "tilt" if k > 1 and links[k - 2]["link"] == "under" else "under", "thing": "opening"}
+            links[k - 1] |= {"link": "lift", "thing": next(iter(stock.TOPS))} if k > 1 and links[k - 2]["link"] == "under" else {"link": "under", "thing": "opening"}
 
 
 def _opened(scene: dict, name: str, where: str) -> str:
@@ -696,7 +695,6 @@ def by_rule(track: dict, scenes: list[dict], sheet: dict[str, str], genre: str |
         been.append(place), heroes.append(hero), moods.append(mood)
         links = one.get("links") or LINKS
         before = journey["scenes"][-1]["link"] if journey["scenes"] else None
-        links = [kind for kind in links if kind != "tilt"]  # on the way over there is little to be seen but the ground
         link = next((kind for kind in [*links[(seed[7] + k) % len(links):], *links] if kind != before), links[0]) if k + 1 < len(scenes) else None
         fit = stock.HOLES if link in ("into", "out") else tuple(stock.TOPS)
         journey["scenes"].append({"link": link, "thing": fit[(seed[(k + 9) % 20] + k) % len(fit)] if link else "", "told": ""})

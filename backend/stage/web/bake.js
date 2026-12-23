@@ -65,6 +65,8 @@ function furnished({ scene, light }) {
     const large = Math.max(p.w, Math.min(p.h, 3), 0.2) * k;
     lamps.push({ x: it.x + (c * p.x + z * p.z) * k, y: it.y + (p.y + p.h / 2) * k, z: it.z + (c * p.z - z * p.x) * k, r: large * (p.kind === 'ring' ? 1.1 : 1.9) + 0.25, color: [m.r, m.g, m.b].map(linear), glow: Math.min(0.9, m.glow * (p.kind === 'ring' || large > 3 ? 0.12 : 0.34)) });
   }
+  const crowd = lamps.map((a) => lamps.reduce((n, b) => n + Math.max(0, 1 - Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) / b.r), 0));
+  for (const [k, n] of crowd.entries()) lamps[k].glow /= Math.max(1, n); // the sparks of a firework shine as one light, not each upon the other
   for (const { from, down, long, wide, color, glow } of beams) for (let k = 0; k < PEARLS; k++) { // light in the air, a chain of soft spots that grow as they come down
     const u = 0.06 + (0.9 * k) / (PEARLS - 1);
     const [x, y, z] = from.map((v, c) => v + down[c] * long * u);
