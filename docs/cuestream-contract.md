@@ -72,7 +72,10 @@ words only ask and show; what approves, changes or orders something counts only 
   last sentence
 - phone -> gateway `{"type":"aecho","aecho":bool}`: what the phone's conversation audio really has now, sent whenever its audio session starts or ends
   (the echo canceller attached for it, or not). `hello` declares the reference a conversation would have (`aecho` for the FULL capture mode),
-  whichever mode the phone is in when it says hello, because the gateway may open the conversation itself (a wake call, a report)
+  whichever mode the phone is in when it says hello, because the gateway may open the conversation itself (a wake call, a report).
+  `"mic"` and `"output"` name the types of the microphone and the output in use (`"builtin_mic"`, `"bt_a2dp"`, never a name or an address); the
+  gateway writes them to its log. With a Bluetooth loudspeaker the phone stays out of the call audio mode, which would take the music off the
+  loudspeaker, and listens with its own microphones: no canceller, so `aecho` is false. In headphones nobody else hears her, so it is true
 - gateway -> phone `{"type":"question","id":str,"text":str,"buttons":[{"label":str,"answer":str}]}` and `{"type":"question","id":str,"done":true}`;
   phone -> gateway `{"type":"answer","id":str,"answer":str}` (#86). One question waits at a time; it ends by an answer, by expiry (180 s), by a stop
   phrase, by idle, by a phone drop or by a newer question. An answer that names an ended question, or is not one of its buttons, is dropped.

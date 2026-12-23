@@ -2,6 +2,7 @@ package io.github.yhzion.velody.voice
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
@@ -11,6 +12,7 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioRecordingConfiguration
+import android.media.AudioRouting
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
@@ -126,8 +128,8 @@ class PcmJitterBuffer(
  */
 class DuplexAudio(private val context: Context) {
     interface Listener {
-        /** The conversation's audio session now cancels Velody's own voice with its playback reference, or no longer does. */
-        fun onEchoReference(on: Boolean) {}
+        /** An audio session began or ended, or its sound moved: what is really in use now. */
+        fun onAudioInUse(now: AudioInUse) {}
 
         fun onCapture(samples: ShortArray)
         fun onLevels(micLevel: Float, micWave: FloatArray, voiceLevel: Float, voiceWave: FloatArray)
@@ -175,36 +177,121 @@ class DuplexAudio(private val context: Context) {
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) = changed(removedDevices)
 
         private fun changed(devices: Array<out AudioDeviceInfo>) {
-            if (devices.any { it.isSink }) call.outputChanged()
+            if (devices.any { it.isSink }) synchronized(this@DuplexAudio) { call.outputChanged() }
         }
     }
     private val call: CallMode = CallMode(object : CallMode.Port {
         override fun enter() {
             phoneCall = false
-            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            route = decideRoute()
+            if (route?.route?.call == true) {
+                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+                callModeSet = true
+                Log.d(TAG, "call audio mode on")
+            } else {
+                restoreAudio() // nothing to undo, unless a phone call came between two routes
+            }
             audioManager.registerAudioDeviceCallback(outputs, main)
             listenModes()
             routeAudio()
-            Log.d(TAG, "call audio mode on")
         }
 
-        override fun reroute() = routeAudio()
+        override fun reroute() {
+            val next = decideRoute()
+            if (fits(next.route)) {
+                route = next
+                routeAudio()
+            } else {
+                // Its audio objects are built for the other kind. Devices come and go in several steps: act on the last.
+                main.removeCallbacks(rebuild)
+                main.postDelayed(rebuild, SETTLE_MS)
+            }
+        }
 
         override fun leave() {
             audioManager.unregisterAudioDeviceCallback(outputs)
+            main.removeCallbacks(rebuild)
             stopListeningModes()
             phoneCall = false
             restoreAudio()
-            Log.d(TAG, "call audio mode off")
+            route = null
         }
 
         override fun suspend() {
             // The call's routing decides now. The mode listener stays: it is what hears the call end. So does the
             // memory of the route we asked for: it is given back when the conversation is over, call or no call.
             audioManager.unregisterAudioDeviceCallback(outputs)
-            Log.d(TAG, "call audio mode given up: a phone call has the audio")
+            main.removeCallbacks(rebuild)
+            Log.d(TAG, "audio route given up: a phone call has the audio")
         }
     })
+
+    /** How the open conversation hears and speaks; null while none is open. */
+    @Volatile
+    private var route: RouteChoice? = null
+    private var callModeSet = false
+
+    /** Whether the session that is running can go on with [next]: both kinds of call audio share their audio objects. */
+    private fun fits(next: AudioRoute): Boolean = route?.route.let { it == next || it?.call == true && next.call }
+
+    private val rebuild = Runnable { rebuildForRoute() }
+
+    /** The conversation goes on with audio objects of the other kind; what she has not said yet is kept. */
+    @Synchronized
+    private fun rebuildForRoute() {
+        if (!sessionActive || !sessionDuplex || !call.on || fits(decideRoute().route)) return
+        stopSessionLocked(tell = false, keepVoice = true)
+        startSessionLocked(true)
+    }
+
+    private fun soundDevice(info: AudioDeviceInfo): SoundDevice {
+        val bluetooth = info.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || info.type in BLUETOOTH_MUSIC_TYPES
+        return SoundDevice(info.type, if (bluetooth) bluetoothClass(info.address) else null, info)
+    }
+
+    /** What the device at [address] says it is; null without the permission or when it is not known. */
+    @SuppressLint("MissingPermission")
+    private fun bluetoothClass(address: String): Int? = try {
+        val adapter = (appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+        adapter?.getRemoteDevice(address)?.bluetoothClass?.deviceClass
+    } catch (e: SecurityException) {
+        null
+    } catch (e: IllegalArgumentException) { // Android hides the address from an app without the permission
+        null
+    }
+
+    private fun outputDevices(): List<AudioDeviceInfo> = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+
+    /** The Bluetooth output music plays on, if it plays on one. */
+    private fun bluetoothMusic(): AudioDeviceInfo? {
+        val listed = outputDevices().firstOrNull { it.type in BLUETOOTH_MUSIC_TYPES } ?: return null
+        // Our own call audio mode takes the music along, so then the answer would be about us, not about him.
+        if (Build.VERSION.SDK_INT < 33 || callModeSet) return listed
+        val used = audioManager.getAudioDevicesForAttributes(MUSIC_ATTRIBUTES)
+        return if (used.isEmpty()) listed else used.firstOrNull { it.type in BLUETOOTH_MUSIC_TYPES }
+    }
+
+    private fun decideRoute(): RouteChoice {
+        val calls = if (Build.VERSION.SDK_INT >= 31) audioManager.availableCommunicationDevices else outputDevices()
+        return chooseRoute(calls.map(::soundDevice), bluetoothMusic()?.let(::soundDevice))
+    }
+
+    private val routing = AudioRouting.OnRoutingChangedListener { of ->
+        synchronized(this) { if (of === audioRecord || of === audioTrack) tellAudioInUse() }
+    }
+    private var toldAudio: AudioInUse? = null
+
+    /** Names the microphone and the output in use, in the log and to the gateway: the real ones once the system says them. */
+    private fun tellAudioInUse(always: Boolean = false) {
+        val planned = route?.device?.type
+        val mic = audioRecord?.routedDevice?.type ?: microphoneOf(planned)
+        val output = audioTrack?.routedDevice?.type ?: planned ?: bluetoothMusic()?.type ?: AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+        val now = AudioInUse(cancelsEcho, deviceName(mic), deviceName(output))
+        if (now == toldAudio && !always) return
+        toldAudio = now
+        Log.i(TAG, "audio in use: microphone ${now.mic}, sound ${now.output}, route ${route?.route}, echo cancelled ${now.cancelsEcho}")
+        listener?.onAudioInUse(now)
+    }
 
     /** A phone call takes the audio mode from Velody: while it lasts nothing is routed and nothing is put back; when the
      * phone is idle again a conversation that is still open gets the call audio mode back, and one that ended meanwhile
@@ -222,7 +309,16 @@ class DuplexAudio(private val context: Context) {
             phoneCall && ours -> {
                 // The call is over: the system returns either to our own mode request or to a normal phone.
                 phoneCall = false
-                if (sessionActive && sessionDuplex && captureMode == CaptureMode.FULL) call.enter() else restoreAudio()
+                if (sessionActive && sessionDuplex && captureMode == CaptureMode.FULL) {
+                    val before = route?.route?.call
+                    call.enter()
+                    if (before != route?.route?.call) { // a headset came or the loudspeaker went during the call
+                        stopSessionLocked(tell = false, keepVoice = true)
+                        startSessionLocked(true)
+                    }
+                } else {
+                    restoreAudio()
+                }
             }
         }
     }
@@ -354,7 +450,8 @@ class DuplexAudio(private val context: Context) {
      * OFF releases the microphone. GATED (idle, waiting for "헤이 슬라임") records with the
      * plain recognition source and leaves the phone's audio mode alone, so music and videos
      * keep playing normally. FULL (a conversation) switches to the voice-communication
-     * session with echo cancellation and Velody's voice track.
+     * session with echo cancellation and Velody's voice track, except with a Bluetooth loudspeaker
+     * (see [AudioRoute]): there the phone's audio mode stays alone as well.
      */
     @Synchronized
     fun setCaptureMode(mode: CaptureMode) {
@@ -405,10 +502,14 @@ class DuplexAudio(private val context: Context) {
         jitter.offer(samples)
     }
 
-    /** Whether the conversation ([mode]) cancels Velody's own voice with its playback reference: the call
-     * audio mode's echo canceller, fed by the voice track. The gateway is told this in `hello`. */
-    fun echoReference(mode: CaptureMode): Boolean =
-        mode == CaptureMode.FULL && !debugNoAec && AcousticEchoCanceler.isAvailable()
+    /** Whether the conversation ([mode]) keeps Velody's own voice out of the microphone: with the call audio mode's
+     * echo canceller, fed by the voice track, or because she is heard in headphones only. A Bluetooth loudspeaker
+     * has neither. The gateway is told this in `hello`. */
+    fun echoReference(mode: CaptureMode): Boolean = mode == CaptureMode.FULL && when (decideRoute().route) {
+        AudioRoute.LOUDSPEAKER -> false
+        AudioRoute.HEADPHONES -> true
+        AudioRoute.HEADSET, AudioRoute.PHONE -> !debugNoAec && AcousticEchoCanceler.isAvailable()
+    }
 
     /** What `hello` declares: the reference a conversation would have, whichever mode the phone is in now. The gateway
      * may open the conversation itself (a wake call, a report), so the mode of this moment must not decide it. */
@@ -418,10 +519,11 @@ class DuplexAudio(private val context: Context) {
     internal val hearsAudioModes: Boolean get() = modesHeard
 
     /** Whether the phone is in the call audio mode for Velody right now (not while a phone call has the audio). */
-    internal val inCallMode: Boolean get() = call.on
+    internal val inCallMode: Boolean get() = call.on && route?.route?.call == true
 
-    /** Whether the live session really cancels: its echo canceller was attached for it. */
-    val cancelsEcho: Boolean get() = sessionActive && sessionDuplex && echoCanceler != null
+    /** Whether the live session really keeps her voice out: its echo canceller was attached for it, or none is needed. */
+    val cancelsEcho: Boolean
+        get() = sessionActive && sessionDuplex && (echoCanceler != null || route?.route == AudioRoute.HEADPHONES)
 
     fun flushPlayback() {
         jitter.clear()
@@ -450,6 +552,9 @@ class DuplexAudio(private val context: Context) {
             // One call audio mode for the whole conversation (#90), set before the audio objects are built so
             // the voice-communication source and its echo canceller get the route from the first sample.
             if (duplex && !debugNeverCommunication) call.enter()
+            // Without the call audio mode there is no canceller to feed: the microphone is taken unprocessed, and her
+            // voice is music to the phone, so it comes out where the music plays and nothing is routed anew.
+            val callAudio = duplex && route?.route?.call != false
             val minRec = AudioRecord.getMinBufferSize(
                 AudioMath.SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
@@ -459,7 +564,7 @@ class DuplexAudio(private val context: Context) {
             // Not privacy sensitive: that would keep the microphone from every other app. Velody hands
             // it over to an app that starts recording instead (see recordingWatch).
             val record = AudioRecord.Builder()
-                .setAudioSource(if (duplex) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                .setAudioSource(if (callAudio) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION)
                 .setAudioFormat(
                     AudioFormat.Builder()
                         .setSampleRate(AudioMath.SAMPLE_RATE)
@@ -483,14 +588,15 @@ class DuplexAudio(private val context: Context) {
                 while (ownSessions.size > 8) ownSessions.removeFirst()
             }
             watch()
-            if (duplex) attachEffects(record.audioSessionId)
+            if (callAudio) attachEffects(record.audioSessionId)
+            record.addOnRoutingChangedListener(routing, main)
             gate.reset()
             micSmoother.reset()
             voiceSmoother.reset()
             micWaveform.reset()
             voiceWaveform.reset()
             sessionActive = true
-            listener?.onEchoReference(cancelsEcho)  // what this conversation's audio really has
+            tellAudioInUse(always = true)  // what this session's audio really has
             captureThread =
                 Thread({ audioThread("velody-capture") { captureLoop() } }, "velody-capture").apply { start() }
 
@@ -504,7 +610,7 @@ class DuplexAudio(private val context: Context) {
             val track = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setUsage(if (callAudio) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build(),
                 )
@@ -519,6 +625,7 @@ class DuplexAudio(private val context: Context) {
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
             audioTrack = track
+            track.addOnRoutingChangedListener(routing, main)
             if (debugMute) track.setVolume(0f)
             track.play()
             playbackThread =
@@ -550,48 +657,23 @@ class DuplexAudio(private val context: Context) {
         // starts answering the noise. Echo cancellation and noise suppression stay on.
     }
 
-    @SuppressLint("MissingPermission")
+    /** Asks the system for the [route]'s device. A route without the call audio mode asks for nothing. */
     private fun routeAudio() {
-        val headsetTypes = setOf(
-            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-            AudioDeviceInfo.TYPE_WIRED_HEADSET,
-            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-            AudioDeviceInfo.TYPE_USB_HEADSET,
-        )
+        val target = route?.takeIf { it.route.call } ?: return
         if (Build.VERSION.SDK_INT >= 31) {
-            val devices = try {
-                audioManager.availableCommunicationDevices
-            } catch (_: Exception) {
-                emptyList()
-            }
-            val preferredTypes = listOf(
-                AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-                AudioDeviceInfo.TYPE_BLE_HEADSET,
-                AudioDeviceInfo.TYPE_WIRED_HEADSET,
-                AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-                AudioDeviceInfo.TYPE_USB_HEADSET,
-            )
-            val headset = preferredTypes.firstNotNullOfOrNull { type -> devices.firstOrNull { it.type == type } }
-            val speaker = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-            val target = headset ?: speaker
-            if (target != null && audioManager.communicationDevice?.type != target.type) {
-                // Already there: a device change that leaves the route as it is asks nothing of the system.
-                communicationDeviceSet = trySetCommunicationDevice(target)
-                if (!communicationDeviceSet && headset != null && speaker != null) {
-                    communicationDeviceSet = trySetCommunicationDevice(speaker)
-                }
+            // Already there: a device change that leaves the route as it is asks nothing of the system.
+            val device = target.device?.info ?: return
+            if (audioManager.communicationDevice?.type == device.type) return
+            communicationDeviceSet = trySetCommunicationDevice(device)
+            if (!communicationDeviceSet && target.route == AudioRoute.HEADSET) {
+                audioManager.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                    ?.let { communicationDeviceSet = trySetCommunicationDevice(it) }
             }
         } else {
+            val speaker = target.route == AudioRoute.PHONE
             @Suppress("DEPRECATION")
-            val outputs = try {
-                audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
-            } catch (_: Exception) {
-                emptyList()
-            }
-            val hasHeadset = outputs.any { it.type in headsetTypes }
-            @Suppress("DEPRECATION")
-            if (audioManager.isSpeakerphoneOn != !hasHeadset) {
-                audioManager.isSpeakerphoneOn = !hasHeadset
+            if (audioManager.isSpeakerphoneOn != speaker) {
+                audioManager.isSpeakerphoneOn = speaker
                 communicationDeviceSet = true
             }
         }
@@ -605,6 +687,9 @@ class DuplexAudio(private val context: Context) {
     }
 
     private fun restoreAudio() {
+        if (!callModeSet) return
+        callModeSet = false
+        Log.d(TAG, "call audio mode off")
         // Always back to a normal phone: a mode saved while another app (a ringing call) had the audio would be
         // put back over it otherwise.
         if (Build.VERSION.SDK_INT >= 31) {
@@ -629,7 +714,7 @@ class DuplexAudio(private val context: Context) {
     }
 
     @Synchronized
-    private fun stopSessionLocked(tell: Boolean = true) {
+    private fun stopSessionLocked(tell: Boolean = true, keepVoice: Boolean = false) {
         if (!sessionActive && audioRecord == null && audioTrack == null) return
         sessionActive = false
         val rec = audioRecord
@@ -643,7 +728,7 @@ class DuplexAudio(private val context: Context) {
             track?.flush()
         } catch (_: Exception) {
         }
-        if (sessionDuplex || captureMode == CaptureMode.OFF) jitter.clear()
+        if (!keepVoice && (sessionDuplex || captureMode == CaptureMode.OFF)) jitter.clear()
         jitter.wake()
         joinThread(captureThread)
         joinThread(playbackThread)
@@ -666,7 +751,8 @@ class DuplexAudio(private val context: Context) {
         audioRecord = null
         audioTrack = null
         call.leave()
-        if (tell) listener?.onEchoReference(false)
+        toldAudio = null
+        if (tell) listener?.onAudioInUse(AudioInUse(cancelsEcho = false))
         sessionDuplex = false
 
         micLevel = 0f
@@ -801,6 +887,14 @@ class DuplexAudio(private val context: Context) {
 
         /** How long Velody waits after another app stops recording before it takes the microphone back. */
         private const val HANDOVER_GRACE_MS = 8_000L
+
+        /** A Bluetooth device comes and goes in steps (its calls, its music): the route follows once they are over. */
+        private const val SETTLE_MS = 500L
+
+        private val MUSIC_ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
 
         /**
          * Loopback test hooks (debug builds only, see `LoopbackActivity`); all null/false in normal use.
