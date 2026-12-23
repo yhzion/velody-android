@@ -20,8 +20,8 @@ const BASE = { hips: [0, 3, 0], go: [0, 0], lift: 0, turn: 0, lean: 0, side: 0, 
 const between = (a, b, t) => (Array.isArray(a) && Array.isArray(b) ? a.map((v, i) => v + (b[i] - v) * t) : typeof a === 'number' ? a + (b - a) * t : t < 0.5 ? a : b);
 const curve = { // how far she is at a part of the way
   smooth: (t) => t * t * (3 - 2 * t),
-  snap: (t) => (t < 0.4 ? 0 : ((x) => x * x * (3 - 2 * x))((t - 0.4) / 0.6)), // waits, then goes, and is there on the count
-hit: (t) => (t < 0.5 ? -0.1 * Math.sin(2 * Math.PI * t) : ((t - 0.5) * 2) ** 2), // draws back, and strikes on the count
+  snap: (t) => (t < 0.45 ? 0 : ((t - 0.45) / 0.55) ** 1.7), // waits, then goes, and stops dead on the count
+  hit: (t) => (t < 0.5 ? -0.1 * Math.sin(2 * Math.PI * t) : ((t - 0.5) * 2) ** 2), // draws back, and strikes on the count
   even: (t) => t,
 };
 

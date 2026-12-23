@@ -159,6 +159,30 @@ const TESTS = {
     }, { dancer });
     assert(worst[0] < 0.55, `${worst[0].toFixed(2)} radii or radians in one picture: ${worst[1]}`);
   },
+  'nothing tears in any of the dances': () => {
+    const bad = [];
+    for (const style of Object.keys(known.styles)) {
+      let last = null, worst = [0, ''];
+      dance(song({ bars: 40 }), { styles: [style] }, (t, d, body) => {
+        const now = [body.x / 60, body.y / 60, body.angle, body.high, body.wide];
+        last?.forEach((v, i) => { if (Math.abs(now[i] - v) > worst[0]) worst = [Math.abs(now[i] - v), `${'x y angle high wide'.split(' ')[i]} in ${d.now}`]; });
+        last = now;
+      });
+      if (worst[0] > 0.31) bad.push(`${style}: ${worst[0].toFixed(2)} ${worst[1]}`);
+    }
+    assert(!bad.length, bad.join('; '));
+  },
+  'a move goes on to its other side without a jump': () => {
+    const d = new Dancer(known), a = new Float32Array(SIZE), b = new Float32Array(SIZE);
+    for (const name of Object.keys(known.moves)) {
+      const m = known.move(name);
+      for (let round = 1; round <= 3; round++) {
+        d.turn(m, round * m.counts - 1e-4, false, a);
+        d.turn(m, round * m.counts + 1e-4, false, b);
+        assert(apart(a, b) < 0.05, `${name}: ${apart(a, b).toFixed(2)} after ${round} rounds`);
+      }
+    }
+  },
   'a move that a model writes says nothing her body cannot do': () => {
     const m = read('8 flip hit bounce99 | 0 hips-900,400 side-14 explode9 | 1 lift999 turn99999 | zz | 2 B.5,-.8 <script> | 77 hips1,1');
     assert(m && m.keys.length === 3 && m.flip && m.ease === 'hit');

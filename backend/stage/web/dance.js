@@ -35,6 +35,14 @@ const bytes = (text) => {
 };
 const json = (url) => fetch(url).then((r) => (r.ok ? r.json() : null)).catch(() => null);
 
+/** Whether the second half of a move is the mirror of its first: then it need not be danced to the other side as well. */
+function even({ data, counts }) {
+  const half = (counts * KEYS) / 2;
+  let far = 0;
+  for (let i = 0; i < half; i++) for (let k = 4; k < SIZE; k++) far += Math.abs(data[i * SIZE + PAIR[k]] * SIGN[PAIR[k]] - data[(i + half) * SIZE + k]);
+  return far / (half * (SIZE - 4)) < 6; // of 127
+}
+
 export class Repertoire {
   constructor(get = json) {
     this.get = get;
@@ -59,7 +67,10 @@ export class Repertoire {
   /** The move with its table; it is made when it is first asked for (half a millisecond). */
   move(name) {
     const m = this.moves[name];
-    if (m && !m.data) m.data = m.table ? bytes(m.table) : table(read(m.text));
+    if (m && !m.data) {
+      m.data = m.table ? bytes(m.table) : table(read(m.text));
+      m.even = even(m);
+    }
     return m;
   }
 
@@ -225,6 +236,7 @@ export class Dancer {
     this.scale = 1;
     this.now = ''; // the move she is in
     this.b = REST.slice();
+    this.c = REST.slice();
     this.held = REST.slice(); // where she was when the choreography changed under her
     this.since = -9;
     this.last = 0;
@@ -342,12 +354,18 @@ export class Dancer {
     return this.turn(this.repertoire.move(slot.name), count - slot.from, slot.mirrored, out);
   }
 
-  /** A short move is danced to one side and to the other until its phrase is over. */
+  /** A short move is danced to one side and to the other until its phrase is over; on its last half count she is already on her way
+   *  to where the other side begins. */
   turn(move, into, mirrored, out) {
     if (!move) return out.set(REST), out;
     this.now = move.name;
-    const round = Math.max(0, Math.floor(into / move.counts));
-    return sample(move, into - round * move.counts, ((round >> (move.counts < 3 ? 1 : 0)) & 1) !== +mirrored, out);
+    const { counts } = move;
+    const round = Math.max(0, Math.floor(into / counts)), at = into - round * counts;
+    const side = (n) => (!move.even && ((n >> (counts < 3 ? 1 : 0)) & 1) === 1) !== !!mirrored;
+    sample(move, at, side(round), out);
+    const over = (at - counts) * 2 + 1;
+    if (over > 0 && side(round + 1) !== side(round)) this.blend(out, sample(move, 0, side(round + 1), this.c), Math.min(1, over));
+    return out;
   }
 
   blend(out, other, w) {
