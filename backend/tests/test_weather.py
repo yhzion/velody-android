@@ -308,6 +308,25 @@ class LookTest(unittest.TestCase):
         self.assertEqual(facts["days"][1]["rain_peak"], "오후 11시")
         self.assertEqual(facts["air"], {"pm10": 29, "pm2_5": 40, "grade": "나쁨"}, "the worse of the two decides")
 
+    def test_a_wet_morning_of_a_dry_day_is_told_and_rain_that_is_over_is_not(self) -> None:
+        # Busan on 2026-12-25 as forecast the day before: most hours are clear, and he was told that the day is.
+        chance = [22, 37, 56, 71, 81, 89, 92, 90, 85, 76, 64, 49, 35, 22, 9] + [0] * 9
+        codes = [2] * 4 + [51, 53, 51, 51, 51, 51, 51, 3] + [0] * 12
+        times = [f"2026-12-{day}T{hour:02d}:00" for day in (24, 25) for hour in range(24)]
+
+        def sky(now: int, today: list[int]) -> list[tuple]:
+            data = payload()
+            data["current"]["time"] = f"2026-12-24T{now:02d}:00"
+            data["hourly"] = {"time": times, "temperature_2m": [4.0] * 48, "precipitation_probability": chance + chance, "weather_code": today + codes}
+            days = look(35.2, 129.1, place="부산", fetch=lambda url: data if "air-quality" not in url else {"current": {"pm10": 1, "pm2_5": 1}})["days"]
+            return [(day["sky"], day["condition"], day["rain_chance"]) for day in days]
+
+        wet = ("오전 4시부터 오전 10시까지 이슬비, 그 밖에는 맑음", "drizzle", 92)
+        self.assertEqual(sky(3, codes), [wet, wet])
+        self.assertEqual(sky(15, codes), [("맑음", "clear", 0), wet])
+        self.assertEqual(sky(9, codes)[0], ("오전 9시부터 오전 10시까지 이슬비, 그 밖에는 맑음", "drizzle", 76))
+        self.assertEqual(sky(3, [0] * 24)[0][:2], ("맑음", "clear"))
+
     def test_the_weather_is_told_without_the_dust_when_that_source_is_down(self) -> None:
         facts = look(37.6, 127.0, place="서울", fetch=self.fetch())
         self.assertNotIn("air", facts)
