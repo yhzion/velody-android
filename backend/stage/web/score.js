@@ -1,6 +1,6 @@
 // What she plays while a song is sung: a list of acts, each at the moment of a word. The hands that stage the song write them (op="act");
 // wherever there is none yet, a rule reads the words, the loudness and the beat, so that she always acts.
-import { FEELINGS, tempo } from './face.js';
+import { FEELINGS, rise, tempo } from './face.js';
 
 const hash = (s) => [...s].reduce((h, c) => Math.imul(h ^ c.codePointAt(0), 16777619), 2166136261) >>> 0;
 const plain = (s) => s.toLowerCase().replace(/\([^)]*\)/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -92,11 +92,13 @@ function props(lyrics, kind, hook) {
 }
 
 /** `joy6 longing4` as a mixture. */
+const NEAR = { happy: 'joy', excited: 'joy', hope: 'joy', calm: 'tender', warm: 'tender', shame: 'shy', embarrassed: 'shy', guilt: 'sad', lonely: 'longing', nostalgia: 'longing', hurt: 'pain', angry: 'anger', proud: 'pride', confidence: 'pride', tired: 'weary', laugh: 'mirth' };
 export function readFeel(said) {
   const mix = {};
   for (const [, word, n] of String(said ?? '').matchAll(/([a-z]+)\s*:?\s*(\d*\.?\d+)?/gi)) {
     const name = word.toLowerCase();
-    if (FEELINGS.includes(name)) mix[name] = n === undefined ? 0.8 : +n >= 1 ? Math.min(10, +n) / 10 : +n;
+    const known = FEELINGS.includes(name) ? name : NEAR[name] ?? FEELINGS.find((f) => f.length > 3 && f.slice(0, 4) === name.slice(0, 4)); // dreaming, mischievous
+    if (known) mix[known] = n === undefined ? 0.8 : +n >= 1 ? Math.min(10, +n) / 10 : +n;
   }
   return Object.keys(mix).length ? mix : null;
 }
@@ -231,7 +233,16 @@ export class Score {
     const own = plan.map((a) => ({ ...a, t: time(a.at) })).filter((a) => Number.isFinite(a.t));
     const taken = new Set((music?.lyrics ?? []).filter((l) => own.some((a) => a.t >= l.t - 0.3 && a.t < (l.end ?? l.t + 3))).map((l) => l.n));
     const free = (a) => !taken.has(a.line) && !own.some((o) => Math.abs(o.t - a.t) < 1.2) && !(own.length && a.kit); // whoever plans dresses her, too
-    this.acts = [...own, ...improvise(music).filter(free)].sort((a, b) => a.t - b.t);
+    const felt = own.filter((a) => a.mix).sort((a, b) => a.t - b.t);
+    const between = (a) => { // the plan knows the song: what it leaves open stays in the feeling around it
+      const next = felt.findIndex((o) => o.t > a.t);
+      const [was, will] = [felt[next < 0 ? felt.length - 1 : next - 1], felt[next]];
+      if (!a.mix || !felt.length) return a;
+      const mix = {};
+      for (const [o, k] of [[was, 0.75], [will, 0.4]]) for (const name in o?.mix) mix[name] = Math.max(mix[name] ?? 0, o.mix[name] * k);
+      return { ...a, mix, pull: undefined };
+    };
+    this.acts = [...own, ...improvise(music).filter(free).map(between)].sort((a, b) => a.t - b.t);
     this.seek(this.through);
   }
 
@@ -274,7 +285,7 @@ export class Score {
     }
     this.last = t;
     for (let a = this.acts[this.at]; a; a = this.acts[this.at]) {
-      const lead = a.mix ? Math.max(0.3, tempo(a.mix).on + 0.22) : 0.3;
+      const lead = a.mix ? Math.max(0.3, rise(tempo(a.mix).on) + 0.22) : 0.3;
       if (a.t - lead > t) return;
       this.at++;
       this.through = a.t;

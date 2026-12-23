@@ -245,18 +245,27 @@ class Strand {
     this.p = new Float64Array(NODES * 2);
     this.o = new Float64Array(NODES * 2);
     this.fresh = true;
+    // How it is combed: out of the tie in its own direction, then in an arc down her outer side. A direction for every piece, in the frame of her head.
+    this.comb = new Float64Array(NODES * 2);
+    const side = Math.sign(how.from[0]) || 1, [ox, oy] = how.to, from = Math.atan2(oy, ox * side), down = 1.42;
+    for (let i = 1; i < NODES; i++) {
+      const a = lerp(from, down, Math.min(1, (i - 1) / 3.5));
+      this.comb[i * 2] = Math.cos(a) * side;
+      this.comb[i * 2 + 1] = Math.sin(a);
+    }
   }
 
   /** `at`: the screen place of its root, `m`: the matrix of her head, `r`: pixels of a unit. */
-  step(dt, v, x, y, dir, m, r, gravity) {
+  step(dt, v, x, y, m, r, gravity) {
     const { p, o, how } = this;
     const part = (how.long * r) / (NODES - 1);
     if (this.fresh || Math.hypot(x - p[0], y - p[1]) > r * 70) {
       this.fresh = false;
-      for (let i = 0; i < NODES; i++) {
-        const bend = Math.min(1, i / 3);
-        p[i * 2] = o[i * 2] = x + dir[0] * part * Math.min(i, 2.2) + dir[0] * bend * 4 * r;
-        p[i * 2 + 1] = o[i * 2 + 1] = y + dir[1] * part * Math.min(i, 2.2) + Math.max(0, i - 1.6) * part;
+      p[0] = o[0] = x;
+      p[1] = o[1] = y;
+      for (let a = 2; a < NODES * 2; a += 2) {
+        p[a] = o[a] = p[a - 2] + ((m[0] * this.comb[a] + m[2] * this.comb[a + 1]) / r) * part;
+        p[a + 1] = o[a + 1] = p[a - 1] + ((m[1] * this.comb[a] + m[3] * this.comb[a + 1]) / r) * part;
       }
     }
     const steps = Math.max(1, Math.min(4, Math.round(dt * 120)));
@@ -273,11 +282,10 @@ class Strand {
         o[a + 1] = p[a + 1];
         p[a] += vx;
         p[a + 1] += vy + g;
-        const stiff = 0.16 * Math.max(0, 1 - i / 3.2); // it leaves the tie in its own direction, then it hangs
-        if (stiff) {
-          p[a] += (p[a - 2] + dir[0] * part - p[a]) * stiff;
-          p[a + 1] += (p[a - 1] + dir[1] * part - p[a + 1]) * stiff;
-        }
+        const stiff = Math.max(0.03, 0.16 * (1 - i / 3.2)); // firm at the tie, loose at the end
+        const cx = (m[0] * this.comb[a] + m[2] * this.comb[a + 1]) / r, cy = (m[1] * this.comb[a] + m[3] * this.comb[a + 1]) / r;
+        p[a] += (p[a - 2] + cx * part - p[a]) * stiff;
+        p[a + 1] += (p[a - 1] + cy * part - p[a + 1]) * stiff;
       }
       for (let turn = 0; turn < 4; turn++) for (let i = 1; i < NODES; i++) {
         const a = i * 2;
@@ -512,7 +520,7 @@ export class Wardrobe {
     const l = Math.hypot(...how.to) || 1;
     const dir = [(m[0] * how.to[0] + m[2] * how.to[1]) / l / r, (m[1] * how.to[0] + m[3] * how.to[1]) / l / r];
     if (w.play === 0 || (w.play != null && w.play - dt <= 0)) s.push(r * 2.4 * Math.sign(fx || 1), -r * 1.6);
-    s.step(dt, v, x, y, dir, m, r, 520);
+    s.step(dt, v, x, y, m, r, 520);
     const c = (w.rgb ??= rgb(w.colors[0]));
     const alpha = w.gone == null ? Math.min(1, w.k * 1.4) : clamp(1 - (v.time - w.gone) / 0.4, 0, 1);
     const kind = KINDS[how.kind], wide = how.wide * r * Math.min(1, w.k), shape = SHAPE[how.kind];

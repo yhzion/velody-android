@@ -160,6 +160,7 @@ export const PIECES = {
   overalls: { slot: 'body', at: 'drop', box: [-74, 10, 74, 84], c: ['#4a78c9', '#ffd257'], z: 0.8, play: 'pop', art: 'a M-60 38C-40 52 -30 50 -26 50L-24 42Q0 52 24 42L26 50C30 50 40 52 60 38C58 58 46 68 34 73Q0 82 -34 73C-46 68 -58 58 -60 38Z|=a M22 48L46 22L54 26L30 54Z|=b o 26 50 3.4|la1.6 M-12 56H12V68Q0 73 -12 68Z' },
   sash: { slot: 'neck', at: 'drop', box: [-66, -10, 66, 76], c: ['#ffd257', '#d6324a'], z: 0.88, play: 'pop', art: 'a M-62 -4L-52 -10Q-10 30 48 48L38 62Q-22 42 -62 -4Z|B t/33 1 37 11' },
   // ---- under her
+  gloves: { slot: 'hands', at: 'drop', box: [-94, 2, 94, 58], c: ['#ffffff', '#ff5f8f'], z: 1.02, play: 'flap', art: '=a M60 40C54 34 54 24 60 19Q56 9 62 7Q67 6 69 15Q71 5 77 6Q82 8 79 17Q87 12 90 18Q91 24 84 28Q88 38 79 43Z|=la1.6 M66 22L68 28|=la1.6 M74 22L74 28|=b M57 39Q70 33 82 41Q85 49 80 53Q69 47 60 51Q54 46 57 39Z|=hw1.8 M61 26Q61 22 64 20' },
   trainers: { slot: 'feet', at: 'feet', box: [-54, 50, 54, 88], c: ['#ffffff', '#ff3d5a', '#1c1d26'], z: 0.6, play: 'stomp', art: '=a M8 60Q10 54 18 56L30 58Q46 62 48 74H6Z|=c M5 73H49Q51 82 44 83H9Q3 82 5 73Z|=lb3 M18 72L26 61|=lb3 M25 73L32 63|=lw1.6 M9 79H45' },
   heels: { slot: 'feet', at: 'feet', box: [-54, 50, 54, 92], c: ['#e8234a'], z: 0.6, play: 'stomp', art: '=a M8 58Q10 52 16 56Q28 64 44 80Q50 86 44 87H32Q24 74 14 72L12 88H8Q6 72 8 58Z|=ha2.4 M18 62Q28 68 38 80' },
   boots: { slot: 'feet', at: 'feet', box: [-54, 46, 54, 90], c: ['#2a2430', '#c9d2e6'], z: 0.6, play: 'stomp', art: '=a M8 52H28V66Q46 66 48 78H6Q7 64 8 52Z|=k M5 77H49V86H5Z|=lb2 M12 58H24|=lb2 M12 64H25' },
@@ -208,6 +209,7 @@ export const PIECES = {
   magnet: { slot: 'prop', at: 'side', box: [-28, -34, 28, 30], c: ['#e8234a', '#dfe6f5'], play: 'shake', art: 'a M-24 -12V4A24 24 0 0 0 24 4V-12H9V4A9 9 0 0 1 -9 4V-12Z|=b M9 -26H24V-11H9Z|lw3 M-17 6Q-15 16 -6 20' },
   arrow: { slot: 'prop', at: 'front', box: [-40, -34, 40, 34], c: ['#ff4f7d', '#c98a4b'], play: 'beat', art: { cupid: 'lb4 M-30 24L22 -18|a M34 -28C18 -32 14 -22 20 -16C16 -10 26 -4 30 -14Q34 -20 34 -28Z|a M-36 28L-34 16L-24 12L-26 24Z', bow: 'lb5 M-16 -30Q22 -26 16 8Q12 26 -18 28|lw1.6 M-16 -30L-18 28|la3 M-34 0H24|a M32 0L20 -7V7Z' } },
   guitar: { slot: 'prop', at: 'belly', box: [-92, -52, 60, 44], c: ['#d9803a', '#2a1a14', '#fff0da'], play: 'strum', art: { acoustic: 'b M-84 -46L-18 -10L-14 -18L-80 -54Z|k M-90 -52L-76 -44L-80 -38L-92 -44Z|a M-24 -22Q-10 -32 4 -20Q14 -16 24 -22Q52 -26 54 6Q50 38 20 34Q4 30 0 22Q-6 14 -18 14Q-34 4 -24 -22Z|b o 8 0 9|lb3 M28 6L36 20|lc1 M-82 -48L32 13|lc1 M-80 -51L35 10', electric: 'b M-84 -46L-18 -8L-14 -16L-80 -54Z|k M-92 -54L-74 -46L-80 -36L-94 -42Z|a M-26 -26L-8 -12Q8 -12 14 -28Q28 -20 26 -10Q50 -8 50 12Q46 32 20 30Q-2 28 -8 14Q-20 14 -30 8Q-22 2 -24 -4Z|c M-10 -2Q14 -2 28 8Q24 20 8 16Z|lb3 M10 0L6 10|lc1 M-82 -48L32 13|lc1 M-80 -51L35 10' } },
+  whistle: { slot: 'prop', at: 'mouth', box: [-34, -30, 34, 30], c: ['#ffcf3f', '#e8323c'], play: 'shake', art: 'lb3 M20 6Q34 14 24 27|a M-28 -14H2V-9Q22 -8 22 9Q22 26 5 26Q-11 26 -12 9V-1H-28Z|K M-8 -9H0L-3 0H-9Z|b o 5 9 7.5|w o 3 6.5 2.4|b M-30 -16H-20V1H-30Q-33 -7 -30 -16Z|hw2.2 M8 -4Q17 -2 18 7' },
   sparkler: { slot: 'prop', at: 'side', box: [-26, -38, 26, 40], c: ['#ffe14d', '#ffffff'], play: 'flash', art: 'lk2.4 M0 -10V38|=lA3 M0 -14L20 -28|=lA3 M0 -14L22 -10|=lA3 M0 -14L14 2|lA3 M0 -14V-36|W o 0 -14 6|=B o 24 -30 1.8|=B o 17 5 1.8' },
 };
 export const NAMES = Object.keys(PIECES);
@@ -229,6 +231,7 @@ export const HAIR = {
 // ------------------------------------------------------------------ what a plan says
 
 const LOOK = /^([+\-~!]?)\s*([a-z0-9]+)((?:[:/][a-z0-9]+)*)((?:\s*#[0-9a-f]{6})*)(?:\s*@([a-z]+))?(?:\s*["']([^"'<>&]{0,12})["'])?/i;
+const SAME = { tracksuit: ['jacket', 'track'], suit: ['jacket', 'suit'], earphones: ['earbuds'], airpods: ['earbuds'], earring: ['hoops'], earrings: ['hoops'], bun: ['updo', 'bun'], pigtails: ['twintails'], sneakers: ['trainers'], microphone: ['mic'], bow: ['ribbon'], hat: ['bucket'], gown: ['dress', 'gown'], tutu: ['dress', 'tutu'], pearls: ['necklace', 'pearls'], tiara: ['crown', 'tiara'] }; // other words for it
 const HELD = new Set(['prop', 'over', 'over2', 'pin2']); // what she holds or what floats beside her is there for its moment, however it is asked for
 /** `+cap:back #222222 #e8323c '404'`: + on, - off, ~ play with it, ! for this moment only; whatever else stands behind it is passed over. Null for
  *  what nobody knows; `own` are the pieces drawn for the song. */
@@ -237,11 +240,12 @@ export function readLook(said, own = {}) {
   if (!m) return null;
   const [, sign, raw, ways, colors, pattern, text] = m;
   const op = sign || '+';
-  const name = raw.toLowerCase();
+  const called = raw.toLowerCase();
+  const [name, usual] = Object.hasOwn(own, called) ? [called] : SAME[called] ?? [called];
   if (!(name in HAIR) && !(name in PIECES) && !(name in own)) return null;
   const piece = own[name] ?? PIECES[name];
   const known = piece ? (typeof piece.art === 'string' ? {} : piece.art) : HAIR[name].ways;
-  const way = ways.toLowerCase().split(/[:/]/).find((w) => Object.hasOwn(known, w)); // of a way there is not, the usual one
+  const way = ways.toLowerCase().split(/[:/]/).find((w) => Object.hasOwn(known, w)) ?? usual; // of a way there is not, the usual one
   return { op: op === '+' && piece && HELD.has(piece.slot) ? '!' : op, name, way, colors: colors.match(/#[0-9a-f]{6}/gi) ?? [], pattern: PATTERNS[pattern] ? pattern : '', text: text ?? '' };
 }
 

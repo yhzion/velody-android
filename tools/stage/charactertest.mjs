@@ -13,7 +13,7 @@ const CHROME = '/home/feel_so_good/.cache/ms-playwright/chromium-1255/chrome-lin
 const WEB = path.resolve(process.env.WEB || path.join(path.dirname(fileURLToPath(import.meta.url)), '../../backend/stage/web'));
 const wanted = process.argv.slice(2);
 const { blend, FEELINGS, KEY, KEYS, lipsAt, mouthOf, REST } = await import(`${WEB}/face.js`);
-const { improvise, readRows, Score, wordsOf } = await import(`${WEB}/score.js`);
+const { improvise, readFeel, readRows, Score, wordsOf } = await import(`${WEB}/score.js`);
 const { artOf, drawn, PIECES, readLook, tailored } = await import(`${WEB}/wardrobe.js`);
 
 const face = (mix) => blend(mix, new Float64Array(KEYS.length));
@@ -183,6 +183,8 @@ const tests = {
     assert.deepEqual(rows[0].tint, ['#112233']);
     assert.deepEqual(rows[0].look.map((l) => readLook(l)).map((l) => l.op + l.name + l.text), ['+cap404', '-scarf']);
     assert.equal(readLook(rows[1].look[0]).op, '!', 'what she holds goes again');
+    assert.deepEqual([readLook('+tracksuit #1f9d6b'), readLook('+cap:sideways')].map((l) => [l.name, l.way]), [['jacket', 'track'], ['cap', undefined]]);
+    assert.deepEqual(readFeel('dreaming6 lonely4'), { dream: 0.6, longing: 0.4 });
   },
   async 'what she feels about an answer shows with her first word'() {
     const page = await open();
@@ -212,6 +214,13 @@ const tests = {
     assert.equal(r.again, null, 'a new place is no new feeling');
     assert.deepEqual(page.errors, []);
     await page.close();
+  },
+  'what a plan leaves open stays in the feeling around it'() {
+    const s = new Score();
+    s.set(SONG, [{ at: 'word:0:1', mix: { joy: 0.8 } }, { at: 'word:2:1', mix: { pride: 0.6 } }]);
+    const open = s.acts.filter((a) => a.line === 1 && a.mix);
+    assert(open.length, 'nobody acts the line that the plan says nothing about');
+    for (const a of open) assert.deepEqual(Object.keys(a.mix).sort(), ['joy', 'pride']);
   },
   'every ready piece is drawn, and nothing but strokes gets in'() {
     for (const [name, p] of Object.entries(PIECES)) for (const way of typeof p.art === 'string' ? [''] : Object.keys(p.art)) assert(drawn(artOf(p, way), p.box, p.c), `${name} ${way} is not in the notation`);

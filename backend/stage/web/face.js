@@ -635,6 +635,8 @@ const SOFT = Float64Array.from(KEYS, (k) => ({ pupil: 0.03, lidUL: 0.05, lidUR: 
 // What crosses a face for a fifth of a second before it changes: the brows jump, the lips close, the eyes look away or down.
 const FLASHES = [{ in: 0.75, out: 0.8, lidU: -0.2 }, { press: 1, corner: 0.05, width: -0.25, lidU: 0.3 }, { lookX: 0.9, inR: 0.5, outR: 0.7 }, { lookX: -0.9, lidD: 0.35 }, { lookY: 0.9, lidU: 0.45, in: 0.4 }];
 
+/** How long before its moment a face sets out, so that nine tenths of it are there by then. */
+export const rise = (on) => 0.06 + on * 1.3;
 /** The mixture on her face: it comes with its own speed, peaks at the moment asked for, lives while it is held, and goes. */
 export class Feeling {
   constructor(random) {
@@ -651,7 +653,7 @@ export class Feeling {
   /** `at`: when it is to be there, on her clock; `hold`: seconds it stays; `pull`: single muscles on top; `mix` null lets go. */
   show(mix, { at, hold = 2.5, pull: own = null }) {
     const { on, off, blinks } = tempo(mix);
-    this.next = { mix, own, at, hold, on, off, blinks, start: at - on, flash: null };
+    this.next = { mix, own, at, hold, on, off, blinks, start: at - rise(on), flash: null };
     if (this.is && this.random() < 0.6) this.next.flash = FLASHES[Math.floor(this.random() * FLASHES.length)];
   }
 

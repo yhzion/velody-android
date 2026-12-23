@@ -1,7 +1,10 @@
 // Velody the actress, laid out as sheets to look at: her emotions, their mixtures, poses and wardrobe, painted by her own shaders.
 //   node tools/stage/character.mjs faces|blends|hair|wardrobe|all [out dir]
+//   node tools/stage/character.mjs film <out dir> <plan.json:from:seconds:audio file> ...
 //   node tools/stage/character.mjs strip <out dir> <plan.json of acting_try.py> ...
 import { createRequire } from 'module';
+import { spawn, spawnSync } from 'child_process';
+import { once } from 'events';
 import { createServer } from 'http';
 import fs from 'fs';
 import path from 'path';
@@ -21,6 +24,20 @@ const BLENDS = [
   ['sad and angry, betrayed', { anger: 0.8, sad: 0.85 }, '배신감'], ['dreamily in love', { dream: 0.8, tender: 0.6 }, '사랑에 취함'], ['disgusted surprise', { disgust: 0.9, surprise: 0.7 }, '경악'], ['exhausted but happy', { weary: 0.8, bliss: 0.55 }, '지쳤지만 행복'],
 ];
 
+const COMBINATIONS = [
+  ['404 스트리트', ['+twintails:low #4a2c23', '+hoodie:zip #5b5bd6', '+cap:front #1c1d26 #e8323c "404"', '+headphones #e8323c'], { mischief: 0.7, cool: 0.6 }],
+  ['체리 슬러시', ['+ponytail:high #1d1a26 #ff5f8f', '+dress:flared #ff5f8f @dots', '+necklace:pearls', '!slush'], { bliss: 0.9 }],
+  ['밤의 발라드', ['+bob #2b2740', '+coat #39406b', '+scarf #c9b6ff', '!umbrella #7a8bd6'], { longing: 0.8, sad: 0.4 }],
+  ['록 스타', ['+bob #c2452f', '+jacket:leather', '+choker:spikes', '!guitar:electric #e8323c'], { passion: 0.9 }],
+  ['여왕', ['+bun #d9a05b', '+dress:flared #6a2fb0 @stars', '+crown', '+necklace:pearls'], { pride: 0.9 }],
+  ['첫사랑', ['+twintails:high #7a4bd6 #ffd23f', '+overalls', '+glasses', '!heart:full'], { love: 0.8, shy: 0.6 }],
+  ['겨울 산책', ['+braids #d9a05b', '+coat #b5563f', '+beanie:pompom', '+scarf #ffffff'], { tender: 0.8 }],
+  ['훈련', ['+ponytail:high #1d1a26 #1fd18a', '+tracksuit #1f9d6b', '+gloves #ffffff #1fd18a', '!whistle'], { resolve: 0.9 }],
+  ['파티', ['+bob #ff8fb8', '+dress:flared #1a1a2e @stars', '+party', '+sunglasses:heart'], { joy: 1 }],
+  ['마이크 앞', ['+ponytail:low #4a2c23', '+jacket:denim', '+earrings', '!mic:hand'], { passion: 0.7, tender: 0.4 }],
+  ['천사', ['+bob #f2d9a0', '+dress:flared #ffffff', '+wings:angel', '+halo'], { awe: 0.6, bliss: 0.5 }],
+  ['느긋한 오후', ['+bun #7b4a2f', '+hoodie:plain #f2a65a', '+earphones #ffffff', '!phone:smart'], { cool: 0.4, bliss: 0.5 }],
+];
 const PAGE = `<!doctype html><link rel=icon href=data:,><style>body{margin:0;overflow:hidden}#stage{position:fixed;inset:0;background:#0a0c16}.layer{position:absolute;inset:0}#velody{position:absolute;inset:0;width:100%;height:100%}</style>
 <div id=stage><div class=layer></div><svg id=velody xmlns="http://www.w3.org/2000/svg"><defs></defs></svg><div class=layer></div></div>
 <script type=module>
@@ -67,6 +84,7 @@ const browser = await chromium.launch({ executablePath: '/home/feel_so_good/.cac
 const errors = [];
 const page = await browser.newPage({ viewport: { width: 500, height: 500 }, deviceScaleFactor: 2 });
 page.on('pageerror', (e) => errors.push(String(e.stack || e).slice(0, 1500)));
+page.on('response', (r) => r.status() >= 400 && errors.push(r.url()));
 page.on('console', (m) => ['error', 'warning'].includes(m.type()) && errors.push(m.text().slice(0, 1500)));
 await page.goto(`http://127.0.0.1:${server.address().port}/`);
 await page.waitForFunction(() => window.T, null, { timeout: 8000 }).catch(() => { console.log(errors.join('\n')); process.exit(1); });
@@ -134,6 +152,9 @@ const scenes = {
     const cells = [{ mix: null, label: '평소', note: 'rest' }, ...names.map((n) => ({ mix: { [n]: 1 }, label: KO[n], note: n }))];
     await sheet('faces-large', cells.map((c) => ({ ...c, r: 82 })), { cols: 5, w: 400, h: 400, title: '표정 바탕 24가지' });
     await sheet('faces-phone', cells.map((c) => ({ ...c, r: 34 })), { cols: 9, w: 170, h: 170, title: '폰에서 보이는 크기' });
+  },
+  async combinations() {
+    await sheet('combinations', COMBINATIONS.map(([label, look, mix, tint]) => ({ look, mix, tint, label, note: '', r: 58, y: 6 })), { cols: 4, w: 440, h: 440, title: '열두 가지 차림' });
   },
   async blends() {
     await sheet('blends', BLENDS.map(([note, mix, label, pull]) => ({ mix, pull, label, note, r: 82 })), { cols: 5, w: 400, h: 400, title: '섞은 표정' });
@@ -236,9 +257,112 @@ async function strip(file, name, { cols = 6, most = 24, w = 330, h = 330, r = 40
   fs.writeFileSync(`${OUT}/${name}.png`, Buffer.from(url.split(',')[1], 'base64'));
   console.log(`${OUT}/${name}.png`, told, 'pictures');
 }
+/** Pieces of songs as a film, with their sound: the line and what she makes of it stand beside her. `cuts`: plan.json:from:seconds:audio */
+async function film(cuts) {
+  const parts = [];
+  for (const [i, cut] of cuts.entries()) {
+    const [file, from, long, sound] = cut.split(':');
+    const out = `${OUT}/part-${i}.mp4`;
+    const ff = spawn('ffmpeg', ['-y', '-v', 'error', '-f', 'image2pipe', '-framerate', '30', '-c:v', 'mjpeg', '-i', '-', '-ss', from, '-t', long, '-i', sound, '-map', '0:v', '-map', '1:a', '-c:v', 'libx264', '-preset', 'slow', '-crf', '20', '-pix_fmt', 'yuv420p', '-af', `afade=in:d=0.3,afade=out:st=${long - 0.5}:d=0.5`, '-c:a', 'aac', '-b:a', '160k', '-shortest', out], { stdio: ['pipe', 'inherit', 'inherit'] });
+    await page.evaluate(async ({ plan, from }) => {
+      const { Dancer } = await import('./dance.js');
+      const { music } = plan;
+      const own = {};
+      const rows = T.readRows(plan.raw ?? '').map((a) => ({ ...a, mix: T.readFeel(a.feel), look: a.look.map((l) => T.wardrobe.readLook(l, own)).filter(Boolean), tint: a.tint.length ? a.tint : null }));
+      const score = new T.Score();
+      score.set(music, rows, (at) => +at.slice(2));
+      await T.fresh(118, ['#9fe8ff', '#b8a6ff', '#ff9ec7']);
+      const v = T.v, tailor = v.painter.tailor;
+      v.dancer = new Dancer();
+      await v.dancer.repertoire.ready;
+      v.dancer.learn(music);
+      v.mood = 'dance';
+      v.place(innerWidth / 2, innerHeight / 2 + 22, 80, true);
+      const c = Object.assign(document.createElement('canvas'), { width: 1280, height: 720 }), ctx = c.getContext('2d');
+      let t = from - 1.5, b = music.beats.beats.findLastIndex((q) => q <= t), now = null, tinted = -99;
+      const B = music.beats, sig = T.sig;
+      const step = async () => {
+        while (B.beats[b + 1] <= t) v.beat(0.8, ++b % 4 === 0);
+        const f = Math.floor(t * B.fps), l = music.lyrics.findLast((q) => q.t <= t);
+        Object.assign(sig, { t, beat: b, phase: b < 0 ? 0 : Math.min(1, (t - B.beats[b]) / ((B.beats[b + 1] ?? t + 1) - B.beats[b])), energy: B.energy[f] ?? 0.5, bass: B.bass[f] ?? 0.5, mid: B.mid[f] ?? 0.5 });
+        sig.lips ??= { k: 0, jaw: 0, width: 0, round: 0, teeth: 0, open: 0 };
+        if (l) T.face.lipsAt(l, t, sig.lips);
+        score.step(t, (act, wait, hold) => {
+          const at = T.t + wait;
+          if (act.mix) v.feel(act.mix, { at, hold });
+          if (act.whole) v.wardrobe.become(act.look);
+          else for (const [k, q] of (act.look ?? []).entries()) v.wardrobe.due.push({ at: at - 0.12 + k * 0.05, what: [q, hold] });
+          if (act.tint && T.t - tinted > 12) (tinted = T.t), v.setPalette(act.tint);
+          if (act.mix) now = { ...act, from: act.t };
+        });
+        score.early(t, (look, soon) => v.wardrobe.prepare(look, soon));
+        T.step(1);
+        t += 1 / 60;
+        await null; await null;
+        for (let n = 0; n < 200 && !tailor.waiting.length && [...tailor.drawings.values()].some((d) => d.placed && !d.ready); n++) await new Promise((ok) => setTimeout(ok, 1));
+      };
+      while (t < from) await step();
+      const font = (s, k = 600) => (ctx.font = `${k} ${s}px "Noto Sans CJK KR", "Noto Sans KR", sans-serif`);
+      let shown = null;
+      window.picture = async () => {
+        await step();
+        await step();
+        ctx.fillStyle = '#0d1020';
+        ctx.fillRect(0, 0, 1280, 720);
+        T.step(0);
+        await T.shoot(ctx, 0, 0, 760, 720);
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#7f88b0';
+        font(20, 400);
+        ctx.fillText(`${music.title} · ${music.artist ?? ''}`, 780, 70, 480);
+        const l = music.lyrics.findLast((q) => q.t <= t);
+        if (l) {
+          const words = T.wordsOf(l), on = words.findLastIndex((q) => q.t <= t);
+          font(38);
+          let x = 780, y = 270;
+          for (const [i, q] of words.entries()) {
+            const w = ctx.measureText(q.text).width;
+            if (x + w > 1250) [x, y] = [780, y + 54];
+            ctx.fillStyle = i === on ? '#ffd75e' : i < on ? '#e8ecff' : '#69719a';
+            ctx.fillText(q.text, x, y);
+            x += w + 12;
+          }
+        }
+        if (now && now.t <= t) shown = now;
+        if (shown) {
+          ctx.globalAlpha = Math.max(0.55, 1 - (t - shown.t) * 0.4);
+          font(28);
+          ctx.fillStyle = '#ff9ec7';
+          ctx.fillText(Object.entries(shown.mix).map(([n, q]) => `${KO[n] ?? n} ${Math.round(q * 10)}`).join('  '), 780, 500, 480);
+          font(20, 400);
+          ctx.fillStyle = '#9fe8ff';
+          ctx.fillText((shown.look ?? []).map((q) => (typeof q === 'string' ? q : `${q.op}${q.name}${q.way ? `:${q.way}` : ''}${q.text ? ` "${q.text}"` : ''}`)).join('   '), 780, 540, 480);
+          ctx.globalAlpha = 1;
+        }
+        font(18, 400);
+        ctx.fillStyle = '#7f88b0';
+        ctx.fillText(v.dancing ?? '', 780, 580, 480);
+        return c.toDataURL('image/jpeg', 0.93);
+      };
+    }, { plan: JSON.parse(fs.readFileSync(file, 'utf8')), from: +from });
+    for (let n = 0; n < long * 30; n++) {
+      const url = await page.evaluate(() => window.picture());
+      if (!ff.stdin.write(Buffer.from(url.split(',')[1], 'base64'))) await once(ff.stdin, 'drain');
+    }
+    ff.stdin.end();
+    await once(ff, 'close');
+    parts.push(out);
+  }
+  fs.writeFileSync(`${OUT}/parts.txt`, parts.map((p) => `file '${path.resolve(p)}'`).join('\n'));
+  spawnSync('ffmpeg', ['-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', `${OUT}/parts.txt`, '-c', 'copy', '-movflags', '+faststart', `${OUT}/character.mp4`], { stdio: 'inherit' });
+  for (const p of [...parts, `${OUT}/parts.txt`]) fs.rmSync(p);
+  console.log(`${OUT}/character.mp4`, fs.statSync(`${OUT}/character.mp4`).size);
+}
+await page.evaluate((ko) => { window.KO = ko; }, KO);
+if (what === 'film') await film(process.argv.slice(4));
 for (const file of process.argv.slice(4)) if (what === 'strip') await strip(file, path.basename(file, '.json').replace('plan', 'strip'));
 
-if (what !== 'strip') for (const name of what === 'all' ? Object.keys(scenes) : what.split(',')) await scenes[name]();
+if (!['strip', 'film'].includes(what)) for (const name of what === 'all' ? Object.keys(scenes) : what.split(',')) await scenes[name]();
 await browser.close();
 server.close();
 if (errors.length) {
