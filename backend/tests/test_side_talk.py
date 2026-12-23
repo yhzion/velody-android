@@ -145,7 +145,7 @@ class SideTalkTest(Talk, unittest.TestCase):
         chat, = self.talk(("자장가 하나 골라 볼까", "music"), ear=self.ear())
         self.assertGreater(chat.after, 0.6)
         self.assertGreaterEqual(chat.sounds, 8, "all that Haru had begun to say")
-        self.assertLessEqual(sum(at < 0.1 for at in chat.first), side_talk.AHEAD_FRAMES + 1, "the phone would drop the beginning of a burst")
+        self.assertLessEqual(sum(at < 0.1 for at in chat.first), voice_gateway.AHEAD_FRAMES + 1, "the phone would drop the beginning of a burst")
         self.assertEqual(chat.captions, ["자장가 하나 골라 볼까"])
 
     def test_a_question_about_the_world_is_his_even_when_the_ear_takes_it_for_kitchen_talk(self):
@@ -178,7 +178,7 @@ class SideTalkTest(Talk, unittest.TestCase):
 
     def test_right_after_her_answer_the_ear_may_still_tell_that_he_has_turned_to_somebody_else(self):
         self.addCleanup(setattr, Haru, "begins", 3)
-        for begins, ear, least, most in ((9, self.ear(), 0, 0), (3, self.ear(), 0, 4), (3, None, 8, 8)):  # frames of her answer that are heard
+        for begins, ear, least, most in ((9, self.ear(), 0, 0), (3, self.ear(), 0, voice_gateway.AHEAD_FRAMES + 1), (3, None, 8, 8)):  # frames of her answer that are heard
             Haru.begins = begins
             follow, = self.talk(("양말은 어디 뒀어", "none"), ear=ear, spell=False,
                                 before=lambda session: setattr(session, "assistant_last_voice", session.deps.clock()))
