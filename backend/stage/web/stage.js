@@ -2636,6 +2636,8 @@ function handle(msg) {
     pace.start(performance.now(), MIDDLE); // in the middle, whatever came before it, and more as soon as there is room
     tune();
     if (msg.value.url && !APP) media.audio = Object.assign(new Audio(msg.value.url), { preload: 'auto' });
+  } else if (msg.type === 'data' && msg.key === 'taste') {
+    if (media.data?.id === msg.value.id) media.data.taste = msg.value; // what kind of music it is; the music itself goes on
   } else if (msg.type === 'play') {
     if (!media.audio) return;
     media.audio.onplaying = () => document.body.classList.add('performing');

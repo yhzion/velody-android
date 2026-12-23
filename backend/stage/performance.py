@@ -24,6 +24,7 @@ import song_concept
 import song_media
 import song_prompts
 import songs
+import taste
 import wishes
 from common import DATA
 from cues import attr, box, clean, outline, spot, with_attr, words
@@ -108,6 +109,7 @@ class Performance:
         self.pieces: dict[tuple[str, int], Piece] = {}
         self.writing: set[Stream] = set()
         self.changed = asyncio.Event()
+        self.measured = asyncio.Event()  # beats and sections are there
         self.heard = asyncio.Event()
         self.seen = asyncio.Event()  # somebody is watching
         self.shown = asyncio.Event()  # and his page is ready for what comes
@@ -127,11 +129,13 @@ class Performance:
         try:
             async with asyncio.TaskGroup() as self.group:
                 self.listening = self.group.create_task(self._listen())
+                tasting = self.group.create_task(self._taste())
                 self.group.create_task(self._direct())
                 self.group.create_task(self._light_up())
                 self.planning = self.group.create_task(self._media())
                 self.group.create_task(self._fill_silence())
                 await self._keep_ahead()
+                tasting.cancel()
         except* Exception as group:
             log.exception("performance of %s failed", self.track["title"], exc_info=group)
         finally:
@@ -158,10 +162,24 @@ class Performance:
             self.learn(part)
             await self._tell_music()
 
+    async def _taste(self) -> None:
+        """What kind of music it is (taste.py), as soon as it can be heard. Nothing of the song waits for this."""
+        if self.sung:
+            await self.measured.wait()
+        async for told in taste.of(self.track, self._measured, self.listening if self.sung else None):
+            self.track["taste"] = told
+            if self.session:
+                await self.session.send({"type": "data", "key": "taste", "value": {"id": self.track["id"], **told}})
+
+    async def _measured(self) -> dict:
+        await self.measured.wait()
+        return self.beats
+
     def learn(self, part: dict) -> None:
         """New measurements; those of a song that is still being sung cover its beginning only."""
         if "beats" in part:
             self.beats = part["beats"]
+            self.measured.set()
         if "lyrics" in part:
             self._reword(part["lyrics"])
         if "lyrics_check" in part:
@@ -979,7 +997,7 @@ class Performance:
             beats = self.beats or songs.unheard(self.track, [])["beats"]  # its measurements follow in a moment
             await self.session.send({"type": "data", "key": "music", "value": {
                 "id": self.track["id"], **self.song, "tempo": beats["tempo"], "duration": beats["duration"],
-                "url": self.track["url"], "beats": beats, "lyrics": self.lines}})
+                "url": self.track["url"], "beats": beats, "lyrics": self.lines, **({"taste": self.track["taste"]} if "taste" in self.track else {})}})
 
     async def go_on_stage(self, session) -> None:
         """From here on the page's clock runs, and everything that is ready is on its way to it."""
