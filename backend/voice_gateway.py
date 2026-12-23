@@ -41,7 +41,7 @@ from websockets.exceptions import ConnectionClosed
 
 from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, FrameAssembler, HaruError, HaruSession, f32_to_pcm16, pcm16_to_f32
 import phrases
-from protocol import FEATURES, GATEWAY_PORT, SERVER_VERSION, TAP_IDLE_SECONDS, msg
+from protocol import FEATURES, GATEWAY_PORT, SERVER_VERSION, TAP_IDLE_SECONDS, Pressed, msg
 
 log = logging.getLogger("velody.gateway")
 
@@ -687,7 +687,7 @@ class PhoneSession:
 
         The question is shown on the phone and on the stage; Haru stays open on this session and is muted
         meanwhile, so nothing is asked again by voice. Resolves with the ``answer`` of the button he
-        touched, or with what he said in reply, or None when the question expires, is stopped, the
+        touched, as ``Pressed``, or with what he said in reply, or None when the question expires, is stopped, the
         conversation goes idle, the phone drops or a newer question replaces it."""
         if self.closed or self.mode == "idle":
             return None
@@ -755,7 +755,7 @@ class PhoneSession:
             return
         log.info("session %s question %s answered by touch: %r", self.id, question.id, answer[:60])
         self.transcript.append(("user", answer))  # the conversation knows what he chose; it is not speech
-        await self.end_question(answer)
+        await self.end_question(Pressed(answer, question.id))
 
     # -------------------------------------------------------------- music
     #

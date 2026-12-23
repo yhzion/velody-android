@@ -54,19 +54,17 @@ App -> page, by `window.velody.receive(obj)`:
 - `window.velody.back()` returns true when the page used the back gesture
 
 A cue may contain `<button data-say="words">...</button>`: touching it says these words for the boss. The model that writes them has read web pages, so such
-words only ask and show. What approves, changes or orders something is asked with `session.ask` (below), and only the buttons of that question or the boss's
+words only ask and show. What approves, changes or orders something is asked with `session.ask` (below), and only the buttons of that question or, for what is harmless, the boss's
 own words decide it. It waits 180 s at most, and its buttons are gone when it ends. When the phone line drops, the question is shown again, without a word, once
 the phone is back in time, also when a new line comes before the old one is known to be dead; an app that was restarted comes back idle, and then the question
-has ended. One question waits at a time and none replaces another: the next one, and the news of a finished change, wait until it is settled. What a yes by
-voice can do is decided in one place, `backend/consent.py`: the mind must read his words as that decision, and the check must agree; it only blocks or asks
-again. The check knows what is allowed and not what is dangerous: whatever it does not know, an unknown verb, ending or added word, is asked. An order of his own leaves
-at once only when every part of it is known: a finished imperative ("... 하라고 해", "... 해 줘"), a tab by a name that exists now, and only acts that are plainly harmless (look, review,
-report, find out, run tests, go on). Anything else, a time or a condition included, is put to him in his own words with buttons. A yes by voice counts only while its question is on the
-screen and was the last thing she asked, and only when all he says is one complete form: a plain yes ("응", "그렇게 해") for an order whose acts are all harmless; for every other
-order, for applying or sending back a change and for a new version the act itself, finished ("적용해", "응 닫아"); after a bare "응" she says once how to decide it, and waits.
-"적용하면", "아직 적용" and "네 아직" decide nothing; "응 근데 개발 서버만" puts the changed order to him. When the fallback model answers, which does not think, only buttons decide. An order to look something up needs no tab, and is otherwise held to the same rule. For remembering and playing the mind's reading is enough. A button is
-always enough for the thing it was shown for. A finished change (6 h) or a new version (15 min) that he decides by voice after its question has ended is asked again;
-"적용하지 마" leaves a change waiting.
+has ended. One question waits at a time and none replaces another: the next one, and the news of a finished change, wait until it is settled. What cannot be undone is
+done by a button only: applying or sending back a change of the app, a new version, and whatever an agent would do that is not known to be harmless. Its one way is `Actions.by_button`,
+which wants the `Pressed` answer of the very question that was shown for it, once; `PhoneSession.on_answer` alone makes a `Pressed`. No words lead there, not "적용해 줘" and not a clear
+first order: they bring the question up, or take a waiting order or version back ("아니", "취소"); a change goes on waiting. After words she says once that the button on the screen decides.
+Approval by voice is planned for later. An order of which every act is harmless (look, review, report, find out, run tests or a build, go on; `backend/consent.py`, which knows what is
+allowed and not what is dangerous) leaves at once when it is a finished imperative with a tab by a name that exists now. Otherwise it is put to him in his own words, and a plain complete yes
+or the button sends it; with anything added to the yes the question stays. When the fallback model answers, which does not think, only buttons decide. An order to look something up needs no tab. For remembering and playing the mind's reading is enough. A button is
+always enough for the thing it was shown for. A finished change (6 h) or a new version (15 min) that he speaks of after its question has ended is put on the screen again.
 
 ## Phone <-> gateway (additions to `backend/protocol.py`; `card`, `card_patch`, `scene`, `card_action` are removed)
 

@@ -149,9 +149,10 @@ class Question:
     pressed: list[Callable[[Any], Awaitable[Any]] | None]  # what each button does; None: it is read as his words
     does: Callable[[Any], Awaitable[Any]] | None = None  # what a yes to it does, by button or voice
     waits: str = "action"  # which offer it is about
-    kind: str = ""  # what is at stake (``consent.tier``), when the code itself asks; "" for the mind's own questions
+    button: bool = False  # only its button does it (``Actions.by_button``); then ``does`` is None: no words lead there
+    shown_as: str | None = None  # the id under which it is on the screen
+    kind: str = ""  # what is at stake (``consent.button_only``), when the code itself asks; "" for the mind's own questions
     hint: str = ""  # spoken in place of ``text``: how to decide it
-    hinted: bool = False  # he has been told that
     repeated: bool = False  # it has been said a second time
     say: str = ""  # spoken once it is agreed
     until: float = 0.0  # when it expires, however often other words come in between

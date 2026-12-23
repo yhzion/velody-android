@@ -374,7 +374,7 @@ class SpeakingTest(FaultCase):
         await phone.drop()
 
 class OrderQuestionTest(FaultCase):
-    QUESTION = "'음악 유지해' 이렇게 할까요?"
+    QUESTION = "'테스트 돌려' 이렇게 할까요?"
 
     async def ordered(self, mode="continuous"):
         """He has pointed at something, and what would be done waits for his yes. The agent is played."""
@@ -385,7 +385,7 @@ class OrderQuestionTest(FaultCase):
             waiting.clear()
         self.orders = []
         self.actions.agent = SimpleNamespace(ask=lambda prompt, limit: self.orders.append(prompt) or {"ok": False})
-        self.mind(template="rex_command", action={"order": "음악 유지해"}, say="네, 전할게요.")
+        self.mind(template="rex_command", action={"order": "테스트 돌려"}, say="네, 전할게요.")
         phone = await self.phone(mode)
         session = self.session()
         await session.unheard("그거 해 줘")
@@ -409,7 +409,7 @@ class OrderQuestionTest(FaultCase):
         await self.press(phone, actions.YES["answer"])
         await self.until(lambda: self.orders and phone.said()[-1] == "네, 전할게요." and not session.quiet)
         self.assertEqual(len(self.orders), 1)
-        self.assertIn("음악 유지해", self.orders[0])
+        self.assertIn("테스트 돌려", self.orders[0])
         self.assertIs(session.haru, first)
         self.assertFalse(session.quiet)
         self.assertEqual(Haru.open_now, 1)
@@ -501,7 +501,7 @@ class OrderQuestionTest(FaultCase):
 
     def two(self):
         """The next request holds two orders that both need his yes."""
-        plan = [{"requests": 2, "template": "rex_command"}, {"action": {"order": "음악 유지해"}, "say": "전할게요."},
+        plan = [{"requests": 2, "template": "rex_command"}, {"action": {"order": "테스트 돌려"}, "say": "전할게요."},
                 {"template": "rex_command"}, {"action": {"order": "열쇠를 서랍에 넣어"}, "say": "그것도 전할게요."}]
         roles_, left = self.actions.roles, [plan]
         write = roles_.write
@@ -581,7 +581,7 @@ class OrderQuestionTest(FaultCase):
                     await self.until(lambda: "음악을 그대로 두는 거예요." in phone.said())
                 await self.until(lambda: session.question is not None)
                 self.assertEqual(session.question.text, self.QUESTION)
-                for order in ("음악", "열쇠"):
+                for order in ("테스트", "열쇠"):
                     await self.until(lambda: session.question is not None and order in session.question.text)
                     await self.press(phone, actions.YES["answer"])
                     await self.until(lambda: any(order in o.rsplit("보스의 부탁", 1)[1] for o in self.orders))
@@ -602,7 +602,7 @@ class OrderQuestionTest(FaultCase):
                 if way == "button":
                     await self.press(phone, actions.YES["answer"])
                 else:
-                    await session.on_user_text("응 유지해", began=session.deps.clock())
+                    await session.on_user_text("응 그렇게 해", began=session.deps.clock())
                 await self.until(lambda: self.orders and session.question is None)
                 await old_phone.drop()
                 await self.until(lambda: old.closed)
@@ -724,7 +724,7 @@ class OrderQuestionTest(FaultCase):
         await phone.drop()
 
     async def test_a_reply_by_voice_is_read_as_his_words_and_only_a_plain_yes_counts(self):
-        for words, orders in (("응 유지해", 1), ("그게 무슨 뜻이야?", 0)):
+        for words, orders in (("응 그렇게 해", 1), ("그게 무슨 뜻이야?", 0)):
             with self.subTest(words):
                 phone, session = await self.ordered()
                 await session.on_user_text(words, began=session.deps.clock())
@@ -738,7 +738,7 @@ class OrderQuestionTest(FaultCase):
             with self.subTest(source):
                 phone, session = await self.ordered()
                 await session._sound(source, True, None)
-                await session.on_user_text("응 유지해", began=session.deps.clock(), over_sound=True)
+                await session.on_user_text("응 그렇게 해", began=session.deps.clock(), over_sound=True)
                 await self.until(lambda: session.busy_actions == 0)
                 await asyncio.sleep(0.05)
                 self.assertEqual((self.orders, len(phone.said())), ([], 1))
@@ -753,9 +753,9 @@ class OrderQuestionTest(FaultCase):
             with self.subTest(way):
                 phone, session = await self.ordered()
                 if way == "before":
-                    await session.on_user_text("응 유지해", began=session.question.posted_at - 0.5)
+                    await session.on_user_text("응 그렇게 해", began=session.question.posted_at - 0.5)
                 else:
-                    await phone.send(type="say", text="응 유지해")
+                    await phone.send(type="say", text="응 그렇게 해")
                 await self.until(lambda: len(phone.said()) > 1)
                 await asyncio.sleep(0.05)
                 self.assertEqual(self.orders, [])
@@ -1325,7 +1325,7 @@ class OneSessionTest(FaultCase):
         phone = await self.phone()
         session = self.session()
         voice = self.Voice()
-        self.actions.roles = FakeRoles(template="rex_command", action={"order": "음악 유지해"}, say="네, 전할게요.")
+        self.actions.roles = FakeRoles(template="rex_command", action={"order": "테스트 돌려"}, say="네, 전할게요.")
         with mock.patch.object(Haru, "step", voice.step):
             await self.hears_haru_again(phone, session)
             voice.still = True  # Haru has said its piece
@@ -1669,20 +1669,22 @@ class DecisionTest(FaultCase):
         await self.until(lambda: session.busy_actions == 0)
         await asyncio.sleep(0.05)
 
-    async def test_only_the_act_by_name_decides(self):
+    async def test_only_the_button_decides(self):
         phone, session = await self.announced()
-        for words in ("첫 번째 걸로 해", "네"):
+        for words in ("첫 번째 걸로 해", "네", "적용해", actions.APPLY["answer"]):
             await self.says(session, words)
             await self.until(lambda: session.question is not None)
             self.assertEqual(self.devloop.decisions, [], words)
-        await self.says(session, "적용해")
+        self.assertEqual(phone.said().count(actions.PRESS), 1)
+        await self.press(phone, actions.APPLY["answer"])
+        await self.until(lambda: self.devloop.decisions)
         self.assertEqual(self.devloop.decisions, [("approve", "t1")])
 
     async def test_an_answer_to_another_question_never_applies_or_sends_back_a_change(self):
         """A change waits for hours. Meanwhile Velody asks other things, with numbered choices or about other approvals."""
         for question in ("빌드 탭이 물어봐요. 첫 번째는 지우기, 두 번째는 남겨 두기예요.", "정리 탭이 승인을 기다려요. 승인할까요?",
                          "빌드 탭이 보스를 기다리고 있어요."):
-            for words in ("첫 번째 걸로 해", "두 번째", "네", "응 유지해", "승인해", "반려해"):
+            for words in ("첫 번째 걸로 해", "두 번째", "네", "응 그렇게 해", "승인해", "반려해"):
                 phone, session = await self.announced()
                 await session.report(question)
                 if words in ("두 번째", "반려해"):
@@ -1692,7 +1694,7 @@ class DecisionTest(FaultCase):
                 self.actions._dev_announced.clear()
                 await phone.drop()
 
-    async def test_a_decision_after_another_question_is_confirmed_once_and_then_counts(self):
+    async def test_a_decision_after_another_question_brings_its_own_back(self):
         phone, session = await self.announced()
         await session.report("정리 탭이 승인을 기다려요. 승인할까요?")
         await self.says(session, "승인해")
@@ -1700,7 +1702,7 @@ class DecisionTest(FaultCase):
         self.assertIn("노래 카드 없애 줘", phone.said()[-1], "the change is named")
         await self.until(lambda: session.question is not None)  # he hears the question out: a yes into it is no answer to it
         self.assertEqual(self.devloop.decisions, [])
-        await self.says(session, "승인해")
+        await self.press(phone, actions.APPLY["answer"])
         await self.until(lambda: self.devloop.decisions)
         self.assertEqual(self.devloop.decisions, [("approve", "t1")])
 

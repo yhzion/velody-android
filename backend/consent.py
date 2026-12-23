@@ -1,14 +1,12 @@
-"""Whether something may be done that the boss has to want: ``weigh`` is the one place that decides it.
+"""Whether something may be done that the boss has to want.
 
-Two keys. The mind reads his words as a decision or an order, and the check here agrees; it only blocks or asks again, and never
-makes a decision out of words the mind read differently. The check knows what is allowed, not what is dangerous: whatever it does
-not know, an unknown verb, ending or word included, is put to him as a question with buttons.
+What cannot be undone is done by a button only (``button_only``): applying or sending back a change of the app, a new version, and an
+order to a tab that is not known to be harmless. No words carry it out; there is no path from here to it (``Actions.by_button``).
 
-His own order leaves on his first words only when every part of it is known (``known``): a finished form of telling or doing, a tab
-by a name that exists now, acts that are plainly harmless, and no word besides that is not known either.
-A question is decided by voice only when all he says, politeness taken off, is a complete form (``reply``): a plain yes for an order
-whose acts are harmless; the act itself, finished, for everything else, a change of the app and a new version included.
-Remembering and playing are harmless: the mind's reading is enough.
+An order whose every act is harmless leaves on his own words when every part of it is known (``known``): a finished form of telling or
+doing, a tab by a name that exists now, harmless acts, and no word besides that is not known either. Otherwise it is put to him, and a
+plain yes (``agrees``) or the button carries it out. The check knows what is allowed, not what is dangerous.
+Remembering, music and showing are harmless: the mind's reading is enough.
 
 Velody reads web pages, tabs and titles aloud, and the mind that completes "그거 해 줘" has read them. So an order must stand in his
 own words, or be shown to him to the letter first; what goes out after his yes is what was shown."""
@@ -22,14 +20,13 @@ from difflib import SequenceMatcher
 
 import phrases
 
-RUN, ASK, NAME_IT, REFUSE, KEEP = "run", "ask", "name it", "refuse", "keep"
+RUN, ASK, REFUSE = "run", "ask", "refuse"
 
 
 @dataclass(frozen=True)
 class Verdict:
-    does: str  # RUN; ASK: put (again) what is at stake; NAME_IT: a yes, but he has to press the button or name the act;
-    # REFUSE; KEEP: a no that leaves the change waiting
-    order: str = ""  # RUN: what goes out; ASK: what to put to him when it is not what was shown before
+    does: str  # RUN; ASK: put it to him; REFUSE: he did not order anything
+    order: str = ""  # RUN: what goes out; ASK: what to put to him
 
 
 # ------------------------------------------------------------ forms of a verb
@@ -202,62 +199,24 @@ def known_chart(words: str) -> bool:
         word.isdigit() or word in _HOW or word in _OF_CHARTS or _PARTICLE_RE.sub("", word) in _OF_CHARTS for word in found[:-1])
 
 
-def tier(kind: str, order: str = "") -> str:
-    """"C" harmless, "B" a plain yes is enough, "A" the act has to be named. ``kind``: "change" or "update" of the app, "order" to
-    a tab, "build" (work on the app), "research", "memory"."""
-    if kind in ("change", "update"):
-        return "A"
-    if kind not in ("order", "build", "research"):
-        return "C"
-    if known(order, kind, anywhere=True) is not None:
-        return "B"
-    words = _glued(_WORD_RE.findall(order.lower()))
-    if kind == "research" and not any(map(_VERBAL_RE.search, words)):
-        return "B"  # only the thing to be looked up
-    if kind == "build" and (acts := _acts(words, _BUILDS, False)) and max(acts) == len(words) - 1 and not any(n not in acts and _VERBAL_RE.search(word) for n, word in enumerate(words)):
-        return "B"  # an unknown thing, changed in a known way
-    return "A"
+def harmless(kind: str, order: str) -> bool:
+    """Whether every part of an order is known and does no harm, whether or not it names a tab. ``kind``: "order" to a tab,
+    "research", "chart", "build" (work on the app)."""
+    if kind == "chart":
+        return known_chart(order)
+    if kind == "research" and not any(map(_VERBAL_RE.search, _glued(_WORD_RE.findall(order.lower())))):
+        return True  # only the thing to be looked up
+    if kind == "build":  # an unknown thing, changed in a known way: "화면에 낚시 게임 넣어 줘"
+        words = _glued(_WORD_RE.findall(order.lower()))
+        acts = _acts(words, _BUILDS, False)
+        if acts and max(acts) == len(words) - 1 and "last" == acts[len(words) - 1] and not any(n not in acts and _VERBAL_RE.search(word) for n, word in enumerate(words)):
+            return True
+    return known(order, kind, anywhere=True) is not None
 
 
-def acts_named(order: str) -> list[tuple[str, tuple[str, ...]]]:
-    """The acts of an order that was shown, each as the infinitive he names it with, and the words that must go with it ("삭제 작업"
-    of "돌려"). Empty when one of them cannot be told for certain: then only the button decides."""
-    words = _glued(_WORD_RE.findall(order.lower()))
-    if len(words) > 1 and re.search(r"(?:라고|라구)$", words[-2]) and _TELLS_RE.fullmatch(words[-1]):
-        words = words[:-1]
-    out = []
-    for n, word in enumerate(words):
-        last = n == len(words) - 1
-        if told := re.fullmatch(r"([가-힣]+)달라고", word):
-            done = told[1]
-        elif told := re.fullmatch(r"([가-힣]+)(?:라고|라구)", word):
-            stem = told[1]
-            done = infinitive(stem[:-1] if stem.endswith("으") else stem)
-        elif last and (asked := re.fullmatch(r"([가-힣]*[아어여워와해려켜춰쳐겨져꺼내개애세])(?:줘|줘요|주세요|요|라)?", word)):
-            done = asked[1]
-        elif not last and (on := re.fullmatch(r"([가-힣]+)고", word)):
-            done = infinitive(on[1])
-        elif not last and (on := re.fullmatch(r"([가-힣]*[아어여워와해려켜춰쳐겨져꺼내개애])서", word)):
-            done = on[1]
-        elif last or _VERBAL_RE.search(word) or re.search(r"(?:지|말고|음|[은는운한]|다음)$", word) and not _PARTICLE_RE.search(word):
-            return []
-        else:
-            continue
-        beside = ()
-        if done in {infinitive(stem) for stem in _RUNS} | {"시켜"}:
-            since = max((m + 1 for m, w in enumerate(words[:n]) if re.search(r"(?:탭|세션)", w) or _PARTICLE_RE.search(w) or _VERBAL_RE.search(w)), default=0)
-            beside = tuple(words[since:n][-2:]) or tuple(w for w in words[max(0, n - 1):n] if not re.search(r"(?:탭|세션)", w) and not _VERBAL_RE.search(w))
-            if not beside:
-                return []  # "시작해" alone is what he says to anything
-        out.append((done, beside))
-    return out
-
-
-def how_to_say(kind: str, order: str = "") -> str:
-    """The words that decide a question for which a plain yes is not enough; "" when only its button does."""
-    if kind in ("change", "update"):
-        return {"change": "'적용해'나 '돌려보내'", "update": "'업데이트해'"}[kind]
-    return ", ".join(f"'{' '.join((*beside, done))}'" for done, beside in acts_named(order))
+def button_only(kind: str, order: str = "") -> bool:
+    """Whether only a button does it: a change of the app or a new version, and whatever an agent would do that is not known to be harmless."""
+    return kind in ("change", "update") or kind in ("order", "research", "build") and not harmless(kind, order)
 
 
 # --------------------------------------------------- his answer to a question
@@ -271,10 +230,6 @@ _DO = {form for stem in ("하", "진행하", "시작하", "실행하", "전하",
                                                                                                      "해주시면돼요", "하죠", "해줄래"}
 _NOS = {"아니", "아니요", "아니야", "아뇨", "아냐", "됐어", "됐어요", "싫어", "싫어요", "취소", "취소해", "취소해줘", "그만", "그만둬", "관둬", "놔둬", "냅둬", "그냥", "둬", "안", "해", "할래", "하지", "마", "마요", "마세요", "말라고",
         "하지마", "하지마세요", "필요", "없어", "없어요", "필요없어", "아직", "나중에"}
-_APPLY = {form for stem in ("적용하", "승인하", "머지하", "병합하", "반영하") for form in _finished(infinitive(stem))}
-_SEND_BACK = {form for done in ("돌려보내", "반려해") for form in _finished(done)}
-_UPDATE = {form for done in ("업데이트해", "설치해", "받아") for form in _finished(done)} | {"받을게", "받을게요"}
-_CHANGE_IS = {"pr", "피알", "변경", "변경을", "바꾼", "것", "것을", "거", "앱", "이", "그", "새", "버전", "버전을", "아니"}
 TIME_RE = re.compile(r"[시분초일주달월]\s*(?:에|뒤|후|까지|부터|이후|있다가)|이따|나중|내일|모레|오늘|오전|오후|아침|점심|저녁|밤|새벽|주말|요일")
 _ASKS_RE = re.compile(r"(?:까|까요|나요|되나|될지|려나)[.!,\s]*$")
 # He weighs it, or asks whether he may: "해도 돼", "되나", "할까 하는데". That is answered, and not put to him as an order.
@@ -291,160 +246,34 @@ def wonders(words: str) -> bool:
     return asks(words) or _WONDERS_RE.search(words) is not None
 
 
-YES, NAMED, NO, SENT_BACK, UNKNOWN = "yes", "named", "no", "sent back", ""
+_MORE_RE = re.compile(r"[\s,.]+(?:그리고|또)\s")
 
 
-def _spoken(words: str, shown: str) -> list[str]:
-    said = _glued(_WORD_RE.findall(phrases.without_call(words).lower()))
-    return [word for word in said if word not in _POLITE and not (word in _AT_ONCE and not TIME_RE.search(shown))]
+def _all_of_it(words: str) -> list[str]:
+    return [word for word in _glued(_WORD_RE.findall(phrases.without_call(words).lower())) if word not in _POLITE | _AT_ONCE]
 
 
-def reply(words: str, kind: str, shown: str) -> str:
-    """What all of his words together say to the question about ``shown``; UNKNOWN unless they are one complete form."""
-    said = _spoken(words, shown)
-    if not said:
-        return YES if phrases.normalize(words) in ("알겠어", "알겠습니다") else UNKNOWN
-    if words.rstrip().endswith("?") or words.rstrip(" .!…").endswith(" 좀") or set(said) <= {"어", "음", "아", "흠"} and len(set(said)) > 1:
-        return UNKNOWN  # "어 음" is no yes
-    if set(said) <= _NOS and said != ["해"]:
-        return NO
-    rest = list(said)
+def agrees(words: str, part: bool = False) -> bool:
+    """Whether all he says is one complete yes. ``part``: his words hold another request, too ("응 그리고 음악 꺼 줘")."""
+    if part and (more := _MORE_RE.search(words)):
+        words = words[:more.start()]
+    if words.rstrip().endswith("?") or words.rstrip(" .!…").endswith(" 좀"):
+        return False
+    rest = _all_of_it(words)
+    if not rest:
+        return phrases.normalize(words) in ("알겠어", "알겠습니다")
+    if set(rest) <= {"어", "음", "아", "흠"} and len(set(rest)) > 1:
+        return False  # "어 음"
     while rest and rest[0] in _YES:
         rest.pop(0)
-    if not rest:
-        return YES
-    of_the_app = kind in ("change", "update")
-    last = "".join(word for word in rest if word not in _CHANGE_IS | _THUS) if of_the_app else ""
-    if last in (_APPLY if kind == "change" else _UPDATE) and "아니" not in rest:
-        return NAMED
-    agrees = (thus := [word for word in rest if word not in _THUS]) in ([], ["해"]) or "".join(thus) in _DO
-    if of_the_app:
-        return YES if agrees else SENT_BACK if kind == "change" and last in _SEND_BACK else UNKNOWN
-    if agrees:  # "실행해", "전해 줘": also to an order that is about running something
-        return YES
-    acts = acts_named(shown)
-    if not acts or phrases.misquotes(words, shown):
-        return UNKNOWN
-    order = _WORD_RE.findall(shown.lower())
-    objects = [word for word in order if not any(infinitive_of(word) == done for done, _ in acts)]
-    rest = _joined(rest, acts)
-    told = [_act_of(word, acts) for word in rest]
-    if told[-1] != (acts[-1][0], True):
-        return UNKNOWN
-    if any(not done and word not in _THUS | _HOW and not _of(word, objects) for word, (done, _) in zip(rest, told)):
-        return UNKNOWN
-    whole = all(any(done == act for done, _ in told) and all(any(_of(word, [with_it]) for word in rest) for with_it in beside) for act, beside in acts)
-    return NAMED if whole else YES
+    thus = [word for word in rest if word not in _THUS]
+    return thus in ([], ["해"]) or "".join(thus) in _DO
 
 
-def infinitive_of(word: str) -> str:
-    """The infinitive behind a form in an order: 지우고, 지우라고, 지워 줘 -> 지워."""
-    if found := re.fullmatch(r"([가-힣]+?)(?:으?라고|으?라구|고)", word):
-        return infinitive(found[1])
-    return re.sub(r"(?<=[가-힣])(?:서|줘|줘요|주세요|라|요)$", "", word)
-
-
-def _act_of(word: str, acts: list) -> tuple[str, bool]:
-    """Which act of the order ``word`` is a form of, and whether that form is finished; ("", False) when of none."""
-    for done, _ in acts:
-        telling = re.fullmatch(r"([가-힣]+라[고구])(?:해|해줘|해요|전해|전해줘)", word)
-        if word in _finished(done) or telling and infinitive_of(telling[1]) == done:
-            return done, True
-        if re.search(r"[가-힣](?:고|서)$", word) and infinitive_of(word) == done:
-            return done, False
-    return "", False
-
-
-def _joined(words: list[str], acts: list) -> list[str]:
-    """Forms that recognition writes in two pieces: "재시작 해 줘", "배포하라고 해"."""
-    out: list[str] = []
-    for word in words:
-        if out and (re.search(r"라[고구]$", out[-1]) and word in ("해", "해줘", "해요", "전해", "전해줘") or _act_of(out[-1] + word, acts)[1] and not _act_of(out[-1], acts)[1]):
-            out[-1] += word
-        else:
-            out.append(word)
-    return out
-
-
-_ENDING_RE = re.compile("(?:(?:에)?(?:을|를|이|가|은|는|에|의|에게|한테|로|으로|와|과|랑)|요|해|해요|해줘|해라|하자|하라고|하라고해|하라고해줘|하라고전해|하라고전해줘|해달라고|하기"
-                        "|하세요|해주세요|할게|하고|줘|라|라고|라고해|라고해줘|라고전해줘|고|고해|고해줘)?")
-_SAID_AGAIN_RE = re.compile(r"(?:해|해줘|하자|줘|라고해|[려워켜춰쳐겨])$")
-def _of(word: str, order: list[str]) -> str:
-    """The word of the order that ``word`` is, apart from its particle or ending. "만" and "도" change what is meant."""
-    for other in order:
-        if word == other:
-            return other
-        same = next((n for n, (a, b) in enumerate(zip(word, other)) if a != b), min(len(word), len(other)))
-        if (same >= 2 or same == min(len(word), len(other))) and _ENDING_RE.fullmatch(word[same:]) and _ENDING_RE.fullmatch(other[same:]):
-            return other
-        if word[0] == other[0] and _SAID_AGAIN_RE.search(word) and _VERB_RE.fullmatch(other) and _sounds_like(word, [other]):
-            return other  # "돌려", of "돌리라고"
-    return ""
-
-
-_MORE_RE = re.compile(r"[\s,.]+(?:그리고|또)\s")
-_ADDS_RE = re.compile(r"근데|그런데|대신|말고|먼저|(?:^|\s)단\s|[가-힣](?:만|도)(?:\s|$)|[시분]\s*(?:에|이후|뒤|후)|나중|이따|내일|오늘")
-_AND_RE = re.compile(r"(?<=[가-힣])(?:과|와|랑|이랑|하고)\s+|\s*,\s*|\s+(?:및|그리고)\s+")
-
-
-def _part_of(shown: str, named: tuple) -> str:
-    """What he has named, when the order is about several things and he repeats only some of them."""
-    things = [_WORD_RE.findall(thing.lower()) for thing in _AND_RE.split(shown)]
-    if len(things) < 2:
-        return ""
-    own = [[word for word in thing if not _VERB_RE.fullmatch(word) and not any(_of(word, other) for other in things if other is not thing)] for thing in things]
-    hit = [any(word in named for word in words) for words in own]
-    if not any(hit) or all(hit):
-        return ""
-    return re.sub(r"(?:과|와|을|를|랑|이랑|하고)$", "", " ".join(word for word in dict.fromkeys(named) if not _VERB_RE.fullmatch(word)))
-
-
-def after_yes(words: str) -> str:
-    """What follows his first yes, as he said it ("응 근데 개발 서버만"); "" when he does not begin with one."""
-    said = phrases.without_call(words)
-    rest = re.sub(rf"^(?:[\s,.!]*(?:{'|'.join(sorted(_YES, key=len, reverse=True))})(?![0-9a-zA-Z가-힣]))+", "", said)
-    return "" if rest == said else rest.strip(" ,.!")
-
-
-def replies(words: str, kind: str, shown: str, order: str) -> bool:
-    """Whether an order the mind wrote is his answer to ``shown``, which was put to him: he says yes first, or only repeats it."""
-    if asks(words):
-        return False
-    return bool(after_yes(words)) or reply(words, kind, shown) in (YES, NAMED) and all(_sounds_like(w, _telling(shown)) for w in _telling(order))
-
-
-# --------------------------------------------------------------- the one check
-
-
-def weigh(words: str, reading: str, kind: str, shown: str, *, on_screen: bool = False, turns: list = (), read: str = "",
-          part: bool = False, tabs: list[str] = ()) -> Verdict:
-    """What becomes of an action the mind proposes. ``reading``: how it took his words, "yes" or "no" to what was ``shown``, or
-    an "order" it wrote itself (``shown`` is that order). ``on_screen``: he answers the question about this very thing, which was
-    on the screen and the last thing she said. ``turns`` and ``read``: what was said before. ``part``: his words hold other
-    requests, too. ``tabs``: the tabs there are now."""
-    if reading == "order":
-        return _ordered(words, shown, kind, turns, read, part, tabs)
-    stake = tier(kind, shown)
-    if part and (more := _MORE_RE.search(words)) and reply(words[:more.start()], kind, shown) in (YES, NAMED):
-        words = words[:more.start()]  # "응 그리고 음악 꺼 줘": the rest is a request of its own
-    said = reply(words, kind, shown)
-    if reading == "no":
-        if kind == "change":  # sent back, it is closed for good
-            if said == SENT_BACK:
-                return Verdict(RUN if on_screen else ASK)
-            return Verdict(NAME_IT if said in (YES, NAMED) or re.search("반려|돌려보", words) or after_yes(words) else KEEP)
-        return Verdict(ASK if said in (YES, NAMED) and stake != "C" else RUN)  # what is left undone harms nobody
-    if stake == "C":
-        return Verdict(RUN, shown)
-    if not on_screen or asks(words):
-        return Verdict(ASK)
-    if said in (YES, NAMED):
-        if some := _part_of(shown, tuple(mine for word in _spoken(words, shown) if (mine := _of(word, _WORD_RE.findall(shown.lower()))))):
-            return Verdict(ASK, f"{shown.rstrip(' .!')}, {some}만")
-        return Verdict(RUN, shown) if said == NAMED or stake == "B" else Verdict(NAME_IT)
-    added = after_yes(words)
-    changes = kind not in ("change", "update") and not part and _ADDS_RE.search(added) and names_something(added)
-    return Verdict(ASK, f"{shown.rstrip(' .!')}, {added}" if changes else "")
+def refuses(words: str) -> bool:
+    """Whether all he says is a no."""
+    rest = _all_of_it(words)
+    return bool(rest) and set(rest) <= _NOS and rest != ["해"]
 
 
 # ------------------------------------------------------------ whose order it is
@@ -539,8 +368,9 @@ def _leaves_clear(beside: str) -> bool:
     return _ASIDE_RE.fullmatch(said) is not None or _BESIDE_RE.fullmatch(said) is not None
 
 
-def _ordered(words: str, order: str, kind: str, turns: list, read: str, part: bool, tabs: list[str]) -> Verdict:
-    """What becomes of an order the mind wrote. It runs when his words and the mind's version are both known, and say the same."""
+def weigh(words: str, order: str, kind: str, *, turns: list = (), read: str = "", part: bool = False, tabs: list[str] = ()) -> Verdict:
+    """What becomes of an order the mind wrote. It runs when his words and the mind's version are both known, and say the same.
+    ``turns`` and ``read``: what was said and read before. ``part``: his words hold other requests, too. ``tabs``: those there are now."""
     found = parts(words)
     clause = max(found, key=lambda p: sum(_sounds_like(word, _telling(p)) for word in _telling(order)), default=words)
     if kind == "memory":
@@ -555,7 +385,7 @@ def _ordered(words: str, order: str, kind: str, turns: list, read: str, part: bo
             break
     if mine is not None:
         order_of = known(order, kind, tabs)
-        if order_of is None and kind == "research" and tier(kind, order) == "B":
+        if order_of is None and kind == "research" and harmless(kind, order):
             order_of = Known("", mine.says)  # the mind wrote down only the thing to be looked up
             if any(not _sounds_like(word, _telling(clause)) for word in _telling(order)):
                 order_of = None

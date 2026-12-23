@@ -71,6 +71,16 @@ STATES = ("idle", "listening", "thinking", "speaking")
 FEATURES = ("haru", "wake", "stop_phrase", "stage", "music", "memory", "models", "question")
 
 
+class Pressed(str):
+    """The answer of the button the boss touched, with the question it belongs to. ``PhoneSession.on_answer`` alone makes one: it is
+    the proof that he pressed, which words with the same text are not."""
+
+    def __new__(cls, answer: str, question_id: str):
+        pressed = super().__new__(cls, answer)
+        pressed.question_id = question_id
+        return pressed
+
+
 def msg(kind: str, **fields) -> str:
     return json.dumps({"type": kind, **fields}, ensure_ascii=False)
 
