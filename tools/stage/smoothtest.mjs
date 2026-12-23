@@ -13,11 +13,13 @@ const WEB = process.env.WEB || path.join(path.dirname(fileURLToPath(import.meta.
 const wanted = process.argv.slice(2);
 
 const DOT = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAEBgIApD5fRAAAAABJRU5ErkJggg==', 'base64');
+const edition = { n: 1 };
 const server = createServer((q, r) => {
   const name = path.normalize(q.url.split('?')[0]);
   if (name.startsWith('/media/')) return r.setHeader('content-type', 'image/png').end(DOT);
   const at = WEB + (name === '/' ? '/index.html' : name);
   if (!fs.existsSync(at)) return r.writeHead(404).end();
+  r.setHeader('etag', `"${edition.n}"`);
   r.setHeader('content-type', { '.html': 'text/html', '.js': 'text/javascript' }[path.extname(at)] ?? 'application/octet-stream').end(fs.readFileSync(at));
 });
 await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
@@ -166,6 +168,31 @@ const TESTS = {
     await until(page, 5.6);
     const after = (await page.evaluate(() => shown())).length;
     check(before > 0 && after === before, `the world has its own again when the line has gone: ${before} before, ${after} after`);
+    return page;
+  },
+  'a page makes room for a newer one when no song plays': async (check) => {
+    const page = await browser.newPage();
+    const links = [];
+    await page.routeWebSocket(/\/ws/, (ws) => { links.push(ws); });
+    const load = async () => { await page.goto(`http://127.0.0.1:${server.address().port}/?app=1`); await page.waitForTimeout(1500); await page.evaluate(() => { window.old = true; }); };
+    const isOld = () => page.evaluate(() => !!window.old);
+    await load();
+    links.at(-1).close();
+    await page.waitForTimeout(5000);
+    check(await isOld(), 'the same edition stays');
+    edition.n = 2;
+    await page.evaluate(() => { __stage.handle({ type: 'data', key: 'music', value: { id: 'song', duration: 9 } }); window.told = setInterval(() => velody.receive({ type: 'music', id: 'song', position: performance.now(), playing: true }), 200); });
+    links.at(-1).close();
+    await page.waitForTimeout(5000);
+    check(await isOld(), 'not while a song plays');
+    await page.evaluate(() => { clearInterval(told); velody.receive({ type: 'music', id: 'song', position: 9000, playing: false });
+      __stage.handle({ type: 'moment' });
+      __stage.handle({ type: 'cue', stream: 'q', xml: '<cue id="lead" layer="text" place="0 0 1 0.3">an answer</cue>' }); });
+    await page.waitForTimeout(5000);
+    check(await isOld(), 'not while an answer is there to be read');
+    await page.evaluate(() => __stage.handle({ type: 'clear' }));
+    await page.waitForTimeout(5000);
+    check(!(await isOld()), 'the new one comes when it is quiet');
     return page;
   },
   'nothing is taken from an answer': async (check) => {
