@@ -218,7 +218,7 @@ class Performance:
         await self.concept.known.wait()
         parts = self._parts()
         try:
-            seen = None if self.sung else await asyncio.to_thread(song_concept.course, self.track, parts, self.model, self.concept.found)
+            seen = None if self.sung else await asyncio.to_thread(song_concept.course, self.track, parts, self._colours()[1], self.model, self.concept.found)
         except Exception as why:  # noqa: BLE001  the journey goes without the course of the video
             log.warning("%s: its video was not seen: %s", self.track["title"], str(why)[:160])
             seen = None

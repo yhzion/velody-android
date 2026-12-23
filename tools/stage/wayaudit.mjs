@@ -44,14 +44,30 @@ for (const s of way.scenes) {
   for (const b of s.boards) {
     kinds[b.on] = (kinds[b.on] ?? 0) + 1;
     const [bw, bh] = [b.w * b.fit, b.h * b.fit];
-    let [all, inside, hidden] = [0, 0, 0];
+    let [all, inside, hidden, hers, face, double] = [0, 0, 0, 0, 0, 0];
     const by = {};
     for (const u of [0.05, 0.3, 0.55, 0.8, 1]) {
-      const cam = way.at(b.t0 + (b.read - b.t0) * u, s);
+      const t = b.t0 + (b.read - b.t0) * u;
+      const cam = way.at(t, s);
+      const her = way.read(s, 'she', t, [0, 0, 0, 0, 0], 5);
+      const at = [her[0], her[1] + her[4] + her[3] * 1.08, her[2]];
+      const h = way.seen(cam, at);
+      if (h[2] > 0.3) for (const [i, j] of [[-0.4, 0.1], [0, 0.1], [0.4, 0.1], [0, 0.4]]) { // her face
+        const p = at.map((v, c) => v + (c === 1 ? j * her[3] : 0) + i * her[3] * [-cam.look[2], 0, cam.look[0]][c]);
+        if (stones.some(([, o]) => meets(o, ...cam.eye, ...p.map((v, c) => v - cam.eye[c])) < 0.96)) face++;
+      }
+      for (const o of s.boards) if (o !== b && t > o.shown + 0.3 && t < o.till - 0.25) { // another line in the same part of the picture
+        const box = (q) => [[-0.5, 0], [0.5, 0], [-0.5, 1], [0.5, 1]].map(([i, j]) => way.seen(cam, [q.x - Math.sin(q.facing) * q.w * q.fit * i, q.y0 + q.h * q.fit * j, q.z + Math.cos(q.facing) * q.w * q.fit * i]));
+        const [m, k] = [box(b), box(o)];
+        if (k.some((v) => v[2] < 0.5)) continue;
+        const span = (l, c) => [Math.min(...l.map((v) => v[c] / v[2])), Math.max(...l.map((v) => v[c] / v[2]))];
+        if ([0, 1].every((c) => Math.min(span(m, c)[1], span(k, c)[1]) - Math.max(span(m, c)[0], span(k, c)[0]) > 0.02)) double++;
+      }
       for (let i = 0; i < 9; i++) for (let j = 0; j < 4; j++) {
         const p = [b.x - Math.sin(b.facing) * bw * (i / 8 - 0.5) * 0.96, b.y0 + (b.h - bh) / 2 + bh * (0.06 + (j / 3) * 0.88), b.z + Math.cos(b.facing) * bw * (i / 8 - 0.5) * 0.96];
         const q = way.seen(cam, p);
         all++;
+        if (h[2] > 0.3 && h[2] < q[2] && Math.hypot(q[0] / q[2] - h[0] / h[2], q[1] / q[2] - h[1] / h[2]) < (her[3] * 1.05) / h[2]) hers++;
         if (q[2] > 0.2 && Math.abs(q[0] / q[2]) < tx && Math.abs(q[1] / q[2]) < ty) inside++;
         const hit = stones.find(([name, o]) => name !== `host ${b.n}` && meets(o, ...cam.eye, p[0] - cam.eye[0], p[1] - cam.eye[1], p[2] - cam.eye[2]) < 0.985);
         if (hit) {
@@ -60,8 +76,8 @@ for (const s of way.scenes) {
         }
       }
     }
-    const row = `  L${b.n} ${b.on} ${b.t0.toFixed(1)} score ${b.score.toFixed(1)} fit ${b.fit.toFixed(2)} in the picture ${((100 * inside) / all).toFixed(0)} % hidden ${((100 * hidden) / all).toFixed(0)} % ${hidden ? JSON.stringify(by) : ''}`;
-    if (inside < all * 0.93 || hidden > all * 0.03) bad.push(row);
+    const row = `  L${b.n} ${b.on} ${b.t0.toFixed(1)} score ${b.score.toFixed(1)} fit ${b.fit.toFixed(2)} in the picture ${((100 * inside) / all).toFixed(0)} % hidden ${((100 * hidden) / all).toFixed(0)} % ${hidden ? JSON.stringify(by) : ''}${hers ? ` behind her ${((100 * hers) / all).toFixed(0)} %` : ''}${face ? ` her face hidden ${face} of 20` : ''}${double ? ` with another line at ${double} of 5` : ''}`;
+    if (inside < all * 0.93 || hidden > all * 0.03 || hers > all * 0.04 || face > 4 || double) bad.push(row);
     if (args.includes('--all')) console.log(row);
   }
 }

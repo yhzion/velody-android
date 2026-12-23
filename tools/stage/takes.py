@@ -54,7 +54,7 @@ def ask(system: str, question: str, model: str, stop) -> str:
 
 
 async def written() -> list[dict]:
-    seen = None if a.blind else song_concept.course(song, scenes, a.model)
+    seen = None if a.blind else song_concept.course(song, scenes, palette, a.model)
     about = f'The song: "{song["title"]}" by {song.get("artist")}, {round(song["tempo"])} BPM, {song["duration"]:.0f} s'
     journey, plans = song_space.by_rule(song, scenes, sheet, sheet.get("GENRE", "").split(" ")[0].lower(), text)
     if a.rule:

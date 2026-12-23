@@ -4,7 +4,7 @@
 
 /** Matters by number, as the shader of space.js knows them. */
 export const KINDS = ['plaster', 'stone', 'concrete', 'marble', 'wood', 'metal', 'glass', 'cloth', 'brick', 'tile', 'asphalt', 'sand', 'leaf', 'snow', 'lacquer', 'light', 'paper', 'water', 'windows', 'ice', 'rust', 'glitter', 'grass'];
-export const PARTS = ['block', 'post', 'cone', 'ball', 'dome', 'arch', 'ring', 'stair', 'sheet', 'rope', 'gable', 'tree', 'rock', 'crystal', 'disc', 'tube', 'tuft', 'leafs', 'bell', 'bottle', 'cup', 'drop', 'wheel'];
+export const PARTS = ['block', 'post', 'cone', 'ball', 'dome', 'arch', 'ring', 'stair', 'sheet', 'rope', 'gable', 'tree', 'rock', 'crystal', 'disc', 'tube', 'tuft', 'leafs', 'bell', 'bottle', 'cup', 'drop', 'wheel', 'figure'];
 export const STRIDE = 40; // bytes of a corner: place 3f, normal and sway 4b, colour 4B, matter glow shine chance 4B, way over the face 2f, light 4H
 
 const TAU = Math.PI * 2;
@@ -284,6 +284,24 @@ const BUILD = {
     const u = k / 14;
     return [Math.max(0, Math.sin(u * Math.PI) * (1 - u) ** 0.62 * 1.42), p.h * (1 - Math.cos(u * Math.PI * 0.5) ** 1.5)];
   }), clamp(Math.round(16 + p.w * 5), 16, 40)),
+  figure(o, p, seed) { // somebody in a long coat: folds at the hem, shoulders, a bowed head
+    const bow = 0.15 + 0.25 * chance(seed, 3);
+    const outline = [[0.9, 0], [0.96, 0.02], [0.8, 0.2], [0.66, 0.4], [0.56, 0.56], [0.62, 0.68], [0.8, 0.775], [0.74, 0.815], [0.4, 0.85], [0.21, 0.868], [0.22, 0.885], [0.31, 0.915], [0.33, 0.945], [0.27, 0.98], [0.12, 1], [0, 1.002]];
+    const at = (i, r, y) => {
+      const a = i * TAU;
+      const wide = r * p.w * 0.5 * (y < 0.55 ? 1 + 0.09 * (1 - y / 0.55) * Math.sin(a * 7 + chance(seed, 4) * 6) : 1);
+      return [Math.cos(a) * wide, y * p.h, Math.sin(a) * wide * (y < 0.86 ? 0.62 : 0.92) + Math.max(0, y - 0.8) * bow * p.h]; // a head is round, a coat is not
+    };
+    for (let k = 0; k + 1 < outline.length; k++) {
+      const [[r0, y0], [r1, y1]] = [outline[k], outline[k + 1]];
+      o.grid(28, 1, (i, j) => {
+        const [r, y] = [r0 + (r1 - r0) * j, y0 + (y1 - y0) * j];
+        const [a, b, c, d] = [at(i, r, y), at(i + 0.01, Math.max(r, 0.05), y), at(i - 0.01, Math.max(r, 0.05), y), [at(i, r0, y0), at(i, r1, y1)]];
+        const [u, v] = [b.map((x, n) => x - c[n]), d[1].map((x, n) => x - d[0][n])];
+        return [...a, v[1] * u[2] - v[2] * u[1], v[2] * u[0] - v[0] * u[2], v[0] * u[1] - v[1] * u[0], i * p.w * 3, a[1], y < 0.4 ? 0.3 * (0.4 - y) : 0];
+      });
+    }
+  },
   wheel(o, p) { // upright, with spokes and a hub
     const n = clamp(Math.round(20 + p.w * 3), 24, 56);
     const thick = clamp(p.w * 0.07, 0.03, 0.8);
@@ -368,7 +386,7 @@ export function boxes(item, matters) {
     else if (kind === 'leafs') add(0, h / 2, 0, w * 0.8, h * 0.8, w * 0.8, 0.5);
     else if (kind === 'rope') add(0, h * 0.3, 0, w, d, d);
     else if (kind === 'cone' || kind === 'gable') add(0, h * 0.35, 0, w * 0.7, h * 0.7, kind === 'cone' ? d * 0.7 : d);
-    else if (/ball|dome|rock|crystal|bell|bottle|cup|drop/.test(kind)) add(0, h * (kind === 'dome' ? 0.4 : 0.5), 0, w * 0.82, h * 0.82, d * 0.82);
+    else if (/ball|dome|rock|crystal|bell|bottle|cup|drop|figure/.test(kind)) add(0, h * (kind === 'dome' ? 0.4 : 0.5), 0, w * 0.82, h * 0.82, d * 0.82);
     else if (kind === 'stair') { add(0, h * 0.25, d * 0.0, w, h * 0.5, d); add(0, h * 0.6, -d * 0.3, w, h * 0.5, d * 0.4); } else add(0, h / 2, 0, w, h, kind === 'sheet' ? 0.06 : d);
   }
   return out;

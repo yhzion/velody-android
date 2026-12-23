@@ -249,7 +249,7 @@ export class Way {
   // ---------------------------------------------------------------- the way over the ground of one scene
 
   speed(s) {
-    return lerp(1.1, 2.1, s.energy) * (MOVES[s.move]?.[3] ?? 1);
+    return lerp(1.5, 2.3, s.energy) * (MOVES[s.move]?.[3] ?? 1);
   }
 
   /** The line on the ground, a quarter of a metre from point to point. Every scene begins at 0 0 and goes along x. */
@@ -560,7 +560,8 @@ export class Way {
     if (!form) return void (s.heartRoom = 0);
     const { tx, ty } = this.lens;
     const eyes = [];
-    for (let i = s.pad; i < s.n + s.pad; i += 12) eyes.push([s.at[i * 3], s.at[i * 3 + 1], s.at[i * 3 + 2], this.ahead(s, s.t + (i - s.pad) / RATE)]);
+    for (let i = s.pad; i < s.n + s.pad; i += 12) eyes.push([s.at[i * 3], s.at[i * 3 + 1], s.at[i * 3 + 2], this.ahead(s, s.t + (i - s.pad) / RATE), (i - s.pad) / RATE < 7 ? 3 : 1]); // it is what one sees first
+    const all4 = eyes.reduce((a, e) => a + e[4], 0);
     const way = [];
     for (let i = 0; i < s.n + 2 * s.pad; i += 5) way.push([s.at[i * 3], s.at[i * 3 + 1], s.at[i * 3 + 2]]);
     let best = null;
@@ -581,11 +582,11 @@ export class Way {
         if (this.stopped(s, x, z, r * 0.8)) continue;
         if (way.some((e) => Math.hypot(e[0] - x, e[2] - z) < r + 3 && all.some((b) => b.y - reachY(b) < e[1] + 0.6 && b.y + reachY(b) > e[1] - 1.2 && near(b, e[0], e[2]) < CLEAR))) continue;
         let score = 0;
-        for (const [ex, ey, ez, a] of eyes) {
+        for (const [ex, ey, ez, a, weight] of eyes) {
           const d = Math.hypot(x - ex, z - ez);
           const side = Math.abs(turned(Math.atan2(z - ez, x - ex) - a));
           if (side > Math.atan(tx) * 1.5 + Math.atan(r / d) * 0.5) continue;
-          score += Math.min(1, high / d / ty, d / wants * 1.2) * (1 - 0.5 * smooth(side / Math.atan(tx))) / eyes.length;
+          score += Math.min(1, high / d / ty, d / wants * 1.2) * (1 - 0.5 * smooth(side / Math.atan(tx))) * weight / all4;
         }
         score *= 0.55 + 0.45 * size;
         if (!best || score > best.score) best = { score, item, r, high, all };
@@ -695,7 +696,8 @@ export class Way {
     const leaving = s.leave && l === s.lines.at(-1) && s.end - t1 < 2.4 + (EARLY[s.leave.kind] ?? 0) ? s.leave : null; // the last one stands where the way goes on
     const goal = !leaving ? null : /out|lift/.test(leaving.kind) ? s.exit : Math.atan2(leaving.at[2] - M[2], leaving.at[0] - M[0]);
     const eye = (A[1] + B[1]) / 2;
-    const foot = (h) => (mode === 'hang' ? Math.max(1.1, eye - h * 0.1) : mode === 'float' ? 0.22 : /wall|shadow/.test(mode) ? Math.max(0.6, eye - h * 0.42) : mode === 'road' ? 0.1 : Math.max(0.1, eye - h * 0.6));
+    const over = leaving && /into|onto/.test(leaving.kind) ? Math.min(4, (s.thingHigh ?? 0) + 0.2) : 0; // above the thing through which one leaves
+    const foot = (h) => (mode === 'hang' ? Math.max(1.1, over, eye - h * 0.1) : mode === 'float' ? 0.22 : /wall|shadow/.test(mode) ? Math.max(0.6, eye - h * 0.42) : mode === 'road' ? 0.1 : Math.max(0.1, eye - h * 0.6));
     const tries = [];
     const middle = s.move === 'orbit' ? hM + turned(inward - hM) * 0.5 : hM;
     const turns = (door ? [0, 0.12, 0.25] : [0.1, 0.22, 0.36, 0.52, 0.72, 1]).flatMap((v) => [middle - v, middle + v]);
@@ -935,7 +937,7 @@ export class Way {
     const R = 0.8;
     const { tx, ty } = this.lens;
     const spots = [];
-    const put = (t, x, y, z, r = R) => spots.push({ t, x, y, z, r });
+    const put = (t, x, y, z, r = R, deed = undefined) => spots.push({ t, x, y, z, r, deed }); // `deed`: the line at which she does something with the great thing, 0 between lines
     const forward = (t) => {
       const c = this.at(t + 0.6, s);
       const l = Math.hypot(c.look[0], c.look[2]) || 1;
@@ -953,7 +955,7 @@ export class Way {
         const q = deed && this.seen(cam, [deed.p[0], deed.p[1] + deed.r, deed.p[2]]);
         if (!q || q[2] < 3 || Math.abs(q[0] / q[2]) > tx * 0.85 || Math.abs(q[1] / q[2]) > ty * 0.85) put(t, ...forward(t));
         else {
-          put(t, ...deed.p, deed.r);
+          put(t, ...deed.p, deed.r, 0);
           t += 2.6;
           done++;
         }
@@ -976,6 +978,7 @@ export class Way {
       if (/stand|wall|float/.test(o.on)) for (const side of [-0.3, 0, 0.32]) tries.push([side * w, o.y0 + h * 0.98, 0.15]);
       for (const front of [2.6, 4]) for (const side of [-0.34, 0, 0.34]) tries.push([side * w, 0, front]);
       const frames = [0.15, 0.6, 1].map((u) => this.at(lerp(o.t0, o.t1, u), s));
+      const before = [...(s.solid ?? []), ...s.boards.flatMap((q) => q.stones ?? []), plate(o)];
       const own = s.hero && acts.find((a) => a.at === o.n);
       const deed = own && this.deed(s, own.act, frames[1].eye);
       if (deed) tries.push([null, deed.p, deed.r]);
@@ -993,10 +996,11 @@ export class Way {
           const [x0, x1, y0, y1] = [Math.min(...c.map((v) => v[0] / v[2])), Math.max(...c.map((v) => v[0] / v[2])), Math.min(...c.map((v) => v[1] / v[2])), Math.max(...c.map((v) => v[1] / v[2]))];
           const [ox, oy] = [Math.min(mx + mr, x1) - Math.max(mx - mr, x0), Math.min(my + mr, y1) - Math.max(my - mr, y0)];
           if (ox > 0 && oy > 0) score -= 1.8 * Math.min(1, (Math.min(ox, oy) / mr) * 0.8);
+          if (before.some((g) => blocks(g, cam.eye, [p[0], p[1] + R * 1.2, p[2]]))) score -= 2.5; // nobody sees her there
         }
-        if (!best || score > best.score) best = { score, p, r: R };
+        if (!best || score > best.score) best = { score, p, r: R, deed: side === null ? o.n : undefined };
       }
-      put(o.t0 - 0.35, ...best.p, best.r);
+      put(o.t0 - 0.35, ...best.p, best.r, best.deed);
       if ((next?.t0 ?? s.end) - o.t1 > 2.4) rest(o.t1 + 0.5, (next?.t0 ?? s.end) - 1.6);
     });
     if (!s.boards.length) rest(s.t + 1.5, s.end - 2);
@@ -1012,6 +1016,7 @@ export class Way {
       else put(s.end - 2.2, s.middle[0], 0, s.middle[1]);
     }
     s.spots = spots;
+    s.deeds = spots.filter((p) => p.deed !== undefined).map((p) => ({ t: p.t + 0.35, n: p.deed }));
     s.hers = new Float64Array(s.n * 5);
     let j = 0;
     for (let i = 0; i < s.n; i++) {
@@ -1081,6 +1086,10 @@ export class Way {
     const sights = s.boards.map((b) => ({ eyes: [0.02, 0.3, 0.55, 0.8, 1].map((u) => this.read(s, 'at', lerp(b.t0, b.t1, u))), aims: aims(b, 9, 4), x: b.x, z: b.z, far: b.d * 2.4 }));
     if (s.leave?.at) for (const _ of [0]) sights.push({ eyes: [2.6, 1.8, 1, 0.4].map((u) => this.read(s, 'at', s.end - u)), aims: [[s.leave.at[0], Math.max(0.3, s.leave.at[1]), s.leave.at[2]]], x: s.leave.at[0], z: s.leave.at[2], far: 14 });
     if (s.stand0) sights.push({ eyes: [0.4, 1.2, 2, 2.8].map((u) => this.read(s, 'at', s.t + u)), aims: [[s.stand0.x, (s.from.hole ?? s.from.top).y, s.stand0.z]], x: s.stand0.x, z: s.stand0.z, far: 12 });
+    for (const b of s.boards) { // and Velody, while she is beside a line
+      const seen = [0.15, 0.5, 0.85].map((u) => lerp(b.t0, b.t1, u)).map((t) => [this.read(s, 'at', t), this.read(s, 'she', t, [0, 0, 0, 0, 0], 5)]);
+      for (const [e, h] of seen) sights.push({ eyes: [e], aims: [[h[0], h[1] + h[4] + h[3] * 1.2, h[2]]], x: h[0], z: h[2], far: 16 });
+    }
     const hosts = s.boards.flatMap((b) => b.stones);
     const free = (item, r, { gap = 0.4, crowd = true, over = false } = {}) => {
       if (this.stopped(s, item.x, item.z, r)) return false;
@@ -1129,7 +1138,8 @@ export class Way {
       const form = plan.forms[set.form];
       if (!form) continue;
       const { size, how } = set;
-      const at = set.at && this.lines.find((l) => l.n === set.at)?.t;
+      const deed = /toppling|rising|growing|shrinking|turning/.test(set.moves) && s.deeds?.find((d) => !set.at || d.n === set.at); // she sets it going, if she is there
+      const at = deed ? deed.t + 0.35 : set.at && this.lines.find((l) => l.n === set.at)?.t;
       let n = 0;
       const go = () => (set.moves ? { kind: set.moves, from: at || /toppling|rising|growing|shrinking/.test(set.moves) ? (at || lerp(s.t, s.end, 0.4)) + (n++) * 0.32 : undefined } : null); // one after the other
       const r = form.r * size;
@@ -1302,7 +1312,7 @@ function aims(b, n = 5, m = 3) {
 }
 /** A line that has been read is gone before another stands in the same part of the picture. */
 function giveWay(b, o) {
-  b.till = Math.min(b.till, Math.max(b.read + 0.4, o.shown + 0.2));
+  b.till = Math.min(b.till, Math.max(b.read + 0.3, o.shown + 0.2));
   o.shown = Math.max(o.shown, Math.min(o.t0 - 0.25, b.till - 0.2));
 }
 /** A board as a box. */

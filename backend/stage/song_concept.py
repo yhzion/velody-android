@@ -7,6 +7,7 @@ the painter sees one or two pieces of the artwork itself, so that a background p
 from __future__ import annotations
 
 import asyncio
+import colorsys
 import base64
 import contextlib
 import dataclasses
@@ -16,6 +17,7 @@ import io
 import json
 import logging
 import re
+import struct
 import threading
 import time
 import urllib.parse
@@ -542,11 +544,52 @@ one such line for every row, then
 TURN: at which part or parts light and colour change most, from what to what, and what it feels like, under 30 words"""
 
 
-def course(track: dict, scenes: list[dict], model: str, found: Evidence | None = None) -> dict | None:
-    """{"scenes": {number: what the video does there}, "turn", "times"}, or None when there is no official video. Blocking; kept with the song."""
+HUES = 12
+TURNED = 0.45  # how different the hues before and after a border are, 0 to 1, for it to be a turn of the light
+
+
+def _hues(stills: list[Image.Image]) -> list[float]:
+    """How much there is of every hue in some pictures, 1 in all; grey counts for nothing."""
+    out = [0.0] * HUES
+    for still in stills:
+        for r, g, b in struct.iter_unpack("3B", still.convert("RGB").resize((32, 18)).tobytes()):
+            h, l, sat = colorsys.rgb_to_hls(r / 255, g / 255, b / 255)
+            out[int(h * HUES + 0.5) % HUES] += (1 - abs(2 * l - 1)) * sat
+    whole = sum(out) or 1.0
+    return [v / whole for v in out]
+
+
+def chapters(stills: list[tuple[float, Image.Image]], scenes: list[dict], palette: list[str]) -> list[dict]:
+    """[{"from": first scene, "shade", "light"}]: which hue rules the video in which scenes, measured in its pictures. It turns where the hues before and after
+    differ most, and nowhere when they are the same all along; three chapters at most."""
+    shots = [[shot for t, shot in stills if s["t"] <= t < s["end"]] for s in scenes]
+    borders = [0, len(scenes)]
+    while len(borders) < 4:
+        best = (TURNED, 0)
+        for a, z in zip(borders, borders[1:]):
+            for k in range(a + 1, z):
+                before, after = (_hues([shot for part in shots[i:j] for shot in part]) for i, j in ((a, k), (k, z)))
+                wide = [[(v[i - 1] + v[i] + v[(i + 1) % HUES]) / 3 for i in range(HUES)] for v in (before, after)]  # neighbours are nearly the same
+                best = max(best, (sum(abs(x - y) for x, y in zip(*wide)) / 2, k))
+        if not best[1]:
+            break
+        borders = sorted({*borders, best[1]})
+    out = []
+    for a, z in zip(borders, borders[1:]):
+        hues = _hues([shot for part in shots[a:z] for shot in part])
+        k = max(range(HUES), key=lambda i: hues[i - 1] + hues[i] + hues[(i + 1) % HUES])
+        hue = (k + (hues[(k + 1) % HUES] - hues[k - 1]) / (hues[k - 1] + hues[k] + hues[(k + 1) % HUES] or 1)) / HUES % 1
+        near = [h for c in palette if (h := colorsys.rgb_to_hls(*(int(c[i: i + 2], 16) / 255 for i in (1, 3, 5))))[2] > 0.25 and abs((h[0] - hue + 0.5) % 1 - 0.5) < 0.09]
+        hue = min(near, key=lambda h: abs((h[0] - hue + 0.5) % 1 - 0.5))[0] if near else hue  # the sheet knows the shade of it better than small dark pictures
+        out.append({"from": a, **{name: "#" + "".join(f"{round(v * 255):02x}" for v in colorsys.hls_to_rgb(hue, l, sat)) for name, l, sat in (("shade", 0.085, 0.45), ("light", 0.36, 0.5))}})
+    return out
+
+
+def course(track: dict, scenes: list[dict], palette: list[str], model: str, found: Evidence | None = None) -> dict | None:
+    """{"scenes": {number: what the video does there}, "turn", "chapters", "times"}, or None when there is no official video. Blocking; kept with the song."""
     file = KEPT / f"{_named(track)}-course-{len(scenes)}.json"
-    if file.is_file():
-        return {**(kept := json.loads(file.read_text())), "scenes": {int(k): v for k, v in kept["scenes"].items()}}
+    if file.is_file() and "chapters" in (kept := json.loads(file.read_text())):
+        return {**kept, "scenes": {int(k): v for k, v in kept["scenes"].items()}}
     if not found or not found.stills:
         found = Evidence()
         found.named.set()
@@ -586,7 +629,7 @@ def course(track: dict, scenes: list[dict], model: str, found: Evidence | None =
         told = {int(m[1]): decent(m[2])[:300] for m in re.finditer(r"^\W*S(\d+)\W*:\s*(.+)$", text, re.M) if int(m[1]) < len(scenes)}
         if len(told) >= 0.7 * len(scenes):
             turn = re.search(r"^\W*TURN\W*:\s*(.+)$", text, re.M)
-            out = {"scenes": told, "turn": decent(turn[1])[:300] if turn else "", "times": ASSUMED, "lengths": [round(found.length), round(scenes[-1]["end"])]}
+            out = {"scenes": told, "turn": decent(turn[1])[:300] if turn else "", "chapters": chapters(found.stills, scenes, palette), "times": ASSUMED, "lengths": [round(found.length), round(scenes[-1]["end"])]}
             KEPT.mkdir(exist_ok=True)
             file.write_text(json.dumps(out, ensure_ascii=False))
             return out

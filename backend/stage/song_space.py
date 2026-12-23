@@ -21,7 +21,7 @@ import models
 
 log = logging.getLogger("song_space")
 KINDS = ("plaster stone concrete marble wood metal glass cloth brick tile asphalt sand leaf snow lacquer light paper water windows ice rust glitter grass").split()
-PARTS = ("block post cone ball dome arch ring stair sheet rope gable tree rock crystal disc tube tuft leafs bell bottle cup drop wheel").split()
+PARTS = ("block post cone ball dome arch ring stair sheet rope gable tree rock crystal disc tube tuft leafs bell bottle cup drop wheel figure").split()
 AIRS = "dust rain snow ash petals leaves sparks bubbles none".split()
 MOVES = "walk glide low rise sink high fly push still".split()
 HOWS = "one ring both left right over scatter far".split()
@@ -99,7 +99,8 @@ FORM name: part; part; part       3 to 5 forms of 3 to 12 parts
         x to the right, y up to its foot (every part stands on its foot, also ball and ring), z to the front; the form stands on y 0 and faces z. kind is one of {PARTS}
         arch and ring stand upright and one can go through them; sheet is hanging cloth; gable is a roof; rope sags between two ends; tree takes "leaf matter" for its crown; leafs is a bush;
         tuft is grass; tube lies on its side; disc is a flat round slab; crystal is a tall six-sided stone; cone stands on its wide end; bell also makes lamps, skirts and hanging coats; cup is open above, a bowl
-        when it is flat; drop is a tear with its point up; wheel stands upright, with spokes
+        when it is flat; drop is a tear with its point up; wheel stands upright, with spokes;
+        figure is a person in a long coat, 1.8 high and .7 wide: people are only ever this, dark against haze or light, never built of cones and balls
 SET: form how [every m] [distance m] [xsize] [turning|swinging|floating|beating|toppling|rising|growing|shrinking] [L12]; ...       2 to 4 in all. toppling: they fall like dominoes, one after the other; rising: they come out of
         the ground; growing, shrinking: over ten seconds, from or to a fifth of the size you give; with a line's number it begins when that line is sung. how is one of
         one (the hero, once; do this first), ring (around the hero), both, left, right (rows along the way), over (across the way: one goes through or under it), far (on the horizon)
@@ -163,7 +164,7 @@ def scenes_of(sections: list[dict], text: dict[int, str], lyrics: list[dict]) ->
         last = max((sung[n][1] for n in one["lines"] if n in sung), default=one["end"] - 9)
         rows = [sung[n] for n in after["lines"] if n in sung]
         rests = [b - a for a, b in zip([max(last, one["end"] - 1), *(end for _, end in rows)], [*(start for start, _ in rows), after["end"] - 3])]
-        one["links"] = ["into", "onto", *(["under", "tilt"] if rests[0] >= REST_S else []), *(["out", "lift"] if max(rests) >= REST_S else [])]
+        one["links"] = ["into", "onto", *(["under", "tilt"] if rests[0] >= REST_S else []), *(["out"] if rests[0] >= REST_S else []), *(["lift"] if max(rests) >= REST_S else [])]
     return out
 
 
@@ -177,6 +178,7 @@ def journey_prompt(song: str, scenes: list[dict], text: dict[int, str], sheet: d
         rows += ["What is known of its world:", *(f"{k}: {sheet[k]}" for k in SHEET if k in sheet), "It is a new work of this release: its colours, never a scene that is TAKEN."]
     if seen:
         rows += [f"Its official video, scene by scene ({seen['times']}). Take its mood from there, its light, colours, weight, rhythm and above all where it turns; never its people, its sets or its shots:",
+                 *(["COLOURS is settled by it, write it so: " + "; ".join(f"S{a}-S{z} {c['shade']} {c['light']}" for a, z, c in _spans(seen["chapters"], len(scenes)))] if seen.get("chapters") else []),
                  *(f"S{k}: {seen['scenes'][k]}" for k in range(len(scenes)) if k in seen["scenes"]), *([f"TURN: {seen['turn']}"] if seen.get("turn") else [])]
     if past:
         rows.append("The last songs were these journeys; this one is another in rule, world and links:\n- " + "\n- ".join(past))
@@ -186,6 +188,10 @@ def journey_prompt(song: str, scenes: list[dict], text: dict[int, str], sheet: d
     for k, s in enumerate(scenes):
         rows.append(f"S{k}{' (hook)' if s['hook'] else ''}, {s['end'] - s['t']:.0f} s, energy {round(s['energy'] * 10)}{', possible links ' + ', '.join(s['links']) if s.get('links') else ''}: " + (" / ".join(f"{n}: {text[n]}" for n in s["lines"] if n in text) or "nobody sings"))
     return "\n".join(rows)
+
+
+def _spans(chapters: list[dict], count: int) -> list[tuple[int, int, dict]]:
+    return [(c["from"], (after["from"] if after else count) - 1, c) for c, after in zip(chapters, [*chapters[1:], None])]
 
 
 def read_journey(text: str, scenes: list[dict]) -> dict | None:
@@ -411,20 +417,57 @@ def chain(kept: list[dict], coming: list[tuple[dict, dict, dict]]) -> list[dict]
     out = list(kept)
     for one, told, plan in coming:
         scene = {**{key: one[key] for key in ("t", "end", "hook", "energy")}, **copy.deepcopy(plan), "link": told["link"], "way": told["thing"], "thing": None, "entry": None, "told": told["told"]}
-        if told.get("chapter"):  # a chapter has one colour, whoever has written its scenes
-            shade, light = map(_hls, told["chapter"])
-            for name in ("top", "low"):
-                h, l, sat = _hls(scene["sky"][name])
-                if sat > 0.15 and l > 0.03 and min(_apart(h, shade[0]), _apart(h, light[0])) > 0.09:
-                    scene["sky"][name] = _hue((light if light[2] > 0.15 else shade)[0], l, min(sat, max(shade[2], light[2])))
         if out and out[-1]["link"] in ("out", "lift"):
             scene["entry"] = (_opened if out[-1]["link"] == "out" else _flat)(scene, out[-1]["way"])
         if scene["link"] in ("into", "onto"):
             scene["thing"] = (_opened if scene["link"] == "into" else _flat)(scene, scene["way"])
         placed = {scene["thing"], scene["entry"]}
         scene["set"] = [s for s in scene["set"] if s["form"] not in placed] or scene["set"]
+        _mend(scene, told.get("chapter"), {q["form"] for before in out[-3:] for q in before["set"] if q["how"] == "one"})
         out.append(scene)
     return out
+
+
+def _bulk(parts: list[dict], matter: str) -> float:
+    """How much of a form is seen of one matter, in square metres."""
+    return sum(max(p["w"], p["d"]) * p["h"] for p in parts if p["matter"] == matter or p.get("leaf") == matter)
+
+
+def _mend(scene: dict, chapter: tuple | None, seen: set[str]) -> None:
+    """What a scene must be, whoever has written it: in the colour of its chapter but for its smallest thing, lit, and round one great thing, which is another than in the
+    scenes just before (`seen`)."""
+    matters, forms, sky = scene["matters"], scene["forms"], scene["sky"]
+    if chapter:
+        shade, light = map(_hls, chapter)
+
+        def far(color: str) -> bool:
+            h, l, sat = _hls(color)
+            return sat > 0.15 and 0.04 < l < 0.96 and min(_apart(h, shade[0]), _apart(h, light[0])) > 0.09
+
+        def into(color: str) -> str:
+            _, l, sat = _hls(color)
+            return _hue(light[0], l, min(sat, max(0.3, light[2])))
+        for name in ("top", "low"):
+            sky[name] = into(sky[name]) if far(sky[name]) else sky[name]
+        if far(scene["light"]["color"]):
+            scene["light"]["color"] = into(scene["light"]["color"])
+        other = sorted((n for n, m in matters.items() if far(m["color"])), key=lambda n: (n in (scene["ground"]["matter"], scene["board"]), sum(_bulk(parts, n) for parts in forms.values())))
+        for name in other if other and other[0] in (scene["ground"]["matter"], scene["board"]) else other[1:]:
+            matters[name]["color"] = into(matters[name]["color"])
+    h, l, sat = _hls(sky["low"])
+    while light_of(sky["low"]) < 0.018 and l < 0.5:  # a black hole behind everything
+        l += 0.02
+        sky["low"] = _hue(h, l, sat)
+    scene["light"] |= {"strong": max(0.8, scene["light"]["strong"]), "fill": max(0.35, scene["light"]["fill"])}
+    size = {name: max(p["y"] + p["h"] for p in parts) * max(max(p["w"], p["d"]) for p in parts) ** 0.5 for name, parts in forms.items() if name not in (scene["thing"], scene["entry"])}
+    hero = next((q for q in scene["set"] if q["how"] == "one"), None)
+    rest = [q for q in scene["set"] if q is not hero and q["form"] in size and q["form"] not in seen]
+    if rest and (not hero or hero["form"] in seen):
+        best = max(rest, key=lambda q: size[q["form"]])
+        scene["set"] = [{**best, "how": "one", "every": 0, "off": 0}, *(q for q in scene["set"] if q is not best and q is not hero), *([{**hero, "how": "far"}] if hero else [])]
+    for q in scene["set"]:
+        if q["how"] == "one" and q["form"] in forms and (high := max(p["y"] + p["h"] for p in forms[q["form"]])) * q["size"] < 4:
+            q["size"] = min(12.0, 5.0 / max(high, 0.3))  # what carries the idea is seen from afar
 
 
 def _hls(color: str) -> tuple[float, float, float]:
@@ -644,6 +687,9 @@ async def described(about: str, scenes: list[dict], text: dict[int, str], sheet:
                     break
             if not journey:
                 return
+            for a, z, chapter in _spans((seen or {}).get("chapters") or [], len(scenes)):  # measured, so nobody has to remember it
+                for told in journey["scenes"][a: z + 1]:
+                    told["chapter"] = (chapter["shade"], chapter["light"])
             limit.reschedule(asyncio.get_running_loop().time() + WRITER_S)
             made: dict[int, dict] = {}
             for work in asyncio.as_completed([one(k) for k in range(first, len(scenes))]):
