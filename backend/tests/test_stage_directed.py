@@ -92,6 +92,21 @@ class WorldTest(StageTest):
         self.assertEqual((asked, [performance.words(c) for c in piece.cues]), (2, ["", "♪"]))
         self.assertEqual([performance.attr(piece.cues[1], n) for n in ("op", "layer", "place")], ["add", "back", "full"], "it is behind everything")
 
+    def test_a_section_has_one_world_whatever_its_hand_calls_it(self) -> None:
+        """Real model, 2026-12-23: the first line as "world2" and a card "chat" stood on the screen until the song was over."""
+        body = '<cue id="velody" op="velody" mood="happy"></cue>'
+        for name in ("world2", "chat"):
+            more = [self.WORDED.replace('id="world"', f'id="{name}"'), self.PLAIN.replace('id="world"', f'id="{name}"')]
+            piece, asked = self.written([self.SCENE, body, self.PLAIN, *more])
+            self.assertEqual((asked, [performance.attr(c, "id") for c in piece.cues]), (1, ["scene", "velody", "world"]))
+            piece, asked = self.written([self.SCENE, *more])
+            self.assertEqual((asked, [performance.attr(c, "id") for c in piece.cues]), (1, ["scene", "world"]), "a wrong name is no reason to have none")
+
+    def test_words_in_the_light_are_left_out_and_the_light_stays(self) -> None:
+        piece, _ = self.written([self.SCENE.replace("></cue>", "><p>얄미워도 살짝</p></cue>"), self.PLAIN])
+        self.assertEqual([performance.words(c) for c in piece.cues], ["", "♪"])
+        self.assertEqual(performance.attr(piece.cues[0], "ink"), "#fff")
+
     def test_the_light_changes_without_a_world_when_it_comes_with_words_again(self) -> None:
         piece, asked = self.written([self.SCENE, self.WORDED], [self.SCENE, self.WORDED])
         self.assertEqual((asked, piece.cues), (2, [self.SCENE]))

@@ -852,17 +852,24 @@ class Performance:
         p.shot, k, s = self._shot(p), p.index, self.sections[p.index]
         prompt = song_prompts.world_prompt(self._brief(), self.hello, self.scene, self.world, k, s, p.shot, self._told("s", k - 1),
                                            self._told("s", k + 1), " / ".join(self.text[n] for n in s["lines"]))
-        made, worded = [], False
+        made, worlds, worded = [], 0, False
         async for cue in self._written(f"s{k}", prompt, left, model):
-            if attr(cue, "id") == "world":
+            op = attr(cue, "op")
+            if op == "scene" and any(attr(cue, light) for light in ("palette", "ink", "bg", "camera")) and attr(cue, "id") != "world":
+                if words(cue):
+                    cue = re.match(r"\s*<cue\b[^>]*>", cue)[0] + "</cue>"  # only its light: what stands in it would be drawn, too
+            elif op != "velody":  # whatever else it sends, and under whatever name, is the world, and there is one
                 if len(re.findall(r"[^\W\d_]", words(cue))) > 1:  # it would stand under every line of the section
                     log.warning("s%d: a world with words is left out: %s", k, words(cue)[:80])
                     worded = True
                     continue
-                for name, value in (("op", "add"), ("layer", "back"), ("place", "full")):
-                    cue = with_attr(cue, name, value)
+                if worlds or op not in (None, "add", "scene"):
+                    continue
+                worlds = 1
+                for key, value in (("id", "world"), ("op", "add"), ("layer", "back"), ("place", "full")):
+                    cue = with_attr(cue, key, value)
             made.append(cue)
-        p.cues, p.written = made, bool(made) and not (worded and p.tries < 1)
+        p.cues, p.written = made, bool(made) and not (worded and not worlds and p.tries < 1)
         if made and p.before:  # the light is another than the coming lines were dressed for
             for q in self._coming():
                 if q.kind == "l" and self._appears(q.index) > self.now() + 0.3:
