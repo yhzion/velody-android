@@ -1,9 +1,16 @@
 """What the page may ask of a phone, tried in a real browser (tools/stage/smoothtest.mjs)."""
+import asyncio
+import json
+import logging
 import re
 import shutil
 import subprocess
 import unittest
 from pathlib import Path
+from unittest import mock
+
+from test_stage_sandbox import StageTest, director
+from test_stage_walls import Page
 
 SCRIPT = Path(__file__).resolve().parents[2] / "tools/stage/smoothtest.mjs"
 BROWSER = re.search(r"CHROME = '([^']+)'", SCRIPT.read_text())[1]
@@ -12,8 +19,22 @@ BROWSER = re.search(r"CHROME = '([^']+)'", SCRIPT.read_text())[1]
 @unittest.skipUnless(shutil.which("node") and Path(BROWSER).exists(), "needs the workstation's browser")
 class SmoothTest(unittest.TestCase):
     def test_the_page_keeps_within_what_a_phone_can_carry(self) -> None:
-        run = subprocess.run(["node", str(SCRIPT)], capture_output=True, text=True, timeout=180)
+        run = subprocess.run(["node", "--no-warnings", str(SCRIPT)], capture_output=True, text=True, timeout=180)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+
+class AccountTest(StageTest):
+    def test_how_a_song_went_is_one_line_in_the_log(self) -> None:
+        async def link():
+            yield json.dumps({"type": "pace", "song": "Starboy", "w": 821, "h": 1088, "dpr": 2.25, "frames": 9000, "late": 12, "over33": 2, "p99": 17,
+                              "beat": 16.7, "step": 2, "low": 4, "high": 2, "drops": 1, "heat": 3, "without": ["glow"], "worst": [[50, "l3 set 22"], [34, ""]]})
+        logging.disable(logging.NOTSET)
+        self.addCleanup(logging.disable, logging.CRITICAL)
+        with self.assertLogs("director", "INFO") as logs, mock.patch.object(Page, "__aiter__", lambda _: link(), create=True):
+            asyncio.run(director.page_link(Page(), "fold"))
+        [line] = [r.getMessage() for r in logs.records if r.getMessage().startswith("pace")]
+        for part in ("fold", "Starboy", "9000 frames", "12 late", "p99 17 ms", "step 2", "heat 3", "without glow", "50 ms (l3 set 22)", "34 ms (not the page)"):
+            self.assertIn(part, line)
 
 
 if __name__ == "__main__":

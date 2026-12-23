@@ -33,13 +33,14 @@ const LINE = cue('<cue id="l0" layer="text" line="0" split="words" place="0 0.4 
 const ART = (until) => cue(`<cue id="l0-x" layer="art" place="full" at="t:1" until="t:${until}"><div><figure data-material="pic-a.webp" style="position:absolute;inset:0;margin:0"></figure>${cuts(5, 'a')}</div></cue>`);
 
 /** A page with the given messages, as the app shows it; with a song its player runs from `from` on. */
-async function open(messages, { from = 0, w = 475, h = 751 } = {}) {
+async function open(messages, { step, from = 0, w = 475, h = 751 } = {}) {
   const page = await browser.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: 2 });
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e.stack || e).slice(0, 400)));
   await page.goto(`http://127.0.0.1:${server.address().port}/?app=1`);
   await page.waitForFunction(() => window.__stage);
-  await page.evaluate(([messages, from]) => {
+  await page.waitForTimeout(700); // the graphics are open
+  await page.evaluate(([messages, from, step]) => {
     __stage.handle({ type: 'moment' });
     const song = messages.some((m) => m.key === 'music');
     const zero = performance.now() - from * 1000;
@@ -49,15 +50,91 @@ async function open(messages, { from = 0, w = 475, h = 751 } = {}) {
     for (const m of messages) {
       __stage.handle(m);
       if (m.key === 'music') tell();
+      if (m.key === 'music' && step != null && __stage.pace) Object.assign(__stage.pace, { step, frame(ts) { this.drawn = ts; return false; }, rise: () => false }); // held there
     }
     window.shown = () => [...document.querySelectorAll('.cue [data-material]')].filter((f) => f.checkVisibility()).map((f) => f.dataset.material);
-  }, [messages, from]);
+  }, [messages, from, step]);
   page.errors = errors;
   return page;
 }
 const until = (page, t) => page.waitForFunction((t) => now() >= t, t, { polling: 'raf' });
 
+const { MIDDLE, Pace, STEPS } = await import(fs.existsSync(`${WEB}/pace.js`) ? `${WEB}/pace.js` : 'data:text/javascript,export const MIDDLE = 0, STEPS = [], Pace = null');
+/** Feeds a pace with ticks of the screen: `gap(t)` ms after each other for `s` seconds. Returns when it changed. */
+function run(pace, from, s, gap, quiet = () => true) {
+  const changes = [];
+  let t = from;
+  while (t < from + s * 1000) {
+    t += gap(t);
+    if (!pace.due(t)) continue;
+    const was = pace.step;
+    if (pace.frame(t) || (quiet(t) && pace.rise(t))) changes.push([t - from, was, pace.step]);
+  }
+  return { t, changes };
+}
+
 const TESTS = {
+  'late frames take something away within half a second, a calm gives it back slowly': async (check) => {
+    const p = new Pace(0);
+    let { t, changes } = run(p, 0, 5, () => 16.7);
+    check(!changes.length, `nothing changes while all is well: ${changes}`);
+    ({ t, changes } = run(p, t, 0.6, () => 33.4));
+    check(changes[0]?.[0] <= 500, `the first step after ${changes[0]?.[0]} ms`);
+    ({ t } = run(p, t, 1, () => 16.7)); // the last late ones pass by
+    const low = p.step;
+    ({ t, changes } = run(p, t, 60, () => 16.7));
+    check(changes.length && changes[0][0] > 15000, `the first thing comes back after ${changes[0]?.[0]} ms`);
+    check(changes.every(([, a, b]) => b === a - 1) && p.step < low, 'one step at a time');
+    const q = new Pace(0);
+    q.to(4);
+    ({ changes } = run(q, 0, 60, () => 16.7, () => false));
+    check(!changes.length, 'nothing comes back in the middle of a line');
+    const hot = new Pace(0);
+    hot.warm(3);
+    run(hot, 0, 200, () => 16.7);
+    check(hot.step === MIDDLE, `a hot phone stays at the middle: ${hot.step}`);
+  },
+  'no more than 60 frames a second': async (check) => {
+    for (const hz of [60, 80, 90, 120]) {
+      const p = new Pace(0);
+      run(p, 0, 3, () => 1000 / hz);
+      p.begin();
+      run(p, 3000, 3, () => 1000 / hz);
+      const { frames, late } = p.count;
+      check(late === 0, `${hz} Hz: ${late} late`);
+      check(hz === 120 ? Math.abs(frames - 180) < 5 : frames <= hz * 3 + 2, `${hz} Hz: ${frames / 3} frames a second`);
+    }
+  },
+  'what goes first': async (check) => {
+    const first = (test) => STEPS.findIndex(test);
+    const order = [first((s) => s.all < STEPS[0]?.all), first((s) => !s.glow), first((s) => !s.drift), first((s) => s.fine < STEPS[0].fine), first((s) => s.rate > 1)];
+    check(order.every((v, i) => v > 0 && (!i || v > order[i - 1])), `ornaments, glow, moving worlds, her pixels, her frames: ${order}`);
+  },
+  'a page that cannot keep up gives up its ornaments, never its words': async (check) => {
+    const page = await open([SONG, WORLD, LINE, ART(4)]);
+    check(await page.evaluate(() => __stage.pace?.step === 3), 'a song begins at the middle');
+    await until(page, 1.6);
+    await page.evaluate(() => { window.burn = setInterval(() => { const t = performance.now(); while (performance.now() - t < 60); }, 70); });
+    await until(page, 3);
+    const [step, here, lit, reported] = await page.evaluate(() => { clearInterval(burn); return [__stage.pace?.step, shown(), document.querySelectorAll('[data-cue="s/l0"] .u.on').length, __stage.pace?.report()]; });
+    check(step >= 5, `step ${step}`);
+    check(here.length <= 1, `ornaments left: ${here}`);
+    check(lit === 3, `${lit} of 3 words are lit`);
+    check(reported?.late > 3 && reported.p99 > 33, `the account knows it: ${JSON.stringify(reported)}`);
+    return page;
+  },
+  'a song is never held up to look behind its words': async (check) => {
+    const page = await open([SONG, WORLD, LINE, ART(4)]);
+    await page.evaluate(() => {
+      window.looks = 0;
+      const write = XMLSerializer.prototype.serializeToString;
+      XMLSerializer.prototype.serializeToString = function (n) { looks++; return write.call(this, n); };
+    });
+    await until(page, 3.5);
+    check((await page.evaluate(() => looks)) === 0, `${await page.evaluate(() => looks)} looks at the whole screen`);
+    check(await page.evaluate(() => getComputedStyle(document.querySelector('[data-cue="s/l0"] .u')).textShadow !== 'none'), 'the words have their ground around them');
+    return page;
+  },
   'a picture that the music moves is painted once': async (check) => {
     const page = await open([SONG, cue('<cue id="scene" op="scene" camera="0.8" palette="#111 #222 #333 #444 #555"></cue>'),
       cue(`<cue id="world" layer="back" place="full"><style>.c{position:absolute;inset:-10%;transform:scale(calc(1 + var(--pulse)*.1))}.c i{position:absolute;inset:0;background:repeating-linear-gradient(45deg,#123,#456 40px)}</style><div class="c"><i></i></div></cue>`), LINE]);
@@ -78,7 +155,7 @@ const TESTS = {
     return page;
   },
   'a song has no more ornaments than there is room for, and its words': async (check) => {
-    const page = await open([SONG, WORLD, LINE, ART(4)]);
+    const page = await open([SONG, WORLD, LINE, ART(4)], { step: 0 });
     await until(page, 0.9);
     const before = (await page.evaluate(() => shown())).length;
     await until(page, 3.2);

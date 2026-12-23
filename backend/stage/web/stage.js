@@ -2,7 +2,8 @@
 // drawn the moment they are due. Nothing on this stage ever cuts: whatever comes grows out of what is there, by one
 // mechanism (`transform`), and everything that moves is driven by one frame loop that stops when nobody is looking.
 import { Velody, VELODY_MOODS } from './velody.js';
-import { mindGround, ownShadow, pass } from './ground.js';
+import { dress, mindGround, ownShadow, pass } from './ground.js';
+import { MIDDLE, Pace } from './pace.js';
 
 const Q = new URLSearchParams(location.search);
 const APP = Q.get('app') === '1';
@@ -19,6 +20,10 @@ document.body.classList.toggle('app', APP);
 
 /** To the native app; in a plain browser there is nobody to tell. */
 const tell = (m) => window.velodyNative?.postMessage(JSON.stringify(m));
+
+// What the page did in this frame, for the account of late ones.
+let doing = [];
+const did = (what, since) => performance.now() - since > 3 && doing.push(`${what} ${Math.round(performance.now() - since)}`);
 
 // ------------------------------------------------------------------ geometry
 
@@ -71,6 +76,7 @@ function now() {
 /** The app reports its player about four times a second: small differences are eased away, large ones are a seek. */
 function followSong(m) {
   if (!m.id) { // the app has no song
+    account();
     Object.assign(song, { id: null, at: 0, playing: false });
     document.body.classList.remove('performing');
     return;
@@ -192,7 +198,8 @@ let propsListener = null;
 // The camera moves with the beat as strongly as the scene asks for.
 const camera = { want: 0, is: 0, flash: byId('flash') };
 function moveCamera(dt) {
-  if (!camera.want && camera.is < 0.002) {
+  const want = pace.has.drift ? camera.want : 0;
+  if (!want && camera.is < 0.002) {
     if (camera.is) {
       camera.is = 0;
       for (const l of ['back', 'art', 'text']) layerEl[l].style.transform = layerEl[l].style.willChange = '';
@@ -201,7 +208,7 @@ function moveCamera(dt) {
     return;
   }
   if (!camera.is) for (const l of ['back', 'art', 'text']) layerEl[l].style.willChange = 'transform'; // see steady()
-  camera.is += (camera.want - camera.is) * (1 - Math.exp(-dt * 2));
+  camera.is += (want - camera.is) * (1 - Math.exp(-dt * 2));
   const c = camera.is;
   const world = `scale(${(1 + c * (sig.pulse * (0.012 + sig.bass * 0.045) + sig.hit * 0.16)).toFixed(4)}) rotate(${(c * sig.hit * 1.6).toFixed(3)}deg)`;
   layerEl.back.style.transform = layerEl.art.style.transform = world;
@@ -524,8 +531,7 @@ async function redraw(figure, key, cue) {
 // Every picture that moves on its own costs a phone memory and a pass over the screen. A song asks for five of them in every
 // line, over two worlds that have five each: beyond what a phone can carry the picture flickers. So the painted ornaments of
 // a song have a number, in one cue and in all; the largest and the nearest stay. Words, photos and answers are never counted.
-const ROOM = { each: 4, all: 7 };
-const DEPTH = Object.fromEntries(LAYERS.map((l, i) => [l, i]));
+const pace = new Pace(performance.now());
 const ornaments = (el) => materials(el).filter((f) => /^(pic|cut)-/.test(f.dataset.material));
 
 /** Lets a figure go, or come back, softly; one that is gone is not there for the compositor either. */
@@ -548,13 +554,14 @@ function spare(f, away, now) {
   }, () => {});
 }
 
-/** Shares the room out: what comes last and stands nearest first. A cue that is leaving keeps what it has. */
+/** Shares the room out: what came last first, the worlds behind it after that. A cue that is leaving keeps what it has. */
 function share() {
   if (!media.data) return;
   const here = [...cues.values()].filter((c) => c.leaving == null && c.ornaments?.length);
-  here.sort((a, b) => DEPTH[b.layer] - DEPTH[a.layer] || b.born - a.born);
-  let room = ROOM.all;
-  for (const c of here) c.ornaments.forEach((f, i) => spare(f, i >= ROOM.each || --room < 0, !c.shown || wall() - c.shown < 0.05));
+  here.sort((a, b) => (a.layer === 'back') - (b.layer === 'back') || b.born - a.born);
+  const { each, all } = pace.has;
+  let room = all;
+  for (const c of here) c.ornaments.forEach((f, i) => spare(f, i >= each || --room < 0, !c.shown || wall() - c.shown < 0.05));
 }
 
 // ------------------------------------------------------------------ cues
@@ -643,13 +650,14 @@ class Cue {
     this.sing(now());
     this.layout();
     if (media.data) this.weigh();
+    if (blind()) dress([...this.words, ...drawnWords(this)], paint.ground);
   }
 
   /** Its painted ornaments, the most important first: whole pictures, then by size. */
   weigh() {
     const size = new Map(ornaments(this.body).map((f) => [f, f.offsetWidth * f.offsetHeight * (f.dataset.material.startsWith('pic-') ? 100 : 1)]));
     this.ornaments = [...size.keys()].sort((a, b) => size.get(b) - size.get(a));
-    this.ornaments.forEach((f, i) => i >= ROOM.each && spare(f, true, true));
+    this.ornaments.forEach((f, i) => i >= pace.has.each && spare(f, true, true));
   }
 
   read(el) {
@@ -666,7 +674,7 @@ class Cue {
       const key = f.dataset.material;
       const { img, ready } = picture(key);
       const own = img.cloneNode();
-      own.decoding = 'sync';
+      own.decoding = 'sync'; // left to the browser's leisure, a picture on a layer of its own may never appear
       if (document.querySelector(`.solid[data-material="${key}"]`)) f.classList.add('solid'); // the thing itself is there already
       f.prepend(own);
       if (/^vec-[0-9a-f]+\.svg$/.test(f.dataset.drawing ?? '')) redraw(f, f.dataset.drawing, this);
@@ -853,6 +861,9 @@ class Cue {
       if (this.until && this.rest() <= 0) this.leave();
       if (this.outside && w > (this.settled ?? 0)) this.tuck(w);
     }
+    const still = !pace.has.drift && (this.layer === 'back' || this.layer === 'art') && this.shown && w - this.shown > 1.5;
+    if (!!this.still !== !!still) this.hold(still);
+    if (still) return true;
     this.listener.write();
     if (this.ages) this.root.style.setProperty('--age', (w - this.born).toFixed(3));
     if (this.lives && this.until) {
@@ -861,6 +872,12 @@ class Cue {
     }
     this.sing(t);
     return true;
+  }
+
+  /** A world that stands still: its endless movements pause, and the music does not move it. */
+  hold(still) {
+    this.still = still;
+    for (const a of this.root.getAnimations({ subtree: true })) if (a.effect?.getComputedTiming().iterations === Infinity) still ? a.pause() : a.play();
   }
 
   /** Seconds it still has on the screen. An end that cannot be read, or that is the beginning, is no end. */
@@ -1407,6 +1424,7 @@ function later(fn, ms) {
 function carry() {
   moment++;
   sceneStart = wall();
+  account();
   if (media.audio) fadeOut(media.audio);
   media.audio = media.data = null;
   document.body.classList.remove('performing');
@@ -1481,7 +1499,7 @@ function setSky(background) {
   }, () => {});
 }
 
-const paint = { colors: ['#9fe8ff', '#b8a6ff', '#ff9ec7', '#ffe08a', '#ffffff'], ink: '#f3f5ff' };
+const paint = { colors: ['#9fe8ff', '#b8a6ff', '#ff9ec7', '#ffe08a', '#ffffff'], ink: '#f3f5ff', ground: '#0a0c16' };
 /** Relative luminance of a hex colour, 0 to 1. */
 function brightness(color) {
   const h = color.slice(1);
@@ -1494,7 +1512,7 @@ function setPalette(colors, ink) {
   if (ink && ink !== paint.ink) {
     paint.ink = ink;
     document.body.style.setProperty('--ink', ink);
-    document.body.style.setProperty('--ground', brightness(ink) > 0.2 ? '#0a0c16' : '#ffffff');
+    document.body.style.setProperty('--ground', (paint.ground = brightness(ink) > 0.2 ? '#0a0c16' : '#ffffff'));
     byId('hud').style.color = ink;
     tell({ type: 'ink', color: ink });
   }
@@ -1892,8 +1910,10 @@ function mindWords() {
 let grounded = 0;
 /** Often while the screen is changing, now and then while its worlds only drift. */
 let looking = false;
+/** A look at the ground holds a phone up for several frames: not during a song, and not when frames are late already. */
+const blind = () => !!media.data || pace.step >= MIDDLE;
 function mindInk() {
-  if (!cues.size || looking || wall() < grounded) return;
+  if (!cues.size || looking || blind() || wall() < grounded) return;
   looking = true;
   grounded = Infinity;
   const here = [...cues.values()].filter((c) => c.leaving == null && !c.enterAt);
@@ -2040,14 +2060,18 @@ function pump() {
     }
     try {
       if (item.op === 'add' && !item.set && !alike(item, name)) { // set out of sight in one frame, performed in the next
+        const at = performance.now();
         item.set = new Cue(name, item.stream, item.el, item.xml);
+        did(`${item.id} set`, at);
         item.marks = marks(item.set).map((m) => ({ ...m, coming: true }));
         if (covers(item.marks, base.target) || (!base.home && covers(item.marks, base.pos))) giveWay();
         return;
       }
       const when = dueOf(item);
       queue.splice(i, 1);
+      const at = performance.now();
       apply(item, name);
+      did(`${item.id} ${item.op}`, at);
       if (item.op !== 'hand') applied.set(name, { wall: wall(), due: when });
     } catch (e) {
       console.warn('cue failed', name, e);
@@ -2523,7 +2547,10 @@ function handle(msg) {
       for (const c of cues.values()) c.time();
       return;
     }
+    account();
     media.data = msg.value;
+    pace.to(Math.max(pace.step, MIDDLE)); // a song begins with little and gets more when there is room
+    tune();
     if (msg.value.url && !APP) media.audio = Object.assign(new Audio(msg.value.url), { preload: 'auto' });
   } else if (msg.type === 'play') {
     if (!media.audio) return;
@@ -2567,6 +2594,7 @@ function present(on) {
   for (const a of asleep.animations) if (a.playState === 'paused') a.play();
   if (asleep.video) tellVideo('playVideo');
   last = performance.now();
+  pace.resume(last);
   frame = requestAnimationFrame(loop);
 }
 document.addEventListener('visibilitychange', () => present(!document.hidden));
@@ -2589,6 +2617,7 @@ window.velody = {
     else if (m.type === 'question') ask(m);
     else if (m.type === 'music') followSong(m);
     else if (m.type === 'visible') present(m.on);
+    else if (m.type === 'heat') pace.warm(m.status) && tune();
     else if (m.type === 'link') {
       mood(m.online ? 'calm' : 'sleepy');
       if (m.online) connect(unlinked);
@@ -2632,20 +2661,53 @@ if (!APP) {
 
 // ------------------------------------------------------------------ the frame loop
 
+/** What the pace allows, put into effect. */
+function tune() {
+  const { glow, fine } = pace.has;
+  stageEl.classList.toggle('v-plain', !glow);
+  base.painter.refine(fine);
+  share();
+}
+
+/** The song is over, or another one begins: the server hears how it went on this phone. */
+function account() {
+  if (media.data && pace.count.frames > 300) send({ type: 'pace', song: media.data.title ?? '', w: V.w, h: V.h, dpr: devicePixelRatio, ...pace.report() });
+  pace.begin();
+}
+
+/** Nothing is sung, and nothing is about to come: the only time something may come back. */
+function quiet() {
+  if (queue.some((q) => Math.abs(due(q)) < 1)) return false;
+  if (!media.data?.lyrics || sig.line < 0 || !playing()) return true;
+  return sig.lineP >= 1;
+}
+
 let last = performance.now();
 let frame = 0;
 let frames = 0;
+let owed = 0; // time Velody has not moved yet
 function loop(ts) {
   frame = requestAnimationFrame(loop);
+  if (!pace.due(ts)) return;
+  const what = doing.join(', ');
+  doing = [];
+  if (pace.frame(ts, what) || (frames % 30 === 0 && quiet() && pace.rise(ts))) tune();
   const dt = clamp((ts - last) / 1000, 0.001, 0.05);
   last = ts;
   frames++;
   const t = now();
   // Everything that measures comes first, while the page is still laid out from the last frame.
+  let at = performance.now();
+  const done = (name) => {
+    did(name, at);
+    at = performance.now();
+  };
   for (const g of ghosts) if (g.moving || camera.is) aim(g);
   syncVideo(dt);
   mindWords();
+  done('words minded');
   mindInk();
+  done('ground');
   updateSignals(t, dt);
   sceneListener?.write();
   propsListener?.write();
@@ -2655,20 +2717,28 @@ function loop(ts) {
   if (went) share();
   for (let i = ghosts.length - 1; i >= 0; i--) if (!stepGhost(ghosts[i])) ghosts.splice(i, 1);
   visit();
-  for (const [id, v] of velodies) {
-    if (!v.frame(wall(), dt, sig) && id !== 'velody') {
-      v.dispose();
-      velodies.delete(id);
+  done('cues');
+  owed += dt;
+  if (frames % pace.has.rate === 0) {
+    for (const [id, v] of velodies) {
+      if (!v.frame(wall(), owed, sig) && id !== 'velody') {
+        v.dispose();
+        velodies.delete(id);
+      }
     }
+    owed = 0;
   }
+  done('Velody');
   pump();
+  done('pump');
   syncSolids(dt); // last: whatever goes wrong in there, the screen goes on
+  done('solids');
   if (media.data && playing() && wall() - clockSent > 1) sendClock();
 }
 frame = requestAnimationFrame(loop);
 
 window.__stage = {
-  handle, open, media, cues, queue, velodies, sig, streams, ghosts,
+  handle, open, media, cues, queue, velodies, sig, streams, ghosts, pace,
   get V() { return V; }, get solids() { return solids?.state?.(); }, get video() { return video; }, get frames() { return frames; },
 };
 window.__frames = () => frames;
@@ -2678,7 +2748,9 @@ if (replay) fetch(replay).then((r) => r.text()).then((s) => s.split('\n').filter
 else connect();
 const wish = Q.get('ask');
 if (wish) ws.addEventListener('open', () => open({ ask: wish }), { once: true });
-engine.then(() => requestAnimationFrame(() => {
+engine.then(() => requestAnimationFrame((ts) => {
+  pace.to(0); // opening the graphics was slow, the phone need not be
+  pace.resume(ts);
   tell({ type: 'ready' });
   tell({ type: 'ink', color: paint.ink });
 }));
