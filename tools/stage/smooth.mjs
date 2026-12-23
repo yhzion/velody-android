@@ -2,7 +2,7 @@
 // counts what the compositor has to carry: layers, their memory, tiles that found no room (they flicker), frame times, and
 // what painting Velody costs.
 //   node tools/stage/smooth.mjs <recording.jsonl> [--web dir] [--size 821x1088@2.25] [--from s] [--for s] [--slow n]
-//        [--shots dir] [--at s,s,...] [--gl gl-egl|swiftshader] [--query extra] [--limit MB] [--json]
+//        [--shots dir] [--at s,s,...] [--gl gl-egl|swiftshader] [--query extra] [--limit MB] [--worst n] [--json]
 import { createRequire } from 'module';
 import { createServer } from 'http';
 import fs from 'fs';
@@ -28,6 +28,8 @@ const SHOTS = option('shots', '');
 const AT = option('at', '').split(',').filter(Boolean).map(Number);
 const GL = option('gl', 'gl-egl');
 const QUERY = option('query', '');
+const WORST = Number(option('worst', 0)); // how many of the longest frames to tell about, with what happened in them
+const TRACED = !WORST;
 const JSON_ONLY = args.includes('--json') && args.splice(args.indexOf('--json'), 1).length > 0;
 const file = fs.existsSync(args[0]) ? args[0] : `${DATA}/recordings/${args[0]}`;
 const rows = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
@@ -76,6 +78,11 @@ await page.addInitScript(() => {
     return gl;
   };
 });
+if (WORST) await page.addInitScript(() => {
+  window.__long = [];
+  new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__long.push({ at: (window.player?.now() ?? 0) - (performance.now() - e.startTime) / 1000, ms: e.duration, render: e.renderStart && e.startTime + e.duration - e.renderStart, style: e.styleAndLayoutStart && e.startTime + e.duration - e.styleAndLayoutStart,
+    scripts: e.scripts.map((q) => `${q.sourceFunctionName || q.invoker}@${q.sourceURL.split('/').pop()}:${q.sourceCharPosition} ${q.duration.toFixed(0)}${q.forcedStyleAndLayoutDuration > 1 ? ` (layout ${q.forcedStyleAndLayoutDuration.toFixed(0)})` : ''}`) }); }).observe({ type: 'long-animation-frame', buffered: false });
+});
 await page.goto(`http://127.0.0.1:${server.address().port}/?app=1${QUERY && `&${QUERY}`}`);
 await page.waitForFunction(() => window.__stage);
 await page.waitForTimeout(1200);
@@ -111,12 +118,12 @@ cdp.on('LayerTree.layerTreeDidChange', (e) => {
   most.layers = Math.max(most.layers, layers.length);
   if (MB > most.MB) Object.assign(most, { MB, list: layers.map((l) => [l.width, l.height, l.backendNodeId]) });
 });
-await cdp.send('LayerTree.enable');
+if (TRACED) await cdp.send('LayerTree.enable');
 
 const bcdp = await browser.newBrowserCDPSession();
 const events = [];
 bcdp.on('Tracing.dataCollected', (e) => events.push(...e.value));
-await bcdp.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { recordMode: 'recordAsMuchAsPossible', includedCategories: ['cc', 'viz', 'disabled-by-default-memory-infra'], excludedCategories: ['*'], memoryDumpConfig: { triggers: [] } } });
+if (TRACED) await bcdp.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { recordMode: 'recordAsMuchAsPossible', includedCategories: ['cc', 'viz', 'disabled-by-default-memory-infra'], excludedCategories: ['*'], memoryDumpConfig: { triggers: [] } } });
 await page.evaluate(() => {
   Object.assign(window.__gl, { ns: 0, n: 0, px: 0 });
   window.__gaps = [];
@@ -127,6 +134,8 @@ await page.evaluate(() => {
     window.__look = requestAnimationFrame(look);
   };
   window.__look = requestAnimationFrame((t) => { last = t; look(t); });
+  __stage.pace?.begin();
+  window.__long = [];
   window.__f0 = __stage.frames;
 });
 const t0 = Date.now();
@@ -136,18 +145,20 @@ for (const at of AT) {
   await page.screenshot({ path: `${SHOTS}/${String(at).padStart(5, '0')}.jpg`, type: 'jpeg', quality: 85 });
 }
 await page.waitForTimeout(Math.max(0, FOR * 1000 - (Date.now() - t0)));
-const inside = await page.evaluate(() => ({ gaps: window.__gaps.slice(2), gl: window.__gl, frames: __stage.frames - window.__f0, dom: document.querySelectorAll('.cue').length,
-  budget: __stage.budget ?? null, cues: [...__stage.cues.values()].map((c) => `${c.key}${c.leaving != null ? ' leaving' : ''}`) }));
+const inside = await page.evaluate(() => ({ long: window.__long ?? [], gaps: window.__gaps.slice(2), gl: window.__gl, frames: __stage.frames - window.__f0, dom: document.querySelectorAll('.cue').length,
+  budget: __stage.pace?.report() ?? null, cues: [...__stage.cues.values()].map((c) => `${c.key}${c.leaving != null ? ' leaving' : ''}`) }));
 const secs = (Date.now() - t0) / 1000;
 let canvas = 0;
 const tiles = []; // what the tiles really take: a layer that is drawn larger is also painted larger
-for (let i = 0; i < 4; i++) {
+for (let i = 0; i < (TRACED ? 4 : 0); i++) {
   await bcdp.send('Tracing.requestMemoryDump', { deterministic: false, levelOfDetail: 'detailed' }).catch(() => {});
   await page.waitForTimeout(300);
 }
 const done = new Promise((ok) => bcdp.once('Tracing.tracingComplete', ok));
-await bcdp.send('Tracing.end');
-await done;
+if (TRACED) {
+  await bcdp.send('Tracing.end');
+  await done;
+}
 await browser.close();
 server.close();
 if (process.env.TRACE) fs.writeFileSync(process.env.TRACE, JSON.stringify(events));
@@ -165,7 +176,7 @@ const out = {
   layers: most.layers, layerMB: Math.round(most.MB), screens: +(most.MB / ((W * H * DPR * DPR * 4) / 1e6)).toFixed(1),
   tileMB: Math.round(Math.max(0, ...tiles)), canvasMB: Math.round(canvas), renderPasses: +(count('DirectRenderer::DrawRenderPass') / Math.max(1, count('DirectRenderer::DrawFrame'))).toFixed(1),
   noRoomPerSecond: +(events.filter((e) => e.name === 'DidPrepareTiles' && e.args.state?.did_oom_on_last_assign).length / secs).toFixed(1),
-  fps: +(inside.frames / secs).toFixed(1), p50: +at(inside.gaps, 0.5).toFixed(1), p90: +at(inside.gaps, 0.9).toFixed(1), p99: +at(inside.gaps, 0.99).toFixed(1),
+  fps: +(inside.frames / secs).toFixed(1), p50: +at(inside.gaps, 0.5).toFixed(1), p90: +at(inside.gaps, 0.9).toFixed(1), p99: +at(inside.gaps, 0.99).toFixed(1), worst: +Math.max(...inside.gaps).toFixed(0), over33: inside.gaps.filter((g) => g > 34).length, frames: inside.frames,
   mainMsPerFrame: +(spent((e) => e.name === 'ProxyMain::BeginMainFrame') / Math.max(1, inside.frames)).toFixed(2),
   rasterPerFrame: +(count('RasterTask') / Math.max(1, inside.frames)).toFixed(2),
   drawMsPerFrame: +(spent((e) => e.name === 'Display::DrawAndSwap') / Math.max(1, inside.frames)).toFixed(2),
@@ -173,4 +184,5 @@ const out = {
   budget: inside.budget,
 };
 console.log(JSON.stringify(out, null, JSON_ONLY ? 0 : 1));
+for (const f of inside.long.sort((a, b) => b.ms - a.ms).slice(0, WORST)) console.log(`${f.at.toFixed(1)} s  ${f.ms.toFixed(0)} ms  (style, layout, paint ${f.style?.toFixed(0)})  ${f.scripts.join(' | ')}`);
 if (process.env.LAYERS) for (const [w, h] of most.list.sort((a, b) => b[0] * b[1] - a[0] * a[1]).slice(0, 40)) console.log(w, h);

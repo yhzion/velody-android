@@ -34,6 +34,10 @@
   :where(.cue svg :is(path, polyline, line)[stroke]:not([fill], [fill] *)) { fill: none; }
   .cue :is(svg *, v-w, .u) { will-change: auto !important; } /* small parts of one picture stay one picture */
   .v-spared { display: none !important; }
+  /* When the phone cannot carry it: no filters over things that move, and cut-outs that simply lie there. */
+  .v-plain .cue :not(svg *) { filter: none !important; backdrop-filter: none !important; }
+  .v-plain .cue .u { text-shadow: inherit !important; }
+  .v-plain .cue [data-material^="cut-"] { mix-blend-mode: normal !important; }
   .v-measuring, .v-measuring * { animation: none !important; transition: none !important; transform: none !important; }
   .v-weighing * { transform: none !important; translate: none !important; scale: none !important; }
 
