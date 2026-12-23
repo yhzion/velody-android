@@ -6,6 +6,7 @@ import threading
 import time
 import unittest
 import urllib.error
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -521,6 +522,72 @@ class FittingTest(unittest.TestCase):
         self.assertIsNone(music.fitting([cover], "Alfie", "ILLIT"))
         self.assertIs(music.fitting([cover], "Alfie", "ILLIT", by_anyone=True), cover)
         self.assertIsNone(music.fitting([video("Oh! Alfie - RUN-AWAY!", "Oh! Alfie")], "Alfie", "ILLIT", by_anyone=True))
+
+
+class UploadTest(unittest.TestCase):
+    """Which of the videos found with his words may be played without a search for the song itself (#156)."""
+
+    def track(self, title, artist="fan", seconds=200):
+        return {"id": title, "title": title, "artist": artist, "duration_ms": seconds * 1000}
+
+    def test_only_the_record_counts(self) -> None:
+        for title, counts in (("듀스 - 여름 안에서 [가사/Lyrics]", True), ("The Weeknd - Save Your Tears (Official Audio)", True), ("TXT 'Angel Bite' Official MV", False),
+                              ("Angel Bite sung by TXT's lyricist", False), ("TOMORROW X TOGETHER - Angel Bite - Line Distribution + Lyrics", False), ("밤편지 커버 (가사)", False),
+                              ("The Weeknd & Ariana Grande - Save Your Tears (Remix) (Lyrics)", False), ("2026 SBS 가요대전", False)):
+            self.assertEqual(music.sung(self.track(title)), counts, title)
+
+    def test_a_with_in_the_name_of_a_song_is_no_guest(self) -> None:
+        video = self.track("BTS (방탄소년단) - Boy With Luv (작은 것들을 위한 시) feat. Halsey (Color Coded Lyrics Eng/Rom/Han/가사)", "Jaeguchi")
+        self.assertIs(music.fitting([video], "작은 것들을 위한 시 (Boy With Luv) (feat. Halsey)", "방탄소년단"), video)
+        self.assertIsNotNone(music.fitting([self.track("ZICO - SPOT! [가사]")], "SPOT! (with JENNIE)", "ZICO"))
+
+    def test_a_mash_up_is_none_of_its_songs(self) -> None:
+        """Measured, 2026-12-24: he was understood as "르세라핌 하우스윗", and heard three bands at once."""
+        mixed, song = self.track("NewJeans x ILLIT x LE SSERAFIM – How Sweet / Magnetic / Perfect Night / ETA MASHUP"), self.track("NewJeans (뉴진스) - How Sweet [가사/Lyrics]")
+        self.assertIs(music.fitting([mixed, song], "How Sweet", "LE SSERAFIM", by_anyone=True), song)
+        self.assertIsNone(music.fitting([mixed], "How Sweet", "LE SSERAFIM", by_anyone=True))
+
+    def test_certain_is_only_where_the_artist_is_named(self) -> None:
+        other = self.track("서연 - 여름 안에서 [가사/Lyrics]")
+        self.assertIs(music.fitting([other], "여름 안에서", "DEUX"), other)
+        self.assertIsNone(music.fitting([other], "여름 안에서", "DEUX", certain=True))
+
+
+class HelperTest(unittest.TestCase):
+    """yt-dlp as a process that stays. Played by a few lines that answer in its place."""
+
+    def helper(self, answers: str) -> music.Helper:
+        helper = music.Helper((sys.executable, "-uc", f"import sys, json, time\nfor line in sys.stdin:\n    n, do, what, more = json.loads(line)\n    {answers}"))
+        self.addCleanup(lambda: helper._process and helper._process.kill())
+        return helper
+
+    def test_answers_come_to_who_has_asked_in_any_order(self) -> None:
+        helper = self.helper("held = globals().setdefault('held', []); held.append((n, what)); len(held) == 2 and [print(json.dumps([n, True, what])) for n, what in reversed(held)]")
+        with ThreadPoolExecutor(2) as pool:
+            self.assertEqual(list(pool.map(lambda what: helper.ask("search", what, 1, 5), ("a", "b"))), ["a", "b"])
+
+    def test_one_that_dies_or_hangs_is_an_error_and_the_next_request_has_a_new_one(self) -> None:
+        for answers, limit in (("sys.exit() if what == 'bad' else print(json.dumps([n, True, what]))", 5), ("time.sleep(60) if what == 'bad' else print(json.dumps([n, True, what]))", 0.5)):
+            helper = self.helper(answers)
+            self.assertEqual(helper.ask("search", "good", 1, 5), "good")
+            with self.assertRaises(music.MusicError):
+                helper.ask("search", "bad", 1, limit)
+            self.assertEqual(helper.ask("search", "good", 1, 5), "good")
+
+    def test_what_the_helper_cannot_do_the_command_line_does(self) -> None:
+        broken = music.Helper(("/nonexistent",))
+        asked = []
+
+        def ytdlp(args, runner):
+            asked.append(args[-1])
+            if "-o" in args:
+                Path(args[args.index("-o") + 1].replace("%(ext)s", "m4a")).write_bytes(b"x")
+            return search_json([{"id": "a", "title": "Song", "uploader": "X", "duration": 200}])
+
+        with mock.patch.object(music, "_helper", broken), mock.patch.object(music, "_run_ytdlp", ytdlp), tempfile.TemporaryDirectory() as folder, self.assertLogs("velody.music", "WARNING"):
+            self.assertEqual([t["id"] for t in music.search("words", 3)], ["a"])
+            self.assertTrue(music.prepare("vid0aaaa", folder).exists())
+        self.assertEqual(asked, ["ytsearch3:words", "https://www.youtube.com/watch?v=vid0aaaa"])
 
 
 class WebLyricsTest(unittest.TestCase):

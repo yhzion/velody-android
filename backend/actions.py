@@ -16,10 +16,12 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from datetime import date, datetime
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Awaitable, Callable
 
 import answer
@@ -50,7 +52,7 @@ LOOKUP_S = 25.0  # what is found later is on the screen, but no news for the voi
 AGENT_S = 300.0
 LATE_S = 1800.0  # a result that finds no phone is still told when the phone comes back within this time
 HANDED_S = 60.0  # a command for the phone, a song to start for instance, is stale after this
-LYRICS_WAIT_S = 6.5  # how long a song waits for its lyrics before starting without them
+LYRICS_WAIT_S = 6.5  # how long the staging of a song waits for its lyrics; the sound never does
 SHOWN_LESSONS = 20  # so many of those he has had are known by name
 OPEN_LESSONS = 4  # prepared, waiting for him or given
 QUEUED_S = 600.0  # the next songs of a list that is playing
@@ -115,6 +117,26 @@ def _norm(text: str) -> str:
     return re.sub(r"[^0-9a-z가-힣]+", "", (text or "").lower())
 
 
+_WHICH_RE = re.compile(r"추천|골라|고른|뭐|뭘|무슨|어떤|어느|목록|리스트|알려|보여|몇|\?")  # he wants to hear which songs, not only the songs
+
+
+# He leaves the choice to her, whatever the model says that he has named: what it picks then is proposed.
+_ANY_SONG_RE = re.compile(r"(?:음악|노래|곡|아무(?:거나|나)?|내가|제가|좋아하는|좋은|한|하나|좀|거|이?나|[을를로도]|틀어|골라|들려|듣고|싶어|줘|주세요|줄래|봐|\W)+")
+
+
+def picked(text: str) -> tuple[dict, list[dict]]:
+    """What stands before the songs in a pick that is still being written, and the songs that are complete."""
+    if (songs := re.search(r'"songs"\s*:\s*\[', text)) is None:
+        return {}, []
+    found, at, decoder = [], songs.end(), json.JSONDecoder()
+    with contextlib.suppress(ValueError):
+        head = json.loads(text[text.index("{"):songs.start()].rstrip(", \r\n\t") + "}")
+        while (begins := re.compile(r"[\s,]*(?=\{)").match(text, at)) is not None:
+            song, at = decoder.raw_decode(text, begins.end())
+            found.append(song)
+    return (head, found) if found else ({}, [])
+
+
 def song_name(track: dict) -> str:
     title = track["title"].split(" - ", 1)[-1].strip()[:40].rstrip(" ?!.")
     return f"{track['artist']}의 {title}" if track.get("artist") else title
@@ -143,6 +165,9 @@ class Actions:
         self._dev_applying: set[str] = set()
         self._songs_due: dict[str, asyncio.Event] = {}  # set when the song will not come
         self._ready: dict[str, asyncio.Future] = {}
+        self._sounds: dict[str, asyncio.Future] = {}  # what is being fetched, by track
+        self._words: dict[str, asyncio.Task] = {}  # the lyrics that are still looked for, by track
+        self._filling: set[asyncio.Task] = set()  # searches for the songs that follow a named one
         self.under_way: list[str] = []  # what the agent has been given and has not reported on
         self.lessons: list[teaching.Teaching] = []  # the newest last
         self._playlist = 0  # which playlist prefetch work belongs to
@@ -193,6 +218,7 @@ class Actions:
 
     def phone_arrived(self, session) -> None:
         """A phone reconnects often; the conversation goes on in its new session."""
+        threading.Thread(target=self.music.warm, daemon=True).start()  # he may ask for a song
         before = self.phones.get(session.device)
         self.phones[session.device] = session
         if before is not None and before is not session and time.monotonic() - before.last_active < LATE_S:
@@ -647,9 +673,9 @@ class Actions:
                 return {"not_found": query}
             before = session.context.get("songs_found", {})
             if time.time() - before.get("at", 0.0) < ADDS_S:
-                if session.context.get("now_playing") in [t["id"] for t in before["tracks"]]:
+                named, tracks = True, [t for t in before["tracks"] if "id" in t]
+                if session.context.get("now_playing") in [t["id"] for t in tracks]:
                     return {"not_found": query, "music": "나오던 노래가 그대로 나온다"}
-                named, tracks = True, before["tracks"]
         if older:
             for other in older:
                 self.drop(other)
@@ -676,7 +702,7 @@ class Actions:
         if not tracks or len(tracks) < 2 and not named:
             named, tracks = False, await asyncio.to_thread(self.music.playlist, query, 6)
         log.info("music %r -> named=%s %d tracks in %.1fs: %s", query[:60], named, len(tracks), time.monotonic() - started,
-                 [t.get("id") for t in tracks])
+                 [t.get("id", "...") for t in tracks])
         turn.mood = turn.mood or not named
         first = len(turn.songs) + 1  # another search of the same request may have numbered its songs already
         turn.songs.update(enumerate(tracks, first))
@@ -684,10 +710,17 @@ class Actions:
             return {"not_found": query}
         if named:
             self.spawn(self.get_ready(session, tracks[0]))  # he will hear it: it is fetched while the answer is written
-        songs = [{"title": t["title"], "artist": t.get("artist", ""), "minutes": round(t.get("duration_ms", 0) / 60000, 1)} for t in tracks]
+        songs = {n: {"title": t["title"], "artist": t.get("artist", ""), "minutes": round(t.get("duration_ms", 0) / 60000, 1)}
+                 for n, t in enumerate(tracks, first) if "id" in t}
         if not named and self.wanted(session, turn):
-            turn.moment = self.show(session, turn.ask, data={"songs": songs})
-        return {"named": named, "songs": [{"n": n, **song} for n, song in enumerate(songs, first)]}
+            turn.moment = self.show(session, turn.ask, data={"songs": list(songs.values())})
+            for track in tracks[:2]:
+                self.sound(track["id"])  # he sees them: they are there when he says yes
+        found = {"named": named, "songs": [{"n": n, **song} for n, song in songs.items()]}
+        if len(songs) < len(tracks):
+            self.spawn(self._forget_unfound(turn))
+            found["then"] = f"그 뒤에 어울리는 노래 {len(tracks) - len(songs)}곡이 저절로 이어서 나온다"
+        return found
 
     # -------------------------------------------------------------- actions
     #
@@ -1289,9 +1322,9 @@ class Actions:
         if self.deps.memory is not None:
             with contextlib.suppress(Exception):
                 taste = self.deps.memory.card_context(400)
-        hits: list[dict] = []
-        with contextlib.suppress(Exception):
-            hits = await asyncio.to_thread(self.music.search, query, 8)
+        worded = asyncio.create_task(self._search(f"{query} 가사", 8))
+        hits = await self._search(query, 8)
+        likely = asyncio.create_task(self._likely(hits, worded))
         heard = "\n".join(f"- {h['title']} ({h.get('artist', '')})" for h in hits) or "(없음)"
         prompt = (
             f"보스가 음악을 요청했다: \"{text}\" (핵심: {query}).\n"
@@ -1311,33 +1344,148 @@ class Actions:
             f"{count}). 보스가 곡, 가수, 차트, 목록을 콕 집어 말했으면 named를 true로, 분위기나 장르만 말했으면 false로 둔다.\n"
             '반드시 JSON 하나만: {"need_list": "", "named": false, "count": 6, "songs": [{"title": "...", "artist": "..."}]}'
         )
+        picks: asyncio.Queue = asyncio.Queue()
+        reading = self.spawn(self._read_picks(prompt, _ANY_SONG_RE.fullmatch(text) is None, likely, picks))
+        found, tracks, head = self._found(picks, session.context.get("research", "")), [], {}
         try:
-            data = await self.think_json(prompt, 900)
-            if data.get("need_list"):
-                return str(data["need_list"]), True, []
-            songs = [s for s in data.get("songs", []) if s.get("title") and s.get("artist")]
-            count = max(1, min(int(data.get("count") or count), 12))
+            async for head, track in found:
+                if head.get("need_list"):
+                    return str(head["need_list"]), True, []
+                if track is None:
+                    break
+                tracks.append(track)
+                with contextlib.suppress(TypeError, ValueError):
+                    count = max(1, min(int(head.get("count") or count), 12))
+                if head["named"] and count > 1 and not _WHICH_RE.search(text):
+                    # The first one decides when the music begins: the others are found while he is told and it is fetched.
+                    places = [{"title": "", "artist": ""} for _ in range(count - 1)]
+                    filling = self.spawn(self._fill(places, found, reading))
+                    self._filling.add(filling)
+                    filling.add_done_callback(self._filling.discard)
+                    reading = None
+                    return "", True, [track, *places]
+                if len(tracks) == count:
+                    break
+            return "", bool(tracks and head.get("named")), tracks
+        finally:
+            if reading is not None:
+                reading.cancel()
+
+    async def _search(self, words: str, limit: int) -> list[dict]:
+        try:
+            return await asyncio.to_thread(self.music.search, words, limit)
+        except Exception as exc:
+            log.warning("search for %r failed: %s", words[:60], exc)
+            return []
+
+    async def _likely(self, hits: list[dict], worded: Awaitable[list[dict]]) -> tuple[dict | None, list[dict]]:
+        """The one that is probably meant, which is fetched while the model still picks, and all that have a song as it is on the record.
+        Of 19 requests of 2026-12-23 seven had one that came first both ways, and six times it was the song."""
+        first, second = ([h for h in found if self.music.sung(h)] for found in (hits, await worded))
+        likely = first[0] if first and second and first[0]["id"] == second[0]["id"] else None
+        if likely is not None:
+            self.spawn(self._fetch_early(likely["id"]))
+        return likely, [*first, *second]  # his own words first: with "가사" another version may stand before the song
+
+    async def _fetch_early(self, track_id: str) -> None:
+        await handover.sentence_over()
+        self.sound(track_id)
+
+    async def _read_picks(self, prompt: str, names: bool, likely: asyncio.Task, picks: asyncio.Queue) -> None:
+        """``names``: whether he may have named what he wants to hear. Puts (what stands before the songs, song, its uploads) for every song as soon as it is written, and (all of it, None, None)."""
+        quick = SimpleNamespace(stream_role=lambda _, *about, **how: self.roles.stream_role("quick", *about, **how))
+        text, told, whole = "", 0, {}
+
+        def take(head: dict, songs: list) -> None:
+            nonlocal told
+            if not names:
+                head["named"] = False
+            for song in songs[told:]:
+                told += 1
+                if isinstance(song, dict) and song.get("title") and song.get("artist"):
+                    song = {"title": str(song["title"]).strip(), "artist": str(song["artist"]).strip()}
+                    picks.put_nowait((head, song, asyncio.create_task(self._uploads(song, likely))))
+
+        try:
+            messages = [{"role": "system", "content": role_pool.JSON_HINT}, {"role": "user", "content": prompt}]
+            async with contextlib.aclosing(answer.written(quick, messages, 900)) as stream:
+                async for piece in stream:
+                    text += piece
+                    head, songs = picked(text)
+                    if "named" in head:
+                        take(head, songs)
+            whole = role_pool.extract_json_object(text) or {}
+            take(whole, whole.get("songs") or [])
         except Exception as exc:
             log.warning("music curation failed: %s", exc)
-            return "", False, []
-        songs = songs[: count + 2]
-        found = await asyncio.gather(*(asyncio.to_thread(self.music.search, f"{s['artist']} {s['title']} 가사", 4)
-                                       for s in songs), return_exceptions=True)
-        tracks, seen = [], set()
-        for song, hits in zip(songs, found):
-            asked = song is songs[0] and data.get("named") and _norm(song["title"]) not in _norm(session.context.get("research", ""))
-            hits = [h for h in hits if h["id"] not in seen] if isinstance(hits, list) else []
-            hit = self.music.fitting(hits, song["title"], song["artist"], by_anyone=bool(asked))
-            if hit is None:
-                if asked:
-                    return "", False, []  # what would follow is not what he asked for
-                continue
-            seen.add(hit["id"])
-            tracks.append({**hit, "title": song["title"].strip(), "artist": song["artist"].strip()})
-        return "", bool(data.get("named")), tracks[:count]
+        finally:
+            picks.put_nowait((whole, None, None))
+
+    async def _uploads(self, song: dict, likely: asyncio.Task) -> list[dict]:
+        """Videos among which this song is: those that were found with his words, if it is surely there, and otherwise a search of its own."""
+        title, artist = song["title"], song["artist"]
+        early, sung = await asyncio.shield(likely)
+        here = [h for h in sung if self.music.here(h["id"])]  # he has heard it in this recording, and it is there at once
+        for videos, certain in ((here, True), ([early] if early else [], False), (sung, True)):
+            if (known := self.music.fitting(videos, title, artist, certain=certain)) is not None:
+                return [known]
+        return await self._search(f"{song['artist']} {song['title']} 가사", 4)
+
+    async def _found(self, picks: asyncio.Queue, research: str):
+        """(What stands before the songs, track) for every song that can be played, in their order; then (all of it, None)."""
+        seen: set[str] = set()
+        first = True
+        while True:
+            head, song, uploads = await picks.get()
+            if song is None:
+                break
+            asked = first and bool(head.get("named")) and _norm(song["title"]) not in _norm(research)
+            first = False
+            hits = [h for h in await uploads if h["id"] not in seen]
+            hit = self.music.fitting(hits, song["title"], song["artist"], by_anyone=asked)
+            if hit is not None:
+                seen.add(hit["id"])
+                yield head, {**hit, **song}
+            elif asked:
+                break  # what would follow is not what he asked for
+        yield head, None
+
+    @staticmethod
+    async def _fill(places: list[dict], found, reading: asyncio.Task) -> None:
+        try:
+            for place in places:
+                _, track = await anext(found)
+                if track is None:
+                    break
+                place.update(track)
+        finally:
+            reading.cancel()
+
+    async def _all_found(self) -> None:
+        if self._filling:
+            await asyncio.wait(set(self._filling))
+
+    async def _forget_unfound(self, turn: Turn) -> None:
+        await self._all_found()
+        for n in [n for n, track in turn.songs.items() if "id" not in track]:
+            del turn.songs[n]
+
+    def sound(self, track_id: str) -> asyncio.Future:
+        """Fetches a recording once, whoever asks for it meanwhile. One that nobody plays is a file in the cache."""
+        fetching = self._sounds.get(track_id)
+        if fetching is None:
+            fetching = self._sounds[track_id] = asyncio.ensure_future(asyncio.to_thread(self.music.prepare, track_id))
+
+            def done(task) -> None:
+                self._sounds.pop(track_id, None)
+                if not task.cancelled() and task.exception() is not None:
+                    log.warning("fetch of %s failed: %s", track_id, task.exception())
+
+            fetching.add_done_callback(done)
+        return fetching
 
     def ready(self, track: dict) -> asyncio.Future:
-        """Download + lyrics once per track; concurrent callers share the work."""
+        """The recording, once per track; concurrent callers share the work. Its lyrics may still be late (``with_words``)."""
         task = self._ready.get(track["id"])
         if task is not None and task.done() and not task.cancelled() and task.exception() is None \
                 and not Path(task.result()["path"]).is_file():
@@ -1349,46 +1497,53 @@ class Actions:
 
     async def _prepare(self, track: dict) -> dict:
         started = time.monotonic()
-        lyrics_task = asyncio.create_task(asyncio.to_thread(
-            self.music.lyrics, track["title"], track.get("artist", ""), track.get("duration_ms", 0)))
+        words = asyncio.create_task(asyncio.to_thread(self.music.lyrics, track["title"], track.get("artist", ""), track.get("duration_ms", 0)))
         try:
-            path = await asyncio.to_thread(self.music.prepare, track["id"])
+            path = await asyncio.shield(self.sound(track["id"]))
         except BaseException:
-            if not lyrics_task.done():
-                lyrics_task.cancel()
+            words.cancel()
             self._ready.pop(track["id"], None)
             raise
-        prepared = time.monotonic()
-        done, _ = await asyncio.wait({lyrics_task}, timeout=LYRICS_WAIT_S)
-        if lyrics_task in done:
-            try:
-                lyrics = lyrics_task.result()
-            except Exception:
-                lyrics = None
-            lyrics_state = f"{len(lyrics) if isinstance(lyrics, list) else 0} lines"
-        else:
-            def late(task) -> None:  # the stage takes them up wherever the song is, and the next play has them at once
-                track["lyrics"] = [] if task.cancelled() or task.exception() else task.result() or []
-                track["lyrics_check"] = getattr(track["lyrics"], "check", None)
-                del track["lyrics_late"]
-                log.info("late lyrics for %s: %d lines in %.1fs", track["id"], len(track["lyrics"]), time.monotonic() - started)
-                self.stage.lyrics(track)
-
-            track["lyrics_late"] = True
-            lyrics_task.add_done_callback(late)
-            lyrics = None
-            lyrics_state = "late"
-        log.info("prepared %s in %.1fs (lyrics %s in %.1fs)", track["id"], prepared - started,
-                 lyrics_state, time.monotonic() - started)
-        track["lyrics"] = lyrics if isinstance(lyrics, list) else []
-        track["lyrics_check"] = getattr(lyrics, "check", None)  # what speaks for them; the stage hears whether they are sung
         track["url"] = MEDIA_BASE + Path(path).name
         track["path"] = str(path)
+
+        def take(task) -> None:
+            lyrics = None if task.cancelled() or task.exception() else task.result()
+            track["lyrics"] = lyrics if isinstance(lyrics, list) else []
+            track["lyrics_check"] = getattr(lyrics, "check", None)  # what speaks for them; the stage hears whether they are sung
+
+        if words.done():
+            take(words)
+            log.info("prepared %s in %.1fs (%d lines)", track["id"], time.monotonic() - started, len(track["lyrics"]))
+            return track
+
+        def late(task) -> None:  # the stage takes them up wherever the song is, and the next play has them at once
+            take(task)
+            self._words.pop(track["id"], None)
+            del track["lyrics_late"]
+            log.info("lyrics for %s: %d lines in %.1fs", track["id"], len(track["lyrics"]), time.monotonic() - started)
+            self.stage.lyrics(track)
+
+        track.update(lyrics=[], lyrics_check=None, lyrics_late=True)
+        self._words[track["id"]] = words
+        words.add_done_callback(late)
+        log.info("prepared %s in %.1fs (lyrics to come)", track["id"], time.monotonic() - started)
         return track
+
+    async def with_words(self, track: dict) -> dict:
+        """The recording and its lyrics, for those that are in no hurry."""
+        ready = await self.ready(track)
+        if (words := self._words.get(track["id"])) is not None:
+            await asyncio.wait({words}, timeout=LYRICS_WAIT_S)
+        return ready
 
     async def get_ready(self, session, track: dict) -> dict:
         """The song and, on the stage, its performance."""
-        ready = await self.ready(track)
+        if "id" not in track:
+            await self._all_found()
+            if "id" not in track:
+                return track
+        ready = await self.with_words(track)
         self.stage.prepare(session.device, ready)
         return ready
 
@@ -1397,6 +1552,11 @@ class Actions:
         self._playlist += 1
         playlist = self._playlist
         started = time.monotonic()
+        if "id" not in tracks[0]:
+            await self._all_found()
+            tracks = [track for track in tracks if "id" in track]
+            if not tracks:
+                return False
         try:
             first = await self.ready(tracks[0])
         except Exception as exc:
@@ -1409,9 +1569,10 @@ class Actions:
         if playlist != self._playlist:
             log.info("play %s skipped: playlist superseded", first.get("id"))
             return True  # another playlist, or silence, was asked for while this song was downloading
-        session.context["playlist"] = {"tracks": tracks, "query": query}
+        found = [track for track in tracks if "id" in track]
+        session.context["playlist"] = {"tracks": found, "query": query}
         session.context["now_playing"] = first["id"]
-        self.keep_playlist(session.device, tracks, query)
+        self.keep_playlist(session.device, found, query)
 
         async def start(phone) -> None:
             await phone.music_requested()
@@ -1428,9 +1589,17 @@ class Actions:
         return True
 
     async def prefetch(self, session, tracks: list[dict], playlist: int) -> None:
+        if any("id" not in track for track in tracks):
+            await self._all_found()
+            tracks = [track for track in tracks if "id" in track]
+            if playlist != self._playlist:
+                return
+            playing = session.context["playlist"]
+            playing["tracks"] = [playing["tracks"][0], *tracks]
+            self.keep_playlist(session.device, playing["tracks"], playing["query"])
         for position, track in enumerate(tracks):
             try:
-                ready = await self.ready(track)
+                ready = await self.with_words(track)
             except Exception as exc:
                 log.warning("prefetch %s failed: %s", track.get("id"), exc)
                 continue

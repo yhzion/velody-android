@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections
+import contextlib
 import dataclasses
 import difflib
 import functools
@@ -12,12 +13,15 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import threading
 import time
 import unicodedata
 import urllib.error
 import urllib.request
 import uuid
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -79,9 +83,157 @@ def _run_ytdlp(args: list[str], runner) -> str:
     return result
 
 
+FORMAT = "bestaudio[ext=m4a]/bestaudio"  # taken as it is: turning the other formats into this one costs 4 to 6 s
+HELPER_IDLE_S = 3600.0
+SEARCH_S = 10.0  # a search takes about 1 s
+
+
+class Helper:
+    """yt-dlp as a process that stays for the next search, so that a request pays for its start once. It ends after ``HELPER_IDLE_S``
+    without work, so nothing lives through an update of yt-dlp for long. Whatever goes wrong in it, the caller has the command line."""
+
+    def __init__(self, command: tuple[str, ...] = (sys.executable, str(Path(__file__).resolve()), "helper")):
+        self._command = command
+        self._lock = threading.Lock()
+        self._process: subprocess.Popen | None = None
+        self._asked: dict[int, Future] = {}
+        self._count = 0
+
+    def _start(self) -> None:
+        if self._process is None:
+            self._process = subprocess.Popen(self._command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            self._asked = {}
+            threading.Thread(target=self._read, args=(self._process, self._asked), daemon=True).start()
+
+    def warm(self) -> None:
+        """Starts it before it is needed. Asks nobody anything."""
+        with self._lock, contextlib.suppress(OSError):
+            self._start()
+
+    def ask(self, do: str, what: str, more, timeout: float = TIMEOUT_S):
+        with self._lock:
+            try:
+                self._start()
+            except OSError as exc:
+                raise MusicError(f"the yt-dlp helper does not start: {exc}") from exc
+            process, asked = self._process, self._asked
+            self._count += 1
+            number, answer = self._count, Future()
+            asked[number] = answer
+            try:
+                process.stdin.write(json.dumps([number, do, what, more]) + "\n")
+                process.stdin.flush()
+            except OSError as exc:
+                asked.pop(number, None)
+                raise MusicError(f"the yt-dlp helper is gone: {exc}") from exc
+        try:
+            good, result = answer.result(timeout)
+        except TimeoutError as exc:
+            self._let_go(process)  # one that hangs would keep the next ones waiting, too
+            raise MusicError("the yt-dlp helper does not answer") from exc
+        if not good:
+            raise MusicError(result)
+        return result
+
+    def _let_go(self, process: subprocess.Popen) -> None:
+        with self._lock:
+            if self._process is process:
+                self._process = None  # from here on nobody asks this one any more
+        process.kill()
+
+    def _read(self, process: subprocess.Popen, asked: dict[int, Future]) -> None:
+        with contextlib.suppress(ValueError):
+            for line in process.stdout:
+                number, good, result = json.loads(line)
+                asked.pop(number).set_result((good, result))
+        self._let_go(process)
+        process.wait()
+        for pipe in (process.stdin, process.stdout):
+            with contextlib.suppress(OSError):
+                pipe.close()
+        for answer in asked.values():
+            answer.set_result((False, "the yt-dlp helper has ended"))
+
+
+_helper = Helper()
+warm = _helper.warm
+
+
+def _help() -> None:
+    """The helper's side: a line of JSON for every request, answered in any order."""
+    import yt_dlp
+
+    out, quiet = os.fdopen(os.dup(1), "w"), {"quiet": True, "no_warnings": True, "noprogress": True}
+    os.dup2(2, 1)  # nothing else gets between the answers
+    telling, busy, last = threading.Lock(), set(), time.monotonic()
+
+    def searcher() -> yt_dlp.YoutubeDL:
+        ytdlp = yt_dlp.YoutubeDL({**quiet, "extract_flat": "in_playlist"})
+        ytdlp.get_info_extractor("YoutubeSearch")
+        return ytdlp
+
+    def fetcher() -> yt_dlp.YoutubeDL:
+        ytdlp = yt_dlp.YoutubeDL({**quiet, "format": FORMAT, "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "m4a"}],
+                                  "extractor_args": {"youtube": {"skip": ["hls", "dash"]}}})  # what is taken is neither
+        ytdlp.get_info_extractor("Youtube")
+        return ytdlp
+
+    # Each is used by one request at a time, and keeps its connection and the site's player for the next.
+    idle = {searcher: [searcher(), searcher()], fetcher: [fetcher()]}
+
+    @contextlib.contextmanager
+    def one(kind: Callable[[], yt_dlp.YoutubeDL]) -> Iterator[yt_dlp.YoutubeDL]:
+        try:
+            ytdlp = idle[kind].pop()
+        except IndexError:
+            ytdlp = kind()
+        yield ytdlp
+        idle[kind].append(ytdlp)  # one that has failed is not used again
+
+    def search(what: str, limit: int) -> list[dict]:
+        with one(searcher) as ytdlp:
+            found = ytdlp.extract_info(f"ytsearch{limit}:{what}", download=False)
+        return [{key: entry.get(key) for key in ("id", "title", "uploader", "channel", "duration", "thumbnails")} for entry in found["entries"]]
+
+    def fetch(track_id: str, pattern: str) -> None:
+        with one(fetcher) as ytdlp:
+            ytdlp.params["outtmpl"] = {**ytdlp.params["outtmpl"], "default": pattern}
+            video = ytdlp.extract_info(f"https://www.youtube.com/watch?v={track_id}", download=False)
+            # The site asks for this wait. yt-dlp keeps it in whole seconds and so up to one too long; it runs from the page, not from here.
+            time.sleep(max(0.0, (video.get("available_at") or 0) - time.time()))
+            ytdlp.process_info(video)
+
+    def answer(number: int, do: str, what: str, more) -> None:
+        nonlocal last
+        try:
+            good, result = True, {"search": search, "fetch": fetch}[do](what, more)
+        except Exception as exc:  # noqa: BLE001 - it is told to who has asked
+            good, result = False, f"yt-dlp failed: {str(exc)[:500]}"
+        with telling:
+            print(json.dumps([number, good, result]), file=out, flush=True)
+            busy.discard(number)
+            last = time.monotonic()
+
+    def rest() -> None:
+        while busy or time.monotonic() - last < HELPER_IDLE_S:
+            time.sleep(5)
+        os._exit(0)
+
+    threading.Thread(target=rest, daemon=True).start()
+    pool = ThreadPoolExecutor(12)
+    for line in sys.stdin:
+        request = json.loads(line)
+        busy.add(request[0])
+        pool.submit(answer, *request)
+    os._exit(0)  # who has asked is gone
+
+
 def _clean_artist(name: str) -> str:
     cleaned = _TOPIC_RE.sub("", (name or "").strip()).strip()
     return cleaned or "Unknown"
+
+
+_OTHERWISE_RE = re.compile(r"\bcover(?:ed)?\b|커버|sung by|line distribution|karaoke|노래방|nightcore|sped[ -]up|\bslowed\b|\b8d\b", re.IGNORECASE)  # not as on the record
 
 
 def _rank_entry(entry: dict) -> float:
@@ -105,6 +257,8 @@ def _rank_entry(entry: dict) -> float:
         score -= 2
     if "reaction" in title:
         score -= 4
+    if _OTHERWISE_RE.search(title):
+        score -= 6
     if "official" in title and "official audio" not in title:
         score += 1
     duration = entry.get("duration")
@@ -114,6 +268,11 @@ def _rank_entry(entry: dict) -> float:
     if uploader.lower().rstrip().endswith("- topic"):
         score += 1
     return score
+
+
+def sung(track: dict) -> bool:
+    """Whether this upload most likely has the song as it is on the record: one with its lyrics, or the official audio."""
+    return not re.search(r"remix|리믹스", track["title"], re.IGNORECASE) and _rank_entry({"title": track["title"], "duration": track.get("duration_ms", 0) / 1000, "uploader": track.get("artist")}) >= 6
 
 
 def _thumbnail(entry: dict, video_id: str) -> str:
@@ -179,9 +338,16 @@ def search(query: str, limit: int = 5, runner=None) -> list[dict]:
     query = (query or "").strip()
     if not query or limit <= 0:
         return []
-    raw = _run_ytdlp(["--flat-playlist", "--dump-single-json", f"ytsearch{limit}:{query}"], runner)
+    entries = None
+    if runner is None:
+        try:
+            entries = _helper.ask("search", query, limit, SEARCH_S)
+        except MusicError as exc:
+            log.warning("search without the helper: %s", exc)
+    if entries is None:
+        entries = _parse_entries(_run_ytdlp(["--flat-playlist", "--dump-single-json", f"ytsearch{limit}:{query}"], runner))
     ranked = []
-    for index, entry in enumerate(_parse_entries(raw)):
+    for index, entry in enumerate(entries):
         track = _to_track(entry)
         if track is None or not is_single_song(entry):
             continue
@@ -316,7 +482,7 @@ def _tokens(text: str) -> list[str]:
 
 def _called(name: str) -> set[str]:
     """Every way a name is written: "아일릿 (ILLIT)" is all of it, 아일릿, and illit."""
-    names = [name, *_apart(re.sub(r"[(\[]?\b(?:feat|ft|with|prod)\b\.?.*", "", name, flags=re.IGNORECASE))]
+    names = [name, *_apart(re.sub(r"[(\[]\s*with\b.*|[(\[]?\b(?:feat|ft|prod)\b\.?.*", "", name, flags=re.IGNORECASE))]  # "Boy With Luv" is a name
     return {"".join(_tokens(n)) for n in names} - {""}
 
 
@@ -363,9 +529,14 @@ def _fits(name: str, channel_name: str, title: str, artist: str) -> int | None:
     return 1 if others - _scripts(artist) and not (band and others & _scripts(artist)) else 0
 
 
-def fitting(videos: list[dict], title: str, artist: str, *, by_anyone: bool = False) -> dict | None:
-    """Which of these search results is this song by this artist. `by_anyone`: rather another's than none."""
-    fits = [(sure, video) for video in videos if (sure := _fits(video["title"], video["artist"], title, artist)) is not None and (sure or by_anyone)]
+_SEVERAL_RE = re.compile(r"mash[ -]?up|매시업|medley|메들리", re.IGNORECASE)  # it names many songs and singers, and is none of them
+
+
+def fitting(videos: list[dict], title: str, artist: str, *, by_anyone: bool = False, certain: bool = False) -> dict | None:
+    """Which of these search results is this song by this artist. `by_anyone`: rather another's than none. `certain`: only one that names him."""
+    if not _SEVERAL_RE.search(title):
+        videos = [video for video in videos if not _SEVERAL_RE.search(video["title"])]
+    fits = [(sure, video) for video in videos if (sure := _fits(video["title"], video["artist"], title, artist)) is not None and (sure or by_anyone) and (sure == 2 or not certain)]
     return max(fits, key=lambda fit: fit[0])[1] if fits else None
 
 
@@ -444,6 +615,11 @@ def _trim_cache(cache: Path, keep: Path) -> None:
         total -= size
 
 
+def here(track_id: str, cache_dir: str | Path = DEFAULT_CACHE_DIR) -> bool:
+    """Whether this recording is in the cache."""
+    return (Path(cache_dir) / f"{track_id}.m4a").exists()
+
+
 def prepare(track_id: str, cache_dir: str | Path = DEFAULT_CACHE_DIR, runner=None) -> Path:
     if not isinstance(track_id, str) or not _TRACK_ID_RE.fullmatch(track_id):
         raise ValueError(f"invalid track id: {track_id!r}")
@@ -455,17 +631,13 @@ def prepare(track_id: str, cache_dir: str | Path = DEFAULT_CACHE_DIR, runner=Non
         _trim_cache(cache, keep=target)
         return target
     pattern = str(cache / f"{track_id}.%(ext)s")
-    args = [
-        "-f",
-        "bestaudio[ext=m4a]/bestaudio",  # taken as it is: turning the other formats into this one costs 4 to 6 s
-        "-x",
-        "--audio-format",
-        "m4a",
-        "-o",
-        pattern,
-        f"https://www.youtube.com/watch?v={track_id}",
-    ]
-    _run_ytdlp(args, runner)
+    if runner is None:
+        try:
+            _helper.ask("fetch", track_id, pattern)
+        except MusicError as exc:
+            log.warning("fetch of %s without the helper: %s", track_id, exc)
+    if not target.exists():
+        _run_ytdlp(["-f", FORMAT, "-x", "--audio-format", "m4a", "-o", pattern, f"https://www.youtube.com/watch?v={track_id}"], runner)
     if not target.exists():
         raise MusicError(f"yt-dlp did not produce {target.name}")
     os.utime(target, None)
@@ -1039,3 +1211,7 @@ def other_lyrics(track: dict, wrong: list[list[dict]], fetch=None, *, search=Non
     others = [lines for lines in _agreed(found) if not any(_agreement(Version("", 0.0, lines), old) >= AGREE for old in known)]
     others.sort(key=lambda lines: not {"the video", "its subtitles"} & {by.partition(" x")[0] for by in lines.check["by"]})
     return others, silent
+
+
+if __name__ == "__main__" and sys.argv[1:] == ["helper"]:
+    _help()
