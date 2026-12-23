@@ -34,6 +34,7 @@ LIVELY = "turning swinging floating beating toppling rising growing shrinking".s
 DEEDS = "on push before behind above inside".split()  # what Velody does with the great thing of a scene, see web/way.js
 ACTS = "drop stack push swing float magnet blow throw shatter melt merge ribbon inflate jamo brush stretch echo".split()
 REST_S = 2.6  # without a word, for the world to turn over or the camera to turn round
+CRAMPED_S = 16.0  # a scene that is shorter has no room for two openings
 LEAST_S = 11.0  # a scene that is shorter has no time to be understood
 WRITER_S = 150.0  # for the journey, and again for the scenes: a careful model needs 85 s for the first; what takes longer comes too late for most of a song
 SIDE_BY_SIDE = 8  # scenes that are written at once: a provider that is asked for more turns every call away for a while
@@ -480,13 +481,23 @@ def _mood(wanted: str, look: dict, one: dict, place: str, words: str, used: list
     return max((n for n, q in stock.LIGHTS.items() if q["day"] == look["day"]), key=worth)
 
 
+NATURAL = {"leaf": ("#4f8a3a", 0.55), "grass": ("#8a9a4a", 0.5), "water": ("#2f7fa8", 0.45), "trim": ("#a5713f", 0.35), "pale": ("#f2ede2", 0.65), "dark": ("#24262e", 0.5), "metal": ("#c9c6bd", 0.6), "feather": ("#f4f1ea", 0.6), "rust": ("#9a5530", 0.6), "lamp": ("#ffe2b0", 0.45)}  # role -> its colour in daylight, and how much of that is left
+FLOORS = {"sand": ("#d8bd8c", 0.5), "snow": ("#eef3f8", 0.6), "grass": ("#7d9148", 0.5), "water": ("#2a6f94", 0.45), "planks": ("#94683e", 0.45), "asphalt": ("#4a4d55", 0.6), "concrete": ("#8c8c8c", 0.5), "stone": ("#9a948a", 0.45), "tile": ("#c8c4ba", 0.4), "checker": ("#e6e2d8", 0.5)}
+
+
+def _mixed(color: str, own: str, much: float, light: float) -> str:
+    """A colour with so much of another in it, as light as is wanted."""
+    h, _, sat = _hls("#" + "".join(f"{round(int(color[i: i + 2], 16) * (1 - much) + int(own[i: i + 2], 16) * much):02x}" for i in (1, 3, 5)))
+    return _hue(h, light, sat)
+
+
 def _dressed(plan: dict, look: dict, stuff: list[str], hook: bool) -> dict:
     """The sky, the light and the matters of a scene in the colours of its chapter. In a hook the two hues of the chapter change places."""
     mood, place = stock.LIGHTS[plan["mood"]], stock.PLACES[plan["place"]]
     day, hues = mood["day"], [look["shade"], look["light"], look["other"]]
     if hook and plan["mood"] != "fire" and min(_chroma(hues[1]), _chroma(hues[2])) > 0.2:
         hues[1:] = hues[:0:-1]
-    if not day and 0.03 < _hls(hues[0])[0] < 0.17:  # a dark orange is brown: such a night has the other hue, or it is blue behind the warm lamps
+    if not day and (0.03 < _hls(hues[0])[0] < 0.17 or _chroma(hues[0]) < 0.12 and _hls(hues[0])[2] > 0.1):  # a dark orange is brown: such a night has the other hue, or it is blue behind the warm lamps
         hues[0] = next((c for c in hues[1:] if not 0.0 < _hls(c)[0] < 0.17 and _chroma(c) > 0.2), "#2a3a78")
 
     def tone(which: int, l: float, most: float) -> str:
@@ -496,18 +507,27 @@ def _dressed(plan: dict, look: dict, stuff: list[str], hook: bool) -> dict:
     a, b, d = stuff
     roles = {
         "body": (a, tone(2, 0.6, 0.42) if day else tone(1, 0.42, 0.24)), "trim": (b, tone(1, 0.5, 0.6) if day else tone(2, 0.44, 0.55)), "dark": ("lacquer", tone(0, 0.2 if day else 0.13, 0.35)), "cloth": (d, tone(1, 0.46, 0.75) if day else tone(1, 0.42, 0.7)),
-        "accent": ("lacquer", tone(2, 0.52, 0.9)), "pale": ("paper", tone(1, 0.94, 0.4) if day else tone(1, 0.82, 0.3)), "lamp": ("light", tone(1, 0.8, 0.9)), "neon": ("light", tone(2, 0.6, 0.95)), "facade": ("windows", tone(0, 0.5, 0.35) if day else tone(0, 0.17, 0.4)),
+        "accent": ("lacquer", tone(2, 0.52, 0.9)), "pale": ("paper", tone(1, 0.86, 0.4) if day else tone(1, 0.82, 0.3)), "lamp": ("light", tone(1, 0.8, 0.9)), "neon": ("light", tone(2, 0.6, 0.95)), "facade": ("windows", tone(0, 0.5, 0.35) if day else tone(0, 0.17, 0.4)),
         "leaf": ("leaf", tone(2, 0.46, 0.55) if day else tone(2, 0.38, 0.45)), "grass": ("grass", tone(1, 0.56, 0.5) if day else tone(1, 0.34, 0.45)), "metal": ("metal", tone(1, 0.76, 0.2)), "glass": ("glass", tone(1, 0.74, 0.5)), "screen": ("led", tone(2, 0.6, 0.95)),
         "flame": ("light", "#ff8a1e"), "stripe": ("stripes", tone(2, 0.5, 0.85)), "feather": ("feather", tone(1, 0.9, 0.3)), "glitter": ("glitter", tone(1, 0.76, 0.5)), "rust": ("rust", tone(2, 0.4, 0.5)), "water": ("water", tone(1, 0.5, 0.6) if day else tone(1, 0.34, 0.6))}
-    glow = {"lamp": 1.3 if day else 2.1 * lamp, "neon": 1.0 if day else 1.8 * lamp, "screen": 1.0 if day else 1.7, "flame": 0.9 if day else 1.25}
+    for name, (own, much) in NATURAL.items():  # a tree stays a tree in every chapter
+        roles[name] = (roles[name][0], _mixed(roles[name][1], own, much, _hls(roles[name][1])[1]))
+    glow = {"lamp": 0.55 if day else 2.1 * lamp, "neon": 0.5 if day else 1.8 * lamp, "screen": 0.6 if day else 1.7, "flame": 0.9 if day else 1.25}
     kind, wet, relief = place["ground"]
     floor = {"sand": (0.7, 0.4), "snow": (0.93, 0.7), "grass": (0.58, 0.32), "water": (0.45, 0.24), "stone": (0.66, 0.34), "planks": (0.56, 0.34), "dots": (0.62, 0.36), "tile": (0.72, 0.34), "checker": (0.7, 0.5), "squares": (0.6, 0.5), "lacquer": (0.62, 0.16)}.get(kind, (0.6, 0.26))
     wet = 1.0 if plan["mood"] == "storm" and place["is"] != "a floor of clouds in the open sky" and plan["place"] not in INDOORS and kind not in ("snow", "grass", "sand") else wet * (0.6 if day else 1)
     top, low, sun = (tone(*mood[k]) for k in ("top", "low", "sun"))
+    if not day and 0.09 < _hls(low)[0] < 0.22:  # a dark yellow is olive: it stays in the lamps, and the sky is of the shade
+        low = tone(0, *mood["low"][1:])
     plan |= {"sky": {"top": top, "low": low, "stars": mood.get("stars", 0.0) if plan["place"] not in INDOORS else 0.0, "clouds": mood["clouds"] if plan["place"] not in INDOORS else 0.0, "disc": mood.get("disc", False) and plan["place"] not in INDOORS},
              "light": {"color": sun, **{k: mood[k] for k in ("from", "height", "strong", "fill")}}, "haze": mood["haze"], "air": mood.get("air", "dust") if plan["place"] not in INDOORS else "dust",
              "matters": {name: {"kind": k, "color": c, "glow": round(glow.get(name, 0), 2), "shine": 0} for name, (k, c) in roles.items()}, "ground": {"matter": "floor", "wet": round(wet, 2), "relief": relief}}
     plan["matters"]["floor"] = {"kind": kind, "color": tone(1 if kind not in ("asphalt", "concrete") else 0, floor[0 if day else 1] * (0.8 if plan["mood"] == "white" else 1), 0.3), "glow": 0.9 if kind == "squares" else 0, "shine": 0}
+    if kind in FLOORS:
+        m = plan["matters"]["floor"]
+        m["color"] = _mixed(m["color"], *FLOORS[kind], _hls(m["color"])[1])
+    if place.get("sea"):
+        plan["ground"]["sea"] = "water"
     if plan["place"] == "snow":
         plan["air"] = "snow"
     elif plan["place"] == "blossom-lane":
@@ -579,11 +599,15 @@ def _under_the_sky_of(scene: dict, before: dict) -> None:
     scene |= copy.deepcopy({key: before[key] for key in ("sky", "light", "haze", "ink", "mood")}) | {"matters": {**copy.deepcopy(before["matters"]), "floor": floor}}
 
 
-def _turned(links: list[dict], looks: list[dict]) -> None:
-    """Where the colours turn the camera does not land on a thing: the old sky would stay above the new chapter."""
+def _turned(links: list[dict], looks: list[dict], scenes: list[dict]) -> None:
+    """Where the colours turn the camera does not land on a thing: the old sky would stay above the new chapter. And a short scene is not both come into out of a
+    thing and left through one: the two openings would be before the camera at once. It turns over instead, which needs the same rest."""
     for q, now, after in zip(links, looks, looks[1:]):
         if q["link"] == "onto" and now != after:
             q |= {"link": "into", "thing": stock.called(q["thing"], stock.HOLES) or "door"}
+    for k in range(1, len(links)):
+        if links[k - 1]["link"] == "out" and links[k]["link"] == "into" and scenes[k]["end"] - scenes[k]["t"] < CRAMPED_S:
+            links[k - 1] |= {"link": "tilt" if k > 1 and links[k - 2]["link"] == "under" else "under", "thing": "opening"}
 
 
 def _opened(scene: dict, name: str, where: str) -> str:
@@ -680,7 +704,7 @@ def by_rule(track: dict, scenes: list[dict], sheet: dict[str, str], genre: str |
         plan = {"place": place, "mood": mood, "hero": {"form": hero, **({"moves": stock.LIVES[hero]} if hero in stock.LIVES else {})}, "words": [*stands[k % len(stands):], *stands[:k % len(stands)]], "she": [{"act": DEEDS[(seed[8] + k) % len(DEEDS)]}],
                 "move": "rise" if one["hook"] and k > len(scenes) / 2 else ("glide", "walk", "low", "push", "sink")[(seed[9] + k) % 5]}
         out.append(whole(plan, ink, palette, looks[k], stuff_of("", genre, seed), one, seed[(k + 5) % 20]))
-    _turned(journey["scenes"], looks)
+    _turned(journey["scenes"], looks, scenes)
     return journey, out
 
 
@@ -770,7 +794,7 @@ async def described(about: str, scenes: list[dict], text: dict[int, str], sheet:
                 return
             if not settled:
                 looks = [{**look, **q["look"], "day": stock.LIGHTS.get(q.get("light"), look)["day"]} if q.get("look") else look for look, q in zip(looks, journey["scenes"])]
-            _turned(journey["scenes"], looks)
+            _turned(journey["scenes"], looks, scenes)
             stuff, told = stuff_of(journey.get("stuff", ""), genre, seed), _from_journey(journey, scenes, text, looks, seed)
 
             def made_of(k: int, plan: dict) -> dict:

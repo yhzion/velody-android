@@ -104,6 +104,16 @@ class DescriptionTest(unittest.TestCase):
             lyrics = [{"n": 0, "t": 5.0, "end": 8.0}, {"n": 1, "t": 20.0, "end": last}, {"n": 2, "t": 30.2, "end": 40.0}, {"n": 3, "t": 41.0, "end": 57.0}]
             self.assertEqual(turns, "tilt" in song_space.scenes_of(sections, text, lyrics)[0]["links"], last)
 
+    def test_a_short_scene_has_no_two_openings(self) -> None:
+        scenes = [dict(PARTS[0], t=0.0, end=20.0), dict(PARTS[0], t=20.0, end=32.0), dict(PARTS[0], t=32.0, end=60.0)]
+        for before, wanted in (("onto", "under"), ("under", "tilt")):
+            links = [{"link": k, "thing": "door"} for k in (before, "out", "into", None)]
+            song_space._turned(links, [NIGHT] * 4, [scenes[0], *scenes])
+            self.assertEqual([before, wanted, "into", None], [q["link"] for q in links])
+        links = [{"link": k, "thing": "door"} for k in ("out", "into", None)]
+        song_space._turned(links, [NIGHT] * 3, [scenes[0], scenes[2], scenes[0]])
+        self.assertEqual("out", links[0]["link"], "a long one has room")
+
     def test_by_rule_there_is_always_a_space_and_never_the_same_for_two_songs(self) -> None:
         made = []
         for title in ("하나", "둘", "셋"):

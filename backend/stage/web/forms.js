@@ -568,17 +568,24 @@ export function boxes(item, matters) {
 }
 
 /** How far along a look from o in direction v (as long as one likes) a box is met, or Infinity. */
-export function meets(b, ox, oy, oz, vx, vy, vz) {
-  const [px, py, pz] = [ox - b.x, oy - b.y, oz - b.z];
-  let [near, far] = [0, Infinity];
-  for (const [a, h] of [[b.ax, b.hx], [b.ay, b.hy], [b.az, b.hz]]) {
+export function meets(b, ox, oy, oz, vx, vy, vz) { // asked millions of times for a scene: nothing is made anew here
+  const px = ox - b.x;
+  const py = oy - b.y;
+  const pz = oz - b.z;
+  const { ax, ay, az } = b;
+  let near = 0;
+  let far = Infinity;
+  for (let k = 0; k < 3; k++) {
+    const a = k === 0 ? ax : k === 1 ? ay : az;
+    const h = k === 0 ? b.hx : k === 1 ? b.hy : b.hz;
     const o = px * a[0] + py * a[1] + pz * a[2];
     const v = vx * a[0] + vy * a[1] + vz * a[2];
-    if (Math.abs(v) < 1e-9) {
-      if (Math.abs(o) > h) return Infinity;
+    if (v < 1e-9 && v > -1e-9) {
+      if (o > h || o < -h) return Infinity;
       continue;
     }
-    const [t0, t1] = v > 0 ? [(-h - o) / v, (h - o) / v] : [(h - o) / v, (-h - o) / v];
+    const t0 = ((v > 0 ? -h : h) - o) / v;
+    const t1 = ((v > 0 ? h : -h) - o) / v;
     if (t0 > near) near = t0;
     if (t1 < far) far = t1;
     if (near > far) return Infinity;
