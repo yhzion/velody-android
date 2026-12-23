@@ -1861,7 +1861,16 @@ function marks(c) {
   }).filter((m) => m.w > 1 && m.h > 1 && m.w * m.h < 0.6 * V.w * V.h);
 }
 /** Of the moment before, too: as long as it stands there, somebody reads it. */
-const allMarks = () => [...cues.values()].filter((c) => c.leaving == null && !c.enterAt).flatMap(marks);
+const allMarks = () => [...[...cues.values()].filter((c) => c.leaving == null && !c.enterAt).flatMap(marks), ...caption()];
+/** The boss's own words over an answer, as far as they reach. */
+function caption() {
+  const el = heardEl.classList.contains('alone') ? null : heardEl.querySelector('p');
+  if (!el) return [];
+  const line = document.createRange();
+  line.selectNodeContents(el);
+  const r = line.getBoundingClientRect();
+  return [{ el, x: r.left, y: r.top, w: r.width, h: r.height }];
+}
 /** What waits to be performed and is measured already. */
 const ahead = () => queue.flatMap((q) => q.marks ?? []);
 /** Whether she stands on something that is to be read or seen; what is only a breath of ink does not count. */
@@ -2268,8 +2277,9 @@ addEventListener('message', (e) => {
 function showAsk(key, ask) {
   if (!key || !ask) return;
   const there = [...dock.querySelectorAll('.ask:not(.gone)')];
-  if (there.length >= (V.w < 600 ? 2 : 3) || there.some((b) => b.dataset.key === key)) return;
+  if (there.length >= (APP || V.w < 600 ? 2 : 3) || there.some((b) => b.dataset.key === key)) return;
   const b = Object.assign(document.createElement('button'), { className: 'ask', textContent: ask });
+  b.classList.toggle('right', there.some((other) => !other.classList.contains('right')));
   b.dataset.key = key;
   b.addEventListener('click', () => (APP ? tell({ type: 'say', text: ask }) : open({ key, ask })));
   dock.append(b);
@@ -2486,7 +2496,7 @@ function questionRoom(w, h, app) {
 function fitCaption(line) {
   if (!line) return;
   const alone = heardEl.classList.contains('alone');
-  const room = alone ? V.h * 0.26 : dock.offsetHeight + 18;
+  const room = alone ? V.h * 0.26 : 96;
   for (let size = alone ? 38 : 24; size >= 15; size -= 1) {
     line.style.fontSize = `${size}px`;
     if (line.offsetHeight <= room) break;

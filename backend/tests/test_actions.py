@@ -1693,6 +1693,20 @@ class SaidAndDoneTest(ActionsCase):
             run(self.say(a, session, "엔젤바이트", settle=0.1))
             self.assertEqual((session.reports, [m["action"] for m in session.of("music")][:1]), (["엔젤바이트 틀게요."], ["play"]), action)
 
+    def test_an_empty_action_is_none(self):
+        """Measured, 2026-12-23: 5 of 8 answers from what was found came with ``"action": {}``. "지금 환율 얼마야?" -> "환율은 찾아서 알려 드렸고, 그 밖에
+        따로 하실 일은 없었어요."."""
+        a, session = self.scripted([LOOK_UP], [{"action": {}, "say": "에펠탑은 330미터예요."}], stage=FakeStage({"web": "330미터"}))
+        run(self.say(a, session, "에펠탑 높이가 얼마야?"))
+        self.assertEqual((session.reports, len(a.roles.minds)), (["에펠탑은 330미터예요."], 2))
+
+    def test_a_question_about_songs_without_words_is_read_out(self):
+        buttons = [{"label": "네", "answer": "네, 틀어 줘", "do": True}, {"label": "아니요", "answer": "아니, 다른 걸로"}]
+        a, session = self.scripted([{"template": "music", "facts": [fact("songs", query="신나는 노래")]}],
+                                   [{"action": {"do": "play"}, "say": "", "question": {"text": "이 곡들 틀까요?", "buttons": buttons}}])
+        run(self.say(a, session, "신나는 노래 틀어 줘", settle=0.1))
+        self.assertEqual((session.reports, len(session.questions)), (["이 곡들 틀까요?"], 1))
+
     def test_nothing_is_looked_for_twice_when_nothing_was_found(self):
         play = [{"template": "music"}, {"action": {"do": "play", "songs": [1]}, "say": "틀게요."}]
         a, session = self.scripted(play, play, [{"say": "그 노래는 못 찾았어요."}])

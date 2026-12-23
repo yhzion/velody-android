@@ -683,7 +683,7 @@ class Answer:
                 if self._talks(step):
                     self._speak(step)
             elif key in ("action", "screen", "question"):
-                setattr(step, key, value)
+                setattr(step, key, value or None)  # it often writes an empty action when there is nothing to do
         return True
 
     async def _object_ends(self) -> bool:
@@ -769,7 +769,7 @@ class Answer:
             self.questions.append((step, ready))
         elif (question := asked or ready.propose) is not None:
             self._speak(step)
-            if question is ready.propose and not step.voice.last.endswith("?"):
+            if question is ready.propose and not step.voice.last.endswith("?") or not step.voice.said:
                 step.voice.add(question.text)
             question.heard = step.voice.last if step.voice.last.endswith("?") else ""
             self.questions.append((step, question))
