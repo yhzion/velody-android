@@ -1,4 +1,4 @@
-// What she can put on, hold and do up: hair, hats, glasses, jewels, clothes, shoes and props. All of it is drawn with one short
+// What she can put on and hold: hats, jewels, shoes and props. She has no hair and no clothes, and nothing covers her eyes. All of it is drawn with one short
 // notation, so that a piece somebody invents for a song is made of the same strokes and checked by the same reader:
 //   strokes are separated by |, each is `brush shape`; a leading = draws it on the other side of the middle, too
 //   brushes: a b c the colours of the piece, shaded and with an edge; A B C flat; w white, k ink, W K flat; l+colour a line (la, lb, lk, lw),
@@ -79,20 +79,6 @@ const NECKLACES = {
   cross: `la2.6 M-54 24Q0 92 54 24|a M-3.4 56H3.4V62H9V68H3.4V84H-3.4V68H-9V62H-3.4Z`,
 };
 export const PIECES = {
-  // ---- hair: the front of it; tails, braids and long hair hang as strands (HAIR below)
-  fringe: { slot: 'fringe', at: 'drop', box: [-74, -90, 74, 24], c: ['#4a2c23'], z: 0.62, art: {
-    full: `a M-62 14C-72 -44 -40 -74 0 -74C40 -74 72 -44 62 14C57 4 55 -14 51 -32Q45 -26 38 -34Q30 -25 21 -34Q11 -25 1 -34Q-10 -25 -19 -34Q-29 -25 -37 -34Q-45 -26 -51 -32C-55 -14 -57 4 -62 14Z|la1.3 M2 -71Q-14 -58 -19 -36|la1.3 M4 -71Q4 -56 1 -36|la1.3 M8 -70Q24 -58 21 -36|=la1.3 M12 -70Q44 -58 51 -34|ha4 M-44 -47Q-30 -57 -13 -59|ha4 M10 -59Q28 -57 40 -49`,
-    side: `a M-62 14C-72 -44 -40 -74 0 -74C40 -74 72 -44 62 14C58 -2 57 -14 49 -21C28 -27 -4 -35 -24 -58C-28 -42 -40 -28 -51 -22C-57 -10 -58 4 -62 14Z|la1.3 M-22 -66C-4 -46 26 -34 50 -26|la1.3 M-16 -70C8 -52 34 -44 56 -28|la1.3 M-26 -62Q-34 -42 -50 -28|ha4 M-6 -58Q18 -46 38 -42|ha3.5 M-50 -42Q-46 -50 -38 -56`,
-    curtain: `a M-63 22C-74 -42 -40 -74 0 -74C40 -74 74 -42 63 22C58 -8 46 -34 4 -60L0 -64L-4 -60C-46 -34 -58 -8 -63 22Z|=la1.3 M4 -68C32 -58 54 -34 60 0|=la1.3 M3 -66C24 -54 46 -34 56 -10|=ha4 M22 -60Q40 -50 50 -34`,
-    slick: `a M-60 -6C-68 -48 -38 -74 0 -74C38 -74 68 -48 60 -6C52 -36 28 -52 0 -52C-28 -52 -52 -36 -60 -6Z|la1.2 M-54 -24Q-30 -58 12 -72|la1.2 M-30 -47Q-12 -62 14 -72|la1.2 M54 -24Q42 -54 16 -72|la1.2 M26 -48Q24 -60 16 -72|ha4 M-44 -48Q-28 -61 -10 -65`,
-    messy: `a M-62 10C-72 -38 -52 -62 -44 -64L-46 -76L-28 -72L-20 -84L-4 -75L12 -86L20 -74L40 -78L40 -66C56 -58 72 -38 62 10L52 -28L42 -20L36 -36L24 -22L14 -38L0 -22L-10 -38L-24 -21L-34 -37L-44 -20L-52 -30Z|la1.3 M-20 -74Q-26 -56 -24 -30|la1.3 M8 -76Q4 -56 0 -32|la1.3 M30 -70Q32 -52 24 -32|ha4 M-46 -46Q-34 -58 -18 -61|ha3.5 M14 -60Q28 -58 38 -50`,
-  } },
-  bob: { slot: 'back', at: 'drop', behind: true, box: [-88, -78, 88, 62], c: ['#4a2c23'], art: 'a M-60 -40C-86 -10 -88 34 -72 50C-60 58 -44 52 -38 40L38 40C44 52 60 58 72 50C88 34 86 -10 60 -40C40 -80 -40 -80 -60 -40Z|=la1.4 M66 -20Q78 14 66 48|=ha4 M74 -6Q79 12 75 28' },
-  bun: { slot: 'bun', at: 'drop', box: [-62, -116, 62, -44], c: ['#4a2c23', '#ff6fa5'], z: 0.2, play: 'pop', art: {
-    top: 'a o 0 -86 25 23|la1.5 M-18 -90Q-4 -108 14 -94Q22 -82 8 -76Q-6 -74 -6 -84Q-2 -92 8 -88|ha4 M-14 -98Q-8 -104 0 -105|b M-18 -68Q0 -60 18 -68Q20 -62 16 -59Q0 -54 -16 -59Q-20 -62 -18 -68Z',
-    space: '=a o 40 -72 19 18|=la1.5 M28 -76Q38 -90 50 -78Q54 -68 44 -66Q36 -68 40 -75|=ha3.5 M31 -82Q36 -87 42 -87|=b M24 -60Q34 -52 48 -56Q46 -50 38 -50Q26 -52 24 -60Z',
-  } },
-  scrunchie: { slot: 'tie', at: 'tie', box: [-15, -12, 15, 12], c: ['#ff5f8f'], z: 0.7, art: { scrunchie: 'a M-12 -5Q-8 -11 -3 -7Q1 -12 6 -8Q13 -8 12 -1Q14 6 7 7Q2 12 -3 8Q-9 10 -11 4Q-15 0 -12 -5Z|la1.2 M-6 -4Q-4 0 -6 4|la1.2 M1 -5Q2 0 0 5|la1.2 M7 -3Q8 1 6 4', bow: '=a M2 0C10 -14 16 -11 14 0C16 11 10 14 2 0Z|a o 0 0 3.6 4.2|=la1.2 M4 0L10 -2' } },
   // ---- on the head
   cap: { slot: 'head', at: 'drop', box: [-88, -108, 88, -8], c: ['#1c1d26', '#e8323c', '#ffffff'], z: 0.75, play: 'tip', art: {
     front: 'a M-55 -38C-58 -88 -32 -101 0 -101C32 -101 58 -88 55 -38Q0 -52 -55 -38Z|la1.4 M0 -101V-46|=la1.4 M6 -101Q34 -84 34 -45|b M-70 -36C-46 -52 46 -52 70 -36C75 -29 72 -23 64 -23C34 -35 -34 -35 -64 -23C-72 -23 -75 -29 -70 -36Z|hb2 M-52 -37Q0 -49 52 -37|b o 0 -102 5 3|c M-25 -80Q0 -87 25 -80V-56Q0 -62 -25 -56Z|K t 0 -69 17',
@@ -117,21 +103,6 @@ export const PIECES = {
   bunnyears: { slot: 'halo', at: 'drop', box: [-56, -148, 56, -44], c: ['#ffffff', '#ffb3cf'], z: 0.6, play: 'shake', art: '=a M10 -56C2 -100 12 -144 28 -142C46 -138 42 -92 34 -52Z|=B M18 -66C14 -100 20 -130 28 -130C36 -126 32 -92 28 -64Z' },
   antenna: { slot: 'halo', at: 'drop', box: [-44, -124, 44, -52], c: ['#c9d2e6', '#ff3d5a'], z: 0.5, play: 'shake', art: 'la3.5 M-8 -58L-30 -108|la3.5 M8 -58L30 -108|b o -30 -110 6|b o 30 -110 6|a M-20 -58Q0 -76 20 -58Z' },
   veil: { slot: 'halo', at: 'drop', box: [-92, -88, 92, 86], c: ['#ffffff'], behind: true, art: 'a M0 -84C-70 -84 -90 0 -86 78Q-60 84 -44 74Q0 86 44 74Q60 84 86 78C90 0 70 -84 0 -84Z|=la1 M40 -60Q66 0 60 72' },
-  // ---- before the eyes
-  glasses: { slot: 'eyes', at: 'eyes', box: [-62, -24, 62, 24], c: ['#2b2536'], z: 0.95, play: 'peek', art: {
-    round: '=lA3.4 M2 0A16 16 0 1 0 34 0A16 16 0 1 0 2 0|lA3 M-3 -3Q0 -7 3 -3|=lA3 M33 -4L45 -7|=lw2.2 M9 -5Q12 -10 17 -11',
-    square: '=lA3.6 M4 -11Q20 -15 35 -11Q36 6 31 12Q18 16 7 12Q3 2 4 -11Z|lA3 M-4 -5Q0 -8 4 -5|=lA3 M35 -8L46 -9|=lw2.2 M10 -7L15 -8',
-    cat: '=lA3.6 M4 -7Q20 -13 40 -18Q38 4 28 11Q14 14 7 7Q3 0 4 -7Z|lA3 M-4 -4Q0 -7 4 -4|=lA3 M39 -15L46 -16|=lw2.2 M11 -5L17 -7',
-  } },
-  sunglasses: { slot: 'eyes', at: 'eyes', box: [-62, -26, 62, 26], c: ['#15131c', '#3b2f52'], z: 0.95, play: 'peek', art: {
-    classic: '=b3.4 M3 -13Q20 -17 38 -13Q39 6 32 13Q18 18 8 12Q2 2 3 -13Z|lA4 M-4 -8Q0 -11 4 -8|=lA3.4 M37 -11L47 -12|lw3 M-30 -8L-22 4|lw3 M-24 -9L-19 -2|lw3 M10 -8L18 4|lw3 M16 -9L21 -2',
-    aviator: '=b2 M3 -10Q18 -15 36 -11Q40 4 28 14Q12 20 5 4Z|=lA2.4 M3 -10Q18 -15 36 -11Q40 4 28 14Q12 20 5 4Z|lA2.4 M-4 -9H4|lA2.4 M-6 -13H6|=lA2.4 M36 -9L47 -11|=lw3 M12 -7Q16 0 14 6',
-    heart: '=b2.6 M20 16C-2 2 2 -16 12 -14Q18 -13 20 -7Q22 -13 28 -14C38 -16 42 2 20 16Z|lA3 M-3 -6Q0 -9 3 -6|=lA3 M36 -7L46 -9|=lw2.8 M10 -8Q8 -4 11 1',
-    star: '=b2.6 M20 -21L25 -8L39 -7L28 2L32 16L20 8L8 16L12 2L1 -7L15 -8Z|lA3 M-3 -5H3|=lA3 M38 -7L47 -9|=lw2.6 M17 -10L14 -3',
-    shield: 'b2.6 M-42 -13Q0 -19 42 -13Q44 4 32 10Q14 14 6 6Q0 2 -6 6Q-14 14 -32 10Q-44 4 -42 -13Z|=lA3.4 M41 -11L47 -12|lw3.4 M-32 -8L-14 -10|lw2.4 M12 -11L18 -11',
-  } },
-  mask: { slot: 'eyes', at: 'eyes', box: [-56, -34, 56, 24], c: ['#7a2bd6', '#ffd257'], z: 0.95, play: 'peek', art: 'a M0 -6C-16 -22 -40 -22 -52 -30C-50 -4 -40 18 -22 16Q-8 14 0 6Q8 14 22 16C40 18 50 -4 52 -30C40 -22 16 -22 0 -6Z|=K M8 -1Q18 -11 32 -5Q28 9 18 8Q10 7 8 -1Z|=lb2 M8 -10Q28 -20 46 -20|b o 0 -8 4' },
-  eyepatch: { slot: 'eyes', at: 'eyes', box: [-62, -40, 62, 18], c: ['#1d1a26'], z: 0.95, play: 'peek', art: 'lA3 M-47 -25Q0 -22 48 3|a M4 -14Q20 -18 34 -8Q34 12 20 14Q6 12 4 -14Z' },
   // ---- at the ears
   headphones: { slot: 'ears', at: 'drop', box: [-88, -90, 88, 32], c: ['#ff4f7d', '#ffffff', '#2a2536'], z: 0.5, play: 'pop', art: 'la12 M-65 -12C-68 -62 -36 -79 0 -79C36 -79 68 -62 65 -12|lA8 M-65 -12C-68 -62 -36 -79 0 -79C36 -79 68 -62 65 -12|ha3 M-52 -48Q-38 -70 -8 -76|=c M52 -20Q48 4 54 22Q60 24 62 20V-18Q58 -24 52 -20Z|=a M60 -22Q82 -24 82 2Q82 26 60 24Q56 0 60 -22Z|=b o 71 1 6 11' },
   earbuds: { slot: 'ears', at: 'drop', box: [-68, -16, 68, 26], c: ['#ffffff'], z: 0.7, play: 'pop', art: '=a o 57 -4 7.5 8|=a M53 0L51 20Q55 24 59 20L62 2Z|=K o 58 -5 2.2 3' },
@@ -143,21 +114,6 @@ export const PIECES = {
   necklace: { slot: 'neck', at: 'drop', box: [-60, 16, 60, 88], c: ['#ffcf3f', '#ff3d6e'], z: 0.86, play: 'swing', art: NECKLACES },
   tie: { slot: 'neck', at: 'drop', box: [-28, 32, 28, 100], c: ['#d6324a', '#ffffff'], z: 0.9, play: 'swing', art: { tie: 'a M-7 48L-13 84L0 96L13 84L7 48Z|a M-9 38H9L6 50H-6Z|lB2.6 M-10 66L8 58|lB2.6 M-11 78L11 68', bow: '=a M2 46C12 32 24 34 24 46C24 58 12 60 2 46Z|a o 0 46 5 6|=la1.3 M6 46L16 44' } },
   lei: { slot: 'neck', at: 'drop', box: [-68, 14, 68, 82], c: ['#ff7ab8', '#ffd257', '#ffffff'], z: 0.9, play: 'swing', art: '=a o 57 26 9|=b o 57 26 3|=c o 46 40 9|=b o 46 40 3|=a o 32 52 9|=b o 32 52 3|=c o 16 60 9|=b o 16 60 3|a o 0 63 9.5|b o 0 63 3.4' },
-  // ---- clothes, around the lower half of the drop
-  hoodie: { slot: 'body', at: 'drop', box: [-76, 0, 76, 84], c: ['#5b5bd6', '#ffffff'], z: 0.8, play: 'pop', art: { plain: `a M-64 14C-46 36 -24 46 0 46C24 46 46 36 64 14C70 40 52 66 34 73Q0 82 -34 73C-52 66 -70 40 -64 14Z|la1.6 M-61 24C-40 46 -20 54 0 54C20 54 40 46 61 24|la1.6 M-24 76L-18 62H18L24 76|lB2.6 M-10 52Q-13 60 -11 67|lB2.6 M10 52Q13 60 11 67|B t 0 70 9`, zip: 'a M-64 14C-46 36 -24 46 0 46C24 46 46 36 64 14C70 40 52 66 34 73Q0 82 -34 73C-52 66 -70 40 -64 14Z|la1.6 M-61 24C-40 46 -20 54 0 54C20 54 40 46 61 24|lb2.4 M0 48V78|b M-2.5 54H2.5V61H-2.5Z' } },
-  hood: { slot: 'hood', at: 'drop', behind: true, box: [-88, -92, 88, 60], c: ['#5b5bd6'], art: 'a M-66 46C-92 -20 -66 -88 0 -88C66 -88 92 -20 66 46Q0 66 -66 46Z|=la1.6 M56 -60Q80 -20 66 40' },
-  jacket: { slot: 'body', at: 'drop', box: [-78, -2, 78, 84], c: ['#201d29', '#c9d2e6', '#ffffff'], of: { varsity: ['#c92a3a', '#ffffff', '#f4ead6'], track: ['#2456c9', '#ffffff'], suit: ['#23283a', '#c9d2e6', '#ffffff'], denim: ['#5b86c9', '#e6b45a', '#ffffff'] }, z: 0.8, play: 'pop', art: {
-    leather: 'c M-34 34Q0 54 34 34L22 76Q0 80 -22 76Z|=a M66 6C74 38 56 68 32 75L8 78C14 62 20 50 34 34C46 30 58 18 66 6Z|=a M66 6L38 24L20 54L34 52L30 44L58 24Z|=lb2 M12 76Q18 60 26 52|=lb2 M42 58L54 50|=B o 48 34 1.8',
-    varsity: 'c M-30 38Q0 54 30 38L16 78H-16Z|=a M64 8C74 38 56 68 32 75L6 79C8 60 14 48 28 38C44 32 56 20 64 8Z|=b M64 8L60 18C48 34 32 44 18 52L28 38C44 32 56 20 64 8Z|=lB3 M34 74Q54 66 64 48|=b o 12 62 2.6|=b o 9 72 2.6|B t 36 55 17',
-    track: 'a M-64 12C-46 34 -24 44 0 44C24 44 46 34 64 12C72 38 54 66 34 73Q0 82 -34 73C-54 66 -72 38 -64 12Z|a M-26 36Q0 50 26 36L22 52Q0 60 -22 52Z|lb2.6 M0 50V79|=lB3.4 M62 24Q60 50 42 68|=lB3.4 M55 30Q53 52 36 70',
-    suit: 'w M-32 36Q0 54 32 36L10 78H-10Z|=a M64 8C74 38 56 68 32 75L4 80C6 66 12 54 32 36C46 30 56 20 64 8Z|=a M44 26L20 56L30 58L28 50L50 34Z|=B o 9 70 2.2',
-    denim: 'c M-30 38Q0 54 30 38L16 78H-16Z|=a M64 8C74 38 56 68 32 75L6 79C8 60 14 48 28 38C44 32 56 20 64 8Z|=a M56 18L30 34L24 50L46 42L60 28Z|=lb1.6 M8 76Q10 62 18 52|=lb1.6 M36 58H52V50|=b o 44 54 2.2',
-  } },
-  dress: { slot: 'body', at: 'drop', box: [-100, 10, 100, 104], c: ['#ff7ab0', '#ffffff'], z: 0.8, play: 'swing', art: { flared: 'a M-58 18C-40 40 -20 46 0 46C20 46 40 40 58 18C62 36 72 60 94 84Q82 96 68 90Q54 102 38 94Q20 104 0 96Q-20 104 -38 94Q-54 102 -68 90Q-82 96 -94 84C-72 60 -62 36 -58 18Z|=la1.5 M30 52Q44 74 50 94|=la1.5 M12 56Q18 78 20 97|b M-60 22C-40 44 -20 51 0 51C20 51 40 44 60 22L61 30C42 52 20 59 0 59C-20 59 -42 52 -61 30Z', tutu: 'c M-62 40Q-96 62 -98 78Q0 104 98 78Q96 62 62 40Z|b M-60 38Q-88 54 -90 68Q0 92 90 68Q88 54 60 38Z|a M-58 18C-40 40 -20 46 0 46C20 46 40 40 58 18C62 34 60 46 52 56Q0 74 -52 56C-60 46 -62 34 -58 18Z', gown: 'a M-52 26C-36 42 -18 47 0 47C18 47 36 42 52 26C56 44 78 70 90 98Q0 108 -90 98C-78 70 -56 44 -52 26Z|=la1.4 M24 52Q44 74 54 99|lb2 M-50 34Q0 62 50 34|w o -22 70 1.8|w o 14 64 1.8|w o 34 84 1.8|w o -46 88 1.8|w o -2 86 1.8' } },
-  coat: { slot: 'body', at: 'drop', box: [-88, 2, 88, 106], c: ['#c79a6b', '#5b3a22', '#ffffff'], z: 0.8, play: 'pop', art: 'c M-26 38Q0 52 26 38L14 60H-14Z|a M-66 10C-50 32 -36 38 -24 40L0 62L24 40C36 38 50 32 66 10C76 40 78 74 82 98Q0 110 -82 98C-78 74 -76 40 -66 10Z|=a M52 24L22 40L6 60L20 62L48 38Z|la1.6 M4 62V104|b o 14 72 3|b o 14 86 3|b o -8 72 3|b o -8 86 3' },
-  sailor: { slot: 'body', at: 'drop', box: [-74, 6, 74, 84], c: ['#ffffff', '#27408b', '#ff4f5e'], z: 0.8, play: 'pop', art: 'a M-62 16C-44 38 -22 47 0 47C22 47 44 38 62 16C68 40 52 66 34 73Q0 82 -34 73C-52 66 -68 40 -62 16Z|=b M62 14C50 32 26 44 0 58L-1 66C28 58 54 44 66 26Z|=lw1.8 M60 26C44 42 22 52 4 60|=c M0 60C12 52 22 56 20 64C18 72 8 70 0 62Z|c M-4 62L-10 78L0 72L10 78L4 62Z' },
-  stripes: { slot: 'body', at: 'drop', box: [-74, 6, 74, 84], c: ['#ffffff', '#27408b'], z: 0.8, play: 'pop', art: 'a M-62 16C-44 38 -22 47 0 47C22 47 44 38 62 16C68 40 52 66 34 73Q0 82 -34 73C-52 66 -68 40 -62 16Z|lB3.6 M-63 28C-42 50 -20 57 0 57C20 57 42 50 63 28|lB3.6 M-58 42C-40 60 -20 66 0 66C20 66 40 60 58 42|lB3.6 M-48 58Q-24 74 0 74Q24 74 48 58' },
-  overalls: { slot: 'body', at: 'drop', box: [-74, 10, 74, 84], c: ['#4a78c9', '#ffd257'], z: 0.8, play: 'pop', art: 'a M-60 38C-40 52 -30 50 -26 50L-24 42Q0 52 24 42L26 50C30 50 40 52 60 38C58 58 46 68 34 73Q0 82 -34 73C-46 68 -58 58 -60 38Z|=a M22 48L46 22L54 26L30 54Z|=b o 26 50 3.4|la1.6 M-12 56H12V68Q0 73 -12 68Z' },
   sash: { slot: 'neck', at: 'drop', box: [-66, -10, 66, 76], c: ['#ffd257', '#d6324a'], z: 0.88, play: 'pop', art: 'a M-62 -4L-52 -10Q-10 30 48 48L38 62Q-22 42 -62 -4Z|B t/33 1 37 11' },
   // ---- under her
   gloves: { slot: 'hands', at: 'drop', box: [-94, 2, 94, 58], c: ['#ffffff', '#ff5f8f'], z: 1.02, play: 'flap', art: '=a M60 40C54 34 54 24 60 19Q56 9 62 7Q67 6 69 15Q71 5 77 6Q82 8 79 17Q87 12 90 18Q91 24 84 28Q88 38 79 43Z|=la1.6 M66 22L68 28|=la1.6 M74 22L74 28|=b M57 39Q70 33 82 41Q85 49 80 53Q69 47 60 51Q54 46 57 39Z|=hw1.8 M61 26Q61 22 64 20' },
@@ -165,7 +121,6 @@ export const PIECES = {
   heels: { slot: 'feet', at: 'feet', box: [-54, 50, 54, 92], c: ['#e8234a'], z: 0.6, play: 'stomp', art: '=a M8 58Q10 52 16 56Q28 64 44 80Q50 86 44 87H32Q24 74 14 72L12 88H8Q6 72 8 58Z|=ha2.4 M18 62Q28 68 38 80' },
   boots: { slot: 'feet', at: 'feet', box: [-54, 46, 54, 90], c: ['#2a2430', '#c9d2e6'], z: 0.6, play: 'stomp', art: '=a M8 52H28V66Q46 66 48 78H6Q7 64 8 52Z|=k M5 77H49V86H5Z|=lb2 M12 58H24|=lb2 M12 64H25' },
   wings: { slot: 'wings', at: 'drop', behind: true, box: [-142, -76, 142, 56], c: ['#ffffff', '#cfe0ff'], of: { bat: ['#4b2a6b'], butterfly: ['#ff8f3f', '#ffcf5c'] }, play: 'flap', art: { angel: '=b M48 10C70 50 116 48 126 22C112 26 104 22 100 16C118 14 134 -8 132 -28C120 -14 108 -14 102 -16C120 -28 130 -50 122 -68C100 -40 62 -44 46 -18Z|=a M46 6C66 34 104 30 114 8C100 12 92 8 90 2C106 0 120 -16 120 -34C108 -20 98 -20 92 -22C106 -32 114 -46 110 -60C92 -38 60 -40 46 -18Z', bat: '=a M46 -8C70 -40 100 -58 134 -58C120 -42 122 -30 130 -14C114 -16 106 -8 106 6C92 -4 80 2 76 18C66 6 54 8 46 14Z|=la1.6 M50 -4Q88 -40 130 -56|=la1.6 M52 0Q80 -20 106 4', butterfly: '=a M46 -8C64 -66 124 -80 132 -44C136 -14 92 0 48 2Z|=b M48 4C84 0 116 14 104 40C90 62 58 40 48 12Z|=lw3 M74 -30Q96 -52 114 -44|=w o 86 22 5' } },
-  cape: { slot: 'wings', at: 'drop', behind: true, box: [-104, 0, 104, 112], c: ['#d6263c', '#8a1226'], play: 'swing', art: 'a M-54 16Q0 40 54 16C70 46 88 78 98 100Q74 110 52 100Q26 112 0 102Q-26 112 -52 100Q-74 110 -98 100C-88 78 -70 46 -54 16Z|=la1.6 M30 40Q46 72 52 98' },
   // ---- make-up
   lips: { slot: 'lips', at: 'mouth', box: [-22, -12, 22, 14], c: ['#e8174b'], z: 0.94, play: 'pop', art: 'lA0.1 M0 0' }, // the mouth itself takes the colour (paint below)
   freckles: { slot: 'cheeks', at: 'cheeks', box: [-10, -8, 10, 8], c: ['#b0603a'], z: 0.94, art: 'A o -5 -2 1.3|A o 0 1.6 1.3|A o 5 -1 1.3|A o -2 -4.6 1|A o 3 4.6 1' },
@@ -214,24 +169,10 @@ export const PIECES = {
 };
 export const NAMES = Object.keys(PIECES);
 
-// ------------------------------------------------------------------ hair
-
-// A hairdo is a front, perhaps a back or a bun, and strands: { from: where it is tied, to: which way it leaves, long, wide, kind }.
-const TAIL = { kind: 'hair', long: 104, wide: 17, tie: 1 };
-export const HAIR = {
-  ponytail: { ways: { high: { front: 'side', tails: [{ ...TAIL, from: [18, -62], to: [0.95, -0.55] }] }, low: { front: 'curtain', tails: [{ ...TAIL, from: [48, 26], to: [0.9, 0.3], long: 74, behind: 1 }] }, side: { front: 'side', tails: [{ ...TAIL, from: [52, -34], to: [1, -0.2], long: 96 }] }, sleek: { front: 'slick', tails: [{ ...TAIL, from: [14, -66], to: [0.8, -0.8], long: 124, wide: 15 }] } } },
-  twintails: { ways: { high: { front: 'full', tails: [{ ...TAIL, from: [44, -48], to: [0.95, -0.4], long: 92, wide: 15 }, { ...TAIL, from: [-44, -48], to: [-0.95, -0.4], long: 92, wide: 15 }] }, low: { front: 'curtain', tails: [{ ...TAIL, from: [58, 14], to: [0.8, 0.5], long: 66, wide: 13 }, { ...TAIL, from: [-58, 14], to: [-0.8, 0.5], long: 66, wide: 13 }] } } },
-  braids: { ways: { two: { front: 'curtain', tails: [{ ...TAIL, kind: 'braid', from: [57, 12], to: [0.6, 0.8], long: 80, wide: 10 }, { ...TAIL, kind: 'braid', from: [-57, 12], to: [-0.6, 0.8], long: 80, wide: 10 }] }, one: { front: 'side', tails: [{ ...TAIL, kind: 'braid', from: [52, -6], to: [0.8, 0.4], long: 104, wide: 12 }] } } },
-  updo: { ways: { bun: { front: 'side', bun: 'top', tails: [] }, space: { front: 'full', bun: 'space', tails: [] } } },
-  long: { ways: { straight: { front: 'curtain', tails: [-1, 1].flatMap((s) => [{ kind: 'hair', from: [s * 50, -26], to: [s * 0.5, 0.9], long: 118, wide: 19, behind: 1 }, { kind: 'hair', from: [s * 60, -6], to: [s * 0.35, 1], long: 90, wide: 12 }]) }, bangs: { front: 'full', tails: [-1, 1].flatMap((s) => [{ kind: 'hair', from: [s * 50, -26], to: [s * 0.5, 0.9], long: 118, wide: 19, behind: 1 }, { kind: 'hair', from: [s * 60, 2], to: [s * 0.35, 1], long: 78, wide: 12 }]) } } },
-  bob: { ways: { bangs: { front: 'full', back: 'bob', tails: [] }, side: { front: 'side', back: 'bob', tails: [] }, parted: { front: 'curtain', back: 'bob', tails: [] } } },
-  short: { ways: { messy: { front: 'messy', tails: [] }, side: { front: 'side', tails: [] }, slick: { front: 'slick', tails: [] } } },
-};
-
 // ------------------------------------------------------------------ what a plan says
 
 const LOOK = /^([+\-~!]?)\s*([a-z0-9]+)((?:[:/][a-z0-9]+)*)((?:\s*#[0-9a-f]{6})*)(?:\s*@([a-z]+))?(?:\s*["']([^"'<>&]{0,12})["'])?/i;
-const SAME = { tracksuit: ['jacket', 'track'], suit: ['jacket', 'suit'], earphones: ['earbuds'], airpods: ['earbuds'], earring: ['hoops'], earrings: ['hoops'], bun: ['updo', 'bun'], pigtails: ['twintails'], sneakers: ['trainers'], microphone: ['mic'], bow: ['ribbon'], hat: ['bucket'], gown: ['dress', 'gown'], tutu: ['dress', 'tutu'], pearls: ['necklace', 'pearls'], tiara: ['crown', 'tiara'] }; // other words for it
+const SAME = { earphones: ['earbuds'], airpods: ['earbuds'], earring: ['hoops'], earrings: ['hoops'], sneakers: ['trainers'], microphone: ['mic'], bow: ['ribbon'], hat: ['bucket'], pearls: ['necklace', 'pearls'], tiara: ['crown', 'tiara'] }; // other words for it
 const HELD = new Set(['prop', 'over', 'over2', 'pin2']); // what she holds or what floats beside her is there for its moment, however it is asked for
 /** `+cap:back #222222 #e8323c '404'`: + on, - off, ~ play with it, ! for this moment only; whatever else stands behind it is passed over. Null for
  *  what nobody knows; `own` are the pieces drawn for the song. */
@@ -242,14 +183,14 @@ export function readLook(said, own = {}) {
   const op = sign || '+';
   const called = raw.toLowerCase();
   const [name, usual] = Object.hasOwn(own, called) ? [called] : SAME[called] ?? [called];
-  if (!(name in HAIR) && !(name in PIECES) && !(name in own)) return null;
-  const piece = own[name] ?? PIECES[name];
-  const known = piece ? (typeof piece.art === 'string' ? {} : piece.art) : HAIR[name].ways;
+  const piece = Object.hasOwn(own, name) ? own[name] : Object.hasOwn(PIECES, name) ? PIECES[name] : null;
+  if (!piece) return null;
+  const known = typeof piece.art === 'string' ? {} : piece.art;
   const way = ways.toLowerCase().split(/[:/]/).find((w) => Object.hasOwn(known, w)) ?? usual; // of a way there is not, the usual one
-  return { op: op === '+' && piece && HELD.has(piece.slot) ? '!' : op, name, way, colors: colors.match(/#[0-9a-f]{6}/gi) ?? [], pattern: PATTERNS[pattern] ? pattern : '', text: text ?? '' };
+  return { op: op === '+' && HELD.has(piece.slot) ? '!' : op, name, way, colors: colors.match(/#[0-9a-f]{6}/gi) ?? [], pattern: PATTERNS[pattern] ? pattern : '', text: text ?? '' };
 }
 
-const PLACES = ['drop', 'eyes', 'mouth', 'side', 'front', 'over', 'balloon'];
+const PLACES = ['drop', 'mouth', 'side', 'front', 'over', 'balloon'];
 /** A piece somebody drew for one song: { name, at, box, c, art }. Null when it is not safe, not small or not in the notation. */
 export function tailored({ name, at = 'front', art, c = [], play = 'bounce' }) {
   if (typeof art !== 'string' || art.length > 1400 || art.split('|').length > 16 || !/^[a-z][a-z0-9]{1,15}$/.test(name ?? '')) return null;

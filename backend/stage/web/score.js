@@ -53,7 +53,7 @@ const main = (mix) => Object.keys(mix).reduce((a, b) => (mix[b] > mix[a] ? b : a
 
 // A thing that is named is worn, held or done on that very word: [the word, what she does, how long, whether it suits a sad song].
 const THINGS = [
-  [/포니테일|ponytail|묶어|묶고/i, '+ponytail:high', 0, 1], [/립스틱|lip ?stick|lip ?gloss|틴트/i, '+lips #e8174b', 0], [/선글라스|sunglass|shades\b/i, '+sunglasses', 0], [/안경|\bglasses/i, '+glasses', 0],
+  [/포니테일|ponytail|묶어|묶고/i, '+ribbon', 0, 1], [/립스틱|lip ?stick|lip ?gloss|틴트/i, '+lips #e8174b', 0],
   [/404|new era|뉴에라/i, '+cap:front #1c1d26 #e8323c "404"', 0], [/모자|\bcaps?\b/i, '+cap', 0], [/왕관|\bcrown|\bqueen|\bking\b|princess|공주|여왕/i, '+crown', 0], [/구두|힐\b|\bheels?\b/i, '+heels', 0],
   [/운동화|신발|sneakers|\bshoes?\b|trainers/i, '+trainers', 0], [/날개|\bwings?\b|angel|천사|羽/i, '+wings', 0], [/이어폰|earphone|earbud|playlist|플레이리스트/i, '+earbuds', 0], [/헤드폰|headphone/i, '+headphones', 0],
   [/목걸이|necklace|\bchains?\b/i, '+necklace', 0], [/산타|santa|christmas|크리스마스/i, '+santa', 0], [/우산|umbrella|비가|빗방울|\brain(ing|y)?\b|傘|雨/i, '!umbrella', 7, 1], [/전화|\bphones?\b|wi-?fi|문자|메시지|text me|電話/i, '!phone', 3, 1],
@@ -66,9 +66,9 @@ const THINGS = [
 ];
 // What she comes in when nobody has thought about the song.
 const KITS = {
-  dark: [['+long:straight #2b2230', '+scarf #6d7fa8 #e8ecf7'], ['+bob:side #2b2230', '+coat #8a7560 #3b2c22']],
-  bright: [['+twintails:high #6b3a2a #ff5f8f', '+dress #ff7ab0'], ['+long:bangs #4a2c23', '+overalls'], ['+bob:bangs #5a3327', '+ribbon', '+stripes']],
-  tough: [['+ponytail:sleek #1d1a26 #c9d2e6', '+jacket:leather', '+hoops'], ['+braids:two #1d1a26 #e8323c', '+hoodie #2a2536', '+necklace:chain']],
+  dark: [['+beret #3a3350', '+scarf #6d7fa8 #e8ecf7'], ['+bucket #4a4038 #8a7560', '+scarf #8a7560 #e8dcc8']],
+  bright: [['+ribbon', '+necklace:pearls'], ['+flowercrown', '+hoops:cherry'], ['+starpin', '+hoops:star']],
+  tough: [['+cap:back #1d1a26 #c9d2e6', '+choker:spikes', '+hoops'], ['+beanie:long #1d1a26 #e8323c', '+necklace:chain']],
 };
 
 const MOST_THINGS = 3;
@@ -199,7 +199,7 @@ export function improvise({ lyrics = [], beats } = {}) {
   return [...acts, ...props(lyrics, kind, hook)].sort((a, b) => a.t - b.t);
 }
 
-/** Acts as rows, for few words: `7:3 joy6 longing4 | +ponytail:high #4a2c23, -cap | #hex #hex #hex`. In front stands the line and the word in it,
+/** Acts as rows, for few words: `7:3 joy6 longing4 | +cap:front #4a2c23, -scarf | #hex #hex #hex`. In front stands the line and the word in it,
  *  counted from 1, or `t12.5` seconds; then what she feels, what changes in her looks, her tint. Empty parts and ends may be left out. */
 export function readRows(text) {
   const out = [];

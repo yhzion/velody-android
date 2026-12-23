@@ -8,13 +8,12 @@ import re
 import models
 from common import WEB
 
-INSIDE = {"fringe", "bun", "bob", "scrunchie", "hood"}  # parts of a hairdo or of the hoodie, never asked for by themselves
-
-COSTUME = """Her costume is an idea about this song, not decoration. Say the title aloud and ask what else goes by that name: a garment, a brand, a thing one
+COSTUME = """Her costume is an idea about this song, not decoration. Say the title aloud and ask what else goes by that name: a hat, a jewel, a brand, a thing one
 wears or holds, a job, a person. If there is such a second meaning, she wears it: that is the joke a fan smiles at, and it is on her in the first
-seconds. Otherwise take it from the genre and its street, the words, the video, the artist. It is one whole outfit, hair, clothes and one
-accessory with character, and holds to the last line; it changes only where the story turns. What a line names that can be worn, held or done,
-she has on that very word; a metaphor stays a metaphor where the thing itself would be silly."""
+seconds. Otherwise take it from the genre and its street, the words, the video, the artist. It is one to three accessories that belong together, one of them
+with character, and holds to the last line; it changes only where the story turns. What a line names that can be worn, held or done,
+she has on that very word; a metaphor stays a metaphor where the thing itself would be silly. She is a ball of liquid: no clothes, no hair or wig, no
+glasses, nothing over her eyes; a hat, a ribbon, a crown, a jewel, a scarf or a thing to hold is welcome."""
 
 
 def _ways(body: str) -> list[str]:
@@ -41,7 +40,7 @@ def _object(text: str, name: str) -> str:
     return text.split(f"export const {name} = {{", 1)[1].split("\n};", 1)[0]
 
 
-NAMESAKES = """For each word or phrase in a song title: which garment, accessory, brand of clothing, object, food, job or character is also called that? At most
+NAMESAKES = """For each word or phrase in a song title: which hat, jewel, other accessory, brand, object, food, job or character is also called that? At most
 25 English words in all, the wearable ones first; "none" if there is none."""
 
 
@@ -59,13 +58,10 @@ def names() -> str:
     text = (WEB / "wardrobe.js").read_text()
     necklaces = _ways("{" + text.split("const NECKLACES = {", 1)[1])
     out = []
-    for kind, key in (("HAIR", "ways"), ("PIECES", "art")):
-        for name, body in re.findall(r"^  ([a-z][a-z0-9]*): (\{.*?)(?=^  [a-z][a-z0-9]*: \{|\Z)", _object(text, kind), re.M | re.S):
-            if kind == "PIECES" and name in INSIDE:
-                continue
-            m = re.search(rf"\b{key}: (?=[{{N])", body)
-            ways = [] if not m else necklaces if body[m.end()] == "N" else _ways(body[m.end():])
-            out.append(name + (":" + "|".join(ways) if ways else ""))
+    for name, body in re.findall(r"^  ([a-z][a-z0-9]*): (\{.*?)(?=^  [a-z][a-z0-9]*: \{|\Z)", _object(text, "PIECES"), re.M | re.S):
+        m = re.search(r"\bart: (?=[{N])", body)
+        ways = [] if not m else necklaces if body[m.end()] == "N" else _ways(body[m.end():])
+        out.append(name + (":" + "|".join(ways) if ways else ""))
     return " ".join(out)
 
 

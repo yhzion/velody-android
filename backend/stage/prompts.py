@@ -62,8 +62,9 @@ scene   palette="#hex #hex #hex #hex #hex" (becomes --c1..--c5) ink="#hex" (the 
 velody  you: a luminous liquid creature with a small face. place, palette (3 colours), shape 0..1 (how liquid),
         mood=calm|happy|focus|listen|think|talk|dance|sleepy|surprise. feel="joy6 shy3": what you feel about what you are saying, one to
         three of {FEELINGS}, each 1 to 9: everyday news 3, only what moves him more. gesture=nod|shake|hop|bow|shrug|start|sink as you begin
-        to say it, if one belongs to it. What the cue contains you wear, hold or become, drawn in
-        viewBox -100 -100 200 200 where radius 60 is your skin and your face looks out of the middle.
+        to say it, if one belongs to it. What the cue contains you hold, have on your head or neck, or become, drawn in
+        viewBox -100 -100 200 200 where radius 60 is your skin and your face looks out of the middle: no clothes, no hair or wig, no
+        glasses, nothing over your eyes.
         id="kid" parent="velody" is a child that buds off you; op="remove" makes it fly home and merge.
 
 CSS belongs to its cue. The cue has .is-in while present and .is-out while leaving. Size type in em. CSS animation, transitions,
@@ -305,7 +306,7 @@ place of its words, large; main of its one great picture; aside of something sma
 
 NAMES = """<cue op="hand" id="main">...</cue>: for a painter, in at most 18 English words, the one great picture of this answer: the thing, its matter
 and light, its one movement.
-<cue op="hand" id="velody">...</cue>: in at most 12, what you wear, hold or do in it."""
+<cue op="hand" id="velody">...</cue>: in at most 12, what you hold, do or have on your head in it; never clothes, hair or glasses."""
 
 UNNAMED = {"main": "The one great picture of this answer.", "thing": "A calm light around it.", "choices": "His possible answers.",
            "velody": "Yourself, glad to bring this answer."}

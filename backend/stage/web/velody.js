@@ -1098,7 +1098,7 @@ export class Velody {
     return this.alive;
   }
 
-  /** Puts on, takes off, plays with: `+cap:back #222222 "404"`, `-cap`, `~sunglasses`, `!phone` (wardrobe.js). */
+  /** Puts on, takes off, plays with: `+cap:back #222222 "404"`, `-cap`, `~scarf`, `!phone` (wardrobe.js). */
   wear(said, hold) {
     return this.wardrobe.do(said, hold);
   }
@@ -1773,7 +1773,7 @@ export class Velody {
     this.express(t, dt, g, dance);
     this.flesh.set(this.box);
     this.wardrobe.step(t, dt, sig);
-    this.wardrobe.build(t, dt); // may reach further than she does
+    this.wardrobe.build(t); // may reach further than she does
     if (this.wardrobe.count[0]) u[11] *= 0.3; // her light would lie like a veil over what is behind her
 
     if (this.worn.length || this.old.length) this.carry(this.headM);

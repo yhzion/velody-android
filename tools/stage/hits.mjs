@@ -42,7 +42,7 @@ const seen = await page.evaluate(async ({ music, raw, FOR, from }) => {
       frames.push([t, Float32Array.from(v.pose)]);
       for (const w of v.wardrobe.worn) if (w.k >= 0.9 && !known.has(w)) {
         known.add(w);
-        worn.push([w.group, t]);
+        worn.push([w.name, t]);
       }
       if (t < from + FOR) requestAnimationFrame(look); else ok();
     };
@@ -70,7 +70,7 @@ const seen = await page.evaluate(async ({ music, raw, FOR, from }) => {
     for (const l of a.look ?? []) {
       const { op, name } = typeof l === 'string' ? readLook(l) ?? {} : l;
       if (op !== '+' && op !== '!') continue;
-      const w = worn.find(([g, t]) => (g === name || (g === 'hair' && !worn.some(([q]) => q === name))) && Math.abs(t - a.t) < 0.8);
+      const w = worn.find(([g, t]) => g === name && Math.abs(t - a.t) < 0.8);
       if (w) pieces.push(w[1] - a.t);
     }
   }
