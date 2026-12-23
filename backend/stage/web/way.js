@@ -1178,9 +1178,9 @@ export class Way {
       if (before.kind === 'out') {
         const { hole } = s.from;
         put(s.t + 0.5, -hole.w * 0.3, hole.y - hole.h * 0.45, 0, last.r / before.fit.s); // through the opening after the camera
-        put(s.t + 0.95, hole.w * 0.6, hole.y - hole.h * 0.45, 0, last.r / before.fit.s);
+        put(s.t + 0.95, hole.w * 1.5, hole.y - hole.h * 0.45, 0, last.r / before.fit.s);
       }
-      if (before.kind === 'out') put(s.t + 1.4, 1.2, 0, (s.from.room + 1.6) * s.side); // beside the thing out of which she came
+      if (before.kind === 'out') put(s.t + 1.5, 3, 0, Math.min(4, s.from.room + 1.6) * s.side); // before the thing out of which she came, well clear of its front
       else put(s.t + 0.9, ...forward(s.t + 1.8));
     } else put(s.t - 9, ...forward(s.t + 1));
     const verses = this.stanzas(s);
