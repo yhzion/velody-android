@@ -1,4 +1,4 @@
-"""What kind of music a song is: from the styles that are heard to the shared keys, and how the record reaches the track, the page and the disk."""
+"""What kind of music a song is: the shared keys, the record, and how it reaches the track, the page and the disk."""
 import asyncio
 import importlib.util
 import json
@@ -15,41 +15,36 @@ import taste
 
 STEPS = {"dance": [0.1, 0.1, 0.9, 0.9], "female": [0.9, 0.9, 0.1, 0.1], "voice": [0.9, 0.9, 0.9, 0.9], "acoustic": [0.2] * 4, "electronic": [0.7] * 4,
          "arousal": [0.2, 0.2, 0.8, 0.8], "valence": [0.5] * 4}
-HEARD = {"styles": {"Pop---Enka": 0.6, "Electronic---Disco": 0.2}, "steps": STEPS, "words": {"film": 0.5, "happy": 0.4, "love": 0.2}, "every": 5.0}
-
-
-def best(styles: dict, tongue: str) -> str:
-    return taste.genres(styles, tongue)[0][0]
+HEARD = {"genre": {"trot": 0.6, "kpop": 0.3, "jpop": 0.1}, "styles": {"Pop---Enka": 0.6, "Electronic---Disco": 0.2, "Hip Hop---Trap": 0.1}, "steps": STEPS,
+         "words": {"film": 0.5, "happy": 0.4, "love": 0.2}, "every": 5.0}
 
 
 class GenreTest(StageTest):
-    def test_every_key_is_one_of_the_shared_ones(self) -> None:
-        named = {key for _, share in taste.STYLES for key in share} | {key for tongue in taste.SUNG_IN.values() for part in tongue.values() for key in part}
-        self.assertEqual({key for key in named if not key.startswith("*")}, set(taste.GENRES) - {"soundtrack", "carol"}, "each can be heard, no other is told")
-        self.assertEqual({key for key in named if key.startswith("*")}, set(taste.SUNG_IN["ko"]) & {k for k in named if k.startswith("*")})
-        for tongue in taste.SUNG_IN.values():
-            self.assertLessEqual({"*kayo", "*old", "*world"}, tongue.keys())
+    @unittest.skipUnless(importlib.util.find_spec("numpy"), "needs numpy")
+    def test_every_key_that_was_learnt_is_one_of_the_shared_ones(self) -> None:
+        import numpy
+        learnt = numpy.load(STAGE / "palate_genres.npz")
+        self.assertEqual(set(learnt["keys"].tolist()), set(taste.GENRES) - {"soundtrack", "carol"}, "each can be heard, no other is told")
+        self.assertEqual((learnt["weight"].shape, learnt["bias"].shape), ((768, 25), (25,)))
+        self.assertLessEqual({key for keys in taste.ELSEWHERE.values() for key in keys}, set(taste.GENRES))
 
-    def test_the_language_tells_what_a_style_of_the_shops_is(self) -> None:
-        old, folk = {"Pop---Kayōkyoku": 0.6, "Pop---Enka": 0.4}, {"Folk, World, & Country---Hindustani": 0.5}
-        self.assertEqual((best(old, "ko"), best({"Pop---Kayōkyoku": 0.6, "Pop---City Pop": 0.5}, "ja")), ("trot", "citypop"))
-        self.assertEqual((best(folk, "ko"), best(folk, "")), ("gugak", "folk"))
+    def test_the_words_decide_between_what_sounds_alike(self) -> None:
+        heard = {"kpop": 0.4, "jpop": 0.35, "pop": 0.25}
+        self.assertEqual([taste.genres(heard, tongue)[0][0] for tongue in ("ko", "ja", "", None)], ["kpop", "jpop", "pop", "kpop"])
 
     def test_the_sound_leads(self) -> None:
-        for language in ("ko", "ja", ""):
-            self.assertEqual(best({"Rock---Thrash": 0.9, "Rock---Heavy Metal": 0.8}, language), "metal")
-            self.assertEqual(best({"Jazz---Hard Bop": 0.9}, language), "jazz")
+        for language in ("ko", "ja", "", None):
+            self.assertEqual(taste.genres({"metal": 0.9, "kpop": 0.05, "jpop": 0.05}, language)[0][0], "metal")
+        self.assertEqual(taste.genres({"kpop": 0.95, "pop": 0.05}, "")[0][0], "kpop", "it may be sung in English")
 
-    def test_probabilities_are_ordered_and_never_more_than_one(self) -> None:
-        told = taste.genres({"Rock---Punk": 0.9, "Rock---Hard Rock": 0.8, "Blues---Electric Blues": 0.7}, "")
-        self.assertEqual([k for k, _ in told], ["punk", "rock", "blues"])
-        self.assertLessEqual(sum(p for _, p in told), 1.001)
-        self.assertLess(taste.genres({"Rock---Punk": 0.1}, "")[0][1], 0.2, "what is hardly heard is not made certain")
+    def test_probabilities_stay_probabilities(self) -> None:
+        self.assertAlmostEqual(sum(p for _, p in taste.genres({"kpop": 0.4, "jpop": 0.35, "pop": 0.25}, "ko")), 1.0, 2)
 
     def test_language_of_a_song(self) -> None:
         self.assertEqual(taste.tongue({"title": "Fly", "artist": "Epik High", "lyrics": [{"text": "힘든가요 내가 짐이 돼버린"}]}), "ko")
         self.assertEqual(taste.tongue({"title": "夜に駆ける", "artist": "YOASOBI"}), "ja")
-        self.assertEqual(taste.tongue({"title": "Jolene", "artist": "Dolly Parton"}), "")
+        self.assertEqual(taste.tongue({"title": "Jolene", "artist": "Dolly Parton", "lyrics": [{"text": "I'm begging of you"}]}), "")
+        self.assertIsNone(taste.tongue({"title": "Next Level", "artist": "aespa"}), "that may be anything")
 
 
 class RecordTest(StageTest):
@@ -95,14 +90,14 @@ class SongTest(LateCase):
         track = self.track("노래")
 
         async def first(session, page):
-            tongue = Tongue({**HEARD, "styles": {"Pop---K-pop": 0.9}}, HEARD)
+            tongue = Tongue({**HEARD, "genre": {"kpop": 0.9}}, HEARD)
             with mock.patch.object(taste, "palate", tongue):
                 session.perform(track)
                 await settle()
             self.assertEqual([q["part"] for q in tongue.asked], [[taste.INSIDE * (LENGTH - taste.PART_S), taste.PART_S], None])
             told = self.told(page)
             self.assertEqual([(t["id"], t["genre"][0][0], t["from"], "energy" in t) for t in told],
-                             [("노래", "kpop", "part", False), ("노래", "trot", "whole", False), ("노래", "trot", "whole", True)])
+                             [("노래", "kpop", "part", False), ("노래", "trot", "whole", True)])
             self.assertEqual(taste.genre(performance._known["노래"].track), "trot")
 
         async def again(session, page):
@@ -112,6 +107,19 @@ class SongTest(LateCase):
             self.assertEqual(taste.genre(performance._known["노래"].track), "trot")
         self.play(first)
         self.play(again)
+
+    def test_the_ear_has_the_machine_first(self) -> None:
+        async def story(session, page):
+            self.ear.free.clear()
+            tongue = Tongue(HEARD, HEARD)
+            with mock.patch.object(taste, "palate", tongue):
+                session.perform(self.track("song"))
+                await settle()
+                self.assertEqual([q["part"] is None for q in tongue.asked], [False], "a part of it is all that is heard meanwhile")
+                self.ear.free.set()
+                await settle()
+                self.assertEqual([q["part"] is None for q in tongue.asked], [False, True])
+        self.play(story)
 
     def test_a_song_never_waits_for_it(self) -> None:
         for answer in (RuntimeError("the listener is gone"), FileNotFoundError("it was never installed"), {"styles": None}):

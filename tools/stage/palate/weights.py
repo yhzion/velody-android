@@ -33,7 +33,7 @@ def fetch(path: str) -> bytes:
 
 
 def shrink(target: Path) -> list[str]:
-    """MAEST with only as many places in time as there is sound; returns the names of its styles."""
+    """MAEST with only as many places in time as there is sound, telling also what it has understood before it says it in styles; returns their names."""
     import torch
     from onnxruntime.quantization import QuantType, quantize_dynamic
     from transformers import ASTForAudioClassification
@@ -59,11 +59,12 @@ def shrink(target: Path) -> list[str]:
                 x = layer(x)
                 x = x[0] if isinstance(x, tuple) else x
             x = body.layernorm(x)
-            return whole.classifier((x[:, 0] + x[:, 1]) / 2)
+            sense = (x[:, 0] + x[:, 1]) / 2
+            return whole.classifier(sense), sense
 
     large = target.with_suffix(".large")
-    torch.onnx.export(Short().eval(), (torch.zeros(1, 1250, 96),), str(large), input_names=["mel"], output_names=["styles"],
-                      dynamic_axes={"mel": {0: "n", 1: "t"}, "styles": {0: "n"}}, opset_version=17, dynamo=False)
+    torch.onnx.export(Short().eval(), (torch.zeros(1, 1250, 96),), str(large), input_names=["mel"], output_names=["styles", "sense"],
+                      dynamic_axes={"mel": {0: "n", 1: "t"}, "styles": {0: "n"}, "sense": {0: "n"}}, opset_version=17, dynamo=False)
     half = target.with_suffix(".part")
     quantize_dynamic(str(large), str(half), weight_type=QuantType.QInt8, op_types_to_quantize=["MatMul"], per_channel=True)
     large.unlink()

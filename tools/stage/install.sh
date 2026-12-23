@@ -26,7 +26,7 @@ TORCH_HOME="$ear/weights" "$ear/venv/bin/python" "$stage/align.py" </dev/null
 palate="$HOME/.local/share/velody/palate"
 uv venv -q --allow-existing --python 3.12 "$palate/venv"
 uv pip install -q --python "$palate/venv/bin/python" -r "$stage/palate.py"
-uv run -q "$here/palate_weights.py"
+uv run -q "$here/palate/weights.py"
 
 # What redraws pictures as living vectors has one, too; the models are fetched here, because the unit runs offline.
 drawing="$HOME/.local/share/velody/vectors/venv"
