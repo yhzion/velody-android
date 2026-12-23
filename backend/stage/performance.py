@@ -26,6 +26,7 @@ import song_media
 import song_prompts
 import songs
 import taste
+import type_direction
 import wishes
 from common import DATA
 from cues import attr, box, clean, outline, spot, with_attr, words
@@ -890,6 +891,10 @@ class Performance:
         cue = with_attr(with_attr(cue, "at", p.at), "until", f"t:{self._leaves(i):.2f}")
         if n:
             return with_attr(cue, "id", f"l{i}-x")
+        if type_direction.is_typed(cue):  # words that are bodies: they grow out of each other by themselves, so every line has a name of its own
+            for name, value in (("id", f"l{i}"), ("line", str(self.place[i])), ("place", p.shot["place"]), *([("color", self.wishes["color"])] if self.wishes["color"] else [])):
+                cue = with_attr(cue, name, value)
+            return cue
         for name, value in (("id", p.shot["id"]), ("line", str(self.place[i])), ("layer", "text"), ("place", p.shot["place"]), ("out", "0.25s")):
             cue = with_attr(cue, name, value)
         if i in self.korean:  # close above it
@@ -974,15 +979,23 @@ class Performance:
                 hand.cancel()
         p.shot = p.shot or self._shot(p)
         text = self.text[p.index]
-        opening = (f'<p class="v{p.shot["voice"]}" style="margin:0"' if self.scene  # before the light is up there are no voices yet
-                   else '<p style="margin:0;color:var(--ink);font-weight:700;font-size:1.2em;line-height:1.2"')
         sung = [q for (kind, n), q in self.pieces.items() if kind == "l" and q.written and not q.plain and self.text[n] == text]
-        p.cues = [sung[-1].cues[0]] if sung else [f'<cue split="words">{opening}>{html.escape(text)}</p></cue>']
+        p.cues = [sung[-1].cues[0]] if sung else [self._by_rule(p.index)]
         p.written = p.plain = True
         await self._send(p)
 
+    def _by_rule(self, n: int) -> str:
+        """A line as the letters of this song behave, when nobody has staged it."""
+        k = next((k for k, s in enumerate(self.sections) if n in s["lines"]), 0)
+        return type_direction.plain(n, self.text[n], self.look.sheet(), self.sections[k]["energy"] if self.sections else None,
+                                    before=self.text.get(n - 1, ""), song=self.text, section=k)
+
     async def _tell(self, cue: str) -> None:
         if self.session:
+            if type_direction.is_typed(cue):
+                cue, shapes = await asyncio.to_thread(type_direction.ready, cue)
+                if shapes:  # they go first
+                    await self.session.send(shapes)
             if attr(cue, "op") != "remove":
                 self.session.screen[attr(cue, "id") or "part"] = outline(cue)
             await self.session.send({"type": "cue", "stream": "song", "seq": 0, "xml": cue})

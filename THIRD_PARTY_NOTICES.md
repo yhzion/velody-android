@@ -11,6 +11,9 @@ Server-side dependencies (not bundled in the APK):
 - faster-whisper — MIT License.
 - NumPy — BSD-3-Clause License.
 - websockets — BSD-3-Clause License.
+- fontTools — MIT License; Brotli — MIT License (read the outlines of the stage's typefaces).
+- The stage's typefaces (tools/stage/fetch_fonts.py, from Google Fonts) — SIL Open Font License 1.1. The song screen draws
+  letters from their outlines; no font file is changed or passed on under its name.
 - yt-dlp — The Unlicense.
 - MAEST (Music Technology Group, Universitat Pompeu Fabra) music model, CC BY-NC-SA 4.0. `backend/stage/palate_genres.npz` holds
   weights of our own that were trained on its output; they are for non-commercial use only, too.

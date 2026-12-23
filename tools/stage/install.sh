@@ -11,6 +11,7 @@ for tool in ffmpeg yt-dlp omp uv acemusic; do
   PATH="$HOME/.local/bin:$PATH" command -v "$tool" >/dev/null || echo "missing: $tool"
 done
 /usr/bin/python3 -c 'import websockets, PIL' 2>/dev/null || echo "missing: python3-websockets or python3-pil"
+/usr/bin/python3 -c 'import fontTools, brotli' 2>/dev/null || echo "missing: python3-fonttools or python3-brotli"
 
 /usr/bin/python3 "$here/fetch_fonts.py"
 
