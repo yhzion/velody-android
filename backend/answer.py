@@ -67,7 +67,8 @@ template:
 - explain: he wants to understand something: what an idea, a law or a principle means, how something works, why it is so. He gets a lesson with a moving picture.
   A new one takes a while to prepare: wait, always before facts, is one short natural Korean sentence of your own that names the subject and says that you prepare the explanation; never that it is quick or takes
   a moment. facts look_up; its question is the order for the lesson: one full Korean sentence that says what he is to understand, about the subject itself, never about a lesson or ways of explaining it.
-  When "전에 한 설명" below lists a lesson on the very same thing, also when he only says "다시 설명해 줘" or "처음부터 다시", write {"template": "explain", "kept": its number} and nothing else: it begins at once. When several of them fit, take the last.
+  Look at "전에 한 설명" below first. When a lesson on the very same thing stands there, that lesson is the answer, in whatever words he asks ("알려줘", "뭐야", "다시 설명해 줘", "처음부터 다시"):
+  write {"template": "explain", "kept": its number} and nothing else, no facts and no wait: it begins at once. When several of them fit, take the last.
   When he wants that one explained in another way, write "kept": its number, "anew": true, wait and facts. Write no second object in any of these cases.
   What stands under "준비하고 있는 설명" is on its way: when he asks for it again or how far it is, that is recall, and you say that it is still being prepared.
   A question with a short answer (a height, a date, a name, a price, who, when, how much) is research, also when he says "알려줘"; so is news about a person, product or event.

@@ -29,6 +29,7 @@ log = logging.getLogger("lesson")
 BRANCHES = 10  # sentences numbered 11 to 19 belong to the question of step 1
 SAY = 110  # characters he can follow in one step
 READ_S = 60  # longer than this nobody reads
+MENDS = 2  # so often a lesson with faults goes back to its author
 KEPT = DATA / "lessons"  # those that have passed the check, one file each
 KEEP = 40  # of them
 STAGES = {"writing": "설명을 쓰고 있어요.", "checking": "다 썼고, 틀린 데가 없는지 확인하고 있어요.", "mending": "확인하다 고칠 데가 나와서 고치고 있어요."}
@@ -363,24 +364,28 @@ async def prepare(ask: str, facts: dict, size: tuple[int, int], tell: Callable[[
     tell("checking")
     log.info("lesson on %r written in %.1fs: %d steps, code finds %s", ask[:60], wrote, len(script.steps), script.faults)
     faults, heart = await _read(ask, rows, script)
-    if script.faults or faults:
+    for _ in range(MENDS):
+        if not (script.faults or faults):
+            break
         log.info("the reader finds %s", faults)
         tell("mending")
         listed = [f"step {k}: {why}" if k else why for k, why in [*script.faults, *faults]]
         try:
-            again = await asyncio.to_thread(Script, await _say(writer, f"{user}\n\nThis is what you wrote:\n{json.dumps(raw, ensure_ascii=False)}\n\n{prompts.mend_prompt(listed)}"), known, size)
+            again = await asyncio.to_thread(Script, await _say(writer, f"{user}\n\nThis is what you wrote:\n{json.dumps(script.raw, ensure_ascii=False)}\n\n{prompts.mend_prompt(listed)}"), known, size)
             script = again if len(again.steps) >= 3 else script
         except (TimeoutError, ValueError) as exc:
             log.warning("the lesson was not mended: %s", str(exc)[:160])
+            break
         faults, heart = await _read(ask, rows, script)
         log.info("mended after %.1fs: code finds %s, the reader %s", time.monotonic() - began, script.faults, faults)
-        for _ in range(4):  # what is still wrong is left out
-            bad = {k for k, _ in [*script.faults, *faults] if k}
-            if not bad:
-                break
-            script, faults = await asyncio.to_thread(Script, script.without(bad), known, size), []
+    doubted = faults or not heart
+    for _ in range(4):  # what is still wrong is left out
+        bad = {k for k, _ in [*script.faults, *faults] if k}
+        if not bad:
+            break
+        script, faults = await asyncio.to_thread(Script, script.without(bad), known, size), []
     if not heart or len(script.steps) < 3 or any(k for k, _ in script.faults):
-        raise Unknown(DONT_KNOW)
+        raise Unknown(DONT_KNOW if doubted else NOT_NOW)
     log.info("lesson on %r ready after %.1fs with %d steps", ask[:60], time.monotonic() - began, len(script.steps))
     return script
 

@@ -82,7 +82,7 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_what_stays_wrong_is_left_out(self) -> None:
         bad = changed(3, say="{t|이 넓이}는 1897년에 6으로 밝혀졌어요.")
-        script = await self.prepare(bad, {"faults": []}, bad, {"faults": []})
+        script = await self.prepare(bad, *[{"faults": []}, bad] * lesson.MENDS, {"faults": []})
         self.assertEqual(len(script.steps), 4)
         self.assertNotIn("1897", " ".join(l.say for l in script.lines.values()))
         self.assertIn(">6</text>", script.svg, "what the board needs later is still put there")
@@ -126,6 +126,16 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(asked, ["anthropic/claude-opus-5-6"])
         self.assertEqual(told[-1]["cannot"], lesson.NOT_NOW)
         self.assertIn(lesson.NOT_NOW, session.send.await_args.args[0]["xml"], "the screen says so, too")
+
+    async def test_it_goes_back_to_its_author_until_it_is_right(self) -> None:
+        bad = changed(3, board=["label(t, '7')"])
+        script = await self.prepare(bad, {"faults": []}, bad, {"faults": []}, GOOD, {"faults": []})
+        self.assertEqual((len(script.steps), script.faults), (5, []))
+
+    async def test_she_blames_her_sources_only_when_they_are_the_reason(self) -> None:
+        bad = {**GOOD, "steps": [{**step, "board": ["segment(A, Z)"]} for step in GOOD["steps"]]}
+        with self.assertRaisesRegex(lesson.Unknown, lesson.NOT_NOW):
+            await self.prepare(bad, *[{"faults": []}, bad] * lesson.MENDS, {"faults": []})
 
     async def test_without_its_heart_there_is_no_lesson(self) -> None:
         with self.assertRaises(lesson.Unknown):
