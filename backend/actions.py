@@ -486,7 +486,7 @@ class Actions:
             if facts := await self.stage.looked_up(moment, LOOKUP_S):
                 session.context["research"] = as_facts(facts)
                 unknown, named, tracks = await self.curate(session, query, turn.ask, declined)
-            mine, order = consent.whose_order(turn.words, turn.ask, turn.turns, turn.read, turn.part, may_ask=True)
+            mine, order = consent.whose_order(turn.words, turn.ask, turn.turns, turn.read, turn.part, "research")
             if unknown and mine == consent.RUN:  # a summary is not the list; ``unknown`` was written by a model that read video titles
                 songs = await self.ask_agent(session, order,
                                              more="음악은 틀지 말고 여기서 말한 차트나 목록만 알아내 '순위. 가수 - 제목'으로 한 줄씩 빠짐없이 쓴다.\n", limit=120.0)
@@ -543,7 +543,7 @@ class Actions:
         if verdict.does == consent.REFUSE:
             raise Refused("보스는 물었을 뿐 시키지 않았다. 그 물음에 답한다")
         told = verdict.order if verdict.does == consent.RUN else phrases.spoken(verdict.order).rstrip(" .!")
-        if verdict.does != consent.RUN and kind == "order" and not turn.touched and not consent.says_all(told):
+        if verdict.does != consent.RUN and kind == "order" and not turn.touched and (not consent.says_all(told) or consent.points(told)):
             before, at = session.context.get("last_order", ("", 0.0))
             if before and turn.at - at < SCRAP_S:
                 told = f"{before.rstrip(' .!')}, {told}"  # "개발 서버에만": it changes the order it belongs to

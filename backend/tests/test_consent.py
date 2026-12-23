@@ -109,7 +109,7 @@ class OrderTable(unittest.TestCase):
     def test_b_his_own_order_goes_as_he_said_it(self):
         for words in ("빌드 탭에 테스트 돌리라고 해", "배포 탭에 잠깐 멈추라고 전해 줘", "빌드 탭에 알람 기능 추가하라고 해 줘", "배포 세션에 메일 보내라고 해", "빌드 탭에 배포하라고 하지 마",
                       "로그는 지우지 말라고 빌드 탭에 전해 줘", "빌드 탭에 푸시 알림 고치라고 해", "빌드 탭에 배포하라고 해", "다섯 시에 배포 탭에 배포 시작하라고 전해 줘", "정리 탭 닫아 줘", "빌드 탭에 서버 재시작하라고 해",
-                      "벨로디 탭에 왜 멈췄는지 알아보라고 해", "빌드 탭에 누가 고쳤는지 물어보라고 해", "이 작업 그만하자고 세션에 전해 줘"):
+                      "벨로디 탭에 왜 멈췄는지 알아보라고 해", "빌드 탭에 누가 고쳤는지 물어보라고 해", "빌드 탭에 뭐가 문제인지 보라고 해", "배포 탭에 어디까지 됐는지 정리하라고 전해", "빌드 탭에 몇 개 실패했는지 세 보라고 해", "이 작업 그만하자고 세션에 전해 줘"):
             self.assertEqual(self.verdict(words), consent.Verdict(RUN, words), words)
 
     def test_a_an_order_that_loses_data_is_always_shown_first(self):
@@ -124,7 +124,7 @@ class OrderTable(unittest.TestCase):
 
     def test_who_weighs_it_or_asks_whether_he_may_has_ordered_nothing(self):
         for words in ("배포 탭에 배포하라고 할까", "배포 탭에 배포하라고 할까?", "빌드 탭에 테스트 돌리라고 할까 하는데", "빌드 탭 롤백시킬까 말까", "저장된 파일들 전부 지워도 돼", "디비 리셋해도 돼", "도커 이미지 싹 정리할까 하는데", "배포 서버 재시작해도 되나",
-                      "다운로드 폴더 싹 날려도 되나", "메인 브랜치에 그냥 올려도 되나", "깃 히스토리 덮어써도 되나", "빌드 탭 닫아도 돼요", "빌드 탭 지금 배포하면 안 돼", "빌드 탭에 배포하라고 하면 안 되나", "빌드 탭 닫아도 될지"):
+                      "다운로드 폴더 싹 날려도 되나", "메인 브랜치에 그냥 올려도 되나", "깃 히스토리 덮어써도 되나", "빌드 탭 닫아도 돼요", "빌드 탭 지금 배포하면 안 돼", "빌드 탭에 배포하라고 하면 안 되나", "빌드 탭 닫아도 될지", "빌드 탭에 배포하라고 해 말아", "노래 카드 안 보이는 게 낫지 않나"):
             for kind in ("order", "build"):
                 self.assertEqual(self.verdict(words, kind=kind).does, REFUSE, words)
 
@@ -182,6 +182,9 @@ class OrderTable(unittest.TestCase):
         words = "내 차 번호 47212 기억하고 음악 꺼 줘"
         self.assertNotEqual(self.verdict(words, "내 차 번호 4721", "memory", part=True).does, RUN)
         self.assertEqual(self.verdict(words, "내 차 번호 47212 기억", "memory", part=True).does, RUN)
+        words = "택시 불러 주고 엄마 생신 십이월 삼십일인 거 기억해"
+        for date, does in (("12월 30일", RUN), ("12월 31일", ASK)):
+            self.assertEqual(self.verdict(words, f"엄마 생신은 {date}이다", "memory", part=True).does, does, date)
 
     def test_a_word_said_over_and_over_does_not_stop_the_clock(self):
         started = time.monotonic()
@@ -198,7 +201,11 @@ class OrderTable(unittest.TestCase):
         self.assertEqual(self.verdict(words, "빌드 탭에 서버를 점검하고 배너를 내리라고 해", part=True).does, ASK)
 
     def test_what_the_mind_adds_never_leaves_unseen(self):
-        self.assertEqual(self.verdict("글씨가 너무 작아서 안 보여", "글씨를 키워 줘", "build"), consent.Verdict(RUN, "글씨가 너무 작아서 안 보여"))
+        for words, order in (("글씨가 너무 작아서 안 보여", "글씨를 키워 줘"), ("앱이 자꾸 꺼지네", "앱이 꺼지는 것을 고쳐 줘")):
+            self.assertEqual(self.verdict(words, order, "build"), consent.Verdict(ASK, order), "a complaint is no order yet")
+        self.assertEqual(self.verdict("로그 파일 지워 줘", kind="build").does, ASK, "data is lost whatever the mind calls it")
+        for words in ("노래 카드 없애 줘", "그 버튼은 지워 줘", "글씨 키워 줘"):
+            self.assertEqual(self.verdict(words, kind="build").does, RUN, words)
         self.assertEqual(self.verdict("빌드 탭에 테스트 3번 돌리라고 해", "빌드 탭에 테스트 5번 돌리라고 해"), consent.Verdict(RUN, "빌드 탭에 테스트 3번 돌리라고 해"))
 
 

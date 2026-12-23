@@ -24,7 +24,7 @@ from typing import Any
 
 import phrases
 from roles import RoleError
-from consent import TIME_RE, TURNS_READ, asks, requests_in
+from consent import TIME_RE, TURNS_READ, requests_in, wonders
 
 log = logging.getLogger("velody.answer")
 
@@ -62,8 +62,8 @@ template:
 - time: 지금 시각과 날짜, 보스가 있는 곳. 아래에 있는 만큼만 바로 답한다.
 - weather: 날씨, 기온, 비, 미세먼지, 옷차림. facts weather.
 - research: 세상에 관한 물음(인물, 장소, 물건, 사건, 뉴스, 가격, 순위, 방법, 추천). facts look_up. 보고서처럼 몇 분 걸리는 깊은 조사를 원하거나 look_up이 못 찾았으면 action {"order": "조사할 것"}으로 에이전트에게 맡기고, 알아보고 말하겠다고 한다.
-- rex_status: 보스의 작업 탭과 세션이 무엇을 하는지, 보스의 결정을 기다리는 것. facts tabs.
-- rex_command: 작업 탭이나 세션에 지시를 전하기, 새로 만들기, 닫기. action {"order": "보스의 지시"}. 한 번에 둘을 시켰으면 order마다 그 부탁의 말만 쓴다.
+- rex_status: 보스의 작업 탭과 세션이 무엇을 하는지, 보스의 결정을 기다리는 것. "배포 서버 재시작해도 되나"처럼 서버, 탭, 저장소, 디비를 지금 그렇게 해도 되는지 묻는 말도 여기다. 보지 않고 된다거나 안 된다고 하지 않는다. facts tabs.
+- rex_command: 작업 탭이나 세션에 지시를 전하기, 새로 만들기, 닫기. 컴퓨터의 파일, 폴더, 서버를 다루는 일(지우기, 옮기기, 재시작)도 에이전트가 하니 여기다. action {"order": "보스의 지시"}. 한 번에 둘을 시켰으면 order마다 그 부탁의 말만 쓴다.
 - dev: 슬라임 앱이나 프로그램을 만들거나 고치기, 슬라임 화면과 동작을 바꿔 달라는 요구("그 카드는 이제 없어도 돼"). action {"order": "보스의 요구"}.
 - music: 있는 노래 틀기와 멈추기. 틀 때는 facts songs를 청하고, 찾은 뒤 action {"do": "play", "songs": [번호]}. 고른 노래 뒤에 찾은 나머지가 이어서 나온다. 보스가 한 곡만, 그 노래만처럼 고른 것만 틀라고 했을 때만 "only": true를 넣는다. 보스가 곡, 가수, 목록을 말했으면(named) 바로 틀고, 분위기만 말했으면 question으로 이대로 들을지 묻는다. 멈춤과 넘김은 facts 없이 action {"do": "stop"}, pause, resume, next.
 - song: 슬라임이 새 노래를 지어 부르기. action {"about": "노래 내용"}. 몇 분 걸린다.
@@ -196,6 +196,7 @@ class Turn:
     voice: Any = None
     began: bool = False
     told: str = ""  # the order that was carried out
+    done: str = ""  # what came of it instead of what its template says
     dropped: bool = False  # not for Velody, or not wanted any more
     again: bool = False  # more facts have been asked for
     found: bool = False  # the facts it asked for are here
@@ -563,7 +564,7 @@ class Answer:
         it orders, changes, removes or refuses something, counts fewer requests than he made, or answers from nothing about his work."""
         heard, first = self.turn.heard, not self.turn.steps
         several = first and requests_in(heard) > 1
-        work = first and _WORK_RE.search(heard) is not None and asks(heard)
+        work = first and _WORK_RE.search(heard) is not None and wonders(heard)
         peek, held, free = ObjectReader(), "", False
         templates, count, looks = [], 1, False
         try:
@@ -770,7 +771,8 @@ class Answer:
             step.backed = True
             step.told = ready.told
             said = first_sentence(step.say)
-            if misstates(step, said) or ready.done and deed(said):
+            step.done = ready.done
+            if misstates(step, said):
                 self.reworded.append((step, ready.done or f"{CARRIED.get(step.template, '했다')}: {ready.told or step.ask}"))
             else:
                 step.voice.add(first_sentence(step.say))
@@ -901,6 +903,7 @@ _DEEDS = {
     "update": r"업데이트했|업데이트해\s*(?:드렸|뒀)|적용했|돌려보냈|승인했", "music": r"틀었|틀어\s*(?:드렸|뒀|놨)|재생했|껐|꺼\s*(?:드렸|뒀)|멈췄",
     "other": r"맞췄|지웠|예약했|바꿨|고쳤|추가했|실행했|재시작했|등록했|설정했|만들었|닫았|열었|취소했|처리했|진행했|완료했|켰|해\s*(?:드렸|뒀|놨)",
 }
+_SETTLES_RE = re.compile(r"돌려|되돌|취소|없앨|없앴|반려|적용(?!하지|\s*안)")  # said of a change that only goes on waiting
 _DEED_RE = re.compile(rf"(?:{'|'.join(_DEEDS.values())})(?:어요|습니다|죠|네요|답니다|고요|어)$|(?:진행|처리|전달|실행|적용|업데이트|재시작)(?:을|를)?\s*(?:하고\s*있|중이|했)[가-힣]*$")
 _DOES = {"clear": {"clear"}, "memory": {"memory"}, "music": {"music", "clear"}, "song": {"music"}, "approve": {"hand", "update", "music", "memory"},
          "reject": {"update", "music"}}
@@ -938,6 +941,8 @@ def unbacked(step: Turn, sentence: str) -> bool:
 def misstates(step: Turn, sentence: str, words: str = "") -> bool:
     """Whether the sentence about an action does not fit what was carried out."""
     if not sentence.strip() or '{"' in sentence:
+        return True
+    if step.done and _SETTLES_RE.search(sentence):
         return True
     words = words or step.heard
     if step.template in OWN_WORDS and phrases.misquotes(sentence, words):

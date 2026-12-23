@@ -304,6 +304,9 @@ def _numbers_that_may_be_in(text: str) -> set[int]:
     for way in (text, re.sub(r"\s+", "", text)):
         for match in _NUMBER_RE.finditer(way):
             run = match[0]
+            if run[-1] == "일" and len(run) > 1 and way[:match.start()].rstrip().endswith("월"):
+                found.add(_value(run[:-1]))  # "십이월 삼십일" is the thirtieth
+                continue
             found |= {_value(run[:end]) for end in range(len(run) - (len(run) > 1 and run[-1] in "이만"), len(run) + 1)}
         counts = dict(_COUNTS)
         found |= {counts.get(m[1], 0) + counts[m[2]] for m in _COUNT_RE.finditer(way)}

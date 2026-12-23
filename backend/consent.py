@@ -92,8 +92,11 @@ _ENDING_RE = re.compile("(?:(?:에)?(?:을|를|이|가|은|는|에|의|에게|�
                         "|하세요|해주세요|할게|하고|줘|라|라고|라고해|라고해줘|라고전해줘|고|고해|고해줘)?")
 _SAID_AGAIN_RE = re.compile(r"(?:해|해줘|하자|줘|라고해|[려워켜춰쳐겨])$")
 _ASKS_RE = re.compile(r"(?:까|까요|나요|되나|될지|려나)[.!,\s]*$")
+# He tells how things are: "글씨가 너무 작아". What he may want done about it is put to him.
+_TELLS_RE = re.compile(r"(?:네|[작많같않좋]아|[없있싫]어|커|[했됐졌났었았렸갔왔]어|보여|거든|더라|[는던]데|나\s*봐|다)(?:요)?[.!\s]*$")
+_DATA_RE = re.compile(r"파일|폴더|로그(?!인)|디비|데이터|백업|기록|저장|히스토리")
 # He weighs it, or asks whether he may: "해도 돼", "되나", "할까 하는데". Never an order, with or without a question mark.
-_WONDERS_RE = re.compile(r"(?:까|까요|나요|[하되있없었았했겠좋은던시가오보주렸졌]나|도\s*[돼되]|안\s*[돼되]|면\s*안\s*[돼되]|될지|될는지|려나|은지|을지|ㄹ지|할지)(?:요)?[.!?,\s]*$|[까나]\s*(?:말까|하는데|싶|봐)")
+_WONDERS_RE = re.compile(r"(?:까|까요|나요|[해까]\s*말아|[않하되있없었았했겠좋은던시가오보주렸졌]나|도\s*[돼되]|안\s*[돼되]|면\s*안\s*[돼되]|될지|될는지|려나|은지|을지|ㄹ지|할지)(?:요)?[.!?,\s]*$|[까나]\s*(?:말까|하는데|싶|봐)")
 _BIDS_RE = re.compile(r"(?:(?:라|다|자)고\s*(?:좀\s*)?(?:해|전해|말해|시켜|부탁)|줬으면)[가-힣\s]*[.!\s]*$")  # "왜 멈췄는지 알아보라고 해"
 
 
@@ -204,12 +207,12 @@ def weigh(words: str, reading: str, kind: str, shown: str, *, on_screen: bool = 
     on the screen. ``turns`` and ``read``: what was said before. ``part``: his words hold other requests, too."""
     stake = tier(kind, shown)
     if reading == "order":
-        mine, order = whose_order(words, shown, turns, read, part, kind == "research")
+        mine, order = whose_order(words, shown, turns, read, part, kind)
         if mine == REFUSE:
             return Verdict(REFUSE)
         if not order or kind == "order" and (not says_all(order) or _TAB_RE.search(shown) and not _TAB_RE.search(order)):
             mine, order = ASK, shown
-        loses = kind in ("order", "research") and acts_in(order) & _LOSES
+        loses = acts_in(order) & _LOSES and (kind in ("order", "research") or kind == "build" and _DATA_RE.search(order))
         at_once = mine == RUN and not loses and (kind != "order" or _TAB_RE.search(order) is not None)
         return Verdict(RUN if at_once else ASK, order)
     if part and (more := _MORE_RE.search(words)) and hear(words[:more.start()], kind, shown).yes:
@@ -243,15 +246,15 @@ def weigh(words: str, reading: str, kind: str, shown: str, *, on_screen: bool = 
 
 TURNS_READ = 8  # how much of the conversation the mind reads
 _POINTS_RE = re.compile(
-    r"(?<![가-힣])(?:[그이저](?:거|것|걸|게|건|렇게|대로)|그\s|그때|아까|방금|거기|다른\s*거|이\s*(?:명령|설치|방법|글|페이지|내용|지시|링크|주소|안내|문서))"
-    r"|(?:는|은|한|온|킨|힌|준|던)\s*대로|[라다]는\s*[거것]")
+    r"(?<![가-힣])(?:[그이저](?:거|것|걸|게|건|렇게|대로)|그\s|그때|아까|방금|거기|똑같이|마찬가지로|다른\s*거|이\s*(?:명령|설치|방법|글|페이지|내용|지시|링크|주소|안내|문서))"
+    r"|(?:는|은|한|온|킨|힌|준|던)\s*대로|[라다]는\s*[거것]|^\s*(?:끝나면|다\s*되면)")
 _EMPTY_RE = re.compile(
     r"(?:[그이저](?:거|것|걸|게|건|렇게|대로)?[는은도를만]?|아까|방금|거기|다른|거|것|걸|게|대로|응|네|어|음|아|자|좀|더|꼭|그럼|그래|그리고|근데|그런데|대신|이제|지금|바로|슬라임야?|보스"
     r"|해|하고|하면|하자|할래|해봐|해라|해줘요?|해주세요|줘요?|줄래|주세요|달라고?|봐줘?)")
 _DOING_RE = re.compile(r"(?:진행|실행|시작|처리|설치|적용|부탁|계속|기억|시켜|시키|돌려|돌리|전해|전하|말해|말하|알려|틀어).*")
 _VERB_RE = re.compile(r"[가-힣]*(?:[아어워여해려쳐져켜꺼내개줘봐]|라|라고|자|자고|게|게요|고|지|지마|말고|마|줄래|주세요)")
 _TAB_RE = re.compile(r"탭|세션|창(?:에|을|은|도)")
-_HOW = frozenset(("한", "두", "세", "번", "다시", "먼저", "잘", "또", "계속", "원래대로", "놔", "끝나면", "하면", "마저"))
+_HOW = frozenset(("한", "두", "세", "번", "다시", "먼저", "잘", "또", "계속", "원래대로", "놔", "끝나면", "하면", "하던", "마저"))
 _WAITS_RE = re.compile(r"잠깐|잠시|기다려|글쎄|생각해")
 _REPORTED_RE = re.compile(
     r"(?:라|다|자|냐)고\s*(?:적혀|쓰여|써\s*있|써\s*놨|나와|나오|되어|돼\s*있|했|하더|하네|하던|하셨|그러|그랬|말했|시켰|뜨|떴)|(?:(?:했|한|하|이|된|간|온|란)대|[리우키끄하으달보기추치]래)(?:요)?[\s.!…]*$")
@@ -298,7 +301,7 @@ def tangled(words: str) -> bool:
 _JOIN = r"(?:아\s+|그리고\s+)?(?:그리고|또|그\s*다음에?|그러고\s*나서|그리고\s*나서|그런\s*다음에?|참|아\s*맞다|아\s*참|그럼|그러면|근데|그런데)"
 _JOIN_RE = re.compile(rf"(?:^|[\s,.?!]+){_JOIN}[\s,]+")
 _BREAK_RE = re.compile(r"[,.?!…]$|(?<![라다자냐])고$|(?:면서|한\s*다음에|한\s*뒤에)$")  # "..., ", "... 하고 ", but not "하라고"
-_ASKED_RE = re.compile(r"(?:야|까|까요|니|나요|(?<![는은을할한])지|죠|어때요?|돼요?|예요|에요)[?.!,]*$")
+_ASKED_RE = re.compile(r"(?:야|까|까요|니|나요|(?<![는은을할한인까])지|죠|어때요?|돼요?|예요|에요)[?.!,]*$")
 
 
 def parts(words: str) -> list[str]:
@@ -319,6 +322,11 @@ def requests_in(words: str) -> int:
     """How many requests may be in his words, at most; one for small talk that only has several clauses."""
     found = parts(words)
     return len(found) if any(phrases.needs_checking(part.rstrip(" ,.!")) or asks(part) or _BIDS_RE.search(part) for part in found) else min(1, len(found))
+
+
+def wonders(words: str) -> bool:
+    """Whether he asks something, or whether he may do it, with or without a question mark."""
+    return asks(words) or _WONDERS_RE.search(words) is not None
 
 
 def orders(clause: str) -> bool:
@@ -345,22 +353,26 @@ def _clause(words: str, order: str) -> tuple[str, bool]:
     return found[at].rstrip(" ,."), True
 
 
-def whose_order(words: str, order: str, turns: list = (), read: str = "", part: bool = False, may_ask: bool = False) -> tuple[str, str]:
+def whose_order(words: str, order: str, turns: list = (), read: str = "", part: bool = False, kind: str = "order") -> tuple[str, str]:
     """Whether an order the mind wrote is his: (RUN, what goes out), (ASK, "") when it is to be shown to him first, (REFUSE, "")
-    when he has given none. ``read``: the facts the mind had before it; ``may_ask``: a question is a request, too. The mind's version is taken only as a better spelling of what he said."""
+    when he has given none. ``read``: the facts the mind had before it; a question may be put to the agent that looks things up. The mind's version is taken only as a better spelling of what he said."""
     clause, clear = _clause(words, order)
-    if not orders(clause) and not may_ask:
+    if not orders(clause) and kind != "research":
         return (ASK if not _WONDERS_RE.search(clause) and points(clause) and not _NOT_HIS_RE.search(words) and re.search(r"(?:해|줘|주세요)[.!\s]*$", clause) else REFUSE), ""
     if not clear or _REPORTED_RE.search(clause) and not phrases.requests(clause) or _NOT_HIS_RE.search(clause) or re.search(r"[라다]고[.!\s]*$", clause):
+        return ASK, ""
+    if kind in ("order", "build") and _TELLS_RE.search(clause) and not phrases.requests(clause):
         return ASK, ""
     said, asked_for = _telling(clause), _telling(order)
     added = [word for word in asked_for if not _sounds_like(word, said)]
     asked_before = next((line for who, line in reversed(turns) if who == "assistant"), "").rstrip().endswith("?")
-    if not names_object(clause) or added and (part or asked_before) or turns and points(clause) and (added or points(order)):
+    if not names_object(clause) or added and (part and kind != "memory" or asked_before) or turns and points(clause) and (added or points(order)):
         return ASK, ""
     talk = {word[:2] for line in [*(line for _, line in turns[-TURNS_READ:]), read] for word in _telling(line)}
     if any(_DOING_RE.fullmatch(word) and word[:2] in talk and not word.startswith(("전해", "전달")) for word in added):
         return ASK, ""  # what is to be done with it was read somewhere, and not said by him
+    if kind == "memory" and part:  # his words in another order do no harm, another number does
+        return (ASK if phrases.misquotes(order, words) else RUN), order
     if bool(_NEGATION_RE.search(clause)) != bool(_NEGATION_RE.search(order)) and part:
         return ASK, ""
     if not added and not phrases.misquotes(order, clause) and (part or all(_sounds_like(word, asked_for) for word in said)):
