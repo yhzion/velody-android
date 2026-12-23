@@ -1,0 +1,279 @@
+"""Who the boss is talking to while the conversation is open.
+
+The microphone of an open conversation hears everything: what he says to Velody, what he says to somebody beside him, and
+what they answer. Haru hears it too and answers all of it, so what she says reaches the phone only when the words are for
+her. That has to be known before she begins to speak, about 1.2 s after his last word, and the model that finds out what he
+wants (the router: ``answer.py``) needs 0.5 to 3 s. So three things are asked, the quickest first:
+
+    evidence   at once    her name, the orb just pressed, an answer to her question, an order, a follow-up to her answer
+    the ear    0.3 s      a small model that is asked one thing only: is this said to Velody?
+    the router 0.5-3 s    what he wants; "none" is side talk
+
+Any of them lets her speak. A follow-up is the weakest: people also turn to each other right after her answer, so when the ear
+takes such words for somebody else's, she falls silent and they wait for the router like any others. Once the router has read
+side talk a follow-up no longer counts: she listens and says nothing until something else brings her back. What is side talk is
+taken out of the conversation again: no caption, nothing in the memory, nothing for later requests to read.
+
+When it is not clear, his request wins: an ear that does not answer changes nothing, and what the router wants done is done.
+Small talk and questions ask for no deed, and what people say to each other reads like them ("양말은 어디 뒀어?"): bunker-flash takes
+22 of 52 such sentences for small talk with Velody. So these are hers only when something else tells so too.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+import re
+from dataclasses import dataclass
+from typing import Any, Callable
+
+import model_choice
+import phrases
+
+log = logging.getLogger("velody.side_talk")
+
+FOLLOW_S = 8.0  # words that begin this soon after her voice, or after his own words to her, go on with that talk
+ANSWER_S = 30.0  # the first words this soon after a question of hers answer it; one that is up in ``ask`` waits as long as it is
+PRESS_S = 10.0  # the first words after the orb are for her
+EAR_MODEL = "datamaker/bunker-flash"  # whatever he has chosen for the mind: a slower one would tell too late
+EAR_S = 0.6  # the ear answers in 0.27 s (90 %: 0.33 s); later than this he is not made to wait for it
+EAR_ASIDE_S = 2.0  # ... but while they talk among themselves the only other one to tell is the router
+WAIT_FRAMES = 38  # five seconds of Haru's voice wait for the router
+AHEAD_FRAMES = 4  # of a late answer sent at once: the phone keeps nine (1.2 s) and drops the oldest of more
+MERGING_S = 2.0  # words not handed over so long after they were recognised never will be: a phantom, her own echo
+
+FOLLOWS = "follows after"
+WISH_RE = re.compile(r"(?:번역|글자|글씨|자막|가사|배경|그림|화면|색).*(?:좋겠|싶|빼|없애|바꿔|바꾸|줄여|키워|크게|작게|밝|어둡|어두|안보|안나)")  # said of a song's screen
+ORDER_RE = re.compile(r"(?:줄수있|꺼(?:져|버려)?$|그만(?:해|하자|틀어)?$)")  # beside ``phrases.requests``
+
+EAR = """너는 음성 비서 슬라임의 귀다. 마이크가 늘 켜져 있어서 보스가 슬라임에게 하는 말뿐 아니라 옆 사람과 나누는 대화, 방송, 노랫말도 들린다. 음성 인식은 자주 틀리니 비슷한 소리로 바로잡아 읽는다.
+마지막 말이 슬라임에게 한 말이면 1, 아니면 0이다.
+슬라임이 하는 일: 노래 찾고 틀고 끄기, 날씨와 시각, 세상일 찾아보기, 화면과 지도 보여 주기, 작업 탭과 세션 살피고 지시하기, 앱 고치기, 말동무.
+1: 그런 일을 부탁하거나 묻는 말, 슬라임이 한 말이나 한 일에 대한 대답과 불만과 고침, 슬라임에게 건넨 인사나 기분 이야기. 말이 끊겼어도 그런 일에 관한 말이면 1이다.
+0: 옆 사람과 먹을 것, 물건, 집안일, 아는 사람 이야기를 주고받는 말, 방송, 노랫말, 뜻이 통하지 않는 조각
+예: "그 노래 말고 다른 거" 1, "내일 우산 챙겨야 하나" 1, "나 오늘 좀 힘들었어" 1, "화면이 안 바뀌는데" 1, "그건 형이 먹었잖아" 0, "양말은?" 0, "그 사람이 그랬다니까" 0
+숫자 하나만 쓴다."""
+
+
+async def ask_ear(text: str, turns: list[tuple[str, str]], music: bool) -> bool:
+    """Whether ``text``, said after ``turns``, is meant for Velody. ``music``: a song plays, and may be what was heard."""
+    talk = "\n".join(f"{'보스' if role == 'user' else '슬라임'}: {' '.join(line.split())[:120]}" for role, line in turns)
+    messages = [{"role": "system", "content": EAR},
+                {"role": "user", "content": f"최근 대화:\n{talk or '(없음)'}\n{'지금 노래가 나오고 있다.' if music else ''}\n마지막 말: {text}"}]
+    reply = await asyncio.to_thread(model_choice.ask, EAR_MODEL, messages, 2, "none", EAR_ASIDE_S)
+    if reply[:1] not in ("0", "1"):
+        raise ValueError(f"neither yes nor no: {reply[:20]!r}")
+    return reply[0] == "1"
+
+
+@dataclass(eq=False)
+class Words:
+    """What was said in one go, until it is known whom it was for."""
+
+    began: float
+    heard_at: float  # when the last of them were recognised
+    why: str = ""  # what tells that they are for her; "" while nothing does
+    sure: bool = False  # ... and no model has a say in it
+    ear: str = ""  # what the ear made of them, for the log
+    text: str = ""  # as it was handed over
+    line: tuple[str, str] | None = None  # in the conversation
+    show: Callable[[], Any] | None = None  # puts the caption up, until it has
+    keep: Callable[[], None] | None = None  # writes them to the memory
+    asked: asyncio.Task | None = None  # the question to the ear
+    denied: bool = False  # the ear took them for somebody else's
+    followed: bool = False  # they came right after her answer
+    into_hers: bool = False  # said while she was speaking: what she says is no answer to them
+    known: bool = False  # whether they are for her has been decided
+
+
+class SideTalk:
+    """Tells for one phone what is said to Velody. ``session`` is its ``PhoneSession``."""
+
+    def __init__(self, session):
+        self.session = session
+        self.speaking: Words | None = None  # what he is saying now
+        self.waiting: list[Words] = []  # handed over; the router has not told yet
+        self.aside_at: float | None = None  # since when they talk among themselves
+        self.for_her_at = -math.inf  # his last words to her
+        self.pressed_at = -math.inf
+
+    def now(self) -> float:
+        return self.session.deps.clock()
+
+    def begins(self, reason: str) -> None:
+        """The conversation is opened, or changed with the orb: he turns to her."""
+        self.for_her_at, self.aside_at = self.now(), None
+        if reason.startswith("orb"):
+            self.pressed_at = self.for_her_at
+
+    # ------------------------------------------------- while he speaks
+
+    def hears(self, text: str, began: float) -> None:
+        """``text`` is what has been recognised so far of what he is saying. Lets Haru answer as soon as it is for her."""
+        now = self.now()
+        words = self.speaking
+        if words is None or now - words.heard_at > MERGING_S and began > words.heard_at:
+            words = self.speaking = Words(began, now, into_hers=self.session.haru_speaks(now))
+        words.heard_at = now
+        if not words.sure:
+            why, words.sure = self.evidence(text, words.began)
+            words.why = why or words.why
+        if words.why:
+            self._invite()
+        if words.why and not words.why.startswith(FOLLOWS):
+            return
+        if self.session.deps.for_her is None:
+            return self._no_ear(words)
+        if words.asked is not None:
+            words.asked.cancel()
+        words.asked = self.session._spawn(self._ask(words, text))
+
+    def evidence(self, text: str, began: float) -> tuple[str, bool]:
+        """What tells without a model that ``text`` is for her, and whether that is certain."""
+        session = self.session
+        if session.mode != "continuous":
+            return "he pressed or called", True
+        if phrases.called(text):
+            return "her name", True
+        if session.question is not None:
+            return "her question waits", True
+        if self.pressed_at >= self.for_her_at and began - self.pressed_at < PRESS_S:
+            return "the orb was pressed", True
+        if session.deps.match_stop(text):
+            return "a goodbye", True
+        if phrases.requests(text) or ORDER_RE.search(phrases.normalize(text)):
+            return "an order", False
+        if (session.question_waits() or session.said.rstrip().endswith("?")) and self.for_her_at < session.said_at \
+                and began - session.assistant_last_voice < ANSWER_S:
+            return "the first words after her question", False
+        talked = max(session.assistant_last_voice, self.for_her_at)
+        if self.aside_at is not None and session.said_at < self.aside_at or session.music_playing:
+            return "", False
+        if began - talked < FOLLOW_S:
+            return f"{FOLLOWS} {max(0.0, began - talked):.1f} s", False
+        return "", False
+
+    async def _ask(self, words: Words, text: str) -> None:
+        started = self.now()
+        session = self.session
+        recent = started - max(session.assistant_last_voice, self.for_her_at) < 60
+        try:
+            for_her = await asyncio.wait_for(session.deps.for_her(text, session.transcript[-4:] if recent else [], session.music_playing),
+                                             EAR_S if self.aside_at is None else EAR_ASIDE_S)
+        except Exception as exc:
+            words.ear = f"no answer from the ear ({type(exc).__name__})"
+            return self._no_ear(words)
+        words.ear = f"the ear says {'yes' if for_her else 'no'} in {self.now() - started:.2f} s"
+        if for_her:
+            self._believe(words, "the ear")
+            return
+        words.denied = True
+        if words.why.startswith(FOLLOWS) and not words.known:
+            words.why, words.followed = "", True
+            if not words.into_hers:
+                session.withhold_haru()
+
+    def _no_ear(self, words: Words) -> None:
+        if self.aside_at is None:
+            self._believe(words, "no side talk lately")
+
+    def _believe(self, words: Words, why: str) -> None:
+        if words.known or words.why:
+            return
+        words.why = why
+        self._invite()
+        if words.show is not None:
+            show, words.show = words.show, None
+            show()
+
+    def _invite(self) -> None:
+        self.session.invited_at = self.now()
+
+    @property
+    def undecided(self) -> bool:
+        """Whether what Haru says now may be the answer to something that turns out to be for her."""
+        return any(not words.why for words in self.open_words())
+
+    def open_words(self) -> list[Words]:
+        """What the router has not read yet. What Haru says to it is written down after it."""
+        words = self.speaking
+        return [*self.waiting, words] if words is not None and self.now() - words.heard_at < MERGING_S else self.waiting
+
+    # --------------------------------------------- once he has finished
+
+    def handed_over(self, text: str, line: tuple[str, str], show: Callable[[], Any], keep: Callable[[], None], typed: bool) -> Words:
+        """``text`` goes to the router. ``show`` puts the caption up and ``keep`` writes the words to the memory; both are
+        called when it is known that they are for her. ``typed``: they did not come through the microphone."""
+        if typed:
+            words = Words(self.now(), self.now(), "typed", True)
+        else:
+            words = self.speaking or Words(self.now(), self.now())
+            self.speaking = None
+            if not words.sure:
+                why, words.sure = self.evidence(text, words.began)
+                words.why = why or words.why
+        words.text, words.line, words.show, words.keep = text, line, show, keep
+        if words.why:
+            words.show = None
+            show()
+        if words.sure:
+            self._for_her(words, "")
+        else:
+            self.waiting.append(words)
+        return words
+
+    def judged(self, text: str, kind: str) -> bool:
+        """The router has read ``text``: ``none`` is side talk, ``wish`` changes how the song's screen looks. Words whose request ends without that were for her.
+        Returns whether they are."""
+        words = next((words for words in self.waiting if words.text == text), None)
+        if words is None:
+            return True
+        if kind == "music" and self.session.music_playing and not words.why:
+            return True  # an order or a wish: what it does will tell
+        self.waiting.remove(words)
+        if words.asked is not None:
+            words.asked.cancel()
+        if kind == "wish" and not words.why:
+            words.why = "it names what to change" if WISH_RE.search(phrases.normalize(text)) else ""
+            words.denied, words.followed = not words.why, False  # "퓨어 차일드가 잘하는 편이네" asks for nothing, whether the ear was there or not
+        asks_nothing = kind in ("chat", "recall", "research", "unable", "wish")  # "신발 좀 정리해" is what she cannot do
+        if words.why == "the ear" or kind != "none" and not (asks_nothing and words.denied and not words.why and not words.followed):
+            self._for_her(words, kind)
+            return True
+        self.aside_at = self.now()
+        session = self.session
+        session.transcript[:] = [line for line in session.transcript if line is not words.line]
+        if session.assistant_last_voice > words.began:
+            session.assistant_text = ""  # what she has said to it is no part of the conversation either
+        if words.why:
+            session._spawn(session.unshow_said(words.text))
+        words.known = True
+        self._tell(words, "side talk", kind)
+        return False
+
+    def _for_her(self, words: Words, kind: str) -> None:
+        self.aside_at = None
+        self.for_her_at = max(self.for_her_at, words.heard_at)
+        if not words.why:
+            self._believe(words, "the router")
+        words.known = True
+        words.keep()
+        self._tell(words, "for her", kind)
+
+    def _tell(self, words: Words, what: str, kind: str) -> None:
+        log.info("session %s %r is %s: %s", self.session.id, words.text[:80], what,
+                 "; ".join(filter(None, (words.why or "nothing speaks for her", words.ear, kind and f"the router says {kind}"))))
+
+    # ------------------------------------------------------ Haru's voice
+
+    @staticmethod
+    def paced(withheld: list, voiced: Callable[[Any], bool], begins: bool) -> list:
+        """The frames of ``withheld`` to send now. What had to wait is late. Sent in one burst the phone would drop its
+        beginning, so it goes out at the pace it is played and catches up in its pauses. ``begins``: nothing of it was sent yet."""
+        out: list = []
+        while withheld and len(out) < (AHEAD_FRAMES if begins else 1):
+            frame = withheld.pop(0)
+            if voiced(frame) or not withheld:
+                out.append(frame)
+        return out

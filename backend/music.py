@@ -456,6 +456,8 @@ def prepare(track_id: str, cache_dir: str | Path = DEFAULT_CACHE_DIR, runner=Non
         return target
     pattern = str(cache / f"{track_id}.%(ext)s")
     args = [
+        "-f",
+        "bestaudio[ext=m4a]/bestaudio",  # taken as it is: turning the other formats into this one costs 4 to 6 s
         "-x",
         "--audio-format",
         "m4a",

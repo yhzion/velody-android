@@ -29,13 +29,15 @@ KEPT_LOOKUPS = 64
 class StageLink:
     """Start it on the running loop with ``start``; every other call may come from that loop at any time.
 
-    ``on_song(device, track)`` and ``on_next(device, asks)`` receive what the stage offers by itself."""
+    ``on_song(device, track)`` and ``on_next(device, asks)`` receive what the stage offers by itself; ``on_back()`` tells that it
+    was away and has forgotten everything."""
 
     def __init__(self, url: str = STAGE_URL, *, on_song: Callable[[str, dict], Awaitable[None]] | None = None,
-                 on_next: Callable[[str, list[str]], None] | None = None, connect=websockets.connect):
+                 on_next: Callable[[str, list[str]], None] | None = None, on_back: Callable[[], None] | None = None, connect=websockets.connect):
         self.url = url
         self.on_song = on_song
         self.on_next = on_next
+        self.on_back = on_back
         self.connected = False
         self._connect = connect
         self._outbox: deque[tuple[float, dict]] = deque()
@@ -120,12 +122,15 @@ class StageLink:
             self._lookups.pop(moment, None)
 
     async def _run(self) -> None:
-        away = False
+        away = known = False
         while True:
             try:
                 async with self._connect(self.url, max_size=2**24, open_timeout=5) as ws:
                     log.info("stage connected")
                     self.connected, away = True, False
+                    if known and self.on_back is not None:
+                        self.on_back()
+                    known = True
                     reader = asyncio.ensure_future(self._read(ws))
                     writer = asyncio.ensure_future(self._write(ws))
                     try:

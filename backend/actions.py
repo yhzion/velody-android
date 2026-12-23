@@ -288,11 +288,14 @@ class Actions:
                 return False, f"보스가 \"{turn.heard}\" 버튼을 눌러 대답했는데 답하지 않았다. 그 대답에 답한다"
             if self.asks_her(session, turn):
                 return False, f"보스가 \"{turn.heard}\"라고 부탁했는데 대답하지 않았다. 무엇을 하면 되는지 한 문장으로 묻는다"
-            return True, ""
+            return self.aside(session, turn)
         # Lyrics do not switch the music off: words with such an order in them are his.
         turn.overheard = turn.sounded and not session.addressed() and not _SWITCH_RE.search(turn.heard)
         if turn.overheard and turn.template in ("chat", "recall", "memory"):
-            return True, ""  # the microphone hears lyrics too
+            return self.aside(session, turn)  # the microphone hears lyrics too
+        if not session.side.judged(turn.heard, turn.template):
+            turn.template = "none"
+            return True, ""
         if turn.no_answer and turn.template in ("approve", "reject"):
             if turn.overheard:
                 return True, ""
@@ -313,6 +316,13 @@ class Actions:
             self.show(session, turn.ask, optional=True)
             return True, ""  # small talk stays with the conversation, which has heard it and answers
         return False, ""
+
+    @staticmethod
+    def aside(session, turn: Turn) -> tuple[bool, str]:
+        """This was not for Velody; when it was only a part of what he said, another part may be."""
+        if not turn.part:
+            session.side.judged(turn.heard, "none")
+        return True, ""
 
     def asks_her(self, session, turn: Turn) -> bool:
         """Whether words the mind took for somebody else's are a request to Velody all the same: she was called or tapped,
@@ -528,6 +538,8 @@ class Actions:
         turn.songs.update(enumerate(tracks, first))
         if not tracks:
             return {"not_found": query}
+        if named:
+            self.spawn(self.get_ready(session, tracks[0]))  # he will hear it: it is fetched while the answer is written
         songs = [{"title": t["title"], "artist": t.get("artist", ""), "minutes": round(t.get("duration_ms", 0) / 60000, 1)} for t in tracks]
         if not named and self.wanted(session, turn):
             turn.moment = self.show(session, turn.ask, data={"songs": songs})
@@ -537,6 +549,14 @@ class Actions:
     #
     # What an answer may do, template by template. Each checks the payload the model wrote and the guards, and returns
     # what is to be run, or the question the boss has to answer first; ``Refused`` tells the model why not.
+
+    @staticmethod
+    def meant(session, turn: Turn, raw: Any) -> bool:
+        """Whether what the mind is about to do was asked of Velody. Over a song a remark reads like a wish about its screen
+        (2026-12-23, "퓨어 타일드가 잘하는 편이네": "네, 글자 크기를 키워 드릴게요.")."""
+        if turn.template != "music" or turn.part:
+            return True
+        return session.side.judged(turn.heard, "wish" if isinstance(raw, dict) and raw.get("do") == "wish" else "an order to the player")
 
     async def check(self, session, turn: Turn, raw: Any) -> Ready | Question:
         checks = {"music": self.check_music, "song": self.check_song, "clear": self.check_clear, "memory": self.check_memory,
@@ -1095,6 +1115,8 @@ class Actions:
         self._playlist += 1
         session.context.pop("playlist", None)
         session.context.pop("now_playing", None)
+        if self.state.pop("playlist", None) is not None:
+            save_state(self.state)
         self.clear_stage(session)
 
     async def curate(self, session, query: str, text: str, declined: list[dict] = (),
@@ -1232,6 +1254,7 @@ class Actions:
             return True  # another playlist, or silence, was asked for while this song was downloading
         session.context["playlist"] = {"tracks": tracks, "query": query}
         session.context["now_playing"] = first["id"]
+        self.keep_playlist(session.device, tracks, query)
 
         async def start(phone) -> None:
             await phone.music_requested()
@@ -1267,17 +1290,40 @@ class Actions:
         self.state["played"] = played[-100:]
         save_state(self.state)
 
+    def keep_playlist(self, device: str, tracks: list[dict], query: str) -> None:
+        """The phone has its songs and plays them without us; whoever stages them must know them after a restart, too."""
+        self.state["playlist"] = {"device": device, "query": query,
+                                  "tracks": [{key: track[key] for key in ("id", "title", "artist", "duration_ms") if key in track} for track in tracks]}
+        save_state(self.state)
+
+    async def restage(self, session, track: dict) -> None:
+        """Stages a song that plays already; its file and its words have to be found again first."""
+        ready = await self.ready(track)
+        if session.context.get("now_playing") == track["id"]:
+            self.stage.perform(session.device, ready)
+
+    def stage_is_back(self) -> None:
+        """It has forgotten what it showed: what still plays is staged again at the phone's next report."""
+        for session in self.phones.values():
+            session.context.pop("now_playing", None)
+
     def on_playback(self, session, track_id: str | None) -> None:
         """The phone went on to its next song by itself: stage it, and get the one after it ready."""
         if not track_id or track_id == session.context.get("now_playing"):
             return
         session.context["now_playing"] = track_id
+        kept = self.state.get("playlist", {})
+        if "playlist" not in session.context and kept.get("device") == session.device:  # this gateway was restarted, the phone plays on
+            session.context["playlist"] = {"tracks": [dict(track) for track in kept["tracks"]], "query": kept["query"]}
         tracks = session.context.get("playlist", {}).get("tracks", [])
         at = next((i for i, track in enumerate(tracks) if track["id"] == track_id), None)
         if at is None:
             return
         if session.device not in self._songs_due:  # her own song is being made, and the next stage is for that
-            self.stage.perform(session.device, tracks[at])
+            if "url" in tracks[at]:
+                self.stage.perform(session.device, tracks[at])
+            else:
+                self.spawn(self.restage(session, tracks[at]))
         self.remember_played(tracks[at])
         if at + 1 < len(tracks):
             self.spawn(self.get_ready(session, tracks[at + 1]))
@@ -1502,7 +1548,7 @@ def install(deps) -> Actions:
     stage = stage_link.StageLink()
     actions = Actions(deps, roles=roles, music=music, weather=weather, stage=stage,
                       observer=observer, devloop=devloop, agent=agent_tmux, models=model_choice)
-    stage.on_song, stage.on_next = actions.on_song, actions.on_next
+    stage.on_song, stage.on_next, stage.on_back = actions.on_song, actions.on_next, actions.stage_is_back
 
     def start() -> None:
         stage.start()

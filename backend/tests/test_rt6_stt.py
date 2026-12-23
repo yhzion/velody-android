@@ -209,7 +209,11 @@ class WithheldReplyTest(unittest.TestCase):
         session.invited_at = 8.0
         last = Frame(said[-1].audio, "네", 9.0)
         out = session.heard_from_haru(last, 9.0)
-        self.assertEqual(out, [*said, last], "every held frame is played, in order, then the new one")
+        self.assertEqual(out, said[:4], "not all at once: the phone keeps nine frames and drops the oldest of more")
+        session._haru_voice_at = 9.0  # she speaks
+        while session._withheld:
+            out += session.heard_from_haru(Frame(np.zeros(FRAME_SAMPLES, np.float32), "", 10), 9.1)
+        self.assertEqual(out[:WITHHELD_FRAMES + 1], [*said, last], "every held frame is played, in order, then the new one")
 
 
 if __name__ == "__main__":
