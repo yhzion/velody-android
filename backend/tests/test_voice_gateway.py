@@ -1541,7 +1541,6 @@ class QuestionTest(GatewayCase, unittest.TestCase):
             await asyncio.sleep(1.5)
 
         self.run_gateway_with_holder(script, None, holder)
-        print("DBGL", lengths, holder.get("x"))
         self.assertEqual(len(lengths), 1, f"one sentence, breath and all: {lengths}")
         self.assertAlmostEqual(lengths[0], 2.4, delta=0.3)
 
