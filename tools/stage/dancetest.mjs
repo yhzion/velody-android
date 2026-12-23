@@ -204,6 +204,22 @@ const TESTS = {
     d.ask('disco', 21, 'legs');
     assert(d.wish.moves.length >= 4 && d.asked.legs === 1 && !d.asked.armL);
   },
+  'the next song, a shorter one, is danced like the first, and so is a place he goes back to': () => {
+    const long = { ...song(), id: 'long' }, short = { ...song({ bars: 24, bpm: 100 }), id: 'short' };
+    const alone = [], after = [];
+    dance(short, undefined, (t, d, body, under) => alone.push(under.slice()), { to: 20 });
+    const dancer = dance(long, undefined, null, { from: 100, to: 120 });
+    dancer.learn(long, { styles: ['disco'] }); // another plan comes in the middle of it
+    dance(long, { styles: ['disco'] }, null, { from: 120, to: 121, dancer });
+    const back = [];
+    dance(long, { styles: ['disco'] }, null, { from: 121, to: 121.1, dancer });
+    for (const t of [10, 10.5, 11]) { const out = REST.slice(); dancer.at(t, out); back.push(out); }
+    assert(apart(back[0], back[1]) + apart(back[1], back[2]) > 0.3, 'she stands still after going back');
+    dancer.forget();
+    dance(short, undefined, (t, d, body, under) => after.push(under.slice()), { to: 20, dancer });
+    const far = Math.max(...after.slice(120).map((p, i) => apart(p, alone[i + 120])));
+    assert(far < 0.2, `${far} from how she dances it alone`);
+  },
   'a dance that does not fit the metre of the song gives way to one that does': () => {
     const score = compose(song({ metre: 4 }), known, { styles: ['waltz'] });
     assert(score.slots.length > 10 && !score.styles.includes('waltz'), `${score.styles}: ${score.slots.length}`);

@@ -246,12 +246,16 @@ export class Dancer {
   /** A song with its beats; the same song with better ones or another plan goes on where it is. */
   learn(song, plan) {
     if (!song?.beats?.beats?.length) return this.forget();
-    if (this.id !== song.id) this.wish = null;
-    else if (this.score) this.leave();
+    if (this.id !== song.id) { // its clock begins anew
+      this.wish = null;
+      this.since = -9;
+      this.last = 0;
+    } else if (this.score) this.leave();
     this.id = song.id;
     this.beats = song.beats.beats;
     this.score = compose(song, this.repertoire, plan);
     this.slot = -1;
+    this.cursor = 0;
     this.queue = [...new Set([...this.score.slots.map((s) => s.name), ...(this.queue ?? [])])]; // their tables first, one by one
     return this.score;
   }
@@ -343,7 +347,7 @@ export class Dancer {
       this.scale += (slot.scale - this.scale) * 0.06;
     }
     this.last = t;
-    const gone = clamp((t - this.since) / 0.5, 0, 1);
+    const gone = t < this.since ? 1 : clamp((t - this.since) / 0.5, 0, 1); // before it: he went back in the song
     if (gone < 1) this.blend(out, this.held, 1 - gone);
     this.b.set(out);
     const by = this.scale * k;
