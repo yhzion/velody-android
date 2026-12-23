@@ -23,6 +23,7 @@ EFFECTS = {"cutin", "punch", "fullbleed", "split", "sticker", "portal"}
 SHAPES = {"tall", "wide", "square"}
 KEY = re.compile(r"^[\w.-]+$")
 POLL = 0.1
+HANDS = re.compile(r"(?<!-)\b(?:hands?|fingers?)\b(?!-)", re.I)  # the painter cannot draw them
 
 
 @dataclass
@@ -109,7 +110,7 @@ def parse_beat(cue: str, text: dict[int, str] | None = None) -> Beat | None:
             return None
         if kind == "solid" and not (name or en):
             return None
-        if kind in {"picture", "cutout"} and not prompt:
+        if kind in {"picture", "cutout"} and (not prompt or HANDS.search(prompt)):
             return None
         why, means, idea = (song_concept.english(html.unescape(cues.attr(raw, k) or "")) for k in ("why", "means", "idea"))
         return Beat(line=line, kind=kind, name=name, en=en, query=query, prompt=prompt, shape=shape, effect=effect, place=place,

@@ -250,25 +250,25 @@ def world_prompt(song: dict, hello: dict, scene: str, world: str, index: int, se
         "moving so that nobody has to listen to know where the beat is. No words in it.")])
 
 
-MEDIA = """The world, its light and its letters are built in code. Decide whether this song needs a picture at all: only at a turn of its story, the hook or the
+MEDIA = """You plan the pictures of a song on a screen whose world, light and letters others build in code. You draw nothing yourself. Decide whether this song needs a picture at all: only at a turn of its story, the hook or the
 climax first, and only for what light, space, shapes, letters and a dancing creature cannot say. Most songs need none or one, none has more than two.
 Never as a background, never to fill a gap. Answer only with such cues, one per row, or with <cue op="media"></cue> for none; leave out what is not needed:
 <cue op="media" line="3" why="" means="" idea="" kind="picture" name="" en="" query="" prompt="" shape="wide" effect="punch"></cue>
 - line: the number of the lyric line.
 - why, means, idea: first, in English, at most 8 words each. What only a picture can say here; what the line really says at this point of the story; the
   image of this song's world that carries it, as people would post, wear or remember it.
-- kind: picture (painted from prompt), cutout (one painted thing that stands free), photo (internet photo of a real named person, place or product), meme
+- kind: picture (painted from prompt), cutout (one painted solid thing that stands free, never light, water or air), photo (internet photo of a real named person, place or product), meme
   (internet reaction picture), solid (3D model of one real thing).
 - What a line says of a real person, place, product or meme is shown as a photo or meme, never painted: "강동원 살짝 닮고" is
   kind="meme" name="강동원" en="Kang Dong-won" query="강동원 짤" effect="punch". No claims about real people.
 - prompt: English, under 25 words, only the motif, not its style. Begin with the one object, space or light that carries the meaning, near and large; one
-  thing that everybody knows by its outline (a glass, a chair, a door, not a whistle or a tool), no rows, no hands. Leave a calm, even part. Nobody in it, or a small, fully dressed silhouette far away; never an age,
+  thing that everybody knows by its outline (a glass, a chair, a door, not a whistle or a tool), no rows, no hands. Leave a calm, even part. A street or building: with its country and decade. Nobody in it, or a small, fully dressed silhouette far away; never an age,
   a body, a face, lettering or a logo.
 - shape: tall, wide or square. effect: punch (fast zoom), cutin (reaction card), fullbleed (whole screen), split, sticker (cut-out), portal (3D swing)."""
 
 
 def media_prompt(song: dict, text: dict[int, str], sections: list[dict], hello: dict, first: int | None = None) -> str:
-    """The media plan for the song, from line `first` on when it is playing already: pictures, cut-outs, solids, photos and memes per lyric line."""
+    """What the planner of its pictures, whose rules are MEDIA, gets of a song: from line `first` on when it is playing already."""
     lines = "\n".join(f"{n}: {s}" for n, s in sorted(text.items())) or "(no lyrics are known)"
     parts = [screen(hello), _song(song, "media"), "Lyrics, with 0-based line index:\n" + lines]
     rows = []
@@ -285,7 +285,6 @@ def media_prompt(song: dict, text: dict[int, str], sections: list[dict], hello: 
         rows.append(row)
     if rows:
         parts.append("Sections (start-end, loudness):\n" + "\n".join(rows))
-    parts.append(MEDIA)
     if first is not None:
         parts.append(f"The song is playing already: whatever belongs to a line before line {first} comes too late.")
     return "\n\n".join(parts)

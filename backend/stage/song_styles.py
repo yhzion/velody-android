@@ -34,7 +34,7 @@ TABLE = {
     (OTHER,): ("realism", "watercolour", "abstract", "cartoon", "film photograph"),
 }
 GENRES = {genre: styles for genres, styles in TABLE.items() for genre in genres}
-MEANT = {"trot": "Korean retro pop", "gugak": "traditional Korean music", "citypop": "1980s urban pop", "jpop": "Japanese pop, anime songs",
+MEANT = {"trot": "Korean ppongjjak with bent notes, not just any old song", "ballad": "slow song of feeling, of any decade", "gugak": "traditional Korean music", "citypop": "1980s urban pop", "jpop": "Japanese pop, anime songs",
          "soundtrack": "song of a film, drama or game", "carol": "Christmas song"}  # keys that do not say it themselves
 
 

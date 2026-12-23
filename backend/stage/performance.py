@@ -750,7 +750,8 @@ class Performance:
         if not self.session and not self.sung:
             rank = AHEAD  # nobody waits for it yet
         prompt = "\n\n".join(filter(None, (prompt, wishes.asked(self.wishes["looks"]), song_prompts.AT_ONCE)))
-        stream = Stream(f"{self.track['id'][-12:]}-{name}", model, prompt, "music", system=system_text(), rank=rank)
+        system = song_prompts.MEDIA if name == "media" else system_text()  # with the rules of the stage it would begin to draw
+        stream = Stream(f"{self.track['id'][-12:]}-{name}", model, prompt, "music", system=system, rank=rank)
         stream.dress = self.look.bare
         self.writing.add(stream)
         q = stream.subscribe()

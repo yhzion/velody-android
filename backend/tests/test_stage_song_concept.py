@@ -247,6 +247,8 @@ class PainterTest(ConceptTest):
         async def run():
             look = song_concept.Look(TRACK, "m", [])
             self.assertEqual("<figure hidden></figure>", look.dress('<figure data-picture="too early"></figure>'))
+            look.prefer("ink wash")  # instead of what?
+            self.assertEqual("", look.style)
             await look.concept.task
         asyncio.run(run())
         self.style.assert_not_called()
@@ -295,7 +297,9 @@ class PainterTest(ConceptTest):
     def test_the_ear_tells_the_genre_when_nothing_is_written_about_it(self) -> None:
         look = self.play({**TRACK, "taste": {"genre": [["jazz", 0.6], ["blues", 0.2]]}}, sheet=SHEET.replace("GENRE: kpop\n", ""))
         self.assertEqual("jazz", look.genre())
-        self.assertEqual("kpop", self.play({**TRACK, "title": "b", "taste": {"genre": [["jazz", 0.6]]}}).genre())
+        for heard, genre in (([["jazz", 0.6], ["kpop", 0.2]], "kpop"), ([["jazz", 0.4]], "kpop"), ([["jazz", 0.6]], "jazz")):  # the ear has to be sure
+            self.assertEqual(genre, self.play({**TRACK, "title": f"b{heard}", "taste": {"genre": heard}}).genre())
+        self.assertEqual("carol", self.play({**TRACK, "title": "c", "taste": {"genre": [["jazz", 0.9]]}}, sheet=SHEET.replace("GENRE: kpop", "GENRE: carol")).genre())
 
     def test_what_he_asks_for_is_heeded(self) -> None:
         for said, wanted in (("수묵화로 해줘", ("ink wash", set())), ("지브리 말고", (None, {"watercolour anime background"})),
@@ -323,6 +327,20 @@ class PainterTest(ConceptTest):
     def test_a_hand_paints_nothing_by_itself(self) -> None:
         cue = '<cue id="l1-x"><figure data-picture="a wall"></figure><figure data-material="abc.jpg"></figure></cue>'
         self.assertEqual('<cue id="l1-x"><figure hidden></figure><figure data-material="abc.jpg"></figure></cue>', self.play().bare(cue))
+
+    def test_the_painter_never_hears_of_a_lens(self) -> None:
+        for said, heard in (("low sun, horizon low, wide anamorphic lens", "low sun, horizon low"), ("24mm wide-angle, cold ring light.", "cold ring light"),
+                            ("soft glow, grainy 35mm film", "soft glow, grainy 35mm film"), ("wide lens", "")):
+            self.assertEqual(heard, song_concept.unframed(said))
+        look = self.play(sheet=SHEET + "\nLIGHT: low sun, wide anamorphic lens\n")
+        look.prefer("ink wash")
+        self.assertIn("low sun", look.order("a door")[0])
+        self.assertNotIn("lens", look.order("a door")[0])
+
+    def test_a_picture_with_hands_is_not_painted(self) -> None:
+        cue = '<cue op="media" line="1" why="w" kind="picture" prompt="{}"></cue>'
+        self.assertIsNone(song_media.parse_beat(cue.format("a fence curving into an open hand")))
+        self.assertIsNotNone(song_media.parse_beat(cue.format("a hand-painted wooden door")))
 
     def test_every_genre_has_styles_that_exist(self) -> None:
         self.assertEqual(set(song_styles.STYLES), {name for row in song_styles.TABLE.values() for name in row})
@@ -354,12 +372,12 @@ class PainterTest(ConceptTest):
         paint.assert_called_once_with("k.webp", "plain words", (800, 1280))
 
     def test_a_beat_brings_its_reading_and_is_painted_like_the_release(self) -> None:
-        beat = song_media.parse_beat('<cue op="media" line="0" means="no promise" idea="a loose ribbon" kind="picture" prompt="two hands"></cue>')
+        beat = song_media.parse_beat('<cue op="media" line="0" means="no promise" idea="a loose ribbon" kind="picture" prompt="two cups"></cue>')
         self.assertEqual(("no promise", "a loose ribbon"), (beat.means, beat.idea))
         beat.world, beat.artwork = LOOK, "0123456789ab-art1.png"
         with mock.patch.object(painter, "picture", return_value="no such key") as order:
             song_media.collect(beat, 0)
-        order.assert_called_once_with("two hands", "tall", LOOK, cut=False, artwork=("0123456789ab-art1.png",))
+        order.assert_called_once_with("two cups", "tall", LOOK, cut=False, artwork=("0123456789ab-art1.png",))
 
 
 class SongTest(ConceptTest, LateCase):
@@ -404,6 +422,44 @@ class SongTest(ConceptTest, LateCase):
             preparing.cancel()
         with mock.patch.object(song_concept, "look_up", return_value=found()), mock.patch.object(song_concept.models, "stream_model", says(SHEET)):
             self.play(story)
+
+    def test_what_a_hand_would_paint_never_reaches_the_painter(self) -> None:
+        async def speak(stream):
+            yield '<cue id="l0-x" layer="words"><b>word</b><figure data-picture="a wall nobody has planned"></figure></cue>'
+
+        async def read():
+            p = performance.Performance(self.track(lyrics=PLAIN), {"w": 475, "h": 751}, "m")
+            try:
+                return [cue async for cue in p._read("l0", "write it", 0, "m")]
+            finally:
+                p.look.concept.task.cancel()
+        self.read.stop()
+        self.addCleanup(self.read.start)
+        with mock.patch.object(performance.models, "speak", speak), mock.patch.object(performance, "system_text", lambda: "x"), \
+                mock.patch.object(painter, "picture") as painted:
+            cues = asyncio.run(read())
+        painted.assert_not_called()
+        self.assertEqual(1, len(cues))
+        self.assertIn("word", cues[0])
+
+    def test_the_planner_of_the_pictures_does_not_get_the_rules_for_drawing(self) -> None:
+        async def speak(stream):
+            asked[stream.id.rsplit("-", 1)[1]] = stream.system
+            yield ""
+
+        async def read():
+            p = performance.Performance(self.track(lyrics=PLAIN), {"w": 475, "h": 751}, "m")
+            try:
+                for name in ("media", "l0"):
+                    [cue async for cue in p._read(name, "write it", 0, "m")]
+            finally:
+                p.look.concept.task.cancel()
+        asked: dict[str, str] = {}
+        self.read.stop()
+        self.addCleanup(self.read.start)
+        with mock.patch.object(performance.models, "speak", speak), mock.patch.object(performance, "system_text", lambda: "how to draw"):
+            asyncio.run(read())
+        self.assertEqual({"media": song_prompts.MEDIA, "l0": "how to draw"}, asked)
 
     def test_the_release_is_there_before_a_slow_curtain(self) -> None:
         async def slow(p, name, prompt, rank, model):

@@ -5,8 +5,10 @@ import hashlib
 import html
 import json
 import logging
+import os
 import re
 import shutil
+import subprocess
 import time
 import urllib.request
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -21,6 +23,7 @@ log = logging.getLogger("painter")
 PAINTER = "http://127.0.0.1:8188"
 PAINTED = Path.home() / ".local/share/velody/images"
 PAINTER_INPUT = Path.home() / "llms/comfyui/input"
+SURVEYOR = [str(Path.home() / "llms/comfyui/.venv/bin/python"), str(Path(__file__).with_name("depth.py"))]
 SHAPES = {"tall": (800, 1280), "wide": (1280, 800), "square": (1024, 1024)}
 CUT_SHAPES = {"tall": (400, 640), "wide": (640, 400), "square": (512, 512)}
 PICTURE_AREA = 800 * 1280
@@ -34,11 +37,14 @@ SAME = " Everything else stays exactly in place: the same composition, the same 
 # With pieces of a release before his eyes. They steer him only together with the words for their look, and those have to come first.
 RELEASE = ("{look}. Another picture of the same release as the reference pictures: the same artwork, graphic treatment, film, colours, light and material, but"
            " another subject and another composition: {words}. Purely visual, no lettering, no logo, nobody from the reference pictures")
+EDGES = ". The image fills the whole frame from edge to edge, no paper border, no margin, no lettering, no logo"
 ARTWORK = DATA / "heard"  # where song_concept.py keeps them
 
 FIGURE = re.compile(r'<figure\b(?:[^>"]|"[^"]*")*>', re.I)
 painting: dict[str, Future] = {}
 painters = ThreadPoolExecutor(2)
+surveyors = ThreadPoolExecutor(1, "depth")  # there is one process, and it is asked one thing at a time
+surveying: subprocess.Popen | None = None
 
 
 def node(kind: str, **inputs) -> dict:
@@ -196,7 +202,7 @@ def picture(words: str, shape: str = "tall", world: str | None = None, cut: bool
     prompt = f"{words.rstrip(' .')}. {world.rstrip(' .')}" if world else words.rstrip(" .")
     prompt += ALONE if cut else WHOLE
     if artwork and not cut:
-        like = RELEASE.format(look=world.rstrip(" ."), words=words.rstrip(" .")) if world else words.rstrip(" .") + ". No lettering, no logo"
+        like = RELEASE.format(look=world.rstrip(" ."), words=words.rstrip(" .")) if world else words.rstrip(" .") + EDGES
         return ask(named("pic", shape, like, *artwork), like, SHAPES[shape], artwork, prompt, by=paint_like)
     return ask(named("cut" if cut else "pic", shape, prompt), prompt, (CUT_SHAPES if cut else SHAPES)[shape], None, cut)
 
@@ -228,6 +234,30 @@ def order_pictures(cue: str) -> str:
     return FIGURE.sub(one, cue)
 
 
+# ------------------------------------------------------------------ depth
+
+
+def survey(key: str, source: str) -> None:
+    """Makes the depth map of a picture, once that is painted (see depth.py)."""
+    global surveying
+    if source in painting:
+        painting[source].result(60)
+    t0 = time.monotonic()
+    if surveying is None or surveying.poll() is not None:
+        surveying = subprocess.Popen(SURVEYOR, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                                     env={**os.environ, "CUDA_VISIBLE_DEVICES": "", "HF_HUB_OFFLINE": "1"})
+    surveying.stdin.write(json.dumps([str(MATERIALS / source), str(MATERIALS / key)]) + "\n")
+    surveying.stdin.flush()
+    if (said := surveying.stdout.readline()) != "\n":
+        raise RuntimeError(said.strip() or "the depth process is gone")
+    log.info("depth of %s in %.1fs", source, time.monotonic() - t0)
+
+
 def job(f: Path) -> Future | None:
-    """The work that will produce this file, or None when nothing is under way for it."""
+    """The work that will produce this file, or None when nothing is under way for it. A depth map is begun when it is first asked for."""
+    if m := re.fullmatch(r"(pic-\w+)\.depth\.webp", f.name):
+        source = f"{m[1]}.webp"
+        if source in painting or (MATERIALS / source).is_file():
+            if (f.name not in painting or painting[f.name].done()) and not f.is_file():
+                painting[f.name] = surveyors.submit(survey, f.name, source)
     return painting.get(f.name)

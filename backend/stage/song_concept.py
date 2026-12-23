@@ -61,10 +61,10 @@ ARTWORK: two numbers of pictures that carry the look, each with "empty" or "peop
 PALETTE: five hex colours of the covers, or of the video if the covers are plain, the one that covers most first
 COLOURS: the same five in words
 INK: one hex colour for lettering that is clear on the first
-PAINT: up to 24 words: what kind of image the artwork is, technique, light, texture, lens, era; no subject, no names
-OPENING: one large empty place or object of this world to begin with, not in the video or on the cover
+PAINT: up to 24 words: what kind of image the artwork is, technique, light, texture, era; no lens, no subject, no names
+OPENING: one large empty place or object of this world to begin with, not in the video or on the cover; a street or building with its country and decade
 STUFF: colour, material and finish of small cut-out things, up to 8 words
-LIGHT: where the light comes from, how high the horizon lies, lens: the same in every scene, up to 10 words
+LIGHT: the time of day or night in which the song is set, where the light comes from, how high the horizon lies: the same in every scene, up to 10 words, no lens
 TYPE: lettering that belongs to it: family, weight, spacing, attitude
 SONG: what the cover of the song shows, or: not found
 ALBUM: what the cover of the album shows, or: not found
@@ -78,7 +78,7 @@ COSTUME: what a small singing mascot wears and holds because of PLAY or the look
 SIGNS: key images of the lyrics: image = meaning; ...
 NEVER: what would be wrong: dictionary senses, clichés, colours
 TAKEN: scenes of the video and cover that must not be shown again
-PLACES: one place, or up to four connected places in the order of STORY
+PLACES: one place, or up to four connected places in the order of STORY, with their country and decade
 SPACE: how that is built from light, matter and simple forms without any picture: ground, far, middle, near, what moves
 SHAPE: one simple form that returns in every scene and changes
 THINGS: six telling objects
@@ -225,7 +225,7 @@ def _artist(title: str, artist: str, found: Evidence) -> None:
         return
     latin = next((name for name in names if name.isascii()), names[0])
     native = next((name for name in names if not name.isascii()), names[0])
-    for name, query in dict.fromkeys(((latin, f"{latin} {release} concept photo"), (native, f"{native} {release} " + ("アーティスト写真" if _KANA.search(f"{names}{title}") else "컨셉 포토")))):
+    for name, query in dict.fromkeys(((latin, f"{latin} {release} concept photo"), (native, f"{native} {release} " + ("アーティスト写真" if _KANA.search(f"{artist}{title}") else "컨셉 포토")))):
         found.tried.append(query)
         chosen = []
         with contextlib.suppress(Exception):  # nobody could look at them: then other words may bring some that are seen in time
@@ -450,7 +450,7 @@ def draw_up(track: dict, found: Evidence, model: str, growing: Callable[[dict[st
         for kind in MUST:  # the search knows this, not the model
             if kind not in {p.kind for p in found.pictures}:
                 sheet[kind.upper()] = "not found"
-            elif sheet.get(kind.upper(), "").startswith("not found"):
+            elif sheet.get(kind.upper(), "").lower().startswith("not found"):
                 del sheet[kind.upper()]
         return {k: v for k, v in {**sheet, "ARTWORK": artwork.get("files", ""), "TONE": artwork.get("tone", ""), "SOURCES": found.report()}.items() if v}
 
@@ -526,6 +526,14 @@ def _usable(sheet: dict[str, str]) -> bool:
 
 _PERSON = re.compile(r"\b(?:(?:young|little|teenage|korean|japanese|asian|slim|pretty|\w+teen|\d+)[- ])*(?:girl|boy|woman|women|man|men|lady|child|children|kid|teenager|member|idol)s?\b(?!['’])", re.I)
 _AGE = re.compile(r",?\s*\b(?:teenaged?|teens?|under-?age|(?:aged?|about|around)\s+\d+(?:\s*(?:to|-|–)\s*\d+)?|\d+[- ]years?[- ]old|in (?:her|his|their) (?:early |late )?\w+(?:teens|ties))\b", re.I)
+
+
+_LENS = re.compile(r"[^,;.]*\b(?:lens|anamorphic|fish-?eye|wide-angle)\b[^,;.]*(?:[,;.]\s*|$)", re.I)
+
+
+def unframed(look: str) -> str:
+    """Without the lens: the painter takes it for something to be seen, and paints a round picture on black."""
+    return _LENS.sub("", look).strip(" ,;.")
 
 
 def english(words: str) -> str:
@@ -618,15 +626,19 @@ class Look:
         return song_styles.wished(self.looks)[0] is not None
 
     def prefer(self, style: str) -> None:
-        """The director would rather have another hand. He may, as long as nothing is painted and nobody has asked for this one."""
-        if style in song_styles.STYLES and style not in song_styles.wished(self.looks)[1] and not self.painted and not self.asked:
+        """The director would rather have another hand than the one he was offered. He may, as long as nothing is painted and nobody has asked for it."""
+        if self.style and style in song_styles.STYLES and style not in song_styles.wished(self.looks)[1] and not self.painted and not self.asked:
             log.info("%s: the director takes %s instead of %s", self.track["title"], style, self._style)
             self._style = style
 
     def genre(self) -> str:
-        """What is written about the song goes before what the ear hears in it: [[genre, probability], ...], the best first."""
-        heard = (self.track.get("taste") or {}).get("genre")
-        return self.concept.sheet.get("GENRE") or (heard[0][0] if heard else song_styles.OTHER)
+        """What is written about the song goes before what the ear hears in it, [[genre, probability], ...], the best first; unless the ear is
+        sure of one and hears nothing of the other. Nobody hears that a song is of a film or for Christmas."""
+        heard = (self.track.get("taste") or {}).get("genre") or []
+        said = self.concept.sheet.get("GENRE")
+        if heard and (not said or heard[0][1] > 0.5 and said not in {name for name, p in heard if p > 0.1} | {"soundtrack", "carol"}):
+            return heard[0][0]
+        return said or song_styles.OTHER
 
     def restyle(self, looks: list[str]) -> bool:
         """He wants it otherwise. Whether that changes the hand; then everything that is still to come is painted anew."""
@@ -651,13 +663,13 @@ class Look:
         if (words, cut) not in self.painted:
             sheet, style = self.concept.sheet, song_styles.STYLES.get(self.style)
             motif = words
-            if not cut and "LIGHT" in sheet:  # what makes one place of all the pictures of a song
-                words = f"{words.rstrip(' .')}, {sheet['LIGHT']}"
+            if not cut and (light := unframed(sheet.get("LIGHT", ""))):  # what makes one place of all the pictures of a song
+                words = f"{words.rstrip(' .')}, {light}"
             if not style:
-                order = (words, sheet.get("STUFF", ""), "") if cut else (words, sheet.get("PAINT", ""), sheet.get("ARTWORK", ""))
+                order = (words, sheet.get("STUFF", ""), "") if cut else (words, unframed(sheet.get("PAINT", "")), sheet.get("ARTWORK", ""))
             else:
                 colours = f". Colours: {sheet['COLOURS']}" if style.coloured and "COLOURS" in sheet else ""
-                order = (f"{style.medium}: {words.rstrip(' .')}{'' if cut else ', ' + style.hand}{colours}", "",
+                order = (f"{style.medium}: {words.rstrip(' .')}{', blank, no lettering' if cut else ', ' + style.hand}{colours}", "",
                          sheet.get("TONE", "") if style.coloured and not cut else "")
             self.painted[motif, cut] = order
             return order
