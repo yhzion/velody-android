@@ -125,6 +125,7 @@ def _run(data: np.ndarray, language: str | None):
         vad_filter=False,
         condition_on_previous_text=False,
         without_timestamps=True,
+        temperature=0.0,  # one try: by itself it tries five times more on whatever is no clear speech, up to 4 s in which his next words wait (#89)
     )
     text = " ".join(s.text.strip() for s in segs if s.text).strip()
     detected = str(getattr(info, "language", "") or "")
