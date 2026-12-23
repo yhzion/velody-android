@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -345,6 +346,41 @@ class SourcesTest(unittest.TestCase):
         self.assertEqual(self.best(found(self.ROMANISED), found(None, self.KOREAN))[0], {"text": "새끼손가락 건 약속은 안 했지만"})
         self.assertEqual(self.best(found(self.ROMANISED), page=f"### 가사\n{self.KOREAN}")[1], {"text": "졌잖아"})
         self.assertEqual(self.best(found(self.ROMANISED))[1], {"t_ms": 17000, "text": "Jwotjana"})
+
+    def test_a_romanised_entry_never_wins_over_the_same_words_in_hangul(self) -> None:
+        """2026-12-23, NEON by A2O LITE, 208 s: `get` brings entry 39097199, romanised and half English, at once."""
+        refrain = "Neon and beyond, that's what we on and beyond, yup"
+        romanised = f"[00:00.00]{refrain}\n[00:03.00]{refrain}\n[00:14.00]Gamgakdo mabi chunggyeok geu jache\n[00:17.00]Neowa na all about it in the night"
+        hangul = romanised.replace("Gamgakdo mabi chunggyeok geu jache", "감각도 마비 충격 그 자체").replace("Neowa na", "너와 나")
+        there = threading.Event()
+
+        def fetch(url):
+            if "/api/get" in url:
+                threading.Timer(0.05, there.set).start()
+                return found(romanised, duration=208)
+            there.wait(5)
+            return [found(romanised, duration=196), found(hangul.replace("마비", "나비"), duration=208), *[found(hangul, duration=208)] * 2]
+
+        got = lyrics("NEON", "A2O LITE", 208000, fetch=fetch, search=lambda query: "")
+        self.assertEqual([line["text"] for line in got][2:], ["감각도 마비 충격 그 자체", "너와 나 all about it in the night"])
+
+    def test_a_translation_in_the_store_does_not_win_over_the_words_that_are_sung(self) -> None:
+        translated = "[00:01.00]울지 마 눈사람 내 앞에서는\n[00:04.00]날 잡지 못하면 누가 네 눈물을 잡아 주겠니"
+        spanish = "[00:01.00]Sí, sabes que ya llevo un rato mirándote\n[00:04.00]Tengo que bailar contigo hoy"
+        self.assertIn("snowman", self.best(found(translated), found(self.ENGLISH))[0]["text"])
+        self.assertIn("sabes", self.best(found(translated), found(spanish))[0]["text"])
+
+    def test_the_version_most_entries_agree_on_is_taken(self) -> None:
+        lines = [f"[00:{10 + n}.00]{text}\n" for n, text in enumerate(self.KOREAN.splitlines())]
+        odd = "".join(lines).replace("졌잖아", "줬잖아")
+        self.assertEqual(self.best(found(odd, duration=60), *[found("".join(lines), duration=61)] * 2)[1]["text"], "졌잖아")
+
+    def test_a_web_search_without_quota_is_left_alone_until_it_is_back(self) -> None:
+        refused = urllib.error.HTTPError("https://search", 429, "rate limit", {"Retry-After": "3356"}, None)
+        with mock.patch("urllib.request.urlopen", side_effect=refused) as line, mock.patch.object(music, "_search_rests", 0.0), \
+                self.assertLogs("velody.music", "WARNING") as told:
+            self.assertEqual([music._search_lyrics("NEON"), music._search_lyrics("NEON")], ["", ""])
+        self.assertEqual((line.call_count, len(told.output)), (1, 1))
 
     def test_a_translation_on_a_web_page_does_not_replace_an_english_song(self) -> None:
         self.assertEqual(self.best(found(self.ENGLISH), page=f"### 가사\n{self.KOREAN}")[0]["t_ms"], 1000)

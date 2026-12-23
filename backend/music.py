@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
 import subprocess
 import time
 import unicodedata
+import urllib.error
 import urllib.request
 import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -19,6 +21,7 @@ DEFAULT_CACHE_DIR = Path.home() / ".local/share/velody/music"
 CACHE_CAP_BYTES = 2 * 1024**3
 USER_AGENT = "velody/1.0"
 TIMEOUT_S = 120
+log = logging.getLogger("velody.music")
 
 _TRACK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _HANGUL_RE = re.compile(r"[가-힣]")
@@ -601,6 +604,7 @@ SEARCH_TIMEOUT_S = 10
 SEARCH_RESULTS = 6
 SEARCH_REFERENCE_MAX_CHARS = 12000
 _SEARCH_SESSION_ID = uuid.uuid4().hex
+_search_rests = 0.0  # until when its free quota is used up
 
 
 def _lyrics_search_query(title: str, artist: str) -> str:
@@ -639,6 +643,9 @@ def _search_reference(title: str, artist: str, search) -> str:
 
 def _search_lyrics(query: str) -> str:
     """Search the live web for lyric pages and join their excerpts into one reference text. Never raises."""
+    global _search_rests
+    if time.monotonic() < _search_rests:
+        return ""
     try:
         body = json.dumps({
             "jsonrpc": "2.0",
@@ -658,8 +665,15 @@ def _search_lyrics(query: str) -> str:
             "Content-Type": "application/json",
             "User-Agent": USER_AGENT,
         })
-        with urllib.request.urlopen(request, timeout=SEARCH_TIMEOUT_S) as response:
-            found = json.loads(response.read().decode("utf-8"))
+        try:
+            with urllib.request.urlopen(request, timeout=SEARCH_TIMEOUT_S) as response:
+                found = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as why:
+            if why.code == 429 and time.monotonic() >= _search_rests:
+                rest = int(why.headers.get("Retry-After") or 600)
+                _search_rests = time.monotonic() + rest
+                log.warning("the web search for lyrics rests until %s: rate limit", time.strftime("%H:%M", time.localtime(time.time() + rest)))
+            return ""
         if not isinstance(found, dict) or "error" in found:
             return ""
         result = found.get("result")
@@ -770,10 +784,12 @@ def _read_lyrics(title: str, artist: str, reference: str) -> list[str]:
 # ------------------------------------------------------------------ the lyrics of a song, from wherever they come first
 
 LYRIC_NAMES = 6  # so many ways to call a song are tried
+SAME = 0.6  # two versions with so many lines in common are the same words
 SOURCES_S = 4.0  # what has not answered by then is not waited for, if there are lyrics already
 OTHERS_S = 12.0  # the same for the look-up of other lyrics, while the song is playing
 _FOREIGN_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3\u0400-\u04ff\u0e00-\u0e7f]")
-_ENGLISH = frozenset("the and you your to a i i'm i'll me my it it's in of on is that we be for don't can't with so all know no but just".split())
+_WESTERN = frozenset("the and you your you're to i'm i'll i've my it's in of is that we they for don't can't with all know but just this what when was are have like "
+                     "que los las una con por para ya tu te contigo est les des une pas dans und ich nicht der das ein che non sono você não".split())
 
 
 def _own_script(lines: list[dict]) -> bool:
@@ -781,31 +797,45 @@ def _own_script(lines: list[dict]) -> bool:
     return sum(1 for line in lines if _FOREIGN_RE.search(line["text"])) >= 0.3 * len(lines)
 
 
-def _english(lines: list[dict]) -> bool:
-    words = [word for line in lines for word in re.findall(r"[a-z']+", line["text"].lower().replace("’", "'"))]
-    return sum(word in _ENGLISH for word in words) > 0.15 * len(words)
+def _western(lines: list[dict]) -> bool:
+    """Whether most of these lines have a word of a language that is written in Latin letters; a romanisation has none in most."""
+    return sum(1 for line in lines if _WESTERN & set(re.findall(r"[a-z']+", line["text"].lower().replace("’", "'")))) >= 0.6 * len(lines)
 
 
-def _same_words(one: list[dict], other: list[dict]) -> bool:
-    a, b = ({re.sub(r"\W", "", line["text"].lower()) for line in lines} for lines in (one, other))
-    return len(a & b) >= 0.6 * min(len(a), len(b))
+def _bare(line: dict) -> str:
+    return re.sub(r"\W", "", line["text"].lower())
+
+
+def _shared(one: list[dict], other: list[dict]) -> float:
+    """How many of their lines two versions have in common, of those of the shorter one."""
+    a, b = ({_bare(line) for line in lines} for lines in (one, other))
+    return len(a & b) / min(len(a), len(b))
+
+
+def _native(versions: list[list[dict]]) -> bool:
+    """Whether the song is sung in a language with letters of its own. Its romanisation has the English lines in common with it and
+    others in no language; a translation of an English song stands beside lines that are English."""
+    own = [lines for lines in versions if _own_script(lines)]
+    known = {_bare(line) for lines in own for line in lines}
+    rest = [line for lines in versions if lines not in own for line in lines if _bare(line) not in known]
+    return bool(own or rest) and not (rest and _western(rest))
 
 
 def _ranked(found: list[tuple[int, float, list[dict]]]) -> list[list[dict]]:
     """The best first: with times in the song's own script, without times in it, with times but romanised. `found` holds where the
     lyrics come from (0: LRCLIB, 1: the web), how many seconds their recording differs from this one, and the lines."""
-    store = [lines for origin, _, lines in found if origin == 0]
-    foreign = any(map(_own_script, store)) or not any(map(_english, store))  # a web page may bring a translation of an English song
+    native = _native([lines for origin, _, lines in found if origin == 0] or [lines for _, _, lines in found])
+    native = native and any(_own_script(lines) for _, _, lines in found)
 
     def rank(item) -> tuple:
         origin, gap, lines = item
-        romanised = _own_script(lines) != (foreign and any(_own_script(other) for _, _, other in found))
-        kind = 2 * romanised + ("t_ms" not in lines[0])
-        return kind + 2 * (gap > 15), origin, gap, -len(lines)
+        kind = 2 * (_own_script(lines) != native) + ("t_ms" not in lines[0])
+        alike = round(sum(_shared(lines, text) for other, off, text in found if other == origin and off <= 2), 1)
+        return kind + 2 * (gap > 15), origin, max(gap, 2.0), -alike, gap, -len(lines)
 
     best: list[list[dict]] = []
     for _, _, lines in sorted(found, key=rank):
-        if not any(_same_words(lines, other) for other in best):
+        if not any(_shared(lines, other) >= SAME for other in best):
             best.append(lines)
     return best
 
@@ -840,21 +870,20 @@ def _sources(title: str, artist: str, duration_ms: int, fetch, search, read) -> 
         asked.append(lambda url=_lrclib_get_url(name, by, duration_ms): _lrclib(fetch, url, duration_ms))
         query = urlencode({"q": f"{name} {by}".strip()})
         asked.append(lambda url=f"https://lrclib.net/api/search?{query}": _lrclib(fetch, url, duration_ms))
-    if search and asked:
-        asked.append(web)
-    pool = ThreadPoolExecutor(max(1, len(asked)), "lyrics")
-    started, waiting = time.monotonic(), {pool.submit(ask) for ask in asked}
+    pool = ThreadPoolExecutor(len(asked) + 1, "lyrics")
+    store = {pool.submit(ask) for ask in asked}
+    waiting = store | ({pool.submit(web)} if search and asked else set())
+    end = time.monotonic() + SOURCES_S
     try:
         while waiting:
-            left = max(0.0, started + SOURCES_S - time.monotonic()) if found else None
-            done, waiting = wait(waiting, left, FIRST_COMPLETED)
+            done, waiting = wait(waiting, max(0.0, end - time.monotonic()) if found else None, FIRST_COMPLETED)
             if not done:
                 break
             for one in done:
                 if one.exception() is None:
                     found += one.result()
-            if any(origin == 0 and gap <= 3 and "t_ms" in lines[0] and (_own_script(lines) or _english(lines)) for origin, gap, lines in found):
-                break  # nothing can be better
+            if not store & waiting and any(gap <= 3 and "t_ms" in lines[0] for _, gap, lines in found):
+                break  # every entry of LRCLIB is there, in whatever script: a web page has nothing better than words with their times
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
     if not found and any(pages):  # it takes a model seconds to read them: only when there is nothing else
@@ -889,6 +918,6 @@ def other_lyrics(track: dict, wrong: list[list[dict]], fetch=None, *, search=Non
     pool.shutdown(wait=False, cancel_futures=True)
     others: list[list[dict]] = []
     for lines in (lines for one in asked if one.done() and one.exception() is None for lines in one.result()):
-        if not any(_same_words(lines, known) for known in [*wrong, *others]):
+        if not any(_shared(lines, known) >= SAME for known in [*wrong, *others]):
             others.append(lines)
     return others
