@@ -850,8 +850,17 @@ class Performance:
         p.shot, k, s = self._shot(p), p.index, self.sections[p.index]
         prompt = song_prompts.world_prompt(self._brief(), self.hello, self.scene, self.world, k, s, p.shot, self._told("s", k - 1),
                                            self._told("s", k + 1), " / ".join(self.text[n] for n in s["lines"]))
-        made = [cue async for cue in self._written(f"s{k}", prompt, left, model)]
-        p.cues, p.written = made, bool(made)
+        made, worded = [], False
+        async for cue in self._written(f"s{k}", prompt, left, model):
+            if attr(cue, "id") == "world":
+                if len(re.findall(r"[^\W\d_]", words(cue))) > 1:  # it would stand under every line of the section
+                    log.warning("s%d: a world with words is left out: %s", k, words(cue)[:80])
+                    worded = True
+                    continue
+                for name, value in (("op", "add"), ("layer", "back"), ("place", "full")):
+                    cue = with_attr(cue, name, value)
+            made.append(cue)
+        p.cues, p.written = made, bool(made) and not (worded and p.tries < 1)
         if made and p.before:  # the light is another than the coming lines were dressed for
             for q in self._coming():
                 if q.kind == "l" and self._appears(q.index) > self.now() + 0.3:
