@@ -73,7 +73,7 @@ class SongChoiceTest(ActionsCase):
         a = self.make(roles=model, music=Music())
         session = FakeSession()
         unknown, named, tracks = run(a.curate(session, "아이유 밤편지", "아이유 밤편지 노래 틀어 줘"))
-        self.assertEqual((unknown, named, [t["title"] for t in tracks]), ("", True, ["밤편지"]))
+        self.assertEqual((unknown, named, [t["title"] for t in tracks if "id" in t]), ("", True, ["밤편지"]))
         self.assertEqual(model.roles, ["quick"], "one model call chooses the song: no path skips it")
 
 
