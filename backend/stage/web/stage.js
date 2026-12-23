@@ -2,6 +2,8 @@
 // drawn the moment they are due. Nothing on this stage ever cuts: whatever comes grows out of what is there, by one
 // mechanism (`transform`), and everything that moves is driven by one frame loop that stops when nobody is looking.
 import { Velody, VELODY_MOODS } from './velody.js';
+import { lipsAt } from './face.js';
+import { Score } from './score.js';
 import { dress, mindGround, ownShadow, pass } from './ground.js';
 import { MIDDLE, Pace } from './pace.js';
 
@@ -109,7 +111,10 @@ function sendClock() {
 
 // ------------------------------------------------------------------ live signals
 
-const sig = { t: 0, beat: -1, phase: 0, pulse: 0, down: 0, bar: 0, energy: 0, bass: 0, mid: 0, high: 0, onset: 0, section: 0, hit: 0, line: -1, lineP: 0, voice: 0, mic: 0 };
+const sig = { t: 0, beat: -1, phase: 0, pulse: 0, down: 0, bar: 0, energy: 0, bass: 0, mid: 0, high: 0, onset: 0, section: 0, hit: 0, line: -1, lineP: 0, voice: 0, mic: 0, lips: { k: 0, jaw: 0, width: 0, round: 0, teeth: 0, open: 0 } };
+const score = new Score(); // what she plays to the words
+const plans = new Map(); // song id -> rows of the server's plan; it may come before the song
+const plan = (id) => plans.get(id) ?? [];
 const SIGNALS = { t: 't', beat: 'beat', phase: 'phase', pulse: 'pulse', down: 'down', bar: 'bar', energy: 'energy', bass: 'bass', mid: 'mid', high: 'high', onset: 'onset', section: 'section', hit: 'hit', line: 'line', 'line-p': 'lineP', voice: 'voice', mic: 'mic' };
 const rising = new Set(); // blows on their way up
 const level = { voice: 0, mic: 0, state: 'idle' }; // as the app hears it
@@ -174,6 +179,8 @@ function updateSignals(t, dt) {
   if (L) {
     const li = (sig.line = lastBefore(L.length, (k) => L[k].t, t + 0.03));
     if (li >= 0) sig.lineP = clamp((t - L[li].t) / ((L[li].end ?? L[li + 1]?.t ?? L[li].t + 4) - L[li].t), 0, 1);
+    if (li >= 0 && playing()) lipsAt(L[li], t, sig.lips);
+    else sig.lips.k = 0;
   }
   const k = 1 - Math.exp(-dt * 18);
   const sung = level.state === 'idle' && playing() ? sample('vocal', t) : 0; // while a song plays she sings along
@@ -2546,7 +2553,7 @@ const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get(
 
 // The page lives as long as the app. When the server comes back with other files, the page makes room for its successor as
 // soon as nobody would notice: no song, nobody speaking, no question waiting, nothing on the screen that he may be reading.
-const FILES = ['./', 'stage.js', 'pace.js', 'velody.js', 'ground.js', 'solids.js'];
+const FILES = ['./', 'stage.js', 'pace.js', 'velody.js', 'face.js', 'score.js', 'ground.js', 'solids.js'];
 const versions = () => Promise.all(FILES.map((f) => fetch(f, { cache: 'no-cache' }).then((r) => (r.ok ? r.headers.get('etag') : null)))).then((v) => (v.includes(null) ? null : v.join()), () => null);
 let version = versions();
 let outgrown = 0;
@@ -2597,11 +2604,13 @@ function handle(msg) {
   } else if (msg.type === 'data' && msg.key === 'music') {
     if (media.data?.id && media.data.id === msg.value.id) { // measured better meanwhile; the song goes on
       Object.assign(media.data, msg.value);
+      score.set(media.data, plan(media.data.id));
       for (const c of [...cues.values(), ...queue.map((q) => q.set).filter(Boolean)]) c.time();
       return;
     }
     account();
     media.data = msg.value;
+    score.set(media.data, plan(media.data.id));
     pace.to(Math.max(pace.step, MIDDLE)); // a song begins with little and gets more when there is room
     pace.begin();
     tune();
@@ -2771,6 +2780,7 @@ function loop(ts) {
   for (let i = ghosts.length - 1; i >= 0; i--) if (!stepGhost(ghosts[i])) ghosts.splice(i, 1);
   visit();
   done('cues');
+  if (media.data && playing()) score.step(t, (act, wait, hold) => base.feel(act.mix, { at: wall() + wait, hold, pull: act.pull }));
   owed += dt;
   if (frames % pace.has.rate === 0) {
     for (const [id, v] of velodies) {
