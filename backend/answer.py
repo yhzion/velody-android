@@ -38,7 +38,7 @@ TEMPLATES = {
 FACTS_AT_ONCE = 4
 SAY_CHARS = 320  # a longer answer is on the screen, not in his ears
 WAIT_S = 1.5  # an answer that needs facts and has not begun by then is bridged by a word
-PREPARES = "잠깐 설명을 준비할게요."  # when the mind has written nothing itself
+PREPARES = "설명을 준비할게요."  # when the mind has written nothing itself
 WAIT_WORD = "잠시만요."  # when the mind has written none that can be said
 QUESTION_TTL_S = 180.0
 BUTTONS = 4
@@ -64,9 +64,12 @@ template:
 - time: 지금 시각과 날짜, 보스가 있는 곳. 아래에 있는 만큼만 바로 답한다.
 - weather: 날씨, 기온, 비, 미세먼지, 옷차림. facts weather.
 - research: 세상에 관한 물음(인물, 장소, 물건, 사건, 뉴스, 가격, 순위, 방법, 추천). facts look_up. 보고서처럼 몇 분 걸리는 깊은 조사를 원하거나 look_up이 못 찾았으면 action {"order": "조사할 것"}으로 에이전트에게 맡기고, 알아보고 말하겠다고 한다.
-- explain: he wants to understand something: what an idea, a law or a principle means, how something works, why it is so. A lesson with a moving picture is prepared for him,
-  which takes a while. facts look_up; its question is the order for that lesson: one full Korean sentence that says what he is to understand, about the subject itself and
-  never about ways of explaining it. wait: one natural Korean sentence of your own that names the subject and says that you take a moment to prepare the explanation. Always write it, and before facts. Write no second object.
+- explain: he wants to understand something: what an idea, a law or a principle means, how something works, why it is so. He gets a lesson with a moving picture.
+  A new one takes a while to prepare: wait, always before facts, is one short natural Korean sentence of your own that names the subject and says that you prepare the explanation; never that it is quick or takes
+  a moment. facts look_up; its question is the order for the lesson: one full Korean sentence that says what he is to understand, about the subject itself and never about ways of explaining it.
+  When "전에 한 설명" below lists a lesson on the very same thing, also when he only says "다시 설명해 줘" or "처음부터 다시", write {"template": "explain", "kept": its number} and nothing else: it begins at once.
+  When he wants that one explained in another way, write "kept": its number, "anew": true, wait and facts. Write no second object in any of these cases.
+  What stands under "준비하고 있는 설명" is on its way: when he asks for it again or how far it is, that is recall, and you say that it is still being prepared.
   A question with a short answer (a height, a date, a name, a price, who, when, how much) is research, also when he says "알려줘"; so is news about a person, product or event.
 - rex_status: 보스의 작업 탭과 세션이 무엇을 하는지, 보스의 결정을 기다리는 것. "배포 서버 재시작해도 되나"처럼 서버, 탭, 저장소, 디비를 지금 그렇게 해도 되는지 묻는 말도 여기다. 보지 않고 된다거나 안 된다고 하지 않는다. facts tabs.
 - rex_command: 작업 탭이나 세션에 지시를 전하기, 새로 만들기, 닫기. 컴퓨터의 파일, 폴더, 서버를 다루는 일(지우기, 옮기기, 재시작)도 에이전트가 하니 여기다. action {"order": "보스의 지시"}. 한 번에 둘을 시켰으면 order마다 그 부탁의 말만 쓴다.
@@ -208,6 +211,8 @@ class Turn:
     began: bool = False
     told: str = ""  # the order that was carried out
     done: str = ""  # what came of it instead of what its template says
+    kept: int = 0  # which of the lessons he has had this is
+    anew: bool = False  # ... and he wants it in another way
     announced: bool = False  # he has been told that a lesson is prepared
     dropped: bool = False  # not for Velody, or not wanted any more
     again: bool = False  # more facts have been asked for
@@ -721,6 +726,10 @@ class Answer:
             return await self._object_ends()
         else:
             step = self.step or next((step for step in self._left_open() if step.found or self.rested), None)
+            if key in ("kept", "anew"):
+                step = self.step = step or self._open()
+                setattr(step, key, value if key == "anew" or isinstance(value, int) else 0)
+                return True
             if key in ("ask", "facts", "wait"):
                 step = self.step = self.step or (step if key == "facts" else None) or self._open()
                 if key == "facts":
@@ -735,7 +744,7 @@ class Answer:
                         self._find(step)  # at once: what the mind writes after them is only the word that bridges the wait
                 elif isinstance(value, str) and value.strip():
                     setattr(step, key, value.strip())
-                    if key == "wait" and step.template == "explain":  # at once: the lesson itself takes a while
+                    if key == "wait" and step.template == "explain" and (step.anew or not step.kept):  # at once: the lesson itself takes a while
                         if not step.began:
                             await self._begin(step)
                         if not step.dropped:

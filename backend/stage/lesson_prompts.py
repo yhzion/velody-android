@@ -120,8 +120,10 @@ def sources(facts: dict) -> list[str]:
     return [f"S{n}. {row}" for n, row in enumerate(rows, 1)]
 
 
-def write_prompt(ask: str, rows: list[str]) -> str:
-    return f'He said: "{ask}"\n\n# Sources\n' + ("\n\n".join(rows) or "Nothing was found.")
+def write_prompt(ask: str, rows: list[str], before: list[str] = ()) -> str:
+    other = ("\n\n# He has had this lesson already\n" + "\n".join(before) + "\nHe wants to understand it in another way: take another example and another "
+             "argument, not the same steps in other words.") if before else ""
+    return f'He said: "{ask}"\n\n# Sources\n' + ("\n\n".join(rows) or "Nothing was found.") + other
 
 
 def mend_prompt(faults: list[str]) -> str:

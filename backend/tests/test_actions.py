@@ -134,9 +134,12 @@ class FakeStage:
         self.sent.append(("show", device, ask, what))
         return f"m{len(self.sent)}"
 
-    def teach(self, device, ask, wait, location=None):
-        self.sent.append(("teach", device, ask, wait))
+    def teach(self, device, ask, wait, location=None, kept="", before=""):
+        self.sent.append(("teach", device, ask, wait, kept, before))
         return f"m{len(self.sent)}"
+
+    def begin(self, moment):
+        self.sent.append(("begin", moment))
 
     def saying(self, moment, n, first, last, wait, lasts):
         self.sent.append(("saying", moment, n, first, last))
@@ -211,7 +214,7 @@ class FakeRoles:
             return [{"say": self.text}]
         if last.startswith("청한 자료"):
             return [whole]
-        head = {key: self.plan[key] for key in ("template", "ask", "instead", "facts", "wait") if key in self.plan}
+        head = {key: self.plan[key] for key in ("template", "ask", "instead", "kept", "anew", "facts", "wait") if key in self.plan}
         return [head] if head.get("facts") or head["template"] == "none" else [head, whole]
 
     def stream_role(self, role, messages, max_tokens=600, thinks=False, served=None):

@@ -12,9 +12,17 @@ import numpy as np
 import phrases
 
 log = logging.getLogger("velody.teaching")
-PREPARE_S = 200.0  # longer than this he waits for no lesson
-QUIET_S = 12.0  # after so long without a word she says once more what she is doing
-CHECKING = "설명은 다 썼고요, 틀린 데가 없는지 확인하고 있어요."
+PREPARE_S = 240.0  # longer than this he waits for no lesson
+WORD_S = 40.0  # while it is prepared she says at most this often how far it is
+CALM_S = 10.0  # ... and not so soon after words of his
+BEGIN_S = 3.0  # how long the voice waits for the board
+SETTLES_S = 0.6  # from the board's going up to the first word
+BUSY = "그동안 계속 말씀하셔도 되고, 다른 일을 하셔도 돼요."
+LASTS = "1분에서 2분쯤 걸려요."
+FAILED = "설명을 제대로 준비하지 못했어요. 짧은 답이라도 필요하시면 말씀해 주세요."
+READY = "{title}, 설명이 준비됐어요. 지금 시작할까요?"
+START = {"label": "지금 시작", "answer": "지금 시작해 줘"}
+LATER = {"label": "나중에", "answer": "나중에 할게"}
 HEARD_AFTER_S = 0.2  # from the first frame of a clip until the phone sounds it: its audio track fills up first, then its mixer and loudspeaker. Not measured
 ANSWER_S = 14.0  # how long she waits for his answer
 SAYS_S = 0.16  # about as long as she takes for a character, when nobody can tell
@@ -34,45 +42,85 @@ class Teaching:
     def __init__(self, actions, session):
         self.actions, self.session, self.stage = actions, session, actions.stage
         self.moment = ""
+        self.ask = ""
+        self.title = self.key = ""  # when it is ready
+        self.words = session.context.get("words", 0)  # how much he had said when he asked for it
+        self.watched = True  # the page can be seen
         self.news: asyncio.Queue[dict] = asyncio.Queue()
         self.steps: list[dict] = []
         self.at = 0  # the step that comes next
         self.steered = False  # he has touched a button while she was speaking
         self.playing = False
+        self.preparing = False
 
     # -- before it
 
-    async def prepare(self, ask: str, wait: str) -> str | None:
-        """Has the lesson made. "" when it is ready or no longer wanted, what she has to say instead when there is none, None when nobody could make it."""
-        if not self.stage.connected:
-            return None
-        began = time.monotonic()
-        self.moment = self.stage.teach(self.session.device, ask, wait, self.actions.location(self.session))
+    async def prepare(self, ask: str, wait: str, kept: str = "", before: str = "") -> str | None:
+        """Has the lesson made, or fetched when it is ``kept``. "" when it is ready, what she has to say instead when there is none, None when nobody could make it."""
+        began = told = time.monotonic()
+        self.ask, self.preparing = ask, True
+        self.moment = self.stage.teach(self.session.device, ask, wait, self.actions.location(self.session), kept, before)
+        stage, said = "", {""}
         try:
             async with asyncio.timeout(PREPARE_S):
                 while True:
                     try:
                         news = await asyncio.wait_for(self.news.get(), 1.0)
                     except TimeoutError:
-                        if self.stage.connected:
-                            continue
-                        return None  # it has gone, and the lesson with it
-                    if news.get("news") == "checking" and time.monotonic() - began > QUIET_S:
-                        self.actions.spawn(self.actions.phone(self.session).ack(CHECKING))
+                        if not self.stage.connected:
+                            return None  # it has gone, and the lesson with it
+                        if stage not in said and time.monotonic() - max(told, self.session.context.get("words_at", 0.0) + CALM_S - WORD_S) > WORD_S and self._calm():
+                            told = time.monotonic()
+                            said.add(stage)
+                            self.actions.spawn(self.actions.phone(self.session).report(stage))
+                        continue
+                    stage = news.get("say", stage)
                     if "steps" in news:
-                        self.steps = news["steps"]
+                        self.steps, self.key, self.title = news["steps"], news.get("key", ""), news.get("title", "")
+                        self.watched = news.get("watched", True)
                         return ""
                     if "cannot" in news:
                         return news["cannot"]
-                    if "dropped" in news:
-                        return ""
-                    if "failed" in news:
+                    if "failed" in news or "gone" in news:
                         return None
         except TimeoutError:
             log.warning("no lesson on %r after %.0f s", ask[:60], PREPARE_S)
             return None
         finally:
+            self.preparing = False
             log.info("lesson on %r: %d steps after %.1f s", ask[:60], len(self.steps), time.monotonic() - began)
+
+    def _calm(self) -> bool:
+        """Whether a word of hers would interrupt nothing: no talk, no song, no question."""
+        phone, context = self.actions.phone(self.session), self.session.context
+        return not (phone.closed or phone.vad.active or phone.music_playing or phone.question or context.get("working") or self.actions.floor(phone).locked())
+
+    def expected(self) -> bool:
+        """Whether he has done nothing but wait for it."""
+        return self.watched and self._calm() and self.session.context.get("words", 0) == self.words
+
+    async def run(self, ask: str, wait: str, before: str = "") -> None:
+        """Prepares it beside the talk. It begins by itself when he has only waited; otherwise it waits for his word or a touch."""
+        instead = await self.prepare(ask, wait, before=before)
+        if instead is None or instead:
+            await self.actions.tell(self.session, instead or FAILED)
+            return
+        self.actions.keep_lesson(self)
+        if self.expected():
+            await self.begin()
+        else:
+            await self.actions.offer_lesson(self, READY.format(title=self.title or self.ask))
+
+    async def begin(self, _phone=None) -> None:
+        """Gives it, from where it is; the conversation listens to it meanwhile without a word."""
+        phone = self.actions.phone(self.session)
+        phone.busy_actions += 1
+        try:
+            await phone.hold_haru()
+            await self.play()
+        finally:
+            phone.busy_actions -= 1
+            await phone.release_haru()
 
     def hears(self, message: dict) -> None:
         """What the stage sends about this lesson."""
@@ -93,6 +141,8 @@ class Teaching:
         session = self.actions.phone(self.session)
         try:
             async with self.actions.floor(session):
+                self._warm()
+                await self._board()
                 while self.at < len(self.steps):
                     step = self.steps[self.at]
                     self.at += 1
@@ -109,6 +159,17 @@ class Teaching:
             self.playing = False
             self.stage.said(self.moment)
 
+    async def _board(self) -> None:
+        """Has the board put up. Without the stage the voice goes on alone."""
+        self.stage.begin(self.moment)
+        try:
+            async with asyncio.timeout(BEGIN_S if self.stage.connected else 0):
+                while "began" not in await self.news.get():
+                    pass
+            await asyncio.sleep(SETTLES_S)
+        except TimeoutError:
+            log.warning("no board for the lesson on %r", self.ask[:60])
+
     def steer(self, do: str) -> None:
         """He has touched one of the buttons below the board."""
         if do == "pause" and self.playing:
@@ -119,7 +180,7 @@ class Teaching:
         elif do == "next":
             self._cut(self.at)
         if not self.playing:
-            self.actions.spawn(self._again())
+            self.actions.spawn(self.begin())
 
     def _cut(self, to: int) -> None:
         here, self.at, self.steered = self.at, to, True
@@ -134,16 +195,6 @@ class Teaching:
         while self.playing:
             await asyncio.sleep(0.05)
         self.at = at
-
-    async def _again(self) -> None:
-        phone = self.actions.phone(self.session)
-        await phone.hold_haru()
-        phone.busy_actions += 1
-        try:
-            await self.play()
-        finally:
-            phone.busy_actions -= 1
-            await phone.release_haru()
 
     def _warm(self) -> None:
         """The sentence after this one is synthesized meanwhile."""

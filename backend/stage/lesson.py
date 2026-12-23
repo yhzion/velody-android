@@ -5,6 +5,7 @@ gets the sentences and tells when each of them sounds; the board follows it."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -20,6 +21,7 @@ import figures
 import lesson_prompts as prompts
 import models
 import phrases
+from common import DATA
 from figures import Figure, Wrong
 
 log = logging.getLogger("lesson")
@@ -28,6 +30,9 @@ SAY = 110  # characters he can follow in one step
 MODEL = os.environ.get("CUE_LESSON_MODEL", "")  # empty: the one that writes the screen
 THINKS = {"anthropic": "low", "opencode-console": "low"}  # how hard a writer thinks; Bunker Flash would think for many minutes, it plans on paper
 WRITE_S, READ_S = 150, 60  # longer than this nobody writes or reads
+KEPT = DATA / "lessons"  # those that have passed the check, one file each
+KEEP = 40  # of them
+STAGES = {"writing": "설명을 쓰고 있어요.", "checking": "다 썼고, 틀린 데가 없는지 확인하고 있어요.", "mending": "확인하다 고칠 데가 나와서 고치고 있어요."}
 DONT_KNOW = "이건 제가 찾은 자료만으로는 틀림없이 설명해 드릴 수가 없어요. 잘못 알려 드리느니 모른다고 말씀드릴게요."
 
 # On a tall screen the board is above the words, on a wide one beside them.
@@ -124,7 +129,7 @@ class Script:
     """What the writer has sent, carried out: the figure, the lines, and what is wrong with it."""
 
     def __init__(self, raw: dict, facts: str, size: tuple[int, int]):
-        self.raw = raw
+        self.raw, self.facts, self.size = raw, facts, size
         self.steps = [s for s in raw.get("steps") or () if isinstance(s, dict) and isinstance(s.get("say"), str)]
         self.figure = Figure()
         self.lines: dict[int, Line] = {}
@@ -308,12 +313,32 @@ async def _read(model: str, ask: str, rows: list[str], script: Script) -> tuple[
     return faults, found.get("heart") is not False
 
 
-async def prepare(ask: str, facts: dict, size: tuple[int, int], model: str, tell: Callable[[str], None] = lambda _: None) -> Script:
-    """The whole lesson, written and checked. Raises ``Unknown`` when there is none that is right."""
+def keep(ask: str, script: Script, model: str) -> str:
+    """Puts a lesson that is right away for the next time he asks; returns its key."""
+    KEPT.mkdir(parents=True, exist_ok=True)
+    key = f"{time.strftime('%Y%m%d-%H%M%S')}-{hashlib.sha1(ask.encode()).hexdigest()[:8]}"
+    (KEPT / f"{key}.json").write_text(json.dumps({"ask": ask, "model": model, "facts": script.facts, "script": script.raw}, ensure_ascii=False))
+    for old in sorted(KEPT.glob("*.json"))[:-KEEP]:
+        old.unlink()
+    return key
+
+
+def kept(key: str, size: tuple[int, int]) -> Script | None:
+    """A lesson that was put away, drawn for this screen."""
+    try:
+        put = json.loads((KEPT / f"{re.sub(r'[^0-9a-f-]', '', key)}.json").read_text())
+        return Script(put["script"], put["facts"], size)
+    except (OSError, ValueError, KeyError) as exc:
+        log.warning("no kept lesson %s: %s", key, exc)
+        return None
+
+
+async def prepare(ask: str, facts: dict, size: tuple[int, int], model: str, tell: Callable[[str], None] = lambda _: None, before: Script | None = None) -> Script:
+    """The whole lesson, written and checked. Raises ``Unknown`` when there is none that is right. ``before``: the one he has had and wants in another way."""
     began, model = time.monotonic(), MODEL or model
     rows = prompts.sources(facts)
     known = "\n".join([*rows, ask])
-    user, writer = prompts.write_prompt(ask, rows), prompts.writer(plans=models.provider(model) not in THINKS)
+    user, writer = prompts.write_prompt(ask, rows, [before.lines[k * BRANCHES].say for k in range(1, len(before.steps) + 1)] if before else ()), prompts.writer(plans=models.provider(model) not in THINKS)
     raw = await _say(model, writer, user, WRITE_S)
     if raw.get("cannot"):
         raise Unknown(phrases.spoken(str(raw["cannot"])))
@@ -324,6 +349,7 @@ async def prepare(ask: str, facts: dict, size: tuple[int, int], model: str, tell
     faults, heart = await _read(model, ask, rows, script)
     if script.faults or faults:
         log.info("the reader finds %s", faults)
+        tell("mending")
         listed = [f"step {k}: {why}" if k else why for k, why in [*script.faults, *faults]]
         try:
             again = Script(await _say(model, writer, f"{user}\n\nThis is what you wrote:\n{json.dumps(raw, ensure_ascii=False)}\n\n{prompts.mend_prompt(listed)}", WRITE_S), known, size)
@@ -417,36 +443,76 @@ class Lecture:
     def __init__(self, session, sid: str, req: str):
         self.session, self.sid, self.req = session, sid, req
         self.script: Script | None = None
-        self.task: asyncio.Task | None = None  # prepares it
+        self.ask = self.model = ""
+        self.begun = False  # it has the screen for its board
         self.over = False  # nothing more of it is said
         self.tried: set[int] = set()  # what she has said to his answers
 
-    async def give(self, ask: str, wait: str, look: Callable, model: str) -> None:
-        """Prepares it while she says so, then hands the sentences to the voice."""
+    async def prepare(self, ask: str, req: dict, look: Callable, model: str) -> None:
+        """Gets it ready beside whatever else happens, and tells the voice. As long as nothing else is on the screen, he sees her at it."""
         s = self.session
-        await s.send({"type": "moment"})
-        await s.send({"type": "say", "text": ask})
-        await s.send({"type": "stream", "id": self.sid, "state": "start", "model": model})
-        for cue in opening(s.hello, wait):
-            await self._put(cue)
+        self.ask, self.model = ask, model
+        if key := req.get("kept"):
+            self.script = kept(key, board_size(s.hello))
+            if self.script is None:
+                return await self._tell(gone=key)
+            return await self._ready(key)
+        if not s.singing():
+            s.leave()
+            s.lecture = self
+            await self._takes_screen()
+            for cue in opening(s.hello, str(req.get("wait") or "")):
+                await self._put(cue)
         loop = asyncio.get_running_loop()
         try:
             facts = await look()
-            self.script = await prepare(ask, facts, board_size(s.hello), model, lambda what: loop.create_task(self._tell(news=what)))
+            await self._stage("writing")
+            self.script = await prepare(ask, facts, board_size(s.hello), model, lambda what: loop.create_task(self._stage(what)),
+                                        kept(req["before"], board_size(s.hello)) if req.get("before") else None)
         except Unknown as exc:
-            await self._put(f'<cue id="lead" layer="text" place="{place_of(s.hello)["lead"]}">{_words(str(exc))}</cue>')
+            await self._words(str(exc))
             await self._tell(cannot=str(exc))
         except Exception as exc:  # noqa: BLE001 - whatever it was, he is waiting and the voice has to know
             log.exception("no lesson on %r", ask[:60])
             await self._tell(failed=str(exc)[:200])
         else:
-            for cue in cues(self.script, s.hello):
+            await self._ready(await asyncio.to_thread(keep, ask, self.script, MODEL or model))
+
+    async def _ready(self, key: str) -> None:
+        await self._tell(key=key, title=str(self.script.raw.get("title") or self.ask)[:40], watched=self.session.watched(),
+                         steps=[{"n": k * BRANCHES, "say": self.script.lines[k * BRANCHES].say, **self._question(step)} for k, step in enumerate(self.script.steps, 1)])
+
+    async def _stage(self, what: str) -> None:
+        """How far it is: for the voice, and on the screen if he still sees her at it."""
+        await self._words(STAGES[what])
+        await self._tell(news=what, say=STAGES[what])
+
+    async def _words(self, text: str) -> None:
+        if self.session.lecture is self and not self.begun:
+            await self._put(f'<cue id="lead" layer="text" place="{place_of(self.session.hello)["lead"]}">{_words(text)}</cue>')
+
+    async def _takes_screen(self) -> None:
+        s = self.session
+        s.resting = False
+        await s.send({"type": "moment"})
+        await s.send({"type": "say", "text": self.ask})
+        await s.send({"type": "stream", "id": self.sid, "state": "start", "model": self.model})
+
+    async def begin(self) -> None:
+        """The board goes up; from here on it follows her voice."""
+        s = self.session
+        if s.lecture is not self or not self.begun:
+            s.leave()
+            s.lecture, self.begun, self.over = self, True, False
+            size = board_size(s.hello)
+            if self.script.size != size:  # the phone has been folded or turned meanwhile
+                self.script = Script(self.script.raw, self.script.facts, size)
+            s.record("lesson", self.model)
+            await self._takes_screen()
+            for cue in [SCENE, *cues(self.script, s.hello)]:
                 await self._put(cue)
             await s.send({"type": "lesson", "stream": self.sid, "acts": self.script.acts})
-            await self._tell(steps=[{"n": k * BRANCHES, "say": self.script.lines[k * BRANCHES].say, **self._question(step)} for k, step in enumerate(self.script.steps, 1)])
-            return
-        self.over = True
-        await s.send({"type": "stream", "id": self.sid, "state": "end"})
+        await self._tell(began=True)
 
     @staticmethod
     def _question(step: dict) -> dict:

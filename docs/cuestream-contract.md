@@ -132,15 +132,18 @@ gateway -> stage
   gives it to a page that comes back, until `{"type":"question","device":str,"id":str,"done":true}`. Its buttons are drawn by the page itself (`#question`), not by the
   screen's model: the question is a property of the pending question, not of any one screen. A touch on one is sent to the gateway as the answer
 
-- `{"type":"show","id":str,"device":str,"ask":str,"lesson":true,"wait":str,"location":...}` prepare a lesson on `ask` (#143) and take the whole screen for it; `wait` is what she
-  has just said about it. The stage looks up the facts, has the lesson written, checks it (#144) and only then answers with `lesson` below
+- `{"type":"show","id":str,"device":str,"ask":str,"lesson":true,"wait":str,"location":...,"kept":key,"before":key}` prepare a lesson on `ask` (#143); `wait` is what she
+  has just said about it. The stage looks up the facts, has the lesson written, checks it (#144), puts it away under a key and only then answers with `lesson` below. What he asks
+  meanwhile is answered on the same screen. `kept`: give this one again, nothing is written; `before`: he has had this one and wants another way
+- `{"type":"begin","id":str}` the lesson takes the whole screen now; answered with `"began":true`
 - `{"type":"saying","id":str,"n":int,"from":int,"to":int,"wait":s,"lasts":s}` the characters `from` to `to` of sentence `n` of that lesson sound in `wait` s, for `lasts` s (#142).
   The board moves by this alone. `{"type":"saying","id":str,"done":true}`: nothing more is said, what has been told stands there whole
 - `{"type":"answered","id":str,"n":int,"said":str}` his answer to the question in sentence `n`, "" when he was silent
 
 stage -> gateway
 
-- `{"type":"lesson","id":str, ...}` with one of: `"steps":[{"n","say","ask":[choices]}]` the lesson is ready; `"news":"checking"`; `"cannot":str` what she says instead;
+- `{"type":"lesson","id":str, ...}` with one of: `"steps":[{"n","say","ask":[choices]}],"key":str,"title":str,"watched":bool` the lesson is ready; `"began":true` its board is up;
+  `"news":"writing"|"checking"|"mending","say":str` how far it is; `"gone":key` a kept one is there no more; `"cannot":str` what she says instead;
   `"failed":str`; `"dropped":true` something else has taken the screen; `"heard":n,"verdict":"right"|"wrong"|"else","steps":[...]` what she says to his answer
 - `{"type":"steer","id":str,"do":"back"|"pause"|"next"}` he has touched a button below the board
 - `{"type":"facts","id":str,"data":obj,"empty":bool}` what was looked up, so that the voice says the same thing

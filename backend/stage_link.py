@@ -74,12 +74,17 @@ class StageLink:
                     "choices": list(choices), "optional": optional, "location": where})
         return moment
 
-    def teach(self, device: str, ask: str, wait: str, location: dict | None = None) -> str:
-        """Have a lesson prepared on this phone's screen and return its id; ``wait`` is what she has just said about it. Its sentences come to ``on_lesson``."""
+    def teach(self, device: str, ask: str, wait: str, location: dict | None = None, kept: str = "", before: str = "") -> str:
+        """Have a lesson prepared for this phone and return its id; ``wait`` is what she has just said about it. Its sentences come to ``on_lesson``.
+        ``kept``: the key of one that has been given before and is to be given again; ``before``: of one that he wants in another way."""
         moment = uuid.uuid4().hex[:12]
         where = {"lat": location["lat"], "lon": location["lon"]} if location else None
-        self._send({"type": "show", "id": moment, "device": device, "ask": ask, "lesson": True, "wait": wait, "location": where})
+        self._send({"type": "show", "id": moment, "device": device, "ask": ask, "lesson": True, "wait": wait, "location": where, "kept": kept, "before": before})
         return moment
+
+    def begin(self, moment: str) -> None:
+        """The lesson takes the screen now."""
+        self._send({"type": "begin", "id": moment})
 
     def saying(self, moment: str, n: int, first: int, last: int, wait: float, lasts: float) -> None:
         """The characters ``first`` to ``last`` of sentence ``n`` of a lesson sound in ``wait`` s, for ``lasts`` s."""

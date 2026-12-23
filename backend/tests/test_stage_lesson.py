@@ -1,7 +1,9 @@
 """A lesson is checked before it is performed: what is not so never reaches him."""
 import asyncio
 import copy
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from test_stage_sandbox import director  # noqa: F401 - puts the stage on the path
@@ -117,6 +119,27 @@ class LectureTest(unittest.IsolatedAsyncioTestCase):
             points = [complex(*map(float, p.split())) for p in d.split("L")]
             areas.append(abs(points[1] - points[0]) ** 2)
         self.assertAlmostEqual(areas[0] / areas[1], 24 / 6, places=1)
+
+    async def test_a_lesson_that_was_right_is_there_at_once_the_next_time(self) -> None:
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(lesson, "KEPT", Path(folder)):
+            key = lesson.keep("삼각형의 넓이", Script(GOOD, "", SIZE), "fake/one")
+            told = []
+            session = mock.Mock(hello=HELLO, send=mock.AsyncMock(), tell=mock.AsyncMock(side_effect=told.append))
+            lecture = lesson.Lecture(session, "q1", "m1")
+            await lecture.prepare("삼각형의 넓이", {"kept": key}, mock.AsyncMock(side_effect=AssertionError("nothing is looked up")), "fake/one")
+            self.assertEqual((told[-1]["key"], len(told[-1]["steps"])), (key, 5))
+            session.send.assert_not_awaited()  # the screen stays as it is until the voice begins it
+            await lecture.begin()
+            self.assertTrue(told[-1]["began"])
+            for gone in ("20260101-000000-abcdef01", "../../secret"):
+                await lecture.prepare("삼각형의 넓이", {"kept": gone}, None, "fake/one")
+                self.assertEqual(told[-1]["gone"], gone)
+
+    async def test_the_oldest_are_let_go(self) -> None:
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(lesson, "KEPT", Path(folder)), mock.patch.object(lesson, "KEEP", 2):
+            with mock.patch.object(lesson.time, "strftime", side_effect=("20261223-100000", "20261223-100001", "20261224-090000")):
+                keys = [lesson.keep(ask, Script(GOOD, "", SIZE), "fake/one") for ask in "가나다"]
+            self.assertEqual(sorted(p.stem for p in Path(folder).iterdir()), keys[1:])
 
     async def test_without_a_page_the_voice_hears_that_there_is_no_lesson(self) -> None:
         session = director.Session("nobody")

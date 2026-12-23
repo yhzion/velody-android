@@ -99,7 +99,8 @@ class Session:
         self.inherited = False  # the page still shows what the stage before this one had sent
         self.sending = asyncio.Lock()  # what several answers put up reaches the page in order
         self.line = asyncio.Lock()  # what a page has missed reaches it before anything newer
-        self.lecture: lesson.Lecture | None = None  # the lesson that is given
+        self.lecture: lesson.Lecture | None = None  # the one on the screen, prepared or given
+        self.lectures: dict[str, lesson.Lecture] = {}  # those the voice may begin
         self.quiet: asyncio.Event | None = None
         self.ready: dict[str, str] = {}  # key of a predicted follow-up -> its question
         self.rec = None
@@ -271,8 +272,7 @@ class Session:
                 a.task.cancel()
         self.answers = [but] if but else []
         if self.lecture:
-            self.lecture.task.cancel()
-            if not self.lecture.over:
+            if self.lecture.begun and not self.lecture.over:
                 self.spawn(self.tell({"type": "lesson", "id": self.lecture.req, "dropped": True}))
             self.lecture = None
         if self.play:
@@ -319,7 +319,7 @@ class Session:
                 return
         if req.get("lesson"):
             return await self.teach(ask, req)
-        if req.get("optional") and (self.lecture and not self.lecture.over or self.singing() or any(not (x.done.is_set() or x.optional) for x in self.answers)):
+        if req.get("optional") and (self.lecture and self.lecture.begun and not self.lecture.over or self.singing() or any(not (x.done.is_set() or x.optional) for x in self.answers)):
             return  # the voice says it; he is looking at what he asked for
         model = req.get("model") or screen_model()
         self.n += 1
@@ -355,21 +355,19 @@ class Session:
             store().answered(ask, a.data, a.nexts)
 
     async def teach(self, ask: str, req: dict):
-        """A lesson takes the whole screen; what is asked next takes it back."""
+        """Prepares a lesson. What he asks meanwhile is answered on the same screen; the lesson waits until the voice begins it."""
         from lookup import look_up
-        self.leave()
         self.n += 1
         model = req.get("model") or screen_model()
-        self.lecture = lecture = lesson.Lecture(self, f"q{self.n}", req.get("id") or "")
-        lecture.task = asyncio.current_task()
-        self.record("lesson", model)
-        self.resting = False
+        lecture = self.lectures[req.get("id") or ""] = lesson.Lecture(self, f"q{self.n}", req.get("id") or "")
+        while len(self.lectures) > ROOMS:
+            del self.lectures[next(iter(self.lectures))]
         before, said, where = self.data, self.said, self.location
 
         async def look() -> dict:
             self.data, self.said = await asyncio.to_thread(look_up, ask, model, before, where, said), ask
             return self.data
-        await lecture.give(ask, str(req.get("wait") or ""), look, model)
+        await lecture.prepare(ask, req, look, model)
 
     async def _look(self, a: Answer, first: asyncio.Future):
         """Looks up what is true. The drawing begins with the first facts that are there. The voice gets all of them at once, but
@@ -701,6 +699,10 @@ async def control_link(ws):
             elif kind == "facts":
                 for s in SESSIONS.values():
                     s.spawn(s.more(msg))
+            elif kind == "begin":
+                for s in SESSIONS.values():
+                    if msg["id"] in s.lectures:
+                        s.spawn(s.lectures[msg["id"]].begin())
             elif kind in ("saying", "answered"):
                 for s in SESSIONS.values():
                     if s.lecture and s.lecture.req == msg["id"]:
