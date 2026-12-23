@@ -70,6 +70,8 @@ private const val ARRIVAL_LIMIT_MS = 30_000L
 /** A page that lived this long did not die of its own beginning. */
 private const val STEADY_MS = 30_000L
 
+private enum class End { RENEWED, STEADY, EARLY }
+
 /** The generated screen as the native side sees it. */
 @Stable
 class StageState {
@@ -101,8 +103,9 @@ class StageState {
         var failures = 0
         while (true) {
             visible.first { it }
-            val steady = show(context, address, visible, controller)
-            if (steady) failures = 0
+            val end = show(context, address, visible, controller)
+            if (end != End.EARLY) failures = 0
+            if (end == End.RENEWED) continue
             // The gateway link coming back means the workstation is back: no need to wait any longer.
             // And while it is away there is nothing to fetch a page from.
             val online = controller.ui.map { it.connection == Connection.ONLINE }.distinctUntilChanged()
@@ -111,13 +114,13 @@ class StageState {
         }
     }
 
-    /** One page, from its request to its loss. Returns whether it had been living steadily. */
+    /** One page, from its request to its end. */
     private suspend fun show(
         context: Context,
         address: StageAddress,
         visible: Flow<Boolean>,
         controller: VoiceControllerApi,
-    ): Boolean = coroutineScope {
+    ): End = coroutineScope {
         val feed = StageFeed()
         val arrived = CompletableDeferred<Boolean>()
         var telling: Job? = null
@@ -153,10 +156,13 @@ class StageState {
                     current.lost.onAwait { false }
                 }
             } ?: false
-            if (!came) return@coroutineScope false
+            if (!came) return@coroutineScope End.EARLY
             val since = SystemClock.elapsedRealtime()
-            current.lost.await()
-            SystemClock.elapsedRealtime() - since > STEADY_MS
+            when {
+                current.lost.await() -> End.RENEWED
+                SystemClock.elapsedRealtime() - since > STEADY_MS -> End.STEADY
+                else -> End.EARLY
+            }
         } finally {
             telling?.cancel()
             watching.cancel()
@@ -201,8 +207,8 @@ internal class StagePage(
     private val address: StageAddress,
     private val onMessage: (PageMessage) -> Unit,
 ) {
-    /** Completes when the page could not be fetched or its renderer is gone. */
-    val lost = CompletableDeferred<Unit>()
+    /** Completes when the page is over: true if it made room for its successor, false if it could not be fetched or its renderer is gone. */
+    val lost = CompletableDeferred<Boolean>()
 
     val view = object : WebView(context) {
         /** The web engine asks for the highest rate of the screen; what moves by itself in the page would then be drawn 120
@@ -278,6 +284,7 @@ internal class StagePage(
             if (!request.isForMainFrame) return false
             if (!request.hasGesture()) {
                 if (request.isRedirect) lose("something else answers for the server") // the sign-in page of a public network
+                else if (address.isPage(url.toString()) && lost.complete(true)) Log.i(TAG, "page renews itself")
                 return true
             }
             if (!address.owns(url.toString()) && (url.scheme == "https" || url.scheme == "http")) {
@@ -316,7 +323,7 @@ internal class StagePage(
 
         private fun lose(reason: String) {
             Log.w(TAG, "page lost: $reason")
-            lost.complete(Unit)
+            lost.complete(false)
         }
     }
 }

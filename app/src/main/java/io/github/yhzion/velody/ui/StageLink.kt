@@ -28,11 +28,16 @@ import kotlin.math.roundToInt
 data class StageAddress(private val base: HttpUrl, private val device: String, private val token: String) {
     val origin: String = base.toString().trimEnd('/')
 
-    val url: String = base.newBuilder()
+    private val page: HttpUrl = base.newBuilder()
         .addQueryParameter("app", "1")
         .addQueryParameter("device", device)
         .addQueryParameter("token", token)
-        .build().toString()
+        .build()
+
+    val url: String = page.toString()
+
+    /** Whether [url] is the page's own address: a page that goes there wants to begin anew, with the files the server has now. */
+    fun isPage(url: String): Boolean = url.toHttpUrlOrNull() == page
 
     /** Whether [url] is the stage itself; a link to anywhere else opens outside. */
     fun owns(url: String): Boolean {
