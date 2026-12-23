@@ -208,22 +208,30 @@ let sceneListener = null;
 let propsListener = null;
 
 // The camera moves with the beat as strongly as the scene asks for.
-const camera = { want: 0, is: 0, flash: byId('flash') };
+const camera = { want: 0, is: 0, roams: 0, on: false, flash: byId('flash') };
+const TRAVEL = 41; // seconds in which the eye wanders through the world and back; it never stands still while music plays
 function moveCamera(dt) {
-  const want = pace.has.drift ? camera.want : 0;
-  if (!want && camera.is < 0.002) {
-    if (camera.is) {
-      camera.is = 0;
+  const [want, roam] = pace.has.drift ? [camera.want, media.data && playing() && !STILL ? 1 : 0] : [0, 0];
+  if (!want && !roam && camera.is < 0.002 && camera.roams < 0.002) {
+    if (camera.on) {
+      camera.is = camera.roams = 0;
+      camera.on = false;
       for (const l of ['back', 'art', 'text']) layerEl[l].style.transform = layerEl[l].style.willChange = '';
       camera.flash.style.opacity = '0';
     }
     return;
   }
-  if (!camera.is) for (const l of ['back', 'art', 'text']) layerEl[l].style.willChange = 'transform'; // see steady()
+  if (!camera.on) for (const l of ['back', 'art', 'text']) layerEl[l].style.willChange = 'transform'; // see steady()
+  camera.on = true;
   camera.is += (want - camera.is) * (1 - Math.exp(-dt * 2));
+  camera.roams += (roam - camera.roams) * (1 - Math.exp(-dt * 0.8));
   const c = camera.is;
-  const world = `scale(${(1 + c * (sig.pulse * (0.012 + sig.bass * 0.045) + sig.hit * 0.16)).toFixed(4)}) rotate(${(c * sig.hit * 1.6).toFixed(3)}deg)`;
-  layerEl.back.style.transform = layerEl.art.style.transform = world;
+  const way = (sig.t / TRAVEL) * 2 * Math.PI;
+  const near = 1 + camera.roams * (0.06 + 0.045 * Math.sin(way));
+  const [x, y] = [camera.roams * 1.9 * Math.sin(way * 0.62), camera.roams * 1.3 * Math.cos(way * 0.81)]; // percent, within what the scale leaves over
+  const world = `translate(${x.toFixed(3)}%, ${y.toFixed(3)}%) scale(${(near * (1 + c * (sig.pulse * (0.012 + sig.bass * 0.045) + sig.hit * 0.16))).toFixed(4)}) rotate(${(c * sig.hit * 1.6).toFixed(3)}deg)`;
+  layerEl.back.style.transform = world;
+  layerEl.art.style.transform = `scale(${(1 + c * (sig.pulse * (0.012 + sig.bass * 0.045) + sig.hit * 0.16)).toFixed(4)})`;
   layerEl.text.style.transform = `scale(${(1 + c * sig.pulse * sig.bass * 0.022).toFixed(4)})`;
   camera.flash.style.opacity = (c * sig.hit * 0.4).toFixed(3);
 }
