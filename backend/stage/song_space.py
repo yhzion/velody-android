@@ -23,6 +23,7 @@ log = logging.getLogger("song_space")
 KINDS = ("plaster stone concrete marble wood metal glass cloth brick tile asphalt sand leaf snow lacquer light paper water windows ice rust glitter grass").split()
 PARTS = ("block post cone ball dome arch ring stair sheet rope gable tree rock crystal disc tube tuft leafs bell bottle cup drop wheel figure").split()
 AIRS = "dust rain snow ash petals leaves sparks bubbles none".split()
+LONG = 5  # scenes may be of one colour
 MOVES = "walk glide low rise sink high fly push still".split()
 HOWS = "one ring both left right over scatter far".split()
 BOARDS = "stand wall hang wrap float door scatter shadow road".split()  # how a line can stand in the place
@@ -225,6 +226,22 @@ def read_journey(text: str, scenes: list[dict]) -> dict | None:
         s["thing"] = s["thing"] or "opening"
     out["scenes"][-1]["link"] = None
     return out
+
+
+def turn(journey: dict, scenes: list[dict], palette: list[str]) -> None:
+    """Nobody wants to look at one colour for three minutes: a song that is of one hue from its first scenes on turns once, at a hook where there is one, into the
+    richest hue of its palette that is another."""
+    told = journey["scenes"]
+    if len(told) <= LONG or not all(s.get("chapter") for s in told):
+        return
+    of = [_hls(s["chapter"][1]) for s in told]
+    if of[2][2] < 0.2 or any(_apart(c[0], of[2][0]) > 0.09 or c[2] < 0.2 for c in of[3:]):
+        return
+    if other := [c for c in map(_hls, palette) if c[2] > 0.25 and _apart(c[0], of[2][0]) > 0.09]:
+        hue, _, sat = max(other, key=lambda c: c[2] * (1 - abs(2 * c[1] - 1)))
+        at = next((k for k in range(4, len(told) - 1) if scenes[k]["hook"]), len(told) // 2)
+        for s in told[at:]:
+            s["chapter"] = (_hue(hue, 0.1, min(sat, 0.6)), _hue(hue, 0.42, min(sat, 0.7)))
 
 
 def scene_prompt(journey: dict, k: int, one: dict, text: dict[int, str], ink: str, palette: list[str], wishes: str = "") -> str:
@@ -697,6 +714,7 @@ async def described(about: str, scenes: list[dict], text: dict[int, str], sheet:
             for a, z, chapter in _spans((seen or {}).get("chapters") or [], len(scenes)):  # measured, so nobody has to remember it
                 for told in journey["scenes"][a: z + 1]:
                     told["chapter"] = (chapter["shade"], chapter["light"])
+            turn(journey, scenes, palette)
             limit.reschedule(asyncio.get_running_loop().time() + WRITER_S)
             made: dict[int, dict] = {}
             writing += [asyncio.create_task(one(k)) for k in range(first, len(scenes))]

@@ -57,6 +57,13 @@ class DescriptionTest(unittest.TestCase):
             self.assertNotIn(name, [q["form"] for q in there["set"]], "it stands there once")
             self.assertEqual(kind in ("into", "out"), any(p["kind"] == "hole" for p in there["forms"][name]))
 
+    def test_a_long_chapter_turns_at_a_hook_into_another_hue_of_the_song(self) -> None:
+        journey = {"scenes": [{"chapter": ("#050507", "#202552")} for _ in range(8)]}
+        scenes = [{"hook": k in (1, 4, 7)} for k in range(8)]
+        song_space.turn(journey, scenes, ["#050507", "#e8e8e8", "#0f1a7a", "#c62828"])
+        light = [int(s["chapter"][1][1:3], 16) > int(s["chapter"][1][5:7], 16) for s in journey["scenes"]]
+        self.assertEqual(light, [False] * 4 + [True] * 4)
+
     def test_a_chapter_has_one_colour_but_for_one_small_thing(self) -> None:
         told = {"link": None, "thing": "", "told": "", "chapter": ("#120d0a", "#b8641e")}
         made = song_space.chain([], [(PARTS[0], told, self.scene())])[0]
