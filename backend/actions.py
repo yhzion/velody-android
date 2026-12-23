@@ -1097,6 +1097,8 @@ class Actions:
         self._playlist += 1
         session.context.pop("playlist", None)
         session.context.pop("now_playing", None)
+        if self.state.pop("playlist", None) is not None:
+            save_state(self.state)
         self.clear_stage(session)
 
     async def curate(self, session, query: str, text: str, declined: list[dict] = (),
@@ -1234,6 +1236,7 @@ class Actions:
             return True  # another playlist, or silence, was asked for while this song was downloading
         session.context["playlist"] = {"tracks": tracks, "query": query}
         session.context["now_playing"] = first["id"]
+        self.keep_playlist(session.device, tracks, query)
 
         async def start(phone) -> None:
             await phone.music_requested()
@@ -1269,17 +1272,40 @@ class Actions:
         self.state["played"] = played[-100:]
         save_state(self.state)
 
+    def keep_playlist(self, device: str, tracks: list[dict], query: str) -> None:
+        """The phone has its songs and plays them without us; whoever stages them must know them after a restart, too."""
+        self.state["playlist"] = {"device": device, "query": query,
+                                  "tracks": [{key: track[key] for key in ("id", "title", "artist", "duration_ms") if key in track} for track in tracks]}
+        save_state(self.state)
+
+    async def restage(self, session, track: dict) -> None:
+        """Stages a song that plays already; its file and its words have to be found again first."""
+        ready = await self.ready(track)
+        if session.context.get("now_playing") == track["id"]:
+            self.stage.perform(session.device, ready)
+
+    def stage_is_back(self) -> None:
+        """It has forgotten what it showed: what still plays is staged again at the phone's next report."""
+        for session in self.phones.values():
+            session.context.pop("now_playing", None)
+
     def on_playback(self, session, track_id: str | None) -> None:
         """The phone went on to its next song by itself: stage it, and get the one after it ready."""
         if not track_id or track_id == session.context.get("now_playing"):
             return
         session.context["now_playing"] = track_id
+        kept = self.state.get("playlist", {})
+        if "playlist" not in session.context and kept.get("device") == session.device:  # this gateway was restarted, the phone plays on
+            session.context["playlist"] = {"tracks": [dict(track) for track in kept["tracks"]], "query": kept["query"]}
         tracks = session.context.get("playlist", {}).get("tracks", [])
         at = next((i for i, track in enumerate(tracks) if track["id"] == track_id), None)
         if at is None:
             return
         if session.device not in self._songs_due:  # her own song is being made, and the next stage is for that
-            self.stage.perform(session.device, tracks[at])
+            if "url" in tracks[at]:
+                self.stage.perform(session.device, tracks[at])
+            else:
+                self.spawn(self.restage(session, tracks[at]))
         self.remember_played(tracks[at])
         if at + 1 < len(tracks):
             self.spawn(self.get_ready(session, tracks[at + 1]))
@@ -1504,7 +1530,7 @@ def install(deps) -> Actions:
     stage = stage_link.StageLink()
     actions = Actions(deps, roles=roles, music=music, weather=weather, stage=stage,
                       observer=observer, devloop=devloop, agent=agent_tmux, models=model_choice)
-    stage.on_song, stage.on_next = actions.on_song, actions.on_next
+    stage.on_song, stage.on_next, stage.on_back = actions.on_song, actions.on_next, actions.stage_is_back
 
     def start() -> None:
         stage.start()

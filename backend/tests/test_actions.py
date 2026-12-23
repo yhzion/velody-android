@@ -2178,6 +2178,33 @@ class SongTest(ActionsCase):
         run(flow())
         self.assertEqual([track for _, track in a.stage.of("perform")], ["vid0aaaa", "vid2aaaa"])
 
+    def test_a_song_goes_on_on_the_screen_after_a_restart(self):
+        """Live, 2026-12-23: restarted in the middle of a list, the phone played on and the screen stood still for six minutes."""
+        songs = [{"id": f"vid{i}aaaa", "title": "노래", "artist": "가수", "duration_ms": 200000} for i in range(3)]
+
+        async def before(a, session):
+            await a.play(session, songs, "노래")
+
+        async def after(a, session, *reported):
+            for track_id in reported:
+                a.on_playback(session, track_id)
+                a.on_playback(session, track_id)  # the phone reports four times a second
+                await asyncio.sleep(0.05)
+
+        a = self.make(self.PLAN)
+        run(before(a, self.phone(a)))
+        a = self.make(self.PLAN)
+        session = self.phone(a)
+        run(after(a, session, "vid1aaaa", "vid2aaaa"))
+        self.assertEqual([track for _, track in a.stage.of("perform")], ["vid1aaaa", "vid2aaaa"])
+        a.stage_is_back()
+        run(after(a, session, "vid2aaaa"))
+        self.assertEqual(len(a.stage.of("perform")), 3, "a stage that was restarted alone gets it again")
+        a.silence(session)
+        a = self.make(self.PLAN)
+        run(after(a, self.phone(a), "vid2aaaa"))
+        self.assertEqual(a.stage.of("perform"), [], "what he has stopped does not come back")
+
     def test_her_own_song_is_announced_and_played_like_any_other(self):
         source = Path(self.tmp.name) / "song.m4a"
         source.write_bytes(b"x")

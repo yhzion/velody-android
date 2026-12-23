@@ -55,6 +55,20 @@ class ReturnTest(StageTest):
             return self.told(same), self.told(other)
         self.assertEqual(asyncio.run(day()), ([], ["moment", "lead"]))
 
+    def test_a_song_does_not_begin_over_the_lines_of_a_stage_that_is_gone(self) -> None:
+        """Live, 2026-12-23: after a restart two lines of the song before stood over the next one."""
+        async def night(have: dict) -> list[str]:
+            page = Page()
+            self.s = director.Session("fold")
+            self.s.pages.append(page)
+            await self.s.arrive(page, {**HELLO, "have": have, "moment": "of the old stage"})
+            with mock.patch.object(performance, "perform", mock.AsyncMock()):
+                for _ in range(2):
+                    self.s.perform({"id": "abc"})
+                    await asyncio.sleep(0.01)
+            return self.told(page).count("clear")
+        self.assertEqual((asyncio.run(night({"abc-l1": 4})), asyncio.run(night({}))), (1, 0))
+
     def test_an_answer_of_last_night_does_not_greet_him_in_the_morning(self) -> None:
         async def morning(slept: float, line_kept: bool) -> list[str]:
             page = Page()

@@ -101,12 +101,15 @@ class StageLinkTest(unittest.IsolatedAsyncioTestCase):
         moment = self.link.show("fold", "환율", look_up=True)
         await until(lambda: self.stage.heard)
         waiting = asyncio.create_task(self.link.looked_up(moment, 30))
+        back = self.link.on_back = mock.Mock()
         await self.stage.down()
         self.assertIsNone(await asyncio.wait_for(waiting, 2), "the stage forgot its work: look elsewhere at once")
+        back.assert_not_called()
         self.assertIsNone(await asyncio.wait_for(self.link.looked_up(moment, 30), 1), "nothing can arrive any more")
         fresh = self.link.show("fold", "다시", look_up=True)
         await self.stage.up()
         await until(lambda: any(message.get("id") == fresh for message in self.stage.heard))
+        back.assert_called_once_with()  # what still plays has to be staged again
         await self.stage.say(type="facts", id=fresh, data={"ok": 1})
         self.assertEqual(await self.link.looked_up(fresh, 1.0), {"ok": 1}, "asked while the stage was away, answered after")
 
