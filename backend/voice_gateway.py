@@ -1263,13 +1263,14 @@ class PhoneSession:
                 log.info("session %s dropped words heard while Velody speaks: %s", self.id, text)
                 continue
             self._heard.append(text)
-            self.side.hears(" ".join(self._heard), began)  # invites Haru to answer when they are for her
             self._last_heard = self.deps.clock()
             self._heard_began = min(began, self._heard_began) if self._heard_began and len(self._heard) > 1 else began
             self._heard_over = self._heard_over or over
-            await self.hold_if_checked(" ".join(self._heard))
+            # Before anything below can fail: words nobody hands over would be glued to the next utterance.
             if self._merge is None or self._merge.done():
                 self._merge = self._spawn(self.merge_heard())
+            self.side.hears(" ".join(self._heard), began)  # invites Haru to answer when they are for her
+            await self.hold_if_checked(" ".join(self._heard))
 
     async def merge_heard(self) -> None:
         """Hand what the boss said over as one utterance once he has stopped: a pause in the
