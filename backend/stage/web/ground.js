@@ -157,6 +157,19 @@ export function pass(from, to) {
   if (h && !halos.has(bearer(to)) && from instanceof SVGElement === to instanceof SVGElement) wear(bearer(to), h.ink, true);
 }
 
+/** The words of a song get the scene's own dark or light around them before they are seen, without looking: a look costs a
+ *  phone several frames, and in a song something is always just arriving. */
+export function dress(words, ground) {
+  const g = rgba(ground);
+  if (!g) return;
+  for (const el of new Set(words.filter((w) => w.isConnected).map(bearer))) {
+    const cs = getComputedStyle(el);
+    if (halos.has(el) || cs.webkitBackgroundClip.includes('text')) continue;
+    const ink = rgba(el instanceof SVGElement ? cs.fill : cs.color);
+    if (ink && ratio(light(...ink.slice(0, 3)), light(...g.slice(0, 3))) >= 3) wear(el, g.slice(0, 3), true);
+  }
+}
+
 /** `words` are elements that hold words, each standing for itself; `fresh` tells those that are only just arriving. */
 export async function mindGround(stage, words, W, H, fresh) {
   const px = await paint(stage, W, H);

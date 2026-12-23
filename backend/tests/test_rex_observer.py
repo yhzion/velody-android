@@ -540,6 +540,58 @@ class RexObserverTest(unittest.TestCase):
         self.assertIn("배포할까요?", by_block["block:b"]["question"])
         self.assertEqual(decisions[0]["block_id"], "block:b")
 
+    def test_a_closed_tab_no_longer_waits_for_the_boss(self) -> None:
+        for name, pid in (("a", 131), ("b", 132)):
+            session_file = self.add_omp_tab(session_id=f"session:{name}", label=name, block_id=f"block:{name}", pid=pid)
+            write_jsonl(session_file, [user_row(f"request_{name}")])
+            write_json(self.flow_path(session_file), {
+                "updatedTs": iso_to_ms("2026-12-22T01:30:00.000Z"),
+                "summary": {"title": f"탭 {name}", "status": "waiting_user", "open": [{"text": f"{name} 배포할까요?", "kind": "ask"}]},
+            })
+
+        def waiting() -> set[str]:
+            self.observer.observe_once()
+            return {d["block_id"] for d in self.observer.waiting_decisions()}
+
+        self.assertEqual(waiting(), {"block:a", "block:b"})
+        sessions, answer = self.rex.sessions, self.observer.rex
+
+        # Rex says nothing, or not about one session: nothing is known to be closed.
+        self.observer.rex = lambda argv: ""
+        self.assertEqual(waiting(), {"block:a", "block:b"})
+
+        def one_session_fails(argv: list[str]) -> str:
+            if argv[:2] == ["block", "ls"] and "session:a" in argv:
+                raise RuntimeError("timed out")
+            return answer(argv)
+
+        self.observer.rex = one_session_fails
+        self.assertEqual(waiting(), {"block:a", "block:b"})
+        self.observer.rex = answer
+
+        self.rex.sessions = sessions[1:]  # the whole session is closed
+        self.assertEqual(waiting(), {"block:b"})
+        self.assertEqual(len(self.observer.tab_brief()), 1)
+        history = self.observer.tab_document("request_a")
+        self.assertIn("상태: closed", history)
+        self.assertNotIn("\n질문:", history)
+
+        self.rex.sessions = sessions  # and opened again
+        self.assertEqual(waiting(), {"block:a", "block:b"})
+
+        sessions[0]["blocks"].clear()  # its tab is closed, the session stays
+        self.assertEqual(waiting(), {"block:b"})
+
+        self.rex.sessions = []
+        self.assertEqual(waiting(), set())
+
+    def test_a_blank_pane_is_still_open(self) -> None:
+        self.rex.add_block("session:s1", "block:shell1", title="shell tab", capture="hello")
+        self.observer.observe_once()
+        self.rex.sessions[0]["blocks"][0]["title"] = ""
+        self.observer.observe_once()
+        self.assertEqual(len(self.observer.tab_brief()), 1)
+
     def test_shell_panels_delegate_to_context_monitor_and_permissions(self) -> None:
         self.rex.add_block(
             "session:s1",

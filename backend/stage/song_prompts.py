@@ -41,7 +41,10 @@ The same id as something on the screen: the old transforms into the new. Shared 
         signals still happens. A cue has .is-in while present and .is-out in the quarter second while it leaves.
 CSS belongs to its cue: select by class (.a .u, .is-out .a), never by the name of the cue. Transitions, animations, 3D transforms, masks, clip-path, blend modes, gradients in letters, SVG with SMIL
         and filters all work. ::before and ::after may repeat a word as an echo. No scripts, urls, img or foreignObject.
-        It runs on a phone at 120 Hz: move transform, opacity, clip-path and colour, about twenty things at most; blurs stand still.
+        It runs on a phone in his hand, and it must never stutter: a dropped frame is worse than a missing effect.
+
+# What the phone can carry
+{BUDGET}
 
 # Depth and generated media
 Design every world at a refined, medium-or-higher level, never sparse flat motion graphics or a default-looking layout. Build
@@ -55,13 +58,10 @@ Every background, camera, texture and film motion is driven by the live melody s
 camera, scale, glow and particles answer beats, downbeats and sections.
 Inside any cue you may use the stage's generated, lyric-matched media:
 <figure data-picture="English prompt" data-shape="tall|wide|square" data-cut></figure> (a picture, or a transparent cut-out
-with data-cut, made while the song plays; generated cut-outs may be animated in 3D perspective layers) and
+with data-cut, made while the song plays) and
 <figure data-material="key"></figure> for a collected photo, meme,
-cut-out or 3D solid (GLB). Actively generate a few small transparent-background texture cut-outs with the image generation tool —
-petals, dust, glass shards, smoke, feathers, symbols, glow blobs:
-<figure data-picture="English prompt: small texture/subject, no lettering" data-cut data-shape="square"></figure>
-— and animate or repeat them with CSS 3D transforms and beat signals as layered texture instead of flat SVG particles. Keep layers
-few and rich, within performance limits.
+cut-out or 3D solid (GLB). One picture that means the line, lit well and moved as a whole by the music, is worth more than five that
+float about.
 
 Live signals of the music, CSS variables that change every frame, for calc():
 --beat beat index     --pulse 1 on every beat, falling to 0     --down the same on the first beat of a bar
@@ -88,11 +88,19 @@ Typefaces on this device (the Latin ones cannot draw Korean):
 """
 
 
+# The page keeps a budget of its own (web/pace.js) and drops what is beyond it; what is asked for here is what it begins a song with.
+BUDGET = """- Beside the words a cue holds at most two generated pictures, one whole picture and one cut-out; the whole screen shows two or
+  three. The page leaves out what goes beyond, the smallest first, so a composition that needs five falls apart.
+- At most three layers that fill the screen in one cue, the picture among them, and eight moving things in all.
+- Things move by transform and opacity alone. No filter, backdrop-filter, blur, mask or mix-blend-mode on anything that moves or on
+  anything larger than a third of the screen: glow is a radial-gradient. No animated text-shadow, box-shadow or background.
+- One transform on one parent moves the whole depth with the music; its children stand still in their planes."""
+
 AT_ONCE = "The song is playing. Begin with the first cue."
 
 
 def system_prompt(catalog: list[dict]) -> str:
-    return SYSTEM.replace("{FONTS}", fonts_block(catalog))
+    return SYSTEM.replace("{BUDGET}", BUDGET).replace("{FONTS}", fonts_block(catalog))
 
 
 def _json(data) -> str:
@@ -119,11 +127,7 @@ imagery for stories; never a generic preset), then send exactly two cues:
   800/900/black weights on Korean or negative tracking; prefer weights 300-600 or lighter display/serif voices, letter-spacing 0 to
   +0.02em, line-height >= 1.05, separate legible strokes, no thick outlines covering counters, no overlapping glyphs; create impact
   with scale, colour and depth.
-  Build the world in three dimensions with a moving camera and generated media: actively generate small transparent-background
-  texture cut-outs with the image generation tool — petals, dust, glass shards, smoke, feathers, symbols, glow blobs:
-  <figure data-picture="English prompt: small texture/subject, no lettering" data-cut data-shape="square"></figure>
-  — and animate/repeat them with CSS 3D transforms and beat signals as texture layers instead of flat SVG particles; a few rich
-  layers, within performance limits. Add 3D solids where they suit the idea; never settle for a flat 2D vector world or primitive clipart.
+  Build the world in depth with a moving camera and, within what the phone can carry, at most one generated picture and one cut-out.
 <cue id="lead" layer="text" place="x y w h"><style>...</style>...</cue>
   The title as the opening shot, moving with the music, under 500 characters. It may sit in depth or over a lyric-matched generated
   <figure data-picture="..." data-shape="tall|wide|square"></figure> or transparent cut-out (data-cut). {ARTIST}"""
@@ -152,12 +156,10 @@ light fields, particles and morphing forms for abstract/electronic/ambient lines
 generic preset backgrounds. Every background, camera, texture and film motion is driven by live signals (--beat --pulse --down
 --bar --phase --t --bass --mid --high --onset --energy --hit), not only fixed loops: camera, scale, glow and particles respond on
 beats, downbeats and sections. Actively call for lyric-matched generated pictures
-(<figure data-picture="..." data-shape="tall|wide|square">), small transparent texture cut-outs
-generation tool — petals, dust, glass shards, smoke, feathers, symbols, glow blobs:
-<figure data-picture="English prompt: small texture/subject, no lettering" data-cut data-shape="square"></figure>
-— animated/repeated in 3D perspective layers with CSS 3D transforms and beat signals instead of flat SVG particles, and collected
+(<figure data-picture="..." data-shape="tall|wide|square">), now and then a single transparent cut-out (data-cut), and collected
 photos/memes/3D solids (<figure data-material="...">) where a line names
-a real person, place, character or thing or begs for a living image. Keep layers few and rich, within performance limits.
+a real person, place, character or thing or begs for a living image. About every second line needs no picture at all: there the
+letters themselves are the show. A new section, a new picture and a 3D solid never come at the same moment.
 Typography for every shot: never 800/900/black weights on Korean or negative tracking; prefer weights 300-600 or lighter display/serif
 voices, letter-spacing 0 to +0.02em, line-height >= 1.05, separate legible strokes, no thick outlines covering counters, no overlapping
 glyphs; create impact with scale, colour and depth."""
@@ -231,9 +233,7 @@ def line_prompt(song: dict, hello: dict, scene: str, world: str, line: dict, sho
         "genre (abstract light fields, particles, morphing forms for abstract/electronic/ambient lines; corresponding imagery for narrative "
         "lyrics; never a generic preset). Actively generate lyric-matched pictures "
         '<figure data-picture="English prompt: subject, mood, light; no lettering" data-shape="tall|wide|square"></figure> '
-        "and small transparent texture cut-outs — petals, dust, glass shards, smoke, feathers, symbols, glow blobs — with the image generation tool: "
-        '<figure data-picture="English prompt: small texture/subject, no lettering" data-cut data-shape="square"></figure>, '
-        "animated/repeated with CSS 3D transforms and beat signals as 3D perspective texture layers instead of flat SVG particles; a few rich layers, within performance limits. Use a collected "
+        'or at most one transparent cut-out <figure data-picture="..." data-cut data-shape="square"></figure>: what the phone can carry holds for this cue. Use a collected '
         'photo/meme/3D solid <figure data-material="key"></figure> when the line names a real thing or begs for a living image. Every background, '
         "camera, texture and film motion must follow live melody signals (--beat --pulse --down --bar --phase --t --bass --mid --high --onset "
         "--energy --hit), not only fixed loops: camera, scale, glow and particles respond on beats, downbeats and sections. An SVG under 500 "
@@ -272,11 +272,10 @@ def world_prompt(song: dict, hello: dict, scene: str, world: str, index: int, se
         "preserve-3d, far/mid/near translateZ layers, foreground silhouettes/particles, layered lighting, glow, gradients, atmospheric texture "
         "and a camera-like parallax move with the music; never primitive flat SVG/clipart or a flat world. Prefer generated media: "
         'lyric-matched picture <figure data-picture="subject, style, light, composition, in English; no lettering" data-shape="tall|wide|square"></figure>, '
-        "and actively generate small transparent texture cut-outs with the image generation tool — petals, dust, glass shards, smoke, feathers, "
-        'symbols, glow blobs: <figure data-picture="English prompt: small texture/subject, no lettering" data-cut data-shape="square"></figure> '
-        "— animate/repeat them in 3D perspective layers with CSS 3D transforms and beat signals instead of flat SVG particles, or use a 3D solid "
+        'with at most one transparent cut-out <figure data-picture="..." data-cut data-shape="square"></figure> before it, or a 3D solid '
+        "instead of both: "
         '<figure data-material="3d-....glb"></figure> with depth layers moving '
-        "above it. Keep layers few and rich, within performance limits. Every background, camera, texture and film motion is driven by live "
+        "above it. What the phone can carry holds for this cue. Every background, camera, texture and film motion is driven by live "
         "melody signals (--beat --pulse --down --bar --phase --t --bass --mid --high --onset --energy --hit), not only fixed loops: camera, scale, "
         "glow and particles answer beats, downbeats and sections. One <svg> of your own is only a flat accent over that depth, never the world alone.")])
 
@@ -287,7 +286,7 @@ phone performance of this song shows while it plays. Work out the whole plan now
 the collectors fetch and generate assets in parallel as soon as the song begins, and any asset not ready at its line is simply skipped.
 
 Rules:
-- Output only media beat cues, one per line, at most 14 beats, in increasing order of `line`. No commentary, no other cues, no text.
+- Output only media beat cues, one per line, at most 8 beats, in increasing order of `line`. No commentary, no other cues, no text.
 - Every beat uses exactly this form (empty attributes may be omitted):
   <cue op="media" line="3" kind="meme" name="강동원" en="Kang Dong-won" query="강동원 짤" prompt="" shape="wide" effect="punch" place="" caption="강동원?!"></cue>
   `line` is the 0-based lyric line index and is required.
@@ -297,18 +296,15 @@ Rules:
   picture lyric-matched generated image (prompt required, English, fitted literally and emotionally to the lyric)
   solid   3D model from the stage's library for a single real named subject (name/en required)
   cutout  small transparent-background cut-out/texture generated from prompt (prompt required), for layered 3D motion or sticker overlay
-- The stage's image generation tool extracts small transparent-background assets (`cutout`). Actively plan small transparent
-  cut-out/texture assets (`cutout`, square/tall/wide) for layered 3D motion — petals, dust, glass shards, smoke, feathers, symbols,
-  glow blobs — and `solid` for a single real subject the library may hold, plus internet photos/memes wherever a line names or clearly
-  alludes to a real person, place, character, product or meme. Only real
-  things use internet photos/memes; never invent real people. Actively cover the song with several lyric-matched generated
-  pictures, cutout texture layers and these internet beats.
+- A phone shows two or three pictures at once without stuttering, and the lines bring their own: a beat is for a moment that needs
+  one, never two in neighbouring lines, at most one `solid` in a song. Prefer internet photos/memes wherever a line names or clearly
+  alludes to a real person, place, character, product or meme. Only real things use internet photos/memes; never invent real people.
   For example the lyric "강동원 살짝 닮고" must get a meme or photo beat with name="강동원" en="Kang Dong-won" query="강동원 짤"
   and effect="punch" and a caption, because a real person cannot be painted from memory:
   <cue op="media" line="3" kind="meme" name="강동원" en="Kang Dong-won" query="강동원 짤" shape="wide" effect="punch" caption="강동원?!"></cue>
   Captions stay inside the lyric's sentiment; no fabricated claims about real people.
-- Every other line worth an image gets a lyric-matched generated picture/cut-out; prompts are English and say what the lyric
-  literally or emotionally looks like. 3D-first: prefer `solid` for a single real named subject, `cutout` for layered 3D transparency,
+- Another line that begs for an image gets one lyric-matched generated picture or cut-out; prompts are English and say what the lyric
+  literally or emotionally looks like. `solid` for a single real named subject, `cutout` for one thing that stands free,
   `picture` otherwise; `photo`/`meme` for real entities.
 - Background mood and palette: write prompts from each line's mood, genre and energy — palette, light,
   pattern, matter, multi-plane depth, texture and abstraction fitted to the lyric; abstract light fields, particles and morphing

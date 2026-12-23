@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 TMUX = shutil.which("tmux") or "/usr/bin/tmux"
+SYSTEMD_RUN = shutil.which("systemd-run")
 OMP = shutil.which("omp") or "/home/feel_so_good/.local/bin/omp"
 SESSION = os.environ.get("VELODY_TMUX_SESSION", "velody-agent")
 CWD = os.environ.get("VELODY_AGENT_CWD", str(Path.home() / ".local/share/velody/agent-home"))
@@ -76,7 +77,10 @@ def ensure_session() -> None:
         f"VELODY_AGENT=1 {OMP} --model {MODEL} --thinking {THINKING} --auto-approve "
         f"--no-title --hide-thinking --motion none --append-system-prompt {SYSTEM_PROMPT}"
     )
-    _tmux(["new-session", "-d", "-s", SESSION, "-x", "160", "-y", "50", "-c", CWD, command], timeout=10)
+    # In a scope of its own: as a child of the gateway's service it would be killed with its work at every restart of the gateway.
+    scope = [SYSTEMD_RUN, "--user", "--scope", "--collect", "--quiet"] if SYSTEMD_RUN else []
+    subprocess.run([*scope, TMUX, "new-session", "-d", "-s", SESSION, "-x", "160", "-y", "50", "-c", CWD, command],
+                   capture_output=True, timeout=10)
     deadline = time.time() + 35
     while time.time() < deadline:
         cap = _capture(120)

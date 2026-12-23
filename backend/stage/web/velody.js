@@ -525,11 +525,11 @@ void main() {
 
 const VERT = `
 uniform vec4 uBox;
-uniform vec2 uView;
+uniform vec4 uView; // the part of the stage that the canvas shows
 out vec2 vP;
 void main() {
   vP = mix(uBox.xy, uBox.zw, vec2(gl_VertexID & 1, gl_VertexID >> 1));
-  gl_Position = vec4(vP / uView * vec2(2, -2) + vec2(-1, 1), 0, 1);
+  gl_Position = vec4((vP - uView.xy) / uView.zw * vec2(2, -2) + vec2(-1, 1), 0, 1);
 }`;
 
 /** Paints every creature of one stage on one canvas, right after the last of them has moved. */
@@ -547,7 +547,7 @@ class Painter {
     this.uniforms = new Float32Array(CROWD * VEC * 4);
     this.time = 0;
     this.canvas = document.createElement('canvas');
-    this.canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none';
+    this.canvas.style.cssText = 'position:absolute;left:0;top:0;pointer-events:none;will-change:transform';
     root.after(this.canvas);
     this.gl = this.canvas.getContext('webgl2', { alpha: true, antialias: false, depth: false, stencil: false, powerPreference: 'low-power' });
     this.build();
@@ -559,7 +559,9 @@ class Painter {
       this.build();
       for (const v of this.crowd) v.formChanged = v.form != null;
     });
-    new ResizeObserver(([e]) => this.resize(e.contentRect.width, e.contentRect.height)).observe(this.canvas);
+    this.fine = 2;
+    this.box = { x: 0, y: 0, w: 0, h: 0 };
+    new ResizeObserver(([e]) => this.resize(e.contentRect.width, e.contentRect.height)).observe(root.parentNode);
     this.blind = 0;
     setInterval(() => this.revive(), 10000);
   }
@@ -632,11 +634,38 @@ class Painter {
   resize(w, h) {
     this.w = w;
     this.h = h;
-    this.dpr = Math.min(devicePixelRatio, 2.5);
-    this.canvas.width = Math.round(w * this.dpr);
-    this.canvas.height = Math.round(h * this.dpr);
-    this.gl?.viewport(0, 0, this.canvas.width, this.canvas.height);
+    this.box.w = 0;
     if (this.time) this.request(this.time);
+  }
+
+  /** Pixels of her body per pixel of the page. */
+  refine(fine) {
+    if (fine === this.fine) return;
+    this.fine = fine;
+    this.box.w = 0;
+  }
+
+  /** The canvas is only as large as what is on it: a sheet over the whole screen would be blended in every frame. It grows at
+   *  once and shrinks when it has been much too large for a while. */
+  frame([x0, y0, x1, y1]) {
+    const { box, gl } = this;
+    const [w, h] = [x1 - x0, y1 - y0].map((v) => Math.ceil((v + 24) / 64) * 64);
+    const fits = box.w >= Math.min(w, x1 - x0 + 2) && box.h >= Math.min(h, y1 - y0 + 2);
+    if (fits && box.w * box.h <= 1.8 * w * h) this.loose = this.time;
+    if (!fits || this.time - (this.loose ?? this.time) > 1.5 || !box.w) {
+      this.dpr = Math.min(devicePixelRatio, this.fine);
+      [box.w, box.h] = [w, h];
+      this.canvas.width = Math.round(w * this.dpr);
+      this.canvas.height = Math.round(h * this.dpr);
+      this.canvas.style.width = `${w}px`;
+      this.canvas.style.height = `${h}px`;
+      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      this.loose = this.time;
+    }
+    const at = (v) => Math.round(v * devicePixelRatio) / devicePixelRatio; // on whole pixels of the screen
+    box.x = at((x0 + x1 - box.w) / 2);
+    box.y = at((y0 + y1 - box.h) / 2);
+    this.canvas.style.transform = `translate(${box.x}px, ${box.y}px)`;
   }
 
   join(v) {
@@ -672,6 +701,14 @@ class Painter {
     }
     gl.activeTexture(gl.TEXTURE0);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, RING, SLOTS + 2, gl.RED, gl.FLOAT, this.rings);
+    const all = [1e9, 1e9, -1e9, -1e9];
+    for (const v of this.crowd) {
+      all[0] = Math.min(all[0], v.at.x - v.reach);
+      all[1] = Math.min(all[1], v.at.y - v.reach);
+      all[2] = Math.max(all[2], v.at.x + v.reach);
+      all[3] = Math.max(all[3], v.at.y + v.reach);
+    }
+    this.frame([Math.max(0, all[0]), Math.max(0, all[1]), Math.min(this.w, all[2]), Math.min(this.h, all[3])].map((v, i, b) => (i > 1 ? Math.max(v, b[i - 2] + 1) : v)));
     gl.clear(gl.COLOR_BUFFER_BIT);
 
     const together = new Map();
@@ -710,7 +747,7 @@ class Painter {
     gl.uniform1f(u.uT, this.time % 1000);
     gl.uniform1f(u.uPx, 1 / this.dpr);
     gl.uniform4fv(u.uBox, box);
-    gl.uniform2f(u.uView, this.w, this.h);
+    gl.uniform4f(u.uView, this.box.x, this.box.y, this.box.w, this.box.h);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 }
@@ -936,7 +973,7 @@ export class Velody {
     // Until it is given a place it keeps beside her, where there is room and no sibling yet.
     const { x, y, r } = this.host.target;
     const n = [...this.painter.crowd].filter((v) => v !== this && v.parent === this.parent && v.leaving == null).length;
-    const { clientWidth: w, clientHeight: h } = this.painter.canvas;
+    const { w, h } = this.painter;
     const a = Math.atan2(h * 0.4 - y, w * 0.5 + 1 - x) + Math.ceil(n / 2) * (n % 2 ? 0.85 : -0.85);
     this.target = { x: x + Math.cos(a) * r * 1.9, y: y + Math.sin(a) * r * 1.9, r: r * 0.4 };
   }
