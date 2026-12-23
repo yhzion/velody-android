@@ -25,7 +25,7 @@ import song_prompts
 import songs
 import wishes
 from common import DATA
-from cues import attr, box, outline, spot, with_attr, words
+from cues import attr, box, clean, outline, spot, with_attr, words
 from models import AHEAD, HANDS, RICHER
 from streams import Stream
 
@@ -73,6 +73,8 @@ class Piece:
 
 
 class Performance:
+    opening = ""  # the background until the first world is there
+
     def __init__(self, track: dict, hello: dict, model: str):
         self.track, self.hello, self.model = track, hello, model
         self.song = {k: track[k] for k in ("title", "artist") if track.get(k)}
@@ -356,6 +358,10 @@ class Performance:
         if self.scene and (scene := _relit(self.scene, self.concept.sheet)) != self.scene:
             self.scene = scene
             await self._tell(scene)
+        if self.session and not any(p.sent for (kind, _), p in self.pieces.items() if kind == "s"):
+            if opening := self.concept.opening(self.hello.get("w", 475) > self.hello.get("h", 751)):
+                self.opening = clean(opening)
+                await self._tell(self.opening)
         self.directed.set()
         self.changed.set()
         if not self.sung:
@@ -828,7 +834,7 @@ class Performance:
         dark = _light(ink) > 0.4
         color = min(colors, key=lambda c: _light(c) if dark else -_light(c), default="#000000")
         world = self.pieces.get(("s", k))
-        deep = 0.82 if world and any("data-material" in c for c in world.cues) else 0.4  # a drawn world is calm by itself, a painting is not
+        deep = 0.82 if any("data-material" in c for c in (world.cues if world and world.sent else [self.opening])) else 0.4  # a drawn world is calm by itself, a painting is not
         x, y, w, h = self._room(p)
         x0, y0, x1, y1 = max(0.0, x - 0.1), max(0.0, y - 0.07), min(1.0, x + w + 0.1), min(1.0, y + h + 0.07)
         return (f'<cue id="shade" layer="art" place="{spot((x0, y0, x1 - x0, y1 - y0))}" at="{p.at}" until="t:{self._leaves(n):.2f}" out="0.4s">'
@@ -950,17 +956,28 @@ def _light(color: str | None) -> float | None:
 
 
 def _relit(scene: str, sheet: dict[str, str]) -> str:
-    """A scene that was made before the colours of its song were known, in those colours. Its ink stays light or dark, because words stand in it."""
+    """A scene that was made before the colours of its song were known, in those colours. No words stand in it yet, so its ink may change too."""
     colors = sheet.get("PALETTE", "").split()
     if not colors or len(set(colors) & set((attr(scene, "palette") or "").split())) > 2:
         return scene
-    ink = _light(attr(scene, "ink"))
-    light = ink is None or ink > 0.4
-    ground, far = sorted(colors, key=_light, reverse=not light)[::len(colors) - 1]
-    ink = next((c for c in (sheet.get("INK"), far) if abs(_light(c) - _light(ground)) > 0.45 and (_light(c) > 0.4) == light), "#ffffff" if light else "#0b0b0d")
-    for name, value in (("palette", " ".join(colors)), ("ink", ink), ("bg", f"linear-gradient(170deg,{ground},color-mix(in oklab,{ground} 80%,{colors[0]}))")):
+    ink, ground = sheet["INK"], colors[0]
+    if abs(_light(ink) - _light(ground)) < 0.35:
+        ground = max(colors, key=lambda c: abs(_light(c) - _light(ink)))
+        ink = ink if abs(_light(ink) - _light(ground)) > 0.35 else "#ffffff" if _light(ground) < 0.4 else "#0b0b0d"
+    bg = f"linear-gradient(170deg,{ground},color-mix(in oklab,{ground} 88%,{colors[1]}))"
+    for name, value in (("palette", " ".join(colors)), ("ink", ink), ("bg", bg)):
         scene = with_attr(scene, name, value)
-    return scene
+    return _lettered(scene, ink, colors)
+
+
+def _lettered(css: str, ink: str, colors: list[str]) -> str:
+    """Letters in a colour that would drown in the ground get the ink instead."""
+    def letters(m: re.Match) -> str:
+        named = re.match(r"var\(--c([1-5])", m[2])
+        value = _light(colors[int(named[1]) - 1] if named and int(named[1]) <= len(colors) else m[2].strip())
+        drowned = value is not None and (value < 0.16 if _light(ink) > 0.4 else value > 0.4)
+        return f"{m[1]}var(--ink)" if drowned else m[0]
+    return re.sub(r"((?<![-\w])color\s*:\s*)([^;}!]+)", letters, css)
 
 
 def _readable(cue: str, ink: str, colors: list[str]) -> str:
@@ -972,12 +989,7 @@ def _readable(cue: str, ink: str, colors: list[str]) -> str:
     style = re.sub(r"([^{}]+)\{([^{}]*background-clip\s*:\s*text[^{}]*)\}", _solid, style)
     style = re.sub(r"margin-(left|right)\s*:\s*-[^;}]+", r"margin-\1:0", style)  # evens out letter-spacing, but hides from the stage how wide it is
     if not re.search(r"background(-color|-image)?\s*:", style):  # else the words bring a ground of their own
-        def letters(m: re.Match) -> str:
-            named = re.match(r"var\(--c([1-5])", m[2])
-            value = _light(colors[int(named[1]) - 1] if named and int(named[1]) <= len(colors) else m[2].strip())
-            drowned = value is not None and (value < 0.16 if _light(ink) > 0.4 else value > 0.4)
-            return f"{m[1]}var(--ink)" if drowned else m[0]
-        style = re.sub(r"((?<![-\w])color\s*:\s*)([^;}!]+)", letters, style)
+        style = _lettered(style, ink, colors)
     head = re.match(r"<[^>]*>", style or body)[0]
     rest = (style or body)[len(head):] + (body if style else "")
     return f"{head}<style>.is-in .u.on{{opacity:1!important}}{_struck(style)}</style>{rest}"

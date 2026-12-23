@@ -350,8 +350,8 @@ Rules:
 - caption is an optional short Korean reaction, 30 characters or less, no IDs or hashes."""
 
 
-def media_prompt(song: dict, text: dict[int, str], sections: list[dict], hello: dict, start: int | None = None) -> str:
-    """The media plan for the song, from line `start` on when it is playing already: pictures, cut-outs, solids, photos and memes per lyric line."""
+def media_prompt(song: dict, text: dict[int, str], sections: list[dict], hello: dict, first: int | None = None) -> str:
+    """The media plan for the song, from line `first` on when it is playing already: pictures, cut-outs, solids, photos and memes per lyric line."""
     lines = "\n".join(f"{n}: {s}" for n, s in sorted(text.items())) or "(no lyrics are known)"
     parts = [screen(hello), _song(song), "Lyrics, with 0-based line index:\n" + lines]
     rows = []
@@ -369,6 +369,6 @@ def media_prompt(song: dict, text: dict[int, str], sections: list[dict], hello: 
     if rows:
         parts.append("Sections (start-end, loudness):\n" + "\n".join(rows))
     parts.append(MEDIA)
-    if start is not None:
-        parts.append(f"The song is playing already: whatever belongs to a line before line {start} comes too late.")
+    if first is not None:
+        parts.append(f"The song is playing already: whatever belongs to a line before line {first} comes too late.")
     return "\n\n".join(parts)

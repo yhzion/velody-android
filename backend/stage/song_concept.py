@@ -34,7 +34,7 @@ from common import DATA
 log = logging.getLogger("song_concept")
 SOURCES_S = 4.5  # what has not been found by then is not waited for
 SHEET_S = 30.0  # a sheet that takes longer comes too late for the song
-SEEN_S, KNOWN_S = 9.0, 18.0  # nobody is held up longer than this by its light, or by all of it
+SEEN_S, KNOWN_S = 14.0, 20.0  # nobody is held up longer than this by its light, or by all of it
 FRAMES = 16  # of the video
 ARTWORK_AREA = 512 * 512  # of a piece that the painter sees; from larger ones he copies what is on them
 BLUR = 36  # pixels of such a piece, when there are people on it: colours and light are left
@@ -58,6 +58,7 @@ ARTWORK: two numbers of pictures that carry the look of the release, each with o
 PALETTE: five hex colours of this artwork, the one that covers the most first
 INK: one hex colour for lettering that stands clearly against that first colour
 PAINT: at most 32 words that go before the description of every picture and make it one more piece of this artwork: what kind of image it is, its technique and graphic treatment, light, colours in words, material, texture and grain, lens, era. No subject, no place, nobody, no names
+OPENING: the background that the song begins with, under 20 words: one large empty place, object or light of this world that is not in the video or on the cover, with calm room for words
 STUFF: at most 12 words that go behind every small cut-out thing: its colours, material and finish
 TYPE: what kind of lettering belongs to it: family, weight, spacing, attitude
 ABOUT: the story and the feeling as listeners understand them, and what the hook really means
@@ -437,6 +438,14 @@ class Concept:
         cut-out thing stands alone before grey, which nothing of the artwork does."""
         return self.painted.setdefault((words, cut), (self.sheet.get("STUFF", ""), "") if cut else (self.sheet.get("PAINT", ""), self.sheet.get("ARTWORK", "")))
 
+    def opening(self, wide: bool) -> str:
+        """The first background, which needs no model any more: it is there seconds after the light, and the first world takes its place."""
+        if not (words := self.sheet.get("OPENING")):
+            return ""
+        return self.dress('<cue id="world" layer="back" place="full" at="now"><style>.o{position:absolute;inset:0;margin:0;width:100%;height:100%;'
+                          'transform:scale(calc(1.04 + var(--pulse, 0) * .012))}.o img{object-fit:cover!important}</style>'
+                          f'<figure class="o" data-picture="{html.escape(words)}" data-shape="{"wide" if wide else "tall"}"></figure></cue>')
+
     def dress(self, cue: str) -> str:
         """The cue with the look of the song on every picture it asks for."""
         def one(m: re.Match) -> str:
@@ -468,6 +477,8 @@ def of(track: dict, model: str) -> Concept:
     concept = _concepts.pop(name, None)
     if concept is None or concept.task.done() and not concept.sheet:  # its sources may answer now
         concept = Concept(track, model)
+    elif track.get("lyrics"):
+        concept.track = track  # it may have begun before they were known
     _concepts[name] = concept
     while len(_concepts) > 8:
         _concepts.pop(next(iter(_concepts)))

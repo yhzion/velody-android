@@ -29,6 +29,7 @@ ARTWORK: 2 empty, 3 empty, 1 people
 PALETTE: #1E1B18 #8C8371 #A3222B #5FB5B0 #E3D9C3
 INK: #F1E9D8
 PAINT: {LOOK}
+OPENING: an empty steel counter
 STUFF: worn chrome
 TYPE: slanted heavy grotesque
 ABOUT: habitual kindness misled her, she ends it
@@ -196,7 +197,7 @@ class PainterTest(ConceptTest):
             concept = song_concept.of(TRACK, "m")
             await concept.task
             return concept.dress('<cue id="w"><figure data-picture="a &quot;whistle&quot;" data-shape="wide"></figure>'
-                                 '<figure data-picture="a spark" data-cut data-world="mine"></figure></cue>')
+                                 '<figure data-picture="a spark for a young woman" data-cut data-world="mine"></figure></cue>')
         with mock.patch.object(song_concept, "look_up", return_value=found()), mock.patch.object(song_concept.models, "stream_model", says(SHEET)):
             cue = asyncio.run(run())
         with mock.patch.object(painter, "painters") as painters:
@@ -208,6 +209,7 @@ class PainterTest(ConceptTest):
         self.assertEqual(2, len(whole[4]))
         self.assertEqual(painter.paint, cut[0])
         self.assertIn("worn chrome", cut[2])
+        self.assertNotIn("woman", cut[2])
         self.assertNotIn("data-artwork", out)
         self.assertNotIn("data-world", out)
 
@@ -251,6 +253,9 @@ class SongTest(ConceptTest, LateCase):
             self.assertIn('palette="#1E1B18 #8C8371 #A3222B #5FB5B0 #E3D9C3"', scenes()[1])
             self.assertIn('ink="#F1E9D8"', scenes()[1])
             self.assertIn(".v1", scenes()[1])  # the letters stay
+            backs = [m["xml"] for m in page.got if m["type"] == "cue" and 'id="world"' in m["xml"]]
+            self.assertEqual(1, len(backs))  # the first background waits for no model
+            self.assertIn("data-material=", backs[0])
             self.assertIn("habitual kindness misled her", next(prompt for name, prompt in p.prompts if name == "media"))
         with mock.patch.object(song_concept, "look_up", look), mock.patch.object(song_concept.models, "stream_model", says(SHEET)):
             self.play(story)
@@ -265,6 +270,12 @@ class SongTest(ConceptTest, LateCase):
         with mock.patch.object(song_concept, "look_up", return_value=found()), mock.patch.object(song_concept.models, "stream_model", says(SHEET)):
             self.play(story)
 
+    def test_a_plan_made_while_it_plays_begins_with_the_lines_to_come(self) -> None:
+        sections = [{"start": 0.0, "end": 30.0, "energy": 0.5}]
+        plan = song_prompts.media_prompt({"title": "노래"}, {0: "하나", 7: "여덟"}, sections, {}, 7)
+        self.assertIn("before line 7 comes too late", plan)
+        self.assertNotIn("too late", song_prompts.media_prompt({"title": "노래"}, {0: "하나"}, sections, {}))
+
     def test_no_artwork_leaves_the_prompts_as_they_were(self) -> None:
         async def story(session, page):
             session.perform(self.track(lyrics=PLAIN))
@@ -274,11 +285,12 @@ class SongTest(ConceptTest, LateCase):
                 self.assertNotIn(song_prompts.CONCEPT[:40], prompt)
         self.play(story)
 
-    def test_a_dark_ink_under_a_light_scene_stays_readable(self) -> None:
-        scene = '<cue op="scene" palette="#000000" ink="#ffffff" bg="#000"></cue>'
+    def test_the_letters_of_a_dark_scene_are_readable_in_a_light_release(self) -> None:
+        scene = '<cue op="scene" palette="#000000" ink="#ffffff" bg="#000"><style>.v1 .u{color:#fefefe}.v2 .u{color:#1D4F91}</style></cue>'
         lit = performance._relit(scene, {"PALETTE": "#FBFDF8 #A6EA6C #5DB62E #1D4F91 #0B0D0C", "INK": "#0B0D0C"})
-        self.assertEqual("#FBFDF8", performance.attr(lit, "ink"))
-        self.assertIn("#0B0D0C", performance.attr(lit, "bg"))
+        self.assertEqual("#0B0D0C", performance.attr(lit, "ink"))
+        self.assertIn("#FBFDF8", performance.attr(lit, "bg"))
+        self.assertIn(".v1 .u{color:var(--ink)}.v2 .u{color:#1D4F91}", lit)
 
 
 if __name__ == "__main__":
