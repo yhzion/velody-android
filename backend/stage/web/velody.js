@@ -9,6 +9,7 @@
 // her as through glass. All lengths of the body are in the units of the cue language: 60 is her skin.
 import { AT, Body, LIMBS, REST } from './body.js';
 import { FACE_DATA, Feeling, KEY, KEYS, lay, Mask, pull, REST as PLAIN, RIG } from './face.js';
+import { Tailor, Wardrobe } from './tailor.js';
 
 const TAU = Math.PI * 2;
 const SKIN = 60;
@@ -607,6 +608,7 @@ class Painter {
       return { program, at: null };
     });
     this.mask = new Mask(gl, this.parallel);
+    this.tailor = new Tailor(gl, this.parallel);
     const texture = (unit, kind) => {
       gl.activeTexture(gl.TEXTURE0 + unit);
       gl.bindTexture(kind, gl.createTexture());
@@ -701,6 +703,7 @@ class Painter {
   paint() {
     const gl = this.gl;
     if (this.lost || !this.w || !this.ready(this.programs[0]) || !this.mask.ready()) return;
+    this.tailor.sew();
     gl.activeTexture(gl.TEXTURE1);
     for (const v of this.crowd) {
       if (!v.formChanged) continue;
@@ -725,12 +728,12 @@ class Painter {
     for (const group of together.values()) this.draw(group);
   }
 
-  /** What some of them cover together, as far as it is on the stage. */
-  around(group) {
+  /** What some of them cover together, as far as it is on the stage: with all they wear, or their `flesh` alone. */
+  around(group, what = 'box') {
     const box = this.boxes;
     box[0] = box[1] = 1e9;
     box[2] = box[3] = -1e9;
-    for (const v of group) for (let i = 0; i < 4; i++) box[i] = i < 2 ? Math.min(box[i], v.box[i]) : Math.max(box[i], v.box[i]);
+    for (const v of group) for (let i = 0; i < 4; i++) box[i] = i < 2 ? Math.min(box[i], v[what][i]) : Math.max(box[i], v[what][i]);
     box[0] = Math.max(0, box[0]);
     box[1] = Math.max(0, box[1]);
     box[2] = Math.min(this.w, box[2]);
@@ -741,7 +744,7 @@ class Painter {
   draw(group) {
     const gl = this.gl;
     const { program, at: u } = this.programs[group.length > 1 ? 1 : 0];
-    const box = this.around(group);
+    const box = this.around(group, 'flesh');
     if (box[0] >= box[2] || box[1] >= box[3]) return;
     const most = STROKES[group.length > 1 ? 1 : 0];
     let limbs = 0;
@@ -753,7 +756,7 @@ class Painter {
       this.paints.set(paint, limbs * 4);
       limbs += count;
     });
-    group[0].behind?.(gl, this);
+    for (const v of group) v.wardrobe.behind(gl, this);
     gl.useProgram(program);
     gl.uniform4fv(u.uB, this.uniforms, 0, group.length * VEC * 4);
     if (limbs) {
@@ -772,7 +775,7 @@ class Painter {
     gl.uniform4f(u.uView, this.box.x, this.box.y, this.box.w, this.box.h);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     for (const v of group) this.mask.draw(v, this.time, this.dpr, this.box);
-    for (const v of group) v.front?.(gl, this);
+    for (const v of group) v.wardrobe.front(gl, this);
   }
 }
 
@@ -893,6 +896,8 @@ export class Velody {
     this.pose = Float64Array.from(MOODS.calm);
     this.poseV = new Float64Array(KEYS.length);
     this.feeling = new Feeling(this.rand);
+    this.wardrobe = new Wardrobe(this);
+    this.flesh = new Float32Array(4); // what she covers without the things she wears
     this.face = new Float32Array(FACE_DATA); // as its shader reads it
     this.spot = new Float64Array(4);
     this.how = { k: 1, small: 1, apart: 17.5, low: this.char.low, eyes: this.char.eyes, mouth: this.char.mouth, cheek: 1, lid: 0, joy: 0, out: 1, yaw: 0, pitch: 0, lips: { k: 0, jaw: 0, width: 0, round: 0, teeth: 0, open: 0 } };
@@ -1086,6 +1091,11 @@ export class Velody {
     this.show(t, dt, sig, dance);
     this.painter.request(t);
     return this.alive;
+  }
+
+  /** Puts on, takes off, plays with: `+cap:back #222222 "404"`, `-cap`, `~sunglasses`, `!phone` (wardrobe.js). */
+  wear(said, hold) {
+    return this.wardrobe.do(said, hold);
   }
 
   /** What she feels: a mixture like { joy: 0.6, longing: 0.4 } that is there at a moment `at` of her clock and stays for `hold` seconds. */
@@ -1350,8 +1360,8 @@ export class Velody {
     }
     spring(this.eyes.yaw, this.gaze.yaw + this.pose[KEY.lookX] * 0.42, 34, 0.85, h);
     spring(this.eyes.pitch, this.gaze.pitch + this.pose[KEY.lookY] * 0.34, 34, 0.85, h);
-    spring(this.head.yaw, this.gaze.yaw * 0.62, 10, 0.75, h);
-    spring(this.head.pitch, this.gaze.pitch * 0.62, 10, 0.75, h);
+    spring(this.head.yaw, this.gaze.yaw * 0.62 + this.pose[KEY.lookX] * 0.34, 10, 0.75, h);
+    spring(this.head.pitch, this.gaze.pitch * 0.62 + this.pose[KEY.lookY] * 0.22, 10, 0.75, h);
     spring(this.nest.x, this.nestAt[0], 9, 0.7, h);
     spring(this.nest.y, this.nestAt[1], 9, 0.7, h);
     spring(this.nest.k, this.nestAt[2], 9, 0.7, h);
@@ -1723,6 +1733,10 @@ export class Velody {
     this.facing.pitch = Math.atan2(fy, Math.hypot(fx, fz));
     this.headR = own; // pixels per unit of her head
     this.express(t, dt, g, dance);
+    this.flesh.set(this.box);
+    this.wardrobe.step(t, dt, sig);
+    this.wardrobe.build(t, dt); // may reach further than she does
+    if (this.wardrobe.count[0]) u[11] *= 0.3; // her light would lie like a veil over what is behind her
 
     if (this.worn.length || this.old.length) this.carry(this.headM);
   }

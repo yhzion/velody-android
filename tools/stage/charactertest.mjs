@@ -14,6 +14,7 @@ const WEB = path.resolve(process.env.WEB || path.join(path.dirname(fileURLToPath
 const wanted = process.argv.slice(2);
 const { blend, FEELINGS, KEY, KEYS, lipsAt, mouthOf, REST } = await import(`${WEB}/face.js`);
 const { improvise, Score, wordsOf } = await import(`${WEB}/score.js`);
+const { artOf, drawn, PIECES, readLook, tailored } = await import(`${WEB}/wardrobe.js`);
 
 const face = (mix) => blend(mix, new Float64Array(KEYS.length));
 const line = (n, t, text, step = 0.2) => {
@@ -71,7 +72,7 @@ const tests = {
     assert.equal(lipsAt(l, 7).k, 0, 'she sings on after the line');
   },
   'every line is acted at one of its words, and neighbours differ'() {
-    const acts = improvise(SONG);
+    const acts = improvise(SONG).filter((a) => a.mix);
     for (const l of SONG.lyrics) {
       const own = acts.filter((a) => a.line === l.n);
       assert(own.length, `nothing happens at "${l.text}"`);
@@ -92,15 +93,15 @@ const tests = {
   },
   'a plan takes the place of the rule line by line, at the word it names'() {
     const s = new Score();
-    s.set(SONG, [{ line: 1, word: 2, mix: { pride: 1 } }]);
+    s.set(SONG, [{ at: wordsOf(SONG.lyrics[1])[2].t, line: 1, mix: { pride: 1 } }]);
     assert.deepEqual(s.acts.filter((a) => a.line === 1).map((a) => [a.t, a.mix]), [[wordsOf(SONG.lyrics[1])[2].t, { pride: 1 }]]);
     assert(s.acts.some((a) => a.line === 2), 'the lines without a plan are empty');
     const seen = [];
-    for (let t = 9; t < 30; t += 1 / 60) s.step(t, (a, wait) => seen.push([a, t + wait]));
+    for (let t = 9; t < 30; t += 1 / 60) s.step(t, (a, wait) => a.whole || seen.push([a, t + wait]));
     assert(seen.length > 5);
     for (const [a, at] of seen) assert(Math.abs(a.t - at) < 1e-6);
     const before = seen.length;
-    for (const t of [12.9, 13.2, 13.5]) s.step(t, (a) => seen.push([a]));
+    for (const t of [12.9, 13.2, 13.5]) s.step(t, (a) => a.whole || seen.push([a]));
     assert(seen.length > before && seen.at(-1)[0].t < 14.1, 'after going back in the song she waits');
   },
   async 'her brows can be seen at rest'() {
@@ -161,8 +162,55 @@ const tests = {
     await page.waitForTimeout(5200);
     const seen = await page.evaluate(() => window.seen);
     assert(seen.length >= 2, `${seen.length} acts in five seconds`);
-    const due = improvise(SONG).map((a) => a.t);
+    const due = improvise(SONG).filter((a) => a.mix).map((a) => a.t);
     for (const [t, wait] of seen) assert(Math.min(...due.map((d) => Math.abs(d - t - wait))) < 0.05, `an act ${t + wait} that is on no word`);
+    assert.deepEqual(page.errors, []);
+    await page.close();
+  },
+  'a named thing comes on its word, and stays only when it is worn'() {
+    const song = { ...SONG, lyrics: [line(0, 4, '너에게 갈게'), line(1, 8, 'Ponytail 앉아봐'), line(2, 12, '갑자기 우산 하나'), line(3, 16, '너와 나')] };
+    const at = (name) => improvise(song).find((a) => a.look?.some((l) => l.includes(name)));
+    assert.equal(at('ponytail').t, wordsOf(song.lyrics[1])[0].t);
+    assert.equal(at('umbrella').t, wordsOf(song.lyrics[2])[1].t);
+    const s = new Score();
+    s.set(song);
+    assert(s.worn(17).some((l) => l.startsWith('+ponytail')));
+    assert(!s.worn(17).some((l) => l.includes('umbrella')));
+  },
+  'every ready piece is drawn, and nothing but strokes gets in'() {
+    for (const [name, p] of Object.entries(PIECES)) for (const way of typeof p.art === 'string' ? [''] : Object.keys(p.art)) assert(drawn(artOf(p, way), p.box, p.c), `${name} ${way} is not in the notation`);
+    assert.deepEqual(readLook('+cap:back #222222 #e8323c "404"'), { op: '+', name: 'cap', way: 'back', colors: ['#222222', '#e8323c'], pattern: '', text: '404' });
+    assert.equal(readLook('+rocketship'), null);
+    assert(tailored({ name: 'radar', art: 'a o 0 0 20|lb2 M0 0L14 -14', c: ['#33ff88'] }));
+    for (const art of ['a M0 0"/><script>x</script>', 'a url(http://x)', '<svg/>', 'z M0 0L4 4', Array(30).fill('a o 0 0 3').join('|')]) assert.equal(tailored({ name: 'bad', art, c: ['#ffffff'] }), null, art);
+    assert(!drawn('a t 0 0 9', [0, 0, 9, 9], ['#ffffff'], { text: '<b>&"' }).includes('<b>'));
+  },
+  async 'an act of the plan dresses her on its word, and the song takes it off again'() {
+    const page = await open();
+    const cue = (xml) => ({ type: 'cue', stream: 'song', xml });
+    await page.evaluate(({ song, cues }) => {
+      __stage.handle({ type: 'data', key: 'music', value: song });
+      for (const c of cues) __stage.handle(c);
+      const zero = performance.now() - 8000;
+      const tell = () => velody.receive({ type: 'music', id: 'song', position: performance.now() - zero, playing: true });
+      tell();
+      window.telling = setInterval(tell, 250);
+      const v = __stage.velodies.get('velody');
+      window.come = {};
+      const look = () => {
+        for (const w of v.wardrobe.worn) if (w.k > 0.5) window.come[w.name] ??= (performance.now() - zero) / 1000;
+        requestAnimationFrame(look);
+      };
+      look();
+    }, { song: SONG, cues: [cue('<cue op="piece" id="radar" at="front" colors="#33ff88">a o 0 0 20|lb2 M0 0L14 -14</cue>'), cue('<cue op="act" id="a1" at="t:10.4" feel="cool8 joy3" look="+cap:back #222222 #e8323c; !radar" hold="1"/></cue>')] });
+    await page.waitForTimeout(4000);
+    const { come, now } = await page.evaluate(() => ({ come: window.come, now: __stage.velodies.get('velody').wardrobe.worn.filter((w) => w.gone == null).map((w) => w.name) }));
+    assert(Math.abs(come.cap - 10.4) < 0.12, `the cap comes at ${come.cap}`);
+    assert(Math.abs(come.radar - 10.4) < 0.2, `her own piece comes at ${come.radar}`);
+    assert.deepEqual(now, ['cap'], 'what was for a moment is still there');
+    await page.evaluate(() => { clearInterval(window.telling); __stage.handle({ type: 'moment', id: 'm' }); });
+    await page.waitForTimeout(1100);
+    assert.equal(await page.evaluate(() => __stage.velodies.get('velody').wardrobe.worn.length), 0, 'she keeps the costume of the last song');
     assert.deepEqual(page.errors, []);
     await page.close();
   },

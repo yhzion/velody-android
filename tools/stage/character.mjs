@@ -25,10 +25,11 @@ const PAGE = `<!doctype html><link rel=icon href=data:,><style>body{margin:0;ove
 <script type=module>
 import { Velody } from './velody.js';
 import * as face from './face.js';
+import * as wardrobe from './wardrobe.js';
 const root = document.getElementById('velody');
 const sig = { t: 0, beat: -1, phase: 0, pulse: 0, down: 0, bar: 0, energy: 0, bass: 0, mid: 0, high: 0, onset: 0, section: 0, hit: 0, line: -1, lineP: 0, voice: 0, mic: 0 };
 let t = 10;
-window.T = { Velody, face, sig, get t() { return t; }, v: new Velody(root, 'velody', {}),
+window.T = { Velody, face, wardrobe, sig, get t() { return t; }, v: new Velody(root, 'velody', {}),
   step(n = 1, dt = 1 / 60) { for (let i = 0; i < n; i++) { t += dt; T.v.frame(t, dt, sig); } },
   /** A new creature for every picture, so that none carries anything over from the last. */
   async fresh(r, palette) {
@@ -88,8 +89,16 @@ async function sheet(name, cells, { cols, w, h, title = '', settle = 0.45, colou
     for (const [i, cell] of cells.entries()) {
       const x = (i % cols) * w;
       const y = top + Math.floor(i / cols) * (h + line);
-      await T.fresh(cell.r, PALETTES[colour ? (cell.colour ?? i) % PALETTES.length : 0]);
+      await T.fresh(cell.r, cell.tint ?? PALETTES[colour ? (cell.colour ?? i) % PALETTES.length : 0]);
+      if (cell.y) T.v.place(innerWidth / 2, innerHeight / 2 + cell.y, cell.r, true);
+      T.v.painter.tailor.clear();
+      for (const l of cell.look ?? []) if (!T.v.wear(l, 99)) throw new Error(`no such look: ${l}`);
+      for (let n = 0; cell.look && n < 200 && (n < 4 || T.v.painter.tailor.waiting.length || [...T.v.painter.tailor.drawings.values()].some((d) => !d.ready)); n++) {
+        T.step(1);
+        await new Promise((ok) => setTimeout(ok, 5));
+      }
       if (cell.mix) T.v.feel(cell.mix, { at: T.t + 0.75, hold: 9, pull: cell.pull });
+      if (cell.look) T.step(40);
       T.step(Math.round((0.75 + (cell.settle ?? settle)) * 60));
       await T.shoot(ctx, x, y, w, h);
       if (text) {
@@ -107,7 +116,17 @@ async function sheet(name, cells, { cols, w, h, title = '', settle = 0.45, colou
   console.log(`${OUT}/${name}.png`);
 }
 
+const FEEL = [{ joy: 0.9 }, { cool: 1 }, { bliss: 0.9 }, { mischief: 0.8 }, { tender: 0.8 }, { pride: 0.9 }, { awe: 0.5, joy: 0.6 }, null];
 const scenes = {
+  async hair() {
+    const list = await page.evaluate(() => Object.entries(T.wardrobe.HAIR).flatMap(([n, h]) => Object.keys(h.ways).map((w) => [n, w])));
+    const C = ['#4a2c23', '#1d1a26', '#d9a05b', '#ff8fb8', '#7a4bd6', '#c2452f'];
+    await sheet('hair', list.map(([n, w], i) => ({ look: [`+${n}:${w} ${C[i % C.length]}`], mix: FEEL[i % FEEL.length], label: `${n} ${w}`, r: 44, y: -8 })), { cols: 6, w: 330, h: 370, title: '머리 모양' });
+  },
+  async wardrobe() {
+    const list = await page.evaluate(() => Object.entries(T.wardrobe.PIECES).filter(([n]) => !['fringe', 'bun', 'bob', 'scrunchie', 'hood'].includes(n)).flatMap(([n, p]) => (typeof p.art === 'string' ? [[n, '']] : Object.keys(p.art).map((w) => [n, w]))));
+    for (let k = 0; k * 40 < list.length; k++) await sheet(`wardrobe-${k + 1}`, list.slice(k * 40, k * 40 + 40).map(([n, w], i) => ({ look: [`+${n}${w && `:${w}`}${/cap|sash|sign|varsity|plain/.test(n + w) ? ' "404"' : ''}`], mix: FEEL[i % FEEL.length], label: `${n} ${w}`, r: 36, y: /umbrella|bunnyears|tophat|party/.test(n) ? 18 : 4 })), { cols: 8, w: 250, h: 270 });
+  },
   async faces() {
     const names = await page.evaluate(() => T.face.FEELINGS);
     const cells = [{ mix: null, label: '평소', note: 'rest' }, ...names.map((n) => ({ mix: { [n]: 1 }, label: KO[n], note: n }))];
