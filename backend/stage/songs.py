@@ -14,6 +14,7 @@ import urllib.request
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+import music
 from common import DATA, SONGS, STAGE_URL, TOKEN_FILE
 from models import complete
 from song_prompts import SONGWRITER
@@ -22,6 +23,7 @@ log = logging.getLogger("songs")
 HEARD = DATA / "heard"
 SINGER = "http://127.0.0.1:23765/api/sessions"
 RATE = 48000  # of the singer
+OTHER_WORDS = 3  # so many other lyrics are held against the voice before a song goes without
 FIRST_HEARING_S = 18  # so much of a new song is enough to begin with
 EAR = Path.home() / ".local/share/velody/ear"  # the listener's own interpreter and models; align.py says how they get there
 
@@ -76,13 +78,56 @@ ear = Ear()
 
 
 async def hear(track: dict) -> AsyncIterator[dict]:
-    """{"beats"} and then {"lines"} of a track; at once when it has been heard before."""
-    known = [{"text": l["text"], **({"t": l["t_ms"] / 1000} if l.get("t_ms") is not None else {})} for l in track.get("lyrics") or []]
-    text = json.dumps(known, ensure_ascii=False)
-    file = HEARD / f"{re.sub(r'[^\w-]', '_', track['id'])}-{hashlib.sha1(text.encode()).hexdigest()[:8]}.json"
+    """{"beats"} and then {"lines"} of a track; at once when it has been heard before. Lyrics that are not what is sung are taken back
+    ({"lyrics": []}), and others that are come with their lines."""
+    words, tried, others, why = track.get("lyrics") or [], [], None, "none were found"
+    while True:
+        last: dict = {}
+        async for part in _hear(track, words):
+            last |= part
+            if "beats" in part and others is None:
+                yield {"beats": part["beats"]}
+        if last["lines"] or track.get("lyrics_late"):  # those that are late are still to be heard
+            break
+        if words:
+            if "match" not in last:
+                why = "the ear cannot be asked, and they came without times"
+                break
+            tried.append(words)
+            why = f"the voice sings none of the {len(tried)} that were found, match {last['match']:.2f}"
+            if track.get("video"):
+                yield {"lyrics": []}
+        if others is None:
+            others = []
+            if track.get("video"):
+                with contextlib.suppress(Exception):
+                    others = (await asyncio.to_thread(music.other_lyrics, track, tried))[:OTHER_WORDS]
+        if not others:
+            break
+        words = others.pop(0)
+    if last["lines"] and others is not None:
+        log.info("%s has other lyrics than it came with: %s", track["title"], words[0]["text"])
+        last["lyrics"] = words
+        _file(track, track.get("lyrics") or []).write_text(json.dumps(last, ensure_ascii=False))
+    elif not last["lines"] and not track.get("lyrics_late"):
+        log.info("no lyrics for %s: %s", track["title"], why)
+    yield {k: last[k] for k in ("lyrics", "lines", "match") if k in last}
+
+
+def _known(words: list[dict]) -> list[dict]:
+    return [{"text": l["text"], **({"t": l["t_ms"] / 1000} if l.get("t_ms") is not None else {})} for l in words]
+
+
+def _file(track: dict, words: list[dict]) -> Path:
+    text = json.dumps(_known(words), ensure_ascii=False)
+    return HEARD / f"{re.sub(r'[^\w-]', '_', track['id'])}-{hashlib.sha1(text.encode()).hexdigest()[:8]}.json"
+
+
+async def _hear(track: dict, words: list[dict]) -> AsyncIterator[dict]:
+    known, file = _known(words), _file(track, words)
     if file.is_file():
         cached = json.loads(file.read_text())
-        if not known:
+        if not known and "lyrics" not in cached:  # from the time when words were written down from the voice
             cached["lines"] = []
         yield cached
         return

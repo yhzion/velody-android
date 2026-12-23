@@ -2,8 +2,10 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
+import urllib.error
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -245,8 +247,7 @@ class LyricsTest(unittest.TestCase):
                 {"t_ms": 62100, "text": "둘째 줄"},
             ],
         )
-        url = seen[0]
-        self.assertTrue(url.startswith("https://lrclib.net/api/get?"))
+        url = next(url for url in seen if url.startswith("https://lrclib.net/api/get?"))
         q = parse_qs(urlparse(url).query)
         self.assertEqual(q["track_name"], ["IU - 좋은 날"])
         self.assertEqual(q["artist_name"], ["아이유"])
@@ -266,8 +267,7 @@ class LyricsTest(unittest.TestCase):
 
         lines = lyrics("반짝반짝", "아이유", 220000, fetch=fetch)
         self.assertEqual(lines, [{"t_ms": 1500, "text": "반짝"}, {"t_ms": 3000, "text": "반짝"}])
-        self.assertEqual(len(seen), 2)
-        self.assertIn("https://lrclib.net/api/search?q=", seen[1])
+        self.assertTrue(any(url.startswith("https://lrclib.net/api/search?q=") for url in seen))
 
     def test_search_prefers_duration_match(self) -> None:
         def fetch(url):
@@ -293,13 +293,8 @@ class LyricsTest(unittest.TestCase):
         lines = music.lyrics("아이유(IU) - 좋은 날 [가사/Lyrics]", "웅키", 236000, fetch=fetch)
         self.assertEqual(lines, [{"t_ms": 15970, "text": "어쩜 이렇게 하늘은 더 파란 건지"}])
 
-    def test_none_when_no_synced_lyrics(self) -> None:
-        def fetch(url):
-            if "/api/get" in url:
-                return {"syncedLyrics": None, "plainLyrics": "no timing"}
-            return []
-
-        self.assertIsNone(lyrics("제목", "가수", 100000, fetch=fetch))
+    def test_none_when_nobody_has_them(self) -> None:
+        self.assertIsNone(lyrics("제목", "가수", 100000, fetch=lambda url: {} if "/api/get" in url else []))
 
     def test_multiple_timestamps_and_milliseconds(self) -> None:
         def fetch(url):
@@ -317,220 +312,183 @@ class LyricsTest(unittest.TestCase):
 
 
 
-class LyricsWebCorrectionTest(unittest.TestCase):
-    LRC = "[00:01.00] 잘못된 가사\n[00:02.50] 둘째 줄"
+def found(synced: str | None = None, plain: str | None = None, duration: float = 60) -> dict:
+    return {"duration": duration, "syncedLyrics": synced, "plainLyrics": plain}
 
-    def _fetch(self, url):
-        if "/api/get" in url:
-            return {"syncedLyrics": self.LRC}
-        return []
 
-    def test_corrects_lines_preserving_timestamps_and_query(self) -> None:
-        queries = []
-        seen_args = []
+class SourcesTest(unittest.TestCase):
+    """2026-12-23: the lyrics came after 8.8 seconds, one look-up after the other, and were thrown away."""
+    KOREAN = "새끼손가락 건 약속은 안 했지만\n졌잖아\n그때 아이스티는 내 맛 최애였잖아\n맞잖아"
+    ROMANISED = "[00:12.00]Saekki songarak geon yaksogeun an haetjiman\n[00:17.00]Jwotjana\n[00:19.00]Geu ttae aiseutineun nae mat"
+    ENGLISH = "[00:01.00]Don't cry, snowman, not in front of me\n[00:04.00]Who'll catch your tears if you can't catch me"
+
+    def best(self, *items, page: str = "", **kw):
+        return lyrics("제목", "가수", 60000, fetch=lambda url: {} if "/api/get" in url else list(items), search=lambda query: page,
+                      read=kw.get("read", mock.Mock(side_effect=AssertionError("a model was asked"))))
+
+    def test_every_source_is_asked_at_once(self) -> None:
+        together = threading.Barrier(3)  # LRCLIB twice and the web: whoever came one after the other would break it
+
+        def fetch(url):
+            together.wait(5)
+            return found(plain=self.KOREAN) if "/api/get" in url else []
 
         def search(query):
-            queries.append(query)
-            return "web reference text"
+            together.wait(5)
+            return ""
 
-        def correct(title, artist, lines, reference):
-            seen_args.append((title, artist, lines, reference))
-            return ["  고친 가사  ", "둘째 줄"]
+        self.assertEqual(len(lyrics("제목", "가수", 60000, fetch=fetch, search=search)), 4)
 
-        result = lyrics("좋은 날", "아이유", 60000, fetch=self._fetch, search=search, correct=correct)
-        self.assertEqual(
-            result,
-            [
-                {"t_ms": 1000, "text": "고친 가사"},
-                {"t_ms": 2500, "text": "둘째 줄"},
-            ],
-        )
-        self.assertEqual(queries, ["좋은 날 아이유 가사"])
-        self.assertEqual(seen_args, [("좋은 날", "아이유", ["잘못된 가사", "둘째 줄"], "web reference text")])
+    def test_the_songs_own_script_comes_before_its_romanisation(self) -> None:
+        synced = "".join(f"[00:{10 + n}.00]{line}\n" for n, line in enumerate(self.KOREAN.splitlines()))
+        self.assertEqual(self.best(found(self.ROMANISED), found(None, self.KOREAN), found(synced, duration=62))[0],
+                         {"t_ms": 10000, "text": "새끼손가락 건 약속은 안 했지만"})
+        self.assertEqual(self.best(found(self.ROMANISED), found(None, self.KOREAN))[0], {"text": "새끼손가락 건 약속은 안 했지만"})
+        self.assertEqual(self.best(found(self.ROMANISED), page=f"### 가사\n{self.KOREAN}")[1], {"text": "졌잖아"})
+        self.assertEqual(self.best(found(self.ROMANISED))[1], {"t_ms": 17000, "text": "Jwotjana"})
 
-    def test_bad_correction_keeps_original_lines(self) -> None:
-        original = [
-            {"t_ms": 1000, "text": "잘못된 가사"},
-            {"t_ms": 2500, "text": "둘째 줄"},
-        ]
-        cases = [
-            (lambda q: "ref", lambda t, a, lines, ref: ["only one"]),
-            (lambda q: "ref", lambda t, a, lines, ref: []),
-            (lambda q: "ref", lambda t, a, lines, ref: (_ for _ in ()).throw(RuntimeError("llm down"))),
-            (lambda q: (_ for _ in ()).throw(RuntimeError("search down")),
-             lambda t, a, lines, ref: ["x", "y"]),
-            (lambda q: "   ", lambda t, a, lines, ref: ["x", "y"]),
-        ]
-        for search, correct in cases:
-            with self.subTest(search=search, correct=correct):
-                result = lyrics("제목", "가수", 60000, fetch=self._fetch, search=search, correct=correct)
-                self.assertEqual(result, original)
+    def test_a_romanised_entry_never_wins_over_the_same_words_in_hangul(self) -> None:
+        """2026-12-23, NEON by A2O LITE, 208 s: `get` brings entry 39097199, romanised and half English, at once."""
+        refrain = "Neon and beyond, that's what we on and beyond, yup"
+        romanised = f"[00:00.00]{refrain}\n[00:03.00]{refrain}\n[00:14.00]Gamgakdo mabi chunggyeok geu jache\n[00:17.00]Neowa na all about it in the night"
+        hangul = romanised.replace("Gamgakdo mabi chunggyeok geu jache", "감각도 마비 충격 그 자체").replace("Neowa na", "너와 나")
+        there = threading.Event()
 
-    def test_no_synced_lyrics_extracts_lines_without_timestamps(self) -> None:
         def fetch(url):
             if "/api/get" in url:
-                return {"syncedLyrics": None, "plainLyrics": "no timing"}
-            return []
+                threading.Timer(0.05, there.set).start()
+                return found(romanised, duration=208)
+            there.wait(5)
+            return [found(romanised, duration=196), found(hangul.replace("마비", "나비"), duration=208), *[found(hangul, duration=208)] * 2]
 
-        def search(query):
-            return "reference with lyrics"
+        got = lyrics("NEON", "A2O LITE", 208000, fetch=fetch, search=lambda query: "")
+        self.assertEqual([line["text"] for line in got][2:], ["감각도 마비 충격 그 자체", "너와 나 all about it in the night"])
 
-        def correct(title, artist, lines, reference):
-            self.assertEqual(lines, [])
-            self.assertEqual(reference, "reference with lyrics")
-            return [" 첫 줄 ", "둘째 줄"]
+    def test_a_translation_in_the_store_does_not_win_over_the_words_that_are_sung(self) -> None:
+        translated = "[00:01.00]울지 마 눈사람 내 앞에서는\n[00:04.00]날 잡지 못하면 누가 네 눈물을 잡아 주겠니"
+        spanish = "[00:01.00]Sí, sabes que ya llevo un rato mirándote\n[00:04.00]Tengo que bailar contigo hoy"
+        self.assertIn("snowman", self.best(found(translated), found(self.ENGLISH))[0]["text"])
+        self.assertIn("sabes", self.best(found(translated), found(spanish))[0]["text"])
 
-        result = lyrics("제목", "가수", 60000, fetch=fetch, search=search, correct=correct)
-        self.assertEqual(result, [{"text": "첫 줄"}, {"text": "둘째 줄"}])
+    def test_the_version_most_entries_agree_on_is_taken(self) -> None:
+        lines = [f"[00:{10 + n}.00]{text}\n" for n, text in enumerate(self.KOREAN.splitlines())]
+        odd = "".join(lines).replace("졌잖아", "줬잖아")
+        self.assertEqual(self.best(found(odd, duration=60), *[found("".join(lines), duration=61)] * 2)[1]["text"], "졌잖아")
 
-    def test_no_synced_lyrics_empty_web_result_falls_back_to_plain(self) -> None:
-        def fetch(url):
-            return {"syncedLyrics": None, "plainLyrics": "no timing"} if "/api/get" in url else []
+    def test_a_web_search_without_quota_is_left_alone_until_it_is_back(self) -> None:
+        refused = urllib.error.HTTPError("https://search", 429, "rate limit", {"Retry-After": "3356"}, None)
+        with mock.patch("urllib.request.urlopen", side_effect=refused) as line, mock.patch.object(music, "_search_rests", 0.0), \
+                self.assertLogs("velody.music", "WARNING") as told:
+            self.assertEqual([music._search_lyrics("NEON"), music._search_lyrics("NEON")], ["", ""])
+        self.assertEqual((line.call_count, len(told.output)), (1, 1))
 
-        self.assertEqual(
-            lyrics("제목", "가수", 60000, fetch=fetch, search=lambda q: "ref", correct=lambda t, a, l, r: []),
-            [{"text": "no timing"}],
-        )
-        self.assertEqual(
-            lyrics("제목", "가수", 60000, fetch=fetch, search=lambda q: "", correct=lambda t, a, l, r: ["x"]),
-            [{"text": "no timing"}],
-        )
+    def test_a_translation_on_a_web_page_does_not_replace_an_english_song(self) -> None:
+        self.assertEqual(self.best(found(self.ENGLISH), page=f"### 가사\n{self.KOREAN}")[0]["t_ms"], 1000)
 
-    def test_custom_fetch_without_search_makes_no_web_or_llm_call(self) -> None:
-        from unittest import mock
+    def test_a_song_never_waits_for_a_model_when_there_are_lyrics(self) -> None:
+        self.assertEqual(len(self.best(found(self.ROMANISED), page="a page without any heading")), 3)
+        read = mock.Mock(return_value=["첫 줄", "둘째 줄"])
+        self.assertEqual(self.best(page="a page without any heading", read=read), [{"text": "첫 줄"}, {"text": "둘째 줄"}])
 
-        with mock.patch.object(music, "_search_lyrics", side_effect=AssertionError("search called")), \
-                mock.patch.object(music, "_mend_lyrics", side_effect=AssertionError("correct called")):
-            result = lyrics("제목", "가수", 60000, fetch=self._fetch)
-        self.assertEqual(
-            result,
-            [{"t_ms": 1000, "text": "잘못된 가사"}, {"t_ms": 2500, "text": "둘째 줄"}],
-        )
+    def test_a_source_that_hangs_is_not_waited_for(self) -> None:
+        over = threading.Event()
+        self.addCleanup(over.set)
+        with mock.patch.object(music, "SOURCES_S", 0.1):
+            began = time.monotonic()
+            got = lyrics("제목", "가수", 60000, fetch=lambda url: found(plain=self.KOREAN) if "/api/get" in url else [], search=lambda q: over.wait(5) and "")
+        self.assertEqual(len(got), 4)
+        self.assertLess(time.monotonic() - began, 3)
 
-    def test_default_search_query_construction(self) -> None:
-        self.assertEqual(music._lyrics_search_query("좋은 날", "아이유"), "좋은 날 아이유 가사")
-        self.assertEqual(music._lyrics_search_query("Title", ""), "Title 가사")
-        self.assertEqual(
-            music._lyrics_search_queries("좋은 날", "아이유"),
-            ["좋은 날 아이유 가사", "좋은 날 아이유 lyrics", "아이유 좋은 날"],
-        )
-        self.assertEqual(
-            music._lyrics_search_queries("Title", ""),
-            ["Title 가사", "Title lyrics", "Title"],
-        )
-
-    def test_first_successful_query_stops_searching(self) -> None:
-        queries = []
-
-        def search(query):
-            queries.append(query)
-            return "web reference text"
-
-        result = lyrics(
-            "좋은 날", "아이유", 60000, fetch=self._fetch, search=search,
-            correct=lambda t, a, lines, ref: ["고친 가사", "둘째 줄"],
-        )
-        self.assertEqual(result, [{"t_ms": 1000, "text": "고친 가사"}, {"t_ms": 2500, "text": "둘째 줄"}])
-        self.assertEqual(queries, ["좋은 날 아이유 가사"])
-
-    def test_empty_first_query_retries_and_still_corrects(self) -> None:
-        queries = []
-
-        def search(query):
-            queries.append(query)
-            return "" if len(queries) == 1 else "web reference text"
-
-        seen = []
-
-        def correct(title, artist, lines, reference):
-            seen.append((lines, reference))
-            return ["고친 가사", "둘째 줄"]
-
-        result = lyrics("좋은 날", "아이유", 60000, fetch=self._fetch, search=search, correct=correct)
-        self.assertEqual(result, [{"t_ms": 1000, "text": "고친 가사"}, {"t_ms": 2500, "text": "둘째 줄"}])
-        self.assertEqual(queries, ["좋은 날 아이유 가사", "좋은 날 아이유 lyrics"])
-        self.assertEqual(seen, [(["잘못된 가사", "둘째 줄"], "web reference text")])
-
-    def test_empty_first_query_retries_and_still_extracts(self) -> None:
-        def fetch(url):
-            if "/api/get" in url:
-                return {"syncedLyrics": None, "plainLyrics": "no timing"}
-            return []
-
-        queries = []
-
-        def search(query):
-            queries.append(query)
-            return "   " if len(queries) == 1 else "reference with lyrics"
-
-        seen = []
-
-        def correct(title, artist, lines, reference):
-            seen.append((lines, reference))
-            return [" 첫 줄 ", "둘째 줄"]
-
-        result = lyrics("제목", "가수", 60000, fetch=fetch, search=search, correct=correct)
-        self.assertEqual(result, [{"text": "첫 줄"}, {"text": "둘째 줄"}])
-        self.assertEqual(queries, ["제목 가수 가사", "제목 가수 lyrics"])
-        self.assertEqual(seen, [([], "reference with lyrics")])
+    def test_labels_and_markup_are_not_lyrics(self) -> None:
+        for line in ("[Intro]", "[Verse 1: Jimin]", "\\[Chorus]", "(Chorus)", "Verse 2", "Chorus:", "(Hook x2)", "후렴", "**[Bridge]**",
+                     "_[Romanized:]_", "작사: 아이유", "♪", "**"):
+            self.assertEqual(music._lyric(line), "", line)
+        for line, sung in (("**체포하겠어**", "체포하겠어"), ("(Don't you run away)", "(Don't you run away)"), ("F*ck that", "F*ck that"),
+                           ("Bridge over troubled water", "Bridge over troubled water"), ("Drop it", "Drop it"), ("Break", "Break"),
+                           ("[원희] _상냥하게_ (**Yeah**)", "상냥하게 (Yeah)"), ("[jelly, smelly](https://genius.com/421/x)", "jelly, smelly")):
+            self.assertEqual(music._lyric(line), sung)
+        marked = "[00:01.00][Verse 1]\n[00:02.00]첫 줄\n[00:03.00]Chorus:\n[00:04.00]**둘째 줄**"
+        self.assertEqual(self.best(found(marked)), [{"t_ms": 2000, "text": "첫 줄"}, {"t_ms": 4000, "text": "둘째 줄"}])
+        page = '## "You\'re Under Arrest (체포하겠어)" 가사\n\n**"You\'re Under Arrest (체포하겠어)"**\n_[Romanized:]_\n' + self.KOREAN
+        self.assertEqual([line["text"] for line in self.best(page=page)], self.KOREAN.splitlines())
 
 
-    def test_split_title_uses_clean_identity_for_web_query_and_correct(self) -> None:
-        title = "RESCENE (리센느) - LOVE ATTACK(러브어택) [가사 | Lyrics]"
-        artist = "슬랴+"
-        queries = []
-        seen = []
+class OtherLyricsTest(unittest.TestCase):
+    TRACK = {"id": "mL_ixGah8Bw", "title": "Alfie", "artist": "ILLIT", "duration_ms": 160000,
+             "video": {"title": "Oh! Alfie - RUN-AWAY!", "channel": "Oh! Alfie"}}
+    OWN = ["Yeah, you're touching on me in the front", "With your lover in the back", "Yeah, we go tit-for-tat", "This game ain't built to last"]
+    WRONG = [{"text": f"another song {n}"} for n in range(5)]
+
+    def test_the_videos_own_words_and_name_are_looked_up(self) -> None:
+        asked = []
 
         def fetch(url):
-            return {"syncedLyrics": self.LRC} if "/api/get" in url else []
+            q = parse_qs(urlparse(url).query)
+            asked.append((q.get("track_name", [""])[0], q.get("artist_name", [""])[0]))
+            if asked[-1] == ("RUN-AWAY!", "Oh! Alfie"):
+                return found(plain="run\nrun away\nfrom me\nbaby")
+            return found(plain="\n".join(line["text"] for line in self.WRONG)) if asked[-1] == ("Alfie", "ILLIT") else []
 
-        def search(query):
-            queries.append(query)
-            return "web reference text"
+        description = "SHOT BY ME\n\nLyrics:\n" + "\n".join(self.OWN) + "\n\n#music\nhttps://example.com"
+        got = music.other_lyrics(self.TRACK, [self.WRONG], fetch, runner=lambda args: description)
+        self.assertEqual([[line["text"] for line in lines] for lines in got], [self.OWN, ["run", "run away", "from me", "baby"]])
 
-        def correct(t, a, lines, reference):
-            seen.append((t, a, lines, reference))
-            return ["고친 가사", "둘째 줄"]
+    def test_a_video_without_a_description_is_no_obstacle(self) -> None:
+        got = music.other_lyrics(self.TRACK, [], lambda url: found(plain="run\naway") if "/api/get" in url else [], runner=mock.Mock(side_effect=OSError))
+        self.assertEqual(got, [[{"text": "run"}, {"text": "away"}]])
 
-        result = lyrics(title, artist, 60000, fetch=fetch, search=search, correct=correct)
-        self.assertEqual(
-            result,
-            [
-                {"t_ms": 1000, "text": "고친 가사"},
-                {"t_ms": 2500, "text": "둘째 줄"},
-            ],
-        )
-        self.assertEqual(queries, ["LOVE ATTACK(러브어택) RESCENE (리센느) 가사"])
-        self.assertEqual(
-            seen,
-            [("LOVE ATTACK(러브어택)", "RESCENE (리센느)", ["잘못된 가사", "둘째 줄"], "web reference text")],
-        )
 
-    def test_split_title_uses_clean_identity_for_extraction(self) -> None:
-        title = "RESCENE (리센느) - LOVE ATTACK(러브어택) [가사 | Lyrics]"
-        artist = "슬랴+"
-        queries = []
-        seen = []
+def video(title: str, channel: str) -> dict:
+    return {"id": title, "title": title, "artist": channel}
 
-        def fetch(url):
-            return {} if "/api/get" in url else []
 
-        def search(query):
-            queries.append(query)
-            return "web reference text"
+class FittingTest(unittest.TestCase):
+    """2026-12-23: for ILLIT's "Alfie" the boss heard "RUN-AWAY!" by a band called Oh! Alfie. All of these are real videos."""
 
-        def correct(t, a, lines, reference):
-            seen.append((t, a, lines, reference))
-            return [" 첫 줄 ", "둘째 줄"]
+    def test_the_song_by_the_artist_is_recognised(self) -> None:
+        for title, artist, name, channel in (
+                ("You're Under Arrest", "ILLIT", "ILLIT (아일릿) '체포하겠어 (You’re Under Arrest)' (Color Coded Lyrics)", "Jaeguchi"),
+                ("체포하겠어", "ILLIT", "아일릿(ILLIT) - 체포하겠어 [가사/Lyrics]", "웅키"),
+                ("밤편지", "아이유", "[MV] IU(아이유) _ Through the Night(밤편지)", "1theK (원더케이)"),
+                ("겨울잠", "아이유", "[IU] '겨울잠 (Winter Sleep)' Live Clip", "이지금 [IU Official]"),
+                ("Love wins all", "아이유", "IU 'Love wins all' MV", "이지금 [IU Official]"),
+                ("Dynamite", "방탄소년단", "BTS - Dynamite (Lyrics)", "Cakes & Eclairs"),
+                ("LOVE ATTACK", "리센느", "LOVE ATTACK - RESCENE (리센느) [가사/Lyrics]", "리리카Lyrica"),
+                ("Snowman", "Sia", "(🎄크리스마스 캐롤) ☃️ Snowman - Sia [가사/해석/lyrics] 시아", "고막청소"),
+                ("첫눈", "EXO", "EXO(엑소) - 첫 눈 [가사/Lyrics]", "웅키"),
+                ("APT.", "로제", "❤️ ROSÉ & Bruno Mars - APT. [Eng/Han Lyrics]", "기몽초 ɢɪᴍᴏɴɢᴄʜᴏ"),
+                ("일 안 해도 돼", "스윙스", "Forget about Work (일 안 해도 돼) (feat.Dok2, The Quiett, Dana)", "Swings"),
+                ("Halo", "Beyoncé", "Beyonce - Halo (한국어 가사/해석/자막)", "orange jellybean"),
+                ("Alfie", "Burt Bacharach", "Alfie", "Burt Bacharach"),
+                ("夜に駆ける", "YOASOBI", "YOASOBI - Yoru ni Kakeru 「夜に駆ける」Lyrics [Kan/Rom/Eng]", "mimanimi"),
+                ("RUN-AWAY!", "Oh! Alfie", "Oh! Alfie - RUN-AWAY!", "Oh! Alfie")):
+            self.assertIsNotNone(music.fitting([video(name, channel)], title, artist), name)
 
-        result = lyrics(title, artist, 60000, fetch=fetch, search=search, correct=correct)
-        self.assertEqual(result, [{"text": "첫 줄"}, {"text": "둘째 줄"}])
-        self.assertEqual(queries, ["LOVE ATTACK(러브어택) RESCENE (리센느) 가사"])
-        self.assertEqual(
-            seen,
-            [("LOVE ATTACK(러브어택)", "RESCENE (리센느)", [], "web reference text")],
-        )
+    def test_another_song_or_another_artist_is_not(self) -> None:
+        for title, artist, name, channel in (
+                ("Alfie", "ILLIT", "Oh! Alfie - RUN-AWAY!", "Oh! Alfie"),
+                ("Alfie", "Oh! Alfie", "Oh! Alfie - RUN-AWAY!", "Oh! Alfie"),
+                ("Alfie", "ILLIT", "Burt Bacharach - Alfie (with lyrics/한글)", "Dharma"),
+                ("Alfie", "ILLIT", "Alfie Castley - Killer, Baby (Official Audio)", "Alfie Castley"),
+                ("RUN-AWAY!", "Oh! Alfie", "Runaway by Del Shannon | Missioned Souls | Family Band Studio Cover", "Missioned Souls"),
+                ("Alfie", "ILLIT", "ILLIT (아일릿) 'Aim High' @GLITTERDAY IN SEOUL", "ILLIT"),
+                ("Snow", "Sia", "Sia - Snowman [Official Video]", "Sia"),
+                ("Psycho", "레드벨벳", "NewJeans (뉴진스) - Ditto [가사/Lyrics]", "웅키"),
+                ("Ditto", "아이유", "NewJeans (뉴진스) - Ditto [가사/Lyrics]", "웅키"),
+                ("Perfect", "Sia", "Ed Sheeran - Perfect (Official Music Video)", "Ed Sheeran"),
+                ("밤편지", "윤하", "아이유 - 밤편지 [유희열의 스케치북]", "KBS Kpop")):
+            self.assertIsNone(music.fitting([video(name, channel)], title, artist), name)
 
+    def test_a_named_artist_is_preferred_and_anyone_will_do_only_on_request(self) -> None:
+        cover, other_script, own = (video("Burt Bacharach - Alfie", "Dharma"), video("아일릿 - Alfie [가사]", "웅키"), video("ILLIT - Alfie", "웅키"))
+        self.assertIs(music.fitting([cover, other_script, own], "Alfie", "ILLIT"), own)
+        self.assertIs(music.fitting([cover, other_script], "Alfie", "ILLIT"), other_script)
+        self.assertIsNone(music.fitting([cover], "Alfie", "ILLIT"))
+        self.assertIs(music.fitting([cover], "Alfie", "ILLIT", by_anyone=True), cover)
+        self.assertIsNone(music.fitting([video("Oh! Alfie - RUN-AWAY!", "Oh! Alfie")], "Alfie", "ILLIT", by_anyone=True))
+
+
+class WebLyricsTest(unittest.TestCase):
     REFERENCE = """RESCENE (리센느) - LOVE ATTACK(러브어택) [가사 | Lyrics] - YouTube
 https://www.youtube.com/watch?v=abc123
 
@@ -560,29 +518,30 @@ Genie duplicate line four
         "완벽하게 어울려",
     ]
 
-    def test_reference_lyrics_heuristic_extracts_melon_block_before_genie(self) -> None:
-        lines = music._lyrics_from_reference(self.REFERENCE)
-        self.assertEqual(lines, self.EXPECTED_LINES)
-        self.assertEqual(lines[0], "Feeling love attack!")
-        self.assertTrue(any("걸음마다" in line for line in lines))
-        self.assertTrue(any("완벽하게 어울려" in line for line in lines))
-        self.assertFalse(any(
-            "http" in line or "프린트" in line or "지니" in line or "Genie duplicate" in line
-            for line in lines
-        ))
+    def test_the_lyrics_of_every_page_are_read_without_what_surrounds_them(self) -> None:
+        genie = [f"Genie duplicate line {n}" for n in ("one", "two", "three", "four")]
+        self.assertEqual(music._lyrics_from_reference(self.REFERENCE), [self.EXPECTED_LINES, genie])
         self.assertEqual(music._lyrics_from_reference("##### 가사\n한 줄\n둘째 줄"), [])
 
-    def test_extract_lyrics_uses_reference_heuristic_and_skips_llm(self) -> None:
-        def correct(*args, **kwargs):
-            raise AssertionError("correct called")
+    def test_a_page_about_another_song_of_the_artist_is_not_read(self) -> None:
+        """2026-12-23: for a song that nobody knows, 15 lines of another one were found and passed the ear with 0.33."""
+        words = "\n".join(self.EXPECTED_LINES)
+        for page, wanted in ((f"ILLIT - Magnetic Lyrics\nhttps://a.b/1\n### 가사\n{words}", None),
+                             (f"ILLIT - Alfie Lyrics\nhttps://a.b/1\n### 가사\n{words}", self.EXPECTED_LINES),
+                             (f"음악, 그리고 설레임 - 지니\nhttps://a.b/1\n## Alfie\n### 가사\n{words}", self.EXPECTED_LINES)):
+            got = lyrics("Alfie", "ILLIT", 60000, fetch=lambda url: [], search=lambda query: page, read=lambda *a: [])
+            self.assertEqual(got and [line["text"] for line in got], wanted)
 
-        result = music._extract_lyrics(
-            "RESCENE (리센느) - LOVE ATTACK(러브어택) [가사 | Lyrics]",
-            "슬랴+",
-            lambda query: self.REFERENCE,
-            correct,
-        )
-        self.assertEqual(result, [{"text": line} for line in self.EXPECTED_LINES])
+    def test_the_web_is_asked_for_the_song_and_not_for_the_upload(self) -> None:
+        queries = []
+
+        def search(query):
+            queries.append(query)
+            return "" if len(queries) == 1 else self.REFERENCE
+
+        got = lyrics("RESCENE (리센느) - LOVE ATTACK(러브어택) [가사 | Lyrics]", "슬랴+", 60000, fetch=lambda url: [], search=search)
+        self.assertEqual(got, [{"text": line} for line in self.EXPECTED_LINES])
+        self.assertEqual(queries, ["LOVE ATTACK(러브어택) RESCENE (리센느) 가사", "LOVE ATTACK(러브어택) RESCENE (리센느) lyrics"])
 
     def test_plain_lyrics_fallback_cleans_text_lines_when_web_is_empty(self) -> None:
         plain = "[ar:아이유]\n[00:00.00]\n[00:01.00] 첫 줄\n\n둘째 줄\n[ti:좋은 날]"
@@ -593,33 +552,8 @@ Genie duplicate line four
         result = lyrics(
             "좋은 날", "아이유", 60000, fetch=fetch,
             search=lambda q: "",
-            correct=lambda t, a, lines, ref: (_ for _ in ()).throw(AssertionError("correct called")),
         )
         self.assertEqual(result, [{"text": "첫 줄"}, {"text": "둘째 줄"}])
-
-    def test_plain_lyrics_corrected_same_length_when_web_reference_found(self) -> None:
-        def fetch(url):
-            if "/api/get" in url:
-                return {"syncedLyrics": None, "plainLyrics": "잘못된 가사\n\n둘째 줄"}
-            return []
-
-        seen = []
-
-        def correct(t, a, lines, reference):
-            seen.append((t, a, lines, reference))
-            if not lines:
-                return []
-            return ["  고친 가사  ", "둘째 줄"]
-
-        result = lyrics("좋은 날", "아이유", 60000, fetch=fetch, search=lambda q: "ref", correct=correct)
-        self.assertEqual(result, [{"text": "고친 가사"}, {"text": "둘째 줄"}])
-        self.assertEqual(
-            seen,
-            [
-                ("좋은 날", "아이유", [], "ref"),
-                ("좋은 날", "아이유", ["잘못된 가사", "둘째 줄"], "ref"),
-            ],
-        )
 
     def test_plain_lyrics_fallback_from_lrclib_search_results(self) -> None:
         def fetch(url):
@@ -627,91 +561,17 @@ Genie duplicate line four
                 return {}
             return [{"duration": 60, "syncedLyrics": None, "plainLyrics": "첫 줄\n\n둘째 줄"}]
 
-        result = lyrics("제목", "가수", 60000, fetch=fetch, search=lambda q: "", correct=lambda t, a, l, r: [])
+        result = lyrics("제목", "가수", 60000, fetch=fetch, search=lambda q: "")
         self.assertEqual(result, [{"text": "첫 줄"}, {"text": "둘째 줄"}])
 
-    def test_mend_synced_corrects_text_only_lines(self) -> None:
-        lines = [{"text": "잘못된 가사"}, {"text": "둘째 줄"}]
-        seen = []
-
-        def correct(t, a, ls, ref):
-            seen.append((t, a, ls, ref))
-            return ["고친 가사", "둘째 줄"]
-
-        result = music._mend_synced(lines, "좋은 날", "아이유", lambda q: "ref", correct)
-        self.assertEqual(result, [{"text": "고친 가사"}, {"text": "둘째 줄"}])
-        self.assertEqual(seen, [("좋은 날", "아이유", ["잘못된 가사", "둘째 줄"], "ref")])
-
-    def test_mend_lyrics_extraction_uses_higher_budget_and_timeout(self) -> None:
+    def test_a_model_that_reads_a_page_badly_finds_nothing(self) -> None:
         import model_choice
 
-        seen = []
-        reply = json.dumps({"lines": [" 첫 줄 ", "둘째 줄"]}, ensure_ascii=False)
-
-        def ask(*args, **kwargs):
-            seen.append((args, kwargs))
-            return reply
-
-        with mock.patch.object(model_choice, "ask", side_effect=ask):
-            result = music._mend_lyrics("좋은 날", "아이유", [], "web reference text")
-        self.assertEqual(result, ["첫 줄", "둘째 줄"])
-        self.assertEqual(len(seen), 1)
-        args, kwargs = seen[0]
-        self.assertEqual(args[0], "datamaker/bunker-flash")
-        self.assertEqual(args[2], 2400)
-        self.assertEqual(args[3], "low")
-        self.assertEqual(kwargs, {"timeout": 15})
-
-    def test_mend_lyrics_uses_fast_model_and_applies_json(self) -> None:
-        seen = []
-        reply = json.dumps({"lines": [" 고친 가사 ", "둘째 줄"]}, ensure_ascii=False)
-
-        def ask(*args, **kwargs):
-            seen.append((args, kwargs))
-            return reply
-
-        import model_choice
-
-        with mock.patch.object(model_choice, "ask", side_effect=ask):
-            result = music._mend_lyrics("좋은 날", "아이유", ["잘못된 가사", "둘째 줄"], "web reference text")
-        self.assertEqual(result, ["고친 가사", "둘째 줄"])
-        self.assertEqual(len(seen), 1)
-        args, kwargs = seen[0]
-        self.assertEqual(args[0], "datamaker/bunker-flash")
-        messages = args[1]
-        self.assertTrue(any(
-            message["role"] == "system" and "{\"lines\": [...]}" in message["content"]
-            and "exactly one JSON object" in message["content"]
-            for message in messages
-        ))
-        user = next(message["content"] for message in messages if message["role"] == "user")
-        self.assertIn("잘못된 가사", user)
-        self.assertIn("web reference text", user)
-        self.assertEqual(args[2], max(600, min(4000, 2 * 80 + 400)))
-        self.assertEqual(args[3], "low")
-        self.assertEqual(kwargs, {"timeout": 8})
-
-    def test_mend_lyrics_timeout_returns_original_lines(self) -> None:
-        import model_choice
-
-        original = ["잘못된 가사", "둘째 줄"]
-        with mock.patch.object(model_choice, "ask", side_effect=TimeoutError("slow")):
-            self.assertEqual(music._mend_lyrics("좋은 날", "아이유", original, "ref"), original)
-        with mock.patch.object(model_choice, "ask", side_effect=TimeoutError("slow")):
-            self.assertEqual(music._mend_lyrics("좋은 날", "아이유", [], "ref"), [])
-
-    def test_mend_lyrics_bad_json_returns_original_lines(self) -> None:
-        import model_choice
-
-        original = ["잘못된 가사", "둘째 줄"]
-        bad_replies = ["", "not json", "{}", '{"lines": "nope"}']
-        for reply in bad_replies:
-            with self.subTest(reply=reply), mock.patch.object(model_choice, "ask", return_value=reply):
-                self.assertEqual(music._mend_lyrics("좋은 날", "아이유", original, "ref"), original)
-                self.assertEqual(music._mend_lyrics("좋은 날", "아이유", [], "ref"), [])
-        with self.subTest(reply="extraction"), mock.patch.object(model_choice, "ask", return_value='{"lines": ["only one"]}'):
-            self.assertEqual(music._mend_lyrics("좋은 날", "아이유", original, "ref"), original)
-            self.assertEqual(music._mend_lyrics("좋은 날", "아이유", [], "ref"), ["only one"])
+        for reply in ("", "not json", "{}", '{"lines": "nope"}', TimeoutError("slow")):
+            with self.subTest(reply=reply), mock.patch.object(model_choice, "ask", side_effect=[reply]):
+                self.assertEqual(music._read_lyrics("좋은 날", "아이유", "ref"), [])
+        with mock.patch.object(model_choice, "ask", return_value='{"lines": [" 첫 줄 ", "[Chorus]", "둘째 줄"]}'):
+            self.assertEqual(music._read_lyrics("좋은 날", "아이유", "ref"), ["첫 줄", "둘째 줄"])
 
 
 if __name__ == "__main__":
