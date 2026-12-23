@@ -31,7 +31,7 @@ class NamesTest(unittest.TestCase):
                "console.log(JSON.stringify([Object.entries(w.PIECES).map(([n, p]) => [n, ways(p.art)]), f.FEELINGS]))")
         run = subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", ask], capture_output=True, text=True, timeout=30, check=True)
         pieces, feelings = json.loads(run.stdout)
-        page = {n: w for n, w in pieces if n not in song_acting.INSIDE}
+        page = dict(pieces)
         told = {n: ways.split("|") if ways else [] for n, _, ways in (one.partition(":") for one in song_acting.names().split())}
         self.assertEqual(told, page)
         self.assertEqual(song_acting.feelings().split(), feelings)

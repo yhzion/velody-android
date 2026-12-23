@@ -177,8 +177,8 @@ const tests = {
     assert(s.worn(17).some((l) => l.startsWith('+trainers')));
     assert(!s.worn(17).some((l) => l.includes('umbrella')));
   },
-  'she has no hair and nothing over her eyes, and what she comes in is all there'() {
-    for (const l of ['+ponytail:high', '+pigtails', '+bun', '+bob', '+glasses:round', '+sunglasses', '+mask']) assert.equal(readLook(l), null, l);
+  'she has no hair, no clothes and nothing over her eyes, and what she comes in is all there'() {
+    for (const l of ['+ponytail:high', '+pigtails', '+bun', '+bob', '+glasses:round', '+sunglasses', '+mask', '+hoodie', '+dress:gown', '+suit', '+coat', '+cape']) assert.equal(readLook(l), null, l);
     const said = ['포니테일 묶어', '안경을 벗고', 'sunglasses on', '사랑해', '눈물이 나', 'fight for it'];
     for (const text of said) for (const a of improvise({ ...SONG, lyrics: [line(0, 4, text), line(1, 8, text)] })) for (const l of a.look ?? []) assert(readLook(l), l);
   },
@@ -195,7 +195,7 @@ const tests = {
     assert.deepEqual(rows[0].tint, ['#112233']);
     assert.deepEqual(rows[0].look.map((l) => readLook(l)).map((l) => l.op + l.name + l.text), ['+cap404', '-scarf']);
     assert.equal(readLook(rows[1].look[0]).op, '!', 'what she holds goes again');
-    assert.deepEqual([readLook('+tracksuit #1f9d6b'), readLook('+cap:sideways')].map((l) => [l.name, l.way]), [['jacket', 'track'], ['cap', undefined]]);
+    assert.deepEqual([readLook('+tiara #ffcf3f'), readLook('+cap:sideways')].map((l) => [l.name, l.way]), [['crown', 'tiara'], ['cap', undefined]]);
     assert.deepEqual(readFeel('dreaming6 lonely4'), { dream: 0.6, longing: 0.4 });
   },
   async 'what she feels about an answer shows with her first word'() {

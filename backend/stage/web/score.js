@@ -66,9 +66,9 @@ const THINGS = [
 ];
 // What she comes in when nobody has thought about the song.
 const KITS = {
-  dark: [['+beret #3a3350', '+scarf #6d7fa8 #e8ecf7'], ['+bucket #4a4038 #8a7560', '+coat #8a7560 #3b2c22']],
-  bright: [['+ribbon', '+dress #ff7ab0'], ['+flowercrown', '+overalls'], ['+starpin', '+stripes']],
-  tough: [['+cap:back #1d1a26 #c9d2e6', '+jacket:leather', '+hoops'], ['+beanie:long #1d1a26 #e8323c', '+hoodie #2a2536', '+necklace:chain']],
+  dark: [['+beret #3a3350', '+scarf #6d7fa8 #e8ecf7'], ['+bucket #4a4038 #8a7560', '+scarf #8a7560 #e8dcc8']],
+  bright: [['+ribbon', '+necklace:pearls'], ['+flowercrown', '+hoops:cherry'], ['+starpin', '+hoops:star']],
+  tough: [['+cap:back #1d1a26 #c9d2e6', '+choker:spikes', '+hoops'], ['+beanie:long #1d1a26 #e8323c', '+necklace:chain']],
 };
 
 const MOST_THINGS = 3;

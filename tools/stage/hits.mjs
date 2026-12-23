@@ -42,7 +42,7 @@ const seen = await page.evaluate(async ({ music, raw, FOR, from }) => {
       frames.push([t, Float32Array.from(v.pose)]);
       for (const w of v.wardrobe.worn) if (w.k >= 0.9 && !known.has(w)) {
         known.add(w);
-        worn.push([w.group, t]);
+        worn.push([w.name, t]);
       }
       if (t < from + FOR) requestAnimationFrame(look); else ok();
     };

@@ -209,12 +209,11 @@ export class Wardrobe {
     return `${w.name}:${w.way ?? ''}:${w.colors.join()}:${w.pattern}:${w.text}`;
   }
 
-  /** The things of a look, ready to be put on: a hoodie is two pieces. */
-  parts(l) {
+  /** The thing of a look, ready to be put on. */
+  thing(l) {
     const piece = this.own[l.name] ?? PIECES[l.name];
     const colors = (piece.of?.[l.way] ?? piece.c).map((c, i) => l.colors[i] ?? c);
-    const base = { group: l.name, name: l.name, piece, way: l.way, colors, pattern: l.pattern, text: l.text };
-    return l.name === 'hoodie' ? [{ ...base, name: 'hood', piece: PIECES.hood }, base] : [base];
+    return { name: l.name, piece, way: l.way, colors, pattern: l.pattern, text: l.text };
   }
 
   draw(w, soon) {
@@ -226,7 +225,7 @@ export class Wardrobe {
     if (!this.tailor) return;
     for (const said of looks) {
       const l = typeof said === 'string' ? readLook(said, this.own) : said;
-      if (l?.op === '+' || l?.op === '!') for (const w of this.parts(l)) this.draw(w, soon);
+      if (l?.op === '+' || l?.op === '!') this.draw(this.thing(l), soon);
     }
   }
 
@@ -234,37 +233,32 @@ export class Wardrobe {
   do(said, hold = 2.5) {
     const l = typeof said === 'string' ? readLook(said, this.own) : said;
     if (!l || !this.tailor) return false;
-    const here = this.worn.filter((w) => w.group === l.name && w.gone == null);
-    if (l.op === '-') this.away(here);
-    else if (l.op === '~') for (const w of here.length ? here : this.put({ ...l, op: '!' }, hold)) w.play = 0;
+    const here = this.worn.find((w) => w.name === l.name && w.gone == null);
+    if (l.op === '-') this.away(here ? [here] : []);
+    else if (l.op === '~') (here ?? this.put({ ...l, op: '!' }, hold)).play = 0;
     else this.put(l, l.op === '!' ? hold : null);
     return true;
   }
 
   put(l, hold) {
-    const before = this.worn.find((w) => w.gone == null && w.group === l.name);
+    const before = this.worn.find((w) => w.gone == null && w.name === l.name);
     if (before?.text && !l.text) l = { ...l, text: before.text, colors: l.colors.length ? l.colors : before.colors }; // the same cap, only turned
-    const parts = this.parts(l);
-    const slots = new Set(parts.map((w) => w.piece.slot));
-    const same = (a, b) => a.group === b.group && this.key(a) === this.key(b);
+    const w = this.thing(l);
     const now = this.v.time;
-    for (const w of parts) {
-      const old = this.worn.find((o) => o.gone == null && same(o, w));
-      if (old) {
-        if (old.until != null) old.until = hold == null ? null : now + hold;
-        w.already = true;
-      }
+    const until = hold == null ? null : now + hold;
+    if (before && this.key(before) === this.key(w)) {
+      if (before.until != null) before.until = until;
+      return before;
     }
-    this.away(this.worn.filter((o) => o.gone == null && slots.has(o.piece.slot) && !parts.some((w) => w.already && same(o, w))));
-    const fresh = parts.filter((w) => !w.already);
-    for (const w of fresh) Object.assign(w, { k: 0, kv: 0, born: now, gone: null, until: hold == null ? null : now + hold, play: hold == null ? null : 0, swing: 0, swingV: 0, side: this.worn.length % 2 ? -1 : 1 });
-    this.worn.push(...fresh);
+    this.away(this.worn.filter((o) => o.gone == null && o.piece.slot === w.piece.slot));
+    Object.assign(w, { k: 0, kv: 0, born: now, gone: null, until, play: hold == null ? null : 0, swing: 0, swingV: 0, side: this.worn.length % 2 ? -1 : 1 });
+    this.worn.push(w);
     this.worn.sort((a, b) => (a.piece.z ?? 1.05) - (b.piece.z ?? 1.05)); // painted from her skin outwards
-    // Clothes and a few things with character: with more on her nothing of it would be seen. Hats and lettering carry the idea, they go last.
-    const extra = [...new Set(this.worn.filter((w) => w.gone == null && w.until == null && w.piece.slot !== 'body' && w.name !== 'hood' && w.name !== 'lips').sort((a, b) => leads(a) - leads(b) || a.born - b.born).map((w) => w.group))];
-    for (const group of extra.slice(0, Math.max(0, extra.length - EXTRAS))) this.away(this.worn.filter((w) => w.group === group && w.gone == null));
-    if (l.name === 'lips') this.lips = rgb(fresh[0]?.colors[0] ?? l.colors[0] ?? '#e8174b');
-    return fresh.length ? fresh : this.worn.filter((w) => w.group === l.name && w.gone == null);
+    // A few things with character: with more on her nothing of it would be seen. Hats and lettering carry the idea, they go last.
+    const extra = this.worn.filter((o) => o.gone == null && o.until == null && o.name !== 'lips').sort((a, b) => leads(a) - leads(b) || a.born - b.born);
+    this.away(extra.slice(0, Math.max(0, extra.length - EXTRAS)));
+    if (l.name === 'lips') this.lips = rgb(w.colors[0]);
+    return w;
   }
 
   away(list) {
@@ -279,7 +273,7 @@ export class Wardrobe {
   become(looks) {
     this.due.length = 0;
     const names = new Set(looks.map((l) => (typeof l === 'string' ? readLook(l, this.own) : l)?.name));
-    this.away(this.worn.filter((w) => w.gone == null && !names.has(w.group)));
+    this.away(this.worn.filter((w) => w.gone == null && !names.has(w.name)));
     for (const l of looks) this.do(l);
   }
 
