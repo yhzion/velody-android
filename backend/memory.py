@@ -117,7 +117,8 @@ def _extract_terms(text: str) -> list[str]:
     return terms
 
 
-def _is_secret(text: Any) -> bool:
+def is_secret(text: Any) -> bool:
+    """Whether there is a password, a token or a key in ``text``."""
     if not text:
         return False
     s = str(text)
@@ -191,6 +192,7 @@ class Memory:
         path = Path(db_path).expanduser() if db_path is not None else DEFAULT_DB_PATH
         self.db_path = path
         self.llm = llm
+        self._hushed = 0.0  # until when nothing Velody says is kept
         path.parent.mkdir(parents=True, exist_ok=True)
         os.chmod(path.parent, 0o700)
         self._init_db()
@@ -259,11 +261,15 @@ class Memory:
 
     # -- recording -------------------------------------------------------
 
+    def hush(self, seconds: float) -> None:
+        """Velody tells him what stands in his mail, his calendar or his files: of what she says from now on nothing is kept for a while."""
+        self._hushed = max(self._hushed, time.time() + seconds)
+
     def record(self, role: str, text: str, session: str, source: str = "voice") -> int:
         if role not in ROLES:
             raise ValueError(f"invalid role: {role!r}")
         text = (text or "").strip()
-        if not text:
+        if not text or role == "assistant" and time.time() < self._hushed:
             return 0
         now = int(time.time())
         with self._connect() as conn:
@@ -382,7 +388,7 @@ class Memory:
                         continue
                     evidence = item.get("evidence")
                     evidence = evidence.strip() if isinstance(evidence, str) else ""
-                    if _is_secret(key) or _is_secret(value) or _is_secret(evidence):
+                    if is_secret(key) or is_secret(value) or is_secret(evidence):
                         continue
                     kind = item.get("kind")
                     if kind not in FACT_KINDS:
@@ -418,7 +424,7 @@ class Memory:
                     if not isinstance(value, str):
                         continue
                     value = value.strip()
-                    if not key or not value or _is_secret(value):
+                    if not key or not value or is_secret(value):
                         continue
                     conn.execute(
                         "INSERT INTO style (key, value, updated_ts) VALUES (?,?,?) "
@@ -439,7 +445,7 @@ class Memory:
                     text = text.strip()
                     reason = item.get("reason")
                     reason = reason.strip() if isinstance(reason, str) else ""
-                    if not text or _is_secret(text) or _is_secret(reason):
+                    if not text or is_secret(text) or is_secret(reason):
                         continue
                     dup = conn.execute(
                         "SELECT 1 FROM suggestions WHERE text = ? AND status IN ('new','offered')",

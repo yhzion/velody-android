@@ -143,7 +143,7 @@ class Session:
                 else:
                     self.board[("question", msg.get("id"))] = msg
             self.at = time.monotonic()
-            if self.rec:
+            if self.rec and kind != "question" and not any(a.private for a in self.answers):  # a file is kept: nothing in it that stands in his files
                 with contextlib.suppress(OSError):  # a full disk costs the recording, not the screen
                     line = json.dumps({"dt": round(time.monotonic() - self.t0, 3), **msg}, ensure_ascii=False)
                     self.rec.write(re.sub(r"([?&]token=)[\w-]+", r"\1", line) + "\n")  # a file is kept and passed on, the key is not
@@ -325,7 +325,7 @@ class Session:
         self.n += 1
         a = Answer(f"q{self.n}", model, ask, req.get("data"), self.hello, choices=req.get("choices"), optional=bool(req.get("optional")),
                    past=self.past)
-        a.req, a.begun, a.held = req.get("id") or a.id, False, deque()
+        a.req, a.begun, a.held, a.private = req.get("id") or a.id, False, deque(), bool(req.get("private"))
         a.task = asyncio.current_task()
         beside = [x for x in self.answers if not (x.done.is_set() or x.optional) and time.monotonic() - x.asked < TOGETHER_S]
         if beside and not a.optional and not self.singing() and len(beside) < ROOMS:
@@ -350,7 +350,7 @@ class Session:
             elif req.get("look_up"):
                 a.sure.set()
             await self._perform(a)
-        if a.data and not a.optional:
+        if a.data and not a.optional and not a.private:
             self.data, self.said = a.data, ask
             store().answered(ask, a.data, a.nexts)
 
@@ -520,6 +520,7 @@ class Session:
         """More true facts for something that is on the screen."""
         a = next((x for x in self.answers if x.req == req.get("id")), None)
         if a:
+            a.private = a.private or bool(req.get("private"))
             await self._learn(a, {**a.data, **(req.get("data") or {})})
 
     async def _learn(self, a: Answer, data: dict, take_up=None):
