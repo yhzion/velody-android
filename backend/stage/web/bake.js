@@ -7,6 +7,7 @@ import { boxes, build, meets, Mesh, STRIDE } from './forms.js';
 import { planned, Way } from './way.js';
 
 const PIECE = 9; // things in a piece
+const CORNERS = 110000; // of the triangles of a scene, about, and 80 for every box that may stand in the light; what stands there many times gives way
 const RAYS = 26;
 const FAR = 26; // m a look for light goes
 const CELL = 4; // m
@@ -44,7 +45,7 @@ function furnished({ scene, light }) {
   const { own } = s;
   const { matters } = own;
   const ground = { relief: 0, wet: 0, ...own.ground };
-  const items = [...s.boards.flatMap((b) => way.host(b).map((it) => ({ ...it, parts: it.parts.map((p) => ({ ...p, matter: own.board })) }))), ...way.things(s, { ...own, ground })];
+  const items = thinned([...s.boards.flatMap((b) => way.host(b).map((it) => ({ ...it, parts: it.parts.map((p) => ({ ...p, matter: own.board })) }))), ...way.things(s, { ...own, ground })], matters);
   const lamps = [];
   for (const it of items) for (const p of it.parts) {
     const m = matters[p.matter];
@@ -67,6 +68,31 @@ async function work() {
     queue.shift();
   }
   working = false;
+}
+
+/** So many copies of a form as a phone can draw: they stay spread as they were, only wider apart. */
+function thinned(items, matters) {
+  const kinds = new Map();
+  for (const it of items) {
+    if (it.name === 'host') continue;
+    if (!kinds.has(it.name)) {
+      const one = new Mesh();
+      build(one, it, matters);
+      kinds.set(it.name, { each: one.n + 80 * boxes(it, matters).length, all: 0, seen: 0 });
+    }
+    kinds.get(it.name).all++;
+  }
+  const many = [...kinds.values()].filter((k) => k.all > 2);
+  const sum = (of) => of.reduce((a, k) => a + k.each * k.all, 0);
+  const share = Math.max(0.05, (CORNERS - (sum([...kinds.values()]) - sum(many))) / sum(many));
+  if (!(share < 1)) return items;
+  return items.filter((it) => {
+    const k = kinds.get(it.name);
+    if (!k || k.all <= 2) return true;
+    const keep = Math.max(2, Math.round(k.all * share)) / k.all;
+    const i = k.seen++;
+    return Math.floor((i + 1) * keep + 1e-6) > Math.floor(i * keep + 1e-6);
+  });
 }
 
 /** The triangles of a scene. */
@@ -94,8 +120,15 @@ async function enlighten(job) {
   const lamps = stones.filter((b) => b.m.glow > 0.2);
   let since = performance.now();
   for (const [id, mesh] of job.made.entries()) {
+    const known = new Map(); // triangles share their corners: the light of each is worked out once
     for (let v = 0; v < mesh.n; v++) {
-      shine(mesh, v, grid, lamps, job.light);
+      const [f, o] = [(v * STRIDE) >> 2, v * STRIDE];
+      const key = `${Math.round(mesh.f[f] * 200)} ${Math.round(mesh.f[f + 1] * 200)} ${Math.round(mesh.f[f + 2] * 200)} ${mesh.b[o + 12]} ${mesh.b[o + 13]} ${mesh.b[o + 14]}`;
+      const twin = known.get(key);
+      if (twin === undefined) {
+        known.set(key, v);
+        shine(mesh, v, grid, lamps, job.light);
+      } else mesh.s.copyWithin((o + 32) >> 1, (twin * STRIDE + 32) >> 1, (twin * STRIDE + 40) >> 1);
       if (v % 256 === 255 && performance.now() - since > 40) {
         await breath();
         since = performance.now();
@@ -225,6 +258,7 @@ function shine(mesh, v, grid, lamps, light) {
     }
   }
   for (let c = 0; c < 3; c++) sum[c] = sum[c] / RAYS + light.fill[c];
+  let [first, second, third] = [null, null, null]; // only the strongest throw shadows: scenes hung with a hundred small lamps are no slower than others
   for (const b of lamps) {
     const [dx, dy, dz] = [b.x - x, b.y - y, b.z - z];
     const d2 = dx * dx + dy * dy + dz * dz;
@@ -234,12 +268,19 @@ function shine(mesh, v, grid, lamps, light) {
     const size = 4 * Math.max(b.hx * b.hy, b.hx * b.hz, b.hy * b.hz); // the larger face of it
     const near = Math.min(1, size / d2);
     const wrap = Math.max(0, cos * (1 - near * 0.4) + near * 0.4);
-    if (wrap <= 0) continue;
     const e = (b.m.glow * size * wrap * 0.9) / (d2 + size * 0.4 + 0.3);
     if (e < 0.004) continue;
+    b.sends = e;
+    for (let c = 0; c < 3; c++) sum[c] += b.lit[c] * e;
+    if (!first || e > first.sends) [first, second, third] = [b, first, second];
+    else if (!second || e > second.sends) [second, third] = [b, second];
+    else if (!third || e > third.sends) third = b;
+  }
+  for (const b of [first, second, third]) if (b) {
+    const [dx, dy, dz] = [b.x - x, b.y - y, b.z - z];
+    const d = Math.hypot(dx, dy, dz) || 1;
     const hit = look(grid, x, y, z, dx / d, dy / d, dz / d, d * 0.97, b);
-    const through = hit && hit.m !== b.m ? 1 - hit.thin : 1;
-    for (let c = 0; c < 3; c++) sum[c] += b.lit[c] * e * through;
+    if (hit && hit.m !== b.m) for (let c = 0; c < 3; c++) sum[c] -= b.lit[c] * b.sends * hit.thin;
   }
   put(mesh, v, ...sum);
 }

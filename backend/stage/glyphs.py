@@ -16,6 +16,7 @@ import re
 import sqlite3
 import threading
 import unicodedata
+from pathlib import Path
 
 from fontTools.pens.recordingPen import DecomposingRecordingPen
 from fontTools.ttLib import TTFont
@@ -23,6 +24,7 @@ from fontTools.ttLib import TTFont
 from common import DATA
 
 FONTS = DATA / "fonts"
+SPARE = Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc")  # Noto too, for the Japanese and Chinese letters that the Korean cut of it leaves out
 KEPT = DATA / "glyphs.db"
 MAKE = 7  # goes up when letters are cut another way, so that nothing old is used
 STEPS = 6  # straight pieces for one curve at most
@@ -70,6 +72,11 @@ def _font(file: str) -> tuple[TTFont, dict[int, str]]:
     return font, font.getBestCmap()
 
 
+@functools.cache
+def _spare() -> TTFont:
+    return TTFont(SPARE, fontNumber=0)
+
+
 def _drawing(family: str, weight: int, char: str) -> tuple[float, list[Contour]] | None:
     """Advance and outlines of a character, or None where the typeface does not have it."""
     code = ord(char)
@@ -83,6 +90,12 @@ def _drawing(family: str, weight: int, char: str) -> tuple[float, list[Contour]]
         pen = DecomposingRecordingPen(glyphs)
         glyphs[name].draw(pen)
         k = 1000 / font["head"].unitsPerEm
+        return glyphs[name].width * k, _flat(pen.value, k)
+    if family.startswith("Noto") and SPARE.is_file() and (name := (spare := _spare()).getBestCmap().get(code)):
+        glyphs = spare.getGlyphSet()
+        pen = DecomposingRecordingPen(glyphs)
+        glyphs[name].draw(pen)
+        k = 1000 / spare["head"].unitsPerEm
         return glyphs[name].width * k, _flat(pen.value, k)
     return None
 
