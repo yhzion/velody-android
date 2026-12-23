@@ -104,12 +104,14 @@ class VoiceController(
             baseUrl = { VoiceEndpoint.httpBase(settings.serverHost.ifBlank { DEFAULT_HOST }) ?: "" },
             sendMessage = { json -> socket.sendText(json) },
             voiceLevel = { audio.voiceLevel },
+            heSpeaks = { audio.heSpeaks },
             onState = { musicState ->
                 _ui.update { it.copy(music = musicState) }
                 (musicState.current != null).let { if (it != songOn) syncService(songOn = it) }
             },
         )
 
+        audio.musicLoudness = { if (videoPlaying) 1f else musicPlayer.loudness }
         audio.listener = object : DuplexAudio.Listener {
             override fun onAudioInUse(now: AudioInUse) {
                 // What the phone really has now, told whenever an audio session starts or ends or its sound moves.

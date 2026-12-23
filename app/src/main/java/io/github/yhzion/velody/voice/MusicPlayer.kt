@@ -67,6 +67,8 @@ class MusicPlayer(
     private val baseUrl: () -> String,
     private val sendMessage: (String) -> Unit,
     private val voiceLevel: () -> Float,
+    /** Whether the boss is heard speaking over the music right now. */
+    private val heSpeaks: () -> Boolean,
     private val onState: (MusicState) -> Unit,
 ) {
     private val appContext = context.applicationContext
@@ -80,11 +82,16 @@ class MusicPlayer(
     private val interruption = Interruption()
     private var current: Track? = null
     private val queue = ArrayDeque<Track>()
+    @Volatile
     private var playing = false
     private var positionMs = 0L
+    @Volatile
     private var volume = 1f
     private var hisTurn = false
     private var turnEnding = false
+
+    /** How loud a song plays right now: 0 when none does, 1 at full volume. */
+    val loudness: Float get() = if (playing) volume else 0f
     private var focusRequest: AudioFocusRequest? = null
     private var hasFocus = false
 
@@ -451,7 +458,7 @@ class MusicPlayer(
 
     /** [herVoice]: how loud Velody speaks right now. */
     private fun applyVolume(herVoice: Float) {
-        val wanted = if (hisTurn) TURN_VOLUME else if (herVoice > DUCK_THRESHOLD) DUCK_VOLUME else 1f
+        val wanted = if (hisTurn || heSpeaks()) TURN_VOLUME else if (herVoice > DUCK_THRESHOLD) DUCK_VOLUME else 1f
         if (volume == wanted) return
         volume = wanted
         try {

@@ -347,6 +347,20 @@ class DuplexAudio(private val context: Context) {
     @Volatile
     private var sessionDuplex = false
 
+    /** What the running conversation sends, and when her voice sounds in the room; null outside one. */
+    @Volatile
+    private var uplink: Uplink? = null
+
+    @Volatile
+    private var herVoice: HerVoice? = null
+
+    /** How loud music plays: 0 when none does, 1 at full volume. */
+    @Volatile
+    var musicLoudness: () -> Float = { 0f }
+
+    /** The boss is speaking over music, or was a moment ago. */
+    val heSpeaks: Boolean get() = uplink?.speaking == true
+
     /** Another app (a voice keyboard such as Typeless) has the microphone; see [recordingWatch]. */
     @Volatile
     private var micHandedOver = false
@@ -595,6 +609,7 @@ class DuplexAudio(private val context: Context) {
             voiceSmoother.reset()
             micWaveform.reset()
             voiceWaveform.reset()
+            uplink = if (duplex) Uplink(open = route?.route == AudioRoute.LOUDSPEAKER) else null
             sessionActive = true
             tellAudioInUse(always = true)  // what this session's audio really has
             captureThread =
@@ -625,6 +640,7 @@ class DuplexAudio(private val context: Context) {
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
             audioTrack = track
+            herVoice = HerVoice(track.bufferSizeInFrames * 1000L / AudioMath.SAMPLE_RATE)
             track.addOnRoutingChangedListener(routing, main)
             if (debugMute) track.setVolume(0f)
             track.play()
@@ -750,6 +766,8 @@ class DuplexAudio(private val context: Context) {
         }
         audioRecord = null
         audioTrack = null
+        uplink = null
+        herVoice = null
         call.leave()
         toldAudio = null
         if (tell) listener?.onAudioInUse(AudioInUse(cancelsEcho = false))
@@ -831,7 +849,13 @@ class DuplexAudio(private val context: Context) {
 
                 val l = listener
                 when (mode) {
-                    CaptureMode.FULL -> chunker.push(buf, 0, n) { chunk -> l?.onCapture(chunk) }
+                    CaptureMode.FULL -> {
+                        val end = System.nanoTime() / 1_000_000
+                        val hers = herVoice?.sounds(end - n * 1000L / AudioMath.SAMPLE_RATE, end) == true
+                        uplink?.push(buf, n, musicLoudness(), hers) { samples, count ->
+                            chunker.push(samples, 0, count) { chunk -> l?.onCapture(chunk) }
+                        }
+                    }
                     CaptureMode.GATED -> {
                         val frames = gate.process(buf, 0, n)
                         for (frame in frames) chunker.push(frame) { chunk -> l?.onCapture(chunk) }
@@ -870,6 +894,7 @@ class DuplexAudio(private val context: Context) {
                     audioTrack?.write(out, 0, n)
                 } catch (_: Exception) {
                 }
+                if (rms > HerVoice.VOICED_RMS) herVoice?.played(System.nanoTime() / 1_000_000)
             }
         } catch (e: Exception) {
             Log.e(TAG, "playback loop failed", e)

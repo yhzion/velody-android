@@ -103,6 +103,11 @@ class EnergyGate(
         preRoll.addLast(frameCopy)
     }
 
+    /** The sound that makes up the floor was made [factor] times as loud at its source. */
+    fun scale(factor: Float) {
+        for (i in 0 until levelCount) levels[i] *= factor
+    }
+
     fun reset() {
         frameCount = 0
         preRoll.clear()

@@ -222,6 +222,31 @@ class VoiceControllerTest {
     }
 
     @Test
+    fun theMusicGoesDownAgainWhenHeSpeaksLaterInAContinuousConversation() {
+        goOnline()
+        val song = playSong()
+        var loudness: Short = 600 // the song in the microphone
+        DuplexAudio.debugCapture = { Thread.sleep(2); ShortArray(2400) { loudness } }
+        try {
+            controller.onOrbLongPress()
+            pass(10_100)
+            Thread.sleep(300) // more than the two seconds of sound that teach the gate the song
+            pass(300)
+            assertEquals("the opening is over and only the song is heard", 1f, song.leftVolume)
+            loudness = 12_000 // his voice over it
+            val until = System.nanoTime() + 5_000_000_000
+            while (song.leftVolume != 0.15f && System.nanoTime() < until) {
+                Thread.sleep(10)
+                pass(10)
+            }
+            assertEquals(0.15f, song.leftVolume)
+        } finally {
+            DuplexAudio.debugCapture = null
+            hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "stop_phrase"))
+        }
+    }
+
+    @Test
     fun aSongHeAskedForIsNotPlayedLow() {
         goOnline()
         controller.onOrbTap()

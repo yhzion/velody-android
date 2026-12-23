@@ -7,6 +7,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AudioEffect
+import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -25,6 +26,7 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.util.ReflectionHelpers
+import java.time.Duration
 import org.robolectric.util.ReflectionHelpers.ClassParameter.from
 
 /** The canceller's native side, which Robolectric lacks: switching it on succeeds. */
@@ -62,7 +64,9 @@ internal fun bluetooth(type: Int, deviceClass: Int?): AudioDeviceInfo {
     val stated = deviceClass?.let { ReflectionHelpers.callConstructor(BluetoothClass::class.java, from(Int::class.javaPrimitiveType, it)) }
     shadowOf(adapter.getRemoteDevice(address)).setBluetoothClass(stated)
     return AudioDeviceInfoBuilder.newBuilder().setType(type).build().also {
-        ReflectionHelpers.setField(ReflectionHelpers.getField<Any>(it, "mPort"), "mAddress", address)
+        val port = ReflectionHelpers.getField<Any>(it, "mPort")
+        ReflectionHelpers.setField(port, "mAddress", address)
+        ReflectionHelpers.setField(port, "mRole", 2) // an output, as AudioDeviceInfo.isSink reads it
     }
 }
 
@@ -238,6 +242,111 @@ class DuplexAudioTest {
         audio.setCaptureMode(CaptureMode.FULL)
         assertNull(manager.communicationDevice)
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+    }
+
+    private fun settle() = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+
+    /** The loudspeaker goes: Android takes its calls and its music from the list. */
+    private fun switchBluetoothOff() {
+        shadow.setAvailableCommunicationDevices(listOf(speaker()))
+        shadow.getDevices(AudioManager.GET_DEVICES_OUTPUTS).filter { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
+            .forEach { shadow.removeOutputDevice(it, true) }
+    }
+
+    @Test
+    fun aLoudspeakerSwitchedOffDuringAConversationLeavesItToThePhoneAndItsCanceller() {
+        connectBluetooth(BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER)
+        val audio = audio()
+        audio.setCaptureMode(CaptureMode.FULL)
+        settle()
+        inUse.clear()
+        switchBluetoothOff()
+        settle()
+        assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
+        assertEquals(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, manager.communicationDevice?.type)
+        assertEquals("told once, with no moment of nothing", listOf(AudioInUse(true, "builtin_mic", "builtin_speaker")), inUse)
+        audio.setCaptureMode(CaptureMode.OFF)
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+    }
+
+    @Test
+    fun aHeadsetPutOnDuringAConversationTakesOverFromTheLoudspeaker() {
+        connectBluetooth(BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER)
+        val audio = audio()
+        audio.setCaptureMode(CaptureMode.FULL)
+        settle()
+        switchBluetoothOff() // the headset takes the music, then the calls
+        val worn = BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET
+        shadow.addOutputDevice(bluetooth(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, worn), true)
+        val calls = bluetooth(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, worn)
+        shadow.addAvailableCommunicationDevice(calls, true)
+        shadow.addOutputDevice(calls, true)
+        settle()
+        assertEquals(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, manager.communicationDevice?.type)
+        assertEquals(AudioInUse(true, "bt_sco", "bt_sco"), inUse.last())
+    }
+
+    @Test
+    fun aLoudspeakerSwitchedOnDuringAConversationGetsTheMusicBack() {
+        shadow.addAvailableCommunicationDevice(speaker(), false)
+        val audio = audio()
+        audio.setCaptureMode(CaptureMode.FULL)
+        assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
+        shadow.addOutputDevice(bluetooth(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER), true)
+        settle()
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+        assertNull(manager.communicationDevice)
+        assertEquals(AudioInUse(false, "builtin_mic", "bt_a2dp"), inUse.last())
+    }
+
+    @Test
+    fun aPhoneCallDuringALoudspeakerConversationIsLeftAloneAndTheRouteIsChosenAnewAfterIt() {
+        connectBluetooth(BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER)
+        val audio = audio()
+        audio.setCaptureMode(CaptureMode.FULL)
+        settle()
+        manager.mode = AudioManager.MODE_IN_CALL
+        audio.onAudioModeChanged(AudioManager.MODE_IN_CALL)
+        switchBluetoothOff() // the loudspeaker goes during the call
+        settle()
+        assertEquals("nothing of ours over the call", AudioManager.MODE_IN_CALL, manager.mode)
+        manager.mode = AudioManager.MODE_NORMAL
+        audio.onAudioModeChanged(AudioManager.MODE_NORMAL)
+        assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
+        assertEquals(AudioInUse(true, "builtin_mic", "builtin_speaker"), inUse.last())
+        audio.setCaptureMode(CaptureMode.OFF)
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+    }
+
+    @Test
+    fun herVoiceFromALoudspeakerDoesNotReachTheGatewayAndHisVoiceBeforeAndAfterDoes() {
+        connectBluetooth(BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER)
+        val heard = java.util.concurrent.ConcurrentLinkedQueue<Boolean>()
+        val audio = DuplexAudio(context)
+        audio.listener = object : DuplexAudio.Listener {
+            override fun onCapture(samples: ShortArray) {
+                heard.add(samples.any { it.toInt() != 0 })
+            }
+
+            override fun onLevels(micLevel: Float, micWave: FloatArray, voiceLevel: Float, voiceWave: FloatArray) {}
+        }
+        fun waitFor(loud: Boolean) {
+            heard.clear()
+            val until = System.nanoTime() + 5_000_000_000
+            while (loud !in heard && System.nanoTime() < until) Thread.sleep(20)
+            assertTrue("the gateway hears ${if (loud) "him" else "silence"}", loud in heard)
+        }
+        DuplexAudio.debugCapture = { Thread.sleep(100); ShortArray(2400) { 8000 } } // a microphone that is never quiet
+        try {
+            audio.setCaptureMode(CaptureMode.FULL)
+            waitFor(true)
+            repeat(3) { audio.enqueuePlayback(ByteArray(6400) { 20 }) }
+            waitFor(false)
+            waitFor(true)
+        } finally {
+            DuplexAudio.debugCapture = null
+            audio.release()
+        }
     }
 
     @Test
