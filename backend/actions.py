@@ -54,6 +54,8 @@ SONG_S = 600.0  # writing and singing a song never takes longer
 
 
 _SWITCH_RE = re.compile(r"(?:음악|노래|소리)\S*\s*(?:좀\s*|다\s*|이제\s*)?(?:꺼|끄|멈|정지|그만|중지)")
+SONG_SCREEN = ('지금 나오는 노래의 화면에 대한 바람(가사 번역을 보이거나 끄기, 글자 크기, 그림, 배경, 색)은 dev도 screen도 아니고 music이다. facts도 question도 없이 바로 한다: '
+               'action {"do": "wish", "translation": true 또는 false, "text": "글자를 더 크게"}. translation은 번역을 말했을 때만, text는 그 밖의 바람을 말했을 때만 쓴다. say는 "네, 번역도 보여 드릴게요."처럼 짧게.')
 _ONLY_RE = re.compile(r"만(?=\s|$|[요.])|한\s*곡|하나만")
 
 # The questions the code itself puts, since what he agrees to has to be shown to the letter.
@@ -366,7 +368,8 @@ class Actions:
             waiting.append("update: 앱의 새 버전을 받을지")
         return {
             "있는 곳": self.place(session),
-            "음악": session.music_playing and f"재생 중 {playing}. 노랫말이 섞여 들릴 수 있다. 부탁이 아니면 none이다.",
+            "음악": session.music_playing and f"재생 중 {playing}. 노랫말이 섞여 들릴 수 있다. 부탁이 아니면 none이다. "
+                                             + SONG_SCREEN,
             "보스에 대해 아는 것": about,
             "마지막으로 찾은 자료": turn.read,
             "처리 중인 요청": " ".join(f"{n}. {other.ask}" for n, other in enumerate(turn.others, 1)),
@@ -646,6 +649,21 @@ class Actions:
 
         return Ready(make)
 
+    def wish(self, session, raw: dict) -> Ready:
+        """How the screen of the song that plays should look. It lasts as long as the song does and changes nothing of the app."""
+        translation, text = raw.get("translation"), raw.get("text")
+        translation = translation if isinstance(translation, bool) else None
+        text = text.strip()[:ORDER_CHARS] if isinstance(text, str) and text.strip() else None
+        if translation is None and text is None:
+            raise Refused("노래 화면을 어떻게 바꿀지 적히지 않아서 할 수 없었다")
+        if not session.music_playing:
+            raise Refused("지금 나오는 노래가 없어서 바꿀 노래 화면이 없다")
+
+        async def tell(phone) -> None:
+            self.stage.wish(phone.device, translation=translation, text=text)
+
+        return Ready(tell)
+
     async def check_music(self, session, turn: Turn, raw: dict) -> Ready:
         do = raw.get("do")
         if do == "stop":
@@ -657,6 +675,9 @@ class Actions:
                 await self.send(phone, protocol.msg("music", action=do, track=None, tracks=[]))
 
             return Ready(control)
+        if do == "wish":
+            turn.question = None  # nothing to ask about
+            return self.wish(session, raw)
         if do != "play":
             raise Refused("노래로 무엇을 할지 틀리게 적혀서 할 수 없었다")
         offer = self.live_offers(session).get("action", {})
