@@ -237,6 +237,28 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(evidence("두 번째", voice=80.0, said="두 가지가 있어요."), (False, False))
 
 
+class EarTest(unittest.IsolatedAsyncioTestCase):
+    async def test_the_ear_is_asked_again_only_when_there_are_more_words(self):
+        asked, ended = [], []
+
+        async def for_her(text, turns, music):
+            asked.append(text)
+            await asyncio.sleep(0.02)
+            ended.append(text)
+            return False
+
+        side = SideTalk(SimpleNamespace(
+            id="s", mode="continuous", music_playing=False, transcript=[], question=None, question_waits=lambda: False, said="", said_at=-1e9,
+            assistant_last_voice=-1e9, invited_at=0.0, haru_speaks=lambda now: False, _spawn=asyncio.ensure_future,
+            deps=SimpleNamespace(clock=lambda: 100.0, for_her=for_her, match_stop=lambda text: False)))
+        side.for_her_at = -1e9
+        for text in ("저 배는", "저 배는 얼마야", "저 배는 얼마야?"):  # twice while he speaks, then the finished sentence
+            side.hears(text, 99.0)
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.03)
+        self.assertEqual((asked, ended), (["저 배는", "저 배는 얼마야"], ["저 배는 얼마야"]))
+
+
 class MindTest(ActionsCase):
     """What the action lane makes of side talk."""
 
