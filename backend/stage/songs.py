@@ -23,7 +23,8 @@ log = logging.getLogger("songs")
 HEARD = DATA / "heard"
 SINGER = "http://127.0.0.1:23765/api/sessions"
 RATE = 48000  # of the singer
-OTHER_WORDS = 3  # so many other lyrics are held against the voice before a song goes without
+OTHER_WORDS = 3  # so many other lyrics are held against the voice at a time
+AGAIN_S = (30, 60, 120)  # when a source did not answer it is asked again, as long as the song goes on
 FIRST_HEARING_S = 18  # so much of a new song is enough to begin with
 EAR = Path.home() / ".local/share/velody/ear"  # the listener's own interpreter and models; align.py says how they get there
 
@@ -78,40 +79,70 @@ ear = Ear()
 
 
 async def hear(track: dict) -> AsyncIterator[dict]:
-    """{"beats"} and then {"lines"} of a track; at once when it has been heard before. Lyrics that are not what is sung are taken back
-    ({"lyrics": []}), and others that are come with their lines."""
-    words, tried, others, why = track.get("lyrics") or [], [], None, "none were found"
-    while True:
-        last: dict = {}
-        async for part in _hear(track, words):
-            last |= part
-            if "beats" in part and others is None:
-                yield {"beats": part["beats"]}
-        if last["lines"] or track.get("lyrics_late"):  # those that are late are still to be heard
+    """{"beats"} and then {"lines"} of a track; at once when it has been heard before. Lyrics from outside have to be confirmed: the voice
+    has to sing them, or where it cannot be asked, two hands have to have written the same. Until then the song goes on without lines;
+    others are looked for, and come as {"lyrics"} with their lines. Lyrics that are not what is sung after all are taken back the same way."""
+    t0 = time.monotonic()
+    words, check = track.get("lyrics") or [], track.get("lyrics_check") or {}
+    last: dict = {}
+    async for part in _hear(track, words):
+        last |= part
+        if "beats" in part:
+            yield {"beats": part["beats"]}
+    if not track.get("video") or track.get("lyrics_late"):  # her own words, or none yet
+        yield {k: last[k] for k in ("lines", "match") if k in last}
+        return
+    check = last.get("check", check)
+    if last["lines"] and "lyrics" in last or _confirmed(track, words, check, last):
+        _tell(track, check, last, t0)
+        yield {"lyrics_check": check, "lines": last["lines"],
+               **({} if check.get("confirmed") and "lyrics" not in last else {"lyrics": last.get("lyrics", words)})}
+        return
+    yield {"lines": [], **({"lyrics": []} if check.get("confirmed") else {})}  # those with two hands were on the screen already
+    tried, first, end = [words] if words else [], last, t0 + ((track.get("duration_ms") or 0) / 1000 or 240)
+    said = [_said(check, last)] if words else []
+    for pause in (0, *AGAIN_S):
+        if time.monotonic() + pause > end:
             break
-        if words:
-            if "match" not in last:
-                why = "the ear cannot be asked, and they came without times"
-                break
+        await asyncio.sleep(pause)
+        try:
+            others, silent = await asyncio.to_thread(music.other_lyrics, track, tried)
+        except Exception as why:  # noqa: BLE001 - the song goes on without words
+            log.warning("no other lyrics for %s: %s", track["title"], str(why)[:200])
+            others, silent = [], ["all of them"]
+        for words in others[:OTHER_WORDS]:
+            last = {}
+            async for part in _hear(track, words):
+                last |= part
+            if _confirmed(track, words, words.check, last):
+                _tell(track, words.check, last, t0)
+                _file(track, track.get("lyrics") or []).write_text(  # the next time they are there at once
+                    json.dumps({**first, **last, "lyrics": words, "check": words.check}, ensure_ascii=False))
+                yield {"lyrics": words, "lyrics_check": words.check, "lines": last["lines"]}
+                return
             tried.append(words)
-            why = f"the voice sings none of the {len(tried)} that were found, match {last['match']:.2f}"
-            if track.get("video"):
-                yield {"lyrics": []}
-        if others is None:
-            others = []
-            if track.get("video"):
-                with contextlib.suppress(Exception):
-                    others = (await asyncio.to_thread(music.other_lyrics, track, tried))[:OTHER_WORDS]
-        if not others:
-            break
-        words = others.pop(0)
-    if last["lines"] and others is not None:
-        log.info("%s has other lyrics than it came with: %s", track["title"], words[0]["text"])
-        last["lyrics"] = words
-        _file(track, track.get("lyrics") or []).write_text(json.dumps(last, ensure_ascii=False))
-    elif not last["lines"] and not track.get("lyrics_late"):
-        log.info("no lyrics for %s: %s", track["title"], why)
-    yield {k: last[k] for k in ("lyrics", "lines", "match") if k in last}
+            said.append(_said(words.check, last))
+        log.info("no lyrics for %s: %s%s", track["title"], "; ".join(said) or "nobody has any", f"; no answer from {', '.join(silent)}" if silent else "")
+        if not silent:
+            return
+
+
+def _confirmed(track: dict, words: list[dict], check: dict, heard: dict) -> bool:
+    if heard.get("fits") is None and check.get("confirmed"):  # the ear is away, or cannot read these letters: at the times they came with
+        heard["lines"] = unheard(track, _known(words))["lines"]
+        return bool(heard["lines"])
+    return bool(heard.get("fits") and heard["lines"])
+
+
+def _said(check: dict, heard: dict) -> str:
+    """What speaks for these lyrics, and what the ear says to them."""
+    ear = f"ear {heard['order']:.2f}" if heard.get("order") else "ear cannot tell"
+    alike = f" (agreement {check['agreement']:.2f})" if check.get("agreement") else ""
+    return f"{' + '.join(check.get('by', ['an unknown source']))}{alike} + {ear}"
+
+
+def _tell(track: dict, check: dict, heard: dict, since: float) -> None:
+    log.info("lyrics %s: confirmed by %s, %s, %d lines in %.1fs", track["title"], _said(check, heard), check.get("script", "?"), len(heard["lines"]), time.monotonic() - since)
 
 
 def _known(words: list[dict]) -> list[dict]:
@@ -125,8 +156,8 @@ def _file(track: dict, words: list[dict]) -> Path:
 
 async def _hear(track: dict, words: list[dict]) -> AsyncIterator[dict]:
     known, file = _known(words), _file(track, words)
-    if file.is_file():
-        cached = json.loads(file.read_text())
+    cached = json.loads(file.read_text()) if file.is_file() else {}
+    if cached and ("fits" in cached or not known or not track.get("video")):  # else it is from the time before they were checked
         if not known and "lyrics" not in cached:  # from the time when words were written down from the voice
             cached["lines"] = []
         yield cached
@@ -141,7 +172,7 @@ async def _hear(track: dict, words: list[dict]) -> AsyncIterator[dict]:
         yield unheard(track, known)
         return
     HEARD.mkdir(exist_ok=True)
-    file.write_text(json.dumps({k: whole[k] for k in ("beats", "lines", "match")}, ensure_ascii=False))
+    file.write_text(json.dumps({k: whole[k] for k in ("beats", "lines", "match", "order", "fits") if k in whole}, ensure_ascii=False))
     log.info("heard %s in %.1fs: %d lines, match %.2f", track["title"], whole["took"], len(whole["lines"]), whole["match"])
 
 
