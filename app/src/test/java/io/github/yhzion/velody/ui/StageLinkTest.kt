@@ -221,4 +221,11 @@ class StageLinkTest {
         none.restart(asked.copy(question = null))
         assertFalse(types(none.next(asked.copy(question = null), visible = true)).contains("question"))
     }
+
+    @Test
+    fun `the page hears how warm the phone is`() {
+        val told = JSONObject(heatScript(3).removePrefix("window.velody.receive(").removeSuffix(")"))
+        assertEquals("heat", told.getString("type"))
+        assertEquals(3, told.getInt("status"))
+    }
 }
