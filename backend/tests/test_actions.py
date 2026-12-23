@@ -20,6 +20,7 @@ import phrases
 import protocol
 import music as real_music
 import roles as role_pool
+import teaching
 import weather as weather_mod
 from actions import Actions
 
@@ -132,6 +133,19 @@ class FakeStage:
     def show(self, device, ask, **what):
         self.sent.append(("show", device, ask, what))
         return f"m{len(self.sent)}"
+
+    def teach(self, device, ask, wait, location=None):
+        self.sent.append(("teach", device, ask, wait))
+        return f"m{len(self.sent)}"
+
+    def saying(self, moment, n, first, last, wait, lasts):
+        self.sent.append(("saying", moment, n, first, last))
+
+    def said(self, moment):
+        self.sent.append(("said", moment))
+
+    def answered(self, moment, n, words):
+        self.sent.append(("answered", moment, n, words))
 
     def facts(self, moment, data):
         self.sent.append(("facts", moment, data))
@@ -2397,7 +2411,8 @@ class ButtonOnlyTest(ActionsCase):
             for at in range(0, len(cases), 200):
                 await asyncio.gather(*(one(*case) for case in cases[at:at + 200]))
 
-        run(all_of_them())
+        with mock.patch.object(teaching, "PREPARE_S", 0.01):  # no lesson comes from a played stage
+            run(all_of_them())
         self.assertEqual(wrong, [])
         self.assertGreater(answered, 0.95 * len(cases))
         self.assertIn("빌드 탭에 3번 테스트 돌리라고 해", harmless, "a harmless order does go out: the way was open")

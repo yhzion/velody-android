@@ -32,12 +32,13 @@ log = logging.getLogger("velody.answer")
 # What each template is for, and whether its answer does something.
 TEMPLATES = {
     "chat": False, "recall": False, "weather": False, "time": False, "rex_status": False, "screen": False, "unable": False, "none": False,
-    "research": True, "rex_command": True, "music": True, "song": True, "clear": True, "dev": True, "memory": True,
+    "research": True, "explain": True, "rex_command": True, "music": True, "song": True, "clear": True, "dev": True, "memory": True,
     "approve": True, "reject": True,
 }
 FACTS_AT_ONCE = 4
 SAY_CHARS = 320  # a longer answer is on the screen, not in his ears
 WAIT_S = 1.5  # an answer that needs facts and has not begun by then is bridged by a word
+PREPARES = "잠깐 설명을 준비할게요."  # when the mind has written nothing itself
 WAIT_WORD = "잠시만요."  # when the mind has written none that can be said
 QUESTION_TTL_S = 180.0
 BUTTONS = 4
@@ -63,6 +64,10 @@ template:
 - time: 지금 시각과 날짜, 보스가 있는 곳. 아래에 있는 만큼만 바로 답한다.
 - weather: 날씨, 기온, 비, 미세먼지, 옷차림. facts weather.
 - research: 세상에 관한 물음(인물, 장소, 물건, 사건, 뉴스, 가격, 순위, 방법, 추천). facts look_up. 보고서처럼 몇 분 걸리는 깊은 조사를 원하거나 look_up이 못 찾았으면 action {"order": "조사할 것"}으로 에이전트에게 맡기고, 알아보고 말하겠다고 한다.
+- explain: he wants to understand something: what an idea, a law or a principle means, how something works, why it is so. A lesson with a moving picture is prepared for him,
+  which takes a while. facts look_up; its question is the order for that lesson: one full Korean sentence that says what he is to understand, about the subject itself and
+  never about ways of explaining it. wait: one natural Korean sentence of your own that names the subject and says that you take a moment to prepare the explanation. Always write it, and before facts. Write no second object.
+  A question with a short answer (a height, a date, a name, a price, who, when, how much) is research, also when he says "알려줘"; so is news about a person, product or event.
 - rex_status: 보스의 작업 탭과 세션이 무엇을 하는지, 보스의 결정을 기다리는 것. "배포 서버 재시작해도 되나"처럼 서버, 탭, 저장소, 디비를 지금 그렇게 해도 되는지 묻는 말도 여기다. 보지 않고 된다거나 안 된다고 하지 않는다. facts tabs.
 - rex_command: 작업 탭이나 세션에 지시를 전하기, 새로 만들기, 닫기. 컴퓨터의 파일, 폴더, 서버를 다루는 일(지우기, 옮기기, 재시작)도 에이전트가 하니 여기다. action {"order": "보스의 지시"}. 한 번에 둘을 시켰으면 order마다 그 부탁의 말만 쓴다.
 - dev: 슬라임 앱이나 프로그램을 만들거나 고치기, 슬라임 화면과 동작을 바꿔 달라는 요구("그 카드는 이제 없어도 돼"). action {"order": "보스의 요구"}.
@@ -203,6 +208,7 @@ class Turn:
     began: bool = False
     told: str = ""  # the order that was carried out
     done: str = ""  # what came of it instead of what its template says
+    announced: bool = False  # he has been told that a lesson is prepared
     dropped: bool = False  # not for Velody, or not wanted any more
     again: bool = False  # more facts have been asked for
     found: bool = False  # the facts it asked for are here
@@ -696,6 +702,8 @@ class Answer:
             turn.instead = value if isinstance(value, int) else 0  # ``True`` is the first
         elif key == "template":
             value = value if isinstance(value, str) and value in TEMPLATES else "chat"
+            if value == "explain" and any(step.found for step in turn.steps):
+                value = "research"  # there is no lesson for it: it is answered in a few words
             waiting = [step for step in self._left_open() if step.found or self.rested]
             same = next((step for step in waiting if step.template == value), None)
             if same is not None:
@@ -727,6 +735,11 @@ class Answer:
                         self._find(step)  # at once: what the mind writes after them is only the word that bridges the wait
                 elif isinstance(value, str) and value.strip():
                     setattr(step, key, value.strip())
+                    if key == "wait" and step.template == "explain":  # at once: the lesson itself takes a while
+                        if not step.began:
+                            await self._begin(step)
+                        if not step.dropped:
+                            self.actions.announce(self.session, step, first_sentence(phrases.spoken(value)) or PREPARES)
                 return True
             if step is None or not step.template:
                 return True  # words before a template are no answer
@@ -752,6 +765,8 @@ class Answer:
         if step.dropped:
             self.step = None
             return self._reads_on(step)
+        if step.template == "explain" and not step.facts:
+            step.facts = [{"tool": "look_up", "args": {"question": step.ask}}]
         if step.facts and not step.found:
             self.step = None
         elif step.say or step.action is not None or step.question is not None:
@@ -782,7 +797,7 @@ class Answer:
 
     async def _complete(self, step: Turn) -> None:
         """The answer to one request is written: do what it says, then say it."""
-        if step.template == "research" and step.action is None and not step.found:
+        if step.template in ("research", "explain") and step.action is None and not step.found:
             step.facts, step.say, step.question = [{"tool": "look_up", "args": {"question": step.ask}}], "", None
             return  # what nobody has looked up is not told as a fact
         if step.template == "music" and isinstance(step.action, dict) and step.action.get("do") == "play" and not step.found \
@@ -913,13 +928,29 @@ class Answer:
                     step.voice.add(sentence)
 
     def _find(self, step: Turn) -> None:
+        if step.template == "explain":
+            return  # the stage looks it up, for the lesson
         for task in step.finding:
             task.cancel()
         step.finding = [asyncio.create_task(self.actions.find(self.session, step, fact)) for fact in step.facts]
 
+    async def _teach(self, step: Turn) -> bool:
+        """Gives the lesson he needs to understand it. False when none could be made: then he gets a plain answer."""
+        await sentence_over()
+        order = next((str(fact["args"].get("question")) for fact in step.facts if isinstance(fact.get("args"), dict) and fact["args"].get("question")), step.ask)
+        if not await self.actions.teach(self.session, step, order, first_sentence(phrases.spoken(step.wait)) or PREPARES):
+            step.template, step.wait = "research", ""
+            return False
+        step.found = step.answered = True
+        step.voice.close()
+        return True
+
     async def _look_up(self, waiting: list[Turn]) -> None:
         """The facts asked for, side by side. What only reads is looked up while he may still go on; whatever a look-up changes
         waits for the end of his sentence (``Actions.find``)."""
+        waiting = [step for step in waiting if step.template != "explain" or not await self._teach(step)]
+        if not waiting:
+            return
         for step in waiting:
             if len(step.finding) != len(step.facts):
                 self._find(step)
@@ -952,7 +983,7 @@ class Answer:
         steps = self.turn.steps
         if all(step.found or not step.facts for step in steps):
             await asyncio.sleep(WAIT_S)  # the answer is being written: a word now would only keep it waiting
-        if any(step.voice.said for step in steps) or not any(step.facts and not step.answered for step in steps):
+        if any(step.voice.said or step.announced for step in steps) or not any(step.facts and not step.answered for step in steps):
             return  # the answer has begun, or is not wanted any more
         word = first_sentence(phrases.spoken(word))
         if not word or claims_done(word) or re.search(r"\d", word):

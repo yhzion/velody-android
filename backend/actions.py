@@ -28,6 +28,7 @@ import handover
 import phrases
 import protocol
 import roles as role_pool
+import teaching
 from answer import NO_MODEL, Answer, Question, Ready, Refused, Turn, as_facts, history, merged, tell_about, told_about
 
 log = logging.getLogger("velody.actions")
@@ -43,7 +44,7 @@ SCRAP_S = 180.0  # a scrap of an order belongs to the last one for this long
 ORDER_CHARS = 120  # an order longer than this is no short question
 # What a button may ask for by itself. The model that writes the buttons reads web pages, so whatever changes something or reaches
 # the agent has to be said aloud, unless the gateway itself put that choice on the screen.
-TOUCHABLE = {"none", "chat", "recall", "research", "weather", "time", "rex_status", "music", "song", "screen", "clear", "unable"}
+TOUCHABLE = {"none", "chat", "recall", "research", "explain", "weather", "time", "rex_status", "music", "song", "screen", "clear", "unable"}
 ORDERS = {"rex_command", "dev", "memory", "approve", "reject"}  # not given up when the boss says something else instead
 LOOKUP_S = 25.0  # what is found later is on the screen, but no news for the voice any more
 AGENT_S = 300.0
@@ -141,6 +142,7 @@ class Actions:
         self._songs_due: dict[str, asyncio.Event] = {}  # set when the song will not come
         self._ready: dict[str, asyncio.Future] = {}
         self.under_way: list[str] = []  # what the agent has been given and has not reported on
+        self.lessons: dict[str, teaching.Teaching] = {}  # the last one of each phone
         self._playlist = 0  # which playlist prefetch work belongs to
         self._background: set[asyncio.Task] = set()
         self._skies: dict[tuple, tuple[float, asyncio.Future]] = {}
@@ -528,6 +530,36 @@ class Actions:
         if key not in self._skies:
             self._skies[key] = now, asyncio.ensure_future(asyncio.to_thread(self.weather.look, where["lat"], where["lon"], named or None))
         return asyncio.shield(self._skies[key][1])
+
+    def announce(self, session, turn: Turn, sentence: str) -> None:
+        """Says once that she prepares an explanation, if there is a stage to prepare it on, as soon as his sentence is over."""
+        async def tell() -> None:
+            await handover.sentence_over()
+            await self.tell(session, sentence, passing=True)
+
+        if self.stage.connected and not turn.announced:
+            turn.announced = True
+            self.spawn(tell())
+
+    async def teach(self, session, turn: Turn, order: str, wait: str) -> bool:
+        """Says that she prepares an explanation, has it prepared and gives it. False when there is none to be had."""
+        if not self.stage.connected:
+            return False
+        await session.hold_haru()  # it would explain on its own what nobody has checked
+        lesson = self.lessons[session.device] = teaching.Teaching(self, session)
+        self.announce(session, turn, wait)
+        instead = await lesson.prepare(order, wait)
+        if instead is None or self.lessons.get(session.device) is not lesson:
+            return instead is not None  # he wants something else by now
+        if instead:
+            return await self.tell(session, instead) or True
+        await lesson.play()
+        return True
+
+    def on_lesson(self, message: dict) -> None:
+        for lesson in self.lessons.values():
+            if lesson.moment == message.get("id"):
+                lesson.hears(message)
 
     async def find_out(self, session, turn: Turn, args: dict) -> dict:
         """The stage finds the facts for its screen, and the voice speaks from the same ones."""
@@ -1647,7 +1679,7 @@ def install(deps) -> Actions:
     stage = stage_link.StageLink()
     actions = Actions(deps, roles=roles, music=music, weather=weather, stage=stage,
                       observer=observer, devloop=devloop, agent=agent_tmux, models=model_choice)
-    stage.on_song, stage.on_next, stage.on_back = actions.on_song, actions.on_next, actions.stage_is_back
+    stage.on_song, stage.on_next, stage.on_lesson, stage.on_back = actions.on_song, actions.on_next, actions.on_lesson, actions.stage_is_back
 
     def start() -> None:
         stage.start()

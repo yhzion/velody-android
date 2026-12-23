@@ -132,8 +132,17 @@ gateway -> stage
   gives it to a page that comes back, until `{"type":"question","device":str,"id":str,"done":true}`. Its buttons are drawn by the page itself (`#question`), not by the
   screen's model: the question is a property of the pending question, not of any one screen. A touch on one is sent to the gateway as the answer
 
+- `{"type":"show","id":str,"device":str,"ask":str,"lesson":true,"wait":str,"location":...}` prepare a lesson on `ask` (#143) and take the whole screen for it; `wait` is what she
+  has just said about it. The stage looks up the facts, has the lesson written, checks it (#144) and only then answers with `lesson` below
+- `{"type":"saying","id":str,"n":int,"from":int,"to":int,"wait":s,"lasts":s}` the characters `from` to `to` of sentence `n` of that lesson sound in `wait` s, for `lasts` s (#142).
+  The board moves by this alone. `{"type":"saying","id":str,"done":true}`: nothing more is said, what has been told stands there whole
+- `{"type":"answered","id":str,"n":int,"said":str}` his answer to the question in sentence `n`, "" when he was silent
+
 stage -> gateway
 
+- `{"type":"lesson","id":str, ...}` with one of: `"steps":[{"n","say","ask":[choices]}]` the lesson is ready; `"news":"checking"`; `"cannot":str` what she says instead;
+  `"failed":str`; `"dropped":true` something else has taken the screen; `"heard":n,"verdict":"right"|"wrong"|"else","steps":[...]` what she says to his answer
+- `{"type":"steer","id":str,"do":"back"|"pause"|"next"}` he has touched a button below the board
 - `{"type":"facts","id":str,"data":obj,"empty":bool}` what was looked up, so that the voice says the same thing
 - `{"type":"song","device":str,"track":Track|null}` Velody's own new song is recorded and ready to be played; `null`: it could not be made
 - `{"type":"next","device":str,"asks":[str]}` what is prepared to be answered at once
@@ -148,6 +157,8 @@ stage -> gateway
 | `models.py` | `complete()`, `stream_model()`, per-provider limits |
 | `cues.py` | cue parser, `clean`, `attr`, `outline` |
 | `streams.py`, `prompts.py`, `director.py` | streams, prompts, sessions and server |
+| `figures.py` | `Figure`: pictures by construction. A model names what is drawn, code works out every coordinate, measures it and `draw`s it (#141) |
+| `lesson.py`, `lesson_prompts.py`, `web/lesson.js` | `prepare()` writes and checks a lesson, `Lecture` performs it; the page moves the board with her voice |
 | `painter.py` | `order_pictures(cue)`, `job(path)` |
 | `finder.py` | `solid(name_en, name_ko) -> {"key":"3d-....glb","of","by","license","source"} or None` a ready public 3D model, with poster; `photos(name_en, name_ko, n) -> [{"key","of","source"}]` true photos, best first |
 | `lookup.py` | `look_up(ask, model, have) -> data`; `data["materials"]` is a list of `{"key","kind":"photo"|"video"|"solid"|"map","of","source",...}` |

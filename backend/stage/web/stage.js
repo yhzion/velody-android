@@ -10,6 +10,7 @@ import { dress, mindGround, ownShadow, pass } from './ground.js';
 import { MIDDLE, Pace } from './pace.js';
 import { Letters, ready as lettersReady } from './letters.js';
 import { spell as readSpelling } from './spell.js';
+import { Lesson } from './lesson.js';
 
 const Q = new URLSearchParams(location.search);
 const APP = Q.get('app') === '1';
@@ -468,7 +469,7 @@ function sanitize(node) {
       continue;
     }
     const moves = svg && /^(animate|set)/.test(el.localName);
-    if (!(svg ? SVG_TAGS : HTML_TAGS).has(el.localName) || (el.localName === 'button' && !el.dataset.say) || (moves && !/^(?!on|href|src|style|class|id$)[a-z][\w-]*$/i.test(el.getAttribute('attributeName') ?? 'transform'))) {
+    if (!(svg ? SVG_TAGS : HTML_TAGS).has(el.localName) || (el.localName === 'button' && !el.dataset.say && !el.dataset.do) || (moves && !/^(?!on|href|src|style|class|id$)[a-z][\w-]*$/i.test(el.getAttribute('attributeName') ?? 'transform'))) {
       el.remove();
       continue;
     }
@@ -1522,6 +1523,8 @@ function carry() {
   tinted = -TINT;
   patterns = {};
   base.wardrobe.bare();
+  lesson?.put(lesson.step);
+  lesson = null;
   got = {};
   scene = null;
   letters?.clear();
@@ -2691,18 +2694,20 @@ function fitCaption(line) {
 let placedHeight = -1;
 function place() {
   const box = byId('question');
-  const side = !!question && innerWidth > innerHeight;
+  const words = question && lesson && [...cues.values()].find((c) => c.leaving == null && c.id === 'lead'); // in a lesson the card stands where her words were, and the board stays as it is
+  const side = !!question && !words && innerWidth > innerHeight;
   document.body.classList.toggle('asked-side', side);
   box.style.maxHeight = '';
   if (question) {
     const W = innerWidth, H = innerHeight;
     // The card never covers Velody's body, whatever it has to say: beyond its room it scrolls, and says so.
-    const room = questionRoom(W, H, APP);
+    const at = words?.box;
+    const room = at ? { maxHeight: at.h * 1.9 } : questionRoom(W, H, APP);
     box.style.maxHeight = `${room.maxHeight}px`;
-    const cardW = Math.min(side ? 300 : 520, side ? Math.round(W * 0.34) : W - 24);
+    const cardW = at ? Math.min(520, at.w) : Math.min(side ? 300 : 520, side ? Math.round(W * 0.34) : W - 24);
     box.style.width = `${cardW}px`;
     const cardH = Math.min(box.offsetHeight, room.maxHeight);
-    const p = questionPlace(W, H, cardW, cardH, APP);
+    const p = at ? { x: at.x, y: at.y + at.h - cardH } : questionPlace(W, H, cardW, cardH, APP);
     Object.assign(box.style, { left: `${p.x}px`, top: `${p.y}px` });
     placedHeight = box.offsetHeight;
     showMore();
@@ -2731,6 +2736,8 @@ byId('question').addEventListener('click', (e) => {
 });
 
 stageEl.addEventListener('click', (e) => {
+  const steer = e.target.closest('button[data-do]');
+  if (steer) return send({ type: 'steer', do: steer.dataset.do });
   const say = e.target.closest('button[data-say]');
   if (say && e.isTrusted) {
     const root = say.closest('.cue');
@@ -2762,7 +2769,7 @@ const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get(
 // The page lives as long as the app. When the server comes back with other files, the page makes room for its successor as
 // soon as nobody would notice: no song, nobody speaking, no question waiting, nothing on the screen that he may be reading, now or
 // when he comes back.
-const FILES = ['./', 'stage.js', 'pace.js', 'velody.js', 'body.js', 'face.js', 'score.js', 'tailor.js', 'wardrobe.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js', 'letters.js', 'type.js', 'ink.js', 'field.js', 'signs.js', 'tumble.js', 'core.wasm', 'spell.js'];
+const FILES = ['./', 'stage.js', 'lesson.js', 'pace.js', 'velody.js', 'body.js', 'face.js', 'score.js', 'tailor.js', 'wardrobe.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js', 'letters.js', 'type.js', 'ink.js', 'field.js', 'signs.js', 'tumble.js', 'core.wasm', 'spell.js'];
 const versions = () => Promise.all(FILES.map((f) => fetch(f, { cache: 'no-cache' }).then((r) => (r.ok ? r.headers.get('etag') : null)))).then((v) => (v.includes(null) ? null : v.join()), () => null);
 let version = versions();
 let outgrown = 0;
@@ -2791,6 +2798,15 @@ function connect(anew = false) {
   };
   ws.onmessage = (e) => handle(JSON.parse(e.data));
   ws.onclose = () => setTimeout(connect, 1500);
+}
+
+let lesson = null;
+/** Her voice moves the board of a lesson. */
+function follow(msg) {
+  if (!lesson) return;
+  if (!lesson.all('[data-id]').length) return setTimeout(follow, 100, msg); // a page that comes back gets the board and the words at once
+  if (msg.done) lesson.rest();
+  else lesson.say(msg);
 }
 
 const modelSel = byId('model');
@@ -2841,7 +2857,11 @@ function handle(msg) {
     media.audio.onplaying = () => document.body.classList.add('performing');
     media.audio.onended = media.audio.onpause = () => document.body.classList.remove('performing');
     media.audio.play().catch(() => {});
-  } else if (msg.type === 'say') {
+  } else if (msg.type === 'lesson') {
+    lesson = new Lesson(msg.acts, () => ['board', 'lead'].map((id) => cues.get(`${msg.stream}/${id}`)?.root).filter(Boolean));
+    lesson.put(0);
+  } else if (msg.type === 'saying') follow(msg);
+  else if (msg.type === 'say') {
     if (!APP) hear(msg.text, `said ${++serial}`);
   } else if (msg.type === 'question') ask(msg);
   else if (msg.type === 'clear') rest();
@@ -3045,7 +3065,7 @@ frame = requestAnimationFrame(loop);
 
 window.__stage = {
   handle, open, media, cues, queue, velodies, sig, streams, ghosts, pace,
-  get V() { return V; }, get solids() { return solids?.state?.(); }, get letters() { return letters; }, get video() { return video; }, get frames() { return frames; },
+  get V() { return V; }, get solids() { return solids?.state?.(); }, get letters() { return letters; }, get lesson() { return lesson; }, get video() { return video; }, get frames() { return frames; },
 };
 window.__frames = () => frames;
 
