@@ -51,7 +51,8 @@ function measure() {
 }
 measure();
 
-/** `x y w h` in safe-area fractions, or `full`, to a pixel box clipped to the safe area. */
+/** `x y w h` in safe-area fractions, or `full`, to a box of whole pixels clipped to the safe area: a drawing in a box with a fraction is painted
+ *  anew in every frame in which anything moves. */
 function box(place, layer) {
   const s = V.safe;
   if (!place || place === 'full') return layer === 'back' || layer === 'art' ? { x: 0, y: 0, w: V.w, h: V.h, full: true } : { ...s };
@@ -61,7 +62,8 @@ function box(place, layer) {
   const y = clamp(n[1], 0, 1);
   const w = clamp(n[2], 0.02, 1 - x);
   const h = clamp(n[3], 0.02, 1 - y);
-  return { x: s.x + x * s.w, y: s.y + y * s.h, w: w * s.w, h: h * s.h };
+  const [l, t] = [Math.round(s.x + x * s.w), Math.round(s.y + y * s.h)];
+  return { x: l, y: t, w: Math.round(s.x + (x + w) * s.w) - l, h: Math.round(s.y + (y + h) * s.h) - t };
 }
 
 // ------------------------------------------------------------------ clocks
@@ -255,6 +257,38 @@ class Listener {
     }
   }
 }
+/** A shape that is cut out of something, or filtered, is cut again in every frame if it moves or lies between things that move, on a surface of its own. So the picture goes into
+ *  a child that lies still in it and is painted once, and the shape itself has only the movement. */
+const CUTS = ['clip-path', 'mask', 'filter'];
+const PICTURE = [...CUTS, 'background', 'box-shadow', 'border-radius'];
+function cutOnce(body) {
+  const changes = new Map(); // what its animations change of each thing
+  for (const a of body.getAnimations({ subtree: true })) if (!a.effect?.pseudoElement) changes.set(a.effect.target, `${changes.get(a.effect.target) ?? ''} ${a.effect.getKeyframes().flatMap(Object.keys)}`);
+  for (const e of body.querySelectorAll(':not(svg, svg *)')) {
+    if (e.childNodes.length) continue;
+    const cs = getComputedStyle(e);
+    if (CUTS.every((p) => /^(none|)$/.test(cs.getPropertyValue(p === 'mask' ? 'mask-image' : p))) || /clip|mask|filter|background/i.test(changes.get(e))) continue;
+    if (cs.borderTopWidth !== '0px' || ['::before', '::after'].some((p) => getComputedStyle(e, p).content !== 'none')) continue;
+    const inner = document.createElement('i');
+    inner.style.cssText = `position:absolute;inset:0;${PICTURE.map((p) => `${p}:${cs.getPropertyValue(p)}`).join(';')}`;
+    for (const p of PICTURE) e.style.setProperty(p, p === 'border-radius' ? '0' : 'none', 'important');
+    e.style.willChange ||= 'transform'; // a layer that ends at its cut instead of being cut
+    e.append(inner);
+  }
+}
+/** The gradients of a drawing live beside the stage. A signal that is written on a cue or the stage goes down to everything in it, and
+ *  a gradient that is reached by one is thrown away: whatever it fills would be painted anew in every frame. Null when there is none. */
+function gradients(el, cls, css) {
+  const own = /stop[^{}]*{[^}]*var\(--(?!c\d|ink|ground)/.test(css) ? [] : [...el.querySelectorAll('linearGradient, radialGradient')].filter((g) => !signalsIn(g.outerHTML).length);
+  if (!own.length) return null;
+  const home = document.createElement('div');
+  home.className = cls;
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.append(...own);
+  home.append(svg);
+  byId('paints').append(home);
+  return home;
+}
 let sceneListener = null;
 let propsListener = null;
 
@@ -284,7 +318,8 @@ function moveCamera(dt) {
   if (!camera.is) for (const l of ['back', 'art', 'text']) layerEl[l].style.willChange = 'transform'; // see steady()
   camera.is += (want - camera.is) * (1 - Math.exp(-dt * 2));
   const c = camera.is;
-  const world = `scale(${(1 + c * (sig.pulse * (0.012 + sig.bass * 0.045) + sig.hit * 0.16)).toFixed(4)}) rotate(${(c * sig.hit * 1.6).toFixed(3)}deg)`;
+  // Never a turn: whatever is cut off at an edge that is not level is drawn on a surface of its own.
+  const world = `translate(${(c * sig.hit * 2.2).toFixed(3)}%, ${(c * sig.hit * -1.2).toFixed(3)}%) scale(${(1 + c * (sig.pulse * (0.012 + sig.bass * 0.045) + sig.hit * 0.16)).toFixed(4)})`;
   layerEl.back.style.transform = layerEl.art.style.transform = world;
   layerEl.text.style.transform = `scale(${(1 + c * sig.pulse * sig.bass * 0.022).toFixed(4)})`;
   camera.flash.style.opacity = (c * sig.hit * 0.4).toFixed(3);
@@ -401,8 +436,11 @@ function disarm(style) {
 // What a signal moves gets another size in every frame, and the browser would paint it anew at each of them: whole screens
 // sixty times a second, more than a phone has room for, so that parts of the picture stay away. Told beforehand, it paints
 // them once and only moves them.
+const LIVE = new RegExp(`var\\(--(?:${Object.keys(SIGNALS).join('|')})(?![\\w-])[^()]*\\)`, 'g');
 const MOVES = ['transform', 'translate', 'scale', 'rotate'];
 function steady(style) {
+  if (media.data && style.textShadow.includes('var(--')) style.textShadow = style.textShadow.replace(LIVE, '.5'); // a shadow that moves with the music would paint its word in every frame
+  if (media.data && style.mixBlendMode) style.mixBlendMode = ''; // what is mixed with the world behind it needs that world as a picture, in every frame; light with soft edges looks nearly the same without
   if (MOVES.some((p) => style.getPropertyValue(p).includes('var(--'))) style.setProperty('will-change', 'transform');
 }
 const RULES = [CSSStyleRule, CSSKeyframesRule, CSSKeyframeRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule, CSSLayerBlockRule, CSSNestedDeclarations];
@@ -542,6 +580,7 @@ async function know(css) {
 }
 know('');
 
+const APART = 14; // so many words of a line are layers of their own; more small ones are painted together
 const READ = 2.5; // nothing is on the screen for less than these seconds, unless a song says so
 const FONTS_WAIT = 1500; // a slow link shows a stand-in face after this
 const WORLD_WAIT = 12000; // a world is not exchanged before its picture is there
@@ -560,13 +599,18 @@ function picture(key) {
 }
 const materials = (el) => [...el.querySelectorAll('[data-material]')].filter((f) => /^[\w.-]+$/.test(f.dataset.material));
 
-/** Loads the very glyphs a cue uses, so that nothing on it changes after it has appeared. */
+/** Loads the very glyphs a cue uses, so that nothing on it changes after it has appeared. Whenever a piece of a typeface arrives the browser
+ *  paints the whole page anew; so with the first cue that wears one, what all the lines of the song need of it comes, too. */
 function prepare(el) {
   const css = [...el.querySelectorAll('style')].map((s) => s.textContent).join(' ') + el.innerHTML;
   const text = [...new Set(el.textContent)].join('');
   const weights = new Set(['400', ...(css.match(/\b[1-9]00\b/g) ?? []), ...(/bold|<h\d|<b>|<strong/.test(css) ? ['700'] : [])]);
-  const glyphs = know(css + el.getAttribute('fonts') + (scene?.css ?? ''))
-    .then((families) => Promise.allSettled(families.flatMap((f) => [...weights].map((w) => document.fonts.load(`${w} 20px "${f}"`, text)))));
+  const sung = [...new Set((media.data?.lyrics ?? []).map((l) => l.text).join(''))].join('');
+  const glyphs = know(css + el.getAttribute('fonts') + (scene?.css ?? '')).then((families) => {
+    const load = (what) => Promise.allSettled(families.flatMap((f) => [...weights].map((w) => document.fonts.load(`${w} 20px "${f}"`, what))));
+    if (sung) load(sung);
+    return load(text);
+  });
   return Promise.race([glyphs, new Promise((r) => setTimeout(r, FONTS_WAIT))]);
 }
 
@@ -594,6 +638,7 @@ async function redraw(figure, key, cue) {
     if (!cue.root.isConnected) return;
   }
   if (sheet) cue.sheets.push(adopt(sheet));
+  cue.paints.push(gradients(svg, cue.root.className, ''));
   svg.setAttribute('preserveAspectRatio', `xMidYMid ${figure.dataset.material.startsWith('pic-') ? 'slice' : 'meet'}`);
   figure.append(svg);
   if (!known) await svg.animate([{ opacity: 0 }, {}], { duration: 700, easing: 'ease-in-out' }).finished.catch(() => {});
@@ -719,15 +764,22 @@ class Cue {
     this.fixed = /(width|height|font|size|padding|margin|gap|inset|left|right|top|bottom)[^;{}"]*\dpx/.test(xml);
     hide(this.root); // set out of sight; show() when it is performed
     this.furnish();
+    this.paints = [gradients(this.body, this.root.className, xml)];
     layerEl[this.layer].append(this.root);
     this.wrap();
     // A cue whose only content is one drawing or one material is artwork: it fills its box instead of being text-fitted.
     this.isArt = !this.words.some((w) => w.parentElement === this.body) && this.body.children.length === 1 && this.body.firstElementChild.matches('svg, [data-material]');
     this.root.classList.toggle('v-art', this.isArt);
+    this.stretches = this.isArt && this.body.firstElementChild.getAttribute('preserveAspectRatio') === 'none';
+    this.root.classList.toggle('v-lasting', this.stretches);
+    this.root.classList.toggle('v-song', !!media.data);
+    this.root.classList.toggle('v-deep', /translate3d|translateZ|rotate(?:X|Y|3d)|preserve-3d/.test(xml));
+    this.root.classList.toggle('v-apart', !!media.data && this.units.length > 0 && this.units.length <= APART);
     this.speaks = this.words.length + drawnWords(this).length > 0; // a drawing with words in it says something, too
     this.listener.write();
     this.sing(now());
     this.layout();
+    if (media.data && /clip-path|mask|filter/.test(xml)) cutOnce(this.body);
     if (media.data) this.weigh();
     if (blind()) dress([...this.words, ...drawnWords(this)], paint.ground);
   }
@@ -857,8 +909,29 @@ class Cue {
     if (this.isNow !== is) this.root.classList.toggle('is-now', (this.isNow = is));
   }
 
-  layout() {
+  /** The same drawing in another place, and perhaps for longer: it goes there as it is, nothing of it is painted again. */
+  slide(el, xml) {
+    this.read(el);
+    this.xml = xml;
+    if (this.leaving != null) {
+      const { opacity } = getComputedStyle(this.root);
+      this.leaving = null;
+      this.root.classList.remove('is-out');
+      this.fade.cancel();
+      this.root.animate([{ opacity }, {}], { duration: 300, easing: 'ease-out' });
+    }
+    const layer = this.root.parentNode; // it lies over all that is there, like a new one, and under what waits for its time
+    const over = [...layer.children].slice([...layer.children].indexOf(this.root) + 1);
+    const next = over.find((e) => e.style.visibility === 'hidden') ?? null;
+    if (over.length && over[0] !== next) layer.moveBefore ? layer.moveBefore(this.root, next) : layer.insertBefore(this.root, next);
+    const { x, y, w, h } = this.laid;
     const b = (this.box = box(this.place, this.layer));
+    Object.assign(this.root.style, { translate: `${(b.x - x).toFixed(1)}px ${(b.y - y).toFixed(1)}px`, scale: `${(b.w / w).toFixed(4)} ${(b.h / h).toFixed(4)}` });
+  }
+
+  layout() {
+    const b = (this.box = this.laid = box(this.place, this.layer));
+    if (this.stretches) this.root.style.translate = this.root.style.scale = '';
     const [ax, ay] = this.align;
     Object.assign(this.root.style, { left: `${b.x}px`, top: `${b.y}px`, width: `${b.w}px`, height: `${b.h}px`, justifyContent: HALVES[ax] ?? 'center', alignItems: HALVES[ay] ?? 'center' });
     const body = this.body.style;
@@ -1009,6 +1082,7 @@ class Cue {
 
   gone() {
     this.sheets.forEach(disown);
+    for (const p of this.paints) p?.remove();
     for (const e of this.watched ?? []) edge.unobserve(e);
     for (const x of this.root.getAnimations({ subtree: true })) x.cancel(); // one that was paused would keep all of it in memory
     this.root.remove();
@@ -1886,7 +1960,8 @@ function apply(item, key) {
   }
   const there = alike(item, key);
   if (there) item.set?.gone(); // set for nothing
-  if (there?.stale) { // it means the same in this moment too
+  if (there && there.xml !== xml) there.slide(el, xml);
+  else if (there?.stale) { // it means the same in this moment too
     for (const [k, o] of cues) if (o === there) cues.delete(k);
     cues.set(key, Object.assign(there, { key, stream, stale: false }));
     there.root.animate([{}, { opacity: 1 }], { duration: 700, fill: 'forwards' });
@@ -2266,8 +2341,13 @@ function outdated(item, name) {
   return applied.has(name) && after(applied.get(name).due, when) && (item.op !== 'add' || cues.get(name)?.leaving === null);
 }
 
-/** The cue on screen that is this very cue already, in this moment or from the last one. */
-const alike = (item, name) => [...cues.values()].find((c) => c.leaving == null && c.xml === item.xml && (c.stale ? c.id === item.id : c.key === name));
+/** The cue on screen that is this very cue already, in this moment or from the last one, or the same drawing in another place. */
+const alike = (item, name) => [...cues.values()].find((c) => c.leaving == null && c.xml === item.xml && (c.stale ? c.id === item.id : c.key === name)) ?? slides(item, name);
+const shows = (xml) => xml.slice(xml.indexOf('>'));
+function slides(item, name) {
+  const c = cues.get(name);
+  return c?.stretches && !c.stale && c.layer === item.el.getAttribute('layer') && shows(c.xml) === shows(item.xml) ? c : undefined;
+}
 
 function drop(i) {
   queue[i].set?.gone();

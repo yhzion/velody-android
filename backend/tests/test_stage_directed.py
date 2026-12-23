@@ -43,6 +43,12 @@ class ShadeTest(StageTest):
         self.assertNotIn("radialGradient", shade)
         self.assertEqual([float(v) for v in re.findall(r'stop-opacity="([\d.]+)"', shade)][::6], [0.0, 0.0])
 
+    def test_the_shade_comes_with_its_line_and_not_when_it_is_sent(self) -> None:
+        p = made(sections=[{"start": 0.0, "end": 10.0, "lines": [0]}], scene="", korean={}, opening="")
+        piece = performance.Piece("l", 0)
+        piece.shot = p._shot(piece)
+        self.assertEqual(cues.attr(p._shade(piece), "at"), f"t:{p._appears(0):.2f}")
+
 
 class PartingTest(StageTest):
     def test_a_line_that_another_one_follows_clears_the_picture_for_it(self) -> None:

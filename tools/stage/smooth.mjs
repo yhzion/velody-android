@@ -3,6 +3,10 @@
 // what painting Velody costs.
 //   node tools/stage/smooth.mjs <recording.jsonl> [--web dir] [--size 821x1088@2.25] [--from s] [--for s] [--slow n]
 //        [--shots dir] [--at s,s,...] [--gl gl-egl|swiftshader] [--query extra] [--limit MB] [--worst n] [--cpu] [--json]
+//        [--surfaces] counts what the web view of the phone has to make anew while it draws, on the same graphics path (Vulkan): the images Skia
+//                     needs beside the tiles (blurs, masks, groups), the tiles that are painted, the passes, and names the peaks
+//        [--who]      with it: which things on the page are painted again and again
+import { execFileSync } from 'child_process';
 import { createRequire } from 'module';
 import { createServer } from 'http';
 import fs from 'fs';
@@ -31,6 +35,9 @@ const GL = option('gl', 'gl-egl');
 const QUERY = option('query', '');
 const WORST = Number(option('worst', 0)); // how many of the longest frames to tell about, with what happened in them
 const CPU = args.includes('--cpu') && args.splice(args.indexOf('--cpu'), 1).length > 0; // processor time of the main thread per task: says the same on a busy machine
+const flag = (name) => args.includes(`--${name}`) && args.splice(args.indexOf(`--${name}`), 1).length > 0;
+const SURFACES = flag('surfaces');
+const WHO = flag('who');
 const TRACED = !WORST;
 const JSON_ONLY = args.includes('--json') && args.splice(args.indexOf('--json'), 1).length > 0;
 const file = fs.existsSync(args[0]) ? args[0] : `${DATA}/recordings/${args[0]}`;
@@ -52,8 +59,15 @@ if (GL === 'gl-egl' && !room()) {
   console.log('Less than 7 GB are free on GPU 0: the live services need them. Nothing was measured.');
   process.exit(2);
 }
+const made = `${os.tmpdir()}/surfaces-${process.pid}`; // the layer, and what it writes down
+if (SURFACES) {
+  fs.mkdirSync(made);
+  execFileSync('gcc', ['-shared', '-fPIC', '-O2', '-o', `${made}/layer.so`, path.join(path.dirname(fileURLToPath(import.meta.url)), 'surfaces.c')]);
+  fs.writeFileSync(`${made}/layer.json`, JSON.stringify({ file_format_version: '1.0.0', layer: { name: 'VK_LAYER_surfaces', type: 'GLOBAL', library_path: './layer.so', api_version: '1.3.0', implementation_version: '1', description: 'surfaces' } }));
+}
 const browser = await chromium.launch({ executablePath: CHROME, headless: true,
-  args: [`--use-angle=${GL}`, '--ignore-gpu-blocklist', '--enable-gpu-rasterization', '--enable-unsafe-swiftshader', `--force-gpu-mem-available-mb=${LIMIT}`] });
+  env: SURFACES ? { ...process.env, VK_INSTANCE_LAYERS: 'VK_LAYER_surfaces', VK_LAYER_PATH: made, SURFACES: `${made}/list` } : process.env,
+  args: [...(SURFACES ? ['--no-sandbox', '--use-angle=vulkan'] : [`--use-angle=${GL}`]), '--ignore-gpu-blocklist', '--enable-gpu-rasterization', '--enable-unsafe-swiftshader', `--force-gpu-mem-available-mb=${LIMIT}`] });
 const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: DPR });
 page.on('pageerror', (e) => console.log('PAGE ERROR', String(e.stack || e).slice(0, 400)));
 await page.addInitScript(() => {
@@ -131,13 +145,30 @@ cdp.on('LayerTree.layerTreeDidChange', (e) => {
   most.layers = Math.max(most.layers, layers.length);
   if (MB > most.MB) Object.assign(most, { MB, list: layers.map((l) => [l.width, l.height, l.backendNodeId]) });
 });
-if (TRACED && !CPU) await cdp.send('LayerTree.enable');
+if (TRACED && !CPU && !SURFACES) await cdp.send('LayerTree.enable');
+const owners = new Map(); // layer -> what it shows
+if (WHO) {
+  await cdp.send('DOM.enable');
+  await cdp.send('LayerTree.enable');
+  cdp.on('LayerTree.layerTreeDidChange', async (e) => {
+    for (const l of e.layers ?? []) if (!owners.has(l.layerId)) {
+      owners.set(l.layerId, `layer ${l.layerId}`);
+      const { object } = await cdp.send('DOM.resolveNode', { backendNodeId: l.backendNodeId }).catch(() => ({}));
+      if (!object) continue;
+      const { result } = await cdp.send('Runtime.callFunctionOn', { objectId: object.objectId, returnByValue: true, functionDeclaration: `function () { const e = this.nodeType === 1 ? this : this.parentElement;
+        if (!e) return 'page';
+        return (e.closest('.cue')?.dataset.cue ?? '') + ' <' + e.localName + (e.id ? '#' + e.id : '') + (e.className && e.className.baseVal === undefined ? '.' + String(e.className).trim().replace(/\\s+/g, '.') : '') + '>' + (e.dataset?.layer ?? ''); }` }).catch(() => ({}));
+      if (result?.value) owners.set(l.layerId, `${result.value} ${l.width}x${l.height}`);
+    }
+  });
+}
 
 const bcdp = await browser.newBrowserCDPSession();
 const events = [];
 bcdp.on('Tracing.dataCollected', (e) => events.push(...e.value));
-if (TRACED) await bcdp.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { recordMode: 'recordAsMuchAsPossible', includedCategories: CPU ? ['toplevel', 'devtools.timeline'] : ['cc', 'viz', 'disabled-by-default-memory-infra'], excludedCategories: ['*'], memoryDumpConfig: { triggers: [] } } });
-await page.evaluate(() => {
+if (TRACED) await bcdp.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { recordMode: 'recordAsMuchAsPossible', includedCategories: SURFACES ? ['cc', 'viz', 'gpu', 'toplevel', 'blink.user_timing', 'devtools.timeline'] : CPU ? ['toplevel', 'devtools.timeline'] : ['cc', 'viz', 'disabled-by-default-memory-infra'], excludedCategories: ['*'], memoryDumpConfig: { triggers: [] } } });
+if (SURFACES) await page.waitForTimeout(700); // to begin a trace makes the browser paint everything once
+const began = await page.evaluate(() => {
   Object.assign(window.__gl, { ns: 0, n: 0, px: 0 });
   window.__gaps = [];
   let last = performance.now();
@@ -151,6 +182,8 @@ await page.evaluate(() => {
   window.__long = [];
   window.__work = [];
   window.__f0 = __stage.frames;
+  performance.mark('measured');
+  return player.now();
 });
 const t0 = Date.now();
 if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
@@ -164,7 +197,7 @@ const inside = await page.evaluate(() => ({ long: window.__long ?? [], work: win
 const secs = (Date.now() - t0) / 1000;
 let canvas = 0;
 const tiles = []; // what the tiles really take: a layer that is drawn larger is also painted larger
-for (let i = 0; i < (TRACED && !CPU ? 4 : 0); i++) {
+for (let i = 0; i < (TRACED && !CPU && !SURFACES ? 4 : 0); i++) {
   await bcdp.send('Tracing.requestMemoryDump', { deterministic: false, levelOfDetail: 'detailed' }).catch(() => {});
   await page.waitForTimeout(300);
 }
@@ -175,6 +208,11 @@ if (TRACED) {
 }
 await browser.close();
 server.close();
+if (SURFACES) {
+  surfaces(fs.readFileSync(`${made}/list`, 'utf8').split('\n').filter(Boolean).map((l) => l.split(' ').map(Number)));
+  fs.rmSync(made, { recursive: true });
+  process.exit(0);
+}
 if (process.env.TRACE) fs.writeFileSync(process.env.TRACE, JSON.stringify(events));
 
 for (const e of events) if (e.ph === 'v' && e.args?.dumps?.allocators) {
@@ -217,3 +255,61 @@ if (CPU) {
 console.log(JSON.stringify(out, null, JSON_ONLY ? 0 : 1));
 for (const f of inside.long.sort((a, b) => b.ms - a.ms).slice(0, WORST)) console.log(`${f.at.toFixed(1)} s  ${f.ms.toFixed(0)} ms  (style, layout, paint ${f.style?.toFixed(0)})  ${f.scripts.join(' | ')}`);
 if (process.env.LAYERS) for (const [w, h] of most.list.sort((a, b) => b[0] * b[1] - a[0] * a[1]).slice(0, 40)) console.log(w, h);
+
+/** What was made anew: images as [microseconds, format, width, height, samples], and the tiles of the trace. */
+function surfaces(images) {
+  const mark = events.find((e) => e.name === 'measured').ts;
+  const at = (us) => began + (us - mark) / 1e6;
+  const inTime = (t) => t >= began && t < began + secs;
+  const list = images.map(([us, format, w, h, samples]) => ({ t: at(us), format, w, h, samples })).filter((i) => inTime(i.t));
+  const tiles = events.filter((e) => e.name === 'RasterTask' && e.ph !== 'E' && inTime(at(e.ts)));
+  const notes = events.filter((e) => e.name === 'TimeStamp').map((e) => [at(e.ts), e.args.data.message]);
+  // The thread that paints and draws for the whole page; in the app's web view the app's own drawing waits for it.
+  const card = events.find((e) => e.name.startsWith('RasterDecoderImpl::'));
+  const work = events.filter((e) => e.name === 'ThreadControllerImpl::RunTask' && e.pid === card?.pid && e.tid === card.tid && e.tdur > 0 && inTime(at(e.ts)));
+  const passes = events.filter((e) => e.name === 'DirectRenderer::DrawRenderPass' && e.ph !== 'E').length / Math.max(1, events.filter((e) => e.name === 'DirectRenderer::DrawFrame' && e.ph !== 'E').length);
+  const bytes = (i) => i.w * i.h * i.samples * (i.format === 9 || i.format === 127 ? 1 : 4);
+  const bins = Array.from({ length: Math.ceil(secs * 10) }, (_, k) => ({ t: began + k / 10, images: 0, MB: 0, tiles: 0, ms: 0, sizes: new Map() }));
+  const bin = (t) => bins[Math.min(bins.length - 1, Math.floor((t - began) * 10))];
+  for (const i of list) {
+    bin(i.t).images++;
+    const size = `${i.w}x${i.h}${i.samples > 1 ? `x${i.samples}` : ''}:${i.format}`;
+    bin(i.t).sizes.set(size, (bin(i.t).sizes.get(size) ?? 0) + 1);
+    bin(i.t).MB += bytes(i) / 1e6;
+  }
+  for (const e of tiles) bin(at(e.ts)).tiles++;
+  const frames = new Map(); // its work in every sixtieth of a second: what is more than one can hold makes a frame late
+  for (const e of work) {
+    bin(at(e.ts)).ms += e.tdur / 1000;
+    const k = Math.floor(at(e.ts) * 60);
+    frames.set(k, (frames.get(k) ?? 0) + e.tdur / 1000);
+  }
+  const busiest = [...frames].sort((a, b) => b[1] - a[1]);
+  const top = [...bins].sort((a, b) => b.images - a.images || b.tiles - a.tiles);
+  const round = (v) => +v.toFixed(1);
+  const gaps = inside.gaps;
+  const out = { from: round(began), seconds: round(secs), imagesPerSecond: round(list.length / secs), imageMBPerSecond: round(list.reduce((s, i) => s + bytes(i), 0) / 1e6 / secs), most: top[0].images, tenthsOver10: bins.filter((b) => b.images > 10).length,
+    tilesPerSecond: round(tiles.length / secs), tilesMost: Math.max(...bins.map((b) => b.tiles)), passes: round(passes), cardMsPerSecond: round(work.reduce((s, e) => s + e.tdur, 0) / 1000 / secs), cardMost: round(Math.max(...bins.map((b) => b.ms))), cardFrame: busiest.slice(0, 5).map(([k, ms]) => `${round(ms)}@${round(k / 60)}`).join(' '), framesOver5: busiest.filter(([, ms]) => ms > 5).length, over33: gaps.filter((g) => g > 34).length, worst: Math.round(Math.max(...gaps)), step: inside.budget?.mostly };
+  console.log(JSON.stringify(out));
+  if (process.env.BINS) fs.writeFileSync(process.env.BINS, JSON.stringify(bins));
+  if (JSON_ONLY) return;
+  for (const b of top.slice(0, 12)) console.log(`${b.t.toFixed(1).padStart(6)} s  ${String(b.images).padStart(3)} images ${b.MB.toFixed(1).padStart(5)} MB  ${String(b.tiles).padStart(3)} tiles ${b.ms.toFixed(1).padStart(5)} ms  ${[...b.sizes].sort((x, y) => parseInt(y[0], 10) * y[1] - parseInt(x[0], 10) * x[1]).slice(0, 5).map(([size, n]) => `${n} of ${size}`).join(', ')}  ${notes.filter(([t]) => t > b.t - 0.12 && t < b.t + 0.1).map((n) => n[1]).filter((m) => / (set|add|remove|patch) /.test(m)).join(', ')}`);
+  if (!WHO) return;
+  const reasons = {}; // why there are passes
+  for (const e of events) if (e.name === 'RenderSurfaceReasonCount') for (const [k, n] of Object.entries(e.args)) if (typeof n === 'number' && n) reasons[k] = (reasons[k] ?? 0) + n;
+  const when = {};
+  for (const e of events) if (e.name === 'RenderSurfaceReasonCount') for (const [k, n] of Object.entries(e.args)) if (k !== 'total' && typeof n === 'number' && n) (when[k] ??= new Map()).set(Math.floor(at(e.ts)), n);
+  console.log('passes because of', JSON.stringify(reasons), Object.entries(when).map(([k, m]) => `\n   ${k}: ${[...m].filter(([t]) => t % 2 === 0).map(([t, n]) => `${t}s:${n}`).join(' ')}`).join(''));
+  const by = new Map(); // what it is -> when its tiles were painted
+  for (const e of tiles) {
+    const id = String(e.args.tileData?.layerId);
+    const name = owners.get(id) ?? `layer ${id}`;
+    by.set(name, (by.get(name) ?? []).concat(at(e.ts)));
+  }
+  for (const [name, when] of [...by].sort((a, b) => b[1].length - a[1].length).slice(0, 25)) {
+    const spells = [];
+    for (const t of when) if (t - (spells.at(-1)?.[1] ?? -9) < 0.2) spells.at(-1)[1] = t;
+      else spells.push([t, t]);
+    console.log(`${String(when.length).padStart(5)} tiles  ${name}  ${spells.slice(0, 8).map((q) => q.map((t) => t.toFixed(1)).join('-')).join(' ')}`);
+  }
+}
