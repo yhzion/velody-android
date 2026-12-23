@@ -816,7 +816,10 @@ export class Way {
           const p = after.kind === 'into' ? after.at.map((v, c) => v + after.into[c] * after.w * 2) : after.fit.point([5, 0.9, 0]);
           look = unit(p.map((v, c) => v - e[c]));
         } else if (after.kind === 'out') look = f;
-        else if (after.kind === 'lift' && t < (this.scenes[s.k + 1].lines?.[0]?.t ?? Infinity) - 1.2) look = unit([s.middle[0] - e[0], 0.4 - e[1], s.middle[1] - e[2]].map((v, c) => v + f[c] * 11));
+        else if (after.kind === 'lift') { // down at what is getting small, and up again when there is something to read
+          const down = t < (this.scenes[s.k + 1].lines?.[0]?.t ?? Infinity) - 1.3;
+          look = down ? unit([s.middle[0] - e[0], 0.4 - e[1], s.middle[1] - e[2]].map((v, c) => v + f[c] * 11)) : f;
+        }
       }
       if (after?.kind === 'under') { // it turns over on its way through the surface
         const a = smooth((t - s.end - after.late + 2.1) / 4.2) * Math.PI;
