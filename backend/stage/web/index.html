@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#05060a">
 <title>Velody</title>
 <script type="importmap">{"imports":{"three":"./vendor/three.module.js","three/addons/":"./vendor/jsm/"}}</script>
-<link rel="modulepreload" href="solids.js"><link rel="modulepreload" href="vendor/three.module.js">
+<link rel="modulepreload" href="take.js"><link rel="modulepreload" href="solids.js"><link rel="modulepreload" href="vendor/three.module.js">
 <style>
   :root { --ui: 'Noto Sans KR', system-ui, sans-serif; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: #05060a; color: #f3f5ff; font-family: var(--ui);
@@ -19,7 +19,7 @@
   #sky, #sky > div { position: absolute; inset: 0; }
   #stage > .layer { position: absolute; inset: 0; pointer-events: none; isolation: isolate; }
   #velody { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
-  #flash { position: absolute; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(120% 90% at 50% 50%, var(--c1), var(--c2) 45%, transparent 80%); }
+  #space { position: absolute; left: 0; bottom: 0; width: 100%; height: 100%; visibility: hidden; transform-origin: 0 100%; pointer-events: none; } /* a whole song on one surface; it is scaled up when less of it is drawn */
 
   .cue { position: absolute; display: flex; box-sizing: border-box; isolation: isolate; contain: layout style; word-break: keep-all; overflow-wrap: anywhere;
     transition: scale .4s cubic-bezier(.45,.05,.15,1), translate .4s cubic-bezier(.45,.05,.15,1); }
@@ -166,7 +166,6 @@
   <div class="layer" data-layer="text"></div>
   <div class="layer" data-layer="front"></div>
   <canvas id="solids"></canvas>
-  <div id="flash"></div>
 </div>
 <div id="players"></div>
 <div id="heard"></div>

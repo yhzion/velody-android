@@ -59,3 +59,32 @@ function ownOf(el) {
   if (el.hasAttribute('color')) has.color = colorOf(el.getAttribute('color'));
   return has;
 }
+
+/** When each word and syllable of a line is sung. */
+export function sungAt(line, next, words, until) {
+  const all = words.map((w) => [...w].length);
+  const over = line.end ?? next?.t ?? line.t + 4;
+  let chars = line.chars;
+  const n = all.reduce((a, b) => a + b, 0);
+  if (!chars || chars.length !== n) { // not measured, or written in another way: evenly
+    const spread = Math.min((over - line.t) * 0.8, 0.22 * n);
+    chars = Array.from({ length: n }, (_, k) => line.t + (spread * k) / n);
+  }
+  until = Math.min(until, over + 1.2, next ? Math.max(next.t - 0.1, chars.at(-1) + 0.2) : Infinity);
+  let k = 0;
+  const out = all.map((size, i) => {
+    const own = chars.slice(k, k + size);
+    k += size;
+    return { t: own[0], end: Math.min(chars[k] ?? Math.min(over, until), own.at(-1) + (i === all.length - 1 ? 9 : 0.7)), chars: own };
+  });
+  return { words: out, until };
+}
+/** Words that nobody sings come one after another. */
+export function shownAt(from, words, until) {
+  let at = from + 0.5;
+  return { until: Number.isFinite(until) ? until : from + 3600, words: words.map((w) => {
+    const t = at;
+    at += 0.12 + 0.03 * [...w].length;
+    return { t, end: at, chars: [...w].map((_, i) => t + i * 0.03) };
+  }) };
+}

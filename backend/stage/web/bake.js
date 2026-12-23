@@ -1,0 +1,213 @@
+// The mason and the lamplighter of a song's space, beside the page: makes triangles of the forms (forms.js) of a scene, and then works out for
+// every corner how much light comes to it from the sky, from the lamps and from what stands around it.
+// In: {scene, items, matters, light, ground}, or {drop: scene}. Out: {scene, id, bytes, n, box, moves, lit} for every piece, first without and then with its light.
+import { boxes, build, hills, meets, Mesh, STRIDE } from './forms.js';
+
+const PIECE = 9; // things in a piece
+const RAYS = 26;
+const FAR = 26; // m a look for light goes
+const CELL = 4; // m
+const linear = (v) => v ** 2.2;
+
+const rays = Array.from({ length: RAYS }, (_, k) => { // over a half ball, more of them where they count more
+  const [u, a] = [(k + 0.5) / RAYS, k * 2.399963];
+  const r = Math.sqrt(u);
+  return [Math.cos(a) * r, Math.sin(a) * r, Math.sqrt(1 - u)];
+});
+
+const queue = [];
+let working = false;
+onmessage = ({ data }) => {
+  if (data.drop != null) {
+    for (const job of queue) if (job.scene === data.drop) job.dropped = true;
+    return;
+  }
+  queue.push(data);
+  if (!working) work();
+};
+
+async function work() {
+  working = true;
+  while (queue.length) {
+    for (const job of queue) if (!job.made && !job.dropped) await shape(job); // all of a scene can be seen before the next one gets its light
+    const job = queue[0];
+    if (!job.dropped) await enlighten(job);
+    queue.shift();
+  }
+  working = false;
+}
+
+/** The triangles of a scene. */
+async function shape(job) {
+  const { items, matters, ground } = job;
+  const still = items.filter((it) => !it.moves);
+  job.lists = [];
+  for (let k = 0; k < still.length; k += PIECE) job.lists.push(still.slice(k, k + PIECE));
+  job.lists.push(...items.filter((it) => it.moves).map((it) => [it])); // what moves is a piece of its own
+  job.made = [floor(job)];
+  for (const list of job.lists) {
+    const mesh = new Mesh();
+    for (const it of list) build(mesh, it, matters);
+    job.made.push(mesh);
+    if (job.made.length % 4 === 0) await breath();
+  }
+  for (const id of job.made.keys()) send(job, id, false);
+  postMessage({ scene: job.scene, shaped: true });
+}
+
+/** And how much light comes to every corner of it. */
+async function enlighten(job) {
+  const stones = job.items.flatMap((it) => boxes(it, job.matters));
+  const grid = lay(stones);
+  const lamps = stones.filter((b) => b.m.glow > 0.2);
+  let since = performance.now();
+  for (const [id, mesh] of job.made.entries()) {
+    for (let v = 0; v < mesh.n; v++) {
+      shine(mesh, v, grid, lamps, job.light);
+      if (v % 256 === 255 && performance.now() - since > 40) {
+        await breath();
+        since = performance.now();
+        if (job.dropped) return;
+        for (const other of queue) if (!other.made && !other.dropped) await shape(other);
+      }
+    }
+  }
+  for (const id of job.made.keys()) send(job, id, true);
+  postMessage({ scene: job.scene, done: true });
+}
+
+function send(job, id, lit) {
+  const mesh = job.made[id];
+  if (!mesh.n) return;
+  const bytes = mesh.bytes.slice(0, mesh.n * STRIDE);
+  const one = id ? job.lists[id - 1][0] : null;
+  const box = extent(mesh);
+  postMessage({ scene: job.scene, id, n: mesh.n, bytes, lit, box, moves: one?.moves ? { kind: one.moves, x: one.x, y: one.moves === 'swinging' ? box[4] : one.y, z: one.z, seed: one.seed % 7 } : null }, [bytes.buffer]);
+}
+const breath = () => new Promise((ok) => setTimeout(ok));
+
+/** The ground, finer near the way. */
+function floor({ ground, matters }) {
+  const out = new Mesh(1 << 15);
+  const m = matters[ground.matter];
+  out.of(m, 3);
+  out.at = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+  const { heights, x0, z0, step, nx, nz, near } = ground;
+  const h = (i, j) => heights[Math.min(nz - 1, Math.max(0, j)) * nx + Math.min(nx - 1, Math.max(0, i))];
+  const corner = (i, j) => out.corner(x0 + i * step, h(i, j), z0 + j * step, (h(i - 1, j) - h(i + 1, j)) / (2 * step), 1, (h(i, j - 1) - h(i, j + 1)) / (2 * step), x0 + i * step, z0 + j * step);
+  for (let j = 0; j + 1 < nz; j++) for (let i = 0; i + 1 < nx; i++) if (near[j * nx + i] && near[j * nx + i + 1] && near[(j + 1) * nx + i] && near[(j + 1) * nx + i + 1]) for (const [a, b] of [[0, 0], [0, 1], [1, 1], [0, 0], [1, 1], [1, 0]]) corner(i + a, j + b);
+  return out;
+}
+
+function extent(mesh) {
+  const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  for (let v = 0; v < mesh.n; v++) for (let c = 0; c < 3; c++) {
+    const x = mesh.f[v * (STRIDE >> 2) + c];
+    if (x < b[c]) b[c] = x;
+    if (x > b[c + 3]) b[c + 3] = x;
+  }
+  return b;
+}
+
+/** What light a direction of the sky sends. */
+function sky(light, y) {
+  const u = Math.min(1, Math.max(0, y)) ** 0.55;
+  return y < -0.02 ? light.low.map((v) => v * 0.25) : [0, 1, 2].map((c) => light.low[c] * (1 - u) + light.top[c] * u);
+}
+
+function put(mesh, v, r, g, b) {
+  const o = (v * STRIDE + 32) >> 1;
+  mesh.s[o] = Math.min(65535, Math.sqrt(r / 8) * 65535);
+  mesh.s[o + 1] = Math.min(65535, Math.sqrt(g / 8) * 65535);
+  mesh.s[o + 2] = Math.min(65535, Math.sqrt(b / 8) * 65535);
+  mesh.s[o + 3] = 65535;
+}
+
+/** Boxes by the squares of the ground they stand on. */
+function lay(all) {
+  const cells = new Map();
+  for (const b of all) {
+    const [ex, ez] = [0, 2].map((c) => Math.abs(b.ax[c]) * b.hx + Math.abs(b.ay[c]) * b.hy + Math.abs(b.az[c]) * b.hz);
+    b.ey = Math.abs(b.ax[1]) * b.hx + Math.abs(b.ay[1]) * b.hy + Math.abs(b.az[1]) * b.hz;
+    b.lit = [linear(b.m.r), linear(b.m.g), linear(b.m.b)];
+    for (let i = Math.floor((b.x - ex) / CELL); i <= Math.floor((b.x + ex) / CELL); i++) for (let j = Math.floor((b.z - ez) / CELL); j <= Math.floor((b.z + ez) / CELL); j++) {
+      const key = i * 4096 + j;
+      if (!cells.has(key)) cells.set(key, []);
+      cells.get(key).push(b);
+    }
+  }
+  return cells;
+}
+
+let mark = 0;
+/** The first box in a direction, or null; `skip` is where one stands oneself. */
+function look(grid, x, y, z, dx, dy, dz, most, except = null) {
+  mark++;
+  let [i, j] = [Math.floor(x / CELL), Math.floor(z / CELL)];
+  const [si, sj] = [Math.sign(dx) || 1, Math.sign(dz) || 1];
+  const [ti, tj] = [CELL / Math.max(1e-6, Math.abs(dx)), CELL / Math.max(1e-6, Math.abs(dz))];
+  let ni = ((si > 0 ? (i + 1) * CELL - x : x - i * CELL)) / Math.max(1e-6, Math.abs(dx));
+  let nj = ((sj > 0 ? (j + 1) * CELL - z : z - j * CELL)) / Math.max(1e-6, Math.abs(dz));
+  let [best, at, t] = [null, most, 0];
+  while (t < at) {
+    for (const b of grid.get(i * 4096 + j) ?? []) {
+      if (b.mark === mark || b === except) continue;
+      b.mark = mark;
+      const d = meets(b, x, y, z, dx, dy, dz);
+      if (d > 0.03 && d < at) [best, at] = [b, d];
+    }
+    if (ni < nj) { t = ni; ni += ti; i += si; } else { t = nj; nj += tj; j += sj; }
+  }
+  look.at = at;
+  return best;
+}
+
+function shine(mesh, v, grid, lamps, light) {
+  const f = v * (STRIDE >> 2);
+  const o = v * STRIDE;
+  const n = [mesh.b[o + 12] / 127, mesh.b[o + 13] / 127, mesh.b[o + 14] / 127];
+  const [x, y, z] = [mesh.f[f] + n[0] * 0.06, Math.max(0.02, mesh.f[f + 1] + n[1] * 0.06), mesh.f[f + 2] + n[2] * 0.06];
+  const up = Math.abs(n[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+  let u = [n[1] * up[2] - n[2] * up[1], n[2] * up[0] - n[0] * up[2], n[0] * up[1] - n[1] * up[0]];
+  const l = Math.hypot(...u);
+  u = u.map((q) => q / l);
+  const w = [n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]];
+  const sum = [0, 0, 0];
+  for (const [a, b, c] of rays) {
+    const [dx, dy, dz] = [0, 1, 2].map((q) => u[q] * a + w[q] * b + n[q] * c);
+    let most = FAR;
+    const down = dy < -0.02 ? -y / dy : Infinity; // the ground gives light back, too
+    if (down < most) most = down;
+    const hit = look(grid, x, y, z, dx, dy, dz, most);
+    if (hit) {
+      if (hit.m.glow > 0.2) continue; // its light is reckoned below
+      const face = Math.max(0, -(dx * light.sun[0] + dy * light.sun[1] + dz * light.sun[2])) * 0.35 + 0.1;
+      const s = sky(light, 0.4);
+      for (let c = 0; c < 3; c++) sum[c] += hit.lit[c] * (light.sunny[c] * face + s[c] * 0.35 + light.fill[c]) * (hit.thin) + (1 - hit.thin) * s[c];
+    } else if (down < FAR) {
+      const s = sky(light, 0.6);
+      for (let c = 0; c < 3; c++) sum[c] += light.floor[c] * (light.sunny[c] * Math.max(0, light.sun[1]) * 0.6 + s[c] * 0.6 + light.fill[c]);
+    } else {
+      const s = sky(light, dy);
+      for (let c = 0; c < 3; c++) sum[c] += s[c];
+    }
+  }
+  for (let c = 0; c < 3; c++) sum[c] = sum[c] / RAYS + light.fill[c];
+  for (const b of lamps) {
+    const [dx, dy, dz] = [b.x - x, b.y - y, b.z - z];
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 > 700) continue;
+    const d = Math.sqrt(d2) || 1;
+    const cos = (dx * n[0] + dy * n[1] + dz * n[2]) / d;
+    const size = 4 * Math.max(b.hx * b.hy, b.hx * b.hz, b.hy * b.hz); // the larger face of it
+    const near = Math.min(1, size / d2);
+    const wrap = Math.max(0, cos * (1 - near * 0.4) + near * 0.4);
+    if (wrap <= 0) continue;
+    const e = (b.m.glow * size * wrap * 0.9) / (d2 + size * 0.4 + 0.3);
+    if (e < 0.004) continue;
+    const hit = look(grid, x, y, z, dx / d, dy / d, dz / d, d * 0.97, b);
+    const through = hit && hit.m !== b.m ? 1 - hit.thin : 1;
+    for (let c = 0; c < 3; c++) sum[c] += b.lit[c] * e * through;
+  }
+  put(mesh, v, ...sum);
+}

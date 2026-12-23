@@ -1,7 +1,7 @@
 // The stage. Cues arrive over a WebSocket (or from the app, or from a recording), wait on the clock of the scene, and are
 // drawn the moment they are due. Nothing on this stage ever cuts: whatever comes grows out of what is there, by one
 // mechanism (`transform`), and everything that moves is driven by one frame loop that stops when nobody is looking.
-import { Velody, VELODY_MOODS } from './velody.js';
+import { Painter, Velody, VELODY_MOODS } from './velody.js';
 import { lipsAt } from './face.js';
 import { readFeel, readRows, Score } from './score.js';
 import { PIECES, readLook, tailored } from './wardrobe.js';
@@ -9,8 +9,9 @@ import { Dancer } from './dance.js';
 import { dress, mindGround, ownShadow, pass } from './ground.js';
 import { MIDDLE, Pace } from './pace.js';
 import { Letters, ready as lettersReady } from './letters.js';
-import { spell as readSpelling } from './spell.js';
+import { shownAt, spell as readSpelling, sungAt } from './spell.js';
 import { Lesson } from './lesson.js';
+import { Take } from './take.js';
 
 const Q = new URLSearchParams(location.search);
 const APP = Q.get('app') === '1';
@@ -257,38 +258,6 @@ class Listener {
 }
 let sceneListener = null;
 let propsListener = null;
-
-// The camera moves with the beat as strongly as the scene asks for.
-const camera = { want: 0, is: 0, flash: byId('flash') };
-/** The eye wanders through the world and back; it never stands still while music plays. The compositor does it alone, no frame is spent on it. */
-const wander = matchMedia('(prefers-reduced-motion: reduce)').matches ? null : layerEl.back.animate([[0, 0, 1.03], [1.1, -0.9, 1.09], [-0.7, 1.2, 1.12], [-1.2, -0.6, 1.05], [0, 0, 1.03]].map(([x, y, k]) => ({ translate: `${x}% ${y}%`, scale: String(k), easing: 'ease-in-out' })),
-  { duration: 64000, iterations: Infinity });
-wander?.cancel();
-function wanders() {
-  if (!wander) return;
-  const want = !!media.data && playing() && pace.has.drift;
-  if (want && wander.playState !== 'running') wander.play();
-  else if (!want && wander.playState === 'running') media.data ? wander.pause() : wander.cancel();
-}
-function moveCamera(dt) {
-  wanders();
-  const want = pace.has.drift ? camera.want : 0;
-  if (!want && camera.is < 0.002) {
-    if (camera.is) {
-      camera.is = 0;
-      for (const l of ['back', 'art', 'text']) layerEl[l].style.transform = layerEl[l].style.willChange = '';
-      camera.flash.style.opacity = '0';
-    }
-    return;
-  }
-  if (!camera.is) for (const l of ['back', 'art', 'text']) layerEl[l].style.willChange = 'transform'; // see steady()
-  camera.is += (want - camera.is) * (1 - Math.exp(-dt * 2));
-  const c = camera.is;
-  const world = `scale(${(1 + c * (sig.pulse * (0.012 + sig.bass * 0.045) + sig.hit * 0.16)).toFixed(4)}) rotate(${(c * sig.hit * 1.6).toFixed(3)}deg)`;
-  layerEl.back.style.transform = layerEl.art.style.transform = world;
-  layerEl.text.style.transform = `scale(${(1 + c * sig.pulse * sig.bass * 0.022).toFixed(4)})`;
-  camera.flash.style.opacity = (c * sig.hit * 0.4).toFixed(3);
-}
 
 // ------------------------------------------------------------------ time expressions
 
@@ -600,43 +569,7 @@ async function redraw(figure, key, cue) {
   still.style.visibility = 'hidden'; // whatever moves now must not leave its picture behind
 }
 
-// ------------------------------------------------------------------ how much there is at once
-
-// Every picture that moves on its own costs a phone memory and a pass over the screen. A song asks for five of them in every
-// line, over two worlds that have five each: beyond what a phone can carry the picture flickers. So the painted ornaments of
-// a song have a number, in one cue and in all; the largest and the nearest stay. Words, photos and answers are never counted.
-const pace = new Pace(performance.now());
-const ornaments = (el) => materials(el).filter((f) => /^(pic|cut)-/.test(f.dataset.material));
-
-/** Lets a figure go, or come back, softly; one that is gone is not there for the compositor either. */
-function spare(f, away, now) {
-  if (!!f.spared === away) return;
-  f.spared = away;
-  f.sparing?.cancel();
-  f.sparing = null;
-  if (now) {
-    f.classList.toggle('v-spared', away);
-    return;
-  }
-  f.classList.remove('v-spared');
-  const a = (f.sparing = f.animate(away ? [{}, { opacity: 0 }] : [{ opacity: 0 }, {}], { duration: 700, easing: 'ease-in-out', fill: away ? 'forwards' : 'none' }));
-  a.finished.then(() => {
-    if (f.sparing !== a) return;
-    f.classList.toggle('v-spared', away);
-    a.cancel();
-    f.sparing = null;
-  }, () => {});
-}
-
-/** Shares the room out: what came last first, the worlds behind it after that. A cue that is leaving keeps what it has. */
-function share() {
-  if (!media.data) return;
-  const here = [...cues.values()].filter((c) => c.leaving == null && c.ornaments?.length);
-  here.sort((a, b) => (a.layer === 'back') - (b.layer === 'back') || b.born - a.born);
-  const { each, all } = pace.has;
-  let room = all;
-  for (const c of here) c.ornaments.forEach((f, i) => spare(f, i >= each || --room < 0, !c.shown || wall() - c.shown < 0.05));
-}
+const pace = new Pace(performance.now()); // what this phone can carry
 
 // ------------------------------------------------------------------ cues
 
@@ -728,15 +661,7 @@ class Cue {
     this.listener.write();
     this.sing(now());
     this.layout();
-    if (media.data) this.weigh();
     if (blind()) dress([...this.words, ...drawnWords(this)], paint.ground);
-  }
-
-  /** Its painted ornaments, the most important first: whole pictures, then by size. */
-  weigh() {
-    const size = new Map(ornaments(this.body).map((f) => [f, f.offsetWidth * f.offsetHeight * (f.dataset.material.startsWith('pic-') ? 100 : 1)]));
-    this.ornaments = [...size.keys()].sort((a, b) => size.get(b) - size.get(a));
-    this.ornaments.forEach((f, i) => i >= pace.has.each && spare(f, true, true));
   }
 
   read(el) {
@@ -1529,7 +1454,7 @@ function carry() {
   scene = null;
   letters?.clear();
   spelled.clear();
-  camera.want = 0;
+  leaveSpace();
   for (const id of [...pending.keys()]) arrived(id);
   handsUp = false;
   ownPlace = base.moved = null;
@@ -1620,8 +1545,6 @@ function applyScene(el) {
   const colors = (el.getAttribute('palette') || '').split(/[\s,]+/).filter((c) => /^#[0-9a-f]{3,8}$/i.test(c));
   const ink = el.getAttribute('ink');
   setPalette(colors, /^#[0-9a-f]{3,8}$/i.test(ink ?? '') ? ink : null);
-  const cam = parseFloat(el.getAttribute('camera'));
-  if (Number.isFinite(cam) && !STILL) camera.want = clamp(cam, 0, 1);
   const bg = el.getAttribute('bg');
   if (bg && !loads(bg)) {
     setSky(bg);
@@ -1778,7 +1701,6 @@ function put(c) {
   }
   const past = givesWay(c).filter((o) => o !== before);
   cues.set(c.key, c);
-  share();
   transform(before?.leaving == null ? before : null, past, c);
   grounded = 0;
 }
@@ -2031,6 +1953,7 @@ function foresee() {
 
 /** Words may wander, wrap differently, grow or go: she keeps an eye on them, and on the place she was given. */
 function mindWords() {
+  if (inSpace) return; // there she has places of her own
   if (wall() - watched < 0.25) return;
   watched = wall();
   foresee();
@@ -2119,7 +2042,10 @@ function receiveCue(stream, xml) {
   if (op === 'act' || op === 'acts' || op === 'piece') return cast(el, op, id, stream);
   const at = el.getAttribute('at');
   if (op === 'add' && expired({ el, stream })) return; // drawn too late: nobody needs its pictures any more
-  if (op === 'add' && el.getAttribute('layer') === 'letters' && !spell(stream, el)) plainly(el);
+  if (op === 'add' && el.getAttribute('layer') === 'letters') {
+    if (el.hasAttribute('line') && take?.able) return take.verse(parseInt(el.getAttribute('line'), 10), readSpelling(el), id.endsWith('-ko')); // it stands in the space of its song
+    if (!spell(stream, el)) plainly(el);
+  }
   if (el.getAttribute('layer') === 'letters') return;
   const spelt = op === 'patch' && spelled.get(`${stream}/${id}`);
   if (spelt) { // the same word somewhere else
@@ -2147,8 +2073,10 @@ function receiveCue(stream, xml) {
 
 const roomOfLetters = () => ({ w: V.w, h: V.h, floor: V.h, safe: V.safe, dpr: devicePixelRatio });
 let letters = null; // see letters.js; null while there is nothing to draw them with
+let take = null; // the space of a song, see take.js
+const places = new Map(); // song id -> descriptions of its place, which may come before the song
+
 const spelled = new Map(); // name -> [stream, cue], to be timed again when the song is measured better
-const hers = new Float32Array(24);
 
 /** A cue of the letters. False when they cannot be drawn on this phone. */
 function spell(stream, el) {
@@ -2176,33 +2104,36 @@ function unspell(name) {
   if (spelled.delete(name)) letters?.drop(name);
 }
 
-/** When each word and syllable of a line is sung. */
-function sungAt(line, next, words, until) {
-  const all = words.map((w) => [...w].length);
-  const over = line.end ?? next?.t ?? line.t + 4;
-  let chars = line.chars;
-  const n = all.reduce((a, b) => a + b, 0);
-  if (!chars || chars.length !== n) { // not measured, or written in another way: evenly
-    const spread = Math.min((over - line.t) * 0.8, 0.22 * n);
-    chars = Array.from({ length: n }, (_, k) => line.t + (spread * k) / n);
-  }
-  until = Math.min(until, over + 1.2, next ? Math.max(next.t - 0.1, chars.at(-1) + 0.2) : Infinity);
-  let k = 0;
-  const out = all.map((size, i) => {
-    const own = chars.slice(k, k + size);
-    k += size;
-    return { t: own[0], end: Math.min(chars[k] ?? Math.min(over, until), own.at(-1) + (i === all.length - 1 ? 9 : 0.7)), chars: own };
-  });
-  return { words: out, until };
+// ---- the space of a song
+
+/** What is known of the song goes to its take. */
+function enterSpace() {
+  if (!take?.able) return;
+  for (const m of places.get(media.data.id) ?? []) settleIn(m);
+  take.play(media.data);
 }
-/** Words that nobody sings come one after another. */
-function shownAt(from, words, until) {
-  let at = from + 0.5;
-  return { until: Number.isFinite(until) ? until : from + 3600, words: words.map((w) => {
-    const t = at;
-    at += 0.12 + 0.03 * [...w].length;
-    return { t, end: at, chars: [...w].map((_, i) => t + i * 0.03) };
-  }) };
+/** A description of the place, and its colours for whatever the page itself writes over it. */
+function settleIn(m) {
+  take?.learn(m.plan, m.from);
+  setPalette(m.plan.palette, m.plan.ink);
+  base.setPalette(m.plan.palette.slice(1, 4));
+}
+let inSpace = false;
+/** Its surface comes up over what was there, once, when its first picture is drawn; from then on there is no change of scene until the song is over. */
+function showSpace(on) {
+  if (inSpace === on) return;
+  inSpace = on;
+  const el = take.canvas;
+  el.style.visibility = 'visible';
+  const a = el.animate([{ opacity: on ? 0 : 1 }, { opacity: on ? 1 : 0 }], { duration: on ? 900 : 600, easing: 'ease-in-out', fill: 'forwards' });
+  if (!on) a.finished.then(() => inSpace || (el.style.visibility = ''), () => {});
+}
+function leaveSpace() {
+  if (!take?.able || !take.music) return;
+  take.end();
+  if (!inSpace) return;
+  showSpace(false);
+  base.into(Painter.of(velodySvg), ...middle());
 }
 
 /** The same words as text, for a phone that cannot draw letters, and for letters that a typeface does not have. */
@@ -2223,14 +2154,6 @@ let stands = 0;
 function noteThings(list) {
   stands = 0;
   for (const m of list) if (stands < 8 && !m.coming && m.h > 12 && !m.el.spared && m.el.matches('[data-material^="cut-"], [data-material$=".glb"]')) standing.set([m.x + m.w / 2, m.y + m.h / 2, m.w, m.h], stands++ * 4);
-}
-
-/** Her body as circles, for the letters to bounce off. */
-function herBody() {
-  if (!media.data || !base.pos.r) return 0;
-  if (base.colliders) return Math.min(8, base.colliders(hers));
-  hers.set([base.pos.x, base.pos.y, base.pos.r * 0.95]);
-  return 1;
 }
 
 /** What is to be read or seen waits a moment until she has stepped aside. */
@@ -2340,6 +2263,7 @@ function refold() {
   measure();
   if (was.w === V.w && was.h === V.h && JSON.stringify(was.safe) === JSON.stringify(V.safe)) return;
   letters?.size(roomOfLetters());
+  take?.size(V.w, V.h, devicePixelRatio);
   // The first frame on the new screen is the old one, whole and centred; from there everything goes to its new place.
   const k = Math.min(1, V.w / was.w, V.h / was.h);
   const [dx, dy] = [(V.w - was.w * k) / 2, (V.h - was.h * k) / 2];
@@ -2353,7 +2277,7 @@ function refold() {
     reshape(c);
   }
   for (const q of queue) q.set?.layout();
-  for (const v of velodies.values()) {
+  if (!inSpace) for (const v of velodies.values()) {
     Object.assign(v.pos, { x: v.pos.x * k + dx, y: v.pos.y * k + dy, r: v.pos.r * k });
     v.moved = null;
     if (v.placeExpr) seat(v);
@@ -2378,14 +2302,19 @@ const engine = import('./solids.js').then((m) => {
 const alphabet = lettersReady().then(() => {
   const canvas = Object.assign(document.createElement('canvas'), { id: 'letters' });
   layerEl.text.before(canvas);
-  letters = new Letters({ canvas });
+  letters = new Letters(canvas);
   letters.size(roomOfLetters());
   letters.light(look());
-  if (media.data) letters.music(media.data.beats);
+  const surface = Object.assign(document.createElement('canvas'), { id: 'space' });
+  byId('sky').after(surface);
+  take = new Take(surface);
+  take.still = STILL;
+  if (take.able) take.size(V.w, V.h, devicePixelRatio);
+  if (media.data) enterSpace();
 }).catch((e) => console.warn('letters', e)); // without them words are text
 function syncSolids(dt) {
   const spots = new Map();
-  if (!media.data || pace.has.solid) for (const c of cues.values()) {
+  for (const c of cues.values()) {
     if (c.leaving != null) continue;
     for (const f of c.body.querySelectorAll('[data-material$=".glb"]')) if (!spots.has(f.dataset.material) || !c.stale) spots.set(f.dataset.material, f);
   }
@@ -2769,7 +2698,7 @@ const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get(
 // The page lives as long as the app. When the server comes back with other files, the page makes room for its successor as
 // soon as nobody would notice: no song, nobody speaking, no question waiting, nothing on the screen that he may be reading, now or
 // when he comes back.
-const FILES = ['./', 'stage.js', 'lesson.js', 'pace.js', 'velody.js', 'body.js', 'face.js', 'score.js', 'tailor.js', 'wardrobe.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js', 'letters.js', 'type.js', 'ink.js', 'field.js', 'signs.js', 'tumble.js', 'core.wasm', 'spell.js'];
+const FILES = ['./', 'stage.js', 'lesson.js', 'pace.js', 'velody.js', 'body.js', 'face.js', 'score.js', 'tailor.js', 'wardrobe.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js', 'letters.js', 'type.js', 'ink.js', 'field.js', 'signs.js', 'tumble.js', 'core.wasm', 'spell.js', 'take.js', 'way.js', 'verses.js', 'space.js', 'forms.js', 'bake.js'];
 const versions = () => Promise.all(FILES.map((f) => fetch(f, { cache: 'no-cache' }).then((r) => (r.ok ? r.headers.get('etag') : null)))).then((v) => (v.includes(null) ? null : v.join()), () => null);
 let version = versions();
 let outgrown = 0;
@@ -2826,15 +2755,14 @@ function handle(msg) {
     } else {
       later(() => [...streams.values()].some((s) => s.open) || settle(), 600);
     }
-  } else if (msg.type === 'data' && msg.key?.startsWith('glyphs')) letters?.learn(msg.value);
+  } else if (msg.type === 'data' && msg.key?.startsWith('glyphs')) (media.data ? take?.verses : letters)?.learn(msg.value);
   else if (msg.type === 'data' && msg.key === 'music') {
     if (media.data?.id && media.data.id === msg.value.id) { // measured better meanwhile; the song goes on
       Object.assign(media.data, msg.value);
       rehearse();
       choreograph();
       for (const c of [...cues.values(), ...queue.map((q) => q.set).filter(Boolean)]) c.time();
-      letters?.music(media.data.beats);
-      for (const [stream, el] of [...spelled.values()]) spell(stream, el);
+      take?.play(media.data);
       return;
     }
     account();
@@ -2843,7 +2771,7 @@ function handle(msg) {
     rehearse();
     choreograph();
     pace.start(performance.now(), MIDDLE); // in the middle, whatever came before it, and more as soon as there is room
-    letters?.music(media.data.beats);
+    enterSpace();
     tune();
     if (msg.value.url && !APP) media.audio = Object.assign(new Audio(msg.value.url), { preload: 'auto' });
   } else if (msg.type === 'data' && msg.key === 'taste') {
@@ -2851,6 +2779,11 @@ function handle(msg) {
       media.data.taste = msg.value;
       rehearse();
     }
+  } else if (msg.type === 'space') {
+    if (msg.from <= 0) places.delete(msg.id);
+    places.set(msg.id, [...(places.get(msg.id) ?? []), msg]);
+    if (places.size > 4) places.delete(places.keys().next().value);
+    if (media.data?.id === msg.id) settleIn(msg);
   } else if (msg.type === 'dance') {
     dances.set(msg.id, msg.plan);
     if (dances.size > 8) dances.delete(dances.keys().next().value);
@@ -2971,8 +2904,7 @@ if (!APP) {
 function tune() {
   const { glow, fine } = pace.has;
   stageEl.classList.toggle('v-plain', !glow);
-  base.painter.refine(fine);
-  share();
+  if (base.painter.canvas) base.painter.refine(fine);
 }
 
 /** The song is over, or another one begins: the server hears how it went on this phone. */
@@ -3020,7 +2952,7 @@ function loop(ts) {
     did(name, at);
     at = performance.now();
   };
-  for (const g of ghosts) if (g.moving || camera.is) aim(g);
+  for (const g of ghosts) if (g.moving) aim(g);
   syncVideo(dt);
   mindWords();
   done('words minded');
@@ -3029,10 +2961,7 @@ function loop(ts) {
   updateSignals(t, dt);
   sceneListener?.write();
   propsListener?.write();
-  moveCamera(dt);
-  let went = false;
-  for (const [key, c] of cues) if (!c.frame(t)) went = cues.delete(key);
-  if (went) share();
+  for (const [key, c] of cues) if (!c.frame(t)) cues.delete(key);
   for (let i = ghosts.length - 1; i >= 0; i--) if (!stepGhost(ghosts[i])) ghosts.splice(i, 1);
   visit();
   done('cues');
@@ -3041,6 +2970,8 @@ function loop(ts) {
     score.early(t, tailor);
   }
   owed += dt;
+  const inside = !!media.data && take?.ready; // she and the words are in the space of the song
+  if (inside) take.seat(base);
   if (frames % pace.has.rate === 0) {
     for (const [id, v] of velodies) {
       if (!v.frame(wall(), owed, sig) && id !== 'velody') {
@@ -3052,8 +2983,13 @@ function loop(ts) {
   }
   done('Velody');
   if (base.dancer.queue?.length && performance.now() - ts < 6) base.dancer.prepare();
+  if (inside) {
+    take.frame(t, dt, sig, pace.has, base, pace.step);
+    done('space');
+    showSpace(true);
+  }
   if (letters?.type.order?.length || letters?.type.count) {
-    letters.move(t, pace.step, hers, herBody(), standing, stands);
+    letters.move(t, pace.step, null, 0, standing, stands);
     done('letters moved');
     letters.draw();
     done('letters');
@@ -3068,7 +3004,7 @@ frame = requestAnimationFrame(loop);
 
 window.__stage = {
   handle, open, media, cues, queue, velodies, sig, streams, ghosts, pace,
-  get V() { return V; }, get solids() { return solids?.state?.(); }, get letters() { return letters; }, get lesson() { return lesson; }, get video() { return video; }, get frames() { return frames; },
+  get V() { return V; }, get solids() { return solids?.state?.(); }, get letters() { return letters; }, get take() { return take; }, get lesson() { return lesson; }, get video() { return video; }, get frames() { return frames; },
 };
 window.__frames = () => frames;
 

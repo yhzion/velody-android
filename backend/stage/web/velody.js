@@ -538,13 +538,14 @@ void main() {
 }`;
 
 /** Paints every creature of one stage on one canvas, right after the last of them has moved. */
-class Painter {
+export const PICTURE = 768; // points on a side of the picture of her in a space, and the size of the stage she then believes to be on
+export class Painter {
   static of(root) {
     return (Painter.all ??= new WeakMap()).get(root) ?? new Painter(root);
   }
 
-  constructor(root) {
-    Painter.all.set(root, this);
+  /** For the stage of an answer it paints on a canvas over the page; with a `gl` into a picture that belongs to a space (take.js). */
+  constructor(root, gl = null) {
     this.root = root;
     this.crowd = new Set();
     this.slots = new Array(SLOTS).fill(null);
@@ -554,6 +555,16 @@ class Painter {
     this.paints = new Float32Array((STROKES[1] + LIMBS) * 4);
     this.boxes = new Float32Array(4);
     this.time = 0;
+    this.fine = 2;
+    this.box = { x: 0, y: 0, w: 0, h: 0 };
+    if (gl) {
+      this.gl = gl;
+      [this.w, this.h, this.dpr] = [PICTURE, PICTURE, 1];
+      this.box = { x: 0, y: 0, w: PICTURE, h: PICTURE };
+      this.build();
+      return;
+    }
+    Painter.all.set(root, this);
     this.canvas = document.createElement('canvas');
     this.canvas.style.cssText = 'position:absolute;left:0;top:0;pointer-events:none;will-change:transform';
     root.after(this.canvas);
@@ -567,8 +578,6 @@ class Painter {
       this.build();
       for (const v of this.crowd) v.formChanged = v.form != null;
     });
-    this.fine = 2;
-    this.box = { x: 0, y: 0, w: 0, h: 0 };
     new ResizeObserver(([e]) => this.resize(e.contentRect.width, e.contentRect.height)).observe(root.parentNode);
     this.blind = 0;
     setInterval(() => this.revive(), 10000);
@@ -584,7 +593,7 @@ class Painter {
   /** The browser paints a canvas that has lost its picture white, over everything beneath it. */
   set lost(is) {
     this.dark = is;
-    this.canvas.style.visibility = is ? 'hidden' : '';
+    if (this.canvas) this.canvas.style.visibility = is ? 'hidden' : '';
   }
 
   get lost() {
@@ -623,6 +632,14 @@ class Painter {
     gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RG16F, GRID, GRID, SLOTS);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    if (this.canvas) return;
+    gl.activeTexture(gl.TEXTURE10);
+    gl.bindTexture(gl.TEXTURE_2D, (this.picture = gl.createTexture()));
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, PICTURE, PICTURE);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, (this.into = gl.createFramebuffer()));
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.picture, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
   /** The shader is compiled beside the page; until it is there nothing waits for it. */
@@ -682,12 +699,14 @@ class Painter {
   }
 
   join(v) {
+    if (this.canvas && !this.lost) this.canvas.style.visibility = '';
     this.crowd.add(v);
     v.slot = Math.max(0, this.slots.indexOf(null));
     this.slots[v.slot] = v;
   }
 
   leave(v) {
+    if (this.canvas && this.crowd.size === 1) this.canvas.style.visibility = 'hidden'; // nobody is on it
     this.crowd.delete(v);
     this.slots[v.slot] = null;
   }
@@ -695,7 +714,7 @@ class Painter {
   /** Called by every creature as it moves; the picture is made once, before the browser paints. */
   request(t) {
     this.time = t;
-    if (this.asked) return;
+    if (this.asked || !this.canvas) return; // whoever owns the space says when
     this.asked = true;
     queueMicrotask(() => {
       this.asked = false;
@@ -718,7 +737,15 @@ class Painter {
     const all = this.around(this.crowd);
     all[2] = Math.max(all[2], all[0] + 1);
     all[3] = Math.max(all[3], all[1] + 1);
-    this.frame(all);
+    if (this.canvas) this.frame(all);
+    else {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.into);
+      gl.viewport(0, 0, PICTURE, PICTURE);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.clearColor(0, 0, 0, 0);
+      this.painted = true;
+    }
     gl.clear(gl.COLOR_BUFFER_BIT);
 
     const together = new Map();
@@ -953,6 +980,16 @@ export class Velody {
     this.born = null;
     this.leaving = null;
     this.alive = true;
+  }
+
+  /** From one stage to another: she takes her place there at once. */
+  into(painter, x, y, r) {
+    this.painter.leave(this);
+    this.painter = painter;
+    painter.join(this);
+    this.formChanged = this.form != null;
+    this.drops.length = 0;
+    this.place(x, y, r, true);
   }
 
   // ---- what the stage asks of her

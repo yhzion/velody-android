@@ -467,7 +467,9 @@ export class Type {
     this.tick = this.want = 0;
     this.behindTime = false; // the world is still catching up with a jump
     this.cap = CAP;
-    this.wash = [0, 0];
+    this.least = null; // px; the smallest letters, where the page does not tell
+    this.threads = true; // what hangs, hangs on something
+    this.there = 1; // how much of all of it can be seen
     this.size(400, 800);
   }
 
@@ -497,7 +499,8 @@ export class Type {
   }
 
   /** A line to be sung: {name, box, words: [{text, t, end, size, letters: [{glyph, t}], in, hold, out}], until, set, align, path, in, hold,
-   *  out, color, seed}. All times are of the song. One that is known already is replaced. */
+   *  out, color, seed}. All times are of the song. One that is known already is replaced. `waits`: all of it stands there from `shown` on without light, and
+   *  every letter lights up when it is sung; `over`: when the line has been read, for one that stays. */
   line(l) {
     l.seed = seedOf(l.name + l.words.map((w) => w.text).join(' '));
     l.align ??= ['center', 'center'];
@@ -526,6 +529,7 @@ export class Type {
         c.from = c.start = c.T - time;
         c.old = null;
       });
+      if (l.waits) for (const c of w.letters) c.from = c.start = Math.min(l.shown, c.T - 0.05);
       w.from = Math.min(...w.letters.map((c) => c.from));
     });
     // When each word is let go: with its line, or one after another as soon as all of it has been sung. A line stays whole that long.
@@ -579,7 +583,7 @@ export class Type {
   lay(l) {
     l.box = l.where ? l.where() : l.box;
     compose(l);
-    const least = Math.max(26, Math.min(this.w, this.h) * 0.062); // smaller than this nobody reads it at arm's length
+    const least = this.least ?? Math.max(26, Math.min(this.w, this.h) * 0.062); // smaller than this nobody reads it at arm's length
     for (let tries = 0; tries < 5; tries++) {
       const small = Math.min(...l.words.flatMap((w) => w.letters.map((c) => c.em)));
       if (small >= least) break; // its place is too narrow for it: it gets more, around the same middle
@@ -1006,7 +1010,7 @@ export class Type {
     const h = w.stay;
     const fps = num(h, 'fps');
     if (fps) t = Math.floor(t * fps) / fps;
-    const u = clamp((t - w.T) / Math.max(0.25, w.release - w.T), 0, 1);
+    const u = clamp((t - w.T) / Math.max(0.25, Math.min(w.release, l.over ?? Infinity) - w.T), 0, 1);
     const grow = (key, or) => (h[key] ? lerp(h[key][0][0], h[key][0][1], smooth(u)) : or);
     const s = t - c.t; // since this very syllable is sung
     const hit = s < 0 ? 0 : Math.min(1, s / 0.03) * Math.exp(-s * 6.5);
@@ -1169,6 +1173,14 @@ export class Type {
     const echo = w.echoes ? Math.round(num(w.stay, 'echo')) : 0;
     const kind = each(w.come);
     for (const c of w.letters) {
+      if (l.waits && t < c.T) {
+        this.pose(l, w, c, null, c.T, POSE);
+        POSE.heat = 0;
+        POSE.dim = 0.66 * (1 - smooth((t - c.T + LEAD) / LEAD));
+        POSE.see = 0.85 * smooth((t - l.shown) / 0.6);
+        this.put(c.glyph, c.glyph.whole[0], POSE, c.em, color, l.seed + c.k);
+        continue;
+      }
       if (t < c.from) {
         const wait = num(w.come, 'wait');
         if (!wait) continue;
@@ -1190,6 +1202,7 @@ export class Type {
         continue;
       }
       this.pose(l, w, c, null, t, POSE);
+      if (l.over) POSE.dim = 0.6 * smooth((t - l.over) / 1.4); // it stays behind, and steps back
       if (POSE.one > 0.999 && c.k) continue; // all of them have become one drawing
       if (echo && t > w.T) {
         const [gx, gy, see] = [num(w.stay, 'gap', 0), num(w.stay, 'gap', 0.8, 1), POSE.see];
@@ -1207,7 +1220,7 @@ export class Type {
         }
         Object.assign(POSE, { x, y, line, see });
       }
-      if (w.stay.hang && t > w.from) this.thread(POSE, c, t < c.T ? (t - c.from) / (c.T - c.from) : 1, color);
+      if (w.stay.hang && this.threads && t > w.from) this.thread(POSE, c, t < c.T ? (t - c.from) / (c.T - c.from) : 1, color);
       this.put(c.glyph, c.glyph.whole[0], POSE, c.em, color, l.seed + c.k);
     }
   }
@@ -1284,7 +1297,7 @@ export class Type {
     q[o] = P.x; q[o + 1] = P.y; q[o + 2] = P.z; q[o + 3] = P.a;
     q[o + 4] = cell * P.sx; q[o + 5] = cell * P.sy; q[o + 6] = P.lean; q[o + 7] = glyph.slot;
     for (let k = 0; k < 8; k++) q[o + 8 + k] = piece.quad[k];
-    q[o + 16] = color[0]; q[o + 17] = color[1]; q[o + 18] = color[2]; q[o + 19] = P.see;
+    q[o + 16] = color[0]; q[o + 17] = color[1]; q[o + 18] = color[2]; q[o + 19] = P.see * this.there;
     q[o + 20] = P.bend; q[o + 21] = P.twist; q[o + 22] = P.melt; q[o + 23] = P.puff;
     q[o + 24] = P.weight; q[o + 25] = P.line; q[o + 26] = P.wipe; q[o + 27] = P.heat;
     q[o + 28] = P.sign; q[o + 29] = P.mix; q[o + 30] = (seed % 997) / 997; q[o + 31] = piece.channel + (piece.cut ? 4 : 0);

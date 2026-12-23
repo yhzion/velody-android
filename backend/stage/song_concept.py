@@ -104,6 +104,8 @@ class Evidence:
     pictures: list[Seen] = field(default_factory=list)
     frames: list[Image.Image] = field(default_factory=list)  # of the video, in its order
     texts: list[tuple[str, str]] = field(default_factory=list)  # where it was read, what it says
+    stills: list[tuple[float, Image.Image]] = field(default_factory=list)  # all there are, with their seconds in the video
+    length: float = 0.0  # of the video
     video: str = ""
     official: bool = False  # the artist or the label has published it for the song
     names: list[str] = field(default_factory=list)  # of the artist, as the catalogues write them
@@ -344,16 +346,23 @@ def _comments(video_id: str, about: str, found: Evidence) -> None:
 
 def _frames(video_id: str, found: Evidence) -> None:
     """Pictures from all over the video, as YouTube shows them along its time line."""
-    boards = [f for f in _about(video_id).get("formats") or [] if f.get("format_note") == "storyboard" and (f.get("width") or 0) >= 160]
+    found.stills, found.length = _stills(video_id)
+    found.frames = _evenly([s for _, s in found.stills if ImageStat.Stat(s.convert("L")).stddev[0] > 18], FRAMES) or found.frames  # neither black nor an empty place
+
+
+def _stills(video_id: str) -> tuple[list[tuple[float, Image.Image]], float]:
+    """All of those pictures with their times in the video, about one in two seconds, and how long it is."""
+    about = _about(video_id)
+    boards = [f for f in about.get("formats") or [] if f.get("format_note") == "storyboard" and (f.get("width") or 0) >= 160]
     if not boards:
-        return
-    board = max(boards, key=lambda f: f["width"])
+        return [], 0.0
+    board, length = max(boards, key=lambda f: f["width"]), float(about.get("duration") or 0)
     w, h = board["width"], board["height"]
-    parts = _evenly(board["fragments"], FRAMES)
     with ThreadPoolExecutor(FRAMES, "concept") as pool:
-        sheets = list(pool.map(lambda part: _picture(part["url"]), parts))
+        sheets = list(pool.map(lambda part: _picture(part["url"]), board["fragments"]))
     shots = [s.crop((x * w, y * h, (x + 1) * w, (y + 1) * h)) for s in sheets for y in range(s.height // h) for x in range(s.width // w)]
-    found.frames = _evenly([s for s in shots if ImageStat.Stat(s.convert("L")).stddev[0] > 18], FRAMES) or found.frames  # neither black nor an empty place
+    count = min(len(shots), round(length * board["fps"])) if board.get("fps") and length else len(shots)
+    return [((n + 0.5) * length / count, shot) for n, shot in enumerate(shots[:count])], length
 
 
 def _evenly(things: list, n: int) -> list:
@@ -521,6 +530,69 @@ def _usable(sheet: dict[str, str]) -> bool:
     return len(sheet.get("PALETTE", "").split()) == 5 and {"INK", "PAINT", "COLOURS", "STUFF", "TYPE"} <= sheet.keys()
 
 
+# ------------------------------------------------------------------ what the official video does with light, along the song
+
+COURSE_S = 25.0
+STILLS = 4  # of every part
+ASSUMED = "times laid from the beginning, not checked"
+COURSE = """You see stills of the official video of a song, in rows: one row for each part of the song, S0 on top, each with its number. A director makes a new work with the same mood, so tell him the
+course of light and colour, not the plot. Never describe people, bodies, faces, clothes, weapons or lettering; a person is "a figure". Answer in English with exactly these lines, nothing else:
+S0: light: where it comes from, hard or soft, how dark; colours: two or three hex values, the one that rules first; space: empty or full, near or wide; movement and energy; under 30 words
+one such line for every row, then
+TURN: at which part or parts light and colour change most, from what to what, and what it feels like, under 30 words"""
+
+
+def course(track: dict, scenes: list[dict], model: str, found: Evidence | None = None) -> dict | None:
+    """{"scenes": {number: what the video does there}, "turn", "times"}, or None when there is no official video. Blocking; kept with the song."""
+    file = KEPT / f"{_named(track)}-course-{len(scenes)}.json"
+    if file.is_file():
+        return {**(kept := json.loads(file.read_text())), "scenes": {int(k): v for k, v in kept["scenes"].items()}}
+    if not found or not found.stills:
+        found = Evidence()
+        found.named.set()
+        title, artist = music._clean_title(track["title"]), track.get("artist", "")
+        listed = json.loads(music._run_ytdlp(["--flat-playlist", "--dump-single-json", f"ytsearch8:{artist} {title} official MV"], None))["entries"]
+        video = _official(listed, title, artist)
+        if not video or _OTHER_VIDEO.search(video["title"]) or not _published(video, artist):
+            return None
+        found.stills, found.length = _stills(video["id"])
+    elif not found.official:
+        return None
+    if len(found.stills) < 2 * len(scenes):
+        return None
+    w, h = 240, 135
+    strip = Image.new("RGB", (STILLS * w + 60, len(scenes) * h))
+    pen = ImageDraw.Draw(strip)
+    for k, s in enumerate(scenes):
+        pen.text((30, k * h + h // 2), f"S{k}", fill="white", anchor="mm", font=ImageFont.load_default(22))
+        for j in range(STILLS):
+            t = s["t"] + (s["end"] - s["t"]) * (j + 0.5) / STILLS
+            shot = min(found.stills, key=lambda one: abs(one[0] - t))[1]
+            strip.paste(shot.resize((w, h)), (60 + j * w, k * h))
+    jpeg = io.BytesIO()
+    strip.save(jpeg, "JPEG", quality=85)
+    for m in dict.fromkeys((model, *EYES)):
+        said, stop = [], threading.Event()
+        late = threading.Timer(COURSE_S, stop.set)
+        late.start()
+        try:
+            models.stream_model(m, COURSE, [_url(jpeg.getvalue()), {"type": "text", "text": f"{len(scenes)} rows."}], said.append, stop, 1500)
+        except Exception as why:  # noqa: BLE001  another one may see them
+            log.warning("%s: %s did not see the video: %s", track["title"], m, str(why)[:160])
+            continue
+        finally:
+            late.cancel()
+        text = "".join(said)
+        told = {int(m[1]): decent(m[2])[:300] for m in re.finditer(r"^\W*S(\d+)\W*:\s*(.+)$", text, re.M) if int(m[1]) < len(scenes)}
+        if len(told) >= 0.7 * len(scenes):
+            turn = re.search(r"^\W*TURN\W*:\s*(.+)$", text, re.M)
+            out = {"scenes": told, "turn": decent(turn[1])[:300] if turn else "", "times": ASSUMED, "lengths": [round(found.length), round(scenes[-1]["end"])]}
+            KEPT.mkdir(exist_ok=True)
+            file.write_text(json.dumps(out, ensure_ascii=False))
+            return out
+    return None
+
+
 # ------------------------------------------------------------------ the sheet of a song that is performed
 
 
@@ -555,6 +627,7 @@ class Concept:
     def __init__(self, track: dict, model: str):
         self.track, self.model = track, model
         self.sheet: dict[str, str] = {}
+        self.found: Evidence | None = None  # what it was read from, when it has just been read
         self.seen = asyncio.Event()  # its colours and its light are settled, or it will have none
         self.known = asyncio.Event()  # all is there that a painter needs, or nothing will come
         self.task = asyncio.create_task(self._find())
@@ -571,7 +644,7 @@ class Concept:
                 return
             if not self.track.get("artist") or "_sung" in self.track or self.track["id"].startswith("velody-"):
                 return  # a song of her own has no world yet
-            found = await asyncio.to_thread(look_up, self.track)
+            found = self.found = await asyncio.to_thread(look_up, self.track)
             looked = time.monotonic() - t0
             if not found.pictures and not found.frames:
                 log.info("%s: no picture of the song was found in %.1fs, it is painted from its words alone", title, looked)

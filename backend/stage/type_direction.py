@@ -122,33 +122,40 @@ def key_word(words: list[str], known: Counter) -> int:
     return max(range(len(words)), key=weight)
 
 
-def plain(n: int, text: str, sheet: dict | None, loud: float | None, *, before: str = "", song: dict[int, str] | None = None, section: int = 0) -> str:
-    """A line as the rules of this song would set it: in its one matter, with what its letters do by nature. A louder section takes
-    the wilder of its habits, a line that comes back does what it did, and now and then nothing happens at all."""
+def verse(n: int, text: str, sheet: dict | None, loud: float | None, *, act: str | None = None, song: dict[int, str] | None = None) -> str:
+    """A line as it stands in the space of its song: in the song's one matter, its key word larger. It is there before it is sung, lights up with the
+    voice and stays behind. `act`: what the description of the place
+    wants its letters to do, and then they do not stay as they are."""
     law = letters_line(sheet)
     kind = " ".join(filter(None, ((sheet or {}).get("TYPE", ""), (sheet or {}).get("STYLE", ""))))
     matter = law.get("matter") or "paper"
-    acts = law["acts"].split() or list(NATURE[matter])
     loud = 0.5 if loud is None else loud
-    acts.sort(key=lambda a: a not in CALM)
-    ring = acts if len(acts) < 3 else acts[: -1] if loud < 0.55 else acts[1:]
-    first = next((k for k, t in (song or {}).items() if t == text), n)  # the same words, the same way
-    act = ring[(section + first) % len(ring)]
-    if loud < 0.45 and first % 4 == 3:
-        act = "still"
     words = text.split()
     known = Counter(re.sub(r"\W", "", w.lower()) for t in dict.fromkeys((song or {n: text}).values()) for w in t.split())
     k = key_word(words, known)
-    size = 1.5 if loud < 0.45 else 2.0 if loud < 0.75 else 2.5
-    latin = not re.search(r"[^\x00-\u024f\u2000-\u206f]", text)
-    font, weight = faces(kind)[latin]
-    accent = ' color="3"' if matter in ("neon", "clay", "metal", "print") and act != "still" else ""
-    body = " ".join(f'<b size="{size}"{accent}>{html.escape(w)}</b>' if i == k and len(words) > 1 else html.escape(w) for i, w in enumerate(words))
-    out = act
-    if (g := UPWARDS.get(law.get("gravity", ""))) and act not in ("still", "echo", "brush", "melt"):
-        out += f" g:{g}"
-    look = f'font="{font}" weight="{weight}" matter="{matter}" set="{"even" if act in ("still", "ribbon") else "fill"}"' + (' color="1"' if matter == "neon" else "")
-    if act == "ribbon":
-        look += ' path="M2 64 C22 26 40 26 52 48 S82 74 98 34"'
-    come = "from:old law:spring time:.6 spread:.25" if before and (first + section) % 5 == 2 and act not in ("still", "brush", "echo") else act
-    return f'<cue layer="letters" {look} in="{come}" hold="{act}" out="{out}">{body}</cue>'
+    size = 1.35 if loud < 0.45 else 1.7 if loud < 0.75 else 2.0
+    font, weight = faces(kind)[_latin(text)]
+    accent = ' color="3"' if matter in ("neon", "clay", "metal", "print") else ""
+    aside, deep = [], 0  # what others call in between stands small
+    for w in words:
+        deep += w.count("(")
+        aside.append(deep > 0)
+        deep = max(0, deep - w.count(")"))
+    k = key_word([w if not a else "" for w, a in zip(words, aside)], known) if not all(aside) else k
+    body = " ".join(f'<b size="{size}"{accent}>{html.escape(w)}</b>' if i == k and len(words) > 1 else f'<b size=".5">{html.escape(w)}</b>' if aside[i] and not all(aside) else html.escape(w) for i, w in enumerate(words))
+    come = hold = out = ""
+    if act:
+        come = hold = out = act
+        if (g := UPWARDS.get(law.get("gravity", ""))) and act not in ("still", "echo", "brush", "melt"):
+            out += f" g:{g}"
+    look = f'font="{font}" weight="{weight}" matter="{matter}" set="fill"' + (' color="1"' if matter == "neon" else "")
+    return f'<cue layer="letters" {look} in="{come}" hold="{hold}" out="{out}">{body}</cue>'
+
+
+def below(korean: str) -> str:
+    """The Korean of a line: quiet, under it."""
+    return f'<cue layer="letters" font="Noto Sans KR" weight="500" set="even" in="" hold="" out="">{html.escape(korean)}</cue>'
+
+
+def _latin(text: str) -> bool:
+    return not re.search(r"[^\x00-\u024f\u2000-\u206f]", text)

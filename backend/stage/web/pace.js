@@ -3,17 +3,17 @@
 // time and never in the middle of a line. What was too much a moment ago is tried again only much later.
 // Words, their moments and the clock of the music are not in the list: they are never taken.
 
-/** What each step has. `each`, `all`: painted ornaments of a song in one cue and on the whole screen; `solid`: 3D things in a song turn, instead of
- *  their picture; `glow`: filters and
- *  blending; `drift`: the worlds move with the music; `fine`: pixels of Velody's body per CSS pixel; `rate`: of her frames one in so many. */
+/** What each step has. Of the space of a song: `points`, how much of its surface's width is really drawn; `mirror`: wet floors show what stands on them;
+ *  `motes`: what floats in the air. `glow`: fine relief of matter, filters and blending; `fine`: pixels of Velody's body per CSS pixel; `rate`: of her
+ *  frames one in so many. */
 export const STEPS = [
-  { each: 4, all: 7, solid: true, glow: true, drift: true, fine: 2, rate: 1 },
-  { each: 3, all: 5, solid: true, glow: true, drift: true, fine: 2, rate: 1 },
-  { each: 3, all: 3, solid: true, glow: true, drift: true, fine: 2, rate: 1 },
-  { each: 2, all: 2, glow: false, drift: true, fine: 2, rate: 1 },
-  { each: 1, all: 1, glow: false, drift: false, fine: 2, rate: 1 },
-  { each: 1, all: 1, glow: false, drift: false, fine: 1.25, rate: 1 },
-  { each: 1, all: 1, glow: false, drift: false, fine: 1.25, rate: 2 },
+  { points: 1, mirror: true, motes: 1, glow: true, fine: 2, rate: 1 },
+  { points: 0.9, mirror: true, motes: 1, glow: true, fine: 2, rate: 1 },
+  { points: 0.8, mirror: true, motes: 0.7, glow: true, fine: 2, rate: 1 },
+  { points: 0.72, mirror: true, motes: 0.5, glow: false, fine: 2, rate: 1 },
+  { points: 0.66, mirror: false, motes: 0.4, glow: false, fine: 2, rate: 1 },
+  { points: 0.58, mirror: false, motes: 0.2, glow: false, fine: 1.25, rate: 1 },
+  { points: 0.5, mirror: false, motes: 0, glow: false, fine: 1.25, rate: 2 },
 ];
 export const MIDDLE = 3; // where every song begins
 
@@ -202,7 +202,7 @@ export class Pace {
     while (p99 > 0 && (left -= gaps[p99]) > 0) p99--;
     const mostly = at.indexOf(Math.max(...at)); // the step most of the song was shown at
     const [all, least] = [STEPS[0], STEPS[mostly]];
-    const without = [least.all < all.all && `${all.all - least.all} of ${all.all} ornaments`, !least.solid && 'turning 3D things', !least.glow && 'glow', !least.drift && 'moving worlds', least.fine < all.fine && 'fine body', least.rate > 1 && 'half of her frames'].filter(Boolean);
+    const without = [least.points < all.points && `${Math.round((1 - least.points) * 100)} % of the points across`, !least.mirror && 'mirrors', !least.glow && 'relief and glow', least.motes < all.motes && 'motes', least.fine < all.fine && 'fine body', least.rate > 1 && 'half of her frames'].filter(Boolean);
     return { without, frames, late, own, rises, mostly, at: at.map((n) => Math.round((100 * n) / Math.max(1, frames))), over33: gaps.slice(35).reduce((a, b) => a + b, 0), p99, step: this.step, low, high, drops, heat: this.heat, beat: Math.round(this.beat * 10) / 10, worst: this.worst(6) };
   }
 }
