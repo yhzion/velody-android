@@ -8,9 +8,9 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
 /** The pose of a move at a count, whole or between two; before its first and after its last count it stands still. */
 export function sample(move, count, mirrored, out) {
-  const { data, counts } = move;
-  const last = counts * KEYS;
-  const at = clamp(count * KEYS, 0, last);
+  const { data, counts, keys = KEYS } = move;
+  const last = counts * keys;
+  const at = clamp(count * keys, 0, last);
   const i = Math.min(last - 1, Math.floor(at));
   const f = at - i;
   const a = Math.max(0, i - 1) * SIZE, b = i * SIZE, c = b + SIZE, d = Math.min(last, i + 2) * SIZE;
@@ -36,8 +36,8 @@ const bytes = (text) => {
 const json = (url) => fetch(url).then((r) => (r.ok ? r.json() : null)).catch(() => null);
 
 /** Whether the second half of a move is the mirror of its first: then it need not be danced to the other side as well. */
-function even({ data, counts }) {
-  const half = (counts * KEYS) / 2;
+function even({ data, counts, keys = KEYS }) {
+  const half = (counts * keys) / 2;
   let far = 0;
   for (let i = 0; i < half; i++) for (let k = 4; k < SIZE; k++) far += Math.abs(data[i * SIZE + PAIR[k]] * SIGN[PAIR[k]] - data[(i + half) * SIZE + k]);
   return far / (half * (SIZE - 4)) < 6; // of 127
@@ -72,6 +72,13 @@ export class Repertoire {
       m.even = even(m);
     }
     return m;
+  }
+
+  /** The point choreography of a song: learned from a dancer (a table of its own), or written for this song. */
+  point({ name, table: learned, text, counts, keys, says, hands }) {
+    const m = learned ? { data: bytes(learned), counts, keys } : read(text);
+    if (!m || (learned && m.data.length !== (counts * keys + 1) * SIZE)) return null;
+    return { name: `point ${name}`, style: 'own', energy: 5, says, hands, ...(learned ? m : { counts: m.counts, data: table(m) }), even: learned ? true : even(learned ? m : { data: table(m), counts: m.counts }) };
   }
 
   /** A move of somebody's own, written in counts. */
@@ -193,11 +200,19 @@ export function compose({ beats, lyrics, id, title }, repertoire, plan = {}) {
     uses.set(m.name, (uses.get(m.name) ?? 0) + 1);
     [before, last] = [last, m.name];
   };
+  const nearest = (t) => { // a count of its own, wherever the bars were thought to begin
+    let i = b.findIndex((x) => x > t);
+    if (i < 0) i = b.length;
+    const c = i > 0 ? i - 1 + (t - b[i - 1]) / ((b[i] ?? b[i - 1] + clock.beat) - b[i - 1]) : 0;
+    return Math.round((c - first) / per);
+  };
+  const hooks = []; // counts on which a hook begins
   const starts = parts.map((p, k) => (k ? Math.round(countAt(p.start) / bar) * bar : Math.min(0, -Math.ceil(first / per / bar) * bar)));
   parts.forEach((p, k) => {
     const end = k + 1 < parts.length ? starts[k + 1] : total;
     const own = known(plan.sections?.[k]).filter(fits);
     const [hook, want] = [p.is === 'hook', WANT[p.is]];
+    if (hook) for (let c = starts[k]; c + phrase <= end; c += phrase * 4) hooks.push(c);
     // The next of a list that is not worn out yet; else what is fresh in the repertoire.
     const next = (list, n) => {
       const m = list[n % (list.length || 1)];
@@ -227,7 +242,29 @@ export function compose({ beats, lyrics, id, title }, repertoire, plan = {}) {
       c += counts;
     }
   });
-  return { ...clock, styles, slots, parts, total };
+  return { ...clock, styles, slots: pointed(slots, plan.point && repertoire.point(plan.point), plan.point?.at?.map(nearest) ?? hooks, total), parts, total };
+}
+
+/** The choreography with the point of the song in its places. There she has arms and legs, and nowhere else. */
+function pointed(slots, move, at, total) {
+  if (!move) return slots;
+  const long = move.counts < 8 ? 8 : move.counts;
+  const limbs = { armL: 1, armR: 1, legs: 1 };
+  let free = -Infinity;
+  const places = at.filter((from) => from + long <= total && from >= free && (free = from + long));
+  if (!places.length) return slots;
+  const out = places.map((from) => ({ from, counts: long, name: move.name, move, is: 'point', mirrored: false, scale: 1, limbs, hands: move.hands }));
+  for (const s of slots) { // whatever else she does gives way
+    let from = s.from;
+    const end = s.from + s.counts;
+    for (const p of places) {
+      if (p >= end || p + long <= from) continue;
+      if (p > from) out.push({ ...s, from, counts: p - from, limbs: null });
+      from = p + long;
+    }
+    if (from < end) out.push({ ...s, from, counts: end - from, limbs: null });
+  }
+  return out.sort((x, y) => x.from - y.from);
 }
 
 /** The dances for a song of which nothing is known but how it sounds. */
@@ -248,6 +285,7 @@ export class Dancer {
     this.wish = null; // moves that somebody has asked for: { from, moves, limbs }
     this.asked = null; // the limbs that a wish wants
     this.limbs = null; // those that the move she is in wants
+    this.hands = null; // and how it holds its hands
     this.slot = -1;
     this.cursor = 0;
     this.scale = 1;
@@ -266,13 +304,23 @@ export class Dancer {
       this.wish = null;
       this.since = -9;
       this.last = 0;
-    } else if (this.score) this.leave();
+    }
+    const now = this.id === song.id && this.score && this.last > 0 ? this.score.slots[this.slot] : null;
+    const same = now && song.beats.beats.length === this.beats.length && song.beats.beats.every((t, i) => Math.abs(t - this.beats[i]) < 0.02);
     this.id = song.id;
     this.beats = song.beats.beats;
     this.score = compose(song, this.repertoire, plan);
+    if (same) { // the phrase she is in is danced to its end, and a point that has begun without her waits for its next place
+      const [from, end] = [now.from, now.from + now.counts];
+      const { slots } = this.score;
+      const cut = (s, a, z) => ({ ...s, from: a, counts: z - a, limbs: a === s.from && z === s.from + s.counts ? s.limbs : null });
+      const before = slots.filter((s) => s.from < from).map((s) => cut(s, s.from, Math.min(from, s.from + s.counts)));
+      const after = slots.filter((s) => s.from + s.counts > end && (s.from >= end || s.is !== 'point')).map((s) => cut(s, Math.max(end, s.from), s.from + s.counts));
+      this.score.slots = [...before, { ...now, counts: (after[0]?.from ?? end) - from }, ...after];
+    } else if (now) this.leave();
     this.slot = -1;
     this.cursor = 0;
-    this.queue = [...new Set([...this.score.slots.map((s) => s.name), ...(this.queue ?? [])])]; // their tables first, one by one
+    this.queue = [...new Set([...this.score.slots.filter((s) => !s.move).map((s) => s.name), ...(this.queue ?? [])])]; // their tables first, one by one
     return this.score;
   }
 
@@ -283,7 +331,7 @@ export class Dancer {
   }
 
   forget() {
-    this.score = this.wish = this.asked = this.limbs = null;
+    this.score = this.wish = this.asked = this.limbs = this.hands = null;
     this.id = undefined;
   }
 
@@ -348,7 +396,10 @@ export class Dancer {
     if (!slot) return false;
     // half a count before the one she is already on her way into the next move
     const wished = wish && count >= wish.from - 0.5;
-    this.limbs = wished ? this.asked : slot.limbs;
+    const over = !wished && next ? clamp((count - next.from) * 2 + 1, 0, 1) : 0;
+    const shown = over > 0 && next.limbs ? next : slot; // they grow on the way there, and are whole on count one
+    this.limbs = wished ? this.asked : shown.limbs;
+    this.hands = wished ? null : shown.hands ?? null;
     if (wished) {
       const n = Math.floor((count - wish.from) / wish.phrase), into = count - wish.from - n * wish.phrase;
       this.turn(wish.moves[mod(n, wish.moves.length)], into, n & 1, out);
@@ -358,9 +409,8 @@ export class Dancer {
       this.scale += (1 - this.scale) * 0.06;
     } else {
       this.slotPose(slot, count, out);
-      const over = next ? clamp((count - next.from) * 2 + 1, 0, 1) : 0;
       if (over > 0) this.blend(out, this.slotPose(next, count, this.b), over);
-      this.scale += (slot.scale - this.scale) * 0.06;
+      this.scale += (shown.scale - this.scale) * (shown.is === 'point' ? 0.3 : 0.06);
     }
     this.last = t;
     const gone = t < this.since ? 1 : clamp((t - this.since) / 0.5, 0, 1); // before it: he went back in the song
@@ -372,7 +422,7 @@ export class Dancer {
   }
 
   slotPose(slot, count, out) {
-    return this.turn(this.repertoire.move(slot.name), count - slot.from, slot.mirrored, out);
+    return this.turn(slot.move ?? this.repertoire.move(slot.name), count - slot.from, slot.mirrored, out);
   }
 
   /** A short move is danced to one side and to the other until its phrase is over; on its last half count she is already on her way

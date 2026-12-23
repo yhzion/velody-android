@@ -407,7 +407,7 @@ export class Body {
   }
 
   /** On the stage: `m` is the matrix of her frame, x and y where her middle is when she stands still. */
-  project(m, x, y, act, dt, colors) {
+  project(m, x, y, act, dt, colors, hands) {
     const { at, box, edge, grown, near, spot, pose: p } = this;
     const size = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) * near;
     this.count = 0;
@@ -457,7 +457,7 @@ export class Body {
       const [r, gr, b] = arm ? colors[0] : colors[2];
       const own = colors[1], k = arm ? SHADE.arm : SHADE.leg;
       const red = lerp(own[0], r, k), green = lerp(own[1], gr, k), blue = lerp(own[2], b, k);
-      const shape = arm ? HANDS[act?.[`shape${name}`]] ?? HANDS.mitt : null;
+      const shape = arm ? HANDS[act?.[`shape${name}`] ?? hands?.[i]] ?? HANDS.mitt : null;
       const big = arm ? act?.[`scale${name}`] ?? 1 : 1;
       for (let j = 0; j < 3; j++) {
         const d = AT[bones[j]];
