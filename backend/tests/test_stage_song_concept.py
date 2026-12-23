@@ -58,7 +58,7 @@ def jpeg(seed: int, size: tuple[int, int] = (640, 640)) -> bytes:
 
 
 def found(official: bool = True) -> song_concept.Evidence:
-    return song_concept.Evidence([('cover of "BREAK EVEN" by ILLIT', picture(1)), ("thumbnail of the video", picture(2, (1280, 720)))],
+    return song_concept.Evidence([song_concept.Seen("song", "cover of the song", "Apple", picture(1)), song_concept.Seen("video", "thumbnail", "YouTube", picture(2, (1280, 720)))],
                                  [picture(n, (320, 180)) for n in (3, 4)], [("Genius", "about kindness")], "mv1", official)
 
 
@@ -111,11 +111,39 @@ class SourcesTest(ConceptTest):
 
         with mock.patch.object(finder, "fetch", fetch), mock.patch.object(music, "_run_ytdlp", ytdlp):
             evidence = look_up(TRACK)
-        covers = [caption for caption, _ in evidence.pictures if caption.startswith("cover")]
-        self.assertEqual({'cover of "album 1" by ILLIT, 2026, K-Pop'}, set(covers))
+        covers = {p.caption for p in evidence.pictures if p.kind in ("song", "album")}
+        self.assertEqual({'cover of the album "album 1" by ILLIT, 2026, K-Pop'}, covers)
+        self.assertIn("song: no cover of its own", evidence.report())
+        self.assertRegex(evidence.report(), "artist: not found, tried .* / ")  # in other words the second time
         self.assertEqual(("mv", True), (evidence.video, evidence.official))
         self.assertEqual(3, len(evidence.frames))  # the three stills, when the storyboard does not come
         self.assertIn("- 습관성 친절은 범죄", evidence.texts[0][1])
+
+    def artist(self, fit: list) -> song_concept.Evidence:
+        """What is found of the artist when the web has two pictures and the model that sees them answers with these."""
+        evidence = song_concept.Evidence(names=["ILLIT (아일릿)"], album="BREAK EVEN")
+        evidence.named.set()
+        listed = [{"title": "ILLIT BREAK EVEN", "source": f"news{n}.com", "thumb": str(n)} for n in (1, 2)] + [{"title": "ILLIT", "source": "youtube.com", "thumb": "3"}]
+        with mock.patch.object(finder, "web", return_value=listed) as self.web, mock.patch.object(finder, "small", lambda url: picture(int(url))), \
+                mock.patch.object(finder, "ask", side_effect=fit) as self.asked:
+            song_concept._artist("체포하겠어", "ILLIT", evidence)
+        return evidence
+
+    def test_a_picture_from_the_web_counts_only_when_a_model_has_seen_the_artist_on_it(self) -> None:
+        self.assertEqual(["news2.com"], [p.source for p in self.artist([{"fit": [2, 9]}]).pictures])
+        self.assertNotIn("youtube.com", self.asked.call_args.args[0])
+        again = self.artist([])  # the next song of the release
+        self.web.assert_not_called()
+        self.assertEqual(["news2.com"], [p.source for p in again.pictures])
+
+    def test_what_is_not_found_is_looked_for_in_other_words_and_then_said(self) -> None:
+        for answers in ([{"fit": []}, {"fit": []}], [TimeoutError(), {"fit": []}]):
+            evidence = self.artist(answers)
+            self.assertEqual(2, len({call.args[1] for call in self.web.call_args_list}))
+            self.assertIn("artist: not found, tried ILLIT", evidence.report())
+        with mock.patch.object(song_concept.models, "stream_model", says(SHEET + "\nARTIST: striped shirts")):
+            sheet = song_concept.draw_up(TRACK, found(), "m")
+        self.assertEqual(("not found", "not found"), (sheet["ARTIST"], sheet["ALBUM"]))  # whatever the model believes to have seen
 
     def test_a_video_that_only_somebody_made_is_not_artwork(self) -> None:
         with mock.patch.object(song_concept.models, "stream_model", says(SHEET.replace("ARTWORK: 2 empty, 3 empty", "ARTWORK: 3 empty"))):
@@ -175,7 +203,7 @@ class SheetTest(ConceptTest):
             says(SHEET)(model, *rest)
         with mock.patch.object(song_concept.models, "stream_model", stream):
             self.assertTrue(song_concept.draw_up(TRACK, found(), "m"))
-        self.assertEqual(["m", song_concept.EYES[0]], tried)
+        self.assertEqual({"m", song_concept.EYES[0]}, set(tried))
 
     def test_the_second_time_it_is_there_at_once_whichever_upload_is_played(self) -> None:
         async def run(track):
