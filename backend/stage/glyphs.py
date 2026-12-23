@@ -52,7 +52,10 @@ def _faces(changed: int) -> dict[str, list[tuple[tuple[int, int], str, list[tupl
 
 
 def _all_faces() -> dict:
-    return _faces((FONTS / "fonts.css").stat().st_mtime_ns)
+    try:
+        return _faces((FONTS / "fonts.css").stat().st_mtime_ns)
+    except FileNotFoundError:  # no typefaces here: the words are text
+        return {}
 
 
 def weight_of(family: str, wanted: int) -> int:

@@ -8,6 +8,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { CPU, GPU, room } from './room.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require('/home/feel_so_good/.nvm/versions/node/v26.13.0/lib/node_modules/playwright');
 const DATA = process.env.CUE_DATA || `${os.homedir()}/.local/share/velody/stage`;
@@ -33,7 +34,7 @@ const server = createServer((q, r) => {
   r.end(fs.readFileSync(at));
 });
 await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
-const browser = await chromium.launch({ executablePath: '/home/feel_so_good/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome', headless: true, args: ['--use-angle=gl-egl', '--ignore-gpu-blocklist', '--enable-gpu-rasterization'] });
+const browser = await chromium.launch({ executablePath: '/home/feel_so_good/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome', headless: true, args: room() ? GPU : CPU });
 const work = fs.mkdtempSync(path.join(path.dirname(path.resolve(out)), 'film-'));
 const films = [];
 for (const [n, part] of parts.entries()) {

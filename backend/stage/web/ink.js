@@ -115,7 +115,7 @@ void main() {
 #else
     float s = 0.;
 #endif
-    float h = smoothstep(-.17, .0, d); h *= h * (.55 - .4 * fInk.w);
+    float h = smoothstep(-.17, .0, d); h = (h * h * .3 + smoothstep(-.075, .0, d) * .45) * (1. - .75 * fInk.w); // close to the edge the ground is itself, whatever the world does
 #ifdef NEON
     float glow = exp(min(0., d) * 17.) * (1. - smoothstep(-.12, -.17, d)); // light needs dark around it
     vec3 c = base * glow * .5;
@@ -196,10 +196,10 @@ void main() {
   n.xy += vec2(fTurn.z, -fTurn.w) * .8 + (vUv - .5) * vec2(.35, .7) + (texture(uNoise, vWorld / 900.).r - .5) * .35; // no metal is quite flat
   vec3 r = reflect(vec3(0., 0., -1.), normalize(n));
   float y = r.y + .08 * sin(r.x * 5. + vWorld.x * .004 + uTime * .5);
-  vec3 sky = mix(vec3(1.), base, .35), dark = mix(base * .16, uGround, .5);
-  c = mix(sky, base * .72, smoothstep(-.75, -.1, y));
+  vec3 sky = mix(vec3(1.), base, .35), dark = mix(base * .56, uC[1], .15);
+  c = mix(sky, base * .84, smoothstep(-.75, -.1, y));
   c = mix(c, dark, smoothstep(-.06, .015, y) * smoothstep(.32, .05, y));
-  c = mix(c, mix(base, uC[1], .45) * .95, smoothstep(.08, .55, y));
+  c = mix(c, mix(base, uC[1], .22) * .97, smoothstep(.08, .55, y));
   c += pow(max(0., dot(normalize(n), normalize(L + vec3(0., 0., 1.)))), 60.) * .9;
 #elif defined(WATER) || defined(GLASS)
   float w = .075, k = clamp(d / w, 0., 1.);
@@ -213,12 +213,12 @@ void main() {
   float rim = pow(1. - k, 2.2);
   float shine = pow(max(0., dot(n, normalize(L + vec3(0., 0., .9)))), 48.);
   float back = pow(max(0., dot(n, -normalize(vec3(L.xy, -.4)))), 3.); // light that has gone through
-  c = mix(base, mix(base, uC[1], .55), k * .55) * (.72 + .3 * back) + rim * mix(base, vec3(1.), .6) * .45 + shine;
+  c = mix(base, uC[1], k * .16) * (.86 + .16 * back) + rim * mix(base, vec3(1.), .6) * .45 + shine;
 #ifdef WATER
-  a *= .8 + .2 * rim;
+  a *= .93 + .07 * rim;
 #else
   if (cut) c += smoothstep(.06, .0, min(min(vG.x, 1. - vG.x), min(vG.y, 1. - vG.y))) * .5;
-  a *= mix(.66, 1., max(rim, shine)) ;
+  a *= mix(cut ? .7 : .94, 1., max(rim, shine));
 #endif
 #elif defined(CHALK)
   float dust = texture(uNoise, vWorld / 96. + fMore.z).g * .6 + texture(uNoise, vWorld * vec2(1., .35) / 240. + fMore.z).r * .55;

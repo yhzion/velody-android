@@ -8,7 +8,7 @@ export { ready } from './tumble.js';
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const HEAVY = [1, 1, 1, 0.7, 0.5, 0, 0]; // by the step of the page's budget: how much of the matter is worked out
 const FINE = [2, 2, 2, 1.75, 1.5, 1.25, 1]; // pixels of the surface for one of the page, at most
-const LOOSE = [46, 46, 46, 36, 26, 18, 10]; // letters that may lie about
+const LOOSE = [30, 30, 30, 26, 20, 14, 8]; // letters that may lie about
 
 /** The view in which one unit is one pixel of the page at z = 0. */
 export function viewOf(w, h, far = 1.35, out = new Float32Array(16)) {
@@ -141,41 +141,46 @@ export class Letters {
   prepare(t) {
     const { type } = this;
     for (const l of type.order ?? []) {
-      if (l.from > t + 9 || l.gone < t) continue;
+      if (l.from > t + 7 || l.gone < t) continue;
       for (const w of l.words) {
-        for (const c of w.letters) this.want(c.glyph, l.from);
-        if (w.sign) this.want(w.sign, l.from + 0.5);
+        if (w.release < t) continue;
+        for (const c of w.letters) this.want(c.glyph, Math.max(t, w.from));
+        if (w.sign) this.want(w.sign, Math.max(t, w.end));
       }
     }
-    for (const b of type.body) if (b && b.glyph.slot >= 0) this.used[b.glyph.slot] = t;
-    for (const g of type.gone) if (g.on && g.b.glyph.slot >= 0) this.used[g.b.glyph.slot] = t;
-    const next = this.fresh.shift();
-    if (!next) return;
-    const [g, f] = next;
-    let slot = -1;
-    let old = Infinity;
+    this.fresh.sort((a, b) => a[0].wanted - b[0].wanted); // the first to be sung goes first
+    for (let k = 0; this.fresh.length && (!k || (k < 6 && this.fresh[0][0].wanted < t + 0.5)); k++) {
+      const [g, f] = this.fresh[0];
+      const slot = this.layerFor(g, t);
+      if (slot < 0) return; // it waits until one is free
+      this.fresh.shift();
+      if (this.slots[slot]) this.slots[slot].slot = -1;
+      this.ink.glyph(slot, f);
+      this.slots[slot] = g;
+      g.slot = slot;
+      this.used[slot] = g.wanted;
+    }
+  }
+
+  /** A layer for a letter: a free one, one that nobody uses any more, that of some debris, or of a letter that is needed much later. */
+  layerFor(g, t) {
+    let best = -1;
+    let least = Infinity;
+    const lying = new Set(this.type.body.map((b) => b?.glyph.slot).concat(this.type.gone.map((d) => (d.on ? d.b.glyph.slot : -1))));
     for (let i = 0; i < LAYERS; i++) {
-      if (!this.slots[i]) {
-        slot = i;
-        break;
-      }
-      if (this.used[i] < old && this.used[i] < t - 0.2) [slot, old] = [i, this.used[i]];
+      if (!this.slots[i]) return i;
+      const when = this.used[i];
+      const cost = when < t - 0.2 ? (lying.has(i) ? 1e6 : 0) + when : when > g.wanted + 1.5 ? 3e6 - when : Infinity;
+      if (cost < least) [least, best] = [cost, i];
     }
-    if (slot < 0) for (let i = 0; i < LAYERS; i++) if (this.used[i] > Math.max(g.wanted + 1, old === Infinity ? 0 : old)) [slot, old] = [i, this.used[i]]; // one that is needed later than this
-    if (slot < 0) { // there is no room for it now
-      g.slot = -1;
-      return;
-    }
-    if (this.slots[slot]) this.slots[slot].slot = -1;
-    this.ink.glyph(slot, f);
-    this.slots[slot] = g;
-    g.slot = slot;
-    this.used[slot] = g.wanted;
+    return best;
   }
 
   want(g, when) {
-    g.wanted = when;
-    if (g.slot >= 0) this.used[g.slot] = Math.max(this.used[g.slot], when);
+    if (g.asked !== this.time) g.wanted = when; // the soonest of all places where it stands
+    else g.wanted = Math.min(g.wanted, when);
+    g.asked = this.time;
+    if (g.slot >= 0) this.used[g.slot] = g.wanted;
     if (g.slot !== -1) return;
     g.slot = -2; // on its way
     const id = ++this.serial;

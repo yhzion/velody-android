@@ -6,6 +6,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { CPU, GPU, room } from './room.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require('/home/feel_so_good/.nvm/versions/node/v26.13.0/lib/node_modules/playwright');
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -55,7 +56,7 @@ const server = createServer((q, r) => {
   r.writeHead(200, { 'content-type': name.endsWith('.wasm') ? 'application/wasm' : 'text/javascript' }).end(fs.readFileSync(WEB + name));
 });
 await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
-const browser = await chromium.launch({ executablePath: '/home/feel_so_good/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome', headless: true, args: ['--use-angle=gl-egl', '--ignore-gpu-blocklist'] });
+const browser = await chromium.launch({ executablePath: '/home/feel_so_good/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome', headless: true, args: room() ? GPU : CPU });
 const rows = Math.ceil(scenes.length / ACROSS);
 const page = await browser.newPage({ viewport: { width: ACROSS * (W * 3 + 24) + 24, height: rows * (H + 40) + 16 } });
 page.on('pageerror', (e) => console.log('PAGE ERROR', String(e.stack || e).slice(0, 600)));

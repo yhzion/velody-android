@@ -16,13 +16,13 @@ export const SIZE = 48; // numbers for one piece
 export const PIECES = 420;
 const G = 2400; // px/s²: what "1" of gravity is
 const LEAD = 0.06; // s: so much before it is sung a word is in its place
-const CAP = 46; // letters that lie about
+const CAP = 30; // letters that lie about
 const STAGGER = 0.05;
 const DOOR = 0.7; // s: so long the eye flies through a word
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
 const light = (c) => c[0] ** 2.2 * 0.2126 + c[1] ** 2.2 * 0.7152 + c[2] ** 2.2 * 0.0722;
-const far = (a, b) => (Math.max(light(a), light(b)) + 0.05) / (Math.min(light(a), light(b)) + 0.05) > 3;
+const far = (a, b) => (Math.max(light(a), light(b)) + 0.05) / (Math.min(light(a), light(b)) + 0.05) > 4.5;
 /** The colour of a palette that shines most: neon is never plain white. */
 const brightest = (colors, or) => colors.reduce((a, b) => (shine(b) > shine(a) ? b : a), or);
 const shine = (c) => (Math.max(...c) - Math.min(...c)) * (0.4 + light(c));
@@ -48,7 +48,7 @@ const LIMITS = {
     scatter: [0, 1], bounce: [0, 1], solid: [0, 1], fps: [0, 24], wipe: [0, 1], lead: [0.04, 2.5], wait: [0, 1], twist: [-2, 2], far: [-900, 500], hit: [0, 2] },
   hold: { turn: [-14, 14], lean: [-0.35, 0.35], bend: [-0.7, 0.7], wave: [0, 1], sway: [0, 14], stretch: [0.6, 3.2], wide: [0.6, 2], weight: [-0.4, 0.35], puff: [0, 1], twist: [-0.5, 0.5], melt: [0, 0.12],
     yaw: [-0.12, 0.12], pitch: [-0.12, 0.12], beat: [0, 0.3], shake: [0, 1], drift: [-0.3, 0.3], echo: [0, 6], gap: [-1.5, 1.5], line: [0, 1], glow: [0, 1], hang: [0, 1], zoom: [0.6, 1.6], fps: [0, 24], deep: [0, 1], merge: [0, 1] },
-  out: { g: [-2, 2], wind: [-2, 2], push: [-3, 3], burst: [0, 3], spin: [-4, 4], bounce: [0, 0.9], grip: [0, 1], drag: [0, 6], heavy: [0.2, 6], melt: [0, 1], puff: [-1, 1], weight: [-1, 1], stay: [0.3, 30], tie: [0, 3],
+  out: { g: [-2, 2], wind: [-2, 2], push: [-3, 3], burst: [0, 3], spin: [-4, 4], bounce: [0, 0.9], grip: [0, 1], drag: [0, 6], heavy: [0.2, 6], melt: [0, 1], puff: [-1, 1], weight: [-1, 1], stay: [0.3, 10], tie: [0, 3],
     size: [0.2, 3], cut: [2, 8], fade: [0, 1], level: [0, 1], hop: [0, 2], late: [0, 4], yaw: [-2, 2], zoom: [0.05, 3], pull: [-3, 3], door: [0, 1] },
 };
 const EDGES = { top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0], above: [0, -0.3], below: [0, 0.3] };
@@ -526,12 +526,11 @@ export class Type {
       });
       w.from = Math.min(...w.letters.map((c) => c.from));
     });
-    // When each word is let go: with its line, or by itself as soon as it has been read.
+    // When each word is let go: with its line, or one after another as soon as all of it has been sung. A line stays whole that long.
+    l.sung = Math.max(...l.words.map((w) => w.end)) + 0.08;
     l.words.forEach((w) => {
-      const when = word(w.go, 'when', 'line');
-      const read = w.end + 0.35;
-      const at = when === 'word' ? read : when === 'sung' ? w.end + 0.12 : l.until - 0.02;
-      w.let = w.release = clamp(at + num(w.go, 'late'), w.end + 0.08, Math.max(w.end + 0.08, l.until));
+      const at = /^(word|sung)$/.test(word(w.go, 'when')) ? l.sung + 0.1 * w.k : l.until - 0.02;
+      w.let = w.release = clamp(at + num(w.go, 'late'), l.sung, Math.max(l.sung, l.until));
     });
     l.from = Math.min(...l.words.map((w) => w.from));
     l.gone = Math.max(...l.words.map((w) => w.release));
@@ -552,7 +551,7 @@ export class Type {
         w.release = w.let;
         for (const o of next?.words ?? []) {
           const [a, b] = [w.box, o.box];
-          if (a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1) w.release = Math.min(w.release, Math.max(w.end + 0.08, o.T - 0.14));
+          if (a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1) w.release = Math.min(w.release, Math.max(l.sung, o.T - 0.14));
         }
       }
       l.gone = Math.max(...l.words.map((w) => w.release));
@@ -785,6 +784,7 @@ export class Type {
   release(l, w, t) {
     const { world } = this;
     const go = w.go;
+    for (const b of this.body) if (b && b.of !== l.name && !b.kept) b.dies = Math.min(b.dies, t + 0.9); // one line lies about, not a song
     if (num(go, 'door')) return; // see through()
     const each = word(go, 'each', 'letter');
     const s = Math.max(this.w, this.h);
@@ -824,7 +824,7 @@ export class Type {
         world.vx[i] = push[0] * (1 + r1 * 0.4) + burst * (dx / far + r1 * 0.9);
         world.vy[i] = push[1] * (1 + r2 * 0.4) + burst * (dy / far + r2 * 0.9 - 0.25);
         world.w[i] = spin * r3 * 2 + burst * r3 * 0.008;
-        this.body[i] = { piece, glyph, em: em * size, seed, t, dies: t + num(go, 'stay', 14), gy: g[1], hop: num(go, 'hop', this.matter.hop), color: this.colorOf(l, w), deep: num(w.stay, 'deep', 1),
+        this.body[i] = { piece, glyph, em: em * size, seed, t, dies: t + num(go, 'stay', 4.5), of: l.name, kept: !!go.stay, gy: g[1], hop: num(go, 'hop', this.matter.hop), color: this.colorOf(l, w), deep: num(w.stay, 'deep', 1),
           sx: POSE.sx, sy: POSE.sy, melt: POSE.melt, melts: num(go, 'melt', POSE.melt), puff: POSE.puff, puffs: num(go, 'puff', POSE.puff * 0.5), weight: POSE.weight, weights: num(go, 'weight', POSE.weight),
           line: POSE.line, fade: num(go, 'fade'), bend: POSE.bend, yaw: POSE.yaw, yaws: num(go, 'yaw'), z: POSE.z, under: 0 };
         const tie = num(go, 'tie');

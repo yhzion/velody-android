@@ -116,7 +116,7 @@ const tests = {
     for (let t = 0; t < 33; t += 1 / 60) {
       type.step(t);
       const n = type.body.filter(Boolean).length;
-      assert.ok(n <= 46, `${n} bodies`);
+      assert.ok(n <= 30, `${n} bodies`);
       for (let i = 0; i < MOST; i++) if (type.body[i]) assert.ok(Number.isFinite(type.world.x[i]) && type.world.y[i] < 1088 + 60, `a body at ${type.world.x[i]}, ${type.world.y[i]}`);
       assert.ok(type.count * 48 <= type.pieces.length);
     }
@@ -127,8 +127,24 @@ const tests = {
     for (let t = 0; t < 11.95; t += 1 / 60) type.step(t);
     const before = type.body.filter(Boolean).length;
     for (let t = 11.95; t < 12.05; t += 1 / 60) type.step(t);
-    assert.ok(before > 10, `${before} letters lay there`);
+    assert.ok(before > 5, `${before} letters lay there`);
     assert.ok(type.body.filter((b) => b && b.t < 11.9).length === 0);
+  },
+
+  'a line stays whole until its last word has been sung'() {
+    for (const out of ['when:word', 'when:sung late:-4', 'each:shard burst:2', '']) {
+      const type = song(() => ({ in: '', hold: '', out }));
+      for (const l of type.order) for (const w of l.words) assert.ok(w.release >= Math.max(...l.words.map((o) => o.end)), out);
+    }
+  },
+
+  'only the last line lies about'() {
+    const type = song('drop');
+    for (let t = 0; t < 11.9; t += 1 / 60) {
+      type.step(t);
+      const old = type.body.filter((b) => b && t - b.t > 3.2);
+      assert.ok(!old.length, `at ${t.toFixed(1)} s a letter has been lying there for ${old[0] && (t - old[0].t).toFixed(1)} s`);
+    }
   },
 
   'a jump shows its words at once'() {
