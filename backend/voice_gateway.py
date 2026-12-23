@@ -1436,6 +1436,8 @@ class PhoneSession:
             # replaces whatever was declared for a conversation.
             self._aecho_declared = False
             self.aecho = bool(data.get("aecho"))
+            if "mic" in data:
+                log.info("session %s audio: microphone %.20s, sound %.20s, echo cancelled %s", self.id, data["mic"], data.get("output"), self.aecho)
         elif kind == "say":
             if text := str(data.get("text") or "").strip():
                 await self.unheard(text, touched=True)

@@ -59,7 +59,7 @@ class Interruption {
 }
 
 /**
- * Plays gateway music tracks with audio focus, ducks to 25% while the assistant speaks,
+ * Plays gateway music tracks with audio focus, goes down to 15% for the boss's turn and to 25% while the assistant speaks,
  * reports playback every 250 ms, and auto-advances through the queue.
  */
 class MusicPlayer(
@@ -67,6 +67,8 @@ class MusicPlayer(
     private val baseUrl: () -> String,
     private val sendMessage: (String) -> Unit,
     private val voiceLevel: () -> Float,
+    /** Whether the boss is heard speaking over the music right now. */
+    private val heSpeaks: () -> Boolean,
     private val onState: (MusicState) -> Unit,
 ) {
     private val appContext = context.applicationContext
@@ -80,9 +82,16 @@ class MusicPlayer(
     private val interruption = Interruption()
     private var current: Track? = null
     private val queue = ArrayDeque<Track>()
+    @Volatile
     private var playing = false
     private var positionMs = 0L
-    private var ducked = false
+    @Volatile
+    private var volume = 1f
+    private var hisTurn = false
+    private var turnEnding = false
+
+    /** How loud a song plays right now: 0 when none does, 1 at full volume. */
+    val loudness: Float get() = if (playing) volume else 0f
     private var focusRequest: AudioFocusRequest? = null
     private var hasFocus = false
 
@@ -95,10 +104,10 @@ class MusicPlayer(
                     if (playing) pauseInternal()
                 }
 
-                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> applyVolume(true)
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> applyVolume(DUCK_THRESHOLD * 2)
                 AudioManager.AUDIOFOCUS_GAIN -> {
                     hasFocus = true
-                    applyVolume(voiceLevel() > DUCK_THRESHOLD)
+                    applyVolume(voiceLevel())
                     if (interruption.end()) resumeInternal()
                 }
             }
@@ -114,7 +123,7 @@ class MusicPlayer(
             } catch (_: Exception) {
                 positionMs
             }
-            applyVolume(voiceLevel() > DUCK_THRESHOLD)
+            applyVolume(voiceLevel())
             sendPlayback()
             emit()
             handler.postDelayed(this, TICK_MS)
@@ -193,7 +202,41 @@ class MusicPlayer(
 
     /** Comes thirty times a second, day and night: without a song it wakes nobody. */
     fun onVoiceLevel(level: Float) {
-        if (player != null) runOnMain { applyVolume(level > DUCK_THRESHOLD) }
+        if (player != null) runOnMain { applyVolume(level) }
+    }
+
+    private val turnOver = Runnable {
+        hisTurn = false
+        applyVolume(voiceLevel())
+    }
+
+    /**
+     * The boss is about to speak: the music goes down at once. It does not wait for his voice, which may never stand out
+     * from loud music. The turn lasts until [endTurn], or for [limitMs] when nothing else ends it.
+     */
+    fun beginTurn(limitMs: Long? = null) {
+        runOnMain {
+            handler.removeCallbacks(turnOver)
+            hisTurn = true
+            turnEnding = false
+            applyVolume(voiceLevel())
+            if (limitMs != null) handler.postDelayed(turnOver, limitMs)
+        }
+    }
+
+    /** He is still at it: his turn, if it is on, lasts [limitMs] from now. */
+    fun extendTurn(limitMs: Long) {
+        runOnMain { if (hisTurn && !turnEnding) beginTurn(limitMs) }
+    }
+
+    /** His turn has ended: the music comes back [TURN_RELEASE_MS] later. */
+    fun endTurn() {
+        runOnMain {
+            if (!hisTurn || turnEnding) return@runOnMain
+            turnEnding = true
+            handler.removeCallbacks(turnOver)
+            handler.postDelayed(turnOver, TURN_RELEASE_MS)
+        }
     }
 
     private fun playTrack(track: Track) {
@@ -213,14 +256,8 @@ class MusicPlayer(
         }
         val mp = MediaPlayer()
         player = mp
-        ducked = false
-        if (voiceLevel() > DUCK_THRESHOLD) {
-            ducked = true
-            try {
-                mp.setVolume(DUCK_VOLUME, DUCK_VOLUME)
-            } catch (_: Exception) {
-            }
-        }
+        volume = 1f // a new player's own
+        applyVolume(voiceLevel())
         try {
             mp.setAudioAttributes(
                 AudioAttributes.Builder()
@@ -419,12 +456,13 @@ class MusicPlayer(
         }
     }
 
-    private fun applyVolume(shouldDuck: Boolean) {
-        if (ducked == shouldDuck) return
-        ducked = shouldDuck
+    /** [herVoice]: how loud Velody speaks right now. */
+    private fun applyVolume(herVoice: Float) {
+        val wanted = if (hisTurn || heSpeaks()) TURN_VOLUME else if (herVoice > DUCK_THRESHOLD) DUCK_VOLUME else 1f
+        if (volume == wanted) return
+        volume = wanted
         try {
-            val volume = if (shouldDuck) DUCK_VOLUME else 1f
-            player?.setVolume(volume, volume)
+            player?.setVolume(wanted, wanted)
         } catch (_: Exception) {
         }
     }
@@ -452,5 +490,7 @@ class MusicPlayer(
         private const val TICK_MS = 250L
         private const val DUCK_THRESHOLD = 0.05f
         private const val DUCK_VOLUME = 0.25f
+        private const val TURN_VOLUME = 0.15f
+        private const val TURN_RELEASE_MS = 1_000L
     }
 }

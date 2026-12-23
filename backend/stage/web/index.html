@@ -32,6 +32,8 @@
   :where(.cue svg:has(text)) { overflow: visible; } /* a letter wider than planned is not cut */
   :where(.cue svg:not([fill])) { fill: currentColor; }
   :where(.cue svg :is(path, polyline, line)[stroke]:not([fill], [fill] *)) { fill: none; }
+  .cue :is(svg *, v-w, .u) { will-change: auto !important; } /* small parts of one picture stay one picture */
+  .v-spared { display: none !important; }
   .v-measuring, .v-measuring * { animation: none !important; transition: none !important; transform: none !important; }
   .v-weighing * { transform: none !important; translate: none !important; scale: none !important; }
 

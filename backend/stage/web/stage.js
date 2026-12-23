@@ -195,11 +195,12 @@ function moveCamera(dt) {
   if (!camera.want && camera.is < 0.002) {
     if (camera.is) {
       camera.is = 0;
-      for (const l of ['back', 'art', 'text']) layerEl[l].style.transform = '';
+      for (const l of ['back', 'art', 'text']) layerEl[l].style.transform = layerEl[l].style.willChange = '';
       camera.flash.style.opacity = '0';
     }
     return;
   }
+  if (!camera.is) for (const l of ['back', 'art', 'text']) layerEl[l].style.willChange = 'transform'; // see steady()
   camera.is += (camera.want - camera.is) * (1 - Math.exp(-dt * 2));
   const c = camera.is;
   const world = `scale(${(1 + c * (sig.pulse * (0.012 + sig.bass * 0.045) + sig.hit * 0.16)).toFixed(4)}) rotate(${(c * sig.hit * 1.6).toFixed(3)}deg)`;
@@ -316,6 +317,13 @@ function disarm(style) {
   for (const p of [...style]) if (loads(style.getPropertyValue(p))) style.removeProperty(p);
   if (loads(style.cssText)) style.cssText = ''; // hidden in a shorthand with a variable
 }
+// What a signal moves gets another size in every frame, and the browser would paint it anew at each of them: whole screens
+// sixty times a second, more than a phone has room for, so that parts of the picture stay away. Told beforehand, it paints
+// them once and only moves them.
+const MOVES = ['transform', 'translate', 'scale', 'rotate'];
+function steady(style) {
+  if (MOVES.some((p) => style.getPropertyValue(p).includes('var(--'))) style.setProperty('will-change', 'transform');
+}
 const RULES = [CSSStyleRule, CSSKeyframesRule, CSSKeyframeRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule, CSSLayerBlockRule, CSSNestedDeclarations];
 
 const ROOT = /^(:scope|:root|html|body|#stage)(?![\w-])/;
@@ -362,6 +370,7 @@ function confine(text, prefix, select) {
       if (r.style) {
         disarm(r.style);
         retarget(r.style);
+        steady(r.style);
       }
       if (r.cssRules) visit(r, inside || isStyle);
     }
@@ -385,7 +394,10 @@ function sanitize(node) {
     }
     for (const a of [...el.attributes]) {
       const n = a.name.toLowerCase();
-      if (n === 'style') disarm(el.style);
+      if (n === 'style') {
+        disarm(el.style);
+        steady(el.style);
+      }
       else if (LEADS_OUT.test(n) ? !a.value.trim().startsWith('#') : NEVER.test(n) || loads(a.value)) el.removeAttribute(a.name);
     }
   }
@@ -507,6 +519,44 @@ async function redraw(figure, key, cue) {
   still.style.visibility = 'hidden'; // whatever moves now must not leave its picture behind
 }
 
+// ------------------------------------------------------------------ how much there is at once
+
+// Every picture that moves on its own costs a phone memory and a pass over the screen. A song asks for five of them in every
+// line, over two worlds that have five each: beyond what a phone can carry the picture flickers. So the painted ornaments of
+// a song have a number, in one cue and in all; the largest and the nearest stay. Words, photos and answers are never counted.
+const ROOM = { each: 4, all: 7 };
+const DEPTH = Object.fromEntries(LAYERS.map((l, i) => [l, i]));
+const ornaments = (el) => materials(el).filter((f) => /^(pic|cut)-/.test(f.dataset.material));
+
+/** Lets a figure go, or come back, softly; one that is gone is not there for the compositor either. */
+function spare(f, away, now) {
+  if (!!f.spared === away) return;
+  f.spared = away;
+  f.sparing?.cancel();
+  f.sparing = null;
+  if (now) {
+    f.classList.toggle('v-spared', away);
+    return;
+  }
+  f.classList.remove('v-spared');
+  const a = (f.sparing = f.animate(away ? [{}, { opacity: 0 }] : [{ opacity: 0 }, {}], { duration: 700, easing: 'ease-in-out', fill: away ? 'forwards' : 'none' }));
+  a.finished.then(() => {
+    if (f.sparing !== a) return;
+    f.classList.toggle('v-spared', away);
+    a.cancel();
+    f.sparing = null;
+  }, () => {});
+}
+
+/** Shares the room out: what comes last and stands nearest first. A cue that is leaving keeps what it has. */
+function share() {
+  if (!media.data) return;
+  const here = [...cues.values()].filter((c) => c.leaving == null && c.ornaments?.length);
+  here.sort((a, b) => DEPTH[b.layer] - DEPTH[a.layer] || b.born - a.born);
+  let room = ROOM.all;
+  for (const c of here) c.ornaments.forEach((f, i) => spare(f, i >= ROOM.each || --room < 0, !c.shown || wall() - c.shown < 0.05));
+}
+
 // ------------------------------------------------------------------ cues
 
 const cues = new Map(); // key -> Cue
@@ -592,6 +642,14 @@ class Cue {
     this.listener.write();
     this.sing(now());
     this.layout();
+    if (media.data) this.weigh();
+  }
+
+  /** Its painted ornaments, the most important first: whole pictures, then by size. */
+  weigh() {
+    const size = new Map(ornaments(this.body).map((f) => [f, f.offsetWidth * f.offsetHeight * (f.dataset.material.startsWith('pic-') ? 100 : 1)]));
+    this.ornaments = [...size.keys()].sort((a, b) => size.get(b) - size.get(a));
+    this.ornaments.forEach((f, i) => i >= ROOM.each && spare(f, true, true));
   }
 
   read(el) {
@@ -1601,6 +1659,7 @@ function put(c) {
   }
   const past = givesWay(c).filter((o) => o !== before);
   cues.set(c.key, c);
+  share();
   transform(before?.leaving == null ? before : null, past, c);
   grounded = 0;
 }
@@ -2591,7 +2650,9 @@ function loop(ts) {
   sceneListener?.write();
   propsListener?.write();
   moveCamera(dt);
-  for (const [key, c] of cues) if (!c.frame(t)) cues.delete(key);
+  let went = false;
+  for (const [key, c] of cues) if (!c.frame(t)) went = cues.delete(key);
+  if (went) share();
   for (let i = ghosts.length - 1; i >= 0; i--) if (!stepGhost(ghosts[i])) ghosts.splice(i, 1);
   visit();
   for (const [id, v] of velodies) {

@@ -1,0 +1,176 @@
+// How heavy the stage is for a phone: plays a recording as the app would, with the tile memory a phone's web view has, and
+// counts what the compositor has to carry: layers, their memory, tiles that found no room (they flicker), frame times, and
+// what painting Velody costs.
+//   node tools/stage/smooth.mjs <recording.jsonl> [--web dir] [--size 821x1088@2.25] [--from s] [--for s] [--slow n]
+//        [--shots dir] [--at s,s,...] [--gl gl-egl|swiftshader] [--query extra] [--limit MB] [--json]
+import { createRequire } from 'module';
+import { createServer } from 'http';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { fileURLToPath } from 'url';
+const require = createRequire(import.meta.url);
+const { chromium } = require('/home/feel_so_good/.nvm/versions/node/v26.13.0/lib/node_modules/playwright');
+const CHROME = '/home/feel_so_good/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome';
+const DATA = process.env.CUE_DATA || `${os.homedir()}/.local/share/velody/stage`;
+
+const args = process.argv.slice(2);
+const option = (name, or) => {
+  const i = args.indexOf(`--${name}`);
+  return i < 0 ? or : args.splice(i, 2)[1];
+};
+const WEB = option('web', path.join(path.dirname(fileURLToPath(import.meta.url)), '../../backend/stage/web'));
+const [, W, H, DPR] = /^(\d+)x(\d+)@([\d.]+)$/.exec(option('size', '821x1088@2.25')).map(Number);
+const FROM = Number(option('from', 24));
+const FOR = Number(option('for', 8));
+const SLOW = Number(option('slow', 0));
+const SHOTS = option('shots', '');
+const AT = option('at', '').split(',').filter(Boolean).map(Number);
+const GL = option('gl', 'gl-egl');
+const QUERY = option('query', '');
+const JSON_ONLY = args.includes('--json') && args.splice(args.indexOf('--json'), 1).length > 0;
+const file = fs.existsSync(args[0]) ? args[0] : `${DATA}/recordings/${args[0]}`;
+const rows = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.webp': 'image/webp', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
+const server = createServer((q, r) => {
+  const name = path.normalize(decodeURIComponent(q.url.split('?')[0]));
+  const at = name === '/' ? `${WEB}/index.html` : name.startsWith('/fonts/') ? DATA + name : name.startsWith('/media/') ? DATA + name.slice(6) : WEB + name;
+  if (!fs.existsSync(at)) return r.writeHead(404).end();
+  r.setHeader('content-type', TYPES[path.extname(at)] ?? 'application/octet-stream');
+  r.end(fs.readFileSync(at));
+});
+await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+
+// Android gives a web view 20 screens of tiles (android_webview: kMemoryMultiplier), in steps of 5 MB.
+const LIMIT = Number(option('limit', Math.ceil((W * DPR * H * DPR * 4 * 20) / 5e6) * 5));
+const browser = await chromium.launch({ executablePath: CHROME, headless: true,
+  args: [`--use-angle=${GL}`, '--ignore-gpu-blocklist', '--enable-gpu-rasterization', '--enable-unsafe-swiftshader', `--force-gpu-mem-available-mb=${LIMIT}`] });
+const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: DPR });
+page.on('pageerror', (e) => console.log('PAGE ERROR', String(e.stack || e).slice(0, 400)));
+await page.addInitScript(() => {
+  window.__gl = { ns: 0, n: 0, px: 0 };
+  const get = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (kind, ...rest) { // the time the graphics card spends on Velody
+    const gl = get.call(this, kind, ...rest);
+    if (kind !== 'webgl2' || !gl || gl.timed) return gl;
+    gl.timed = true;
+    const ext = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+    const waiting = [];
+    const draw = gl.drawArrays.bind(gl);
+    gl.drawArrays = (...a) => {
+      while (waiting.length && gl.getQueryParameter(waiting[0], gl.QUERY_RESULT_AVAILABLE)) {
+        const q = waiting.shift();
+        window.__gl.ns += gl.getQueryParameter(q, gl.QUERY_RESULT);
+        gl.deleteQuery(q);
+      }
+      window.__gl.n++;
+      window.__gl.px += this.width * this.height;
+      if (!ext) return draw(...a);
+      const q = gl.createQuery();
+      gl.beginQuery(ext.TIME_ELAPSED_EXT, q);
+      draw(...a);
+      gl.endQuery(ext.TIME_ELAPSED_EXT);
+      waiting.push(q);
+    };
+    return gl;
+  };
+});
+await page.goto(`http://127.0.0.1:${server.address().port}/?app=1${QUERY && `&${QUERY}`}`);
+await page.waitForFunction(() => window.__stage);
+await page.waitForTimeout(1200);
+const cdp = await page.context().newCDPSession(page);
+if (SLOW) await cdp.send('Emulation.setCPUThrottlingRate', { rate: SLOW });
+
+const song = rows.find((m) => m.type === 'data' && m.key === 'music');
+if (song) song.value.id ??= 'song';
+await page.evaluate(([rows, from, id]) => {
+  const player = (window.player = { zero: performance.now() - from * 1000, now: () => (performance.now() - player.zero) / 1000 });
+  const left = rows.filter((m) => m.type !== 'play');
+  const feed = () => { // everything arrives when it arrived then
+    while (left.length && left[0].dt <= player.now()) __stage.handle(left.shift());
+  };
+  if (id) {
+    const tell = () => velody.receive({ type: 'music', id, position: player.now() * 1000, playing: true });
+    feed();
+    tell();
+    setInterval(tell, 250);
+  }
+  feed();
+  setInterval(feed, 30);
+}, [rows, FROM, song?.value.id]);
+await page.waitForTimeout(1500);
+
+// ---- layers, as the inspector lists them
+let layers = [];
+const most = { layers: 0, MB: 0, list: [] };
+cdp.on('LayerTree.layerTreeDidChange', (e) => {
+  if (!e.layers) return;
+  layers = e.layers.filter((l) => l.drawsContent && !l.invisible);
+  const MB = layers.reduce((s, l) => s + (l.width * l.height * 4 * DPR * DPR) / 1e6, 0);
+  most.layers = Math.max(most.layers, layers.length);
+  if (MB > most.MB) Object.assign(most, { MB, list: layers.map((l) => [l.width, l.height, l.backendNodeId]) });
+});
+await cdp.send('LayerTree.enable');
+
+const bcdp = await browser.newBrowserCDPSession();
+const events = [];
+bcdp.on('Tracing.dataCollected', (e) => events.push(...e.value));
+await bcdp.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { recordMode: 'recordAsMuchAsPossible', includedCategories: ['cc', 'viz', 'disabled-by-default-memory-infra'], excludedCategories: ['*'], memoryDumpConfig: { triggers: [] } } });
+await page.evaluate(() => {
+  Object.assign(window.__gl, { ns: 0, n: 0, px: 0 });
+  window.__gaps = [];
+  let last = performance.now();
+  const look = (t) => {
+    window.__gaps.push(t - last);
+    last = t;
+    window.__look = requestAnimationFrame(look);
+  };
+  window.__look = requestAnimationFrame((t) => { last = t; look(t); });
+  window.__f0 = __stage.frames;
+});
+const t0 = Date.now();
+if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
+for (const at of AT) {
+  await page.waitForFunction((at) => player.now() >= at, at, { polling: 'raf' });
+  await page.screenshot({ path: `${SHOTS}/${String(at).padStart(5, '0')}.jpg`, type: 'jpeg', quality: 85 });
+}
+await page.waitForTimeout(Math.max(0, FOR * 1000 - (Date.now() - t0)));
+const inside = await page.evaluate(() => ({ gaps: window.__gaps.slice(2), gl: window.__gl, frames: __stage.frames - window.__f0, dom: document.querySelectorAll('.cue').length,
+  budget: __stage.budget ?? null, cues: [...__stage.cues.values()].map((c) => `${c.key}${c.leaving != null ? ' leaving' : ''}`) }));
+const secs = (Date.now() - t0) / 1000;
+let canvas = 0;
+const tiles = []; // what the tiles really take: a layer that is drawn larger is also painted larger
+for (let i = 0; i < 4; i++) {
+  await bcdp.send('Tracing.requestMemoryDump', { deterministic: false, levelOfDetail: 'detailed' }).catch(() => {});
+  await page.waitForTimeout(300);
+}
+const done = new Promise((ok) => bcdp.once('Tracing.tracingComplete', ok));
+await bcdp.send('Tracing.end');
+await done;
+await browser.close();
+server.close();
+if (process.env.TRACE) fs.writeFileSync(process.env.TRACE, JSON.stringify(events));
+
+for (const e of events) if (e.ph === 'v' && e.args?.dumps?.allocators) {
+  const of = (test) => Object.entries(e.args.dumps.allocators).filter(([k]) => test.test(k)).reduce((s, [, v]) => s + parseInt(v.attrs?.size?.value ?? '0', 16), 0) / 1e6;
+  tiles.push(of(/^cc\/tile_memory\/provider_[^/]+$/));
+  canvas = Math.max(canvas, of(/^webgl\/[^/]+\/drawing_buffer$/));
+}
+const at = (list, p) => [...list].sort((a, b) => a - b)[Math.min(list.length - 1, Math.floor(list.length * p))] ?? 0;
+const spent = (test) => events.filter((e) => e.ph === 'X' && test(e)).reduce((s, e) => s + e.dur / 1000, 0);
+const count = (name) => events.filter((e) => e.name === name && e.ph !== 'E' && e.ph !== 'e').length;
+const out = {
+  size: `${W}x${H}@${DPR}`, limitMB: LIMIT, seconds: +secs.toFixed(1), cues: inside.cues,
+  layers: most.layers, layerMB: Math.round(most.MB), screens: +(most.MB / ((W * H * DPR * DPR * 4) / 1e6)).toFixed(1),
+  tileMB: Math.round(Math.max(0, ...tiles)), canvasMB: Math.round(canvas), renderPasses: +(count('DirectRenderer::DrawRenderPass') / Math.max(1, count('DirectRenderer::DrawFrame'))).toFixed(1),
+  noRoomPerSecond: +(events.filter((e) => e.name === 'DidPrepareTiles' && e.args.state?.did_oom_on_last_assign).length / secs).toFixed(1),
+  fps: +(inside.frames / secs).toFixed(1), p50: +at(inside.gaps, 0.5).toFixed(1), p90: +at(inside.gaps, 0.9).toFixed(1), p99: +at(inside.gaps, 0.99).toFixed(1),
+  mainMsPerFrame: +(spent((e) => e.name === 'ProxyMain::BeginMainFrame') / Math.max(1, inside.frames)).toFixed(2),
+  rasterPerFrame: +(count('RasterTask') / Math.max(1, inside.frames)).toFixed(2),
+  drawMsPerFrame: +(spent((e) => e.name === 'Display::DrawAndSwap') / Math.max(1, inside.frames)).toFixed(2),
+  glMsPerFrame: +(inside.gl.ns / 1e6 / Math.max(1, inside.frames)).toFixed(3), glMpx: +(inside.gl.px / 1e6 / Math.max(1, inside.gl.n)).toFixed(2), glDraws: inside.gl.n,
+  budget: inside.budget,
+};
+console.log(JSON.stringify(out, null, JSON_ONLY ? 0 : 1));
+if (process.env.LAYERS) for (const [w, h] of most.list.sort((a, b) => b[0] * b[1] - a[0] * a[1]).slice(0, 40)) console.log(w, h);
