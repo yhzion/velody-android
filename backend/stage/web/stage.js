@@ -2307,7 +2307,7 @@ function common(a, b) {
 
 function hear(text, seq) {
   text = text.trim();
-  if (!text) return;
+  if (!text) return void (seq === heard.seq && melt()); // the words were not for Velody
   if (seq !== heard.seq) melt();
   heard.seq = seq;
   const alone = ![...cues.values()].some((c) => c.leaving == null);

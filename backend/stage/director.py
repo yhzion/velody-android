@@ -95,6 +95,7 @@ class Session:
         self.n = START
         self.at = 0.0
         self.resting = True
+        self.inherited = False  # the page still shows what the stage before this one had sent
         self.sending = asyncio.Lock()  # what several answers put up reaches the page in order
         self.line = asyncio.Lock()  # what a page has missed reaches it before anything newer
         self.quiet: asyncio.Event | None = None
@@ -217,7 +218,7 @@ class Session:
         if again and self.over() and not self.resting:
             return await self.clear()
         if not self.at and have.keys() - {"rest"}:  # this server is new, the answer on the page is not over
-            self.resting = False
+            self.resting, self.inherited = False, True
         if not have and self.over():
             self.board.clear()
             self.resting = True
@@ -532,6 +533,9 @@ class Session:
         self.leave()
         self.resting = False
         self.record("music", screen_model())
+        if self.inherited:  # nobody here could take it away line by line
+            self.inherited = False
+            self.spawn(self.send({"type": "clear"}))
         self.play = self.spawn(performance.perform(self, track, screen_model()))
 
     # -- the person
