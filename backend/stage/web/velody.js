@@ -756,17 +756,6 @@ function characterOf(id, child) {
     quick: lerp(1.1, 1.6, r()), wide: build[0], drop: build[1], square: build[2], tilt: lerp(-0.08, 0.08, r()) };
 }
 
-// Her arms and legs live in the same local coordinates as her face and props (her skin radius is 60):
-// long rounded liquid strokes growing from shoulder and hip pivots, mirrored left and right.
-const LIMBS = {
-  la: { d: 'M0 0 C-19 -9 -41 -2 -54 25', w: 11, x: -42, y: -14 },
-  ra: { d: 'M0 0 C19 -9 41 -2 54 25', w: 11, x: 42, y: -14 },
-  ll: { d: 'M0 0 C-2 15 -4 32 -11 46', w: 15, x: -22, y: 36 },
-  rl: { d: 'M0 0 C2 15 4 32 11 46', w: 15, x: 22, y: 36 },
-};
-const LIMB_ORDER = ['la', 'ra', 'll', 'rl'];
-const LIMB_HUE = { la: 0, ra: 1, ll: 0, rl: 1 }; // her left limbs take the first palette colour, right the second
-
 export class Velody {
   constructor(root, id, { palette = ['#9fe8ff', '#b8a6ff', '#ff9ec7'], parent = null } = {}) {
     this.id = id;
@@ -836,7 +825,6 @@ export class Velody {
     this.born = null;
     this.leaving = null;
     this.alive = true;
-    this.buildLimbs(); // glowing liquid arms and legs, dancing over the stage beside her body
   }
 
   // ---- what the stage asks of her
@@ -848,7 +836,6 @@ export class Velody {
     // The face is dark, so the light behind it may never be: a dark first colour still glows.
     this.targetColor = this.targetColor.map((c, i) => glowing(c, [0.66, 0.36, 0.2][i]));
     if (now) this.color = this.targetColor.map((c) => c.slice());
-    if (this.limbSvg) this.tintLimbs();
   }
 
   place(x, y, r, immediate = false) {
@@ -1557,8 +1544,6 @@ export class Velody {
     this.express(t, dt, g, dance);
 
     if (this.worn.length || this.old.length) this.carry(m, size);
-    this.tintLimbs();
-    this.poseLimbs(t, m, dance, sig);
   }
 
   /** The face: every feature sits on a ball that turns, the eyes a little ahead of it. */
@@ -1618,107 +1603,9 @@ export class Velody {
     for (const s of [...this.worn, ...this.old]) s.style.transform = css;
   }
 
-  /** One lightweight SVG per creature for her limbs, kept behind the WebGL skin and worn sheets. */
-  buildLimbs() {
-    const svg = document.createElementNS(NS, 'svg');
-    svg.setAttribute('aria-hidden', 'true');
-    svg.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none';
-    const root = document.createElementNS(NS, 'g');
-    svg.append(root);
-    this.limbs = {};
-    for (const k of LIMB_ORDER) {
-      const { d, w, x, y } = LIMBS[k];
-      const g = document.createElementNS(NS, 'g');
-      const glow = document.createElementNS(NS, 'path');
-      const core = document.createElementNS(NS, 'path');
-      // A wide translucent stroke for the liquid light and a bright narrow stroke inside it.
-      for (const [p, sw, a] of [[glow, w * 2.1, 0.24], [core, w, 0.96]]) {
-        p.setAttribute('d', d);
-        p.setAttribute('fill', 'none');
-        p.setAttribute('stroke-linecap', 'round');
-        p.setAttribute('stroke-linejoin', 'round');
-        p.setAttribute('stroke-width', sw);
-        p.setAttribute('opacity', a);
-      }
-      g.append(glow, core);
-      root.append(g);
-      this.limbs[k] = { g, glow, core, x, y };
-    }
-    this.limbRoot = root;
-    this.limbSvg = svg;
-    this.limbRgb = null;
-    this.painter.canvas.before(svg); // the liquid body and her worn drawings stay above the limbs
-    this.tintLimbs();
-  }
-
-  /** Colours the limb strokes from the palette she is showing; they ease with her body after setPalette. */
-  tintLimbs() {
-    if (!this.limbs) return;
-    const c = this.color;
-    const q = (v) => Math.round(clamp(v, 0, 1) * 255);
-    const rgb = [q(c[0][0]), q(c[0][1]), q(c[0][2]), q(c[1][0]), q(c[1][1]), q(c[1][2])];
-    const old = this.limbRgb;
-    if (old && rgb.every((v, i) => v === old[i])) return;
-    this.limbRgb = rgb;
-    const mix = (i, k) => `rgb(${Math.round(lerp(rgb[i * 3], 255, k))},${Math.round(lerp(rgb[i * 3 + 1], 255, k))},${Math.round(lerp(rgb[i * 3 + 2], 255, k))})`;
-    const glow = [mix(0, 0.06), mix(1, 0.06)];
-    const core = [mix(0, 0.28), mix(1, 0.28)];
-    for (const k of LIMB_ORDER) {
-      const hue = LIMB_HUE[k];
-      this.limbs[k].glow.setAttribute('stroke', glow[hue]);
-      this.limbs[k].core.setAttribute('stroke', core[hue]);
-    }
-  }
-
-  /** Poses the limbs with her body matrix and the melody: arms alternate raising, legs kick and step, calm sways. */
-  poseLimbs(t, m, dance, sig) {
-    if (!this.limbs) return;
-    const groove = clamp(this.groove, 0, 1);
-    const music = !!(sig && sig.beat >= 0 && t - (this.heardBeat ?? -9) < 0.3); // the same live-beat test as dance()
-    const beat = music ? sig.beat + (sig.phase ?? 0) : t * 1.7; // the quiet beat dance() keeps when no song plays
-    const phase = beat - Math.floor(beat);
-    const side = Math.cos(Math.PI * beat); // alternates sign on every beat
-    const bass = music ? clamp((sig.bass ?? 0) + (sig.energy ?? 0) * 0.4, 0, 1.2) : 0.35;
-    const pulse = clamp(music ? Math.max(sig.pulse ?? 0, Math.exp(-phase * 5)) : Math.exp(-phase * 5), 0, 1);
-    const bounce = groove * (0.25 + 0.75 * pulse) * (0.55 + 0.45 * clamp(bass, 0, 1)) + (music ? groove * clamp(sig.down ?? 0, 0, 1) * 0.15 : 0);
-    const sx = 1 + bounce * 0.075;
-    const sy = 1 - bounce * 0.055;
-    const calm = 1 - groove;
-    const seed = (this.slot ?? 0) * 1.9 + (this.parent ? 1.4 : 0);
-    const sway = Math.sin(t * 1.05 + seed);
-    const sway2 = Math.sin(t * 0.77 + seed * 1.6);
-    const amp = groove * clamp(0.55 + bass * 0.75, 0.45, 1.3) * (this.parent ? 0.88 : 1);
-    const wave = Math.sin(TAU * phase) * 0.08 * amp;
-    const joy = 1 + clamp(dance?.joy ?? 0, 0, 1) * 0.25;
-    // Arms: one rises on each beat while the other stays lower; at rest they sway gently from the shoulders.
-    const armL = amp * joy * (0.42 + 0.5 * side) + wave + calm * (0.06 * sway + 0.028 * sway2);
-    const armR = -amp * joy * (0.42 - 0.5 * side) + wave + calm * (-0.06 * sway - 0.028 * sway2);
-    // Legs: alternating outward kicks and small lifts, so one foot steps while the other plants.
-    const legL = amp * (0.24 + 0.4 * side) + groove * 0.1 * Math.sin(TAU * phase) + calm * 0.025 * sway2;
-    const legR = -amp * (0.24 - 0.4 * side) + groove * 0.1 * Math.sin(TAU * phase + Math.PI) - calm * 0.025 * sway2;
-    const step = groove * (3.5 + 4.5 * pulse) * clamp(0.55 + bass * 0.45, 0, 1);
-    const liftL = Math.max(0, side) * step;
-    const liftR = Math.max(0, -side) * step;
-    const deg = 180 / Math.PI;
-    const { x, y } = this.at;
-    this.limbRoot.setAttribute('transform',
-      `translate(${x.toFixed(2)} ${y.toFixed(2)}) matrix(${m[0].toFixed(4)} ${m[1].toFixed(4)} ${m[2].toFixed(4)} ${m[3].toFixed(4)} 0 0) scale(${sx.toFixed(4)} ${sy.toFixed(4)})`);
-    const place = (limb, angle, lift = 0) => {
-      limb.g.setAttribute('transform', `translate(${limb.x} ${(limb.y - lift).toFixed(2)}) rotate(${(angle * deg).toFixed(2)})`);
-    };
-    place(this.limbs.la, armL);
-    place(this.limbs.ra, armR);
-    place(this.limbs.ll, legL, liftL);
-    place(this.limbs.rl, legR, liftR);
-  }
-
   dispose() {
     this.alive = false;
     for (const s of [...this.worn, ...this.old]) s.remove();
-    this.limbSvg?.remove();
-    this.limbSvg = null;
-    this.limbRoot = null;
-    this.limbs = null;
     this.painter.leave(this);
   }
 }
