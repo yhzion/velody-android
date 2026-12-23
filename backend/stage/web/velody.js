@@ -661,7 +661,10 @@ class Painter {
     const fits = box.w >= Math.min(w, x1 - x0 + 2) && box.h >= Math.min(h, y1 - y0 + 2);
     if (fits && box.w * box.h <= 1.8 * w * h) this.loose = this.time;
     if (!fits || this.time - (this.loose ?? this.time) > 1.5 || !box.w) {
-      this.dpr = Math.min(devicePixelRatio, this.fine);
+      // Stretched wide or tall she is painted a little coarser, so that a picture never costs more than that of the round drop.
+      let round = 0;
+      for (const v of this.crowd) round += 27 * v.pos.r ** 2;
+      this.dpr = Math.min(devicePixelRatio, this.fine) * clamp(Math.sqrt(round / (w * h)), 0.8, 1);
       [box.w, box.h] = [w, h];
       this.canvas.width = Math.round(w * this.dpr);
       this.canvas.height = Math.round(h * this.dpr);

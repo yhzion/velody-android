@@ -279,7 +279,8 @@ export class Body {
     turn += Math.round((this.angle - turn) / (2 * Math.PI)) * 2 * Math.PI;
     const r = turn - Math.round(turn / (2 * Math.PI)) * 2 * Math.PI;
     turn += 0.7 * r * Math.exp(-r * r * 1.5) + p[AT.roll] * 0.4; // small leans are told a little louder
-    this.angle += clamp((turn - this.angle) * smooth(6, 30, long), -0.2, 0.2); // a spine that swings through the line of sight would turn her over in one picture
+    const most = 0.2 * clamp(this.high, 0.5, 1); // a spine that swings through the line of sight would turn her over in one picture; flat on the floor her edge swings far
+    this.angle += clamp((turn - this.angle) * smooth(6, 30, long), -most, most);
     const cs = Math.cos(this.angle), sn = Math.sin(this.angle);
     const aside = (j) => u[j] * cs + u[j + 1] * sn, down = (j) => u[j + 1] * cs - u[j] * sn;
     const feet = (aside(G.footL) + aside(G.footR)) / 2, ground = (down(G.footL) + down(G.footR)) / 2;

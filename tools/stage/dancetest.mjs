@@ -220,6 +220,18 @@ const TESTS = {
     const far = Math.max(...after.slice(120).map((p, i) => apart(p, alone[i + 120])));
     assert(far < 0.2, `${far} from how she dances it alone`);
   },
+  'no move is seen so often in a song that one tires of it, and none twice running': () => {
+    for (const style of ['kpop', 'hiphop', 'house', 'contemporary', 'disco']) for (const plan of [{ styles: [style, 'jazz'] }, { styles: [style, 'jazz'], hook: known.show[style].slice(0, 1), sections: { 1: known.show[style].slice(1, 2), 2: known.show[style].slice(1, 2) } }]) {
+      const { slots, total } = compose({ ...song(), id: style }, known, plan);
+      const counts = {};
+      slots.forEach((s, i) => {
+        counts[s.name] = (counts[s.name] ?? 0) + s.counts;
+        assert(i === 0 || s.name !== slots[i - 1].name, `${style}: ${s.name} twice running`);
+      });
+      const [name, most] = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+      assert(most / total <= 0.25, `${style}: ${name} takes ${(100 * most / total).toFixed(0)} % of the song`);
+    }
+  },
   'a dance that does not fit the metre of the song gives way to one that does': () => {
     const score = compose(song({ metre: 4 }), known, { styles: ['waltz'] });
     assert(score.slots.length > 10 && !score.styles.includes('waltz'), `${score.styles}: ${score.slots.length}`);

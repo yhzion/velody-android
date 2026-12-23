@@ -144,6 +144,7 @@ function share(a, b) {
 }
 
 const WANT = { open: [1, 3], verse: [2, 3], quiet: [1, 2], hook: [4, 5], break: [4, 5], end: [1, 3] };
+const OFTEN = 3; // times that a song shows a move which is not its signature, as long as there are others
 const SCALE = { open: 0.75, verse: 0.85, quiet: 0.65, hook: 1.12, break: 1.15, end: 0.8 };
 
 /** A choreography for the whole song: phrases of eight counts, each with a move, that begin on a one.
@@ -196,18 +197,33 @@ export function compose({ beats, lyrics, id, title }, repertoire, plan = {}) {
   parts.forEach((p, k) => {
     const end = k + 1 < parts.length ? starts[k + 1] : total;
     const own = known(plan.sections?.[k]).filter(fits);
+    const [hook, want] = [p.is === 'hook', WANT[p.is]];
+    // The next of a list that is not worn out yet; else what is fresh in the repertoire.
+    const next = (list, n) => {
+      const m = list[n % (list.length || 1)];
+      return m && m.name !== last && m.name !== before && (uses.get(m.name) ?? 0) < OFTEN ? m : pick(want);
+    };
     for (let c = starts[k], n = 0; c < end; n++) {
       const left = end - c;
       const counts = left >= phrase + bar || left === phrase ? phrase : left > phrase ? phrase : Math.max(1, left);
       const final = k === parts.length - 1 && c + counts >= end;
+      // A hook begins with the signature move and has the second one in its middle; between them something else every time.
+      const signed = final || (hook && n % 8 === 0);
       let m;
-      if (p.is === 'hook') m = n % 4 === 1 ? pick([4, 5]) : n % 4 === 3 ? signs[1] ?? signs[0] : signs[0]; // sign, other, sign, second sign
-      else if (p.builds && c + counts >= end) m = pick([4, 4]);
-      else m = own[n % (own.length || 1)] ?? pick(WANT[p.is]);
-      if (own.length && p.is === 'hook' && n % 4 === 1) m = own[n % own.length];
       if (final) m = known([plan.final])[0] ?? signs[0];
+      else if (signed) m = signs[0];
+      else if (hook && n % 8 === 2) m = signs[1] ?? signs[0];
+      else if (p.builds && c + counts >= end) m = pick([4, 4]);
+      else m = next(own, hook ? n >> 1 : n);
+      if (m?.name === last) m = pick(want) ?? m;
       if (!m) break;
-      put(c, counts, m, final ? 'end' : p.is, n % 2 === 1 && p.is !== 'hook', final || (p.is === 'hook' && n % 4 < 2));
+      const mirrored = n % 2 === 1 && !hook;
+      const is = final ? 'end' : p.is;
+      if (counts === 8 && m.counts <= 2 && !signed) { // eight counts of so short a move are too many
+        put(c, 4, m, is, mirrored);
+        const other = pick(want, all.filter((o) => o.counts <= 4)) ?? m;
+        put(c + 4, 4, other, is, mirrored);
+      } else put(c, counts, m, is, mirrored, signed || (hook && n % 8 === 2));
       c += counts;
     }
   });
