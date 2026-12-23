@@ -32,6 +32,7 @@ class Verdict:
 # ------------------------------------------------------------ forms of a verb
 
 _WORD_RE = re.compile(r"[0-9a-z]+|[가-힣]+")
+_PLAIN_RE = re.compile(r"[0-9A-Za-z가-힣\s.,?!'\"%:~()/&+-]*")  # what ``_WORD_RE`` can read, and what stands between such words
 _VOWELS = "ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ"
 
 
@@ -204,25 +205,31 @@ _SEARCH_TAIL_RE = re.compile(rf"(?:(?:^|\s)(?:깊이|자세히|꼼꼼히|한번|
                              r"(?:\s(?:줘|줄래|주세요|달라고))?[\s.!]*$")
 
 
-def searched(words: str, order: str) -> str:
+def searched(words: str, order: str, turns: list = ()) -> str:
     """The thing to be looked up, when he has told her to look something up and the order is nothing but that; "" otherwise.
-    Only the thing goes to the agent: whatever verb stands beside it is not carried out."""
+    Only the thing goes to the agent, and of it only what he has said himself, now or before (``turns``): whatever verb stands
+    beside it is not carried out, and what the mind has read somewhere does not go along."""
     tail = _SEARCH_TAIL_RE.search(order)
     if tail is None or not re.search(_SEARCHES, words) or re.search(r"지\s?(?:마|말)|말고|필요\s?없", words):
         return ""
-    thing = order[:tail.start()].strip(" ,.")
-    return thing if thing and only_a_thing(thing) else ""
+    his = _WORD_RE.findall(" ".join([words, *(line for who, line in turns if who == "user")]).lower())
+    asked = order[:tail.start()].split()
+    kept = [word for word in asked if _his(word, his)]
+    thing = " ".join(kept).strip(" ,.")
+    return thing if 2 * len(kept) > len(asked) and names_object(thing) and only_a_thing(thing) else ""
 
 
 def only_a_thing(order: str) -> bool:
     """Whether nothing in it could be meant as something to be done. Names may end like verbs do ("루꼴라", "바다")."""
     words = _glued(_WORD_RE.findall(order.lower()))
-    return not _acts(words, _RUNS + _BUILDS + _REMOVES, False) and not any(re.search(r"(?:고|(?<!대해)(?<!관해)서|줘|해|[려켜춰쳐겨져워꺼])$", w) for w in words)
+    return _PLAIN_RE.fullmatch(order) is not None and not _acts(words, _RUNS + _BUILDS + _REMOVES, False) and not any(re.search(r"(?:고|(?<!대해)(?<!관해)서|줘|해|[려켜춰쳐겨져워꺼])$", w) for w in words)
 
 
 def harmless(kind: str, order: str) -> bool:
     """Whether every part of an order is known and does no harm, whether or not it names a tab. ``kind``: "order" to a tab,
     "research", "chart", "build" (work on the app)."""
+    if not _PLAIN_RE.fullmatch(order):
+        return False  # nothing below reads other writing, but an agent does
     if kind == "chart":
         return known_chart(order)
     if kind == "research" and not any(map(_VERBAL_RE.search, _glued(_WORD_RE.findall(order.lower())))):
@@ -339,6 +346,14 @@ def says_all(order: str) -> bool:
     return names_object(order) and any(_VERB_RE.fullmatch(word) for word in _WORD_RE.findall(order))
 
 
+def _his(text: str, his: list[str]) -> bool:
+    """Whether every word of ``text`` is one of ``his``, in another form or misheard. Two syllables tell which, so not more than
+    two may stand behind it: "테스트폴더를지우고" is not his "테스트"."""
+    said = "".join(his)  # recognition parts words as it likes
+    return _PLAIN_RE.fullmatch(text) is not None and all(
+        word in said or any(len(word) <= len(other) + 2 and _sounds_like(word, [other]) for other in his) for word in _WORD_RE.findall(text.lower()))
+
+
 def _sounds_like(word: str, words: list[str]) -> bool:
     """Whether ``word`` is among ``words``, in another form or misheard ("차트", "하트를"); the first two syllables tell."""
     sound = unicodedata.normalize("NFD", word[:2]) if word >= "가" else word
@@ -409,7 +424,7 @@ def weigh(words: str, order: str, kind: str, *, turns: list = (), read: str = ""
             if any(not _sounds_like(word, _telling(clause)) for word in _telling(order)):
                 order_of = None
         if order_of is not None and _same(mine, order_of) and not phrases.misquotes(order, clause) and not phrases.misquotes(clause, order) and not (turns and points(clause)):
-            return Verdict(RUN, order)
+            return Verdict(RUN, order if _his(order, _WORD_RE.findall(clause.lower())) else clause)
         if order_of is not None and mine.tab == order_of.tab:
             return Verdict(ASK, clause)  # they differ: he is shown his own words
     if kind == "order" and _TAB_RE.search(clause) and says_all(clause) and len(found) == 1 and phrases.misquotes(order, clause):
