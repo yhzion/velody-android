@@ -154,10 +154,11 @@ export function compose({ beats, lyrics, id, title }, repertoire, plan = {}) {
   const chance = random(id ?? title ?? '');
   for (const [name, text] of Object.entries(plan.own ?? {})) if (!repertoire.styles[repertoire.moves[name]?.style]) repertoire.own(text, name);
   const known = (list) => (list ?? []).map((n) => repertoire.moves[n]).filter(Boolean);
-  let styles = (plan.styles ?? []).filter((s) => repertoire.styles[s]?.length);
-  if (!styles.length) styles = fallback(clock, beats).filter((s) => repertoire.styles[s]?.length);
-  if (!styles.length) styles = Object.keys(repertoire.styles).slice(0, 1);
-  const fits = (m) => m.style === 'own' || (clock.metre === 3 ? m.counts % 3 === 0 || styles[0] !== 'waltz' && 6 % m.counts === 0 : m.counts % 3 !== 0);
+  const fits = (m) => m.style === 'own' || (clock.metre === 3 ? m.counts % 3 === 0 || 6 % m.counts === 0 : m.counts % 3 !== 0);
+  const dances = (list) => (list ?? []).filter((s) => repertoire.styles[s]?.some((n) => fits(repertoire.moves[n]))); // nobody waltzes in four
+  let styles = dances(plan.styles);
+  if (!styles.length) styles = dances(fallback(clock, beats));
+  if (!styles.length) styles = dances(Object.keys(repertoire.styles)).slice(0, 1);
   const all = styles.flatMap((s, k) => repertoire.styles[s].map((n) => ({ ...repertoire.moves[n], far: k }))).filter(fits);
   const parts = partsOf(beats, lyrics);
   const uses = new Map();

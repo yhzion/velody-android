@@ -204,6 +204,11 @@ const TESTS = {
     d.ask('disco', 21, 'legs');
     assert(d.wish.moves.length >= 4 && d.asked.legs === 1 && !d.asked.armL);
   },
+  'a dance that does not fit the metre of the song gives way to one that does': () => {
+    const score = compose(song({ metre: 4 }), known, { styles: ['waltz'] });
+    assert(score.slots.length > 10 && !score.styles.includes('waltz'), `${score.styles}: ${score.slots.length}`);
+    assert(compose(song({ metre: 3 }), known, { styles: ['waltz'] }).styles.includes('waltz'));
+  },
   'she is a drop without limbs for most of every song, and has some only at the start of a hook or at the end': async () => {
     const music = song();
     for (const style of Object.keys(known.show)) {
