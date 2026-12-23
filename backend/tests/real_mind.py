@@ -31,9 +31,9 @@ SENTENCES = (
 class Real(FakeRoles):
     """The mind is real; the helpers (songs, titles) are played."""
 
-    def stream_role(self, role, messages, max_tokens=600, thinks=False):
+    def stream_role(self, role, messages, max_tokens=600, thinks=False, served=None):
         written = ""
-        for piece in roles.stream_role(role, messages, max_tokens, thinks=thinks):
+        for piece in roles.stream_role(role, messages, max_tokens, thinks=thinks, served=served):
             written += piece
             yield piece
         print("   mind:", " ".join(written.split()))

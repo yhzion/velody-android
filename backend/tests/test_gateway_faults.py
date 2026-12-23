@@ -602,7 +602,7 @@ class OrderQuestionTest(FaultCase):
                 if way == "button":
                     await self.press(phone, actions.YES["answer"])
                 else:
-                    await session.on_user_text("응 그렇게 해", began=session.deps.clock())
+                    await session.on_user_text("응 유지해", began=session.deps.clock())
                 await self.until(lambda: self.orders and session.question is None)
                 await old_phone.drop()
                 await self.until(lambda: old.closed)
@@ -724,7 +724,7 @@ class OrderQuestionTest(FaultCase):
         await phone.drop()
 
     async def test_a_reply_by_voice_is_read_as_his_words_and_only_a_plain_yes_counts(self):
-        for words, orders in (("응 그렇게 해", 1), ("그게 무슨 뜻이야?", 0)):
+        for words, orders in (("응 유지해", 1), ("그게 무슨 뜻이야?", 0)):
             with self.subTest(words):
                 phone, session = await self.ordered()
                 await session.on_user_text(words, began=session.deps.clock())
@@ -738,7 +738,7 @@ class OrderQuestionTest(FaultCase):
             with self.subTest(source):
                 phone, session = await self.ordered()
                 await session._sound(source, True, None)
-                await session.on_user_text("응 그렇게 해", began=session.deps.clock(), over_sound=True)
+                await session.on_user_text("응 유지해", began=session.deps.clock(), over_sound=True)
                 await self.until(lambda: session.busy_actions == 0)
                 await asyncio.sleep(0.05)
                 self.assertEqual((self.orders, len(phone.said())), ([], 1))
@@ -753,9 +753,9 @@ class OrderQuestionTest(FaultCase):
             with self.subTest(way):
                 phone, session = await self.ordered()
                 if way == "before":
-                    await session.on_user_text("응 그렇게 해", began=session.question.posted_at - 0.5)
+                    await session.on_user_text("응 유지해", began=session.question.posted_at - 0.5)
                 else:
-                    await phone.send(type="say", text="응 그렇게 해")
+                    await phone.send(type="say", text="응 유지해")
                 await self.until(lambda: len(phone.said()) > 1)
                 await asyncio.sleep(0.05)
                 self.assertEqual(self.orders, [])
@@ -1682,7 +1682,7 @@ class DecisionTest(FaultCase):
         """A change waits for hours. Meanwhile Velody asks other things, with numbered choices or about other approvals."""
         for question in ("빌드 탭이 물어봐요. 첫 번째는 지우기, 두 번째는 남겨 두기예요.", "정리 탭이 승인을 기다려요. 승인할까요?",
                          "빌드 탭이 보스를 기다리고 있어요."):
-            for words in ("첫 번째 걸로 해", "두 번째", "네", "응 그렇게 해", "승인해", "반려해"):
+            for words in ("첫 번째 걸로 해", "두 번째", "네", "응 유지해", "승인해", "반려해"):
                 phone, session = await self.announced()
                 await session.report(question)
                 if words in ("두 번째", "반려해"):

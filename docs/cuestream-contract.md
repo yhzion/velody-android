@@ -59,9 +59,12 @@ own words decide it. It waits 180 s at most, and its buttons are gone when it en
 the phone is back in time, also when a new line comes before the old one is known to be dead; an app that was restarted comes back idle, and then the question
 has ended. One question waits at a time and none replaces another: the next one, and the news of a finished change, wait until it is settled. What a yes by
 voice can do is decided in one place, `backend/consent.py`: the mind must read his words as that decision, and the check must agree; it only blocks or asks
-again. Applying or sending back a change, installing a version, and an order that deletes, closes, restarts, deploys or rolls back want the act by name
-("적용해", "닫아") while their question is on the screen and the last thing she said; after a bare "응" she says once how to decide it, and waits. Other orders take a plain yes to the
-question on the screen. An order of his own leaves at once only as an imperative that names its tab, and never when it deletes, overwrites or rolls back data; "응 근데 개발 서버만" puts the changed order to him. For remembering, playing and looking up the mind's reading is enough. A button is
+again. The check knows what is allowed and not what is dangerous: whatever it does not know, an unknown verb, ending or added word, is asked. An order of his own leaves
+at once only when every part of it is known: a finished imperative ("... 하라고 해", "... 해 줘"), a tab by a name that exists now, and only acts that are plainly harmless (look, review,
+report, find out, run tests, go on). Anything else, a time or a condition included, is put to him in his own words with buttons. A yes by voice counts only while its question is on the
+screen and was the last thing she asked, and only when all he says is one complete form: a plain yes ("응", "그렇게 해") for an order whose acts are all harmless; for every other
+order, for applying or sending back a change and for a new version the act itself, finished ("적용해", "응 닫아"); after a bare "응" she says once how to decide it, and waits.
+"적용하면", "아직 적용" and "네 아직" decide nothing; "응 근데 개발 서버만" puts the changed order to him. When the fallback model answers, which does not think, only buttons decide. An order to look something up needs no tab, and is otherwise held to the same rule. For remembering and playing the mind's reading is enough. A button is
 always enough for the thing it was shown for. A finished change (6 h) or a new version (15 min) that he decides by voice after its question has ended is asked again;
 "적용하지 마" leaves a change waiting.
 

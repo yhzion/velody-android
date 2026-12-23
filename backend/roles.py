@@ -204,20 +204,23 @@ def _pieces(entry: dict, messages: list[dict], max_tokens: int, connect: Connect
                 raise CutShort("the connection ended before the answer")
 
 
-def stream_role(role: str, messages: list[dict], max_tokens: int = 600, connect: Connect | None = None, thinks: bool = False) -> Iterator[str]:
+def stream_role(role: str, messages: list[dict], max_tokens: int = 600, connect: Connect | None = None, thinks: bool = False,
+                served: Callable[[str, bool], None] | None = None) -> Iterator[str]:
     """The answer of ``role`` while it is being written. "" means that the model is still thinking, so the caller
     can give up between two pieces. The next model is asked only as long as nothing was written: half an answer
-    may already have been spoken. ``thinks``: this one needs thought, also where an entry would skip it. One that breaks off raises ``RoleError`` after what there was of it."""
+    may already have been spoken. ``thinks``: this one needs thought, also where an entry would skip it. ``served(model, thought)`` is called before the first piece of text: who writes, and whether it was given time to think. One that breaks off raises ``RoleError`` after what there was of it."""
     entries = load_roles().get(role) or []
     now = time.monotonic()
     attempts: list[str] = []
     for entry in sorted(entries, key=lambda e: _resting.get(e["model"], 0.0) > now):
         model, effort = entry["model"], entry.get("reasoning_effort")
-        written = without = False
+        written = without = dropped = False
         for _ in range(3):  # a request that is refused is sent again without the finished thought, then without the effort
             try:
                 for text in _pieces(entry, messages, max_tokens, connect or _connect, thinks or without):
-                    if text and without and not written and (model, effort) not in model_choice._refused_efforts:
+                    if text and not written and served is not None:
+                        served(model, not _skips_thought(entry, thinks or without) and effort not in (None, "none"))
+                    if text and without and not written and not dropped:
                         _refused_thoughts.add(model)
                         log.warning("%s refuses the finished thought: it thinks before every answer now", model)
                     written = written or bool(text)
@@ -239,6 +242,7 @@ def stream_role(role: str, messages: list[dict], max_tokens: int = 600, connect:
                     continue
                 if wrong_request and effort and (model, effort) not in model_choice._refused_efforts:
                     model_choice._refused_efforts.add((model, effort))
+                    dropped = True
                     continue
             break
         if written:

@@ -152,6 +152,7 @@ class FakeRoles:
         self.quick = None  # what the first quick call writes, when it is not what the mind thinks
         self.thought = []  # whether each of them was given time to think
         self.piece_s = 0.0
+        self.can_think = True  # not so for the model that answers when the first one does not
 
     def call_role(self, role, messages, max_tokens=600, json_mode=False):
         self.prompts.append(messages[-1]["content"])
@@ -174,8 +175,10 @@ class FakeRoles:
         head = {key: self.plan[key] for key in ("template", "ask", "instead", "facts", "wait") if key in self.plan}
         return [head] if head.get("facts") or head["template"] == "none" else [head, whole]
 
-    def stream_role(self, role, messages, max_tokens=600, thinks=False):
+    def stream_role(self, role, messages, max_tokens=600, thinks=False, served=None):
         self.thought.append(thinks)
+        if served is not None:
+            served("played", thinks and self.can_think)
         asked = json.dumps(messages, ensure_ascii=False)
         if not thinks and self.quick is not None:
             self.minds.append(messages[-1]["content"])
@@ -196,6 +199,22 @@ def fact(tool, **args):
 
 
 LOOK_UP = {"template": "research", "facts": [fact("look_up", question="에펠탑 높이가 얼마야?")]}
+
+
+class FakeTabs:
+    """The boss's tabs as the observer lists them."""
+
+    def __init__(self, *names):
+        self.names = names or ("빌드 / 빌드 서버", "배포 / 배포 준비", "정리 / 로그 정리", "velody / 실시간 대화")
+
+    def tab_brief(self, limit=12):
+        return [f"- {name} (idle) · 지금: 쉬는 중" for name in self.names][:limit]
+
+    def tab_document(self, query):
+        return ""
+
+    def waiting_decisions(self):
+        return []
 
 
 class FakeWeather:
@@ -310,7 +329,7 @@ class ActionsCase(unittest.TestCase):
 
     def make(self, plan=None, **kw):
         deps = SimpleNamespace(memory=kw.pop("memory", None))
-        parts = {"roles": FakeRoles(**(plan or {})), "weather": FakeWeather(), "stage": FakeStage(), "music": FakeMusic(), **kw}
+        parts = {"roles": FakeRoles(**(plan or {})), "weather": FakeWeather(), "stage": FakeStage(), "music": FakeMusic(), "observer": FakeTabs(), **kw}
         return Actions(deps, **parts)
 
     def phone(self, a, held=True, **about):
@@ -669,7 +688,7 @@ class AnswerTest(ActionsCase):
 
     def broken(self, text):
         """A mind whose stream breaks off after ``text``."""
-        def stream_role(role, messages, max_tokens=600, thinks=False):
+        def stream_role(role, messages, max_tokens=600, thinks=False, served=None):
             yield from text
             raise role_pool.RoleError("cut short")
         return stream_role
@@ -709,7 +728,7 @@ class AnswerTest(ActionsCase):
     def test_an_answer_without_words_is_not_silence(self):
         for text in ("", "음...", '{"template": "chat"}', '{"say": "틀이 없어요."}', '{"template": "time"} {"say": 3}'):
             a = self.make()
-            a.roles.stream_role = lambda role, messages, max_tokens, thinks, text=text: iter_pieces(text)
+            a.roles.stream_role = lambda role, messages, max_tokens, thinks, served, text=text: iter_pieces(text)
             session = self.phone(a)
             run(self.say(a, session, "몇 시야?"))
             self.assertEqual(session.reports, [actions.NO_MODEL if "template" not in text else answer.NOT_DONE], text)
@@ -755,8 +774,8 @@ class ConversationTest(ActionsCase):
                 a = self.make({"template": template, "action": {key: words}, "say": "네."}, memory=FakeMemory(), agent=agent)
                 session = self.phone(a, music_playing=True, called=called)
                 run(self.say(a, session, words))
-                self.assertEqual(len(a.deps.memory.recorded) + agent.ask.call_count, called)
-                if template == "rex_command" and not called:
+                self.assertEqual(len(a.deps.memory.recorded) + agent.ask.call_count, called and template == "memory")
+                if template == "rex_command":
                     self.assertTrue(session.reports[0].endswith("이렇게 할까요?"), "an order may be meant: he is asked")
 
     def test_a_number_is_kept_and_said_as_he_said_it(self):
@@ -783,9 +802,14 @@ class ConversationTest(ActionsCase):
             devloop.start = lambda order, title: devloop.task
             a = self.make({"template": template, "action": {"order": "십 분 뒤에 알람 맞춰 줘"}, "say": "네, 6시 10분에 알람 맞췄어요."}, devloop=devloop, agent=agent)
             session = self.phone(a)
-            run(self.say(a, session, "십 분 뒤에 알람 맞춰 줘"))
+
+            async def flow():
+                await self.say(a, session, "십 분 뒤에 알람 맞춰 줘")
+                self.assertEqual(session.reports, [session.question.text], "he is asked, in the words of his own order")
+                await self.press(session, actions.YES["answer"])
+
+            run(flow())
             self.assertNotIn("네, 6시 10분에 알람 맞췄어요.", session.reports, template)
-            self.assertIn(a.roles.reworded, session.reports, "what was handed over is said in other words")
         for say, said in (("저한테는 알람이 없어요.", "저한테는 알람이 없어요."), ("네, 알람 맞췄어요.", "그건 할 수 없어요."), ("알람 맞춰 둘게요.", "그건 할 수 없어요.")):
             a = self.make({"template": "unable", "say": say})
             session = self.phone(a)
@@ -1131,7 +1155,7 @@ class QuestionTest(ActionsCase):
 
     def test_the_mind_s_question_about_an_update_or_a_change_becomes_the_code_s_own(self):
         for stage, text, yes, code, done in (("released", "새 버전을 받을까요?", "받아 줘", actions.UPDATE, "app_update"),
-                                             ("awaiting_approval", "이제 적용할까요?", "적용해", actions.APPLY, "approve")):
+                                             ("awaiting_approval", "노래 카드를 없앤 것을 적용할까요?", "적용해", actions.APPLY, "approve")):
             devloop = FakeDevLoop(stage=stage)
             a = self.make({"template": "recall", "say": f"네, 다 됐어요. {text}", "question": {"text": text, "buttons": [
                 {"label": "네", "answer": yes}, {"label": "나중에", "answer": "나중에 할게"}]}}, devloop=devloop)
@@ -1290,7 +1314,7 @@ class SeveralRequestsTest(ActionsCase):
 
     def test_a_doubt_in_the_call_for_the_rest_loses_no_request(self):
         a, session = self.scripted([{"requests": 3, **self.STOP[0]}, self.STOP[1]], [{"template": "recall"}, {"say": "세 곡 들으셨어요."}, *self.ORDER], self.ORDER)
-        run(self.say(a, session, "음악 끄고 들은 곡 말하고 빌드 탭에 테스트 돌리라고 해"))
+        run(self.say(a, session, "음악 끄고 날씨 알려 주고 빌드 탭에 테스트 돌리라고 해"))
         self.assertEqual(self.ordered(), ["빌드 탭에 테스트 돌리라고 해"])
         self.assertIn("세 곡 들으셨어요.", " ".join(session.reports))
 
@@ -1299,7 +1323,7 @@ class SeveralRequestsTest(ActionsCase):
         a, session = self.scripted()
         writes = iter([[{"template": "recall"}], [{"template": "unable"}, {"say": "못 해요."}], [{"say": "빌드 탭 테스트를 마저 할까요?"}]])
 
-        def stream(role, messages, max_tokens=600, thinks=False):
+        def stream(role, messages, max_tokens=600, thinks=False, served=None):
             yield " ".join(json.dumps(part, ensure_ascii=False) for part in next(writes))
 
         a.roles.stream_role = stream
@@ -1393,24 +1417,69 @@ class BareOrderTest(ActionsCase):
             run(self.say(a, session, words))
             self.assertEqual((gone(), session.question), ([order], None), words)
         order = "빌드 탭에 배포하라고 해"
-        for words in ("빌드 탭에 배포하라고 할까?", "배포하면 어떻게 돼?", "지금 몇 시야, 빌드 탭에 배포하라고 할까?", "빌드 탭에 배포하라고 해, 근데 괜찮을까?"):
+        for words in ("빌드 탭에 배포하라고 할까?", "배포하면 어떻게 돼?", "지금 몇 시야, 빌드 탭에 배포하라고 할까?"):
             for template in ("rex_command", "dev", "memory"):
                 a, session, gone = self.answered(words, order, template)
                 run(self.say(a, session, words))
                 self.assertEqual((gone(), session.question), ([], None), words)
+        a, session, gone = self.answered("빌드 탭에 테스트 돌리라고 해, 근데 괜찮을까?", "빌드 탭에 테스트 돌리라고 해")
+        run(self.say(a, session, "빌드 탭에 테스트 돌리라고 해, 근데 괜찮을까?"))
+        self.assertEqual((gone(), session.reports), ([], ["'빌드 탭에 테스트 돌리라고 해' 이렇게 할까요?"]))
 
-    def test_an_order_that_names_its_thing_still_leaves_at_once(self):
-        for words in ("빌드 탭에 테스트 돌리라고 해", "정리 탭 닫아 줘", "응 빌드 탭에 테스트 돌리라고 해"):
+    def test_an_order_whose_every_part_is_known_leaves_at_once_and_any_other_is_asked(self):
+        for words in ("정리 탭 닫아 줘", "빌드 탭에 배포하라고 해", "없는 탭에 테스트 돌리라고 해", "다섯 시에 빌드 탭에 테스트 돌리라고 해"):
+            a, session, gone = self.answered(words, words)
+            run(self.say(a, session, words))
+            self.assertEqual((gone(), session.reports), ([], [f"'{words}' 이렇게 할까요?"]))
+        a, session, gone = self.answered("빌드 탭에 테스트 돌리라고 해", "빌드 탭에 테스트 돌리라고 해")
+        a.observer = None
+        run(self.say(a, session, "빌드 탭에 테스트 돌리라고 해"))
+        self.assertEqual(gone(), [], "without a list of tabs no name is known")
+        for words in ("빌드 탭에 테스트 돌리라고 해", "응 빌드 탭에 테스트 돌리라고 해"):
             a, session, gone = self.answered(words, words)
             run(self.say(a, session, words))
             self.assertEqual(gone(), [words])
 
 
+    def test_a_model_that_does_not_think_does_nothing_weighty_without_a_button(self):
+        for template, words, gone_at_once in (("rex_command", "빌드 탭에 테스트 돌리라고 해", False), ("dev", "글씨 키워 줘", False), ("research", "양자 컴퓨터 조사해 줘", False), ("memory", "나는 커피를 좋아해 기억해 줘", True)):
+            a, session, gone = self.answered(words, words, template, [("assistant", "네.")])
+            a.roles.can_think = False
+
+            async def flow():
+                await self.say(a, session, words)
+                self.assertEqual(bool(gone()), gone_at_once, template)
+                if not gone_at_once:
+                    a.roles.plan = {"template": "approve", "action": {"target": "pending"}, "say": "네."}
+                    await self.say(a, session, "응")
+                    self.assertEqual((gone(), session.reports[-1]), ([], "버튼을 눌러 주세요."), "no words are asked for that would not do")
+                    await self.press(session, actions.YES["answer"])
+                    self.assertEqual(gone(), [words])
+
+            run(flow())
+
+    def test_an_order_does_not_run_while_she_asks_whether_to_send_it(self):
+        """Real mind, 2026-12-23: "그래도 전할까요?", and it had been sent already."""
+        words = "빌드 탭에 테스트 돌리라고 해"
+        a, session, gone = self.answered(words, words)
+        a.roles.plan["say"] = "문제가 있는지는 몰라요. 그래도 전할까요?"
+        run(self.say(a, session, words))
+        self.assertEqual((gone(), session.question.text), ([], f"'{words}' 이렇게 할까요?"))
+
+    def test_the_agent_is_asked_for_a_chart_and_for_nothing_beside_it(self):
+        for words, asked in (("멜론 차트 틀어 줘", 1), ("빌드 탭 로그 지우고 멜론 차트 틀어 줘", 1), ("로그 지운 다음 차트 틀어 줘", 0)):
+            a, session, gone = self.answered(words, words)
+            a.roles.plan = {"template": "music", "ask": words, "facts": [fact("songs", query="차트")], "action": {"do": "play"}, "say": "네."}
+            a.curate = mock.AsyncMock(return_value=("멜론 차트 1위부터 10위까지", True, []))
+            run(self.say(a, session, words))
+            self.assertEqual(len(gone()), asked, words)
+            self.assertNotIn("지우고", str(gone()))
+
     def test_a_scrap_changes_the_order_it_belongs_to(self):
         """Real mind, 2026-12-23: "개발 서버에만" went to the agent alone, 9 times of 9."""
-        first = "빌드 탭에 배포하라고 해"
+        first = "빌드 탭에 테스트 돌리라고 해"
         for scrap, written, shown in (("개발 서버에만", "개발 서버에만", f"{first}, 개발 서버에만"), ("원래대로 돌려 놔", "원래대로 돌려 놔", f"{first}, 원래대로 돌려 놔"),
-                                      ("개발 서버에만", "빌드 탭에 개발 서버에만 배포하라고 해", "빌드 탭에 개발 서버에만 배포하라고 해")):
+                                      ("개발 서버에만", "빌드 탭에 개발 서버에만 테스트 돌리라고 해", "빌드 탭에 개발 서버에만 테스트 돌리라고 해")):
             a, session, gone = self.answered(first, first, asked=[("assistant", "네.")])
 
             async def flow():
@@ -1508,12 +1577,17 @@ class SaidAndDoneTest(ActionsCase):
         run(self.say(a, session, "음악 꺼 줘"))
         self.assertEqual(session.reports, ["네, 음악 껐어요."])
 
-    def test_a_time_in_an_order_is_passed_on_and_not_called_now(self):
+    def test_an_order_with_a_time_is_put_to_him_and_not_called_now(self):
         words, agent = "다섯 시에 배포 탭에 테스트 시작하라고 전해 줘", self.agent()
-        a, session = self.scripted([{"template": "rex_command"}, {"action": {"order": words}, "say": "네, 지금 바로 시작하라고 전했어요."}], [{"say": "네, 다섯 시에 하라고 전했어요."}], agent=agent)
-        run(self.say(a, session, words))
+        a, session = self.scripted([{"template": "rex_command"}, {"action": {"order": words}, "say": "네, 지금 바로 시작하라고 전했어요."}], agent=agent)
+
+        async def flow():
+            await self.say(a, session, words)
+            agent.ask.assert_not_called()
+            await self.press(session, actions.YES["answer"])
+
+        run(flow())
         self.assertIn(words, agent.ask.call_args[0][0])
-        self.assertIn("네, 다섯 시에 하라고 전했어요.", " ".join(session.reports))
         self.assertNotIn("지금 바로", " ".join(session.reports))
 
     def test_a_song_is_not_said_to_play_before_it_does(self):
@@ -1537,7 +1611,7 @@ class SaidAndDoneTest(ActionsCase):
 
     def test_what_was_done_is_told_beside_what_was_refused(self):
         words = "3번 테스트 돌리라고 빌드 탭에 전하고 그거 기억해"
-        a, session = self.scripted([{"requests": 2, "template": "rex_command"}, {"action": {"order": "3번 테스트 돌리라고 빌드 탭에 전하"}, "say": "네, 5번 테스트 돌리라고 전할게요."},
+        a, session = self.scripted([{"requests": 2, "template": "rex_command"}, {"action": {"order": "빌드 탭에 3번 테스트 돌리라고 해"}, "say": "네, 5번 테스트 돌리라고 전할게요."},
                                     {"template": "memory"}, {"action": {"remember": 3}, "say": "기억할게요."}],
                                    [{"say": "네, 테스트는 전했어요."}], [{"say": "그건 기억하지 못했어요."}], agent=self.agent(), memory=FakeMemory())
         run(self.say(a, session, words))
@@ -1578,7 +1652,7 @@ class SaidAndDoneTest(ActionsCase):
         a, session = self.scripted(agent=self.agent())
         session.transcript = [("assistant", "서버를 재시작하래요.")]
 
-        def breaks(role, messages, max_tokens=600, thinks=False):
+        def breaks(role, messages, max_tokens=600, thinks=False, served=None):
             yield '{"template": "rex_command"} {"action": {"order": "서버를 재시작해"}, "say": "전할게요."} {"template": "music"} {"action": {"do"'
             raise role_pool.RoleError("broke")
 
@@ -2121,6 +2195,25 @@ class LineTest(ActionsCase):
         run(flow())
         self.assertEqual(done, ["불 켜, 근데 거실만"])
 
+    def test_the_orders_behind_a_question_outlive_a_line_that_drops_in_its_last_seconds(self):
+        a, session, done, orders = self.world("불 켜", "문 열어")
+
+        async def flow():
+            with mock.patch.object(answer, "QUESTION_TTL_S", 0.4):
+                await a.put(session, orders)
+                await asyncio.sleep(0.25)
+                session.closed = True
+                session.finish(None)
+                await asyncio.sleep(0.3)  # the time of the first question runs out meanwhile
+                session.closed = False
+                a.phone_arrived(session)
+                await asyncio.sleep(0.1)
+                self.assertEqual(session.question.text, "'문 열어' 이렇게 할까요?")
+                await self.press(session, actions.YES["answer"])
+
+        run(flow())
+        self.assertEqual(done, ["문 열어"])
+
     def test_the_news_is_told_when_he_stops_the_questions(self):
         a, session, done, orders = self.world("불 켜", "문 열어")
 
@@ -2473,6 +2566,32 @@ class DecisionTest(ActionsCase):
                 run(flow())
                 self.assertEqual((devloop.decisions, session.of("app_update")), ([], []))
 
+    def test_a_yes_to_the_question_of_another_job_decides_no_change(self):
+        """Real mind, 2026-12-23: 20 of 20. She had asked about a server, and the change of the app was merged."""
+        for text in ("서버 점검은 새 설정을 반영할지 기다리고 있어요. 반영할까요?", "배포 승인을 기다리는 일이 있어요. 승인할까요?"):
+            for words in ("응 적용해", "승인해", "네"):
+                devloop = FakeDevLoop()
+                a, session = self.announced(devloop)
+
+                async def flow():
+                    await a.announce_dev("fold", devloop.task)
+                    a.roles.plan = {"template": "recall", "say": text}
+                    await self.say(a, session, "지금 나 기다리는 거 뭐 있어?")
+                    a.roles.plan = {"template": "approve", "action": {"target": "dev"}, "say": "네, 승인했어요."}
+                    await self.say(a, session, words)
+
+                run(flow())
+                self.assertEqual(devloop.decisions, [], (text, words))
+                self.assertNotIn("네, 승인했어요.", session.reports)
+
+    def test_a_no_with_nothing_asked_takes_no_new_version_away(self):
+        devloop = FakeDevLoop(stage="released")
+        a, session = self.announced(devloop)
+        a.offer(session, "update", version="1.1.3", question="새 버전을 지금 받을까요?", again=None)
+        a.roles.plan = {"template": "reject", "action": {"target": "update"}, "say": "네."}
+        run(self.say(a, session, "아니"))
+        self.assertIn("update", session.context["offers"])
+
     def test_without_its_question_on_the_screen_a_decision_only_puts_it_there(self):
         """Never asked, asked long ago, or gone with the next words: "네" may be meant for somebody else by then."""
         for stage, words, target in (("awaiting_approval", "승인해", "dev"), ("awaiting_approval", "네", "dev"), ("released", "지금 업데이트해", "update"), ("released", "응", "update")):
@@ -2490,7 +2609,7 @@ class DecisionTest(ActionsCase):
                         if ended == "other words":
                             a.roles.plan = {"template": "recall", "say": "세 시예요."}
                             await self.say(a, session, "커피는 세 시")
-                        self.assertIsNone(session.question)
+                        self.assertEqual(session.question is None, ended == "expired", "other words do not take it away")
                         a.roles.plan = {"template": "approve", "action": {"target": target}, "say": "네."}
                         await self.say(a, session, words)
                         self.assertEqual(decided(), [])

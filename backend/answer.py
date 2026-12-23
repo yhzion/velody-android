@@ -152,6 +152,7 @@ class Question:
     kind: str = ""  # what is at stake (``consent.tier``), when the code itself asks; "" for the mind's own questions
     hint: str = ""  # spoken in place of ``text``: how to decide it
     hinted: bool = False  # he has been told that
+    repeated: bool = False  # it has been said a second time
     say: str = ""  # spoken once it is agreed
     until: float = 0.0  # when it expires, however often other words come in between
     heard: str = ""  # how it was put by voice, when that has been done already
@@ -173,6 +174,7 @@ class Turn:
     touched: bool = False
     strange: bool = False  # touched, and not offered by the gateway itself
     overheard: bool = False  # music plays and nobody called Velody: it may be the song
+    unsure: bool = False  # the model that wrote its answer does not think: nothing weighty is done without a button
     sounded: bool = False  # music or a video could be heard: the words may be theirs, and decide nothing
     no_answer: bool = False  # said while a question waited, and not taken as the reply to it
     unheard: bool = False  # Haru did not hear them, so it cannot answer them
@@ -268,8 +270,9 @@ class ObjectReader:
             yield key[1], value, True
 
 
-async def written(roles, messages: list[dict], max_tokens: int = 700, thinks: bool = False) -> AsyncIterator[str]:
-    """The mind's answer piece by piece; ``thinks``: it may take its time. Leaving the loop, or being cancelled, ends the call."""
+async def written(roles, messages: list[dict], max_tokens: int = 700, thinks: bool = False,
+                  served: Callable[[str, bool], None] | None = None) -> AsyncIterator[str]:
+    """The mind's answer piece by piece; ``thinks``: it may take its time. ``served(model, thought)`` tells who writes it. Leaving the loop, or being cancelled, ends the call."""
     loop = asyncio.get_running_loop()
     pieces: asyncio.Queue = asyncio.Queue()
     given_up = threading.Event()
@@ -280,7 +283,7 @@ async def written(roles, messages: list[dict], max_tokens: int = 700, thinks: bo
 
     def read() -> None:
         try:
-            with contextlib.closing(roles.stream_role("mind", messages, max_tokens, thinks=thinks)) as stream:
+            with contextlib.closing(roles.stream_role("mind", messages, max_tokens, thinks=thinks, served=served)) as stream:
                 for piece in stream:
                     if given_up.is_set():
                         return
@@ -463,6 +466,7 @@ class Answer:
         self.messages: list[dict] = []
         self.reworded: list[tuple[Turn, str]] = []  # what was done, but said in words that do not fit it
         self.careful = bool(turn.reply_to)  # from here on the mind takes its time
+        self.unsure = False  # the last call was answered by a model that does not think
         self.rested = False  # the mind has been asked for what it left open
         self._raw = ""
         self._started = time.monotonic()
@@ -559,6 +563,9 @@ class Answer:
         steps = self.turn.steps
         return self.careful or any(step.songs and step.mood or step.template in WEIGHTY and not step.answered for step in steps)
 
+    def _served(self, model: str, thought: bool) -> None:
+        self.unsure = not thought
+
     async def _checked(self, stream: AsyncIterator[str]) -> AsyncIterator[str]:
         """The quick answer, let through as soon as nothing speaks against it. ``Doubt`` before anything of it is said or done, when
         it orders, changes, removes or refuses something, counts fewer requests than he made, or answers from nothing about his work."""
@@ -577,6 +584,8 @@ class Answer:
                             raise Doubt(value)
                     elif key == "requests" and isinstance(value, int):
                         count = value
+                    elif key == "action" and isinstance(value, dict) and value.get("order"):
+                        raise Doubt("an order")
                     elif key == "facts":
                         looks = looks or bool(value)
                 free = free or not several and (not first or bool(templates)) and count == 1 and (not work or looks)
@@ -597,7 +606,7 @@ class Answer:
         reader, self.step, self._raw = ObjectReader(), None, ""
         thinks, before = self._thinks(), list(self.turn.steps)
         settled = sum(step.answered or bool(step.facts) for step in before)
-        stream = written(self.actions.roles, self.messages, thinks=thinks)
+        stream = written(self.actions.roles, self.messages, thinks=thinks, served=self._served)
         if not thinks:
             stream = self._checked(stream)
         try:
@@ -733,7 +742,7 @@ class Answer:
         step.voice.close()
 
     async def _act(self, step: Turn) -> None:
-        actions, session = self.actions, self.session
+        actions, session, step.unsure = self.actions, self.session, self.unsure
         try:
             ready = await actions.check(session, step, step.action)
         except Refused as exc:
@@ -747,7 +756,7 @@ class Answer:
                 return
         if isinstance(ready, Question):
             ready.say = first_sentence(step.say)
-            if ready.kind and (not ready.say or misstates(step, ready.say, f"{step.heard} {ready.text}")):
+            if ready.kind and (not ready.say or ready.say.endswith("?") or misstates(step, ready.say, f"{step.heard} {ready.text}")):
                 ready.say = AGREED
             self.questions.append((step, ready))
         elif (question := asked or ready.propose) is not None:
