@@ -1351,6 +1351,32 @@ export class Way {
       const lacks = Math.max(0, Math.max(0, q[2]) * this.lens.tx + 1.5 * r - q[0] * side) * smooth((3.4 * r - q[2]) / r);
       cross3(cam.look, cam.up).forEach((v, c) => (aside[i * 3 + c] = v * side * lacks));
     }
+    for (const b of s.boards) { // and where she would hide much of a line that is being read she steps aside
+      const at = (t) => Math.round((t - s.t) * RATE) + s.pad;
+      const [i0, i1] = [Math.max(0, at(b.t0 - 0.9)), Math.min(n, at(b.read + 0.9))];
+      const steps = [];
+      let hidden = 0;
+      for (let i = i0; i < i1; i++) {
+        const t = s.t + (i - s.pad) / RATE;
+        const cam = this.at(t, s);
+        const [x, y, z, r, leap] = s.she.subarray(i * 5, i * 5 + 5);
+        const q = this.seen(cam, [x, y + leap + r, z]);
+        const h = b.h * b.fit;
+        const foot = b.y0 + (b.h - h) * (b.on === 'hang' ? 1 : /wall|wrap/.test(b.on) ? 0.5 : 0); // as verses.js sets it on its board
+        const ends = [-0.5, 0.5].map((u) => this.seen(cam, [b.x - Math.sin(b.facing) * b.w * b.fit * u, foot + h / 2, b.z + Math.cos(b.facing) * b.w * b.fit * u]));
+        const before = q[2] > 0.3 && ends.every((p) => p[2] > q[2]);
+        const [x0, x1] = [Math.min(...ends.map((p) => p[0] / p[2])), Math.max(...ends.map((p) => p[0] / p[2]))];
+        const [m, k] = [q[0] / q[2], r / q[2]];
+        const high = Math.abs(q[1] / q[2] - ends[0][1] / ends[0][2]) < k + (h / 2 / ends[0][2]) * 0.7;
+        const over = before && high ? Math.min(m + k, x1) - Math.max(m - k, x0) : 0;
+        if (over > 0) steps.push([i, cross3(cam.look, cam.up), (x0 - m - k) * q[2], (x1 - m + k) * q[2], smooth((t - b.t0 + 0.9) / 0.8) * smooth((b.read + 0.9 - t) / 0.8)]);
+        if (t > b.t0 && t < b.read) hidden += Math.max(0, over) / (x1 - x0) / ((b.read - b.t0) * RATE);
+      }
+      if (hidden < 0.12) continue;
+      const cost = (c) => steps.reduce((a, v) => a + Math.abs(v[c]), 0);
+      const side = cost(2) < cost(3) ? 2 : 3;
+      for (const v of steps) v[1].forEach((u, c) => (aside[v[0] * 3 + c] += u * v[side] * v[4]));
+    }
     const soft = eased(aside, 3, 0.12);
     for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) s.she[i * 5 + c] += soft[i * 3 + c];
   }
