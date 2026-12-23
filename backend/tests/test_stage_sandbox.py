@@ -32,6 +32,7 @@ with mock.patch.dict(os.environ, ALONE):
     import director  # noqa: F401 (imported here so that it binds to the empty home)
     import lookup  # noqa: F401 (imported here so that it binds to the empty home)
     import painter  # noqa: F401 (imported here so that it binds to the empty home)
+    import song_concept
 
 
 class StageTest(unittest.TestCase):
@@ -41,7 +42,8 @@ class StageTest(unittest.TestCase):
         self.internet = mock.Mock(side_effect=urllib.error.URLError("no network in tests"))
         self.program = mock.Mock(side_effect=FileNotFoundError("no programs in tests"))
         for patch in (mock.patch.dict(os.environ, ALONE), mock.patch("urllib.request.urlopen", self.internet),
-                      mock.patch("subprocess.run", self.program), mock.patch("subprocess.Popen", self.program)):
+                      mock.patch("subprocess.run", self.program), mock.patch("subprocess.Popen", self.program),
+                      mock.patch.object(song_concept, "look_up", return_value=song_concept.Evidence())):
             patch.start()
             self.addCleanup(patch.stop)
         logging.disable(logging.CRITICAL)

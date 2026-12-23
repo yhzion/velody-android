@@ -19,6 +19,7 @@ from collections.abc import AsyncIterator
 
 import models
 import painter
+import song_concept
 import song_media
 import song_prompts
 import songs
@@ -37,6 +38,7 @@ UNDERSTUDY = "opencode-go/hy4"  # writes a line in 5 to 7 s without thinking fir
 UNDERSTUDY_S = 7.0
 SPRINTER = "opencode-go/kimi-k3"  # plainer still, but its first line is there after 4 to 5 s
 SPRINTER_S = 4.5
+MEDIA_LEAD = 6.0  # what is planned for a line sooner than that is not painted in time
 WORLD_LEAD = 12.0  # a world is begun so much earlier than a line, because it takes a hand longer
 CURTAIN_S = 6.0  # a new song that can be played waits so long at most for its first lines
 MORPH = 0.45  # how long the stage takes to turn one line into the next
@@ -107,6 +109,7 @@ class Performance:
         self.media_seen = 0
         self.pace = 16.0  # seconds from asking a hand to its first cue, measured
         self.at, self.since = 0.0, None  # the page's clock: position, and when it was there; None while it stands still
+        self.concept = song_concept.of(track, model)  # the world that it has for those who know it, found meanwhile
         self.task = asyncio.create_task(self._run())
 
     # ------------------------------------------------------------------ the course of it
@@ -331,13 +334,12 @@ class Performance:
             await self.heard.wait()
         past = self._past()
         t0 = time.monotonic()
-        prompt = song_prompts.curtain_prompt(self._brief(), self.text, self.hello, past)
-        raising = asyncio.create_task(self._raise_curtain(self.model, prompt))
+        raising = asyncio.create_task(self._raise(self.model, past, patient=True))
         watched = asyncio.create_task(self.seen.wait())
         try:
             await asyncio.wait([raising, watched], return_when=asyncio.FIRST_COMPLETED)
             if not self.scene and not self.sung:  # the song is on and the screen still dark: whoever is first
-                racing = {raising, *(asyncio.create_task(self._raise_curtain(m, prompt)) for m in (UNDERSTUDY, SPRINTER))}
+                racing = {raising, *(asyncio.create_task(self._raise(m, past)) for m in (UNDERSTUDY, SPRINTER))}
                 try:
                     while racing and not self.scene:
                         _, racing = await asyncio.wait(racing, return_when=asyncio.FIRST_COMPLETED)
@@ -350,11 +352,34 @@ class Performance:
             raising.cancel()
             watched.cancel()
         log.info("%s: curtain up after %.1fs", self.track["title"], time.monotonic() - t0)
+        await self.concept.seen.wait()  # a moment at most; what is written next is written in that light
+        if self.scene and (scene := _relit(self.scene, self.concept.sheet)) != self.scene:
+            self.scene = scene
+            await self._tell(scene)
         self.directed.set()
         self.changed.set()
         if not self.sung:
             await self.heard.wait()
         self.boarding = self.group.create_task(self._board())
+
+    async def _raise(self, model: str, past: list[str], patient: bool = False) -> None:
+        """The curtain in the light that the song has already for those who know it. Only a song that nobody watches yet waits for it; when it
+        becomes known while the curtain is being written, that is begun anew."""
+        known, watched = asyncio.create_task(self.concept.seen.wait()), asyncio.create_task(self.seen.wait())
+        work = None
+        try:
+            if patient:
+                await asyncio.wait([known, watched], return_when=asyncio.FIRST_COMPLETED)
+            while not self.scene:
+                sheet = self.concept.sheet
+                work = asyncio.create_task(self._raise_curtain(model, song_prompts.curtain_prompt(self._brief(), self.text, self.hello, past)))
+                await asyncio.wait([work] if known.done() else [work, known], return_when=asyncio.FIRST_COMPLETED)
+                if work.done() or self.scene or bool(sheet) == bool(self.concept.sheet):
+                    return await work
+                work.cancel()
+        finally:
+            for task in filter(None, (known, watched, work)):
+                task.cancel()
 
     @staticmethod
     def _past() -> list[str]:
@@ -409,13 +434,16 @@ class Performance:
                         await self.heard.wait()
                 if not self.text:
                     return
-            prompt = song_prompts.media_prompt(self._brief(), self.text, self.sections, self.hello)
+            await self.concept.known.wait()  # what it plans is needed at its lines only, and a picture from another world is worse than none
+            start = next((l["n"] for l in self.lines if self._appears(l["n"]) > self.now() + MEDIA_LEAD), None) if self.session else None
+            prompt = song_prompts.media_prompt(self._brief(), self.text, self.sections, self.hello, start)
             before = self.media_seen
             async for cue in self._directions("media", prompt, self.model):
                 beat = song_media.parse_beat(cue, self.text)
                 if beat is None or self.media_seen - before >= 16:
                     continue
                 self.media_seen += 1
+                beat.world, beat.artwork = self.concept.look(beat.prompt, beat.kind == "cutout")
                 task = asyncio.create_task(self._show_media(beat, f"m{self.media_seen}"))
                 self.media_tasks.add(task)
                 task.add_done_callback(self._media_done)
@@ -515,7 +543,7 @@ class Performance:
 
     def _brief(self) -> dict:
         b = self.beats or {}
-        return {**self.song, **({"style": self.track["style"]} if self.track.get("style") else {}),
+        return {**self.song, **({"concept": self.concept.sheet} if self.concept.sheet else {}), **({"style": self.track["style"]} if self.track.get("style") else {}),
                 **({"tempo": round(b["tempo"]), "seconds": round(b["duration"])} if b and self.whole else {})}
 
     # ------------------------------------------------------------------ time
@@ -658,6 +686,7 @@ class Performance:
             rank = AHEAD  # nobody waits for it yet
         prompt = "\n\n".join(filter(None, (prompt, wishes.asked(self.wishes["looks"]), song_prompts.AT_ONCE)))
         stream = Stream(f"{self.track['id'][-12:]}-{name}", model, prompt, "music", system=system_text(), rank=rank)
+        stream.dress = self.concept.dress
         self.writing.add(stream)
         q = stream.subscribe()
         work = asyncio.create_task(stream.run())
@@ -918,6 +947,20 @@ def _light(color: str | None) -> float | None:
         return None
     h = color[1:] if len(color) == 7 else "".join(c * 2 for c in color[1:])
     return sum(k * (int(h[i: i + 2], 16) / 255) ** 2.2 for k, i in ((0.2126, 0), (0.7152, 2), (0.0722, 4)))
+
+
+def _relit(scene: str, sheet: dict[str, str]) -> str:
+    """A scene that was made before the colours of its song were known, in those colours. Its ink stays light or dark, because words stand in it."""
+    colors = sheet.get("PALETTE", "").split()
+    if not colors or len(set(colors) & set((attr(scene, "palette") or "").split())) > 2:
+        return scene
+    ink = _light(attr(scene, "ink"))
+    light = ink is None or ink > 0.4
+    ground, far = sorted(colors, key=_light, reverse=not light)[::len(colors) - 1]
+    ink = next((c for c in (sheet.get("INK"), far) if abs(_light(c) - _light(ground)) > 0.45 and (_light(c) > 0.4) == light), "#ffffff" if light else "#0b0b0d")
+    for name, value in (("palette", " ".join(colors)), ("ink", ink), ("bg", f"linear-gradient(170deg,{ground},color-mix(in oklab,{ground} 80%,{colors[0]}))")):
+        scene = with_attr(scene, name, value)
+    return scene
 
 
 def _readable(cue: str, ink: str, colors: list[str]) -> str:

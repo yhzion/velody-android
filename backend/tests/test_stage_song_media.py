@@ -394,27 +394,27 @@ class CollectTest(StageTest):
         key = "pic-0123456789ab.webp"
         beat = song_media.Beat(line=0, kind="picture", prompt="a red fox in snow", shape="wide")
 
-        def paint(prompt, shape, world, cut=False):
+        def paint(prompt, shape, world, cut=False, artwork=()):
             (self.materials / key).write_bytes(b"painted")
             return key
 
         picture = self.patch(painter, "picture", side_effect=paint)
         asset = song_media.collect(beat, timeout=0)
-        picture.assert_called_once_with("a red fox in snow", "wide", None, cut=False)
+        picture.assert_called_once_with("a red fox in snow", "wide", None, cut=False, artwork=())
         self.assertEqual(asset, song_media.Asset(key=key, kind="picture"))
 
     def test_cutout_asks_for_a_cut_picture(self) -> None:
         key = "cut-0123456789ab.webp"
         beat = song_media.Beat(line=0, kind="cutout", prompt="a fox sticker", shape="square")
 
-        def paint(prompt, shape, world, cut=False):
+        def paint(prompt, shape, world, cut=False, artwork=()):
             self.assertTrue(cut)
             (self.materials / key).write_bytes(b"cut")
             return key
 
         picture = self.patch(painter, "picture", side_effect=paint)
         asset = song_media.collect(beat, timeout=0)
-        picture.assert_called_once_with("a fox sticker", "square", None, cut=True)
+        picture.assert_called_once_with("a fox sticker", "square", None, cut=True, artwork=())
         self.assertEqual(asset, song_media.Asset(key=key, kind="cutout"))
 
     def test_a_picture_appearing_later_is_waited_for(self) -> None:

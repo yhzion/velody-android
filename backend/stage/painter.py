@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageOps
 
-from common import MATERIALS
+from common import DATA, MATERIALS
 
 log = logging.getLogger("painter")
 PAINTER = "http://127.0.0.1:8188"
@@ -30,6 +30,11 @@ WHOLE = ", rich in detail, filling the whole frame from edge to edge, purely vis
 ALONE = (", one single subject, whole and uncropped with free space around it, isolated on a seamless plain mid-grey background,"
          " even light, no cast shadow, no ground")
 SAME = " Everything else stays exactly in place: the same composition, the same camera."
+
+# With pieces of a release before his eyes. They steer him only together with the words for their look, and those have to come first.
+RELEASE = ("{look}. Another picture of the same release as the reference pictures: the same artwork, graphic treatment, film, colours, light and material, but"
+           " another subject and another composition: {words}. Purely visual, no lettering, no logo, nobody from the reference pictures")
+ARTWORK = DATA / "heard"  # where song_concept.py keeps them
 
 FIGURE = re.compile(r'<figure\b(?:[^>"]|"[^"]*")*>', re.I)
 painting: dict[str, Future] = {}
@@ -100,22 +105,40 @@ def seed(key: str) -> int:
 # ------------------------------------------------------------------ pictures
 
 
-def paint(key: str, prompt: str, size: tuple[int, int] | None, source: str | None = None, cut: bool = False) -> None:
-    """One picture from the resident NVFP4 model: from words alone, or an existing picture changed by them."""
+def paint_like(key: str, prompt: str, size: tuple[int, int], artwork: tuple[str, ...], plain: str) -> None:
+    """A new picture in the look of these; from the plain words alone when that does not work."""
+    try:
+        if gone := [name for name in artwork if not (ARTWORK / name).is_file()]:
+            raise FileNotFoundError(", ".join(gone))
+        paint(key, prompt, size, artwork=artwork)
+    except Exception as why:  # noqa: BLE001  gone from the disk, or refused by the painter
+        log.warning("%s is painted without its artwork: %s", key, str(why)[:160])
+        paint(key, plain, size)
+
+
+def paint(key: str, prompt: str, size: tuple[int, int] | None, source: str | None = None, cut: bool = False, artwork: tuple[str, ...] = ()) -> None:
+    """One picture from the resident NVFP4 model: from words alone, with others as references, or an existing picture changed by them."""
     t0 = time.monotonic()
+    shown: list[Path] = []
     graph = {"text": node("CLIPTextEncode", text=prompt, clip=["reader", 0])}
     guide = ["text", 0]
     if source:
         if source in painting:
             painting[source].result(60)
         size = sized(MATERIALS / source, PICTURE_AREA)
-        shown = PAINTER_INPUT / f"edit-{key}"
-        shutil.copyfile(MATERIALS / source, shown)
-        graph |= {"source": node("LoadImage", image=shown.name),
+        shown.append(PAINTER_INPUT / f"edit-{key}")
+        shutil.copyfile(MATERIALS / source, shown[0])
+        graph |= {"source": node("LoadImage", image=shown[0].name),
                   "fitted": node("ImageScale", image=["source", 0], upscale_method="lanczos", width=size[0], height=size[1], crop="disabled"),
                   "seen": node("VAEEncode", pixels=["fitted", 0], vae=["lens", 0]),
                   "guide": node("ReferenceLatent", conditioning=guide, latent=["seen", 0])}
         guide = ["guide", 0]
+    for n, name in enumerate(artwork):
+        shown.append(PAINTER_INPUT / f"like{n}-{key}{Path(name).suffix}")
+        shutil.copyfile(ARTWORK / name, shown[-1])
+        graph |= {f"piece{n}": node("LoadImage", image=shown[-1].name), f"seen{n}": node("VAEEncode", pixels=[f"piece{n}", 0], vae=["lens", 0]),
+                  f"guide{n}": node("ReferenceLatent", conditioning=guide, latent=[f"seen{n}", 0])}
+        guide = [f"guide{n}", 0]
     w, h = size
     graph |= {
         "none": node("ConditioningZeroOut", conditioning=guide),
@@ -137,7 +160,8 @@ def paint(key: str, prompt: str, size: tuple[int, int] | None, source: str | Non
     try:
         raw = PAINTED / develop(order(graph, front=True), 60)["out"]["images"][0]["filename"]
     finally:
-        (PAINTER_INPUT / f"edit-{key}").unlink(missing_ok=True)
+        for f in shown:
+            f.unlink(missing_ok=True)
     part = MATERIALS / f"{key}.part"
     im = Image.open(raw)
     (lift(im) if cut else im.convert("RGB")).save(part, "WEBP", quality=88)
@@ -156,9 +180,9 @@ def lift(im: Image.Image) -> Image.Image:
     return out.crop(out.getchannel("A").point(lambda a: 255 * (a > 12)).getbbox())
 
 
-def ask(key: str, *work) -> str:
+def ask(key: str, *work, by=None) -> str:
     if (key not in painting or painting[key].done()) and not (MATERIALS / key).is_file():
-        painting[key] = painters.submit(paint, key, *work)
+        painting[key] = painters.submit(by or paint, key, *work)
     return key
 
 
@@ -166,10 +190,14 @@ def named(kind: str, *what) -> str:
     return f"{kind}-{hashlib.sha1('|'.join(map(str, what)).encode()).hexdigest()[:12]}.webp"
 
 
-def picture(words: str, shape: str = "tall", world: str | None = None, cut: bool = False) -> str:
-    """Starts painting what the words describe and returns the key of the file to come."""
+def picture(words: str, shape: str = "tall", world: str | None = None, cut: bool = False, artwork: tuple[str, ...] = ()) -> str:
+    """Starts painting what the words describe and returns the key of the file to come. With `artwork`, files of a release, it becomes one
+    more piece of it; `world` tells their look."""
     prompt = f"{words.rstrip(' .')}. {world.rstrip(' .')}" if world else words.rstrip(" .")
     prompt += ALONE if cut else WHOLE
+    if world and artwork and not cut:
+        like = RELEASE.format(look=world.rstrip(" ."), words=words.rstrip(" ."))
+        return ask(named("pic", shape, like, *artwork), like, SHAPES[shape], artwork, prompt, by=paint_like)
     return ask(named("cut" if cut else "pic", shape, prompt), prompt, (CUT_SHAPES if cut else SHAPES)[shape], None, cut)
 
 
@@ -189,12 +217,13 @@ def order_pictures(cue: str) -> str:
         cut = bool(re.search(r'\sdata-cut\b(?!-)', tag))
         if said.get("picture"):
             shape = said.get("shape")
-            key = picture(said["picture"], shape if shape in SHAPES else "tall", said.get("world"), cut)
+            key = picture(said["picture"], shape if shape in SHAPES else "tall", said.get("world"), cut,
+                          tuple(re.findall(r"[0-9a-f]{12}-art\d\.png", said.get("artwork", ""))))
         elif said.get("edit") and re.fullmatch(r"[\w-]+\.(webp|jpe?g|png)", said.get("material", "")):
             cut, key = False, edit(said["material"], said["edit"])
         else:
             return tag if "motion" not in said else re.sub(r'\sdata-motion\b(?!-)(?:="[^"]*")?', "", tag)
-        tag = re.sub(r'\sdata-(?:picture|edit|material|world|motion|cut)\b(?!-)(?:="[^"]*")?', "", tag)
+        tag = re.sub(r'\sdata-(?:picture|edit|material|world|artwork|motion|cut)\b(?!-)(?:="[^"]*")?', "", tag)
         return tag[:7] + f' data-material="{key}"' + tag[7:]
     return FIGURE.sub(one, cue)
 

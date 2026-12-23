@@ -35,6 +35,8 @@ def made(**attrs) -> performance.Performance:
     p.seen.set()
     p.media_tasks = set()
     p.media_seen = 0
+    p.concept = SimpleNamespace(sheet={}, known=asyncio.Event(), look=lambda words, cut: ("", ""))
+    p.concept.known.set()
     p.__dict__.update(attrs)
     return p
 
@@ -227,7 +229,7 @@ class MediaPlanTest(StageTest):
 
         p._directions = directions
         p._show_media = show
-        beats = [SimpleNamespace(line=0) for _ in range(18)]
+        beats = [SimpleNamespace(line=0, kind="photo", prompt="") for _ in range(18)]
 
         async def run():
             await p._media()
@@ -236,7 +238,7 @@ class MediaPlanTest(StageTest):
         with mock.patch.object(performance.song_prompts, "media_prompt", return_value="plan") as prompt, \
                 mock.patch.object(performance.song_media, "parse_beat", side_effect=lambda cue, text: beats.pop(0)) as parse:
             asyncio.run(run())
-        prompt.assert_called_once_with(p._brief(), p.text, p.sections, p.hello)
+        prompt.assert_called_once_with(p._brief(), p.text, p.sections, p.hello, None)
         self.assertEqual(parse.call_count, 18)
         self.assertEqual(p.media_seen, 16)
         self.assertEqual(spawned, [f"m{i}" for i in range(1, 17)])
