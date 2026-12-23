@@ -23,6 +23,7 @@ const [W, H] = option('size', '821x1088').split('x').map(Number);
 const FPS = Number(option('fps', 30));
 const SLOW = Number(option('slow', 5));
 const DPR = Number(option('dpr', 1));
+const CRF = option('crf', '23');
 const [out, ...parts] = args;
 
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.webp': 'image/webp', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.wasm': 'application/wasm' };
@@ -89,7 +90,7 @@ for (const [n, part] of parts.entries()) {
   const audio = sound || path.join(MUSIC, path.basename(new URL(song.url, 'http://x').pathname));
   const film = path.join(work, `${n}.mp4`);
   execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-framerate', String(FPS), '-i', path.join(dir, '%05d.jpg'), ...(fs.existsSync(audio) ? ['-ss', from, '-t', length, '-i', audio, '-af', `afade=t=in:d=0.3,afade=t=out:st=${length - 0.5}:d=0.5`, '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-b:a', '128k'] : []),
-    '-c:v', 'libx264', '-preset', 'slow', '-crf', option('crf', '23'), '-pix_fmt', 'yuv420p', '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-t', length, film]);
+    '-c:v', 'libx264', '-preset', 'slow', '-crf', CRF, '-pix_fmt', 'yuv420p', '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-t', length, film]);
   films.push(film);
   console.log(`${song.title}: ${length} s, a photograph at most ${(took * 1000).toFixed(0)} ms late${fs.existsSync(audio) ? '' : ', without sound'}`);
   await page.close();

@@ -1,4 +1,5 @@
 """The letters of a song: their outlines, what a hand may write about them, and what the page makes of it (tools/stage/typetest.mjs)."""
+import asyncio
 import json
 import re
 import shutil
@@ -15,12 +16,18 @@ import glyphs
 import type_direction
 
 SCRIPT = Path(__file__).resolve().parents[2] / "tools/stage/typetest.mjs"
+BROWSER = re.search(r"CHROME = '([^']+)'", SCRIPT.with_name("lettertest.mjs").read_text())[1]
 
 
 @unittest.skipUnless(shutil.which("node"), "needs node")
 class PageTest(unittest.TestCase):
     def test_words_can_be_read_and_debris_is_the_same_every_time(self) -> None:
         run = subprocess.run(["node", "--no-warnings", str(SCRIPT)], capture_output=True, text=True, timeout=180)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    @unittest.skipUnless(Path(BROWSER).exists(), "needs the workstation's browser")
+    def test_they_are_drawn_on_the_real_page(self) -> None:
+        run = subprocess.run(["node", "--no-warnings", str(SCRIPT.with_name("lettertest.mjs"))], capture_output=True, text=True, timeout=180)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
     def test_the_server_knows_the_words_of_the_page(self) -> None:
@@ -94,6 +101,19 @@ class ShapeTest(unittest.TestCase):
         cue, shapes = type_direction.outlines('<cue layer="letters" font="Anton">\U0001f600 <b size="2">A</b></cue>')
         self.assertIsNone(shapes)
         self.assertEqual((cues.attr(type_direction.as_text(cue), "layer"), cues.words(type_direction.as_text(cue))), ("text", "\U0001f600 A"))
+
+    def test_shapes_go_before_the_word_of_an_answer(self) -> None:
+        session = director.Session("fold")
+        sent = []
+
+        async def send(msg):
+            sent.append(msg)
+        session.send = send
+        asyncio.run(session._show("a1", '<cue id="big" layer="letters" font="Do Hyeon" in="drop"><i>24</i>도</cue>'))
+        asyncio.run(session._show("a1", '<cue id="t" layer="text">글</cue>'))
+        self.assertEqual([(m["type"], m.get("key")) for m in sent], [("data", "glyphs big"), ("cue", None), ("cue", None)])
+        self.assertEqual(set(sent[0]["value"]["glyphs"]), set("24도"))
+        self.assertEqual(sent[2]["xml"], '<cue id="t" layer="text">글</cue>')
 
     def test_the_second_time_nothing_is_drawn(self) -> None:
         first = glyphs.letters("Do Hyeon", 400, "나비")

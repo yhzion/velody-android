@@ -50,6 +50,10 @@ place   "x y w h" in fractions 0..1 of your space, or "full": the whole screen t
         A shape without a fill of its own is filled with the ink, so an open line needs fill="none".
 at      now | +1.2s | after:id+0.4s | t:12 | beat:32 | bar:8 | section:2 | line:5     until: same syntax    out: "0.4s"
 split   words | chars: wraps units in <span class="u"> with --i and --n
+        layer="letters" is for the one great word or number of an answer, never for text to read: its letters are bodies of paper,
+        ink, neon, clay, metal, water, chalk, glass or print. <cue id="big" layer="letters" place=".1 .2 .8 .3" font="Black Han Sans"
+        matter="water" color="1" in="drop" hold="wave:.2">24도</cue>, no style in it, no other element. in: drop swing float magnet blow
+        inflate jamo brush still; hold: wave beat puff sway stretch melt, each with a number up to 1.
 line    N: this cue is line N of the song being performed; its units get --at and class .on when voiced
 
 scene   palette="#hex #hex #hex #hex #hex" (becomes --c1..--c5) ink="#hex" (the colour of words on it) bg="<css background>"

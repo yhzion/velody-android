@@ -521,7 +521,7 @@ export class Type {
         c.k = m;
         const rank = order === 'random' ? chance(l.seed, k, m) : order === 'back' ? 1 - m / Math.max(1, n - 1) : order === 'middle' ? Math.abs(m / Math.max(1, n - 1) - 0.5) * 2 : n > 1 ? m / (n - 1) : 1;
         c.T = w.T - (each === 'word' || each === 'line' ? 0 : spread * (1 - rank));
-        c.from = c.T - time;
+        c.from = c.start = c.T - time;
         c.old = null;
       });
       w.from = Math.min(...w.letters.map((c) => c.from));
@@ -547,13 +547,20 @@ export class Type {
   makeRoom() {
     this.order.forEach((l, i) => {
       const next = this.order[i + 1];
+      if (!i) for (const w of l.words) for (const c of w.letters) c.from = c.start;
+      let free = -Infinity; // from when on the next line has its place for itself
       for (const w of l.words) {
         w.release = w.let;
         for (const o of next?.words ?? []) {
           const [a, b] = [w.box, o.box];
-          if (a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1) w.release = Math.min(w.release, Math.max(l.sung, o.T - 0.14));
+          if (a.x0 >= b.x1 || b.x0 >= a.x1 || a.y0 >= b.y1 || b.y0 >= a.y1) continue;
+          w.release = Math.min(w.release, Math.max(l.sung, o.T - 0.14));
+          free = Math.max(free, w.release - 0.04);
         }
       }
+      for (const o of next?.words ?? []) for (const c of o.letters) c.from = Math.max(c.start, Math.min(free, c.T - 0.1)); // it does not fly over what is still sung
+      for (const o of next?.words ?? []) o.from = Math.min(...o.letters.map((c) => c.from));
+      if (next) next.from = Math.min(...next.words.map((o) => o.from));
       l.gone = Math.max(...l.words.map((w) => w.release));
     });
   }
@@ -585,14 +592,25 @@ export class Type {
     this.order = (this.order ?? []).filter((l) => l.name !== name);
   }
 
+  /** Another moment begins: the words that stand there now fall out of it, nothing is cut off. */
   clear() {
+    const t = this.time ?? 0;
+    const { world } = this;
+    for (let i = 0; i < MOST; i++) if (this.body[i] && !this.behindTime) this.leave(i, t, true);
+    for (const l of this.order ?? []) for (const w of l.words) for (const c of w.letters) {
+      if (t < c.from || t >= w.release || c.glyph.slot < 0) continue;
+      this.pose(l, w, c, null, t, POSE);
+      const seed = l.seed + c.k;
+      const b = { piece: c.glyph.whole[0], glyph: c.glyph, em: c.em, seed, t, dies: Infinity, gy: 1, color: this.colorOf(l, w), deep: POSE.deep, sx: POSE.sx, sy: POSE.sy, melt: POSE.melt, melts: POSE.melt, puff: POSE.puff, puffs: POSE.puff,
+        weight: POSE.weight, weights: POSE.weight, line: POSE.line, fade: 0, bend: POSE.bend, yaw: POSE.yaw, yaws: 0, z: POSE.z };
+      Object.assign(this.gone[this.next++ % MOST], { on: true, b, t, age: 0, x: POSE.x, y: POSE.y, a: POSE.a, vx: (chance(seed, 1) - 0.5) * 120, vy: -60 * chance(seed, 2), w: chance(seed, 3) - 0.5, fall: 0.5 });
+    }
+    world.clear();
     this.lines.clear();
     this.order = [];
     this.beats = null;
     this.again();
     this.tick = 0;
-    for (const g of this.gone) g.on = false;
-    this.count = this.behind = 0;
   }
 
   /** The world begins anew at the last section and is played up to now. */
@@ -737,7 +755,7 @@ export class Type {
     const b = this.body[i];
     const { world } = this;
     const g = this.gone[this.next++ % MOST];
-    Object.assign(g, { on: true, b, t, x: world.x[i], y: world.y[i], a: world.a[i], vx: world.vx[i], vy: world.vy[i], w: world.w[i], fall: all ? 1 : 0.15 });
+    Object.assign(g, { on: true, b, t, age: 0, x: world.x[i], y: world.y[i], a: world.a[i], vx: world.vx[i], vy: world.vy[i], w: world.w[i], fall: all ? 1 : 0.15 });
     if (b.gy < 0) g.fall = -g.fall;
     this.body[i] = null;
     world.remove(i);
@@ -862,7 +880,7 @@ export class Type {
     const T = c.T;
     if (t >= T - 0.001 || word(come, 'law') === 'grow') this.held(l, w, c, t, P);
     const fps = num(come, 'fps');
-    const time = num(come, 'time', 0.4);
+    const time = c.T - c.from;
     const t2 = fps ? Math.floor(t * fps) / fps : t;
     const u = clamp((t2 - c.from) / time, 0, 1);
     if (u >= 1) {
@@ -1018,7 +1036,7 @@ export class Type {
       P.y += Math.sin(q * 34) * Math.exp(-q * 10) * em * 0.045 * num(o.come, 'hit', 0.3);
     }
     if (w.sign && w.sign.slot >= 0) { // read, it turns into what it says
-      const m = smooth((t - w.end - 0.12) / 0.5);
+      const m = smooth((t - Math.max(w.end + 0.12, w.t + 0.7)) / 0.5);
       if (m > 0) {
         const [mx, my] = [(w.box.x0 + w.box.x1) / 2, (w.box.y0 + w.box.y1) / 2];
         const size = Math.max(w.box.y1 - w.box.y0, (w.box.x1 - w.box.x0) * 0.6) / 0.86;
@@ -1063,13 +1081,14 @@ export class Type {
     const part = clamp(t - this.tick * TICK, 0, TICK);
     const { world } = this;
     for (const g of this.gone) if (g.on) {
-      const s = t - g.t;
-      if (s < 0 || s > 1.1) {
+      const s = (g.age += clamp(t - (this.wrote ?? t), 0, 0.05)); // by the clock of the screen: the song may have begun anew
+      if (s > 1.1) {
         g.on = false;
         continue;
       }
-      this.debris(g.b, g.x + g.vx * s, g.y + g.vy * s + (g.fall * G * 1.3 * s * s) / 2, g.a + g.w * s, t, 1 - smooth(s / 0.9));
+      this.debris(g.b, g.x + g.vx * s, g.y + g.vy * s + (g.fall * G * 1.3 * s * s) / 2, g.a + g.w * s, Math.max(t, g.b.t), 1 - smooth(s / 0.9));
     }
+    this.wrote = t;
     if (!this.behindTime) for (let i = 0; i < MOST; i++) {
       const b = this.body[i];
       if (b) this.debris(b, world.x[i] + world.vx[i] * part, world.y[i] + world.vy[i] * part, world.a[i] + world.w[i] * part, t, 1);
@@ -1143,7 +1162,8 @@ export class Type {
           POSE.x = x + gx * c.em * n * open;
           POSE.y = y + gy * c.em * n * open;
           POSE.line = 1;
-          POSE.see = see * open * 0.62 * (1 - n / (echo + 1.5));
+          const her = this.her.n ? Math.hypot(POSE.x - this.her.c[0], POSE.y - this.her.c[1]) - this.her.c[2] - c.em * 0.5 : 1e3;
+          POSE.see = see * open * 0.62 * (1 - n / (echo + 1.5)) * smooth(her / 60); // not over her
           this.put(c.glyph, c.glyph.whole[0], POSE, c.em, color, l.seed + c.k);
         }
         Object.assign(POSE, { x, y, line, see });

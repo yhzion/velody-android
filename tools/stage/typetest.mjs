@@ -106,6 +106,7 @@ const tests = {
       assert.ok(w.release > w.end);
       for (const o of type.order[i + 1]?.words ?? []) {
         const meets = w.box.x0 < o.box.x1 && o.box.x0 < w.box.x1 && w.box.y0 < o.box.y1 && o.box.y0 < w.box.y1;
+        assert.ok(!meets || o.letters.every((c) => c.from >= Math.min(w.release - 0.05, c.T - 0.11)), 'it flies over what is still sung');
         assert.ok(!meets || w.release <= Math.max(w.end + 0.081, o.T), 'it stands where the next one comes');
       }
     }

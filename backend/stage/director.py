@@ -411,6 +411,15 @@ class Session:
         if "lead" in a.now:
             self.past = prompts.composition(a.now, a.great)
 
+    async def _show(self, stream: str, cue: str) -> None:
+        """One cue of an answer; before words that are bodies go the shapes of their letters."""
+        if 'layer="letters"' in cue:
+            import type_direction
+            cue, shapes = await asyncio.to_thread(type_direction.ready, cue)
+            if shapes:
+                await self.send(shapes)
+        await self.send({"type": "cue", "stream": stream, "xml": cue})
+
     async def _draw(self, a: Answer):
         q = a.subscribe(replay=False)
         drawing = asyncio.create_task(a.run())
@@ -450,7 +459,7 @@ class Session:
                     await self.send({"type": "say", "text": x.ask})
                     await self.send({"type": "stream", "id": x.id, "state": "start", "model": x.model})
                 while x.held:
-                    await self.send({"type": "cue", "stream": x.id, "xml": self._placed(x, x.held.popleft())})
+                    await self._show(x.id, self._placed(x, x.held.popleft()))
 
     # -- sharing the screen
 

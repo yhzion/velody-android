@@ -86,6 +86,14 @@ def _attributes(tag: str, allowed: re.Pattern) -> str:
     return "".join(f' {name}="{value}"' for name, value in kept.items() if len(value) < 1700 and SAFE.match(value))
 
 
+def ready(cue: str) -> tuple[str, dict | None]:
+    """A cue as the page can use it, and the message with the shapes of its letters that has to go before it."""
+    if not is_typed(cue) or attr(cue, "op") == "remove":
+        return cue, None
+    cue, shapes = outlines(typed(cue))
+    return (cue, {"type": "data", "key": f"glyphs {attr(cue, 'id')}", "value": shapes}) if shapes else (as_text(cue), None)
+
+
 def outlines(cue: str) -> tuple[str, dict | None]:
     """The cue with a typeface that can draw all of it, and those outlines; None when no typeface can."""
     text = html.unescape(MARK.sub(" ", cue))

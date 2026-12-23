@@ -2058,6 +2058,12 @@ function receiveCue(stream, xml) {
   if (op === 'add' && expired({ el, stream })) return; // drawn too late: nobody needs its pictures any more
   if (op === 'add' && el.getAttribute('layer') === 'letters' && !spell(stream, el)) plainly(el);
   if (el.getAttribute('layer') === 'letters') return;
+  const spelt = op === 'patch' && spelled.get(`${stream}/${id}`);
+  if (spelt) { // the same word somewhere else
+    if (el.hasAttribute('place')) spelt[1].setAttribute('place', el.getAttribute('place'));
+    spell(...spelt);
+    return;
+  }
   if (op === 'add' || op === 'remove') unspell(`${stream}/${id}`);
   const item = { el, stream, xml, id, op, at, came: wall(), ready: op !== 'add' && op !== 'patch' && op !== 'scene' };
   const ready = () => (item.ready = true);
@@ -2085,7 +2091,10 @@ const hers = new Float32Array(24);
 function spell(stream, el) {
   const name = `${stream}/${el.id}`;
   if (!letters?.able) return false;
-  const start = () => now() + Math.max(0, left(el.getAttribute('at') || 'now', stream) ?? 0);
+  const start = () => {
+    const wait = left(el.getAttribute('at') || 'now', stream) ?? 0;
+    return now() + (Number.isFinite(wait) ? Math.max(0, wait) : 0);
+  };
   const end = () => (el.hasAttribute('until') ? now() + (left(el.getAttribute('until'), stream) ?? 6) : Infinity);
   const n = parseInt(el.getAttribute('line'), 10);
   const from = start(); // on the clock of the moment, whenever it is asked again
@@ -2945,7 +2954,7 @@ function loop(ts) {
   }
   done('Velody');
   if (base.dancer.queue?.length && performance.now() - ts < 6) base.dancer.prepare();
-  if (letters?.type.order?.length) {
+  if (letters?.type.order?.length || letters?.type.count) {
     letters.move(t, pace.step, hers, herBody());
     done('letters moved');
     letters.draw();

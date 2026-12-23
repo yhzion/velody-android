@@ -974,12 +974,10 @@ class Performance:
 
     async def _tell(self, cue: str) -> None:
         if self.session:
-            if type_direction.is_typed(cue) and attr(cue, "op") != "remove":  # the shapes of its letters go first
-                cue, shapes = await asyncio.to_thread(type_direction.outlines, type_direction.typed(cue))
-                if shapes:
-                    await self.session.send({"type": "data", "key": f"glyphs {attr(cue, 'id')}", "value": shapes})
-                else:
-                    cue = type_direction.as_text(cue)
+            if type_direction.is_typed(cue):
+                cue, shapes = await asyncio.to_thread(type_direction.ready, cue)
+                if shapes:  # they go first
+                    await self.session.send(shapes)
             if attr(cue, "op") != "remove":
                 self.session.screen[attr(cue, "id") or "part"] = outline(cue)
             await self.session.send({"type": "cue", "stream": "song", "seq": 0, "xml": cue})

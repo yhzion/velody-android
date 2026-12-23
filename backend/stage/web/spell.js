@@ -23,7 +23,9 @@ export function spell(el) {
         if (rows.at(-1).length) rows.push([]);
         how.open = null;
       } else if (n.nodeType === 1) {
+        const first = words.length;
         walk(n, { open: null, has: { ...how.has, ...ownOf(n) } });
+        for (let k = first; k < words.length - 1; k++) delete words[k].as; // several words become one drawing, not one each
         how.open = null;
       }
     }
