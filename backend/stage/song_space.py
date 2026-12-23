@@ -163,7 +163,7 @@ def scenes_of(sections: list[dict], text: dict[int, str], lyrics: list[dict]) ->
     for one, after in zip(out, out[1:]):
         last = max((sung[n][1] for n in one["lines"] if n in sung), default=one["end"] - 9)
         rows = [sung[n] for n in after["lines"] if n in sung]
-        rests = [b - a for a, b in zip([max(last, one["end"] - 1), *(end for _, end in rows)], [*(start for start, _ in rows), after["end"] - 3])]
+        rests = [b - a for a, b in zip([max(last, one["end"] - 2.5), *(end for _, end in rows)], [*(start for start, _ in rows), after["end"] - 3])]
         one["links"] = ["into", "onto", *(["under", "tilt"] if rests[0] >= REST_S else []), *(["out"] if rests[0] >= REST_S else []), *(["lift"] if max(rests) >= REST_S else [])]
     return out
 
@@ -658,10 +658,10 @@ def write(system: str, question: str, model: str, stop: threading.Event) -> str:
 
 
 async def described(about: str, scenes: list[dict], text: dict[int, str], sheet: dict[str, str], ink: str, palette: list[str], *, seen: dict | None, past: list[str], wishes: str, model: str,
-                    first: int = 0, ask=write) -> AsyncIterator[tuple[dict, dict[int, dict]]]:
+                    first: int = 0, ask=None) -> AsyncIterator[tuple[dict, dict[int, dict]]]:
     """The journey of a song, and then more and more of its scenes from number `first` on, written side by side: (journey, {number: scene}) with every one that
     comes. What nobody can write is not among them. `ask`: who asks a model, see write()."""
-    stop = threading.Event()
+    ask, stop = ask or write, threading.Event()
     system, question = system_of(ink), journey_prompt(about, scenes, text, sheet, seen, past, wishes)
 
     async def one(k: int) -> tuple[int, dict | None]:

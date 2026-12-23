@@ -106,11 +106,11 @@ class Evidence:
     pictures: list[Seen] = field(default_factory=list)
     frames: list[Image.Image] = field(default_factory=list)  # of the video, in its order
     texts: list[tuple[str, str]] = field(default_factory=list)  # where it was read, what it says
-    stills: list[tuple[float, Image.Image]] = field(default_factory=list)  # all there are, with their seconds in the video
-    length: float = 0.0  # of the video
     video: str = ""
     official: bool = False  # the artist or the label has published it for the song
     names: list[str] = field(default_factory=list)  # of the artist, as the catalogues write them
+    stills: list[tuple[float, Image.Image]] = field(default_factory=list)  # all there are, with their seconds in the video
+    length: float = 0.0  # of the video
     album: str = ""
     single: bool = False  # it is on no album
     named: threading.Event = field(default_factory=threading.Event)  # a catalogue has said how artist and album are called
@@ -643,14 +643,6 @@ _PERSON = re.compile(r"\b(?:(?:young|little|teenage|korean|japanese|asian|slim|p
 _AGE = re.compile(r",?\s*\b(?:teenaged?|teens?|under-?age|(?:aged?|about|around)\s+\d+(?:\s*(?:to|-|–)\s*\d+)?|\d+[- ]years?[- ]old|in (?:her|his|their) (?:early |late )?\w+(?:teens|ties))\b", re.I)
 
 
-_LENS = re.compile(r"[^,;.]*\b(?:lens|anamorphic|fish-?eye|wide-angle)\b[^,;.]*(?:[,;.]\s*|$)", re.I)
-
-
-def unframed(look: str) -> str:
-    """Without the lens: the painter takes it for something to be seen, and paints a round picture on black."""
-    return _LENS.sub("", look).strip(" ,;.")
-
-
 def english(words: str) -> str:
     """What is left of a text without the letters of other scripts: the painter reads English."""
     return re.sub(r"\s+(?=[,.;:)]|$)|(\s)\s+", r"\1", re.sub(r"[^\x00-\u024f\u2010-\u2026]+", " ", words)).strip(" ,;:")
@@ -726,7 +718,6 @@ class Look:
     def __init__(self, track: dict, model: str, looks: list[str]):
         self.track, self.concept, self.looks = track, of(track, model), looks
         self._style = ""
-        self.painted: dict[tuple[str, bool], tuple[str, str, str]] = {}  # how a motif was ordered, so that nothing is painted twice
 
     @property
     def style(self) -> str:
@@ -740,12 +731,6 @@ class Look:
     @property
     def asked(self) -> bool:
         return song_styles.wished(self.looks)[0] is not None
-
-    def prefer(self, style: str) -> None:
-        """The director would rather have another hand than the one he was offered. He may, as long as nothing is painted and nobody has asked for it."""
-        if self.style and style in song_styles.STYLES and style not in song_styles.wished(self.looks)[1] and not self.painted and not self.asked:
-            log.info("%s: the director takes %s instead of %s", self.track["title"], style, self._style)
-            self._style = style
 
     def genre(self) -> str:
         """What is written about the song goes before what the ear hears in it, [[genre, probability], ...], the best first; unless the ear is
@@ -763,7 +748,6 @@ class Look:
         if not self._style or not (want and want != self._style or self._style in against):
             return False
         self._style = ""
-        self.painted.clear()
         return bool(self.style)
 
     def sheet(self) -> dict[str, str]:
@@ -773,48 +757,6 @@ class Look:
         if self.asked:
             look = f"he has asked for it: {look}"
         return {**sheet, **({"STYLE": look} if look else {})}
-
-    def order(self, words: str, cut: bool = False) -> tuple[str, str, str]:
-        """For the painter: what he hears of this motif, the look of the release if that is the hand, and the files that he sees."""
-        if (words, cut) not in self.painted:
-            sheet, style = self.concept.sheet, song_styles.STYLES.get(self.style)
-            motif = words
-            if not cut and (light := unframed(sheet.get("LIGHT", ""))):  # what makes one place of all the pictures of a song
-                words = f"{words.rstrip(' .')}, {light}"
-            if not style:
-                order = (words, sheet.get("STUFF", ""), "") if cut else (words, unframed(sheet.get("PAINT", "")), sheet.get("ARTWORK", ""))
-            else:
-                colours = f". Colours: {sheet['COLOURS']}" if style.coloured and "COLOURS" in sheet else ""
-                order = (f"{style.medium}: {words.rstrip(' .')}{', blank, no lettering' if cut else ', ' + style.hand}{colours}", "",
-                         sheet.get("TONE", "") if style.coloured and not cut else "")
-            self.painted[motif, cut] = order
-            return order
-        return self.painted[words, cut]
-
-    def opening(self, wide: bool) -> str:
-        """The first background, which needs no model any more: it is there seconds after the light, and the first world takes its place."""
-        if not (words := self.concept.sheet.get("OPENING")):
-            return ""
-        return self.dress('<cue id="world" layer="back" place="full" at="now"><style>.o{position:absolute;inset:0;margin:0;width:100%;height:100%;'
-                          'transform:scale(calc(1.04 + var(--pulse, 0) * .012))}.o img{object-fit:cover!important}</style>'
-                          f'<figure class="o" data-picture="{html.escape(words)}" data-shape="{"wide" if wide else "tall"}"></figure></cue>')
-
-    def dress(self, cue: str) -> str:
-        """The cue with its picture in the hand of this play."""
-        def one(m: re.Match) -> str:
-            said = re.search(r'\sdata-picture="([^"]*)"', m[0])
-            words = said and decent(html.unescape(said[1]))
-            if not words or not self.style:
-                return "<figure hidden>" if said else m[0]
-            order = self.order(words, bool(re.search(r"\sdata-cut\b(?!-)", m[0])))
-            tag = re.sub(r'\sdata-(?:picture|world|artwork)="[^"]*"', "", m[0])
-            return tag[:7] + "".join(f' data-{name}="{html.escape(value)}"' for name, value in zip(("picture", "world", "artwork"), order) if value) + tag[7:]
-        return painter.FIGURE.sub(one, cue)
-
-    @staticmethod
-    def bare(cue: str) -> str:
-        """The cue of a hand: it builds its scene, and paints nothing. The few pictures of a song are planned for the whole of it."""
-        return painter.FIGURE.sub(lambda m: "<figure hidden>" if re.search(r"\sdata-(?:picture|edit)=", m[0]) else m[0], cue)
 
 
 _concepts: dict[str, Concept] = {}  # of the last songs

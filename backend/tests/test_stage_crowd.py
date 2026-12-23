@@ -224,7 +224,7 @@ class SongTest(SessionCase):
 
         async def hear(track):
             yield {"beats": BEATS, "lines": [{"n": 0, "t": 1.0, "end": 3.0, "text": "비가 온다", "chars": [1, 1.5, 2, 2.5]}]}
-        for patch in (mock.patch.object(performance, "system_text", lambda: ""), mock.patch.object(songs, "write_song", lambda *_: SONG),
+        for patch in (mock.patch.object(performance.song_space, "write", mock.Mock(side_effect=OSError)), mock.patch.object(songs, "write_song", lambda *_: SONG),
                       mock.patch.object(songs.ear, "wake", mock.AsyncMock()), mock.patch.object(songs, "hear", hear),
                       mock.patch.object(performance, "CURTAIN_S", 0.1)):
             patch.start()

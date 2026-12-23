@@ -17,7 +17,6 @@ from pathlib import Path
 import music
 from common import DATA, SONGS, STAGE_URL, TOKEN_FILE
 from models import complete
-from song_prompts import SONGWRITER
 
 log = logging.getLogger("songs")
 HEARD = DATA / "heard"
@@ -204,6 +203,18 @@ def unheard(track: dict, known: list[dict]) -> dict:
 
 
 # ------------------------------------------------------------------ singing
+
+SONGWRITER = """You write an original Korean song for one person, to be sung by a music model and staged as motion typography.
+Every line is your own; never quote or imitate an existing lyric. Short singable lines (6 to 14 syllables), concrete
+images, a chorus worth repeating. 14 to 20 lines in all. Output exactly:
+TITLE: <Korean title>
+STYLE: <English: genre, tempo in BPM, voice, instruments, mood, mix>
+LYRICS:
+[Verse 1]
+...
+[Chorus]
+..."""
+
 
 def write_song(wish: str, model: str) -> dict:
     raw = complete(model, SONGWRITER, f"The person's wish: {wish}", 2500)

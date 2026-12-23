@@ -2756,8 +2756,10 @@ function handle(msg) {
     } else {
       later(() => [...streams.values()].some((s) => s.open) || settle(), 600);
     }
-  } else if (msg.type === 'data' && msg.key?.startsWith('glyphs')) (media.data ? take?.verses : letters)?.learn(msg.value);
-  else if (msg.type === 'data' && msg.key === 'music') {
+  } else if (msg.type === 'data' && msg.key?.startsWith('glyphs')) { // for the song, and for an answer that is shown while it plays
+    letters?.learn(msg.value);
+    if (media.data) take?.verses?.learn(msg.value);
+  } else if (msg.type === 'data' && msg.key === 'music') {
     if (media.data?.id && media.data.id === msg.value.id) { // measured better meanwhile; the song goes on
       Object.assign(media.data, msg.value);
       rehearse();
