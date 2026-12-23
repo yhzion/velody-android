@@ -55,7 +55,7 @@ class Mind(FakeRoles):
         self.plans = {}
 
     def heard(self, messages):
-        return messages[1]["content"].rsplit("보스의 말: ", 1)[-1]
+        return messages[1]["content"].rsplit("His words now: ", 1)[-1]
 
     def write(self, messages):
         plan = self.plans.get(self.heard(messages), {"template": "recall", "say": "네?"})
@@ -66,7 +66,7 @@ class Mind(FakeRoles):
 
     def sentences(self):
         """The sentences it was asked about, in order; the news of what was handed over are none."""
-        return [text.rsplit("보스의 말: ", 1)[1] for text in self.minds if "보스의 말: " in text]
+        return [text.rsplit("His words now: ", 1)[1] for text in self.minds if "His words now: " in text]
 
 
 def order(words, say="네, 전할게요."):
@@ -296,7 +296,7 @@ class HandoverTest(HandoverCase):
         self.assertEqual([text for _, text in self.handed], [half, rest], "the answer was heard: his further words are a request of their own")
         self.assertEqual(phone.said()[:2], ["세 시예요.", "네, 배포는 빼고 전할게요."])
         followed = next(text for text in self.mind_.minds if text.endswith(whole))
-        self.assertIn(f'(보스가 "{half}"까지 말했을 때 슬라임이 "세 시예요."라고 먼저 대답했고', followed)
+        self.assertIn(f'(When he had said "{half}" you already answered "세 시예요."', followed)
         self.assertEqual(self.told(), [whole], "the order in the first half waited, and runs once, as he finished it")
         self.assertEqual([e["seq"] for e in phone.events if e["type"] == "user_text"], [1, 2], "both captions stay")
 
@@ -452,7 +452,7 @@ class HandoverTest(HandoverCase):
         await self.until(lambda: self.orders, 10)
         self.assertNotIn(order(self.ORDER)["say"], written[self.ORDER], "the call for the first half ends with it")
         whole = next(text for text in self.mind_.minds if text.endswith(self.REST))
-        self.assertNotIn("처리 중인 요청", whole, "nor is it a request of its own beside the whole sentence")
+        self.assertNotIn("Requests in progress", whole, "nor is it a request of its own beside the whole sentence")
         self.assertEqual(self.told(), [f"{self.ORDER} {self.REST}"])
 
     async def test_a_mind_that_does_not_answer_is_told_once(self):
@@ -751,7 +751,7 @@ class RandomSentencesTest(HandoverCase):
 
         def write(messages):
             heard = self.mind_.heard(messages)
-            if "맡겼던 일의 소식" in heard:
+            if "news of work he handed over" in heard:
                 return [{"say": "끝났어요."}]
             told = [{"template": COMMAND}, {"action": {"order": heard}, "say": "네, 전할게요."}]
             return told if rng.random() < 0.55 else [{"requests": 2, "template": "time"}, {"say": "세 시예요."}, *told]
@@ -983,7 +983,7 @@ class SpeakingTest(HandoverCase):
                     self.assertEqual(reports, [("영화 보셨어요.", False)])
                 else:
                     self.assertEqual(reports, [("산책하셨어요.", False), ("영화 보셨어요.", False)])
-                    self.assertIn("먼저 대답했고", self.mind_.minds[-1], "she has answered the first half, and the mind knows it")
+                    self.assertIn("you already answered", self.mind_.minds[-1], "she has answered the first half, and the mind knows it")
                 await phone.drop()
 
 
@@ -1256,8 +1256,8 @@ class CutShortTest(HandoverCase):
         await self.until(lambda: session.clip_playing)
         await self.says(phone, 0.8, "그거 다시 말해 줘")
         await telling
-        conversation = self.mind_.minds[-1].rsplit("최근 대화:\n", 1)[1]
-        self.assertRegex(conversation, r'^슬라임: 빌드 탭과 .*중이에요 \("빌드 탭과[^"]*"까지만 들리고 끊겼다\)\n보스의 말: 그거 다시 말해 줘$')
+        conversation = self.mind_.minds[-1].rsplit("Recent talk:\n", 1)[1]
+        self.assertRegex(conversation, r'^슬라임: 빌드 탭과 .*중이에요 \(cut off, he heard only "빌드 탭과[^"]*"\)\nHis words now: 그거 다시 말해 줘$')
         self.assertEqual([role for role, _ in session.transcript][:2], ["assistant", "user"])
 
     async def test_an_answer_he_has_hardly_heard_does_not_count_as_given(self):
@@ -1268,9 +1268,9 @@ class CutShortTest(HandoverCase):
         await self.says(phone, half, 1.2, rest)
         asked = self.mind_.minds[-1]
         self.assertTrue(asked.endswith(f"{half} {rest}"))
-        self.assertIn("까지만 들리고 끊겼다", asked)
-        self.assertIn("그 대답부터 처음부터 다시", asked)
-        self.assertNotIn("이미 한 대답은 되풀이하지 않는다", asked)
+        self.assertIn("cut off, he heard only", asked)
+        self.assertIn("give it again from the start", asked)
+        self.assertNotIn("do not answer it again", asked)
 
     async def test_an_order_after_a_question_she_has_answered_is_carried_out(self):
         half, rest = "지금 몇 시야", "빌드 탭에 테스트 돌리라고 해"
@@ -1414,7 +1414,7 @@ class HandedTest(unittest.IsolatedAsyncioTestCase):
     async def test_an_answer_cut_off_counts_as_not_given_although_another_was(self):
         request = Handed("하나", 0.0, words="하나")
         request.said = [Said("첫째.").give(), Said("둘째.")]
-        self.assertIn("처음부터 다시", answer.situation(answer.Turn(heard="하나 둘", ask="하나 둘", follows=request), {}))
+        self.assertIn("give it again from the start", answer.situation(answer.Turn(heard="하나 둘", ask="하나 둘", follows=request), {}))
 
     async def test_what_was_taken_back_says_nothing_however_late_its_voice_is_ready(self):
         request = Handed("하나", 0.0)
