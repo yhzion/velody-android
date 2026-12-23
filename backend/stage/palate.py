@@ -33,6 +33,7 @@ FPS = RATE / HOP  # rows of the spectrogram per second
 LOOK = 1876  # rows, 30 s: as much as MAEST takes at a time
 PATCH, WIDE = 128, 187  # rows that the small networks see: 2 and 3 s
 STEP = PATCH / FPS
+BATCH = 16  # patches at a time: more need more memory and no less time
 THREADS = 8  # a quarter of the machine, for a third of a second
 IDLE = 1800  # seconds without a song after which it ends, as the ear does
 LOOKS = 4  # so many times 30 s stand for a whole song
@@ -71,13 +72,14 @@ class Palate:
         import onnxruntime  # here, so that the rest can be read without it
         options = onnxruntime.SessionOptions()
         options.intra_op_num_threads = THREADS
+        options.enable_cpu_mem_arena = False  # else it keeps gigabytes for the longest song it has heard
         options.add_session_config_entry("session.intra_op.allow_spinning", "0")  # its threads sleep when there is nothing to hear
         self.nets = {f.stem: onnxruntime.InferenceSession(str(f), options, providers=["CPUExecutionProvider"]) for f in sorted(HOME.glob("*.onnx"))}
         self.labels = json.loads((HOME / "labels.json").read_text())
 
     def ask(self, name: str, x: np.ndarray, out: int = 0) -> np.ndarray:
         net = self.nets[name]
-        return net.run([net.get_outputs()[out].name], {net.get_inputs()[0].name: x})[0]
+        return np.concatenate([net.run([net.get_outputs()[out].name], {net.get_inputs()[0].name: x[a: a + BATCH]})[0] for a in range(0, len(x), BATCH)])
 
     def hear(self, request: dict) -> dict:
         rows = spectrogram(decode(request["audio"], request.get("part")))
