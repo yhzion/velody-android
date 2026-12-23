@@ -45,6 +45,8 @@ MORPH = 0.45  # how long the stage takes to turn one line into the next
 KOREAN = 0.055, 0.09  # how high the Korean line is on a tall screen, and on a wide one
 TIGHT = 0.12  # a line is on the screen at least this long before it is sung
 VOICES = ("1", "2", "3", "4")
+SILENT_S = 7.0  # so long the picture may stay as it is while nobody sings
+STANCES = ("0.08 0.2 0.84 0.6", "0.56 0.52 0.36 0.3", "0.2 0.06 0.6 0.44", "0.06 0.56 0.4 0.32")  # near, far, above, aside
 PAGE_WAIT = 300.0  # a ready media asset waits this long for a page to be watching
 
 
@@ -124,6 +126,7 @@ class Performance:
                 self.group.create_task(self._direct())
                 self.group.create_task(self._light_up())
                 self.planning = self.group.create_task(self._media())
+                self.group.create_task(self._fill_silence())
                 await self._keep_ahead()
         except* Exception as group:
             log.exception("performance of %s failed", self.track["title"], exc_info=group)
@@ -554,6 +557,34 @@ class Performance:
         return {**self.song, **({"concept": self.concept.sheet} if self.concept.sheet else {}), **({"style": self.track["style"]} if self.track.get("style") else {}),
                 **({"tempo": round(b["tempo"]), "seconds": round(b["duration"])} if b and self.whole else {})}
 
+    def _silences(self) -> list[float]:
+        """The moments, on the first beat of a bar, at which something has to happen because nobody sings and no section begins."""
+        b = self.beats
+        if not b or not self.heard.is_set():
+            return []
+        bars = [b["beats"][i] for i in b["downbeats"]] or [float(t) for t in range(0, int(b["duration"]), 2)]
+        busy = sorted([(0.0, 0.0), *((self._appears(l["n"]), self._leaves(l["n"])) for l in self.lines), *((s["start"], s["start"]) for s in self.sections if s["start"] is not None),
+                       (b["duration"] - 1, b["duration"])])
+        out, last = [], 0.0
+        for start, end in busy:
+            while start - last > 1.5 * SILENT_S and (bar := next((t for t in bars if last + SILENT_S - 1.5 <= t < start - 3), None)):
+                out.append(bar)
+                last = bar
+            last = max(last, end)
+        return out
+
+    async def _fill_silence(self) -> None:
+        """While nobody sings she takes the stage: another stance, near or far, every few bars."""
+        await self.heard.wait()
+        await self.shown.wait()
+        done = -1.0
+        while self.beats and self.now() < self.beats["duration"]:
+            for k, t in enumerate(self._silences()):
+                if done < t and 0 < t - self.now() < 3:
+                    done = t
+                    await self._tell(f'<cue op="velody" id="velody" place="{STANCES[k % len(STANCES)]}" at="t:{t:.2f}"></cue>')
+            await asyncio.sleep(0.5)
+
     # ------------------------------------------------------------------ time
 
     def now(self) -> float:
@@ -836,14 +867,13 @@ class Performance:
         dark = _light(ink) > 0.4
         color = min(colors, key=lambda c: _light(c) if dark else -_light(c), default="#000000")
         world = self.pieces.get(("s", k))
-        deep = 0.82 if any("data-material" in c for c in (world.cues if world and world.sent else [self.opening])) else 0.4  # a drawn world is calm by itself, a painting is not
-        x, y, w, h = self._room(p)
-        x0, y0, x1, y1 = max(0.0, x - 0.1), max(0.0, y - 0.07), min(1.0, x + w + 0.1), min(1.0, y + h + 0.07)
-        return (f'<cue id="shade" layer="art" place="{spot((x0, y0, x1 - x0, y1 - y0))}" at="{p.at}" until="t:{self._leaves(n):.2f}" out="0.4s">'
-                f'<style>stop{{stop-color:color-mix(in oklab,{color} 45%,{"#000" if dark else "#fff"})}}</style>'
-                '<svg viewBox="0 0 100 100" preserveAspectRatio="none"><defs><radialGradient id="g">'
-                f'<stop offset="0" stop-opacity="{deep}"/>'
-                f'<stop offset=".62" stop-opacity="{deep * 0.85:.2f}"/><stop offset="1" stop-opacity="0"/></radialGradient></defs>'
+        deep = 0.62 if any("data-material" in c for c in (world.cues if world and world.sent else [self.opening])) else 0.3  # a drawn world is calm by itself, a painting is not
+        _, y, _, h = self._room(p)
+        top, foot = max(0.0, y - 0.16), min(1.0, y + h + 0.16)  # from side to side: whatever ends beside the words is a stain
+        stops = "".join(f'<stop offset="{at}" stop-opacity="{deep * k:.2f}"/>' for at, k in ((0, 0), (0.12, 0.2), (0.3, 0.82), (0.5, 1), (0.7, 0.82), (0.88, 0.2), (1, 0)))
+        return (f'<cue id="shade" layer="art" place="{spot((0.0, top, 1.0, foot - top))}" at="{p.at}" until="t:{self._leaves(n):.2f}" out="0.4s">'
+                f'<style>stop{{stop-color:color-mix(in oklab,{color} 70%,{"#000" if dark else "#fff"})}}</style>'
+                f'<svg viewBox="0 0 100 100" preserveAspectRatio="none"><defs><linearGradient id="g" x2="0" y2="1">{stops}</linearGradient></defs>'
                 '<rect width="100" height="100" fill="url(#g)"/></svg></cue>')
 
     def _step_aside(self, p: Piece) -> str:

@@ -320,7 +320,7 @@ the collectors fetch and generate assets in parallel as soon as the song begins,
 Rules:
 - Output only media beat cues, one per line, at most 3 beats in the whole song, in increasing order of `line`. No commentary, no other cues, no text.
 - Every beat uses exactly this form (empty attributes may be omitted):
-  <cue op="media" line="3" means="" idea="" kind="meme" name="강동원" en="Kang Dong-won" query="강동원 짤" prompt="" shape="wide" effect="punch" place="" caption="강동원?!"></cue>
+  <cue op="media" line="3" means="" idea="" kind="meme" name="강동원" en="Kang Dong-won" query="강동원 짤" prompt="" shape="wide" effect="punch" place=""></cue>
   `line` is the 0-based lyric line index and is required.
 - means and idea come first and are thought out before the prompt, in English, each at most 8 words. means: what the line really says in this
   song and the feeling it carries. idea: the image from this song's world that carries it, with a twist people would post, wear or remember.
@@ -335,9 +335,8 @@ Rules:
   hook or the climax first. None at all is a good plan. Never two in neighbouring lines, at most one `solid` in a song. Prefer internet photos/memes wherever a line names or clearly
   alludes to a real person, place, character, product or meme. Only real things use internet photos/memes; never invent real people.
   For example the lyric "강동원 살짝 닮고" must get a meme or photo beat with name="강동원" en="Kang Dong-won" query="강동원 짤"
-  and effect="punch" and a caption, because a real person cannot be painted from memory:
-  <cue op="media" line="3" kind="meme" name="강동원" en="Kang Dong-won" query="강동원 짤" shape="wide" effect="punch" caption="강동원?!"></cue>
-  Captions stay inside the lyric's sentiment; no fabricated claims about real people.
+  and effect="punch", because a real person cannot be painted from memory:
+  <cue op="media" line="3" kind="meme" name="강동원" en="Kang Dong-won" query="강동원 짤" shape="wide" effect="punch"></cue>
 - Another such moment gets one generated picture or cut-out; prompts are English and show the idea, never the words in
   their dictionary sense. The pictures of one song differ in place, distance and thing. `solid` for a single real named subject, `cutout` for one thing that stands free,
   `picture` otherwise; `photo`/`meme` for real entities.
@@ -349,8 +348,7 @@ Rules:
 - shape is tall | wide | square, chosen for the line and effect (square is natural for small texture cutouts). effect is a fast Korean
   film-recap edit (지무비 style): punch (fast zoom-in), cutin (reaction card), fullbleed (full-screen flash cut), split (comparison),
   sticker (transparent cut-out), portal (3D perspective swing). place is optional "x y w h" fractions 0..1; usually leave it empty
-  for auto-placement.
-- caption is an optional short Korean reaction, 30 characters or less, no IDs or hashes."""
+  for auto-placement."""
 
 
 def media_prompt(song: dict, text: dict[int, str], sections: list[dict], hello: dict, first: int | None = None) -> str:
