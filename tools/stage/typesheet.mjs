@@ -99,9 +99,9 @@ await page.evaluate(async ([scenes, W, H, ACROSS]) => {
     const start = 3;
     line('line', cue(s.text, `in="${s.in}" hold="${s.hold ?? s.in}" out="${s.out ?? s.in}" ${s.set ? `set="${s.set}"` : ''} ${s.path ? `path="${s.path}"` : ''} ${s.color ? `color="${s.color}"` : ''}`), start, 5);
     const { words } = L.type.order.at(-1);
-    const w0 = words[Math.min(1, words.length - 1)];
-    const mid = s.at?.[0] ?? w0.T - 0.24;
-    const shots = [mid, s.at?.[1] ?? 4.75, s.at?.[2] ?? 5.5];
+    const big = words.reduce((a, b) => (b.size > a.size ? b : a)); // on its way, being read, and what becomes of it
+    const last = L.type.order.at(-1);
+    const shots = [s.at?.[0] ?? big.from + (Math.max(...big.letters.map((c) => c.T)) - big.from) * 0.5, s.at?.[1] ?? last.gone - 0.12, s.at?.[2] ?? last.gone + 0.55];
     L.move(0, 0);
     for (let i = 0; i < 900 && (L.jobs.size || L.fresh.length || [...L.type.order].some((l) => l.words.some((w) => w.letters.some((c) => c.glyph.slot < 0) || (w.sign && w.sign.slot < 0)))); i++) {
       L.move(0, 0);
