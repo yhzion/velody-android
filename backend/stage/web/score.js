@@ -1,6 +1,6 @@
-// What she plays while a song is sung: a list of acts, each at the moment of a word. A plan for the whole song comes from the server
-// (song_acting.py); wherever there is none yet, a rule reads the words, the loudness and the beat, so that she always acts.
-import { tempo } from './face.js';
+// What she plays while a song is sung: a list of acts, each at the moment of a word. The hands that stage the song write them (op="act");
+// wherever there is none yet, a rule reads the words, the loudness and the beat, so that she always acts.
+import { FEELINGS, rise, tempo } from './face.js';
 
 const hash = (s) => [...s].reduce((h, c) => Math.imul(h ^ c.codePointAt(0), 16777619), 2166136261) >>> 0;
 const plain = (s) => s.toLowerCase().replace(/\([^)]*\)/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -50,6 +50,58 @@ const BETWEEN = { // nobody sings: she dances
 };
 
 const main = (mix) => Object.keys(mix).reduce((a, b) => (mix[b] > mix[a] ? b : a));
+
+// A thing that is named is worn, held or done on that very word: [the word, what she does, how long, whether it suits a sad song].
+const THINGS = [
+  [/포니테일|ponytail|묶어|묶고/i, '+ponytail:high', 0, 1], [/립스틱|lip ?stick|lip ?gloss|틴트/i, '+lips #e8174b', 0], [/선글라스|sunglass|shades\b/i, '+sunglasses', 0], [/안경|\bglasses/i, '+glasses', 0],
+  [/404|new era|뉴에라/i, '+cap:front #1c1d26 #e8323c "404"', 0], [/모자|\bcaps?\b/i, '+cap', 0], [/왕관|\bcrown|\bqueen|\bking\b|princess|공주|여왕/i, '+crown', 0], [/구두|힐\b|\bheels?\b/i, '+heels', 0],
+  [/운동화|신발|sneakers|\bshoes?\b|trainers/i, '+trainers', 0], [/날개|\bwings?\b|angel|천사|羽/i, '+wings', 0], [/이어폰|earphone|earbud|playlist|플레이리스트/i, '+earbuds', 0], [/헤드폰|headphone/i, '+headphones', 0],
+  [/목걸이|necklace|\bchains?\b/i, '+necklace', 0], [/산타|santa|christmas|크리스마스/i, '+santa', 0], [/우산|umbrella|비가|빗방울|\brain(ing|y)?\b|傘|雨/i, '!umbrella', 7, 1], [/전화|\bphones?\b|wi-?fi|문자|메시지|text me|電話/i, '!phone', 3, 1],
+  [/반지|\brings?\b(?! ring)|指輪/i, '!ring', 3, 1], [/카메라|사진|camera|\bphotos?\b|\bpictures?\b|찰칵/i, '!camera', 3, 1], [/편지|\bletters?\b|手紙/i, '!letter', 3.5, 1], [/거울|mirror|鏡/i, '!mirror', 3.5, 1], [/일기|diary/i, '!book:diary', 3.5, 1],
+  [/장미|\broses?\b/i, '!rose', 3.5, 1], [/꽃|\bflowers?\b|花/i, '!rose:daisy', 3.5, 1], [/별(?!로)|\bstars?\b|星/i, '!star', 3, 1], [/달빛|\bmoon/i, '!moon', 4, 1], [/심장|\bhearts?\b|하트|ハート/i, '!heart', 2.5], [/체리|cherry|さくらんぼ/i, '!cherry', 3],
+  [/슬러시|slush/i, '!slush', 5], [/쌍쌍바|popsicle/i, '!popsicle:twin', 5], [/아이스크림|ice ?cream/i, '!icecream', 4], [/사탕|캔디|cand(y|ies)|lollipop|飴/i, '!lollipop', 3.5], [/커피|coffee/i, '!coffee', 4], [/와인|wine|champagne/i, '!wine', 4], [/케이크|\bcake|birthday|생일/i, '!cake', 3.5],
+  [/시계|시간|\bclock|tick.?tock|時計/i, '!clock', 3, 1], [/선물|\bgifts?\b/i, '!gift', 3], [/\bmoney|\bcash|dollar|돈을|돈이/i, '!money', 3], [/풍선|balloon|風船/i, '!balloon', 5], [/불꽃|불타|\bfire|\bflames?\b|burn/i, '!flame', 3], [/열쇠|\bkeys?\b/i, '!key', 3],
+  [/나비|butterfl/i, '!butterfly', 4, 1], [/자석|magnet/i, '!magnet', 3], [/안테나|antenna|radar|레이더/i, '!antenna', 3.5], [/백 ?점|백지/i, '!paper:score "100"', 3], [/짐은|suitcase|luggage|baggage/i, '!suitcase', 3.5], [/기타를|guitar/i, '!guitar', 5], [/마이크|\bmic\b/i, '!mic', 4],
+  [/악마|devil/i, '!horns', 4], [/고양이|\bcat\b|kitty/i, '!catears', 4], [/토끼|bunny|rabbit/i, '!bunnyears', 4], [/화살|\barrows?\b|cupid/i, '!arrow', 3],
+];
+// What she comes in when nobody has thought about the song.
+const KITS = {
+  dark: [['+long:straight #2b2230', '+scarf #6d7fa8 #e8ecf7'], ['+bob:side #2b2230', '+coat #8a7560 #3b2c22']],
+  bright: [['+twintails:high #6b3a2a #ff5f8f', '+dress #ff7ab0'], ['+long:bangs #4a2c23', '+overalls'], ['+bob:bangs #5a3327', '+ribbon', '+stripes']],
+  tough: [['+ponytail:sleek #1d1a26 #c9d2e6', '+jacket:leather', '+hoops'], ['+braids:two #1d1a26 #e8323c', '+hoodie #2a2536', '+necklace:chain']],
+};
+
+/** Her looks by rule: a kit from the beginning, and every named thing on its word, one in a line and none twice in a row. */
+function props(lyrics, kind, hook) {
+  if (!lyrics.length) return [];
+  const kits = KITS[kind];
+  const out = [{ t: Math.max(0.1, Math.min(lyrics[0].t - 0.6, 3)), look: kits[hash(lyrics[0].text) % kits.length], kit: true }];
+  const named = (text) => THINGS.find(([re, , , sad]) => (kind !== 'dark' || sad) && re.test(text));
+  let last = '';
+  let free = -9;
+  for (const line of lyrics) {
+    const words = wordsOf(line);
+    const w = words.find((q) => named(q.text)) ?? words[0];
+    const thing = w && (named(w.text) ?? named(line.text));
+    if (!thing || w.t < free || (thing[1] === last && plain(line.text) !== hook)) continue;
+    last = thing[1];
+    free = w.t + 1.5;
+    out.push({ t: w.t, look: [last], hold: thing[2] || undefined, line: line.n });
+  }
+  return out;
+}
+
+/** `joy6 longing4` as a mixture. */
+const NEAR = { happy: 'joy', excited: 'joy', hope: 'joy', calm: 'tender', warm: 'tender', shame: 'shy', embarrassed: 'shy', guilt: 'sad', lonely: 'longing', nostalgia: 'longing', hurt: 'pain', angry: 'anger', proud: 'pride', confidence: 'pride', tired: 'weary', laugh: 'mirth' };
+export function readFeel(said) {
+  const mix = {};
+  for (const [, word, n] of String(said ?? '').matchAll(/([a-z]+)\s*:?\s*(\d*\.?\d+)?/gi)) {
+    const name = word.toLowerCase();
+    const known = FEELINGS.includes(name) ? name : NEAR[name] ?? FEELINGS.find((f) => f.length > 3 && f.slice(0, 4) === name.slice(0, 4)); // dreaming, mischievous
+    if (known) mix[known] = n === undefined ? 0.8 : +n >= 1 ? Math.min(10, +n) / 10 : +n;
+  }
+  return Object.keys(mix).length ? mix : null;
+}
 const LONG = 3.4; // seconds of a line that hold more than one act
 const APART = 1.1; // between two acts
 
@@ -140,44 +192,105 @@ export function improvise({ lyrics = [], beats } = {}) {
   }
   const over = beats?.duration ?? free;
   if (over - free > 4) dance(free, over);
-  return acts.sort((a, b) => a.t - b.t);
+  return [...acts, ...props(lyrics, kind, hook)].sort((a, b) => a.t - b.t);
 }
 
+/** Acts as rows, for few words: `7:3 joy6 longing4 | +ponytail:high #4a2c23, -cap | #hex #hex #hex`. In front stands the line and the word in it,
+ *  counted from 1, or `t12.5` seconds; then what she feels, what changes in her looks, her tint. Empty parts and ends may be left out. */
+export function readRows(text) {
+  const out = [];
+  const said = String(text).split(/[\n\r]+/).flatMap((l) => /^\s*\|/.test(l) // some write a table of it
+    ? [l.replace(/^\s*\|\s*([^\s|]+)\s*\|/, '$1 ').replace(/\|\s*$/, '')] : l.split(/(?<=.)(?=\s\d+:\d+\s+[a-z|])/));
+  for (const row of said) {
+    const m = /^\s*(t\d+(?:\.\d+)?|\d+(?::\d+)?)\s*([^|]*)(?:\|([^|]*))?(?:\|([^|]*))?$/.exec(row);
+    if (!m) continue;
+    const [, at, feel, look = '', tint = ''] = m;
+    out.push({ at: at[0] === 't' ? `t:${at.slice(1)}` : `word:${at.includes(':') ? at : `${at}:1`}`, feel, look: look.split(/[,;]/).map((s) => s.trim()).filter(Boolean), tint: tint.match(/#[0-9a-f]{6}/gi) ?? [] });
+  }
+  return out;
+}
+
+const EARLY = 12; // s before it is worn a thing is drawn
 /** Runs the acts of one song along its clock. */
 export class Score {
   constructor() {
     this.acts = [];
     this.at = 0;
+    this.ahead = 0; // up to which act the looks have been drawn
     this.last = -1;
+    this.through = -Infinity; // the song time up to which acts have been handed over
   }
 
-  /** The song as it was heard, and the plan if there is one: { line: number, word, mix, pull } rows, which come line by line. */
-  set(music, plan = []) {
-    const lines = new Map((music?.lyrics ?? []).map((l) => [l.n, l]));
-    const planned = new Set(plan.map((r) => r.line));
-    const own = plan.flatMap((r) => {
-      const line = lines.get(r.line);
+  /** The song as it was heard, and the acts of its plan: { at: a time of the song, mix, look, tint, hold }. `when` reads such a time in
+   *  seconds; the plan comes piece by piece, and the rule fills whatever it says nothing about. */
+  set(music, plan = [], when = (at) => at) {
+    const time = (at) => { // `word:7:3` is the third word of line 7, when it is sung
+      const [, n, k] = /^word:(\d+):(\d+)$/.exec(at) ?? [];
+      const line = n && music?.lyrics?.find((l) => l.n === +n);
       const words = line && wordsOf(line);
-      return words?.length ? [{ ...r, t: words[Math.min(words.length - 1, Math.max(0, r.word ?? 0))].t }] : [];
-    });
-    const spans = [...lines.values()].filter((l) => planned.has(l.n));
-    this.acts = [...own, ...improvise(music).filter((a) => !planned.has(a.line) && !spans.some((l) => a.t >= l.t - 0.2 && a.t < (l.end ?? l.t)))].sort((a, b) => a.t - b.t);
-    this.last = -1;
+      return n ? words && words[Math.max(0, Math.min(words.length, +k) - 1)].t : when(at);
+    };
+    const own = plan.map((a) => ({ ...a, t: time(a.at) })).filter((a) => Number.isFinite(a.t));
+    const taken = new Set((music?.lyrics ?? []).filter((l) => own.some((a) => a.t >= l.t - 0.3 && a.t < (l.end ?? l.t + 3))).map((l) => l.n));
+    const free = (a) => !taken.has(a.line) && !own.some((o) => Math.abs(o.t - a.t) < 1.2) && !(own.length && a.kit); // whoever plans dresses her, too
+    const felt = own.filter((a) => a.mix).sort((a, b) => a.t - b.t);
+    const between = (a) => { // the plan knows the song: what it leaves open stays in the feeling around it
+      const next = felt.findIndex((o) => o.t > a.t);
+      const [was, will] = [felt[next < 0 ? felt.length - 1 : next - 1], felt[next]];
+      if (!a.mix || !felt.length) return a;
+      const mix = {};
+      for (const [o, k] of [[was, 0.75], [will, 0.4]]) for (const name in o?.mix) mix[name] = Math.max(mix[name] ?? 0, o.mix[name] * k);
+      return { ...a, mix, pull: undefined };
+    };
+    this.acts = [...own, ...improvise(music).filter(free).map(between)].sort((a, b) => a.t - b.t);
+    this.seek(this.through);
+  }
+
+  /** Hands the looks of the next seconds to `prepare`, each once, with the seconds that are left. */
+  early(t, prepare) {
+    for (; this.ahead < this.acts.length && this.acts[this.ahead].t < t + EARLY; this.ahead++) {
+      const { look, t: at } = this.acts[this.ahead];
+      if (look?.length) prepare(look, Math.max(0, at - t));
+    }
+  }
+
+  seek(after) {
+    this.through = after;
+    this.at = this.acts.findIndex((a) => a.t > after);
+    if (this.at < 0) this.at = this.acts.length;
+    this.ahead = this.at;
+  }
+
+  /** What she has on at a time: every look that was put on before it and not taken off. */
+  worn(t) {
+    const on = new Map();
+    for (const a of this.acts) {
+      if (a.t > t) break;
+      for (const l of a.look ?? []) {
+        const [, op, name] = typeof l === 'string' ? /^(.)([a-z0-9]+)/i.exec(l) ?? [] : [0, l.op, l.name];
+        if (op === '+') {
+          on.delete(name);
+          on.set(name, l);
+        } else if (op === '-') on.delete(name);
+      }
+    }
+    return [...on.values()];
   }
 
   /** Hands over what has to begin now: an act needs a moment to reach its peak, and `play` hears how many seconds are left to it. */
   step(t, play) {
     if (t < this.last || t > this.last + 1.5) { // another place of the song
-      this.at = this.acts.findIndex((a) => a.t > t - 0.4);
-      if (this.at < 0) this.at = this.acts.length;
+      this.seek(t - 0.4);
+      play({ look: this.worn(t - 0.4), whole: true }, 0, 4);
     }
     this.last = t;
     for (let a = this.acts[this.at]; a; a = this.acts[this.at]) {
-      const lead = Math.max(0.3, tempo(a.mix).on + 0.22);
+      const lead = a.mix ? Math.max(0.3, rise(tempo(a.mix).on) + 0.22) : 0.3;
       if (a.t - lead > t) return;
       this.at++;
-      const next = this.acts[this.at];
-      play(a, a.t - t, Math.min(a.hold ?? 6, (next ? next.t - a.t : 6) + 0.1));
+      this.through = a.t;
+      const next = this.acts.slice(this.at, this.at + 4).find((n) => n.mix);
+      play(a, a.t - t, a.hold ?? (next ? Math.min(6, next.t - a.t + 0.1) : 6));
     }
   }
 }

@@ -3,7 +3,8 @@
 // mechanism (`transform`), and everything that moves is driven by one frame loop that stops when nobody is looking.
 import { Velody, VELODY_MOODS } from './velody.js';
 import { lipsAt } from './face.js';
-import { Score } from './score.js';
+import { readFeel, readRows, Score } from './score.js';
+import { PIECES, readLook, tailored } from './wardrobe.js';
 import { Dancer } from './dance.js';
 import { dress, mindGround, ownShadow, pass } from './ground.js';
 import { MIDDLE, Pace } from './pace.js';
@@ -114,8 +115,54 @@ function sendClock() {
 
 const sig = { t: 0, beat: -1, phase: 0, pulse: 0, down: 0, bar: 0, energy: 0, bass: 0, mid: 0, high: 0, onset: 0, section: 0, hit: 0, line: -1, lineP: 0, voice: 0, mic: 0, lips: { k: 0, jaw: 0, width: 0, round: 0, teeth: 0, open: 0 } };
 const score = new Score(); // what she plays to the words
-const plans = new Map(); // song id -> rows of the server's plan; it may come before the song
-const plan = (id) => plans.get(id) ?? [];
+const acts = []; // of the plan, as far as it has come: { id, at, mix, look, tint, hold }
+let patterns = {}; // pieces of the wardrobe drawn for this moment alone
+/** Her acts in the order of the song: again whenever more of the plan or a better measurement of the song has come. */
+const rehearse = () => {
+  score.set(media.data, acts, (at) => {
+    const rest = left(at, 'song');
+    return rest == null || !Number.isFinite(rest) ? null : rest + now();
+  });
+  score.early(Math.max(0, score.last), tailor);
+};
+const tailor = (look, soon) => base.wardrobe.prepare(look, soon);
+const TINT = 12; // s; her colour is who she is in a song, it turns with the story and not with the lines
+let tinted = -TINT;
+/** One act, `wait` seconds before it is to be at its height. */
+function perform(act, wait = 0.25, hold = act.hold ?? 4) {
+  const at = wall() + wait;
+  if (act.mix) base.feel(act.mix, { at, hold, pull: act.pull });
+  if (act.whole) base.wardrobe.become(act.look);
+  else for (const [i, l] of (act.look ?? []).entries()) base.wardrobe.due.push({ at: at - 0.12 + i * 0.05, what: [l, hold] });
+  if (act.tint && at - tinted > TINT) {
+    tinted = at;
+    base.setPalette(act.tint);
+  }
+}
+/** An act, many acts as rows, or a piece of the wardrobe, as a cue. */
+function cast(el, op, id, stream) {
+  const colors = (name) => (el.getAttribute(name) ?? '').match(/#[0-9a-f]{6}/gi) ?? [];
+  if (op === 'piece') {
+    const name = id.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const piece = tailored({ name, at: el.getAttribute('at') ?? 'front', c: colors('colors'), art: el.textContent.trim(), play: el.getAttribute('play') ?? 'bounce' });
+    if (piece && !(name in PIECES) && Object.keys(patterns).length < 12) patterns[name] = base.wardrobe.own[name] = piece;
+    return;
+  }
+  const rows = op === 'acts' ? readRows(el.textContent) : [{ at: el.getAttribute('at') ?? 'now', feel: el.getAttribute('feel'), look: (el.getAttribute('look') ?? '').split(/[;,]/), tint: colors('tint'), hold: parseFloat(el.getAttribute('hold')) }];
+  for (const { at, feel, look, tint, hold } of rows) {
+    const act = { id, at, mix: readFeel(feel), look: look.map((s) => readLook(s, patterns)).filter(Boolean).slice(0, 8), tint: tint.length ? tint : null, hold: hold > 0 ? hold : undefined };
+    if (!at.startsWith('word:') && !ofSong(at)) {
+      const wait = left(at, stream) ?? 0;
+      if (Number.isFinite(wait) && wait > 0.3) later(() => perform(act), (wait - 0.25) * 1000);
+      else perform(act);
+      continue;
+    }
+    const old = acts.findIndex((a) => a.id === id && a.at === at);
+    if (old >= 0) acts[old] = act;
+    else acts.push(act);
+  }
+  if (media.data) rehearse();
+}
 const SIGNALS = { t: 't', beat: 'beat', phase: 'phase', pulse: 'pulse', down: 'down', bar: 'bar', energy: 'energy', bass: 'bass', mid: 'mid', high: 'high', onset: 'onset', section: 'section', hit: 'hit', line: 'line', 'line-p': 'lineP', voice: 'voice', mic: 'mic' };
 const rising = new Set(); // blows on their way up
 const level = { voice: 0, mic: 0, state: 'idle' }; // as the app hears it
@@ -1469,6 +1516,10 @@ function carry() {
   while (queue.length) drop(0);
   applied.clear();
   streams.clear();
+  acts.length = 0;
+  tinted = -TINT;
+  patterns = {};
+  base.wardrobe.bare();
   got = {};
   scene = null;
   camera.want = 0;
@@ -1631,6 +1682,12 @@ function applyVelody(el, stream, xml) {
     base.home = true;
     mood(VELODY_MOODS.includes(m) ? m : cueMood === 'focus' || cueMood === 'think' ? 'calm' : cueMood);
   } else if (VELODY_MOODS.includes(m)) v.mood = m;
+  const [feel, gesture] = [el.getAttribute('feel') ?? '', el.getAttribute('gesture') ?? ''];
+  const felt = `${stream} ${feel} ${gesture}`;
+  if ((feel || gesture) && v.told !== felt) { // the same cue comes again when she only gets another place
+    v.told = felt;
+    v.mean(readFeel(feel), gesture.trim().toLowerCase());
+  }
   const shape = parseFloat(el.getAttribute('shape'));
   if (Number.isFinite(shape)) v.shape = clamp(shape, 0, 1);
   const place = el.getAttribute('place');
@@ -2044,6 +2101,7 @@ function receiveCue(stream, xml) {
   if (op === 'velody' && !el.id) el.id = el.hasAttribute('parent') ? 'child' : 'velody';
   const { id } = el;
   if (!id) return;
+  if (op === 'act' || op === 'acts' || op === 'piece') return cast(el, op, id, stream);
   const at = el.getAttribute('at');
   if (op === 'add' && expired({ el, stream })) return; // drawn too late: nobody needs its pictures any more
   const item = { el, stream, xml, id, op, at, came: wall(), ready: op !== 'add' && op !== 'patch' && op !== 'scene' };
@@ -2583,7 +2641,7 @@ const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get(
 
 // The page lives as long as the app. When the server comes back with other files, the page makes room for its successor as
 // soon as nobody would notice: no song, nobody speaking, no question waiting, nothing on the screen that he may be reading.
-const FILES = ['./', 'stage.js', 'pace.js', 'velody.js', 'body.js', 'face.js', 'score.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js'];
+const FILES = ['./', 'stage.js', 'pace.js', 'velody.js', 'body.js', 'face.js', 'score.js', 'tailor.js', 'wardrobe.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js'];
 const versions = () => Promise.all(FILES.map((f) => fetch(f, { cache: 'no-cache' }).then((r) => (r.ok ? r.headers.get('etag') : null)))).then((v) => (v.includes(null) ? null : v.join()), () => null);
 let version = versions();
 let outgrown = 0;
@@ -2634,14 +2692,15 @@ function handle(msg) {
   } else if (msg.type === 'data' && msg.key === 'music') {
     if (media.data?.id && media.data.id === msg.value.id) { // measured better meanwhile; the song goes on
       Object.assign(media.data, msg.value);
-      score.set(media.data, plan(media.data.id));
+      rehearse();
       choreograph();
       for (const c of [...cues.values(), ...queue.map((q) => q.set).filter(Boolean)]) c.time();
       return;
     }
     account();
     media.data = msg.value;
-    score.set(media.data, plan(media.data.id));
+    base.wardrobe.begin(patterns);
+    rehearse();
     choreograph();
     pace.start(performance.now(), MIDDLE); // in the middle, whatever came before it, and more as soon as there is room
     tune();
@@ -2829,7 +2888,10 @@ function loop(ts) {
   for (let i = ghosts.length - 1; i >= 0; i--) if (!stepGhost(ghosts[i])) ghosts.splice(i, 1);
   visit();
   done('cues');
-  if (media.data && playing()) score.step(t, (act, wait, hold) => base.feel(act.mix, { at: wall() + wait, hold, pull: act.pull }));
+  if (media.data && playing()) {
+    score.step(t, perform);
+    score.early(t, tailor);
+  }
   owed += dt;
   if (frames % pace.has.rate === 0) {
     for (const [id, v] of velodies) {

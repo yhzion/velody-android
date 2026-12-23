@@ -65,7 +65,7 @@ export const EMOTIONS = {
   cool: { at: [1, 1.5, 1.2, 1.2, 1], on: 0.2, off: 0.5, inL: -0.3, outL: -0.1, inR: 0.1, outR: 0.45, lidU: 0.52, blush: 0, cornerL: 0, cornerR: 0.75, width: 0.15, press: 0.4, pitch: -0.06, roll: -0.06, light: 0.75, wob: 0.25, blinks: 0.06 },
   awe: { at: [1, 1.8, 0.8, 1.3, 1], on: 0.3, off: 0.8, in: 0.9, out: 0.75, lidU: -0.1, size: 1.42, glint: 2, star: 0.6, blush: 0.9, corner: 0.35, width: -0.45, open: 0.3, jaw: 0.42, round: 0.75, lookY: -0.4, pitch: -0.09, light: 1.1, glow: 1.25, blinks: 0.05 },
   surprise: { at: [1.6, 1.8, 0.5, 1.7, 1.2], on: 0.07, off: 0.35, in: 1.1, out: 1.05, lidU: -0.3, size: 1.38, pupil: 0.5, blush: 0.2, corner: 0, width: -0.35, open: 0.6, jaw: 0.95, round: 1, light: 1.05, glow: 1.2, wide: -0.04, blinks: 0 },
-  fear: { at: [1.7, 1.8, 1.3, 1.4, 1.4], on: 0.1, off: 0.7, in: 1.05, out: -0.35, knit: 0.35, lidU: -0.25, size: 1.3, pupil: 0.34, blush: 0, flush: -1, corner: -0.55, width: 0.55, open: 0.55, jaw: 0.12, grit: 0.9, wave: 1, shake: 1, light: 0.5, wide: -0.05, pace: 4, blinks: 0.5 },
+  fear: { at: [1.7, 1.8, 1.3, 1.4, 1.4], on: 0.1, off: 0.7, in: 1.05, out: -0.35, knit: 0.35, lidU: -0.25, size: 1.3, pupil: 0.34, blush: 0, flush: -1, corner: -0.5, width: 0.7, open: 0.9, jaw: 0.24, grit: 0.9, wave: 0.62, shake: 1, light: 0.5, wide: -0.05, pace: 4, blinks: 0.5 },
   disgust: { at: [1.4, 1.1, 1, 1.7, 1], on: 0.2, off: 0.5, inL: -0.8, inR: -0.4, outL: -0.2, outR: 0.4, knit: 0.7, lidU: 0.3, lidDL: 0.5, lidDR: 0.25, lookX: -0.5, blush: 0, flush: -0.35, cornerL: -1, cornerR: -0.35, width: 0.05, jaw: 0.25, tongue: 0.75, roll: -0.13, light: 0.6 },
   resolve: { at: [1.7, 1.1, 0.8, 1.2, 1.2], on: 0.2, off: 0.6, in: -0.75, out: 0.45, knit: 0.5, lidU: 0.1, glint: 1.4, size: 1.05, blush: 0.4, corner: 0.05, width: 0.15, press: 1, pitch: 0.03, light: 1, wob: 0.25, swirl: 1.4, blinks: 0.05 },
   dream: { at: [0.8, 1.3, 0.9, 0.9, 1], on: 0.6, off: 1.2, in: 0.45, out: 0.1, lidU: 0.46, lookX: 0.3, lookY: -0.8, glint: 1.3, blush: 0.95, corner: 0.6, width: -0.25, open: 0.15, jaw: 0.1, round: 0.4, roll: -0.16, pitch: -0.05, light: 0.7, swirl: 1.6, pace: 1, breath: 0.03, blinks: 0.1 },
@@ -251,6 +251,7 @@ const FRAG = `#version 300 es
 precision highp float;
 uniform vec4 uF[${VEC}];
 uniform vec3 uC, uHot;
+uniform vec4 uLips; // what they are painted with
 uniform float uT, uPx, uHead, uR;
 in vec2 vQ, vP;
 ${NEAR}
@@ -289,16 +290,20 @@ void eye(int s, vec2 q, vec3 ink) {
   if (vis < .01 || abs(r.x) > e.z + 12. || r.y < -e.w - 12.) return;
   float w = e.z, h = e.w, lean = l.w * (1. - l.x);
   vec2 at_ = lids(clamp(r.x / w, -1., 1.), w, h, l.xy, -side * lean);
-  float U = at_.x, D = at_.y, d = 1e6;
+  float U = at_.x, D = at_.y, d = 1e6, line = 1e6, lashes = 1e6;
   vec2 a = vec2(-w, lids(-1., w, h, l.xy, -side * lean).x), b = a;
   for (int i = 1; i <= 12; i++) {
     float x = -cos(float(i) * .2617994);
     vec2 y = lids(x, w, h, l.xy, -side * lean);
     vec2 up = vec2(x * w, y.x), down = vec2(x * w, y.y);
-    d = min(d, min(seg(r, a, up), seg(r, b, down)));
+    float over = seg(r, a, up);
+    d = min(d, min(over, seg(r, b, down)));
+    line = min(line, over - 1.75 * sqrt(max(0., 1. - x * x * .8)));
     a = up;
     b = down;
   }
+  vec2 tip = vec2(side * w, lids(side, w, h, l.xy, -side * lean).x); // two lashes at the outer end
+  lashes = min(seg(r, tip, tip + vec2(side * 3.6, -2.6 + l.x * 3.4)), seg(r, tip + vec2(-side * 1.2, -1.2), tip + vec2(side * 1.9, -4.4 + l.x * 4.6))) - .8;
   if (abs(r.x) < w && r.y > U && r.y < D) d = -d;
   d -= 1.45;
   float squeeze = l.z;
@@ -339,22 +344,22 @@ void eye(int s, vec2 q, vec3 ink) {
     if (X.z > .01) { // the water stands in them
       float level = D - (D - U) * .42 * X.z + sin(r.x * .55 + uT * 3.2) * .7;
       lay(vec3(.66, .88, 1.), smoothstep(-.8, .8, r.y - level) * all * .82 * tall);
-      float fall = fract(uT * .32 + float(s) * .43), y = D + 2. + max(0., fall - .35) * 74.;
+      float fall = fract(uT * .32 + float(s) * .43), y = h * (1. - 2. * l.y) + 3. + max(0., fall - .35) * 74.;
       vec2 t = r - vec2(side * (w * .42 + max(0., fall - .35) * 7.), y);
       float size = 3.4 * smoothstep(0., .3, fall) * X.z * (1. - X.w);
-      t.y *= t.y < 0. ? .62 : 1.;
-      float drop = length(t) - size;
+      float up = clamp(-t.y / max(size * 2.3, .1), 0., 1.); // round below, a point above
+      float drop = t.y > 0. ? length(t) - size : max(abs(t.x) - size * (1. - up) * (1. + .35 * up), -t.y - size * 2.3);
       float seen = vis * smoothstep(1., .9, fall) * step(.3, size) * smoothstep(60., 53., length(q));
       lay(vec3(.25, .55, .92), edge(drop - .7) * seen * .8);
       lay(mix(vec3(.6, .86, 1.), vec3(1), smoothstep(1., -1.5, length(t + vec2(1.1, .8)) - .7)), edge(drop) * seen);
     }
-    // the edge of the lid, a little wider than the eye
-    float lid = smoothstep(.1, .3, l.x) * (1. - shut) * (1. - squeeze);
-    if (lid > .01) {
-      float wide = w + 3.;
-      float at = h * (2. * l.x - 1.) * sqrt(max(0., 1. - r.x * r.x / (wide * wide))) - side * lean * r.x;
-      lay(ink, edge(max(abs(r.y - at) - 1.5, abs(r.x) - wide)) * lid * vis * plain);
-    }
+  }
+  // the edge of the upper lid follows it all the way, with its lashes and the fold above it
+  if (squeeze < .99 && plain > .01) {
+    float seen = vis * plain * (1. - squeeze);
+    lay(ink, edge(min(line, lashes)) * seen);
+    float fold = abs(length(vec2(0, r.y - U + 4.2 - 1.5 * (1. - l.x))) - .0) - .45;
+    lay(ink, edge(fold) * smoothstep(w * .8, w * .3, abs(r.x)) * smoothstep(.12, .35, l.x) * .5 * seen);
   }
   if (asHeart > .01) {
     float beat = 1. + .09 * sin(uT * 7.), S = (big + 3.5) * beat;
@@ -388,7 +393,7 @@ void mouth(vec2 q, vec3 ink) {
   float vis = M.w, w = M.z;
   vec2 r = q - M.xy;
   if (vis < .01 || abs(r.x) > w + 8. || abs(r.y) > 40.) return;
-  r.y += sin(r.x * .8 + uT * 10.) * T.y * 1.25;
+  r.y += sin(r.x * .5 + uT * 9.) * T.y * 1.9;
   float gap = K.z + K.w, wide = smoothstep(2., 16., gap), round_ = A.x;
   vec4 bend = vec4(K.x, K.y, wide, round_);
   vec2 at_ = lips(clamp(r.x / w, -1., 1.), bend, K.zw);
@@ -405,8 +410,12 @@ void mouth(vec2 q, vec3 ink) {
   if (abs(r.x) < w && r.y > U && r.y < D) d = -d;
   float pen = mix(1.7, 1.25, A.y) + round_ * .4;
   float inside = D - U;
-  float pink = round_ * smoothstep(7., 1., inside);
-  if (pink > .01) lay(mix(vec3(1., .3, .42), uC, .15), edge(d - pen - 1.9) * pink * vis); // a mouth to be kissed has lips
+  float pink = max(round_ * smoothstep(7., 1., inside), uLips.a);
+  if (pink > .01) { // a mouth to be kissed has lips, and so has a painted one
+    float full = 1.9 + uLips.a * 1.3 * smoothstep(1., .5, abs(r.x) / w);
+    lay(mix(mix(vec3(1., .3, .42), uC, .15), uLips.rgb, uLips.a), edge(d - pen - full) * pink * vis);
+    lay(vec3(1), smoothstep(1.1, .3, length((r - vec2(-w * .3, D + pen + full * .45)) / vec2(3.4, .9))) * uLips.a * .85 * vis);
+  }
   lay(uHot, exp(-max(d - pen, 0.) * .45) * .22 * vis);
   lay(ink, edge(d - pen) * vis);
   float in_ = edge(d + .15) * vis * smoothstep(1.2, 3.2, gap);
@@ -494,7 +503,7 @@ export class Mask {
     const { gl, program } = this;
     if (this.parallel && !gl.getProgramParameter(program, this.parallel.COMPLETION_STATUS_KHR)) return false;
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getAttachedShaders(program).map((s) => gl.getShaderInfoLog(s)).join('\n') + gl.getProgramInfoLog(program));
-    this.at = Object.fromEntries(['uM', 'uAt', 'uView', 'uF', 'uC', 'uHot', 'uT', 'uPx', 'uHead', 'uR', 'uN', 'uNs', 'uFine'].map((n) => [n, gl.getUniformLocation(program, n)]));
+    this.at = Object.fromEntries(['uM', 'uAt', 'uView', 'uF', 'uC', 'uHot', 'uLips', 'uT', 'uPx', 'uHead', 'uR', 'uN', 'uNs', 'uFine'].map((n) => [n, gl.getUniformLocation(program, n)]));
     return true;
   }
 
@@ -509,6 +518,9 @@ export class Mask {
     gl.uniform4fv(u.uF, v.face);
     gl.uniform3f(u.uC, c[0], c[1], c[2]);
     gl.uniform3f(u.uHot, a[0] * 0.45 + 0.55, a[1] * 0.45 + 0.55, a[2] * 0.45 + 0.55);
+    const lips = v.wardrobe.lips;
+    if (lips) gl.uniform4f(u.uLips, lips[0], lips[1], lips[2], 1);
+    else gl.uniform4f(u.uLips, 0, 0, 0, 0);
     gl.uniform1f(u.uT, time % 1000);
     gl.uniform1f(u.uPx, 1 / dpr / scale);
     const z = v.body.at.head.z * v.data[40];
@@ -523,6 +535,7 @@ export class Mask {
  *  into `spot` (x, y, how much is seen of it from the front, whether it is on this side). */
 export function lay(face, g, on, spot, how) {
   const { k, apart, low, eyes, mouth, cheek, lid, joy, lips, out, small } = how;
+  const sharp = (v) => { const x = clamp((v - 0.32) / 0.1, 0, 1); return x * x * (3 - 2 * x); }; // some things are there or not
   const [wide0, tall0] = [6.6 - 1.2, 9 - 1.2];
   const big = g(KEY.size) * eyes;
   const singing = lips.k;
@@ -549,7 +562,7 @@ export function lay(face, g, on, spot, how) {
     face[s * 4 + 3] = Math.max(1, h * k);
     face[8 + s * 4] = up;
     face[9 + s * 4] = down;
-    face[10 + s * 4] = force_ * closed;
+    face[10 + s * 4] = sharp(force_ * closed);
     face[11 + s * 4] = clamp((outer - inner) * 0.3, -0.5, 0.5);
     face[56 + s] = front;
     // the brow stands over the eye and goes with it when it grows
@@ -570,7 +583,6 @@ export function lay(face, g, on, spot, how) {
   face[17] = clamp(how.yaw * 1.8, -1, 1);
   face[18] = clamp(how.pitch * 1.8, -1, 1);
   face[19] = clamp(g(KEY.glint), 0, 2);
-  const sharp = (v) => { const x = clamp((v - 0.22) / 0.4, 0, 1); return x * x * (3 - 2 * x); }; // hearts and stars are there or not
   face[20] = sharp(g(KEY.heart));
   face[21] = sharp(g(KEY.star)) * (1 - face[20]);
   face[22] = clamp(g(KEY.wet), 0, 1);
@@ -619,10 +631,12 @@ export const FACE_DATA = VEC * 4;
 // ------------------------------------------------------------------ a feeling in time
 
 const SWEEP = Float64Array.from(KEYS, (_, i) => 0.5 + ((i * 0.618034) % 1) * 1.3);
-const SOFT = Float64Array.from(KEYS, (k) => ({ pupil: 0.03, lidUL: 0.05, lidUR: 0.05, size: 0.03, size_: 0, breath: 0, drop: 0, wide: 0, pitch: 0.015, roll: 0.02, tear: 0, heart: 0, star: 0, grit: 0, teeth: 0, tongue: 0, bite: 0, squeezeL: 0, squeezeR: 0, flush: 0, hatch: 0, shake: 0, pace: 0, glint: 0 })[k] ?? 0.055);
+const SOFT = Float64Array.from(KEYS, (k) => ({ pupil: 0.03, lidUL: 0.05, lidUR: 0.05, size: 0.03, size_: 0, breath: 0, drop: 0, wide: 0, pitch: 0.015, roll: 0.02, tear: 0, wet: 0, heart: 0, star: 0, grit: 0, teeth: 0, tongue: 0, bite: 0, squeezeL: 0, squeezeR: 0, flush: 0, hatch: 0, shake: 0, pace: 0, glint: 0 })[k] ?? 0.055);
 // What crosses a face for a fifth of a second before it changes: the brows jump, the lips close, the eyes look away or down.
 const FLASHES = [{ in: 0.75, out: 0.8, lidU: -0.2 }, { press: 1, corner: 0.05, width: -0.25, lidU: 0.3 }, { lookX: 0.9, inR: 0.5, outR: 0.7 }, { lookX: -0.9, lidD: 0.35 }, { lookY: 0.9, lidU: 0.45, in: 0.4 }];
 
+/** How long before its moment a face sets out, so that nine tenths of it are there by then. */
+export const rise = (on) => 0.06 + on * 1.3;
 /** The mixture on her face: it comes with its own speed, peaks at the moment asked for, lives while it is held, and goes. */
 export class Feeling {
   constructor(random) {
@@ -639,7 +653,7 @@ export class Feeling {
   /** `at`: when it is to be there, on her clock; `hold`: seconds it stays; `pull`: single muscles on top; `mix` null lets go. */
   show(mix, { at, hold = 2.5, pull: own = null }) {
     const { on, off, blinks } = tempo(mix);
-    this.next = { mix, own, at, hold, on, off, blinks, start: at - on, flash: null };
+    this.next = { mix, own, at, hold, on, off, blinks, start: at - rise(on), flash: null };
     if (this.is && this.random() < 0.6) this.next.flash = FLASHES[Math.floor(this.random() * FLASHES.length)];
   }
 
