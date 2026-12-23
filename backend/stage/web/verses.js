@@ -15,6 +15,8 @@ const LETTERS = 128; // on the graphics card
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const smooth = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
 
+const lum = (c) => c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11;
+
 export class Verses extends Case {
   constructor(gl) {
     super(gl, LETTERS);
@@ -81,7 +83,9 @@ export class Verses extends Case {
     type.size(W, H, H);
     type.music({ ...this.beats, sections: [Math.max(0, board.shown - AHEAD - 2)] }); // the world of a board begins with it, and nothing is swept away
     const w = board.scene.weather; // letters are of the colours of the scene in which they stand
-    Object.assign(type.look, { ink: w.ink, ground: w.hazy.map((c) => c * 0.5), colors: w.colors });
+    const [back, front] = [lum(w.hazy), lum(w.ink)];
+    const colors = w.colors.map((c) => ((lum(c) - back) * Math.sign(front - back) > 0.2 ? c : w.ink)); // a colour in which nothing could be read before this air is none for words
+    Object.assign(type.look, { ink: w.ink, ground: w.hazy.map((c) => c * 0.5), colors });
     type.matter.glows = this.kind === 'neon';
     const align = board.on === 'hang' ? 'top' : board.on === 'wall' || board.on === 'wrap' ? 'center' : 'bottom';
     const [bw, bh] = [WIDE * f, (board.h / k) * f];

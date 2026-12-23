@@ -332,7 +332,6 @@ export function moved({ kind, from = -20, till = Infinity, x, y, z, yaw, high, h
 const MOTE = { // drift in m/s, size in m, number
   dust: [0.05, -0.02, 0.03, 0.012, 0], rain: [0.4, -11, 0, 0.012, 1], snow: [0.25, -0.75, 0.1, 0.026, 2], ash: [0.2, 0.25, 0, 0.018, 3], petals: [0.7, -0.6, 0.2, 0.055, 4], leaves: [0.9, -0.8, 0.3, 0.075, 5], sparks: [0.1, 0.8, 0, 0.016, 6], bubbles: [0, 0.45, 0, 0.03, 7],
 };
-export const AIRS = Object.keys(MOTE);
 
 /** One scene on the graphics card. */
 class Place {

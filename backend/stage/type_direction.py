@@ -14,8 +14,6 @@ from cues import MARK, TAG, attr, with_attr
 
 MATTERS = ("paper", "ink", "neon", "clay", "metal", "water", "chalk", "glass", "print")
 # What a matter does by itself when nobody has said how the letters of a song behave: quiet first, then loud.
-NATURE = {"paper": ("blow", "jamo", "drop"), "ink": ("brush", "still", "ribbon"), "neon": ("still", "echo", "magnet"), "clay": ("drop", "inflate", "throw"), "metal": ("swing", "magnet", "drop"),
-          "water": ("float", "melt", "merge"), "chalk": ("still", "stretch", "drop"), "glass": ("float", "drop", "shatter"), "print": ("push", "stack", "drop")}
 CALM = ("float", "still", "brush", "ribbon", "swing", "melt", "echo", "blow")
 ACTS = {*CALM, "drop", "stack", "push", "magnet", "throw", "shatter", "merge", "inflate", "jamo", "stretch"}
 UPWARDS = {"up": "0,-.25", "none": "0,0", "left": "-.6,.1", "right": ".6,.1"}

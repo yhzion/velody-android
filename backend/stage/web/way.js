@@ -9,13 +9,12 @@
 import { boxes, build, chance, hills, KINDS, meets, Mesh, STRIDE } from './forms.js';
 
 export const RATE = 30; // moments a second in the tables
-export const LINKS = ['into', 'out', 'onto', 'lift', 'under', 'tilt'];
 const TAU = Math.PI * 2;
 const EYE = 1.65; // m over the ground
 const CLEAR = 1.4; // m to either side of the way that stay free
 const rgb = (hex) => [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16) / 255);
 const PAD = 5; // s that a table reaches into the neighbours
-const EARLY = { into: 2, onto: 1.3 }; // s before such a link the next scene fills the picture already: its first line is read from there
+const EARLY = { into: 1.6, onto: 1.3 }; // s before such a link the next scene fills the picture already: its first line is read from there
 const DOOR = 7; // m; how wide the opening is, seen from inside
 const QUICK = 60; // degrees in a second, at most, that the camera turns
 const ZOOM = 1.35; // how many times e the measure changes in a second, at most, on the way through a link
@@ -40,7 +39,6 @@ const MOVES = {
   walk: [EYE, EYE, 0.35, 1], glide: [1.9, 2.2, 0.6, 1.1], low: [0.7, 0.85, 0.4, 0.9], rise: [1.6, 4.6, 0.7, 1], sink: [4.8, 1.7, 0.6, 1], high: [4.4, 4.8, 0.5, 1.1], fly: [3.2, 6.5, 0.8, 1.35], push: [1.8, 1.6, 0.05, 0.75],
   still: [1.7, 1.7, 0.08, 0.35], orbit: [1.7, 2.7, 2.6, 1.05],
 };
-export const WAYS = Object.keys(MOVES);
 
 /** The lens for a screen: half its height and half its width, as slopes. */
 export function lens(w, h) {
@@ -223,7 +221,7 @@ export class Way {
         const [dx, dz, c, n] = [(v.x - e[0]) * k, (v.z - e[2]) * k, Math.cos(a), Math.sin(a)];
         const to = { x: e[0] + dx * c - dz * n, z: e[2] + dx * n + dz * c, facing: v.facing + a };
         const there = { ...v, ...to };
-        if (this.stopped(s, to.x, to.z, 0.5) || this.passes(s, there, v.t0 - 8) || rest.some((o) => crossed(o, there)) || eyes.some((p) => aims(there, 7, 3).some((q) => others.some((o) => blocks(o, p, q))))) continue;
+        if (this.stopped(s, to.x, to.z, 0.5) || this.passes(s, there, v.t0 - 8) || rest.some((o) => crossed(o, there) || cutBy(there, o.stones)) || eyes.some((p) => aims(there, 7, 3).some((q) => others.some((o) => blocks(o, p, q))))) continue;
         for (const b of v.mates) Object.assign(b, to);
         this.stones(v);
         moved = true;
@@ -286,12 +284,17 @@ export class Way {
       lines.forEach((l, q) => {
         if (usual >= 0 && Math.abs(l.t - lines[usual].t) < 5 && l.t > scenes[k - 1].t + 9 && l.t < (scenes[k + 1]?.t ?? Infinity) - 9 && rest(q) > rest(i) + 0.01) i = q;
       });
-      const [before, after] = i < 0 ? [lines.at(-1)] : [lines[i - 1], lines[i]];
-      if (i !== usual) s.t += after.t - lines[usual].t;
+      if (i !== usual) s.t += lines[i].t - lines[usual].t;
       const early = EARLY[scenes[k - 1].link] ?? 0.5;
-      const free = before ? (before.chars?.at(-1) ?? before.end) + 0.3 + early : -1;
-      let t = Math.max(s.t, free);
-      if (after) t = Math.min(t, Math.max(free, after.t + early));
+      let [after, t] = [];
+      for (let more = 0; more < 3; more++, i++) {
+        const before = i < 0 ? lines.at(-1) : lines[i - 1];
+        after = lines[i];
+        const free = before ? (before.chars?.at(-1) ?? before.end) + 0.3 + early : -1;
+        t = Math.max(s.t, free);
+        if (after) t = Math.min(t, Math.max(free, after.t + early));
+        if (i < 0 || !lines[i + 1] || this.time(after).read > t - 0.5) break; // else it is over before one is through the opening: it belongs to the scene before
+      }
       const on = beats.filter((b) => b >= t - 0.12 && b < t + 0.75)[0];
       s.t = Math.round((on ?? t) * RATE) / RATE; // the tables of all scenes have the same moments
       s.begin = after?.t ?? s.t; // its first line, which may be sung while the camera is still on its way in
@@ -855,6 +858,7 @@ export class Way {
       }
       for (const o of past) { // not behind the last one, nor through it
         if (crossed(me, o)) score -= 4;
+        if (cutBy(me, o.stones)) score -= 9; // what another stands on
         for (const p of [A, M, B]) {
           const [d, e] = [Math.hypot(x - p[0], z - p[2]), Math.hypot(o.x - p[0], o.z - p[2])];
           const apart = Math.abs(turned(Math.atan2(z - p[2], x - p[0]) - Math.atan2(o.z - p[2], o.x - p[0])));
@@ -889,7 +893,8 @@ export class Way {
         if (walls.some((q) => blocks(q, e, p))) score -= 0.85; // behind the wall of another
       }
       if (score <= least) continue;
-      const stones = mode === 'stand' ? [] : this.host(me).flatMap((it) => boxes(it, HOST));
+      const stones = mode === 'stand' && me.y0 <= 0.45 ? [] : this.host(me).flatMap((it) => boxes(it, HOST));
+      if (stones.length && s.boards.some((o) => cutBy(o, stones))) score -= 9; // nor through any other
       if (stones.length) for (const o of past) for (const u of [0, 0.5, 1]) { // nor before it
         const e = at(lerp(o.t0, o.t1, u));
         for (const p of aims(o)) if (stones.some((q) => blocks(q, e, p))) score -= 0.8;
@@ -1609,7 +1614,9 @@ function aims(b, n = 5, m = 3) {
   const out = [];
   for (let p = 0; p < n; p++) for (let q = 0; q < m; q++) {
     const [i, j] = [(p / (n - 1) - 0.5) * 0.98, 0.04 + (0.92 * q) / (m - 1)];
-    out.push([b.x - Math.sin(b.facing) * b.w * i, b.y0 + b.h * j, b.z + Math.cos(b.facing) * b.w * i]);
+    const at = [b.x - Math.sin(b.facing) * b.w * i, b.y0 + b.h * j, b.z + Math.cos(b.facing) * b.w * i];
+    const e = b.on === 'road' && b.scatter?.eye; // it lies on the ground behind the place where it seems to stand
+    out.push(e ? e.map((v, c) => v + ((at[c] - v) * (e[1] - 0.1)) / (e[1] - at[1])) : at);
   }
   return out;
 }
@@ -1623,6 +1630,11 @@ function giveWay(b, o) {
 /** A board as a box. */
 const plate = (b) => ({ x: b.x, y: b.y0 + b.h / 2, z: b.z, ax: [Math.sin(b.facing), 0, -Math.cos(b.facing)], ay: UP, az: [Math.cos(b.facing), 0, Math.sin(b.facing)], hx: b.w / 2, hy: b.h / 2, hz: 0.2 });
 const ends = (b) => [-0.5, 0.5].map((i) => [b.x - Math.sin(b.facing) * b.w * i, b.z + Math.cos(b.facing) * b.w * i]);
+/** Whether something solid goes through a board. */
+function cutBy(b, stones) {
+  const points = [-0.5, -0.25, 0, 0.25, 0.5].map((i) => [b.x - Math.sin(b.facing) * b.w * i, b.z + Math.cos(b.facing) * b.w * i]);
+  return stones.some((q) => q.y - q.hy < b.y0 + b.h && q.y + q.hy > b.y0 + 0.1 && points.some(([x, z]) => near(q, x, z) < 0.35));
+}
 /** Whether two boards go through each other, seen from above. */
 function crossed(a, b) {
   const [[p, q], [r, s]] = [ends(a), ends(b)];

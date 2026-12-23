@@ -169,7 +169,7 @@ stage -> gateway
 | `lookup.py` | `look_up(ask, model, have) -> data`; `data["materials"]` is a list of `{"key","kind":"photo"|"video"|"solid"|"map","of","source",...}` |
 | `maps.py` | `paint(lat, lon, zoom) -> "map-<hash>.webp"` a true map with the place marked in its middle; the stage lays it behind everything |
 | `vectors.py` | `trace(key, parts=()) -> svg text or None`, `order_drawings(cue)`, `job(path)` |
-| `songs.py`, `song_prompts.py`, `performance.py`, `analyze.py`, `align.py` | songs and their staging |
+| `songs.py`, `song_space.py`, `performance.py`, `analyze.py`, `align.py` | songs and their staging |
 | `taste.py`, `palate.py` | `track["taste"]`: genre (keys `GENRES`), mood, dance, voice, by section, as the recording sounds; `genre(track) -> key or None`. The page has it as `media.data.taste` |
 | `foresight.py` | `ambient(...)`, `foresee(...)`: what to have ready before the boss asks |
 

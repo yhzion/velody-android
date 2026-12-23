@@ -423,8 +423,8 @@ def whole(plan: dict, ink: str, palette: list[str]) -> dict | None:
         if m["kind"] not in ("light", "glass", "water") and light_of(m["color"]) < 0.012:  # so dark that no light shows its form
             h, _, sat = colorsys.rgb_to_hls(*(int(m["color"][i: i + 2], 16) / 255 for i in (1, 3, 5)))
             m["color"] = _hue(h, 0.13, min(sat, 0.5))
-    if plan.get("board") not in plan["matters"] or abs(light_of(plan["matters"][plan["board"]]["color"]) - light_of(ink)) < 0.25 or plan["matters"][plan["board"]]["kind"] in ("light", "windows", "leaf", "water", "grass"):
-        plan["matters"]["board"] = {"kind": "plaster", "color": _towards(plan["sky"]["low"], dark=light_of(ink) > 0.3), "glow": 0, "shine": 0}
+    if plan.get("board") not in plan["matters"] or abs(light_of(plan["matters"][plan["board"]]["color"]) - light_of(plan["ink"])) < 0.25 or plan["matters"][plan["board"]]["kind"] in ("light", "windows", "leaf", "water", "grass"):
+        plan["matters"]["board"] = {"kind": "plaster", "color": _towards(plan["sky"]["low"], dark=light_of(plan["ink"]) > 0.3), "glow": 0, "shine": 0}
         plan["board"] = "board"
     return plan
 
