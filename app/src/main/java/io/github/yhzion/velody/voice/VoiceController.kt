@@ -51,7 +51,8 @@ class VoiceController(
 
     private var settings: Settings = loadSettings()
     private val machine = InteractionMachine(settings.wakeEnabled)
-    private val audio = DuplexAudio(appContext)
+    internal val audioThread = AudioThread()
+    private val audio = DuplexAudio(appContext, audioThread)
     private lateinit var socket: VoiceLink
     private lateinit var musicPlayer: MusicPlayer
 
@@ -88,7 +89,7 @@ class VoiceController(
                         musicPlayer.endTurn()
                         machine.onEvent(InteractionMachine.Event.Disconnected)
                         // The conversation ends with the link: the call audio mode and the microphone go with it (#90).
-                        applyCapture(machine.capturePolicy())
+                        applyCapture()
                     }
                 },
                 onFailure = { message ->
@@ -101,6 +102,7 @@ class VoiceController(
 
         musicPlayer = MusicPlayer(
             context = appContext,
+            thread = audioThread,
             baseUrl = { VoiceEndpoint.httpBase(settings.serverHost.ifBlank { DEFAULT_HOST }) ?: "" },
             sendMessage = { json -> socket.sendText(json) },
             voiceLevel = { audio.voiceLevel },
@@ -147,7 +149,7 @@ class VoiceController(
             }
         }
 
-        applyCapture(machine.capturePolicy())
+        applyCapture()
         socket.connect(settings.serverHost.ifBlank { DEFAULT_HOST }, settings.token)
         startLocationLoop()
     }
@@ -157,7 +159,7 @@ class VoiceController(
     override fun onOrbLongPress() = changeMode(InteractionMachine.Event.OrbLongPress)
 
     /** The orb or the gateway (a wake call) opens or closes the conversation. The music follows before anything else:
-     * opening the microphone takes a quarter of a second, and he may already be speaking. */
+     * opening the microphone takes a quarter of a second and more, and he may already be speaking. */
     private fun changeMode(event: InteractionMachine.Event) {
         val before = machine.mode
         val transition = machine.onEvent(event)
@@ -241,7 +243,7 @@ class VoiceController(
     override fun onPermissionsChanged() {
         val granted = hasMicPermission()
         _ui.update { it.copy(needsPermission = !granted) }
-        applyCapture(machine.capturePolicy())
+        applyCapture()
         if (hasLocationPermission()) requestLocationAndSend()
     }
 
@@ -267,11 +269,13 @@ class VoiceController(
         if (transition.sendSetMode) {
             socket.sendText(WireCodec.setMode(transition.mode, transition.reason, audio.micNoiseFloor, audio.echoReference(transition.capture)))
         }
-        applyCapture(transition.capture)
+        applyCapture()
     }
 
+    /** The microphone follows the [machine] as it is now: two threads that changed it cannot leave the older state behind. */
     @Synchronized
-    private fun applyCapture(policy: CaptureMode) {
+    private fun applyCapture() {
+        val policy = machine.capturePolicy()
         val granted = hasMicPermission()
         val needed = !granted
         _ui.update { if (it.needsPermission == needed) it else it.copy(needsPermission = needed) }
@@ -311,7 +315,7 @@ class VoiceController(
     }
 
     private fun handleConnected() {
-        val transition = machine.onEvent(InteractionMachine.Event.Connected)
+        machine.onEvent(InteractionMachine.Event.Connected)
         val loc = lastKnownLocation ?: lastKnownLocationNow()
         val payload = loc?.let { LocationPayload(it.latitude, it.longitude, it.accuracy.toDouble()) }
         // Hello first: it declares the reference a conversation would have. The audio session that starts next
@@ -326,7 +330,7 @@ class VoiceController(
                 aecho = audio.declaredEchoReference, // the conversation the gateway may open from here
             ),
         )
-        applyCapture(transition.capture)
+        applyCapture()
         // The new session knows nothing of a video that is already playing.
         if (videoPlaying) socket.sendText(WireCodec.video(true))
         if (hasLocationPermission()) requestLocationAndSend()

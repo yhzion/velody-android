@@ -8,8 +8,6 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
 import java.util.ArrayDeque
@@ -60,10 +58,11 @@ class Interruption {
 
 /**
  * Plays gateway music tracks with audio focus, goes down to 15% for the boss's turn and to 25% while the assistant speaks,
- * reports playback every 250 ms, and auto-advances through the queue.
+ * reports playback every 250 ms, and auto-advances through the queue. All of it runs on [thread].
  */
-class MusicPlayer(
+internal class MusicPlayer(
     context: Context,
+    private val thread: AudioThread,
     private val baseUrl: () -> String,
     private val sendMessage: (String) -> Unit,
     private val voiceLevel: () -> Float,
@@ -73,7 +72,7 @@ class MusicPlayer(
 ) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private val handler = Handler(Looper.getMainLooper())
+    private val handler = thread.handler
 
     @Volatile
     private var player: MediaPlayer? = null
@@ -96,7 +95,7 @@ class MusicPlayer(
     private var hasFocus = false
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
-        runOnMain {
+        thread.run {
             when (change) {
                 AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                     hasFocus = false
@@ -144,7 +143,7 @@ class MusicPlayer(
     }
 
     fun onServerMusic(action: String, track: Track?, tracks: List<Track>) {
-        runOnMain {
+        thread.run {
             val command = serverMusicAction(action)
             if (command != null) {
                 Log.i(TAG, "handled music action $action")
@@ -153,7 +152,7 @@ class MusicPlayer(
                     MusicCommand.RESUME -> resume()
                     MusicCommand.NEXT -> next()
                 }
-                return@runOnMain
+                return@run
             }
             when (action) {
                 "offer" -> Unit // spoken, and shown by the page
@@ -181,7 +180,7 @@ class MusicPlayer(
     }
 
     fun pause() {
-        runOnMain {
+        thread.run {
             pendingPlay = false // a song that is still loading waits as well
             interruption.forget()
             if (playing) pauseInternal()
@@ -189,20 +188,20 @@ class MusicPlayer(
     }
 
     fun resume() {
-        runOnMain { resumeInternal() }
+        thread.run { resumeInternal() }
     }
 
     fun next() {
-        runOnMain { advanceInternal() }
+        thread.run { advanceInternal() }
     }
 
     fun stop() {
-        runOnMain { stopInternal() }
+        thread.run { stopInternal() }
     }
 
     /** Comes thirty times a second, day and night: without a song it wakes nobody. */
     fun onVoiceLevel(level: Float) {
-        if (player != null) runOnMain { applyVolume(level) }
+        if (player != null) thread.run { applyVolume(level) }
     }
 
     private val turnOver = Runnable {
@@ -215,7 +214,7 @@ class MusicPlayer(
      * from loud music. The turn lasts until [endTurn], or for [limitMs] when nothing else ends it.
      */
     fun beginTurn(limitMs: Long? = null) {
-        runOnMain {
+        thread.run {
             handler.removeCallbacks(turnOver)
             hisTurn = true
             turnEnding = false
@@ -226,13 +225,13 @@ class MusicPlayer(
 
     /** He is still at it: his turn, if it is on, lasts [limitMs] from now. */
     fun extendTurn(limitMs: Long) {
-        runOnMain { if (hisTurn && !turnEnding) beginTurn(limitMs) }
+        thread.run { if (hisTurn && !turnEnding) beginTurn(limitMs) }
     }
 
     /** His turn has ended: the music comes back [TURN_RELEASE_MS] later. */
     fun endTurn() {
-        runOnMain {
-            if (!hisTurn || turnEnding) return@runOnMain
+        thread.run {
+            if (!hisTurn || turnEnding) return@run
             turnEnding = true
             handler.removeCallbacks(turnOver)
             handler.postDelayed(turnOver, TURN_RELEASE_MS)
@@ -479,10 +478,6 @@ class MusicPlayer(
 
     private fun emit() {
         onState(MusicState(current = current, playing = playing, positionMs = positionMs))
-    }
-
-    private fun runOnMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) block() else handler.post(block)
     }
 
     companion object {
