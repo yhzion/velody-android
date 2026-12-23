@@ -166,6 +166,8 @@ STORYBOARD = """You direct this song. The curtain is up; your hands draw at the 
   (far/mid/near depth, foreground silhouettes/particles, layered light, glow, gradients, atmosphere, parallax) develops from verse to
   chorus to the end matching the lyrics' mood/genre and abstraction level, and what the camera does with the live signals. Every
   chorus is a release, larger than what came before; the end goes further than the beginning.
+  It tells one story, as this song's listeners know it: who or what we follow, what changes, how it ends. Every scene grows out of the
+  one before, and a viewer knows why it is there; nothing out of nowhere. Light, palette, matter and lens stay one from start to end.
 Then the storyboard, in the order of the song, one short cue for every section and every line{FROM}:
 <cue op="shot" id="s0" place="x y w h">...</cue> for section 0, before its lines: in under 40 English words: what these
   lines really say and make one feel, the image of this song's world that carries it, what the world becomes now, and what you do in it. The place is where your body floats; it is somewhere else, and of another size, in every section.
@@ -184,10 +186,10 @@ world; always legible behind the words. Match palette, pattern, matter and abstr
 light fields, particles and morphing forms for abstract/electronic/ambient lines; for narrative lyrics the image that carries what they mean; never
 generic preset backgrounds. Every background, camera, texture and film motion is driven by live signals (--beat --pulse --down
 --bar --phase --t --bass --mid --high --onset --energy --hit), not only fixed loops: camera, scale, glow and particles respond on
-beats, downbeats and sections. Actively call for lyric-matched generated pictures
-(<figure data-picture="..." data-shape="tall|wide|square">), now and then a single transparent cut-out (data-cut), and collected
-photos/memes/3D solids (<figure data-material="...">) where a line names
-a real person, place, character or thing or begs for a living image. About every second line needs no picture at all: there the
+beats, downbeats and sections. A picture is the exception, never wallpaper or filler: only where a line says something that light, space,
+shapes, letters and you cannot, it may have one lyric-matched generated picture (<figure data-picture="..." data-shape="tall|wide|square">)
+or a single transparent cut-out (data-cut), or, where it names a real person, place, character or thing, a collected
+photo/meme/3D solid (<figure data-material="...">). Most lines have no picture at all: there the
 letters themselves are the show. A new section, a new picture and a 3D solid never come at the same moment.
 Typography for every shot: never 800/900/black weights on Korean or negative tracking; prefer weights 300-600 or lighter display/serif
 voices, letter-spacing 0 to +0.02em, line-height >= 1.05, separate legible strokes, no thick outlines covering counters, no overlapping
@@ -300,8 +302,8 @@ def world_prompt(song: dict, hello: dict, scene: str, world: str, index: int, se
         "and abstraction to this section's mood, lyric and genre: abstract light fields, particles and morphing forms for abstract, electronic "
         "or ambient songs; corresponding imagery for narrative lyrics; never a generic preset. Build multi-plane 3D depth: perspective, "
         "preserve-3d, far/mid/near translateZ layers, foreground silhouettes/particles, layered lighting, glow, gradients, atmospheric texture "
-        "and a camera-like parallax move with the music; never primitive flat SVG/clipart or a flat world. Prefer generated media: "
-        'lyric-matched picture <figure data-picture="subject, style, light, composition, in English; no lettering" data-shape="tall|wide|square"></figure>, '
+        "and a camera-like parallax move with the music; never primitive flat SVG/clipart or a flat world. Build it in code; only where this section turns on something code cannot show, one "
+        'generated picture <figure data-picture="subject, style, light, composition, in English; no lettering" data-shape="tall|wide|square"></figure>, '
         'with at most one transparent cut-out <figure data-picture="..." data-cut data-shape="square"></figure> before it, or a 3D solid '
         "instead of both: "
         '<figure data-material="3d-....glb"></figure> with depth layers moving '
@@ -316,11 +318,11 @@ phone performance of this song shows while it plays. Work out the whole plan now
 the collectors fetch and generate assets in parallel as soon as the song begins, and any asset not ready at its line is simply skipped.
 
 Rules:
-- Output only media beat cues, one per line, at most 8 beats, in increasing order of `line`. No commentary, no other cues, no text.
+- Output only media beat cues, one per line, at most 3 beats in the whole song, in increasing order of `line`. No commentary, no other cues, no text.
 - Every beat uses exactly this form (empty attributes may be omitted):
   <cue op="media" line="3" means="" idea="" kind="meme" name="강동원" en="Kang Dong-won" query="강동원 짤" prompt="" shape="wide" effect="punch" place="" caption="강동원?!"></cue>
   `line` is the 0-based lyric line index and is required.
-- means and idea come first and are thought out before the prompt, each at most 30 Korean characters. means: what the line really says in this
+- means and idea come first and are thought out before the prompt, in English, each at most 8 words. means: what the line really says in this
   song and the feeling it carries. idea: the image from this song's world that carries it, with a twist people would post, wear or remember.
 - kind is one of:
   photo   internet photo of a real named person, place, character, product or thing
@@ -328,14 +330,15 @@ Rules:
   picture generated image of the idea (prompt required, English)
   solid   3D model from the stage's library for a single real named subject (name/en required)
   cutout  small transparent-background cut-out/texture generated from prompt (prompt required), for layered 3D motion or sticker overlay
-- A phone shows two or three pictures at once without stuttering, and the lines bring their own: a beat is for a moment that needs
-  one, never two in neighbouring lines, at most one `solid` in a song. Prefer internet photos/memes wherever a line names or clearly
+- All pictures of the song share one light, palette, matter and lens, and each is a moment of the song's story, never a thing out of nowhere.
+- A picture is the exception: only for the moments that light, space, shapes, letters and you cannot carry, the opening image, the
+  hook or the climax first. None at all is a good plan. Never two in neighbouring lines, at most one `solid` in a song. Prefer internet photos/memes wherever a line names or clearly
   alludes to a real person, place, character, product or meme. Only real things use internet photos/memes; never invent real people.
   For example the lyric "강동원 살짝 닮고" must get a meme or photo beat with name="강동원" en="Kang Dong-won" query="강동원 짤"
   and effect="punch" and a caption, because a real person cannot be painted from memory:
   <cue op="media" line="3" kind="meme" name="강동원" en="Kang Dong-won" query="강동원 짤" shape="wide" effect="punch" caption="강동원?!"></cue>
   Captions stay inside the lyric's sentiment; no fabricated claims about real people.
-- Another line that begs for an image gets one generated picture or cut-out; prompts are English and show the idea, never the words in
+- Another such moment gets one generated picture or cut-out; prompts are English and show the idea, never the words in
   their dictionary sense. The pictures of one song differ in place, distance and thing. `solid` for a single real named subject, `cutout` for one thing that stands free,
   `picture` otherwise; `photo`/`meme` for real entities.
 - Background mood and palette: write prompts from each line's mood, genre and energy — palette, light,
