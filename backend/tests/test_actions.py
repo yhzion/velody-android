@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import actions
 import answer
+import handover
 import phrases
 import protocol
 import music as real_music
@@ -221,6 +222,9 @@ class FakeRoles:
         return [head] if head.get("facts") or head["template"] == "none" else [head, whole]
 
     def stream_role(self, role, messages, max_tokens=600, thinks=False, served=None):
+        if role == "quick":
+            yield self.call_role(role, messages, max_tokens, True).text
+            return
         self.thought.append(thinks)
         if served is not None:
             served("played", thinks and self.can_think)
@@ -283,10 +287,16 @@ class FakeWeather:
 
 
 class FakeMusic:
-    fitting = staticmethod(real_music.fitting)
+    fitting, sung = staticmethod(real_music.fitting), staticmethod(real_music.sung)
 
     def __init__(self):
         self.prepared = []
+
+    def warm(self):
+        pass
+
+    def here(self, track_id):
+        return False
 
     def search(self, query, limit=5):
         catalog = {
@@ -1765,7 +1775,7 @@ class SaidAndDoneTest(ActionsCase):
                 await asyncio.sleep(0.1)
                 return found["named"]
 
-            self.assertEqual((run(flow()), len(a.music.prepared)), (named, int(named)), "what he only might hear is not fetched")
+            self.assertEqual((run(flow()), sorted(a.music.prepared)), (named, ["vid0aaaa"] if named else ["vid0aaaa", "vid1aaaa"]), "of a proposal the first two")
 
     def test_a_song_chosen_before_anybody_looked_is_looked_for(self):
         """Live, 2026-12-23: "엔젤바이트" -> play number 1, of nothing, and she said that she could not find it."""
@@ -2240,6 +2250,221 @@ class MusicTest(ActionsCase):
         run(flow())
         self.assertEqual([m["track"]["id"] for m in session.of("music") if m["action"] == "queue"], ["new1aaaa"])
 
+
+
+class SoonerTest(ActionsCase):
+    """What a song waits for, one beside the other (#156). Measured, 2026-12-23: 15.4 s from his words to the song."""
+
+    PLAY = {"template": "music", "facts": [fact("songs", query="아이유 밤편지")], "action": {"do": "play", "songs": [1]}, "say": "밤편지 틀게요."}
+    PICK = [{"title": "밤편지", "artist": "아이유"}, {"title": "좋은 날", "artist": "아이유"}, {"title": "없는 노래", "artist": "아이유"}, {"title": "Blueming", "artist": "아이유"}]
+    WORDS = "아이유 밤편지 틀어 줘"
+
+    class Music(FakeMusic):
+        """Every step takes its time and is written down."""
+
+        def __init__(self, guess="밤편지", fetch_s=0.3, search_s=0.05, words_s=0.0, broken=()):
+            super().__init__()
+            self.guess, self.fetch_s, self.search_s, self.words_s, self.broken = guess, fetch_s, search_s, words_s, set(broken)
+            self.log = []
+
+        def video(self, title):
+            return {"id": f"id-{title.replace(' ', '')}", "title": f"아이유 - {title} [가사/Lyrics]", "artist": "fan", "duration_ms": 200000}
+
+        def search(self, query, limit=5):
+            time.sleep(self.search_s)
+            self.log.append(("search", query))
+            if query in ("아이유 밤편지", "아이유 밤편지 가사") and limit == 8:
+                return [self.video(self.guess)] if self.guess else []
+            title = query.removeprefix("아이유 ").removesuffix(" 가사")
+            return [] if title == "없는 노래" else [self.video(title)]
+
+        def prepare(self, track_id):
+            if track_id in self.prepared:
+                return Path(f"/tmp/{track_id}.m4a")  # it is in the cache
+            self.log.append(("fetch", track_id))
+            if track_id in self.broken:
+                self.broken.discard(track_id)
+                raise RuntimeError("403")
+            time.sleep(self.fetch_s)
+            self.log.append(("fetched", track_id))
+            return super().prepare(track_id)
+
+        def here(self, track_id):
+            return track_id in self.prepared
+
+        def lyrics(self, title, artist, duration_ms):
+            time.sleep(self.words_s)
+            return super().lyrics(title, artist, duration_ms)
+
+    class Roles(FakeRoles):
+        """Writes a song of its pick every ``song_s``."""
+
+        song_s = 0.0
+        log = None
+
+        def stream_role(self, role, messages, max_tokens=600, thinks=False, served=None):
+            if role != "quick":
+                yield from super().stream_role(role, messages, max_tokens, thinks, served)
+                return
+            self.prompts.append(messages[-1]["content"])
+            yield json.dumps({"need_list": "", "named": self.named, "count": 3}, ensure_ascii=False)[:-1] + ', "songs": ['
+            for n, song in enumerate(self.songs):
+                time.sleep(self.song_s)
+                yield (", " if n else "") + json.dumps(song, ensure_ascii=False)
+            self.log.append(("picked", len(self.songs)))
+            yield "]}"
+
+    def world(self, songs=None, named=True, song_s=0.0, plan=None, **music):
+        a = self.make(roles=self.Roles(songs=songs or self.PICK, named=named, **(plan or self.PLAY)), music=self.Music(**music))
+        a.roles.song_s, a.roles.log = song_s, a.music.log
+        return a, self.phone(a)
+
+    def songs(self, session, *actions_):
+        return [m["track"]["id"] for m in session.of("music") if m["action"] in (actions_ or ("play", "queue"))]
+
+    def test_the_likely_song_is_fetched_while_the_model_still_picks_and_only_once(self):
+        a, session = self.world(song_s=0.1)
+        run(self.say(a, session, self.WORDS, settle=1.5))
+        log = a.music.log
+        self.assertLess(log.index(("fetch", "id-밤편지")), log.index(("picked", 4)))
+        self.assertEqual(log.count(("fetch", "id-밤편지")), 1)
+        self.assertNotIn(("search", "아이유 밤편지 가사"), log[2:], "it was found with his words already")
+        self.assertEqual(self.songs(session), ["id-밤편지", "id-좋은날", "id-Blueming"], "one that nobody has is left out")
+        self.assertEqual([t["id"] for t in a.state["playlist"]["tracks"]], ["id-밤편지", "id-좋은날", "id-Blueming"])
+
+    def test_a_pick_that_differs_from_the_early_fetch_is_what_plays(self):
+        a, session = self.world(guess="Hurt")
+        run(self.say(a, session, self.WORDS, settle=0.6))
+        self.assertIn(("fetch", "id-Hurt"), a.music.log)
+        self.assertEqual(self.songs(session, "play"), ["id-밤편지"])
+        self.assertNotIn("id-Hurt", self.songs(session))
+        self.assertNotIn("id-Hurt", str(a.stage.sent), "nor is it staged")
+
+    def test_the_recording_he_has_heard_before_comes_first(self):
+        a, session = self.world()
+        heard = {"id": "heard", "title": "아이유 (IU) - 밤편지 (Through the Night) [가사]", "artist": "fan", "duration_ms": 200000}
+        a.music.prepared.append("heard")
+        search = a.music.search
+        a.music.search = lambda query, limit=5: search(query, limit) + ([heard] if limit == 8 else [])
+        run(self.say(a, session, self.WORDS, settle=0.3))
+        self.assertEqual(self.songs(session, "play"), ["heard"])
+
+    def test_an_early_fetch_that_fails_does_no_harm(self):
+        a, session = self.world(broken=["id-밤편지"], song_s=0.1)
+        run(self.say(a, session, self.WORDS, settle=0.6))
+        self.assertEqual(a.music.log.count(("fetch", "id-밤편지")), 2, "it is fetched again when it is the one")
+        self.assertEqual(self.songs(session, "play"), ["id-밤편지"])
+
+    def test_the_first_song_does_not_wait_for_the_others(self):
+        a, session = self.world(song_s=0.3, fetch_s=0.0)
+
+        async def flow():
+            speaking = asyncio.create_task(self.say(a, session, self.WORDS, settle=0.0))
+            while not self.songs(session, "play"):
+                await asyncio.sleep(0.01)
+            self.assertNotIn(("picked", 4), a.music.log)
+            self.assertEqual([t["id"] for t in session.context["playlist"]["tracks"]], ["id-밤편지"])
+            await speaking
+            await asyncio.sleep(1.5)
+
+        run(flow())
+        self.assertEqual(self.songs(session), ["id-밤편지", "id-좋은날", "id-Blueming"])
+
+    def test_what_he_has_not_named_is_proposed_whatever_the_model_says(self):
+        """Measured, 2026-12-24: "노래 틀어줘" -> named, and a song nobody knows began to play."""
+        for words, played in (("노래 틀어줘", False), ("음악 좀 틀어 줘.", False), ("내가 좋아하는 노래 하나 틀어 줘", False), ("아이유 좋은 날 틀어 줘", True), ("노래 한 곡 틀어 줘, 밤편지", True)):
+            a, session = self.world(plan={**self.PLAY, "ask": words})
+            run(self.say(a, session, words, settle=0.5))
+            self.assertEqual([m["action"] for m in session.of("music")][:1], ["play" if played else "offer"], words)
+
+    def test_only_that_song_stays_alone(self):
+        a, session = self.world(plan={**self.PLAY, "action": {"do": "play", "songs": [1], "only": True}})
+        run(self.say(a, session, "아이유 밤편지만 틀어 줘", settle=0.8))
+        self.assertEqual(self.songs(session), ["id-밤편지"])
+
+    def test_who_asks_which_songs_there_are_is_told_all_of_them(self):
+        a, session = self.world(song_s=0.05)
+        run(self.say(a, session, "아이유 밤편지 같은 노래 추천해 줘", settle=0.1))
+        self.assertIn("Blueming", a.roles.minds[1])
+
+    def test_a_request_he_takes_back_leaves_nothing_playing(self):
+        a, session = self.world(song_s=0.1)
+
+        async def flow():
+            handed = handover.Handed(self.WORDS, 0.0)
+
+            async def ask():
+                handed.enter()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await a.on_user_text(session, self.WORDS)
+
+            asking = asyncio.create_task(ask())
+            await asyncio.sleep(0.35)
+            self.assertEqual([step for step in a.music.log if step[0] == "fetch"], [], "he may still go on")
+            handed.withdraw()
+            asking.cancel()
+            await asyncio.wait({asking})
+            await asyncio.sleep(1.0)
+
+        run(flow())
+        self.assertEqual(([step for step in a.music.log if step[0] == "fetch"], self.songs(session), a.stage.of("perform")), ([], [], []))
+
+    def test_stopping_while_the_song_is_fetched_leaves_nothing_playing(self):
+        a, session = self.world(fetch_s=0.5)
+
+        async def flow():
+            asking = asyncio.create_task(self.say(a, session, self.WORDS))
+            while ("fetch", "id-밤편지") not in a.music.log:
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.2)
+            await a.stop_music(session)
+            await asking
+            await asyncio.sleep(0.8)
+
+        run(flow())
+        self.assertEqual(self.songs(session), [])
+
+    def test_the_songs_of_a_proposal_are_fetched_when_they_are_shown(self):
+        a, session = self.world(named=False, fetch_s=0.6)
+
+        async def flow():
+            await self.say(a, session, "신나는 노래 틀어 줘", settle=0.8)
+            self.assertEqual([m["action"] for m in session.of("music")], ["offer"], "nothing plays that he has not chosen")
+            self.assertEqual(sorted(a.music.prepared), ["id-밤편지", "id-좋은날"])
+            pressed = time.monotonic()
+            await self.press(session, actions.LISTEN["answer"], settle=0.0)
+            while not self.songs(session, "play"):
+                await asyncio.sleep(0.005)
+            self.assertLess(time.monotonic() - pressed, 0.4, "it is there already")
+
+        run(flow())
+
+    def test_the_lyrics_never_hold_up_the_sound(self):
+        a, session = self.world(fetch_s=0.0, words_s=0.6)
+
+        async def flow():
+            began = time.monotonic()
+            await a.play(session, [{"id": "id-밤편지", "title": "밤편지", "artist": "아이유"}], "밤편지")
+            self.assertLess(time.monotonic() - began, 0.3)
+            self.assertEqual(self.songs(session, "play"), ["id-밤편지"])
+            await asyncio.sleep(0.8)
+
+        run(flow())
+        self.assertEqual([what[0] for what in a.stage.sent if what[0] in ("perform", "lyrics")], ["perform", "lyrics"], "the stage gets them later")
+
+    def test_a_song_is_staged_beforehand_with_its_lyrics(self):
+        a, session = self.world(fetch_s=0.0, words_s=0.2)
+        given = []
+        a.stage.prepare = lambda device, track: given.append(bool(track["lyrics"]))
+        run(a.get_ready(session, {"id": "id-밤편지", "title": "밤편지", "artist": "아이유"}))
+        self.assertEqual(given, [True])
+
+    def test_songs_are_read_from_a_pick_that_is_still_being_written(self):
+        whole = '{"need_list": "", "named": true, "count": 6, "songs": [{"title": "A [x] {y}", "artist": "B"}, {"title": "C", "artist": "D"}]}'
+        counts = [len(actions.picked(whole[:n])[1]) for n in range(len(whole) + 1)]
+        self.assertEqual((counts, counts[-1]), (sorted(counts), 2))
+        self.assertEqual(actions.picked(whole)[0], {"need_list": "", "named": True, "count": 6})
+        self.assertEqual(actions.picked("그 노래는 [없음]"), ({}, []))
 
 
 class SongTest(ActionsCase):
