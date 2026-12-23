@@ -211,7 +211,7 @@ const TESTS = {
     const shade = (y, at, end) => cue(`<cue id="shade" layer="art" place="0 ${y} 1 0.713" at="t:${at}" until="t:${end}"><svg viewBox="0 0 100 100" preserveAspectRatio="none"><defs><linearGradient id="g" x2="0" y2="1"><stop offset="0" stop-opacity="0"/><stop offset="1" stop-opacity=".6"/></linearGradient></defs><rect width="100" height="100" fill="url(#g)"/></svg></cue>`);
     const page = await open([{ ...SONG, value: { ...SONG.value, beats: { ...SONG.value.beats, sections: [0, 3] } } }, cue('<cue id="scene" op="scene" camera="0.8" palette="#111 #222 #333 #444 #555"><style>.v1{scale:calc(1 + var(--pulse)*.02)}</style></cue>'),
       cue('<cue id="world" layer="back" place="0 0.013 1 0.871"><svg viewBox="0 0 100 100"><defs><radialGradient id="r"><stop stop-color="#fa0"/><stop offset="1" stop-color="#024"/></radialGradient></defs><rect width="100" height="100" fill="url(#r)"/></svg></cue>'),
-      shade(0.011, 0.5, 3.3), shade(0.247, 3.3, 9), cue('<cue id="l0" layer="text" line="0" split="words" place="0 0.4 1 0.3" at="t:1" until="t:9"><p class="v1">words that stay</p></cue>')]);
+      shade(0.011, 0.5, 3.3), shade(0.247, 3.3, 9), cue('<cue id="l0-x" layer="art" place="0.2 0.2 0.5 0.5" at="t:1" until="t:9"><div style="width:9em;height:9em;background:#fa0"></div></cue>'), cue('<cue id="l0" layer="text" line="0" split="words" place="0 0.4 1 0.3" at="t:1" until="t:9"><p class="v1">words that stay</p></cue>')]);
     await until(page, 2);
     await page.evaluate(() => { window.first = document.querySelector('[data-cue="s/shade"]'); });
     const painted = await tiles(page, 2500); // the section begins, and the shade goes elsewhere
@@ -219,6 +219,7 @@ const TESTS = {
     check(painted < 0.5, `${painted.toFixed(2)} tiles painted per frame`);
     const [same, y, want] = await page.evaluate(() => [first === document.querySelector('[data-cue="s/shade"]') && first.isConnected, first.getBoundingClientRect().top, __stage.V.safe.y + 0.247 * __stage.V.safe.h]);
     check(same, 'the shade is still the same thing');
+    check(await page.evaluate(() => !first.nextElementSibling), 'and lies over the picture that came before it moved');
     check(Math.abs(y - want) < 12, `and stands where the new one was to be: ${y.toFixed(0)}, not ${want.toFixed(0)}`); // the camera may be moving it
     return page;
   },

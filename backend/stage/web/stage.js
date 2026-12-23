@@ -920,6 +920,10 @@ class Cue {
       this.fade.cancel();
       this.root.animate([{ opacity }, {}], { duration: 300, easing: 'ease-out' });
     }
+    const layer = this.root.parentNode; // it lies over all that is there, like a new one, and under what waits for its time
+    const over = [...layer.children].slice([...layer.children].indexOf(this.root) + 1);
+    const next = over.find((e) => e.style.visibility === 'hidden') ?? null;
+    if (over.length && over[0] !== next) layer.moveBefore ? layer.moveBefore(this.root, next) : layer.insertBefore(this.root, next);
     const { x, y, w, h } = this.laid;
     const b = (this.box = box(this.place, this.layer));
     Object.assign(this.root.style, { translate: `${(b.x - x).toFixed(1)}px ${(b.y - y).toFixed(1)}px`, scale: `${(b.w / w).toFixed(4)} ${(b.h / h).toFixed(4)}` });
