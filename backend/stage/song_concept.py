@@ -545,23 +545,26 @@ TURN: at which part or parts light and colour change most, from what to what, an
 
 
 HUES = 12
+GREY = 0.02  # less colour than this, 0 to 1, is the noise of a black and white film
 TURNED = 0.45  # how different the hues before and after a border are, 0 to 1, for it to be a turn of the light
 
 
 def _hues(stills: list[Image.Image]) -> list[float]:
-    """How much there is of every hue in some pictures, 1 in all; grey counts for nothing."""
+    """How much there is of every hue in some pictures, 1 in all; grey counts for nothing, and pictures that are nothing but grey have none."""
     out = [0.0] * HUES
     for still in stills:
         for r, g, b in struct.iter_unpack("3B", still.convert("RGB").resize((32, 18)).tobytes()):
             h, l, sat = colorsys.rgb_to_hls(r / 255, g / 255, b / 255)
             out[int(h * HUES + 0.5) % HUES] += (1 - abs(2 * l - 1)) * sat
-    whole = sum(out) or 1.0
+    whole = sum(out)
+    if whole < GREY * 32 * 18 * len(stills):
+        return [0.0] * HUES
     return [v / whole for v in out]
 
 
 def chapters(stills: list[tuple[float, Image.Image]], scenes: list[dict], palette: list[str]) -> list[dict]:
     """[{"from": first scene, "shade", "light"}]: which hue rules the video in which scenes, measured in its pictures. It turns where the hues before and after
-    differ most, and nowhere when they are the same all along; three chapters at most."""
+    differ most, and nowhere when they are the same all along; three chapters at most, none for a video without colour."""
     shots = [[shot for t, shot in stills if s["t"] <= t < s["end"]] for s in scenes]
     borders = [0, len(scenes)]
     while len(borders) < 4:
@@ -577,6 +580,8 @@ def chapters(stills: list[tuple[float, Image.Image]], scenes: list[dict], palett
     out = []
     for a, z in zip(borders, borders[1:]):
         hues = _hues([shot for part in shots[a:z] for shot in part])
+        if not any(hues):
+            return []  # the lyrics say what colour it has
         k = max(range(HUES), key=lambda i: hues[i - 1] + hues[i] + hues[(i + 1) % HUES])
         hue = (k + (hues[(k + 1) % HUES] - hues[k - 1]) / (hues[k - 1] + hues[k] + hues[(k + 1) % HUES] or 1)) / HUES % 1
         near = [h for c in palette if (h := colorsys.rgb_to_hls(*(int(c[i: i + 2], 16) / 255 for i in (1, 3, 5))))[2] > 0.25 and abs((h[0] - hue + 0.5) % 1 - 0.5) < 0.09]

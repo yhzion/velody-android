@@ -289,6 +289,7 @@ class CourseTest(ConceptTest):
         for colours, turns in (((teal, dark, teal, dark, rust, rust), [0, 4]), ((teal, dark) * 3, [0]), ((teal, teal, rust, rust, teal, dark), [0, 2, 4]), (("#404040",) * 6, [0])):
             chapters = song_concept.chapters(self.stills(*colours), self.SCENES, [])
             self.assertEqual(turns, [c["from"] for c in chapters], colours)
+        self.assertEqual([], song_concept.chapters(self.stills(*["#0a0a0b", "#c8c8c8"] * 3), self.SCENES, []))  # black and white
         first, last = song_concept.chapters(self.stills(teal, dark, teal, dark, rust, rust), self.SCENES, ["#2c6e6a", "#e8e8e8"])
         hue = lambda c: colorsys.rgb_to_hls(*(int(c[i: i + 2], 16) / 255 for i in (1, 3, 5)))[0]  # noqa: E731
         self.assertAlmostEqual(hue("#2c6e6a"), hue(first["light"]), delta=0.02, msg="in the shade that the sheet has for it")
