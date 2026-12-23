@@ -73,7 +73,9 @@ class Performance:
         self.song = {k: track[k] for k in ("title", "artist") if track.get(k)}
         self.session = None
         self.beats: dict | None = None
-        self.text = {n: l["text"] for n, l in enumerate(track.get("lyrics") or [])}  # every line by its number, which never changes
+        words = track.get("lyrics") or []
+        self.unsure = bool(words and track.get("video") and not (track.get("lyrics_check") or {}).get("confirmed"))  # not to be used yet
+        self.text = {} if self.unsure else {n: l["text"] for n, l in enumerate(words)}  # every line by its number
         self.parts = [l.get("part") for l in track.get("lyrics") or []]  # the verse or chorus it belongs to, in a song of our own
         self.rough = False  # their times are only roughly known
         self.lines: list[dict] = []  # those that are really sung, in order: {n, t, end, text, chars}
@@ -142,6 +144,8 @@ class Performance:
             self.beats = part["beats"]
         if "lyrics" in part:
             self._reword(part["lyrics"])
+        if "lyrics_check" in part:
+            self.track["lyrics_check"] = part["lyrics_check"]
         if "lines" in part:
             self.rough = False
             passed = [l for l in self.lines if l["t"] < self.now() + 2] if self.session else []  # what has been seen does not move
@@ -158,13 +162,13 @@ class Performance:
             self._direct_words()
         self.changed.set()
 
-    def take(self, lyrics: list[dict]) -> None:
+    def take(self, track: dict) -> None:
         """The words, which come only now: it may be prepared without them, or be on the stage already."""
         if not self.track.pop("lyrics_late", None) or self.task.done():
             return
-        self.track["lyrics"] = lyrics
-        if lyrics:
-            self._reword(lyrics)
+        self.track |= {k: track.get(k) for k in ("lyrics", "lyrics_check")}
+        if track.get("lyrics") and (track.get("lyrics_check") or {}).get("confirmed"):
+            self._reword(track["lyrics"])
         if self.listening:  # else it has not begun
             self.listening.cancel()
             self.listening = self.group.create_task(self._listen())
@@ -221,7 +225,7 @@ class Performance:
 
     async def _direct(self) -> None:
         """The curtain first: light, type, title and one idea, from which the hands can begin. Then the storyboard."""
-        if not self.text:
+        if not self.text and not self.unsure:
             await self.heard.wait()
         past = self._past()
         t0 = time.monotonic()
@@ -860,7 +864,7 @@ def _performance(track: dict, hello: dict, model: str) -> Performance:
 def late_lyrics(track: dict) -> None:
     """The words of a song that was sent without them. Whatever is not performed any more does not need them."""
     if p := _known.get(track["id"]):
-        p.take(track.get("lyrics") or [])
+        p.take(track)
 
 
 def _forget(p: Performance) -> None:

@@ -174,7 +174,7 @@ class AlignHearTest(unittest.TestCase):
         ear.isolate = mock.Mock(return_value="voice")
         ear.sounds = mock.Mock(return_value=("sounds", 0.02))
         ear.hush = mock.Mock()
-        ear.follow = mock.Mock(return_value=follow or ([], 0.0))
+        ear.follow = mock.Mock(return_value=follow or ([], 0.0, 0.0))
         ear.overhear = mock.Mock(return_value=([{"n": 0, "t": 2.0, "text": "들리는 말"}], 0.8))
         with mock.patch.object(self.align, "decode", return_value=mix), \
                 mock.patch.object(self.align, "measure", return_value={"duration": 30.0}), \
@@ -198,18 +198,18 @@ class AlignHearTest(unittest.TestCase):
     def test_known_lines_without_times_are_still_aligned(self) -> None:
         aligned = [{"n": 0, "t": 1.0, "text": "첫 줄", "chars": [1.0]}, {"n": 1, "t": 3.0, "text": "둘째 줄", "chars": [3.0]}]
         request = {"audio": "a.wav", "lines": [{"text": "첫 줄"}, {"text": "둘째 줄"}], "transcribe": False}
-        parts, ear = self.listen(request, follow=(aligned, 0.55))
+        parts, ear = self.listen(request, follow=(aligned, 0.55, 1.6))
         ear.follow.assert_called_once()
         self.assertEqual(ear.follow.call_args.args[2], [{"text": "첫 줄", "n": 0}, {"text": "둘째 줄", "n": 1}])
         ear.overhear.assert_not_called()
-        self.assertEqual(parts[-1], {"lines": aligned, "match": 0.55})
+        self.assertEqual(parts[-1], {"lines": aligned, "match": 0.55, "order": 1.6, "fits": True})
 
     def test_known_lines_never_fall_back_to_heard_text(self) -> None:
         request = {"audio": "a.wav", "lines": [{"text": "첫 줄"}], "transcribe": True}
-        parts, ear = self.listen(request, follow=([], 0.18))
+        parts, ear = self.listen(request, follow=([], 0.18, 1.1))
         ear.follow.assert_called_once()
         ear.overhear.assert_not_called()
-        self.assertEqual(parts[-1], {"lines": [], "match": 0.18})
+        self.assertEqual(parts[-1], {"lines": [], "match": 0.18, "order": 1.1, "fits": False})
 
 
 if __name__ == "__main__":

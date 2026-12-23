@@ -1,9 +1,9 @@
 """Lyrics that come late, or are of another song. 2026-12-23: "늦게라도 나와야 하는데, 가사가 전혀 나오지 않았어." """
 import asyncio
-import contextlib
 import json
 import logging
 import tempfile
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -24,8 +24,12 @@ PLAIN = [{"text": text} for text in WORDS]
 WRONG = [{"t_ms": t * 1000, "text": f"남의 노래 {t}"} for t in TIMES]
 
 
+def checked(lines: list[dict], confirmed: bool = True) -> music.Lyrics:
+    return music.Lyrics(lines, {"by": ["LRCLIB x2" if confirmed else "LRCLIB"], "agreement": 0.9 * confirmed, "confirmed": confirmed, "script": "Hangul"})
+
+
 class Ear:
-    """Finds the words of WORDS, and no others. While `deaf` is set it listens without an end."""
+    """Finds the words of WORDS, and no others. It hears nothing until it is `free`."""
 
     def __init__(self):
         self.asked: list[list[str]] = []
@@ -38,7 +42,7 @@ class Ear:
         yield {"beats": BEATS}
         sung = [line["text"] for line in lines or []] == WORDS
         yield {"lines": [{"n": n, "t": float(t), "end": t + 3.0, "text": text, "chars": [t + 0.1 * i for i in range(len(text.replace(" ", "")))]}
-                         for n, (t, text) in enumerate(zip(TIMES, WORDS))] if sung else [], "match": 0.5 if sung else 0.15, "took": 1.0}
+                         for n, (t, text) in enumerate(zip(TIMES, WORDS))] if sung else [], "match": 0.5 if sung else 0.15, "took": 1.0, **({"order": 1.6 if sung else 1.05, "fits": sung} if lines else {})}
 
 
 class Page:
@@ -79,7 +83,7 @@ class LateCase(StageTest):
         super().setUp()
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.others = mock.Mock(return_value=[])
+        self.others = mock.Mock(return_value=([], []))
         for patch in (mock.patch.object(songs, "HEARD", Path(temp.name) / "heard"), mock.patch.object(performance, "PAST", Path(temp.name) / "past.json"),
                       mock.patch.object(performance.Performance, "_read", hands), mock.patch.object(performance, "system_text", lambda: ""),
                       mock.patch.object(music, "other_lyrics", self.others), mock.patch.object(director, "screen_model", lambda: "test/model"),
@@ -89,7 +93,7 @@ class LateCase(StageTest):
 
     def track(self, name: str = "song", **more) -> dict:
         return {"id": name, "title": name, "artist": "가수", "duration_ms": LENGTH * 1000, "path": f"/tmp/{name}.m4a", "url": f"/{name}.m4a", "lyrics": [],
-                "video": {"title": name, "channel": "가수"}, **more}
+                "video": {"title": name, "channel": "가수"}, "lyrics_check": getattr(more.get("lyrics"), "check", None), **more}
 
     def play(self, story) -> None:
         async def run():
@@ -106,8 +110,8 @@ class LateCase(StageTest):
                     await settle(3)
         asyncio.run(run())
 
-    def late(self, name: str = "song", lyrics=SYNCED) -> None:
-        performance.late_lyrics(self.track(name, lyrics=lyrics))
+    def late(self, name: str = "song", lyrics=SYNCED, confirmed: bool = True) -> None:
+        performance.late_lyrics(self.track(name, lyrics=checked(lyrics, confirmed)))
 
 
 class LateLyricsTest(LateCase):
@@ -151,7 +155,7 @@ class LateLyricsTest(LateCase):
             await settle()
             self.late()
             await settle()
-            session.perform(self.track(lyrics=SYNCED))
+            session.perform(self.track(lyrics=checked(SYNCED)))
             await settle()
             self.assertEqual(next(m for m in page.got if m["type"] == "data")["value"]["lyrics"][0]["text"], WORDS[0])
             self.assertEqual(page.lines()[0], WORDS[0])
@@ -203,7 +207,7 @@ class LateLyricsTest(LateCase):
         self.play(story)
 
     def test_when_the_late_answer_is_that_there_are_none_others_are_looked_for(self) -> None:
-        self.others.return_value = [PLAIN]
+        self.others.return_value = [checked(PLAIN, False)], []
 
         async def story(session, page):
             session.perform(self.track(lyrics_late=True))
@@ -215,36 +219,96 @@ class LateLyricsTest(LateCase):
         self.play(story)
 
 
-class WrongLyricsTest(LateCase):
-    """2026-12-23: 42 lines of another song were found and dropped, match 0.15, and nothing else was tried."""
+class ConfirmedTest(LateCase):
+    """2026-12-23: "가사는 반드시 크로스체크 되어야 해." """
 
-    def hear(self, track: dict) -> tuple[list[dict], list[str]]:
+    def hear(self, track: dict, ear=None) -> tuple[list[dict], list[list[str]], list[str]]:
+        """What songs.hear tells, what the ear was asked, and what the log says about the lyrics."""
         async def run():
-            ear = Ear()
-            with mock.patch.object(songs, "ear", ear):
-                return [part async for part in songs.hear(track)], ear.asked
-        return asyncio.run(run())
+            fake = ear or Ear()
+            with mock.patch.object(songs, "ear", fake), mock.patch.object(songs.asyncio, "sleep", self.pause):
+                return [part async for part in songs.hear(track)], getattr(fake, "asked", [])
+        self.pauses: list[float] = []
+        logging.disable(logging.NOTSET)
+        with self.assertLogs("songs", "INFO") as told:
+            parts, asked = asyncio.run(run())
+        return parts, asked, [line.split(":", 2)[2] for line in told.output if "lyrics" in line]
 
-    def test_another_source_is_held_against_the_voice(self) -> None:
-        self.others.return_value = [[{"text": "auch falsch"}], PLAIN]
-        parts, asked = self.hear(self.track(lyrics=WRONG))
-        self.assertEqual(parts[1], {"lyrics": []}, "the wrong ones are taken back before others are looked for")
-        self.assertEqual((parts[-1]["lyrics"], [line["text"] for line in parts[-1]["lines"]]), (PLAIN, WORDS))
+    async def pause(self, seconds: float) -> None:
+        self.pauses.append(seconds)
+
+    def words(self, parts: list[dict]) -> list[str]:
+        return [line["text"] for line in parts[-1]["lines"]]
+
+    def test_one_source_is_confirmed_by_the_voice(self) -> None:
+        parts, _, told = self.hear(self.track(lyrics=checked(PLAIN, False)))
+        self.assertEqual((self.words(parts), parts[-1]["lyrics"]), (WORDS, PLAIN))
+        self.assertRegex(told[0], r"lyrics song: confirmed by LRCLIB \+ ear 1.60, Hangul, 4 lines in \d")
+
+    def test_unconfirmed_words_are_not_on_the_screen_while_the_ear_listens(self) -> None:
+        async def story(session, page):
+            self.ear.free.clear()
+            session.perform(self.track(lyrics=checked(SYNCED, False)))
+            await settle()
+            performance.clock(session, {"id": "song", "t": 19.5, "playing": True})
+            await settle()
+            self.assertEqual((page.known(), page.lines()), ([], []))
+            self.assertFalse([1 for _, prompt in performance._known["song"].prompts if WORDS[0] in prompt], "nor is anything made for them")
+            self.ear.free.set()
+            await settle()
+            self.assertEqual(page.known(), WORDS)
+            self.assertIn("지금 줄", page.lines())
+        self.play(story)
+
+    def test_without_the_ear_two_hands_are_enough_and_one_is_not(self) -> None:
+        broken = mock.Mock(hear=mock.Mock(side_effect=OSError("no room on the card")))
+        self.assertEqual(self.words(self.hear(self.track(lyrics=checked(SYNCED)), broken)[0]), WORDS)
+        for lyrics in (checked(SYNCED, False), checked(PLAIN)):  # one hand; and two, but nobody knows when they are sung
+            parts, _, told = self.hear(self.track(lyrics=lyrics), broken)
+            self.assertEqual(parts[-1]["lines"], [])
+            self.assertIn("ear cannot tell", told[-1])
+
+    def test_when_the_voice_sings_something_else_another_source_is_tried(self) -> None:
+        self.others.return_value = [checked([{"text": "auch falsch"}]), checked(PLAIN, False)], []
+        parts, asked, told = self.hear(self.track(lyrics=checked(WRONG)))
+        self.assertEqual(parts[1], {"lyrics": [], "lines": []}, "the wrong ones are taken back before others are looked for")
+        self.assertEqual((parts[-1]["lyrics"], self.words(parts)), (PLAIN, WORDS))
         self.assertEqual(asked, [[w["text"] for w in WRONG], ["auch falsch"], WORDS])
-        again, asked = self.hear(self.track(lyrics=WRONG))
-        self.assertEqual((again[-1]["lyrics"], asked, self.others.call_count), (PLAIN, [], 1), "the next time they are there at once")
+        again, asked, _ = self.hear(self.track(lyrics=checked(WRONG)))
+        self.assertEqual((again[-1]["lyrics"], again[-1]["lyrics_check"]["by"], asked, self.others.call_count), (PLAIN, ["LRCLIB"], [], 1),
+                         "the next time they are there at once, with what confirmed them")
 
-    def test_words_that_nobody_sings_never_stay(self) -> None:
-        self.others.return_value = [[{"text": "auch falsch"}]]
-        parts, _ = self.hear(self.track(lyrics=WRONG))
-        self.assertEqual((parts[-1]["lines"], "lyrics" in parts[-1]), ([], False))
+    def test_what_nobody_confirms_is_not_shown_and_the_log_says_why(self) -> None:
+        self.others.return_value = [checked([{"text": "auch falsch"}], False)], []
+        parts, _, told = self.hear(self.track(lyrics=checked(WRONG, False)))
+        self.assertEqual([part.get("lines") for part in parts[1:]], [[]])
+        self.assertEqual(told, ["no lyrics for song: LRCLIB + ear 1.05; LRCLIB + ear 1.05"])
+        self.assertEqual(self.hear(self.track("none"))[2], [told[0].replace("song", "none").rsplit("; ", 1)[0]])
+        self.others.return_value = [], []
+        self.assertEqual(self.hear(self.track("nobody"))[2], ["no lyrics for nobody: nobody has any"])
+
+    def test_a_source_that_did_not_answer_is_asked_again_while_the_song_goes_on(self) -> None:
+        self.others.side_effect = [([], ["the web"]), ([], ["the web"]), ([checked(PLAIN, False)], [])]
+        parts, _, told = self.hear(self.track(duration_ms=300_000))
+        self.assertEqual((self.words(parts), self.pauses), (WORDS, [0, 30, 60]))
+        self.assertIn("no answer from the web", told[0])
+        self.others.side_effect = [([], ["the web"])]
+        self.hear(self.track("short", duration_ms=20_000))
+        self.assertEqual(self.pauses, [0])
+
+    def test_what_was_heard_before_lyrics_were_checked_is_heard_again(self) -> None:
+        track = self.track(lyrics=checked(PLAIN, False))
+        songs.HEARD.mkdir()
+        songs._file(track, track["lyrics"]).write_text(json.dumps({"beats": BEATS, "lines": [{"n": 0, "t": 1.0, "end": 2.0, "text": "x", "chars": [1.0]}], "match": 0.2}))
+        parts, asked, _ = self.hear(track)
+        self.assertEqual((self.words(parts), asked), (WORDS, [WORDS]))
 
     def test_the_stage_changes_to_the_right_words(self) -> None:
-        self.others.return_value = [PLAIN]
+        self.others.return_value = [checked(PLAIN, False)], []
 
         async def story(session, page):
             self.ear.free.clear()
-            session.perform(self.track(lyrics=WRONG))
+            session.perform(self.track(lyrics=checked(WRONG)))
             await settle()
             performance.clock(session, {"id": "song", "t": 19.5, "playing": True})
             await settle()
@@ -257,17 +321,6 @@ class WrongLyricsTest(LateCase):
             self.assertFalse(performance._known["song"].task.done())
         self.play(story)
 
-    def test_one_line_says_why_there_are_none(self) -> None:
-        logging.disable(logging.NOTSET)
-        broken = mock.Mock(hear=mock.Mock(side_effect=OSError("no room")))
-        for lyrics, ear, why in (([], None, "none were found"), (WRONG, None, "the voice sings none of the 1 that were found, match 0.15"),
-                                 (PLAIN, broken, "the ear cannot be asked")):
-            with self.subTest(why=why), self.assertLogs("songs", "INFO") as told, contextlib.ExitStack() as stack:
-                if ear:
-                    stack.enter_context(mock.patch.object(songs, "_hear", self.unheard))
-                self.hear(self.track(lyrics=lyrics))
-            self.assertEqual([why in line for line in told.output if "no lyrics for song" in line], [True])
 
-    @staticmethod
-    async def unheard(track, words):
-        yield songs.unheard(track, songs._known(words))
+if __name__ == "__main__":
+    unittest.main()
