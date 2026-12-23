@@ -69,7 +69,7 @@ template:
   a moment. facts look_up; its question is the order for the lesson: one full Korean sentence that says what he is to understand, about the subject itself, never about a lesson or ways of explaining it.
   Look at "전에 한 설명" below first. When a lesson on the very same thing stands there, that lesson is the answer, in whatever words he asks ("알려줘", "뭐야", "다시 설명해 줘", "처음부터 다시"):
   write {"template": "explain", "kept": its number} and nothing else, no facts and no wait: it begins at once. When several of them fit, take the last.
-  When he wants that one explained in another way, write "kept": its number, "anew": true, wait and facts. Write no second object in any of these cases.
+  "다시" and "처음부터" mean the same lesson once more, never a new one. Only when he asks for another way, another example or something easier ("다른 방식으로", "더 쉽게"), write "kept": its number, "anew": true, wait and facts. Write no second object in any of these cases.
   What stands under "준비하고 있는 설명" is on its way: when he asks for it again or how far it is, that is recall, and you say that it is still being prepared.
   A question with a short answer (a height, a date, a name, a price, who, when, how much) is research, also when he says "알려줘"; so is news about a person, product or event.
 - rex_status: 보스의 작업 탭과 세션이 무엇을 하는지, 보스의 결정을 기다리는 것. "배포 서버 재시작해도 되나"처럼 서버, 탭, 저장소, 디비를 지금 그렇게 해도 되는지 묻는 말도 여기다. 보지 않고 된다거나 안 된다고 하지 않는다. facts tabs.
