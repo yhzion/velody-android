@@ -71,6 +71,7 @@ const KITS = {
   tough: [['+ponytail:sleek #1d1a26 #c9d2e6', '+jacket:leather', '+hoops'], ['+braids:two #1d1a26 #e8323c', '+hoodie #2a2536', '+necklace:chain']],
 };
 
+const MOST_THINGS = 3;
 /** Her looks by rule: a kit from the beginning, and every named thing on its word, one in a line and none twice in a row. */
 function props(lyrics, kind, hook) {
   if (!lyrics.length) return [];
@@ -88,7 +89,10 @@ function props(lyrics, kind, hook) {
     free = w.t + 1.5;
     out.push({ t: w.t, look: [last], hold: thing[2] || undefined, line: line.n });
   }
-  return out;
+  const often = new Map(); // what a song names most often, and first, is what it is about: she keeps to that, or it would be a heap of stickers
+  for (const { look, kit } of out) if (!kit) often.set(look[0], (often.get(look[0]) ?? 0) + 1);
+  const own = new Set([...often].sort((a, b) => b[1] - a[1]).slice(0, MOST_THINGS).map(([name]) => name));
+  return out.filter((a) => a.kit || own.has(a.look[0]));
 }
 
 /** `joy6 longing4` as a mixture. */

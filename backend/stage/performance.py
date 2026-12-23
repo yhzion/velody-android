@@ -48,6 +48,7 @@ WORLD_LEAD = 12.0  # a world is begun so much earlier than a line, because it ta
 CURTAIN_S = 6.0  # a new song that can be played waits so long at most for its first lines
 MORPH = 0.45  # how long the stage takes to turn one line into the next
 KOREAN = 0.055, 0.09  # how high the Korean line is on a tall screen, and on a wide one
+ROOM = 1.2  # a line after which something is sung so soon goes at once and in silence; only the others may fly to pieces
 TIGHT = 0.12  # a line is on the screen at least this long before it is sung
 VOICES = ("1", "2", "3", "4")
 SILENT_S = 7.0  # so long the picture may stay as it is while nobody sings
@@ -904,7 +905,8 @@ class Performance:
         if type_direction.is_typed(cue):  # words that are bodies: they grow out of each other by themselves, so every line has a name of its own
             for name, value in (("id", f"l{i}"), ("line", str(self.place[i])), ("place", p.shot["place"]), *([("color", self.wishes["color"])] if self.wishes["color"] else [])):
                 cue = with_attr(cue, name, value)
-            return cue
+            after = self.lines[self.place[i] + 1]["t"] if self.place[i] + 1 < len(self.lines) else math.inf
+            return with_attr(cue, "out", "still clear:1") if after - self._leaves(i) < ROOM else cue  # two lines are never seen at once
         for name, value in (("id", p.shot["id"]), ("line", str(self.place[i])), ("layer", "text"), ("place", p.shot["place"]), ("out", "0.25s")):
             cue = with_attr(cue, name, value)
         if i in self.korean:  # close above it

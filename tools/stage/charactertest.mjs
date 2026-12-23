@@ -177,6 +177,13 @@ const tests = {
     assert(s.worn(17).some((l) => l.startsWith('+ponytail')));
     assert(!s.worn(17).some((l) => l.includes('umbrella')));
   },
+  'by rule a song has three things at most, those that it names most often'() {
+    const said = ['우산', '전화', '우산', '커피', '열쇠', '시계', '우산', '전화', '케이크'];
+    const song = { ...SONG, lyrics: said.map((w, n) => line(n, 4 + n * 4, `너의 ${w} 하나`)) };
+    const own = new Set(improvise(song).filter((a) => a.look?.length && !a.kit).map((a) => a.look[0]));
+    assert.equal(own.size, 3);
+    assert([...own].some((l) => l.includes('umbrella')) && [...own].some((l) => l.includes('phone')));
+  },
   'a plan is read however a model lays out its rows'() {
     const rows = readRows('IDEA: a cap\n| t | feel | look |\n|---|---|---|\n| 2:3 | joy7 cool4 | cap:front "404", -scarf | #112233 |\n4 | +phone\n5:1 sad6 |');
     assert.deepEqual(rows.map((r) => r.at), ['word:2:3', 'word:4:1', 'word:5:1']);

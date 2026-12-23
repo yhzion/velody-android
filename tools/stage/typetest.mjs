@@ -177,6 +177,19 @@ const tests = {
     }
   },
 
+  'a line that clears the picture is gone before the next one is seen, wherever that stands'() {
+    for (const places of [[120, 120], [80, 640]]) {
+      const type = song((n) => ({ in: n % 2 ? 'magnet' : 'float', hold: '', out: 'still clear:1', box: { x: 60, y: places[n % 2], w: 700, h: 360 } }), { lines: 6 });
+      type.order.forEach((l, i) => {
+        const next = type.order[i + 1];
+        if (!next) return;
+        const read = Math.max(...l.words.flatMap((w) => w.letters.map((c) => c.t)));
+        assert.ok(l.gone >= read + 0.1, 'it goes before it can be read');
+        for (const w of next.words) for (const c of w.letters) assert.ok(c.T <= w.t, 'a letter comes after it is sung');
+        assert.ok(next.from >= l.gone + 0.1, `line ${i}: gone ${l.gone}, the next from ${next.from}`);
+      });
+    }
+  },
   'only the last line lies about'() {
     const type = song('drop');
     for (let t = 0; t < 11.9; t += 1 / 60) {

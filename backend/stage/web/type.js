@@ -18,6 +18,7 @@ const G = 2400; // px/s²: what "1" of gravity is
 const LEAD = 0.06; // s: so much before it is sung a word is in its place
 const CAP = 30; // letters that lie about
 const STAGGER = 0.05;
+const CLEAR = 0.12; // s: so quickly a line is gone that clears the picture for the next one (out="clear:1")
 const DOOR = 0.7; // s: so long the eye flies through a word
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -49,7 +50,7 @@ const LIMITS = {
   hold: { turn: [-14, 14], lean: [-0.35, 0.35], bend: [-0.7, 0.7], wave: [0, 1], sway: [0, 14], stretch: [0.6, 3.2], wide: [0.6, 2], weight: [-0.4, 0.35], puff: [0, 1], twist: [-0.5, 0.5], melt: [0, 0.12],
     yaw: [-0.12, 0.12], pitch: [-0.12, 0.12], beat: [0, 0.3], shake: [0, 1], drift: [-0.3, 0.3], echo: [0, 6], gap: [-1.5, 1.5], line: [0, 1], glow: [0, 1], hang: [0, 1], zoom: [0.6, 1.6], fps: [0, 24], deep: [0, 1], merge: [0, 1] },
   out: { g: [-2, 2], wind: [-2, 2], push: [-3, 3], burst: [0, 3], spin: [-4, 4], bounce: [0, 0.9], grip: [0, 1], drag: [0, 6], heavy: [0.2, 6], melt: [0, 1], puff: [-1, 1], weight: [-1, 1], stay: [0.3, 10], tie: [0, 3],
-    size: [0.2, 3], cut: [2, 8], fade: [0, 1], level: [0, 1], hop: [0, 2], late: [0, 4], yaw: [-2, 2], zoom: [0.05, 3], pull: [-3, 3], door: [0, 1] },
+    size: [0.2, 3], cut: [2, 8], fade: [0, 1], level: [0, 1], hop: [0, 2], late: [0, 4], yaw: [-2, 2], zoom: [0.05, 3], pull: [-3, 3], door: [0, 1], clear: [0, 1] },
 };
 const EDGES = { top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0], above: [0, -0.3], below: [0, 0.3] };
 
@@ -521,7 +522,7 @@ export class Type {
         c.word = w;
         c.k = m;
         const rank = order === 'random' ? chance(l.seed, k, m) : order === 'back' ? 1 - m / Math.max(1, n - 1) : order === 'middle' ? Math.abs(m / Math.max(1, n - 1) - 0.5) * 2 : n > 1 ? m / (n - 1) : 1;
-        c.T = w.T - (each === 'word' || each === 'line' ? 0 : spread * (1 - rank));
+        c.T = c.due = w.T - (each === 'word' || each === 'line' ? 0 : spread * (1 - rank));
         c.from = c.start = c.T - time;
         c.old = null;
       });
@@ -560,7 +561,15 @@ export class Type {
           free = Math.max(free, w.release - 0.04);
         }
       }
-      for (const o of next?.words ?? []) for (const c of o.letters) c.from = Math.max(c.start, Math.min(free, c.T - 0.1)); // it does not fly over what is still sung
+      if (next && l.words.every((w) => num(w.go, 'clear'))) { // two lines are never seen at once, wherever they stand
+        const comes = Math.min(...next.words.map((o) => o.T));
+        const sung = (w) => Math.max(...w.letters.map((c) => c.t));
+        const breath = comes - Math.max(...l.words.map(sung)) < CLEAR + 0.26; // sung in one breath: its words go one by one, each when it has been read
+        for (const w of l.words) w.release = Math.min(w.let, Math.max(breath ? sung(w) + (w.k === l.words.length - 1 ? 0.06 : 0.16) : l.sung - 0.08, comes - CLEAR - 0.1));
+        free = Math.max(...l.words.map((w) => w.release)) + CLEAR;
+        for (const o of next.words) for (const c of o.letters) c.T = Math.max(c.due, Math.min(free + 0.08, breath && !o.k ? o.t - 0.02 : o.T)); // a wide swarm has less time, not less room
+      } else for (const o of next?.words ?? []) for (const c of o.letters) c.T = c.due;
+      for (const o of next?.words ?? []) for (const c of o.letters) c.from = Math.max(c.start, Math.min(free, c.T - 0.08)); // it does not fly over what is still sung
       for (const o of next?.words ?? []) o.from = Math.min(...o.letters.map((c) => c.from));
       if (next) next.from = Math.min(...next.words.map((o) => o.from));
       l.gone = Math.max(...l.words.map((w) => w.release));
@@ -870,7 +879,7 @@ export class Type {
         world.vx[i] = push[0] * (1 + r1 * 0.4) + burst * (dx / far + r1 * 0.9);
         world.vy[i] = push[1] * (1 + r2 * 0.4) + burst * (dy / far + r2 * 0.9 - 0.25);
         world.w[i] = spin * r3 * 2 + burst * r3 * 0.008;
-        this.body[i] = { piece, glyph, em: em * size, seed, t, dies: t + num(go, 'stay', 4.5), of: l.name, kept: !!go.stay, gy: g[1], hop: num(go, 'hop', this.matter.hop), color: this.colorOf(l, w), deep: num(w.stay, 'deep', 1),
+        this.body[i] = { piece, glyph, em: em * size, seed, t, dies: t + (num(go, 'clear') ? CLEAR : num(go, 'stay', 4.5)), of: l.name, kept: !!go.stay, clear: num(go, 'clear') > 0, gy: g[1], hop: num(go, 'hop', this.matter.hop), color: this.colorOf(l, w), deep: num(w.stay, 'deep', 1),
           sx: POSE.sx, sy: POSE.sy, melt: POSE.melt, melts: num(go, 'melt', POSE.melt), puff: POSE.puff, puffs: num(go, 'puff', POSE.puff * 0.5), weight: POSE.weight, weights: num(go, 'weight', POSE.weight),
           line: POSE.line, fade: num(go, 'fade'), bend: POSE.bend, yaw: POSE.yaw, yaws: num(go, 'yaw'), z: POSE.z, under: 0 };
         const tie = num(go, 'tie');
@@ -1239,7 +1248,7 @@ export class Type {
     P.bend = b.bend * (1 - k);
     P.yaw = b.yaw + b.yaws * s * 3;
     P.z = b.z - 14 * k; // behind what is being read
-    P.see = see * (1 - b.fade * smooth(s / 1.3)) * smooth((b.dies - t) / 0.6 + 0.02);
+    P.see = b.clear ? see * smooth((b.dies - t) / CLEAR) : see * (1 - b.fade * smooth(s / 1.3)) * smooth((b.dies - t) / 0.6 + 0.02);
     P.heat = 0;
     P.dim = 0.8 * smooth(s / 0.6);
     P.deep = b.deep;

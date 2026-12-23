@@ -44,6 +44,18 @@ class ShadeTest(StageTest):
         self.assertEqual([float(v) for v in re.findall(r'stop-opacity="([\d.]+)"', shade)][::6], [0.0, 0.0])
 
 
+class PartingTest(StageTest):
+    def test_a_line_that_another_one_follows_clears_the_picture_for_it(self) -> None:
+        lines = [{"n": n, "t": t, "end": t + 2.0, "text": "노래", "chars": [t, t + 1.0]} for n, t in enumerate((1.0, 4.0, 20.0))]
+        p = made(lines=lines, place={0: 0, 1: 1, 2: 2}, text=dict.fromkeys(range(3), "노래"), korean={}, scene="")
+        out = []
+        for n in range(3):
+            piece = performance.Piece("l", n)
+            piece.shot = p._shot(piece)
+            out.append(cues.attr(p._dress(piece, '<cue layer="letters" out="shatter">노래</cue>'), "out"))
+        self.assertEqual(["still clear:1", "shatter", "shatter"], out)
+
+
 if __name__ == "__main__":
     unittest.main()
 
