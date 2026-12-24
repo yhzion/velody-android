@@ -40,6 +40,7 @@ ROLES = {  # in the order in which he sees them
     "fast": Role("빠른 판단", "옆 사람과 나누는 말을 가려내고, 찾은 자료를 간추려요. 2초 안에 답하는 모델만 쓸 수 있어요.", effort="none", within=2),
     "screen": Role("화면 만들기", "대답에 맞는 화면을 그려요."),
     "lesson": Role("선생님 설명", "단계별로 가르치는 수업을 쓰고, 틀린 곳이 없는지 확인해요.", OPUS, within=30),
+    "speech": Role("사람들 앞에서 하는 말", "앞에 있는 사람들에게 할 이야기를 써요. 바로 인사하는 동안 쓰니까 조금 느려도 돼요.", OPUS, within=30),
     "eyes": Role("그림과 영상 보기", "사진과 무대 영상을 보고 알맞은 것을 골라요. 그림을 볼 수 있는 모델만 쓸 수 있어요.", stand_ins=(BUNKER, OPUS), effort="none", sees=True),
     "song": Role("노래 장면", "노래의 장면을 연출하고, 새 노래를 지어요. 다음에 트는 노래부터 바뀌어요."),
     "dance": Role("안무", "노래에 맞는 춤을 짜요.", stand_ins=(BUNKER, OPUS), effort="none"),

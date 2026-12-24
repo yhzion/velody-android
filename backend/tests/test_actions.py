@@ -65,6 +65,9 @@ class FakeSession:
     async def hold_haru(self):
         self.held = True
 
+    async def close_haru(self):
+        pass
+
     async def let_boss_finish(self):
         pass
 
@@ -110,6 +113,9 @@ class FakeSession:
         self.sent.append({"type": "music_requested"})
         self.music_playing = True
 
+    def has_guests(self):
+        return "guests" in self.context and self.context["guests"].here()
+
     def addressed(self):
         return self.mode == "tap" or self.called
 
@@ -121,6 +127,9 @@ class FakeSession:
         self.transcript.append(("assistant", text))
         await asyncio.sleep(self.speaking_s)
         return True
+
+    async def address(self, speech):
+        self.reports.append(f"to {speech.audience.to}")
 
     def of(self, kind):
         return [m for m in self.sent if m["type"] == kind]
@@ -155,6 +164,13 @@ class FakeStage:
 
     def answered(self, moment, n, words):
         self.sent.append(("answered", moment, n, words))
+
+    def speech(self, device, to, occasion):
+        self.sent.append(("speech", device, to, occasion))
+        return f"m{len(self.sent)}"
+
+    def thought(self, moment, text):
+        self.sent.append(("thought", moment, text))
 
     def facts(self, moment, data, private=False):
         self.sent.append(("facts", moment, data, *(["private"] if private else [])))
@@ -227,8 +243,8 @@ class FakeRoles:
             return [{"say": self.text}]
         if last.startswith("The facts you asked for"):
             return [whole]
-        head = {key: self.plan[key] for key in ("template", "ask", "instead", "kept", "anew", "facts", "wait") if key in self.plan}
-        return [head] if head.get("facts") or head["template"] == "none" else [head, whole]
+        head = {key: self.plan[key] for key in ("template", "ask", "instead", "kept", "anew", "speech", "facts", "wait") if key in self.plan}
+        return [head] if head.get("facts") or head["template"] in ("none", "speech") else [head, whole]
 
     def stream_role(self, role, messages, max_tokens=600, thinks=False, served=None):
         if role == "quick":

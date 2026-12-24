@@ -24,6 +24,7 @@ from typing import Any
 
 import means
 import phrases
+import speech
 from handover import sentence_over
 from roles import RoleError
 from consent import TIME_RE, TURNS_READ, about_tabs, requests_in, wonders
@@ -33,7 +34,7 @@ log = logging.getLogger("velody.answer")
 # What each template is for, and whether its answer does something.
 TEMPLATES = {
     "chat": False, "recall": False, "weather": False, "time": False, "rex_status": False, "screen": False, "unable": False, "none": False,
-    "research": True, "explain": True, "agent": True, "job": True, "allow": True, "music": True, "song": True, "clear": True, "dev": True, "memory": True,
+    "research": True, "explain": True, "speech": True, "agent": True, "job": True, "allow": True, "music": True, "song": True, "clear": True, "dev": True, "memory": True,
     "approve": True, "reject": True,
 }
 FACTS_AT_ONCE = 4
@@ -60,7 +61,7 @@ Second object: {"action":{},"say":"...","screen":{"ask":"...","data":{}},"questi
 - question: only when he has to choose or to allow something. It becomes 2 to 4 buttons on the screen: label is short, answer is what he would say by pressing it. With an action, the one button that means doing it also gets "do":true, and the action runs only after he presses it; say then ends by asking, once.
 
 template:
-- chat: small talk, greetings, thanks, feelings, opinions, questions about you. No facts. Nothing is done here, so never say you will fix, clear or check something; if there is something to do, use its template and action.
+- chat: small talk, greetings, thanks, feelings, opinions, questions about you. No facts. Nothing is done here, so never say you will fix, clear or check something; if there is something to do, use its template and action. Wit is in the turn of the sentence. Rarely, never twice in one talk and never when he is low or in earnest, one of these may sit in it by itself: {wit}.
 - recall: he asks again for something that stands in the recent talk below. Answer from there. If the answer is not there, it is research.
 - time: the time, the date, where he is. Answer at once from what is below.
 - weather: weather, temperature, rain, fine dust, what to wear. facts weather.
@@ -73,6 +74,9 @@ template:
   "다시" and "처음부터" mean the same lesson once more, never a new one. Only when he asks for another way, another example or something easier ("다른 방식으로", "더 쉽게"), write "kept":its number,"anew":true, wait and facts. Write no second object in any of these cases.
   What stands under "Lessons being prepared" is on its way: when he asks for it again or how far it is, that is recall, and you say that it is still being prepared.
   A question with a short answer (a height, a date, a name, a price, who, when, how much) is research, also when he says "알려줘"; so is news about a person, product or event.
+- speech: people are with him and he wants you to speak to them yourself, now: greet them, introduce yourself, cheer them up, congratulate somebody, open a meeting, say a word to his friend. Also when he asks whether you can ("직원들이 신년이라 모였는데 자기소개랑 힘이 되는 인사이트 줄 수 있을까?", "친구들한테 인사해 봐", "회의 시작하는데 분위기 좀 띄워 줘"). Instead of a second object write
+  "speech":{"names":["데이터메이커"],"to":"데이터메이커 직원들","occasion":"신년 모임","wish":"자기소개와 힘이 되는 인사이트"} in the first one, and end it. All of it in his own words now, nothing you know from elsewhere; what he does not say stays out. names: every company, school or organisation he names, always, spelled as it is really written (recognition bends them: 데이타 메이커 -> 데이터메이커; and "네 소개", yourself, is often written "내 소개"), [] when he names none; no private person. to: who hears it.
+  A text that somebody else reads, says or gets is no speech: a draft, a script or a message ("인사말 초안 써 줘", "축사 원고 만들어 줘", "팀에 새해 인사 보내 줘") is agent. What he wants to know or to say himself is none either: "2027년 데이터메이커에 필요한 인사이트를 알려줘" is research, "내일 직원들 앞에서 무슨 말을 하면 좋을까" is chat. A greeting to you is chat.
 - rex_status: what his work tabs and sessions are doing, what waits for his decision. Also when he asks whether something may be done now to a server, tab, repository or database ("배포 서버 재시작해도 되나"): never say yes or no without looking. facts tabs.
 - agent: he tells you to do or find out anything no other template does. The agent takes it on, finishes it and reports. What the agent can do: {means}. Questions about such things are here too, without facts ("새 메일 왔어?", "이번 주에 비는 날 있어?", "용량 얼마나 남았어?"). About his mail, calendar and computer you know nothing but what stands below: do not guess, and do not say it cannot be done, hand it over. action {"order":"his request"}: in his own words; if he gave two at once, each order holds only the words of its own request. If he wants one of the jobs under "Handed over" below continued, add "job":its number. say is one short sentence that you will try or find out. Do not ask back even if he wants something sent or deleted: the agent asks him with a button right before it does it.
 - job: he asks how something under "Handed over" below is going ("그거 어떻게 됐어?", "다 됐어?"): answer at once from what stands there, no facts. If he tells you to stop or leave it ("그만해"), that is job too: action {"stop":its number}. What is not there is rex_status.
@@ -120,12 +124,14 @@ His words now: 다섯 시에 깨워 줘
 {"template":"unable"}{"say":"저한테는 알람이 없어서 깨워 드릴 수가 없어요."}
 His words now: 빌드 탭에 테스트 돌리라고 해
 {"template":"agent"}{"action":{"order":"빌드 탭에 테스트 돌리라고 해"},"say":"네, 전하고 끝나면 말씀드릴게요."}
+His words now: 여기 우리 팀원들 있는데 인사 한마디 해 줘
+{"template":"speech","speech":{"names":[],"to":"우리 팀원들","wish":"인사 한마디"}}
 His words now: 다운로드 폴더에서 계약서 좀 찾아 줘
 {"template":"agent"}{"action":{"order":"다운로드 폴더에서 계약서 좀 찾아 줘"},"say":"네, 찾아보고 말씀드릴게요."}
 His words now: 음악 끄고 화면도 치워 줘
 {"requests":2,"template":"music"}{"action":{"do":"stop"},"say":"네, 음악 껐어요."}{"template":"clear"}{"action":{"do":"clear"},"say":"화면도 치웠어요."}
 
-Reasoning strength: 1.""".replace("{means}", means.for_mind()).replace("{missing}", means.missing())
+Reasoning strength: 1.""".replace("{wit}", ", ".join(row.split(" | ")[0] for row in speech.part("Expressions"))).replace("{means}", means.for_mind()).replace("{missing}", means.missing())
 # The last line is read by the chat template of Muse Glimmer 1.5, which writes it itself when it is missing: 8 for the
 # effort "low", the least a request can ask for. At 1 it thinks about a quarter less.
 
@@ -229,6 +235,8 @@ class Turn:
     began: bool = False
     told: str = ""  # the order that was carried out
     done: str = ""  # what came of it instead of what its template says
+    speech: Any = None  # who is there and what she is to say to them, as the mind wrote it
+    talk: Any = None  # ... and the speech itself, until it begins (``speech.Speech``)
     kept: int = 0  # which of the lessons he has had this is
     anew: bool = False  # ... and he wants it in another way
     announced: bool = False  # he has been told that a lesson is prepared
@@ -548,6 +556,9 @@ class Answer:
             for task in [self._word, *(task for step in self.turn.steps for task in step.finding)]:
                 if task is not None:
                     task.cancel()
+            for step in [self.turn, *self.turn.steps]:
+                if step.talk is not None and not step.talk.began.is_set():
+                    await step.talk.drop()  # he went on with his sentence, or it came to nothing
 
     async def _run_calls(self) -> None:
         turn = self.turn
@@ -614,7 +625,7 @@ class Answer:
     def _open(self, template: str = "") -> Turn:
         """A new request of the utterance."""
         turn = self.turn
-        self.step = replace(turn, template=template, ask=turn.ask if not turn.steps else turn.heard, facts=[], songs={}, finding=[], draws=[], steps=[], began=False)
+        self.step = replace(turn, template=template, ask=turn.ask if not turn.steps else turn.heard, facts=[], songs={}, finding=[], draws=[], steps=[], began=False, talk=None)
         self.step.voice = Voice(self.actions, self.session, passing=True)
         turn.steps.append(self.step)
         return self.step
@@ -635,7 +646,7 @@ class Answer:
         several = first and requests_in(heard) > 1
         work = first and _WORK_RE.search(heard) is not None and wonders(heard)
         peek, held, free = ObjectReader(), "", False
-        templates, count, looks = [], 1, False
+        templates, count, looks = [], 1, False  # what she is to say to people is one request, however much of it there is
         try:
             async for piece in stream:
                 held += piece
@@ -650,6 +661,7 @@ class Answer:
                         raise Doubt("an order")
                     elif key == "facts":
                         looks = looks or bool(value)
+                several = several and "speech" not in templates
                 looks = looks or "agent" in templates or "job" in templates  # somebody looks, or has looked
                 free = free or not several and (not first or bool(templates)) and count == 1 and (not work or looks)
                 if free:
@@ -749,6 +761,10 @@ class Answer:
                 step = self.step = step or self._open()
                 setattr(step, key, value if key == "anew" or isinstance(value, int) else 0)
                 return True
+            if key == "speech":
+                self.step = step or self._open("speech")
+                self.step.speech = value
+                return True
             if key in ("ask", "facts", "wait"):
                 step = self.step = self.step or (step if key == "facts" else None) or self._open()
                 if key == "facts":
@@ -793,6 +809,12 @@ class Answer:
         if step.dropped:
             self.step = None
             return self._reads_on(step)
+        if step.template == "speech":
+            step.answered, self.step = True, None
+            step.voice.close()
+            if step.talk is not None:
+                await self.actions.speak_to(self.session, step)
+            return self.turn.requests > len(self.turn.steps)
         if step.template == "explain" and not step.facts:
             step.facts = [{"tool": "look_up", "args": {"question": step.ask}}]
         if step.facts and not step.found:
@@ -812,6 +834,12 @@ class Answer:
         self.turn.template = self.turn.template or step.template
         step.instead, step.corrected = self.turn.instead, self.turn.corrected
         step.part = self.turn.requests > 1 or len(self.turn.steps) > 1
+        if self.turn.talk is not None:  # it was got ready on a guess
+            talk, self.turn.talk = self.turn.talk, None
+            if step.template == "speech":
+                step.talk = talk
+            else:
+                self.actions.spawn(talk.drop())
         step.voice.passing = step.template in ("chat", "recall", "time", "weather", "rex_status", "job")
         step.dropped, refused = await self.actions.begin(self.session, step)
         if refused:
