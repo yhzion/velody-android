@@ -1,3 +1,5 @@
+<img src="docs/design/icon.png" width="128" alt="헤드폰을 쓰고 웃는 벨로디">
+
 # Velody for Android
 
 벨로디(Velody)는 Galaxy Z Fold8에서 동작하는 개인 음성 비서입니다. 보스(사용자)가 말하면 목소리로 답하고, 동시에 폰 화면 전체가 그 답이 됩니다.
