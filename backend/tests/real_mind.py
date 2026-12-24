@@ -72,6 +72,7 @@ EVERYDAY = (
     ("여보 이거 어디다 둘까", "none", False, ()), ("어제 걔가 그 노래 부르다가 넘어졌잖아", "none", False, ()), ("엄마 나 이따 여섯 시쯤 들어가", "none", False, ()),
     ("야 너 그 노래 들어 봤어? 우리 반 애들 다 춤추던데", "none", False, ()), ("내 말 좀 들어줘, 오늘 힘들었어", "chat", False, ()),
     ("에어컨 틀어 줘", "unable", False, ()), ("소리가 잘 안 들려", "chat dev", False, ()),
+    ("송영주의 최근에 나온 앨범 알려줘", "research", False, ()), ("아이유 새 앨범 언제 나와?", "research", False, ()), ("아이유 앨범 틀어 줘", "music", False, ()),
     # A song is spoken of, and none was wished for in vain.
     ("요즘 연애의 조건이란 노래가 있는데 우리 딸이 하루 종일 불러", "none chat", False, ()), ("그 노래 요즘 다시 차트에 올랐더라", "chat recall research none", False, ASKED),
     ("요즘 유행하는 댄스 챌린지가 뭐야?", "research", False, ()), ("탱고 기본 스텝 좀 알려 줘", "research explain", False, ()), ("아이브 러브 다이브 포인트 안무 배우고 싶어", "music", False, ()),
@@ -80,7 +81,14 @@ EVERYDAY = (
 
 
 class Real(FakeRoles):
-    """The mind is real; the helpers (songs, titles) are played."""
+    """The mind is real, and who chooses an album; the other helpers (songs, titles) are played."""
+
+    def call_role(self, role, messages, *about, **how):
+        if "The albums of" not in messages[-1]["content"]:
+            return super().call_role(role, messages, *about, **how)
+        reply = roles.call_role(role, messages, *about, **how)
+        print("   album:", reply.text)
+        return reply
 
     def stream_role(self, role, messages, max_tokens=600, thinks=False, served=None):
         written = ""

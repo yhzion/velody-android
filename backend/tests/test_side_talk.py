@@ -372,16 +372,18 @@ class MindTest(ActionsCase):
     def test_talk_in_a_cinema_plays_no_song_unless_it_asks_for_one(self):
         """2026-12-24, 14:37: "키모트 들어가죠", the ear had said no, played "키노트(Key Note)"."""
         for playing in (False, True):
-            for words, why, denied, followed, hers in (("키모트 들어가죠", "", True, False, False), ("키노트 들려줘", "an order", True, False, True), ("키노트 한번 들어볼까", "", True, False, True),
-                                                       ("키모트 들어가죠", "", False, False, True), ("베스티 연애의 종합", "", True, True, True)):
+            for words, why, denied, followed, aside, hers in (("키모트 들어가죠", "", True, False, None, False), ("키노트 들려줘", "an order", True, False, 90.0, True),
+                                                              ("키노트 한번 들어볼까", "", True, False, 90.0, True), ("베스티 연애의 종합", "", True, True, None, True),
+                                                              ("키모트 들어가죠", "", False, False, 90.0, False), ("베스티 연애의 종합", "", False, False, None, True)):  # the ear has not answered
                 a = self.make({"template": "music", "facts": [fact("songs", query="키모트")], "action": {"do": "play"}, "say": "네."}, )
                 a.roles.songs, a.roles.named = [{"title": "Snowman", "artist": "Sia"}], True
                 session = self.phone(a, music_playing=playing)
                 session.side = SideTalk(SimpleNamespace(id="s", music_playing=playing, transcript=[], assistant_last_voice=-1e9, assistant_text="", invited_at=0.0,
                                                         deps=SimpleNamespace(clock=lambda: 100.0)))
+                session.side.aside_at = aside
                 session.side.waiting.append(side_talk.Words(99.0, 99.0, why=why, denied=denied, followed=followed, text=words, line=("user", words), keep=lambda: None))
                 run(self.say(a, session, words, settle=0.2))
-                self.assertEqual(any(sent.get("action") == "play" for sent in session.sent), hers, (words, playing, denied, followed))
+                self.assertEqual(any(sent.get("action") == "play" for sent in session.sent), hers, (words, playing, denied, followed, aside))
 
     def test_an_order_beside_side_talk_is_hers(self):
         a = self.make({})

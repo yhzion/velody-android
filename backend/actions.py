@@ -140,6 +140,7 @@ def _norm(text: str) -> str:
 
 
 EITHER = "either"
+_VERB_RE = re.compile(r"\s*(?:좀\s*)?(?:틀어|들려|들어)\s*(?:줘|줄래|주세요)?\W*$")
 _WHICH_RE = re.compile(r"추천|골라|고른|뭐|뭘|무슨|어떤|어느|목록|리스트|알려|보여|몇|\?")  # he wants to hear which songs, not only the songs
 
 
@@ -376,9 +377,12 @@ class Actions:
             # A request of his own: that he corrects a word of it tells so, whatever could be heard meanwhile.
             older, said, words = fixed[0], text, fixed[1][2]
             text, reply_to, reply, over = words, "", {}, False
+        talk = session.transcript[:-1]
+        if older is not None:
+            talk = self.without(talk, older)
         # The gateway hands a reply to the one who asked. Words that come here while a question waits are no answer to it.
         no_answer = session.question is not None and not reply_to
-        turn = Turn(ask=text.strip(), reply_to=reply_to, on=reply.get("on"), choices=reply.get("choices", ""), at=time.time(), words="" if touched else words, turns=merged(session.transcript[:-1]), heard=text.strip(),
+        turn = Turn(ask=text.strip(), reply_to=reply_to, on=reply.get("on"), choices=reply.get("choices", ""), at=time.time(), words="" if touched else words, turns=merged(talk), heard=text.strip(),
                     touched=touched, strange=strange, unheard=unheard, no_answer=no_answer, follows=follows, sounded=(over or session.music_playing) and not reply_to and not touched and older is None, task=asyncio.current_task(),
                     said=said, redoes=older)
         if older is not None:
@@ -429,12 +433,22 @@ class Actions:
             kinds = {step.template for step in older.steps}
             if kinds == {"none"}:
                 continue
-            if not kinds <= REDONE or older.ended and not kinds or older.requests > 1 or len(older.steps) > 1 or consent.requests_in(older.heard) > 1:
+            if not kinds <= REDONE or older.ended and not kinds or consent.requests_in(older.heard) > 1:  # by his words: the mind sometimes makes two of one
                 return None
             if on is not None and (on.refused is not None or not any(on is asked for asked in older.asked)):
                 return None  # they are about what waits for his answer
             return (older, fixed) if await self._changes_nothing(older) else None
         return None
+
+    @staticmethod
+    def without(talk: list, older: Turn) -> list:
+        """The conversation as if ``older`` had not been asked: with the wrong name in it, and an answer about that name, the mind takes the right one for misheard."""
+        said = _norm(older.said or older.heard)
+        at = next((n for n in range(len(talk) - 1, -1, -1) if talk[n][0] == "user" and _norm(talk[n][1]) == said), None)
+        if at is None:
+            return talk
+        end = next((n for n in range(at + 1, len(talk)) if talk[n][0] == "user"), len(talk))
+        return [*talk[:at], *talk[end:]]
 
     async def _changes_nothing(self, turn: Turn) -> bool:
         """Whether no job of this request has wanted to change anything yet. What waits for his button keeps it."""
@@ -595,7 +609,7 @@ class Actions:
         playing = next((song_name(t) for t in tracks if t["id"] == session.context.get("now_playing")), "")
         waiting = []
         offers = self.live_offers(session)
-        if offer := offers.get("action"):
+        if (offer := offers.get("action")) and not (turn.redoes and any(offer.get("again") is asked for asked in turn.redoes.asked)):
             waiting.append(f"pending: \"{offer['question']}\" buttons: {', '.join(b['label'] for b in offer['buttons'])}")
             waiting += [f"  {n}. {song_name(t)}" for n, t in enumerate(offer.get("tracks", ()), 1)]
         if offer := offers.get("dev"):
@@ -1017,7 +1031,7 @@ class Actions:
         order = order.strip()
         # What he tells her to look up is looked up without a question, in words he has said or heard; his mail is not among them.
         search = consent.own_search(turn.words, order, turn.turns, hers=not self.confides(session))
-        told = search or consent.own_words(turn.words, order)
+        told = "" if turn.instead and not phrases.requests(turn.words) else search or consent.own_words(turn.words, order)  # "송영주 송씨야" is no order by itself
         at_work = [job.order for job in self.agent.recent() if job.state == "working"]  # now: another request may have started it while this one was thought about
         if {_norm(order), _norm(told)} & set(map(_norm, at_work)) or search and any(consent.same_search(said, before) for before in at_work for said in (search, order)):
             raise Refused("그것은 이미 맡겨서 하는 중이다. 묻지 말고 그렇다고, 끝나는 대로 알려 주겠다고 답한다")
@@ -1755,6 +1769,9 @@ class Actions:
                 taste = self.deps.memory.card_context(400)
         worded = asyncio.create_task(self._search(f"{query} 가사", 8))
         hits = await self._search(query, 8)
+        name = _VERB_RE.sub("", query).strip()
+        if name and " " not in name and not any(self.music.sung(h) for h in hits):  # one word may be a thing as well: "키노트" brings talks about a program, and is a choir
+            hits = [*await self._search(f"{name} 음악", 8), *hits]
         likely = asyncio.create_task(self._likely(hits, worded))
         heard = "\n".join(f"- {h['title']} ({h.get('artist', '')})" for h in hits) or "(none)"
         turns, found = session.transcript[-10:], session.context.get("research", "")

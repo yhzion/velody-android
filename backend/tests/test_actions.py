@@ -3592,6 +3592,7 @@ class CorrectionTest(ActionsCase):
             self.assertEqual([show[1] for show in a.stage.of("show")], [self.WRONG, self.RIGHT])
             self.assertIn(("clear", "fold"), a.stage.sent, "the older screen does not stay beside the new one")
             self.assertEqual(a.deps.memory.learned, [("홍영주", "송영주")])
+            self.assertNotIn("홍영주", a.roles.minds[-2], "with the wrong name in the talk the mind takes the right one for misheard")
 
     def test_what_was_asked_over_a_song_is_done_again_without_a_question(self):
         """That day a song nobody had asked for was playing, so she asked "'홍영주의 ...' 이렇게 할까요?"."""
@@ -3606,6 +3607,24 @@ class CorrectionTest(ActionsCase):
         self.assertEqual(said.count("네, 해 볼게요."), 1)
         self.assertEqual(a.agent.orders(), [self.WRONG, self.RIGHT])
         self.assertNotIn(self.WRONG, a.jobs_in_view(answer.Turn()))
+
+    def test_one_request_that_the_mind_has_made_two_of_is_taken_back_whole(self):
+        a = self.make(memory=self.Names(), agent=FakeAgent("찾았다", takes_s=5))
+        session, asked = self.phone(a), "홍영주에 대해 조사해서 문서로 정리해 줘"
+
+        def write(messages):
+            words = re.search(r"His words now: (.*)", messages[1]["content"])[1]
+            two = [{"requests": 2, "template": "agent"}, {"action": {"order": words}, "say": "네, 해 볼게요."}, {"template": "time"}, {"say": "세 시예요."}]
+            return two if words == asked else two[:2]
+
+        a.roles.write = write
+
+        async def flow():
+            await self.say(a, session, asked)
+            await self.say(a, session, self.FIX)
+
+        run(flow())
+        self.assertEqual([(job.order, job.state) for job in a.agent.jobs], [(asked, "stopped"), (asked.replace("홍영주", "송영주"), "working")])
 
     def test_a_job_that_is_done_already_is_not_reported_any_more(self):
         a = self.make(memory=self.Names(), agent=FakeAgent("홍영주를 찾았다"))
@@ -3697,6 +3716,21 @@ class CorrectionTest(ActionsCase):
         run(flow())
         self.assertIn("His words now: 내일 날씨 어때", a.roles.minds[2])
         self.assertEqual(a.deps.memory.learned, [])
+
+
+class BareNameTest(ActionsCase):
+    def test_a_name_that_is_a_thing_as_well_is_looked_for_among_songs(self):
+        """2026-12-24: "키노트" finds talks about a program; the choir of that name is found among music."""
+        shop = FakeMusic()
+        choir = [{"id": "noel", "title": "Noel - 키노트(Key Note)", "artist": "CCMHUB Official", "duration_ms": 227000}]
+        shop.search = lambda query, limit=5: {"키노트 들려줘": [{"id": "talk", "title": "키노트 사용법", "artist": "Mac and Tips", "duration_ms": 300000}], "키노트 음악": choir,
+                                              "키노트 Noel 가사": choir}.get(query, [])
+        a = self.make({"template": "music", "facts": [fact("songs", query="키노트 들려줘")], "action": {"do": "play", "songs": [1]}, "say": "네."}, music=shop)
+        a.roles.songs, a.roles.named = [{"title": "Noel", "artist": "키노트"}], True
+        session = self.phone(a)
+        run(self.say(a, session, "키노트 들려줘", settle=0.2))
+        self.assertIn("- Noel - 키노트(Key Note)", a.roles.prompts[0])
+        self.assertEqual([m["track"]["title"] for m in session.of("music") if m["track"]], ["Noel"])
 
 
 class AlbumTest(ActionsCase):
