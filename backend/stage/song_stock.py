@@ -9,7 +9,7 @@ import re
 
 ROLES = {  # letter in the parts -> what it is called in a description
     "a": "body", "b": "trim", "c": "dark", "d": "cloth", "e": "accent", "p": "pale", "l": "lamp", "n": "neon", "w": "facade", "f": "leaf", "g": "grass", "m": "metal", "v": "glass", "s": "screen", "z": "stripe",
-    "y": "feather", "q": "glitter", "r": "rust", "o": "water", "k": "flame", "u": "sand"}
+    "y": "feather", "q": "glitter", "r": "rust", "o": "water", "k": "flame"}
 
 # name: (parts, the words of a song that call for it)
 THINGS: dict[str, tuple[str, str]] = {
@@ -28,7 +28,6 @@ THINGS: dict[str, tuple[str, str]] = {
     "train": ("block a 0 .8 0 15.6 2.9 2.8; block e 0 1.25 0 15.64 .28 2.86; block b 0 3.7 0 15 .3 2.3; block l -6.2 1.9 0 1.3 .95 2.84; block l -4.2 1.9 0 1.3 .95 2.84; block c -2.4 .9 0 1.1 2.4 2.84; block l -.6 1.9 0 1.3 .95 2.84; block l 1.4 1.9 0 1.3 .95 2.84; block c 3.2 .9 0 1.1 2.4 2.84; block l 5 1.9 0 1.3 .95 2.84; block l 6.8 1.9 0 .9 .95 2.84; "
               "block c 0 .3 0 14.4 .5 2; disc c -5.6 .42 1 .84 .16 .84 90 90; disc c -4.4 .42 1 .84 .16 .84 90 90; disc c 4.4 .42 1 .84 .16 .84 90 90; disc c 5.6 .42 1 .84 .16 .84 90 90", r"\btrain|subway|metro|기차|전철|지하철|열차|電車|列車"),
     "rails": ("block m -.75 .07 0 .1 .12 4.2; block m .75 .07 0 .1 .12 4.2; block b 0 0 -1.7 2.5 .07 .3; block b 0 0 -.85 2.5 .07 .3; block b 0 0 0 2.5 .07 .3; block b 0 0 .85 2.5 .07 .3; block b 0 0 1.7 2.5 .07 .3", r"\brails?\b|track|선로|철길|レール|線路"),
-    "rising-rails": ("block m -.62 0 0 .16 4.6 .16 0 0; block m .62 0 0 .16 4.6 .16 0 0; block b 0 .3 -.12 2 .26 .12; block b 0 .95 -.12 2 .26 .12; block b 0 1.6 -.12 2 .26 .12; block b 0 2.25 -.12 2 .26 .12; block b 0 2.9 -.12 2 .26 .12; block b 0 3.55 -.12 2 .26 .12; block b 0 4.2 -.12 2 .26 .12; block m -.62 0 1.4 .16 .14 2.8; block m .62 0 1.4 .16 .14 2.8; block b 0 0 .6 2 .08 .26; block b 0 0 1.3 2 .08 .26; block b 0 0 2 2 .08 .26; ball l 0 4.9 0 .7 .7 .3", r"\brails?\b|선로|철길|レール|線路"),
     "crosswalk": ("block p -2.7 0 0 .55 .02 3; block p -1.62 0 0 .55 .02 3; block p -.54 0 0 .55 .02 3; block p .54 0 0 .55 .02 3; block p 1.62 0 0 .55 .02 3; block p 2.7 0 0 .55 .02 3", r"crosswalk|횡단보도"),
     "lane-mark": ("block p 0 0 0 .2 .02 2.6; block p -3.6 0 0 .14 .02 6; block p 3.6 0 0 .14 .02 6", r""),
     "house-front": ("block a 0 0 0 8.4 10.4 5; block b 0 10.4 0 8.9 .4 5.5; block b 0 3.3 2.52 8.5 .22 .16; block c 0 0 2.52 1.3 2.4 .08; block l 0 2.45 2.54 1.3 .4 .08; block l -2.7 1 2.52 1.6 1.7 .08; block c 2.7 1 2.52 1.6 1.7 .08; block c -2.7 4.2 2.52 1.3 1.9 .08; block l 0 4.2 2.52 1.3 1.9 .08; block c 2.7 4.2 2.52 1.3 1.9 .08; "
@@ -58,14 +57,11 @@ THINGS: dict[str, tuple[str, str]] = {
     "mirror": ("ring m 0 .3 0 1.5 2.3 .14; block b 0 0 -.05 1 .32 .5; ball e 0 2.55 0 .3 .3 .2; hole round 0 .42 0 1.26 2.06 .1", r"mirror|거울|鏡|look at me|look so"),
     "clock": ("disc p 0 1.3 -.06 2.4 .1 2.4 90 90; ring c 0 .1 0 2.6 2.4 .2; block c 0 1.3 .08 .1 .85 .04 0 -50; block e 0 1.3 .1 .07 1.05 .04 0 30; ball c 0 1.22 .1 .18 .18 .1; block c 0 2.2 .07 .08 .2 .03; block c 0 .3 .07 .08 .2 .03; block c .95 1.26 .07 .2 .08 .03; block c -.95 1.26 .07 .2 .08 .03; block c -.7 0 0 .2 .4 .3 0 20; block c .7 0 0 .2 .4 .3 0 -20; bell m -.5 2.5 0 .6 .36 .6 0 20; bell m .5 2.5 0 .6 .36 .6 0 -20; "
               "hole round 0 .3 .12 2 2 .1", r"\btime\b|clock|\bday\b|moment|시간|시계|순간|하루|時間|時計|未来"),
-    "sandcastle": ("block u 0 0 0 3 .5 2.4; post u -1.2 .3 .9 .8 1.3 .8; post u 1.2 .3 .9 .8 1.3 .8; post u -1.2 .3 -.8 .8 1.6 .8; post u 1.2 .3 -.8 .8 1.6 .8; post u 0 .4 -.1 1.1 2.1 1.1; cone u -1.2 1.6 .9 1 .7 1; cone u 1.2 1.6 .9 1 .7 1; cone u -1.2 1.9 -.8 1 .7 1; cone u 1.2 1.9 -.8 1 .7 1; cone u 0 2.5 -.1 1.3 .9 1.3; "
-                   "block u 0 .4 .95 1.8 .7 .3; block c 0 .4 1.12 .5 .6 .04; post b 0 3.3 -.1 .05 .8 .05; block e .26 3.75 -.1 .5 .3 .03", r"\bsand|모래|砂"),
     "hourglass": ("disc b 0 0 0 1.3 .12 1.3; disc b 0 2.4 0 1.3 .12 1.3; bulb v 0 .12 0 1 1.3 1; shade v 0 1.14 0 .2 .1 .2; cup v 0 1.24 0 1 1.16 1; cone e 0 .14 0 .8 .5 .8; cone e 0 1.6 0 .5 .1 .5; post c -.58 .1 0 .07 2.32 .07; post c .58 .1 0 .07 2.32 .07", r"too late|\blate\b|wait|모래시계|기다|늦|待"),
     "piano": ("block c 0 .7 .1 1.6 .32 .8; disc c .1 .7 -.6 1.4 .32 2.1; keys p 0 .98 .36 1.36 .05 .3 0 0 leaf c; block c -.1 1.5 -.6 1.7 .05 1.9 0 34; post c -.6 0 .3 .12 .7 .12; post c .6 0 .3 .12 .7 .12; post c .1 0 -1.2 .12 .7 .12; block c 0 1.02 .02 1.1 .36 .04; block p 0 1.08 .05 .5 .3 .02; block d 0 .42 1.05 .8 .1 .36; block c 0 0 1.05 .6 .42 .2; tube m .55 1 -.6 .9 .03 .03 0 80", r"piano|피아노|melody|멜로디|ピアノ"),
     "guitar": ("guitar b 0 0 0 1 1.25 .2; disc c 0 .7 .09 .3 .03 .3 90 90; block c 0 1.15 .05 .13 1.25 .07; block c 0 2.4 .03 .24 .36 .07; block c 0 .36 .1 .32 .06 .04; block p -.03 .38 .12 .012 2 .012; block p .03 .38 .12 .012 2 .012; block c 0 0 -.3 .5 .06 .6; tube c 0 .5 -.3 .06 1 .06 90 40", r"guitar|기타|ギター"),
     "microphone": ("disc c 0 0 0 .7 .07 .7; post m 0 .07 0 .05 1.5 .05; tube m .12 1.55 0 .4 .05 .05 0 20; shade c .36 1.6 0 .16 .34 .16; ball m .36 1.9 0 .28 .32 .28; ring c .36 1.95 0 .3 .22 .05", r"\bsing|\bsong|microphone|\bvoice|노래|목소리|마이크|歌|声"),
     "drum": ("disc e 0 1 -.6 2 1.2 2 90 90; disc p 0 1 .6 1.84 .04 1.84 90 90; ring m 0 0 .6 2.04 2.04 .1; ring m 0 0 -.6 2.04 2.04 .1; block c -.7 0 0 .12 .5 .8 0 -30; block c .7 0 0 .12 .5 .8 0 30; heart e 0 .72 .65 .6 .56 .02; hole round 0 .15 .66 1.7 1.7 .1", r"\bdrum|\bbeat\b|\bbass\b|드럼|북소리|심장 소리|太鼓"),
-    "bell": ("post b -1.1 0 0 .16 3 .16; post b 1.1 0 0 .16 3 .16; block b 0 2.9 0 2.6 .18 .3; bell m 0 .9 0 1.6 1.9 1.6; ball c 0 .7 0 .34 .4 .34; ring c 0 2.7 0 .3 .3 .08", r"\bbells?\b|\bring(?:s|ing)?\b|종소리|종이 울|ベル|鐘"),
     "drum-kit": ("disc e 0 .6 -.3 1.2 .6 1.2 90 90; disc p 0 .6 .3 1.1 .03 1.1 90 90; post e -.42 1.25 -.1 .5 .36 .5; post e .42 1.25 -.1 .5 .36 .5; post e 1 .3 0 .6 .5 .6; post m -1 .5 0 .5 .22 .5; post c -1 0 0 .05 .5 .05; post c -1.35 0 -.3 .04 1.8 .04; disc m -1.35 1.8 -.3 .9 .02 .9 0 14; post c 1.35 0 -.3 .04 1.9 .04; disc m 1.35 1.9 -.3 1 .02 1 0 -14; disc p -.42 1.61 -.1 .46 .02 .46; disc p .42 1.61 -.1 .46 .02 .46", r""),
     "speaker": ("block c 0 0 0 1.5 2.5 1.1; ring m 0 .2 .55 1.2 1.2 .1; disc a 0 .8 .52 1.1 .06 1.1 90 90; ball c 0 .6 .5 .4 .4 .24; ring m 0 1.55 .55 .7 .7 .08; disc a 0 1.9 .52 .62 .06 .62 90 90; block l 0 2.36 .56 1.1 .05 .03; hole round 0 .3 .62 1 1 .1", r"loud|speaker|스피커|소리 질러|bang|빵야|音"),
     "speaker-wall": ("block c -1.5 0 0 1.44 2.4 1; block c 0 0 0 1.44 2.4 1; block c 1.5 0 0 1.44 2.4 1; block c -.75 2.42 0 1.44 1.5 1; block c .75 2.42 0 1.44 1.5 1; disc a -1.5 1.2 .5 1.1 .05 1.1 90 90; disc a 0 1.2 .5 1.1 .05 1.1 90 90; disc a 1.5 1.2 .5 1.1 .05 1.1 90 90; disc e -.75 3.2 .5 .9 .05 .9 90 90; disc e .75 3.2 .5 .9 .05 .9 90 90; ball c -1.5 1 .5 .4 .4 .2; ball c 0 1 .5 .4 .4 .2; ball c 1.5 1 .5 .4 .4 .2; block l 0 2.36 .52 4.3 .05 .03", r""),
@@ -81,7 +77,7 @@ THINGS: dict[str, tuple[str, str]] = {
     "projector": ("block c 0 1 0 .8 .8 1.2; ring c 0 1.7 -.35 .9 .9 .12; ring c 0 1.7 .4 .9 .9 .12; post m 0 1.4 .6 .3 .3 .3 90 90; post c 0 0 0 .1 1 .1; disc c 0 0 0 .8 .08 .8; ball l 0 1.28 .9 .22 .22 .1; beam l 0 1.4 9.6 4.4 8.6 4.4 90 -88", r"movie|film|cinema|영화|映画"),
     "envelope": ("block p 0 .04 0 2.2 1.45 .08; block a -.52 1.14 .05 1.26 .035 .02 0 -34; block a .52 1.14 .05 1.26 .035 .02 0 34; heart e 0 .62 .07 .4 .38 .06; block a 0 .04 .045 2.2 .03 .01; block a 0 1.46 .045 2.2 .03 .01", r"letter|편지|wrote|\bwrite|手紙"),
     "paper-plane": ("dart p 0 1.4 0 1.7 .5 2.1 30", r"\bfly|날아|날고|飛"),
-    "open-book": ("block p -.6 .1 0 1.2 .12 1.6 0 -10; block p .6 .1 0 1.2 .12 1.6 0 10; block e 0 0 0 2.5 .05 1.7; block c -.6 .24 .3 .8 .01 .03 0 -10; block c -.6 .24 0 .8 .01 .03 0 -10; block c -.6 .24 -.3 .8 .01 .03 0 -10; block c .6 .24 .3 .8 .01 .03 0 10; block c .6 .24 0 .8 .01 .03 0 10", r"\bbook|story|\bpage|이야기|책|物語|本を|diary|일기"),
+    "open-book": ("block p -.6 .1 0 1.2 .12 1.6 0 -10; block p .6 .1 0 1.2 .12 1.6 0 10; block e 0 0 0 2.5 .05 1.7; block c -.6 .24 .3 .8 .01 .03 0 -10; block c -.6 .24 0 .8 .01 .03 0 -10; block c -.6 .24 -.3 .8 .01 .03 0 -10; block c .6 .24 .3 .8 .01 .03 0 10; block c .6 .24 0 .8 .01 .03 0 10", r"\bbook|story|\bpage|이야기|책|物語|本を"),
     "books": ("block e 0 0 0 1.3 .24 1.7 8; block p 0 .04 .03 1.24 .16 1.72 8; block d 0 .24 0 1.2 .2 1.6 -14; block b 0 .44 0 1.05 .26 1.5 20; block p 0 .48 .03 1 .18 1.52 20; block a 0 .7 0 1.1 .16 1.4 -5", r""),
     "ink-bottle": ("block v 0 0 0 1 .8 1; block c 0 .04 0 .86 .5 .86; post m 0 .8 0 .5 .24 .5; wing y .3 .9 0 .5 2.1 .06 0 -20", r"\bink\b|잉크|poem|\b시를|적어"),
     "pencil": ("post e 0 .5 0 .34 2.6 .34; post m 0 3.1 0 .36 .2 .36; ball n 0 3.2 0 .34 .4 .34; drop b 0 0 0 .34 .66 .34", r"draw|pencil|그려|그림|연필"),
@@ -97,11 +93,10 @@ THINGS: dict[str, tuple[str, str]] = {
     "battery": ("post c 0 0 0 1.3 .9 1.3; post e 0 .9 0 1.3 1.6 1.3; disc m 0 2.5 0 1.24 .08 1.24; post m 0 2.58 0 .5 .22 .5; block l 0 .2 .62 .56 .2 .1; block l 0 .52 .62 .56 .2 .1; block l 0 .94 .62 .56 .2 .1; bolt p 0 1.36 .6 .7 1 .12", r"battery|배터리|energy|charge|충전|power|電池"),
     "plug": ("block p 0 .9 0 1 1 .8; block m -.24 1.9 0 .1 .6 .24; block m .24 1.9 0 .1 .6 .24; post c 0 0 0 .3 .92 .3; coil c 0 -.1 -.5 1 .5 1", r"plug|connect|플러그|꽂|繋"),
     "light-bulb": ("bulb l 0 .5 0 1.4 1.9 1.4; post m 0 2.05 0 .56 .5 .56; post c 0 2.5 0 .3 .14 .3; rope c 0 2.6 0 .05 2.4 .05", r"\bidea|light(?!ning)|\bshine|빛나|빛이|밝|輝|光"),
-    "light-switch": ("block p 0 0 0 1.4 2.1 .14; block a 0 .55 .07 .5 1 .06; block p 0 .95 .1 .36 .5 .24 0 0; ball m 0 1.86 .08 .1 .1 .05; ball m 0 .16 .08 .1 .1 .05", r"\bbuttons?\b|버튼|switch|turn (?:it )?on|스위치|켜"),
+    "light-switch": ("block p 0 0 0 1.4 2.1 .14; block a 0 .55 .07 .5 1 .06; block p 0 .95 .1 .36 .5 .24 0 0; ball m 0 1.86 .08 .1 .1 .05; ball m 0 .16 .08 .1 .1 .05", r"switch|turn (?:it )?on|스위치|켜"),
     "heart": ("heart e 0 0 0 2.2 2 .6", r"\blove|heart|사랑|심장|마음|가슴|愛|心|恋|好き"),
     "neon-heart": ("heart n 0 1.4 0 2.4 2.2 .1; heart c 0 1.6 .03 2 1.8 .1; post c 0 0 -.1 .1 1.8 .1; disc c 0 0 -.1 .8 .1 .8", r"with luv|사랑해|\bbaby\b"),
-    "lightning": ("bolt l 0 .2 0 1.5 3.6 .4; disc c 0 0 0 1.4 .2 1.4", r"lightning|thunder|electric|\bshock|번개|천둥|전기|찌릿|짜릿|稲妻|雷|電気"),
-    "broken-heart": ("heart e 0 0 0 2.2 2 .5; bolt c -.05 .05 .06 .7 1.9 .5", r"break|broke|\bcry|cried|hurt|pain|아파|아픈|우는|울어|울었|울고|울지|울음|상처|이별|헤어|傷|痛|泣"),
+    "broken-heart": ("heart e 0 0 0 2.2 2 .5; bolt c -.05 .05 .06 .7 1.9 .5", r"break|broke|\bcry|cried|hurt|pain|아파|아픈|울|상처|이별|헤어|傷|痛|泣"),
     "balloon": ("ball e 0 2.4 0 1.1 1.35 1.1; cone e 0 2.32 0 .16 .14 .16; rope c 0 .4 0 .04 2 .02", r"balloon|풍선|風船"),
     "balloons": ("ball e 0 3 0 .9 1.1 .9; ball d -.7 2.6 .1 .85 1.05 .85; ball p .7 2.7 .1 .85 1.05 .85; ball b -.3 3.6 -.2 .85 1.05 .85; ball e .5 3.5 -.2 .85 1.05 .85; tube c 0 1.5 0 2.4 .02 .02 0 90; tube c -.35 1.5 0 2.2 .02 .02 0 108; tube c .35 1.5 0 2.2 .02 .02 0 72; block b 0 0 0 .3 .3 .3", r"celebrat|party|축하|파티"),
     "air-balloon": ("ball z 0 3 0 5.6 6.4 5.6; shade e 0 2.4 0 2.6 1.2 2.6 0 0; block b 0 0 0 1.2 .9 1.2; block e 0 .84 0 1.3 .12 1.3; tube c -.56 1.7 .5 1.7 .04 .04 0 98; tube c .56 1.7 .5 1.7 .04 .04 0 82; tube c -.56 1.7 -.5 1.7 .04 .04 0 98; tube c .56 1.7 -.5 1.7 .04 .04 0 82; flame k 0 1.6 0 .4 .8 .3", r"\bhigh\b|rise|up up|높이|하늘을|올라|高く"),
@@ -130,7 +125,6 @@ THINGS: dict[str, tuple[str, str]] = {
     "megaphone": ("horn e 0 .9 -.8 1.6 1.9 1.6 90 80; block c 0 .4 -.3 .14 .6 .2; ring p 0 .6 1.05 1.6 1.6 .08", r"shout|scream|외쳐|소리쳐|叫"),
     "flag": ("post c 0 0 0 .1 5 .1; ball m 0 5 0 .24 .24 .24; sheet e 1.35 3.2 0 2.6 1.7 .3; disc c 0 0 0 .8 .14 .8", r"\bflag|깃발|旗"),
     "banner": ("truss c -2.5 0 0 .4 7 .4; truss c 2.5 0 0 .4 7 .4; tube c 0 6.9 0 5.6 .16 .16; sheet e 0 1.4 0 4.2 5.5 .4", r"banner|현수막"),
-    "hammer": ("post b 0 0 0 .3 3.2 .3; tube m 0 3 0 2.1 .95 .95; disc c -1.05 3 0 1.05 .1 1.05 90 90; block e 0 2.7 0 .5 .3 1.02; block c 0 0 0 1.6 .3 1.6", r"hammer|망치|\bsmash|두드려|ハンマー"),
     "sword": ("rock a 0 0 0 2.4 1.2 2; block m 0 .8 0 .26 2.4 .06; block e 0 3.2 0 1.1 .16 .16; post b 0 3.36 0 .13 .6 .13; ball e 0 3.94 0 .24 .24 .24", r"sword|warrior|fight|valhalla|칼|싸우|전사|剣|戦"),
     "throne": ("block a 0 0 0 2.6 .3 2.2; block e 0 .3 0 1.4 .6 1.1; block m 0 .3 -.6 1.7 3 .2; crown m 0 3.3 -.6 1.5 .7 .16; block m -.8 .3 0 .2 1 1.1; block m .8 .3 0 .2 1 1.1; block e 0 1.1 -.48 1.2 1.8 .08", r"throne|왕좌"),
     "whip-coil": ("coil m 0 0 0 1.6 3.4 1.6; ball e 0 3.4 0 .7 .7 .7; disc c 0 0 0 2.2 .2 2.2", r"whip|spring|bounce|jump|뛰어|튀"),
@@ -232,7 +226,6 @@ THINGS: dict[str, tuple[str, str]] = {
     "giant-spoon": ("ball m 0 .1 1.4 1.1 .3 1.6; tube m 0 .3 -.8 3 .16 .22 90 4", r""), "salt-shaker": ("post v 0 0 0 .8 1.4 .8; dome m 0 1.4 0 .84 .5 .84; post p 0 .05 0 .66 .9 .66", r""),
 }
 TOPS = {"table": (0.78, 0.65), "teacup": (0.88, 0.6), "books": (0.86, 0.55), "hourglass": (2.52, 0.65), "record": (0.08, 1.2), "record-player": (0.45, 0.7), "cake": (1.2, 0.55), "gift-box": (1.26, 0.72), "dice": (1.4, 0.68), "stage": (0.54, 3.1), "carousel": (0.4, 3.4)}  # how high and how wide the level side is
-INSTEAD = {"rails": "rising-rails"}  # what lies flat on the ground can not be the great thing of a scene
 ALONE = "sun full-moon planet stairway great-tree lighthouse ferris-wheel carousel throne windmill whale ufo stage standing-stones pavilion".split()  # there is one of it
 LIVES = {"record": "turning", "mirror-ball": "turning", "carousel": "turning", "planet": "turning", "light-bulb": "swinging", "paper-lantern": "swinging", "chandelier": "swinging", "balloon": "floating", "air-balloon": "floating", "moon": "floating", "cloud": "floating", "whale": "floating",
          "fish": "floating", "bird": "floating", "butterfly": "floating", "wings": "floating", "ufo": "floating", "heart": "beating", "drum": "beating", "speaker": "beating", "battery": "beating", "domino": "toppling", "flower": "growing", "tear": "growing", "mushroom": "growing"}  # what a thing does when nobody says otherwise

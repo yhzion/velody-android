@@ -42,16 +42,14 @@ SIDE_BY_SIDE = 8  # scenes that are written at once: a provider that is asked fo
 SPARE = "anthropic/claude-sonnet-5-6"  # writes what the chosen model could not
 MOST_FORMS, MOST_PARTS, MOST_SETS = 20, 14, 10
 SMALL = 0.02
-LIGHT_BEHIND = {"neon": 0.18, "paper": 0.075, "print": 0.075, "clay": 0.075, "metal": 0.03}  # a quarter of the light that thin letters of this matter have in the picture
+LIGHT_BEHIND = {"neon": 0.27, "paper": 0.12, "print": 0.12, "metal": 0.06}  # a third of the light that thin letters of this matter have in the picture
 
 JOURNEY = """You direct a music video that is one single take: a camera that never cuts travels through a chain of scenes from the first bar to the last. The lyrics stand in the scenes as things.
 Velody, a small drop of luminous liquid with a face, is who we follow. A program builds every scene from your line, out of a store of places, things and lights. You choose, combine and give the meaning.
 
 What makes such a take great:
 - Who sees one still of a scene can say at once where this is and what the great thing in it is, and who hears the line that is sung there understands why it is that thing. So take the hero from the words of
-  that scene: its strongest picture, not its general feeling. First quote the few words that one can see or touch, or that somebody does, only from the lines that are listed for this very scene, as they stand there; then take the thing they name, or the one that does what they say. A word like love, night
-  or sadness is no picture: look for the thing or the deed beside it. When nobody sings, the hero is the one of the scene before or after it, seen otherwise. Never explain, never decorate.
-- When lines come back, their hero comes back, too, and something has happened to it: it is larger, broken, lit, there are many of them. In two scenes that follow each other only when the words of both name it.
+  that scene: its strongest picture, not its general feeling. Never explain, never decorate.
 - One witty idea in every scene, that a child would understand and be surprised by: an everyday thing as large as a house, a thing in a place where it does not belong, a thing that does what the words say. The hero belongs to the line, the place to the story.
 - One story with one rule: somebody wants something, it gets harder, it turns once, late, and the last scene answers the first. A place may come back changed. Three to six places in a song, never the same in two scenes that follow each other.
 - Verses hold back, hooks burst with light. Two scenes that follow each other never have the same light.
@@ -76,8 +74,8 @@ WORLD: where all of this is, under 15 words
 STUFF: wood, brick, velvet       (only an example: exactly three words, what walls, trims and cloth of this song are made of, unlike any other song; out of {STUFF})
 COLOURS: S0-S5 #shade #light #second; S6-S8 #shade #light #second       (two chapters, three at most; when they are settled below, copy them)
 then one line for every scene that is listed:
-S0: PLACE one of the places | LIGHT one of the lights | WORDS "the quoted words" | HERO thing | WITH thing, thing | IDEA what one sees and what it means here, under 22 words, with the number of its line | SHE act L3 | LINK kind thing
-HERO: one thing of the store, by its name; add a move when the words tell one: turning, swinging, floating, beating, toppling, rising, growing, shrinking.
+S0: PLACE one of the places | LIGHT one of the lights | HERO thing | WITH thing, thing | IDEA what one sees and what it means here, under 22 words, with the number of its line | SHE act L3 | LINK kind thing
+HERO: one thing of the store, by its name; add a move when the words tell one: turning, swinging, floating, beating, toppling, rising, growing, shrinking. No hero twice in a song.
 WITH: one or two more things of the store that belong to these words and stand along the way. SHE: on, push, before, behind, above or inside, and the number of the line. The last scene has no link."""
 
 SCENE = """You dress one scene of a music video that is one single take in real 3D space. A program builds it from your lines; the camera walks through it at 1.6 m over the ground, about 2 m in a second. The lyrics
@@ -89,7 +87,7 @@ THINGS of the store, take them by name wherever they fit: {THINGS}
 Write only lines of this form, in this order, no other text:
 IDEA: the director's idea in your words, under 25 words
 MOVE: one of {MOVES}      (push goes straight to the hero, rise and sink change height, orbit goes round it)
-HERO: thing move L12       the hero of your scene as it is given; when the store has no such thing, your own FORM of it by its name. Everyday things are made as large as a house by themselves. move is one of turning, swinging, floating, beating, toppling, rising, growing, shrinking; with a line's number it
+HERO: thing move L12       a thing of the store or your own FORM; everyday things are made as large as a house by themselves. move is one of turning, swinging, floating, beating, toppling, rising, growing, shrinking; with a line's number it
         begins when that line is sung
 SET: thing how every 12 distance 5; thing how every 9 distance 6 toppling L12       1 to 3 more things, both numbers in metres, the move and its line only when they tell something. how is one of both, left, right (rows along the way), over (across the way: one goes through or under it), ring (around the hero), far (on the horizon)
 FORM name: part; part; part       only when the store has nothing for the idea, 1 at most, of 4 to 12 parts, so that its outline is recognised by everybody
@@ -195,7 +193,7 @@ def _word_parts(text: str) -> list[str]:
     return re.findall(r"[a-z][a-z-]*", text.lower())
 
 
-FIELDS = "PLACE LIGHT WORDS HERO WITH IDEA SHE LINK".split()
+FIELDS = "PLACE LIGHT HERO WITH IDEA SHE LINK".split()
 
 
 def read_journey(text: str, scenes: list[dict]) -> dict | None:
@@ -205,21 +203,20 @@ def read_journey(text: str, scenes: list[dict]) -> dict | None:
     for name in ("RULE", "WORLD", "STUFF", "COLOURS"):
         if m := re.search(rf"^\W*{name}\W*:\s*(.+)$", text, re.M):
             out[name.lower()] = m[1].strip()[:600]
-    for m in re.finditer(r"^\W*S(\d+)\W*:\s*(.+(?:\n(?!\W*(?:S\d+|[A-Z]{3,})\W*:).+)*)", text, re.M):
+    for m in re.finditer(r"^\W*S(\d+)\W*:\s*(.+(?:\n(?!\W*S\d+\W*:).+)*)", text, re.M):
         if (k := int(m[1])) >= count:
             continue
         told = re.sub(r"\s*\n\s*", " ", m[2]).strip()[:900]
         said = {}
-        order = [f for f in FIELDS if f != "WORDS" or told.count("|") > 6 or re.match(r"\s*(?:[\"\u201c']|nobody)", [*told.split("|"), "", "", ""][2])]
         for n, one in enumerate(told.split("|")):  # with its name, or, when somebody leaves the names out, by its place in the row
             q = re.match(rf"[\s*]*({'|'.join(FIELDS)})\b[\s*:]*(.*)", one)
-            usual = "LINK" if re.match(rf"\s*({'|'.join(LINKS)})\b", one) and n > 4 else order[min(n, len(order) - 1)]
+            usual = "LINK" if re.match(rf"\s*({'|'.join(LINKS)})\b", one) and n > 4 else FIELDS[min(n, len(FIELDS) - 1)]
             said.setdefault(q[1] if q else usual, (q[2] if q else one).strip(" .*"))
         kind, _, thing = said.get("LINK", "").replace(":", " ").partition(" ")
         moves = next((w for w in re.findall(r"[a-z]+", said.get("HERO", "").lower()) if w in LIVELY), None)
         lines = [int(n) for n in re.findall(r"\bL(?:INE)?\s?(\d+)", f"{said.get('HERO', '')} {said.get('SHE', '')} {said.get('IDEA', '')}", re.I)]
         out["scenes"][k] = {"told": told, "link": kind.lower() if kind.lower() in LINKS else None, "thing": _word(re.sub(r"(?i)^(the|a|an)\s+", "", thing.strip()))[:30], "place": next((w for w in _word_parts(said.get("PLACE", "")) if w in stock.PLACES), ""), "light": next((w for w in _word_parts(said.get("LIGHT", "")) if w in stock.LIGHTS), ""),
-                              "words": said.get("WORDS", "").strip(" \"\u201c\u201d")[:120], "hero": _word(re.sub(rf"\b({'|'.join(LIVELY)}|L\d+|x[\d.]+)\b", "", said.get("HERO", ""))), "moves": moves, "at": lines[0] if lines else None, "with": [_word(w) for w in said.get("WITH", "").split(",") if w.strip()], "idea": said.get("IDEA", "")[:300],
+                              "hero": _word(re.sub(rf"\b({'|'.join(LIVELY)}|L\d+|x[\d.]+)\b", "", said.get("HERO", ""))), "moves": moves, "at": lines[0] if lines else None, "with": [_word(w) for w in said.get("WITH", "").split(",") if w.strip()], "idea": said.get("IDEA", "")[:300],
                               "she": [q for q in DEEDS if re.search(rf"\b{q}\b", said.get("SHE", ""))][:1]}
     for m in re.finditer(r"S(\d+)(?:\s*[-\u2013]\s*S?(\d+))?\W*?(#[0-9a-fA-F]{6})\W+(#[0-9a-fA-F]{6})(?:\W+(#[0-9a-fA-F]{6}))?", out.get("colours", "")):
         for q in out["scenes"][int(m[1]): int(m[2] or m[1]) + 1]:
@@ -485,7 +482,7 @@ def _mood(wanted: str, look: dict, one: dict, place: str, words: str, used: list
     return max((n for n, q in stock.LIGHTS.items() if q["day"] == look["day"]), key=worth)
 
 
-NATURAL = {"sand": ("#d8bd8c", 0.6), "leaf": ("#4f8a3a", 0.55), "grass": ("#8a9a4a", 0.5), "water": ("#2f7fa8", 0.45), "trim": ("#a5713f", 0.35), "pale": ("#f2ede2", 0.65), "dark": ("#24262e", 0.5), "metal": ("#c9c6bd", 0.6), "feather": ("#f4f1ea", 0.6), "rust": ("#9a5530", 0.6), "lamp": ("#ffe2b0", 0.45)}  # role -> its colour in daylight, and how much of that is left
+NATURAL = {"leaf": ("#4f8a3a", 0.55), "grass": ("#8a9a4a", 0.5), "water": ("#2f7fa8", 0.45), "trim": ("#a5713f", 0.35), "pale": ("#f2ede2", 0.65), "dark": ("#24262e", 0.5), "metal": ("#c9c6bd", 0.6), "feather": ("#f4f1ea", 0.6), "rust": ("#9a5530", 0.6), "lamp": ("#ffe2b0", 0.45)}  # role -> its colour in daylight, and how much of that is left
 FLOORS = {"sand": ("#d8bd8c", 0.5), "snow": ("#eef3f8", 0.6), "grass": ("#7d9148", 0.5), "water": ("#2a6f94", 0.45), "planks": ("#94683e", 0.45), "asphalt": ("#4a4d55", 0.6), "concrete": ("#8c8c8c", 0.5), "stone": ("#9a948a", 0.45), "tile": ("#c8c4ba", 0.4), "checker": ("#e6e2d8", 0.5)}
 
 
@@ -513,7 +510,7 @@ def _dressed(plan: dict, look: dict, stuff: list[str], hook: bool) -> dict:
         "body": (a, tone(2, 0.6, 0.42) if day else tone(1, 0.42, 0.24)), "trim": (b, tone(1, 0.5, 0.6) if day else tone(2, 0.44, 0.55)), "dark": ("lacquer", tone(0, 0.2 if day else 0.13, 0.35)), "cloth": (d, tone(1, 0.46, 0.75) if day else tone(1, 0.42, 0.7)),
         "accent": ("lacquer", tone(2, 0.52, 0.9)), "pale": ("paper", tone(1, 0.86, 0.4) if day else tone(1, 0.82, 0.3)), "lamp": ("light", tone(1, 0.8, 0.9)), "neon": ("light", tone(2, 0.6, 0.95)), "facade": ("windows", tone(0, 0.5, 0.35) if day else tone(0, 0.17, 0.4)),
         "leaf": ("leaf", tone(2, 0.46, 0.55) if day else tone(2, 0.38, 0.45)), "grass": ("grass", tone(1, 0.56, 0.5) if day else tone(1, 0.34, 0.45)), "metal": ("metal", tone(1, 0.76, 0.2)), "glass": ("glass", tone(1, 0.74, 0.5)), "screen": ("led", tone(2, 0.6, 0.95)),
-        "flame": ("light", "#ff8a1e"), "stripe": ("stripes", tone(2, 0.5, 0.85)), "feather": ("feather", tone(1, 0.9, 0.3)), "sand": ("sand", tone(1, 0.66 if day else 0.5, 0.4)), "glitter": ("glitter", tone(1, 0.76, 0.5)), "rust": ("rust", tone(2, 0.4, 0.5)), "water": ("water", tone(1, 0.5, 0.6) if day else tone(1, 0.34, 0.6))}
+        "flame": ("light", "#ff8a1e"), "stripe": ("stripes", tone(2, 0.5, 0.85)), "feather": ("feather", tone(1, 0.9, 0.3)), "glitter": ("glitter", tone(1, 0.76, 0.5)), "rust": ("rust", tone(2, 0.4, 0.5)), "water": ("water", tone(1, 0.5, 0.6) if day else tone(1, 0.34, 0.6))}
     for name, (own, much) in NATURAL.items():  # a tree stays a tree in every chapter
         roles[name] = (roles[name][0], _mixed(roles[name][1], own, much, _hls(roles[name][1])[1]))
     glow = {"lamp": 0.55 if day else 2.1 * lamp, "neon": 0.5 if day else 1.8 * lamp, "screen": 0.6 if day else 1.7, "flame": 0.9 if day else 1.25}
@@ -570,7 +567,8 @@ def whole(plan: dict, ink: str, palette: list[str], look: dict, stuff: list[str]
         l += 0.01
         plan["sky"]["low"] = _hue(h, l, sat)
     dark = light_of(plan["ink"]) > 0.3
-    plan["behind"] = LIGHT_BEHIND.get(plan.pop("letters", ""), 0.06) if dark else -0.3  # how light it may be behind the line that is sung, or must be at least
+    letters = plan.pop("letters", "")
+    plan["behind"] = LIGHT_BEHIND.get(letters, 0.09) if dark else -0.22  # how light it may be behind the line that is sung, or must be at least
     plan["matters"]["board"] = {"kind": "plaster", "color": _towards(plan["sky"]["low"], dark=True) if dark else _hue(_hls(plan["matters"]["pale"]["color"])[0], 0.74, min(0.3, _hls(plan["matters"]["pale"]["color"])[2])), "glow": 0, "shine": 0}
     plan["board"] = "board"
     return plan
@@ -677,26 +675,16 @@ def _call(pattern: str, words: str) -> int:
     return len(re.findall(pattern, words, re.I)) if pattern else 0
 
 
-def _call_any(words: str) -> bool:
-    return any(_call(pattern, words) for _, pattern in stock.THINGS.values())
-
-
 def _hero(words: str, everywhere: str, place: str, used: list[str], seed: int) -> str:
-    """The thing that the words of a scene name, rather one that the rest of the song does not name, and rather one that has not been there; else one that belongs to the place."""
+    """The thing that the words of a scene name, rather one that the rest of the song does not name; else one that belongs to the place."""
     called = {}
     for name, (parts, pattern) in stock.THINGS.items():
-        if (n := _call(pattern, words)) and _measure(stock.thing(name))[0] > 0.8:
-            called[name] = min(n, 3) / max(1, _call(pattern, everywhere)) ** 0.6 + 0.1 * (name in stock.PLACES[place]["heroes"]) - 9 * (name in used) - 9 * (name in used[-1:])
-    if called:  # what the words name comes back with them, before a thing comes that nobody has named
+        if (n := _call(pattern, words)) and name not in used and _measure(stock.thing(name))[0] > 0.8:
+            called[name] = min(n, 3) / max(1, _call(pattern, everywhere)) ** 0.6 + 0.1 * (name in stock.PLACES[place]["heroes"])
+    if called:
         return max(called, key=called.get)
     own = [n for n in stock.PLACES[place]["heroes"].split() if n not in used] or [n for n in stock.THINGS if n not in used and n not in SCENERY]
     return own[seed % len(own)]
-
-
-def _sung_in(scenes: list[dict], text: dict[int, str]) -> list[str]:
-    """The words of every scene, and where nobody sings those that come next, or came before."""
-    words = [" ".join(text.get(n, "") for n in one["lines"]) for one in scenes]
-    return [w or next((v for v in (*words[k + 1:], *words[:k][::-1]) if v), "") for k, w in enumerate(words)]
 
 
 def _song_places(track: dict, text: dict[int, str], sheet: dict[str, str], genre: str | None, seed: bytes) -> list[str]:
@@ -716,7 +704,8 @@ def by_rule(track: dict, scenes: list[dict], sheet: dict[str, str], genre: str |
     places = _song_places(track, text, sheet, genre, seed)
     everywhere = " ".join(text.values())
     out, journey, heroes, moods, been = [], {"scenes": []}, [], [], []
-    for k, (one, words) in enumerate(zip(scenes, _sung_in(scenes, text))):
+    for k, one in enumerate(scenes):
+        words = " ".join(text.get(n, "") for n in one["lines"])
         place = max((p for p in places if p not in been[-1:]), key=lambda p: 1.5 * min(2, _call(stock.PLACES[p]["calls"], words)) - 1.3 * been.count(p) - 0.2 * places.index(p))
         hero = _hero(words, everywhere, place, heroes, seed[k % 20])
         mood = _mood("", looks[k], one, place, words, moods, seed[(k + 3) % 20])
@@ -748,40 +737,20 @@ def stuff_of(said: str, genre: str | None, seed: bytes) -> list[str]:
     return [*said[:3], *usual[len(said):]]
 
 
-def _strayed(quoted: str, k: int, scenes: list[dict], text: dict[int, str]) -> bool:
-    """Whether words that somebody quotes for scene k are sung in another one."""
-    def tight(words: str) -> str:
-        return re.sub(r"\(.*?\)|[\W_]", "", words.lower())
-    parts = [t for p in quoted.split("/") if len(t := tight(p)) > 3]
-    sung = ["".join(tight(text.get(n, "")) for n in one["lines"]) for one in scenes]
-    return bool(sung[k] and parts and not any(p in sung[k] for p in parts) and any(p in one for p in parts for one in sung))
-
-
 def _from_journey(journey: dict, scenes: list[dict], text: dict[int, str], looks: list[dict], seed: bytes) -> list[dict]:
-    """The scenes as the director's own line already tells them, before anybody has dressed them. His hero stays, also when it comes back: a thing that nobody has named
-    says nothing. Only one that is not in the store gives way, to what his words and those of the song name."""
+    """The scenes as the director's own line already tells them, before anybody has dressed them."""
     out, heroes, moods, been = [], [], [], []
-    everywhere = " ".join(text.values())
-    for k, (one, told, words) in enumerate(zip(scenes, journey["scenes"], _sung_in(scenes, text))):
+    everywhere, wanted = " ".join(text.values()), [stock.called(q.get("hero", "")) for q in journey["scenes"]]
+    for k, (one, told) in enumerate(zip(scenes, journey["scenes"])):
+        words = " ".join(text.get(n, "") for n in one["lines"])
         places = [told.get("place"), *KINDS_OF_MUSIC["pop"].split()]
         place = next((p for p in places if p in stock.PLACES and p not in been[-1:]), "street")
-        hero = stock.called(told.get("hero", ""))
-        hero = stock.INSTEAD.get(hero, hero)
-        silent = not any(n in text for n in one["lines"])  # then the hero of the scene beside it is there once more, seen otherwise
-        named = bool(hero) and _call(stock.THINGS[hero][1], f"{told.get('words', '')} {words}") > 0
-        if hero and (not named and not silent and (hero in heroes[-1:] or heroes.count(hero) > 2) or _strayed(told.get("words", ""), k, scenes, text)):
-            hero, told = None, {**told, "words": "", "idea": "", "hero": ""}
-        if not hero or not stock.THINGS[hero][1] and hero in SCENERY:
-            beside = [n for w in told.get("with", []) if (n := stock.called(w)) and n not in heroes and _measure(stock.thing(n))[0] > 0.8 and (stock.THINGS[n][1] or n not in SCENERY)]
-            own = f"{told.get('words', '')} {' '.join(text.get(n, '') for n in one['lines'])}"  # what is sung there; where nobody sings, what the director put beside it says more than the words of another scene
-            hero = _hero(own, everywhere, place, heroes, seed[k % 20]) if _call_any(own) else next(iter(beside), None)
-            hero = hero if hero not in heroes[-1:] else next(iter(beside), None)
-            hero = hero or _hero("", "", place, heroes, seed[k % 20])
+        hero = wanted[k] if wanted[k] and wanted[k] not in heroes and (stock.THINGS[wanted[k]][1] or wanted[k] not in SCENERY) else _hero(f"{told.get('hero', '')} {words}", everywhere, place, [*heroes, *(w for w in wanted[k + 1:] if w)], seed[k % 20])
         mood = _mood(told.get("light", ""), looks[k], one, place, f"{told['told']} {words}", moods, seed[(k + 3) % 20])
         been.append(place), heroes.append(hero), moods.append(mood)
         beside = [n for w in told.get("with", []) if (n := stock.called(w)) and n != hero][:2]
         moves = told.get("moves") or stock.LIVES.get(hero)
-        out.append({"place": place, "mood": mood, "hero": {"form": hero, **({"moves": moves} if moves else {}), **({"at": told["at"]} if moves and told.get("at") is not None else {})}, "idea": told.get("idea", ""), "found": bool(stock.called(told.get("hero", ""))),
+        out.append({"place": place, "mood": mood, "hero": {"form": hero, **({"moves": moves} if moves else {}), **({"at": told["at"]} if moves and told.get("at") is not None else {})}, "idea": told.get("idea", ""),
                     "set": [{"form": n, "how": ("left", "right")[(i + k) % 2], "every": 12.0 + 3 * i, "off": round(_measure(stock.thing(n))[1] + 3.2, 1), "size": 1.0} for i, n in enumerate(beside)],
                     "she": [{"act": q, **({"at": told["at"]} if told.get("at") is not None else {})} for q in told.get("she", [])] or [{"act": DEEDS[(seed[8] + k) % len(DEEDS)]}],
                     "move": "rise" if one["hook"] and k % 2 else ("glide", "walk", "push", "low", "sink")[(seed[9] + k) % 5]})
@@ -857,10 +826,9 @@ async def described(about: str, scenes: list[dict], text: dict[int, str], sheet:
             for work in asyncio.as_completed(writing):
                 k, more = await work
                 if more:
-                    theirs = more.get("hero", {}).get("form")
-                    if theirs != told[k]["hero"]["form"] and (told[k]["found"] or theirs not in more["forms"]):  # the hero is the director's; who dresses the scene draws it when the store has none
-                        for key in ("hero", "idea"):
-                            more.pop(key, None)
+                    others = {q["hero"]["form"] for i, q in enumerate(told) if i != k}
+                    if more.get("hero", {}).get("form") in others:
+                        del more["hero"]
                     told[k] = {**told[k], **{key: value for key, value in more.items() if value}}
                     made[k] = made_of(k, told[k])
                     yield journey, made
