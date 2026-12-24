@@ -97,22 +97,43 @@ def _failures() -> dict:
 _writing = threading.Lock()
 
 
+def _write_failures(all_: dict) -> None:
+    DANCES.mkdir(parents=True, exist_ok=True)
+    part = DANCES / f".unlearned.{os.getpid()}"
+    part.write_text(json.dumps(all_, ensure_ascii=False, indent=1))
+    part.replace(DANCES / "unlearned.json")
+
+
 def failed(track: dict, why: Unlearned) -> None:
     with _writing:
-        DANCES.mkdir(parents=True, exist_ok=True)
-        all_ = _failures() | {track["id"]: {"title": track.get("title"), "artist": track.get("artist"), "why": str(why)[:300], "again": round(time.time() + why.again)}}
-        part = DANCES / f".unlearned.{os.getpid()}"
-        part.write_text(json.dumps(all_, ensure_ascii=False, indent=1))
-        part.replace(DANCES / "unlearned.json")
+        _write_failures(_failures() | {track["id"]: {"title": track.get("title"), "artist": track.get("artist"), "why": str(why)[:300], "again": round(time.time() + why.again)}})
+
+
+def _failed(track: dict) -> dict[str, dict]:
+    """What is noted of a song that was not learned and is not worth another try now."""
+    want = _name(track.get("title") or "", track.get("artist") or "")
+    return {id_: f for id_, f in _failures().items() if f["again"] > time.time() and (id_ == track["id"] or _name(f["title"] or "", f["artist"] or "") == want)}
 
 
 def not_yet(track: dict) -> str | None:
     """Why it is not worth another try now."""
-    want = _name(track.get("title") or "", track.get("artist") or "")
-    for id_, f in _failures().items():
-        if f["again"] > time.time() and (id_ == track["id"] or _name(f["title"] or "", f["artist"] or "") == want):
-            return f["why"]
-    return None
+    return next((f["why"] for f in _failed(track).values()), None)
+
+
+_asked: set[tuple[str, str]] = set()  # the songs whose dance he has asked to see
+
+
+def asked_for(track: dict) -> str:
+    """He wants to see the dance of this song: its next performance learns it, whatever kind of song it is, and tries once more when that
+    has failed before. Tells what there is of it now: "known", "new" or "failed"."""
+    _asked.add(_name(track.get("title") or "", track.get("artist") or ""))
+    if known(track):
+        return "known"
+    with _writing:
+        if before := _failed(track):
+            _write_failures({id_: f for id_, f in _failures().items() if id_ not in before})
+    scout(track, learning=False)
+    return "failed" if before else "new"
 
 
 # ------------------------------------------------------------------ 1. finding
@@ -991,7 +1012,9 @@ class _Learning:
 
 def is_danced(track: dict, sheet: dict | None = None) -> bool:
     """A dance song has a point choreography, a ballad none. The ear for styles (taste.py) says how danceable it is: 0.7 and more for the
-    songs that are danced; when it is away, the kind of music has to do."""
+    songs that are danced; when it is away, the kind of music has to do. One whose dance he has asked to see is danced."""
+    if _name(track.get("title") or "", track.get("artist") or "") in _asked:
+        return True
     taste = track.get("taste") or {}
     if "dance" in taste:
         return taste["dance"] >= 0.5

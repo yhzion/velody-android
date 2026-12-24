@@ -356,6 +356,36 @@ class PreparedTest(Dances):
         self.assertEqual([p["point"] for p in told], [None])
         self.assertFalse((self.folder / "unlearned.json").exists())
 
+    def test_the_dance_he_asks_to_see_is_learned_whatever_kind_of_song_it_is_and_whatever_came_of_it_before(self) -> None:
+        song = {**TRACK, "path": "x", "video": {"title": "x"}, "taste": {"dance": 0.2, "genre": [["ballad", 0.7]]}}
+        point_dance.failed(song, point_dance.Unlearned("no video of its dance was found"))
+        other = {**song, "id": "other", "title": "another song"}
+        point_dance.failed(other, point_dance.Unlearned("no video of its dance was found"))
+
+        def learned(track, song, step, ready, wanted):
+            ready(self.keep())
+        with mock.patch.object(point_dance, "scout"), mock.patch.object(point_dance, "_asked", set()):
+            self.assertEqual([point_dance.asked_for(song), point_dance.asked_for(song)], ["failed", "new"])
+            self.assertIsNotNone(point_dance.not_yet(other), "he has not asked for that one")
+            told = self.prepared(song, learned)
+            self.assertEqual([p["point"]["kind"] for p in told], ["made", "real"])
+            self.assertEqual(point_dance.asked_for(song), "known")
+
+    def test_the_gateway_is_told_what_there_is_of_the_dance_he_asks_for(self) -> None:
+        import director
+        sent = []
+
+        class Link:
+            async def send(self, raw):
+                sent.append(json.loads(raw))
+
+            async def __aiter__(self):
+                yield json.dumps({"type": "dance", "id": "m1", "track": TRACK})
+        with mock.patch.object(point_dance, "scout") as scout, mock.patch.object(point_dance, "_asked", set()):
+            asyncio.run(director.control_link(Link()))
+        self.assertEqual(sent, [{"type": "facts", "id": "m1", "data": {"dance": "new"}}])
+        scout.assert_called_once_with(TRACK, learning=False)
+
     def test_what_was_learned_is_there_at_once(self) -> None:
         self.keep()
         told = self.prepared({**TRACK, "path": "x", "video": {"title": "x"}, "taste": {"dance": 0.95}}, AssertionError("learned again"))

@@ -65,6 +65,7 @@ LYRICS_WAIT_S = 6.5  # how long the staging of a song waits for its lyrics; the 
 SHOWN_LESSONS = 20  # so many of those he has had are known by name
 OPEN_LESSONS = 4  # prepared, waiting for him or given
 QUEUED_S = 600.0  # the next songs of a list that is playing
+DANCE_S = 3.0  # the stage tells in no time whether it knows the dance of a song, unless it has only just started; without its word nothing is promised
 ADDS_S = 60.0  # what he says without an order this soon after a search for songs may be more about those
 SKY_S = 300.0  # the weather is fetched again after this
 SONG_S = 600.0  # writing and singing a song never takes longer
@@ -78,6 +79,13 @@ _OPEN_RE = re.compile(r"어느|무엇|무얼|뭐|뭘|어떤|어떻게|몇|언제
 _OF_A_CHANGE_RE = re.compile(r"적용|승인|머지|돌려보|반려")
 _PERMITS_RE = re.compile(r"허용|허락|켜|(?:읽|봐|보|알)[가-힣]*도\s*(?:돼|되|괜찮|좋)|읽게\s*해")  # "메일 봐 줘" asks for mail, and permits nothing
 EXACTLY = "보스가 물은 것의 답이 되는 숫자, 이름, 시각은 소식에 적힌 그대로 말한다."  # the port he asked for, and not that one is free
+# What the mind is told of the dance of a song, by what the stage knows of it.
+DANCES = {
+    "known": "이 노래의 실제 안무를 알고 있어서, 노래가 나오면 화면에서 그 안무를 춘다",
+    "new": "이 노래의 실제 안무는 아직 모른다. 노래가 나오는 동안 안무 영상을 보고 배우고, 배우는 대로 춘다. 아직 모른다고 말한다",
+    "failed": "이 노래의 실제 안무는 전에 영상을 찾아봤지만 배우지 못했다. 노래가 나오는 동안 다시 배워 보고, 배우면 춘다. 아직 모른다고 말한다",
+    "": "지금은 춤을 보여 줄 수 있는지 알 수 없다. 노래만 튼다고 말하고 춤은 약속하지 않는다",
+}
 NO_PRESS = "보스가 버튼을 누르지 않았다. 하지 않았다"
 APP_NEWS = "슬라임 앱을 고치는 일의 소식"  # on the screen; the words of the request are no subject to draw
 _ONLY_RE = re.compile(r"만(?=\s|$|[요.])|한\s*곡|하나만")
@@ -129,6 +137,7 @@ def _norm(text: str) -> str:
     return re.sub(r"[^0-9a-z가-힣]+", "", (text or "").lower())
 
 
+EITHER = "either"
 _WHICH_RE = re.compile(r"추천|골라|고른|뭐|뭘|무슨|어떤|어느|목록|리스트|알려|보여|몇|\?")  # he wants to hear which songs, not only the songs
 
 
@@ -147,6 +156,17 @@ def picked(text: str) -> tuple[dict, list[dict]]:
             song, at = decoder.raw_decode(text, begins.end())
             found.append(song)
     return (head, found) if found else ({}, [])
+
+
+def _bare(name: str) -> str:
+    """The name of a song or a singer without what stands in brackets."""
+    return re.sub(r"\s*[(\[].*?[)\]]", "", str(name)).strip() or str(name)
+
+
+def song_button(track: dict) -> dict:
+    """The choice of one song among others: the singer tells apart two of the same name."""
+    title, artist = _bare(track["title"]), _bare(track.get("artist") or "")
+    return {"label": f"{artist} {title}".strip()[:24], "answer": f"{song_name({'title': title, 'artist': artist})} 틀어 줘"}
 
 
 def song_name(track: dict) -> str:
@@ -394,7 +414,7 @@ class Actions:
         if not await session.side.reads(turn.heard, turn.template):
             turn.template = "none"
             return True, ""
-        if turn.no_answer and turn.template in ("approve", "reject"):
+        if turn.no_answer and turn.template in ("approve", "reject") and not (turn.template == "reject" and turn.sounded and not consent.agrees(turn.words)):  # a no counts over a song, too: she says so, and what was not done can be asked for again
             if turn.overheard:
                 return True, ""
             return False, "질문이 화면에 떠 있는데, 이 말은 소리에 섞였거나 질문보다 먼저 시작돼서 대답으로 치지 않았다. 버튼을 눌러 달라고 한다"
@@ -728,7 +748,9 @@ class Actions:
                  and any(step.template == "music" and not step.dropped for step in other.steps)] if self.adds(turn) else []
         declined = self.live_offers(session).get("action", {}).get("tracks", ())
         started = time.monotonic()
-        choosing = asyncio.create_task(self.curate(session, query, turn.ask, declined))
+        turn.dance = turn.dance or args.get("dance") is True
+        choose = partial(self.curate, session, query, turn.ask, declined, alone=turn.dance)
+        choosing = asyncio.create_task(choose())
         try:
             await handover.sentence_over()
             if not older:
@@ -754,7 +776,7 @@ class Actions:
             moment = self.show(session, unknown, look_up=True)
             if facts := await self.stage.looked_up(moment, LOOKUP_S):
                 session.context["research"] = as_facts(facts)
-                unknown, named, tracks = await self.curate(session, query, turn.ask, declined)
+                unknown, named, tracks = await choose()
             order = next((said for said in consent.parts(turn.words) if consent.known_chart(said)), "")
             if order and consent.known_chart(turn.ask) and not phrases.misquotes(turn.ask, order):
                 order = turn.ask  # better spelled
@@ -763,7 +785,7 @@ class Actions:
                 if songs:
                     self.stage.facts(moment, {"songs": songs})
                 session.context["research"] = songs
-                unknown, named, tracks = await self.curate(session, query, turn.ask, declined)
+                unknown, named, tracks = await choose()
             if unknown:
                 return {"not_found": "말한 목록을 알아내지 못했다"}
         if named and tracks:
@@ -773,20 +795,27 @@ class Actions:
         log.info("music %r -> named=%s %d tracks in %.1fs: %s", query[:60], named, len(tracks), time.monotonic() - started,
                  [t.get("id", "...") for t in tracks])
         turn.mood = turn.mood or not named
+        if either := named == EITHER:
+            turn.either = tracks
         first = len(turn.songs) + 1  # another search of the same request may have numbered its songs already
         turn.songs.update(enumerate(tracks, first))
         if not tracks:
             return {"not_found": query}
-        if named:
+        dance = await self.stage.dance(tracks[0], DANCE_S) if turn.dance and named and not either else ""  # before the song is prepared, which asks whether it is danced
+        if named and not either:
             self.spawn(self.get_ready(session, tracks[0]))  # he will hear it: it is fetched while the answer is written
         self.stage.scout([t for t in tracks if "id" in t])
         songs = {n: {"title": t["title"], "artist": t.get("artist", ""), "minutes": round(t.get("duration_ms", 0) / 60000, 1)}
                  for n, t in enumerate(tracks, first) if "id" in t}
-        if not named and self.wanted(session, turn):
+        if (not named or either) and self.wanted(session, turn):
             turn.moment = self.show(session, turn.ask, data={"songs": list(songs.values())})
             for track in tracks[:2]:
                 self.sound(track["id"])  # he sees them: they are there when he says yes
-        found = {"named": named, "songs": [{"n": n, **song} for n, song in songs.items()]}
+        found = {"named": bool(named), "songs": [{"n": n, **song} for n, song in songs.items()]}
+        if either:
+            found["either"] = "그의 말이 앞의 두 노래에 비슷하게 맞는다. 어느 노래인지 묻는다"
+        elif turn.dance and named:
+            found["dance"] = DANCES[dance]
         if len(songs) < len(tracks):
             self.spawn(self._forget_unfound(turn))
             found["then"] = f"그 뒤에 어울리는 노래 {len(tracks) - len(songs)}곡이 저절로 이어서 나온다"
@@ -1065,23 +1094,29 @@ class Actions:
             raise Refused("틀 수 있는 노래를 찾지 못했다")
         if not (raw.get("only") is True and _ONLY_RE.search(turn.words)):
             numbers = [*numbers, *known]  # the song he named, then what goes with it
-        tracks = [known[n] for n in dict.fromkeys(numbers)]
-        self.spawn(self.get_ready(session, tracks[0]))  # downloads while the answer is spoken
+        chosen = [known[n] for n in dict.fromkeys(numbers)]
+        self.spawn(self.get_ready(session, chosen[0]))  # downloads while the answer is spoken
 
-        async def play(phone) -> bool:
+        async def play(phone, tracks: list[dict] = chosen) -> bool:
             await self.phone(phone).let_boss_finish()  # what he is saying may take the song back
             if not self.wanted(phone, turn):
                 log.info("music request %d superseded by %d", turn.request, phone.context["music_request"])
                 return True
+            if turn.dance and (turn.either or turn.mood) and (dance := await self.stage.dance(tracks[0], DANCE_S)) != "known":  # it is known only now which song it is
+                await tell_about(self, phone, turn.ask, {"song": song_name(tracks[0]), "dance": DANCES[dance]}, asks=False)
             if await self.play(phone, tracks, turn.ask):
                 return True
             await tell_about(self, phone, turn.ask, {"failed": f"{song_name(tracks[0])}: 곡을 받아 오다가 막혔다"}, plain=NO_MODEL)
             return False
 
         propose = None
-        if turn.songs and turn.mood:
+        if turn.songs and turn.either:
+            turn.question, turn.say = None, ""  # nothing plays yet, and the buttons play the very songs that were found
+            propose = Question(f"{', 아니면 '.join(map(song_name, turn.either))}, 어느 걸 틀까요?", [song_button(track) for track in turn.either],
+                               [partial(play, tracks=[track]) for track in turn.either], play)
+        elif turn.songs and turn.mood:
             propose = Question("이대로 틀까요?", [LISTEN, OTHERS], [play, None], play)
-        return Ready(play, after_words=True, propose=propose)
+        return Ready(play, after_words=True, propose=propose, aloud=turn.dance)
 
     async def check_decision(self, session, turn: Turn, raw: dict) -> Ready | Question:
         """His yes or no to something that waits, as the mind reads it. It is about the question on the screen that he answers,
@@ -1140,7 +1175,7 @@ class Actions:
         if not any(put and last.endswith(put) and put.rpartition(" ")[0] in getattr(last, "heard", last) for put in (question.text, question.heard, question.hint)):
             on_screen = False  # she has said something else since, and his words may be about that; or he spoke before he had heard it
         heard = not turn.sounded or not question.kind  # a song or a video may have said it
-        if not approved and question.kind != "change" and heard and not consent.agrees(turn.words):
+        if not approved and question.kind != "change" and not consent.agrees(turn.words):  # over a song, too: a no that was none changes nothing
             return Ready(partial(self.withdraw, waits=question.waits))
         if approved and not question.button and heard and (
                 not asked or on_screen and not turn.unsure and (consent.agrees(turn.words, turn.part) or self.repeats(turn.words, question.told))):
@@ -1207,6 +1242,8 @@ class Actions:
         offer = self.live_offers(session).pop("action", {})
         if (question := offer.get("again")) is not None and question.refused is not None:
             await question.refused()
+        if question is not None and session.question is not None and session.question.text == question.text:
+            await session.end_question(None)  # he said it over a song, and it still stands on the screen
         if offer.get("tracks"):
             session.context.pop("songs_found", None)
             await self.send(session, protocol.msg("music", action="offer", track=None, tracks=[]))
@@ -1595,13 +1632,14 @@ class Actions:
         self.clear_stage(session)
 
     async def curate(self, session, query: str, text: str, declined: list[dict] = (),
-                     count: int = 6) -> tuple[str, bool, list[dict]]:
+                     count: int = 6, alone: bool = False) -> tuple[str, bool | str, list[dict]]:
         """Pick real songs like a DJ (LLM), then find one clean upload per song.
 
-        Returns (what to look up first, whether the boss named what he wants to hear, the songs). A
+        Returns (what to look up first, whether the boss named what he wants to hear, or EITHER when he
+        named one song and it may be the first or the second, the songs). A
         chart or list from the conversation is played as it is, in its order and length; one the
         conversation has not covered yet has to be looked up. Otherwise his taste and recent plays
-        steer the pick so every request sounds a little different."""
+        steer the pick so every request sounds a little different. ``alone``: of a song he named only that one."""
         played = [f"{t['artist']} - {t['title']}" for t in [*self.state.get("played", [])[-30:], *declined]]
         taste = ""
         if self.deps.memory is not None:
@@ -1620,7 +1658,12 @@ class Actions:
             f"Last facts found (in full):\n{found[:4000] or '(none)'}\n"
             f"Videos YouTube found for the same words:\n{heard}\n"
             "His words come from speech recognition, so a singer or song may be misspelled ('리셋느' is '리센느'): find the singer or song "
-            "he named among the videos above and write its right name.\n"
+            "he named among the videos above and write its right name. When nobody knows a song of the name that was heard, the song that most of the videos "
+            "are of is the one he meant, however different its name is written.\n"
+            "either: true when he named a song and no singer, and two well-known songs by different singers have that name or sound like it "
+            "('헬로': Hello by Adele, Hello by 허각), and neither the talk nor what you know about him tells which; then write these two first. "
+            "False when nearly everybody who says it means the same one, and when it is one song sung by several.\n"
+            "If his words name no song but the talk is about one ('노래로 틀어 줘', '그거 틀어 줘'), he means that song: it is named, and comes first.\n"
             "If he means a chart or list from the talk or the facts ('아까 그 차트', '1위부터 10위까지', '탑텐'), choose nothing new: write "
             "those songs in that order, as many as he said. If he names a chart or ranking that is in neither, leave songs empty and write "
             "in need_list one Korean sentence asking for that list ('지금 멜론 차트 1위부터 10위까지 알려 줘').\n"
@@ -1630,10 +1673,16 @@ class Actions:
             f"For a mood choose {count + 2} songs that really exist, by different singers, not the same choice as last time. "
             "Write the original title and the original singer exactly. count: how many songs to play (the length of a list, else "
             f"{count}). named: true if he named a song, singer, chart or list, false if only a mood or genre.\n"
-            'Only one JSON object, without spaces between its parts: {"need_list":"","named":false,"count":6,"songs":[{"title":"...","artist":"..."}]}'
+            'Only one JSON object, without spaces between its parts: {"need_list":"","named":false,"either":false,"count":6,"songs":[{"title":"...","artist":"..."}]}'
         )
+        talk = _norm(" ".join(line for _, line in turns[:-1]))
+
+        def names(song: dict) -> bool:
+            """Whether his own words may name what he wants to hear, or point at the song they have just talked about ("노래로 틀어 줘")."""
+            return _ANY_SONG_RE.fullmatch(text) is None or _ANY_SONG_RE.fullmatch(query) is None and _norm(_bare(song["title"])) in talk
+
         picks: asyncio.Queue = asyncio.Queue()
-        reading = self.spawn(self._read_picks(prompt, _ANY_SONG_RE.fullmatch(text) is None, likely, picks))
+        reading = self.spawn(self._read_picks(prompt, names, likely, picks))
         found, tracks, head = self._found(picks, session.context.get("research", "")), [], {}
         try:
             async for head, track in found:
@@ -1644,7 +1693,12 @@ class Actions:
                 tracks.append(track)
                 with contextlib.suppress(TypeError, ValueError):
                     count = max(1, min(int(head.get("count") or count), 12))
-                if head["named"] and count > 1 and not _WHICH_RE.search(text):
+                either = head["named"] and head.get("either") is True
+                if either and len(tracks) == 2:
+                    return "", EITHER, tracks
+                if head["named"] and alone and not either:
+                    return "", True, tracks
+                if head["named"] and not either and count > 1 and not _WHICH_RE.search(text):
                     # The first one decides when the music begins: the others are found while he is told and it is fetched.
                     places = [{"title": "", "artist": ""} for _ in range(count - 1)]
                     filling = self.spawn(self._fill(places, found, reading))
@@ -1652,7 +1706,7 @@ class Actions:
                     filling.add_done_callback(self._filling.discard)
                     reading = None
                     return "", True, [track, *places]
-                if len(tracks) == count:
+                if len(tracks) == max(count, 2 if either else 1):
                     break
             return "", bool(tracks and head.get("named")), tracks
         finally:
@@ -1679,20 +1733,20 @@ class Actions:
         await handover.sentence_over()
         self.sound(track_id)
 
-    async def _read_picks(self, prompt: str, names: bool, likely: asyncio.Task, picks: asyncio.Queue) -> None:
-        """``names``: whether he may have named what he wants to hear. Puts (what stands before the songs, song, its uploads) for every song as soon as it is written, and (all of it, None, None)."""
+    async def _read_picks(self, prompt: str, names: Callable[[dict], bool], likely: asyncio.Task, picks: asyncio.Queue) -> None:
+        """``names``: whether he may have named what he wants to hear, by the first song. Puts (what stands before the songs, song, its uploads) for every song as soon as it is written, and (all of it, None, None)."""
         quick = SimpleNamespace(stream_role=lambda _, *about, **how: self.roles.stream_role("quick", *about, **how))
         text, told, whole = "", 0, {}
 
         def take(head: dict, songs: list) -> None:
             nonlocal told
-            if not names:
+            songs = [song for song in songs if isinstance(song, dict) and song.get("title") and song.get("artist")]
+            if not songs or not names(songs[0]):
                 head["named"] = False
             for song in songs[told:]:
                 told += 1
-                if isinstance(song, dict) and song.get("title") and song.get("artist"):
-                    song = {"title": str(song["title"]).strip(), "artist": str(song["artist"]).strip()}
-                    picks.put_nowait((head, song, asyncio.create_task(self._uploads(song, likely))))
+                song = {"title": str(song["title"]).strip(), "artist": str(song["artist"]).strip()}
+                picks.put_nowait((head, song, asyncio.create_task(self._uploads(song, likely))))
 
         try:
             messages = [{"role": "system", "content": role_pool.JSON_HINT}, {"role": "user", "content": prompt}]

@@ -752,6 +752,16 @@ class ActsTest(BoxCase):
                     self.freeze("telegram", text="y", files=["/work/a.pdf"])):
             self.assertRegex(agent_acts.question(act)[0], r"내용을 여기서 볼 수 없는 파일: \S*a\.pdf", act["kind"])
 
+    def test_a_long_text_is_named_and_not_poured_over_the_question(self):
+        """What goes out to somebody is still shown whole."""
+        for name, text in (("a", "가" * 5000), ("b", "나" * 5000), ("c", "짧은 글")):
+            (self.box["work"] / f"{name}.sh").write_text(text)
+        asked = agent_acts.question(self.freeze("place", files=[{"from": f"/work/{name}.sh", "to": f"~/code/{name}.sh"} for name in "abc"]))[0]
+        self.assertIn("가" * 5000, asked)
+        self.assertIn("c.sh에 적힌 것 전부:\n짧은 글", asked)
+        self.assertRegex(asked, r"싣지 않은 파일: \S*b\.sh \(5,000자\)$")
+        self.assertIn("나" * 5000, agent_acts.question(self.freeze("mail", to=["a@b.kr"], subject="글", body="보내요.", files=["/work/a.sh", "/work/b.sh"]))[0])
+
     def test_a_folder_says_what_is_in_it(self):
         ours, his = self.home / "Documents/슬라임/묶음", self.home / "Documents/옛것"
         for folder in (ours, his):
@@ -818,6 +828,19 @@ class ActsTest(BoxCase):
             self.count += 1
             act = agent_acts.freeze(kind, given, self.box, self.folder / "acts" / str(self.count), ["~/Documents/연봉계약.txt", "렉스 탭"])
             self.assertIn("이 일이 읽은 것: 문서/연봉계약.txt, 렉스 탭", agent_acts.question(act)[0])
+
+    def test_the_code_she_runs_from_is_not_changed_by_a_job(self):
+        """2026-12-24: half a change of the running page was put to him, 27,000 characters under one button."""
+        herself = self.home / "code/velody"
+        (herself / "backend").mkdir(parents=True)
+        (herself / "backend/page.js").write_text("runs")
+        with mock.patch.object(agent_acts, "HERSELF", herself):
+            for to in ("~/code/velody/backend/page.js", "~/code/velody/new.patch", "~/code/velody"):
+                with self.assertRaisesRegex(Refused, "자기 코드", msg=to):
+                    self.place(to)
+            with self.assertRaisesRegex(Refused, "자기 코드"):
+                self.freeze("delete", paths=["~/code/velody/backend/page.js"])
+            self.place("~/code/velody-notes/a.txt")
 
     def test_moving_never_replaces_and_stays_in_his_folders(self):
         (self.home / "Documents/b.txt").write_text("b")
