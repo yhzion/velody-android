@@ -453,6 +453,7 @@ class Deps:
     to_stage: Callable[[dict], None] | None = None  # a waiting question goes to the stage server through this
     for_her: Callable[[str, list, bool], Awaitable[bool]] | None = None  # a quick look at whether words are for Velody (``side_talk``)
     singing: Callable[[str, dict], Awaitable[bool]] | None = None  # ... and at whether he sings along where she has asked him to
+    recall: Callable[[str, int], Awaitable[list[dict]]] | None = None  # what was said before that may answer a question (``recall.py``)
     support: Callable[["PhoneSession"], Any] | None = None  # conversation support for a phone (``support.Support``)
 
 

@@ -999,7 +999,10 @@ class Actions:
     async def find_memories(self, session, turn: Turn, args: dict) -> dict:
         if self.deps.memory is None:
             return {"failed": "기억을 볼 수 없다"}
-        return {"memory": await asyncio.to_thread(self.deps.memory.agent_context, 3000)}
+        known = {"memory": await asyncio.to_thread(self.deps.memory.agent_context, 3000)}
+        if self.deps.recall is not None and (said := await self.deps.recall(str(args.get("about") or turn.ask), 8)):
+            known["said_then"] = said
+        return known
 
     async def find_songs(self, session, turn: Turn, args: dict) -> dict:
         """Songs that exist and can be played. A list he named and nobody has read out yet is looked up first."""
@@ -2724,7 +2727,9 @@ def install(deps) -> Actions:
     import agent_jobs
     import model_choice
     import music
+    import recall
     import roles
+    import senses
     import stage_link
     import support
     import support_store
@@ -2751,7 +2756,19 @@ def install(deps) -> Actions:
     async def look(role: str, system: str, user: str, max_tokens: int, within: float) -> str:
         return await asyncio.to_thread(model_choice.answer, role, [{"role": "system", "content": system}, {"role": "user", "content": user}], max_tokens, within)
 
-    deps.support = lambda session: support.Support(session, records, stage, look)
+    if deps.memory is not None:
+        earlier = recall.Recall(deps.memory.db_path, records.path)
+
+        async def recalled(question: str, most: int) -> list[dict]:
+            """What was said before; the present talk, which everybody has at hand, is no memory yet."""
+            try:
+                return await asyncio.to_thread(earlier.find, question, most, time.time() - 120)
+            except Exception:
+                log.exception("nothing recalled")
+                return []
+
+        deps.recall = recalled
+    deps.support = lambda session: support.Support(session, records, stage, look, lambda audio: asyncio.to_thread(senses.sound, audio))
 
     def start() -> None:
         stage.start()
