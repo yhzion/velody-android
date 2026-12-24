@@ -90,6 +90,8 @@ template:
   The dance (안무, 춤, 챌린지) of a song he names or has just talked about, to see it, to learn it or how it goes ("안무 쉽게 알려 줘"), is music, never explain, research or job: facts songs with "dance":true. You dance it on the screen while the song plays; say that you play it and what dance in the facts tells ("안무는 아직 몰라서, 노래 나오는 동안 배워서 출게요").
   A question about a song (what its words mean, when it came out, "요즘 유행하는 챌린지가 뭐야?") is research, and nothing is played for it.
   To play, ask for facts songs, then action {"do":"play","songs":[numbers]}; the other songs found follow the ones you pick. Add "only":true only if he wants just that song and nothing after it. If he named a song, singer or list (named), play at once; if he only gave a mood, ask with question whether to play these. Stopping and skipping need no facts: action {"do":"stop"}, pause, resume, next.
+  To hear the song under "Music" below once more ("다시 틀어 줘", "처음부터 다시 틀어 줘", "한 번 더 들려 줘") needs none either: action {"do":"again"}; it begins anew, and what followed it follows again.
+  again is only for that very song: another one ("다른 노래 다시"), one he names or one from earlier in the talk is a search for songs, "계속" is resume. When no song stands under "Music", "다시 틀어 줘" is a search for the song of the talk.
 - song: composing a new song, only when he asks for one to be made ("노래 하나 지어 줘"); otherwise 노래 means music. action {"about":"what the song is about"}. Takes minutes.
 - screen: draw, decorate, maps, 3D, change the mood of the screen. facts look_up. What is found is on the screen already; what not_found names is not.
 - clear: clear the screen, also while a song plays ("화면 초기화해 줘", "화면 다 치워"). action {"do":"clear"}.
@@ -894,6 +896,9 @@ class Answer:
                 and not self.actions.live_offers(self.session).get("action", {}).get("tracks"):
             step.facts, step.say, step.action, step.question = [{"tool": "songs", "args": {"query": step.ask}}], "", None, None
             return  # it chose among songs that nobody has looked for yet
+        if step.template == "music" and isinstance(step.action, dict) and step.action.get("do") == "again" and not step.found and not self.actions.once_more(self.session, step):
+            step.facts, step.say, step.action, step.question = [{"tool": "songs", "args": {"query": step.ask}}], "", None, None
+            return  # nothing is known to have played: the song he means has to be found
         if step.template == "music" and step.action is None and step.songs and (step.either or read_question(step.question) is not None):
             step.action = {"do": "play"}  # what else could he be asked about them
         if step.action is not None and TEMPLATES[step.template]:

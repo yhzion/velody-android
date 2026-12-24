@@ -2661,6 +2661,102 @@ class SoonerTest(ActionsCase):
         self.assertEqual(actions.picked("그 노래는 [없음]"), ({}, []))
 
 
+class AgainTest(ActionsCase):
+    """2026-12-24, 20:18: "다시 틀어줘" looked for the song that was playing and began it after 15.0 s; at 14:20 it brought eight other songs."""
+
+    LIST = [{"id": f"vid{i}aaaa", "title": f"곡{i}", "artist": f"가수{i}", "duration_ms": 200000} for i in range(4)]
+    AGAIN = {"template": "music", "action": {"do": "again"}, "say": "네, 다시 틀게요."}
+
+    def playing(self, at=1, plan=None, **about):
+        """The song number ``at`` of a list plays, or has ended ``ago`` seconds ago."""
+        ago = about.pop("ago", None)
+        a = self.make(plan or self.AGAIN)
+        session = self.phone(a, music_playing=ago is None, **about)
+        session.context.update(playlist={"tracks": [dict(t) for t in self.LIST], "query": "겨울"}, now_playing=self.LIST[at]["id"], played_at=time.time() - (ago or 0))
+        return a, session
+
+    def sent(self, session):
+        return [(m["action"], m["track"]["id"]) for m in session.of("music")]
+
+    def test_the_song_begins_anew_and_the_same_songs_follow_without_a_search_or_a_second_call(self):
+        for ago in (None, 60):  # it plays, or it has ended
+            a, session = self.playing(ago=ago)
+            run(self.say(a, session, "다시 처음부터 틀어 줘", settle=0.1))
+            self.assertEqual(self.sent(session), [("play", "vid1aaaa"), ("queue", "vid2aaaa"), ("queue", "vid3aaaa")], ago)
+            self.assertEqual((len(a.roles.minds), a.roles.prompts, session.reports), (1, [], []), "the song is the answer")
+            self.assertEqual(a.stage.of("perform"), [("fold", "vid1aaaa")])
+
+    def test_songs_that_are_still_looked_for_follow_it_too(self):
+        a, session = self.playing()
+        late = {"title": "", "artist": ""}
+
+        async def flow():
+            filling = asyncio.create_task(asyncio.sleep(0.2))
+            filling.add_done_callback(lambda _: late.update(self.LIST[3]))
+            a._filling.add(filling)
+            filling.add_done_callback(a._filling.discard)
+            await a.play(session, [dict(self.LIST[2]), late], "겨울")
+            session.sent.clear()
+            await self.say(a, session, "다시 틀어 줘", settle=0.4)
+
+        run(flow())
+        self.assertEqual(self.sent(session), [("play", "vid2aaaa"), ("queue", "vid3aaaa")])
+
+    def test_a_line_of_the_song_does_not_begin_it_anew(self):
+        for words, called, begins in (("다시 사랑한다 말할까", False, False), ("다시 한번 나를 안아 줘", False, False), ("다시 틀어 줘", False, True), ("처음부터 다시", False, True), ("한 번 더", True, True)):
+            a, session = self.playing(called=called)
+            session.context["over_sound"] = [words]
+            run(self.say(a, session, words, settle=0.1))
+            self.assertEqual((bool(self.sent(session)), session.reports), (begins, []), words)
+
+    def test_whose_words_they_were_is_judged_as_for_any_song_that_is_to_begin(self):
+        """``SideTalk._hers`` is stricter with "play" than with an order to the player."""
+        a, session = self.playing()
+        run(self.say(a, session, "처음부터 다시"))
+        self.assertEqual(session.judgements[-1], ("처음부터 다시", "play"))
+
+    def test_without_a_song_or_for_another_one_it_is_a_search_as_ever(self):
+        for words, about in (("다시 틀어 줘", {"ago": actions.AGAIN_S + 1}), ("다른 노래 다시 틀어 줘", {}), ("그 노래 말고 다시 틀어 줘", {})):
+            a, session = self.playing(**about)
+            a.roles.songs, a.roles.named = SNOW, True
+            write = a.roles.write
+
+            def found(messages):
+                if messages[-1]["content"].startswith("The facts you asked for"):
+                    a.roles.plan["action"] = {"do": "play", "songs": [1]}
+                return write(messages)
+
+            a.roles.write = found
+            run(self.say(a, session, words, settle=0.1))
+            self.assertEqual([m["track"]["title"] for m in session.of("music")][:1], ["Snowman"], words)
+
+    def test_with_no_song_at_all_nothing_begins_and_the_mind_hears_of_none(self):
+        a = self.make({**self.AGAIN, "say": "어떤 노래를 틀까요?"})
+        session = self.phone(a)
+        with mock.patch.object(a, "find_songs", mock.AsyncMock(return_value={"not_found": "다시"})) as looked:
+            run(self.say(a, session, "다시 틀어 줘"))
+        self.assertEqual((looked.await_count, session.of("music")), (1, []))
+        self.assertNotIn("Music:", a.roles.minds[0])
+
+    def test_the_mind_is_told_which_song_has_just_ended(self):
+        a, session = self.playing(ago=60)
+        run(self.say(a, session, "다시 틀어 줘"))
+        self.assertIn("Music: 가수1의 곡1 was playing until just now.", a.roles.minds[0])
+
+    def test_a_song_that_cannot_be_fetched_again_is_told(self):
+        a, session = self.playing()
+        with mock.patch.object(a, "play", mock.AsyncMock(return_value=False)):
+            run(self.say(a, session, "다시 틀어 줘"))
+        self.assertEqual(session.reports, [a.roles.refusal])
+
+    def test_how_long_ago_a_song_has_ended_goes_by_what_the_phone_reports(self):
+        a, session = self.playing(ago=actions.AGAIN_S + 1)
+        run(a.on_control(session, {"type": "playback", "track_id": "vid1aaaa", "playing": False}))
+        self.assertEqual(a.last_songs(session), [])
+        run(a.on_control(session, {"type": "playback", "track_id": "vid1aaaa", "playing": True}))
+        self.assertEqual([t["id"] for t in a.last_songs(session)], ["vid1aaaa", "vid2aaaa", "vid3aaaa"])
+
+
 class SongTest(ActionsCase):
     PLAN = {"template": "song", "action": {"about": "고래"}, "say": "고래 노래 지어 볼게요."}
 

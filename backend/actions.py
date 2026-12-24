@@ -76,6 +76,7 @@ OPEN_LESSONS = 4  # prepared, waiting for him or given
 QUEUED_S = 600.0  # the next songs of a list that is playing
 WISH_S = 2.0  # the stage says at once what of a wish cannot be done
 DANCE_S = 3.0  # the stage tells in no time whether it knows the dance of a song, unless it has only just started; without its word nothing is promised
+AGAIN_S = 300.0  # so long after its last note "다시 틀어 줘" still means the song that has ended
 ADDS_S = 60.0  # what he says without an order this soon after a search for songs may be more about those
 ALBUM_SEARCHES = 4  # songs of an album that are looked for side by side, the first ones first
 SKY_S = 300.0  # the weather is fetched again after this
@@ -128,6 +129,9 @@ DANCES = {
 }
 NO_PRESS = "보스가 버튼을 누르지 않았다. 하지 않았다"
 APP_NEWS = "벨로디 앱을 고치는 일의 소식"  # on the screen; the words of the request are no subject to draw
+# "다시 틀어 줘" over a song that may be what was heard: it speaks of playing, or of nothing but the song and once more. "다시 사랑한다 말할까" is a line of one.
+_AGAIN_RE = re.compile(r"(?=.*(?:다시|또|한번더|처음|반복))(?:.*(?:틀어|재생).*|(?:이|그|방금|노래|음악|곡|거|좀|한번|더|또|다시|처음|부터|으로|반복|들려|들을|듣|고싶어|래|해|줘|주세요|요)+)")
+_NOT_THIS_RE = re.compile(r"다른|말고|아까|전에|저번|지난번|어제")  # ... and here he means another one than the last
 _ONLY_RE = re.compile(r"만(?=\s|$|[요.])|한\s*곡|하나만")
 
 # The questions the code itself puts, since what he agrees to has to be shown to the letter.
@@ -681,8 +685,8 @@ class Actions:
             waiting.append("update: whether to install the new version of the app")
         return {
             "Where he is": self.place(session),
-            "Music": session.music_playing and f"playing {playing}. Its lyrics may be heard among his words. What is no request is none. "
-                                             + SONG_SCREEN,
+            "Music": f"playing {playing}. Its lyrics may be heard among his words. What is no request is none. " + SONG_SCREEN if session.music_playing
+                     else (last := self.last_songs(session)) and f"{song_name(last[0])} was playing until just now.",
             "Handed over": await asyncio.to_thread(self.jobs_in_view, turn),
             "What you know about him": about,
             "Last facts found": turn.read,
@@ -1044,10 +1048,13 @@ class Actions:
     def meant(session, turn: Turn, raw: Any) -> bool:
         """Whether what the mind is about to do was asked of Velody. Over a song a remark reads like a wish about its screen
         (2026-12-23, "퓨어 타일드가 잘하는 편이네": "네, 글자 크기를 키워 드릴게요.")."""
+        do = raw.get("do") if turn.template == "music" and isinstance(raw, dict) else ""
+        if do == "again" and turn.overheard and _AGAIN_RE.fullmatch(_norm(turn.heard)) is None:
+            session.side.judged(turn.said or turn.heard, "none")
+            return False
         if turn.template != "music" or turn.part:
             return True
-        do = raw.get("do") if isinstance(raw, dict) else ""
-        return session.side.judged(turn.said or turn.heard, do if do in ("wish", "play") else "an order to the player")
+        return session.side.judged(turn.said or turn.heard, do if do in ("wish", "play") else "play" if do == "again" else "an order to the player")
 
     async def check(self, session, turn: Turn, raw: Any) -> Ready | Question:
         checks = {"music": self.check_music, "song": self.check_song, "clear": self.check_clear, "memory": self.check_memory,
@@ -1310,10 +1317,22 @@ class Actions:
                 await self.send(phone, protocol.msg("music", action=do, track=None, tracks=[]))
 
             return Ready(control)
+        if do == "again" and not turn.songs:
+            if not (tracks := self.once_more(session, turn)):
+                raise Refused("지금 나오거나 방금 끝난 노래가 없어서 다시 틀 수 없었다")
+            turn.question, turn.say = None, ""  # the song is the answer
+            self.supersede(session, turn)
+
+            async def again(phone) -> None:
+                await self.phone(phone).let_boss_finish()
+                if self.wanted(phone, turn) and not await self.play(phone, tracks, phone.context["playlist"]["query"]):
+                    raise Refused("그 노래를 다시 받아 오다가 막혔다")
+
+            return Ready(again, after_words=True)
         if do == "wish":
             turn.question = None  # nothing to ask about
             return self.wish(session, turn, {**raw, "text": turn.heard} if raw.get("text") and self.confides(session) else raw)
-        if do != "play":
+        if do not in ("play", "again"):
             raise Refused("노래로 무엇을 할지 틀리게 적혀서 할 수 없었다")
         offer = self.live_offers(session).get("action", {})
         known = turn.songs or dict(enumerate(offer.get("tracks", ()), 1))
@@ -1868,6 +1887,20 @@ class Actions:
 
     # ------------------------------------------------------------- music
 
+    @staticmethod
+    def last_songs(session) -> list[dict]:
+        """The song that plays or has just ended, and those that follow it; [] when none is known. Some may still be looked for (``_fill``)."""
+        playlist = session.context.get("playlist", {})
+        tracks, now = playlist.get("tracks", []), session.context.get("now_playing")
+        at = next((n for n, track in enumerate(tracks) if track["id"] == now), None)
+        if at is None or time.time() - session.context.get("played_at", 0.0) > AGAIN_S:
+            return []
+        return [*tracks[at:], *playlist.get("coming", ())]
+
+    def once_more(self, session, turn: Turn) -> list[dict]:
+        """What "again" plays: the last song and those that follow it, or [] when his words are about another one."""
+        return [] if _NOT_THIS_RE.search(turn.heard) else self.last_songs(session)
+
     async def stop_music(self, session) -> None:
         await self.send(session, protocol.msg("music", action="stop", track=None, tracks=[]))
         self.silence(session)
@@ -2224,8 +2257,8 @@ class Actions:
             log.info("play %s skipped: playlist superseded", first.get("id"))
             return True  # another playlist, or silence, was asked for while this song was downloading
         found = [track for track in tracks if "id" in track]
-        session.context["playlist"] = {"tracks": found, "query": query}
-        session.context["now_playing"] = first["id"]
+        session.context["playlist"] = {"tracks": found, "coming": [track for track in tracks if "id" not in track], "query": query}
+        session.context.update(now_playing=first["id"], played_at=time.time())
         self.keep_playlist(session.device, found, query)
 
         async def start(phone) -> None:
@@ -2249,7 +2282,7 @@ class Actions:
             if playlist != self._playlist:
                 return
             playing = session.context["playlist"]
-            playing["tracks"] = [playing["tracks"][0], *tracks]
+            playing.update(tracks=[playing["tracks"][0], *tracks], coming=[])
             self.keep_playlist(session.device, playing["tracks"], playing["query"])
         for position, track in enumerate(tracks):
             try:
@@ -2494,6 +2527,8 @@ class Actions:
         if kind == "hello":
             self.phone_arrived(session)
         elif kind == "playback":
+            if data.get("playing"):
+                session.context["played_at"] = time.time()
             self.on_playback(session, data.get("track_id"))
         elif kind == "goodbye":
             self.clear_stage(session)

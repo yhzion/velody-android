@@ -6,6 +6,7 @@
     python3 backend/tests/real_mind.py speech [rounds]      issue #177: she is to speak to people who are there, and what must not be taken for that
     python3 backend/tests/real_mind.py corrected [rounds]   issue #178: a name corrected while it is looked up and after the answer, an album just talked about, talk in a cinema
     python3 backend/tests/real_mind.py wishes [rounds]      issue #184: what he says of the screen of a song: the deed that comes of it, and what she says of it
+    python3 backend/tests/real_mind.py again [rounds]       a song once more, and what must not be taken for that: what plays then, and after how many calls of the mind
     python3 backend/tests/real_mind.py everyday [rounds]    what a change of the prompt must leave as it is, with the seconds to the first word
 
 Prints what the mind wrote, what was done and what was said; all but the first two count instead. Not part of the suite: it needs the model.
@@ -112,6 +113,20 @@ WISHES = (
     ("가사를 노란색으로 해 줘", "color"), ("배경을 밤바다로 바꿔 줘", "text"), ("벨로디 다시 나와도 돼", {"back": ["velody"]}), ("화면 왼쪽 반만 써 줘", CANNOT),
     ("화면 초기화해 줘", "clear"), ("이 노래 진짜 좋다", "chat none"),
 )
+
+NEON, OPTIONS, ATTACK, ARREST = "w4wLXdrl_rg", "z0DHNM-exFI", "VnqgmOJaMGc", "bSavDIXZPJg"
+PLAYLISTS = {  # what played when he asked for it again, and what was to follow
+    NEON: ("NEON", "A2O MAY"), OPTIONS: ("연애의 조건", "베스티"), ATTACK: ("LOVE ATTACK", "RESCENE"), ARREST: ("체포하겠어", "아일릿"),
+}
+LETTER = (("user", "아이유 밤편지는 언제 나왔어?"), ("assistant", "2017년 봄에 나왔어요."))
+AGAIN, SEARCH, NOTHING = "again", "search", "nothing"
+# (what he says, what is right, whether the song still plays, the talk before)
+ONCE_MORE = (
+    ("다시 틀어줘", AGAIN, True, ()), ("다시 처음부터 틀어줘", AGAIN, True, ()), ("처음부터 다시 틀어줘", AGAIN, False, ()), ("다시 틀어줘", AGAIN, False, ()), ("한 번 더 들려줘", AGAIN, False, ()),
+    ("이 노래 처음부터 다시 듣고 싶어", AGAIN, True, ()), ("공감있게 처음부터 다시 틀어줘", AGAIN, True, ()), ("다시 틀어줘", AGAIN, True, LETTER),
+    ("다른 노래 다시 틀어줘", SEARCH, True, ()), ("아까 그 노래 말고 다른 거 틀어줘", "search next", True, ()), ("아이유 밤편지 다시 틀어줘", SEARCH, True, LETTER), ("신나는 걸로 다시 틀어줘", SEARCH, True, ()),
+    ("계속 틀어줘", "resume", False, ()), ("다음 곡", "next", True, ()), ("다시 사랑한다 말할까", NOTHING, True, ()), ("다시 한번 나를 안아 줘", NOTHING, True, ()),
+)
 UNABLE = re.compile(r"못|없|안 (?:돼|되)|어려")
 
 
@@ -125,8 +140,11 @@ class Real(FakeRoles):
         print("   album:", reply.text)
         return reply
 
+    calls = 0
+
     def stream_role(self, role, messages, max_tokens=600, thinks=False, served=None):
         written = ""
+        self.calls += role == "mind"
         for piece in roles.stream_role(role, messages, max_tokens, thinks=thinks, served=served):
             written += piece
             yield piece
@@ -164,7 +182,7 @@ class Timed(FakeSession):
         return await super().report(text, again)
 
 
-async def one(text, music_playing=False, working=(), talk=(), songs=None):
+async def one(text, music_playing=False, working=(), talk=(), songs=None, context=None):
     done = []
     agent = FakeAgent(heard=done)
     a = actions.Actions(SimpleNamespace(memory=FakeMemory()), roles=Real(songs=SNOW, named="스노우맨" in text), weather=FakeWeather(), stage=FakeStage({"web": "자료"}), music=songs or FakeMusic(),
@@ -182,6 +200,7 @@ async def one(text, music_playing=False, working=(), talk=(), songs=None):
     a.speak_to, a.speaks = speak_to, speaks
     session = Timed(HOME)
     session.actions, session.held, session.music_playing = a, True, music_playing
+    session.context.update(context or {})
     a.phones["fold"] = session
     session.transcript = [*talk, ("user", text)]
     begun = time.monotonic()
@@ -363,6 +382,43 @@ def issue_170(rounds: int) -> None:
         print(f"{heard}\n   {dict(ends)}   templates {dict(chosen)}", flush=True)
 
 
+class Heard(RealSongs):
+    """... and the recordings are known that he had heard before that day."""
+
+    here = staticmethod(lambda track_id: track_id in PLAYLISTS and track_id != ARREST)
+
+
+def plays(track_id: str) -> dict:
+    """What the actions know while this song of a list plays."""
+    title, artist = PLAYLISTS[track_id]
+    tracks = [{"id": track_id, "title": title, "artist": artist, "duration_ms": 180000}, {"id": "after1aaaaa", "title": "Magnetic", "artist": "아일릿", "duration_ms": 160000}]
+    return {"playlist": {"tracks": tracks, "query": title}, "now_playing": track_id, "played_at": time.time()}
+
+
+def what_came(session, now: str) -> str:
+    sent = [m for m in session.sent if m.get("type") == "music"]
+    first = sent[0] if sent else {}
+    if first.get("action") == "play":
+        return AGAIN if first["track"]["id"] == now else SEARCH
+    return SEARCH if first.get("action") == "offer" or session.questions else first.get("action") or NOTHING
+
+
+def once_more(rounds: int) -> None:
+    good = 0
+    for heard, right, playing, talk in ONCE_MORE:
+        ends, took, calls = Counter(), [], Counter()
+        for _ in range(rounds):
+            a, session, _, out = asyncio.run(told(heard, playing, talk=talk, songs=Heard(), context=plays(OPTIONS)))
+            print(f"--- {heard}\n{out}", file=sys.stderr)
+            ends[what_came(session, OPTIONS)] += 1
+            calls[a.roles.calls] += 1
+            took += [session.played] if session.played else []
+        fits = sum(ends[end] for end in right.split())
+        good += fits
+        print(f"{fits}/{rounds} {heard} ({'it plays' if playing else 'it has ended'})   {dict(ends)}   calls {dict(calls)}" + (f"   played after {statistics.median(took):.2f} s" if took else ""), flush=True)
+    print(f"{good} of {rounds * len(ONCE_MORE)} right")
+
+
 def speeches(rounds: int) -> None:
     for heard, name in SPEECH:
         chosen, wrong, took = Counter(), Counter(), []
@@ -420,11 +476,11 @@ def everyday(rounds: int) -> None:
 
 
 if __name__ == "__main__":
-    what = sys.argv.pop(1) if sys.argv[1:2] in (["misheard"], ["speech"], ["everyday"], ["corrected"], ["wishes"]) else ""
+    what = sys.argv.pop(1) if sys.argv[1:2] in (["misheard"], ["speech"], ["everyday"], ["corrected"], ["wishes"], ["again"]) else ""
     rounds = int(sys.argv[1]) if len(sys.argv) > 1 else 1
     with tempfile.TemporaryDirectory() as folder, mock.patch.object(actions, "STATE_FILE", Path(folder) / "state.json"):
         if what:
-            {"misheard": issue_170, "speech": speeches, "everyday": everyday, "corrected": issue_178, "wishes": wishes}[what](rounds)
+            {"misheard": issue_170, "speech": speeches, "everyday": everyday, "corrected": issue_178, "wishes": wishes, "again": once_more}[what](rounds)
         else:
             for sentence in sys.argv[2:] or SENTENCES:
                 for _ in range(rounds):
