@@ -212,7 +212,7 @@ class TapTest(GatewayCase, unittest.TestCase):
     """He taps and asks for one thing; there are people around him."""
     __test__ = True
 
-    def tap(self, *said, ear=(), every=1.2, lasts=0.8, synthesize=None, start=None, glued=False):
+    def tap(self, *said, ear=(), every=1.2, lasts=0.8, synthesize=None, start=None, glued=False, recognising=0.0):
         """Says the first of ``said`` after a tap and waits for the answer; the others follow it, ``every`` seconds from the beginning of one to that of the next.
         ``ear``: what it takes for hers, None when it does not answer. Returns what the router was given, and when the tap was over after the end of her answer."""
         holder, read, over = {}, [], []
@@ -234,6 +234,13 @@ class TapTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             holder["deps"].for_her = listens
+            recognise = holder["deps"].transcribe
+
+            async def transcribe(wav):
+                await asyncio.sleep(recognising)
+                return await recognise(wav)
+
+            holder["deps"].transcribe = transcribe
             await ws.send(json.dumps({"type": "hello", "device": "test", "mode": "idle", "wake": False, "aecho": True}))
             await ws.send(json.dumps({"type": "set_mode", "mode": "tap", "reason": "orb_tap"}))
             await self.listen(ws, 0.5)
@@ -278,6 +285,10 @@ class TapTest(GatewayCase, unittest.TestCase):
 
     def test_a_sentence_that_begins_in_time_is_heard_to_its_end(self):
         read, _ = self.tap("내일 비 와?", "그럼 모레 아침에는 우산을 챙겨서 나가는 게 좋을까", ear=("그럼 모레 아침에는 우산을 챙겨서 나가는 게 좋을까",), every=4.5, lasts=3.4)
+        self.assertEqual(len(read), 2)
+
+    def test_the_tap_is_not_over_while_his_words_are_being_recognised(self):
+        read, _ = self.tap("내일 비 와?", "그럼 모레는 어떨까", ear=("그럼 모레는 어떨까",), every=2.0, lasts=1.4, recognising=1.2)
         self.assertEqual(len(read), 2)
 
     def test_her_words_go_on_through_talk_that_is_not_for_her(self):

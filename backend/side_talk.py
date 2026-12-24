@@ -339,7 +339,7 @@ class SideTalk:
             words = None
         if any(not words.known and not words.denied for words in self.waiting):
             return True
-        if self.session.vad.active and self.session.utterance_began <= until:
+        if self.session.boss_goes_on() and self.session.utterance_began <= until:  # or what he has said is being recognised
             return words is None and self.now() - self.session.utterance_began < UNKNOWN_S or words is not None and not words.denied
         return words is not None and words.began <= until and not words.denied
 
