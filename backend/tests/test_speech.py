@@ -212,7 +212,7 @@ class SpeechTest(FaultCase):
         self.write_s = 8.0
         await self.asks()
         await self.over()
-        self.assertEqual(self.words().count("벨로디"), 1, self.words())
+        self.assertEqual(self.words().count("저는 벨로디"), 1, self.words())  # one of her jokes has her name in it as well
         self.assertEqual(self.words().count("복 많이"), 1, self.words())
 
     async def test_a_greeting_for_another_day_is_no_beginning(self):

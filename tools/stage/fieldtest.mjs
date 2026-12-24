@@ -6,6 +6,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// The number in 16 bits. Float16Array has it built in, but not in the Node of every machine.
+const half = h => (h >> 15 ? -1 : 1) * ((h >> 10 & 31) === 31 ? (h & 1023 ? NaN : Infinity) : h >> 10 & 31 ? 2 ** ((h >> 10 & 31) - 15) * (1 + (h & 1023) / 1024) : 2 ** -14 * (h & 1023) / 1024);
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const web = path.join(here, '../../backend/stage/web');
 const { core, ready } = await import(path.join(web, 'core.js'));
@@ -52,7 +55,7 @@ const tests = {
 
   'the liquid takes the form it took'() {
     for (const { name, blobs, step, fields } of forms) {
-      settled(blobs).forEach((f, k) => new Float16Array(halves(fields[k]).buffer).forEach((w, i) => {
+      settled(blobs).forEach((f, k) => Array.from(halves(fields[k]), half).forEach((w, i) => {
         const v = f[i * step];
         assert.ok(Math.abs(v - w) <= Math.abs(w) / 1024 + 2e-5, `${name}: number ${i * step} is ${v} and was ${w}`);
       }));
