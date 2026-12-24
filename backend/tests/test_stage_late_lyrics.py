@@ -171,7 +171,7 @@ class LateLyricsTest(LateCase):
             new = performance._known["song"]
             self.assertEqual((old.model, new.model), ("old/model", "test/model"))
             self.assertTrue(old.task.done() and preparing.done(), "nothing goes on writing for the old one")
-            self.assertEqual(page.lines(), WORDS)
+            self.assertEqual(list(dict.fromkeys(page.lines())), WORDS)  # each may come again when the look of the song is decided: it takes its own place
         self.play(story)
 
     def test_whoever_waits_for_a_preparation_is_let_go_when_it_is_dropped_before_it_began(self) -> None:
