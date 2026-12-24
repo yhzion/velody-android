@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import io.github.yhzion.velody.voice.Mode
 import io.github.yhzion.velody.voice.UiState
 import io.github.yhzion.velody.voice.VoiceState
 import kotlin.math.min
@@ -79,18 +80,21 @@ fun Orb(
     val headphoneAlpha by animateFloatAsState(if (state.music.playing) 1f else 0f, tween(500), label = "orb-phone")
 
     val currentOnTap by rememberUpdatedState(onTap)
-    val gestures = Modifier.pointerInput(Unit) { detectTapGestures(onTap = { currentOnTap() }) }
-
-    // Screen readers and switch access get the same action the gesture offers.
-    val access = Modifier.semantics {
-        role = Role.Button
-        contentDescription = "벨로디. 마이크를 켜거나, 음소거일 때 화면을 누르고 있으면 말할 수 있어요"
-        onClick {
-            currentOnTap()
-            true
+    // While nothing is open a tap does nothing, and she is no button. Otherwise screen readers and switch access get the
+    // same action the gesture offers.
+    val button = if (state.mode == Mode.IDLE) Modifier else Modifier
+        .pointerInput(Unit) { detectTapGestures(onTap = { currentOnTap() }) }
+        .semantics {
+            role = Role.Button
+            onClick {
+                currentOnTap()
+                true
+            }
         }
+    val access = Modifier.semantics {
+        contentDescription = "벨로디. 마이크를 켜거나, 음소거일 때 화면을 누르고 있으면 말할 수 있어요"
     }
-    Canvas(modifier.fillMaxSize().then(gestures).then(access)) {
+    Canvas(modifier.fillMaxSize().then(access).then(button)) {
         val minDim = min(size.width, size.height)
         if (minDim <= 0f) return@Canvas
         val t = timeState.floatValue

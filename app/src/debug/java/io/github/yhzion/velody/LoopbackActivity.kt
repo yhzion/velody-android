@@ -17,10 +17,10 @@ import kotlin.concurrent.thread
 /**
  * Debug-build only: end-to-end loopback test of the phone's voice path.
  *
- * Feeds a 24 kHz 16-bit mono WAV to the app in place of the microphone, holds the screen (tap: until the recording
- * is over) or unmutes the microphone (continuous) for a
- * conversation on the real controller and records what the voice track plays. The track is muted
- * so nothing is heard on the device. Both files live in the app's files dir (push with run-as).
+ * Feeds a 24 kHz 16-bit mono WAV to the app in place of the microphone, holds the screen until the
+ * recording is over (tap) or unmutes the microphone (continuous) for a conversation on the real
+ * controller, and records what the voice track plays. The track is muted so nothing is heard on the
+ * device. Both files live in the app's files dir (push with run-as).
  *
  *   run-as io.github.yhzion.velody.debug sh -c 'cat > files/in.wav'  < in.wav
  *   am start -S -n io.github.yhzion.velody.debug/io.github.yhzion.velody.LoopbackActivity \

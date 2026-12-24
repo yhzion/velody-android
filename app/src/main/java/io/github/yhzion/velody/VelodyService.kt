@@ -114,10 +114,11 @@ class VelodyService : Service() {
     private fun createChannel() {
         val nm = getSystemService(NotificationManager::class.java)
         val channel = NotificationChannel(CHANNEL_ID, "벨로디 듣기", NotificationManager.IMPORTANCE_LOW)
-        channel.description = "벨로디가 듣고 있는 동안 표시됩니다."
+        channel.description = "벨로디와 대화하거나 노래를 듣는 동안 표시됩니다."
         nm.createNotificationChannel(channel)
     }
 
+    /** [listening]: a conversation is open; his microphone may be muted while she answers. */
     private fun buildNotification(listening: Boolean): Notification {
         val openIntent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val openPending = PendingIntent.getActivity(
@@ -140,8 +141,8 @@ class VelodyService : Service() {
         ).build()
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_velody_notify)
-            .setContentTitle(if (listening) "벨로디가 듣고 있어요" else "벨로디가 노래를 들려주고 있어요")
-            .setContentText(if (listening) "앱에서 마이크를 음소거할 수 있어요" else "앱 화면을 누르고 있으면 말할 수 있어요")
+            .setContentTitle(if (listening) "벨로디와 대화 중이에요" else "벨로디가 노래를 들려주고 있어요")
+            .setContentText(if (listening) "앱에서 마이크를 켜거나 음소거할 수 있어요" else "앱 화면을 누르고 있으면 말할 수 있어요")
             .setContentIntent(openPending)
             .setOngoing(true)
             .addAction(stopAction)

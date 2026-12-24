@@ -32,6 +32,7 @@ class InteractionMachineTest {
         assertFalse(m.talking)
         assertAsks(Mode.TAP, CaptureMode.FULL, "orb_hold", m.onEvent(Event.Hold)) // into her answer, or for more
         m.onEvent(Event.Release)
+        repeat(2) { m.onEvent(Event.ServerMode(Mode.TAP, "orb_hold")) } // the gateway answers both
         assertQuiet(Mode.IDLE, CaptureMode.OFF, m.onEvent(Event.ServerMode(Mode.IDLE, "turn_end")))
     }
 
@@ -75,15 +76,78 @@ class InteractionMachineTest {
     @Test
     fun theEndOfTheLastExchangeThatCrossesANewHoldDoesNotLoseIt() {
         m.onEvent(Event.Hold)
-        m.onEvent(Event.ServerMode(Mode.IDLE, "turn_end")) // sent before the gateway knew of the hold
+        val crossing = m.onEvent(Event.ServerMode(Mode.IDLE, "turn_end")) // sent before the gateway knew of the hold
+        assertQuiet(Mode.TAP, CaptureMode.FULL, crossing)
+        assertTrue("not a word is lost until the answer comes", m.talking)
         val t = m.onEvent(Event.ServerMode(Mode.TAP, "orb_hold")) // its answer to the hold
         assertQuiet(Mode.TAP, CaptureMode.FULL, t)
         assertTrue(m.talking)
     }
 
     @Test
+    fun theEndOfTheLastExchangeThatCrossesAShortHoldDoesNotTakeItsAnswer() {
+        m.onEvent(Event.Hold)
+        m.onEvent(Event.Release) // before the gateway's answer to the hold
+        assertQuiet(Mode.TAP, CaptureMode.MUTED, m.onEvent(Event.ServerMode(Mode.IDLE, "turn_end")))
+        assertQuiet(Mode.TAP, CaptureMode.MUTED, m.onEvent(Event.ServerMode(Mode.TAP, "orb_hold")))
+        assertQuiet(Mode.IDLE, CaptureMode.OFF, m.onEvent(Event.ServerMode(Mode.IDLE, "turn_end")))
+    }
+
+    @Test
+    fun afterItsAnswerWhatTheGatewayDoesByItselfCounts() {
+        m.onEvent(Event.Hold)
+        m.onEvent(Event.ServerMode(Mode.TAP, "orb_hold"))
+        assertQuiet(Mode.IDLE, CaptureMode.OFF, m.onEvent(Event.ServerMode(Mode.IDLE, "stop_phrase")))
+        assertTrue("his finger is still there, and the gateway must hear when it goes", m.held)
+        assertFalse(m.talking)
+        assertQuiet(Mode.TAP, CaptureMode.FULL, m.onEvent(Event.ServerMode(Mode.TAP, "report")))
+        m.onEvent(Event.Release)
+        assertFalse(m.held)
+    }
+
+    @Test
+    fun ofAnUnmuteAndAMuteInQuickSuccessionTheLastOneCountsWhateverIsAnsweredFirst() {
+        m.onEvent(Event.MuteToggle)
+        m.onEvent(Event.MuteToggle)
+        assertQuiet(Mode.TAP, CaptureMode.MUTED, m.onEvent(Event.ServerMode(Mode.CONTINUOUS, "orb_unmute")))
+        assertQuiet(Mode.TAP, CaptureMode.MUTED, m.onEvent(Event.ServerMode(Mode.TAP, "mute")))
+        assertQuiet(Mode.IDLE, CaptureMode.OFF, m.onEvent(Event.ServerMode(Mode.IDLE, "turn_end")))
+    }
+
+    @Test
+    fun theAnswerToAnEarlierTouchOfTheSameKindIsNotTakenForTheLastOne() {
+        repeat(4) { m.onEvent(Event.MuteToggle) } // on, off, on, off
+        assertEquals("he is muted", CaptureMode.MUTED, m.capturePolicy())
+        for ((mode, reason) in listOf(Mode.CONTINUOUS to "orb_unmute", Mode.TAP to "mute", Mode.CONTINUOUS to "orb_unmute", Mode.TAP to "mute")) {
+            assertQuiet(Mode.TAP, CaptureMode.MUTED, m.onEvent(Event.ServerMode(mode, reason)))
+        }
+    }
+
+    @Test
+    fun aLinkThatDropsBeforeTheAnswerLeavesNothingToWaitFor() {
+        m.onEvent(Event.Hold)
+        m.onEvent(Event.Disconnected)
+        m.onEvent(Event.Connected)
+        assertQuiet(Mode.TAP, CaptureMode.MUTED, m.onEvent(Event.ServerMode(Mode.TAP, "report")))
+        m.onEvent(Event.Disconnected)
+        m.onEvent(Event.MuteToggle) // nobody is there to answer it
+        m.onEvent(Event.Connected)
+        assertQuiet(Mode.IDLE, CaptureMode.OFF, m.onEvent(Event.ServerMode(Mode.IDLE, "stop_phrase")))
+    }
+
+    @Test
+    fun stoppingIsNotPutOffByAnAnswerThatIsStillToCome() {
+        m.onEvent(Event.Hold)
+        assertAsks(Mode.IDLE, CaptureMode.OFF, "service_stop", m.onEvent(Event.Stop))
+        assertQuiet(Mode.IDLE, CaptureMode.OFF, m.onEvent(Event.ServerMode(Mode.TAP, "orb_hold")))
+        assertQuiet(Mode.IDLE, CaptureMode.OFF, m.onEvent(Event.ServerMode(Mode.IDLE, "service_stop")))
+        assertQuiet(Mode.TAP, CaptureMode.FULL, m.onEvent(Event.ServerMode(Mode.TAP, "report")))
+    }
+
+    @Test
     fun serverModeIsAuthoritative() {
         m.onEvent(Event.MuteToggle)
+        m.onEvent(Event.ServerMode(Mode.CONTINUOUS, "orb_unmute"))
         val t = m.onEvent(Event.ServerMode(Mode.IDLE, "stop_phrase"))
         assertQuiet(Mode.IDLE, CaptureMode.OFF, t)
         assertEquals("stop_phrase", t.reason)

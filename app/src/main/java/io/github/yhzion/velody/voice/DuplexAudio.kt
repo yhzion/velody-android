@@ -1081,7 +1081,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     private var chunker = AudioMath.Chunker()
     private val silence = ShortArray(AudioMath.SAMPLE_RATE / 10) // as long as the longest block
 
-    /** What the microphone records right now is his, and it is sent. */
+    /** What the microphone records right now is sent, and not silence in its place. */
     @Volatile
     var hears = false
         private set
@@ -1096,20 +1096,26 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         if (mode != heardAs) hearAs(mode)
         if (mode == CaptureMode.OFF) return
         if (mode == CaptureMode.MUTED) return send(silence, count)
-        hears = true
-        val level = micSmoother.next(AudioMath.dbLevel(AudioMath.rms(samples, 0, count)))
-        micLevel = level
-        micWaveform.push(level)
-        emitLevels()
         val end = System.nanoTime() / 1_000_000
         val hers = herVoice?.sounds(end - count * 1000L / AudioMath.SAMPLE_RATE, end) == true
         val up = uplink
-        when {
+        hears = when {
             // The microphone that only stands in has no canceller.
-            hers && microphones.coming != null -> send(ShortArray(count), count)
+            hers && microphones.coming != null -> {
+                send(silence, count)
+                false
+            }
+
             up != null -> up.push(samples, count, musicLoudness(), hers, ::send)
-            else -> send(samples, count)
+            else -> {
+                send(samples, count)
+                true
+            }
         }
+        val level = micSmoother.next(AudioMath.dbLevel(AudioMath.rms(samples, 0, count)))
+        micLevel = level
+        micWaveform.push(level)
+        emitLevels() // [hears] is shown with them
         val before = heardSince
         heardSince += count
         if (before < HEARD_LOG_SAMPLES && heardSince >= HEARD_LOG_SAMPLES) {

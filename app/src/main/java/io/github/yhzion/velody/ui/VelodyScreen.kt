@@ -62,8 +62,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
@@ -145,7 +148,8 @@ fun VelodyRoot(
         val address = remember(settings.serverHost, settings.token) {
             StageAddress.of(settings, VoiceController.DEVICE_NAME)
         }
-        // While the microphone is muted, all of this is one button to talk; what lies above it keeps its touches.
+        // While the microphone is muted, all of this is one button to talk, the mute button too: a short tap on it still
+        // unmutes. What lies above keeps its touches.
         val held = if (muted && !showPermissionIntro && !showSettings) Modifier.holdToTalk(controller) else Modifier
         Box(Modifier.fillMaxSize().then(held)) {
             if (address != null) StageView(controller, address, stage, Modifier.fillMaxSize())
@@ -158,6 +162,13 @@ fun VelodyRoot(
                     QuestionCard(question, controller, Modifier.fillMaxSize())
                 }
             }
+
+            MuteButton(
+                muted = muted,
+                ink = argbColor(stage.ink),
+                onToggle = controller::toggleMute,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp),
+            )
         }
 
         Hud(
@@ -170,11 +181,6 @@ fun VelodyRoot(
             onSettings = { showSettings = true },
         )
 
-        MuteButton(
-            muted = muted,
-            onToggle = controller::toggleMute,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp),
-        )
         HeldEdge(controller, Modifier.fillMaxSize())
 
         if (showPermissionIntro) {
@@ -260,7 +266,7 @@ private fun Hud(
         if (unreachable) delay(4_000) // an ordinary start is quicker
         value = unreachable
     }
-    val color by animateColorAsState(ink, tween(1_400), label = "ink")
+    val color by inkNow(ink)
     val quiet = color.copy(alpha = 0.62f)
     val (start, end) = cameraMargins()
     Row(
@@ -283,7 +289,7 @@ private fun Hud(
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             val (notice, onNotice) = when {
                 update != null -> update.text to null
-                needsPermission -> "마이크를 켜 주세요" to onRequestPermissions
+                needsPermission -> "마이크 권한이 필요해요" to onRequestPermissions
                 lost -> "연결 안 됨" to onSettings
                 else -> null to null
             }
@@ -312,12 +318,23 @@ private fun Hud(
     }
 }
 
-/** The microphone, on or muted. Its label says how to talk while it is muted. */
+/** What the app writes over the page follows its ink, as the page goes from one scene to the next. */
 @Composable
-internal fun MuteButton(muted: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier) {
+private fun inkNow(ink: Color): State<Color> = animateColorAsState(ink, tween(1_400), label = "ink")
+
+/** The page leaves this much free for the button in the middle of its bottom row. */
+private val MUTE_BUTTON_WIDTH = 88.dp
+
+/** The microphone, on or muted. Screen readers also hear how to talk while it is muted. */
+@Composable
+internal fun MuteButton(muted: Boolean, ink: Color, onToggle: () -> Unit, modifier: Modifier = Modifier) {
     val accent = if (muted) Color.White.copy(alpha = 0.86f) else Color(0xFF9CC2FF)
+    val labelColor by inkNow(ink)
+    // The page's buttons beside it do not move for larger text, so the label grows only as far as there is room.
+    val labelSize = with(LocalDensity.current) { minOf(11.sp.toDp(), 12.5.dp).toSp() }
     Column(
         modifier = modifier
+            .widthIn(max = MUTE_BUTTON_WIDTH)
             .clip(RoundedCornerShape(16.dp))
             .toggleable(value = !muted, role = Role.Switch, onValueChange = { onToggle() })
             .semantics {
@@ -334,7 +351,8 @@ internal fun MuteButton(muted: Boolean, onToggle: () -> Unit, modifier: Modifier
                 .background(Color(0xFF11131A).copy(alpha = 0.66f)),
             contentAlignment = Alignment.Center,
         ) {
-            Canvas(Modifier.size(24.dp)) {
+            // A layer of its own: the gap beside the slash is cut out of the icon, whatever lies behind.
+            Canvas(Modifier.size(24.dp).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
                 val stroke = 2.2.dp.toPx()
                 val top = center.y - 10.dp.toPx()
                 val body = Size(6.8.dp.toPx(), 11.5.dp.toPx())
@@ -350,15 +368,15 @@ internal fun MuteButton(muted: Boolean, onToggle: () -> Unit, modifier: Modifier
                 if (muted) {
                     val from = Offset(center.x - 9.dp.toPx(), center.y - 9.dp.toPx())
                     val to = Offset(center.x + 9.dp.toPx(), center.y + 9.dp.toPx())
-                    drawLine(Color(0xFF11131A), from, to, stroke * 2.6f, StrokeCap.Round) // a gap on both sides of the stroke
+                    drawLine(Color.Black, from, to, stroke * 2.6f, StrokeCap.Round, blendMode = BlendMode.Clear)
                     drawLine(accent, from, to, stroke, StrokeCap.Round)
                 }
             }
         }
         Spacer(Modifier.height(4.dp))
         Text(
-            if (muted) "음소거 · 누르고 말하기" else "마이크 켜짐",
-            color = Color.White.copy(alpha = 0.82f), fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+            if (muted) "음소거" else "마이크 켜짐",
+            color = labelColor.copy(alpha = 0.82f), fontSize = labelSize, fontWeight = FontWeight.Medium, maxLines = 1,
         )
     }
 }

@@ -8,6 +8,7 @@ import base64
 import contextlib
 import io
 import json
+import math
 import sys
 import tempfile
 import time
@@ -28,6 +29,7 @@ import actions
 import answer
 import phrases
 import roles as role_pool
+import side_talk
 import voice_gateway
 from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, Frame, HaruSession, f32_to_pcm16
 from test_actions import LOOK_UP, SNOW, FakeAgent, FakeDevLoop, FakeMusic, FakeRoles, FakeStage, FakeWeather, fact
@@ -1659,8 +1661,83 @@ class OneSessionTest(FaultCase):
                     await self.hears_haru_again(phone, session)
                     await self.hang_up(phone)
 
+class AnsweringHaru(Haru):
+    """Says one answer to what she hears, ``begins`` frames after the last sound of it, and moves with the sound that comes in, as the real one does."""
+
+    begins, says = 7, 12  # frames: she begins after 0.9 s
+
+    def __init__(self):
+        super().__init__()
+        self.quiet = math.inf
+
+    async def step(self, frame):
+        self.index += 1
+        self.quiet = 0 if np.abs(frame).max() > 0 else self.quiet + 1
+        speaks = self.begins <= self.quiet < self.begins + self.says
+        return Frame(tone(FRAME_SAMPLES / SAMPLE_RATE, 0.3) if speaks else np.zeros(FRAME_SAMPLES, np.float32), "네" if speaks else "", self.index)
+
+
 class HoldTest(FaultCase):
     """The phone is muted: he is heard for as long as he holds the screen, and she answers when he has let go."""
+
+    recognition_s = 0.0
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        recognise = self.deps.transcribe
+
+        async def transcribe(wav):
+            await asyncio.sleep(self.recognition_s)
+            return await recognise(wav)
+
+        async def refuses(text, turns, music):
+            return False
+
+        self.deps.transcribe, self.deps.for_her = transcribe, refuses
+
+    def times(self, **seconds):
+        for name, value in seconds.items():
+            patch = mock.patch.object(side_talk if name in ("PRESS_S", "UNKNOWN_S") else voice_gateway, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def silence(self, phone):
+        """From now on the phone sends silence in the place of his voice, in real time."""
+        mic = asyncio.create_task(OneSessionTest.quiet_room(phone, FRAME_SAMPLES / SAMPLE_RATE))
+        self.addCleanup(mic.cancel)
+
+    async def lets_go(self, phone):
+        await phone.send(type="release")
+        self.silence(phone)
+
+    async def mutes(self, phone):
+        await phone.send(type="set_mode", mode="tap", reason="mute")
+        self.silence(phone)
+
+    @staticmethod
+    async def pause(phone, frames=8):
+        await phone.sound(np.zeros(frames * FRAME_SAMPLES, np.float32))
+
+    async def is_idle(self, session, limit=4.0):
+        await self.until(lambda: session.mode == "idle", limit)
+        self.assertEqual(session.mode, "idle")
+
+    @staticmethod
+    def his(session):
+        return [text for role, text in session.transcript if role == "user"]
+
+    @staticmethod
+    def her_frames(phone):
+        return sum(peak > OneSessionTest.HARU_PEAK / 2 for peak in phone.loud)
+
+    async def talking(self):
+        """An open conversation in which she has answered him and, since then, they have talked among themselves."""
+        phone = await self.phone()
+        session = self.session()
+        now = session.deps.clock()
+        session.turn.assistant_voice(now)
+        session.side.for_her_at, session.side.aside_at = -1e9, now
+        return phone, session
 
     async def held(self):
         phone = await self.phone("idle")
@@ -1722,6 +1799,247 @@ class HoldTest(FaultCase):
         await phone.send(type="set_mode", mode="tap", reason="mute")
         await self.until(lambda: session.mode == "idle", 1.0)
         self.assertEqual(session.mode, "idle")
+
+    async def test_what_he_said_to_somebody_else_does_not_become_hers_because_he_mutes(self):
+        self.mind(template="none")
+        for moment in ("while he speaks", "while it is recognised"):
+            with self.subTest(moment):
+                self.recognition_s = 0.3
+                self.heard.append("그건 형이 먼저 먹었잖아")
+                phone, session = await self.talking()
+                await phone.sound(tone(0.8, 0.3))
+                if moment == "while it is recognised":
+                    await self.pause(phone)
+                    self.assertTrue(session.boss_goes_on())
+                await self.mutes(phone)
+                await self.is_idle(session)
+                self.assertEqual(self.heard, [], "it was heard")
+                self.assertEqual((phone.said(), self.his(session), [e for e in phone.events if e["type"] == "user_text"]), ([], [], []))
+
+    async def test_what_he_said_to_her_is_answered_after_he_has_muted(self):
+        self.mind(template="time")
+        self.times(TAP_IDLE_SECONDS=0.3, UNKNOWN_S=0.3)
+        self.recognition_s = 1.0
+        self.heard.append("벨로디 몇 시야?")
+        phone, session = await self.talking()
+        await phone.sound(tone(0.8, 0.3))
+        await self.mutes(phone)
+        await self.until(phone.said)
+        self.assertEqual(len(phone.said()), 1)
+        await self.is_idle(session)
+        self.assertGreater(phone.voice_s, 0.2)
+        modes = lambda: [(e["mode"], e["reason"]) for e in phone.events if e["type"] == "mode"][-2:]
+        await self.until(lambda: modes()[-1][0] == "idle")
+        self.assertEqual(modes(), [("tap", "mute"), ("idle", "turn_end")])
+
+    async def test_every_sentence_of_a_hold_is_for_her(self):
+        self.mind(template="time")
+        self.heard += ["몇 시야?", "양말은 어디 뒀어"]
+        phone, session = await self.held()
+        for n in (1, 2):
+            await phone.sound(tone(0.8, 0.3))
+            await self.pause(phone)
+            await self.until(lambda: len(phone.said()) == n and not session.clip_playing and session._sentence is None)
+        self.assertEqual((self.his(session), len(phone.said())), (["몇 시야?", "양말은 어디 뒀어"], 2))
+
+    async def test_he_may_think_before_he_speaks_and_is_understood_after_he_has_let_go(self):
+        self.mind(template="time")
+        self.times(PRESS_S=0.2, TAP_NO_SPEECH_SECONDS=0.3)
+        self.recognition_s = 0.6
+        self.heard.append("그건 형이 먼저 먹었잖아")
+        phone, session = await self.held()
+        await self.pause(phone, 40)
+        await phone.sound(tone(0.8, 0.3))
+        await self.lets_go(phone)
+        await self.until(phone.said)
+        self.assertEqual((self.his(session), len(phone.said())), (["그건 형이 먼저 먹었잖아"], 1))
+
+    async def test_a_request_is_not_settled_while_he_goes_on_with_it_and_holds(self):
+        self.mind(template="time")
+        self.times(GOES_ON_S=0.3, MERGE_GAP_S=0.8)
+        self.actions.roles.piece_s = 0.1  # she has not begun to answer before he goes on
+        whole = "몇 시야? 서울 말고 뉴욕은"
+        self.heard += ["몇 시야?", whole]
+        phone, session = await self.held()
+        await phone.sound(tone(0.8, 0.3))
+        await self.pause(phone, 5)
+        await phone.sound(tone(5.0, 0.3))  # 0.7 s, as fast as it is sent here
+        await self.lets_go(phone)
+        await self.until(phone.said)
+        self.assertEqual((self.his(session), len(phone.said())), ([whole], 1))
+
+    async def test_a_tap_of_an_older_app_is_still_for_one_request(self):
+        self.mind(template="time")
+        self.heard += ["몇 시야?", "양말은 어디 뒀어"]
+        phone = await self.phone("idle")
+        session = self.session()
+        await phone.send(type="set_mode", mode="tap", reason="orb_tap")
+        await phone.sound(tone(0.8, 0.3))
+        await self.pause(phone)
+        await self.until(lambda: phone.said() and not session.clip_playing and session._sentence is None)
+        await phone.sound(tone(0.8, 0.3))
+        await self.pause(phone)
+        await self.until(lambda: not self.heard)
+        await asyncio.sleep(0.4)
+        self.assertEqual((self.heard, self.his(session), len(phone.said())), ([], ["몇 시야?"], 1))
+
+    async def test_a_tap_of_an_older_app_waits_for_his_first_word(self):
+        phone = await self.phone("idle")
+        await phone.send(type="set_mode", mode="tap", reason="orb_tap")
+        self.silence(phone)
+        await asyncio.sleep(2.0)
+        self.assertEqual(self.session().mode, "tap")
+
+    async def test_a_noise_in_a_hold_is_no_word(self):
+        for seconds in (0.14, 0.8):  # a knock, and a sound long enough to be recognised as nothing
+            with self.subTest(seconds):
+                phone, session = await self.held()
+                await phone.sound(tone(seconds, 0.3))
+                await self.pause(phone, 2)
+                self.assertTrue(session.turn.user_spoke)
+                await self.lets_go(phone)
+                await asyncio.sleep(0.5)
+                self.assertEqual(session.mode, "tap")
+                await self.is_idle(session, 1.5)
+
+    async def test_a_second_hold_is_not_over_while_its_words_are_being_recognised(self):
+        self.mind(template="time")
+        self.times(TAP_IDLE_SECONDS=0.3, LET_GO_S=0.1, UNKNOWN_S=0.3)
+        phone, session = await self.held()
+        session.turn.assistant_voice(session.deps.clock())  # she has answered the first one
+        await self.lets_go(phone)
+        await phone.send(type="set_mode", mode="tap", reason="orb_hold")
+        await self.until(lambda: session.turn.held)
+        self.recognition_s = 1.2
+        self.heard.append("몇 시야?")
+        await phone.sound(tone(0.8, 0.3))
+        await phone.send(type="release")
+        await self.until(phone.said)
+        self.assertEqual(len(phone.said()), 1)
+        self.assertNotIn("turn_end", [e.get("reason") for e in phone.events])
+
+    async def test_a_report_that_does_not_sound_yet_is_heard_after_he_has_muted(self):
+        self.times(TAP_IDLE_SECONDS=0.3)
+        at_once = self.deps.synthesize
+
+        async def synthesize(text):
+            await asyncio.sleep(1.0)
+            return await at_once(text)
+
+        self.deps.synthesize = synthesize
+        phone, session = await self.talking()
+        telling = asyncio.create_task(session.report("부탁하신 정리가 다 끝났어요."))
+        await self.until(session._speak_lock.locked)
+        await self.mutes(phone)
+        self.assertTrue(await telling)
+        self.assertGreater(phone.voice_s, 0.2)
+        await self.is_idle(session)
+
+    async def test_haru_is_heard_to_the_end_after_he_has_let_go(self):
+        self.mind(template="chat")
+        self.times(TAP_IDLE_SECONDS=0.5)
+        self.deps.haru_factory = AnsweringHaru
+        self.heard.append("오늘 좀 피곤하네")
+        phone, session = await self.held()
+        await phone.sound(tone(0.8, 0.3))
+        await self.lets_go(phone)
+        await self.is_idle(session, 6.0)
+        self.assertEqual((self.her_frames(phone), self.spoken), (AnsweringHaru.says, []))
+
+    async def test_an_answer_of_haru_s_that_has_not_begun_when_he_mutes_is_heard(self):
+        self.mind(template="chat")
+        self.times(TAP_IDLE_SECONDS=0.3)
+        self.deps.haru_factory = AnsweringHaru
+        self.heard.append("벨로디 오늘 좀 피곤하네")
+        phone, session = await self.talking()
+        with mock.patch.object(AnsweringHaru, "begins", 20):  # 2.7 s
+            await phone.sound(tone(0.8, 0.3))
+            await self.mutes(phone)
+            await self.is_idle(session, 6.0)
+        self.assertEqual(self.her_frames(phone), AnsweringHaru.says)
+
+    async def test_haru_goes_on_when_he_mutes_in_the_middle_of_her_answer(self):
+        self.mind(template="chat")
+        self.times(TAP_IDLE_SECONDS=0.5)
+        self.deps.haru_factory = AnsweringHaru
+        self.recognition_s = 1.2  # she has begun before it is known what he said, so part of her answer waits
+        self.heard.append("벨로디 오늘 좀 피곤하네")
+        phone, session = await self.talking()
+        haru = session.haru
+        with mock.patch.object(AnsweringHaru, "begins", 3):
+            await phone.sound(tone(0.8, 0.3))
+            self.silence(phone)
+            await self.until(lambda: session._waiting and self.her_frames(phone))
+            self.assertTrue(session._waiting)
+            await phone.send(type="set_mode", mode="tap", reason="mute")
+            await self.until(lambda: session.turn.held is False)
+            self.assertIs(session.haru, haru)
+            await self.is_idle(session, 6.0)
+        self.assertEqual(self.her_frames(phone), AnsweringHaru.says)
+
+    async def test_nobody_waits_for_a_guest_who_cannot_be_heard(self):
+        self.times(TAP_IDLE_SECONDS=0.3, LET_GO_S=0.1)
+        for ends in ("release", "mute"):
+            with self.subTest(ends):
+                phone, session = await (self.held() if ends == "release" else self.talking())
+                session.context["guests"] = SimpleNamespace(here=lambda: True)
+                session.turn.assistant_voice(session.deps.clock())
+                await (self.lets_go if ends == "release" else self.mutes)(phone)
+                await self.is_idle(session, 1.5)
+                del session.context["guests"]
+                await phone.drop()
+
+    async def test_a_speech_to_guests_is_stopped_by_a_hold_and_not_by_the_microphone_button(self):
+        class Talk:
+            stopped, hears = "", staticmethod(lambda text, whole=False: False)
+
+            def stop(self, why):
+                self.stopped = why
+                session.stop_clip()
+
+            async def perform(self, link):
+                for _ in range(15):
+                    if not await link.play_frame(tone(FRAME_SAMPLES / SAMPLE_RATE, 0.3)):
+                        return
+
+        for mode, reason, stops in (("tap", "mute", False), ("continuous", "orb_unmute", False), ("tap", "orb_hold", True), ("tap", "orb_tap", True)):
+            with self.subTest(reason):
+                phone, session = await self.talking()
+                talk = Talk()
+                session.busy_actions += 1  # the request for it
+                speaking = asyncio.create_task(session.address(talk))
+                await self.until(lambda: self.her_frames(phone) > 2)
+                before = len(phone.events)
+                await phone.send(type="set_mode", mode=mode, reason=reason)
+                await self.until(lambda: any(e["type"] == "mode" for e in phone.events[before:]))
+                self.assertEqual([e for e in phone.events[before:] if e["type"] == "mode"], [{"type": "mode", "mode": mode, "reason": reason}])
+                if not stops:
+                    self.assertEqual((session.haru, session.state), (None, "speaking"))
+                await speaking
+                self.assertEqual((talk.stopped, self.her_frames(phone) == 15), (reason if stops else "", not stops))
+                self.assertEqual("thinking" in [e.get("state") for e in phone.events[before:before + 2]], stops)
+                session.busy_actions -= 1
+                await phone.drop()
+
+    async def test_a_hold_stops_her_where_his_voice_could_not(self):
+        self.clip_s = 2.0
+        self.mind(template="time")
+        for aecho in (True, False):
+            with self.subTest(aecho):
+                self.aecho = aecho
+                phone, session = await self.held()
+                await phone.send(type="release")
+                await phone.send(type="say", text="몇 시야?")
+                await self.until(lambda: phone.voice_s > 0.3)
+                session._waiting.append(Frame(tone(FRAME_SAMPLES / SAMPLE_RATE, 0.3), "네", 1))
+                await phone.send(type="set_mode", mode="tap", reason="orb_hold")
+                await self.until(lambda: session.turn.held)
+                self.assertEqual(bool(session._waiting), aecho)
+                await self.until(lambda: not session.clip_playing)
+                await asyncio.sleep(0.05)
+                self.assertEqual(phone.voice_s > 1.9, aecho)
+                self.assertEqual(session.mode, "tap")
+                await phone.drop()
 
 
 class DecisionTest(FaultCase):

@@ -145,7 +145,7 @@ class DuplexAudioTest {
         audio.switch(CaptureMode.FULL)
         assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
         repeat(20) { audio.enqueuePlayback(ByteArray(4800) { 1 }) } // her voice, frame after frame
-        audio.switch(CaptureMode.FULL) // the boss switches between push-to-talk and continuous
+        audio.switch(CaptureMode.FULL) // he unmutes the microphone in an exchange that is open
         assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
         audio.switch(CaptureMode.OFF) // the link is lost, or the conversation ends
         assertEquals(normal, manager.mode)
@@ -363,13 +363,76 @@ class DuplexAudioTest {
         try {
             audio.switch(CaptureMode.FULL)
             waitFor(true)
+            assertTrue("he is shown as heard", audio.hears)
             repeat(3) { audio.enqueuePlayback(ByteArray(6400) { 20 }) }
             waitFor(false)
+            assertSoon("silence goes out, so he is not") { !audio.hears }
             waitFor(true)
+            assertSoon("he is again by himself") { audio.hears }
         } finally {
             DuplexAudio.debugCapture = null
             audio.switch(CaptureMode.OFF)
         }
+    }
+
+    private fun assertSoon(what: String, condition: () -> Boolean) {
+        val until = System.nanoTime() + 5_000_000_000
+        while (!condition() && System.nanoTime() < until) Thread.sleep(5)
+        assertTrue(what, condition())
+    }
+
+    /** She answers while he is muted, in a room that is never quiet. [test] gets a check that silence, and only that, is sent. */
+    private fun mutedInALoudRoom(test: (DuplexAudio, assertSilenceGoesOn: (String) -> Unit) -> Unit) {
+        val loud = java.util.concurrent.ConcurrentLinkedQueue<Boolean>()
+        val audio = DuplexAudio(context, thread)
+        audio.listener = object : DuplexAudio.Listener {
+            override fun onCapture(samples: ShortArray) {
+                loud.add(samples.any { it.toInt() != 0 })
+            }
+
+            override fun onLevels(micLevel: Float, micWave: FloatArray, voiceLevel: Float, voiceWave: FloatArray) {}
+        }
+        DuplexAudio.debugCapture = { Thread.sleep(20); ShortArray(2400) { 8000 } }
+        try {
+            audio.switch(CaptureMode.MUTED)
+            test(audio) { what ->
+                loud.clear()
+                assertSoon("the gateway's clock runs on $what") { loud.size >= 5 }
+                assertFalse("nothing of his voice $what", true in loud)
+            }
+        } finally {
+            audio.switch(CaptureMode.OFF)
+            DuplexAudio.debugCapture = null
+        }
+    }
+
+    @Test
+    fun aPhoneCallWhileHeIsMutedLeavesHerAnswerItsSessionAndItsSilence() = mutedInALoudRoom { audio, assertSilenceGoesOn ->
+        assertTrue(audio.inCallMode)
+        manager.mode = AudioManager.MODE_IN_CALL
+        audio.hear(AudioManager.MODE_IN_CALL)
+        assertFalse(audio.inCallMode)
+        assertSilenceGoesOn("during the call")
+        manager.mode = AudioManager.MODE_IN_COMMUNICATION // the call is over
+        audio.hear(AudioManager.MODE_IN_COMMUNICATION)
+        assertTrue("the session is a call again", audio.inCallMode)
+        assertSilenceGoesOn("after the call")
+    }
+
+    @Test
+    fun anotherAppThatTakesTheMicrophoneWhileHeIsMutedGetsItAndTheSessionComesBackAfterwards() = mutedInALoudRoom { audio, assertSilenceGoesOn ->
+        fun recording(vararg others: android.media.AudioRecordingConfiguration) {
+            thread.handler.post { shadow.setActiveRecordingConfigurations(others.toList(), true) }
+            idle()
+        }
+        recording(shadow.createActiveRecordingConfiguration(4_711, android.media.MediaRecorder.AudioSource.MIC, "a.voice.keyboard"))
+        assertFalse("the microphone and the call audio mode are the other app's", audio.inCallMode)
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+        assertSilenceGoesOn("while the other app records")
+        recording()
+        shadowOf(thread.looper).idleFor(Duration.ofSeconds(9))
+        assertTrue("the session is back", audio.inCallMode)
+        assertSilenceGoesOn("in the session that came back")
     }
 
     /** Keeps the audio thread busy until [release]: what is asked for meanwhile waits, as behind a slow opening. */

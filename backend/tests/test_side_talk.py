@@ -371,6 +371,19 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(evidence("두 번째", voice=80.0, said="어느 쪽으로 할까요?"), (True, False))
         self.assertEqual(evidence("두 번째", voice=80.0, said="두 가지가 있어요."), (False, False))
 
+    def test_all_he_begins_to_say_while_he_holds_the_screen_is_hers_and_unmuting_says_nothing_of_what_was_before(self):
+        now = [100.0]
+        session = SimpleNamespace(mode="tap", deps=SimpleNamespace(clock=lambda: now[0], match_stop=lambda text: False), said="", said_at=-1e9, assistant_last_voice=-1e9,
+                                  music_playing=False, has_guests=lambda: False, question=None, question_waits=lambda: False)
+        side = SideTalk(session)
+        side.begins("orb_hold")
+        self.assertFalse(side.one_request)
+        self.assertEqual([side.evidence("바지는", at)[1] for at in (99.0, 101.0, 100.0 + 3 * side_talk.OPENED_S)], [False, True, True])
+        now[0], session.mode = 300.0, "continuous"
+        side.begins("orb_unmute")
+        self.assertEqual([side.evidence("바지는", at) for at in (99.0, 301.0)], [("", False), ("the orb was pressed", True)])
+        self.assertTrue(side.evidence("바지는", 299.0)[1], "he was still holding the screen")
+
 
 class EarTest(unittest.IsolatedAsyncioTestCase):
     async def test_the_ear_is_asked_again_only_when_there_are_more_words(self):

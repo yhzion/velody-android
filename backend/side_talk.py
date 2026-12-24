@@ -25,6 +25,9 @@ A tap is for one request. Its first sentence is his without a doubt; what follow
 router is asked: on 2026-12-24 one tap in the car went on for more than two minutes, because whatever his family said counted as his. Nor does their talk keep
 the tap open (``holds``) or cut her short (``told_at``).
 
+A hold is no such tap: the phone is muted, and he is heard only while his finger is on the screen. All he says then is his without a doubt, however many
+sentences it is (``held``). When he mutes an open conversation nothing changes here: what he has said in it is judged as in any conversation.
+
 An answer to words that were not his is a nuisance; a job of the agent or a question that asks his leave for something is worse. On that evening a scrap
 that the ear had refused became a job of 17 minutes that asked him three times to allow a command. What works for him needs more than the router's word (``vouches``).
 
@@ -173,7 +176,10 @@ class SideTalk:
         self.unsettled: list[Words] = []  # for her without doubt, but he may still go on with them
         self.aside_at: float | None = None  # since when they talk among themselves
         self.for_her_at = -math.inf  # his last words to her
+        self.spoke_at = -math.inf  # when the last words that turned out to be for her were recognised
         self.pressed_at = -math.inf
+        self.unmuted_at = -math.inf  # what he has said before is not said to her because of that
+        self.held_from = self.held_till = -math.inf  # what he begins to say between these is said while he holds the screen; the phone sends nothing between two holds
         self.tapped = False  # he has tapped, and no word of his request has been recognised yet
         self.request_began: float | None = None  # when the first sentence after the tap began
         self.told_at = -math.inf  # when it was last clear, by more than the moment, that he speaks to her
@@ -186,10 +192,29 @@ class SideTalk:
 
     def begins(self, reason: str) -> None:
         """The conversation is opened, or changed with the orb: he turns to her."""
-        self.for_her_at, self.aside_at = self.now(), None
+        now = self.now()
+        if reason == "orb_hold":
+            if self.held_till < math.inf:
+                self.held_from, self.held_till = now, math.inf
+            return
+        self.held_till = min(self.held_till, now)
+        self.aside_at = None
         self.tapped, self.request_began = self.session.mode == "tap", None
+        if reason == "orb_unmute":
+            self.pressed_at = self.unmuted_at = now
+            return
+        self.for_her_at = now
         if reason.startswith("orb"):
-            self.pressed_at = self.for_her_at
+            self.pressed_at = now
+
+    def held(self, at: float) -> bool:
+        """Whether he held the screen at that moment."""
+        return self.held_from <= at < self.held_till
+
+    @property
+    def one_request(self) -> bool:
+        """Whether the exchange is a tap, which is for one request, and not a hold."""
+        return self.session.mode == "tap" and self.held_till < math.inf
 
     # ------------------------------------------------- while he sings
 
@@ -230,7 +255,7 @@ class SideTalk:
             words = self.speaking = Words(began, now, into_hers=self.session.haru_speaks(now))
         words.heard_at = now
         if not words.sure:
-            why, words.sure = self.evidence(text, words.began)
+            why, words.sure = self.evidence(text, began if self.held(began) else words.began)
             words.why = why or words.why
         if words.why:
             self._invite()
@@ -248,6 +273,8 @@ class SideTalk:
     def evidence(self, text: str, began: float) -> tuple[str, bool]:
         """What tells without a model that ``text`` is for her, and whether that is certain."""
         session = self.session
+        if self.held(began):
+            return "he holds the screen", True
         if session.mode == "tap" and session.has_guests():
             return "she has just spoken to them", True
         if session.mode == "tap" and self.tapped:
@@ -258,11 +285,12 @@ class SideTalk:
             return "her name", True
         if session.question is not None:
             return "her question waits", True
-        if self.pressed_at >= self.for_her_at and began - self.pressed_at < PRESS_S:
+        pressed = self.pressed_at >= self.for_her_at and began >= self.unmuted_at
+        if pressed and began - self.pressed_at < PRESS_S:
             return "the orb was pressed", True
         if session.deps.match_stop(text):
             return "a goodbye", True
-        if self.pressed_at >= self.for_her_at and self.aside_at is None and began - self.pressed_at < OPENED_S:
+        if pressed and self.aside_at is None and began - self.pressed_at < OPENED_S:
             return "the first words after the orb", False
         if phrases.requests(text) or ORDER_RE.search(phrases.normalize(text)):
             return "an order", False
@@ -305,7 +333,7 @@ class SideTalk:
     async def lets_in(self, words: Words) -> bool:
         """Whether the router is to read ``words``. In a tap that has had its request, what only follows her answer waits for the ear, which has been asked while
         he spoke or as soon as the words were recognised; it takes 0.2 s."""
-        if self.session.mode != "tap" or not words.weak:
+        if not self.one_request or not words.weak:
             return True
         if words.asked is not None:
             await asyncio.wait({words.asked})
@@ -328,7 +356,7 @@ class SideTalk:
 
     def counts(self, began: float) -> bool:
         """Whether a sound of the utterance that ``began`` then is a sign of him: in a tap only until his request is over."""
-        if self.session.mode != "tap" or self.session.has_guests():
+        if not self.one_request or self.session.has_guests():
             return True
         return self.now() - self.for_her_at < PRESS_S if self.tapped else began == self.request_began
 
@@ -352,7 +380,12 @@ class SideTalk:
     def others_talk(self) -> bool:
         """Whether they talk among themselves in a tap that has had its request: she waits for no pause of theirs."""
         words = self.speaking if self.speaking is not None and self.now() - self.speaking.heard_at < MERGING_S else None
-        return self.session.mode == "tap" and (self.aside_at is not None or words is not None and words.denied) and (words is None or words.weak)
+        return self.one_request and (self.aside_at is not None or words is not None and words.denied) and (words is None or words.weak)
+
+    def last_words(self) -> float:
+        """When he last said something that is for her, or may be: to that she owes an answer."""
+        at = self.session.words_at
+        return self.spoke_at if self.aside_at is not None and self.aside_at >= at else at
 
     def turned_to_her(self) -> bool:
         return self.speaking is not None and bool(self.speaking.why)
@@ -501,6 +534,7 @@ class SideTalk:
         self._forget(words)
         self.aside_at = None
         self.for_her_at = max(self.for_her_at, words.heard_at)
+        self.spoke_at = max(self.spoke_at, words.heard_at)
         if not words.why:
             words.known = False
             self._believe(words, THE_ROUTER)

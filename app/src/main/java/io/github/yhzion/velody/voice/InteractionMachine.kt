@@ -6,8 +6,8 @@ enum class CaptureMode { OFF, FULL, MUTED }
 /**
  * Pure state machine for the interaction mode. The microphone is muted or not. Unmuted is [Mode.CONTINUOUS]. While it is
  * muted he is heard for as long as he holds the screen: that opens one exchange ([Mode.TAP]), which goes on without his
- * voice when he lets go, until the gateway ends it. The server `mode` message is authoritative; what he does only
- * decides which `set_mode` the phone requests.
+ * voice when he lets go, until the gateway ends it. The server `mode` message is authoritative once the gateway has
+ * answered all that he did; what he does only decides which `set_mode` the phone requests.
  */
 class InteractionMachine {
     sealed interface Event {
@@ -15,6 +15,10 @@ class InteractionMachine {
         data object Hold : Event
         data object Release : Event
         data object MuteToggle : Event
+
+        /** The button of the notification: all of it ends at once. */
+        data object Stop : Event
+
         data class ServerMode(val mode: Mode, val reason: String = "") : Event
         data object Connected : Event
         data object Disconnected : Event
@@ -35,7 +39,14 @@ class InteractionMachine {
 
     /** His finger is on the screen to talk. The gateway may end an exchange meanwhile and open the next one for it. */
     @Volatile
-    private var held = false
+    var held = false
+        private set
+
+    /**
+     * The reasons of the modes the gateway was asked for and has not answered yet. It answers all of them, in order and
+     * with the reason: a mode that comes before the last answer was sent before it knew what he has done meanwhile.
+     */
+    private val asked = ArrayDeque<String>()
 
     /** He holds the screen and the exchange is open: what he says is for her. */
     val talking: Boolean get() = held && mode == Mode.TAP
@@ -51,6 +62,8 @@ class InteractionMachine {
         Mode.IDLE -> CaptureMode.OFF
     }
 
+    /** His touches and the gateway's words come on threads of their own. */
+    @Synchronized
     fun onEvent(event: Event): Transition {
         var reason: String? = null
         when (event) {
@@ -81,8 +94,14 @@ class InteractionMachine {
                 reason = "mute"
             }
 
+            Event.Stop -> {
+                mode = Mode.IDLE
+                reason = "service_stop"
+            }
+
             is Event.ServerMode -> {
-                mode = event.mode
+                repeat(asked.indexOf(event.reason) + 1) { asked.removeFirst() }
+                if (asked.isEmpty()) mode = event.mode
                 return Transition(mode, sendSetMode = false, capturePolicy(), event.reason)
             }
 
@@ -91,9 +110,11 @@ class InteractionMachine {
             Event.Disconnected -> {
                 connected = false
                 held = false
+                asked.clear() // the next session answers only what it is asked itself
                 if (mode == Mode.TAP) mode = Mode.IDLE // the exchange is gone with the session that answered it
             }
         }
+        if (reason != null && connected) asked.addLast(reason)
         return Transition(mode, sendSetMode = reason != null, capturePolicy(), reason.orEmpty())
     }
 }

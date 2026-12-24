@@ -213,6 +213,36 @@ class FirstWordsTest {
     }
 
     @Test
+    fun whatWasRecordedRightBeforeHeMutedArrivesAndSilenceFillsUpItsChunk() {
+        wear(BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET) // in his hand: one recorder all the time
+        RecordersInARoom.sound = { t -> (1 + t % 30_000).toInt().toShort() }
+        audio.setCaptureMode(CaptureMode.FULL, inHand = true)
+        idle()
+        waitFor { sent.isNotEmpty() } // two blocks are recorded, and the rest of the second one waits for its chunk to be full
+        audio.setCaptureMode(CaptureMode.MUTED, inHand = true)
+        waitFor { sent.last().last().toInt() == 0 }
+        val all = sent.flatMap { it.asIterable() }.map { it.toInt() }
+        val his = all.takeWhile { it != 0 }
+        assertTrue("silence from there on", all.drop(his.size).all { it == 0 })
+        assertTrue("both blocks: ${his.size} samples", his.size >= 2 * 2400)
+        assertEquals("every block that was recorded, to its end", 0, his.size % 2400)
+        assertTrue("without a hole", his.zipWithNext().all { (a, b) -> b == a % 30_000 + 1 })
+    }
+
+    @Test
+    fun heIsNotShownAsHeardWhileTheMicrophoneThatStandsInHearsHer() {
+        wear(BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET)
+        RecordersInARoom.linkAt = RecordersInARoom.now() + 4_000 * 24
+        RecordersInARoom.sound = { 100 }
+        audio.setCaptureMode(CaptureMode.FULL)
+        idle()
+        waitFor { audio.hears }
+        repeat(3) { audio.enqueuePlayback(ByteArray(6400) { 20 }) }
+        waitFor { !audio.hears } // silence goes out in the place of her echo
+        waitFor { audio.hears } // her voice has died away
+    }
+
+    @Test
     fun whileHeIsMutedAsMuchSilenceLeavesThePhoneAsHeSpeaksAndNothingOfHisWords() {
         RecordersInARoom.sound = { 100 }
         audio.setCaptureMode(CaptureMode.FULL)

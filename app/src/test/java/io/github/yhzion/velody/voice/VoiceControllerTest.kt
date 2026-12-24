@@ -1,5 +1,7 @@
 package io.github.yhzion.velody.voice
 
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import io.github.yhzion.velody.VelodyService
@@ -17,6 +19,7 @@ import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
@@ -26,6 +29,9 @@ import org.robolectric.shadows.ShadowApplication
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowMediaPlayer
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** The canceller's native side, which Robolectric lacks: switching it on succeeds. */
 @Implements(android.media.audiofx.AudioEffect::class)
@@ -182,6 +188,22 @@ class VoiceControllerTest {
 
     private fun lastMode() = link.sent("set_mode").last().run { getString("mode") to getString("reason") }
 
+    /** The gateway answers what it was asked last. */
+    private fun answered() {
+        val (mode, reason) = lastMode()
+        hooks.onEvent(ServerEvent.ModeChanged(Mode.of(mode), reason))
+        idle()
+    }
+
+    private fun passOnMain(ms: Long) = shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+
+    /** He lifts his finger, and his last syllable is over. */
+    private fun letGo() {
+        controller.onRelease()
+        passOnMain(300)
+        idle()
+    }
+
     @Test
     fun mutedHeIsHeardForAsLongAsHeHoldsTheScreen() = whileHeSpeaks {
         goOnline()
@@ -192,15 +214,67 @@ class VoiceControllerTest {
         waitFor("he is heard, and the screen says so") { link.loud > 3 && controller.ui.value.hearing }
         controller.onRelease()
         assertTrue("his last syllable is still coming", link.sent("release").isEmpty() && controller.ui.value.hearing)
-        shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
+        passOnMain(200)
+        assertTrue("and is still heard", link.sent("release").isEmpty() && controller.ui.value.hearing)
+        passOnMain(100)
         idle()
         assertEquals(1, link.sent("release").size)
         assertFalse(controller.ui.value.hearing)
+        passOnMain(1_000)
+        assertEquals("told once", 1, link.sent("release").size)
         assertOnlySilenceIsSent()
         assertEquals("she has still to answer", AudioManager.MODE_IN_COMMUNICATION, manager.mode)
+        answered()
         hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
         idle()
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+    }
+
+    @Test
+    fun aHoldThatCrossesTheEndOfTheLastExchangeIsHeardAndItsReleaseIsTold() = whileHeSpeaks {
+        goOnline()
+        controller.onHold()
+        hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "turn_end")) // sent before the gateway knew of the hold
+        idle()
+        assertEquals(Mode.TAP, controller.ui.value.mode)
+        waitFor("he is heard before the answer comes") { link.loud > 3 && controller.ui.value.hearing }
+        letGo()
+        assertEquals("the gateway would wait for him for ever", 1, link.sent("release").size)
+        answered()
+        assertOnlySilenceIsSent()
+        hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
+        idle()
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+    }
+
+    @Test
+    fun theReleaseIsToldAlsoWhenTheGatewayHasEndedTheExchangeUnderHisFinger() {
+        goOnline()
+        controller.onHold()
+        answered()
+        hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "stop_phrase"))
+        assertEquals(Mode.IDLE, controller.ui.value.mode)
+        letGo()
+        assertEquals(1, link.sent("release").size)
+        controller.toggleMute()
+        controller.onHold() // unmuted, a hold is nothing
+        letGo()
+        assertEquals(1, link.sent("release").size)
+    }
+
+    @Test
+    fun theStopOfTheNotificationCountsAtOnceWhateverTheGatewayHasStillToAnswer() {
+        goOnline()
+        controller.onHold()
+        idle()
+        controller.stopFromService()
+        idle()
+        assertEquals("idle" to "service_stop", lastMode())
+        assertEquals(Mode.IDLE, controller.ui.value.mode)
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+        hooks.onEvent(ServerEvent.ModeChanged(Mode.TAP, "orb_hold"))
+        idle()
+        assertEquals("the answer to the hold comes too late to open it again", Mode.IDLE, controller.ui.value.mode)
     }
 
     @Test
@@ -230,10 +304,59 @@ class VoiceControllerTest {
     }
 
     @Test
+    fun whatSheWasSayingWhenHeMutedIsPlayedToItsEnd() {
+        goOnline()
+        controller.toggleMute()
+        idle()
+        val begun = CountDownLatch(1)
+        val muted = CountDownLatch(1)
+        val played = AtomicInteger()
+        DuplexAudio.debugPlaybackTap = { _, n ->
+            begun.countDown()
+            muted.await()
+            played.addAndGet(n)
+        }
+        try {
+            repeat(4) { hooks.onAudio(ByteArray(6400) { 20 }) }
+            assertTrue("she speaks", begun.await(5, TimeUnit.SECONDS))
+            controller.toggleMute()
+            idle()
+            muted.countDown()
+            waitFor("all of it is played") { played.get() == 4 * 3200 }
+        } finally {
+            muted.countDown()
+            DuplexAudio.debugPlaybackTap = null
+        }
+    }
+
+    @Test
+    fun theNotificationIsTrueWhetherHisMicrophoneIsOnOrMuted() {
+        goOnline()
+        controller.toggleMute()
+        val service = Robolectric.buildService(VelodyService::class.java, app.nextStartedService).create().startCommand(0, 1)
+        val shown = shadowOf(service.get()).lastForegroundNotification.extras
+        assertEquals("벨로디와 대화 중이에요", shown.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("앱에서 마이크를 켜거나 음소거할 수 있어요", shown.getCharSequence(Notification.EXTRA_TEXT).toString())
+        val channel = context.getSystemService(NotificationManager::class.java).notificationChannels.single { it.id == "velody_listening" }
+        assertEquals("벨로디와 대화하거나 노래를 듣는 동안 표시됩니다.", channel.description)
+        service.destroy()
+    }
+
+    @Test
     fun withoutThePermissionAHoldAsksNothingOfTheGateway() {
         goOnline()
         shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>()).denyPermissions(android.Manifest.permission.RECORD_AUDIO)
         controller.onHold()
+        assertTrue(controller.ui.value.needsPermission)
+        assertEquals(Mode.IDLE, controller.ui.value.mode)
+        assertTrue(link.sent("set_mode").isEmpty())
+    }
+
+    @Test
+    fun withoutThePermissionTheMuteButtonOpensNoConversationInWhichHeIsNotHeard() {
+        goOnline()
+        shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>()).denyPermissions(android.Manifest.permission.RECORD_AUDIO)
+        controller.toggleMute()
         assertTrue(controller.ui.value.needsPermission)
         assertEquals(Mode.IDLE, controller.ui.value.mode)
         assertTrue(link.sent("set_mode").isEmpty())
@@ -355,6 +478,7 @@ class VoiceControllerTest {
         assertEquals("before the microphone is open and before anyone is heard", 0.15f, song.leftVolume)
         pass(30_000)
         assertEquals("for as long as the turn lasts", 0.15f, song.leftVolume)
+        answered()
         hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
         idle()
         pass(900)
@@ -381,6 +505,7 @@ class VoiceControllerTest {
             controller.toggleMute()
             idle()
             assertEquals("he only wants to be left alone with it", 1f, song.leftVolume)
+            answered()
             hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
             idle()
             pass(1_100)
@@ -395,7 +520,7 @@ class VoiceControllerTest {
         DuplexAudio.debugCapture = { Thread.sleep(2); ShortArray(2400) { loudness } }
         try {
             controller.toggleMute()
-            idle()
+            answered()
             pass(10_100)
             Thread.sleep(300) // more than the two seconds of sound that teach the gate the song
             pass(300)
@@ -419,9 +544,24 @@ class VoiceControllerTest {
         goOnline()
         controller.onHold()
         idle()
+        letGo()
         val song = playSong() // the answer to his turn; checks the volume a second after it began
         hooks.onEvent(ServerEvent.UserText("노래 틀어 줘", 1)) // the corrected words come late
         idle()
+        assertEquals(1f, song.leftVolume)
+    }
+
+    @Test
+    fun aSongThatStartsWhileHeHoldsTheScreenStaysLowUntilThatTurnIsOver() {
+        goOnline()
+        controller.onHold()
+        answered()
+        val song = playSong() // he asked for it before, and is saying something new now
+        assertEquals("not over his words", 0.15f, song.leftVolume)
+        letGo()
+        hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
+        idle()
+        pass(1_100)
         assertEquals(1f, song.leftVolume)
     }
 

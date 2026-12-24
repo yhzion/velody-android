@@ -80,7 +80,8 @@ class VoiceController(
 
     private val main = Handler(Looper.getMainLooper())
     private val letGo = Runnable {
-        if (machine.talking) socket.sendText(WireCodec.release())
+        // Whatever has become of the mode meanwhile: the gateway keeps an exchange open for as long as he holds.
+        if (machine.held) socket.sendText(WireCodec.release())
         changeMode(InteractionMachine.Event.Release)
     }
 
@@ -103,7 +104,7 @@ class VoiceController(
                     if (connection != Connection.ONLINE) {
                         musicPlayer.endTurn()
                         // The conversation ends with the link: the call audio mode and the microphone go with it (#90).
-                        applyMachine(machine.onEvent(InteractionMachine.Event.Disconnected))
+                        changeMode(InteractionMachine.Event.Disconnected)
                     }
                 },
                 onFailure = { message ->
@@ -171,12 +172,15 @@ class VoiceController(
 
     override fun onOrbTap() = changeMode(InteractionMachine.Event.OrbTap)
 
-    override fun toggleMute() = changeMode(InteractionMachine.Event.MuteToggle)
+    override fun toggleMute() = askToBeHeard(InteractionMachine.Event.MuteToggle)
 
     override fun onHold() {
         main.removeCallbacks(letGo)
-        if (hasMicPermission()) changeMode(InteractionMachine.Event.Hold) else applyCapture() // which asks for it
+        askToBeHeard(InteractionMachine.Event.Hold)
     }
+
+    private fun askToBeHeard(event: InteractionMachine.Event) =
+        if (hasMicPermission()) changeMode(event) else applyCapture() // which asks for the permission
 
     /** His last syllable is still on its way through the recorder when the finger goes up. */
     override fun onRelease() {
@@ -185,7 +189,9 @@ class VoiceController(
     }
 
     /** He or the gateway opens or closes the conversation. The music follows before anything else:
-     * opening the microphone takes a quarter of a second and more, and he may already be speaking. */
+     * opening the microphone takes a quarter of a second and more, and he may already be speaking.
+     * One change at a time: his touch and the gateway's word may come together, and the music follows the later one. */
+    @Synchronized
     private fun changeMode(event: InteractionMachine.Event) {
         val before = machine.mode
         val transition = machine.onEvent(event)
@@ -305,10 +311,7 @@ class VoiceController(
 
     /** Called by the foreground service stop action: stop listening and return to idle. */
     fun stopFromService() {
-        if (machine.mode != Mode.IDLE) {
-            socket.sendText(WireCodec.setMode(Mode.IDLE, "service_stop"))
-            changeMode(InteractionMachine.Event.ServerMode(Mode.IDLE, "service_stop"))
-        }
+        if (machine.mode != Mode.IDLE) changeMode(InteractionMachine.Event.Stop)
         musicPlayer.stop()
         syncService(listening = false, songOn = false)
         audio.setCaptureMode(CaptureMode.OFF)
@@ -397,7 +400,8 @@ class VoiceController(
                 changeMode(InteractionMachine.Event.ServerMode(event.mode, event.reason))
 
             is ServerEvent.Music -> {
-                if (event.action == "play") musicPlayer.endTurn() // the song is the answer: it is not played low
+                // The song is the answer: it is not played low, unless he is saying something new already.
+                if (event.action == "play" && !machine.talking) musicPlayer.endTurn()
                 musicPlayer.onServerMusic(event.action, event.track, event.tracks)
             }
 
