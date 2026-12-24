@@ -453,6 +453,7 @@ class Deps:
     to_stage: Callable[[dict], None] | None = None  # a waiting question goes to the stage server through this
     for_her: Callable[[str, list, bool], Awaitable[bool]] | None = None  # a quick look at whether words are for Velody (``side_talk``)
     singing: Callable[[str, dict], Awaitable[bool]] | None = None  # ... and at whether he sings along where she has asked him to
+    overhear: Callable[[bytes, str], Awaitable[str]] | None = None  # recognition for conversation support: with likely words, and private
     recall: Callable[[str, int], Awaitable[list[dict]]] | None = None  # what was said before that may answer a question (``recall.py``)
     support: Callable[["PhoneSession"], Any] | None = None  # conversation support for a phone (``support.Support``)
 
@@ -2238,10 +2239,15 @@ class Gateway:
 # ------------------------------------------------------------------ wiring
 
 
-async def stt_transcribe(wav: bytes, url: str = "http://127.0.0.1:8130/transcribe") -> str:
+async def overhear(wav: bytes, words: str = "", url: str = "http://127.0.0.1:8130/transcribe") -> str:
+    """What is said around him: with the names and terms that are likely to occur, and without a trace in the log of the recogniser."""
+    return await stt_transcribe(wav, url, words=words, private=True)
+
+
+async def stt_transcribe(wav: bytes, url: str = "http://127.0.0.1:8130/transcribe", **more) -> str:
     import urllib.request
 
-    payload = json.dumps({"audio_wav_b64": base64.b64encode(wav).decode("ascii")}).encode("utf-8")
+    payload = json.dumps({"audio_wav_b64": base64.b64encode(wav).decode("ascii"), **more}).encode("utf-8")
 
     def call() -> str:
         req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
@@ -2298,6 +2304,7 @@ def make_deps() -> Deps:
         haru_factory=(lambda: HaruSession(HARU_URL)) if HARU_URL else None,
         reference_wav=lambda: REF_VOICE.read_bytes(),
         transcribe=stt_transcribe,
+        overhear=overhear,
         match_wake=phrases.match_wake,
         match_stop=phrases.match_stop,
         strip_wake=phrases.strip_wake,

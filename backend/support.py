@@ -122,6 +122,15 @@ def from_song(text: str, lyrics: str) -> bool:
     return bool(pairs) and sum(pair in sung for pair in pairs) >= 0.7 * len(pairs)
 
 
+def recited(text: str, words: str) -> bool:
+    """Whether the recogniser has only said the words it was given: that is what it makes of noise."""
+    rest, given = phrases.normalize(text), [phrases.normalize(word) for word in words.split(",") if phrases.normalize(word)]
+    found = [word for word in given if word in rest]
+    for word in found:
+        rest = rest.replace(word, "")
+    return len(found) > 1 and len(rest) < 4
+
+
 def parsed(answer: str) -> dict:
     start, end = answer.find("{"), answer.rfind("}")
     try:
@@ -158,6 +167,7 @@ class Support:
         self._shown: dict[str, float] = {}  # what has been explained, and when
         self._guess = ("", 0)  # the last situation the model saw, and how often in a row
         self._habits: dict[str, str] = {}
+        self._named: deque[str] = deque(maxlen=12)  # what the cards of this occasion were about
         self._put: set[str] = set()  # situations he was asked about in this record
         self._tasks: set[asyncio.Task] = set()
         self._workers: list[asyncio.Task] = []
@@ -308,17 +318,22 @@ class Support:
     async def _read(self, audio: np.ndarray, began: float, held: bool) -> None:
         feeling = asyncio.create_task(self._feel(audio))
         try:
-            text = phrases.without_fillers((await self.session.deps.transcribe(self.session.as_wav(audio))).strip())
+            wav, overhear, words = self.session.as_wav(audio), self.session.deps.overhear, self._likely()
+            text = phrases.without_fillers((await (overhear(wav, words) if overhear is not None else self.session.deps.transcribe(wav))).strip())
         except Exception as exc:  # noqa: BLE001
             log.warning("session %s support: not understood: %s", self.session.id, exc)
             return
         sounds = await feeling
-        if not text or phrases.is_hallucination(text) or sounds and max(sounds.get(voice, 0.0) for voice in VOICES) < 0.1:
+        if not text or phrases.is_hallucination(text) or recited(text, words) or sounds and max(sounds.get(voice, 0.0) for voice in VOICES) < 0.1:
             return  # to a piano alone the recogniser says "아멘"
         self._sounds.append(sounds)
         if self.session.deps.memory is not None:
             text = await asyncio.to_thread(self.session.deps.memory.apply_corrections, text)
         await self.heard(text, began, held, sounds)
+
+    def _likely(self) -> str:
+        """Names and terms of this occasion, which are said again: those of the last cards and of his own hint. A recogniser that does not know them hears others."""
+        return ", ".join(dict.fromkeys((*self._named, *([self.hint] if self.hint else ()))))[:200]
 
     async def heard(self, text: str, at: float, held: bool = False, sounds: dict[str, float] | None = None) -> None:
         """Words were said near him at ``at``. ``sounds``: what they sounded like."""
@@ -362,6 +377,7 @@ class Support:
 
     def _forget_talk(self) -> None:
         self._lines.clear()
+        self._named.clear()
         self._put.clear()
         self._fresh, self._guess = [], ("", 0)
 
@@ -504,6 +520,8 @@ class Support:
         card = {"id": uuid.uuid4().hex[:12], "at": now, "asked": asked, "situation": self.situation, **card}
         if card["kind"] not in ("situation", "note", "order", "summary"):
             self._shown[phrases.normalize(str(card.get("term") or card["title"]))] = now
+            if card["kind"] not in ("point", "scripture", "hymn"):
+                self._named.append(str(card.get("term") or card["title"]))
             if not asked:
                 self._card_at = self._kinds_at[card["kind"]] = now
             if self.record:

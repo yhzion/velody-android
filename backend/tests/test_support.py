@@ -101,6 +101,12 @@ class WordsTest(unittest.TestCase):
         self.assertFalse(support.from_song("다음 휴게소에서 좀 쉬었다 가자", lyrics))
         self.assertFalse(support.from_song("그대 떠나가는", ""))
 
+    def test_a_list_of_the_given_words_is_noise(self):
+        words = "RAG, 노바엣지, 신제품 가격 회의"
+        self.assertTrue(support.recited("지구, 노바엣지, 신제품 가격 회의", words))
+        for text in ("노바엣지", "노바엣지에 RAG를 붙이는 게 어떨까요", "회의 시작합시다"):
+            self.assertFalse(support.recited(text, words), text)
+
     def test_minutes_need_an_overview(self):
         self.assertRaises(ValueError, support.notes_of, support.parsed("잘 모르겠습니다"))
         notes = support.notes_of(support.parsed('```json\n{"overview": "정했습니다.", "points": ["가", ""], "details": [{"topic": "나"}, {"text": "다"}], "next": "라"}\n```'))
@@ -219,6 +225,25 @@ class ListeningTest(Room):
         events = self.room(script, heard=["불 꺼 줘 그리고 메일 보내", "다음 안건으로 넘어갑시다"])
         self.assertEqual([line["text"] for line in self.lines()], ["불 꺼 줘 그리고 메일 보내", "다음 안건으로 넘어갑시다"])
         self.assertEqual((self.reached, FakeHaru.opened, self.sounds(events)), ([], [], 0))
+
+    def test_the_recogniser_is_told_what_the_cards_were_about(self):
+        self.model.cues = [cue(term="노바엣지")]
+        given = []
+
+        async def overhear(wav, words):
+            given.append(words)
+            return "노바엣지 제안서를 다시 검토해 보도록 합시다"
+
+        async def script(ws, session):
+            session.deps.overhear = overhear
+            await session.support.place("신제품 가격 회의")
+            await self.speak(ws, 1.2, quiet=1.0)
+            await until(lambda: self.screen.cards)
+            await self.speak(ws, 1.2, quiet=1.0)
+            await until(lambda: len(given) == 2)
+
+        self.room(script)
+        self.assertEqual(given, ["신제품 가격 회의", "노바엣지, 신제품 가격 회의"])
 
     def test_what_the_recogniser_makes_of_a_piano_is_not_written_down(self):
         heard = [{"speech": 0.0, "music": 1.0}, {"speech": 0.9, "music": 0.2}]
