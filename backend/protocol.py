@@ -79,7 +79,7 @@ import json
 
 SAMPLE_RATE = 24_000
 GATEWAY_PORT = 8121
-SERVER_VERSION = "1.1.5"
+SERVER_VERSION = "1.1.6"
 TAP_IDLE_SECONDS = 2.5
 MODES = ("idle", "tap", "continuous")
 STATES = ("idle", "listening", "thinking", "speaking")
