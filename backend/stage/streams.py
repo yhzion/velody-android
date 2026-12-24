@@ -13,7 +13,7 @@ import model_choice
 import models
 import prompts
 from common import DATA, IN_3D
-from cues import FULL, Box, CueParser, attr, box, clean, free_room, outline, spot, with_attr, within, words, yield_room
+from cues import FULL, TAG, Box, CueParser, attr, box, clean, free_room, outline, spot, with_attr, within, words, yield_room
 from models import AHEAD, HANDS, RICHER  # noqa: F401 - the ranks belong to a stream's interface
 
 log = logging.getLogger("streams")
@@ -49,6 +49,7 @@ class Stream:
         self.system = system or system_text()
         self.rank, self.limit = rank, limit
         self.eager = False  # he waits for its first word
+        self.ahead = False  # the words that the lead has in its opening tag are passed on before the rest of it is written
         self.cues: list[str] = []
         self.nexts: list[dict] = []
         self.subs: list[asyncio.Queue] = []
@@ -81,17 +82,20 @@ class Stream:
     def _emit(self, cue: str | None):
         if cue is not None:
             self.cues.append(cue)
-            if self.first_cue is None:
-                self.first_cue = time.monotonic() - self.started
+        self._pass_on(cue)
+
+    def _pass_on(self, cue: str | None):
+        if cue is not None and self.first_cue is None:
+            self.first_cue = time.monotonic() - self.started
         for q in self.subs:
             q.put_nowait(cue)
 
     async def run(self):
-        parser = CueParser()
+        parser, begun = CueParser(), False
         try:
             async for text in models.speak(self):
                 if text is None:
-                    parser = CueParser()
+                    parser, begun = CueParser(), False
                     continue
                 if self.first_word is None:
                     self.first_word = time.monotonic() - self.started
@@ -103,6 +107,11 @@ class Stream:
                     if attr(cue, "op") == "next":
                         self.nexts.append({"key": attr(cue, "key"), "ask": attr(cue, "ask")})
                     self._emit(cue)
+                    begun = False
+                if self.ahead and not begun and (tag := TAG.match(parser.buf)):
+                    begun = True
+                    if attr(tag[0], "id") == "lead" and attr(tag[0], "text") and (cue := clean(f"{tag[0]}</cue>")):
+                        self._pass_on(cue)
         except Exception as exc:  # noqa: BLE001 - the rest of the screen goes on
             self.error = str(exc)[:200]
             log.warning("stream %s failed: %s", self.id, self.error)
@@ -134,6 +143,7 @@ class Answer(Stream):
         self.scene = ""  # the light it stands in
         self.lit = asyncio.Event()
         self.told = asyncio.Event()  # the words of the answer are up
+        self.plain = ""  # those words as they stood there before their form was written
         self.idea = ""  # what its first part shows
         self.plan: asyncio.Task | None = None  # settles light, places and names
         self.named: dict[str, str] = {}  # what the great picture and Velody are to show
@@ -223,22 +233,47 @@ class Answer(Stream):
         """The words of the answer, begun with the facts and put up in their light."""
         settled = None if self.optional else self.work.create_task(self._settle())
         lead = "" if self.optional or not self._light_here() else spot(self._words_at())
-        async for cue in self._read(self._child("open", prompts.opening_prompt(
-                self.ask, self.data, self._space(), light=prompts.unify(self._light_here()), lead=lead,
-                choices=self.choices, optional=self.optional))):
+        missing = self.data.get("not_found")
+        writer = self._child("open", prompts.opening_prompt(
+            self.ask, self.data, self._space(), light=prompts.unify(self._light_here()), lead=lead,
+            choices=self.choices, optional=self.optional,
+            unknown=[w for w in map(str, missing) if not is_look(w)] if isinstance(missing, list) else ()))
+        async for cue in self._read(writer):
             op, name = attr(cue, "op") or "add", attr(cue, "id") or f"part{len(self.now)}"
             if settled:
                 await settled
             if name == "lead":  # some models call the words a scene
                 op, cue = "add", with_attr(cue, "op", "add")
+                if prompts.lines(cue) and any(attr(c, "id") == "lead" and not prompts.lines(c) for c in writer.cues):
+                    continue  # their form was written while they waited for the light
             if op == "scene" and self.optional:
                 self._show(cue)
                 self.plan = self.work.create_task(self._plan())
                 await self._settle()
             elif op in ("add", "velody"):
-                if name == "lead" and "lead" in self.taken:
-                    cue = with_attr(cue, "place", spot(self.taken["lead"]))
-                self._show(cue)
+                if name != "lead" or (cue := self._worded(cue)):
+                    self._show(cue)
+        if self.plain and self.now.get("lead") == self.plain:
+            async for cue in self._read(self._child("form", prompts.form_prompt(self.ask, self._space(), self.plain, prompts.unify(self._light_here())))):
+                if attr(cue, "id") == "lead" and (cue := self._worded(cue)):
+                    self._show(cue)
+
+    def _worded(self, cue: str) -> str:
+        """The words of the answer in their place: plain as soon as they are known, then in their form. He has read the first ones, so a form that
+        says anything else is left out, and so is one that comes after they have been corrected."""
+        place = self.taken.get("lead") or box(attr(self.plain or cue, "place"))
+        if place:
+            cue = with_attr(cue, "place", spot(place))
+        if rows := prompts.lines(cue):
+            if "lead" in self.now or attr(cue, "layer") == "letters":  # those are bodies, which make their own entrance
+                return ""
+            self.plain = prompts.plain_cue(rows, spot(place or self._words_at()), attr(cue, "align") or "center")
+            return self.plain
+        if self.plain:
+            if self.now.get("lead") != self.plain or not prompts.same_words(self.plain, cue):
+                return ""
+            self.cues.remove(self.plain)  # who comes later sees them once
+        return cue
 
     async def _great_parts(self):
         """The hands of the great picture and of Velody begin as soon as both have a name."""
@@ -467,7 +502,8 @@ class Answer(Stream):
     def _child(self, name: str, user: str, rank: int | None = None) -> Stream:
         s = Stream(f"{self.id}-{name}", self.model, user, self.situation, rank=self.rank if rank is None else rank)
         s.stop = self.stop
-        s.eager = name in ("light", "open") and s.rank != AHEAD
+        s.eager = name in ("light", "open", "form") and s.rank != AHEAD
+        s.ahead = name == "open"
         return s
 
     async def _read(self, child: Stream):

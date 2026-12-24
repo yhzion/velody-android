@@ -1288,9 +1288,42 @@ const shares = (a, b) => materials(a.body).some((f) => materials(b.body).some((g
 /** Cues on their way out that still show a real thing the new one needs. */
 const others = (to, sources) => [...cues.values()].filter((o) => o !== to && !sources.includes(o) && o.leaving != null && shares(o, to));
 
+const LETTER = /[\p{L}\p{N}]/u;
+/** The words of an answer stood there plain and now get their form: which piece of the new comes from which of the old. A particle that has become
+ *  a piece of its own is cut off in the other one, too, so that no word leaves and comes back. Null when this is something else. */
+function formed(from, to) {
+  if (!from?.body.querySelector('[data-plain]') || [...from.words, ...to.words].some((w) => w.localName !== 'v-w')) return null;
+  const read = (cue) => cue.words.map((w) => [...w.textContent].filter((c) => LETTER.test(c)).join(''));
+  const both = [from, to].map(read);
+  if (both[0].join('') !== both[1].join('')) return null;
+  const starts = new Set(both.flatMap((texts) => texts.map(((n) => (s) => (n += s.length) - s.length)(0))));
+  const [old, fresh] = [from, to].map((cue) => {
+    let n = 0;
+    cue.words = cue.words.flatMap((w) => {
+      const parts = [''];
+      let begun = false;
+      for (const c of w.textContent) {
+        if (LETTER.test(c)) {
+          if (begun && starts.has(n)) parts.push('');
+          begun = true;
+          n += c.length;
+        }
+        parts[parts.length - 1] += c;
+      }
+      if (parts.length === 1) return [w];
+      const pieces = parts.map((s) => Object.assign(document.createElement('v-w'), { textContent: s }));
+      w.replaceChildren(...pieces); // within the word, so that no line breaks anew
+      return pieces;
+    });
+    return cue.words.filter((w) => LETTER.test(w.textContent));
+  });
+  return new Map(fresh.map((w, i) => [w, old[i]]));
+}
+
 /** Makes `to` out of what is there. `before` is the cue it replaces, `past` everything else that gives way to it. */
 function transform(before, past, to) {
-  const ms = to.lyric != null ? 450 : MORPH;
+  const origin = formed(before, to);
+  const ms = to.lyric != null ? 450 : origin ? Math.min(MORPH, 500) : MORPH; // he is reading them
   const memo = new Map();
   const sources = [...(before ? [before] : []), ...past];
   const words = sources.flatMap((c) => [...c.words, ...drawnWords(c)]).map((w) => wordState(w, memo)).filter((w) => w.r.width * w.r.height > 0 && w.o > 0.03);
@@ -1308,9 +1341,9 @@ function transform(before, past, to) {
   for (const w of nextWords) {
     let best = null;
     for (const o of words) {
-      if (o.used || o.text !== w.text) continue;
+      if (origin?.has(w.el) ? o.el !== origin.get(w.el) : o.used || o.text !== w.text) continue;
       const d = apart(o.r, w.r);
-      if ((w.text.length > 1 || d < 0.2) && (!best || d < best.d)) best = { o, d };
+      if ((w.text.length > 1 || d < 0.2 || origin) && (!best || d < best.d)) best = { o, d };
     }
     if (best) {
       best.o.used = true;

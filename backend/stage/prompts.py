@@ -10,10 +10,10 @@ import json
 import math
 import re
 import time
-from html import escape
+from html import escape, unescape
 
 import song_acting
-from cues import FULL, Box, attr, box
+from cues import FULL, TAG, Box, attr, box, words
 
 ONCE = ("velody", "world", "aside")  # parts that are drawn once, and fully: a second form of them changes nothing he would notice
 SERIES = 8  # so many values in a row are a line, not a few words
@@ -294,12 +294,15 @@ def _before(before: list[str] | None) -> str:
 # ------------------------------------------------------------------ the moments of an answer
 
 AT_ONCE = "He is waiting in front of the screen, so begin with the first cue."
+READING = 'He is waiting in front of the screen and reads the words of the cue in its text="line / line" while you write the rest, so begin with '
 
 # What a hand is told decides whether it starts at once. A stream that has to find the idea and draw it, that works out proportions,
 # places things around others, chooses words for a picture, or has to be brief beyond what the thing needs, reasons for five to twenty
 # seconds before its first character, and nothing in the request can switch that off. One that only names pictures, or draws a picture
 # already named, begins after 0.7 s. So while the facts are looked up, the light settles the composition and names the great picture;
 # then one stream writes the words of the answer, one names what is small, hands draw; a series is a curve that code has worked out.
+# Two cues, the words bare and then in their form, are a task to reason about as well, and so is any rule about the words; in an attribute of the
+# one cue they come first and it starts as soon as without them (claude-opus-5-6: 47 of 168 slow starts, 42 without).
 
 COMPOSITION = """the composition of the answer, bold and made for this subject alone: lead is the
 place of its words, large; main of its one great picture; aside of something small that belongs to it."""
@@ -319,14 +322,21 @@ In world="..." at most 14 English words for a painter: the calm place behind all
 <cue id="velody" op="velody" place mood feel gesture palette shape></cue>: yourself, on to it, in your own place. None of the four places overlap.
 {NAMES}"""
 
+FORM = """He reads these words of yours already, in a plain type: "{WORDS}"
+The light is up: {LIGHT}. Words are var(--ink) or as light against it, colours var(--c1) to var(--c5). One cue, nothing else, at place="{PLACE}":
+<cue id="lead" ...>: exactly these words, every one and no other, in type that belongs to this subject alone, under 350 characters: one or two
+elements with inline style, no <style>."""
+
 LEAD = """Answer him. {SCENE}
-<cue id="lead" ...>: the answer itself, under 350 characters: one or two elements with inline style, no <style>. Whoever sees nothing else has
-understood, so it carries only what he must know first, in type that belongs to this subject alone."""
+<cue id="lead" text="line / line" ...>: the answer itself, its text once more in its form, under 350 characters: one or two elements with
+inline style, no <style>. Whoever sees nothing else has understood, so it carries only what he must know first, in type that belongs to this subject alone."""
 
 SCENE_FIRST = f"""Two cues, nothing else:
 <cue id="scene" op="scene" lead="x y w h" main="x y w h" aside="x y w h" palette ink bg></cue>: the light this answer stands in, and {COMPOSITION}
 Some room stays free for yourself."""
 SCENE_AGAIN = """The light {LIGHT}. Words are var(--ink) or as light against it, colours var(--c1) to var(--c5). One cue, nothing else{LEAD}:"""
+
+UNKNOWN = "Not found out: {WHAT}. The answer says so, in a small last line of its text when it can answer the rest."
 
 NAMER = """You help an artist who draws the screen of a voice assistant while it speaks. You never draw and never write HTML or CSS: you only name, in
 plain words, what is asked for, in exactly the cues you are shown and nothing else. Use only facts you are given."""
@@ -357,7 +367,7 @@ def names_prompt(ask: str, hello: dict) -> str:
 
 
 def opening_prompt(ask: str, data, hello: dict, *, light: str = "", lead: str = "", choices: list[dict] = (),
-                   optional: bool = False) -> str:
+                   optional: bool = False, unknown: list[str] = ()) -> str:
     """The first two seconds: the answer in its light, which is up already if there was time for it."""
     parts = [screen_note(hello), _said(ask, _drawable(data)) + _choices(choices, "later")]
     if optional:
@@ -367,9 +377,35 @@ def opening_prompt(ask: str, data, hello: dict, *, light: str = "", lead: str = 
         parts.append(ON_MAP)
     if one_day(data):
         parts.append(ON_DAY)
+    if unknown:
+        parts.append(UNKNOWN.replace("{WHAT}", ", ".join(unknown)))
     parts.append(LEAD.replace("{SCENE}", SCENE_FIRST if optional else SCENE_AGAIN.replace("{LIGHT}", f"is up: {light}" if light else "for it goes up this moment").replace(
         "{LEAD}", lead and f', at place="{lead}"')))
-    return "\n\n".join([*parts, AT_ONCE])
+    return "\n\n".join([*parts, f"{READING}{'the first cue' if optional else 'it'}."])
+
+
+def form_prompt(ask: str, hello: dict, plain: str, light: str) -> str:
+    """The words of an answer that are up without a form of their own."""
+    said = re.sub(r"\s*<br>\s*", " / ", plain[plain.index("<p"):])
+    return "\n\n".join([screen_note(hello), f'He said: "{ask}"', FORM.replace("{WORDS}", words(said)).replace("{LIGHT}", light).replace("{PLACE}", attr(plain, "place")), AT_ONCE])
+
+
+def lines(cue: str) -> list[str]:
+    """The words of a cue that has nothing but those in its text yet."""
+    text = cue == f"{TAG.match(cue)[0]}</cue>" and attr(cue, "text") or ""
+    return [line.replace("<", "&lt;") for line in re.split(r"\s+/\s+", text.strip()) if line]
+
+
+def plain_cue(rows: list[str], place: str, align: str) -> str:
+    """The words of an answer until their form is written: the ink of the scene, the typeface of the screen, as large as their place allows."""
+    return (f'<cue id="lead" layer="text" place="{place}" align="{align}"><p data-plain style="margin:0;font:600 1em/1.3 var(--ui);color:var(--ink);text-wrap:balance">'
+            f'{"<br>".join(rows)}</p></cue>')
+
+
+def same_words(one: str, other: str) -> bool:
+    """Whether two cues say the same. Where their lines break does not matter, nor a mark at the end of a word."""
+    said = [re.sub(r"[\s/]", "", re.sub(r"[,.!·…](?=\s|$)", "", unescape(words(cue)))) for cue in (one, other)]
+    return said[0] == said[1]
 
 
 def more_prompt(ask: str, data, hello: dict, world: list[str], aside: str = "") -> str:
