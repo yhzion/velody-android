@@ -42,8 +42,10 @@ class CatalogTest(unittest.TestCase):
     def test_members_by_any_name_of_a_group(self):
         for said in ("NewJeans", "뉴진스", "NewJeans (뉴진스)", "르세라핌(lesserafim)", "IVE 아이브"):
             self.assertGreater(catalog.members(said), 1, said)
-        for alone in ("Mariah Carey", "Boney M.", "Five"):
+        for alone in ("Mariah Carey", "Boney M.", "Five", "David Guetta & Sia"):
             self.assertEqual(catalog.members(alone), 1, alone)
+        for said, many in (("A2O & A2O LITE", 5), ("IVE, David Guetta", 6), ("&TEAM", 9), ("TOMORROW X TOGETHER", 5)):
+            self.assertEqual(catalog.members(said), many, said)
 
     def test_newest_title_song_first_without_other_takes_and_guests(self):
         heard = page(("Hit", "7", True), ("Hit (Remix)", "7", True), ("B side", "7", False), ("Theirs", "1 2 7", True), ("Under a label", "3 7", True))
