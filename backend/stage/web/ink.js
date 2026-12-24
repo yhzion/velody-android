@@ -1,11 +1,12 @@
 // Draws letters as matter: cut paper, ink, neon, clay, metal, water, chalk, glass or print, out of the numbers that type.js writes and
 // the distance fields of field.js. It owns no canvas and no camera: whoever has a WebGL2 context hands them in, so that letters
 // can stand in one space with everything else. World units are CSS pixels, y down, z towards the viewer; colours are premultiplied.
-import { N, LAYERS } from './field.js';
+import { N } from './field.js';
 
 export const MATTERS = ['paper', 'ink', 'neon', 'clay', 'metal', 'water', 'chalk', 'glass', 'print'];
 const GRID = 8; // squares on a side of a piece, so that it can bend
 const SIZE = 48; // numbers for one piece, as in type.js
+const [FLAT, CLEAR, PLAIN] = [[0, 0], [0, 0, 0, 0], [1, 1, 1, 1]];
 
 // a0 x y z angle | a1 width height lean slot | a2 a3 corners in the field | a4 colour, how much of it is there | a5 bend twist melt puff
 // b0 b1 the letters on either side: slot and how much they flow together, where, how large
@@ -15,7 +16,7 @@ precision highp float;
 layout(location=0) in vec2 g;
 layout(location=1) in vec4 a0; layout(location=2) in vec4 a1; layout(location=3) in vec4 a2; layout(location=4) in vec4 a3; layout(location=5) in vec4 a4;
 layout(location=6) in vec4 a5; layout(location=7) in vec4 a6; layout(location=8) in vec4 a7; layout(location=9) in vec4 a8; layout(location=10) in vec4 a9; layout(location=11) in vec4 b0; layout(location=12) in vec4 b1;
-uniform mat4 uView; uniform vec3 uEye; uniform float uTime; uniform vec2 uShift;
+uniform mat4 uView; uniform vec3 uEye; uniform float uTime; uniform vec2 uShift, uBend; // around a pillar: its middle, one through its radius
 out vec2 vUv, vG, vWorld;
 flat out vec4 fColor, fShape, fInk, fMore, fCell; flat out vec3 fSide; flat out vec4 fTurn, fLeft, fRight;
 void main() {
@@ -45,13 +46,14 @@ void main() {
   vUv = uv; vG = g; vWorld = at.xy;
   fColor = a4; fShape = vec4(a5.z, a5.w, a6.x, a6.y); fInk = vec4(a6.z, a6.w, a8.w, a9.y); fMore = a7; fCell = vec4(a1.w, a9.x, a9.z, a9.w);
   fTurn = vec4(r, y.y, x.y);
+  if (uBend.y != 0.) { float t = (at.x - uBend.x) * uBend.y, r = 1. / uBend.y + at.z; at.x = uBend.x + sin(t) * r; at.z = cos(t) * r - 1. / uBend.y; }
   gl_Position = uView * vec4(at, 1.);
 }`;
 
 const FRAGMENT = `#version 300 es
 precision highp float; precision highp sampler2DArray;
 uniform sampler2DArray uField; uniform sampler2D uNoise;
-uniform vec3 uInk, uGround, uC[5], uLight; uniform float uTime, uRich, uBright; uniform int uPass; uniform vec2 uShade;
+uniform vec3 uInk, uGround, uC[5], uLight; uniform float uTime, uRich, uBright, uSee; uniform int uPass; uniform vec2 uShade; uniform vec4 uAir, uLamp; // the haze before it, the light of its place and how dark its shadow is
 in vec2 vUv, vG, vWorld;
 flat in vec4 fColor, fShape, fInk, fMore, fCell; flat in vec3 fSide; flat in vec4 fTurn, fLeft, fRight;
 out vec4 o;
@@ -109,6 +111,7 @@ void main() {
     float s = vUv.x * .74 + vUv.y * .2 + (texture(uNoise, vUv * vec2(.35, 2.4) + fMore.z).r - .5) * .22;
     see *= smoothstep(0., .035, fInk.x * 1.16 - .04 - s);
   }
+  if (uPass == 2) { o = vec4(0., 0., 0., smoothstep(-px, px, d) * see * uLamp.a); return; } // thrown on the ground
   if (uPass == 0) { // what lies under a letter: its shadow, and a breath of the ground that keeps the world off
 #if defined(PAPER) || defined(CLAY) || defined(METAL) || defined(PRINT)
     float s = smoothstep(-.09, .05, raw(vUv - uShade / cell) + fShape.z * .055) * .42;
@@ -117,12 +120,13 @@ void main() {
 #endif
     float h = smoothstep(-.17, .0, d); h = (h * h * .3 + smoothstep(-.075, .0, d) * .45) * (1. - .75 * fInk.w); // close to the edge the ground is itself, whatever the world does
 #ifdef NEON
+    if (uBright < .5) { o = vec4(uGround * h * .7, h * .7) * see * uLamp.a; return; }
     float glow = exp(min(0., d) * 17.) * (1. - smoothstep(-.12, -.17, d)); // light needs dark around it
     vec3 c = base * glow * .5;
     o = vec4(uGround * h * .35 + c * (.6 + fInk.y * .6), min(1., h * .7 + glow * .16)) * see; return;
 #endif
     float a = h + s - h * s;
-    o = vec4(uGround * h * (1. - s), a) * see; return;
+    o = vec4(uGround * h * (1. - s), a) * see * uLamp.a; return;
   }
   float heat = fInk.y, a = smoothstep(-px * .75, px * .75, d);
   vec3 c = base;
@@ -180,6 +184,7 @@ void main() {
   a = max(max(core, glow * .8), body * mix(.5, .95, little));
   c += mix(base, vec3(1.), .5 * little) * body * mix(.3, .85, little);
   see *= mix(1., .35, fInk.w);
+  if (uBright < .5) { c = mix(base, vec3(1.), .12 * core); a = body; } // before a bright place a tube is dark glass: light would not be seen there
 #elif defined(CLAY)
   float w = .06 + .03 * fShape.y, k = clamp(d / w, 0., 1.), h = sqrt(1. - (1. - k) * (1. - k));
   vec2 g = slope(vUv);
@@ -234,16 +239,26 @@ void main() {
   float under = smoothstep(-px, px, s) * (1. - a);
   sa = under; sideC = uC[1]; thick = 1.;
 #endif
-  c = clear(c, base);
+#ifdef METAL
+  if (uBright > .5) c = max(c, base * (.8 + .1 * smoothstep(.25, .75, vUv.y))); // a mirror of a dark place is dark, but these are words
+#endif
+  c = clear(c * uLamp.rgb, base);
+  sideC *= uLamp.rgb;
   c = mix(c, uBright > .5 ? min(vec3(1.), c * 1.25 + .12) : c * .8, heat * .7);
+#ifdef METAL
+  c = mix(c, uGround, fInk.w * .46); // grey already: a word that waits must not sink
+#else
   c = mix(c, uGround, fInk.w * .62);
+#endif
   sideC = mix(sideC, uGround, fInk.w * .55);
   float all = a + sa * (1. - a);
   o = vec4(c * a + sideC * sa * (1. - a), all) * see;
+  o.rgb = mix(o.rgb, uAir.rgb * o.a, uAir.a);
+  o *= uSee;
 }`;
 
 /** A small sheet of chance that repeats: soft clouds, grains, fibres. */
-function noise() {
+export function noise() {
   const n = 128;
   const out = new Uint8Array(n * n * 4);
   let s = 12345;
@@ -272,7 +287,7 @@ function noise() {
 }
 
 export class Ink {
-  constructor(gl) {
+  constructor(gl, layers) {
     this.gl = gl;
     this.programs = new Map();
     this.kind = 'paper';
@@ -302,7 +317,7 @@ export class Ink {
     this.fields = gl.createTexture();
     gl.activeTexture(gl.TEXTURE6);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.fields);
-    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA16F, N, N, LAYERS);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA16F, N, N, layers);
     for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D_ARRAY, k, v);
     this.noise = gl.createTexture();
     gl.activeTexture(gl.TEXTURE7);
@@ -340,7 +355,7 @@ export class Ink {
   places(p) {
     const { gl } = this;
     if (!gl.getProgramParameter(p.program, gl.LINK_STATUS)) throw new Error(`letters: ${gl.getProgramInfoLog(p.program)} ${gl.getAttachedShaders(p.program).map((s) => gl.getShaderInfoLog(s)).join(' ')}`);
-    p.at = Object.fromEntries(['uView', 'uEye', 'uTime', 'uShift', 'uField', 'uNoise', 'uInk', 'uGround', 'uC', 'uLight', 'uRich', 'uBright', 'uPass', 'uShade'].map((n) => [n, gl.getUniformLocation(p.program, n)]));
+    p.at = Object.fromEntries(['uView', 'uEye', 'uTime', 'uShift', 'uField', 'uNoise', 'uInk', 'uGround', 'uC', 'uLight', 'uRich', 'uBright', 'uPass', 'uShade', 'uBend', 'uAir', 'uLamp', 'uSee'].map((n) => [n, gl.getUniformLocation(p.program, n)]));
   }
 
   /** The field of one letter, into its layer. */
@@ -354,8 +369,9 @@ export class Ink {
   }
 
   /** Draws `n` pieces into whatever is bound. The first `behind` are debris: they lie under everything else, shadows too.
-   *  `view` is a column-major matrix, `eye` and `light` are points in the world, `rich` 0..1 what the phone can carry. */
-  draw(pieces, n, { behind = 0, view, eye, light, time = 0, ink, ground, colors, rich = 1, shadows = true }) {
+   *  `view` is a column-major matrix, `eye` and `light` are points in the world, `rich` 0..1 what the phone can carry. `bend`: around a pillar; `air`: the haze
+   *  before them; `lamp`: the light where they stand, and how much lies under them; `thrown`: only their shadow, as `view` lays it on the ground; `see`: how much of them there is. */
+  draw(pieces, n, { behind = 0, view, eye, light, time = 0, ink, ground, colors, rich = 1, shadows = true, bend = FLAT, air = CLEAR, lamp = PLAIN, thrown = false, see = 1 }) {
     if (!n) return;
     const { gl } = this;
     const p = this.program(this.kind);
@@ -376,6 +392,10 @@ export class Ink {
     gl.uniform3f(u.uGround, ground[0], ground[1], ground[2]);
     gl.uniform3fv(u.uC, colors);
     gl.uniform1f(u.uRich, rich);
+    gl.uniform1f(u.uSee, see);
+    gl.uniform2f(u.uBend, bend[0], bend[1]);
+    gl.uniform4f(u.uAir, air[0], air[1], air[2], air[3]);
+    gl.uniform4f(u.uLamp, lamp[0], lamp[1], lamp[2], lamp[3]);
     gl.uniform1f(u.uBright, ink[0] * 0.3 + ink[1] * 0.59 + ink[2] * 0.11 > 0.45 ? 1 : 0);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -398,12 +418,12 @@ export class Ink {
         gl.uniform2f(u.uShift, 0, 0);
         gl.drawElementsInstanced(gl.TRIANGLES, this.indices, gl.UNSIGNED_SHORT, 0, count);
       }
-      gl.uniform1i(u.uPass, 1);
+      gl.uniform1i(u.uPass, thrown ? 2 : 1);
       gl.uniform2f(u.uShift, 0, 0);
       gl.drawElementsInstanced(gl.TRIANGLES, this.indices, gl.UNSIGNED_SHORT, 0, count);
     };
-    part(0, behind, shadows);
-    part(behind, n - behind, true);
+    part(0, behind, shadows && !thrown);
+    part(behind, n - behind, !thrown && lamp[3] > 0);
     gl.bindVertexArray(null);
   }
 }

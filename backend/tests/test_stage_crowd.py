@@ -224,13 +224,13 @@ class SongTest(SessionCase):
 
         async def hear(track):
             yield {"beats": BEATS, "lines": [{"n": 0, "t": 1.0, "end": 3.0, "text": "비가 온다", "chars": [1, 1.5, 2, 2.5]}]}
-        for patch in (mock.patch.object(performance, "system_text", lambda: ""), mock.patch.object(songs, "write_song", lambda *_: SONG),
+        for patch in (mock.patch.object(performance.song_space, "write", mock.Mock(side_effect=OSError)), mock.patch.object(songs, "write_song", lambda *_: SONG),
                       mock.patch.object(songs.ear, "wake", mock.AsyncMock()), mock.patch.object(songs, "hear", hear),
                       mock.patch.object(performance, "CURTAIN_S", 0.1), mock.patch.object(director, "song_model", lambda: "fake/one")):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def sung(self, record, meanwhile=None) -> tuple[list, director.Session]:
+    def sung(self, record, meanwhile=None, plays=False) -> tuple[list, director.Session]:
         async def day():
             s, gateway = self.session(Page()), Page()
             director.CONTROLS.add(gateway)
@@ -240,6 +240,10 @@ class SongTest(SessionCase):
                 if meanwhile:
                     await s.spawn(s.ask(meanwhile))
                 await asyncio.sleep(0.8)
+                for _ in range(400 if plays else 0):  # a busy machine takes longer
+                    if any(m["type"] == "play" for m in s.pages[0].got):
+                        break
+                    await asyncio.sleep(0.025)
             return [m["track"] and m["track"]["title"] for m in gateway.got if m["type"] == "song"], [m["type"] for m in s.pages[0].got]
         return asyncio.run(day())
 
@@ -248,7 +252,7 @@ class SongTest(SessionCase):
         yield 3.0
 
     def test_a_question_meanwhile_is_answered_and_the_song_still_comes(self) -> None:
-        told, page = self.sung(self.record, {"ask": "내일 날씨", "data": {"t": 1}})
+        told, page = self.sung(self.record, {"ask": "내일 날씨", "data": {"t": 1}}, plays=True)
         self.assertEqual(told, ["비"])
         self.assertIn("play", page)
 

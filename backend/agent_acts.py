@@ -10,6 +10,7 @@ import contextlib
 import ctypes
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -32,7 +33,8 @@ import agent_reach
 from agent_reach import HOME, UNSEEN_RE, Refused, in_home, line, told
 
 FOLDERS = {"Documents": "문서", "Downloads": "다운로드", "Desktop": "바탕화면", "Pictures": "사진", "Music": "음악", "Videos": "동영상"}
-OURS = Path("Documents/슬라임")  # new papers in here need no button
+OURS = Path("Documents/벨로디")  # new papers in here need no button
+HERSELF = Path(__file__).resolve().parents[1]  # the code she runs from
 # What is no paper might be run, or read as an order by some program: he sees all that stands in it.
 PAPERS = {".txt", ".md", ".csv", ".tsv", ".xlsx", ".docx", ".pptx", ".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp3", ".m4a", ".wav", ".mp4", ".srt", ".ics", ".zip"}
 ORDERS_RE = re.compile(r"(?i)^(?:agents?|claude|gemini|qwen|codex|skill|cursor|copilot|conventions|warp|makefile|cmakelists|requirements|constraints|readme\.agents?)\b.*\.(?:md|txt)$")  # what coding agents and builds take for their orders
@@ -66,6 +68,8 @@ def _place(path) -> Path:
     in_home(str(place)) if not place.is_symlink() else None
     if place.name.startswith(".") or agent_reach.SECRET_NAME_RE.search(place.name):
         raise Refused("숨은 파일이나 비밀은 다룰 수 없다")
+    if HERSELF in (place, *place.parents):  # half a change there breaks her at once, and nobody has tried it
+        raise Refused("벨로디가 지금 돌고 있는 자기 코드라 여기서 바꿀 수 없다. 만든 것은 ~/Documents/벨로디/에 놓고, 벨로디 앱을 고치는 일로 따로 부탁해 달라고 보스에게 말한다")
     return place
 
 
@@ -195,7 +199,7 @@ def _text(path: Path, name: str) -> str | None:
     if _paper(name) and head.startswith(BEGINS.get(Path(name).suffix.lower()) or ()):
         return None
     if path.stat().st_size > SCRIPT * 4:
-        raise Refused(f"{name}: 글로 된 파일은 보스가 다 읽어야 해서 {SCRIPT}자까지만 된다. 더 긴 글은 ~/Documents/슬라임/에 놓는다")
+        raise Refused(f"{name}: 글로 된 파일은 보스가 다 읽어야 해서 {SCRIPT}자까지만 된다. 더 긴 글은 ~/Documents/벨로디/에 놓는다")
     try:
         raw = path.read_bytes().decode()
     except UnicodeDecodeError:
@@ -409,11 +413,22 @@ def _is(file: dict) -> str:
     return f", '{_named(file['is'])}'의 사본" if file.get("is") else ""
 
 
-def _texts(files: list[tuple[str, dict]]) -> str:
-    """What stands in files that are asked about, and of which it cannot be seen here."""
+READS = SCRIPT  # characters of files that he is given to read before he presses, when they stay with him: one whole file
+
+
+def _texts(files: list[tuple[str, dict]], room: float = math.inf) -> str:
+    """What stands in files that are asked about, and of which it cannot be seen here. A text is shown whole or, past ``room`` characters in all, named as too long."""
     files = [(f"{name}/{held['name']}", held) for name, file in files for held in file.get("holds", ())] + [(name, file) for name, file in files if "holds" not in file]
-    unseen = [name for name, file in files if "text" not in file]
-    return "".join(f"\n{name}에 적힌 것 전부:\n{file['text']}" for name, file in files if "text" in file) + (f"\n내용을 여기서 볼 수 없는 파일: {', '.join(unseen)}" if unseen else "")
+    shown, long, unseen = "", [], []
+    for name, file in files:
+        if "text" not in file:
+            unseen.append(name)
+        elif len(file["text"]) > room:
+            long.append(f"{name} ({len(file['text']):,}자)")
+        else:
+            room -= len(file["text"])
+            shown += f"\n{name}에 적힌 것 전부:\n{file['text']}"
+    return shown + (f"\n길어서 여기에 싣지 않은 파일: {', '.join(long)}" if long else "") + (f"\n내용을 여기서 볼 수 없는 파일: {', '.join(unseen)}" if unseen else "")
 
 
 def _inside(items: list[tuple[str, dict]]) -> str:
@@ -441,7 +456,7 @@ def question(act: dict) -> tuple[str, str, str] | None:
         if not over and not strange:
             return None
         text = f"파일 {len(over)}개를 새 내용으로 바꿀까요? 전 것은 따로 남아 있어요: " + ", ".join(_named(file["to"]) + _is(file) for file in over) if over else ""
-        text += ("\n" if over and strange else "") + (f"새 파일 {len(strange)}개를 여기에 놓을까요? " + ", ".join(_named(file["to"]) + _is(file) for file in strange) if strange else "") + _texts([(_named(file["to"]), file) for file in over + strange])
+        text += ("\n" if over and strange else "") + (f"새 파일 {len(strange)}개를 여기에 놓을까요? " + ", ".join(_named(file["to"]) + _is(file) for file in strange) if strange else "") + _texts([(_named(file["to"]), file) for file in over + strange], READS)
         return text, "바꾸기" if over else "놓기", f"파일 {len(over) + len(strange)}개를 {'바꿀까요' if over else '놓을까요'}?"
     if kind == "move":
         asked = [move for move in act["moves"] if move["asks"]]
@@ -449,7 +464,7 @@ def question(act: dict) -> tuple[str, str, str] | None:
             return None
         named = [(_named(move["from"]), move) for move in asked]
         rest = f"\n그 밖에 {len(act['moves']) - len(asked)}개는 이름 그대로 옮겨요." if len(asked) < len(act["moves"]) else ""
-        return (f"{len(asked)}개를 옮기거나 이름을 바꿀까요?" + "".join(f"\n{_named(move['from'])} → {_named(move['to'])}" for move in asked) + rest + _inside(named) + _texts(named),
+        return (f"{len(asked)}개를 옮기거나 이름을 바꿀까요?" + "".join(f"\n{_named(move['from'])} → {_named(move['to'])}" for move in asked) + rest + _inside(named) + _texts(named, READS),
                 "옮기기", f"{len(asked)}개를 옮기거나 이름을 바꿀까요?")
     if kind == "delete":
         names = ", ".join(f"{_named(p['path'])}{' 폴더 전체' if p['folder'] else ''} (파일 {p['files']:,}개, {_size(p['size'])})" if p["folder"] else f"{_named(p['path'])} ({_size(p['size'])})" for p in act["paths"])

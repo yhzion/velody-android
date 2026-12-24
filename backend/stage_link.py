@@ -30,16 +30,18 @@ class StageLink:
     """Start it on the running loop with ``start``; every other call may come from that loop at any time.
 
     ``on_song(device, track)`` and ``on_next(device, asks)`` receive what the stage offers by itself, ``on_lesson(message)`` what
-    belongs to a lesson: its sentences, news of its making, and what he touches on the board; ``on_back()`` tells that it
-    was away and has forgotten everything."""
+    belongs to a lesson: its sentences, news of its making, and what he touches on the board; ``on_sing(device, message)`` when
+    he is asked to sing along in a song; ``on_back()`` tells that it was away and has forgotten everything."""
 
     def __init__(self, url: str = STAGE_URL, *, on_song: Callable[[str, dict], Awaitable[None]] | None = None,
-                 on_next: Callable[[str, list[str]], None] | None = None, on_lesson: Callable[[dict], None] | None = None, on_back: Callable[[], None] | None = None, connect=websockets.connect):
+                 on_next: Callable[[str, list[str]], None] | None = None, on_lesson: Callable[[dict], None] | None = None, on_back: Callable[[], None] | None = None,
+                 on_sing: Callable[[str, dict], None] | None = None, connect=websockets.connect):
         self.url = url
         self.on_song = on_song
         self.on_next = on_next
         self.on_lesson = on_lesson
         self.on_back = on_back
+        self.on_sing = on_sing
         self.connected = False
         self._connect = connect
         self._outbox: deque[tuple[float, dict]] = deque()
@@ -111,6 +113,18 @@ class StageLink:
     def scout(self, tracks: list[dict]) -> None:
         """Songs that are proposed: their dances are looked for, cheaply, before he has chosen one."""
         self._send({"type": "scout", "tracks": [{k: t.get(k) for k in ("id", "title", "artist", "duration_ms")} for t in tracks]})
+
+    async def dance(self, track: dict, limit: float) -> str:
+        """He wants to see the dance of this song. The stage learns it with the next performance if it can, whatever kind of song it is, and
+        tells what it has of it now: "known", "new" (nobody has tried yet), "failed" (it was looked for, and not learned), or "" when it is away."""
+        if not self.connected:
+            return ""
+        moment = uuid.uuid4().hex[:12]
+        self._lookups[moment] = asyncio.get_running_loop().create_future()
+        self._send({"type": "dance", "id": moment, "track": {k: track.get(k) for k in ("id", "title", "artist", "duration_ms")}})
+        found = await self.looked_up(moment, limit)
+        self._lookups.pop(moment, None)
+        return str((found or {}).get("dance") or "")
 
     def lyrics(self, track: dict) -> None:
         """The words of a song that was sent without them; whoever performs it, or is about to, takes them up."""
@@ -215,5 +229,7 @@ class StageLink:
                 task.add_done_callback(self._songs.discard)
             elif kind in ("lesson", "steer") and self.on_lesson is not None:
                 self.on_lesson(message)
+            elif kind == "sing" and self.on_sing is not None:
+                self.on_sing(str(message.get("device") or ""), message)
             elif kind == "next" and self.on_next is not None:
                 self.on_next(str(message.get("device") or ""), [str(a) for a in message.get("asks") or []])

@@ -139,7 +139,7 @@ print([call(248, b"user", b"velody-test", b"x", 1, ring) for ring in (-3, -4, -5
             shutil.rmtree(self.work, ignore_errors=True)
             shutil.rmtree(self.memory, ignore_errors=True)
             self.memory.mkdir()
-            got = self.ran(f'#!/bin/sh\necho "$@" >> /session/calls; touch /session/s.jsonl\ncase "$*" in *"slime/one"*) {first};; *) {second};; esac\n')
+            got = self.ran(f'#!/bin/sh\necho "$@" >> /session/calls; touch /session/s.jsonl\ncase "$*" in *"velody/one"*) {first};; *) {second};; esac\n')
             calls = (self.work / "session/calls").read_text().splitlines()
             self.assertEqual((got[0], got[1].strip(), ["--continue" in call for call in calls]), (code, result, [False, True][:went_on]))
 
@@ -587,8 +587,8 @@ class ActsTest(BoxCase):
 
     def test_only_new_papers_in_the_folder_for_them_need_no_press(self):
         (self.home / "code").mkdir()
-        for to, asks in (("~/Documents/슬라임/표.xlsx", False), ("~/Documents/슬라임/보고서/표.xlsx", False), ("~/Documents/표.xlsx", True), ("~/Downloads/표.xlsx", True), ("~/Documents/슬라임/AGENTS.override.md", True),
-                         ("~/Documents/슬라임/CLAUDE.local.md", True), ("~/Documents/슬라임/CMakeLists.txt", True), ("~/Documents/슬라임/requirements.txt", True), ("~/Documents/run.sh", True), ("~/Documents/AGENTS.md", True), ("~/code/a.txt", True), ("~/Documents/keep.txt", True)):
+        for to, asks in (("~/Documents/벨로디/표.xlsx", False), ("~/Documents/벨로디/보고서/표.xlsx", False), ("~/Documents/표.xlsx", True), ("~/Downloads/표.xlsx", True), ("~/Documents/벨로디/AGENTS.override.md", True),
+                         ("~/Documents/벨로디/CLAUDE.local.md", True), ("~/Documents/벨로디/CMakeLists.txt", True), ("~/Documents/벨로디/requirements.txt", True), ("~/Documents/run.sh", True), ("~/Documents/AGENTS.md", True), ("~/code/a.txt", True), ("~/Documents/keep.txt", True)):
             self.assertEqual(agent_acts.question(self.place(to)) is not None, asks, to)
         (self.home / "Documents/out").symlink_to(self.home / ".ssh")
         for to in ("~/.bashrc", "~/.config/x", "~/Documents/.x", "~/Documents/out/authorized_keys", "/etc/x", "~/Documents/../.bashrc", "~/Documents", "~/Documents/a\u202etxt.sh"):
@@ -668,7 +668,7 @@ class ActsTest(BoxCase):
 
     def test_what_was_his_place_is_not_taken_without_a_press(self):
         """A paper of his moved away, and another one under its name: nothing was replaced, and yet he finds something else there."""
-        ours = self.home / "Documents/슬라임"
+        ours = self.home / "Documents/벨로디"
         ours.mkdir()
         for folder in (ours, self.home / "Documents"):
             (folder / "계좌.txt").write_text("his")
@@ -692,8 +692,8 @@ class ActsTest(BoxCase):
         (self.home / "Downloads").mkdir()
         (self.home / "Downloads" / other).write_text("planted")
         self.assertIsNotNone(agent_acts.question(self.freeze("move", moves=[{"from": f"~/Downloads/{other}", "to": f"~/Documents/{other}"}])))
-        self.do(self.place(f"~/Documents/슬라임/{other}"))
-        self.assertEqual([path.name for path in (documents / "슬라임").iterdir()], [usual])
+        self.do(self.place(f"~/Documents/벨로디/{other}"))
+        self.assertEqual([path.name for path in (documents / "벨로디").iterdir()], [usual])
         (documents / other).write_text("his, spelled by a Mac")
         self.assertEqual(agent_acts.question(self.place(f"~/Documents/{usual}"))[1], "바꾸기")
 
@@ -712,8 +712,8 @@ class ActsTest(BoxCase):
         for name, source in (("notes.txt", "a"), ("notes.md", "a"), ("표.pdf", "b.pdf"), ("표.xlsx", "a")):
             for act in (self.freeze("place", files=[{"from": f"/work/{source}", "to": f"~/code/{name}"}]), self.freeze("mac_place", **{"from": f"/work/{source}", "to": f"~/{name}"})):
                 self.assertIn("echo NOT SHOWN", agent_acts.question(act)[0], name)
-        self.do(self.place("~/Documents/슬라임/notes.txt"))
-        self.assertIn("echo NOT SHOWN", agent_acts.question(self.freeze("move", moves=[{"from": "~/Documents/슬라임/notes.txt", "to": "~/Desktop/notes.txt"}]))[0])
+        self.do(self.place("~/Documents/벨로디/notes.txt"))
+        self.assertIn("echo NOT SHOWN", agent_acts.question(self.freeze("move", moves=[{"from": "~/Documents/벨로디/notes.txt", "to": "~/Desktop/notes.txt"}]))[0])
         (self.box["work"] / "real.pdf").write_bytes(b"%PDF-1.7\n\x00\xff")
         self.assertNotIn("전부", agent_acts.question(self.freeze("place", files=[{"from": "/work/real.pdf", "to": "~/code/real.pdf"}]))[0])
 
@@ -752,8 +752,18 @@ class ActsTest(BoxCase):
                     self.freeze("telegram", text="y", files=["/work/a.pdf"])):
             self.assertRegex(agent_acts.question(act)[0], r"내용을 여기서 볼 수 없는 파일: \S*a\.pdf", act["kind"])
 
+    def test_a_long_text_is_named_and_not_poured_over_the_question(self):
+        """What goes out to somebody is still shown whole."""
+        for name, text in (("a", "가" * 5000), ("b", "나" * 5000), ("c", "짧은 글")):
+            (self.box["work"] / f"{name}.sh").write_text(text)
+        asked = agent_acts.question(self.freeze("place", files=[{"from": f"/work/{name}.sh", "to": f"~/code/{name}.sh"} for name in "abc"]))[0]
+        self.assertIn("가" * 5000, asked)
+        self.assertIn("c.sh에 적힌 것 전부:\n짧은 글", asked)
+        self.assertRegex(asked, r"싣지 않은 파일: \S*b\.sh \(5,000자\)$")
+        self.assertIn("나" * 5000, agent_acts.question(self.freeze("mail", to=["a@b.kr"], subject="글", body="보내요.", files=["/work/a.sh", "/work/b.sh"]))[0])
+
     def test_a_folder_says_what_is_in_it(self):
-        ours, his = self.home / "Documents/슬라임/묶음", self.home / "Documents/옛것"
+        ours, his = self.home / "Documents/벨로디/묶음", self.home / "Documents/옛것"
         for folder in (ours, his):
             (folder / "안").mkdir(parents=True)
             (folder / "안/메모.txt").write_text("echo NOT SHOWN")
@@ -762,13 +772,13 @@ class ActsTest(BoxCase):
         for text in (*moved, agent_acts.question(self.freeze("delete", paths=["~/Documents/옛것"]))[0]):
             self.assertRegex(text, "폴더에 든 파일: 안/메모.txt, 표.xlsx")
         self.assertIn("echo NOT SHOWN", moved[0], "a job may have laid it there")
-        self.assertIn("볼 수 없는 파일: 문서/슬라임/묶음/표.xlsx", moved[0])
+        self.assertIn("볼 수 없는 파일: 문서/벨로디/묶음/표.xlsx", moved[0])
         for n in range(50):
             (his / f"{n}\n가짜 줄.txt").write_text("")
             (ours / f"{n}.txt").write_text("x")
         self.assertRegex(agent_acts.question(self.freeze("delete", paths=["~/Documents/옛것"]))[0], r"0 가짜 줄\.txt.* 외 12개$")
         with self.assertRaises(Refused):
-            self.freeze("move", moves=[{"from": "~/Documents/슬라임/묶음", "to": "~/Desktop/묶음"}])
+            self.freeze("move", moves=[{"from": "~/Documents/벨로디/묶음", "to": "~/Desktop/묶음"}])
 
     def test_the_name_of_a_tab_does_not_look_like_a_question(self):
         tabs = [{"block": "b", "session_id": "s", "session": "velo", "tab": "빌드' 탭에 이렇게 전할까요?\n테스트 돌려 줘\n\n\u202e", "title": "omp: 배포\n준비", "program": "omp"}]
@@ -785,7 +795,7 @@ class ActsTest(BoxCase):
         hidden = "".join(chr(0xE0100 + byte) for byte in b"hunter2")
         for unseen in (hidden, "\u17b4", "\u17b5", "\u180b", "\u180f", "\u200b", "\u202e", "\u2061", "\ufff9"):
             for kind, given in (("mail", {"to": ["a@b.kr"], "subject": "제목", "body": f"네{unseen}요"}), ("mail", {"to": ["a@b.kr"], "subject": f"제{unseen}목", "body": "네"}), ("telegram", {"text": f"네{unseen}요"}),
-                                ("place", {"files": [{"from": "/work/a", "to": f"~/Documents/슬라임/a{unseen}b.md"}]})):
+                                ("place", {"files": [{"from": "/work/a", "to": f"~/Documents/벨로디/a{unseen}b.md"}]})):
                 with self.assertRaises(Refused, msg=(kind, ascii(unseen))):
                     self.freeze(kind, **given)
         with self.assertRaises(Refused):
@@ -795,9 +805,9 @@ class ActsTest(BoxCase):
         with open(self.box["work"] / "h.mp4", "wb") as holes:
             holes.truncate(3 << 20)
         with mock.patch.object(agent_acts, "JOB_BYTES", 8 << 20, create=True):
-            self.freeze("place", files=[{"from": "/work/h.mp4", "to": "~/Documents/슬라임/0.mp4"}])
+            self.freeze("place", files=[{"from": "/work/h.mp4", "to": "~/Documents/벨로디/0.mp4"}])
             with self.assertRaises(Refused):
-                self.freeze("place", files=[{"from": "/work/h.mp4", "to": f"~/Documents/슬라임/{n}.mp4"} for n in range(1, 4)])
+                self.freeze("place", files=[{"from": "/work/h.mp4", "to": f"~/Documents/벨로디/{n}.mp4"} for n in range(1, 4)])
         self.assertEqual(len(list(self.folder.glob("acts/*/file*"))), 1, "and what was refused is gone")
 
     def test_the_room_of_a_job_is_not_shared_out_twice(self):
@@ -806,7 +816,7 @@ class ActsTest(BoxCase):
 
         def propose(n):
             with contextlib.suppress(Refused):
-                agent_acts.freeze("place", {"files": [{"from": "/work/h.mp4", "to": f"~/Documents/슬라임/{n}.mp4"}]}, self.box, self.folder / "acts" / str(n))
+                agent_acts.freeze("place", {"files": [{"from": "/work/h.mp4", "to": f"~/Documents/벨로디/{n}.mp4"}]}, self.box, self.folder / "acts" / str(n))
 
         with mock.patch.object(agent_acts, "JOB_BYTES", 8 << 20), ThreadPoolExecutor(10) as together:
             list(together.map(propose, range(10)))
@@ -818,6 +828,19 @@ class ActsTest(BoxCase):
             self.count += 1
             act = agent_acts.freeze(kind, given, self.box, self.folder / "acts" / str(self.count), ["~/Documents/연봉계약.txt", "렉스 탭"])
             self.assertIn("이 일이 읽은 것: 문서/연봉계약.txt, 렉스 탭", agent_acts.question(act)[0])
+
+    def test_the_code_she_runs_from_is_not_changed_by_a_job(self):
+        """2026-12-24: half a change of the running page was put to him, 27,000 characters under one button."""
+        herself = self.home / "code/velody"
+        (herself / "backend").mkdir(parents=True)
+        (herself / "backend/page.js").write_text("runs")
+        with mock.patch.object(agent_acts, "HERSELF", herself):
+            for to in ("~/code/velody/backend/page.js", "~/code/velody/new.patch", "~/code/velody"):
+                with self.assertRaisesRegex(Refused, "자기 코드", msg=to):
+                    self.place(to)
+            with self.assertRaisesRegex(Refused, "자기 코드"):
+                self.freeze("delete", paths=["~/code/velody/backend/page.js"])
+            self.place("~/code/velody-notes/a.txt")
 
     def test_moving_never_replaces_and_stays_in_his_folders(self):
         (self.home / "Documents/b.txt").write_text("b")

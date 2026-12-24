@@ -1,5 +1,6 @@
 """The letters of a song: their outlines, what a hand may write about them, and what the page makes of it (tools/stage/typetest.mjs)."""
 import asyncio
+import html
 import json
 import re
 import shutil
@@ -57,20 +58,24 @@ class HandTest(unittest.TestCase):
         self.assertEqual(cues.words('<cue hold="stretch:1>1.6">너를 <b hold="puff:0>1">달</b></cue>'), "너를 달")
 
     def test_the_rules_write_every_line_whole(self) -> None:
-        song = {0: "I said, ooh, I'm blinded by the lights", 1: "밤편지를 <보낼게요>", 2: "아", 3: "I said, ooh, I'm blinded by the lights"}
+        song = {0: "I said, ooh, I'm blinded by the lights", 1: "밤편지를 <보낼게요>", 2: "아", 3: "Save your tears (so)"}
         for sheet in (None, {}, {"LETTERS": "nonsense"}, *({"LETTERS": f"matter={m} gravity={g} acts=drop, swing why=because it falls"} for m in type_direction.MATTERS for g in ("down", "up", "none"))):
-            for loud in (None, 0.2, 0.6, 1.0):
-                for n, text in song.items():
-                    cue = type_direction.plain(n, text, sheet, loud, before="x", song=song, section=n)
-                    self.assertEqual(re.sub(r"\s", "", __import__("html").unescape(cues.words(cue))), re.sub(r"\s", "", text))
-                    self.assertEqual(type_direction.typed(cue), cue)
+            for loud in (None, 0.2, 1.0):
+                for act in (None, *type_direction.ACTS):
+                    for n, text in song.items():
+                        cue = type_direction.verse(n, text, sheet, loud, act=act, song=song)
+                        self.assertEqual(re.sub(r"\s", "", html.unescape(cues.words(cue))), re.sub(r"\s", "", text))
+                        self.assertEqual(type_direction.typed(cue), cue)
 
     def test_one_matter_for_a_song_and_the_same_words_the_same_way(self) -> None:
         song = {n: t for n, t in enumerate(["one", "two and three", "one", "four"])}
         sheet = {"LETTERS": "matter=neon gravity=none acts=swing echo magnet why=signs"}
-        made = [type_direction.plain(n, t, sheet, 0.6, song=song) for n, t in song.items()]
+        made = [type_direction.verse(n, t, sheet, 0.6, song=song) for n, t in song.items()]
         self.assertEqual({cues.attr(c, "matter") for c in made}, {"neon"})
-        self.assertEqual(cues.attr(made[0], "hold"), cues.attr(made[2], "hold"))
+        self.assertEqual(made[0], made[2])
+
+    def test_the_title_stands_there_as_it_is_written(self) -> None:
+        self.assertEqual(html.unescape(cues.words(type_direction.title({"title": "<밤> & 별", "artist": "가수"}, None))), "<밤> & 별 가수")
 
 
 FONTS = Path.home() / ".local/share/velody/stage/fonts"

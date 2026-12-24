@@ -144,7 +144,6 @@ class SongTest(LateCase):
                 self.assertIn("play", [m["type"] for m in page.got])
                 p = performance._known["song"]
                 performance.clock(session, {"id": "song", "t": LENGTH + 1.0, "playing": True})
-                p.changed.set()
                 async with asyncio.timeout(5):
                     await asyncio.wait([p.task])
         self.play(story)

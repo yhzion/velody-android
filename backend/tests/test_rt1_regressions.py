@@ -21,31 +21,34 @@ from voice_gateway import PhoneSession, STEER_S
 
 class NameTest(unittest.TestCase):
     def test_other_words_that_fold_onto_the_name_do_not_wake_her(self):
-        for text in ("베이스라인이 좋네", "서비스 라인업 공개", "아이스 라인", "온라인 게임"):
+        for text in ("멜로디가 좋네", "이 멜로디 어디서 들었는데", "멜로디 라인 공개", "주멜로디"):
             with self.subTest(text=text):
                 self.assertFalse(phrases.match_wake(text), text)
 
     def test_the_name_as_its_own_word_wakes_her(self):
-        for text in ("헤이 슬라임", "슬라임", "슬라임이 뭐야?", "안녕 슬라임", "슬라임아 그만하자", "고마워 슬라임", "슬라임가 뭐야?", "슬라임를 불러 줘",
-                       "좋아 슬라임, 날씨 알려줘", "헤이 슬라인"):
+        for text in ("헤이 벨로디", "벨로디", "벨로디가 뭐야?", "안녕 벨로디", "벨로디야 그만하자", "고마워 벨로디", "벨로디가 뭐야?", "벨로디를 불러 줘",
+                       "좋아 벨로디, 날씨 알려줘", "헤이 멜로디"):
             with self.subTest(text=text):
                 self.assertTrue(phrases.match_wake(text), text)
 
     def test_speaking_to_her_with_a_particle_is_heard_as_her_name(self):
-        self.assertTrue(phrases.match_stop("슬라임아 그만하자"))
-        self.assertTrue(phrases.match_stop("슬라임야 이제 그만 하자"))
-        self.assertEqual(phrases.without_call("날씨 알려줘 슬라임"), "날씨 알려줘")
-        self.assertEqual(phrases.without_call("좋아 슬라임, 날씨 알려줘"), "좋아, 날씨 알려줘")
-        self.assertEqual(phrases.without_call("슬라임"), "")
-        self.assertEqual(phrases.without_call("설정에서 슬라임에 버튼 추가해 줘"), "설정에서 슬라임에 버튼 추가해 줘", "a subject is kept")
-        self.assertEqual(phrases.without_call("날씨 알려줘 slime"), "날씨 알려줘")
-        self.assertEqual(phrases.without_call("날씨 알려줘 스라임"), "날씨 알려줘")
-        self.assertEqual(phrases.without_call("좋아 스라임, 날씨 알려줘"), "좋아, 날씨 알려줘")
-        self.assertEqual(phrases.without_call("Hey, Slime! 날씨 알려줘"), "날씨 알려줘")
-        self.assertEqual(phrases.without_call("오늘 날씨 어때, 슬라임?"), "오늘 날씨 어때?")
-        self.assertEqual(phrases.without_call("저기 슬라인, 노래 틀어 줘"), "저기, 노래 틀어 줘")
+        self.assertTrue(phrases.match_stop("벨로디야 그만하자"))
+        self.assertTrue(phrases.match_stop("벨로디야 이제 그만 하자"))
+        self.assertEqual(phrases.without_call("날씨 알려줘 벨로디"), "날씨 알려줘")
+        self.assertEqual(phrases.without_call("좋아 벨로디, 날씨 알려줘"), "좋아, 날씨 알려줘")
+        self.assertEqual(phrases.without_call("벨로디"), "")
+        self.assertEqual(phrases.without_call("설정에서 벨로디에 버튼 추가해 줘"), "설정에서 벨로디에 버튼 추가해 줘", "a subject is kept")
+        for whole in ("벨로디 탭에 테스트 돌리라고 해", "벨로디 프로젝트에서 웹 어셈블리 쓸 데 있어", "우리 벨로디 앱 어때"):
+            self.assertEqual((phrases.without_call(whole), phrases.strip_wake(whole)), (whole, None), "the thing of that name")
+        self.assertEqual(phrases.without_call("헤이 벨로디 탭 닫아 줘"), "탭 닫아 줘")
+        self.assertEqual(phrases.without_call("날씨 알려줘 velody"), "날씨 알려줘")
+        self.assertEqual(phrases.without_call("날씨 알려줘 벨로지"), "날씨 알려줘")
+        self.assertEqual(phrases.without_call("좋아 베로디, 날씨 알려줘"), "좋아, 날씨 알려줘")
+        self.assertEqual(phrases.without_call("Hey, Velody! 날씨 알려줘"), "날씨 알려줘")
+        self.assertEqual(phrases.without_call("오늘 날씨 어때, 벨로디?"), "오늘 날씨 어때?")
+        self.assertEqual(phrases.without_call("저기 벨로리, 노래 틀어 줘"), "저기, 노래 틀어 줘")
         self.assertEqual(phrases.without_call("오늘 날씨 어때?"), "오늘 날씨 어때?", "no call: the words stay")
-        self.assertEqual(phrases.without_call("초록 슬라임이 나타났다"), "초록 슬라임이 나타났다", "the name inside a sentence is no call")
+        self.assertEqual(phrases.without_call("초록 벨로디가 나타났다"), "초록 벨로디가 나타났다", "the name inside a sentence is no call")
 
 
 class SongChoiceTest(ActionsCase):

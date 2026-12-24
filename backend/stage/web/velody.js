@@ -186,8 +186,10 @@ uniform sampler2D uRing;
 uniform sampler2DArray uField;
 uniform float uT;
 uniform float uPx;
-uniform vec4 uL[LIMBS * 2]; // strokes of her arms, legs and trunk: from x y z r, to x y z r
-uniform vec4 uS[LIMBS]; // the colour of each, and how much of it is cloth
+layout(std140) uniform Limbs { // in a buffer: a phone has room for 224 uniforms of its own in a program, and a crowd has 180 of these
+  vec4 uL[LIMBS * 2]; // strokes of her arms, legs and trunk: from x y z r, to x y z r
+  vec4 uS[LIMBS]; // the colour of each, and how much of it is cloth
+};
 uniform int uLs;
 uniform float uHead; // how near her head is
 in vec2 vP;
@@ -539,13 +541,14 @@ void main() {
 }`;
 
 /** Paints every creature of one stage on one canvas, right after the last of them has moved. */
-class Painter {
+export const PICTURE = 768; // points on a side of the picture of her in a space, and the size of the stage she then believes to be on
+export class Painter {
   static of(root) {
     return (Painter.all ??= new WeakMap()).get(root) ?? new Painter(root);
   }
 
-  constructor(root) {
-    Painter.all.set(root, this);
+  /** For the stage of an answer it paints on a canvas over the page; with a `gl` into a picture that belongs to a space (take.js). */
+  constructor(root, gl = null) {
     this.root = root;
     this.crowd = new Set();
     this.slots = new Array(SLOTS).fill(null);
@@ -555,6 +558,16 @@ class Painter {
     this.paints = new Float32Array((STROKES[1] + LIMBS) * 4);
     this.boxes = new Float32Array(4);
     this.time = 0;
+    this.fine = 2;
+    this.box = { x: 0, y: 0, w: 0, h: 0 };
+    if (gl) {
+      this.gl = gl;
+      [this.w, this.h, this.dpr] = [PICTURE, PICTURE, 1];
+      this.box = { x: 0, y: 0, w: PICTURE, h: PICTURE };
+      this.build();
+      return;
+    }
+    Painter.all.set(root, this);
     this.canvas = document.createElement('canvas');
     this.canvas.style.cssText = 'position:absolute;left:0;top:0;pointer-events:none;will-change:transform';
     root.after(this.canvas);
@@ -568,8 +581,6 @@ class Painter {
       this.build();
       for (const v of this.crowd) v.formChanged = v.form != null;
     });
-    this.fine = 2;
-    this.box = { x: 0, y: 0, w: 0, h: 0 };
     new ResizeObserver(([e]) => this.resize(e.contentRect.width, e.contentRect.height)).observe(root.parentNode);
     this.blind = 0;
     setInterval(() => this.revive(), 10000);
@@ -585,7 +596,7 @@ class Painter {
   /** The browser paints a canvas that has lost its picture white, over everything beneath it. */
   set lost(is) {
     this.dark = is;
-    this.canvas.style.visibility = is ? 'hidden' : '';
+    if (this.canvas) this.canvas.style.visibility = is ? 'hidden' : '';
   }
 
   get lost() {
@@ -608,6 +619,8 @@ class Painter {
       gl.linkProgram(program);
       return { program, at: null };
     });
+    gl.bindBuffer(gl.UNIFORM_BUFFER, (this.limbs = gl.createBuffer()));
+    gl.bufferData(gl.UNIFORM_BUFFER, STROKES[1] * 48, gl.DYNAMIC_DRAW);
     this.mask = new Mask(gl, this.parallel);
     this.tailor = new Tailor(gl, this.parallel);
     const texture = (unit, kind) => {
@@ -624,6 +637,14 @@ class Painter {
     gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RG16F, GRID, GRID, SLOTS);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    if (this.canvas) return;
+    gl.activeTexture(gl.TEXTURE10);
+    gl.bindTexture(gl.TEXTURE_2D, (this.picture = gl.createTexture()));
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, PICTURE, PICTURE);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, (this.into = gl.createFramebuffer()));
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.picture, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
   /** The shader is compiled beside the page; until it is there nothing waits for it. */
@@ -635,10 +656,11 @@ class Painter {
       this.lost = true; // this graphics card cannot paint her: said once, then the stage goes on without her body
       throw new Error(gl.getAttachedShaders(p.program).map((s) => gl.getShaderInfoLog(s)).join('\n') + gl.getProgramInfoLog(p.program));
     }
-    p.at = Object.fromEntries(['uB', 'uCount', 'uDrop', 'uDrops', 'uRing', 'uField', 'uT', 'uPx', 'uBox', 'uView', 'uL', 'uS', 'uLs', 'uHead'].map((n) => [n, gl.getUniformLocation(p.program, n)]));
+    p.at = Object.fromEntries(['uB', 'uCount', 'uDrop', 'uDrops', 'uRing', 'uField', 'uT', 'uPx', 'uBox', 'uView', 'uLs', 'uHead'].map((n) => [n, gl.getUniformLocation(p.program, n)]));
     gl.useProgram(p.program);
     gl.uniform1i(p.at.uRing, 0);
     gl.uniform1i(p.at.uField, 1);
+    gl.uniformBlockBinding(p.program, gl.getUniformBlockIndex(p.program, 'Limbs'), 0);
     return true;
   }
 
@@ -685,12 +707,14 @@ class Painter {
   }
 
   join(v) {
+    if (this.canvas && !this.lost) this.canvas.style.visibility = '';
     this.crowd.add(v);
     v.slot = Math.max(0, this.slots.indexOf(null));
     this.slots[v.slot] = v;
   }
 
   leave(v) {
+    if (this.canvas && this.crowd.size === 1) this.canvas.style.visibility = 'hidden'; // nobody is on it
     this.crowd.delete(v);
     this.slots[v.slot] = null;
   }
@@ -698,7 +722,7 @@ class Painter {
   /** Called by every creature as it moves; the picture is made once, before the browser paints. */
   request(t) {
     this.time = t;
-    if (this.asked) return;
+    if (this.asked || !this.canvas) return; // whoever owns the space says when
     this.asked = true;
     queueMicrotask(() => {
       this.asked = false;
@@ -721,7 +745,15 @@ class Painter {
     const all = this.around(this.crowd);
     all[2] = Math.max(all[2], all[0] + 1);
     all[3] = Math.max(all[3], all[1] + 1);
-    this.frame(all);
+    if (this.canvas) this.frame(all);
+    else {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.into);
+      gl.viewport(0, 0, PICTURE, PICTURE);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.clearColor(0, 0, 0, 0);
+      this.painted = true;
+    }
     gl.clear(gl.COLOR_BUFFER_BIT);
 
     const together = new Map();
@@ -765,9 +797,10 @@ class Painter {
     for (const v of group) v.wardrobe.behind(gl, this);
     gl.useProgram(program);
     gl.uniform4fv(u.uB, this.uniforms, 0, group.length * VEC * 4);
+    gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, this.limbs);
     if (limbs) {
-      gl.uniform4fv(u.uL, this.strokes, 0, limbs * 8);
-      gl.uniform4fv(u.uS, this.paints, 0, limbs * 4);
+      gl.bufferSubData(gl.UNIFORM_BUFFER, 0, this.strokes, 0, limbs * 8);
+      gl.bufferSubData(gl.UNIFORM_BUFFER, most * 32, this.paints, 0, limbs * 4);
     }
     gl.uniform1i(u.uLs, limbs);
     gl.uniform1f(u.uHead, group[0].body.at.head.z * group[0].data[40]);
@@ -903,6 +936,7 @@ export class Velody {
     this.poseV = new Float64Array(KEYS.length);
     this.feeling = new Feeling(this.rand);
     this.wardrobe = new Wardrobe(this);
+    this.held = null; // whoever draws what is in her hand: { draw(wardrobe) }
     this.flesh = new Float32Array(4); // what she covers without the things she wears
     this.face = new Float32Array(FACE_DATA); // as its shader reads it
     this.spot = new Float64Array(4);
@@ -956,6 +990,16 @@ export class Velody {
     this.born = null;
     this.leaving = null;
     this.alive = true;
+  }
+
+  /** From one stage to another: she takes her place there at once. */
+  into(painter, x, y, r) {
+    this.painter.leave(this);
+    this.painter = painter;
+    painter.join(this);
+    this.formChanged = this.form != null;
+    this.drops.length = 0;
+    this.place(x, y, r, true);
   }
 
   // ---- what the stage asks of her
@@ -1089,7 +1133,7 @@ export class Velody {
     const dance = this.dance(dt, sig);
     this.perform(dt, sig);
     this.body.aim(this.under, this.act);
-    this.body.grow(this.limbs, dt, this.dances > 0.5 ? this.dancer.limbs : null);
+    this.body.grow(this.limbs, dt, this.act?.limbs ?? (this.dances > 0.5 ? this.dancer.limbs : null)); // an act that has limbs of its own wants no others
     for (let i = 0; i < steps; i++) {
       this.move(t - dt + h * (i + 1), h, dance);
       this.body.move(h);
@@ -1757,11 +1801,11 @@ export class Velody {
     const near = body.near;
     u.set([x + (frame[0] * body.x + frame[2] * body.y) * near, y + (frame[1] * body.x + frame[3] * body.y) * near, own, this.slot], 0);
     u.set([m[3] / det, -m[1] / det, -m[2] / det, m[0] / det], 4);
-    u.set([this.form ? 1 : 0, this.glass, light, g(KEY.glow) + this.lit * 0.5 + (dance?.light ?? 0)], 8);
+    u.set([this.form ? 1 : 0, this.glass, light, (g(KEY.glow) + this.lit * 0.5 + (dance?.light ?? 0)) * (this.painter.canvas ? 1 : 0.3)], 8);
     u.set([...this.color[0], this.turn], 12);
     u.set([...this.color[1], this.think], 16);
     u.set([...this.color[2], this.parent ? 0 : this.listen], 20);
-    u.set([this.slosh.x.x, this.slosh.y.x, this.parent ? 0 : this.speak, halo], 24);
+    u.set([this.slosh.x.x, this.slosh.y.x, this.parent || !this.painter.canvas ? 0 : this.speak, halo], 24); // in the space of a song nothing is drawn round her
     u.set([ink.x, ink.y, ink.r, ink.a], 28);
     u.set([...ink.color, this.bond], 32);
     u.set([ripple.x, ripple.y, ripple.r, ripple.a], 36);

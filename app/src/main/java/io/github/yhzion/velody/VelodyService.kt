@@ -113,8 +113,8 @@ class VelodyService : Service() {
 
     private fun createChannel() {
         val nm = getSystemService(NotificationManager::class.java)
-        val channel = NotificationChannel(CHANNEL_ID, "슬라임 듣기", NotificationManager.IMPORTANCE_LOW)
-        channel.description = "슬라임가 듣고 있는 동안 표시됩니다."
+        val channel = NotificationChannel(CHANNEL_ID, "벨로디 듣기", NotificationManager.IMPORTANCE_LOW)
+        channel.description = "벨로디가 듣고 있는 동안 표시됩니다."
         nm.createNotificationChannel(channel)
     }
 
@@ -140,7 +140,7 @@ class VelodyService : Service() {
         ).build()
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_velody_notify)
-            .setContentTitle(if (listening) "슬라임가 듣고 있어요" else "슬라임가 노래를 들려주고 있어요")
+            .setContentTitle(if (listening) "벨로디가 듣고 있어요" else "벨로디가 노래를 들려주고 있어요")
             .setContentText("탭하거나 길게 눌러 대화를 시작하세요")
             .setContentIntent(openPending)
             .setOngoing(true)

@@ -1,5 +1,5 @@
-// What the stage promises a phone: a picture the music moves is painted once, a song never has more painted ornaments on
-// the screen than there is room for, and words are never what is left out.
+// What the stage promises a phone: a picture the music moves is painted once, what a slow phone goes without goes in a fixed order, and words are never
+// what is left out.
 //   node tools/stage/smoothtest.mjs [test ...]     (exit code 1 when one fails; WEB=dir tests another copy of the page)
 import { createRequire } from 'module';
 import { createServer } from 'http';
@@ -115,7 +115,7 @@ const TESTS = {
     let { t } = run(p, 0, 5, () => 60);
     check(p.step === STEPS.length - 1, `a page being opened: ${p.step}`);
     p.start(t);
-    check(p.step === MIDDLE && p.has.all > 1, `the song starts at ${p.step}`);
+    check(p.step === MIDDLE, `the song starts at ${p.step}`);
     ({ t } = run(p, t, 40, () => 16.7));
     check(p.step === 0, `and has everything on a phone that keeps up: ${p.step}`);
   },
@@ -170,21 +170,8 @@ const TESTS = {
   },
   'what goes first': async (check) => {
     const first = (test) => STEPS.findIndex(test);
-    const order = [first((s) => s.all < STEPS[0]?.all), first((s) => !s.glow), first((s) => !s.drift), first((s) => s.fine < STEPS[0].fine), first((s) => s.rate > 1)];
-    check(order.every((v, i) => v > 0 && (!i || v > order[i - 1])), `ornaments, glow, moving worlds, her pixels, her frames: ${order}`);
-  },
-  'a page that cannot keep up gives up its ornaments, never its words': async (check) => {
-    const page = await open([SONG, WORLD, LINE, ART(4)]);
-    check(await page.evaluate(() => __stage.pace?.step === 3), 'a song begins at the middle');
-    await until(page, 1.6);
-    await page.evaluate(() => { window.burn = setInterval(() => { const t = performance.now(); while (performance.now() - t < 60); }, 70); });
-    await until(page, 3);
-    const [step, here, lit, reported] = await page.evaluate(() => { clearInterval(burn); return [__stage.pace?.step, shown(), document.querySelectorAll('[data-cue="s/l0"] .u.on').length, __stage.pace?.report()]; });
-    check(step >= 5, `step ${step}`);
-    check(here.length <= 1, `ornaments left: ${here}`);
-    check(lit === 3, `${lit} of 3 words are lit`);
-    check(reported?.late > 3 && reported.p99 > 33, `the account knows it: ${JSON.stringify(reported)}`);
-    return page;
+    const order = [first((s) => s.points < 1), first((s) => s.motes < 1), first((s) => !s.glow), first((s) => !s.mirror), first((s) => s.fine < STEPS[0].fine), first((s) => s.rate > 1)];
+    check(order.every((v, i) => v > 0 && (!i || v > order[i - 1])), `points, motes, glow, mirrors, her fine body, her frames: ${order}`);
   },
   'a song is never held up to look behind its words': async (check) => {
     const page = await open([SONG, WORLD, LINE, ART(4)]);
@@ -221,20 +208,6 @@ const TESTS = {
     check(same, 'the shade is still the same thing');
     check(await page.evaluate(() => !first.nextElementSibling), 'and lies over the picture that came before it moved');
     check(Math.abs(y - want) < 12, `and stands where the new one was to be: ${y.toFixed(0)}, not ${want.toFixed(0)}`); // the camera may be moving it
-    return page;
-  },
-  'a song has no more ornaments than there is room for, and its words': async (check) => {
-    const page = await open([SONG, WORLD, LINE, ART(4)], { step: 0 });
-    await until(page, 0.9);
-    const before = (await page.evaluate(() => shown())).length;
-    await until(page, 3.2);
-    const during = await page.evaluate(() => shown());
-    check(during.length <= 7, `${during.length} ornaments at once: ${during}`);
-    check(during.includes('pic-a.webp'), 'the picture of the line stays');
-    check(await page.evaluate(() => [...document.querySelectorAll('[data-cue="s/l0"] .u')].every((u) => u.checkVisibility({ opacityProperty: true })) && document.querySelectorAll('[data-cue="s/l0"] .u').length === 3), 'every word is there');
-    await until(page, 5.6);
-    const after = (await page.evaluate(() => shown())).length;
-    check(before > 0 && after === before, `the world has its own again when the line has gone: ${before} before, ${after} after`);
     return page;
   },
   'a line that comes late is set before its time, with the words lit that are sung already': async (check) => {

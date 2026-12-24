@@ -76,7 +76,7 @@ def main(models: list[str]) -> int:
     reach, code = os.environ["VELODY_REACH"].split(","), 1
     tools = ",".join([*TOOLS, *(name for name in reach if name != "propose"), *(ACTS if "propose" in reach else [])])
     for model in models:  # the next one goes on where one has given up without an answer
-        done = subprocess.run([OMP, "-p", "--model", f"slime/{model}", "--thinking", os.environ["VELODY_THINKING"], "--auto-approve", "--tools", tools, "--no-title", "--no-lsp", "--offline", "--wait-async", "--no-extensions", "--no-skills",
+        done = subprocess.run([OMP, "-p", "--model", f"velody/{model}", "--thinking", os.environ["VELODY_THINKING"], "--auto-approve", "--tools", tools, "--no-title", "--no-lsp", "--offline", "--wait-async", "--no-extensions", "--no-skills",
                                "--no-rules", "--no-context-files", "--trusted-extension", "/opt/velody/agent_tools.mjs", "--append-system-prompt", "/opt/velody/system.md", "--session-dir", "/session",
                                *(["--continue"] if goes_on else [])], input=prompt, stdout=subprocess.PIPE)
         if done.returncode == 0 and done.stdout.strip():

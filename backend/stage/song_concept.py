@@ -7,6 +7,7 @@ the painter sees one or two pieces of the artwork itself, so that a background p
 from __future__ import annotations
 
 import asyncio
+import colorsys
 import base64
 import contextlib
 import dataclasses
@@ -16,6 +17,7 @@ import io
 import json
 import logging
 import re
+import struct
 import threading
 import time
 import urllib.parse
@@ -107,6 +109,8 @@ class Evidence:
     video: str = ""
     official: bool = False  # the artist or the label has published it for the song
     names: list[str] = field(default_factory=list)  # of the artist, as the catalogues write them
+    stills: list[tuple[float, Image.Image]] = field(default_factory=list)  # all there are, with their seconds in the video
+    length: float = 0.0  # of the video
     album: str = ""
     single: bool = False  # it is on no album
     named: threading.Event = field(default_factory=threading.Event)  # a catalogue has said how artist and album are called
@@ -344,16 +348,23 @@ def _comments(video_id: str, about: str, found: Evidence) -> None:
 
 def _frames(video_id: str, found: Evidence) -> None:
     """Pictures from all over the video, as YouTube shows them along its time line."""
-    boards = [f for f in _about(video_id).get("formats") or [] if f.get("format_note") == "storyboard" and (f.get("width") or 0) >= 160]
+    found.stills, found.length = _stills(video_id)
+    found.frames = _evenly([s for _, s in found.stills if ImageStat.Stat(s.convert("L")).stddev[0] > 18], FRAMES) or found.frames  # neither black nor an empty place
+
+
+def _stills(video_id: str) -> tuple[list[tuple[float, Image.Image]], float]:
+    """All of those pictures with their times in the video, about one in two seconds, and how long it is."""
+    about = _about(video_id)
+    boards = [f for f in about.get("formats") or [] if f.get("format_note") == "storyboard" and (f.get("width") or 0) >= 160]
     if not boards:
-        return
-    board = max(boards, key=lambda f: f["width"])
+        return [], 0.0
+    board, length = max(boards, key=lambda f: f["width"]), float(about.get("duration") or 0)
     w, h = board["width"], board["height"]
-    parts = _evenly(board["fragments"], FRAMES)
     with ThreadPoolExecutor(FRAMES, "concept") as pool:
-        sheets = list(pool.map(lambda part: _picture(part["url"]), parts))
+        sheets = list(pool.map(lambda part: _picture(part["url"]), board["fragments"]))
     shots = [s.crop((x * w, y * h, (x + 1) * w, (y + 1) * h)) for s in sheets for y in range(s.height // h) for x in range(s.width // w)]
-    found.frames = _evenly([s for s in shots if ImageStat.Stat(s.convert("L")).stddev[0] > 18], FRAMES) or found.frames  # neither black nor an empty place
+    count = min(len(shots), round(length * board["fps"])) if board.get("fps") and length else len(shots)
+    return [((n + 0.5) * length / count, shot) for n, shot in enumerate(shots[:count])], length
 
 
 def _evenly(things: list, n: int) -> list:
@@ -521,19 +532,120 @@ def _usable(sheet: dict[str, str]) -> bool:
     return len(sheet.get("PALETTE", "").split()) == 5 and {"INK", "PAINT", "COLOURS", "STUFF", "TYPE"} <= sheet.keys()
 
 
+# ------------------------------------------------------------------ what the official video does with light, along the song
+
+COURSE_S = 25.0
+STILLS = 4  # of every part
+ASSUMED = "times laid from the beginning, not checked"
+COURSE = """You see stills of the official video of a song, in rows: one row for each part of the song, S0 on top, each with its number. A director makes a new work with the same mood, so tell him the
+course of light and colour, not the plot. Never describe people, bodies, faces, clothes, weapons or lettering; a person is "a figure". Answer in English with exactly these lines, nothing else:
+S0: light: where it comes from, hard or soft, how dark; colours: two or three hex values, the one that rules first; space: empty or full, near or wide; movement and energy; under 30 words
+one such line for every row, then
+TURN: at which part or parts light and colour change most, from what to what, and what it feels like, under 30 words"""
+
+
+HUES = 12
+GREY = 0.02  # less colour than this, 0 to 1, is the noise of a black and white film
+TURNED = 0.45  # how different the hues before and after a border are, 0 to 1, for it to be a turn of the light
+
+
+def _hues(stills: list[Image.Image]) -> list[float]:
+    """How much there is of every hue in some pictures, 1 in all; grey counts for nothing, and pictures that are nothing but grey have none."""
+    out = [0.0] * HUES
+    for still in stills:
+        for r, g, b in struct.iter_unpack("3B", still.convert("RGB").resize((32, 18)).tobytes()):
+            h, l, sat = colorsys.rgb_to_hls(r / 255, g / 255, b / 255)
+            out[int(h * HUES + 0.5) % HUES] += (1 - abs(2 * l - 1)) * sat
+    whole = sum(out)
+    if whole < GREY * 32 * 18 * len(stills):
+        return [0.0] * HUES
+    return [v / whole for v in out]
+
+
+def chapters(stills: list[tuple[float, Image.Image]], scenes: list[dict], palette: list[str]) -> list[dict]:
+    """[{"from": first scene, "shade", "light"}]: which hue rules the video in which scenes, measured in its pictures. It turns where the hues before and after
+    differ most, and nowhere when they are the same all along; three chapters at most, none for a video without colour."""
+    shots = [[shot for t, shot in stills if s["t"] <= t < s["end"]] for s in scenes]
+    borders = [0, len(scenes)]
+    while len(borders) < 4:
+        best = (TURNED, 0)
+        for a, z in zip(borders, borders[1:]):
+            for k in range(a + 1, z):
+                before, after = (_hues([shot for part in shots[i:j] for shot in part]) for i, j in ((a, k), (k, z)))
+                wide = [[(v[i - 1] + v[i] + v[(i + 1) % HUES]) / 3 for i in range(HUES)] for v in (before, after)]  # neighbours are nearly the same
+                best = max(best, (sum(abs(x - y) for x, y in zip(*wide)) / 2, k))
+        if not best[1]:
+            break
+        borders = sorted({*borders, best[1]})
+    out = []
+    for a, z in zip(borders, borders[1:]):
+        hues = _hues([shot for part in shots[a:z] for shot in part])
+        if not any(hues):
+            continue  # the lyrics say what colour it has
+        k = max(range(HUES), key=lambda i: hues[i - 1] + hues[i] + hues[(i + 1) % HUES])
+        hue = (k + (hues[(k + 1) % HUES] - hues[k - 1]) / (hues[k - 1] + hues[k] + hues[(k + 1) % HUES] or 1)) / HUES % 1
+        near = [h for c in palette if (h := colorsys.rgb_to_hls(*(int(c[i: i + 2], 16) / 255 for i in (1, 3, 5))))[2] > 0.25 and abs((h[0] - hue + 0.5) % 1 - 0.5) < 0.09]
+        hue = min(near, key=lambda h: abs((h[0] - hue + 0.5) % 1 - 0.5))[0] if near else hue  # the sheet knows the shade of it better than small dark pictures
+        out.append({"from": a, **{name: "#" + "".join(f"{round(v * 255):02x}" for v in colorsys.hls_to_rgb(hue, l, sat)) for name, l, sat in (("shade", 0.085, 0.45), ("light", 0.36, 0.5))}})
+    return out
+
+
+def course(track: dict, scenes: list[dict], palette: list[str], model: str, found: Evidence | None = None) -> dict | None:
+    """{"scenes": {number: what the video does there}, "turn", "chapters", "times"}, or None when there is no official video. Blocking; kept with the song."""
+    file = KEPT / f"{_named(track)}-course-{len(scenes)}.json"
+    if file.is_file() and "chapters" in (kept := json.loads(file.read_text())):
+        return {**kept, "scenes": {int(k): v for k, v in kept["scenes"].items()}}
+    if not found or not found.stills:
+        found = Evidence()
+        found.named.set()
+        title, artist = music._clean_title(track["title"]), track.get("artist", "")
+        listed = json.loads(music._run_ytdlp(["--flat-playlist", "--dump-single-json", f"ytsearch8:{artist} {title} official MV"], None))["entries"]
+        video = _official(listed, title, artist)
+        if not video or _OTHER_VIDEO.search(video["title"]) or not _published(video, artist):
+            return None
+        found.stills, found.length = _stills(video["id"])
+    elif not found.official:
+        return None
+    if len(found.stills) < 2 * len(scenes):
+        return None
+    w, h = 240, 135
+    strip = Image.new("RGB", (STILLS * w + 60, len(scenes) * h))
+    pen = ImageDraw.Draw(strip)
+    for k, s in enumerate(scenes):
+        pen.text((30, k * h + h // 2), f"S{k}", fill="white", anchor="mm", font=ImageFont.load_default(22))
+        for j in range(STILLS):
+            t = s["t"] + (s["end"] - s["t"]) * (j + 0.5) / STILLS
+            shot = min(found.stills, key=lambda one: abs(one[0] - t))[1]
+            strip.paste(shot.resize((w, h)), (60 + j * w, k * h))
+    jpeg = io.BytesIO()
+    strip.save(jpeg, "JPEG", quality=85)
+    for m in dict.fromkeys((model, *model_choice.pool("eyes"))):
+        said, stop = [], threading.Event()
+        late = threading.Timer(COURSE_S, stop.set)
+        late.start()
+        try:
+            models.stream_model(m, COURSE, [_url(jpeg.getvalue()), {"type": "text", "text": f"{len(scenes)} rows."}], said.append, stop, 1500)
+        except Exception as why:  # noqa: BLE001  another one may see them
+            log.warning("%s: %s did not see the video: %s", track["title"], m, str(why)[:160])
+            continue
+        finally:
+            late.cancel()
+        text = "".join(said)
+        told = {int(m[1]): decent(m[2])[:300] for m in re.finditer(r"^\W*S(\d+)\W*:\s*(.+)$", text, re.M) if int(m[1]) < len(scenes)}
+        if len(told) >= 0.7 * len(scenes):
+            turn = re.search(r"^\W*TURN\W*:\s*(.+)$", text, re.M)
+            out = {"scenes": told, "turn": decent(turn[1])[:300] if turn else "", "chapters": chapters(found.stills, scenes, palette), "times": ASSUMED, "lengths": [round(found.length), round(scenes[-1]["end"])]}
+            KEPT.mkdir(exist_ok=True)
+            file.write_text(json.dumps(out, ensure_ascii=False))
+            return out
+    return None
+
+
 # ------------------------------------------------------------------ the sheet of a song that is performed
 
 
 _PERSON = re.compile(r"\b(?:(?:young|little|teenage|korean|japanese|asian|slim|pretty|\w+teen|\d+)[- ])*(?:girl|boy|woman|women|man|men|lady|child|children|kid|teenager|member|idol)s?\b(?!['’])", re.I)
 _AGE = re.compile(r",?\s*\b(?:teenaged?|teens?|under-?age|(?:aged?|about|around)\s+\d+(?:\s*(?:to|-|–)\s*\d+)?|\d+[- ]years?[- ]old|in (?:her|his|their) (?:early |late )?\w+(?:teens|ties))\b", re.I)
-
-
-_LENS = re.compile(r"[^,;.]*\b(?:lens|anamorphic|fish-?eye|wide-angle)\b[^,;.]*(?:[,;.]\s*|$)", re.I)
-
-
-def unframed(look: str) -> str:
-    """Without the lens: the painter takes it for something to be seen, and paints a round picture on black."""
-    return _LENS.sub("", look).strip(" ,;.")
 
 
 def english(words: str) -> str:
@@ -555,6 +667,7 @@ class Concept:
     def __init__(self, track: dict, model: str):
         self.track, self.model = track, model
         self.sheet: dict[str, str] = {}
+        self.found: Evidence | None = None  # what it was read from, when it has just been read
         self.seen = asyncio.Event()  # its colours and its light are settled, or it will have none
         self.known = asyncio.Event()  # all is there that a painter needs, or nothing will come
         self.task = asyncio.create_task(self._find())
@@ -571,7 +684,7 @@ class Concept:
                 return
             if not self.track.get("artist") or "_sung" in self.track or self.track["id"].startswith("velody-"):
                 return  # a song of her own has no world yet
-            found = await asyncio.to_thread(look_up, self.track)
+            found = self.found = await asyncio.to_thread(look_up, self.track)
             looked = time.monotonic() - t0
             if not found.pictures and not found.frames:
                 log.info("%s: no picture of the song was found in %.1fs, it is painted from its words alone", title, looked)
@@ -610,7 +723,6 @@ class Look:
     def __init__(self, track: dict, model: str, looks: list[str]):
         self.track, self.concept, self.looks = track, of(track, model), looks
         self._style = ""
-        self.painted: dict[tuple[str, bool], tuple[str, str, str]] = {}  # how a motif was ordered, so that nothing is painted twice
 
     @property
     def style(self) -> str:
@@ -624,12 +736,6 @@ class Look:
     @property
     def asked(self) -> bool:
         return song_styles.wished(self.looks)[0] is not None
-
-    def prefer(self, style: str) -> None:
-        """The director would rather have another hand than the one he was offered. He may, as long as nothing is painted and nobody has asked for it."""
-        if self.style and style in song_styles.STYLES and style not in song_styles.wished(self.looks)[1] and not self.painted and not self.asked:
-            log.info("%s: the director takes %s instead of %s", self.track["title"], style, self._style)
-            self._style = style
 
     def genre(self) -> str:
         """What is written about the song goes before what the ear hears in it, [[genre, probability], ...], the best first; unless the ear is
@@ -647,7 +753,6 @@ class Look:
         if not self._style or not (want and want != self._style or self._style in against):
             return False
         self._style = ""
-        self.painted.clear()
         return bool(self.style)
 
     def sheet(self) -> dict[str, str]:
@@ -657,48 +762,6 @@ class Look:
         if self.asked:
             look = f"he has asked for it: {look}"
         return {**sheet, **({"STYLE": look} if look else {})}
-
-    def order(self, words: str, cut: bool = False) -> tuple[str, str, str]:
-        """For the painter: what he hears of this motif, the look of the release if that is the hand, and the files that he sees."""
-        if (words, cut) not in self.painted:
-            sheet, style = self.concept.sheet, song_styles.STYLES.get(self.style)
-            motif = words
-            if not cut and (light := unframed(sheet.get("LIGHT", ""))):  # what makes one place of all the pictures of a song
-                words = f"{words.rstrip(' .')}, {light}"
-            if not style:
-                order = (words, sheet.get("STUFF", ""), "") if cut else (words, unframed(sheet.get("PAINT", "")), sheet.get("ARTWORK", ""))
-            else:
-                colours = f". Colours: {sheet['COLOURS']}" if style.coloured and "COLOURS" in sheet else ""
-                order = (f"{style.medium}: {words.rstrip(' .')}{', blank, no lettering' if cut else ', ' + style.hand}{colours}", "",
-                         sheet.get("TONE", "") if style.coloured and not cut else "")
-            self.painted[motif, cut] = order
-            return order
-        return self.painted[words, cut]
-
-    def opening(self, wide: bool) -> str:
-        """The first background, which needs no model any more: it is there seconds after the light, and the first world takes its place."""
-        if not (words := self.concept.sheet.get("OPENING")):
-            return ""
-        return self.dress('<cue id="world" layer="back" place="full" at="now"><style>.o{position:absolute;inset:0;margin:0;width:100%;height:100%;'
-                          'transform:scale(calc(1.04 + var(--pulse, 0) * .012))}.o img{object-fit:cover!important}</style>'
-                          f'<figure class="o" data-picture="{html.escape(words)}" data-shape="{"wide" if wide else "tall"}"></figure></cue>')
-
-    def dress(self, cue: str) -> str:
-        """The cue with its picture in the hand of this play."""
-        def one(m: re.Match) -> str:
-            said = re.search(r'\sdata-picture="([^"]*)"', m[0])
-            words = said and decent(html.unescape(said[1]))
-            if not words or not self.style:
-                return "<figure hidden>" if said else m[0]
-            order = self.order(words, bool(re.search(r"\sdata-cut\b(?!-)", m[0])))
-            tag = re.sub(r'\sdata-(?:picture|world|artwork)="[^"]*"', "", m[0])
-            return tag[:7] + "".join(f' data-{name}="{html.escape(value)}"' for name, value in zip(("picture", "world", "artwork"), order) if value) + tag[7:]
-        return painter.FIGURE.sub(one, cue)
-
-    @staticmethod
-    def bare(cue: str) -> str:
-        """The cue of a hand: it builds its scene, and paints nothing. The few pictures of a song are planned for the whole of it."""
-        return painter.FIGURE.sub(lambda m: "<figure hidden>" if re.search(r"\sdata-(?:picture|edit)=", m[0]) else m[0], cue)
 
 
 _concepts: dict[str, Concept] = {}  # of the last songs

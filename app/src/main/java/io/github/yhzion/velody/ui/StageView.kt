@@ -134,6 +134,7 @@ class StageState {
                         launch { warmth(context).collect { current.tell(heatScript(it)) } }
                         feed.follow(controller.ui, visible, current::tell)
                     }
+                    controller.sing(false) // a page that has just been opened has not asked him
                     ready = true
                     arrived.complete(true)
                 }
@@ -143,6 +144,7 @@ class StageState {
                 is PageMessage.Say -> controller.say(message.text)
                 is PageMessage.Music -> controller.music(message.action)
                 is PageMessage.Video -> controller.video(message.playing)
+                is PageMessage.Sing -> controller.sing(message.on)
                 is PageMessage.Answer -> controller.answer(message.id, message.answer)
                 is PageMessage.Ink -> ink = message.color
             }

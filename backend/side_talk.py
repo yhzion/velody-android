@@ -18,6 +18,9 @@ When it is not clear, his request wins: an ear that does not answer changes noth
 Small talk asks for nothing, and what people say to each other reads like it ("양말은 어디 뒀어?"): bunker-flash takes 22 of 52 such
 sentences for small talk with Velody. So it is hers only when something else tells so too. A question about the world is not held to
 that: on 2026-12-23 the ear took "루꼴라 가격이 왜 이렇게 올랐어" for talk about the kitchen, and he had to ask again.
+
+Near the end of some songs Velody holds the microphone out to him and wants him to sing (stage/sing_along.py). The stage says when that is and what is sung, the
+phone where the song is. What he sings or shouts then is no request and goes nowhere (``sings``); an order in that moment is one as ever.
 """
 
 from __future__ import annotations
@@ -26,7 +29,9 @@ import asyncio
 import logging
 import math
 import re
+import unicodedata
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from typing import Any, Callable
 
 import handover
@@ -48,18 +53,59 @@ FOLLOWS = "follows after"
 WISH_RE = re.compile(r"(?:번역|글자|글씨|자막|가사|배경|그림|화면|색).*(?:좋겠|싶|빼|없애|바꿔|바꾸|줄여|키워|크게|작게|밝|어둡|어두|안보|안나)")  # said of a song's screen
 ORDER_RE = re.compile(r"(?:줄수있|꺼(?:져|버려)?$|그만(?:해|하자|틀어)?$)")  # beside ``phrases.requests``
 
-EAR = """너는 음성 비서 슬라임의 귀다. 마이크가 늘 켜져 있어서 보스가 슬라임에게 하는 말뿐 아니라 옆 사람과 나누는 대화, 방송, 노랫말도 들린다. 음성 인식은 자주 틀리니 비슷한 소리로 바로잡아 읽는다.
-마지막 말이 슬라임에게 한 말이면 1, 아니면 0이다.
-슬라임이 하는 일: 노래 찾고 틀고 끄기, 날씨와 시각, 세상일 찾아보기, 화면과 지도 보여 주기, 작업 탭과 세션 살피고 지시하기, 앱 고치기, 말동무.
-1: 그런 일을 부탁하거나 묻는 말, 슬라임이 한 말이나 한 일에 대한 대답과 불만과 고침, 슬라임에게 건넨 인사나 기분 이야기. 말이 끊겼어도 그런 일에 관한 말이면 1이다.
+EAR = """너는 음성 비서 벨로디의 귀다. 마이크가 늘 켜져 있어서 보스가 벨로디에게 하는 말뿐 아니라 옆 사람과 나누는 대화, 방송, 노랫말도 들린다. 음성 인식은 자주 틀리니 비슷한 소리로 바로잡아 읽는다.
+마지막 말이 벨로디에게 한 말이면 1, 아니면 0이다.
+벨로디가 하는 일: 노래 찾고 틀고 끄기, 날씨와 시각, 세상일 찾아보기, 화면과 지도 보여 주기, 작업 탭과 세션 살피고 지시하기, 앱 고치기, 말동무.
+1: 그런 일을 부탁하거나 묻는 말, 벨로디가 한 말이나 한 일에 대한 대답과 불만과 고침, 벨로디에게 건넨 인사나 기분 이야기. 말이 끊겼어도 그런 일에 관한 말이면 1이다.
 0: 옆 사람과 먹을 것, 물건, 집안일, 아는 사람 이야기를 주고받는 말, 방송, 노랫말, 뜻이 통하지 않는 조각
 예: "그 노래 말고 다른 거" 1, "내일 우산 챙겨야 하나" 1, "나 오늘 좀 힘들었어" 1, "화면이 안 바뀌는데" 1, "그건 형이 먹었잖아" 0, "양말은?" 0, "그 사람이 그랬다니까" 0
 숫자 하나만 쓴다."""
 
 
+SUNG_BEFORE_S, SUNG_AFTER_S = 1.0, 5.0  # around the moment in which he is to sing: he may be early, and goes on shouting for a while
+SHOUT_RE = re.compile(r"(?:예+|에+|네+|와+|우와+|워+|오+|우+|아+|야+|호+|헤이+|꺄+|앗싸|최고|좋아|yeah|yes|ye|oh|ooh|woo+|whoa|wow|hey|ho|ah)+")
+SINGS = """노래 끝 무렵에 가수 벨로디가 보스에게 마이크를 내밀고 따라 부르게 했다. 그때 마이크에 들린 말이다. 음성 인식은 노래를 자주 잘못 적는다. 영어 노랫말이 한글로 적히기도 한다.
+1: 부르라고 한 줄이나 그 일부를 소리 나는 대로 적은 것, 신나서 외친 소리, 노래나 가수를 두고 하는 환호
+0: 나머지 모두. 노래를 끄거나 멈추거나 넘기거나 소리를 바꾸라는 말, 무엇을 묻는 말, 날씨나 시간처럼 노래와 상관없는 말. 동사 없이 짧아도 노래 줄과 소리가 닮지 않았으면 0이다.
+예: 줄이 "Let it go"일 때 "레리꼬" 1, "렛 잇 고 예" 1, "신난다" 1, "내일 일정" 0, "이거 누구 노래" 0, "소리 크게" 0
+숫자 하나만 쓴다."""
+
+
+def _sounds(text: str) -> str:
+    """Words as their single sounds, so that a syllable that was heard a little otherwise is still nearly the same."""
+    return unicodedata.normalize("NFD", phrases.normalize(text))
+
+
+def sung(text: str, moment: dict) -> bool | None:
+    """Whether words that were heard while he was to sing are that song: True, False for an order, None when only somebody who understands them can tell."""
+    said = phrases.normalize(text)
+    lines = [moment["words"], *moment["lines"]]
+    if len(said) >= 4 and said in {phrases.normalize(line) for line in lines}:
+        return True  # "멈춰 줘" is no order when that is the line
+    if phrases.called(text) or phrases.requests(text) or phrases.withdraws(text) or ORDER_RE.search(said):
+        return False
+    known = [_sounds(word) for line in (*lines, *moment["calls"]) for word in line.split() if phrases.normalize(word)]
+    whole = "".join(known)
+
+    def his(word: str) -> bool:
+        w = _sounds(word)
+        return not w or SHOUT_RE.fullmatch(phrases.normalize(word)) is not None or len(w) >= 4 and w in whole or any(SequenceMatcher(None, w, k).ratio() >= 0.75 for k in known)
+
+    return True if all(his(word) for word in text.split()) else None
+
+
+async def ask_singing(text: str, moment: dict) -> bool:
+    """The same of a model, for a song that was heard as other words."""
+    messages = [{"role": "system", "content": SINGS}, {"role": "user", "content": f"따라 부르라고 한 줄: {' / '.join(moment['lines'])}\n들린 말: {text}"}]
+    reply = await asyncio.to_thread(model_choice.ask, model_choice.chosen("fast"), messages, 2, "none", EAR_ASIDE_S)
+    if reply[:1] not in ("0", "1"):
+        raise ValueError(f"neither yes nor no: {reply[:20]!r}")
+    return reply[0] == "1"
+
+
 async def ask_ear(text: str, turns: list[tuple[str, str]], music: bool) -> bool:
     """Whether ``text``, said after ``turns``, is meant for Velody. ``music``: a song plays, and may be what was heard."""
-    talk = "\n".join(f"{'보스' if role == 'user' else '슬라임'}: {' '.join(line.split())[:120]}" for role, line in turns)
+    talk = "\n".join(f"{'보스' if role == 'user' else '벨로디'}: {' '.join(line.split())[:120]}" for role, line in turns)
     messages = [{"role": "system", "content": EAR},
                 {"role": "user", "content": f"최근 대화:\n{talk or '(없음)'}\n{'지금 노래가 나오고 있다.' if music else ''}\n마지막 말: {text}"}]
     reply = await asyncio.to_thread(model_choice.ask, model_choice.chosen("fast"), messages, 2, "none", EAR_ASIDE_S)
@@ -101,6 +147,7 @@ class SideTalk:
         self.aside_at: float | None = None  # since when they talk among themselves
         self.for_her_at = -math.inf  # his last words to her
         self.pressed_at = -math.inf
+        self.playing: tuple[str, float, float] | None = None  # the song on the phone, where it is in seconds, and when that was
 
     def now(self) -> float:
         return self.session.deps.clock()
@@ -110,6 +157,35 @@ class SideTalk:
         self.for_her_at, self.aside_at = self.now(), None
         if reason.startswith("orb"):
             self.pressed_at = self.for_her_at
+
+    # ------------------------------------------------- while he sings
+
+    def plays(self, report: dict) -> None:
+        """The phone reports where its song is, four times a second."""
+        self.playing = (str(report.get("track_id")), float(report.get("position_ms") or 0) / 1000, self.now()) if report.get("playing") else None
+
+    def to_sing(self, at: float) -> dict | None:
+        """The moment in which he is asked to sing, if that was at ``at``. The stage has left it with the song (``Actions.on_sing``)."""
+        moment = self.session.context.get("sing")
+        if not moment or self.playing is None or self.playing[0] != moment["track_id"]:
+            return None
+        place = self.playing[1] + at - self.playing[2]
+        return moment if moment["from"] - SUNG_BEFORE_S <= place <= moment["till"] + SUNG_AFTER_S else None
+
+    async def sings(self, text: str, began: float) -> bool:
+        """Whether ``text`` is what she has asked him to sing, or his joy about it. When nobody can tell it is taken for a request, as at any other time."""
+        moment = self.to_sing(began)
+        if moment is None or self.session.mode != "continuous" or self.session.question is not None or self.session.deps.match_stop(text):
+            return False
+        song = sung(text, moment)
+        if song is None and self.session.deps.singing is not None:
+            try:
+                song = await asyncio.wait_for(self.session.deps.singing(text, moment), EAR_ASIDE_S)
+            except Exception as exc:
+                log.warning("session %s nobody told whether he sings: %s", self.session.id, type(exc).__name__)
+        if song:
+            log.info("session %s he sings along: %r", self.session.id, text[:80])
+        return bool(song)
 
     # ------------------------------------------------- while he speaks
 
