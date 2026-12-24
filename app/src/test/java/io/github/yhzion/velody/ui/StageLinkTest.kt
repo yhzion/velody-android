@@ -115,6 +115,7 @@ class StageLinkTest {
         assertEquals(PageMessage.Hold, PageMessage.parse("""{"type":"hold"}"""))
         assertEquals(PageMessage.Say("내일은 어때?"), PageMessage.parse("""{"type":"say","text":" 내일은 어때? "}"""))
         assertEquals(PageMessage.Music("next"), PageMessage.parse("""{"type":"music","action":"next"}"""))
+        assertNull("no page lets her read his mail", PageMessage.parse("""{"type":"set_connector","id":"company","name":"mail","on":true}"""))
         assertEquals(PageMessage.Video(true), PageMessage.parse("""{"type":"video","playing":true}"""))
         assertEquals(PageMessage.Sing(true), PageMessage.parse("""{"type":"sing","on":true}"""))
         assertEquals(PageMessage.Ink(0xFF102030L), PageMessage.parse("""{"type":"ink","color":"#102030"}"""))

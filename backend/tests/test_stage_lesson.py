@@ -157,7 +157,7 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
 class LectureTest(unittest.IsolatedAsyncioTestCase):
     async def answers(self, words: str) -> tuple[str, str, list[str]]:
         sent, told = [], []
-        session = mock.Mock(hello=HELLO, send=mock.AsyncMock(side_effect=sent.append), tell=mock.AsyncMock(side_effect=told.append))
+        session = mock.Mock(hello=HELLO, send=mock.AsyncMock(side_effect=lambda msg, *of: sent.append(msg)), tell=mock.AsyncMock(side_effect=told.append))
         lecture = lesson.Lecture(session, "q1", "m1")
         lecture.script = Script(GOOD, "", SIZE)
         await lecture.answered(20, words)

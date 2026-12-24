@@ -37,7 +37,7 @@ class Role:
 
 ROLES = {  # in the order in which he sees them
     "mind": Role("대화와 판단", "말씀을 알아듣고, 무엇을 할지 정해서 대답해요."),
-    "fast": Role("빠른 판단", "옆 사람과 나누는 말을 가려내고, 찾은 자료를 간추려요. 2초 안에 답하는 모델만 쓸 수 있어요.", effort="none", within=2),
+    "fast": Role("빠른 판단", "옆 사람과 나누는 말을 가려내고, 찾은 자료를 간추려요. 2초 안에 답하는 모델만 쓸 수 있어요.", stand_ins=(SONNET,), effort="none", within=2),
     "screen": Role("화면 만들기", "대답에 맞는 화면을 그려요."),
     "lesson": Role("선생님 설명", "단계별로 가르치는 수업을 쓰고, 틀린 곳이 없는지 확인해요.", OPUS, within=30),
     "speech": Role("사람들 앞에서 하는 말", "앞에 있는 사람들에게 할 이야기를 써요. 바로 인사하는 동안 쓰니까 조금 느려도 돼요.", OPUS, within=30),
@@ -95,6 +95,28 @@ def ask(
     if effort:
         _refused_efforts.add((model, effort))
     return text
+
+
+REST_S = 60  # so long a model that has turned a request away is asked last
+_rests: dict[str, float] = {}  # until when
+
+
+def answer(role: str, messages: list[dict], max_tokens: int, within: float) -> str:
+    """The first answer for ``role`` in ``within`` seconds, of the chosen model or of the next one that stands in for it. A model that has just failed is asked last;
+    one that is only slow has had its time, and nobody else is asked."""
+    until, failed = time.monotonic() + within, None
+    for model in sorted(pool(role), key=lambda model: _rests.get(model, 0) > time.monotonic()):
+        if (left := until - time.monotonic()) <= 0:
+            break
+        try:
+            if said := ask(model, messages, max_tokens, ROLES[role].effort, left):
+                _rests.pop(model, None)
+                return said
+            failed = ValueError(f"an empty answer from {model}")
+        except (OSError, ValueError) as exc:
+            failed = exc
+        _rests[model] = time.monotonic() + REST_S
+    raise failed or TimeoutError(f"nobody has answered for {role}")
 
 
 def _text(response: dict) -> str:

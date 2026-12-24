@@ -21,11 +21,10 @@ log = logging.getLogger("wishes")
 FILE = DATA / "wishes.json"
 TRANSLATED = DATA / "translated"
 KEPT = 4  # so many wishes for the looks are heeded, the last ones
-SIZE = 0.6, 2.0  # the smallest and the largest that the words become
+SIZE = 0.6, 1.9  # the smallest and the largest that the words become, two wishes away from the usual
+TRIED_S = 3 * 3600.0  # so long after his last wish words of the smallest or largest size are the usual ones again: that far one only goes when trying
+USUAL = {"translation": False, "looks": [], "size": 1.0, "color": None}
 RIVAL_S = 3.5  # a translator that has not said a line by then gets a rival
-COLORS = {"노란|노랑|yellow": "#ffe14d", "빨간|빨강|red": "#ff5a4f", "파란|파랑|blue": "#5aa9ff", "초록|녹색|green": "#5fe08a", "하얀|하양|흰|white": "#ffffff",
-          "검은|검정|까만|black": "#101014", "분홍|핑크|pink": "#ff8fc7", "보라|purple": "#b48cff", "주황|orange": "#ff9d42", "하늘색": "#8fd8ff", "금색|gold": "#f2c14e"}
-LETTERS = r"(?:글자|글씨|가사|자막|번역|text|letters?|words|lyrics?)"
 HANGUL = re.compile(r"[가-힣]")
 
 TRANSLATE = """You write the Korean lines that stand small under a foreign song while it is sung, as the best fan translators in Korea do for \
@@ -56,33 +55,39 @@ def _all() -> dict:
 def of(device: str) -> dict:
     """{"translation": whether, "looks": what he said about them, "size": how much larger the words are than the director has them,
     "color": theirs, None for the director's}."""
-    return {"translation": False, "looks": [], "size": 1.0, "color": None, **_all().get(device, {})}
-
-
-def add(device: str, translation: bool | None = None, text: str | None = None) -> dict:
-    """One more wish. An empty text takes back everything he has said about the looks."""
-    wishes = of(device)
-    if translation is not None:
-        wishes["translation"] = translation
-    if text is not None:
-        text = text.strip()
-        wishes["looks"] = [*wishes["looks"], text][-KEPT:] if text else []
-        wishes["size"] = min(max(wishes["size"] * sized(text), SIZE[0]), SIZE[1]) if text else 1.0
-        wishes["color"] = (colored(text) or wishes["color"]) if text else None
-    FILE.write_text(json.dumps({**_all(), device: wishes}, ensure_ascii=False))
+    kept = _all().get(device, {})
+    wishes = {key: kept.get(key, usual) for key, usual in USUAL.items()}
+    if not SIZE[0] < wishes["size"] < SIZE[1] and time.time() - kept.get("at", 0) > TRIED_S:
+        wishes["size"] = 1.0
     return wishes
 
 
-def sized(text: str) -> float:
-    """By how much he wants the words larger or smaller."""
-    if not re.search(LETTERS, text, re.I):
-        return 1.0
-    return 1.4 if re.search(r"크게|키워|키우|커지|커졌|bigger|larger", text, re.I) else 0.7 if re.search(r"작게|줄여|줄이|작아|smaller", text, re.I) else 1.0
+def _keep(device: str, wishes: dict) -> dict:
+    FILE.write_text(json.dumps({**_all(), device: {**wishes, "at": time.time()}}, ensure_ascii=False))
+    return wishes
 
 
-def colored(text: str) -> str | None:
-    """The colour he wants the words in, "글자는 노란색으로"; what he says of the background in the next breath is not meant."""
-    return next((value for names, value in COLORS.items() if re.search(rf"{LETTERS}[^,.]*?(?:{names})", text, re.I)), None)
+def add(device: str, wish: dict) -> tuple[dict, list[str]]:
+    """One more wish: what holds from now on, and what of it cannot be done. ``translation``: on, off or usual; ``letters``: larger, smaller or usual; ``color``: a colour
+    or usual; ``text``: in his own words, for the director; ``usual``: everything is as at first, and then the rest of the wish."""
+    wishes, cannot = {**USUAL} if wish.get("usual") else of(device), []
+    if wish.get("translation") is not None:
+        wishes["translation"] = wish["translation"] is True
+    if letters := wish.get("letters"):
+        size = 1.0 if letters == "usual" else min(max(wishes["size"] * (1.4 if letters == "larger" else 0.7), SIZE[0]), SIZE[1])
+        if size == wishes["size"] and letters != "usual":
+            cannot.append("글자는 이미 가장 커서 더 키울 수 없다" if letters == "larger" else "글자는 이미 가장 작아서 더 줄일 수 없다")
+        wishes["size"] = size
+    if color := wish.get("color"):
+        wishes["color"] = None if color == "usual" else color
+    if text := wish.get("text"):
+        wishes["looks"] = [*wishes["looks"], text][-KEPT:]
+    return _keep(device, wishes), cannot
+
+
+def forget_looks(device: str) -> dict:
+    """He has the screen cleared: how the songs are to look is forgotten with it. The translation is no look, and stays."""
+    return _keep(device, {**USUAL, "translation": of(device)["translation"]})
 
 
 def asked(looks: list[str]) -> str:

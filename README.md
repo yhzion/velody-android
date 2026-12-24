@@ -14,7 +14,8 @@
 |---|---|
 | [Cuestream 규격](docs/cuestream.md) | 화면을 스트리밍하는 방식의 표준. 영어 본문과 한국어 요약, 실제 예제, 측정값 |
 | [구성 요소 사이의 계약](docs/cuestream-contract.md) | 앱, 게이트웨이, 스테이지 서버가 주고받는 메시지 |
-| [회사 일정 연결하기](docs/company-calendar.md) | Outlook 일정을 읽는 주소를 만들고 넣는 법, 무엇을 읽고 어디까지 쓰는지 |
+| [회사 메일과 일정 연결하기](docs/connectors.md) | 앱 설정에서 회사 Microsoft 365를 연결하고 끊는 법, 관리자가 승인하는 것, 무엇을 읽고 어디까지 쓰는지 |
+| [회사 일정 주소 넣기](docs/company-calendar.md) | 계정을 연결할 수 없을 때 Outlook이 게시한 주소로 일정만 읽는 법 |
 | [변경 기록](CHANGELOG.md) | 버전별로 달라진 점 |
 
 ## 할 수 있는 일
@@ -28,7 +29,8 @@
 | "유튜브에서 한옥 짓는 영상 틀어 줘" | 재생이 허용된 영상을 찾아 화면 안에서 틉니다 |
 | "비 오는 날 퇴근길에 힘이 나는 노래를 만들어서 불러 줘" | 가사를 쓰고 노래를 녹음한 뒤, 가사와 배경을 박자에 맞춰 공연합니다 |
 | "신나는 겨울 노래 틀어줘" | 곡을 골라 보여 주고, 승인하면 재생합니다 |
-| "오늘 내 일정 알려 줘" | 회사 Outlook 일정을 읽어 말하고, 그날의 일정을 화면에 그립니다. [한 번 연결](docs/company-calendar.md)해 두어야 합니다 |
+| "오늘 내 일정 알려 줘" | 회사 Outlook 일정을 읽어 말하고, 그날의 일정을 화면에 그립니다. [한 번 연결](docs/connectors.md)해 두어야 합니다 |
+| "새 메일 왔어?" | 허락을 받은 뒤 구글 메일과 [연결해 둔](docs/connectors.md) 회사 메일을 읽고 간추려 말합니다. 화면과 기억에는 남기지 않습니다 |
 | 노래 후반에 벨로디가 마이크를 건네면 | 화면의 가사를 함께 부르면 됩니다. 어울리는 노래에서만 나오고, 부르는 소리는 부탁으로 듣지 않습니다 |
 | "직원들이 신년이라 모였는데 자기소개랑 힘이 되는 말 좀 해 줘" | 앞에 있는 사람들에게 바로 인사와 농담을 건네고, 그사이 회사를 찾아보고 그 사람들에게 맞는 이야기로 이어 갑니다 |
 | "지금 내가 결정해야 하는 거 있어?" | 작업 세션을 살펴 결정이 필요한 일을 쉬운 말로 알려 줍니다 |
@@ -42,7 +44,7 @@
 | 제안된 질문이나 선택지 탭 | 그 말을 보스가 한 것으로 처리합니다 |
 | 벨로디가 물은 질문의 버튼 탭 | 그 질문에 답합니다. 노래나 영상이 나오는 동안 허락은 버튼으로만 하고, 거절은 말로도 할 수 있습니다 |
 | 뒤로 가기 | 답을 거두고 벨로디만 남깁니다 |
-| 톱니바퀴 | 서버 주소와 토큰, 모델, 호출어, 화면 켜짐 유지, 앱 업데이트 |
+| 톱니바퀴 | 서버 주소와 토큰, 모델, 회사 계정 연결, 호출어, 화면 켜짐 유지, 앱 업데이트 |
 
 "헤이 벨로디"로 부르고 "그만하자"로 끝낼 수도 있습니다.
 
@@ -164,8 +166,11 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 | `backend/agent_jobs.py`, `agent_system_prompt.md`, `agent_private_prompt.md` | 보스의 비서 에이전트: 일마다 따로 도는 실행, 할 일의 규칙 |
 | `backend/agent_box.py`, `agent_inside.py`, `agent_tools.mjs` | 에이전트가 일하는 닫힌 상자(bubblewrap)와 거기서 밖으로 나가는 하나뿐인 길. 메일이나 일정을 읽는 일은 다른 일과 겹치지 않게 혼자 돌린다 |
 | `backend/agent_reach.py`, `agent_acts.py` | 상자 밖에서 볼 수 있는 것, 상자가 제안하면 게이트웨이가 굳혀 두고 버튼을 받은 뒤 대신 하는 일 |
-| `backend/means.py`, `google_read.py` | 에이전트가 쓸 수 있는 것의 목록(하나 더하려면 여기에 적기), 허용을 받고 읽기만 하는 메일과 일정 |
-| `backend/company_calendar.py` | 회사 Outlook이 게시한 일정(ICS)을 읽기만 하기. 제목, 장소, 시간만 가져온다 |
+| `backend/means.py` | 에이전트가 쓸 수 있는 것의 목록(하나 더하려면 여기에 적기), 보스가 허용한 것 |
+| `backend/private_read.py`, `google_read.py` | 메일과 일정을 읽는 일이 청할 수 있는 것. 구글과 회사 계정에 같은 뜻으로 묻고, 어느 계정의 것인지 적는다 |
+| `backend/company.py`, `microsoft.py`, `company_read.py` | 회사 메일과 일정을 읽는 두 길: 직접 로그인(Graph), 보스의 Claude에 연결된 Microsoft 365. 앞의 것이 되면 뒤의 것은 쓰지 않는다 |
+| `backend/connectors.py` | 앱 설정에 보이는 연결의 목록(하나 더하려면 여기에 적기)과 그 상태 |
+| `backend/company_calendar.py` | 회사 일정에서 제목, 장소, 시간만 가져와 하루씩 말하기. 연결된 계정이 없으면 Outlook이 게시한 일정(ICS)을 읽는다 |
 | `backend/rex_observer.py`, `context_monitor.py`, `dev_loop.py` | 작업 세션 관찰, 음성 개발 루프 |
 | `backend/stage/director.py`, `streams.py`, `prompts.py`, `cues.py` | 화면을 쓰는 스트림, 프롬프트, 조각 해석, 서버 |
 | `backend/stage/lookup.py`, `finder.py` | 사실, 사진, 영상, 3D 자료 찾기 |
@@ -187,7 +192,7 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 
 ```bash
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
-(cd backend && python3 -m unittest discover -s tests)
+python3 backend/tests/run.py
 ```
 
 디버그 빌드는 `io.github.yhzion.velody.debug`로 설치되어 정식 빌드와 나란히 쓸 수 있습니다.
@@ -253,7 +258,7 @@ systemctl --user status actions-runner-velody.service
 
 - 워크스테이션이 켜져 있고 폰과 연결되어 있어야 합니다. 폰만으로는 대화도 화면 생성도 되지 않습니다.
 - 96GB GPU 두 장이 있는 워크스테이션 한 대와 보스 한 사람을 기준으로 만들었습니다. 더 작은 장비에서는 시험하지 않았습니다.
-- 질문과 조회한 자료(연결했다면 회사 일정의 제목, 장소, 시간도)는 고른 언어 모델의 제공사로 전송됩니다. 음성 인식과 음성 대화는 워크스테이션 안에서 처리합니다.
+- 질문과 조회한 자료(연결했다면 회사 일정의 제목, 장소, 시간과 읽어 달라고 한 메일도)는 고른 언어 모델의 제공사로 전송됩니다. 회사 계정을 Claude를 통해 읽으면 Anthropic도 거칩니다. 음성 인식과 음성 대화는 워크스테이션 안에서 처리합니다.
 - 서버 연결은 암호화되지 않은 HTTP입니다. Tailscale 같은 사설망 안에서만 쓰고 포트를 인터넷에 열지 마세요.
 
 **음성**

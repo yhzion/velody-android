@@ -84,6 +84,10 @@ def _run_ytdlp(args: list[str], runner) -> str:
 
 
 FORMAT = "bestaudio[ext=m4a]/bestaudio"  # taken as it is: turning the other formats into this one costs 4 to 6 s
+# Who solves YouTube's riddle in JavaScript is looked up in 3 s and asked to wait 4 to 5 s more. Who does not is answered as another kind
+# of device: in 1 s, and asked for no wait. The boss has chosen to try that first (2026-12-24, #156). It may be offered less, so only
+# this is taken; any wait that is asked for is kept on either way.
+FORMAT_UNSOLVED = "bestaudio[ext=m4a][abr>100]"
 HELPER_IDLE_S = 3600.0
 SEARCH_S = 10.0  # a search takes about 1 s
 
@@ -172,14 +176,20 @@ def _help() -> None:
         ytdlp.get_info_extractor("YoutubeSearch")
         return ytdlp
 
-    def fetcher() -> yt_dlp.YoutubeDL:
-        ytdlp = yt_dlp.YoutubeDL({**quiet, "format": FORMAT, "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "m4a"}],
+    def fetcher(**how) -> yt_dlp.YoutubeDL:
+        ytdlp = yt_dlp.YoutubeDL({**quiet, **how, "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "m4a"}],
                                   "extractor_args": {"youtube": {"skip": ["hls", "dash"]}}})  # what is taken is neither
         ytdlp.get_info_extractor("Youtube")
         return ytdlp
 
+    def unsolved() -> yt_dlp.YoutubeDL:
+        return fetcher(format=FORMAT_UNSOLVED, js_runtimes={})
+
+    def solved() -> yt_dlp.YoutubeDL:
+        return fetcher(format=FORMAT)
+
     # Each is used by one request at a time, and keeps its connection and the site's player for the next.
-    idle = {searcher: [searcher(), searcher()], fetcher: [fetcher()]}
+    idle = {searcher: [searcher(), searcher()], unsolved: [unsolved()], solved: [solved()]}
 
     @contextlib.contextmanager
     def one(kind: Callable[[], yt_dlp.YoutubeDL]) -> Iterator[yt_dlp.YoutubeDL]:
@@ -195,8 +205,19 @@ def _help() -> None:
             found = ytdlp.extract_info(f"ytsearch{limit}:{what}", download=False)
         return [{key: entry.get(key) for key in ("id", "title", "uploader", "channel", "duration", "thumbnails")} for entry in found["entries"]]
 
-    def fetch(track_id: str, pattern: str) -> None:
-        with one(fetcher) as ytdlp:
+    def fetch(track_id: str, pattern: str) -> str:
+        """Returns why it had to be fetched the long way; empty when it had not."""
+        try:
+            take(unsolved, track_id, pattern)
+        except yt_dlp.utils.YoutubeDLError as exc:
+            for half in Path(pattern).parent.glob(f"{track_id}.*.part"):  # it may be another sound, and would be gone on with
+                half.unlink(missing_ok=True)
+            take(solved, track_id, pattern)
+            return str(exc)[:200]
+        return ""
+
+    def take(kind: Callable[[], yt_dlp.YoutubeDL], track_id: str, pattern: str) -> None:
+        with one(kind) as ytdlp:
             ytdlp.params["outtmpl"] = {**ytdlp.params["outtmpl"], "default": pattern}
             video = ytdlp.extract_info(f"https://www.youtube.com/watch?v={track_id}", download=False)
             # The site asks for this wait. yt-dlp keeps it in whole seconds and so up to one too long; it runs from the page, not from here.
@@ -708,7 +729,8 @@ def prepare(track_id: str, cache_dir: str | Path = DEFAULT_CACHE_DIR, runner=Non
     pattern = str(cache / f"{track_id}.%(ext)s")
     if runner is None:
         try:
-            _helper.ask("fetch", track_id, pattern)
+            if why := _helper.ask("fetch", track_id, pattern):
+                log.info("fetch of %s took the long way: %s", track_id, why)
         except MusicError as exc:
             log.warning("fetch of %s without the helper: %s", track_id, exc)
     if not target.exists():

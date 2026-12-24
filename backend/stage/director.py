@@ -113,6 +113,7 @@ class Session:
         self.at = 0.0
         self.resting = True
         self.inherited = False  # the page still shows what the stage before this one had sent
+        self.away: dict[str, set[str]] = {}  # a song -> what he wants off its screen: "velody", "letters"
         self.sending = asyncio.Lock()  # what several answers put up reaches the page in order
         self.line = asyncio.Lock()  # what a page has missed reaches it before anything newer
         self.lecture: lesson.Lecture | None = None  # the one on the screen, prepared or given
@@ -134,10 +135,13 @@ class Session:
 
     # -- the board
 
-    async def send(self, msg: dict):
+    async def send(self, msg: dict, of: int | None = None) -> int:
+        """Puts a message on the screen; returns the number of the present one. `of`: the one that the message belongs to. When that is over nothing of it comes any more."""
         async with self.line:
             kind = msg["type"]
-            if kind == "moment":
+            if of not in (None, self.moment):
+                return self.moment
+            if kind in ("moment", "clear"):
                 self.board.clear()
                 self.screen = {}
                 self.moment += 1
@@ -167,6 +171,7 @@ class Session:
                     self.rec.flush()
             if self.pages:
                 await self._pass_on(self.pages[-1], msg)
+            return self.moment
 
     def _pin(self, sid: str, msg: dict):
         """The board holds the last form of every cue."""
@@ -246,16 +251,21 @@ class Session:
             self.board.clear()
             self.resting = True
             self.keep_question()
-        if self.board:
+        cleared = self.resting and have.keys() - {"rest"} and not any(msg["type"] == "cue" for msg in self.board.values())  # while it was away, and nothing has come since that its past could give way to
+        if self.board or cleared:
             async with self.line:
                 if have and hello.get("moment") != self.moment:  # what it shows is the past of the present screen
                     have = {}
-                    await self._pass_on(page, {"type": "moment", "id": self.moment})
-                for msg in list(self.board.values()):
-                    if msg["type"] != "cue" or msg["seq"] > have.get(msg["stream"], 0):
-                        await self._pass_on(page, msg)
+                    await self._pass_on(page, {"type": "clear" if cleared else "moment", "id": self.moment})
+                await self._catch_up(page, have)
         elif self.resting and (world := store().world(hello)):
             await self.rest(world)
+
+    async def _catch_up(self, page, have: dict):
+        """Everything of the present screen that a page does not have."""
+        for msg in list(self.board.values()):
+            if msg["type"] != "cue" or msg["seq"] > have.get(msg["stream"], 0):
+                await self._pass_on(page, msg)
 
     def over(self) -> bool:
         """What stands on the screen is an answer of long ago: "now" in it is not now any more."""
@@ -297,23 +307,29 @@ class Session:
             self.play.cancel()
             self.play = None
 
-    async def clear(self):
+    async def clear(self, song: bool = False):
+        """Nothing of before is left. `song`: one is playing, and its stage is set up anew at the place where it is."""
+        if song and self.play and not self.play.done():
+            async with self.line:
+                if self.pages:
+                    page = self.pages[-1]  # it may leave meanwhile
+                    await self._pass_on(page, {"type": "clear"})
+                    await self._pass_on(page, {"type": "moment", "id": self.moment})
+                    await self._catch_up(page, {})
+            return
         self.leave()
-        self.board.clear()
-        self.screen = {}
-        self.keep_question()
         self.resting = True
         await self.send({"type": "clear"})
-        if self.hello and (world := store().world(self.hello)):
+        if self.resting and self.hello and (world := store().world(self.hello)):
             await self.rest(world)
 
     async def rest(self, world):
         """Her own world, when nobody has asked anything."""
-        await self.send({"type": "moment"})
-        await self.send({"type": "stream", "id": "rest", "state": "start"})
+        now = await self.send({"type": "moment"})
+        await self.send({"type": "stream", "id": "rest", "state": "start"}, now)
         for cue in world.cues:
-            await self.send({"type": "cue", "stream": "rest", "xml": cue})
-        await self.send({"type": "stream", "id": "rest", "state": "end"})
+            await self.send({"type": "cue", "stream": "rest", "xml": cue}, now)
+        await self.send({"type": "stream", "id": "rest", "state": "end"}, now)
 
     async def ask(self, req: dict):
         """Puts one request on the screen; returns when all of it is drawn."""
@@ -567,6 +583,7 @@ class Session:
         if not self.hello:
             return
         wide = self.hello.get("w", 475) > self.hello.get("h", 751)
+        now = self.moment
         if "thought" in req:
             if self.speaks_in != req.get("id"):
                 return  # something else has taken the screen meanwhile
@@ -577,14 +594,14 @@ class Session:
             self.n += 1
             self.speaks_in, self.resting = req.get("id"), False
             self.data, self.said, self.past = {}, "", ""  # they see the screen: nothing they ask goes on from what he had asked before
-            await self.send({"type": "moment"})
-            await self.send({"type": "stream", "id": f"q{self.n}", "state": "start", "model": ""})
+            now = await self.send({"type": "moment"})
+            await self.send({"type": "stream", "id": f"q{self.n}", "state": "start", "model": ""}, now)
             cues = [lesson.SCENE, f'<cue op="velody" id="velody" place="{"0.3 0.06 0.4 0.6" if wide else "0.18 0.16 0.64 0.42"}" mood="talk" palette="#ffd479 #ff9fb2 #8ec5ff" shape="0.3"></cue>',
                     _large("lead", str(req.get("to") or ""), 1.7, "0.08 0.7 0.84 0.16" if wide else "0.07 0.64 0.86 0.14")]
             if occasion := str(req.get("occasion") or ""):
                 cues.append(_large("occasion", occasion, 1.0, "0.08 0.87 0.84 0.08" if wide else "0.07 0.79 0.86 0.07", 0.8))
         for cue in cues:
-            await self.send({"type": "cue", "stream": f"q{self.n}", "xml": cue})
+            await self.send({"type": "cue", "stream": f"q{self.n}", "xml": cue}, now)
 
     # -- songs
 
@@ -617,6 +634,7 @@ class Session:
             self.making.cancel()
         self.leave()
         self.resting = False
+        self.away = {song: what for song, what in self.away.items() if song == track["id"]}
         model = song_model()
         self.record("music", model)
         if self.inherited:  # nobody here could take it away line by line
@@ -777,12 +795,15 @@ async def control_link(ws):
                 asyncio.get_running_loop().call_soon(performance.late_lyrics, msg["track"])  # after a song that was sent just before
             elif kind == "wish":
                 import performance
-                performance.wish(session(device), msg.get("translation"), msg.get("text"))
+                await ws.send(json.dumps({"type": "facts", "id": msg["id"], "data": {"cannot": performance.wish(session(device), msg["wish"])}}, ensure_ascii=False))
             elif kind == "clear":
                 s = session(device)
-                if s.making:
+                if s.making and s.making is not s.play:
                     s.making.cancel()
-                await s.clear()
+                if msg.get("anew"):
+                    import performance
+                    performance.start_anew(s)
+                await s.clear(song=bool(msg.get("song")))
     finally:
         CONTROLS.discard(ws)
 

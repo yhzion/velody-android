@@ -80,7 +80,16 @@ class StageLinkTest(unittest.IsolatedAsyncioTestCase):
             {"type": "facts", "id": moment, "data": {"more": 1}, "private": False},
             {"type": "perform", "device": "fold", "track": {"id": "a"}},
             {"type": "prepare", "device": "fold", "track": {"id": "b"}},
-            {"type": "clear", "device": "fold"}])
+            {"type": "clear", "device": "fold", "anew": False, "song": False}])
+
+    async def test_a_wish_comes_back_with_what_cannot_be_done(self):
+        asked = asyncio.create_task(self.link.wish("fold", {"letters": "larger"}, 2.0))
+        await until(lambda: self.stage.heard)
+        sent = self.stage.heard[-1]
+        self.assertEqual(sent, {"type": "wish", "id": sent["id"], "device": "fold", "wish": {"letters": "larger"}})
+        await self.stage.say(type="facts", id=sent["id"], data={"cannot": ["더 키울 수 없다"]})
+        self.assertEqual(await asked, ["더 키울 수 없다"])
+        self.assertIsNone(await self.link.wish("fold", {"letters": "larger"}, 0.05), "nobody has answered")
 
     async def test_facts_come_back_to_whoever_asked_even_after_the_first_limit(self):
         moment = self.link.show("fold", "에펠탑 높이", look_up=True)

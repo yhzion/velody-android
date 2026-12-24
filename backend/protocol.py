@@ -26,6 +26,12 @@ Phone -> gateway
   video    {"type":"video","playing":bool}                a video with sound started or stopped; the conversation stays open and muted meanwhile
   models   {"type":"models"}
   set_model {"type":"set_model","slot":str,"id":str}      slot: the id of a role; the model is tried in that role before it is accepted
+  connectors {"type":"connectors"}                       the services she reads for him, for the settings; what does not work is looked at again
+  set_connector {"type":"set_connector","id":str,"name":str,"on":bool}   he has touched the switch of one thing that is read there
+  connect  {"type":"connect","id":str}                     he wants to sign in to a service; answered with sign_in
+  disconnect {"type":"disconnect","id":str}
+  signed_in {"type":"signed_in","state":str,"code":str?,"error":str?,"error_description":str?}
+           what the page has sent back to the phone, as it came. The code is a key: it is written nowhere
   ping     {"type":"ping","t":int}
 
 Gateway -> phone
@@ -37,6 +43,13 @@ Gateway -> phone
   user_text {"type":"user_text","text":str,"final":bool,"seq":int}  the same seq again corrects the words in place
   models   {"type":"models","items":[{"id":str,"name":str,"provider":str}],"roles":[{"id":str,"title":str,"about":str}],
             "current":{role id: model id},"error":str|null}  what each model may be chosen for, in this order; error: why the choice was refused
+  connectors {"type":"connectors","items":[{"id":str,"name":str,"by":str,"about":str,"account":str,"state":"on"|"off"|"unknown","status":str,"note":str,
+            "trouble":str,"read":str,"reads":[{"id":str,"title":str,"on":bool}],"connect":str,"disconnect":str,"again":str,"share":str}]}
+            the answer to all of these but a connect that begins, and by itself when he has switched something by voice. It is worded for him: status in a
+            word, note what he can do, trouble why what he has just done did not work, read when something was last read. reads are the switches of
+            what is read by this way now. connect, disconnect and again (which sends connectors) are the labels of buttons, share a text to
+            pass on; "" is none
+  sign_in  {"type":"sign_in","id":str,"url":str}           the page to open in the browser of the phone, never inside the app
   music    {"type":"music","action":"offer"|"play"|"queue"|"stop","track":Track|null,"tracks":[Track]}
   question {"type":"question","id":str,"text":str,"buttons":[{"label":str,"answer":str}]}
                                                            a question waits for the boss (#86); Haru stays open, muted
@@ -66,11 +79,12 @@ import json
 
 SAMPLE_RATE = 24_000
 GATEWAY_PORT = 8121
-SERVER_VERSION = "1.1.5"
+SERVER_VERSION = "1.1.6"
 TAP_IDLE_SECONDS = 2.5
 MODES = ("idle", "tap", "continuous")
 STATES = ("idle", "listening", "thinking", "speaking")
-FEATURES = ("haru", "wake", "stop_phrase", "stage", "music", "memory", "models", "question")
+FEATURES = ("haru", "wake", "stop_phrase", "stage", "music", "memory", "models", "question", "connectors")
+CONNECTING = ("connectors", "set_connector", "connect", "disconnect", "signed_in")  # what he does with them
 
 
 class Pressed(str):

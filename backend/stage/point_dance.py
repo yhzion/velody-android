@@ -317,8 +317,17 @@ def _fetch(video: str, folder: Path, sound: bool) -> Path:
     old = next(folder.glob(f"{video}.{kind}.*"), None)
     if old and not old.name.endswith(".part"):
         return old
+    # First the short way, for the best alone (music.FORMAT_UNSOLVED), then for the best there is.
+    unsolved = music.FORMAT_UNSOLVED if sound else f"bv*[height={TALL}][vcodec^=avc1]"
     pick = "ba[ext=m4a]/ba/b" if sound else f"bv*[height<={TALL}][vcodec^=avc1]/bv*[height<={TALL}]/b[height<={TALL}]/bv*[width<={TALL}]"
-    music._run_ytdlp(["-f", pick, "-N", "4", "-o", str(folder / f"{video}.{kind}.%(ext)s"), f"https://www.youtube.com/watch?v={video}"], None)
+    rest = ["-N", "4", "-o", str(folder / f"{video}.{kind}.%(ext)s"), f"https://www.youtube.com/watch?v={video}"]
+    try:
+        music._run_ytdlp(["--no-js-runtimes", "-f", unsolved, *rest], None)
+    except music.MusicError as why:
+        log.info("%s of %s takes the long way: %s", "sound" if sound else "pictures", video, str(why)[-120:])
+        for piece in folder.glob(f"{video}.{kind}.*"):
+            piece.unlink()
+        music._run_ytdlp(["-f", pick, *rest], None)
     return next(p for p in folder.glob(f"{video}.{kind}.*") if p.suffix != ".part")
 
 
@@ -721,7 +730,8 @@ def learn(track: dict, song: Callable[[], Song], step: Callable[[str, float], No
         if not good:
             raise Unlearned("no video shows the hook")
         for v in good:
-            files.setdefault(v.id, pool.submit(_fetch, v.id, folder, False))
+            if v.id not in files:  # two that fetch the same one spoil it for each other
+                files[v.id] = pool.submit(_fetch, v.id, folder, False)
         best = _sample(good, loud[0][0], watcher, files, folder)
         told("a video is chosen")
         go_on()

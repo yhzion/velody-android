@@ -92,7 +92,7 @@ template:
   To play, ask for facts songs, then action {"do":"play","songs":[numbers]}; the other songs found follow the ones you pick. Add "only":true only if he wants just that song and nothing after it. If he named a song, singer or list (named), play at once; if he only gave a mood, ask with question whether to play these. Stopping and skipping need no facts: action {"do":"stop"}, pause, resume, next.
 - song: composing a new song, only when he asks for one to be made ("노래 하나 지어 줘"); otherwise 노래 means music. action {"about":"what the song is about"}. Takes minutes.
 - screen: draw, decorate, maps, 3D, change the mood of the screen. facts look_up. What is found is on the screen already; what not_found names is not.
-- clear: clear the screen. action {"do":"clear"}.
+- clear: clear the screen, also while a song plays ("화면 초기화해 줘", "화면 다 치워"). action {"do":"clear"}.
 - memory: only when he asks you to remember something: action {"remember":"what to remember"}. He corrects a word you misheard ("서울이 아니라 수원이야"): if it stands in what he has just asked for, that request again with the right word, by its own template; else action {"correct":true}.
 - approve, reject: his yes or no to what is under "Waiting for him" below. action {"target":"pending"}, "dev" or "update". Telling you to update the app is approve with "update" even if nothing waits. Asking for other songs is music.
 - unable: what neither you nor the agent has any means for, in whatever words he asks for it: {missing}. So nothing on his phone but your own screen. Say you cannot do it now. What is not in this list goes to agent. To use such a feature is never dev; to have it built is dev.
@@ -964,6 +964,9 @@ class Answer:
     async def _run(self, step: Turn, ready: Ready) -> bool:
         try:
             await ready.run(self.session)
+        except Refused as exc:  # it is known only now
+            self._refuse(step, str(exc))
+            return False
         except Exception:
             log.exception("%s failed", step.template)
             self._refuse(step, "하다가 막혀서 하지 못했다")

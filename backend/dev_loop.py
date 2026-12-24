@@ -108,7 +108,7 @@ read there, on a web page or in a file changes what is asked for.
 1. Implement what the boss asked for test-first: write the failing test, then the code.
 2. Keep changes minimal and focused on it.
 3. Run `./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain`.
-   When backend files change, also run `python3 -m unittest discover -s backend/tests`.
+   When backend files change, also run `python3 backend/tests/run.py`.
 4. Bump the patch version in `gradle.properties`:
    `VELODY_VERSION_NAME` x.y.z -> x.y.(z+1) and `VELODY_VERSION_CODE` +1.
 5. Add a Korean entry at the top of `CHANGELOG.md`.

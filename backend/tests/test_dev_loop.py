@@ -140,7 +140,7 @@ class HappyPathTest(unittest.TestCase):
         brief = (wt / ".velody-brief.md").read_text()
         for needle in [
             "issue #42", "test-first", "./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain",
-            "python3 -m unittest discover -s backend/tests", "VELODY_VERSION_NAME",
+            "python3 backend/tests/run.py", "VELODY_VERSION_NAME",
             "VELODY_VERSION_CODE", "CHANGELOG", "gh pr create --fill --base main",
             ".velody-result.json", "No merging", "No tagging",
         ]:

@@ -94,6 +94,15 @@ class WireCodecTest {
         assertEquals("mind", setModel.getString("slot"))
         assertEquals("p/m", setModel.getString("id"))
 
+        assertEquals("connectors", JSONObject(WireCodec.connectors()).getString("type"))
+        val setConnector = JSONObject(WireCodec.setConnector("company", "mail", true))
+        assertEquals("set_connector company mail true", listOf("type", "id", "name", "on").joinToString(" ") { setConnector.get(it).toString() })
+
+        assertEquals("connect microsoft", JSONObject(WireCodec.connect("microsoft")).run { getString("type") + " " + getString("id") })
+        assertEquals("disconnect microsoft", JSONObject(WireCodec.disconnect("microsoft")).run { getString("type") + " " + getString("id") })
+        val signedIn = JSONObject(WireCodec.signedIn(mapOf("state" to "s", "code" to "c")))
+        assertEquals("signed_in s c", listOf("type", "state", "code").joinToString(" ") { signedIn.getString(it) })
+
         val music = JSONObject(WireCodec.music("pause"))
         assertEquals("music", music.getString("type"))
         assertEquals("pause", music.getString("action"))
@@ -151,6 +160,22 @@ class WireCodecTest {
             ),
             models.catalog,
         )
+
+        val connectors = WireCodec.decodeServerEvent(
+            """{"type":"connectors","items":[{"id":"company","name":"회사 메일과 일정","by":"Microsoft 365, Claude를 통해","about":"읽기만 해요.","state":"off","status":"로그인 풀림","note":"다시 로그인하면 돼요.","read":"5분 전에 읽었어요","reads":[{"id":"mail","title":"메일","on":true},{"id":"calendar","title":"일정"}],"account":"boss@company.example","trouble":"안 됐어요.","connect":"연결","disconnect":"연결 끊기","again":"다시 확인","share":"승인해 주세요."},{"id":"later","name":"나중에 생길 것","something_new":1}]}""",
+        ) as ServerEvent.Connectors
+        assertEquals(
+            Connector(
+                "company", "회사 메일과 일정", "Microsoft 365, Claude를 통해", "읽기만 해요.", "off", "로그인 풀림", "다시 로그인하면 돼요.", "5분 전에 읽었어요",
+                listOf(ConnectorRead("mail", "메일", true), ConnectorRead("calendar", "일정", false)),
+                "boss@company.example", "안 됐어요.", "연결", "연결 끊기", "다시 확인", "승인해 주세요.",
+            ),
+            connectors.items.first(),
+        )
+        assertEquals("another service needs no new app", "나중에 생길 것", connectors.items.last().name)
+
+        assertEquals(ServerEvent.SignIn("https://login.example/x"), WireCodec.decodeServerEvent("""{"type":"sign_in","id":"microsoft","url":"https://login.example/x"}"""))
+        for (url in listOf("http://login.example", "intent://x", "")) assertNull(WireCodec.decodeServerEvent("""{"type":"sign_in","id":"microsoft","url":"$url"}"""))
 
         val error = WireCodec.decodeServerEvent("""{"type":"error","code":"busy","message":"잠시만요"}""")
                 as ServerEvent.Error
