@@ -219,9 +219,9 @@ class LooksTest(WishCase):
         async def story(session, page):
             await self.begin(session)
             performance.wish(session, {"color": "#ffe14d"})
-            await settle()
-            for name in ("l1", "l3"):
-                self.assertEqual(performance.attr(self.cues(page, name)[-1], "color"), "#ffe14d")
+            coloured = lambda: [performance.attr(self.cues(page, name)[-1], "color") for name in ("l1", "l3")]
+            await until(lambda: coloured() == ["#ffe14d"] * 2)
+            self.assertEqual(coloured(), ["#ffe14d"] * 2)
         self.play(story)
 
     def test_the_gateways_message_reaches_the_performance_and_is_answered(self) -> None:

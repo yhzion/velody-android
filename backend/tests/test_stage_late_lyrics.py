@@ -75,8 +75,10 @@ def silent(system, question, model, stop):
 
 
 async def settle(rounds: int = 60) -> None:
+    """Time enough for what has been set going. On a busy machine its threads take longer, and so does this."""
     for _ in range(rounds):
         await asyncio.sleep(0.002)
+        await asyncio.to_thread(int)
 
 
 async def until(there, seconds: float = 5) -> None:
@@ -343,8 +345,7 @@ class ConfirmedTest(LateCase):
             await settle()
             self.assertEqual(page.known(), [w["text"] for w in WRONG])
             self.ear.free.set()
-            await asyncio.sleep(0.05)
-            await settle()
+            await until(lambda: page.known() == WORDS and page.lines()[-len(WORDS):] == WORDS)
             self.assertEqual(page.known(), WORDS)
             self.assertEqual(page.lines()[-len(WORDS):], WORDS)
             self.assertFalse(performance._known["song"].task.done())
