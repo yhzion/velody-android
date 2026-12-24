@@ -822,6 +822,8 @@ def learn(track: dict, song: Callable[[], Song], step: Callable[[str, float], No
         _ahead.pop(_name(title, artist), None)
         raise
     except (OSError, ValueError, music.MusicError, subprocess.SubprocessError, TimeoutError, StopIteration) as why:
+        if not wanted():  # its watcher has been stopped for that
+            raise Unlearned("it was given up for something that matters more", 0) from why
         log.warning("%s: learning broke: %r", title, why)
         raise Unlearned(f"it broke: {why!r}"[:200], BROKEN_S) from why
     finally:

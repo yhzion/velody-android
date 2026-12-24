@@ -415,6 +415,9 @@ def _looks_by_video(scenes: list[dict], seen: dict | None, palette: list[str], s
     shown = [["#" + c.lower() for c in re.findall(r"\b[0-9a-fA-F]{6}\b", row)] for row in rows]
     if sum(map(bool, shown)) < 0.7 * len(scenes) or len(scenes) > 2 and len(set(rows)) == 1:  # a video in which nothing ever changes was only a glimpse of one
         return None
+    known = [k for k, colors in enumerate(shown) if colors]
+    nearest = [min(known, key=lambda j: abs(j - k)) for k in range(len(scenes))]  # a scene of which nothing was seen stands in the colours beside it
+    rows, shown = [rows[k] for k in nearest], [shown[k] for k in nearest]
 
     def share(c: str, i: int) -> float:  # how much a colour says about its scene: the ruling one, which comes first, most; dull orange is skin
         h, l, sat = _hls(c)

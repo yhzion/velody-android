@@ -94,6 +94,9 @@ class DescriptionTest(unittest.TestCase):
         rows = {k: "bright daylight, open sky; colours: #4aa2b5, #e28b35" if k < 5 else "dark, magenta spots; colours: #a01860, #1b2a6b" for k in range(8)}
         scenes = [dict(PARTS[0], t=k * 20.0, end=k * 20.0 + 20) for k in range(8)]
         looks = song_space.looks_of(scenes, {"scenes": rows}, {}, PALETTE, bytes(20))
+        for gone in ([0, 1], [len(scenes) - 2, len(scenes) - 1], [0], [2, 3]):  # 2026-12-24, After LIKE: nothing was seen of the scenes of one chapter
+            part = {k: "" if k in gone else row for k, row in rows.items()}
+            self.assertEqual(len(song_space.looks_of(scenes, {"scenes": part}, {}, PALETTE, bytes(20))), len(scenes))
         self.assertEqual([(0, 4, True), (5, 7, False)], [(a, z, q["day"]) for a, z, q in song_space._spans(looks)])
         self.assertEqual(("#4aa2b5", "#a01860"), (looks[0]["light"], looks[7]["light"]))
         self.assertFalse(any(q["day"] for q in song_space.looks_of(scenes, {"scenes": rows}, {"LETTERS": "matter=neon"}, PALETTE, bytes(20))), "letters of light need the night")
