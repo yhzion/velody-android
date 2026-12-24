@@ -17,14 +17,15 @@ import kotlin.concurrent.thread
 /**
  * Debug-build only: end-to-end loopback test of the phone's voice path.
  *
- * Feeds a 24 kHz 16-bit mono WAV to the app in place of the microphone, starts (or wakes) a
+ * Feeds a 24 kHz 16-bit mono WAV to the app in place of the microphone, holds the screen (tap: until the recording
+ * is over) or unmutes the microphone (continuous) for a
  * conversation on the real controller and records what the voice track plays. The track is muted
  * so nothing is heard on the device. Both files live in the app's files dir (push with run-as).
  *
  *   run-as io.github.yhzion.velody.debug sh -c 'cat > files/in.wav'  < in.wav
  *   am start -S -n io.github.yhzion.velody.debug/io.github.yhzion.velody.LoopbackActivity \
  *     --es host HOST --es token TOKEN --es mic_file in.wav --es play_out out.pcm \
- *     --es mode tap|continuous|idle --el lead_ms 6000 --el run_ms 30000 \
+ *     --es mode tap|continuous --el lead_ms 6000 --el run_ms 30000 \
  *     --el other_at_ms 4000 --el other_ms 5000
  *   run-as io.github.yhzion.velody.debug cat files/out.pcm > out.pcm
  *
@@ -41,9 +42,13 @@ class LoopbackActivity : ComponentActivity() {
         DuplexAudio.debugNoAec = extra?.getBoolean("no_aec", false) ?: false
         DuplexAudio.debugNeverCommunication = extra?.getBoolean("never_comm", false) ?: false
         DuplexAudio.debugDropGatewayPlayback = extra?.getString("say_file") != null
+        val leadMs = extra?.getLong("lead_ms", 6000L) ?: 6000L
+        var holdMs = 5000L
         extra?.getString("mic_file")?.let { name ->
             File(filesDir, name).takeIf { it.isFile }?.let { file ->
-                DuplexAudio.debugCapture = WavMicSource(readWav(file), extra.getLong("lead_ms", 6000L) ?: 6000L)
+                val samples = readWav(file)
+                holdMs = leadMs + samples.size / 24 + 500
+                DuplexAudio.debugCapture = WavMicSource(samples, leadMs)
             }
         }
         extra?.getString("play_out")?.let { name -> DuplexAudio.debugPlaybackTap = PcmFileTap(File(filesDir, name)) }
@@ -66,8 +71,11 @@ class LoopbackActivity : ComponentActivity() {
             }
             SystemClock.sleep(1500)
             when (mode) {
-                "tap" -> controller.onOrbTap()
-                "continuous" -> controller.onOrbLongPress()
+                "tap" -> {
+                    controller.onHold()
+                    thread(name = "loopback-hold") { SystemClock.sleep(holdMs); controller.onRelease() }
+                }
+                "continuous" -> controller.toggleMute()
             }
             if (otherAtMs >= 0) thread(name = "loopback-other") { SystemClock.sleep(otherAtMs); recordAsAnotherApp(otherMs) }
             if (sayFile != null && sayAtMs >= 0) {
@@ -79,7 +87,7 @@ class LoopbackActivity : ComponentActivity() {
             SystemClock.sleep(runMs)
             when (mode) {
                 "tap" -> controller.onOrbTap()
-                "continuous" -> controller.onOrbTap()
+                "continuous" -> controller.toggleMute()
             }
             SystemClock.sleep(2500)
             (DuplexAudio.debugPlaybackTap as? PcmFileTap)?.close()
@@ -151,7 +159,7 @@ class LoopbackActivity : ComponentActivity() {
 /**
  * Plays a recording into the capture path in real time: [leadMs] of silence, the recording, then silence.
  * The block is chosen from the clock, so it stays right even when the capture thread is restarted
- * (the audio session restarts when the phone switches between wake listening and a conversation).
+ * (the audio session restarts when a headset comes or goes).
  */
 class WavMicSource(private val samples: ShortArray, leadMs: Long) : () -> ShortArray? {
     private val block = 2400 // 100 ms at 24 kHz

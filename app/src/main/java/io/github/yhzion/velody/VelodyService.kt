@@ -141,7 +141,7 @@ class VelodyService : Service() {
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_velody_notify)
             .setContentTitle(if (listening) "벨로디가 듣고 있어요" else "벨로디가 노래를 들려주고 있어요")
-            .setContentText("탭하거나 길게 눌러 대화를 시작하세요")
+            .setContentText(if (listening) "앱에서 마이크를 음소거할 수 있어요" else "앱 화면을 누르고 있으면 말할 수 있어요")
             .setContentIntent(openPending)
             .setOngoing(true)
             .addAction(stopAction)

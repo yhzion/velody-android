@@ -60,7 +60,17 @@ private class FakeLink(private val hooks: VoiceLinkHooks) : VoiceLink {
         return isOnline
     }
 
-    override fun sendBinary(bytes: ByteArray): Boolean = isOnline
+    @Volatile
+    var loud = 0
+
+    @Volatile
+    var silent = 0
+
+    /** Called by one capture thread at a time. */
+    override fun sendBinary(bytes: ByteArray): Boolean {
+        if (bytes.any { it.toInt() != 0 }) loud++ else silent++
+        return isOnline
+    }
 
     fun sent(type: String) = sent.filter { it.optString("type") == type }
 }
@@ -116,10 +126,9 @@ class VoiceControllerTest {
 
     private fun isService(intent: Intent?) = intent?.component?.className == VelodyService::class.java.name
 
-
     @Test
     fun helloDeclaresTheReferenceAConversationWouldHaveEvenFromIdle() {
-        goOnline() // idle, waiting for the wake call: the gateway may open the conversation itself
+        goOnline() // muted: the gateway may open an exchange itself, for a report
         val hello = link.sent("hello").single()
         assertEquals("idle", hello.getString("mode"))
         assertTrue("declared for a conversation, not for the idle mode of this moment", hello.getBoolean("aecho"))
@@ -128,24 +137,112 @@ class VoiceControllerTest {
     @Test
     fun thePhoneTellsTheGatewayWhatItsAudioReallyHasWheneverASessionStartsOrEnds() {
         goOnline()
-        assertEquals("the idle session has no canceller", listOf(false), link.sent("aecho").map { it.getBoolean("aecho") })
-        controller.onOrbLongPress()
+        assertEquals("muted, no microphone is open", emptyList<JSONObject>(), link.sent("aecho"))
+        controller.toggleMute()
         idle()
-        val told = link.sent("aecho").map { it.getBoolean("aecho") }
-        assertEquals("the idle session has none and the conversation's has, with no moment of none in between", listOf(false, true), told)
+        assertEquals(listOf(true), link.sent("aecho").map { it.getBoolean("aecho") })
         assertTrue(link.sent("set_mode").last().getBoolean("aecho"))
     }
 
     @Test
     fun theServiceIsStartedWhileTheGatewayIsStillUnreachable() {
-        // Nothing was said to the link yet: the app opened with the gateway away.
+        assertFalse("muted, nothing listens", isService(app.peekNextStartedService()))
+        controller.toggleMute()
         assertTrue("the microphone service is there before the boss leaves the app", isService(app.peekNextStartedService()))
+    }
+
+    /** He speaks all the time, whether he is to be heard or not. */
+    private fun whileHeSpeaks(test: () -> Unit) {
+        DuplexAudio.debugCapture = { Thread.sleep(2); ShortArray(2400) { 5_000 } }
+        try {
+            test()
+        } finally {
+            controller.stopFromService()
+            idle()
+            DuplexAudio.debugCapture = null
+        }
+    }
+
+    private fun waitFor(what: String, condition: () -> Boolean) {
+        val until = System.nanoTime() + 5_000_000_000
+        while (!condition() && System.nanoTime() < until) {
+            Thread.sleep(5)
+            pass(40)
+        }
+        assertTrue(what, condition())
+    }
+
+    private fun assertOnlySilenceIsSent() {
+        Thread.sleep(50) // the chunk in which he was still heard
+        val loud = link.loud
+        val silent = link.silent
+        waitFor("the gateway's clock runs on") { link.silent > silent + 5 }
+        assertEquals("nothing of his voice", loud, link.loud)
+    }
+
+    private fun lastMode() = link.sent("set_mode").last().run { getString("mode") to getString("reason") }
+
+    @Test
+    fun mutedHeIsHeardForAsLongAsHeHoldsTheScreen() = whileHeSpeaks {
+        goOnline()
+        assertEquals("no microphone is open", 0, link.loud + link.silent)
+        controller.onHold()
+        idle()
+        assertEquals("tap" to "orb_hold", lastMode())
+        waitFor("he is heard, and the screen says so") { link.loud > 3 && controller.ui.value.hearing }
+        controller.onRelease()
+        assertTrue("his last syllable is still coming", link.sent("release").isEmpty() && controller.ui.value.hearing)
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
+        idle()
+        assertEquals(1, link.sent("release").size)
+        assertFalse(controller.ui.value.hearing)
+        assertOnlySilenceIsSent()
+        assertEquals("she has still to answer", AudioManager.MODE_IN_COMMUNICATION, manager.mode)
+        hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
+        idle()
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+    }
+
+    @Test
+    fun holdingAgainBeforeTheLastSyllableIsOverGoesOn() = whileHeSpeaks {
+        goOnline()
+        controller.onHold()
+        controller.onRelease()
+        controller.onHold()
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        idle()
+        assertTrue(link.sent("release").isEmpty())
+        waitFor("he is heard") { controller.ui.value.hearing }
+    }
+
+    @Test
+    fun mutingWhileSheAnswersLetsHerFinishWithoutHearingHim() = whileHeSpeaks {
+        goOnline()
+        controller.toggleMute()
+        idle()
+        waitFor("he is heard") { link.loud > 3 }
+        assertFalse("the edge is lit for a hold only", controller.ui.value.hearing)
+        controller.toggleMute()
+        idle()
+        assertEquals("tap" to "mute", lastMode())
+        assertOnlySilenceIsSent()
+        assertEquals("her voice goes on", AudioManager.MODE_IN_COMMUNICATION, manager.mode)
+    }
+
+    @Test
+    fun withoutThePermissionAHoldAsksNothingOfTheGateway() {
+        goOnline()
+        shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>()).denyPermissions(android.Manifest.permission.RECORD_AUDIO)
+        controller.onHold()
+        assertTrue(controller.ui.value.needsPermission)
+        assertEquals(Mode.IDLE, controller.ui.value.mode)
+        assertTrue(link.sent("set_mode").isEmpty())
     }
 
     @Test
     fun aLostLinkKeepsTheServiceRunningSoItNeedNotBeStartedFromTheBackgroundLater() {
         goOnline()
-        controller.onOrbLongPress()
+        controller.toggleMute()
         idle()
         drainStarted()
         link.isOnline = false
@@ -160,7 +257,7 @@ class VoiceControllerTest {
     @Test
     fun resumingTheAppWhileTheLinkIsDownDoesNotOpenTheMicrophoneOrTheCallMode() {
         goOnline()
-        controller.onOrbLongPress()
+        controller.toggleMute()
         idle()
         link.isOnline = false
         hooks.onConnection(Connection.OFFLINE)
@@ -171,15 +268,15 @@ class VoiceControllerTest {
     }
 
     @Test
-    fun theOrbWhileTheLinkIsDownDoesNotOpenTheCallMode() {
+    fun aTouchWhileTheLinkIsDownDoesNotOpenTheCallMode() {
         goOnline()
         link.isOnline = false
         hooks.onConnection(Connection.OFFLINE)
         idle()
-        controller.onOrbLongPress()
+        controller.onHold()
         idle()
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
-        controller.onOrbTap()
+        controller.toggleMute()
         idle()
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
     }
@@ -187,7 +284,7 @@ class VoiceControllerTest {
     @Test
     fun afterAReconnectHelloComesBeforeWhatTheAudioReports() {
         goOnline()
-        controller.onOrbLongPress()
+        controller.toggleMute()
         idle()
         link.isOnline = false
         hooks.onConnection(Connection.OFFLINE)
@@ -213,10 +310,10 @@ class VoiceControllerTest {
     private fun pass(ms: Long) = shadowOf(controller.audioThread.looper).idleFor(Duration.ofMillis(ms))
 
     @Test
-    fun theMusicGoesDownTheMomentTheOrbOpensAndComesBackASecondAfterTheTurn() {
+    fun theMusicGoesDownTheMomentHeHoldsTheScreenAndComesBackASecondAfterTheTurn() {
         goOnline()
         val song = playSong()
-        controller.onOrbTap()
+        controller.onHold()
         idle()
         assertEquals("before the microphone is open and before anyone is heard", 0.15f, song.leftVolume)
         pass(30_000)
@@ -230,10 +327,10 @@ class VoiceControllerTest {
     }
 
     @Test
-    fun holdingTheOrbAndCallingHerLowerTheMusicToo() {
+    fun unmutingLowersTheMusicTooAndMutingLeavesItAlone() {
         goOnline()
         val song = playSong()
-        for (open in listOf({ controller.onOrbLongPress() }, { hooks.onEvent(ServerEvent.ModeChanged(Mode.CONTINUOUS, "wake")) })) {
+        for (open in listOf({ controller.toggleMute() }, { hooks.onEvent(ServerEvent.ModeChanged(Mode.CONTINUOUS, "wake")) })) {
             open()
             idle()
             assertEquals(0.15f, song.leftVolume)
@@ -244,7 +341,10 @@ class VoiceControllerTest {
             assertEquals(0.15f, song.leftVolume)
             pass(2_100)
             assertEquals("a continuous conversation does not keep the song low for ever", 1f, song.leftVolume)
-            hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "stop_phrase"))
+            controller.toggleMute()
+            idle()
+            assertEquals("he only wants to be left alone with it", 1f, song.leftVolume)
+            hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
             idle()
             pass(1_100)
         }
@@ -257,7 +357,7 @@ class VoiceControllerTest {
         var loudness: Short = 600 // the song in the microphone
         DuplexAudio.debugCapture = { Thread.sleep(2); ShortArray(2400) { loudness } }
         try {
-            controller.onOrbLongPress()
+            controller.toggleMute()
             idle()
             pass(10_100)
             Thread.sleep(300) // more than the two seconds of sound that teach the gate the song
@@ -280,7 +380,7 @@ class VoiceControllerTest {
     @Test
     fun aSongHeAskedForIsNotPlayedLow() {
         goOnline()
-        controller.onOrbTap()
+        controller.onHold()
         idle()
         val song = playSong() // the answer to his turn; checks the volume a second after it began
         hooks.onEvent(ServerEvent.UserText("노래 틀어 줘", 1)) // the corrected words come late
@@ -289,17 +389,17 @@ class VoiceControllerTest {
     }
 
     @Test
-    fun aTouchKeepsThePhonesMicrophoneForOneRequestAndHoldingTheOrbAsksForTheEarphones() {
+    fun aHoldKeepsThePhonesMicrophoneForOneRequestAndUnmutingAsksForTheEarphones() {
         val worn = android.bluetooth.BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET
         shadowOf(manager).addAvailableCommunicationDevice(bluetooth(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, worn), false)
         shadowOf(manager).setOutputDevices(listOf(bluetooth(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, worn)))
         goOnline()
-        controller.onOrbTap()
+        controller.onHold()
         idle()
         assertNull(manager.communicationDevice)
         assertEquals("bt_a2dp", link.sent("aecho").last().getString("output"))
         assertTrue("her voice is in his ears only", link.sent("aecho").last().getBoolean("aecho"))
-        controller.onOrbLongPress()
+        controller.toggleMute()
         pass(1_000)
         assertEquals(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, manager.communicationDevice?.type)
     }
@@ -307,7 +407,7 @@ class VoiceControllerTest {
     @Test
     fun theGatewayIsToldWhichMicrophoneAndOutputAreInUse() {
         goOnline()
-        controller.onOrbTap()
+        controller.onHold()
         idle()
         val told = link.sent("aecho").last()
         assertEquals("builtin_mic", told.getString("mic"))

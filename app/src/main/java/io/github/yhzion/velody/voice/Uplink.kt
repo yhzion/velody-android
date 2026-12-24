@@ -89,6 +89,9 @@ internal class Uplink(private val open: Boolean) {
         }
     }
 
+    /** He was not heard for a while: what the gate knew of the music is old, and nobody speaks. */
+    fun restart() = musicChanged(0f)
+
     private fun musicChanged(loudness: Float) {
         when {
             loudness == 0f || music == 0f -> {

@@ -1659,6 +1659,71 @@ class OneSessionTest(FaultCase):
                     await self.hears_haru_again(phone, session)
                     await self.hang_up(phone)
 
+class HoldTest(FaultCase):
+    """The phone is muted: he is heard for as long as he holds the screen, and she answers when he has let go."""
+
+    async def held(self):
+        phone = await self.phone("idle")
+        session = self.session()
+        await phone.send(type="set_mode", mode="tap", reason="orb_hold")
+        await self.until(lambda: session.turn.held)
+        return phone, session
+
+    async def test_the_exchange_stays_open_while_he_holds_and_ends_when_he_lets_go_without_a_word(self):
+        with mock.patch.object(voice_gateway, "TAP_NO_SPEECH_SECONDS", 0.3), mock.patch.object(voice_gateway, "LET_GO_S", 0.1):
+            phone, session = await self.held()
+            await asyncio.sleep(1.0)
+            self.assertEqual(session.mode, "tap")
+            await phone.send(type="release")
+            await self.until(lambda: session.mode == "idle", 1.0)
+            self.assertEqual(session.mode, "idle")
+
+    async def test_what_he_said_is_taken_as_soon_as_he_lets_go_and_the_exchange_ends_after_the_answer(self):
+        self.mind(template="time")
+        self.heard.append("몇 시야?")
+        phone, session = await self.held()
+        await phone.sound(tone(0.8, 0.3))  # up to the moment he lets go, with no pause after it
+        self.assertEqual(self.heard, ["몇 시야?"], "he may still go on")
+        await phone.send(type="release")
+        await self.until(lambda: not self.heard, 0.3)
+        self.assertEqual(self.heard, [], "no pause is waited for")
+        await self.until(phone.said)
+        self.assertEqual(len(phone.said()), 1)
+        self.assertEqual(session.mode, "tap", "she is still speaking")
+        await self.until(lambda: session.mode == "idle", 6.0)
+        self.assertEqual(session.mode, "idle")
+
+    async def test_he_may_hold_again_while_she_answers(self):
+        self.mind(template="time")
+        phone, session = await self.held()
+        await phone.send(type="release")
+        await phone.send(type="say", text="몇 시야?")
+        await self.until(phone.said)
+        await phone.send(type="set_mode", mode="tap", reason="orb_hold")
+        await asyncio.sleep(voice_gateway.TAP_IDLE_SECONDS + 1.0)
+        self.assertEqual(session.mode, "tap", "her answer is over, and he is still holding the screen")
+
+    async def test_muting_a_conversation_lets_her_finish_and_then_it_is_idle(self):
+        self.clip_s = 1.5
+        self.mind(template="time")
+        phone = await self.phone()
+        session = self.session()
+        await phone.send(type="say", text="몇 시야?")
+        await self.until(phone.said)
+        await phone.send(type="set_mode", mode="tap", reason="mute")
+        await self.until(lambda: session.mode == "idle", 8.0)
+        self.assertEqual(session.mode, "idle")
+        self.assertGreater(phone.voice_s, 1.4, "nothing of the answer was cut off")
+
+    async def test_muting_a_conversation_in_which_nothing_goes_on_ends_it_at_once(self):
+        phone = await self.phone()
+        session = self.session()
+        await asyncio.sleep(voice_gateway.LET_GO_S)
+        await phone.send(type="set_mode", mode="tap", reason="mute")
+        await self.until(lambda: session.mode == "idle", 1.0)
+        self.assertEqual(session.mode, "idle")
+
+
 class DecisionTest(FaultCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()

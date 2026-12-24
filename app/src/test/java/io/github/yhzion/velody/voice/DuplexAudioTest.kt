@@ -125,17 +125,17 @@ class DuplexAudioTest {
     }
 
     @Test
-    fun aWakeCallThatTheGatewayOpensKeepsTheReferenceThePhoneDeclared() {
+    fun anExchangeThatTheGatewayOpensKeepsTheReferenceThePhoneDeclared() {
         val audio = audio()
-        audio.switch(CaptureMode.GATED) // idle, waiting for "헤이 벨로디": `hello` is sent from here
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
-        assertFalse("the idle mode itself has no reference", audio.echoReference(CaptureMode.GATED))
         assertTrue("hello declares the reference a conversation has, not the mode of this moment", audio.declaredEchoReference)
-        audio.switch(CaptureMode.FULL) // the gateway opens the conversation by itself
-        assertTrue("the conversation's session really cancels", audio.cancelsEcho)
-        assertEquals("and the gateway is told what the phone has now, with no moment of none in between", listOf(false, true), told)
+        audio.switch(CaptureMode.MUTED) // the gateway opens it for a report; he is not heard
+        assertTrue("its session really cancels", audio.cancelsEcho)
+        audio.switch(CaptureMode.FULL) // he holds the screen and speaks
+        assertTrue(audio.cancelsEcho)
+        assertEquals("one session, told once", listOf(true), told)
         audio.switch(CaptureMode.OFF)
-        assertEquals(listOf(false, true, false), told)
+        assertEquals(listOf(true, false), told)
     }
 
     @Test
@@ -403,7 +403,7 @@ class DuplexAudioTest {
         inUse.clear()
         val busy = Busy(thread)
         audio.setCaptureMode(CaptureMode.OFF)
-        audio.setCaptureMode(CaptureMode.GATED)
+        audio.setCaptureMode(CaptureMode.MUTED)
         audio.setCaptureMode(CaptureMode.OFF)
         audio.setCaptureMode(CaptureMode.FULL)
         busy.release()

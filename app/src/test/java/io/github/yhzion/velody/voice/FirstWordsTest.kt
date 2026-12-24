@@ -69,7 +69,7 @@ class RecordersInARoom {
     }
 }
 
-/** From the touch of the orb on nothing he says is lost (#178), on the real audio path with recorders that open late. */
+/** From the moment he sees that he is heard nothing he says is lost (#178), on the real audio path with recorders that open late. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], shadows = [WatchedAudioManager::class, ShadowEchoCanceler::class, ShadowAudioEffectSwitch::class, RecordersInARoom::class])
 class FirstWordsTest {
@@ -124,26 +124,28 @@ class FirstWordsTest {
         if (since < 0 || since % (900 * 24) >= 500 * 24) 0 else (3000 + since % 25_000).toInt().toShort()
     }
 
-    /** Listens for the wake call for a second; then he touches the orb and speaks at once, for [ms]. The audio system needs
-     * [openingMs] before it even begins to open a conversation. Returns what he said and what the gateway got of it. */
-    private fun touchAndSpeak(ms: Long, inHand: Boolean, openingMs: Long = 400): Pair<List<Short>, List<Short>> {
-        audio.setCaptureMode(CaptureMode.GATED)
-        idle()
-        Thread.sleep(1_000)
-        sent.clear()
-        val touch = RecordersInARoom.now()
-        val said = speech(touch)
-        if (worn) RecordersInARoom.linkAt = touch + 1_300 * 24
-        RecordersInARoom.sound = said
+    /** He holds the screen or unmutes, sees that he is heard, and speaks for [ms]. Returns what he said and what the gateway got of it. */
+    private fun touchAndSpeak(ms: Long, inHand: Boolean): Pair<List<Short>, List<Short>> {
+        if (worn) RecordersInARoom.linkAt = RecordersInARoom.now() + 1_300 * 24
         audio.setCaptureMode(CaptureMode.FULL, inHand)
-        Thread.sleep(openingMs)
-        val until = touch + ms * 24
+        idle()
+        waitFor { audio.hears }
+        val begun = RecordersInARoom.now() + 24 * 20
+        val said = speech(begun)
+        RecordersInARoom.sound = said
+        val until = begun + ms * 24
         while (RecordersInARoom.now() < until) {
             idle()
             Thread.sleep(20)
         }
         val got = sent.flatMap { it.asIterable() }.filter { it.toInt() != 0 }
-        return (0 until (ms + 1_000) * 24).map { said(touch + it) }.filter { it.toInt() != 0 } to got
+        return (0 until (ms + 1_000) * 24).map { said(begun + it) }.filter { it.toInt() != 0 } to got
+    }
+
+    private fun waitFor(condition: () -> Boolean) {
+        val until = System.nanoTime() + 5_000_000_000
+        while (!condition() && System.nanoTime() < until) Thread.sleep(5)
+        assertTrue(condition())
     }
 
     private fun assertHeardOnce(said: List<Short>, got: List<Short>) {
@@ -153,7 +155,7 @@ class FirstWordsTest {
     }
 
     @Test
-    fun everyWordFromTheTouchOnIsHeardOnceWhenTheHeadsetsMicrophoneComesLate() {
+    fun everyWordIsHeardOnceWhenTheHeadsetsMicrophoneComesLate() {
         wear(BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET)
         val (said, got) = touchAndSpeak(4_500, inHand = false)
         assertHeardOnce(said, got)
@@ -177,7 +179,7 @@ class FirstWordsTest {
     fun aRequestThatBecomesAConversationGetsTheHeadsetsMicrophone() {
         wear(BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET)
         touchAndSpeak(600, inHand = true)
-        audio.setCaptureMode(CaptureMode.FULL, inHand = false) // he holds the orb
+        audio.setCaptureMode(CaptureMode.FULL, inHand = false) // he unmutes the microphone
         shadowOf(thread.looper).idleFor(java.time.Duration.ofSeconds(1))
         assertEquals(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, manager.communicationDevice?.type)
         val until = System.nanoTime() + 5_000_000_000
@@ -202,7 +204,7 @@ class FirstWordsTest {
         val (said, got) = touchAndSpeak(3_000, inHand = true)
         // Two recorders of one microphone meet by the clock they were read with, which a busy test machine reads late.
         val lead = said.zip(got).takeWhile { (a, b) -> a == b }.size
-        assertTrue("whole up to ${lead / 24} ms, longer than the wake recorder used to live", lead > 24 * 250)
+        assertTrue("whole up to ${lead / 24} ms, longer than the first recorder used to live", lead > 24 * 250)
         // From there on nothing is missing and nothing comes twice, but for the few milliseconds that clock is off.
         val shift = (-480..480).firstOrNull { s -> (got.size - 4_800 until got.size).all { got[it] == said.getOrNull(it + s) } }
         assertTrue("the last of ${got.size} samples are his", shift != null)
@@ -211,19 +213,23 @@ class FirstWordsTest {
     }
 
     @Test
-    fun wordsBegunWhileTheOrbIsStillHeldDownAreHeardToo() {
-        audio.setCaptureMode(CaptureMode.GATED)
-        idle()
-        Thread.sleep(1_000)
-        sent.clear()
-        val begun = RecordersInARoom.now()
-        // So quiet that the wake gate keeps it back: 0.003 of full scale.
-        RecordersInARoom.sound = { t -> if (t < begun) 0 else 100 }
-        Thread.sleep(400) // holding counts after this long
+    fun whileHeIsMutedAsMuchSilenceLeavesThePhoneAsHeSpeaksAndNothingOfHisWords() {
+        RecordersInARoom.sound = { 100 }
         audio.setCaptureMode(CaptureMode.FULL)
-        Thread.sleep(600)
         idle()
-        val got = sent.sumOf { chunk -> chunk.count { it.toInt() == 100 } }
-        assertTrue("${got / 24} ms", got > 24 * 750)
+        waitFor { sent.any { chunk -> chunk.any { it.toInt() == 100 } } }
+        audio.setCaptureMode(CaptureMode.MUTED) // counts at once, whatever the audio thread is doing
+        waitFor { !audio.hears }
+        Thread.sleep(200) // the chunk that holds the end of his last word
+        sent.clear()
+        val from = System.nanoTime()
+        Thread.sleep(1_000)
+        val chunks = sent.toList()
+        val passed = (System.nanoTime() - from) / 1_000_000
+        assertEquals("nothing of his words", 0, chunks.sumOf { chunk -> chunk.count { it.toInt() != 0 } })
+        val ms = chunks.sumOf { it.size } / 24
+        assertTrue("the gateway's clock runs on: $ms ms of silence in $passed ms", ms in passed - 400..passed + 400)
+        audio.setCaptureMode(CaptureMode.FULL)
+        waitFor { sent.any { chunk -> chunk.any { it.toInt() == 100 } } }
     }
 }

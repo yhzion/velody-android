@@ -223,12 +223,6 @@ fun SettingsSheet(
             }
 
             SettingsToggle(
-                title = "헤이 벨로디로 깨우기",
-                subtitle = "말로 깨워서 대화를 시작해요",
-                checked = ui.settings.wakeEnabled,
-                onCheckedChange = { controller.updateSettings(ui.settings.copy(wakeEnabled = it)) },
-            )
-            SettingsToggle(
                 title = "화면 켜 둔 채 유지",
                 subtitle = "대화 중에 화면이 꺼지지 않아요",
                 checked = ui.settings.keepScreenOn,

@@ -58,6 +58,7 @@ HARU_URL = os.environ.get("VELODY_HARU_WS", "ws://127.0.0.1:8110/v1/realtime?dup
 FRAME_SECONDS = FRAME_SAMPLES / SAMPLE_RATE
 ROLLOVER_FRAMES = int(os.environ.get("VELODY_ROLLOVER_FRAMES", "24000"))
 TAP_NO_SPEECH_SECONDS = 10.0
+LET_GO_S = 1.0  # an exchange he opened by holding the screen is over so soon when he lets go without a word
 ASSISTANT_TURN_GAP = 1.2
 EARLY_HOLD_S = 5.0  # an early stop that no request follows is lifted after this
 EARLY_FIRST_FRAMES = 11  # no look-ahead before the boss has spoken 1.5 s
@@ -292,7 +293,7 @@ class HearingGate:
 
 @dataclass
 class TurnClock:
-    """Decides when a push-to-talk exchange is over."""
+    """Decides when an exchange that is not a continuous conversation is over."""
 
     started: float
     last_user_voice: float = 0.0
@@ -300,6 +301,7 @@ class TurnClock:
     user_spoke: bool = False
     assistant_spoke: bool = False
     busy: bool = False
+    held: bool | None = None  # he holds the screen to talk, or has let go of it; None: the phone hears him without that
 
     def user_voice(self, now: float) -> None:
         self.user_spoke = True
@@ -310,10 +312,10 @@ class TurnClock:
         self.last_assistant_voice = now
 
     def finished(self, now: float, idle_seconds: float = TAP_IDLE_SECONDS) -> bool:
-        if self.busy:
+        if self.busy or self.held:
             return False
         if not self.user_spoke and not self.assistant_spoke:
-            return now - self.started > TAP_NO_SPEECH_SECONDS
+            return now - self.started > (LET_GO_S if self.held is False else TAP_NO_SPEECH_SECONDS)
         if self.user_spoke and not self.assistant_spoke:
             return now - self.last_user_voice > TAP_NO_SPEECH_SECONDS
         last = max(self.last_user_voice, self.last_assistant_voice)
@@ -572,9 +574,11 @@ class PhoneSession:
                 await self.hold_haru()  # an answer is on its way; the conversation opens after it
             else:
                 await self.open_haru(report=report, greeting=(reason == "wake"))
-        if mode == "tap" and previous != "tap":
-            self.turn = TurnClock(started=self.deps.clock())
-            self._waiting.clear()  # he begins something new: what is left of a late answer is stale
+        if mode == "tap":
+            if previous != "tap" and reason != "mute":  # muted, he begins nothing: what is under way goes on to its end
+                self.turn = TurnClock(started=self.deps.clock())
+                self._waiting.clear()  # he begins something new: what is left of a late answer is stale
+            self.turn.held = {"orb_hold": True, "mute": False}.get(reason)
         await self.send_json(msg("mode", mode=mode, reason=reason))
         log.info("session %s mode %s -> %s (%s)", self.id, previous, mode, reason)
 
@@ -1878,6 +1882,10 @@ class PhoneSession:
                 await self.set_mode(mode, str(data.get("reason") or "phone"))
                 if mode == "idle" and self.deps.on_control is not None:
                     await self.deps.on_control(self, {"type": "cancel"})
+        elif kind == "release":
+            if self.mode == "tap":
+                self.turn.held = False
+                self.close_speech()  # he has let go: nothing more of him comes, so no pause has to be waited for
         elif kind == "location":
             self.location = {k: data.get(k) for k in ("lat", "lon", "accuracy")}
         elif kind == "ping":

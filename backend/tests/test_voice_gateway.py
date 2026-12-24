@@ -162,6 +162,21 @@ class TurnClockTest(unittest.TestCase):
         clock.busy = True
         self.assertFalse(clock.finished(30))
 
+    def test_a_hold_keeps_the_turn_open_and_letting_go_without_a_word_ends_it(self) -> None:
+        clock = TurnClock(started=0, held=True)
+        self.assertFalse(clock.finished(60), "he may think as long as he likes")
+        clock.held = False
+        self.assertTrue(clock.finished(60))
+
+    def test_letting_go_after_words_leaves_her_the_usual_time_to_answer(self) -> None:
+        clock = TurnClock(started=0, held=True)
+        clock.user_voice(2)
+        clock.held = False
+        self.assertFalse(clock.finished(9))
+        clock.assistant_voice(9)
+        self.assertFalse(clock.finished(11))
+        self.assertTrue(clock.finished(12))
+
 
 class CardTest(unittest.TestCase):
     def test_card_respects_haru_limit_and_carries_report(self) -> None:

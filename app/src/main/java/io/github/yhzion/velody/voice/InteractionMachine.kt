@@ -1,18 +1,21 @@
 package io.github.yhzion.velody.voice
 
-/** How the microphone should behave in the current mode. */
-enum class CaptureMode { OFF, FULL, GATED }
+/** What becomes of his voice: the microphone is closed, he is heard, or the conversation goes on and hears silence. */
+enum class CaptureMode { OFF, FULL, MUTED }
 
 /**
- * Pure state machine for the interaction mode. The server `mode` message is authoritative;
- * orb gestures only decide what `set_mode` the phone requests.
+ * Pure state machine for the interaction mode. The microphone is muted or not. Unmuted is [Mode.CONTINUOUS]. While it is
+ * muted he is heard for as long as he holds the screen: that opens one exchange ([Mode.TAP]), which goes on without his
+ * voice when he lets go, until the gateway ends it. The server `mode` message is authoritative; what he does only
+ * decides which `set_mode` the phone requests.
  */
-class InteractionMachine(wakeEnabled: Boolean = true) {
+class InteractionMachine {
     sealed interface Event {
         data object OrbTap : Event
-        data object OrbLongPress : Event
+        data object Hold : Event
+        data object Release : Event
+        data object MuteToggle : Event
         data class ServerMode(val mode: Mode, val reason: String = "") : Event
-        data class WakeToggle(val on: Boolean) : Event
         data object Connected : Event
         data object Disconnected : Event
     }
@@ -24,12 +27,18 @@ class InteractionMachine(wakeEnabled: Boolean = true) {
         val reason: String = "",
     )
 
+    @Volatile
     var mode: Mode = Mode.IDLE
-        private set
-    var wakeEnabled: Boolean = wakeEnabled
         private set
     var connected: Boolean = false
         private set
+
+    /** His finger is on the screen to talk. The gateway may end an exchange meanwhile and open the next one for it. */
+    @Volatile
+    private var held = false
+
+    /** He holds the screen and the exchange is open: what he says is for her. */
+    val talking: Boolean get() = held && mode == Mode.TAP
 
     /** What the microphone does while the gateway link is [link]: the conversation ends with the link, so the
      * call audio mode and the microphone go with it and come back with the link. */
@@ -37,55 +46,54 @@ class InteractionMachine(wakeEnabled: Boolean = true) {
         if (link == Connection.ONLINE) policy else CaptureMode.OFF
 
     fun capturePolicy(): CaptureMode = when (mode) {
-        Mode.TAP, Mode.CONTINUOUS -> CaptureMode.FULL
-        Mode.IDLE -> if (wakeEnabled) CaptureMode.GATED else CaptureMode.OFF
+        Mode.CONTINUOUS -> CaptureMode.FULL
+        Mode.TAP -> if (held) CaptureMode.FULL else CaptureMode.MUTED
+        Mode.IDLE -> CaptureMode.OFF
     }
 
     fun onEvent(event: Event): Transition {
-        var sendSetMode = false
-        var reason = ""
+        var reason: String? = null
         when (event) {
             Event.OrbTap -> when (mode) {
-                Mode.IDLE -> {
-                    mode = Mode.TAP
-                    sendSetMode = true
-                    reason = "orb_tap"
-                }
-
+                Mode.IDLE -> Unit
                 Mode.TAP -> {
                     mode = Mode.IDLE
-                    sendSetMode = true
                     reason = "orb_tap_cancel"
                 }
 
-                Mode.CONTINUOUS -> {
-                    mode = Mode.TAP
-                    sendSetMode = true
-                    reason = "orb_tap"
-                }
+                Mode.CONTINUOUS -> reason = "orb_tap" // the conversation stays; the gateway hears that he turns to her
             }
 
-            Event.OrbLongPress -> when (mode) {
-                Mode.IDLE, Mode.TAP -> {
-                    mode = Mode.CONTINUOUS
-                    sendSetMode = true
-                    reason = "orb_long_press"
-                }
+            Event.Hold -> if (connected && mode != Mode.CONTINUOUS) {
+                held = true
+                mode = Mode.TAP
+                reason = "orb_hold"
+            }
 
-                Mode.CONTINUOUS -> Unit
+            Event.Release -> held = false
+
+            Event.MuteToggle -> if (mode != Mode.CONTINUOUS) {
+                mode = Mode.CONTINUOUS
+                reason = "orb_unmute"
+            } else {
+                // What she is saying or looking up goes on to its end; without the link there is nothing to go on.
+                mode = if (connected) Mode.TAP else Mode.IDLE
+                reason = "mute"
             }
 
             is Event.ServerMode -> {
                 mode = event.mode
-                reason = event.reason
+                return Transition(mode, sendSetMode = false, capturePolicy(), event.reason)
             }
-
-            is Event.WakeToggle -> wakeEnabled = event.on
 
             Event.Connected -> connected = true
 
-            Event.Disconnected -> connected = false
+            Event.Disconnected -> {
+                connected = false
+                held = false
+                if (mode == Mode.TAP) mode = Mode.IDLE // the exchange is gone with the session that answered it
+            }
         }
-        return Transition(mode = mode, sendSetMode = sendSetMode, capture = capturePolicy(), reason = reason)
+        return Transition(mode, sendSetMode = reason != null, capturePolicy(), reason.orEmpty())
     }
 }

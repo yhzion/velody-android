@@ -112,7 +112,6 @@ class StageLinkTest {
     fun `page messages are understood and nonsense is dropped`() {
         assertEquals(PageMessage.Ready, PageMessage.parse("""{"type":"ready"}"""))
         assertEquals(PageMessage.Tap, PageMessage.parse("""{"type":"tap"}"""))
-        assertEquals(PageMessage.Hold, PageMessage.parse("""{"type":"hold"}"""))
         assertEquals(PageMessage.Say("내일은 어때?"), PageMessage.parse("""{"type":"say","text":" 내일은 어때? "}"""))
         assertEquals(PageMessage.Music("next"), PageMessage.parse("""{"type":"music","action":"next"}"""))
         assertEquals(PageMessage.Video(true), PageMessage.parse("""{"type":"video","playing":true}"""))
@@ -121,6 +120,7 @@ class StageLinkTest {
         assertEquals(PageMessage.Answer("q1", "네 하세요"), PageMessage.parse("""{"type":"answer","id":"q1","answer":" 네 하세요 "}"""))
         for (bad in listOf(
             "", "null", "{", """{"type":"say","text":"  "}""", """{"type":"video"}""", """{"type":"ink","color":"red"}""", """{"type":"eval"}""",
+            """{"type":"hold"}""", // the page still says it for older apps; this one hears the hold itself
         )) assertNull(bad, PageMessage.parse(bad))
     }
 
