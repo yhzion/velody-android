@@ -14,9 +14,11 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import re
 import threading
 import time
+import urllib.request
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -46,6 +48,7 @@ QUESTION_TTL_S = 180.0
 READING_S = 60.0  # no order takes her longer to read aloud
 BUTTONS = 4
 STEPS = 4  # requests in one utterance
+RAON_URL = os.environ.get("VELODY_RAON_URL", "")  # set (".../v1/chat/completions"): the local Raon model writes the quick answers
 
 SYSTEM = """You are 벨로디, the boss's warm and witty personal voice assistant. Pick the template that fits his words now and write the whole answer yourself.
 Do not think long. Write JSON at once, without spaces between its parts, and nothing else: for each request two objects in a row.
@@ -358,6 +361,20 @@ class ObjectReader:
             yield key[1], value, True
 
 
+def _raon_stream(messages: list[dict], max_tokens: int) -> Iterator[str]:
+    """The answer of the local Raon server (``RAON_URL``), piece by piece. It serves one request at a time: closing this hangs up."""
+    body = json.dumps({"model": os.path.expanduser("~/llms/models/raon-speech-21b"), "max_tokens": max_tokens, "stream": True,
+                       "temperature": 0.7, "top_k": 20, "top_p": 0.8, "messages": messages}).encode("utf-8")
+    req = urllib.request.Request(RAON_URL, body, {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        for line in resp:
+            payload = line.decode("utf-8").strip().removeprefix("data:").strip()
+            if payload == "[DONE]":
+                return
+            if payload and (delta := json.loads(payload)["choices"][0].get("delta", {}).get("content")):
+                yield delta
+
+
 async def written(roles, messages: list[dict], max_tokens: int = 700, thinks: bool = False,
                   served: Callable[[str, bool], None] | None = None) -> AsyncIterator[str]:
     """The mind's answer piece by piece; ``thinks``: it may take its time. ``served(model, thought)`` tells who writes it. Leaving the loop, or being cancelled, ends the call."""
@@ -371,6 +388,24 @@ async def written(roles, messages: list[dict], max_tokens: int = 700, thinks: bo
 
     def read() -> None:
         try:
+            if RAON_URL and not thinks:  # only a quick answer: what needs thought is the mind's
+                said = False
+                try:
+                    with contextlib.closing(_raon_stream(messages, max_tokens)) as stream:
+                        for piece in stream:
+                            if given_up.is_set():
+                                return
+                            if not said and served:
+                                served("raon", False)  # it does not think: nothing weighty is done without a button
+                            said = True
+                            put(piece)
+                except Exception as exc:
+                    if said:
+                        raise  # half an answer is out: another writer's cannot be glued to it
+                    log.warning("Raon failed, the mind answers instead: %s", exc)
+                if said:
+                    put(None)
+                    return
             with contextlib.closing(roles.stream_role("mind", messages, max_tokens, thinks=thinks, served=served)) as stream:
                 for piece in stream:
                     if given_up.is_set():

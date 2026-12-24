@@ -389,6 +389,24 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
         self.assertIn("speaking", states)
         self.assertEqual(states[-1], "idle")
 
+    def test_without_a_haru_a_request_is_taken_up_and_the_phone_hears_of_no_error(self):
+        holder, seen = {}, []
+
+        async def on_user_text(session, text):
+            seen.append((text, session.haru))
+
+        async def script(ws):
+            holder["deps"].haru_factory = None
+            await ws.send(json.dumps({"type": "hello", "device": "test", "mode": "idle", "wake": False}))
+            await ws.send(json.dumps({"type": "set_mode", "mode": "tap", "reason": "tap"}))
+            await asyncio.sleep(0.2)
+            await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 2, np.float32)]))
+            await self.listen(ws, 1.0)
+
+        events = self.run_session(["오늘 뭐해"], script, on_user_text=on_user_text, holder=holder)
+        self.assertEqual([e for e in events if isinstance(e, dict) and e.get("type") == "error"], [])
+        self.assertEqual(seen, [("오늘 뭐해", None)])
+
     def test_wake_phrase_enters_continuous_with_greeting(self):
         async def script(ws):
             await ws.send(json.dumps({"type": "hello", "device": "test", "mode": "idle", "wake": True}))
