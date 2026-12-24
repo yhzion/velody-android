@@ -31,7 +31,7 @@ data class StageAddress(private val base: HttpUrl, private val device: String, p
     private val page: HttpUrl = base.newBuilder()
         .addQueryParameter("app", "1")
         .addQueryParameter("device", device)
-        .addQueryParameter("token", token)
+        .apply { if (token.isNotBlank()) addQueryParameter("token", token) }
         .build()
 
     val url: String = page.toString()
@@ -67,12 +67,10 @@ data class StageAddress(private val base: HttpUrl, private val device: String, p
     fun redact(text: String): String = text.replace(TOKEN, "token=…")
 
     companion object {
-        /** Null until the phone knows a usable server and its token. */
-        fun of(settings: Settings, device: String): StageAddress? {
-            if (settings.token.isBlank()) return null
-            val base = VoiceEndpoint.stageBase(settings.serverHost.ifBlank { VoiceController.DEFAULT_HOST })
-            return base?.let { StageAddress(it, device, settings.token) }
-        }
+        /** Null until the phone knows a usable server. The token may be empty: the servers let a phone of his tailnet in without it. */
+        fun of(settings: Settings, device: String): StageAddress? =
+            VoiceEndpoint.stageBase(settings.serverHost.ifBlank { VoiceController.DEFAULT_HOST })
+                ?.let { StageAddress(it, device, settings.token) }
 
         private val TOKEN = Regex("token=[^&\\s'\"]+")
         private val PLAYERS = setOf("youtube.com", "youtube-nocookie.com")

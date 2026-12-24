@@ -45,6 +45,7 @@ import phrases
 import speech
 from handover import Handed, Said, Sentence, Stretch
 import side_talk
+from access import trusted
 from protocol import FEATURES, GATEWAY_PORT, SERVER_VERSION, TAP_IDLE_SECONDS, Pressed, msg
 from side_talk import WAIT_FRAMES, SideTalk
 
@@ -1964,7 +1965,7 @@ class Gateway:
         elif path != "/v1/voice":
             return connection.respond(404, "not found\n")
         params = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
-        if not secrets.compare_digest(params.get("token", ""), self.token):
+        if not (trusted((connection.remote_address or ("",))[0]) or secrets.compare_digest(params.get("token", ""), self.token)):
             return connection.respond(401, "bad token\n")
         return None
 

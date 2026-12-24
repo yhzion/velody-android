@@ -31,6 +31,7 @@ from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Response
 
 sys.path.append(str(Path(__file__).resolve().parent.parent))  # model_choice is shared with the gateway
+from access import trusted
 
 import painter
 import vectors
@@ -829,13 +830,14 @@ def token_of(request) -> str:
 
 
 def welcome(connection, request) -> bool:
-    """This machine itself needs no token. A tunnel or proxy that ends here gives itself away by the name it was called by, a
-    foreign page in a browser here by its Origin. The gateway's line is for this machine alone, and for no page at all."""
+    """This machine itself needs no token, and neither does a device of his tailnet: he decided that being on it is enough. A
+    tunnel or proxy that ends here gives itself away by the name it was called by, a foreign page in a browser here by its
+    Origin. The gateway's line is for this machine alone, and for no page at all."""
     host, origin = request.headers.get("Host", ""), request.headers.get("Origin")
     here = connection.remote_address[0] in LOOPBACK and urlsplit(f"//{host}").hostname in (*LOOPBACK, "localhost")
     if urlsplit(request.path).path == "/control":
         return here and origin is None
-    return (origin is None or urlsplit(origin).netloc == host) and (here or bool(token_of(request)))
+    return (origin is None or urlsplit(origin).netloc == host) and (here or trusted(connection.remote_address[0]) or bool(token_of(request)))
 
 
 def locate(path: str) -> tuple[Path, str] | None:

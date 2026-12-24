@@ -104,6 +104,8 @@ adb shell am start -n io.github.yhzion.velody/.MainActivity \
   --es host 100.97.34.29 --es token "$(cat ~/.config/velody/gateway.token)"
 ```
 
+폰과 워크스테이션이 같은 테일스케일넷에 있으면 토큰은 비워 둬도 됩니다. 게이트웨이와 스테이지 서버는 `100.64.0.0/10` 안의 주소에서 온 연결을 토큰 없이 받습니다. 바꾸려면 두 서비스의 `VELODY_TRUSTED_NETS`에 믿을 망을 쉼표로 적습니다. 비워 두면 이 워크스테이션 자신만 토큰 없이 들어옵니다.
+
 ### 3. 폰 없이 화면만
 
 스테이지 서버를 다른 포트로 띄우고 브라우저로 엽니다. 톱니바퀴 안의 입력란에 질문을 쓰거나 주소에 넣습니다.
@@ -119,6 +121,7 @@ CUE_PORT=8222 python3 backend/stage/director.py
 | `CUE_MODEL` | 화면과 노래 장면을 만드는 모델. 정해 두면 앱에서 고른 모델보다 먼저 씁니다 | 없음(앱에서 고른 모델) |
 | `CUE_URL` | 폰이 쓰는 서버 주소. 유튜브 재생 허용 여부를 이 주소로 확인합니다 | 이 워크스테이션의 Tailscale 주소 |
 | `CUE_DATA` | 글꼴, 재료, 녹화를 두는 폴더 | `~/.local/share/velody/stage` |
+| `VELODY_TRUSTED_NETS` | 토큰 없이 받아 들이는 망. 게이트웨이도 같은 값을 씁니다 | `100.64.0.0/10` (테일스케일넷) |
 
 모든 답은 `~/.local/share/velody/stage/recordings`에 녹화됩니다. 녹화를 다시 틀면 모델을 부르지 않고 화면을 시험할 수 있습니다. 이때 조각은 원래 간격 없이 한꺼번에 도착합니다.
 

@@ -21,7 +21,8 @@ mention ids, file names, issue numbers or tool names.
 | Pictures to living vectors (SAM 3.1) | `tools/stage/vectors/server.py`, `backend/stage/vectors.py` client | `127.0.0.1:8192` |
 | Song model (`acemusic` CLI), speech `:18765`, transcription `:8130`, language models `127.0.0.1:10100/v1` | | |
 
-Both servers require the token in `~/.config/velody/gateway.token` (`?token=`). The stage server asks this machine itself for none, as long as it is called
+Both servers require the token in `~/.config/velody/gateway.token` (`?token=`), except from his tailnet: a peer whose address is in `VELODY_TRUSTED_NETS` (`100.64.0.0/10` unless set, empty for none) needs none.
+The stage server asks this machine itself for none as well, as long as it is called
 `127.0.0.1` or `localhost`: a tunnel or proxy that ends here brings another name. `/control` opens only from here, and never for a page in a browser.
 GPU 0 holds the generators (about 60 GB free before 3D) and the mind model. GPU 1 belongs to Haru; speech recognition is the only other tenant (about 2.3 GB of 11 GB free, #89).
 

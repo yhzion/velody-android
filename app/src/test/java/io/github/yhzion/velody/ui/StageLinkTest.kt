@@ -49,9 +49,11 @@ class StageLinkTest {
     }
 
     @Test
-    fun `there is no page without a token or with an impossible host`() {
-        assertNull(StageAddress.of(Settings(serverHost = "host", token = " "), "d"))
-        assertNull(StageAddress.of(Settings(serverHost = "bad host", token = "t"), "d"))
+    fun `without a token the page is asked without it`() {
+        val open = StageAddress.of(Settings(serverHost = "host", token = " "), "d")!!
+        assertEquals("http://host:8122", open.origin)
+        assertEquals("http://host:8122/?app=1&device=d", open.url)
+        assertNull(StageAddress.of(Settings(serverHost = "bad host", token = ""), "d"))
     }
 
     @Test

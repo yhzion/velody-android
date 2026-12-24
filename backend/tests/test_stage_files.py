@@ -1,7 +1,8 @@
 import asyncio
+import os
 import unittest
 from types import SimpleNamespace
-
+from unittest import mock
 from websockets.datastructures import Headers
 from websockets.http11 import Request
 from websockets.server import ServerProtocol
@@ -9,6 +10,7 @@ from websockets.server import ServerProtocol
 from test_stage_sandbox import HOME, TOKEN, StageTest, common, director
 
 PHONE = "100.64.7.7"
+OUTSIDE = "203.0.113.9"  # a public address: neither his tailnet nor this machine
 
 
 class FilesTest(StageTest):
@@ -65,22 +67,48 @@ class FilesTest(StageTest):
                 self.assertNotIn(b"secret", answer.body)
                 self.assertNotIn(TOKEN.encode(), answer.body)
 
+    def test_a_phone_of_the_tailnet_needs_no_token(self) -> None:
+        for path in ("/", "/?app=1&device=fold", "/stage.js", "/media/materials/fox.webp"):
+            with self.subTest(path):
+                answer = self.get(path, PHONE)
+                self.assertEqual(answer.status_code, 200)
+                self.assertIsNone(answer.headers.get("Set-Cookie"), "the token was handed out")
+                self.assertNotIn(TOKEN.encode(), answer.body)
+        self.assertEqual(self.get("/media/materials/fox.webp", PHONE).body, self.picture)
+        self.assertIsNone(self.get("/ws?device=fold", PHONE))
+        self.assertIsNone(self.get("/ws?device=fold&token=", PHONE))
+
+    def test_the_tailnet_does_not_open_the_gateway_line(self) -> None:
+        for address in (PHONE, OUTSIDE):
+            answer = self.get("/control", address)
+            self.assertIsNotNone(answer, address)
+            self.assertEqual(answer.status_code, 403, address)
+
     def test_only_the_boss_gets_in_from_outside(self) -> None:
         for path in ("/", "/ws", "/control", "/media/materials/fox.webp"):
             for wrong in ("", "?token=", "?token=wrong", f"?token={TOKEN}x", f"?token={TOKEN[:-1]}", f"?other={TOKEN}"):
                 with self.subTest(path + wrong):
-                    answer = self.get(path + wrong, PHONE)
+                    answer = self.get(path + wrong, OUTSIDE)
                     self.assertIsNotNone(answer, "the WebSocket opened")
                     self.assertIn(answer.status_code, (401, 403))
-        self.assertEqual(self.get(f"/?app=1&token={TOKEN}", PHONE).status_code, 200)
-        self.assertEqual(self.get(f"/media/materials/fox.webp?token={TOKEN}", PHONE).body, self.picture)
-        self.assertIsNone(self.get(f"/ws?device=fold&token={TOKEN}", PHONE))
+        self.assertEqual(self.get(f"/?app=1&token={TOKEN}", OUTSIDE).status_code, 200)
+        self.assertEqual(self.get(f"/media/materials/fox.webp?token={TOKEN}", OUTSIDE).body, self.picture)
+        self.assertIsNone(self.get(f"/ws?device=fold&token={TOKEN}", OUTSIDE))
 
     def test_a_page_that_was_let_in_gets_its_own_files(self) -> None:
-        cookie = self.get(f"/?app=1&token={TOKEN}", PHONE).headers["Set-Cookie"].split(";")[0]
-        self.assertEqual(self.get("/stage.js", PHONE, Cookie=cookie).status_code, 200)
-        self.assertIsNone(self.get("/ws?device=fold", PHONE, Cookie=cookie))
-        self.assertIn(self.get("/stage.js", PHONE, Cookie=cookie + "x").status_code, (401, 403))
+        cookie = self.get(f"/?app=1&token={TOKEN}", OUTSIDE).headers["Set-Cookie"].split(";")[0]
+        self.assertEqual(self.get("/stage.js", OUTSIDE, Cookie=cookie).status_code, 200)
+        self.assertIsNone(self.get("/ws?device=fold", OUTSIDE, Cookie=cookie))
+        self.assertIn(self.get("/stage.js", OUTSIDE, Cookie=cookie + "x").status_code, (401, 403))
+
+    def test_whom_to_trust_without_a_token_is_a_setting(self) -> None:
+        with mock.patch.dict(os.environ, {"VELODY_TRUSTED_NETS": "192.0.2.0/24"}):
+            self.assertEqual(self.get("/", "192.0.2.9").status_code, 200)
+            self.assertEqual(self.get("/", PHONE).status_code, 403)
+            self.assertEqual(self.get(f"/?token={TOKEN}", PHONE).status_code, 200)
+        with mock.patch.dict(os.environ, {"VELODY_TRUSTED_NETS": ""}):
+            self.assertEqual(self.get("/", PHONE).status_code, 403)
+            self.assertEqual(self.get(f"/?token={TOKEN}", PHONE).status_code, 200)
 
     def test_what_comes_through_a_tunnel_is_not_this_machine(self) -> None:
         for path in ("/", "/ws", "/songs/one/song.m4a"):
