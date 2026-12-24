@@ -8,7 +8,9 @@
 // real SVG in front of the body; when it covers her, she takes its shape and it shows through
 // her as through glass. All lengths of the body are in the units of the cue language: 60 is her skin.
 import { AT, Body, LIMBS, REST } from './body.js';
+import { ready } from './core.js';
 import { FACE_DATA, Feeling, KEY, KEYS, lay, Mask, pull, REST as PLAIN, RIG } from './face.js';
+import { CELL, flow, formOf, GRID, REACH, relax } from './liquid.js';
 import { Tailor, Wardrobe } from './tailor.js';
 
 const TAU = Math.PI * 2;
@@ -75,11 +77,6 @@ function follow(wave, levels, level, k) {
 
 // ------------------------------------------------------------------ forms
 
-// Any drawing becomes a pair of fields on a small grid: the distance to its edge, and the height of
-// liquid that would fill it (a membrane under pressure, so that no form has creases).
-const GRID = 96;
-const REACH = 150; // the grid spans -REACH..REACH
-const CELL = (REACH * 2) / GRID;
 const cellAt = (i) => (i + 0.5) * CELL - REACH;
 const ROUND = new Float32Array(GRID * GRID * 2);
 for (let y = 0, k = 0; y < GRID; y++) {
@@ -88,83 +85,6 @@ for (let y = 0, k = 0; y < GRID; y++) {
     ROUND[k] = SKIN - l;
     ROUND[k + 1] = 1 - (l * l) / (SKIN * SKIN);
   }
-}
-
-const edtV = new Int16Array(GRID);
-const edtZ = new Float32Array(GRID + 1);
-const edtF = new Float32Array(GRID);
-function edt1(g, offset, stride) {
-  let k = 0;
-  edtV[0] = 0;
-  edtZ[0] = -1e20;
-  edtZ[1] = 1e20;
-  edtF[0] = g[offset];
-  for (let q = 1; q < GRID; q++) {
-    edtF[q] = g[offset + q * stride];
-    let s;
-    do {
-      const r = edtV[k];
-      s = (edtF[q] - edtF[r] + q * q - r * r) / (q - r) / 2;
-    } while (s <= edtZ[k] && --k > -1);
-    k++;
-    edtV[k] = q;
-    edtZ[k] = s;
-    edtZ[k + 1] = 1e20;
-  }
-  for (let q = 0, i = 0; q < GRID; q++) {
-    while (edtZ[i + 1] < q) i++;
-    const r = edtV[i];
-    g[offset + q * stride] = edtF[r] + (q - r) * (q - r);
-  }
-}
-function edt(g) {
-  for (let x = 0; x < GRID; x++) edt1(g, x, GRID);
-  for (let y = 0; y < GRID; y++) edt1(g, y * GRID, 1);
-}
-
-/** Fields of a coverage map (0..1 per cell); the liquid height settles over the next frames by relax(). */
-function formOf(cover) {
-  const n = GRID * GRID;
-  const out = new Float32Array(n);
-  const inn = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    const a = cover[i];
-    out[i] = a >= 0.99 ? 0 : a <= 0.01 ? 1e10 : Math.max(0, 0.5 - a) ** 2;
-    inn[i] = a >= 0.99 ? 1e10 : a <= 0.01 ? 0 : Math.max(0, a - 0.5) ** 2;
-  }
-  edt(out);
-  edt(inn);
-  const f = new Float32Array(n * 2);
-  let deepest = 1;
-  const inside = [];
-  for (let i = 0; i < n; i++) {
-    const d = (Math.sqrt(inn[i]) - Math.sqrt(out[i])) * CELL;
-    f[i * 2] = d;
-    if (d > 0) {
-      inside.push(i);
-      if (d > deepest) deepest = d;
-    }
-  }
-  for (let i = 0; i < n; i++) f[i * 2 + 1] = f[i * 2] > 0 ? 1 - (1 - f[i * 2] / deepest) ** 2 : f[i * 2] / (deepest / 2);
-  return { f, inside, source: (4 * CELL * CELL) / (deepest * deepest), sweeps: 90 };
-}
-
-/** A few sweeps of the membrane equation. Cells next to the outside see it as an edge at height zero. */
-function relax(form, sweeps) {
-  if (form.sweeps <= 0) return;
-  const { f, inside, source } = form;
-  for (let s = 0; s < sweeps && form.sweeps > 0; s++, form.sweeps--) {
-    for (const i of inside) {
-      const k = i * 2 + 1;
-      const h = (f[k - 2] + f[k + 2] + f[k - GRID * 2] + f[k + GRID * 2] + source) / 4;
-      f[k] += 1.85 * (h - f[k]);
-    }
-  }
-  let peak = 1; // no form is higher than a round body: a clipped top would show as a contour
-  for (const i of inside) peak = Math.max(peak, f[i * 2 + 1]);
-  if (peak === 1) return;
-  for (const i of inside) f[i * 2 + 1] /= peak;
-  form.source /= peak;
 }
 
 // ------------------------------------------------------------------ painter
@@ -1568,7 +1488,7 @@ export class Velody {
     this.worn = [front];
     this.old.push(...past);
     this.fit();
-    coverOf(node, this.painter.root.parentNode).then((cover) => {
+    Promise.all([coverOf(node, this.painter.root.parentNode), ready()]).then(([cover]) => {
       if (this.change !== change || !this.alive) return;
       const becomes = this.covers(cover);
       const both = formOf(cover.map((a, i) => Math.max(a, clamp(ROUND[i * 2] / CELL + 0.5, 0, 1))));
@@ -1653,17 +1573,8 @@ export class Velody {
     }
     const goal = this.goalForm;
     if (goal) relax(goal, 5);
-    const to = goal ? goal.f : ROUND;
-    const { form, formV: v } = this;
     const h = Math.min(dt, 0.033);
-    const k = 190 * h;
-    const c = Math.exp(-15 * h);
-    let still = 0;
-    for (let i = 0; i < form.length; i++) {
-      v[i] = (v[i] + (to[i] - form[i]) * k) * c;
-      form[i] += v[i] * h;
-      still = Math.max(still, Math.abs(to[i] - form[i]) + Math.abs(v[i]) * 0.05);
-    }
+    const still = flow(this.form, this.formV, goal ? goal.f : ROUND, 190 * h, Math.exp(-15 * h), h);
     this.formChanged = true;
     if (still > 0.12 || goal?.sweeps > 0) return;
     if (goal) this.resting = goal;

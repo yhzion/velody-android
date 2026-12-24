@@ -4,7 +4,7 @@
 import { makeFields, LAYERS } from './field.js';
 import { Ink, MATTERS } from './ink.js';
 import { Glyph, Type } from './type.js';
-export { ready } from './tumble.js';
+export { ready } from './core.js';
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 export const HEAVY = [1, 1, 1, 0.7, 0.5, 0, 0]; // by the step of the page's budget: how much of the matter is worked out
