@@ -187,9 +187,10 @@ def main() -> int:
             (STATE / "roll.json").write_text(json.dumps({**told, "at": time.time()}))
             if not told["ok"]:
                 sys.path.insert(0, str(LIVE / "backend"))
-                import memory
+                import growth
 
-                memory.Memory().suggest("서버를 새 버전으로 바꾸지 못해서 쓰던 버전 그대로 두었어요. 원인을 찾아서 고쳐 볼까요?", told["problem"][:200])
+                growth.Repairs().propose(f"roll {told.get('to')}", "서버를 새 버전으로 바꾸지 못해서 쓰던 버전 그대로 두었어요. 원인을 찾아서 고쳐 볼까요?",
+                                         f"벨로디 서버를 새 버전으로 바꾸는 deploy/roll.py가 실패했어. 원인을 찾아서 고쳐 줘. 결과는 이 컴퓨터의 {STATE / 'roll.json'}에 있어.")
     return 0 if told["ok"] else 1
 
 

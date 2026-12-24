@@ -30,6 +30,7 @@ import company
 import company_calendar
 import connectors
 import consent
+import growth
 import handover
 import means
 import phrases
@@ -276,6 +277,7 @@ class Actions:
         self.stage = stage
         self.observer = observer
         self.devloop = devloop
+        self.repairs = growth.Repairs()
         self.agent = agent
         self.models = models
         self.state = load_state()
@@ -2487,9 +2489,29 @@ class Actions:
             if getattr(session, "support", None) is not None:
                 session.support.tell_stage()
 
+    async def offer_repairs(self, every: float = 300.0) -> None:
+        """In a quiet moment of the day he is asked about a mistake of hers that comes again and again (``growth.py``). It is a card and makes no sound."""
+        while True:
+            await asyncio.sleep(every)
+            if self.devloop is None or not 8 <= datetime.now().hour < 22:
+                continue
+            session = next((s for s in self.phones.values() if not s.closed and s.mode == "idle" and not s.busy() and not s.silent), None)
+            if session is not None and (one := await asyncio.to_thread(self.repairs.next)):
+                self.stage.card(session.device, {"id": f"repair-{one['key']}", "at": time.time(), "kind": "repair", "title": "고쳐도 될까요?", "text": one["text"], "asked": False,
+                                                 "buttons": [{"label": "고쳐 줘", "do": "repair", "value": one["key"]}, {"label": "괜찮아요", "do": "leave", "value": one["key"]}]})
+
+    async def decide_repair(self, session, do: str, key: str) -> None:
+        """He has pressed one of the two buttons. A repair is made ready like every wish of his, and he is asked again before it is applied."""
+        one = await asyncio.to_thread(self.repairs.decided, key)
+        if one is not None and do == "repair":
+            await self._start_dev(session, one["order"])
+
     def on_support(self, device: str, message: dict) -> None:
-        """What he has touched on the screen about conversation support."""
+        """What he has touched on the screen about conversation support, or about a repair."""
         session = self.phones.get(device)
+        if session is not None and message.get("do") in ("repair", "leave"):
+            self.spawn(self.decide_repair(session, message["do"], str(message.get("value") or "")))
+            return
         if session is not None and session.support is not None and not session.closed:
             self.spawn(session.support.touched(str(message.get("do") or ""), str(message.get("value") or "")))
 
@@ -2780,6 +2802,7 @@ def install(deps) -> Actions:
         for job in agent_jobs.load():  # they went on while the gateway was away
             actions.spawn(actions.follow(job))
         actions.spawn(asyncio.to_thread(model_choice.catalog))  # the first look at the list is slow
+        actions.spawn(actions.offer_repairs())
 
     deps.on_start = start
     deps.on_user_text = actions.on_user_text
