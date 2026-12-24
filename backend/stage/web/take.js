@@ -377,7 +377,6 @@ export class Take {
         if (zenith) Object.assign(l, { zenith, weather: { ...l.weather, top: w.top, low: w.low, haze: w.haze, heaven: w.heaven, hazy: w.hazy } });
       }
     }
-    for (const l of out) if (l !== main) l.measure = l.scene === next ? 1 / s.leave.fit.s : prev.leave.fit.s;
     return out.filter((l) => l.place?.shaped);
   }
 
