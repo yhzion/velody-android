@@ -16,7 +16,8 @@ taken out of the conversation again: no caption, nothing in the memory, nothing 
 
 When it is not clear, his request wins: an ear that does not answer changes nothing, and what the router wants done is done. That is seldom: when the chosen
 model turns the ear away the next one is asked at once (``model_choice.answer``; of 104 sentences on 2026-12-24 Sonnet had 100 right in 0.8 s, Opus with room to
-think 99 in 0.9 s, dmvm-flash 98 in 1.8 s). He waits for neither longer than ``EAR_S``; what it says later still counts.
+think 99 in 0.9 s, dmvm-flash 98 in 1.8 s). The router begins beside
+a slow one after ``EAR_S``, and what Haru says to words that only follow her answer is held back until the ear has told (``undecided``), then played whole.
 Small talk asks for nothing, and what people say to each other reads like it ("양말은 어디 뒀어?"): bunker-flash takes 22 of 52 such
 sentences for small talk with Velody. So it is hers only when something else tells so too, and so are words the
 ear has refused that ask for nothing by their form and name nothing that was just talked about ("이번 겨울은 눈이 두 번 왔대" is looked up by the router). A question about the world is not held to that:
@@ -59,22 +60,23 @@ FOLLOW_S = 8.0  # words that begin this soon after her voice, or after his own w
 ANSWER_S = 30.0  # the first words this soon after a question of hers answer it; one that is up in ``ask`` waits as long as it is
 PRESS_S = 10.0  # the first words after the orb are for her
 OPENED_S = 60.0  # ... and most likely still when he takes his time, unless the router says otherwise
-EAR_S = 0.6  # the ear answers in 0.27 s (90 %: 0.33 s); later than this he is not made to wait for it
-EAR_ASIDE_S = 2.0  # ... but while they talk among themselves the only other one to tell is the router
+EAR_S = 0.6  # the ear answers in 0.27 s (90 %: 0.33 s); later than this the router does not wait for it
+EAR_ASIDE_S = 2.0  # ... but while they talk among themselves it does; and no answer that takes longer is of any use
 WAIT_FRAMES = 38  # five seconds of Haru's voice wait for the router
 OPENS_S = 0.3  # the voice detector tells so long after its first sound that somebody speaks
 UNKNOWN_S = 4.0  # the look-ahead has found words by then, and the ear has judged them: a sound without words is no request
 MERGING_S = 2.0  # words not handed over so long after they were recognised never will be: a phantom, her own echo
 
 FOLLOWS = "follows after"
-THE_ROUTER, NO_TALK = "the router", "no side talk lately"
+THE_ROUTER, NO_TALK, A_YES = "the router", "no side talk lately", "a yes or a no"
 WORKS = ("agent", "job", "allow", "dev", "song")  # what the router may not take for his by itself
 LOOKED_UP = ("research", "recall", "explain", "unable")  # ... and these only when they ask for something by their form
 WISH_RE = re.compile(r"(?:번역|글자|글씨|자막|가사|배경|그림|화면|색).*(?:좋겠|싶|빼|없애|바꿔|바꾸|줄여|키워|크게|작게|밝|어둡|어두|안보|안나|보여(?:줘|달|줄)|너무(?:커|크|작|많|진|흐)|커졌|커서|작아|(?:해|으로|만)써?(?:줘|달)|치워|지워|초기화|가리|가려)"
                      r"|(?:니가|네가|너|벨로디)(?:가|좀|앞에?서?|자꾸|다)*(?:가리|가려|비켜)|앞[에을]서?(?:좀|다|자꾸)*(?:가리|가려|치워)|^(?:다시|그냥|화면)*(?:원래대로|처음(?:처럼|대로))(?:다시|좀)*(?:해|돌려|바꿔|보여)?(?:놔|줘|줄래)?$")  # said of a song's screen
 PLAY_RE = re.compile(r"틀어|틀자|틀래|틀까|들려|골라|불러|들을|듣자|듣고싶|들어줘|들어볼|들어보자|재생|플레이|신청곡|다음곡|노래|음악|안무|챌린지|앨범|차트")  # with the router, a clear wish for music: "들어가죠" is none
 ORDER_RE = re.compile(r"줄수있|꺼(?:져|버려)?$|그만(?:해|하자|틀어)?$|(?:탭|세션).*(?:해|시켜|둬|돌려)$")  # beside ``phrases.requests``; of tabs nobody speaks but to her
-SHORT_RE = re.compile(r"다음|이전|정지|멈춰|잠깐만?|계속|다시|취소|종료|응|네|넵|예|그래|좋아|아니|아니요|아니오|아뇨|(?:소리|볼륨)(?:좀|더)*(?:줄여|키워|낮춰|높여|올려|내려|크게|작게)(?:봐|줘)?")  # after a tap nobody needs to ask whom that is for
+SHORT_RE = re.compile(r"다음|이전|정지|멈춰|잠깐만?|계속|다시|취소|종료|(?:소리|볼륨)(?:좀|더)*(?:줄여|키워|낮춰|높여|올려|내려|크게|작게)(?:봐|줘)?")  # after a tap nobody needs to ask whom that is for
+YES_RE = re.compile(r"응|네|넵|예|그래|좋아|아니|아니요|아니오|아뇨")  # ... nor that, but anybody says it to anybody
 ASKS_RE = re.compile(r"얼마|어떠|(?:있|없|했|됐|갔|왔|이|하|되|가|오|크|맞|좋|았|었|겠|거)(?:니|냐)$|(?:있|없|했|됐|갔|왔|었|았)나$|(?:는|은|인)가$|[을할갈될올]까$")  # questions by their form, beside ``phrases.asks``
 TELLS_RE = re.compile(r"고있(?:어|어요|는중이야)$")  # what he does right now, told after her answer: "CGV로 가고 있어"
 ANY_TALK = frozenset(("지금", "오늘", "내일", "모레", "어제", "이번", "저번", "다음", "아까", "이제", "요즘", "여기", "거기", "저기", "이거", "그거", "저거", "이것", "그것", "진짜", "정말", "그냥", "조금", "너무", "우리",
@@ -167,7 +169,7 @@ class Words:
     @property
     def weak(self) -> bool:
         """Whether nothing but the moment tells that they are for her."""
-        return not self.why or self.why.startswith(FOLLOWS)
+        return self.why in ("", NO_TALK) or self.why.startswith(FOLLOWS)
 
 
 class SideTalk:
@@ -261,9 +263,8 @@ class SideTalk:
         if not words.sure:
             why, words.sure = self.evidence(text, began if self.held(began) else words.began)
             words.why = why or words.why
-        if words.why:
-            self._invite()
         if not words.weak:
+            self._invite()
             return self._told(words)
         if self.session.deps.for_her is None:
             return self._no_ear(words)
@@ -303,6 +304,8 @@ class SideTalk:
         if (session.question_waits() or session.said.rstrip().endswith("?")) and self.for_her_at < session.said_at \
                 and began - session.assistant_last_voice < ANSWER_S:
             return "the first words after her question", False
+        if self.one_request and YES_RE.fullmatch(phrases.normalize(text)):
+            return A_YES, False
         talked = max(session.assistant_last_voice, self.for_her_at)
         if self.aside_at is not None and session.said_at < self.aside_at or session.music_playing:
             return "", False
@@ -314,37 +317,34 @@ class SideTalk:
         started = self.now()
         session = self.session
         recent = started - max(session.assistant_last_voice, self.for_her_at) < 60
-        asking = asyncio.ensure_future(session.deps.for_her(text, session.transcript[-4:] if recent else [], session.music_playing))
         try:
-            if self.aside_at is None and not (await asyncio.wait({asking}, timeout=EAR_S))[0]:
-                self._no_ear(words)  # he is not made to wait, but what it says in the end still counts
-            for_her = await asyncio.wait_for(asking, EAR_ASIDE_S)
+            for_her = await asyncio.wait_for(session.deps.for_her(text, session.transcript[-4:] if recent else [], session.music_playing), EAR_ASIDE_S)
         except Exception as exc:
             words.ear = f"no answer from the ear ({type(exc).__name__})"
             return self._no_ear(words)
-        finally:
-            asking.cancel()
-        words.unanswered = False
         words.ear = f"the ear says {'yes' if for_her else 'no'} in {self.now() - started:.2f} s"
         words.heard, words.denied = for_her, not for_her
         if for_her:
             self._told(words)
+            self._invite()
             self._believe(words, "the ear")
             return
-        if (words.weak or words.why == NO_TALK) and words.why and not words.known:
-            words.why, words.followed = "", words.followed or words.why.startswith(FOLLOWS)
+        if words.why and words.weak and not words.known:
+            words.why, words.followed = "", words.why != NO_TALK
             if not words.into_hers:
                 session.withhold_haru()
 
     def _no_ear(self, words: Words) -> None:
         words.unanswered = True
+        if words.why:
+            self._invite()
         if self.aside_at is None:
             self._told(words)
             self._believe(words, NO_TALK)
 
     async def lets_in(self, words: Words) -> bool:
         """Whether the router is to read ``words``. In a tap that has had its request, what only follows her answer waits for the ear, which has been asked while
-        he spoke or as soon as the words were recognised; it takes 0.2 s."""
+        he spoke or as soon as the words were recognised; it takes 0.2 s, its stand-in 0.8."""
         if not self.one_request or not words.weak:
             return True
         if words.asked is not None:
@@ -364,7 +364,7 @@ class SideTalk:
     def _told(self, words: Words) -> None:
         """He speaks to her: that keeps a tap open, and she falls silent for it. The answer to ``words`` may have begun before all is known about them: they do not
         cut that short, only what he says after its beginning does."""
-        self.told_at = max(self.told_at, words.heard_at)
+        self.told_at = max(self.told_at, words.heard_at if words.why != A_YES else self.told_at)  # a lone yes cuts nothing when she has asked nothing
         self.session.turn.user_voice(self.now())
 
     def counts(self, began: float) -> bool:
@@ -432,7 +432,7 @@ class SideTalk:
     @property
     def undecided(self) -> bool:
         """Whether what Haru says now may be the answer to something that turns out to be for her."""
-        return any(not words.why for words in self.open_words())
+        return self.weighing or any(not words.why for words in self.open_words())
 
     def open_words(self) -> list[Words]:
         """What the router has not read yet. What Haru says to it is written down after it."""
@@ -499,7 +499,7 @@ class SideTalk:
         words = next((words for words in self.waiting if words.text == text), None)
         if words is None:
             return text not in self.refused
-        if (words.weak or words.why == NO_TALK) and words.asked is not None:
+        if words.weak and words.asked is not None:
             await asyncio.wait({words.asked})  # the ear is seldom slower than the router
         if not handover.is_over() and self._hers(words, kind):
             self._believe(words, THE_ROUTER)
