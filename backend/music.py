@@ -84,8 +84,9 @@ def _run_ytdlp(args: list[str], runner) -> str:
 
 
 FORMAT = "bestaudio[ext=m4a]/bestaudio"  # taken as it is: turning the other formats into this one costs 4 to 6 s
-# YouTube hides some of what it has behind a riddle in JavaScript. Solving it takes 6 s and is seldom needed, so it is first asked
-# without, for this alone: whoever has not solved it may be offered less, and a lesser sound is not taken.
+# Who solves YouTube's riddle in JavaScript is looked up in 3 s and asked to wait 4 to 5 s more. Who does not is answered as another kind
+# of device: in 1 s, and asked for no wait. The boss has chosen to try that first (2026-12-24, #156). It may be offered less, so only
+# this is taken; any wait that is asked for is kept on either way.
 FORMAT_UNSOLVED = "bestaudio[ext=m4a][abr>100]"
 HELPER_IDLE_S = 3600.0
 SEARCH_S = 10.0  # a search takes about 1 s
@@ -209,6 +210,8 @@ def _help() -> None:
         try:
             take(unsolved, track_id, pattern)
         except yt_dlp.utils.YoutubeDLError as exc:
+            for half in Path(pattern).parent.glob(f"{track_id}.*.part"):  # it may be another sound, and would be gone on with
+                half.unlink(missing_ok=True)
             take(solved, track_id, pattern)
             return str(exc)[:200]
         return ""

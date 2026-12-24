@@ -528,13 +528,27 @@ class WayTest(Signed):
         with quiet_microsoft(), mock.patch.object(cc.log, "warning"):
             self.assertEqual(self.titles(diary), ["새 회의"])
 
-    def test_signing_in_is_his_yes_to_the_company_and_his_no_still_holds(self):
-        means.switch("mail", False)
+    def test_signing_in_is_his_yes_to_the_company_and_a_no_after_it_holds(self):
         self.sign_in()
         self.assertEqual((company.consents(), means.allowed(means.switched("mail"))), (["company_mail", "company"], False))
         means.switch("calendar", False)
+        self.sign_in()
         self.assertEqual(company.consents(), ["company_mail"])
         self.assertEqual([one["on"] for one in self.official()["reads"]], [True, False])
+
+    def test_a_no_before_he_signs_in_holds_too(self):
+        means.switch("mail", False)
+        self.sign_in()
+        self.assertEqual(company.consents(), ["company"])
+        self.assertEqual([one["on"] for one in self.official()["reads"]], [False, True])
+
+    def test_what_waits_for_approval_is_not_read_another_way_by_his_signing_in(self):
+        self.there.approved = {"Calendars.Read"}
+        self.sign_in()
+        self.assertEqual(company.consents(), ["company"])
+        self.there.approved.add("Mail.Read")
+        self.official()
+        self.assertEqual(company.consents(), ["company_mail", "company"], "he has signed in to it already")
 
     def test_other_people_hear_nothing_of_it_and_nothing_is_asked_for_them(self):
         self.sign_in()

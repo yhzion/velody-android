@@ -312,9 +312,10 @@ class Session:
         if song and self.play and not self.play.done():
             async with self.line:
                 if self.pages:
-                    await self._pass_on(self.pages[-1], {"type": "clear"})
-                    await self._pass_on(self.pages[-1], {"type": "moment", "id": self.moment})
-                    await self._catch_up(self.pages[-1], {})
+                    page = self.pages[-1]  # it may leave meanwhile
+                    await self._pass_on(page, {"type": "clear"})
+                    await self._pass_on(page, {"type": "moment", "id": self.moment})
+                    await self._catch_up(page, {})
             return
         self.leave()
         self.resting = True

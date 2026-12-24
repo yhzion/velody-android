@@ -336,7 +336,7 @@ class Performance:
 
     async def _tell_all(self) -> None:
         """The song, its space and its lines, as far as the page does not have them yet."""
-        if not self.session:
+        if not self.session or not self.moment:  # without a screen of its own yet; it is told everything when it gets one
             return
         async with self.telling:
             await self._tell_music()
