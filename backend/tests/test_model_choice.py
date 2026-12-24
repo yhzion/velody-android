@@ -115,12 +115,12 @@ class ModelChoiceTest(unittest.TestCase):
             self.assertEqual(model_choice.readable(id), name)
 
     def test_a_choice_is_kept_per_role(self):
-        chosen = {"mind": "zai/glm-5.4", "screen": "zai/glm-5", "song": "anthropic/claude-opus-5-6", "dance": "zai/glm-5"}
+        chosen = {"mind": "zai/glm-5.4", "screen": "zai/glm-5", "song": "anthropic/claude-opus-5-6", "dance": "zai/glm-5", "lyrics": "anthropic/claude-haiku-5-5"}
         for role, model in chosen.items():
             self.assertIsNone(model_choice.choose(role, model))
         self.assertEqual(model_choice.current(), {**model_choice.DEFAULTS, **chosen})
-        self.assertEqual(model_choice.pool("dance"), ["zai/glm-5", "datamaker/bunker-flash", "anthropic/claude-opus-5-6"])
-        self.assertEqual(model_choice.pool("lyrics")[0], "datamaker/bunker-flash", "and once only")
+        self.assertEqual(model_choice.pool("dance"), ["zai/glm-5", "anthropic/claude-haiku-5-5", "anthropic/claude-opus-5-6"])
+        self.assertEqual(model_choice.pool("lyrics")[0], "anthropic/claude-haiku-5-5", "and once only")
         self.assertEqual(len(model_choice.pool("lyrics")), 3)
 
     def test_a_file_from_before_a_role_had_its_own_model_is_still_good(self):
