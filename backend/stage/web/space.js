@@ -12,6 +12,7 @@ const HALOS = 160;
 // Units 0 to 2 are Velody's, 6 and 7 those of the letters.
 const [SHADOW, MIRROR, HERS, PAINTED] = [8, 9, 10, 11];
 const NOBODY = [0, 0, 0, 0];
+const TINY = 0.002;
 const NOWHERE = [0, 0, 0, -1]; // a cut that takes nothing away
 
 const COMMON = `#version 300 es
@@ -25,16 +26,16 @@ vec3 film(vec3 c) { c *= uHush; c = c * (2.51 * c + .03) / (c * (2.43 * c + .59)
 float chance(vec2 p) { vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 `;
 const GRAIN = `
-uniform vec2 uSize; uniform vec4 uSung; uniform vec3 uSungIs; // where the line stands that is sung and how much it is, 0 to 1; half its width and height, and how light it may be behind its letters; less than nothing: how light it must be at least
+uniform vec2 uSize; uniform vec4 uSung; uniform vec4 uSungIs; // where the line stands that is sung and how much it is, 0 to 1; half its width and height, and how light it may be behind its letters; less than nothing: how light it must be at least; and how long a metre is there
 /** What lies behind the line that is sung stands back: behind light letters bright things are tamed, behind dark ones dark things are lifted, softly and only as far as reading needs it. */
 float behind(vec3 p) {
   if (uSung.w <= 0.) return 0.;
   vec3 a = uSung.xyz - uEye, d = p - uEye; float l = dot(a, a), far = length(d), q = dot(d, a) / far;
-  if (q <= .05) return 0.;
+  if (q <= .05 * uSungIs.w) return 0.;
   vec3 off = d / far * (l / q) - a;
-  vec2 r = vec2(length(off.xz), abs(off.y)) / (uSungIs.xy + vec2(.9, .7)); r *= r; r *= r;
+  vec2 r = vec2(length(off.xz), abs(off.y)) / (uSungIs.xy + vec2(.9, .7) * uSungIs.w); r *= r; r *= r;
   float edge = smoothstep(2.3, .8, pow(r.x + r.y, .25));
-  return uSung.w * edge * edge * (3. - 2. * edge) * smoothstep(.1, 1., far - sqrt(l));
+  return uSung.w * edge * edge * (3. - 2. * edge) * smoothstep(.1, 1., (far - sqrt(l)) / uSungIs.w);
 }
 vec3 back(vec3 c, float m) {
   if (m <= 0.) return c;
@@ -488,7 +489,8 @@ export class Space {
     this.none = new Float32Array(8);
     this.words = new Float32Array([4, 2]); // half the width and height of the line that is sung, m
     this.sung = new Float32Array(4);
-    this.sungIs = new Float32Array(3);
+    this.sungIs = new Float32Array([4, 2, 0.06, 1]);
+    this.afar = [new Float32Array(4), new Float32Array(4)]; // the same for a scene that lies behind the one in which it is sung
     this.shadows = []; // textures that nobody uses
     this.build();
   }
@@ -638,8 +640,9 @@ export class Space {
     if (at.uHush) gl.uniform1f(at.uHush, w.bright);
     if (at.uPulse) gl.uniform1f(at.uPulse, this.pulse);
     if (at.uSung) {
-      gl.uniform4fv(at.uSung, layer.lamps && !flip ? this.sung : NOBODY);
-      gl.uniform3fv(at.uSungIs, this.sungIs);
+      const [sung, is] = flip ? [NOBODY, this.sungIs] : layer.lamps ? [this.sung, this.sungIs] : this.beyond(layer);
+      gl.uniform4fv(at.uSung, sung);
+      gl.uniform4fv(at.uSungIs, is);
     }
     return at;
   }
@@ -650,6 +653,7 @@ export class Space {
     const place = layer?.place;
     const dt = time - this.rested;
     this.rested = time;
+    this.singing = layer;
     const on = lamps[7] > 0.03;
     const anew = !(dt >= 0 && dt < 0.5) || place !== this.restedIn;
     this.restedIn = place;
@@ -660,6 +664,22 @@ export class Space {
       sungIs[2] = layer.scene.behind ?? 0.06;
     }
     sung[3] = anew ? +on : Math.max(0, Math.min(1, sung[3] + (on ? dt / 0.35 : -dt / 1.1)));
+  }
+
+  /** The line that is sung as a scene behind it has it: in the same direction, as large to the eye, and before everything, for that scene has another measure. */
+  beyond(layer) {
+    const { sung, singing: main } = this;
+    if (!(sung[3] > 0) || !main || layer.over || !layer.right) return [NOBODY, this.sungIs];
+    const [a, b] = [main.cam, layer.cam];
+    const d = [0, 1, 2].map((c) => sung[c] - a.eye[c]);
+    if (layer.pane && Math.hypot(...[0, 1, 2].map((c) => layer.pane.at[c] - (layer.of ?? main).cam.eye[c])) < Math.hypot(...d)) return [NOBODY, this.sungIs]; // the opening is before the line
+    const dot = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    const [x, y, z] = [dot(d, main.right), dot(d, a.up), dot(d, a.look)];
+    const [to, is] = this.afar;
+    for (let c = 0; c < 3; c++) to[c] = b.eye[c] + (layer.right[c] * x + b.up[c] * y + b.look[c] * z) * TINY;
+    to[3] = sung[3];
+    is.set([this.sungIs[0] * TINY, this.sungIs[1] * TINY, this.sungIs[2], TINY]);
+    return this.afar;
   }
 
   /** The matter of one scene, into whatever is bound. */
