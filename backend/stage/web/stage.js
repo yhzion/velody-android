@@ -2864,6 +2864,10 @@ function follow(msg) {
 
 const modelSel = byId('model');
 function handle(msg) {
+  takeIn(msg);
+  document.body.classList.toggle('answering', streams.size > 0 && !resting()); // something stands there that he reads
+}
+function takeIn(msg) {
   if (msg.type === 'cue') {
     if (msg.seq) got[msg.stream] = Math.max(got[msg.stream] ?? 0, msg.seq);
     receiveCue(msg.stream, msg.xml);

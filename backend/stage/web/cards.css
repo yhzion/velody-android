@@ -2,7 +2,7 @@
    a video, a bright drawing and the night alike. Nothing here is blurred or blended, so that a song under it keeps its frames. */
 :root { --k-ground: #11141d; --k-raised: #1c202c; --k-line: #ffffff24; --k-ink: #f5f7fc; --k-quiet: #b3bacb; --k-mark: #8fd3ff; --k-on: #2f9e6e; }
 
-#cards { position: fixed; z-index: 24; left: 12px; right: 12px; top: 50px; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+#cards { position: fixed; z-index: 24; left: 12px; right: 12px; top: 84px; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
 .k-card { position: relative; box-sizing: border-box; width: min(480px, 100%); padding: 13px 16px 14px; border-radius: 20px; overflow: hidden; background: var(--k-ground); color: var(--k-ink); border: 1px solid var(--k-line);
   font: 400 15.5px/1.5 var(--ui); word-break: keep-all; overflow-wrap: anywhere; text-align: left; }
 #cards .k-card { pointer-events: auto; touch-action: pan-y; box-shadow: 0 6px 20px #0008; display: flex; flex-direction: column; max-height: min(46vh, 400px); }
@@ -29,10 +29,10 @@
 .k-gallery { display: flex; gap: 8px; }
 .k-gallery .k-photo { flex: 1; min-width: 0; height: 104px; }
 .k-gallery + .k-text { margin-top: 8px; }
-.k-facts { margin: 6px 0 0; }
-.k-facts > div { display: flex; gap: 12px; padding: 5px 0; border-top: 1px solid var(--k-line); }
+.k-facts { margin: 6px 0 0; display: grid; grid-template-columns: fit-content(42%) 1fr; column-gap: 14px; } /* all values begin at one line */
+.k-facts > div { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; padding: 5px 0; border-top: 1px solid var(--k-line); }
 .k-facts > div:first-child { border: 0; }
-.k-facts dt { flex: none; min-width: 58px; color: var(--k-quiet); }
+.k-facts dt { color: var(--k-quiet); }
 .k-facts dd { margin: 0; font-weight: 600; }
 .k-number { margin: 2px 0 0; font: 800 40px/1.15 var(--ui); letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
 .k-number small { margin-left: 5px; font-size: 18px; font-weight: 600; letter-spacing: 0; }
@@ -58,16 +58,16 @@
 .k-small h2 { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .k-small .k-close { top: -1px; }
 
-/* The sign: at the left of the camera, beside the clock. */
-#sign { position: fixed; z-index: 24; left: 66px; top: 0; height: 44px; padding: 0 6px; display: flex; align-items: center; border: 0; background: none; color: var(--k-ink); font: 600 12.5px/1 var(--ui); cursor: pointer; }
+/* The sign: in a row of its own. The one above it is the app's, whose clock and battery reach as far as the camera while it is charged. */
+#sign { position: fixed; z-index: 24; left: 6px; top: 40px; height: 44px; padding: 0 6px; display: flex; align-items: center; border: 0; background: none; color: var(--k-ink); font: 600 12.5px/1 var(--ui); cursor: pointer; }
 #sign span { padding: 6px 11px 7px 25px; border-radius: 15px; border: 1px solid #ffffff30; background: #11141dd9; color: var(--k-quiet); white-space: nowrap; }
 #sign i { position: absolute; left: 17px; width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--k-quiet); }
 #sign.on span { color: var(--k-ink); border-color: #5fd6a266; }
 #sign.on i { background: #5fd6a2; box-shadow: none; }
 #sign.rests i { background: #e6b35a; }
-body.performing #sign:not(.on) { opacity: 0; pointer-events: none; }
+body:is(.performing, .answering) #sign:not(.on) { opacity: 0; pointer-events: none; } /* it lies on what he reads only while she listens */
 
-#support { position: fixed; inset: 0; z-index: 28; display: flex; justify-content: center; align-items: stretch; padding: 50px 10px 12px; background: #030408b3; }
+#support { position: fixed; inset: 0; z-index: 28; display: flex; justify-content: center; align-items: stretch; padding: 50px 10px 12px; background: #030408c7; }
 #support[hidden] { display: none; }
 body.app #support { padding-bottom: 112px; } /* the app's mute button stays free: the record begins and rests with it */
 .r-panel { box-sizing: border-box; width: min(620px, 100%); overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; padding: 0 18px 22px; border-radius: 24px; border: 1px solid var(--k-line);
@@ -115,7 +115,7 @@ body.app #support { padding-bottom: 112px; } /* the app's mute button stays free
 .r-line .k-card { background: var(--k-raised); padding: 10px 14px 12px; border-radius: 16px; width: 100%; }
 
 @media (orientation: landscape) {
-  #cards { left: auto; right: 14px; width: min(344px, 37vw); } /* beside her, not over her */
+  #cards { left: auto; right: 14px; top: 50px; width: min(344px, 37vw); } /* beside her, not over her */
   #cards .k-card { max-height: min(44vh, 400px); }
   body.asked-side #cards { right: auto; left: 14px; } /* a question stands at the right */
 }
