@@ -1,0 +1,508 @@
+import asyncio
+import json
+import sys
+import tempfile
+import time
+import unittest
+from collections import Counter
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE.parent), str(HERE)]
+
+import growth
+import phrases
+import scripture
+import support
+from haru_realtime import SAMPLE_RATE
+from support import Support
+from support_store import Store
+from test_voice_gateway import FakeHaru, GatewayCase, tone
+
+
+class Screen:
+    """The stage's side of the line: keeps what it is told."""
+
+    def __init__(self):
+        self.states, self.cards, self.away = [], [], 0
+
+    def support(self, device, state):
+        self.states.append(state)
+
+    def card(self, device, card):
+        self.cards.append(card)
+
+    def card_away(self, device):
+        self.away += 1
+
+    def kinds(self):
+        return [card["kind"] for card in self.cards]
+
+
+class Model:
+    """Answers with what the test has laid ready, and keeps what it was asked."""
+
+    def __init__(self, *cues, notes=None):
+        self.cues, self.asked, self.notes = list(cues), [], notes or {"title": "예산 회의", "overview": "예산을 정했습니다.", "points": ["삼백만 원으로 합니다."], "next": []}
+
+    async def __call__(self, role, system, user, max_tokens, within):
+        self.asked.append((role, system, user))
+        if role == "notes":
+            return json.dumps(self.notes, ensure_ascii=False)
+        cue = self.cues.pop(0) if self.cues else {"situation": "", "sure": 0, "card": None}
+        if isinstance(cue, Exception):
+            raise cue
+        return json.dumps(cue, ensure_ascii=False)
+
+
+def cue(kind="term", term="RAG", situation="", sure=0.0, **more):
+    return {"situation": situation, "sure": sure, "card": {"kind": kind, "term": term, "title": term, "text": "찾은 글로 답하는 방법이에요.", "ask": f"{term}가 뭐야?", "search": True, "see": None, **more}}
+
+
+async def until(true, limit=5.0):
+    end = time.monotonic() + limit
+    while not true():
+        if time.monotonic() > end:
+            raise AssertionError("it did not happen in time")
+        await asyncio.sleep(0.02)
+
+
+async def voice(text):
+    """What her own voice sounds like in the tests."""
+    return tone(0.8, 0.1)
+
+
+class WordsTest(unittest.TestCase):
+    def test_what_turns_it_on_and_off(self):
+        for text in ("벨로디 대화 지원 모드 켜 줘", "대화지원 시작해", "회의 지원 켜줘", "지금부터 회의니까 대화 지원 모드로 전환해 줘", "예배 도우미 켜"):
+            self.assertIs(support.wish(text), True, text)
+        for text in ("대화 지원 꺼", "대화 지원 모드 종료해 줘", "이제 대화 지원 그만", "대화 지원 모드는 이제 꺼 줘"):
+            self.assertIs(support.wish(text), False, text)
+        for text in ("대화 지원 켜지 마", "대화 지원이 뭐야?", "지원 부서와 대화를 시작했다", "불 꺼 줘", "회의 시작합시다"):
+            self.assertIsNone(support.wish(text), text)
+
+    def test_the_words_that_turn_it_on_may_name_the_occasion(self):
+        self.assertEqual(support.occasion("벨로디 대화 지원 모드 켜 줘"), "")
+        self.assertEqual(support.situation_in(support.occasion("지금 예배 중이니까 대화 지원 켜 줘")), "worship")
+        self.assertEqual(support.situation_in(support.occasion("회의 지원 켜 줘")), "meeting")
+
+    def test_questions_about_what_something_is(self):
+        for text in ("이게 뭐야?", "그 사람이 누구야", "엠씨피가 뭐예요?", "저건 뭐지?", "그게 무슨 뜻이야?"):
+            self.assertTrue(support.asks(text), text)
+        for text in ("뭐 먹을까", "이거 좋다", "누구나 할 수 있어요"):
+            self.assertFalse(support.asks(text), text)
+
+    def test_words_of_the_song_that_plays(self):
+        lyrics = "그대 떠나가는 발걸음 소리에 나는 눈을 감아요 다시 만날 그날까지"
+        self.assertTrue(support.from_song("그대 떠나가는 발걸음 소리", lyrics))
+        self.assertFalse(support.from_song("다음 휴게소에서 좀 쉬었다 가자", lyrics))
+        self.assertFalse(support.from_song("그대 떠나가는", ""))
+
+    def test_a_list_of_the_given_words_is_noise(self):
+        words = "RAG, 노바엣지, 신제품 가격 회의"
+        self.assertTrue(support.recited("지구, 노바엣지, 신제품 가격 회의", words))
+        for text in ("노바엣지", "노바엣지에 RAG를 붙이는 게 어떨까요", "회의 시작합시다"):
+            self.assertFalse(support.recited(text, words), text)
+
+    def test_minutes_need_an_overview(self):
+        self.assertRaises(ValueError, support.notes_of, support.parsed("잘 모르겠습니다"))
+        notes = support.notes_of(support.parsed('```json\n{"overview": "정했습니다.", "points": ["가", ""], "details": [{"topic": "나"}, {"text": "다"}], "next": "라"}\n```'))
+        self.assertEqual(notes, {"title": "정했습니다.", "overview": "정했습니다.", "points": ["가"], "details": [{"topic": "", "text": "다"}], "next": []})
+
+
+class Room(GatewayCase, unittest.TestCase):
+    """A gateway with a phone on the line, and conversation support with a store of its own."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.store, self.screen, self.model = Store(Path(folder.name) / "support.db"), Screen(), Model()
+        self.reached = []  # what got as far as the ones who act
+        for name, value in (("LOOK_S", 0.05), ("LULL_S", 0.1), ("BETWEEN_S", 0.0)):
+            patched = mock.patch.object(support, name, value)
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def room(self, script, heard=(), on=True, mode="continuous", sense=None):
+        holder = {}
+        if on:
+            self.store.set_mode("test", True)
+
+        async def reached(session, text):
+            self.reached.append(text)
+            return False
+
+        async def whole(ws):
+            holder["deps"].support = lambda session: Support(session, self.store, self.screen, self.model, sense)
+            await ws.send(json.dumps({"type": "hello", "device": "test", "mode": mode, "wake": False}))
+            await asyncio.sleep(0.2)
+            await script(ws, next(iter(holder["gw"].sessions.values())))
+
+        return self.run_session(list(heard), whole, synthesize=voice, on_user_text=reached, holder=holder)
+
+    @staticmethod
+    def sounds(events):
+        return sum(isinstance(e, bytes) for e in events)
+
+
+class SilenceTest(Room):
+    async def everything(self, ws, session):
+        """Whatever makes her speak or plays something, one after another."""
+        await session.speak("회의가 곧 시작돼요.")
+        await session.report("맡기신 일이 끝났어요.")
+        await session.ack("찾아볼게요.")
+        await session.open_haru(greeting=True)
+        await session.open_haru(farewell=True)
+        await session.send_json(json.dumps({"type": "music", "action": "play", "track": {"id": "a"}}))
+        await session.send_json(json.dumps({"type": "music", "action": "offer", "track": {"id": "a"}}))
+        await self.listen(ws, 2.0)
+
+    def test_nothing_sounds_while_it_is_on(self):
+        events = self.room(self.everything)
+        self.assertEqual(self.sounds(events), 0)
+        self.assertEqual([e for e in events if isinstance(e, dict) and e["type"] == "music"], [])
+        self.assertEqual(FakeHaru.opened, [])
+        self.assertEqual([card["text"] for card in self.screen.cards], ["회의가 곧 시작돼요.", "맡기신 일이 끝났어요."])
+
+    def test_the_same_sounds_while_it_is_off(self):
+        events = self.room(self.everything, on=False)
+        self.assertGreater(self.sounds(events), 5)
+        self.assertEqual(len([e for e in events if isinstance(e, dict) and e["type"] == "music"]), 2)
+        self.assertEqual(self.screen.cards, [])
+
+    def test_she_breaks_off_when_it_is_turned_on(self):
+        async def script(ws, session):
+            async def long(text):
+                return tone(6.0, 0.1)
+
+            session.deps.synthesize = long
+            speaking = asyncio.create_task(session.speak("긴 이야기예요."))
+            await asyncio.sleep(1.0)
+            await session.support.switch(True)
+            marks.append(len(events_at()))
+            await self.listen(ws, 1.5)
+            marks.append(len(events_at()))
+            speaking.cancel()
+
+        marks, sent = [], []
+        events_at = lambda: sent
+
+        def counted(session):
+            made = Support(session, self.store, self.screen, self.model)
+            real = session.ws.send
+
+            async def send(payload):
+                if isinstance(payload, bytes):
+                    sent.append(payload)
+                await real(payload)
+
+            session.ws = mock.Mock(wraps=session.ws, send=send)
+            return made
+
+        holder = {}
+
+        async def whole(ws):
+            holder["deps"].support = counted
+            await ws.send(json.dumps({"type": "hello", "device": "test", "mode": "continuous", "wake": False}))
+            await asyncio.sleep(0.2)
+            await script(ws, next(iter(holder["gw"].sessions.values())))
+
+        self.run_session([], whole, synthesize=voice, holder=holder)
+        self.assertGreater(marks[0], 0)
+        self.assertEqual(marks[0], marks[1])
+
+
+class ListeningTest(Room):
+    def test_what_is_said_is_written_down_and_reaches_nobody_who_acts(self):
+        async def script(ws, session):
+            await self.speak(ws, 1.2, quiet=1.0)
+            await self.speak(ws, 1.2, quiet=1.0)
+            await until(lambda: len(self.lines()) == 2)
+
+        events = self.room(script, heard=["불 꺼 줘 그리고 메일 보내", "다음 안건으로 넘어갑시다"])
+        self.assertEqual([line["text"] for line in self.lines()], ["불 꺼 줘 그리고 메일 보내", "다음 안건으로 넘어갑시다"])
+        self.assertEqual((self.reached, FakeHaru.opened, self.sounds(events)), ([], [], 0))
+
+    def test_the_recogniser_is_told_what_the_cards_were_about(self):
+        self.model.cues = [cue(term="노바엣지")]
+        given = []
+
+        async def overhear(wav, words):
+            given.append(words)
+            return "노바엣지 제안서를 다시 검토해 보도록 합시다"
+
+        async def script(ws, session):
+            session.deps.overhear = overhear
+            await session.support.place("신제품 가격 회의")
+            await self.speak(ws, 1.2, quiet=1.0)
+            await until(lambda: self.screen.cards)
+            await self.speak(ws, 1.2, quiet=1.0)
+            await until(lambda: len(given) == 2)
+
+        self.room(script)
+        self.assertEqual(given, ["신제품 가격 회의", "노바엣지, 신제품 가격 회의"])
+
+    def test_what_the_recogniser_makes_of_a_piano_is_not_written_down(self):
+        heard = [{"speech": 0.0, "music": 1.0}, {"speech": 0.9, "music": 0.2}]
+
+        async def sense(audio):
+            return heard.pop(0)
+
+        async def script(ws, session):
+            await self.speak(ws, 1.2, quiet=1.0)
+            await self.speak(ws, 1.2, quiet=1.0)
+            await until(lambda: self.lines())
+
+        self.room(script, heard=["아멘 할렐루야", "다 같이 일어나시겠습니다"], sense=sense)
+        self.assertEqual([line["text"] for line in self.lines()], ["다 같이 일어나시겠습니다"])
+
+    def lines(self):
+        return [line for record in self.store.records("test") for line in self.store.lines(record["id"])]
+
+    def test_it_is_still_on_after_the_line_was_lost(self):
+        async def script(ws, session):
+            await self.speak(ws, 1.2, quiet=1.0)
+            await until(lambda: self.lines())
+
+        self.room(script, heard=["첫 번째 이야기입니다"])
+        self.room(script, heard=["두 번째 이야기입니다"], on=False)  # nobody turns it on again
+        self.assertEqual(len(self.store.records("test")), 1)
+        self.assertEqual([line["text"] for line in self.lines()], ["첫 번째 이야기입니다", "두 번째 이야기입니다"])
+
+    def test_muted_the_record_rests_and_what_he_says_holding_the_screen_is_for_her(self):
+        self.model.cues = [cue("answer", "RAG")]
+
+        async def script(ws, session):
+            await ws.send(json.dumps({"type": "set_mode", "mode": "idle", "reason": "mute"}))
+            await until(lambda: session.mode == "idle")
+            self.assertFalse(self.screen.states[-1]["listening"])
+            await ws.send(json.dumps({"type": "set_mode", "mode": "tap", "reason": "orb_hold"}))
+            await self.speak(ws, 1.2, quiet=0.0)
+            await ws.send(json.dumps({"type": "release"}))
+            await until(lambda: self.screen.cards)
+            self.assertEqual(session.mode, "idle")
+
+        self.room(script, heard=["방금 말한 약자 설명해 줘"])
+        self.assertEqual([line["kind"] for line in self.lines()], ["asked"])
+        self.assertTrue(self.screen.cards[0]["asked"])
+
+    def test_turned_on_by_word_and_off_by_word(self):
+        async def script(ws, session):
+            await self.speak(ws, 1.5, quiet=1.6)
+            await until(lambda: session.silent)
+            self.assertEqual((session.support.situation, session.mode), ("meeting", "continuous"))
+            await self.speak(ws, 1.2, quiet=1.0)
+            await self.speak(ws, 1.2, quiet=1.0)
+            await until(lambda: not session.silent)
+            await until(lambda: "summary" in self.screen.kinds())
+            self.assertEqual(session.mode, "continuous")  # the conversation was open before
+
+        self.room(script, heard=["지금 회의 중이니까 대화 지원 켜 줘", "이번 분기 예산은 삼백만 원으로 하고 담당은 김 대리가 맡아서 다음 주 금요일까지 정리하기로 합시다 그리고 나머지는 다음에 봅시다", "대화 지원 꺼"], on=False)
+        (record,) = self.store.records("test")
+        self.assertEqual((record["title"], record["situation"], record["said"]), ("예산 회의", "meeting", 1))
+        self.assertIsNotNone(record["ended"])
+        self.assertFalse(self.store.mode("test")["on"])
+        self.assertEqual(self.reached, [])
+
+    def test_typed_words_are_answered_with_a_card(self):
+        self.model.cues = [cue("answer", "RAG")]
+
+        async def script(ws, session):
+            await ws.send(json.dumps({"type": "say", "text": "RAG가 뭐야"}))
+            await until(lambda: self.screen.cards)
+
+        events = self.room(script)
+        self.assertEqual((self.reached, self.sounds(events)), ([], 0))
+
+
+class CardsTest(Room):
+    def shown(self, *said, playing=False, lyrics="", sounds=None, before=None):
+        """The cards that come of the words ``said``, one after another."""
+        async def script(ws, session):
+            if playing:
+                session.sounds.add("music")
+                session.context.update(now_playing="a", playlist={"tracks": [{"id": "a", "lyrics": [{"t_ms": 0, "text": lyrics}] if lyrics else []}]})
+            if before:
+                before(session.support)
+            for text in said:
+                asked, was = len(self.model.asked), len(self.screen.cards)
+                await session.support.heard(text, time.time(), sounds=sounds)
+                await asyncio.sleep(0.35)
+                self.looks.append(len(self.model.asked) - asked)
+            self.session = session
+
+        self.looks = []
+        self.room(script)
+        return self.screen.cards
+
+    def test_a_term_gets_a_card_once(self):
+        self.model.cues = [cue(), cue(), cue(term="MCP")]
+        cards = self.shown("그건 래그로 붙이면 되고 벡터 검색은 따로 둡시다", "래그를 쓰면 검색이 먼저 돌아야 하니까 느립니다", "엠씨피 서버를 하나 두면 도구를 붙이기가 쉬워집니다")
+        self.assertEqual([card["term"] for card in cards], ["RAG", "MCP"])
+        self.assertIn("shown: rag", self.model.asked[1][2])
+
+    def test_a_question_always_gets_an_answer(self):
+        self.model.cues = [cue("answer", "RAG"), {"situation": "", "card": None}, OSError("away")]
+        cards = self.shown("래그가 뭐야?", "저게 뭐야?", "벨로디 이순신이 누구야?")
+        self.assertEqual([card["kind"] for card in cards], ["answer", "answer", "note"])
+        self.assertTrue(all(support.ASKED in system for _, system, _ in self.model.asked))
+        self.assertIn("못 들었어요", cards[1]["title"])
+
+    def test_what_she_is_to_do_is_offered_and_not_done(self):
+        self.model.cues = [cue("order", "메일")]
+        cards = self.shown("벨로디 김 대리에게 메일 보내 줘")
+        self.assertEqual(cards[0]["buttons"], [{"label": "끄고 하기", "do": "off", "value": "김 대리에게 메일 보내 줘"}])
+        self.assertEqual(self.reached, [])
+
+    def test_a_passage_and_a_hymn_are_there_at_once(self):
+        with mock.patch.object(scripture, "verses", lambda passage: [(16, "하나님이 세상을 이처럼 사랑하사")]):
+            cards = self.shown("오늘 말씀은 요한복음 3장 16절 말씀입니다", "다 같이 찬송가 310장을 부르시겠습니다", "요한복음 3장 16절을 다시 보겠습니다")
+        self.assertEqual([(card["kind"], card["title"]) for card in cards], [("scripture", "요한복음 3장 16절"), ("hymn", "찬송가 310장")])
+        self.assertEqual((cards[0]["text"], cards[0]["source"], cards[1]["hymn"]), ("16 하나님이 세상을 이처럼 사랑하사", "개역한글", 310))
+
+    def test_the_words_of_a_song_that_plays_are_no_conversation(self):
+        lyrics = "그대 떠나가는 발걸음 소리에 나는 눈을 감아요 다시 만날 그날까지"
+        self.model.cues = [cue(term="휴게소")]
+        cards = self.shown("그대 떠나가는 발걸음 소리에", "나는 눈을 감아요 다시 만날", "다음 휴게소에서 좀 쉬었다 가는 게 어떨까요", playing=True, lyrics=lyrics)
+        self.assertEqual(self.looks, [0, 0, 1])
+        self.assertEqual(len(cards), 1)
+        (record,) = self.store.records("test")
+        self.assertEqual([line["kind"] for line in self.store.lines(record["id"])], ["song", "song", "said"])
+
+    def test_a_song_that_is_sung_there_may_be_named(self):
+        self.model.cues = [cue("song", "봄날", ask="보고 싶다 이렇게 말하니까 더 보고 싶다 라는 가사의 노래")]
+        cards = self.shown("보고 싶다 이렇게 말하니까 더 보고 싶다", sounds={"singing": 0.9, "speech": 0.6})
+        self.assertEqual([card["kind"] for card in cards], ["song"])
+        self.assertIn("(보고 싶다", self.model.asked[0][2])
+
+    def test_a_kind_he_puts_away_comes_seldom(self):
+        def before(s):
+            s.store.begin("test", 1.0)
+            for n in range(8):
+                self.store.card("old", {"id": f"c{n}", "at": time.time(), "kind": "term", "title": "x"})
+                self.store.outcome(f"c{n}", "away")
+
+        self.model.cues = [cue(term="가나"), cue(term="다라"), cue("person", "마바")]
+        cards = self.shown("첫 번째로 이야기할 것은 가나라는 기술인데요", "두 번째로 이야기할 것은 다라라는 기술인데요", "세 번째로 이야기할 사람은 마바라는 분인데요", before=before)
+        self.assertEqual([card["term"] for card in cards], ["가나", "마바"])
+        self.assertIn("mostly puts away cards of kind term", self.model.asked[0][2])
+
+    def test_the_situation_needs_the_same_answer_twice(self):
+        self.model.cues = [{"situation": "worship", "sure": 0.9, "card": None}, {"situation": "talk", "sure": 0.9, "card": None},
+                           {"situation": "worship", "sure": 0.9, "card": None}, {"situation": "worship", "sure": 0.9, "card": None}]
+        seen = []
+        real = Screen.support
+        with mock.patch.object(Screen, "support", lambda s, d, state: (seen.append(state["situation"]), real(s, d, state))[1]):
+            self.shown(*["성도 여러분 오늘도 주님의 은혜가 함께하시기를 바랍니다"] * 4)
+        self.assertEqual([s for n, s in enumerate(seen) if n == 0 or seen[n - 1] != s], ["", "worship"])
+        self.assertEqual(self.looks, [1, 1, 1, 1])
+
+    def test_when_unsure_she_asks_once(self):
+        self.model.cues = [{"situation": "lecture", "sure": 0.6, "card": None}] * 5
+        cards = self.shown(*["그래서 이 함수의 도함수는 이렇게 정리할 수 있습니다"] * 5)
+        self.assertEqual([card["kind"] for card in cards], ["situation"])
+        self.assertEqual(cards[0]["buttons"][0], {"label": "맞아요", "do": "situation", "value": "lecture"})
+
+    def test_what_he_says_himself_is_not_overruled(self):
+        self.model.cues = [{"situation": "meeting", "sure": 0.95, "card": None}] * 3
+        self.shown("벨로디 지금 예배 중이야", *["그러면 이 안건은 이렇게 처리하도록 하겠습니다"] * 3)
+        self.assertEqual(self.screen.states[-1]["situation"], "worship")
+        self.assertIn("His own hint about this occasion: 지금 예배 중이야", self.model.asked[0][2])
+
+    def test_a_long_silence_begins_a_new_record(self):
+        async def script(ws, session):
+            long_ago = time.time() - support.GAP_S - 60
+            await session.support.heard("아침 회의에서 나온 이야기입니다. 예산을 이렇게 나누고 다음 주에 다시 모여서 정하기로 했으니까 그때까지 각자 준비해 주시기 바랍니다", long_ago)
+            await session.support.heard("점심 먹으러 갑시다", time.time())
+            await until(lambda: any(role == "notes" for role, *_ in self.model.asked))
+            await asyncio.sleep(0.1)
+
+        self.room(script)
+        later, earlier = self.store.records("test")
+        self.assertEqual((later["ended"], earlier["title"]), (None, "예산 회의"))
+
+    def test_a_record_that_lost_its_summary_gets_it_later(self):
+        record = self.store.begin("test", time.time() - 4000)
+        self.store.line(record, time.time() - 4000, "예산을 이렇게 나누고 다음 주에 다시 모여서 정하기로 했으니까 그때까지 각자 준비해 주시고 자료는 미리 돌려 주시기 바랍니다 감사합니다")
+        self.store.end(record)
+
+        async def script(ws, session):
+            await until(lambda: self.store.record(record)["summary"])
+
+        self.room(script, on=False)
+        self.assertEqual(self.store.record(record)["title"], "예산 회의")
+
+
+class StoreTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "s.db"
+        self.store = Store(self.path)
+
+    def test_only_he_can_read_it(self):
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+
+    def test_search_takes_every_word_as_it_is(self):
+        one, two = self.store.begin("a", 1.0), self.store.begin("a", 2.0)
+        self.store.line(one, 1.0, "할인율은 100% 입니다")
+        self.store.line(two, 2.0, "할인은 1000원입니다")
+        self.store.begin("a", 3.0)  # nobody has said anything in it
+        self.assertEqual([r["id"] for r in self.store.records("a")], [two, one])
+        self.assertEqual([r["id"] for r in self.store.records("a", "할인 100%")], [one])
+        self.assertEqual(self.store.records("b"), [])
+
+    def test_forgotten_is_gone(self):
+        record = self.store.begin("a", 1.0)
+        self.store.line(record, 1.0, "비밀입니다")
+        self.store.card(record, {"id": "c", "kind": "term", "title": "비밀"})
+        self.assertTrue(self.store.forget(record))
+        self.assertIsNone(self.store.record(record))
+        self.assertEqual(self.store.newer_lines(0), [])
+        self.assertFalse(self.store.forget(record))
+
+    def test_what_he_did_with_a_card_is_not_overwritten_by_its_end(self):
+        self.store.card("r", {"id": "c", "at": 5.0, "kind": "term", "title": "x"})
+        self.store.outcome("c", "kept")
+        self.store.outcome("c", "read")
+        self.assertEqual(self.store.outcomes(0), {"term": {"kept": 1}})
+
+
+class ScriptureTest(unittest.TestCase):
+    def test_a_hymn_number_alone_counts_only_in_worship(self):
+        self.assertEqual(scripture.hymn("찬송가 310장 부르시겠습니다"), 310)
+        self.assertEqual(scripture.hymn("310장 다 같이 부르시겠습니다", worship=True), 310)
+        self.assertIsNone(scripture.hymn("310장 다 같이 부르시겠습니다"))
+
+    def test_passages_as_they_are_spoken(self):
+        for text, name in (("요한복음 3장 16절 말씀입니다", "요한복음 3장 16절"), ("시편 23편을 읽겠습니다", "시편 23편"), ("로마서 팔장 이십팔절", "로마서 8장 28절")):
+            self.assertEqual([p.name for p in scripture.passages(text)], [name], text)
+        for text in ("삼 장짜리 보고서", "마가린 3장", "이번 장은 넘어갑시다"):
+            self.assertEqual(scripture.passages(text), [], text)
+
+
+class GrowthTest(unittest.TestCase):
+    def test_a_mistake_is_one_whatever_its_numbers_are(self):
+        log = ["Traceback (most recent call last):", '  File "a.py", line 3, in f', "KeyError: 'id17'", "INFO fine", "2026-12-25 10:00:01 ERROR velody.stage lost 12 of 40"] * 3
+        self.assertEqual(growth.errors("velody-stage", log), Counter({"velody-stage: KeyError: …": 3, "velody-stage: velody.stage lost … of …": 3}))
+
+    def test_it_is_proposed_once(self):
+        offered = []
+        memory = mock.Mock(suggest=lambda text, reason: offered.append((text, reason)))
+        log = ["Traceback (most recent call last):", "ValueError: x"] * 4
+        with tempfile.TemporaryDirectory() as folder:
+            kept = Path(folder) / "growth.json"
+            for now in (1e9, 1e9 + 86400):
+                growth.look(memory, ("velody-stage",), lambda service: log, now, kept)
+        self.assertEqual(len(offered), 1)
+        self.assertEqual(offered[0][1], "어제부터 4번")
+
+    def test_rare_mistakes_are_left_alone(self):
+        self.assertEqual(growth.proposals(Counter({"a": 2}), {}, 1e9), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -87,6 +87,18 @@ def transcription() -> str:
     return f"{heard['duration_s']:.0f}초짜리 말을 받아 적는 시간"
 
 
+def senses() -> str:
+    """Whether it can tell what two texts have in common; and without the Bible no passage comes on the screen."""
+    import senses as line
+
+    one, same, other = line.mean(["회의에서 정한 가격", "미팅 때 결정한 금액", "강아지 산책"], within=PATIENCE)
+    if one @ same <= one @ other:
+        raise RuntimeError("뜻을 가려내지 못함")
+    if not (HOME / ".local/share/velody/bible-krv.json").is_file():
+        raise RuntimeError("성경이 없음: tools/senses/install.sh")
+    return ""
+
+
 def model(slot: str):
     def first_word() -> str:
         chosen, enough = model_choice.current()[slot], threading.Event()
@@ -106,6 +118,8 @@ PARTS = [
     ("노래", songs, "새 노래를 부르지 못합니다"),
     ("목소리", speech, "준비된 말을 하지 못합니다"),
     ("받아쓰기", transcription, "말을 글로 옮기지 못합니다"),
+    ("소리와 기억", senses, ""),
+    ("대화 지원 모델", model("support"), "대화 지원이 카드를 보여 주지 못합니다"),
     ("생각 모델", model("mind"), "질문에 답하지 못합니다"),
     ("화면 모델", model("screen"), "화면을 그리지 못합니다"),
 ]

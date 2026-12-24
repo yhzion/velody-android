@@ -999,7 +999,10 @@ class Actions:
     async def find_memories(self, session, turn: Turn, args: dict) -> dict:
         if self.deps.memory is None:
             return {"failed": "기억을 볼 수 없다"}
-        return {"memory": await asyncio.to_thread(self.deps.memory.agent_context, 3000)}
+        known = {"memory": await asyncio.to_thread(self.deps.memory.agent_context, 3000)}
+        if self.deps.recall is not None and (said := await self.deps.recall(str(args.get("about") or turn.ask), 8)):
+            known["said_then"] = said
+        return known
 
     async def find_songs(self, session, turn: Turn, args: dict) -> dict:
         """Songs that exist and can be played. A list he named and nobody has read out yet is looked up first."""
@@ -2477,6 +2480,14 @@ class Actions:
         """It has forgotten what it showed: what still plays is staged again at the phone's next report."""
         for session in self.phones.values():
             session.context.pop("now_playing", None)
+            if getattr(session, "support", None) is not None:
+                session.support.tell_stage()
+
+    def on_support(self, device: str, message: dict) -> None:
+        """What he has touched on the screen about conversation support."""
+        session = self.phones.get(device)
+        if session is not None and session.support is not None and not session.closed:
+            self.spawn(session.support.touched(str(message.get("do") or ""), str(message.get("value") or "")))
 
     def on_playback(self, session, track_id: str | None) -> None:
         """The phone went on to its next song by itself: stage it, and get the one after it ready."""
@@ -2716,8 +2727,12 @@ def install(deps) -> Actions:
     import agent_jobs
     import model_choice
     import music
+    import recall
     import roles
+    import senses
     import stage_link
+    import support
+    import support_store
     import weather
 
     observer = None
@@ -2735,7 +2750,25 @@ def install(deps) -> Actions:
     actions = Actions(deps, roles=roles, music=music, weather=weather, stage=stage,
                       observer=observer, devloop=devloop, agent=agent_jobs, models=model_choice, diary=company_calendar.Diary())
     stage.on_song, stage.on_next, stage.on_lesson, stage.on_back = actions.on_song, actions.on_next, actions.on_lesson, actions.stage_is_back
-    stage.on_sing = actions.on_sing
+    stage.on_sing, stage.on_support = actions.on_sing, actions.on_support
+    records = support_store.Store()
+
+    async def look(role: str, system: str, user: str, max_tokens: int, within: float) -> str:
+        return await asyncio.to_thread(model_choice.answer, role, [{"role": "system", "content": system}, {"role": "user", "content": user}], max_tokens, within)
+
+    if deps.memory is not None:
+        earlier = recall.Recall(deps.memory.db_path, records.path)
+
+        async def recalled(question: str, most: int) -> list[dict]:
+            """What was said before; the present talk, which everybody has at hand, is no memory yet."""
+            try:
+                return await asyncio.to_thread(earlier.find, question, most, time.time() - 120)
+            except Exception:
+                log.exception("nothing recalled")
+                return []
+
+        deps.recall = recalled
+    deps.support = lambda session: support.Support(session, records, stage, look, lambda audio: asyncio.to_thread(senses.sound, audio))
 
     def start() -> None:
         stage.start()

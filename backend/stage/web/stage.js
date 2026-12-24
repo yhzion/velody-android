@@ -12,6 +12,8 @@ import { Letters, ready as lettersReady } from './letters.js';
 import { shownAt, spell as readSpelling, sungAt } from './spell.js';
 import { Lesson } from './lesson.js';
 import { Take } from './take.js';
+import { Cards } from './cards.js';
+import { Records } from './records.js';
 
 const Q = new URLSearchParams(location.search);
 const APP = Q.get('app') === '1';
@@ -2480,7 +2482,8 @@ function syncVideo(dt) {
     frame.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
     frame.allowFullscreen = true;
     frame.referrerPolicy = 'strict-origin-when-cross-origin';
-    frame.src = `${YT}/embed/${id}?autoplay=1&playsinline=1&enablejsapi=1&rel=0&origin=${encodeURIComponent(location.origin)}`;
+    const quiet = records.now.on ? '&mute=1' : ''; // this sound does not pass the gateway: in conversation support a video that comes is seen and not heard
+    frame.src = `${YT}/embed/${id}?autoplay=1${quiet}&playsinline=1&enablejsapi=1&rel=0&origin=${encodeURIComponent(location.origin)}`;
     frame.onload = () => frame.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1 }), YT);
     el.append(frame);
     byId('players').append(el);
@@ -2644,7 +2647,7 @@ function light(x, y) {
 
 let press = null;
 addEventListener('pointerdown', (e) => {
-  if (e.target.closest('#sheet, #gear, #question')) return; // the card keeps what lies under it out of reach
+  if (e.target.closest('#sheet, #gear, #question, #cards, #sign, #support')) return; // the card keeps what lies under it out of reach
   const say = e.target.closest('button[data-say]');
   const thing = e.target.closest('#dock button, [data-material]');
   const { x, y, r } = base.pos;
@@ -2815,12 +2818,12 @@ const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get(
 // The page lives as long as the app. When the server comes back with other files, the page makes room for its successor as
 // soon as nobody would notice: no song, nobody speaking, no question waiting, nothing on the screen that he may be reading, now or
 // when he comes back.
-const FILES = ['./', 'stage.js', 'lesson.js', 'pace.js', 'velody.js', 'liquid.js', 'body.js', 'face.js', 'score.js', 'tailor.js', 'wardrobe.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js', 'letters.js', 'type.js', 'ink.js', 'field.js', 'signs.js', 'core.js', 'core.wasm', 'tumble.js', 'spell.js', 'take.js', 'way.js', 'singalong.js', 'singer.js', 'verses.js', 'space.js', 'forms.js', 'bake.js'];
+const FILES = ['./', 'stage.js', 'lesson.js', 'pace.js', 'velody.js', 'liquid.js', 'body.js', 'face.js', 'score.js', 'tailor.js', 'wardrobe.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js', 'letters.js', 'type.js', 'ink.js', 'field.js', 'signs.js', 'core.js', 'core.wasm', 'tumble.js', 'spell.js', 'take.js', 'way.js', 'singalong.js', 'singer.js', 'verses.js', 'space.js', 'forms.js', 'bake.js', 'cards.js', 'cards.css', 'records.js'];
 const versions = () => Promise.all(FILES.map((f) => fetch(f, { cache: 'no-cache' }).then((r) => (r.ok ? r.headers.get('etag') : null)))).then((v) => (v.includes(null) ? null : v.join()), () => null);
 let version = versions();
 let outgrown = 0;
 const resting = () => streams.size > 0 && [...streams.keys()].every((id) => id === 'rest'); // her own world: nothing in it is to be read
-const idle = () => !playing() && level.state === 'idle' && !question && !sounding && !heard.letters.length && !pending.size && (resting() || !(cues.size || queue.length));
+const idle = () => !playing() && (level.state === 'idle' || (records.now.on && level.state === 'listening')) && !question && !cards.busy && !records.isOpen && !sounding && !heard.letters.length && !pending.size && (resting() || !(cues.size || queue.length));
 async function compare() {
   const [mine, now] = [await version, await versions()];
   if (!mine) version = Promise.resolve(now); // it was not there to be asked when this page began
@@ -2845,6 +2848,10 @@ function connect(anew = false) {
   ws.onmessage = (e) => handle(JSON.parse(e.data));
   ws.onclose = () => setTimeout(connect, 1500);
 }
+
+// Conversation support lies above all of it.
+const records = new Records({ send });
+const cards = new Cards({ send, open: (record) => records.open(record) });
 
 let lesson = null;
 /** Her voice moves the board of a lesson. */
@@ -2920,6 +2927,9 @@ function handle(msg) {
     hear(msg.text, `said ${++serial}`);
     heardEl.classList.remove('alone'); // the answer comes in the same breath, and stands where the words of an empty screen would
   } else if (msg.type === 'question') ask(msg);
+  else if (msg.type === 'support') records.state(msg.state);
+  else if (msg.type === 'card') cards.take(msg);
+  else if (msg.type === 'records') records.take(msg);
   else if (msg.type === 'clear') {
     screenId = msg.id ?? screenId;
     rest();
@@ -2990,6 +3000,7 @@ window.velody = {
   /** The back gesture: true when the page had something to go back from. */
   back() {
     const sheet = byId('sheet');
+    if (records.back()) return true;
     if (sheet.classList.contains('open')) sheet.classList.remove('open');
     else if (resting()) return false; // there is nothing behind it
     else if (cues.size || queue.length || base.home) {

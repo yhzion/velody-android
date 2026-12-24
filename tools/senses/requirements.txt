@@ -1,0 +1,7 @@
+torch==2.14.1
+transformers==5.27.1
+numpy
+sentencepiece
+soundfile
+pyarrow
+huggingface_hub

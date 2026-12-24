@@ -1506,8 +1506,11 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
         closed = True
         lost += [waiting[f] for f in left if waiting[f] and waiting[f] not in answered]
         done = snapshot()
-    log.info("%.1fs (plan %.1fs) %r plan=%s at=%s lost=%s", time.monotonic() - t0, planned, ask,
-             json.dumps({k: v for k, v in plan.items() if v not in ([], {})}, ensure_ascii=False), took, lost)
+    if guests:  # what others have said is written nowhere but in his own record
+        log.info("%.1fs (plan %.1fs) among others, at=%s, %d lost", time.monotonic() - t0, planned, took, len(lost))
+    else:
+        log.info("%.1fs (plan %.1fs) %r plan=%s at=%s lost=%s", time.monotonic() - t0, planned, ask,
+                 json.dumps({k: v for k, v in plan.items() if v not in ([], {})}, ensure_ascii=False), took, lost)
     return done
 
 

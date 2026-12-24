@@ -2,7 +2,8 @@
 """velody voice service (workstation side).
 
 Whisper STT for the voice gateway and bridge:
-  POST /transcribe  {audio_wav_b64}  -> faster-whisper STT with ko/en auto-detect
+  POST /transcribe  {audio_wav_b64, words?, private?}  -> faster-whisper STT with ko/en auto-detect; words: names and terms that may occur;
+                    private: what is understood does not go into the log
   GET  /health
 One log line per transcription: audio seconds, wait for the model, inference time, passes.
 """
@@ -117,10 +118,11 @@ def decode_wav_b64(b64: str) -> tuple[np.ndarray, float]:
     return data, duration
 
 
-def _run(data: np.ndarray, language: str | None):
+def _run(data: np.ndarray, language: str | None, words: str = ""):
     segs, info = _whisper.transcribe(
         data,
         language=language,
+        hotwords=words or None,
         beam_size=1,
         vad_filter=False,
         condition_on_previous_text=False,
@@ -133,20 +135,20 @@ def _run(data: np.ndarray, language: str | None):
     return text, detected, prob
 
 
-def transcribe_audio(data: np.ndarray) -> dict:
+def transcribe_audio(data: np.ndarray, words: str = "") -> dict:
     """One Whisper pass when the detected language stands; a second, Korean, pass only when the
     first was not Korean with enough confidence (a short clip is often taken for another language)."""
     t0 = time.time()
     with _whisper_lock:
         waited = time.time() - t0
-        text, detected, prob = _run(data, None)
+        text, detected, prob = _run(data, None, words)
         final_lang = detected
         fallback = False
         passes = 1
         if not (detected == "ko" and prob >= 0.5) and (detected not in ("ko", "en") or prob < 0.5 or not text):
             fallback = True
             final_lang = "ko"
-            text, _, _ = _run(data, "ko")
+            text, _, _ = _run(data, "ko", words)
             passes = 2
         infer = time.time() - t0 - waited
     tag = "ko-KR" if final_lang == "ko" else "en-US"
@@ -207,14 +209,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             body = self._body()
             data, duration = decode_wav_b64(str(body.get("audio_wav_b64") or ""))
-            res = transcribe_audio(data)
+            res = transcribe_audio(data, str(body.get("words") or "")[:300])
             res["ok"] = True
             res["duration_s"] = round(duration, 3)
             res["model"] = STT_MODEL_NAME
             print(
                 f"stt dur={duration:.2f}s wait={res['wait_ms']}ms infer={res['infer_ms']}ms "
                 f"passes={res['passes']} lang={res['language']} fb={int(res['fallback_language'])} "
-                f"text={res['text'][:80]!r}",
+                + (f"{len(res['text'])} characters" if body.get("private") else f"text={res['text'][:80]!r}"),
                 flush=True,
             )
             self._send(200, res)
