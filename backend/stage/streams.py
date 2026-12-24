@@ -9,6 +9,7 @@ import logging
 import threading
 import time
 
+import model_choice
 import models
 import prompts
 from common import DATA
@@ -19,7 +20,6 @@ log = logging.getLogger("streams")
 KINDS = ("video", "solid", "photo")  # what shows a thing best, first: he gets a video only if he wants to watch one
 ABOUT_IT = {"now", "asked", "not_found", "pending", "materials", "encyclopedia", "encyclopedia_en"}  # what is known of a thing in itself
 LOOKS = ("영상", "사진")  # what the looks of a thing are called while they are still being searched for
-QUICK = "datamaker/bunker-flash"  # names what is small: it never reasons, and nobody waits for it at the provider of the great parts
 LIGHT_S = 5  # how long the words of an answer wait for the light they stand in
 WORDS_S = 4  # how long what is small waits for the words, so as not to say them again
 # In a room next to other answers there is nothing to compose: the words above, below them the picture and Velody or her child
@@ -329,7 +329,7 @@ class Answer(Stream):
         area = self.taken.get("aside")
         world = [self._light_here(), *filter(None, [self.now.get("lead")]), *(f'- "{n}" at {spot(b)}' for n, b in self.taken.items() if n != "aside")]
         namer = self._child("more", prompts.more_prompt(self.ask, self.data, self._space(), world, spot(area) if area else ""))
-        namer.model, namer.system = QUICK, prompts.NAMER
+        namer.model, namer.system = model_choice.chosen("fast"), prompts.NAMER
         async for cue in self._read(namer):
             op = attr(cue, "op")
             if op == "hand" and attr(cue, "id") == "aside" and area and "aside" not in self.hands:

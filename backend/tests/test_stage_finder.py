@@ -17,7 +17,8 @@ from unittest import mock
 
 from PIL import Image
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "stage"))
+BACKEND = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(BACKEND / "stage"), str(BACKEND)]
 NOWHERE = tempfile.TemporaryDirectory(prefix="velody-finder-")
 with mock.patch.dict(os.environ, {"HOME": NOWHERE.name, "CUE_DATA": NOWHERE.name}):
     import finder

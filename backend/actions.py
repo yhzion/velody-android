@@ -2135,7 +2135,7 @@ class Actions:
     async def answer_models(self, session, data: dict) -> None:
         def answer() -> dict:
             error = self.models.choose(data.get("slot"), data.get("id")) if data["type"] == "set_model" else None
-            return {"items": self.models.catalog(), "current": self.models.current(), "error": error}
+            return {"items": self.models.catalog(), "roles": self.models.offered(), "current": self.models.current(), "error": error}
 
         await session.send_json(protocol.msg("models", **await asyncio.to_thread(answer)))
 

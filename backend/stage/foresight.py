@@ -21,6 +21,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+import model_choice
 import painter
 from common import AGENT, DATA, MATERIALS
 from cues import attr, outline
@@ -30,7 +31,6 @@ from streams import AHEAD, Stream
 
 log = logging.getLogger("foresight")
 MEMORY = Path.home() / ".local/share/velody/memory.db"
-JUDGE = "datamaker/bunker-flash"  # has the last word on whether two requests mean the same; nobody stands in for it
 KST = timezone(timedelta(hours=9))
 SEOUL = 37.566, 126.978  # the sky of the resting world, for a phone that has never said where it is
 MINUTE, HOUR, DAY = 60, 3600, 86400
@@ -503,7 +503,8 @@ async def same(ask: str, asks: list[str], before: str = "", here: str = "") -> i
     said: list[str] = []
     late = threading.Event()
     try:
-        await asyncio.wait_for(asyncio.to_thread(stream_model, JUDGE, SAME, user, said.append, late, 600), PATIENCE)
+        # Nobody stands in for the one who has the last word on whether two requests mean the same
+        await asyncio.wait_for(asyncio.to_thread(stream_model, model_choice.chosen("fast"), SAME, user, said.append, late, 600), PATIENCE)
     except Exception as exc:  # noqa: BLE001  whatever happens to a guess, the boss still gets his answer
         late.set()
         log.warning("match: %r", exc)

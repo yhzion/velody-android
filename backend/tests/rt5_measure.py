@@ -83,6 +83,7 @@ async def serve(backend: Path, folder: Path, songs: bool) -> None:
     from haru_realtime import FRAME_SAMPLES, Frame
     import lookup
     import memory
+    import model_choice
     import music
     import phrases
     import rex_observer
@@ -121,7 +122,7 @@ async def serve(backend: Path, folder: Path, songs: bool) -> None:
             """As ``director._look`` tells the voice."""
             found = {}
             with contextlib.suppress(Exception):
-                async for found in lookup.look_up_stream(ask, lookup.QUICK, None, location, ""):
+                async for found in lookup.look_up_stream(ask, model_choice.chosen("fast"), None, location, ""):
                     facts = found.keys() - {"now", "asked", "not_found", "pending", "materials"}
                     if facts and all(map(is_look, found.get("pending") or ())):
                         break

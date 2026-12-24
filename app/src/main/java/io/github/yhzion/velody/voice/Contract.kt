@@ -44,17 +44,21 @@ data class Heard(
 
 data class ModelItem(val id: String, val name: String, val provider: String)
 
+/** A part of Velody's work that a language model does; the gateway says which there are. */
+data class ModelRole(val id: String, val title: String, val about: String)
+
 /** One button of a question: what it shows and the answer it sends. */
 data class Choice(val label: String, val answer: String)
 
 /** A question that waits for the boss (#86). The conversation stays open and muted until it ends. */
 data class Question(val id: String, val text: String, val buttons: List<Choice>)
 
-/** The language models the boss can choose from, and the present choice for thinking and for drawing. */
+/** The language models the boss can choose from, and the present choice for every role. */
 data class ModelCatalog(
     val items: List<ModelItem> = emptyList(),
-    val mind: String = "",
-    val screen: String = "",
+    val roles: List<ModelRole> = emptyList(),
+    /** Role id to model id. */
+    val current: Map<String, String> = emptyMap(),
     val error: String? = null,
     /** How often the gateway was asked, and how many of its answers are still to come. */
     val asked: Int = 0,

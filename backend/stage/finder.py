@@ -44,6 +44,7 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
 from websockets.sync.client import connect
 
+import model_choice
 from common import DATA, MATERIALS, WEB
 from models import API_KEY, CHAT_URL
 
@@ -58,7 +59,6 @@ POKEMON = "https://raw.githubusercontent.com/Pokemon-3D-api/assets/main/"
 SMITHSONIAN = "https://3d-api.si.edu/"
 HEAVIEST = 60_000_000  # bytes; anything larger cannot arrive in time
 BIN = FINDER / "bin"  # gltfpack and a small Draco decoder, put there by prepare()
-EYES = "datamaker/bunker-flash"
 SMALL_WORDS = {"the", "a", "an", "of", "and", "de", "la", "in", "at"}
 H = math.sqrt(0.5)
 SIDES = [[0, 0, 0, 1], [0, H, 0, H], [0, 1, 0, 0], [0, -H, 0, H]]  # quarter turns that bring each side of a thing to the front
@@ -346,7 +346,7 @@ def _ask(question: str, picture: bytes | None, patience: float) -> dict:
     content: list[dict] = [{"type": "text", "text": question}]
     if picture:
         content.insert(0, {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(picture).decode()}})
-    body = {"model": EYES, "max_tokens": 200, "temperature": 0, "reasoning_effort": "none", "messages": [{"role": "user", "content": content}]}
+    body = {"model": model_choice.chosen("eyes"), "max_tokens": 200, "temperature": 0, "reasoning_effort": "none", "messages": [{"role": "user", "content": content}]}
     req = urllib.request.Request(CHAT_URL, data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json", "Authorization": f"Bearer {API_KEY}"})
     with urllib.request.urlopen(req, timeout=patience) as r:

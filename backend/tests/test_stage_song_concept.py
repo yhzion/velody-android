@@ -15,6 +15,7 @@ from test_stage_late_lyrics import PLAIN, SYNCED, LateCase, settle
 from test_stage_sandbox import StageTest
 
 import finder
+import model_choice
 import music
 import painter
 import performance
@@ -200,7 +201,7 @@ class SheetTest(ConceptTest):
             says(SHEET)(model, *rest)
         with mock.patch.object(song_concept.models, "stream_model", stream):
             self.assertTrue(song_concept.draw_up(TRACK, found(), "m"))
-        self.assertEqual({"m", song_concept.EYES[0]}, set(tried))
+        self.assertEqual({"m", model_choice.chosen("eyes")}, set(tried))
 
     def test_the_second_time_it_is_there_at_once_whichever_upload_is_played(self) -> None:
         async def run(track):

@@ -35,6 +35,7 @@ if __name__ == "__main__":
 
 import finder
 import lookup
+import model_choice
 import models
 import motion
 import music
@@ -45,7 +46,6 @@ log = logging.getLogger("point_dance")
 DANCES = DATA / "dances"  # one skeleton a song; tidying leaves them alone, for they are small and dear
 HOME = Path(os.environ.get("VELODY_DANCE", Path.home() / ".local/share/velody/dance"))
 WATCHER = Path(__file__).with_name("dance_watch.py")
-EYES = (finder.EYES, "anthropic/claude-opus-5-6")
 CARD = os.environ.get("VELODY_DANCE_GPU", "0")
 ROOM_MB = 6000  # that stay free on the card beside the watcher's own 3 GB
 TALL = 720  # lines of the videos
@@ -456,7 +456,7 @@ def hands_of(shots: Path, times: np.ndarray, mirrored: bool, move: str, said: st
         late = threading.Timer(12, stop.set)
         late.start()
         try:
-            models.stream_model(EYES[0], "You look closely and answer in the form asked for.", ask, heard.append, stop, 60)
+            models.stream_model(model_choice.chosen("eyes"), "You look closely and answer in the form asked for.", ask, heard.append, stop, 60)
         except Exception as why:  # noqa: BLE001  a relaxed hand is never wrong
             log.info("nobody looked at the hands: %s", str(why)[:120])
         finally:
@@ -531,7 +531,7 @@ def choose(rows: list[Phrase], at: np.ndarray, pictures: Path, offset: float, mi
                 return None
             return rows[int(number[0]) - 1], {"name": got.get("NAME", "")[:60], "says": got.get("SAYS", "")[:240], "sure": int((re.findall(r"\d", got.get("SURE", "")) or ["5"])[0]),
                                               "long": 16 if "16" in got.get("LONG", "") else 8, "by": model}
-        for model in EYES:
+        for model in model_choice.pool("eyes"):
             with ThreadPoolExecutor(VOTES) as pool:
                 votes = [v for v in pool.map(look, [model] * VOTES) if v]
             if votes:

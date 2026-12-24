@@ -87,7 +87,7 @@ class LateCase(StageTest):
         self.others = mock.Mock(return_value=([], []))
         self.writer = mock.Mock(side_effect=silent)
         for patch in (mock.patch.object(performance.song_space, "write", self.writer), mock.patch.object(songs, "HEARD", Path(temp.name) / "heard"), mock.patch.object(performance, "PAST", Path(temp.name) / "past.json"),
-                      mock.patch.object(music, "other_lyrics", self.others), mock.patch.object(director, "screen_model", lambda: "test/model"),
+                      mock.patch.object(music, "other_lyrics", self.others), mock.patch.object(director, "song_model", lambda: "test/model"),
                       mock.patch.object(director.Session, "record", lambda *a: None), mock.patch.dict(performance._known, clear=True)):
             patch.start()
             self.addCleanup(patch.stop)
@@ -159,6 +159,27 @@ class LateLyricsTest(LateCase):
             await settle()
             self.assertEqual(next(m for m in page.got if m.get("key") == "music")["value"]["lyrics"][0]["text"], WORDS[0])
             self.assertEqual(page.lines()[0], WORDS[0])
+        self.play(story)
+
+    def test_a_song_prepared_by_a_model_that_is_no_longer_chosen_is_prepared_anew(self) -> None:
+        async def story(session, page):
+            preparing = asyncio.create_task(performance.prepare(session.hello, self.track(lyrics=checked(SYNCED)), "old/model"))
+            await settle()
+            old = performance._known["song"]
+            session.perform(self.track(lyrics=checked(SYNCED)))
+            await settle()
+            new = performance._known["song"]
+            self.assertEqual((old.model, new.model), ("old/model", "test/model"))
+            self.assertTrue(old.task.done() and preparing.done(), "nothing goes on writing for the old one")
+            self.assertEqual(page.lines(), WORDS)
+        self.play(story)
+
+    def test_whoever_waits_for_a_preparation_is_let_go_when_it_is_dropped_before_it_began(self) -> None:
+        async def story(session, page):
+            old, new = (performance._performance(self.track(), session.hello, model) for model in ("old/model", "test/model"))
+            await settle()
+            self.assertTrue(old.task.cancelled() and old.ready.is_set())
+            self.assertIs(performance._known["song"], new)
         self.play(story)
 
     def test_they_may_come_in_the_same_breath_as_the_song(self) -> None:

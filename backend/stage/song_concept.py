@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageStat
 
 import finder
+import model_choice
 import models
 import music
 import painter
@@ -47,7 +48,6 @@ ARTWORK_AREA = 512 * 512  # of a piece that the painter sees; from larger ones h
 BLUR = 36  # pixels of such a piece, when there are people on it: colours and light are left
 COMMENTS = 20
 WORDS_OF_A_PAGE = 1800  # characters of an article
-EYES = (finder.EYES, "anthropic/claude-opus-5-6")  # see pictures too, and stand in for the chosen model
 KEPT = DATA / "heard"  # with what was heard of the track, and tidied away with it
 
 INTRO = """You are the art director of a work of video art made from one song. You get numbered pictures of the song, what the press and its listeners say, and
@@ -468,7 +468,7 @@ def draw_up(track: dict, found: Evidence, model: str, growing: Callable[[dict[st
     halves, lock = ["", ""], threading.Lock()  # asked side by side: that is twice as fast
 
     def ask(n: int) -> bool:
-        for m in dict.fromkeys((model, *EYES)):
+        for m in dict.fromkeys((model, *model_choice.pool("eyes"))):  # they see pictures, which the chosen one may not
             halves[n], stop = "", threading.Event()
 
             def heard(text: str) -> None:
@@ -619,7 +619,7 @@ def course(track: dict, scenes: list[dict], palette: list[str], model: str, foun
             strip.paste(shot.resize((w, h)), (60 + j * w, k * h))
     jpeg = io.BytesIO()
     strip.save(jpeg, "JPEG", quality=85)
-    for m in dict.fromkeys((model, *EYES)):
+    for m in dict.fromkeys((model, *model_choice.pool("eyes"))):
         said, stop = [], threading.Event()
         late = threading.Timer(COURSE_S, stop.set)
         late.start()

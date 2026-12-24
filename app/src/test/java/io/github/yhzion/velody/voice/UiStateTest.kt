@@ -39,12 +39,12 @@ class UiStateTest {
 
     @Test
     fun `the answer about models ends the waiting and brings a refusal with it`() {
-        val asked = UiState(models = ModelCatalog(mind = "a", screen = "a").ask())
+        val asked = UiState(models = ModelCatalog(current = mapOf("mind" to "a", "screen" to "a")).ask())
         val answer = """{"type":"models","items":[],"current":{"mind":"a","screen":"a"},"error":"지금은 대답이 없어요"}"""
         val refused = asked.after(WireCodec.decodeServerEvent(answer)!!)
         assertEquals("지금은 대답이 없어요", refused.models.error)
         assertFalse(refused.models.loading)
-        assertEquals("a", refused.models.mind)
+        assertEquals("a", refused.models.current["mind"])
         assertNull(refused.error)
     }
 }

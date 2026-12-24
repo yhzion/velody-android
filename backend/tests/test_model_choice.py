@@ -114,10 +114,42 @@ class ModelChoiceTest(unittest.TestCase):
         }.items():
             self.assertEqual(model_choice.readable(id), name)
 
-    def test_a_choice_is_kept_per_slot(self):
-        self.assertIsNone(model_choice.choose("mind", "zai/glm-5.4"))
-        self.assertIsNone(model_choice.choose("screen", "zai/glm-5"))
-        self.assertEqual(model_choice.current(), {"mind": "zai/glm-5.4", "screen": "zai/glm-5"})
+    def test_a_choice_is_kept_per_role(self):
+        chosen = {"mind": "zai/glm-5.4", "screen": "zai/glm-5", "song": "anthropic/claude-opus-5-6", "dance": "zai/glm-5"}
+        for role, model in chosen.items():
+            self.assertIsNone(model_choice.choose(role, model))
+        self.assertEqual(model_choice.current(), {**model_choice.DEFAULTS, **chosen})
+        self.assertEqual(model_choice.pool("dance"), ["zai/glm-5", "datamaker/bunker-flash", "anthropic/claude-opus-5-6"])
+        self.assertEqual(model_choice.pool("lyrics")[0], "datamaker/bunker-flash", "and once only")
+        self.assertEqual(len(model_choice.pool("lyrics")), 3)
+
+    def test_a_file_from_before_a_role_had_its_own_model_is_still_good(self):
+        model_choice.PATH.parent.mkdir(parents=True)
+        model_choice.PATH.write_text('{"mind": "zai/glm-5.4", "screen": "zai/glm-5"}', encoding="utf-8")
+        self.assertEqual(model_choice.chosen("song"), model_choice.DEFAULTS["song"])
+
+    def test_a_model_is_tried_in_the_role_it_is_chosen_for(self):
+        tried = []
+
+        def post(url, payload, headers, timeout):
+            tried.append((payload["messages"][-1]["content"], payload.get("reasoning_effort"), timeout))
+            return {"choices": [{"message": {"content": "빨간색"}}]}
+        with mock.patch.object(model_choice, "post", post):
+            self.assertEqual([model_choice.choose(role, "zai/glm-5.4") for role in ("eyes", "fast", "lesson")], [None] * 3)
+        looked, quick, lesson = tried[-3:]
+        self.assertEqual([part["type"] for part in looked[0]], ["image_url", "text"])
+        self.assertEqual((quick[1:], lesson[1:]), (("none", 2), ("low", 30)))
+
+    def test_a_model_that_cannot_do_the_work_of_a_role_is_not_taken_for_it(self):
+        for role, answer, reason in (
+            ("eyes", "잘 모르겠어요", "알아보지 못해요"),
+            ("eyes", refusal(415), "그림을 보지 못해요"),
+            ("fast", TimeoutError("timed out"), "2초 안에"),
+        ):
+            self.answers["zai/glm-5.4"] = answer
+            with self.subTest(reason):
+                self.assertIn(reason, model_choice.choose(role, "zai/glm-5.4"))
+                self.assertEqual(model_choice.current(), model_choice.DEFAULTS)
 
     def test_a_model_that_does_not_answer_changes_nothing_and_says_why(self):
         for answer, reason in (

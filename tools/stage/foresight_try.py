@@ -21,11 +21,13 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-sys.path.insert(0, os.environ.get("STAGE", str(Path(__file__).resolve().parents[2] / "backend/stage")))
+STAGE = Path(os.environ.get("STAGE", Path(__file__).resolve().parents[2] / "backend/stage"))
+sys.path[:0] = [str(STAGE), str(STAGE.parent)]
 import foresight  # noqa: E402
+import model_choice  # noqa: E402
 from common import PORT  # noqa: E402
 
-MODEL = os.environ.get("CUE_MODEL") or foresight.JUDGE
+MODEL = os.environ.get("CUE_MODEL") or model_choice.chosen("fast")
 SCREENS = {"inner": {"w": 932, "h": 704}, "cover": {"w": 475, "h": 751}}
 # name: (time, WMO code, degrees, wind m/s, cloud %, snow on the ground m)
 MOMENTS = {

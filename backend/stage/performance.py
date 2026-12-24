@@ -423,13 +423,16 @@ _known: dict[str, Performance] = {}  # by track: prepared, or on a stage
 
 def _performance(track: dict, hello: dict, model: str) -> Performance:
     p = _known.get(track["id"])
+    if p and p.session is None and p.model != model:  # another model has been chosen since it was prepared
+        _forget(p)
+        p = None
     if p is None or p.task.done() or p.session:
         p = _known[track["id"]] = Performance(track, hello, model)
     elif not track.get("lyrics_late"):
         late_lyrics(track)
     waiting = [n for n, q in _known.items() if q.session is None and q is not p]
     for name in waiting[:-1]:
-        _known.pop(name).task.cancel()
+        _forget(_known[name])
     return p
 
 
@@ -450,6 +453,7 @@ def wish(session, translation: bool | None, text: str | None) -> None:
 
 def _forget(p: Performance) -> None:
     p.task.cancel()
+    p.ready.set()  # its own end does this too, but not if it is dropped before it has begun
     if _known.get(p.track["id"]) is p:
         del _known[p.track["id"]]
 

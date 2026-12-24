@@ -931,7 +931,7 @@ def _read_lyrics(title: str, artist: str, reference: str) -> list[str]:
 
         song = f"{title} - {artist}".strip(" -")
         result = model_choice.ask(
-            "datamaker/bunker-flash",
+            model_choice.chosen("lyrics"),
             [
                 {
                     "role": "system",

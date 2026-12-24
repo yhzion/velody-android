@@ -39,7 +39,6 @@ FOLLOW_S = 8.0  # words that begin this soon after her voice, or after his own w
 ANSWER_S = 30.0  # the first words this soon after a question of hers answer it; one that is up in ``ask`` waits as long as it is
 PRESS_S = 10.0  # the first words after the orb are for her
 OPENED_S = 60.0  # ... and most likely still when he takes his time, unless the router says otherwise
-EAR_MODEL = "datamaker/bunker-flash"  # whatever he has chosen for the mind: a slower one would tell too late
 EAR_S = 0.6  # the ear answers in 0.27 s (90 %: 0.33 s); later than this he is not made to wait for it
 EAR_ASIDE_S = 2.0  # ... but while they talk among themselves the only other one to tell is the router
 WAIT_FRAMES = 38  # five seconds of Haru's voice wait for the router
@@ -63,7 +62,7 @@ async def ask_ear(text: str, turns: list[tuple[str, str]], music: bool) -> bool:
     talk = "\n".join(f"{'보스' if role == 'user' else '슬라임'}: {' '.join(line.split())[:120]}" for role, line in turns)
     messages = [{"role": "system", "content": EAR},
                 {"role": "user", "content": f"최근 대화:\n{talk or '(없음)'}\n{'지금 노래가 나오고 있다.' if music else ''}\n마지막 말: {text}"}]
-    reply = await asyncio.to_thread(model_choice.ask, EAR_MODEL, messages, 2, "none", EAR_ASIDE_S)
+    reply = await asyncio.to_thread(model_choice.ask, model_choice.chosen("fast"), messages, 2, "none", EAR_ASIDE_S)
     if reply[:1] not in ("0", "1"):
         raise ValueError(f"neither yes nor no: {reply[:20]!r}")
     return reply[0] == "1"

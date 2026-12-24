@@ -58,6 +58,11 @@ class ModelRolesFileTest(unittest.TestCase):
         self.assertEqual(data["hard"][1]["reasoning_effort"], "max")
         self.assertEqual([e["model"] for e in data["lesson"]], ["anthropic/claude-opus-5-6"], "his choice, and nobody stands in")
 
+    def test_whoever_he_chooses_for_lessons_takes_its_time(self):
+        model_choice.PATH.write_text(json.dumps({"lesson": roles.EAGER}), encoding="utf-8")
+        self.addCleanup(model_choice.PATH.unlink)
+        self.assertEqual(roles.load_roles()["lesson"], [{"model": roles.EAGER, "reasoning_effort": "low", "timeout": 150}])
+
 
 class CallRoleTest(unittest.TestCase):
     def setUp(self):
@@ -348,7 +353,7 @@ class StreamTest(unittest.TestCase):
                 yield self.lines({"content": "네"})
 
             roles._resting.clear()
-            with mock.patch.object(model_choice, "current", lambda: {"mind": chosen, "screen": chosen}):
+            with mock.patch.object(model_choice, "current", lambda: {**model_choice.DEFAULTS, "mind": chosen}):
                 self.assertEqual("".join(roles.stream_role("mind", plain, 100, connect, thinks=thinks)), "네")
             self.assertEqual([p["model"] for p in asked], [chosen, roles.RESERVE if chosen == "datamaker/bunker-flash" else "datamaker/bunker-flash"])
             self.assertEqual(asked[0]["messages"], [*plain, roles.FINISHED_THOUGHT] if sent else plain)
