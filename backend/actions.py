@@ -414,7 +414,7 @@ class Actions:
         if not await session.side.reads(turn.heard, turn.template):
             turn.template = "none"
             return True, ""
-        if turn.no_answer and turn.template in ("approve", "reject"):
+        if turn.no_answer and turn.template in ("approve", "reject") and not (turn.template == "reject" and turn.sounded and not consent.agrees(turn.words)):  # a no counts over a song, too: she says so, and what was not done can be asked for again
             if turn.overheard:
                 return True, ""
             return False, "질문이 화면에 떠 있는데, 이 말은 소리에 섞였거나 질문보다 먼저 시작돼서 대답으로 치지 않았다. 버튼을 눌러 달라고 한다"
@@ -1175,7 +1175,7 @@ class Actions:
         if not any(put and last.endswith(put) and put.rpartition(" ")[0] in getattr(last, "heard", last) for put in (question.text, question.heard, question.hint)):
             on_screen = False  # she has said something else since, and his words may be about that; or he spoke before he had heard it
         heard = not turn.sounded or not question.kind  # a song or a video may have said it
-        if not approved and question.kind != "change" and heard and not consent.agrees(turn.words):
+        if not approved and question.kind != "change" and not consent.agrees(turn.words):  # over a song, too: a no that was none changes nothing
             return Ready(partial(self.withdraw, waits=question.waits))
         if approved and not question.button and heard and (
                 not asked or on_screen and not turn.unsure and (consent.agrees(turn.words, turn.part) or self.repeats(turn.words, question.told))):
@@ -1242,6 +1242,8 @@ class Actions:
         offer = self.live_offers(session).pop("action", {})
         if (question := offer.get("again")) is not None and question.refused is not None:
             await question.refused()
+        if question is not None and session.question is not None and session.question.text == question.text:
+            await session.end_question(None)  # he said it over a song, and it still stands on the screen
         if offer.get("tracks"):
             session.context.pop("songs_found", None)
             await self.send(session, protocol.msg("music", action="offer", track=None, tracks=[]))

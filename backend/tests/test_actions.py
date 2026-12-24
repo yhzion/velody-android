@@ -1309,11 +1309,13 @@ class QuestionTest(ActionsCase):
         self.assertEqual(gone(), [order])
 
     def test_a_no_by_voice_takes_an_order_back(self):
-        for words in ("아니", "취소", "하지 마"):
+        """Over a song, too: what is not done by mistake can be asked for again."""
+        for words, playing, called in (("아니", False, False), ("취소", False, False), ("하지 마", False, False), ("일단 하지마 바꾸지마", True, True), ("일단 하지마 바꾸지마", True, False)):
             a, session, gone = self.ordered("agent", "빌드 탭에 로그 지우라고 해")
 
             async def flow():
                 await self.say(a, session, "빌드 탭에 로그 지우라고 해")
+                session.music_playing, session.called = playing, called
                 a.roles.plan = {"template": "reject", "action": {"target": "pending"}, "say": "네, 안 할게요."}
                 await self.say(a, session, words)
 
