@@ -525,10 +525,11 @@ class PhoneSession:
         self._sound_frames = 0  # frames of his segment heard while music or a video played
         self._voiced_frames = 0  # his voiced frames since the utterance began
         self._remute_task: asyncio.Task | None = None  # the one watcher that mutes again after Haru's own report
-        self._voice_marks: deque[float] = deque()  # when Velody's voice was last heard, frame by frame (3 s)
+        self._voice_marks: deque[float] = deque()  # when Velody's voice was last heard, frame by frame, for as long as an utterance can be
         self._voiced_since = 0.0
         self._voiced_at = 0.0  # the last frame that carried his voice
         self.aecho = False  # the phone cancels Velody's own voice with its playback reference
+        self.in_car = False  # ... and she comes out of a car's loudspeakers, of which its microphone hears something all the same
         self.side = SideTalk(self)
         self.said_aside = False  # what Haru is saying answers side talk
         self._whole_since: tuple[Sentence, float] | None = None  # the sentence in a tap that is a request by now, and since when
@@ -573,7 +574,7 @@ class PhoneSession:
         if self.speech is not None and (mode == "idle" or reason.startswith("orb") and reason != "orb_unmute"):
             self.speech.stop(reason)
         self.side.begins(reason)
-        if held and previous != "idle" and not self.aecho:
+        if held and previous != "idle" and self.only_listens:
             self.fall_silent()
         if mode == "idle":
             self.vad = self._new_vad()
@@ -1011,9 +1012,9 @@ class PhoneSession:
 
     @property
     def only_listens(self) -> bool:
-        """He holds the screen of a phone without the playback reference. It cannot tell her voice from his, so what he says over hers would be
+        """He holds the screen of a phone without the playback reference, or in his car. It cannot tell her voice from his, so what he says over hers would be
         dropped as her echo: she keeps silent until he has let go."""
-        return bool(self.turn.held) and not self.aecho
+        return bool(self.turn.held) and (not self.aecho or self.in_car)
 
     async def let_boss_finish(self, unless_words_since: float = math.inf) -> None:
         """Do not start to speak into the boss's sentence, nor between two halves of it: only what answers the first half
@@ -1277,6 +1278,8 @@ class PhoneSession:
 
         The conversation answers well before the utterance is over, so waiting for the final
         transcript lets it guess at facts that are still being looked up."""
+        if self.comes_and_goes_with_her(self._voiced_since, self.deps.clock()):
+            return  # it may be she; when it goes on after her, the next look tells
         try:
             text = (await self.deps.transcribe(wav_bytes(audio))).strip()
         except Exception as exc:
@@ -1572,6 +1575,11 @@ class PhoneSession:
             if sentence is not self._sentence:
                 continue  # he has taken it back
             heard_at = self.deps.clock()
+            if self.comes_and_goes_with_her(seg.began, seg.ended) and not await self.speaks_to_her(seg):
+                if not sentence.open:
+                    sentence.heard_at = self.deps.clock()
+                self.still_thinks(sentence)
+                continue
             audio = np.concatenate(stretch.frames[stretch.skip:seg.size])
             if seg.last:
                 stretch.frames = []
@@ -1788,9 +1796,38 @@ class PhoneSession:
 
     def velody_spoke_around(self, ended: float) -> bool:
         """Whether Velody's own voice was heard in the ECHO_TAIL_S before ``ended`` (the moment the boss stopped speaking)."""
-        while self._voice_marks and self._voice_marks[0] < ended - 3.0:
+        while self._voice_marks and self._voice_marks[0] < ended - 32.0:
             self._voice_marks.popleft()
         return any(ended - ECHO_TAIL_S <= at <= ended + FRAME_SECONDS for at in self._voice_marks)
+
+    # In his car her voice comes out of the loudspeakers and goes back in through the microphone, and what the canceller leaves of it was taken
+    # for his words on 2026-12-24. A sound cuts her short (``play_clip``): he goes on then, and what comes back of her ends with her.
+
+    def comes_and_goes_with_her(self, began: float, ended: float) -> bool:
+        """Whether an utterance began while she could be heard in his car, and was over when she was. While he holds the screen she is silent and all of it is his."""
+        return self.in_car and self.speech is None and not self.side.held(began) and any(began - ECHO_TAIL_S <= at <= began for at in self._voice_marks) and self.velody_spoke_around(ended)
+
+    async def speaks_to_her(self, seg: Segment) -> bool:
+        """Whether the last piece of ``seg``, heard while she spoke, is something he says into her words all the same: her name, an order, a stop, an answer of one
+        word, and she is not saying that herself. If not, it is silence from here on."""
+        stretch = seg.stretch
+        piece = slice(max(stretch.skip, stretch.read), seg.size)
+        self._transcribing = True
+        try:
+            text = (await self.deps.transcribe(wav_bytes(np.concatenate(stretch.frames[piece])))).strip()
+        except Exception as exc:
+            log.warning("stt failed: %s", exc)
+            return True
+        finally:
+            self._transcribing = False
+        n, saying = phrases.normalize(text), f"{self.assistant_text} {self.said}"
+        hers = n in phrases.normalize(saying) if len(n) > 3 else n in map(phrases.normalize, saying.split())  # "네" is in many a word
+        if n and not hers and (n in phrases.ALONE or n in BARE_STOPS or phrases.called(text) or phrases.requests(text) or phrases.withdraws(text) or self.deps.match_stop(text)):
+            return True
+        log.info("session %s dropped words that came and went with Velody's own: %s", self.id, text[:80])
+        stretch.frames[piece] = [np.zeros_like(frame) for frame in stretch.frames[piece]]
+        stretch.read = seg.size
+        return False
 
     async def show_said(self, text: str, handed: Handed | None = None) -> None:
         """Show the boss's words at once, then swap in the corrected sentence when it is ready. When he goes on with a
@@ -1979,9 +2016,12 @@ class PhoneSession:
             # What the phone's conversation audio really has now (its echo canceller attached, or not): this
             # replaces whatever was declared for a conversation.
             self._aecho_declared = False
-            self.aecho = bool(data.get("aecho"))
+            listened = self.only_listens
+            self.aecho, self.in_car = bool(data.get("aecho")), bool(data.get("car"))
+            if self.only_listens and not listened:
+                self.fall_silent()  # he holds the screen, and only now is it known that it is his car
             if "mic" in data:
-                log.info("session %s audio: microphone %.20s, sound %.20s, echo cancelled %s", self.id, data["mic"], data.get("output"), self.aecho)
+                log.info("session %s audio: microphone %.20s, sound %.20s, echo cancelled %s%s", self.id, data["mic"], data.get("output"), self.aecho, ", in a car" * self.in_car)
         elif kind == "say":
             if text := str(data.get("text") or "").strip():
                 await self.unheard(text, touched=True)

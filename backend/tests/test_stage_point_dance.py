@@ -345,6 +345,21 @@ class GivesWayTest(Dances):
         self.assertEqual(run([True, OSError("away")], 50), [False, True], "a server that is away needs nothing")
 
 
+class StoppedTest(Dances):
+    def test_a_song_that_was_left_is_not_put_down_as_broken(self) -> None:
+        """The watcher is stopped when nobody waits for the dance any more; whoever writes to it just then finds a broken pipe."""
+        for left, again in ((True, 0), (False, point_dance.BROKEN_S)):
+            here = [True]
+
+            def scout(track):
+                here[0] = not left
+                raise BrokenPipeError(32, "Broken pipe")
+
+            with mock.patch.object(point_dance, "scout", scout), self.assertRaises(point_dance.Unlearned) as caught:
+                point_dance.learn(TRACK, mock.Mock(), wanted=lambda: here[0])
+            self.assertEqual(caught.exception.again, again)
+
+
 class FetchTest(unittest.TestCase):
     def fetched(self, offered: dict[bool, str]) -> tuple[list[list[str]], str]:
         """What yt-dlp is asked, and the file that comes of it. `offered`: what there is without (False) and with (True) the riddle solved."""

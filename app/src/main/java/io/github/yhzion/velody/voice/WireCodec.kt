@@ -68,6 +68,7 @@ object WireCodec {
         .apply {
             if (now.mic != null) put("mic", now.mic)
             if (now.output != null) put("output", now.output)
+            if (now.inCar) put("car", true)
         }.toString()
 
     /** The boss touched a button of the question [id]. */

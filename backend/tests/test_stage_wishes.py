@@ -267,7 +267,9 @@ class ClearTest(WishCase):
             self.assertEqual([m["type"] for m in page.got][:2], ["clear", "moment"])
             self.assertFalse(p.task.done(), "the song goes on")
             self.assertIs(session.play.done(), False)
-            self.assertEqual((page.space()[-1]["large"], page.space()[-1]["away"]), (1.0, []))
+            usual = lambda: (page.space()[-1]["large"], page.space()[-1]["away"])
+            await until(lambda: usual() == (1.0, []))  # what stood before comes first, then what is new
+            self.assertEqual(usual(), (1.0, []))
             self.assertTrue(page.known() and self.cues(page, "l3"), "with all its lines")
             self.assertEqual(wishes.of("fold"), {**wishes.USUAL, "translation": True})
         self.play(story)
