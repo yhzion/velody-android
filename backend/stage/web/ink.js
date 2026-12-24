@@ -240,7 +240,7 @@ void main() {
   sa = under; sideC = uC[1]; thick = 1.;
 #endif
 #ifdef METAL
-  if (uBright > .5) c = max(c, base * .62); // a mirror of a dark place is dark, but these are words
+  if (uBright > .5) c = max(c, base * (.8 + .1 * smoothstep(.25, .75, vUv.y))); // a mirror of a dark place is dark, but these are words
 #endif
   c = clear(c * uLamp.rgb, base);
   sideC *= uLamp.rgb;

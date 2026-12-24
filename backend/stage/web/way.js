@@ -811,7 +811,11 @@ export class Way {
       const d = prev.leave.fit.unturn([old.x - e[0], 0, old.z - e[2]]);
       if (Math.hypot(d[0], d[2]) > 0.3) looked = Math.atan2(d[2], d[0]);
     }
-    const read = seen?.read ?? (old && old.read > s.t - 1.5 ? old.read : s.t - 1); // since when it may turn
+    let read = seen?.read ?? (old && old.read > s.t - 1.5 ? old.read : s.t - 1); // since when it may turn
+    if (prev?.leave.kind === 'out') { // it looks straight at the opening until it is through
+      const f = prev.leave.fit.unturn(level(prev.exit));
+      [looked, read] = [Math.atan2(f[2], f[0]), s.t];
+    }
     const able = ((QUICK * Math.PI) / 180) * 0.8 * Math.max(0.1, Math.min(3, t0 + 0.1 - read)); // how far the camera can turn until it is sung
     const inward = Math.atan2(s.heart[1] - M[2], s.heart[0] - M[0]);
     const share = Math.min(0.94, (tall ? 0.94 : long > 22 ? 0.9 : 0.76) * largest);
@@ -1272,10 +1276,12 @@ export class Way {
     const { tx, ty } = this.lens;
     const n = Math.ceil(this.duration * RATE) + 1;
     const z = (this.near = new Float64Array(n).fill(1));
+    let sung = 0; // up to here the picture belongs to the lines before
     for (const s of this.scenes) for (const { mates } of this.stanzas(s)) {
       const [a, e] = [mates[0].t0, mates.at(-1).read];
-      for (let i = Math.max(0, Math.ceil((a - SOON) * RATE)); i < Math.min(n, a * RATE); i++) z[i] = CLOSE; // on the way to it
-      for (let i = Math.max(0, Math.ceil(a * RATE)); i < Math.min(n, (e + 0.3) * RATE); i++) {
+      for (let i = Math.max(sung, Math.ceil((a - SOON) * RATE)); i < Math.min(n, a * RATE); i++) z[i] = CLOSE; // on the way to it
+      const from = Math.max(0, Math.ceil(a * RATE));
+      for (let i = from; i < Math.min(n, (e + 0.3) * RATE); i++) {
         const cam = this.at(i / RATE, s);
         let most = 0;
         for (const o of mates) for (const [u, v] of [[-0.5, 0], [0.5, 0], [-0.5, 1], [0.5, 1]]) {
@@ -1286,8 +1292,10 @@ export class Way {
         const q = this.seen(cam, [h[0], h[1] + h[4] + h[3], h[2]]);
         const p = this.grown(i / RATE);
         const hers = q[2] < 0.5 ? 0 : Math.max((Math.abs(q[0]) + h[3] * lerp(0.4, WIDE, p)) / q[2] / tx, (Math.max(-q[1], q[1] + h[3] * (TALL - 2) * p) + h[3] * 0.4) / q[2] / ty);
-        z[i] = clamp(Math.min(0.9 / most, hers < 1 ? 1 / hers : CLOSE), 1, CLOSE);
+        const own = clamp(Math.min(0.9 / most, hers < 1 ? 1 / hers : CLOSE), 1, CLOSE);
+        z[i] = i < sung ? Math.min(z[i], own) : own;
       }
+      sung = Math.max(sung, Math.ceil((e + 0.3) * RATE));
     }
     const k = 1 + DRAWN / RATE; // no quicker than a hand turns the ring
     for (let i = 1; i < n; i++) z[i] = Math.min(z[i], z[i - 1] * k);

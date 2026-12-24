@@ -654,7 +654,7 @@ export class Space {
     const dt = time - this.rested;
     this.rested = time;
     this.singing = layer;
-    const on = lamps[7] > 0.03;
+    const on = !!layer && lamps[7] > 0.03; // just before an opening is passed only what lies behind it is drawn, and no line of this scene
     const anew = !(dt >= 0 && dt < 0.5) || place !== this.restedIn;
     this.restedIn = place;
     if (on) {
