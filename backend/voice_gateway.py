@@ -556,13 +556,17 @@ class PhoneSession:
 
     # ------------------------------------------------------------- sending
 
-    async def send_json(self, payload: str) -> None:
+    async def send_json(self, payload: str) -> bool:
+        """False when the line was dead already: what must not be lost has to be sent again (``Actions.hand``)."""
         if self.silent and (order := json.loads(payload))["type"] == "music" and (order["action"] == "play" or order["action"] != "stop" and not self.music_playing):
             log.info("session %s keeps quiet: no music in conversation support", self.id)
-            return
+            return True
         async with self._send_lock:
-            with contextlib.suppress(ConnectionClosed):
+            try:
                 await self.ws.send(payload)
+            except ConnectionClosed:
+                return False
+        return True
 
     async def send_audio(self, pcm16: bytes) -> None:
         """The one way by which a sound of hers reaches the phone. In conversation support none does, whoever asks for it."""

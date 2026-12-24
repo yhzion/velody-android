@@ -24,10 +24,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import websockets
+from websockets.exceptions import ConnectionClosedError
 
 import actions
 import answer
 import phrases
+import protocol
 import roles as role_pool
 import side_talk
 import voice_gateway
@@ -289,6 +291,19 @@ class DroppedPhoneTest(FaultCase):
         again = await self.phone()
         await self.until(lambda: again.music("queue"))
         self.assertEqual(again.music("queue"), ["vid2"], "the list does not end with the song that was playing")
+
+    async def test_what_was_sent_to_a_line_that_had_just_died_is_sent_again(self):
+        """The gateway learns of a dead line by sending: the songs that follow went there and nowhere else (#235)."""
+        phone = await self.phone()
+        session = self.session()
+        session.ws = SimpleNamespace(send=mock.AsyncMock(side_effect=ConnectionClosedError(None, None)))
+        for name in ("vid1", "vid2"):
+            await self.actions.send(session, protocol.msg("music", action="queue", track={"id": name}, tracks=[{"id": name}]))
+        self.assertFalse(session.closed)
+        await phone.drop()
+        back = await self.phone()
+        await self.until(lambda: len(back.music("queue")) == 2)
+        self.assertEqual(back.music("queue"), ["vid1", "vid2"])
 
     async def test_what_is_asked_again_while_it_is_looked_for_is_answered_once(self):
         self.mind(**LOOK_UP)

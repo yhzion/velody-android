@@ -408,13 +408,17 @@ class Actions:
         newest = self.phones.get(session.device, session)
         return newest if session.closed or session.last_active < newest.connected_at else session
 
-    async def hand(self, session, act: Callable[[Any], Awaitable[None]], keep: float = HANDED_S) -> None:
-        """Do ``act`` with the phone, now or when it is back."""
+    async def hand(self, session, act: Callable[[Any], Awaitable[bool | None]], keep: float = HANDED_S) -> None:
+        """Do ``act`` with the phone, now or when it is back. ``act`` returns False when it found the line dead: that is often known only by trying."""
         phone = self.phone(session)
         if phone.closed:
             await self.deliver(session.device, lambda back: self.hand(back, act, keep), keep)
-        else:
-            await act(phone)
+        elif await act(phone) is False:
+            newest = self.phones.get(session.device)
+            if newest is not None and newest is not phone and not newest.closed:
+                await self.hand(newest, act, keep)
+            else:
+                self._late.setdefault(session.device, []).append((time.time() + keep, lambda back: self.hand(back, act, keep)))
 
     async def send(self, session, payload: str, keep: float = HANDED_S) -> None:
         await self.hand(session, lambda phone: phone.send_json(payload), keep)
@@ -2422,9 +2426,9 @@ class Actions:
         session.context.update(now_playing=first["id"], played_at=time.time())
         self.keep_playlist(session.device, found, query)
 
-        async def start(phone) -> None:
+        async def start(phone) -> bool:
             await phone.music_requested()
-            await phone.send_json(protocol.msg("music", action="play", track=first, tracks=[first]))
+            return await phone.send_json(protocol.msg("music", action="play", track=first, tracks=[first]))
 
         await self.hand(session, start)
         log.info("play %s sent to phone in %.1fs", first.get("id"), time.monotonic() - started)
