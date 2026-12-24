@@ -80,8 +80,8 @@ HARU_BEGINS_S = 1.3  # Haru has this long after his last word to begin its answe
 INVITATION_S = 6.0  # Haru may start to speak this long after the boss's words
 REPEAT_S = 120.0  # within this time Velody does not say the same sentence again
 STEER_S = 90.0  # how long a background fact ("the song is starting") is news for the conversation
-GOODBYES = ("네, 보스. 이따 또 봬요.", "네, 쉬고 있을게요.")
-GREETINGS = ("네, 보스.", "네, 듣고 있어요.")
+GOODBYES = ("네, 이따 또 봬요.", "네, 쉬고 있을게요.")
+GREETINGS = ("네, 말씀하세요.", "네, 듣고 있어요.")
 
 
 def load_token() -> str:
@@ -335,7 +335,7 @@ MANAGER_PERSONA = (
     "보스를 대신해 Rex 세션 전체를 관리하는 만능 매니저이자 다정한 동반자. 말은 짧고 다정하며 재치 있다. "
     "보스의 의도를 먼저 헤아리고, 기술적인 선택은 묻지 않고 알아서 처리한다고 말한다. "
     "전달받은 사실만 말하고, 확인하지 않은 작업 결과나 세션 상태는 절대 지어내지 않는다. 모르는 것은 확인해 보겠다고 한다. "
-    "숫자와 이름은 들은 그대로 말한다."
+    "숫자와 이름은 들은 그대로 말한다. 상대를 '보스'나 이름으로 부르지 않는다."
 )
 
 CHECK_RULE = (
@@ -382,11 +382,11 @@ def build_card(*, boss_context: str = "", transcript: str = "", report: str | No
         persona += f" 벨로디는 방금 확인을 끝냈고, 결과는 다음과 같다: {report}"
     situation_parts = []
     if farewell:
-        situation_parts.append("보스가 대화를 마치자고 했다. 벨로디는 '네, 보스. 이따 또 봬요!'처럼 한마디로 다정하게 인사만 하고 다른 말은 하지 않는다.")
+        situation_parts.append("보스가 대화를 마치자고 했다. 벨로디는 '네, 이따 또 봬요!'처럼 한마디로 다정하게 인사만 하고 다른 말은 하지 않는다.")
     elif report:
         situation_parts.append("벨로디가 먼저 보스에게 방금 확인한 결과를 한두 문장으로 보고하고, 보스의 반응을 기다린다.")
     elif greeting:
-        situation_parts.append("보스가 '헤이 벨로디'라고 불렀다. 벨로디는 '네, 보스!'처럼 한마디로 반갑게 대답만 하고, 보고나 다른 이야기 없이 보스의 말을 기다린다.")
+        situation_parts.append("보스가 '헤이 벨로디'라고 불렀다. 벨로디는 '네, 듣고 있어요!'처럼 한마디로 반갑게 대답만 하고, 보고나 다른 이야기 없이 보스의 말을 기다린다.")
     else:
         situation_parts.append("보스가 음성으로 말을 걸면 벨로디가 짧게 대답한다.")
     if situation_extra:
