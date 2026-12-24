@@ -73,6 +73,7 @@ LYRICS_WAIT_S = 6.5  # how long the staging of a song waits for its lyrics; the 
 SHOWN_LESSONS = 20  # so many of those he has had are known by name
 OPEN_LESSONS = 4  # prepared, waiting for him or given
 QUEUED_S = 600.0  # the next songs of a list that is playing
+WISH_S = 2.0  # the stage says at once what of a wish cannot be done
 DANCE_S = 3.0  # the stage tells in no time whether it knows the dance of a song, unless it has only just started; without its word nothing is promised
 ADDS_S = 60.0  # what he says without an order this soon after a search for songs may be more about those
 ALBUM_SEARCHES = 4  # songs of an album that are looked for side by side, the first ones first
@@ -81,8 +82,37 @@ SONG_S = 600.0  # writing and singing a song never takes longer
 
 
 _SWITCH_RE = re.compile(r"(?:음악|노래|소리)\S*\s*(?:좀\s*|다\s*|이제\s*)?(?:꺼|끄|멈|정지|그만|중지)")
-SONG_SCREEN = ('A wish about how the screen of this song looks (show or hide the translation of the lyrics, size of the letters, pictures, background, colours) is music, not dev and not screen. '
-               'Do it at once, without facts or question: action {"do":"wish","translation":true or false,"text":"글자를 더 크게"}; translation only if he spoke of the translation, text only for any other wish. Keep say short: "네, 번역도 보여 드릴게요."')
+SONG_SCREEN = """What he says about how the screen of this song looks is music, not dev, screen or chat. Do it at once, without facts or question: action {"do":"wish",...} with only those of these that he means:
+"translation":true, false or "usual": the Korean under foreign lines. "letters":"larger", "smaller" or "usual". "color":"#rrggbb" or "usual", of the letters. "usual" is as it was at first; for all of it at once ("원래대로 해 줘") "usual":true.
+"away":["velody"], ["letters"] or both: off the screen for this song. velody is you: when you or something stands in the way or covers the screen, you go. letters: when he wants the words gone. "back": the same, to be seen again.
+"text":"...": in his words, what the next scenes are to be like: background, light, colours, things, style.
+A complaint about something is a wish against it, never for more of it: "글자가 너무 커졌어" is "letters":"smaller". Praise is no wish.
+Nothing else can be done with this screen, such as using half of it or moving something to another place. For that "cannot":"what he wants", and say that you cannot do it.
+say is one short sentence about exactly what the action does: "네, 번역도 보여 드릴게요." """
+# What of a wish her sentence speaks of, and the sentence for a wish that has been carried out when hers claims something else.
+_CLAIMS = {"usual": r"원래|처음|되돌|초기", "translation": r"번역|한글|한국어", "letters": r"크기|크게|작게|키[우웠워]|커졌|줄[이였여일]", "color": r"색", "text": r"배경|장면|분위기|조명", "away": r"비[켜킬켰]|가리|가려|물러"}
+_OTHER_WAY = {"larger": r"작게|줄[이였여일]", "smaller": r"키[우웠워]|크게"}
+_CARRIED_OUT = {
+    "usual": {True: "네, 노래 화면을 처음처럼 돌려놨어요."}, "translation": {True: "네, 번역도 보여 드릴게요.", False: "네, 번역은 뺐어요.", "usual": "네, 번역은 처음처럼 돌려놨어요."},
+    "letters": {"larger": "네, 글자를 키웠어요.", "smaller": "네, 글자를 줄였어요.", "usual": "네, 글자 크기를 원래대로 돌려놨어요."},
+    "color": "네, 글자 색을 바꿨어요.", "text": "네, 다음 장면부터 그렇게 그려 볼게요.", "away": "네, 이 노래가 나오는 동안 치워 둘게요.", "back": "네, 다시 보여 드릴게요.",
+}
+
+
+def as_done(wish: dict, say: str) -> str:
+    """Her sentence about the wish that has been carried out, or a plain one when hers claims more or something else."""
+    first = answer.first_sentence(say)
+    claims = {deed for deed, told in _CLAIMS.items() if re.search(told, first)}
+    done = {*_CLAIMS} if wish.get("usual") else {*wish, *(["usual"] if "usual" in wish.values() or "back" in wish else [])}
+    if first and claims <= done and not re.search(_OTHER_WAY.get(wish.get("letters"), r"(?!)"), first) and not ("text" in wish and answer.claims_done(first)):
+        return say
+    if len(wish) > 1 and "usual" not in wish:
+        return "네, 말씀하신 대로 바꿨어요."
+    deed = "usual" if "usual" in wish else next(iter(wish))
+    told = _CARRIED_OUT[deed]
+    return told if isinstance(told, str) else told[wish[deed]]
+
+
 _OFFERS_RE = re.compile(r"[가-힣]까요\?$")
 _OPEN_RE = re.compile(r"어느|무엇|무얼|뭐|뭘|어떤|어떻게|몇|언제|누구|누가|어디|왜|아니면")  # a yes does not answer these
 _OF_A_CHANGE_RE = re.compile(r"적용|승인|머지|돌려보|반려")
@@ -1226,7 +1256,7 @@ class Actions:
     async def check_clear(self, session, turn: Turn, raw: dict) -> Ready:
         async def clear(phone) -> None:
             if not turn.sings:  # the song he asked for in the same breath has the screen already, and would be lost with it
-                self.clear_stage(phone)
+                self.clear_stage(phone, anew=True, song=phone.music_playing)
 
         return Ready(clear)
 
@@ -1241,18 +1271,28 @@ class Actions:
 
         return Ready(make)
 
-    def wish(self, session, raw: dict) -> Ready:
-        """How the screen of the song that plays should look. It lasts as long as the song does and changes nothing of the app."""
-        translation, text = raw.get("translation"), raw.get("text")
-        translation = translation if isinstance(translation, bool) else None
-        text = text.strip()[:ORDER_CHARS] if isinstance(text, str) and text.strip() else None
-        if translation is None and text is None:
+    def wish(self, session, turn: Turn, raw: dict) -> Ready:
+        """How the screen of the song that plays should look. The stage has a deed for each of them; it is no change of the app."""
+        fits = {"translation": lambda v: isinstance(v, bool) or v == "usual", "letters": ("larger", "smaller", "usual").__contains__, "usual": lambda v: v is True,
+                "color": lambda v: isinstance(v, str) and re.fullmatch(r"#[0-9a-fA-F]{6}|usual", v), "text": lambda v: isinstance(v, str) and v.strip(),
+                "away": lambda v: isinstance(v, list) and v and all(what in ("velody", "letters") for what in v)}
+        fits["back"] = fits["away"]
+        wish = {key: raw[key].strip()[:ORDER_CHARS] if key == "text" else raw[key] for key, fit in fits.items() if raw.get(key) is not None and fit(raw[key])}
+        cannot = [f"노래 화면에서 할 수 없는 일이다: {raw['cannot'].strip()[:ORDER_CHARS]}. 그것은 할 수 없다고 짧은 한 문장으로만 말한다"] if isinstance(raw.get("cannot"), str) and raw["cannot"].strip() else []
+        if cannot and not wish:
+            raise Refused(cannot[0])
+        if not wish:
             raise Refused("노래 화면을 어떻게 바꿀지 적히지 않아서 할 수 없었다")
         if not session.music_playing:
             raise Refused("지금 나오는 노래가 없어서 바꿀 노래 화면이 없다")
 
         async def tell(phone) -> None:
-            self.stage.wish(phone.device, translation=translation, text=text)
+            told = await self.stage.wish(phone.device, wish, WISH_S)
+            if told is None:
+                raise Refused("노래 화면이 대답하지 않아서 바뀌었는지 알 수 없다")
+            if told or cannot:
+                raise Refused(". ".join([*told, *cannot, *(["나머지는 말한 대로 했다"] if len(wish) > len(told) else [])]))
+            turn.say = as_done(wish, turn.say)
 
         return Ready(tell)
 
@@ -1269,7 +1309,7 @@ class Actions:
             return Ready(control)
         if do == "wish":
             turn.question = None  # nothing to ask about
-            return self.wish(session, {**raw, "text": turn.heard} if raw.get("text") and self.confides(session) else raw)
+            return self.wish(session, turn, {**raw, "text": turn.heard} if raw.get("text") and self.confides(session) else raw)
         if do != "play":
             raise Refused("노래로 무엇을 할지 틀리게 적혀서 할 수 없었다")
         offer = self.live_offers(session).get("action", {})
@@ -2280,10 +2320,10 @@ class Actions:
 
         self.spawn(overdue())
 
-    def clear_stage(self, session) -> None:
+    def clear_stage(self, session, **how) -> None:
         """What was on the screen, and a song that was still to come, are not wanted any more."""
         self._songs_due.pop(session.device, None)
-        self.stage.clear(session.device)
+        self.stage.clear(session.device, **how)
 
     async def on_song(self, device: str, track: dict | None) -> None:
         """Her song is recorded: play it like any other. Without a track it has failed."""

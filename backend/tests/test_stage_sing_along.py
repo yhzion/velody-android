@@ -159,7 +159,7 @@ class PerformanceTest(StageTest):
             p = performance.Performance.__new__(performance.Performance)
             sent, told = [], []
 
-            async def send(msg):
+            async def send(msg, of=None):
                 sent.append(msg)
 
             async def tell(msg):
@@ -168,13 +168,13 @@ class PerformanceTest(StageTest):
             sheet = {}
             p.track, p.song = {"id": "x", "title": "노래", "url": "http://x/y.m4a"}, {"title": "노래"}
             p.lines, p.beats, p.text, p.place = lines, beats, {l["n"]: l["text"] for l in lines}, {l["n"]: i for i, l in enumerate(lines)}
-            p.at, p.since = 0.0, None
+            p.at, p.since, p.moment = 0.0, None, 1
             known = asyncio.Event()
             known.set()
             p.concept = mock.Mock(known=known, sheet=sheet)
             p.look = mock.Mock(sheet=lambda: sheet)
             p.wishes = {"color": None, "size": 1, "translation": False, "looks": ""}
-            p.session = mock.Mock(send=send, tell=tell, device="fold")
+            p.session = mock.Mock(send=send, tell=tell, device="fold", away={})
             p.told, p.telling, p.scenes, p.sections, p.korean, p.along, p.invited = {}, asyncio.Lock(), [], [], {}, None, None
             with mock.patch.object(sing_along, "choose", mock.AsyncMock(return_value=CHOICE)), mock.patch.object(performance.type_direction, "ready", lambda cue: (cue, None)):
                 await p._invite()

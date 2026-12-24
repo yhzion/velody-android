@@ -44,6 +44,7 @@ class Performance:
         self.song = {k: track[k] for k in ("title", "artist") if track.get(k)}
         self.session = None
         self.wishes = wishes.of(hello.get("device", ""))
+        self.moment = 0  # the number of its screen: what is still on its way when that is over reaches nobody
         self.korean: dict[int, str] = {}  # number -> what stands small under that line
         self.translating: asyncio.Task | None = None
         self.beats: dict | None = None
@@ -113,7 +114,7 @@ class Performance:
         async for told in taste.of(self.track, self._measured, self.listening if self.sung else None):
             self.track["taste"] = told
             if self.session:
-                await self.session.send({"type": "data", "key": "taste", "value": {"id": self.track["id"], **told}})
+                await self._send({"type": "data", "key": "taste", "value": {"id": self.track["id"], **told}})
             if not self.tasted.is_set():
                 self.tasted.set()
                 await self._tell_dance()
@@ -282,6 +283,8 @@ class Performance:
             self.korean = {}
             self._translate()
         self.look.restyle(wanted["looks"])
+        if self.away():
+            self.along = None  # nobody is there to ask him to sing, or nothing to sing from
         if wanted["looks"] != old["looks"] and self.describing:
             self.describing.cancel()
             self.describing = self.group.create_task(self._describe())
@@ -339,7 +342,7 @@ class Performance:
             await self._tell_music()
             await self._tell_gateway()
             ink, palette = self._colours()
-            await self._tell("space", {"type": "data", "key": "space", "value": {"id": self.track["id"], "ink": ink, "palette": palette, "large": self.wishes["size"], "scenes": self.scenes}})
+            await self._tell("space", {"type": "data", "key": "space", "value": {"id": self.track["id"], "ink": ink, "palette": palette, "large": self.wishes["size"], "away": self.away(), "scenes": self.scenes}})
             cues = self._cues()
             for name in [*cues, *(self.told.keys() - cues.keys() - {"space", "music"})]:
                 cue = cues.get(name, "")
@@ -347,16 +350,19 @@ class Performance:
                     continue
                 self.told[name] = cue
                 if not cue:
-                    await self.session.send({"type": "cue", "stream": "song", "seq": 0, "xml": f'<cue op="remove" id="{name}"></cue>'})
+                    await self._send({"type": "cue", "stream": "song", "seq": 0, "xml": f'<cue op="remove" id="{name}"></cue>'})
                     continue
                 line = str(TITLE) if name == "title" else attr(cue, "line") or name[1:].removesuffix("-ko")
                 cue, shapes = await asyncio.to_thread(type_direction.ready, with_attr(with_attr(cue, "id", name), "line", line))
                 if shapes:  # they go first
-                    await self.session.send(shapes)
-                await self.session.send({"type": "cue", "stream": "song", "seq": 0, "xml": cue})
+                    await self._send(shapes)
+                await self._send({"type": "cue", "stream": "song", "seq": 0, "xml": cue})
 
     async def _tell_gateway(self) -> None:
         """When he is wanted to sing, and what: then his words are no request."""
+        if self.invited and not self.along:
+            self.invited = None
+            await self.session.tell({"type": "sing", "device": self.session.device, "track_id": ""})
         if self.along and self.invited != self.along:
             self.invited = self.along
             await self.session.tell({"type": "sing", "device": self.session.device, "track_id": self.track["id"], **sing_along.told(self.along, self.text)})
@@ -366,7 +372,14 @@ class Performance:
         said = json.dumps(msg, ensure_ascii=False)
         if self.session and self.told.get(name) != said:
             self.told[name] = said
-            await self.session.send(msg)
+            await self._send(msg)
+
+    async def _send(self, msg: dict) -> None:
+        await self.session.send(msg, self.moment)
+
+    def away(self) -> list[str]:
+        """What he wants off the screen as long as this song plays: her, the words."""
+        return sorted(self.session.away.get(self.track["id"], ())) if self.session else []
 
     async def _choreograph(self) -> None:
         """Which dances suit the song, and its signature move. The page makes the choreography from it, and has one without it."""
@@ -408,14 +421,14 @@ class Performance:
             if told != self.pointed:
                 self.pointed = told
                 log.info("%s: point choreography: %s", self.track["title"], f"{told[0]}, {told[1]}" if told else "none")
-            await self.session.send({"type": "dance", "id": self.track["id"], "plan": plan})
+            await self._send({"type": "dance", "id": self.track["id"], "plan": plan})
 
     async def _invite(self) -> None:
         """Whether she wants him to sing along at the climax, and where (sing_along.py). It comes into the song only while the camera is far from it."""
         await self.concept.known.wait()
         chosen = await sing_along.choose(self.track, self.lines, self.beats, self.concept.sheet)
         moment = sing_along.fit(chosen, self.lines, self.beats)
-        if moment is None or self.session and moment["from"] < self.now() + 2 * AHEAD_S:
+        if moment is None or self.away() or self.session and moment["from"] < self.now() + 2 * AHEAD_S:
             return
         self.along = moment
         log.info("%s: he is to sing \"%s\" from %.1f s on, %d times", self.track["title"], moment["words"], moment["turns"][0]["t"], len(moment["turns"]))
@@ -434,15 +447,17 @@ class Performance:
         self.session = session  # the music stands still until the page says that it plays
         if (wanted := wishes.of(session.device)) != self.wishes:
             self.wish(wanted)
-        await session.send({"type": "moment"})
+        if self.away():
+            self.along = None
+        self.moment = await session.send({"type": "moment"})
         await self._tell_dance()
-        await session.send({"type": "stream", "id": "song", "state": "start", "model": self.model})
+        await self._send({"type": "stream", "id": "song", "state": "start", "model": self.model})
         if not self.scenes:
             self._lay()
         await self._tell_all()
-        await session.send({"type": "play"})
+        await self._send({"type": "play"})
         await self.task
-        await session.send({"type": "stream", "id": "song", "state": "end"})
+        await self._send({"type": "stream", "id": "song", "state": "end"})
 
 
 # ------------------------------------------------------------------ what others call
@@ -471,10 +486,28 @@ def late_lyrics(track: dict) -> None:
         p.take(track)
 
 
-def wish(session, translation: bool | None, text: str | None) -> None:
-    """What he asks of the songs, by itself or in his own words; it holds until he takes it back."""
-    wanted = wishes.add(session.device, translation, text)
-    log.info("he wishes: %s", json.dumps(wanted, ensure_ascii=False))
+def wish(session, wish: dict) -> list[str]:
+    """What he asks of the songs; it holds until he takes it back, and what is ``away`` (or ``back``) as long as this song does. Returns what cannot be done, for her to say."""
+    wanted, cannot = wishes.add(session.device, wish)
+    log.info("he wishes: %s -> %s%s", json.dumps(wish, ensure_ascii=False), json.dumps(wanted, ensure_ascii=False), f", but {cannot}" if cannot else "")
+    on = next((p for p in _known.values() if p.session is session and not p.task.done()), None)
+    if wish.get("usual"):
+        session.away = {}
+    if on is None:
+        cannot.append("지금 화면에 노래 무대가 없어서 보이는 것은 그대로다")
+    elif wish.get("away") or wish.get("back"):
+        session.away = {on.track["id"]: session.away.get(on.track["id"], set()) - set(wish.get("back", ())) | set(wish.get("away", ()))}
+    _tell(session, wanted)
+    return cannot
+
+
+def start_anew(session) -> None:
+    """He has the screen cleared: nothing of what he has wished for the looks is left either."""
+    session.away = {}
+    _tell(session, wishes.forget_looks(session.device))
+
+
+def _tell(session, wanted: dict) -> None:
     for p in _known.values():
         if not p.task.done() and (p.session is session or p.session is None and p.hello.get("device", session.device) == session.device):
             p.wish(wanted)

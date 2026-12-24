@@ -67,7 +67,7 @@ Approval by voice is planned for later. When the agent's report ends with an off
 News about a change of the app is shown without the words of the request: they are no subject to draw. An order of which every act is harmless (look, review, report, find out, run tests or a build, go on; `backend/consent.py`, which knows what is
 allowed and not what is dangerous) leaves at once when it is a finished imperative with a tab by a name that exists now. Otherwise it is put to him in his own words, and a plain complete yes
 or the button sends it; with anything added to the yes the question stays. When the fallback model answers, which does not think, only buttons decide. An order to look something up needs no tab. While a song plays, a wish about its
-screen (translation, size, pictures, background) goes to `StageLink.wish(device, translation=True|False|None, text=None|str)` at once and is no change of the app. For remembering and playing the mind's reading is enough. A button is
+screen goes to `StageLink.wish(device, wish, limit)` at once and is no change of the app: the mind chooses among the deeds that the stage has (`wish` below), and what the stage cannot do is said to him. For remembering and playing the mind's reading is enough. A button is
 always enough for the thing it was shown for. A finished change (6 h) or a new version (15 min) that he speaks of after its question has ended is put on the screen again.
 
 ## Phone <-> gateway (additions to `backend/protocol.py`; `card`, `card_patch`, `scene`, `card_action` are removed)
@@ -140,7 +140,11 @@ gateway -> stage
 - `{"type":"facts","id":str,"data":obj,"private":bool}` more true data for a moment that is already on screen: it transforms, it does not restart
 - `{"type":"perform","device":str,"track":Track}` stage this song (native playback starts by itself; the page follows its clock)
 - `{"type":"prepare","device":str,"track":Track}` get the next song's performance ready
-- `{"type":"clear","device":str}`
+- `{"type":"wish","id":str,"device":str,"wish":obj}` (#184) what he asks of the screen of a song, any of: `translation` true|false|"usual", `letters` "larger"|"smaller"|"usual", `color` "#rrggbb"|"usual",
+  `text` in his words for whoever describes the next scenes, `usual` true for all of it; these hold for the songs that follow. `away` and `back`, lists of "velody" and "letters", hold for this song.
+  The answer is `facts` with this `id` and `{"cannot":[str]}`: what of it was not done, and why
+- `{"type":"clear","device":str,"anew":bool,"song":bool}` nothing of before is left, nor comes any more what was on its way. `anew`: he has asked for it, and his wishes for the looks of songs are taken back, too.
+  `song`: one is playing; its stage is set up anew at the place where it is
 - `{"type":"question","device":str,"id":str,"text":str,"buttons":[{"label","answer"}]}` a question that waits for the boss (#86). The stage server keeps it above every screen and
   gives it to a page that comes back, until `{"type":"question","device":str,"id":str,"done":true}`. Its buttons are drawn by the page itself (`#question`), not by the
   screen's model: the question is a property of the pending question, not of any one screen. A touch on one is sent to the gateway as the answer

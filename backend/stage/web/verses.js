@@ -51,6 +51,7 @@ export class Verses extends Case {
     this.cues.set(n, c);
     if (MATTERS.includes(cue.matter) && cue.matter !== this.kind && !korean) this.ink?.matter((this.kind = cue.matter));
     for (const s of this.sheets) if (s.board.n === n) s.stale = true;
+    if (!c.cue) for (const s of this.sheets.filter((q) => q.board.n === n)) this.drop(this.sheets.splice(this.sheets.indexOf(s), 1)[0]);
   }
 
   line() {} // the case calls it for lines that wait for shapes; here every line is looked at anew in every frame

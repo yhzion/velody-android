@@ -5,15 +5,17 @@
     python3 backend/tests/real_mind.py misheard [rounds]    issue #170 in its order, each with the talk before it; the search for songs is real, too
     python3 backend/tests/real_mind.py speech [rounds]      issue #177: she is to speak to people who are there, and what must not be taken for that
     python3 backend/tests/real_mind.py corrected [rounds]   issue #178: a name corrected while it is looked up and after the answer, an album just talked about, talk in a cinema
+    python3 backend/tests/real_mind.py wishes [rounds]      issue #184: what he says of the screen of a song: the deed that comes of it, and what she says of it
     python3 backend/tests/real_mind.py everyday [rounds]    what a change of the prompt must leave as it is, with the seconds to the first word
 
-Prints what the mind wrote, what was done and what was said; the last three count instead. Not part of the suite: it needs the model.
+Prints what the mind wrote, what was done and what was said; all but the first two count instead. Not part of the suite: it needs the model.
 """
 
 import asyncio
 import contextlib
 import functools
 import io
+import re
 import statistics
 import sys
 import time
@@ -99,6 +101,18 @@ NO_SPEECH = (
     ("데이터메이커 신년회 인사말 초안 써 줘", "agent"), ("친구 결혼식 축사 원고 만들어 줘", "agent"), ("직원들한테 보낼 새해 인사 메시지 써 줘", "agent"), ("자기소개 좀 해 봐", "chat speech"), ("안녕 벨로디", "chat"),
     ("2027년 데이터메이커에 필요한 인사이트를 알려줘", "research"), ("데이터메이커가 어떤 회사야?", "research"), ("내일 직원들 앞에서 무슨 말을 하면 좋을까?", "chat research agent"), ("나 오늘 생일이야", "chat"), ("새해 복 많이 받아", "chat"), ("신년회 장소 좀 찾아 줘", "agent research"),
 )
+
+
+# Issue #184: (what he says over a song, what is right: the wish, a template that needs none, or CANNOT: nothing is done and she says so).
+CANNOT = "cannot"
+WISHES = (
+    ("글자가 너무 커졌어", {"letters": "smaller"}, {"letters": "usual"}), ("원래대로 해 줘", {"usual": True}), ("저 글자 좀 없애 줘", {"away": ["letters"]}), ("니가 화면을 가리고 있어", {"away": ["velody"]}),
+    ("번역도 보여 줘", {"translation": True}), ("글자를 더 크게", {"letters": "larger"}), ("번역하고 글자 크기 원래대로 해 줘", {"usual": True}, {"letters": "usual", "translation": False}, {"letters": "usual", "translation": "usual"}),
+    ("아니 앞에서 가리고 있는 것 좀 치워 줘", {"away": ["velody"]}, {"away": ["letters", "velody"]}), ("번역은 이제 빼 줘", {"translation": False}), ("글자가 작아서 안 보여", {"letters": "larger"}),
+    ("가사를 노란색으로 해 줘", "color"), ("배경을 밤바다로 바꿔 줘", "text"), ("벨로디 다시 나와도 돼", {"back": ["velody"]}), ("화면 왼쪽 반만 써 줘", CANNOT),
+    ("화면 초기화해 줘", "clear"), ("이 노래 진짜 좋다", "chat none"),
+)
+UNABLE = re.compile(r"못|없|안 (?:돼|되)|어려")
 
 
 class Real(FakeRoles):
@@ -367,6 +381,28 @@ def speeches(rounds: int) -> None:
         print(f"{sum(n for name, n in chosen.items() if name in wanted.split())}/{rounds} {heard}   {dict(chosen)}")
 
 
+def wishes(rounds: int) -> None:
+    good = 0
+    for heard, *right in WISHES:
+        ends, said = Counter(), Counter()
+        for _ in range(rounds):
+            a, session, templates, out = asyncio.run(told(heard, True))
+            print(f"--- {heard}\n{out}", file=sys.stderr)
+            wish = {k: sorted(v) if isinstance(v, list) else v for _, done in a.stage.of("wish") for k, v in done.items()}
+            words = " / ".join(session.reports)
+            if right[0] == CANNOT:
+                fits = not wish and bool(UNABLE.search(words))
+            elif isinstance(right[0], str):
+                fits = list(wish) == [right[0]] if right[0] in ("color", "text") else not wish and " ".join(templates) in right[0].split()
+            else:
+                fits = wish in right
+            good += fits
+            ends[f"{'' if fits else 'WRONG '}{wish or ' '.join(templates)}"] += 1
+            said[words] += 1
+        print(f"{heard}\n   {dict(ends)}\n   {dict(said.most_common(3))}", flush=True)
+    print(f"{good} of {rounds * len(WISHES)} right")
+
+
 def everyday(rounds: int) -> None:
     took, right = [], 0
     for heard, wanted, playing, talk in EVERYDAY:
@@ -384,11 +420,11 @@ def everyday(rounds: int) -> None:
 
 
 if __name__ == "__main__":
-    what = sys.argv.pop(1) if sys.argv[1:2] in (["misheard"], ["speech"], ["everyday"], ["corrected"]) else ""
+    what = sys.argv.pop(1) if sys.argv[1:2] in (["misheard"], ["speech"], ["everyday"], ["corrected"], ["wishes"]) else ""
     rounds = int(sys.argv[1]) if len(sys.argv) > 1 else 1
     with tempfile.TemporaryDirectory() as folder, mock.patch.object(actions, "STATE_FILE", Path(folder) / "state.json"):
         if what:
-            {"misheard": issue_170, "speech": speeches, "everyday": everyday, "corrected": issue_178}[what](rounds)
+            {"misheard": issue_170, "speech": speeches, "everyday": everyday, "corrected": issue_178, "wishes": wishes}[what](rounds)
         else:
             for sentence in sys.argv[2:] or SENTENCES:
                 for _ in range(rounds):
