@@ -79,6 +79,14 @@ async def settle(rounds: int = 60) -> None:
         await asyncio.sleep(0.002)
 
 
+async def until(there, seconds: float = 5) -> None:
+    """Waits for what a busy machine may bring late; the assertion that follows says what is missing."""
+    for _ in range(int(seconds / 0.002)):
+        if there():
+            return
+        await asyncio.sleep(0.002)
+
+
 class LateCase(StageTest):
     def setUp(self) -> None:
         super().setUp()
