@@ -97,7 +97,7 @@ always enough for the thing it was shown for. A finished change (6 h) or a new v
 - `set_mode` with the reason `orb_hold` opens a `tap` exchange for as long as he holds the screen of a muted phone, and `{"type":"release"}` says that he has let go: his words are taken as whole.
   All he says while he holds is for her. From the release on the phone sends silence, because the Haru session steps with the sound that comes in and has to go on to its answer; the gateway ends
   the exchange after it, or a second after the release when no words were recognised. The reason `mute` turns a continuous conversation into such an exchange without his voice, so an answer under
-  way is not cut off; what was said before it is judged as in the conversation. Without a playback reference `orb_hold` also stops her clip: his voice alone could not
+  way is not cut off; what was said before it is judged as in the conversation. Without a playback reference `orb_hold` also stops her clip, because his voice alone could not, and she says nothing until he lets go
 - phone -> gateway `{"type":"aecho","aecho":bool}`: what the phone's conversation audio really has now, sent whenever its audio session starts or ends
   (the echo canceller attached for it, or not). `hello` declares the reference a conversation would have (`aecho` for the FULL capture mode),
   whichever mode the phone is in when it says hello, because the gateway may open the conversation itself (a wake call, a report).

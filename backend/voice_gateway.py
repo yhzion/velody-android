@@ -1009,6 +1009,12 @@ class PhoneSession:
         sentence = self._sentence
         return sentence is not None and (sentence.fresh or sentence.handed is not None and sentence.handed is not but)
 
+    @property
+    def only_listens(self) -> bool:
+        """He holds the screen of a phone without the playback reference. It cannot tell her voice from his, so what he says over hers would be
+        dropped as her echo: she keeps silent until he has let go."""
+        return bool(self.turn.held) and not self.aecho
+
     async def let_boss_finish(self, unless_words_since: float = math.inf) -> None:
         """Do not start to speak into the boss's sentence, nor between two halves of it: only what answers the first half
         may come before the second. Noise opens the voice detector as well, a television talks on and a song never ends:
@@ -1018,13 +1024,16 @@ class PhoneSession:
         if (answer := asyncio.current_task()) is not self._waits:
             self._waits, self._waited_s, self._wordless_s = answer, 0.0, 0.0
         then = self.deps.clock()
-        while (self.boss_goes_on() or self.unsettled(but=handover.current())) and not self.side.others_talk:
+        while (self.only_listens or self.boss_goes_on() or self.unsettled(but=handover.current())) and not self.side.others_talk:
             if handover.withdrawn():
                 raise asyncio.CancelledError  # this answers a half sentence, and must not hold up the answer to the whole
-            if self.closed or self.out_of_patience() or self.invited_at >= unless_words_since:
+            if self.closed or not self.only_listens and self.out_of_patience() or self.invited_at >= unless_words_since:
                 return
             await asyncio.sleep(0.05)
             now = self.deps.clock()
+            if self.only_listens:
+                then = now  # he says himself when he is done: that uses up no patience
+                continue
             self._waited_s += now - then
             # An early hold has recognised words in what he is saying, and there is no look-ahead after it.
             words = self.words_at > then or self.early_held and self.vad.active
@@ -1427,6 +1436,10 @@ class PhoneSession:
         if self._hushed:
             self._quiet_frames = 0 if voiced else self._quiet_frames + 1
             self._hushed = self._quiet_frames < 4
+            return []
+        if self.only_listens:
+            self._withheld.clear()
+            self._hushed, self._quiet_frames = voiced, 0  # said into the middle of what he says; ``haru_answers`` sees to the answer
             return []
         in_turn = self.haru_speaks(now)
         # Going on with his sentence takes the invitation back until it is known whether he said anything.

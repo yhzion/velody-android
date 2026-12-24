@@ -2041,6 +2041,45 @@ class HoldTest(FaultCase):
                 self.assertEqual(session.mode, "tap")
                 await phone.drop()
 
+    async def test_she_does_not_speak_into_a_hold_where_that_would_cost_his_words(self):
+        """Without the playback reference what he says over her voice is dropped as her echo."""
+        self.aecho = False
+        self.mind(template="chat")
+        self.deps.haru_factory = AnsweringHaru
+        self.times(MERGE_GAP_S=0.2)
+        self.heard += ["벨로디", "오늘 좀 피곤하네"]
+        phone, session = await self.held()
+        with mock.patch.object(AnsweringHaru, "begins", 3):  # as soon as he takes a breath
+            await phone.sound(tone(0.8, 0.3))
+            await self.pause(phone, 12)
+            await phone.sound(tone(0.8, 0.3))
+            await self.pause(phone, 12)
+            await asyncio.sleep(voice_gateway.HARU_BEGINS_S + 0.5)
+            self.assertEqual((self.heard, phone.voice_s, session.mode), ([], 0.0, "tap"), "all of it is heard, and she waits")
+            await self.lets_go(phone)
+            await self.until(lambda: phone.voice_s > 0.2)
+        self.assertEqual(self.his(session)[-1].split()[-1], "피곤하네")
+        self.assertGreater(phone.voice_s, 0.2, "and she answers when he has let go")
+        await self.is_idle(session, 8.0)
+
+    async def test_an_answer_waits_for_the_end_of_such_a_hold_however_long_it_is(self):
+        self.mind(template="time")
+        self.times(PATIENCE_S=0.2, TALK_S=0.3)
+        for aecho in (True, False):
+            with self.subTest(aecho):
+                self.aecho = aecho
+                self.heard.append("몇 시야?")
+                phone, session = await self.held()
+                await phone.sound(tone(0.8, 0.3))
+                await self.pause(phone)
+                await asyncio.sleep(1.5)
+                self.assertEqual(bool(phone.said()), aecho)
+                await self.lets_go(phone)
+                await self.until(phone.said)
+                self.assertEqual(len(phone.said()), 1)
+                await self.is_idle(session, 6.0)
+                await phone.drop()
+
 
 class DecisionTest(FaultCase):
     async def asyncSetUp(self):
