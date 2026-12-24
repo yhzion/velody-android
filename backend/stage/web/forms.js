@@ -528,8 +528,9 @@ export function build(out, item, matters) {
   });
 }
 
-/** What a form is for light and for looks that must not be blocked: boxes {m: turn and place, h: half sizes, c: middle}, coarse but honest. */
-export function boxes(item, matters) {
+/** What a form is for light and for looks that must not be blocked: boxes {m: turn and place, h: half sizes, c: middle}, coarse but honest. `soft`: also what one walks through
+ *  and still cannot see through, as high grass. */
+export function boxes(item, matters, soft = false) {
   const out = [];
   for (const part of item.parts) {
     const m = shining(part, item, matters);
@@ -552,7 +553,9 @@ export function boxes(item, matters) {
     } else if (kind === 'tree') {
       add(0, h * 0.3, 0, w * 0.09, h * 0.6, w * 0.09);
       if (part.leaf) add(0, h * 0.68, 0, w * 0.8, h * 0.5, w * 0.8, 0.45);
-    } else if (kind === 'tuft' || kind === 'beam') continue;
+    } else if (kind === 'tuft' || kind === 'beam') {
+      if (soft && kind === 'tuft') add(0, h * 0.4, 0, w * 0.9, h * 0.8, w * 0.9);
+    }
     else if (kind === 'ridge' || kind === 'crown') add(0, h * 0.3, 0, w * 0.8, h * 0.6, d);
     else if (kind === 'truss' || kind === 'coil') add(0, h / 2, 0, w, h, d, 0.25);
     else if (kind === 'horn') add(0, h * 0.7, 0, w * 0.6, h * 0.6, d * 0.6);

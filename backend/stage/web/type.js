@@ -686,6 +686,7 @@ export class Type {
       done++;
     }
     this.behindTime = this.tick < want - 2;
+    this.cut(t);
     this.write(t);
     return this.count;
   }
@@ -840,6 +841,25 @@ export class Type {
 
   // ---- letting go
 
+  piecesOf(l, w, c) {
+    const each = word(w.go, 'each', 'letter');
+    if (w.sign) return w.sign.whole;
+    return each === 'jamo' ? c.glyph.parts : each === 'shard' ? c.glyph.broken(clamp(Math.round(num(w.go, 'cut', 5)), 2, 8), l.seed + c.k) : c.glyph.whole;
+  }
+
+  /** Cuts the letters that will soon go to pieces, one in a frame: all at once in the moment in which they go would take too long. */
+  cut(t) {
+    for (const l of this.order ?? []) {
+      if (l.from > t + 0.02) return;
+      for (const w of l.words) {
+        if (w.release < t || w.release > t + 3 || w.cut >= w.letters.length) continue;
+        w.cut = (w.cut ?? 0) + 1;
+        this.piecesOf(l, w, w.letters[w.cut - 1]);
+        return;
+      }
+    }
+  }
+
   release(l, w, t) {
     const { world } = this;
     const go = w.go;
@@ -864,7 +884,7 @@ export class Type {
     for (const c of w.letters) {
       if (w.sign && c.k) break; // the drawing is one thing
       const glyph = w.sign ?? c.glyph;
-      const list = w.sign ? glyph.whole : each === 'jamo' ? glyph.parts : each === 'shard' ? glyph.broken(clamp(Math.round(num(go, 'cut', 5)), 2, 8), l.seed + c.k) : glyph.whole;
+      const list = this.piecesOf(l, w, c);
       this.pose(l, w, c, null, t - 1e-4, POSE);
       const em = w.sign ? POSE.em : c.em;
       const [cos, sin] = [Math.cos(POSE.a), Math.sin(POSE.a)];

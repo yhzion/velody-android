@@ -18,9 +18,19 @@ def tight(text: str) -> str:
     return re.sub(r"[\W_]", "", text.lower())
 
 
+def in_rows(seen) -> str:
+    """What was read, row by row and from left to right: the reader itself goes by upper edges, and the key word of a line is the larger one."""
+    rows: list[list] = []
+    for text, box in sorted(zip(seen["rec_texts"], seen["rec_boxes"].tolist()), key=lambda s: -(s[1][3] - s[1][1])):  # the large ones make the rows
+        middle = (box[1] + box[3]) / 2
+        row = next((r for r in rows if r[0][1][1] < middle < r[0][1][3]), None)
+        row.append((text, box)) if row else rows.append([(text, box)])
+    return "".join(text for row in sorted(rows, key=lambda r: r[0][1][1] + r[0][1][3]) for text, _ in sorted(row, key=lambda s: s[1][0]))
+
+
 found = []
 for l in lines:
-    read = "".join(eye.predict(str(folder / f"{l['n']}.jpg"))[0]["rec_texts"])
+    read = in_rows(eye.predict(str(folder / f"{l['n']}.jpg"))[0])
     want, got = tight(l["text"]), tight(read)
     share = sum(b.size for b in SequenceMatcher(None, want, got, autojunk=False).get_matching_blocks()) / max(1, len(want))
     found.append(share)

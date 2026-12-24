@@ -6,7 +6,7 @@ import { KINDS } from './forms.js';
 import { Space } from './space.js';
 import { Painter, PICTURE } from './velody.js';
 import { Verses } from './verses.js';
-import { lens, linesOf, Way } from './way.js';
+import { lens, linesOf, toward, Way } from './way.js';
 
 const HER = { x: PICTURE / 2, y: PICTURE * 0.54, r: 92 }; // where and how large she is in the picture of her
 const AHEAD = 2; // scenes that are built before the camera is in them
@@ -60,7 +60,8 @@ export class Take {
 
   /** Nothing is known of any song. */
   end() {
-    this.music = this.way = this.next = null;
+    this.music = this.way = this.next = this.score = null;
+    this.points = [];
     this.plan = null;
     this.verses.clear();
     for (const set of this.sets.values()) set.dispose();
@@ -69,6 +70,8 @@ export class Take {
     this.worker?.terminate();
     this.worker = null;
     this.beam = 0;
+    this.from = null;
+    this.turned = false;
   }
 
   /** The song, or better measurements of it. */
@@ -85,31 +88,50 @@ export class Take {
     this.changed = true;
   }
 
+  /** The choreography, when it is another: wherever she dances the point of the song she needs room for arms and legs. */
+  dances(v) {
+    const score = v?.dancer?.score;
+    if (!score || score === this.score || v.dancer.id !== this.music.id) return;
+    this.score = score;
+    const { beats } = this.music.beats;
+    const at = (count) => beats[clamp(Math.round(score.first + count * score.per), 0, beats.length - 1)];
+    const points = score.slots.filter((s) => s.is === 'point').map((s) => [at(s.from), at(s.from + s.counts)]);
+    if (`${points}` === `${this.points}`) return;
+    this.points = points;
+    this.changed = true;
+  }
+
   verse(n, cue, korean) {
     this.verses.tell(n, cue, korean);
   }
 
   size(w, h, dpr) {
-    this.turned = this.w !== w || this.h !== h;
+    const other = this.w !== w || this.h !== h;
     Object.assign(this, { w, h, dpr, lens: lens(w, h) });
     this.space.size(w, h, Math.min(dpr, 2));
-    if (this.turned) this.changed = true;
+    if (other && this.worker) this.turned = true;
   }
 
   // ---------------------------------------------------------------- laying the way
 
   lay(now) {
     this.changed = false;
-    const anew = this.turned || now < 0.5 || !this.way;
     this.turned = false;
     this.worker ??= Object.assign(new Worker(new URL('bake.js', import.meta.url), { type: 'module' }), { onmessage: ({ data }) => this.built(data) });
-    this.worker.postMessage({ lay: { music: this.music, plan: this.plan, screen: { w: this.w, h: this.h } }, keep: now + SOON, anew });
+    this.worker.postMessage({ lay: { music: { ...this.music, points: this.points }, plan: this.plan, screen: { w: this.w, h: this.h } }, keep: now + SOON, anew: now < 0.5 || !this.way });
+  }
+
+  /** The phone has been opened or folded: the same way with its lines set for the other screen. */
+  turn() {
+    this.turned = false;
+    this.worker.postMessage({ screen: { w: this.w, h: this.h } });
   }
 
   /** The way has been laid. What of it is as before stays the very same; a wholly new one is taken when its first scene stands, so that nobody looks at nothing. */
-  walk(data, anew) {
+  walk(data, anew, turned) {
     const way = Way.of(data);
-    const old = new Map(anew ? [] : (this.next ?? this.way)?.scenes.map((s) => [s.id, s]));
+    way.turned = turned;
+    const old = new Map(anew || turned ? [] : (this.next ?? this.way)?.scenes.map((s) => [s.id, s]));
     way.scenes = way.scenes.map((s) => {
       const was = old.get(s.id);
       if (!was) return s;
@@ -120,11 +142,12 @@ export class Take {
       s.weather ??= this.weather(way, s);
       for (const b of s.boards) b.scene = s;
     }
-    if (this.way && (anew || this.next)) this.next = way;
+    if (this.way && (anew || turned || this.next)) this.next = Object.assign(way, { turned: turned || this.next?.turned });
     else this.take(way);
   }
 
   take(way) {
+    this.from = way.turned && this.way ? { way: this.way, u: 0 } : null; // the camera goes over from the one to the other
     this.way = way;
     this.next = null;
     this.laid = (this.laid ?? 0) + 1;
@@ -161,7 +184,7 @@ export class Take {
   }
 
   built(data) {
-    if (data.way) return this.walk(data.way, data.anew);
+    if (data.way) return this.walk(data.way, data.anew, data.turned);
     const set = [...this.sets.values()].find((q) => q.key === data.scene);
     if (!set) return;
     if (data.lamps) set.shine(data.lamps);
@@ -223,11 +246,43 @@ export class Take {
     if (Math.abs(v.target.x - HER.x) + Math.abs(v.target.r - HER.r) > 1) v.place(HER.x, HER.y, HER.r, true);
   }
 
+  /** The camera and she for a moment after the phone has been opened or folded: still a little as they were on the other screen. */
+  past(t, s) {
+    const was = this.from?.way.scenes[s.k];
+    return was && Math.abs(was.t - s.t) < 0.01 ? { way: this.from.way, s: was, k: 1 - smooth(this.from.u) } : null;
+  }
+
+  zoom(t, s) {
+    const old = this.past(t, s);
+    return old ? lerp(this.way.zoom(t), old.way.zoom(t), old.k) : this.way.zoom(t);
+  }
+
+  /** It turns its head from where it looked on the other screen to where it looks on this one, softly and no quicker than elsewhere. */
+  settle(t, dt) {
+    const old = this.past(t, this.way.scene(t));
+    if (!old) return void (this.from = null);
+    const { from } = this;
+    const to = this.way.at(t).look;
+    from.look ??= old.way.at(t, old.s).look;
+    from.u = Math.min(1, from.u + dt / 1.6);
+    const left = Math.acos(clamp(from.look[0] * to[0] + from.look[1] * to[1] + from.look[2] * to[2], -1, 1));
+    from.look = toward(from.look, to, Math.min(0.9 * smooth(from.u * 3), left * 4) * dt);
+    if (from.u >= 1 && left < 0.002) this.from = null;
+  }
+
   /** The scenes that can be seen at a moment, the farthest first, each with the camera in its own measure. */
   layers(t, sig) {
     const { way } = this;
     let s = way.scene(t);
     let cam = way.at(t, s);
+    const old = this.past(t, s);
+    if (old) {
+      const c = old.way.at(t, old.s);
+      const mix = (key) => cam[key].map((v, k) => lerp(v, c[key][k], old.k));
+      const [look, up] = [this.from.look, mix('up')];
+      const d = look[0] * up[0] + look[1] * up[1] + look[2] * up[2];
+      cam = { eye: mix('eye'), look, up: norm(up.map((v, k) => v - look[k] * d)) };
+    }
     if (!this.still) this.breathe(cam, t, sig);
     const shaped = (q) => q && this.sets.get(q)?.shaped;
     // The camera is in another scene when it is through the surface between them, not when the table of that one begins.
@@ -339,9 +394,12 @@ export class Take {
   frame(t, dt, sig, has, v, step) {
     if (!this.ready) return false;
     t = Math.max(0, t);
+    this.dances(v);
     if (this.changed) this.lay(t);
     if (!this.way) return false;
+    if (this.turned) this.turn();
     this.furnish(t);
+    if (this.from) this.settle(t, dt);
     this.upload(t);
     const { way, space, verses } = this;
     const s = way.scene(t);
@@ -359,7 +417,7 @@ export class Take {
     this.rich = to(this.rich, has.glow ? 1 : 0, 0.8);
     this.many = to(this.many, has.motes, 0.5);
     this.scale = to(this.scale, has.points, 0.12);
-    const open = (this.still ? 1 : 1 + 0.02 * (sig.energy - 0.6) - 0.012 * sig.pulse * sig.bass) / way.zoom(t);
+    const open = (this.still ? 1 : 1 + 0.02 * (sig.energy - 0.6) - 0.012 * sig.pulse * sig.bass) / this.zoom(t, s);
     const { tx, ty } = this.lens; // that of this screen, even while the way is still that of another
     const view = { tx: tx * open, ty: ty * open };
     space.lens = view;
@@ -372,6 +430,8 @@ export class Take {
       if (!alive) return null;
       if (!places.has(scene)) {
         const h = way.read(scene, 'she', t, [0, 0, 0, 0, 0], 5);
+        const old = this.past(t, scene);
+        if (old) old.way.read(old.s, 'she', t, [0, 0, 0, 0, 0], 5).forEach((v, k) => (h[k] = lerp(h[k], v, old.k)));
         const up = way.upright(scene, t);
         const k = h[4] + h[3] * 1.08;
         places.set(scene, { x: h[0] + up[0] * k, y: h[1] + up[1] * k, z: h[2] + up[2] * k, r: h[3], foot: h[1], leap: h[4], up });
@@ -395,6 +455,7 @@ export class Take {
     const glow = sung ? smooth((t - sung.board.t0) / 0.35) * smooth((sung.board.t1 - t) / 0.35) : 0;
     space.lamps[7] = 0;
     if (sung) space.lamps.set([sung.board.x + sung.n[0] * 1.2, sung.board.y0 + sung.board.h * 0.5, sung.board.z + sung.n[1] * 1.2, glow * (verses.kind === 'neon' ? 1.6 : /wall|wrap|shadow/.test(sung.board.on) ? 1.1 : 0.45) * (0.8 + 0.5 * sig.pulse) * own], 4);
+    if (sung) space.words?.set([(sung.board.w * sung.board.fit) / 2, (sung.board.h * sung.board.fit) / 2]); // half its size: what is behind it steps back
     space.lampColors.set((verses.kind === 'neon' && s.weather.colors.length ? brightest(s.weather.colors) : s.weather.ink).map((c) => c ** 2.2), 3);
     space.draw(layers, { time: t, pulse: sig.pulse * (0.4 + 0.6 * sig.bass), rich: this.rich, motes: this.many * own, scale: this.scale, lens: view }, (layer, view, flip) => {
       const { gl } = space;

@@ -1,7 +1,7 @@
 // The surveyor, the mason and the lamplighter of a song's space, beside the page: lays the way (way.js), puts the things of a scene where they belong,
 // makes triangles of their forms (forms.js), and then works out for every corner how much light comes to it from the sky, from the lamps and from
 // what stands around it.
-// In: {lay: what a Way is made of, keep, anew}, {scene, light}, or {drop: scene}. Out: {way}; {scene, lamps}; {scene, id, bytes, n, box, moves, lit} for every piece,
+// In: {lay: what a Way is made of, keep, anew}, {screen}, {scene, light}, or {drop: scene}. Out: {way}; {scene, lamps}; {scene, id, bytes, n, box, moves, lit} for every piece,
 // first without and then with its light.
 import { boxes, build, chance, meets, Mesh, placed, STRIDE } from './forms.js';
 import { planned, Way } from './way.js';
@@ -23,6 +23,7 @@ const rays = Array.from({ length: RAYS }, (_, k) => { // over a half ball, more 
 });
 
 let way = null;
+let told = []; // all of which it was made, one after the other: for another screen it is made of the same again
 const queue = [];
 let working = false;
 onmessage = ({ data }) => {
@@ -30,9 +31,12 @@ onmessage = ({ data }) => {
     for (const job of queue) if (job.scene === data.drop) job.dropped = true;
     return;
   }
-  if (data.lay) {
-    way = new Way(planned(data.lay), data.anew ? null : way, data.keep);
-    postMessage({ way: way.plain(), anew: data.anew });
+  if (data.lay || data.screen) {
+    if (data.anew) told = [];
+    if (data.lay) told.push(data);
+    else way = null;
+    for (const { lay, keep } of data.lay ? [data] : told) way = new Way(planned({ ...lay, screen: data.screen ?? lay.screen }), data.anew ? null : way, keep);
+    postMessage({ way: way.plain(), anew: data.anew, turned: !data.lay });
     return;
   }
   const job = furnished(data);

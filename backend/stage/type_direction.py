@@ -121,9 +121,11 @@ def key_word(words: list[str], known: Counter) -> int:
 
 
 def phrases(text: str) -> list[str]:
-    """The words of a line. Japanese is written without spaces: there a new one begins where kana are followed by something else. As PHRASE in web/way.js, which
-    has to know in how many rows a line can stand."""
-    return re.sub(r"(?<=[\u3041-\u309f])(?=[\u30a1-\u30fa\u4e00-\u9fff])", " ", text).split()
+    """The words of a line. Japanese is written without spaces: there a new one begins where kana are followed by something else. And what is only sounds in a
+    chain, eh-eh-eh-eh-eh, is taken by twos, or it could stand in one row alone and very small. As phrases() in web/way.js, which has to know in how many rows
+    a line can stand."""
+    text = re.sub(r"(?<=[\u3041-\u309f])(?=[\u30a1-\u30fa\u4e00-\u9fff])", " ", text)
+    return re.sub(r"\S{13,}", lambda m: re.sub(r"((?:[^-]+-){2})(?=[^-]+-)", r"\1 ", m[0]), text).split()
 
 
 def verse(n: int, text: str, sheet: dict | None, loud: float | None, *, act: str | None = None, song: dict[int, str] | None = None) -> str:

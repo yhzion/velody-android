@@ -769,6 +769,7 @@ export class Space {
 
   pane(layer, { at, x, y, shape }) {
     const { gl } = this;
+    if (!layer.view) this.aim(layer); // the scene before the opening may not be drawn itself
     gl.useProgram(this.programs.pane.program);
     const c = this.programs.pane.at;
     gl.uniformMatrix4fv(c.uView, false, layer.view);
