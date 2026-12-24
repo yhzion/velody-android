@@ -38,7 +38,7 @@ from zoneinfo import ZoneInfo
 
 import model_choice
 import models
-from common import BROWSER, MATERIALS, STAGE_URL
+from common import BROWSER, IN_3D, MATERIALS, STAGE_URL
 
 log = logging.getLogger("lookup")
 
@@ -1383,10 +1383,21 @@ def _jobs(plan: dict, here: str, ask: str, model: str, location: dict | None, ha
     if see := plan.get("see"):
         names = see.get("ko") or "", see.get("en") or ""
         add(f"{names[0]} 사진", "materials", photos, *names)
-        # Always: whether there is a true one is seen by the finder, not guessed by the plan. Nobody asked for it, so nobody
-        # is told when there is none.
-        add("", "materials", solid, *names)
+        # Always: whether there is a true one is seen by the finder, not guessed by the plan. Only who asked for it is told
+        # when there is none.
+        add(f"{names[0] or names[1]} 3D 모델" if IN_3D.search(ask) else "", "materials", solid, *names)
     return jobs
+
+
+def _still_meant(materials: list[dict], see: dict, in_3d: bool) -> list[dict]:
+    """What may stay of the pictures of the moment before when this thing is to be seen now. The screen shows the first thing it
+    is given, so another one from before would stand in the place of the one he asked for."""
+    import finder
+    names = [n for n in see.values() if n]
+    if in_3d:
+        return [m for m in materials if m["of"] in names and m["kind"] != "video"]
+    return [m for m in materials if m["kind"] == "map" or m["of"] in names
+            or m["kind"] == "video" and any(set(finder.words_of(n)) <= set(finder.words_of(m["of"])) for n in names)]  # "뮤츠" is another one than "뮤"
 
 
 def _look(ask: str, model: str, have: dict | None, location: dict | None, said: str, show: Callable[[dict], None], guests: bool = False) -> dict:
@@ -1419,6 +1430,12 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
     data = {k: v for k, v in have.items() if keep and k not in ("not_found", "web" if queries else "")}
     if "map" in plan and data.pop("map", None):  # another one is on its way
         data["materials"] = [m for m in data.get("materials", []) if m["kind"] != "map"]
+    if plan["see"]:
+        in_3d = IN_3D.search(ask) is not None
+        if in_3d:  # a map would lie over the whole screen
+            data.pop("map", None)
+        if kept := _still_meant(data.pop("materials", []), plan["see"], in_3d):
+            data["materials"] = kept
     data.update({"now": f"{datetime.now(SEOUL):%Y-%m-%d %H:%M (%a)}", "asked": [*(have.get("asked") or [])[-2:], ask] if keep else [ask]})
     answered: set[str] = set()
     lock = threading.Lock()
