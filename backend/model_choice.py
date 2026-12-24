@@ -19,7 +19,7 @@ BASE_URL = "http://127.0.0.1:10100/v1"
 CHAT_URL = f"{BASE_URL}/chat/completions"
 HEADERS = {"Content-Type": "application/json", "Authorization": "Bearer opencodex-loopback"}
 PATH = Path.home() / ".config" / "velody" / "models.json"
-BUNKER, OPUS, SONNET = "datamaker/bunker-flash", "anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6"
+BUNKER, OPUS, SONNET, HAIKU = "datamaker/bunker-flash", "anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6", "anthropic/claude-haiku-5-5"
 
 
 @dataclass(frozen=True)
@@ -41,11 +41,11 @@ ROLES = {  # in the order in which he sees them
     "screen": Role("화면 만들기", "대답에 맞는 화면을 그려요."),
     "lesson": Role("선생님 설명", "단계별로 가르치는 수업을 쓰고, 틀린 곳이 없는지 확인해요.", OPUS, within=30),
     "speech": Role("사람들 앞에서 하는 말", "앞에 있는 사람들에게 할 이야기를 써요. 바로 인사하는 동안 쓰니까 조금 느려도 돼요.", OPUS, within=30),
-    "eyes": Role("그림과 영상 보기", "사진과 무대 영상을 보고 알맞은 것을 골라요. 그림을 볼 수 있는 모델만 쓸 수 있어요.", stand_ins=(BUNKER, OPUS), effort="none", sees=True),
+    "eyes": Role("그림과 영상 보기", "사진과 무대 영상을 보고 알맞은 것을 골라요. 그림을 볼 수 있는 모델만 쓸 수 있어요.", stand_ins=(HAIKU, OPUS), effort="none", sees=True),
     "song": Role("노래 장면", "노래의 장면을 연출하고, 새 노래를 지어요. 다음에 트는 노래부터 바뀌어요."),
-    "dance": Role("안무", "노래에 맞는 춤을 짜요.", stand_ins=(BUNKER, OPUS), effort="none"),
-    "lyrics": Role("가사 번역", "외국어 가사를 한국어로 옮겨요.", stand_ins=(BUNKER, OPUS, SONNET), effort="none"),
-    "agent": Role("맡긴 일", "파일 정리나 조사처럼 맡기신 일을 해요.", stand_ins=(BUNKER, OPUS), within=30),
+    "dance": Role("안무", "노래에 맞는 춤을 짜요.", stand_ins=(HAIKU, OPUS), effort="none"),
+    "lyrics": Role("가사 번역", "외국어 가사를 한국어로 옮겨요.", stand_ins=(HAIKU, OPUS, SONNET), effort="none"),
+    "agent": Role("맡긴 일", "파일 정리나 조사처럼 맡기신 일을 해요.", stand_ins=(HAIKU, OPUS), within=30),
     "app": Role("앱 고치기", "벨로디 앱에 기능을 넣거나 고쳐요.", within=30),
 }
 DEFAULTS = {id: role.default for id, role in ROLES.items()}

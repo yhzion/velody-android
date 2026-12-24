@@ -44,20 +44,20 @@ class ModelRolesFileTest(unittest.TestCase):
         self.assertEqual(data["mind"][0]["model"], "datamaker/bunker-flash")
         self.assertEqual(
             [e["model"] for e in data["quick"]],
-            ["datamaker/bunker-flash", "anthropic/claude-opus-5-6"],
+            ["datamaker/bunker-flash", "anthropic/claude-haiku-5-5"],
         )
         self.assertEqual(
             [e["model"] for e in data["deep"]],
-            ["datamaker/bunker-flash", "anthropic/claude-opus-5-6"],
+            ["datamaker/bunker-flash", "anthropic/claude-haiku-5-5"],
         )
         self.assertEqual(
             [e["model"] for e in data["hard"]],
-            ["datamaker/bunker-flash", "anthropic/claude-opus-5-6"],
+            ["datamaker/bunker-flash", "anthropic/claude-haiku-5-5"],
         )
         self.assertEqual(data["quick"][1]["reasoning_effort"], "low")
         self.assertEqual(data["hard"][1]["reasoning_effort"], "max")
         self.assertEqual([e["model"] for e in data["lesson"]], ["anthropic/claude-opus-5-6"], "his choice, and nobody stands in")
-        self.assertEqual([e["model"] for e in data["speech"]], ["anthropic/claude-opus-5-6", "datamaker/bunker-flash"])
+        self.assertEqual([e["model"] for e in data["speech"]], ["anthropic/claude-opus-5-6", "anthropic/claude-haiku-5-5"])
 
     def test_whoever_he_chooses_for_lessons_takes_its_time(self):
         model_choice.PATH.write_text(json.dumps({"lesson": roles.EAGER}), encoding="utf-8")
@@ -82,9 +82,9 @@ class CallRoleTest(unittest.TestCase):
 
         for role in ("mind", "quick"):  # what one spoken question takes
             self.assertEqual(roles.call_role(role, [{"role": "user", "content": "날씨"}], transport=transport).text, "네")
-        self.assertEqual(asked, ["datamaker/bunker-flash", "anthropic/claude-opus-5-6", "anthropic/claude-opus-5-6"])
+        self.assertEqual(asked, ["datamaker/bunker-flash", "anthropic/claude-haiku-5-5", "anthropic/claude-haiku-5-5"])
 
-    def test_every_role_asks_the_chosen_model_first_and_bunker_flash_last(self):
+    def test_every_role_asks_the_chosen_model_first_and_haiku_last(self):
         model_choice.PATH.write_text('{"mind": "zai/glm-5.4"}', encoding="utf-8")
         self.addCleanup(model_choice.PATH.unlink)
         for role in roles.load_roles().keys() - {"lesson", "speech"}:
@@ -96,7 +96,7 @@ class CallRoleTest(unittest.TestCase):
 
             with self.assertRaises(roles.RoleError):
                 roles.call_role(role, [{"role": "user", "content": "x"}], transport=transport)
-            self.assertEqual(asked, ["zai/glm-5.4", "datamaker/bunker-flash"], role)
+            self.assertEqual(asked, ["zai/glm-5.4", "anthropic/claude-haiku-5-5"], role)
 
     def test_a_model_that_refuses_the_effort_still_answers(self):
         efforts = []
@@ -125,13 +125,13 @@ class CallRoleTest(unittest.TestCase):
 
         result = roles.call_role("quick", input_messages, max_tokens=123, transport=transport)
         self.assertIsInstance(result, roles.RoleResult)
-        self.assertEqual(result.model, "anthropic/claude-opus-5-6")
+        self.assertEqual(result.model, "anthropic/claude-haiku-5-5")
         self.assertEqual(result.text, "안녕하세요 보스")
         self.assertIsInstance(result.elapsed_ms, int)
         self.assertGreaterEqual(result.elapsed_ms, 0)
         self.assertEqual(
             [c[1]["model"] for c in calls],
-            ["datamaker/bunker-flash", "anthropic/claude-opus-5-6"],
+            ["datamaker/bunker-flash", "anthropic/claude-haiku-5-5"],
         )
         url, payload, headers, timeout = calls[0]
         self.assertEqual(url, "http://127.0.0.1:10100/v1/chat/completions")
@@ -148,7 +148,7 @@ class CallRoleTest(unittest.TestCase):
 
         def transport(url, payload, headers, timeout):
             calls.append(payload["model"])
-            if payload["model"] == "anthropic/claude-opus-5-6":
+            if payload["model"] == "anthropic/claude-haiku-5-5":
                 raise http_error(url, 503, "unavailable")
             return ok("   \n")
 
@@ -156,10 +156,10 @@ class CallRoleTest(unittest.TestCase):
             roles.call_role("deep", [{"role": "user", "content": "x"}], transport=transport)
         self.assertEqual(
             calls,
-            ["datamaker/bunker-flash", "anthropic/claude-opus-5-6"],
+            ["datamaker/bunker-flash", "anthropic/claude-haiku-5-5"],
         )
         message = str(cm.exception)
-        self.assertIn("anthropic/claude-opus-5-6", message)
+        self.assertIn("anthropic/claude-haiku-5-5", message)
         self.assertIn("503", message)
         self.assertIn("datamaker/bunker-flash", message)
         self.assertIn("empty", message)
@@ -176,7 +176,7 @@ class CallRoleTest(unittest.TestCase):
         message = str(cm.exception)
         self.assertIn("datamaker/bunker-flash", message)
         self.assertIn("429", message)
-        self.assertIn("anthropic/claude-opus-5-6", message)
+        self.assertIn("anthropic/claude-haiku-5-5", message)
         self.assertIn("timeout", message)
         self.assertEqual(len(cm.exception.attempts), 2)
         self.assertIn(";", message)
@@ -245,9 +245,9 @@ class CallRoleTest(unittest.TestCase):
             return ok('앞말 {"ok": true} 뒤말')
 
         result = roles.call_role("hard", [{"role": "user", "content": "x"}], json_mode=True, transport=transport)
-        self.assertEqual(result.model, "anthropic/claude-opus-5-6")
+        self.assertEqual(result.model, "anthropic/claude-haiku-5-5")
         self.assertEqual(json.loads(result.text), {"ok": True})
-        self.assertEqual(calls, ["datamaker/bunker-flash", "anthropic/claude-opus-5-6"])
+        self.assertEqual(calls, ["datamaker/bunker-flash", "anthropic/claude-haiku-5-5"])
 
     def test_json_mode_all_invalid_raises_with_invalid_json_reasons(self):
         def transport(url, payload, headers, timeout):
@@ -257,7 +257,7 @@ class CallRoleTest(unittest.TestCase):
             roles.call_role("hard", [{"role": "user", "content": "x"}], json_mode=True, transport=transport)
         message = str(cm.exception)
         self.assertIn("datamaker/bunker-flash", message)
-        self.assertIn("anthropic/claude-opus-5-6", message)
+        self.assertIn("anthropic/claude-haiku-5-5", message)
         self.assertIn("invalid json", message)
         self.assertEqual(len(cm.exception.attempts), 2)
 
@@ -343,7 +343,8 @@ class StreamTest(unittest.TestCase):
     def test_the_finished_thought_goes_only_to_the_model_that_reads_it(self):
         """Muse Glimmer answers at once after it (#94); another model chosen for the slot, and the fallback, get the messages as they are."""
         plain = [{"role": "user", "content": "안녕"}]
-        for chosen, thinks, sent in (("local/dmvm-flash", False, True), ("local/dmvm-flash", True, False), ("datamaker/bunker-flash", False, False)):
+        stand_in = "anthropic/claude-haiku-5-5"
+        for chosen, thinks, sent in (("local/dmvm-flash", False, True), ("local/dmvm-flash", True, False), ("datamaker/bunker-flash", False, False), (stand_in, False, False)):
             asked = []
 
             @contextlib.contextmanager
@@ -356,7 +357,7 @@ class StreamTest(unittest.TestCase):
             roles._resting.clear()
             with mock.patch.object(model_choice, "current", lambda: {**model_choice.DEFAULTS, "mind": chosen}):
                 self.assertEqual("".join(roles.stream_role("mind", plain, 100, connect, thinks=thinks)), "네")
-            self.assertEqual([p["model"] for p in asked], [chosen, roles.RESERVE if chosen == "datamaker/bunker-flash" else "datamaker/bunker-flash"])
+            self.assertEqual([p["model"] for p in asked], [chosen, roles.RESERVE if chosen == stand_in else stand_in])
             self.assertEqual(asked[0]["messages"], [*plain, roles.FINISHED_THOUGHT] if sent else plain)
             self.assertEqual(asked[1]["messages"], plain)
         self.assertEqual(plain, [{"role": "user", "content": "안녕"}], "the caller's messages stay as they are")
@@ -406,7 +407,7 @@ class StreamTest(unittest.TestCase):
     def test_the_next_model_is_asked_only_as_long_as_nothing_was_written(self):
         out = self.stream(TimeoutError(), self.lines({"content": "네"}))
         self.assertEqual("".join(out), "네END")
-        self.assertEqual([p["model"] for p in self.asked], ["datamaker/bunker-flash", "anthropic/claude-opus-5-6"])
+        self.assertEqual([p["model"] for p in self.asked], ["datamaker/bunker-flash", "anthropic/claude-haiku-5-5"])
         self.asked.clear()
         roles._resting.clear()
 

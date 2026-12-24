@@ -1016,7 +1016,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
                                               match_wake=lambda t: "벨로디" in t)
         self.assertEqual(holder["state"], ("continuous", True, True))
         self.assertEqual(FakeHaru.opened, [], "no conversation is opened while the song plays")
-        self.assertEqual(spoken, ["네, 보스."])
+        self.assertEqual(spoken, [voice_gateway.GREETINGS[0]])
         states = [e["state"] for e in events if isinstance(e, dict) and e.get("type") == "state"]
         self.assertEqual(states[-1], "listening", "after the greeting clip Velody listens again")
 
