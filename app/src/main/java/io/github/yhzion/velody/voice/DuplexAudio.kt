@@ -473,10 +473,10 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         val heard = microphones.heard
         val mic = heard?.record?.routedDevice?.type ?: heard?.device ?: microphoneOf(planned)
         val output = audioTrack?.routedDevice?.type ?: planned ?: bluetoothMusic()?.type ?: AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-        val now = AudioInUse(cancelsEcho, deviceName(mic), deviceName(output))
+        val now = AudioInUse(cancelsEcho, deviceName(mic), deviceName(output), sessionActive && route?.inCar == true)
         if (now == toldAudio && !always) return
         toldAudio = now
-        Log.i(TAG, "audio in use: microphone ${now.mic}, sound ${now.output}, route ${route?.route}, echo cancelled ${now.cancelsEcho}")
+        Log.i(TAG, "audio in use: microphone ${now.mic}, sound ${now.output}, route ${route?.route}${if (now.inCar) " in a car" else ""}, echo cancelled ${now.cancelsEcho}")
         listener?.onAudioInUse(now)
     }
 
