@@ -83,7 +83,6 @@ data class StageAddress(private val base: HttpUrl, private val device: String, p
 sealed interface PageMessage {
     data object Ready : PageMessage
     data object Tap : PageMessage
-    data object Hold : PageMessage
     data class Say(val text: String) : PageMessage
     data class Music(val action: String) : PageMessage
     data class Video(val playing: Boolean) : PageMessage
@@ -103,7 +102,6 @@ sealed interface PageMessage {
             when (obj.optText("type")) {
                 "ready" -> Ready
                 "tap" -> Tap
-                "hold" -> Hold
                 "say" -> obj.optText("text").trim().ifEmpty { null }?.let { Say(it) }
                 "music" -> Music(obj.optText("action"))
                 "video" -> Video(obj.getBoolean("playing"))

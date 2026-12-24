@@ -16,6 +16,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
@@ -61,12 +62,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
@@ -77,6 +82,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -113,7 +119,7 @@ fun VelodyRoot(
     val needsPermission by controller.part { it.needsPermission }
     val update by controller.part { it.update }
     val online by controller.part { it.connection == Connection.ONLINE }
-    val mode by controller.part { it.mode }
+    val muted by controller.part { it.mode != Mode.CONTINUOUS }
     val question by controller.part { it.question }
     val signIn by controller.part { it.signIn }
     var showPermissionIntro by rememberSaveable { mutableStateOf(startWithPermissionIntro) }
@@ -142,15 +148,27 @@ fun VelodyRoot(
         val address = remember(settings.serverHost, settings.token) {
             StageAddress.of(settings, VoiceController.DEVICE_NAME)
         }
-        if (address != null) StageView(controller, address, stage, Modifier.fillMaxSize())
+        // While the microphone is muted, all of this is one button to talk, the mute button too: a short tap on it still
+        // unmutes. What lies above keeps its touches.
+        val held = if (muted && !showPermissionIntro && !showSettings) Modifier.holdToTalk(controller) else Modifier
+        Box(Modifier.fillMaxSize().then(held)) {
+            if (address != null) StageView(controller, address, stage, Modifier.fillMaxSize())
 
-        // Lies over the page until it can be seen, and returns when the page is lost.
-        AnimatedVisibility(visible = !stage.ready, enter = fadeIn(tween(250)), exit = fadeOut(tween(900))) {
-            Box(Modifier.fillMaxSize()) {
-                NativeVelody(controller)
-                // The page is not there: a question that waits is shown natively, in a place of its own.
-                QuestionCard(question, controller, Modifier.fillMaxSize())
+            // Lies over the page until it can be seen, and returns when the page is lost.
+            AnimatedVisibility(visible = !stage.ready, enter = fadeIn(tween(250)), exit = fadeOut(tween(900))) {
+                Box(Modifier.fillMaxSize()) {
+                    NativeVelody(controller)
+                    // The page is not there: a question that waits is shown natively, in a place of its own.
+                    QuestionCard(question, controller, Modifier.fillMaxSize())
+                }
             }
+
+            MuteButton(
+                muted = muted,
+                ink = argbColor(stage.ink),
+                onToggle = controller::toggleMute,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp),
+            )
         }
 
         Hud(
@@ -163,12 +181,7 @@ fun VelodyRoot(
             onSettings = { showSettings = true },
         )
 
-        // Explicit switch between always-listening conversation and push-to-talk.
-        ModeSwitch(
-            continuous = mode == Mode.CONTINUOUS,
-            onClick = { if (mode == Mode.CONTINUOUS) controller.onOrbTap() else controller.onOrbLongPress() },
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp),
-        )
+        HeldEdge(controller, Modifier.fillMaxSize())
 
         if (showPermissionIntro) {
             PermissionIntroScreen(
@@ -217,7 +230,6 @@ private fun NativeVelody(controller: VoiceControllerApi) {
                     .size((layout.radius * 2f).toDp())
             },
             onTap = controller::onOrbTap,
-            onLongPress = controller::onOrbLongPress,
         )
     }
 }
@@ -254,7 +266,7 @@ private fun Hud(
         if (unreachable) delay(4_000) // an ordinary start is quicker
         value = unreachable
     }
-    val color by animateColorAsState(ink, tween(1_400), label = "ink")
+    val color by inkNow(ink)
     val quiet = color.copy(alpha = 0.62f)
     val (start, end) = cameraMargins()
     Row(
@@ -277,7 +289,7 @@ private fun Hud(
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             val (notice, onNotice) = when {
                 update != null -> update.text to null
-                needsPermission -> "마이크를 켜 주세요" to onRequestPermissions
+                needsPermission -> "마이크 권한이 필요해요" to onRequestPermissions
                 lost -> "연결 안 됨" to onSettings
                 else -> null to null
             }
@@ -306,16 +318,29 @@ private fun Hud(
     }
 }
 
+/** What the app writes over the page follows its ink, as the page goes from one scene to the next. */
 @Composable
-private fun ModeSwitch(continuous: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val label = if (continuous) "상시 대화" else "푸시 투 톡"
-    val accent = if (continuous) Color(0xFF9CC2FF) else Color.White.copy(alpha = 0.86f)
-    val description = if (continuous) "상시 대화 모드, 누르면 푸시 투 톡으로 전환" else "푸시 투 톡 모드, 누르면 상시 대화로 전환"
+private fun inkNow(ink: Color): State<Color> = animateColorAsState(ink, tween(1_400), label = "ink")
+
+/** The page leaves this much free for the button in the middle of its bottom row. */
+private val MUTE_BUTTON_WIDTH = 88.dp
+
+/** The microphone, on or muted. Screen readers also hear how to talk while it is muted. */
+@Composable
+internal fun MuteButton(muted: Boolean, ink: Color, onToggle: () -> Unit, modifier: Modifier = Modifier) {
+    val accent = if (muted) Color.White.copy(alpha = 0.86f) else Color(0xFF9CC2FF)
+    val labelColor by inkNow(ink)
+    // The page's buttons beside it do not move for larger text, so the label grows only as far as there is room.
+    val labelSize = with(LocalDensity.current) { minOf(11.sp.toDp(), 12.5.dp).toSp() }
     Column(
         modifier = modifier
+            .widthIn(max = MUTE_BUTTON_WIDTH)
             .clip(RoundedCornerShape(16.dp))
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = description }
+            .toggleable(value = !muted, role = Role.Switch, onValueChange = { onToggle() })
+            .semantics {
+                contentDescription = "마이크"
+                stateDescription = if (muted) "음소거. 화면을 누르고 있는 동안 말할 수 있어요" else "켜짐. 계속 듣고 있어요"
+            }
             .padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -326,38 +351,33 @@ private fun ModeSwitch(continuous: Boolean, onClick: () -> Unit, modifier: Modif
                 .background(Color(0xFF11131A).copy(alpha = 0.66f)),
             contentAlignment = Alignment.Center,
         ) {
-            Canvas(Modifier.size(24.dp)) {
+            // A layer of its own: the gap beside the slash is cut out of the icon, whatever lies behind.
+            Canvas(Modifier.size(24.dp).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
                 val stroke = 2.2.dp.toPx()
-                if (continuous) {
-                    // Sound waves: always listening.
-                    drawCircle(accent, radius = 2.4.dp.toPx(), center = center)
-                    for (r in listOf(6f, 10f)) {
-                        val radius = r.dp.toPx()
-                        drawArc(accent, -52f, 104f, false,
-                            Offset(center.x - radius, center.y - radius), Size(radius * 2, radius * 2),
-                            style = Stroke(stroke, cap = StrokeCap.Round))
-                        drawArc(accent, 128f, 104f, false,
-                            Offset(center.x - radius, center.y - radius), Size(radius * 2, radius * 2),
-                            style = Stroke(stroke, cap = StrokeCap.Round))
-                    }
-                } else {
-                    // Microphone: push to talk.
-                    val top = center.y - 9.dp.toPx()
-                    drawRoundRect(accent, Offset(center.x - 3.4.dp.toPx(), top),
-                        Size(6.8.dp.toPx(), 11.5.dp.toPx()), CornerRadius(3.4.dp.toPx()),
-                        style = Stroke(stroke))
-                    drawArc(accent, 0f, 180f, false,
-                        Offset(center.x - 6.4.dp.toPx(), center.y - 3.5.dp.toPx()),
-                        Size(12.8.dp.toPx(), 12.dp.toPx()), style = Stroke(stroke, cap = StrokeCap.Round))
-                    drawLine(accent, Offset(center.x, center.y + 8.5.dp.toPx()),
-                        Offset(center.x, center.y + 11.dp.toPx()), stroke, StrokeCap.Round)
-                    drawLine(accent, Offset(center.x - 4.dp.toPx(), center.y + 11.dp.toPx()),
-                        Offset(center.x + 4.dp.toPx(), center.y + 11.dp.toPx()), stroke, StrokeCap.Round)
+                val top = center.y - 10.dp.toPx()
+                val body = Size(6.8.dp.toPx(), 11.5.dp.toPx())
+                drawRoundRect(accent, Offset(center.x - body.width / 2, top), body, CornerRadius(body.width / 2),
+                    style = if (muted) Stroke(stroke) else Fill)
+                drawArc(accent, 0f, 180f, false,
+                    Offset(center.x - 6.4.dp.toPx(), center.y - 4.5.dp.toPx()),
+                    Size(12.8.dp.toPx(), 12.dp.toPx()), style = Stroke(stroke, cap = StrokeCap.Round))
+                drawLine(accent, Offset(center.x, center.y + 7.5.dp.toPx()),
+                    Offset(center.x, center.y + 10.dp.toPx()), stroke, StrokeCap.Round)
+                drawLine(accent, Offset(center.x - 4.dp.toPx(), center.y + 10.dp.toPx()),
+                    Offset(center.x + 4.dp.toPx(), center.y + 10.dp.toPx()), stroke, StrokeCap.Round)
+                if (muted) {
+                    val from = Offset(center.x - 9.dp.toPx(), center.y - 9.dp.toPx())
+                    val to = Offset(center.x + 9.dp.toPx(), center.y + 9.dp.toPx())
+                    drawLine(Color.Black, from, to, stroke * 2.6f, StrokeCap.Round, blendMode = BlendMode.Clear)
+                    drawLine(accent, from, to, stroke, StrokeCap.Round)
                 }
             }
         }
         Spacer(Modifier.height(4.dp))
-        Text(label, color = Color.White.copy(alpha = 0.82f), fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        Text(
+            if (muted) "음소거" else "마이크 켜짐",
+            color = labelColor.copy(alpha = 0.82f), fontSize = labelSize, fontWeight = FontWeight.Medium, maxLines = 1,
+        )
     }
 }
 

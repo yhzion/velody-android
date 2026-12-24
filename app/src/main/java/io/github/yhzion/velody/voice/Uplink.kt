@@ -50,23 +50,24 @@ internal class Uplink(private val open: Boolean) {
     var speaking = false
         private set
 
-    /** [loudness]: 0 without music, 1 at full volume, less while it is lowered. */
-    fun push(samples: ShortArray, count: Int, loudness: Float, herVoice: Boolean, send: (ShortArray, Int) -> Unit) {
+    /** [loudness]: 0 without music, 1 at full volume, less while it is lowered. Returns whether he can be heard: not while
+     * silence takes the place of her voice. */
+    fun push(samples: ShortArray, count: Int, loudness: Float, herVoice: Boolean, send: (ShortArray, Int) -> Unit): Boolean {
         if (loudness != music) musicChanged(loudness)
         if (open && herVoice) {
             quiet(count)
             sendSilence(count, send)
-            return
+            return false
         }
         if (music == 0f) {
             send(samples, count)
-            return
+            return true
         }
         val heard = gate.process(samples, 0, count)
         if (learning > 0) {
             learning -= count
             send(samples, count)
-            return
+            return true
         }
         if (gate.isOpen) {
             sinceSpeech = 0
@@ -76,7 +77,7 @@ internal class Uplink(private val open: Boolean) {
         }
         if (!open) {
             send(samples, count)
-            return
+            return true
         }
         owed += count
         for (frame in heard) {
@@ -87,7 +88,11 @@ internal class Uplink(private val open: Boolean) {
             sendSilence(owed, send)
             owed = 0
         }
+        return true
     }
+
+    /** He was not heard for a while: what the gate knew of the music is old, and nobody speaks. */
+    fun restart() = musicChanged(0f)
 
     private fun musicChanged(loudness: Float) {
         when {
