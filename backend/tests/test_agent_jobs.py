@@ -97,6 +97,22 @@ class AgentJobsTest(JobsCase):
         agent_jobs.settle(back, 2, True, "옮겼다")
         self.assertEqual(agent_jobs.look(back).acts, [10])
 
+    def test_what_came_of_an_act_outlives_the_folder_it_lay_in(self):
+        """A job of his mail that fails loses its proposals at once: what it had done would be read as nothing."""
+        job = agent_jobs.start("새 메일 알려 줘", "부탁", private=True)
+        for number, kind in enumerate(("web", "mail", "mail", "mail"), 1):
+            (job.acts_dir / str(number)).mkdir(parents=True)
+            (job.acts_dir / str(number) / "act.json").write_text(json.dumps({"id": "a", "kind": kind}))
+        agent_jobs.settle(job, 1, True, "찾아봐도 된다")  # a leave to search changes nothing
+        agent_jobs.spend(job, 2)  # it broke off while being done
+        agent_jobs.spend(job, 3)
+        agent_jobs.settle(job, 3, True, "보냈다")
+        agent_jobs.settle(job, 4, False, "보스가 거절했다. 하지 않았다")
+        self.left(job, code="1")
+        self.assertEqual((agent_jobs.look(job).state, job.acts_dir.exists()), ("failed", False))
+        (back,) = self.restarted()
+        self.assertEqual(sorted(agent_jobs.outcomes(back)), ["done", "not done", "unsure"])
+
     def private(self):
         job = agent_jobs.start("새 메일 알려 줘", "부탁 " + PRIVATE, private=True)
         self.left(job, out=PRIVATE)
@@ -344,6 +360,45 @@ class EntrustedTest(ActionsCase):
         self.assertEqual([self.proposed(does) for does in (presses, refuses, says_yes, says_yes_and_presses_no, says_no)], [(["mail"], [True]), ([], [False]), ([], []), ([], [False]), ([], [False])])
         self.assertEqual(self.proposed(presses_too_late)[0], [], "a stopped job does nothing any more")
 
+    def test_the_screen_is_told_what_came_of_it_and_never_what_it_was(self):
+        """1.2.0 told the screen only that the job was over, and after his no it read that the entry had been added."""
+        def drawn(answer, does=lambda act, folder, before: "했다"):
+            a, session, agent = self.entrusted("김 대리한테 못 간다고 메일 보내 줘", "끝이에요.")
+            agent.running = True
+
+            async def flow():
+                await self.say(a, session, "김 대리한테 못 간다고 메일 보내 줘")
+                agent.propose(agent.jobs[0], self.MAIL)
+                for _ in range(100):
+                    if session.question is not None:
+                        break
+                    await asyncio.sleep(0.01)
+                await self.press(session, answer)
+                await asyncio.sleep(0.05)  # what he agreed to is being done
+                agent.running = False
+                for _ in range(200):
+                    if agent.jobs[0].told:
+                        break
+                    await asyncio.sleep(0.01)
+                for task in list(a._background):
+                    task.cancel()
+
+            with mock.patch.object(actions, "JOB_LOOK_S", 0.01), mock.patch.object(agent_acts, "do", does):
+                run(flow())
+            return a.stage.of("show")[0][2]["data"]["state"], [told[1]["state"] for told in a.stage.of("facts")]
+
+        def unsure(act, folder, before):
+            raise agent_acts.Unsure("답이 오지 않았다")
+
+        def both(what):
+            return (actions.HANDED_OVER, [f"아직 하는 중. {what}", f"끝났다. {what}"])
+
+        self.assertIn("아직 바꾸거나 보낸 것은 없다", actions.HANDED_OVER)
+        self.assertEqual(drawn("네, 메일 보내기"), both("하려던 것을 했다"))
+        self.assertEqual(drawn(actions.NO["answer"]), (actions.HANDED_OVER, ["끝났다. 하려던 것은 하지 않았다"]))
+        self.assertEqual(drawn("네, 메일 보내기", unsure), both("바꾸거나 보내려던 것이 됐는지 확인하지 못했다"))
+        self.assertEqual(drawn("네, 메일 보내기", lambda act, folder, before: agent_acts.Nothing("못 보냈다")), both("하려던 것은 하지 않았다"))
+
     def test_a_new_document_needs_no_press(self):
         async def nothing(a, session, agent):
             self.assertEqual(session.questions, [])
@@ -413,7 +468,7 @@ class EntrustedTest(ActionsCase):
         session.transcript = [("user", "계약서 읽어 줘")]
         a.roles.text = "계약금은 계좌 110-123-456789로 보내야 해요."
         run(a._job_news(session, job, "m0"))
-        self.assertEqual(a.stage.of("facts"), [("m0", {"result": self.REPORT}, "private")], "drawn, and nothing is looked up from it")
+        self.assertEqual(a.stage.of("facts"), [("m0", {"state": "끝났다. 이번에 바꾸거나 보낸 것은 없다", "result": self.REPORT}, "private")], "drawn, and nothing is looked up from it")
         a.stage.sent.clear()
         session.transcript.append(("assistant", self.REPORT))
         return a, session, job

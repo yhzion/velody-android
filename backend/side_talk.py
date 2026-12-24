@@ -69,6 +69,7 @@ MERGING_S = 2.0  # words not handed over so long after they were recognised neve
 
 FOLLOWS = "follows after"
 THE_ROUTER, NO_TALK, A_YES = "the router", "no side talk lately", "a yes or a no"
+THE_EAR = "the ear"
 WORKS = ("agent", "job", "allow", "dev", "song")  # what the router may not take for his by itself
 LOOKED_UP = ("research", "recall", "explain", "unable")  # ... and these only when they ask for something by their form
 WISH_RE = re.compile(r"(?:번역|글자|글씨|자막|가사|배경|그림|화면|색).*(?:좋겠|싶|빼|없애|바꿔|바꾸|줄여|키워|크게|작게|밝|어둡|어두|안보|안나|보여(?:줘|달|줄)|너무(?:커|크|작|많|진|흐)|커졌|커서|작아|(?:해|으로|만)써?(?:줘|달)|치워|지워|초기화|가리|가려)"
@@ -164,6 +165,7 @@ class Words:
     unanswered: bool = False  # the ear was asked and has given no answer
     followed: bool = False  # they came right after her answer
     into_hers: bool = False  # said while she was speaking: what she says is no answer to them
+    heard_her: float = -math.inf  # her last voice when they began: what she says to them afterwards does not make them follow her
     known: bool = False  # whether they are for her has been decided
 
     @property
@@ -258,11 +260,15 @@ class SideTalk:
         now = self.now()
         words = self.speaking
         if words is None or now - words.heard_at > MERGING_S and began > words.heard_at or words.began == self.request_began != began:
-            words = self.speaking = Words(began, now, into_hers=self.session.haru_speaks(now))  # what comes after his request is no part of it
+            words = self.speaking = Words(began, now, into_hers=self.session.haru_speaks(now),  # what comes after his request is no part of it
+                                          heard_her=self.session.assistant_last_voice)
         words.heard_at = now
-        if not words.sure:
-            why, words.sure = self.evidence(text, began if self.held(began) else words.began)
-            words.why = why or words.why
+        if words.why == THE_EAR and phrases.normalize(text) != phrases.normalize(words.asked_about):
+            # Its yes was about fewer words: "고마워." alone is said to her, "고마워. 나는 설거지하고 누워 있을게" is not (1.2.0).
+            words.why = ""
+            if not words.into_hers:
+                self.session.withhold_haru()  # what she has begun to say to the first words waits for the new verdict
+        self._weigh(words, text, began if self.held(began) else words.began)
         if not words.weak:
             self._invite()
             return self._told(words)
@@ -275,7 +281,7 @@ class SideTalk:
         words.asked_about, words.heard, words.denied, words.unanswered = text, False, False, False  # what it has said was about other words
         words.asked = self.session._spawn(self._ask(words, text))
 
-    def evidence(self, text: str, began: float) -> tuple[str, bool]:
+    def evidence(self, text: str, began: float, heard_her: float | None = None) -> tuple[str, bool]:
         """What tells without a model that ``text`` is for her, and whether that is certain."""
         session = self.session
         if self.held(began):
@@ -306,12 +312,22 @@ class SideTalk:
             return "the first words after her question", False
         if self.one_request and YES_RE.fullmatch(phrases.normalize(text)):
             return A_YES, False
-        talked = max(session.assistant_last_voice, self.for_her_at)
+        talked = max(session.assistant_last_voice if heard_her is None else heard_her, self.for_her_at)
         if self.aside_at is not None and session.said_at < self.aside_at or session.music_playing:
             return "", False
         if began - talked < FOLLOW_S:
             return f"{FOLLOWS} {max(0.0, began - talked):.1f} s", False
         return "", False
+
+    def _weigh(self, words: Words, text: str, began: float) -> None:
+        """Takes what tells without a model that ``words`` are for her. That she has just spoken does not count again for words the ear has refused."""
+        if words.sure:
+            return
+        why, words.sure = self.evidence(text, began, words.heard_her)
+        if words.denied and why.startswith(FOLLOWS) and phrases.normalize(text) == phrases.normalize(words.asked_about):
+            words.followed = True
+        else:
+            words.why = why or words.why
 
     async def _ask(self, words: Words, text: str) -> None:
         started = self.now()
@@ -327,7 +343,7 @@ class SideTalk:
         if for_her:
             self._told(words)
             self._invite()
-            self._believe(words, "the ear")
+            self._believe(words, THE_EAR)
             return
         if words.why and words.weak and not words.known:
             words.why, words.followed = "", words.why != NO_TALK
@@ -448,11 +464,9 @@ class SideTalk:
         if typed:
             words = Words(self.now(), self.now(), "typed", True)
         else:
-            words = self.speaking or Words(self.now(), self.now())
+            words = self.speaking or Words(self.now(), self.now(), heard_her=self.session.assistant_last_voice)
             self.speaking = None
-            if not words.sure:
-                why, words.sure = self.evidence(text, words.began)
-                words.why = why or words.why
+            self._weigh(words, text, words.began)
         for some in (self.refused, self.doubtful):
             while text in some:
                 some.remove(text)  # he says it now, whoever has said it before
@@ -517,7 +531,7 @@ class SideTalk:
 
     def _hers(self, words: Words, kind: str) -> bool:
         if words.why or kind == "none":
-            return words.why == "the ear" or kind != "none"
+            return words.why == THE_EAR or kind != "none"
         if words.denied and self.one_request:
             return False  # the ear has taken its time
         if kind in WORKS:

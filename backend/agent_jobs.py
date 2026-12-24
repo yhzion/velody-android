@@ -64,6 +64,7 @@ class Job:
     launched: bool = False  # it runs; before that it waits until nothing runs that it must not run beside
     result: str = ""
     work: str = ""  # the folder of its files and its conversation, which a later job may go on with
+    came: dict = field(default_factory=dict)  # the number of an act -> what came of it: kept with the job, for the folder of a private one goes when it ends
     acts: list = field(default_factory=list, repr=False)  # the numbers of what waits to be done
     waits: str = field(default="", repr=False)  # the question that waits for his button
     looked: float = field(default=0.0, repr=False)
@@ -291,9 +292,20 @@ def spend(job: Job, number: int) -> bool:
     """Whether an act may be done now. It is said once, for good: what broke off in the middle is not done a second time."""
     try:
         (job.acts_dir / str(number) / "spent").touch(exist_ok=False)
-        return True
     except (FileExistsError, FileNotFoundError):  # spent already, or gone with the job that had it in memory
         return False
+    with contextlib.suppress(FileNotFoundError):
+        _came(job, number, "unsure")  # until it is settled nobody knows
+    return True
+
+
+def _came(job: Job, number: int, outcome: str) -> None:
+    """Keeps what came of an act with the job. A leave to search changes nothing outside and is not kept."""
+    with _lock:
+        if str(number) not in job.came and act(job, number)[0]["kind"] == "web":
+            return
+        job.came[str(number)] = outcome
+        _save(job)
 
 
 def once(job: Job, what: str) -> bool:
@@ -305,10 +317,17 @@ def once(job: Job, what: str) -> bool:
         return False
 
 
-def settle(job: Job, number: int, good: bool, text: str) -> None:
-    """What came of an act, for the run that waits for it."""
+def settle(job: Job, number: int, good: bool, text: str, note: str = "") -> None:
+    """What came of an act, for the run that waits for it. ``note``: "partly", "not done" or "unsure", where ``good`` does not tell it."""
+    with contextlib.suppress(FileNotFoundError):  # the folder of a private job that has ended
+        _came(job, number, note or ("done" if good else "not done"))
     with contextlib.suppress(FileNotFoundError):  # the job was removed meanwhile
         _write(job.acts_dir / str(number) / "done.json", json.dumps({"ok": good, "text": text}, ensure_ascii=False))
+
+
+def outcomes(job: Job) -> list[str]:
+    """What came of each thing the job wanted done outside and that was begun or refused: "done", "partly", "not done" or "unsure"."""
+    return list(job.came.values())
 
 
 def stop(job: Job) -> bool:
