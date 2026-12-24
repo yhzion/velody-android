@@ -94,17 +94,24 @@ def answer(device: str, data: dict) -> tuple[str, dict]:
                 one.signs_in.forget()
             if kind == "signed_in":
                 one.signs_in.finish(device, data)
-                for consent in means.COMPANY.values():
-                    means.allow(consent, True)
+                _his_yes()
     except Unread as exc:
         trouble = str(exc)
     return "connectors", {"items": cards(device, one, trouble)}
+
+
+def _his_yes() -> None:
+    """That he signs in there says yes to what is read there, as soon as it can be. What he has decided himself stays as it is, and it is no yes to another way."""
+    for name, consent in means.COMPANY.items():
+        if microsoft.reads(name) and not means.asked_before(consent):
+            means.allow(consent, True)
 
 
 def _look() -> None:
     """He wants to know how everything stands now."""
     if (last := microsoft.missing()):
         microsoft.check(again=True)
+        _his_yes()
     if last or any(company.way(name) is not microsoft for name in means.COMPANY):
         before = company_read.state()
         company_read.look(again=before["state"] != "on" and time.time() - before.get("at", 0.0) > AGAIN_S)

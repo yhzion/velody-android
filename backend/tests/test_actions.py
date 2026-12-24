@@ -1598,6 +1598,22 @@ class BareOrderTest(ActionsCase):
         session.transcript = asked or list(self.ASKED)
         return a, session, lambda: agent.orders() + a.spawned + [r[0][1] for r in memory.recorded]
 
+    def test_the_news_of_a_change_to_the_app_does_not_take_the_stage_of_a_song(self):
+        """2026-12-24 20:19: his yes put a picture of the news where the song was performed, for two minutes."""
+        words = "설정 화면 글자를 더 크게 바꿔 줘"
+        for playing in (False, True):
+            a, session, gone = self.answered(words, words, "dev", [])
+            session.music_playing = playing
+
+            async def flow():
+                await self.say(a, session, words)
+                if session.question:
+                    await self.press(session, actions.YES["answer"])
+
+            run(flow())
+            self.assertEqual(gone(), [words])
+            self.assertEqual([what["optional"] for kind, *_, ask, what in a.stage.sent if kind == "show" and ask == actions.APP_NEWS], [playing])
+
     def test_a_yes_to_her_question_puts_the_whole_order_to_him(self):
         order = "다운로드 폴더의 파일들을 지워"
         for words, order in (("응 지워 줘", order), ("응 전부 지워", order), ("지워 줘", order), ("아니 두 번 돌리라고 해", "빌드 탭에 테스트 두 번 돌리라고 해"), ("응 닫아 줘", "빌드 탭을 닫아"),

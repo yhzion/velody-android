@@ -1110,7 +1110,7 @@ class Actions:
         async def change(phone, order: str, agreed: bool, proof=None) -> None:
             if not consent.harmless("build", order):
                 pressed_for(proof)
-            self.show(phone, APP_NEWS, data={"state": "만들기 시작함"})
+            self.show(phone, APP_NEWS, data={"state": "만들기 시작함"}, optional=phone.music_playing)  # over the stage of a song it would stay
             self.spawn(self._start_dev(phone, order))
 
         return self.own(session, turn, raw.get("order"), change, "build")
@@ -2429,7 +2429,7 @@ class Actions:
             else:
                 question = self.update_question(session, task.version)
                 note = "부탁한 변경이 든 새 버전이 나왔다고만 한 문장으로 말한다. 묻지 않는다. 지금 받을지는 이어서 따로 묻는다."
-            self.show(session, APP_NEWS, data={"state": {"failed": "끝내지 못함", "awaiting_approval": "적용할지 보스의 결정을 기다림"}.get(task.stage, "새 버전이 나옴")})
+            self.show(session, APP_NEWS, data={"state": {"failed": "끝내지 못함", "awaiting_approval": "적용할지 보스의 결정을 기다림"}.get(task.stage, "새 버전이 나옴")}, optional=session.music_playing)
             plain = phrases.brief(facts["problem"] if task.stage == "failed" else facts["done"])
             if not await tell_about(self, session, task.request, facts, note, plain or ("부탁하신 일이 다 됐어요." if question else NO_MODEL),
                                     keep=False, asks=question is None):

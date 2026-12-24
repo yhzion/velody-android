@@ -361,6 +361,13 @@ class PreparedTest(Dances):
         with mock.patch.object(point_dance, "learn", side_effect=learned), mock.patch.object(point_dance, "scout"):
             return asyncio.run(go())
 
+    def test_nothing_counts_as_told_before_the_song_has_its_own_screen(self) -> None:
+        """What is sent for no screen reaches nobody: a song that was told of too early would never get its music."""
+        p = performance.Performance.__new__(performance.Performance)
+        p.session, p.moment, p.told, p.telling = mock.Mock(send=mock.AsyncMock()), 0, {}, asyncio.Lock()
+        asyncio.run(p._tell_all())
+        self.assertEqual((p.told, p.session.send.await_count), ({}, 0))
+
     def test_a_made_up_move_until_the_real_one_is_known(self) -> None:
         def learned(track, song, step, ready, wanted):
             ready(self.keep())
