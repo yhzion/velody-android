@@ -342,6 +342,9 @@ class FakeWeather:
                 "next_hours": [], "days": [{**day, "day": name} for name in ("오늘", "내일", "모레")]}
 
 
+SONGS = tempfile.TemporaryDirectory()  # what has been fetched is a file, as in the cache: one that is gone is fetched again
+
+
 class FakeMusic:
     fitting, sung = staticmethod(real_music.fitting), staticmethod(real_music.sung)
 
@@ -369,7 +372,9 @@ class FakeMusic:
 
     def prepare(self, track_id):
         self.prepared.append(track_id)
-        return Path(f"/tmp/{track_id}.m4a")
+        path = Path(SONGS.name) / f"{track_id}.m4a"
+        path.touch()
+        return path
 
     def lyrics(self, title, artist, duration_ms):
         return [{"t_ms": 0, "text": "라라"}]
@@ -2344,13 +2349,17 @@ class MusicTest(ActionsCase):
             self.assertEqual([m["action"] for m in session.of("music")], ["offer"])
             self.assertEqual([song["title"] for song in a.stage.of("show")[0][2]["data"]["songs"]], ["곡0", "곡1", "곡2"])
             self.assertEqual(a.stage.of("scout"), [(["vid0aaaa", "vid1aaaa", "vid2aaaa"],)], "the dances of all that are proposed are looked for")
-            await self.press(session, "이대로 틀어 줘", settle=0.1)
+            await self.press(session, "이대로 틀어 줘")
+            for _ in range(500):  # the songs that follow are fetched and queued one by one; a busy machine takes longer
+                if len([m for m in session.of("music") if m["action"] == "queue"]) == 2:
+                    break
+                await asyncio.sleep(0.01)
 
         run(flow())
         self.assertEqual(" ".join(session.reports), "세 곡 골랐어요. 들어 볼까요?")
         play, = [m for m in session.of("music") if m["action"] == "play"]
         self.assertTrue(play["track"]["url"].endswith("/media/vid0aaaa.m4a"))
-        self.assertEqual((play["track"]["lyrics"], play["track"]["path"]), ([{"t_ms": 0, "text": "라라"}], "/tmp/vid0aaaa.m4a"))
+        self.assertEqual((play["track"]["lyrics"], play["track"]["path"]), ([{"t_ms": 0, "text": "라라"}], f"{SONGS.name}/vid0aaaa.m4a"))
         self.assertEqual([m["track"]["id"] for m in session.of("music") if m["action"] == "queue"], ["vid1aaaa", "vid2aaaa"])
         self.assertEqual(a.stage.of("perform"), [("fold", "vid0aaaa")])
         order = [m["action"] if m["type"] == "music" else m["type"] for m in session.sent]
@@ -2596,7 +2605,8 @@ class MusicTest(ActionsCase):
         track = {"id": "vid0aaaa", "title": "곡0", "artist": "가수0", "duration_ms": 200000}
 
         async def twice():
-            await a.ready(track)
+            first = await a.ready(track)
+            Path(first["path"]).unlink()  # the cache has made room
             await a.ready(track)
 
         run(twice())
