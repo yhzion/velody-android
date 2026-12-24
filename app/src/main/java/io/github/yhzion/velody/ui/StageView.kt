@@ -140,7 +140,6 @@ class StageState {
                 }
 
                 PageMessage.Tap -> controller.onOrbTap()
-                PageMessage.Hold -> controller.onOrbLongPress()
                 is PageMessage.Say -> controller.say(message.text)
                 is PageMessage.Music -> controller.music(message.action)
                 is PageMessage.Video -> controller.video(message.playing)

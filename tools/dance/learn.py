@@ -5,6 +5,7 @@
 
 It gives way: while he talks, a song plays or something is being made for him it does nothing, and stops what it was doing. Whatever is
 known already is skipped, and a song that failed is not tried again before the time that belongs to its reason (dances/unlearned.json).
+A song is only fetched and heard when the title of some video names a dance of it; one that has none does not count as tried.
 One line at the end tells what was asked, learned and not learned, and why."""
 from __future__ import annotations
 
@@ -49,21 +50,20 @@ def _get(url: str) -> str:
 def apple() -> list[dict]:
     rows = json.loads(_get(APPLE))["feed"]["results"]
     # many rows are only called "음악", so a kind can speak against a song, never for it
-    return [{"title": r["name"], "artist": r["artistName"], "date": r.get("releaseDate") or ""} for r in rows if not any(NO_DANCE.search(g["name"]) for g in r.get("genres", []))]
+    return [{"title": r["name"], "artist": r["artistName"]} for r in rows if not any(NO_DANCE.search(g["name"]) for g in r.get("genres", []))]
 
 
 def melon() -> list[dict]:
     rows = re.findall(r'rank01">.*?<a [^>]*>(.*?)</a>.*?rank02">\s*<a [^>]*>(.*?)</a>', _get(MELON), re.S)
-    return [{"title": html.unescape(t).strip(), "artist": html.unescape(a).strip(), "date": ""} for t, a in rows]
+    return [{"title": html.unescape(t).strip(), "artist": html.unescape(a).strip()} for t, a in rows]
 
 
 def chart() -> list[dict]:
-    """The songs of the chart: those of the last two months first, newest first, then the others by rank."""
+    """The songs of the chart, by rank."""
     for ask in (apple, melon):
         try:
             if rows := ask():
-                new = time.strftime("%Y-%m-%d", time.localtime(time.time() - 60 * 86400))
-                return sorted((r for r in rows if r["date"] >= new), key=lambda r: r["date"], reverse=True) + [r for r in rows if r["date"] < new]
+                return rows
         except Exception as why:  # noqa: BLE001  there is another chart
             log.info("%s does not answer: %s", ask.__name__, str(why)[:120])
     return []
@@ -180,7 +180,11 @@ def run(wanted: list[dict], most: int, quiet: Quiet) -> dict:
             track = _recording(song)
             if point_dance.known(track):
                 told["known"] += 1
+                tries -= 1
                 continue
+            if not point_dance.danced(point_dance.scout(track, learning=False)[0].result(30)):
+                tries -= 1
+                raise point_dance.Unlearned("no title of a video names a dance of it")
             heard = asyncio.run(_hear(track, quiet))
             point_dance.learn(track, lambda: heard, wanted=quiet)
             told["learned"].append(name)

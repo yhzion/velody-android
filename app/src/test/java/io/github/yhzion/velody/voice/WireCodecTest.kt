@@ -16,7 +16,6 @@ class WireCodecTest {
                 device = "samsung SM-F971N",
                 appVersion = "1.0.0",
                 mode = Mode.TAP,
-                wake = true,
                 location = LocationPayload(37.5, 127.0, 12.5),
             ),
         )
@@ -24,26 +23,25 @@ class WireCodecTest {
         assertEquals("samsung SM-F971N", json.getString("device"))
         assertEquals("1.0.0", json.getString("app_version"))
         assertEquals("tap", json.getString("mode"))
-        assertTrue(json.getBoolean("wake"))
+        assertFalse("the gateway takes a phone that says nothing of it for one that waits for a call", json.getBoolean("wake"))
         val loc = json.getJSONObject("location")
         assertEquals(37.5, loc.getDouble("lat"), 1e-9)
         assertEquals(127.0, loc.getDouble("lon"), 1e-9)
         assertEquals(12.5, loc.getDouble("accuracy"), 1e-9)
 
-        val noLoc = JSONObject(WireCodec.hello("d", "1", Mode.IDLE, false, null))
+        val noLoc = JSONObject(WireCodec.hello("d", "1", Mode.IDLE, null))
         assertEquals("idle", noLoc.getString("mode"))
-        assertFalse(noLoc.getBoolean("wake"))
         assertTrue(noLoc.isNull("location"))
         assertFalse("no playback reference is not claimed", noLoc.getBoolean("aecho"))
     }
 
     @Test
     fun encodesQuestionsAndAnswers() {
-        val hello = JSONObject(WireCodec.hello("d", "1", Mode.CONTINUOUS, true, null, aecho = true))
+        val hello = JSONObject(WireCodec.hello("d", "1", Mode.CONTINUOUS, null, aecho = true))
         assertTrue(hello.getBoolean("aecho"))
-        val mode = JSONObject(WireCodec.setMode(Mode.TAP, "orb_tap", 0.01f, true))
+        val mode = JSONObject(WireCodec.setMode(Mode.TAP, "orb_hold", true))
         assertTrue(mode.getBoolean("aecho"))
-        assertFalse(JSONObject(WireCodec.setMode(Mode.TAP, "orb_tap")).has("aecho"))
+        assertFalse(JSONObject(WireCodec.setMode(Mode.TAP, "orb_hold")).has("aecho"))
 
         val answer = JSONObject(WireCodec.answer("q7", "네 하세요"))
         assertEquals("answer", answer.getString("type"))
@@ -68,10 +66,11 @@ class WireCodecTest {
 
     @Test
     fun encodesControlMessages() {
-        val setMode = JSONObject(WireCodec.setMode(Mode.CONTINUOUS, "orb_long_press"))
+        val setMode = JSONObject(WireCodec.setMode(Mode.CONTINUOUS, "orb_unmute"))
         assertEquals("set_mode", setMode.getString("type"))
         assertEquals("continuous", setMode.getString("mode"))
-        assertEquals("orb_long_press", setMode.getString("reason"))
+        assertEquals("orb_unmute", setMode.getString("reason"))
+        assertEquals("release", JSONObject(WireCodec.release()).getString("type"))
 
         val location = JSONObject(WireCodec.location(37.1, 127.2, 8.0))
         assertEquals("location", location.getString("type"))

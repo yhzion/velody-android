@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -50,7 +52,7 @@ class VoiceController(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private var settings: Settings = loadSettings()
-    private val machine = InteractionMachine(settings.wakeEnabled)
+    private val machine = InteractionMachine()
     internal val audioThread = AudioThread()
     private val audio = DuplexAudio(appContext, audioThread)
     private lateinit var socket: VoiceLink
@@ -76,6 +78,13 @@ class VoiceController(
     private var songOn = false
     private var serviceFor: Pair<Boolean, Boolean>? = null
 
+    private val main = Handler(Looper.getMainLooper())
+    private val letGo = Runnable {
+        // Whatever has become of the mode meanwhile: the gateway keeps an exchange open for as long as he holds.
+        if (machine.held) socket.sendText(WireCodec.release())
+        changeMode(InteractionMachine.Event.Release)
+    }
+
     init {
         _ui.value = UiState(
             settings = settings,
@@ -94,9 +103,8 @@ class VoiceController(
                     // The link coming back is handled by ``handleConnected``: hello first, then the audio.
                     if (connection != Connection.ONLINE) {
                         musicPlayer.endTurn()
-                        machine.onEvent(InteractionMachine.Event.Disconnected)
                         // The conversation ends with the link: the call audio mode and the microphone go with it (#90).
-                        applyCapture()
+                        changeMode(InteractionMachine.Event.Disconnected)
                     }
                 },
                 onFailure = { message ->
@@ -151,6 +159,7 @@ class VoiceController(
                         micWave = micWave,
                         voiceLevel = voiceLevel,
                         voiceWave = voiceWave,
+                        hearing = audio.hears && machine.talking,
                     )
                 }
             }
@@ -163,16 +172,34 @@ class VoiceController(
 
     override fun onOrbTap() = changeMode(InteractionMachine.Event.OrbTap)
 
-    override fun onOrbLongPress() = changeMode(InteractionMachine.Event.OrbLongPress)
+    override fun toggleMute() = askToBeHeard(InteractionMachine.Event.MuteToggle)
 
-    /** The orb or the gateway (a wake call) opens or closes the conversation. The music follows before anything else:
-     * opening the microphone takes a quarter of a second and more, and he may already be speaking. */
+    override fun onHold() {
+        main.removeCallbacks(letGo)
+        askToBeHeard(InteractionMachine.Event.Hold)
+    }
+
+    private fun askToBeHeard(event: InteractionMachine.Event) =
+        if (hasMicPermission()) changeMode(event) else applyCapture() // which asks for the permission
+
+    /** His last syllable is still on its way through the recorder when the finger goes up. */
+    override fun onRelease() {
+        main.removeCallbacks(letGo)
+        main.postDelayed(letGo, LAST_SOUND_MS)
+    }
+
+    /** He or the gateway opens or closes the conversation. The music follows before anything else:
+     * opening the microphone takes a quarter of a second and more, and he may already be speaking.
+     * One change at a time: his touch and the gateway's word may come together, and the music follows the later one. */
+    @Synchronized
     private fun changeMode(event: InteractionMachine.Event) {
         val before = machine.mode
         val transition = machine.onEvent(event)
-        if (transition.mode != before) when (transition.mode) {
+        val begins = event == InteractionMachine.Event.Hold && machine.talking
+        if (transition.mode != before || begins) when (transition.mode) {
             Mode.IDLE -> musicPlayer.endTurn()
-            Mode.TAP -> if (socket.isOnline) musicPlayer.beginTurn() // the gateway ends it with the idle mode
+            // The gateway ends it with the idle mode. Muting begins nothing: the music stays as it is.
+            Mode.TAP -> if (socket.isOnline && event != InteractionMachine.Event.MuteToggle) musicPlayer.beginTurn()
             Mode.CONTINUOUS -> if (socket.isOnline) musicPlayer.beginTurn(CONTINUOUS_TURN_MS)
         }
         applyMachine(transition)
@@ -266,14 +293,10 @@ class VoiceController(
         prefs.edit()
             .putString(KEY_HOST, settings.serverHost)
             .putString(KEY_TOKEN, settings.token)
-            .putBoolean(KEY_WAKE, settings.wakeEnabled)
             .putBoolean(KEY_KEEP_SCREEN, settings.keepScreenOn)
             .putBoolean(KEY_SHOW_CLOCK, settings.showClock)
             .apply()
         _ui.update { it.copy(settings = settings, error = null) }
-        if (settings.wakeEnabled != machine.wakeEnabled) {
-            applyMachine(machine.onEvent(InteractionMachine.Event.WakeToggle(settings.wakeEnabled)))
-        }
         if (settings.serverHost != old.serverHost || settings.token != old.token) {
             socket.connect(settings.serverHost.ifBlank { DEFAULT_HOST }, settings.token)
         }
@@ -288,25 +311,16 @@ class VoiceController(
 
     /** Called by the foreground service stop action: stop listening and return to idle. */
     fun stopFromService() {
-        if (settings.wakeEnabled) {
-            settings = settings.copy(wakeEnabled = false)
-            prefs.edit().putBoolean(KEY_WAKE, false).apply()
-            _ui.update { it.copy(settings = settings) }
-        }
-        applyMachine(machine.onEvent(InteractionMachine.Event.WakeToggle(false)))
-        if (machine.mode != Mode.IDLE) {
-            socket.sendText(WireCodec.setMode(Mode.IDLE, "service_stop"))
-            changeMode(InteractionMachine.Event.ServerMode(Mode.IDLE, "service_stop"))
-        }
+        if (machine.mode != Mode.IDLE) changeMode(InteractionMachine.Event.Stop)
         musicPlayer.stop()
         syncService(listening = false, songOn = false)
         audio.setCaptureMode(CaptureMode.OFF)
     }
 
     private fun applyMachine(transition: InteractionMachine.Transition) {
-        _ui.update { it.copy(mode = transition.mode) }
+        _ui.update { it.copy(mode = transition.mode, hearing = it.hearing && machine.talking) }
         if (transition.sendSetMode) {
-            socket.sendText(WireCodec.setMode(transition.mode, transition.reason, audio.micNoiseFloor, audio.echoReference(transition.capture)))
+            socket.sendText(WireCodec.setMode(transition.mode, transition.reason, audio.echoReference(transition.capture)))
         }
         applyCapture()
     }
@@ -326,7 +340,7 @@ class VoiceController(
         val effective = machine.captureWhile(if (socket.isOnline) Connection.ONLINE else Connection.OFFLINE, policy)
         if (effective == CaptureMode.OFF && policy != CaptureMode.OFF) {
             // Without the gateway link there is no conversation, whoever asks for one (the link that dropped, the app
-            // resuming, the orb, the wake setting): the microphone and the call audio mode go. The foreground service
+            // resuming, the mute button): the microphone and the call audio mode go. The foreground service
             // is started all the same, as before the link was watched: Android lets only a foreground app start a
             // microphone service, so it must already be there when the boss leaves the app (#90).
             audio.setCaptureMode(CaptureMode.OFF)
@@ -364,7 +378,6 @@ class VoiceController(
                 device = DEVICE_NAME,
                 appVersion = AppUpdater.versionName(appContext).ifEmpty { "unknown" },
                 mode = machine.mode,
-                wake = machine.wakeEnabled,
                 location = payload,
                 aecho = audio.declaredEchoReference, // the conversation the gateway may open from here
             ),
@@ -387,7 +400,8 @@ class VoiceController(
                 changeMode(InteractionMachine.Event.ServerMode(event.mode, event.reason))
 
             is ServerEvent.Music -> {
-                if (event.action == "play") musicPlayer.endTurn() // the song is the answer: it is not played low
+                // The song is the answer: it is not played low, unless he is saying something new already.
+                if (event.action == "play" && !machine.talking) musicPlayer.endTurn()
                 musicPlayer.onServerMusic(event.action, event.track, event.tracks)
             }
 
@@ -532,7 +546,6 @@ class VoiceController(
     private fun loadSettings(): Settings = Settings(
         serverHost = prefs.getString(KEY_HOST, DEFAULT_HOST) ?: DEFAULT_HOST,
         token = prefs.getString(KEY_TOKEN, "") ?: "",
-        wakeEnabled = prefs.getBoolean(KEY_WAKE, true),
         keepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN, true),
         showClock = prefs.getBoolean(KEY_SHOW_CLOCK, true),
     )
@@ -546,11 +559,11 @@ class VoiceController(
         private const val TAG = "VoiceController"
         private const val KEY_HOST = "server_host"
         private const val KEY_TOKEN = "token"
-        private const val KEY_WAKE = "wake_enabled"
         private const val KEY_KEEP_SCREEN = "keep_screen_on"
         private const val KEY_SHOW_CLOCK = "show_clock"
         private const val LOCATION_INTERVAL_MS = 10 * 60_000L
         private const val LEVEL_UI_INTERVAL_MS = 33L
+        private const val LAST_SOUND_MS = 250L
 
         /** Choosing a model includes a real trial answer from it. */
         private const val MODELS_LIMIT_MS = 60_000L

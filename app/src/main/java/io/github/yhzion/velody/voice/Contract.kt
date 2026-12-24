@@ -113,7 +113,6 @@ data class UpdateNotice(val text: String, val progress: Float? = null)
 data class Settings(
     val serverHost: String = "",
     val token: String = "",
-    val wakeEnabled: Boolean = true,
     val keepScreenOn: Boolean = true,
     val showClock: Boolean = true,
 )
@@ -131,6 +130,8 @@ data class UiState(
     val micWave: FloatArray = FloatArray(32),
     /** 32 recent magnitude bins 0..1 of the assistant's voice. */
     val voiceWave: FloatArray = FloatArray(32),
+    /** The microphone is muted, he holds the screen, and what he says is really heard. */
+    val hearing: Boolean = false,
     val heard: Heard = Heard(),
     val music: MusicState = MusicState(),
     val models: ModelCatalog = ModelCatalog(),
@@ -170,11 +171,15 @@ fun UiState.linked(connection: Connection): UiState = when (connection) {
 interface VoiceControllerApi {
     val ui: StateFlow<UiState>
 
-    /** Short tap on Velody: push-to-talk exchange, or leave continuous mode. */
+    /** Short tap on Velody: ends the exchange that is open, or turns to her in a continuous conversation. */
     fun onOrbTap()
 
-    /** Long press on Velody: enter continuous conversation. */
-    fun onOrbLongPress()
+    /** The microphone is muted or not. Unmuted, the conversation is continuous. */
+    fun toggleMute()
+
+    /** While the microphone is muted he is heard from [onHold] to [onRelease]. */
+    fun onHold()
+    fun onRelease()
 
     /** The boss touched something on the page that speaks for him. */
     fun say(text: String)
@@ -219,7 +224,9 @@ open class PreviewVoiceController(initial: UiState = UiState()) : VoiceControlle
     }
 
     override fun onOrbTap() {}
-    override fun onOrbLongPress() {}
+    override fun toggleMute() {}
+    override fun onHold() {}
+    override fun onRelease() {}
     override fun say(text: String) {}
     val answers = mutableListOf<Pair<String, String>>()
     override fun answer(id: String, answer: String) {
