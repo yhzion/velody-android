@@ -112,6 +112,14 @@ void main() {
   else if (${is('ice')}) { rough = .12; through = .6; c = mix(c, vec3(.9, .97, 1.), .2 * mid.r); h = mid.r * .02; }
   else if (${is('rust')}) { float r = smoothstep(.35, .65, mid.r * .6 + big.r * .5); c = mix(c, vec3(.26, .09, .035), r); metal = 1. - r; rough = mix(.4, .95, r); h = r * .006 + small.r * .004; }
   else if (${is('glitter')}) { vec2 q = floor(u * 34.); float r = chance(q); metal = .8; rough = .35; if (fine > .02) glow += step(.86, r) * pow(max(0., sin(r * 400. + dot(V, vec3(31., 17., 23.)) * 2.4)), 14.) * 2.2 * fine; }
+  else if (${is('stripes')}) { float r = abs(fract(u.x / .62) - .5) * 2., w = fwidth(u.x / .62) * 2. + .01; c = mix(c, mix(c, vec3(max(c.r, max(c.g, c.b)) + .12), .82), smoothstep(.5 - w, .5 + w, r)); c *= .9 + .14 * mid.r; rough = .7; through = .25; }
+  else if (${is('checker')}) { vec2 q = floor(u / .9); float r = mod(q.x + q.y, 2.), j = max(line(u.x, .004, .9), line(u.y, .004, .9)); c = mix(c * .1, mix(c, vec3(.86), .35), r) * (.86 + .2 * mid.r) * (1. - .4 * j); rough = .16; wet = .5; }
+  else if (${is('planks')}) { float r = floor(u.x / .24), y = u.y + chance(vec2(r, 1.)) * 3.; vec4 g = texture(uNoise, vec2(u.x * 1.3 + r * .37, u.y * .09 + r * .61)); float j = max(line(u.x, .006, .24), line(y, .006, 3.)); c *= .62 + .42 * g.b + .3 * chance(vec2(r, floor(y / 3. + .5))); c *= 1. - .7 * j; h = g.b * .003 - j * .004; rough = .46; }
+  else if (${is('velvet')}) { c *= .55 + .2 * small.b; c += vC * pow(1. - max(0., dot(n, V)), 1.6) * .9; rough = .9; through = .15; }
+  else if (${is('squares')}) { vec2 q = floor(u / 1.3), f = abs(fract(u / 1.3) - .5); float beat = floor(uTime * 1.7 + chance(q) * 3.), r = chance(q + beat * 1.7), edge = smoothstep(.47, .455, max(f.x, f.y)); c *= .3; glow += edge * (step(.62, r) * (.5 + .5 * uPulse) + .05) * smoothstep(60., 14., far); rough = .14; wet = .55; }
+  else if (${is('led')}) { vec2 q = floor(u / .16), f = fract(u / .16) - .5; float n1 = texture(uNoise, q * vec2(.011, .006) + vec2(uTime * .012, -uTime * .045)).r, on = smoothstep(.47, .6, n1 + .07 * uPulse); float dotted = mix(smoothstep(.46, .3, length(f)), .55, smoothstep(12., 30., far)); c *= .1; glow = glow * dotted * (.08 + on); rough = .3; }
+  else if (${is('dots')}) { vec2 q = u / .5; q.x += .5 * mod(floor(q.y), 2.); float r = length(fract(q) - .5), w = fwidth(q.y) + .01; c = mix(mix(c, vec3(max(c.r, max(c.g, c.b)) + .12), .85), c, smoothstep(.27 - w, .27 + w, r)); rough = .6; }
+  else if (${is('feather')}) { vec2 q = u / vec2(.3, .42); q.x += .5 * mod(floor(q.y), 2.); vec2 f = fract(q) - vec2(.5, 1.); float r = length(f * vec2(1., .9)); c *= .74 + .34 * smoothstep(.95, .3, r) - .16 * smoothstep(.04, .0, abs(f.x)); rough = .85; through = .45; }
   rough = mix(rough, .08, shine * .85); wet = max(wet, shine * .5);
   vec3 N = h != 0. ? bump(n, h * (uRich > .3 ? 1. : 0.)) : n;
   N = normalize(mix(n, N, clamp(1.4 - far / 40., .15, 1.)));
@@ -173,10 +181,10 @@ void main() {
   if (uHeaven.x > 0. && d.y > 0.) {
     vec2 q = d.xz / (abs(d.y) + .35) * 60.; vec2 i = floor(q);
     float r = chance(i), l = length(fract(q) - .5 - (vec2(chance(i + 3.), chance(i + 7.)) - .5) * .7);
-    c += step(1. - uHeaven.x * .16, r) * smoothstep(.13, .0, l) * (.5 + .5 * sin(uTime * (1. + r * 3.) + r * 90.)) * smoothstep(.02, .3, d.y) * 1.6 * fract(r * 71.);
+    c += smoothstep(.09, .02, dot(uTop, vec3(.33))) * step(1. - uHeaven.x * .16, r) * smoothstep(.13, .0, l) * (.5 + .5 * sin(uTime * (1. + r * 3.) + r * 90.)) * smoothstep(.02, .3, d.y) * 1.6 * fract(r * 71.);
   }
   float disc = 0.;
-  if (uHeaven.z > 0.) { float a = acos(clamp(dot(d, uSun), -1., 1.)); disc = smoothstep(uHeaven.w, uHeaven.w * .93, a); c += disc * uSunny * uHeaven.z * (.8 + .3 * texture(uNoise, d.xy * 3.).r); c += uSunny * exp(-a * 7.) * .3; }
+  if (uHeaven.z > 0.) { float a = acos(clamp(dot(d, uSun), -1., 1.)), wide = uHeaven.w * mix(3.2, 1., smoothstep(.12, .6, uSun.y)); disc = smoothstep(wide, wide * .95, a); c += disc * uSunny * uHeaven.z * (.8 + .3 * texture(uNoise, d.xy * 3.).r); c += uSunny * exp(-a * 7.) * .3; }
   if (uHeaven.y > 0. && d.y > .01) {
     vec2 q = d.xz / (d.y + .12);
     float n = texture(uNoise, q * .045 + uTime * .0007).r * .62 + texture(uNoise, q * .13 - uTime * .0011).r * .28 + texture(uNoise, q * .41).r * .1;
@@ -201,9 +209,9 @@ void main() {
   vC = vec4(aColor.rgb, aColor.a * (1. - air(aAt.xyz)) * smoothstep(.6, 3., far) * smoothstep(0., 1. + r * .6, before));
   gl_Position = uView * vec4(aAt.xyz + (uRight * q.x + uUp * q.y) * r + to * min(aAt.w * .25, far * .4), 1.);
 }`;
-const HALO_FRAG = `${COMMON}
+const HALO_FRAG = `${COMMON} // a piece of a beam comes with less than no glow and has no core
 in vec2 vQ; in vec4 vC; out vec4 o;
-void main() { float l = length(vQ); float a = pow(max(0., 1. - l), 2.6) * .55 + exp(-l * 11.) * .5; a *= vC.a; o = vec4(pow(vC.rgb, vec3(.5)) * a * uHush, 0.); }`;
+void main() { float l = length(vQ); float a = vC.a < 0. ? -pow(max(0., 1. - l * l), 2.) : pow(max(0., 1. - l), 2.6) * .55 + exp(-l * 11.) * .5; a *= vC.a; o = vec4(pow(vC.rgb, vec3(.5)) * a * uHush, 0.); }`;
 
 const MOTE_VERT = `${COMMON}
 uniform mat4 uView; uniform vec3 uRight, uUp; uniform vec4 uFlow; uniform float uKind, uPixel; // where they drift, and how large they are
@@ -344,11 +352,11 @@ class Place {
   }
 
   /** One piece of it as bake.js made it. A piece that comes again only brings its light. */
-  piece({ id, bytes, n, box, lit, moves }) {
+  piece({ id, bytes, n, box, lit, moves, back }) {
     const { gl } = this.space;
     let p = this.pieces[id];
     if (!p) {
-      p = this.pieces[id] = { vao: gl.createVertexArray(), buffer: gl.createBuffer(), n, box, moves };
+      p = this.pieces[id] = { vao: gl.createVertexArray(), buffer: gl.createBuffer(), n, box, moves, back };
       gl.bindVertexArray(p.vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, p.buffer);
       gl.bufferData(gl.ARRAY_BUFFER, bytes, gl.STATIC_DRAW);
@@ -397,7 +405,7 @@ class Place {
     if (this.shadow) return;
     this.shadow = this.texture ??= shadows.pop() ?? this.space.shadowTexture();
     const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
-    this.pieces.forEach((p, k) => k && p.box.forEach((v, c) => (b[c] = c < 3 ? Math.min(b[c], v) : Math.max(b[c], v))));
+    this.pieces.forEach((p, k) => k && !p.back && p.box.forEach((v, c) => (b[c] = c < 3 ? Math.min(b[c], v) : Math.max(b[c], v))));
     if (b[0] > b[3]) b.splice(0, 6, -1, 0, -1, 1, 1, 1);
     const L = w.sun.map((v) => -v);
     const l = Math.hypot(L[0], L[2]) || 1e-6;
@@ -426,7 +434,7 @@ class Place {
     gl.useProgram(programs.shadow.program);
     gl.uniformMatrix4fv(programs.shadow.at.uView, false, m);
     this.pieces.forEach((p, k) => {
-      if (!k || p.moves) return; // the ground shades nothing, and what moves would leave its shadow behind
+      if (!k || p.moves || p.back) return; // the ground shades nothing, what is behind everything would take the sun from all, and what moves would leave its shadow behind
       gl.bindVertexArray(p.vao);
       gl.drawArrays(gl.TRIANGLES, 0, p.n);
     });

@@ -3,8 +3,9 @@
 // Metres, y up. A part is {kind, matter, x, y, z, w, h, d, turn, tilt}: its foot stands at x y z of the form, turned and tilted in degrees.
 
 /** Matters by number, as the shader of space.js knows them. */
-export const KINDS = ['plaster', 'stone', 'concrete', 'marble', 'wood', 'metal', 'glass', 'cloth', 'brick', 'tile', 'asphalt', 'sand', 'leaf', 'snow', 'lacquer', 'light', 'paper', 'water', 'windows', 'ice', 'rust', 'glitter', 'grass'];
-export const PARTS = ['block', 'post', 'cone', 'ball', 'dome', 'arch', 'ring', 'stair', 'sheet', 'rope', 'gable', 'tree', 'rock', 'crystal', 'disc', 'tube', 'tuft', 'leafs', 'bell', 'bottle', 'cup', 'drop', 'wheel', 'figure'];
+export const KINDS = ['plaster', 'stone', 'concrete', 'marble', 'wood', 'metal', 'glass', 'cloth', 'brick', 'tile', 'asphalt', 'sand', 'leaf', 'snow', 'lacquer', 'light', 'paper', 'water', 'windows', 'ice', 'rust', 'glitter', 'grass', 'stripes', 'checker', 'planks', 'velvet', 'squares', 'led', 'dots', 'feather'];
+export const PARTS = ['block', 'post', 'cone', 'ball', 'dome', 'arch', 'ring', 'stair', 'sheet', 'rope', 'gable', 'tree', 'rock', 'crystal', 'disc', 'tube', 'tuft', 'leafs', 'bell', 'bottle', 'cup', 'drop', 'wheel', 'figure',
+  'umbrella', 'shade', 'horn', 'bulb', 'coil', 'truss', 'row', 'keys', 'dart', 'beam', 'heart', 'star', 'moon', 'cloud', 'bolt', 'crown', 'wing', 'hand', 'flame', 'fish', 'bird', 'butterfly', 'gear', 'arrow', 'guitar', 'car', 'wave', 'whale', 'cat', 'sail', 'ridge'];
 export const STRIDE = 40; // bytes of a corner: place 3f, normal and sway 4b, colour 4B, matter glow shine chance 4B, way over the face 2f, light 4H
 
 const TAU = Math.PI * 2;
@@ -95,11 +96,12 @@ export function placed(part, item, out = new Float64Array(12)) {
   return out;
 }
 
-const cuts = (long) => clamp(Math.ceil(long / FACE), 1, 24);
+let most = 10; // pieces of a side: of something large, large ones, for nobody stands close to all of it
+const cuts = (long) => clamp(Math.ceil(long / FACE), 1, most);
 
 /** A box with its foot in the middle of the ground; its edges are broken, because no real edge is sharp. */
 function block(out, w, h, d, sharp = false) {
-  const b = sharp ? 0 : Math.min(0.05, w * 0.12, h * 0.12, d * 0.12);
+  const b = sharp || Math.min(w, h, d) < 0.09 ? 0 : Math.min(0.05, w * 0.12, h * 0.12, d * 0.12); // on something thin nobody sees them
   const [x, z] = [w / 2, d / 2];
   const [xi, zi, lo, hi] = [x - b, z - b, b, h - b];
   const side = (n, m, f) => out.grid(n, m, f);
@@ -186,7 +188,166 @@ const half = (n, r = 1, h = 1, from = 0) => Array.from({ length: n + 1 }, (_, k)
   return [Math.cos(a) * r, Math.sin(a) * h];
 });
 
+// ---------------------------------------------------------------- what one knows by its outline
+
+/** The outline around some round-ended bars [x0, y0, x1, y1, r], seen from a point inside: a cloud, a hand, a cat. */
+function around(bars, [cx, cy], n = 64) {
+  return Array.from({ length: n }, (_, k) => {
+    const [dx, dy] = [Math.cos((k / n) * TAU), Math.sin((k / n) * TAU)];
+    let far = 0.01;
+    for (const [x0, y0, x1, y1, r] of bars) for (let i = 0; i <= 6; i++) {
+      const [x, y] = [x0 + ((x1 - x0) * i) / 6 - cx, y0 + ((y1 - y0) * i) / 6 - cy];
+      const along = x * dx + y * dy;
+      const off = r * r - (x * x + y * y - along * along);
+      if (off > 0) far = Math.max(far, along + Math.sqrt(off));
+    }
+    return [cx + dx * far, cy + dy * far];
+  });
+}
+/** Points on a soft line through a few. */
+function soft(points, each = 5) {
+  const at = (k) => points[(k + points.length) % points.length];
+  return points.flatMap((p, k) => Array.from({ length: each }, (_, i) => {
+    const [a, b, c, u] = [at(k - 1), at(k + 1), at(k + 2), i / each];
+    return [0, 1].map((q) => p[q] + 0.5 * u * (b[q] - a[q] + u * (2 * a[q] - 5 * p[q] + 4 * b[q] - c[q] + u * (3 * (p[q] - b[q]) + c[q] - a[q]))));
+  }));
+}
+const polar = (n, r) => Array.from({ length: n }, (_, k) => [Math.cos((k / n) * TAU) * r((k / n) * TAU), Math.sin((k / n) * TAU) * r((k / n) * TAU)]);
+const OUTLINES = { // of any size: they are fitted into the part
+  heart: () => Array.from({ length: 48 }, (_, k, a = (k / 48) * TAU) => [-16 * Math.sin(a) ** 3, 13 * Math.cos(a) - 5 * Math.cos(2 * a) - 2 * Math.cos(3 * a) - Math.cos(4 * a)]),
+  star: () => Array.from({ length: 10 }, (_, k, a = (k / 10) * TAU + TAU / 4) => [Math.cos(a) * (k % 2 ? 0.42 : 1), Math.sin(a) * (k % 2 ? 0.42 : 1)]),
+  moon: () => [...Array.from({ length: 25 }, (_, k, a = 0.9 + (k / 24) * (TAU - 1.8)) => [Math.cos(a), Math.sin(a)]), ...Array.from({ length: 19 }, (_, k, a = -1.35 - (k / 18) * (TAU - 2.7)) => [0.42 + Math.cos(a) * 0.8, Math.sin(a) * 0.8])],
+  cloud: () => around([[-0.6, 0.2, 0.6, 0.2, 0.2], [-0.45, 0.35, -0.45, 0.35, 0.27], [-0.08, 0.55, -0.08, 0.55, 0.36], [0.36, 0.42, 0.36, 0.42, 0.28]], [0, 0.3], 72),
+  bolt: () => [[0.35, 1], [-0.1, 1], [-0.42, 0.44], [-0.06, 0.44], [-0.24, 0], [0.42, 0.6], [0.08, 0.6]],
+  crown: () => [[-0.42, 0], [0.42, 0], [0.5, 0.85], [0.24, 0.45], [0, 1], [-0.24, 0.45], [-0.5, 0.85]],
+  wing: () => soft([[-0.5, 0.3], [-0.36, 0.12], [-0.22, 0.2], [-0.1, 0], [0.04, 0.16], [0.18, 0.04], [0.28, 0.26], [0.42, 0.24], [0.4, 0.5], [0.52, 0.66], [0.44, 0.84], [0.5, 1], [0.2, 0.96], [-0.1, 0.8], [-0.36, 0.58]], 4),
+  hand: () => around([[0, 0, 0, 0.3, 0.2], [-0.1, 0.42, 0.12, 0.42, 0.18], [-0.24, 0.5, -0.3, 0.83, 0.065], [-0.09, 0.55, -0.11, 0.95, 0.07], [0.06, 0.55, 0.08, 0.93, 0.07], [0.2, 0.5, 0.26, 0.8, 0.06], [0.2, 0.3, 0.45, 0.52, 0.075]], [0, 0.4], 130),
+  flame: () => soft([[0, 0], [0.34, 0.12], [0.42, 0.36], [0.24, 0.62], [0.2, 0.46], [0.06, 0.7], [0.08, 1], [-0.2, 0.74], [-0.26, 0.5], [-0.36, 0.6], [-0.42, 0.3], [-0.28, 0.08]], 4),
+  fish: () => soft([[-0.5, 0.5], [-0.3, 0.2], [0, 0.08], [0.24, 0.3], [0.5, 0.02], [0.42, 0.5], [0.5, 0.98], [0.24, 0.7], [0, 0.95], [-0.3, 0.8]], 4),
+  bird: () => soft([[0, 0.3], [0.1, 0.42], [0.3, 0.62], [0.5, 0.5], [0.34, 0.84], [0.14, 0.76], [0, 0.52], [-0.14, 0.76], [-0.34, 0.84], [-0.5, 0.5], [-0.3, 0.62], [-0.1, 0.42]], 3),
+  butterfly: () => polar(96, (a) => 0.12 + Math.abs(Math.cos(a)) ** 0.7 * (0.55 + 0.45 * Math.abs(Math.sin(a * 2 + 0.2)) ** 0.6) * (Math.sin(a) < 0 ? 0.74 : 1)),
+  gear: () => Array.from({ length: 48 }, (_, k, a = (k / 48) * TAU) => [Math.cos(a) * (k % 4 < 2 ? 1 : 0.8), Math.sin(a) * (k % 4 < 2 ? 1 : 0.8)]),
+  arrow: () => [[-0.16, 0], [0.16, 0], [0.16, 0.55], [0.5, 0.55], [0, 1], [-0.5, 0.55], [-0.16, 0.55]],
+  guitar: () => polar(56, (a) => 0.62 + 0.3 * Math.sin(a) ** 2 * (Math.sin(a) < 0 ? 1.25 : 0.95) - 0.12 * Math.exp(-((Math.abs(Math.cos(a)) - 0.98) ** 2) * 60)),
+  car: () => soft([[-0.5, 0.12], [-0.3, 0], [0, 0], [0.3, 0], [0.5, 0.1], [0.5, 0.42], [0.36, 0.54], [0.24, 0.6], [0.12, 0.96], [-0.08, 1], [-0.28, 0.94], [-0.4, 0.6], [-0.5, 0.5]], 3),
+  wave: () => soft([[-0.5, 0], [0, 0], [0.5, 0], [0.42, 0.2], [0.16, 0.32], [0.1, 0.56], [0.24, 0.72], [0.42, 0.66], [0.34, 0.86], [0.12, 1], [-0.12, 0.9], [-0.26, 0.6], [-0.36, 0.25]], 4),
+  whale: () => soft([[-0.5, 0.35], [-0.42, 0.1], [-0.1, 0], [0.16, 0.12], [0.34, 0.42], [0.4, 0.66], [0.3, 0.98], [0.42, 0.9], [0.5, 1], [0.48, 0.7], [0.46, 0.36], [0.3, 0.1], [0.2, 0.3], [0, 0.52], [-0.28, 0.62], [-0.46, 0.55]].slice(0, 7).concat([[0.44, 0.84], [0.56, 0.94], [0.48, 0.64], [0.4, 0.4], [0.22, 0.46], [0, 0.56], [-0.28, 0.62], [-0.46, 0.55]]), 4),
+  cat: () => around([[0, 0.2, 0, 0.32, 0.24], [0, 0.42, 0, 0.55, 0.16], [0, 0.72, 0, 0.74, 0.17], [-0.11, 0.84, -0.13, 0.96, 0.035], [0.11, 0.84, 0.13, 0.96, 0.035], [0.14, 0.05, 0.36, 0.06, 0.05], [0.36, 0.06, 0.42, 0.22, 0.045]], [0, 0.5], 110),
+  sail: () => soft([[-0.5, 0], [0, 0.02], [0.5, 0], [0.42, 0.3], [0.2, 0.66], [-0.44, 1], [-0.42, 0.5]], 4),
+};
+/** Triangles inside an outline: ear after ear is cut off. */
+function filled(points) {
+  const left = points.map((_, k) => k);
+  const turn = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+  const out = [];
+  for (let guard = points.length * points.length; left.length > 3 && guard > 0; guard--) {
+    let cut = 0;
+    let least = Infinity;
+    for (let k = 0; k < left.length; k++) { // the shortest cut first: no long splinters
+      const ids = [left[(k + left.length - 1) % left.length], left[k], left[(k + 1) % left.length]];
+      const [a, b, c] = ids.map((i) => points[i]);
+      const long = Math.hypot(a[0] - c[0], a[1] - c[1]);
+      if (long >= least || turn(a, b, c) <= 1e-9 || left.some((i) => !ids.includes(i) && turn(a, b, points[i]) >= 0 && turn(b, c, points[i]) >= 0 && turn(c, a, points[i]) >= 0)) continue;
+      [cut, least] = [k, long];
+    }
+    out.push([left[(cut + left.length - 1) % left.length], left[cut], left[(cut + 1) % left.length]]);
+    left.splice(cut, 1);
+  }
+  out.push([...left]);
+  return out;
+}
+const drawn = new Map(); // outline -> its points between 0 and 1 and its triangles
+function outline(name) {
+  if (!drawn.has(name)) {
+    const raw = OUTLINES[name]();
+    const [lo, hi] = [Math.min, Math.max].map((f) => [0, 1].map((c) => f(...raw.map((p) => p[c]))));
+    const points = raw.map((p) => [(p[0] - lo[0]) / (hi[0] - lo[0]) - 0.5, (p[1] - lo[1]) / (hi[1] - lo[1])]);
+    if (points.reduce((a, p, k, all, q = all[(k + 1) % all.length]) => a + p[0] * q[1] - q[0] * p[1], 0) < 0) points.reverse();
+    drawn.set(name, { points, inside: filled(points) });
+  }
+  return drawn.get(name);
+}
+/** A flat body of an outline, as thick as it is deep, a little rounded towards its rim. */
+function slab(o, { w, h, d }, { points, inside }) {
+  const b = Math.min(d * 0.3, Math.min(w, h) * 0.05);
+  const [cx, cy] = [0, 0.5];
+  const shrink = ([x, y]) => [cx + (x - cx) * (1 - (2 * b) / w), cy + (y - cy) * (1 - (2 * b) / h)];
+  for (const s of [-1, 1]) {
+    for (const tri of inside) for (const i of tri) {
+      const [x, y] = shrink(points[i]);
+      o.corner(x * w, y * h, (s * d) / 2, 0, 0, s, x * w, y * h);
+    }
+  }
+  let run = 0;
+  points.forEach((p, k) => {
+    const q = points[(k + 1) % points.length];
+    const [dx, dy] = [(q[0] - p[0]) * w, (q[1] - p[1]) * h];
+    const l = Math.hypot(dx, dy) || 1;
+    const [nx, ny] = [dy / l, -dx / l];
+    const [pi, qi] = [shrink(p), shrink(q)];
+    o.grid(1, 1, (i, j) => [(i ? q : p)[0] * w, (i ? q : p)[1] * h, (j - 0.5) * (d - 2 * b), nx, ny, 0, run + i * l, j * d]);
+    for (const s of [-1, 1]) o.grid(1, 1, (i, j, [a, c] = i ? [q, qi] : [p, pi]) => [(j ? c : a)[0] * w, (j ? c : a)[1] * h, s * (d / 2 - (j ? 0 : b)), nx, ny, s, run + i * l, j * b]);
+    run += l;
+  });
+}
+const bar = (o, a, b, thick) => sweep(o, [a, b], thick, thick, 4);
+
 const BUILD = {
+  ...Object.fromEntries(Object.keys(OUTLINES).map((name) => [name, (o, p) => slab(o, p, outline(name))])),
+  ridge(o, p, seed) { // mountains far away
+    const n = 18;
+    const top = Array.from({ length: n + 1 }, (_, k, u = k / n) => [0.5 - u, Math.max(0.02, Math.sin(u * Math.PI) ** 0.7 * (0.55 + 0.45 * chance(seed, k)) * (k % 2 ? 1 : 0.74))]);
+    const points = [[-0.5, 0], [0.5, 0], ...top];
+    slab(o, p, { points, inside: top.slice(1).flatMap((t, k) => [[k + 2, k + 3, 0]]).concat([[0, 1, 2]]) });
+  },
+  umbrella: (o, p) => lathe(o, p.w, p.d, [[1, 0], [0.92, p.h * 0.3], [0.7, p.h * 0.64], [0.36, p.h * 0.9], [0, p.h]], 8, true),
+  shade: (o, p) => lathe(o, p.w, p.d, [[1, 0], [0.56, p.h]], clamp(Math.round(14 + p.w * 5), 14, 36)),
+  horn: (o, p) => lathe(o, p.w, p.d, [[0.1, 0], [0.14, p.h * 0.4], [0.24, p.h * 0.66], [0.46, p.h * 0.86], [0.78, p.h * 0.97], [1, p.h]], clamp(Math.round(16 + p.w * 5), 16, 40)),
+  bulb: (o, p) => lathe(o, p.w, p.d, [[0, 0], [0.5, p.h * 0.03], [0.84, p.h * 0.16], [1, p.h * 0.36], [0.9, p.h * 0.55], [0.56, p.h * 0.72], [0.36, p.h * 0.84], [0.36, p.h], [0, p.h]], clamp(Math.round(16 + p.w * 5), 16, 32)),
+  coil(o, p) {
+    const [turns, thick] = [clamp(Math.round(p.h / (p.w * 0.34)), 3, 9), Math.min(p.w * 0.12, 0.3)];
+    sweep(o, Array.from({ length: turns * 12 + 1 }, (_, k) => [Math.cos((k / 12) * TAU) * (p.w - thick) * 0.5, thick / 2 + ((p.h - thick) * k) / (turns * 12), Math.sin((k / 12) * TAU) * (p.d - thick) * 0.5]), thick, thick, 5);
+  },
+  truss(o, p) { // a mast of bars, crossed on every side
+    const [x, z, t] = [p.w / 2, p.d / 2, clamp(p.w * 0.07, 0.03, 0.3)];
+    const n = clamp(Math.round(p.h / p.w), 1, 14);
+    const feet = [[-x, z], [x, z], [x, -z], [-x, -z]];
+    feet.forEach(([a, b], k) => {
+      const [c, d] = feet[(k + 1) % 4];
+      bar(o, [a, 0, b], [a, p.h, b], t);
+      for (let i = 0; i < n; i++) bar(o, [i % 2 ? c : a, (p.h * i) / n, i % 2 ? d : b], [i % 2 ? a : c, (p.h * (i + 1)) / n, i % 2 ? b : d], t * 0.6);
+    });
+  },
+  row(o, p, seed, leaf) { // bars side by side, no two of a height: books, towers, a fence that has seen storms
+    const n = clamp(Math.round(p.w / Math.max(p.d * 0.7, p.w / 24)), 2, 24);
+    const m = o.m;
+    for (let k = 0; k < n; k++) {
+      if (leaf) o.of(k % 3 === 1 ? leaf : m, seed + k);
+      shifted(o, ((k + 0.5) / n - 0.5) * p.w, 0, 0, () => block(o, (p.w / n) * 0.9, p.h * (0.55 + 0.45 * chance(seed, k, 8)), p.d * (0.85 + 0.15 * chance(seed, k, 9)), true));
+    }
+  },
+  keys(o, p, seed, leaf) { // of a piano: white ones, and in twos and threes the black ones
+    const n = clamp(Math.round(p.w / (p.d * 0.16)), 7, 36);
+    const one = p.w / n;
+    const m = o.m;
+    for (let k = 0; k < n; k++) shifted(o, (k + 0.5) * one - p.w / 2, 0, 0, () => block(o, one * 0.93, p.h, p.d, true));
+    if (leaf) o.of(leaf, seed);
+    for (let k = 0; k + 1 < n; k++) if (![2, 6].includes(k % 7)) shifted(o, (k + 1) * one - p.w / 2, p.h, -p.d * 0.18, () => block(o, one * 0.55, p.h * 0.7, p.d * 0.62, true));
+    o.of(m, seed);
+  },
+  dart(o, p) { // folded from a sheet of paper, its nose to the front
+    const [x, y, z] = [p.w / 2, p.h, p.d / 2];
+    const flat = (a, b, c) => {
+      const [u, v] = [b.map((q, k) => q - a[k]), c.map((q, k) => q - a[k])];
+      const nr = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+      for (const q of [a, b, c]) o.corner(...q, ...nr, q[0], q[2]);
+    };
+    for (const s of [-1, 1]) {
+      flat([0, y * 0.8, z], [s * x, y, -z], [s * x * 0.14, y * 0.85, -z]);
+      flat([0, y * 0.8, z], [s * x * 0.14, y * 0.85, -z], [0, 0, -z * 0.9]);
+    }
+  },
+  beam() {}, // light in the air: bake.js makes it of halos, and of a pool on the ground
   block: (o, p) => block(o, p.w, p.h, p.d),
   post(o, p) {
     const b = Math.min(0.05, p.h * 0.1) ;
@@ -347,10 +508,19 @@ function shifted(o, x, y, z, make) {
   o.at = m;
 }
 
+/** The matter of a part as it stands there: what shines is less bright the larger it is, so that a lamp as large as a house does not blind. */
+function shining(part, item, matters) {
+  const m = matters[part.matter];
+  if (!(m?.glow > 0.2)) return m;
+  const large = Math.sqrt(Math.max(part.w, part.d) * part.h) * (item.size ?? 1);
+  return large > 1.2 ? { ...m, glow: Math.max(0.35, m.glow * (1.2 / large) ** 0.7) } : m;
+}
+
 /** Puts a form into a mesh. `item`: {parts, x, y, z, yaw, size, seed}; `matters`: name -> matter. */
 export function build(out, item, matters) {
+  most = item.back ? 3 : 10;
   item.parts.forEach((part, k) => {
-    const m = matters[part.matter];
+    const m = shining(part, item, matters);
     if (!m || !BUILD[part.kind]) return;
     out.at = placed(part, item);
     out.of(m, item.seed + k * 7);
@@ -362,7 +532,7 @@ export function build(out, item, matters) {
 export function boxes(item, matters) {
   const out = [];
   for (const part of item.parts) {
-    const m = matters[part.matter];
+    const m = shining(part, item, matters);
     if (!m) continue;
     const at = placed(part, item);
     const add = (x, y, z, w, h, d, thin = 1) => {
@@ -382,7 +552,12 @@ export function boxes(item, matters) {
     } else if (kind === 'tree') {
       add(0, h * 0.3, 0, w * 0.09, h * 0.6, w * 0.09);
       if (part.leaf) add(0, h * 0.68, 0, w * 0.8, h * 0.5, w * 0.8, 0.45);
-    } else if (kind === 'tuft') continue;
+    } else if (kind === 'tuft' || kind === 'beam') continue;
+    else if (kind === 'ridge' || kind === 'crown') add(0, h * 0.3, 0, w * 0.8, h * 0.6, d);
+    else if (kind === 'truss' || kind === 'coil') add(0, h / 2, 0, w, h, d, 0.25);
+    else if (kind === 'horn') add(0, h * 0.7, 0, w * 0.6, h * 0.6, d * 0.6);
+    else if (/shade|umbrella|bulb/.test(kind)) add(0, h * 0.45, 0, w * 0.8, h * 0.8, d * 0.8);
+    else if (OUTLINES[kind]) add(0, h * 0.5, 0, w * 0.78, h * (/bird|moon/.test(kind) ? 0.5 : 0.8), d);
     else if (kind === 'leafs') add(0, h / 2, 0, w * 0.8, h * 0.8, w * 0.8, 0.5);
     else if (kind === 'rope') add(0, h * 0.3, 0, w, d, d);
     else if (kind === 'cone' || kind === 'gable') add(0, h * 0.35, 0, w * 0.7, h * 0.7, kind === 'cone' ? d * 0.7 : d);
@@ -393,17 +568,24 @@ export function boxes(item, matters) {
 }
 
 /** How far along a look from o in direction v (as long as one likes) a box is met, or Infinity. */
-export function meets(b, ox, oy, oz, vx, vy, vz) {
-  const [px, py, pz] = [ox - b.x, oy - b.y, oz - b.z];
-  let [near, far] = [0, Infinity];
-  for (const [a, h] of [[b.ax, b.hx], [b.ay, b.hy], [b.az, b.hz]]) {
+export function meets(b, ox, oy, oz, vx, vy, vz) { // asked millions of times for a scene: nothing is made anew here
+  const px = ox - b.x;
+  const py = oy - b.y;
+  const pz = oz - b.z;
+  const { ax, ay, az } = b;
+  let near = 0;
+  let far = Infinity;
+  for (let k = 0; k < 3; k++) {
+    const a = k === 0 ? ax : k === 1 ? ay : az;
+    const h = k === 0 ? b.hx : k === 1 ? b.hy : b.hz;
     const o = px * a[0] + py * a[1] + pz * a[2];
     const v = vx * a[0] + vy * a[1] + vz * a[2];
-    if (Math.abs(v) < 1e-9) {
-      if (Math.abs(o) > h) return Infinity;
+    if (v < 1e-9 && v > -1e-9) {
+      if (o > h || o < -h) return Infinity;
       continue;
     }
-    const [t0, t1] = v > 0 ? [(-h - o) / v, (h - o) / v] : [(h - o) / v, (-h - o) / v];
+    const t0 = ((v > 0 ? -h : h) - o) / v;
+    const t1 = ((v > 0 ? h : -h) - o) / v;
     if (t0 > near) near = t0;
     if (t1 < far) far = t1;
     if (near > far) return Infinity;
