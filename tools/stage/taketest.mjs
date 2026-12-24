@@ -77,13 +77,33 @@ const place = (t) => {
 };
 const same = (a, b, what) => a.forEach((v, k) => assert.ok(Math.abs(v - b[k]) < 1e-6, `${what}: ${a} is not ${b}`));
 
-const { page, feed, close, said } = await open({ w, h });
+// Every program the page links, for a phone has room for few uniforms: WebGL2 promises 224 vectors in the shader of the pixels.
+const UNIFORMS = 224;
+const init = () => {
+  const link = WebGL2RenderingContext.prototype.linkProgram;
+  window.__programs = [];
+  WebGL2RenderingContext.prototype.linkProgram = function (p) {
+    window.__programs.push([this, p]);
+    return link.call(this, p);
+  };
+};
+const { page, feed, close, said } = await open({ w, h, init });
 await feed(rows, song);
 await page.waitForFunction(() => __stage.take?.way);
 const all = await page.evaluate(walk);
 console.log(JSON.stringify(all.most), 'mean turn', all.mean.toFixed(3));
 for (const l of all.links) console.log(`link at ${l.t} s, ${l.kind}: both sides ${l.apart.toExponential(1)} apart`);
 assert.ok(all.most.link[0] < 1e-3, 'a link has two sides');
+const uniforms = await page.evaluate(() => window.__programs.filter(([gl, p]) => gl.isProgram(p)).map(([gl, p]) => {
+  let n = 0;
+  for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) {
+    const u = gl.getActiveUniform(p, i);
+    if (gl.getActiveUniforms(p, [i], gl.UNIFORM_BLOCK_INDEX)[0] < 0) n += ({ [gl.FLOAT_MAT4]: 4, [gl.FLOAT_MAT3]: 3, [gl.FLOAT_MAT2]: 2 }[u.type] ?? 1) * u.size; // what lies in a buffer has room of its own
+  }
+  return n;
+}));
+console.log(uniforms.length, 'programs, uniforms at most', Math.max(...uniforms));
+assert.ok(uniforms.length > 10 && Math.max(...uniforms) <= UNIFORMS, `a program with ${Math.max(...uniforms)} uniforms does not link on a phone`);
 assert.ok(all.most.step[0] < STEP, `a step of ${all.most.step}`);
 assert.ok(all.most.turn[0] < TURN && all.most.roll[0] < ROLL, `a turn of ${all.most.turn}, a roll of ${all.most.roll}`);
 assert.ok(all.most.jerk[0] < JERK, `a jerk of ${all.most.jerk}`);

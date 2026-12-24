@@ -186,8 +186,10 @@ uniform sampler2D uRing;
 uniform sampler2DArray uField;
 uniform float uT;
 uniform float uPx;
-uniform vec4 uL[LIMBS * 2]; // strokes of her arms, legs and trunk: from x y z r, to x y z r
-uniform vec4 uS[LIMBS]; // the colour of each, and how much of it is cloth
+layout(std140) uniform Limbs { // in a buffer: a phone has room for 224 uniforms of its own in a program, and a crowd has 180 of these
+  vec4 uL[LIMBS * 2]; // strokes of her arms, legs and trunk: from x y z r, to x y z r
+  vec4 uS[LIMBS]; // the colour of each, and how much of it is cloth
+};
 uniform int uLs;
 uniform float uHead; // how near her head is
 in vec2 vP;
@@ -617,6 +619,8 @@ export class Painter {
       gl.linkProgram(program);
       return { program, at: null };
     });
+    gl.bindBuffer(gl.UNIFORM_BUFFER, (this.limbs = gl.createBuffer()));
+    gl.bufferData(gl.UNIFORM_BUFFER, STROKES[1] * 48, gl.DYNAMIC_DRAW);
     this.mask = new Mask(gl, this.parallel);
     this.tailor = new Tailor(gl, this.parallel);
     const texture = (unit, kind) => {
@@ -652,10 +656,11 @@ export class Painter {
       this.lost = true; // this graphics card cannot paint her: said once, then the stage goes on without her body
       throw new Error(gl.getAttachedShaders(p.program).map((s) => gl.getShaderInfoLog(s)).join('\n') + gl.getProgramInfoLog(p.program));
     }
-    p.at = Object.fromEntries(['uB', 'uCount', 'uDrop', 'uDrops', 'uRing', 'uField', 'uT', 'uPx', 'uBox', 'uView', 'uL', 'uS', 'uLs', 'uHead'].map((n) => [n, gl.getUniformLocation(p.program, n)]));
+    p.at = Object.fromEntries(['uB', 'uCount', 'uDrop', 'uDrops', 'uRing', 'uField', 'uT', 'uPx', 'uBox', 'uView', 'uLs', 'uHead'].map((n) => [n, gl.getUniformLocation(p.program, n)]));
     gl.useProgram(p.program);
     gl.uniform1i(p.at.uRing, 0);
     gl.uniform1i(p.at.uField, 1);
+    gl.uniformBlockBinding(p.program, gl.getUniformBlockIndex(p.program, 'Limbs'), 0);
     return true;
   }
 
@@ -792,9 +797,10 @@ export class Painter {
     for (const v of group) v.wardrobe.behind(gl, this);
     gl.useProgram(program);
     gl.uniform4fv(u.uB, this.uniforms, 0, group.length * VEC * 4);
+    gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, this.limbs);
     if (limbs) {
-      gl.uniform4fv(u.uL, this.strokes, 0, limbs * 8);
-      gl.uniform4fv(u.uS, this.paints, 0, limbs * 4);
+      gl.bufferSubData(gl.UNIFORM_BUFFER, 0, this.strokes, 0, limbs * 8);
+      gl.bufferSubData(gl.UNIFORM_BUFFER, most * 32, this.paints, 0, limbs * 4);
     }
     gl.uniform1i(u.uLs, limbs);
     gl.uniform1f(u.uHead, group[0].body.at.head.z * group[0].data[40]);

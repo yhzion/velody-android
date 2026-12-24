@@ -24,6 +24,11 @@ export async function open({ w, h, dpr = 1, args = [], init = null, web = WEB, l
   await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
   const browser = await chromium.launch({ executablePath: '/home/feel_so_good/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome', headless: true, args: [...(room() ? GPU : CPU), ...args] });
   const page = await browser.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: dpr });
+  // Over Vulkan a new browser loses the first surface it is asked for: that is this one, and not hers.
+  await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    if (canvas.getContext('webgl2')) await Promise.race([new Promise((ok) => canvas.addEventListener('webglcontextlost', ok)), new Promise((ok) => setTimeout(ok, 500))]);
+  });
   const said = [];
   const note = (text) => {
     if (loud && !said.includes(text)) console.log(text);
