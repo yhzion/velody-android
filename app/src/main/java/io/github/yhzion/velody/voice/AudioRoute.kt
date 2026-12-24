@@ -26,7 +26,12 @@ internal enum class AudioRoute(val call: Boolean) {
 }
 
 /** The [device] is the one to talk through, null when the phone has none to name. */
-internal data class RouteChoice(val route: AudioRoute, val device: SoundDevice?)
+internal data class RouteChoice(val route: AudioRoute, val device: SoundDevice?) {
+    /** Whether the conversation goes through a car. Its microphone is made for a voice in that noise and is used like a headset's,
+     * but it hears the car's own loudspeakers: the phone's echo canceller is attached there and does not keep all of her out. */
+    val inCar: Boolean
+        get() = route == AudioRoute.HEADSET && device?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO && device.bluetoothClass !in ON_HEAD_CLASSES
+}
 
 /** Bluetooth devices worn on the head or built into a car: only their microphone is near the boss. */
 private val HEADSET_CLASSES = setOf(
@@ -112,5 +117,6 @@ internal fun deviceName(type: Int): String = when (type) {
     else -> "type_$type"
 }
 
-/** What a conversation really uses: [mic] and [output] are device types in words, null when nothing is open. */
-data class AudioInUse(val cancelsEcho: Boolean, val mic: String? = null, val output: String? = null)
+/** What a conversation really uses: [mic] and [output] are device types in words, null when nothing is open. [inCar]: she comes out of
+ * a car's loudspeakers, and some of it back in through the microphone whatever [cancelsEcho] says. */
+data class AudioInUse(val cancelsEcho: Boolean, val mic: String? = null, val output: String? = null, val inCar: Boolean = false)

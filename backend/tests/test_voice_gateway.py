@@ -1954,6 +1954,114 @@ class QuestionTest(GatewayCase, unittest.TestCase):
         self.assertEqual(self.questions(events)[-1].get("done"), True)
 
 
+class CarTest(GatewayCase, unittest.TestCase):
+    """In a car she comes out of its loudspeakers and back in through its microphone, 0.1 to 0.3 s later and in spite of the canceller."""
+    __test__ = True
+
+    async def in_car(self, ws, holder, car=True):
+        session = await self.continuous(ws, holder)
+        await ws.send(json.dumps({"type": "aecho", "aecho": True, "mic": "bt_sco", "output": "bt_sco", **({"car": True} if car else {})}))
+        await asyncio.sleep(0.1)
+        self.assertEqual((session.aecho, session.in_car), (True, car))
+        return session
+
+    async def she_speaks(self, session, seconds, ws, sound):
+        """She is heard for ``seconds``; ``sound`` comes in through the microphone meanwhile, and after her."""
+        for n, frame in enumerate(frames(sound)):
+            if n * voice_gateway.FRAME_SECONDS < seconds:
+                self.marks = session.deps.clock()
+                session._voice_marks.append(self.marks)
+            await ws.send(f32_to_pcm16(frame))
+            await asyncio.sleep(FRAME_SAMPLES / SAMPLE_RATE)
+
+    def hear(self, words, *, her=2.0, lead=0.3, sound=1.6, car=True, before=None, holds=False, says="원래 바다에는 바람이 분다는 소식은 아직 확인되지 않았어요"):
+        """What is handed over when ``words`` are recognised in a sound that begins ``lead`` s after her and lasts ``sound`` s. ``before``: what he says before she speaks."""
+        handed, holder = [], {}
+
+        async def on_user_text(session, text):
+            handed.append(text)
+
+        async def script(ws):
+            session = await self.in_car(ws, holder, car)
+            session.assistant_text = session.said = says
+            if holds:
+                await ws.send(json.dumps({"type": "set_mode", "mode": "tap", "reason": "orb_hold"}))
+                await asyncio.sleep(0.1)
+                self.assertTrue(session.only_listens)
+            quiet = lambda s: np.zeros(int(s * SAMPLE_RATE), np.float32)  # noqa: E731
+            if before:
+                await self.speak(ws, 1.0, quiet=0.45)
+            await self.she_speaks(session, her, ws, np.concatenate([quiet(lead), tone(sound, 0.068), quiet(2.0)]))
+
+        self.run_session([*([before] if before else []), *words], script, on_user_text=on_user_text, holder=holder)
+        return handed
+
+    def test_her_sentence_that_comes_back_is_dropped(self):
+        self.assertEqual(self.hear(["바람이 분다는 소식은 아직 확인되지 않았어요"]), [])
+        self.assertEqual(self.hear(["분다는 소식은 확인 안 됐는데"]), [], "heard a little otherwise")
+
+    def test_her_words_do_not_become_the_end_of_his(self):
+        handed = self.hear(["바람이 분다는 소식은 확인되지 않았어요", "바다에 지금 바람 불어?"], before="바다에 지금 바람 불어?")
+        self.assertEqual(set(handed), {"바다에 지금 바람 불어?"})
+
+    def test_what_goes_on_after_she_has_fallen_silent_is_his_even_with_her_words(self):
+        self.assertEqual(self.hear(["소식이 왜 확인되지 않았어"], her=0.8, sound=2.4), ["소식이 왜 확인되지 않았어"])
+
+    def test_a_short_word_into_hers_is_heard_when_it_is_for_her_and_not_hers(self):
+        for words in ("벨로디 잠깐만", "다시 말해 줘", "소식 말고 날씨 알려 줘"):
+            self.assertEqual(self.hear([words, words], sound=1.0), [words], words)
+
+    def test_her_words_are_not_looked_at_while_she_speaks(self):
+        """A look at what he is saying so far would take them for his, and cut her short for them."""
+        looks = []
+
+        async def script(ws):
+            session = await self.in_car(ws, holder)
+            session.assistant_text = "아주 긴 이야기를 하나 들려 드릴게요"
+            with mock.patch.object(session.side, "hears", side_effect=lambda text, began: looks.append(text)):
+                await self.she_speaks(session, 4.5, ws, np.concatenate([np.zeros(int(0.3 * SAMPLE_RATE), np.float32), tone(3.6, 0.068), np.zeros(2 * SAMPLE_RATE, np.float32)]))
+
+        holder = {}
+        self.run_session(["아주 긴 이야기를", "아주 긴 이야기를 하나", "아주 긴 이야기를 하나 들려"], script, on_user_text=None, holder=holder, is_check=lambda text: False)
+        self.assertEqual(looks, [])
+
+    def test_all_he_says_while_he_holds_the_screen_is_his(self):
+        self.assertEqual(self.hear(["바다는 넓지", "바다는 넓지"], sound=1.0, holds=True), ["바다는 넓지"])
+
+    def test_one_word_is_hers_only_when_she_says_that_word(self):
+        """"네" is in many a word of hers, and was in what she said a minute ago."""
+        self.assertEqual(self.hear(["네", "네"], sound=1.0, says="그네를 타면 네모난 하늘이 보여요"), ["네"])
+        self.assertEqual(self.hear(["네", "네"], sound=1.0, says="네, 맞아요"), [])
+
+    def test_she_falls_silent_when_he_holds_the_screen(self):
+        async def script(ws):
+            for known in (True, False):  # the phone has told of the car before, or tells it when he holds already
+                session = await self.in_car(ws, holder, known)
+                answer = asyncio.create_task(session.report("내일은 하루 종일 맑고 바람도 없어요."))
+                while not session.clip_playing:
+                    await asyncio.sleep(0.02)
+                await ws.send(json.dumps({"type": "set_mode", "mode": "tap", "reason": "orb_hold"}))
+                await asyncio.sleep(0.2)
+                if not known:
+                    self.assertTrue(session.clip_playing)
+                    await ws.send(json.dumps({"type": "aecho", "aecho": True, "mic": "bt_sco", "output": "bt_sco", "car": True}))
+                    await asyncio.sleep(0.2)
+                with mock.patch.object(session, "send_audio", side_effect=lambda pcm: heard.append(known) or asyncio.sleep(0)):
+                    await asyncio.sleep(0.6)
+                    await ws.send(json.dumps({"type": "release"}))
+                    await answer
+
+        async def sound(text):
+            return np.full(int(SAMPLE_RATE * 4.0), 0.1, np.float32)
+
+        holder, heard = {}, []
+        self.run_session([], script, synthesize=sound, holder=holder)
+        self.assertEqual(heard, [], "nothing of the four seconds is left")
+
+    def test_what_he_wears_on_his_head_is_no_car(self):
+        self.assertEqual(self.hear(["바다는 넓지"], car=False), ["바다는 넓지"])
+
+
 class EchoRuleTest(GatewayCase, unittest.TestCase):
     run_gateway_with_holder = LoopbackTest.run_gateway_with_holder
 

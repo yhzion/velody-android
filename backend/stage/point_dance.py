@@ -363,7 +363,7 @@ def _fetch(video: str, folder: Path, sound: bool) -> Path:
     try:
         music._run_ytdlp(["--no-js-runtimes", "-f", unsolved, *rest], None)
     except music.MusicError as why:
-        log.info("%s of %s takes the long way: %s", "sound" if sound else "pictures", video, str(why)[-120:])
+        log.info("%s of %s takes the long way: %s", "sound" if sound else "pictures", video, str(why).rpartition("ERROR: ")[2][:120])
         for piece in folder.glob(f"{video}.{kind}.*"):
             piece.unlink()
         music._run_ytdlp(["-f", pick, *rest], None)
@@ -822,6 +822,8 @@ def learn(track: dict, song: Callable[[], Song], step: Callable[[str, float], No
         _ahead.pop(_name(title, artist), None)
         raise
     except (OSError, ValueError, music.MusicError, subprocess.SubprocessError, TimeoutError, StopIteration) as why:
+        if not wanted():  # its watcher has been stopped for that
+            raise Unlearned("it was given up for something that matters more", 0) from why
         log.warning("%s: learning broke: %r", title, why)
         raise Unlearned(f"it broke: {why!r}"[:200], BROKEN_S) from why
     finally:

@@ -159,7 +159,7 @@ class FaultSetting:
         """Waits and files that are other ones in a test."""
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        for module, name, value in ((actions, "STATE_FILE", Path(self.tmp.name) / "state.json"), (answer, "WAIT_S", 5.0),
+        for module, name, value in ((actions, "STATE_FILE", Path(self.tmp.name) / "state.json"), (actions, "TOUCH_S", 0.0), (answer, "WAIT_S", 5.0),
                                     (voice_gateway, "MERGE_GAP_S", 0.1)):
             patch = mock.patch.object(module, name, value)
             patch.start()
@@ -214,6 +214,12 @@ class FaultSetting:
             async with asyncio.timeout(limit):
                 while not condition():
                     await asyncio.sleep(0.01)
+
+
+    async def read_out(self, session):
+        """Until she has read aloud what is on the screen."""
+        await asyncio.sleep(0.02)
+        await self.until(lambda: not self.actions.floor(session).locked())
 
 
 class FaultCase(FaultSetting, unittest.IsolatedAsyncioTestCase):
@@ -402,8 +408,10 @@ class OrderQuestionTest(FaultCase):
         session = self.session()
         await session.unheard("그거 해 줘")
         await self.until(lambda: session.question is not None and session.busy_actions == 0)
+        await self.until(phone.said)
         self.assertEqual(phone.said(), [self.QUESTION], "the question itself is spoken, once")
         self.assertEqual(session.question.text, self.QUESTION)
+        await self.read_out(session)
         self.mind(template="approve", action={"target": "pending"}, say="네.")
         return phone, session
 
@@ -559,6 +567,7 @@ class OrderQuestionTest(FaultCase):
         await self.press(phone, actions.YES["answer"])
         await self.until(lambda: session.question is not None and "열쇠" in session.question.text, 6.0)
         self.assertIsNotNone(session.question)
+        await self.until(lambda: "'열쇠를 서랍에 넣어' 이렇게 할까요?" in phone.said(), 6.0)  # the news of the first one may be told before
         self.assertIn("'열쇠를 서랍에 넣어' 이렇게 할까요?", phone.said())
         await self.press(phone, actions.YES["answer"])
         await self.until(lambda: len(self.orders) == 2)
@@ -633,6 +642,7 @@ class OrderQuestionTest(FaultCase):
         self.assertEqual((phone.said(), session.question.text), ([self.QUESTION], self.QUESTION), "the order still waits")
         await self.press(phone, actions.NO["answer"])
         await self.until(lambda: session.question is not None and session.question.buttons == [actions.APPLY, actions.SEND_BACK])
+        await self.read_out(session)
         self.assertEqual(phone.said()[1:], ["노래 카드를 없앴어요.", "'노래 카드 없애 줘' 바꾼 것을 적용할까요?"])
         await self.press(phone, actions.APPLY["answer"])
         await self.until(lambda: devloop.decisions)
@@ -1344,6 +1354,7 @@ class OneSessionTest(FaultCase):
             await self.until(lambda: voice.silent_run >= 1)
             await session.unheard("그거 해 줘")
             await self.until(lambda: session.question is not None and session.busy_actions == 0)
+            await self.read_out(session)
         question = session.question.text
         self.assertEqual(phone.said()[-1], question)
         said = [line for role, line in session.transcript if role == "assistant"]
@@ -2106,6 +2117,7 @@ class DecisionTest(FaultCase):
         for words in ("첫 번째 걸로 해", "네", "적용해", actions.APPLY["answer"]):
             await self.says(session, words)
             await self.until(lambda: session.question is not None)
+            await self.read_out(session)
             self.assertEqual(self.devloop.decisions, [], words)
         self.assertEqual(phone.said().count(actions.PRESS), 1)
         await self.press(phone, actions.APPLY["answer"])
