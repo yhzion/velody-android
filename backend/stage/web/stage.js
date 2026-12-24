@@ -1289,40 +1289,17 @@ const shares = (a, b) => materials(a.body).some((f) => materials(b.body).some((g
 const others = (to, sources) => [...cues.values()].filter((o) => o !== to && !sources.includes(o) && o.leaving != null && shares(o, to));
 
 const LETTER = /[\p{L}\p{N}]/u;
-/** The words of an answer stood there plain and now get their form: which piece of the new comes from which of the old. A particle that has become
- *  a piece of its own is cut off in the other one, too, so that no word leaves and comes back. Null when this is something else. */
-function formed(from, to) {
-  if (!from?.body.querySelector('[data-plain]') || [...from.words, ...to.words].some((w) => w.localName !== 'v-w')) return null;
-  const read = (cue) => cue.words.map((w) => [...w.textContent].filter((c) => LETTER.test(c)).join(''));
-  const both = [from, to].map(read);
-  if (both[0].join('') !== both[1].join('')) return null;
-  const starts = new Set(both.flatMap((texts) => texts.map(((n) => (s) => (n += s.length) - s.length)(0))));
-  const [old, fresh] = [from, to].map((cue) => {
-    let n = 0;
-    cue.words = cue.words.flatMap((w) => {
-      const parts = [''];
-      let begun = false;
-      for (const c of w.textContent) {
-        if (LETTER.test(c)) {
-          if (begun && starts.has(n)) parts.push('');
-          begun = true;
-          n += c.length;
-        }
-        parts[parts.length - 1] += c;
-      }
-      if (parts.length === 1) return [w];
-      const pieces = parts.map((s) => Object.assign(document.createElement('v-w'), { textContent: s }));
-      w.replaceChildren(...pieces); // within the word, so that no line breaks anew
-      return pieces;
-    });
-    return cue.words.filter((w) => LETTER.test(w.textContent));
-  });
-  return new Map(fresh.map((w, i) => [w, old[i]]));
+/** The first lines of an answer stand there and more of it has come: which word of the new comes from which of the old, in the order in which they
+ *  are read. Null when this is something else. */
+function grown(from, to) {
+  if (!/^<cue\b[^>]* begun=/.test(from?.xml ?? '')) return null;
+  const [old, fresh] = [from, to].map((cue) => cue.words.filter((w) => LETTER.test(w.textContent)));
+  return old.every((w, i) => w.textContent === fresh[i]?.textContent) ? new Map(old.map((w, i) => [fresh[i], w])) : null;
 }
 
 /** Makes `to` out of what is there. `before` is the cue it replaces, `past` everything else that gives way to it. */
 function transform(before, past, to) {
-  const origin = formed(before, to);
+  const origin = grown(before, to);
   const ms = to.lyric != null ? 450 : origin ? Math.min(MORPH, 500) : MORPH; // he is reading them
   const memo = new Map();
   const sources = [...(before ? [before] : []), ...past];
@@ -1343,7 +1320,7 @@ function transform(before, past, to) {
     for (const o of words) {
       if (origin?.has(w.el) ? o.el !== origin.get(w.el) : o.used || o.text !== w.text) continue;
       const d = apart(o.r, w.r);
-      if ((w.text.length > 1 || d < 0.2 || origin) && (!best || d < best.d)) best = { o, d };
+      if ((w.text.length > 1 || d < 0.2 || origin?.has(w.el)) && (!best || d < best.d)) best = { o, d };
     }
     if (best) {
       best.o.used = true;
@@ -1390,8 +1367,9 @@ function transform(before, past, to) {
     const [x, y] = [Math.min(a.left, b.left), Math.min(a.top, b.top)];
     return new DOMRect(x, y, Math.max(a.right, b.right) - x, Math.max(a.bottom, b.bottom) - y);
   });
+  if (origin) moving.push(to.root.getBoundingClientRect()); // all that is new waits equally long: a line that came before the one above it would say something else
   const grounds = before ? [...pathTo(used, before.body)].filter((e) => e instanceof HTMLElement && stance(e, memo).o > 0.95) : [];
-  arrive(to.body, kept, pathTo(kept, to.body), grounds, going, moving, ms);
+  arrive(to.body, kept, pathTo(kept, to.body), grounds, going, moving, origin ? ms * 1.2 : ms); // it comes when what he reads stands
   for (const [o, n] of staying) stay(o, n);
   for (const [o, s] of forms) becomeShape(o, s, ms, to);
   const covers = to.box.full && (nextThings.length || drawable(to).some((e) => e.getBoundingClientRect().width >= V.w * 0.9));
