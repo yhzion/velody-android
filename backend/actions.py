@@ -33,6 +33,7 @@ import means
 import phrases
 import protocol
 import roles as role_pool
+import side_talk
 import speech
 from memory import is_secret
 import teaching
@@ -1019,6 +1020,8 @@ class Actions:
                   "approve": self.check_decision, "reject": self.check_decision}
         if not isinstance(raw, dict):
             raise Refused("action의 모양이 틀려서 할 수 없었다")
+        if turn.template in ("research", *side_talk.WORKS) and not turn.touched and not session.side.vouches(turn.said or turn.heard):
+            raise Refused("벨로디에게 한 부탁인지 분명하지 않아서 맡지 않았다. 찾아본 것이 있으면 그것만 짧게 말하고, 더 알아보겠다고 하지 않는다")  # he would be asked for his leave without having asked for anything
         if turn.taking is not None:
             await turn.taking  # else the older one is still at the same work
         return await checks[turn.template](session, turn, raw)

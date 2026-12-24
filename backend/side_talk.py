@@ -16,9 +16,17 @@ taken out of the conversation again: no caption, nothing in the memory, nothing 
 
 When it is not clear, his request wins: an ear that does not answer changes nothing, and what the router wants done is done.
 Small talk asks for nothing, and what people say to each other reads like it ("양말은 어디 뒀어?"): bunker-flash takes 22 of 52 such
-sentences for small talk with Velody. So it is hers only when something else tells so too. A question about the world is not held to
-that: on 2026-12-23 the ear took "루꼴라 가격이 왜 이렇게 올랐어" for talk about the kitchen, and he had to ask again. A song is: the router hears the
-name of one in anything, and on 2026-12-24 "키모트 들어가죠" played one in a cinema. When the ear says no, or nothing while they talk among themselves, he has to have asked for it.
+sentences for small talk with Velody. So it is hers only when something else tells so too, and so are words the
+ear has refused that ask for nothing by their form ("이번 겨울은 눈이 두 번 왔대" is looked up by the router). A question about the world is not held to that:
+on 2026-12-23 the ear took "루꼴라 가격이 왜 이렇게 올랐어" for talk about the kitchen, and he had to ask again. A song is: the router hears the name of one in
+anything, and on 2026-12-24 "키모트 들어가죠" played one in a cinema. When the ear says no, or nothing while they talk among themselves, he has to have asked for it.
+
+A tap is for one request. Its first sentence is his without a doubt; what follows needs evidence as in a conversation, and there the ear decides before the
+router is asked: on 2026-12-24 one tap in the car went on for more than two minutes, because whatever his family said counted as his. Nor does their talk keep
+the tap open (``holds``) or cut her short (``told_at``).
+
+An answer to words that were not his is a nuisance; a job of the agent or a question that asks his leave for something is worse. On that evening a scrap
+that the ear had refused became a job of 17 minutes that asked him three times to allow a command. What works for him needs more than the router's word (``vouches``).
 
 Near the end of some songs Velody holds the microphone out to him and wants him to sing (stage/sing_along.py). The stage says when that is and what is sung, the
 phone where the song is. What he sings or shouts then is no request and goes nowhere (``sings``); an order in that moment is one as ever.
@@ -31,6 +39,7 @@ import logging
 import math
 import re
 import unicodedata
+from collections import deque
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Any, Callable
@@ -48,12 +57,17 @@ OPENED_S = 60.0  # ... and most likely still when he takes his time, unless the 
 EAR_S = 0.6  # the ear answers in 0.27 s (90 %: 0.33 s); later than this he is not made to wait for it
 EAR_ASIDE_S = 2.0  # ... but while they talk among themselves the only other one to tell is the router
 WAIT_FRAMES = 38  # five seconds of Haru's voice wait for the router
+UNKNOWN_S = 4.0  # the look-ahead has found words by then, and the ear has judged them: a sound without words is no request
 MERGING_S = 2.0  # words not handed over so long after they were recognised never will be: a phantom, her own echo
 
 FOLLOWS = "follows after"
-WISH_RE = re.compile(r"(?:번역|글자|글씨|자막|가사|배경|그림|화면|색).*(?:좋겠|싶|빼|없애|바꿔|바꾸|줄여|키워|크게|작게|밝|어둡|어두|안보|안나)")  # said of a song's screen
+THE_ROUTER, NO_TALK = "the router", "no side talk lately"
+WORKS = ("agent", "job", "allow", "dev", "song")  # what the router may not take for his by itself
+LOOKED_UP = ("research", "recall", "explain", "unable")  # ... and these only when they ask for something by their form
+WISH_RE = re.compile(r"(?:번역|글자|글씨|자막|가사|배경|그림|화면|색).*(?:좋겠|싶|빼|없애|바꿔|바꾸|줄여|키워|크게|작게|밝|어둡|어두|안보|안나|보여(?:줘|달|줄)|너무(?:커|크|작|많|진|흐)|커졌|커서|작아|(?:해|으로|만)써?(?:줘|달)|치워|지워|초기화|가리|가려)"
+                     r"|(?:니가|네가|너|벨로디)(?:가|좀|앞에?서?|자꾸|다)*(?:가리|가려|비켜)|앞[에을]서?(?:좀|다|자꾸)*(?:가리|가려|치워)|^(?:다시|그냥|화면)*(?:원래대로|처음(?:처럼|대로))(?:다시|좀)*(?:해|돌려|바꿔|보여)?(?:놔|줘|줄래)?$")  # said of a song's screen
 PLAY_RE = re.compile(r"틀어|틀자|틀래|틀까|들려|골라|불러|들을|듣자|듣고싶|들어줘|들어볼|들어보자|재생|플레이|신청곡|다음곡|노래|음악|안무|챌린지|앨범|차트")  # with the router, a clear wish for music: "들어가죠" is none
-ORDER_RE = re.compile(r"(?:줄수있|꺼(?:져|버려)?$|그만(?:해|하자|틀어)?$)")  # beside ``phrases.requests``
+ORDER_RE = re.compile(r"줄수있|꺼(?:져|버려)?$|그만(?:해|하자|틀어)?$|(?:탭|세션).*(?:해|시켜|둬|돌려)$")  # beside ``phrases.requests``; of tabs nobody speaks but to her
 
 EAR = """너는 음성 비서 벨로디의 귀다. 마이크가 늘 켜져 있어서 보스가 벨로디에게 하는 말뿐 아니라 옆 사람과 나누는 대화, 방송, 노랫말도 들린다. 음성 인식은 자주 틀리니 비슷한 소리로 바로잡아 읽는다.
 마지막 말이 벨로디에게 한 말이면 1, 아니면 0이다.
@@ -133,9 +147,20 @@ class Words:
     asked: asyncio.Task | None = None  # the question to the ear
     asked_about: str = ""  # ... and the words it was about
     denied: bool = False  # the ear took them for somebody else's
+    heard: bool = False  # the ear took them for hers
     followed: bool = False  # they came right after her answer
     into_hers: bool = False  # said while she was speaking: what she says is no answer to them
     known: bool = False  # whether they are for her has been decided
+
+    @property
+    def weak(self) -> bool:
+        """Whether nothing but the moment tells that they are for her."""
+        return not self.why or self.why.startswith(FOLLOWS)
+
+    @property
+    def vouched(self) -> bool:
+        """Whether more than the router's word, or the moment, tells that they are for her."""
+        return self.sure or self.heard or not (self.weak or self.why in (THE_ROUTER, NO_TALK))
 
 
 class SideTalk:
@@ -149,6 +174,11 @@ class SideTalk:
         self.aside_at: float | None = None  # since when they talk among themselves
         self.for_her_at = -math.inf  # his last words to her
         self.pressed_at = -math.inf
+        self.tapped = False  # he has tapped, and no word of his request has been recognised yet
+        self.request_began: float | None = None  # when the first sentence after the tap began
+        self.told_at = -math.inf  # when it was last clear, by more than the moment, that he speaks to her
+        self.refused: deque[str] = deque(maxlen=8)  # words in a tap that were not for her
+        self.doubtful: deque[str] = deque(maxlen=8)  # words that nothing but the router took for hers
         self.playing: tuple[str, float, float] | None = None  # the song on the phone, where it is in seconds, and when that was
 
     def now(self) -> float:
@@ -157,6 +187,7 @@ class SideTalk:
     def begins(self, reason: str) -> None:
         """The conversation is opened, or changed with the orb: he turns to her."""
         self.for_her_at, self.aside_at = self.now(), None
+        self.tapped, self.request_began = self.session.mode == "tap", None
         if reason.startswith("orb"):
             self.pressed_at = self.for_her_at
 
@@ -203,8 +234,8 @@ class SideTalk:
             words.why = why or words.why
         if words.why:
             self._invite()
-        if words.why and not words.why.startswith(FOLLOWS):
-            return
+        if not words.weak:
+            return self._told()
         if self.session.deps.for_her is None:
             return self._no_ear(words)
         if words.asked is not None:
@@ -217,7 +248,11 @@ class SideTalk:
     def evidence(self, text: str, began: float) -> tuple[str, bool]:
         """What tells without a model that ``text`` is for her, and whether that is certain."""
         session = self.session
-        if session.mode != "continuous":
+        if session.mode == "tap" and session.has_guests():
+            return "she has just spoken to them", True
+        if session.mode == "tap" and self.tapped:
+            self.tapped, self.request_began = False, began
+        if session.mode == "tap" and began == self.request_began:
             return "he pressed or called", True
         if phrases.called(text):
             return "her name", True
@@ -252,10 +287,11 @@ class SideTalk:
             words.ear = f"no answer from the ear ({type(exc).__name__})"
             return self._no_ear(words)
         words.ear = f"the ear says {'yes' if for_her else 'no'} in {self.now() - started:.2f} s"
+        words.heard, words.denied = for_her, not for_her
         if for_her:
+            self._told()
             self._believe(words, "the ear")
             return
-        words.denied = True
         if words.why.startswith(FOLLOWS) and not words.known:
             words.why, words.followed = "", True
             if not words.into_hers:
@@ -263,7 +299,68 @@ class SideTalk:
 
     def _no_ear(self, words: Words) -> None:
         if self.aside_at is None:
-            self._believe(words, "no side talk lately")
+            self._told()
+            self._believe(words, NO_TALK)
+
+    async def lets_in(self, words: Words) -> bool:
+        """Whether the router is to read ``words``. In a tap that has had its request, what only follows her answer waits for the ear, which has been asked while
+        he spoke or as soon as the words were recognised; it takes 0.2 s."""
+        if self.session.mode != "tap" or not words.weak:
+            return True
+        if words.asked is not None:
+            await asyncio.wait({words.asked})
+        if words.known:
+            return words.text not in self.refused
+        if words.denied or not words.why and self.aside_at is not None:
+            self._refuse(words)
+            return False
+        return True
+
+    def _refuse(self, words: Words) -> None:
+        """What was said in a tap after its request is not for her."""
+        self.refused.append(words.text)
+        self.judged(words.text, "none")
+
+    def _told(self) -> None:
+        """He speaks to her: that keeps a tap open, and she falls silent for it."""
+        self.told_at = self.now()
+        self.session.turn.user_voice(self.told_at)
+
+    def counts(self, began: float) -> bool:
+        """Whether a sound of the utterance that ``began`` then is a sign of him: in a tap only until his request is over."""
+        if self.session.mode != "tap" or self.session.has_guests():
+            return True
+        return self.now() - self.for_her_at < PRESS_S if self.tapped else began == self.request_began
+
+    def holds(self, until: float) -> bool:
+        """Whether what is being said, or has just been, may still be for her, in a tap that would be over ``until`` then: a sentence of his that has begun in time is heard."""
+        words = self.speaking
+        if words is not None and self.now() - words.heard_at > MERGING_S:
+            words = None
+        if any(not words.known and not words.denied for words in self.waiting):
+            return True
+        if self.session.vad.active and self.session.utterance_began <= until:
+            return words is None and self.now() - self.session.utterance_began < UNKNOWN_S or words is not None and not words.denied
+        return words is not None and words.began <= until and not words.denied
+
+    @property
+    def weighing(self) -> bool:
+        """Whether the ear has yet to tell whom the last words were for."""
+        return any(words.weak and words.asked is not None and not words.asked.done() for words in self.open_words())
+
+    @property
+    def others_talk(self) -> bool:
+        """Whether they talk among themselves in a tap that has had its request: she waits for no pause of theirs."""
+        words = self.speaking if self.speaking is not None and self.now() - self.speaking.heard_at < MERGING_S else None
+        return self.session.mode == "tap" and (self.aside_at is not None or words is not None and words.denied) and (words is None or words.weak)
+
+    def turned_to_her(self) -> bool:
+        return self.speaking is not None and bool(self.speaking.why)
+
+    def vouches(self, text: str) -> bool:
+        """Whether ``text`` is for her with enough certainty to work for him, or to ask him for his leave."""
+        words = next((words for words in self.waiting if words.text == text), None)
+        return words.vouched if words is not None else text not in self.doubtful
 
     def _believe(self, words: Words, why: str) -> None:
         if words.known or words.why:
@@ -301,6 +398,9 @@ class SideTalk:
             if not words.sure:
                 why, words.sure = self.evidence(text, words.began)
                 words.why = why or words.why
+        for some in (self.refused, self.doubtful):
+            while text in some:
+                some.remove(text)  # he says it now, whoever has said it before
         words.text, words.line, words.show, words.keep, words.unshow = text, line, show, keep, unshow
         if words.why:
             words.show = None
@@ -343,9 +443,9 @@ class SideTalk:
         """``judged``, once his sentence is over. When something tells already that the words are for her, the answer need not wait."""
         words = next((words for words in self.waiting if words.text == text), None)
         if words is None:
-            return True
+            return text not in self.refused
         if not handover.is_over() and self._hers(words, kind):
-            self._believe(words, "the router")
+            self._believe(words, THE_ROUTER)
             self._once_over(lambda: self.judged(text, kind))
             return True
         await handover.sentence_over()
@@ -361,16 +461,20 @@ class SideTalk:
     def _hers(self, words: Words, kind: str) -> bool:
         if words.why or kind == "none":
             return words.why == "the ear" or kind != "none"
+        if kind in WORKS:
+            return False
         song = kind in ("music", "play") and PLAY_RE.search(phrases.normalize(words.text)) is None
+        if words.denied and (kind in ("chat", "wish") or kind in LOOKED_UP and not phrases.needs_checking(words.text)):
+            return False
         # While they talk among themselves an ear that has not answered speaks for no song either.
-        return not ((kind in ("chat", "wish") or song) and words.denied and not words.followed or song and self.aside_at is not None)
+        return not song or not (words.denied and not words.followed or self.aside_at is not None)
 
     def judged(self, text: str, kind: str) -> bool:
         """The router has read ``text``: ``none`` is side talk, ``wish`` changes how the song's screen looks, ``play`` starts another one. Words whose request ends without that were for her.
         Returns whether they are."""
         words = next((words for words in self.waiting if words.text == text), None)
         if words is None:
-            return True
+            return text not in self.refused
         if kind == "music" and self.session.music_playing and not words.why:
             return True  # an order or a wish: what it does will tell
         self.waiting.remove(words)
@@ -399,8 +503,12 @@ class SideTalk:
         self.for_her_at = max(self.for_her_at, words.heard_at)
         if not words.why:
             words.known = False
-            self._believe(words, "the router")
+            self._believe(words, THE_ROUTER)
         words.known = True
+        if self.session.mode == "tap":
+            self._told()
+        if not words.vouched:
+            self.doubtful.append(words.text)
         words.keep()
         self._tell(words, "for her", kind)
 
