@@ -1050,6 +1050,7 @@ class ConversationTest(ActionsCase):
 
     def test_models_are_offered_and_a_refusal_is_told(self):
         models = SimpleNamespace(catalog=lambda: [{"id": "a/b", "name": "B", "provider": "A"}], current=lambda: {"mind": "a/b", "screen": "a/b"},
+                                 offered=lambda: [{"id": "mind", "title": "대화와 판단", "about": "대답해요."}],
                                  choose=lambda slot, model: None if model == "a/b" else "그 모델은 지금 답하지 않아요.")
         a = self.make(models=models)
 
@@ -1061,7 +1062,7 @@ class ConversationTest(ActionsCase):
             return session.sent
 
         (listed,), (refused,) = run(ask({"type": "models"})), run(ask({"type": "set_model", "slot": "mind", "id": "x/y"}))
-        self.assertEqual((listed["items"][0]["id"], listed["current"]["mind"], listed["error"]), ("a/b", "a/b", None))
+        self.assertEqual((listed["items"][0]["id"], listed["roles"][0]["id"], listed["current"]["mind"], listed["error"]), ("a/b", "mind", "a/b", None))
         self.assertEqual((refused["type"], refused["error"]), ("models", "그 모델은 지금 답하지 않아요."))
 
 

@@ -11,6 +11,7 @@ from unittest import mock
 from test_stage_sandbox import StageTest
 
 import choreo
+import model_choice
 import models
 import songs
 
@@ -63,15 +64,15 @@ class ChoiceTest(StageTest):
         self.assertEqual(got["final"], "star-catch")
 
     def test_a_song_keeps_its_choreography(self) -> None:
-        first, asked = self.plan({choreo.CHOREOGRAPHERS[0]: GOOD})
-        self.assertEqual(asked, [choreo.CHOREOGRAPHERS[0]])
+        first, asked = self.plan({model_choice.chosen("dance"): GOOD})
+        self.assertEqual(asked, [model_choice.chosen("dance")])
         again, asked = self.plan({})
         self.assertEqual((again, asked), (first, []))
 
     def test_without_a_model_the_kind_of_music_decides(self) -> None:
         track = {"id": "y", "title": "Nobody", "taste": {"genre": [["latin", 0.8]], "style": [["deep house", 0.1], ["bachata", 0.7]]}}
-        got, asked = self.plan({m: OSError("gone") for m in choreo.CHOREOGRAPHERS}, track)
-        self.assertEqual(len(asked), len(choreo.CHOREOGRAPHERS))
+        got, asked = self.plan({m: OSError("gone") for m in model_choice.pool("dance")}, track)
+        self.assertEqual(asked, model_choice.pool("dance"))
         self.assertEqual(got["styles"][0], "bachata")
         self.assertEqual(choreo.by_rule({"title": "Billie Jean", "artist": "Michael Jackson"})["styles"][0], "moonwalk")
         self.assertEqual(choreo.by_rule({"title": "Song", "artist": "Nobody"}), {}, "then the tempo decides, on the page")

@@ -36,12 +36,12 @@ from pathlib import Path
 from typing import AsyncIterator, Callable
 from zoneinfo import ZoneInfo
 
+import model_choice
 import models
 from common import BROWSER, MATERIALS, STAGE_URL
 
 log = logging.getLogger("lookup")
 
-QUICK = "datamaker/bunker-flash"  # decides and condenses: first word in 0.25 s, and it costs nothing
 QUICK_PATIENCE = 2.0  # seconds until the caller's own model is asked as well; whoever speaks first is heard
 PLAN_PATIENCE = 10.0  # seconds after which nobody has understood the question
 DEADLINE = 7.0  # seconds after which an answer goes out with what is there
@@ -493,7 +493,7 @@ def web(query: str, plan: dict, ask: str, model: str, report: Callable[[str, dic
                          **({"site": page["name"]} if by and page["name"] != "네이버" else {})})
 
     sources = "\n\n".join(f"[{i}] {p['name']} | {p['title']} | {p['date']}\n{p['text']}" for i, p in enumerate(pages, 1))
-    _said((QUICK, model), DIGEST, f"Now: {today:%Y-%m-%d %H:%M}\n\n{sources}\n\nThe person asked: {ask}\nYour part of it, and nothing else: {query}\nAt most {most} lines.", 600, line)
+    _said((model_choice.chosen("fast"), model), DIGEST, f"Now: {today:%Y-%m-%d %H:%M}\n\n{sources}\n\nThe person asked: {ask}\nYour part of it, and nothing else: {query}\nAt most {most} lines.", 600, line)
     if silent and not said:
         report("not_found", query)
 
@@ -1122,7 +1122,7 @@ STATES = {"working": "하는 중", "waiting_user": "결정을 기다림", "waiti
           "failed": "실패", "idle": "쉬는 중"}
 
 
-def rex_sessions(ask: str = "지금 무슨 일들이 돌아가?", model: str = QUICK, grow: Callable[[dict], None] = lambda _: None) -> dict | None:
+def rex_sessions(ask: str = "지금 무슨 일들이 돌아가?", model: str | None = None, grow: Callable[[dict], None] = lambda _: None) -> dict | None:
     """What the sessions on the workstation do, did and wait for, from the observer's log, in plain words."""
     db = sqlite3.connect(f"file:{WORK_LOG}?mode=ro", uri=True, timeout=2)
     db.row_factory = sqlite3.Row
@@ -1152,7 +1152,8 @@ def rex_sessions(ask: str = "지금 무슨 일들이 돌아가?", model: str = Q
                 "to_decide": decide, "last_moved": f"{datetime.fromtimestamp(t['updated_at'], SEOUL):%m-%d %H:%M}"}
         out["work"].append({k: v for k, v in item.items() if v})
         grow(out)
-    _said((QUICK, model), WORK, f"지금: {datetime.now(SEOUL):%m-%d %H:%M}\n묻는 것: {ask}\n\n{sheet}", 600, line)
+    quick = model_choice.chosen("fast")
+    _said((quick, model or quick), WORK, f"지금: {datetime.now(SEOUL):%m-%d %H:%M}\n묻는 것: {ask}\n\n{sheet}", 600, line)
     return out if out["work"] else None
 
 
@@ -1269,7 +1270,7 @@ def _plan(ask: str, model: str, have: dict, said: str, here: str) -> dict:
         f"Now: {now:%Y-%m-%d (%A) %H:%M}", here and f"The person is in: {here}",
         have and f"Data at hand: {json.dumps(_gist(have), ensure_ascii=False)[:3500]}", said and f"Said just before: {said[-800:]}",
         f'Question: "{ask}"']))
-    for names in ((QUICK, model), (model,)):
+    for names in ((model_choice.chosen("fast"), model), (model,)):  # the fast one decides: its first word comes in 0.25 s
         raw = _said(names, PLAN, question, 500, patience=end - time.monotonic())
         plan, at = {}, raw.find("{")
         try:

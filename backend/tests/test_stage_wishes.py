@@ -7,6 +7,7 @@ from unittest import mock
 
 from test_stage_late_lyrics import LENGTH, LateCase, checked, settle
 
+import model_choice
 import models
 import performance
 import songs
@@ -115,7 +116,7 @@ class TranslationTest(WishCase):
         self.assertEqual(len(self.asked), 1)
 
     def test_a_translator_that_keeps_silent_or_fails_gets_a_rival(self) -> None:
-        first, second = wishes.TRANSLATORS[:2]
+        first, second = model_choice.pool("lyrics")[:2]
         over = threading.Event()
         self.addCleanup(over.set)
 

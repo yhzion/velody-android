@@ -25,7 +25,7 @@ Phone -> gateway
   playback {"type":"playback","track_id":str,"position_ms":int,"playing":bool}
   video    {"type":"video","playing":bool}                a video with sound started or stopped; the conversation stays open and muted meanwhile
   models   {"type":"models"}
-  set_model {"type":"set_model","slot":"mind"|"screen","id":str}
+  set_model {"type":"set_model","slot":str,"id":str}      slot: the id of a role; the model is tried in that role before it is accepted
   ping     {"type":"ping","t":int}
 
 Gateway -> phone
@@ -35,7 +35,8 @@ Gateway -> phone
   state    {"type":"state","state":State}
   assistant_text {"type":"assistant_text","delta":str}
   user_text {"type":"user_text","text":str,"final":bool,"seq":int}  the same seq again corrects the words in place
-  models   {"type":"models","items":[{"id":str,"name":str,"provider":str}],"current":{"mind":str,"screen":str},"error":str|null}  error: why the choice was refused
+  models   {"type":"models","items":[{"id":str,"name":str,"provider":str}],"roles":[{"id":str,"title":str,"about":str}],
+            "current":{role id: model id},"error":str|null}  what each model may be chosen for, in this order; error: why the choice was refused
   music    {"type":"music","action":"offer"|"play"|"queue"|"stop","track":Track|null,"tracks":[Track]}
   question {"type":"question","id":str,"text":str,"buttons":[{"label":str,"answer":str}]}
                                                            a question waits for the boss (#86); Haru stays open, muted

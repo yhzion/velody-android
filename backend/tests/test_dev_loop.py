@@ -4,10 +4,19 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import model_choice
 from dev_loop import DevLoop, DevTask
+
+
+def setUpModule():
+    """The model the boss has chosen on this machine must not decide these tests."""
+    choice = mock.patch.object(model_choice, "current", lambda: {"app": "some/model"})
+    choice.start()
+    unittest.addModuleCleanup(choice.stop)
 
 
 class FakeRunner:
@@ -123,7 +132,7 @@ class HappyPathTest(unittest.TestCase):
                 "rex", "session", "new", "슬라임 개발 #42", "--json", "--keep-open",
                 "--cwd", str(wt), "--",
                 "omp", "-p", "--no-title", "--auto-approve",
-                "--model", "opencodex/datamaker/bunker-flash", "--thinking", "high",
+                "--model", "opencodex/some/model", "--thinking", "high",
                 "@.velody-brief.md",
             ],
         )

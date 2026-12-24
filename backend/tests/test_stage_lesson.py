@@ -6,10 +6,18 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_stage_sandbox import director  # noqa: F401 - puts the stage on the path
+from test_stage_sandbox import director, model_choice  # noqa: F401 - puts the stage on the path
 
 import lesson
 from lesson import Script
+
+
+def setUpModule():
+    """The model the boss has chosen on this machine must not decide these tests."""
+    choice = mock.patch.object(model_choice, "current", lambda: dict(model_choice.DEFAULTS))
+    choice.start()
+    unittest.addModuleCleanup(choice.stop)
+
 
 SIZE = (730, 600)
 GOOD = {"title": "넓이", "steps": [

@@ -50,11 +50,20 @@ LINE_S = 3  # a socket that takes nothing for so long belongs to nobody any more
 START = int(time.time())  # numbers begin here, so that a page never takes what a new server says for what it already has
 
 
-def screen_model() -> str:
+def _chosen(slot: str) -> str:
     if DEFAULT_MODEL:
         return DEFAULT_MODEL
     import model_choice
-    return model_choice.current()["screen"]
+    return model_choice.current()[slot]
+
+
+def screen_model() -> str:
+    return _chosen("screen")
+
+
+def song_model() -> str:
+    """Who writes her songs and stages every song."""
+    return _chosen("song")
 
 
 def known(data: dict) -> bool:
@@ -315,7 +324,7 @@ class Session:
                     data = await asyncio.to_thread(look_up, ask, screen_model(), self.data, self.location, self.said)
                     await self.tell({"type": "facts", "id": req.get("id"), "data": data, "empty": not known(data)})
                     if data.get("song"):
-                        self._sing(data["song"], screen_model())
+                        self._sing(data["song"])
                 return
         if req.get("lesson"):
             return await self.teach(ask, req)
@@ -406,7 +415,7 @@ class Session:
             await self.tell({"type": "facts", "id": a.req, "data": found, "empty": False})
             if not first.done():
                 first.set_result(None)
-            self._sing(found["song"], a.model)
+            self._sing(found["song"])
             return
         if not told:
             await self._tell_facts(a, found)
@@ -542,13 +551,13 @@ class Session:
 
     # -- songs
 
-    def _sing(self, wish: str, model: str):
+    def _sing(self, wish: str):
         """A new song of her own. The gateway has promised it to him and has to know when it does not come."""
         import performance
 
         async def sing():
             try:
-                await performance.sing(self, wish, model)
+                await performance.sing(self, wish, song_model())
             except Exception:
                 await self.tell({"type": "song", "device": self.device, "track": None})
                 raise
@@ -571,11 +580,12 @@ class Session:
             self.making.cancel()
         self.leave()
         self.resting = False
-        self.record("music", screen_model())
+        model = song_model()
+        self.record("music", model)
         if self.inherited:  # nobody here could take it away line by line
             self.inherited = False
             self.spawn(self.send({"type": "clear"}))
-        self.play = self.spawn(performance.perform(self, track, screen_model()))
+        self.play = self.spawn(performance.perform(self, track, model))
 
     # -- the person
 
@@ -713,7 +723,7 @@ async def control_link(ws):
             elif kind == "prepare":
                 import performance
                 s = session(device)
-                s.spawn(performance.prepare(s.hello, msg["track"], screen_model()))
+                s.spawn(performance.prepare(s.hello, msg["track"], song_model()))
             elif kind == "scout":
                 import point_dance
                 for track in msg["tracks"]:

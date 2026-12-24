@@ -26,10 +26,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import media_route
+import model_choice
 
 REX = shutil.which("rex") or "/home/feel_so_good/.local/bin/rex"
 LLM_HEALTH = os.environ.get("VELODY_LLM_HEALTH", "http://127.0.0.1:10100/healthz")
-LLM_MODEL = os.environ.get("VELODY_LLM_MODEL", "datamaker/bunker-flash")
 VOICE_HEALTH_URL = os.environ.get("VELODY_VOICE_HEALTH", "http://127.0.0.1:8130/health")
 TTS_BASE = os.environ.get("VELODY_TTS_URL", "http://127.0.0.1:18765").rstrip("/")
 HARU_HEALTH = os.environ.get("VELODY_HARU_HEALTH", "http://127.0.0.1:8110/health")
@@ -575,7 +575,7 @@ class Handler(BaseHTTPRequestHandler):
                     "ok": True,
                     "rex": rex_ok,
                     "llm": http_ok(LLM_HEALTH),
-                    "llm_model": LLM_MODEL,
+                    "llm_model": model_choice.chosen("mind"),
                     "voice": voice_ok(),
                     "tts": http_ok(TTS_BASE + "/health"),
                     "haru": http_ok(HARU_HEALTH),

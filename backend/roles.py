@@ -47,9 +47,9 @@ def load_roles(path: str | Path | None = None) -> dict[str, list[dict]]:
     chosen = model_choice.current()
     for entries in data.values():
         for i, entry in enumerate(entries):
-            if "slot" in entry:
-                entry["model"] = chosen[entry.pop("slot")]
-                if entry["model"] == EAGER and entry.get("reasoning_effort") == "low":
+            if slot := entry.pop("slot", None):
+                entry["model"] = chosen[slot]
+                if slot == "mind" and entry["model"] == EAGER and entry.get("reasoning_effort") == "low":  # only there he waits for the first word
                     entry.update(reasoning_effort="none", thinks_with="low")
             elif any(entry["model"] == e["model"] for e in entries[:i]):  # the chosen model cannot stand in for itself
                 entry["model"] = RESERVE

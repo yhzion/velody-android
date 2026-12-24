@@ -149,8 +149,8 @@ object WireCodec {
                 ServerEvent.Models(
                     ModelCatalog(
                         items = obj.optJSONArray("items").modelList(),
-                        mind = current?.optText("mind").orEmpty(),
-                        screen = current?.optText("screen").orEmpty(),
+                        roles = obj.optJSONArray("roles").roleList(),
+                        current = current?.keys()?.asSequence()?.associateWith { current.optText(it) }.orEmpty(),
                         error = obj.stringOrNull("error"),
                     ),
                 )
@@ -231,4 +231,11 @@ internal fun JSONArray?.modelList(): List<ModelItem> {
         out.add(ModelItem(item.optText("id"), item.optText("name"), item.optText("provider")))
     }
     return out.distinctBy { it.id }
+}
+
+internal fun JSONArray?.roleList(): List<ModelRole> {
+    val arr = this ?: return emptyList()
+    return (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+        .map { ModelRole(it.optText("id"), it.optText("title"), it.optText("about")) }
+        .distinctBy { it.id }
 }

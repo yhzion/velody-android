@@ -17,11 +17,12 @@ import uuid
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
+import model_choice
+
 DEFAULT_REPO = "yhzion/velody-android"
 DEFAULT_CHECKOUT = "/home/feel_so_good/yhzion/velody-android"
 DEFAULT_WT_ROOT = "/home/feel_so_good/yhzion/velody-wt"
 DEFAULT_STATE_DIR = "~/.local/state/velody/dev"
-IMPLEMENTER_MODEL = "opencodex/datamaker/bunker-flash"
 
 TERMINAL_STAGES = ("released", "failed")
 ACTIVE_BLOCK_STATES = ("working", "blocked", "waiting_user", "waiting_external", "running", "starting")
@@ -264,7 +265,7 @@ class DevLoop:
             "rex", "session", "new", f"슬라임 개발 #{task.issue_number}",
             "--json", "--keep-open", "--cwd", str(worktree), "--",
             "omp", "-p", "--no-title", "--auto-approve",
-            "--model", IMPLEMENTER_MODEL, "--thinking", "high", "@.velody-brief.md",
+            "--model", f"opencodex/{model_choice.chosen('app')}", "--thinking", "high", "@.velody-brief.md",
         ])
         if code != 0:
             return self._fail(task, f"구현 에이전트를 시작하지 못했어요: {_detail(code, out, err)}")
