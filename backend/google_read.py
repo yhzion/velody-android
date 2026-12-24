@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """The boss's mail and calendar, to be read and nothing else: the only way from the agent to ``gog``.
 
-    google_read.py mail-search '{"query": "newer_than:1d", "max": 20}'
     google_read.py mail-read '{"id": "<thread>"}'
     google_read.py calendar '{"from": "today", "to": "tomorrow", "query": ""}'
 
-``argv`` knows three commands of ``gog``, all of which only read, and everything that comes from outside stands where ``gog`` takes it
+A search for mail comes from ``private_read.search``, in fields; ``gmail`` puts it into Google's words. ``argv`` knows three commands of ``gog``, all of which only read, and everything that comes from outside stands where ``gog`` takes it
 for a word and never for an option. The sign-in used is one of Velody's own (``--client velody``), made with read-only scopes, so
 Google refuses anything else as well. Nothing that is read is written down here."""
 
@@ -21,6 +20,13 @@ GOG = os.environ.get("VELODY_GOG", "gog")
 TIMEOUT_S = 45
 
 
+def gmail(asked: dict) -> str:
+    """The search of ``private_read.search`` as Gmail understands it. Its days are given to the second, so they are the same as at Microsoft."""
+    marks = [mark + word for mark, key in (("", "words"), ("from:", "from"), ("to:", "to"), ("subject:", "subject")) for word in asked[key]]
+    return " ".join([*marks, *(f"{mark}:{int(asked[key].timestamp())}" for mark, key in (("after", "since"), ("before", "until")) if asked[key]), *(["is:unread"] if asked["unread"] else []),
+                     *(["has:attachment"] if asked["attachments"] else []), *({"inbox": ["in:inbox"], "sent": ["in:sent"]}.get(asked["where"], []))])
+
+
 def argv(what: str, given: dict) -> list[str]:
     def count(default: int) -> str:
         return str(min(max(int(given.get("max") or default), 1), 50))
@@ -33,7 +39,7 @@ def argv(what: str, given: dict) -> list[str]:
 
     common = [GOG, "--client", "velody", "--enable-commands", "gmail,calendar", "--json", "--no-input"]
     if what == "mail-search":
-        return [*common, "gmail", "search", f"--max={count(20)}", "--", str(given.get("query") or "newer_than:1d")]
+        return [*common, "gmail", "search", f"--max={count(20)}", "--", gmail(given)]
     if what == "mail-read":
         if not re.fullmatch(r"[0-9A-Za-z]+", str(given.get("id") or "")):
             raise ValueError("no such mail")

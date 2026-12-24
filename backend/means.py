@@ -65,17 +65,21 @@ def allow(name: str, on: bool) -> None:
     tmp.replace(PATH)
 
 
+COMPANY = {"mail": "company_mail", "calendar": "company"}  # the same of his company
+
+
 def switch(name: str, on: bool) -> None:
-    """His own word. What he says of his calendars goes for the one of his company, too."""
+    """His own word. What he says of his mail and his calendars goes for those of his company, too."""
     allow(name, on)
-    if name == "calendar":
-        allow("company", on)
+    allow(COMPANY[name], on)
 
 
-def reads_company() -> bool:
-    """Whether his company calendar (``company_calendar.py``) may be read. That he has put its address on this machine says so, until he says otherwise;
-    that he has been asked about the others, and has not answered or has said no, is about those."""
-    return _settings().get("company") is not False
+def reads_company(name: str = "calendar") -> bool:
+    """Whether his company calendar (``company_calendar.py``) or mail (``company_read.py``) may be read. That he has put the address of the calendar on this
+    machine, or has connected it, says so, until he says otherwise; that he has been asked about the others, and has not answered or has said no, is
+    about those. For the mail he has to say yes, once for all of it or for this one."""
+    said = _settings()
+    return said.get("company_mail", said.get("mail")) is True if name == "mail" else said.get("company") is not False
 
 
 def asked_before(name: str) -> bool:

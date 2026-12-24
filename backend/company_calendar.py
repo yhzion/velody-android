@@ -1,7 +1,8 @@
-"""His company calendar, to be read and nothing else: the one Outlook publishes under an address only he knows.
+"""His company calendar, to be read and nothing else: through the connector of his Claude account (``company_read.py``), or else the one
+Outlook publishes under an address only he knows.
 
 The address lies in a file of this machine that nobody else may read (``ADDRESS``). It is a key: whoever has it reads the calendar. So it is
-in no error, no log and no answer. Without the file there is no such calendar, and everything is as if this were not here.
+in no error, no log and no answer. Without the file and without the connector there is no such calendar, and everything is as if this were not here.
 
 Of an entry only its title, its place and its time are taken. What else stands in an invitation (its text, who comes, how to dial in) was
 written by others and is never looked at. Nothing that is read is written down here."""
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import io
 import logging
+import math
 import os
 import re
 import threading
@@ -18,11 +20,13 @@ import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from dateutil import rrule, tz
 
+import company_read
 from agent_reach import line
 from phrases import hour_ko
 from weather import day_offsets
@@ -36,11 +40,23 @@ FRESH_S = 300.0  # it is fetched again after this
 RETRY_S = 60.0  # and when that fails, not at every word of his
 KEPT_S = 6 * 3600.0  # so long the last copy helps out when the line is down
 TITLE_CHARS, PLACE_CHARS = 80, 60
+AHEAD = 14  # days that are read at once through the connector: this week and the next
+AGAIN_S = 600.0  # it is read again after this: every time costs him some of his Claude quota
+USABLE_S = 3600.0  # so old a copy may be told while the next one is on its way
 PRIVATE, UNTITLED, WHOLE_DAY = "비공개 일정", "제목 없는 일정", "하루 종일"
 
 
 class Unread(Exception):
     """It cannot be read now. The text is for the mind and never holds the address."""
+
+
+class Span(NamedTuple):
+    """One entry at one time, as it is on this clock. ``told``: what may be told of it."""
+
+    begins: datetime
+    ends: datetime
+    whole: bool
+    told: dict
 
 
 # ------------------------------------------------------------- the way to it
@@ -82,25 +98,59 @@ def fetch(url: str) -> str:
 
 
 class Diary:
-    """The calendar behind the address. The last copy is kept in memory and nowhere else."""
+    """The calendar behind the connector, or behind the address. The last copy of each is kept in memory and nowhere else."""
 
     def __init__(self, get=fetch, clock=time.monotonic):
         self._get, self._clock = get, clock
-        self._lock = threading.Lock()
+        self._lock, self._reading = threading.Lock(), threading.Lock()
         self._url, self._at, self._text, self._tried = "", 0.0, "", None
+        self._near: tuple[float, date, list[Span]] | None = None  # when the connector was read, for the days from which day on, and what stands there
 
-    there = staticmethod(there)
+    def there(self) -> bool:
+        return there() or company_read.there()
 
     def warm(self) -> None:
         """He may be about to ask."""
         try:
-            self._copy()
+            company_read.look()
+            if company_read.there():
+                self._read()
+            elif there():
+                self._copy()
         except Unread as exc:
             log.warning("%s", exc)
 
     def look(self, when: str | None) -> dict:
-        text, now = self._copy(), datetime.now(HERE).replace(tzinfo=None)
-        return look(text, days_of(when, now.date()), now)
+        now = datetime.now(HERE).replace(tzinfo=None)
+        days = days_of(when, now.date())
+        if company_read.there():
+            try:
+                return on_days(self._spans(days, now.date()), days, now)
+            except Unread as exc:
+                if not there():
+                    raise
+                log.warning("the published one instead: %s", exc)
+        return look(self._copy(), days, now)
+
+    def _spans(self, days: list[date], today: date) -> list[Span]:
+        """What the connector says of these days. That takes seconds, so a copy that is not too old does, and the next one is on its way."""
+        if days[0] < today or days[-1] >= today + timedelta(days=AHEAD):
+            return _read_days(days)
+        if (age := self._age(today)) > USABLE_S:
+            self._read()
+        elif age > AGAIN_S and not self._reading.locked():
+            threading.Thread(target=self.warm, daemon=True).start()
+        return self._near[2]
+
+    def _age(self, today: date) -> float:
+        return self._clock() - self._near[0] if self._near and self._near[1] >= today - timedelta(days=1) else math.inf
+
+    def _read(self) -> None:
+        with self._reading:
+            today = datetime.now(HERE).date()
+            if self._age(today) > AGAIN_S:  # else somebody has just done it
+                at = self._clock()
+                self._near = at, today, _read_days([today + timedelta(days=n) for n in range(AHEAD + 1)])
 
     def _copy(self) -> str:
         with self._lock:
@@ -125,6 +175,13 @@ class Diary:
             if self._text and now - self._at < KEPT_S:
                 return self._text
         raise Unread(why)
+
+
+def _read_days(days: list[date]) -> list[Span]:
+    try:
+        return _spans_of(company_read.events(*edges(days)))
+    except company_read.Unread as exc:
+        raise Unread(str(exc)) from None
 
 
 # ------------------------------------------------------------ what stands in it
@@ -259,9 +316,14 @@ def _spoken(at: datetime) -> str:
     return hour_ko(at.hour) + (f" {at.minute}분" if at.minute else "")
 
 
+def edges(days: list[date]) -> tuple[datetime, datetime]:
+    """When the first of these days begins and the last one ends."""
+    return datetime.combine(days[0], datetime.min.time()), datetime.combine(days[-1] + timedelta(days=1), datetime.min.time())
+
+
 def look(text: str, days: list[date], now: datetime) -> dict:
-    """What stands on these days, as one set of facts for screen and voice."""
-    first, last = datetime.combine(days[0], datetime.min.time()), datetime.combine(days[-1] + timedelta(days=1), datetime.min.time())
+    """What a published calendar says of these days."""
+    first, last = edges(days)
     entries = _read(text)
     instead = {one for entry in entries if (one := entry.stands_for())}
     spans = []
@@ -277,31 +339,74 @@ def look(text: str, days: list[date], now: datetime) -> dict:
             begins = entry.here(at)
             if entry.stands_for() is None and (entry.text("UID"), begins) in instead:
                 continue
-            spans.append((begins, entry.here(at + entry.lasts), entry))
+            spans.append(Span(begins, entry.here(at + entry.lasts), entry.whole, entry.told()))
+    return on_days(spans, days, now)
+
+
+def _spans_of(events: list[dict]) -> list[Span]:
+    """The entries of the connector (``company_read.events``), by the same rule: title, place, time; of one that is not for everybody only the time."""
+    spans, bad = [], 0
+    for event in events:
+        title = event.get("subject") or ""
+        if _OFF_RE.match(title):
+            continue
+        whole = event.get("isAllDay") is True
+        try:
+            begins, ends = (_here(event[key], whole) for key in ("start", "end"))
+        except (KeyError, ValueError, TypeError, OSError):
+            bad += 1
+            continue
+        if event.get("private") is not False:
+            told = {"title": PRIVATE}
+        else:
+            place = _plain(event.get("location") or "", PLACE_CHARS)
+            told = {"title": _plain(title, TITLE_CHARS) or UNTITLED, **({"place": place} if place else {})}
+        spans.append(Span(begins, ends, whole, told))
+    if bad:
+        log.warning("%d entries cannot be read", bad)
+    return spans
+
+
+def _here(at: dict, whole: bool) -> datetime:
+    """A whole day is that day wherever one is."""
+    return datetime.fromisoformat(at["dateTime"]) if whole else company_read.here(at)
+
+
+def entries(events: list[dict], first: date, last: date, words: str = "") -> dict:
+    """The entries of the connector on these days for the agent; with ``words``, those that show one of them. Days without any are left out."""
+    days = on_days(_spans_of(events), [first + timedelta(days=n) for n in range((last - first).days + 1)], datetime.now(HERE).replace(tzinfo=None))["days"]
+    asked = words.lower().split()
+    for day in days:
+        day["events"] = [event for event in day["events"] if not asked or any(word in f"{event['title']} {event.get('place', '')}".lower() for word in asked)]
+    return {"days": [day for day in days if day["events"]]}
+
+
+def on_days(spans: list[Span], days: list[date], now: datetime) -> dict:
+    """What stands on these days, as one set of facts for screen and voice."""
     found = []
     for day in days:
         opens = datetime.combine(day, datetime.min.time())
         closes, away = opens + timedelta(days=1), (day - now.date()).days
         events = []
-        for begins, ends, entry in sorted(spans, key=lambda span: (not span[2].whole, span[0], span[1])):
+        for begins, ends, whole, told in sorted(spans, key=lambda span: (not span.whole, span.begins, span.ends)):
             if not (begins < closes and ends > opens or begins == ends and opens <= begins < closes):
                 continue
             a, z = max(begins, opens), min(ends, closes)
-            if entry.whole or (a, z) == (opens, closes):
+            if whole or (a, z) == (opens, closes):
                 when = {"time": WHOLE_DAY, "clock": WHOLE_DAY}
             elif a == z:
                 when = {"time": _spoken(a), "clock": f"{a:%H:%M}"}
             else:
                 when = {"time": f"{_spoken(a)}부터 {'자정' if z == closes else _spoken(z)}까지", "clock": f"{a:%H:%M}–{'24:00' if z == closes else f'{z:%H:%M}'}"}
             state = {"state": "지났다" if z <= now else "하는 중" if a <= now else "아직 안 했다"} if away == 0 and when["clock"] != WHOLE_DAY else {}
-            events.append({**entry.told(), **when, **state})
+            events.append({**told, **when, **state})
         found.append({"day": {0: "오늘", 1: "내일", 2: "모레"}.get(away, f"{day.month}월 {day.day}일"), "date": day.isoformat(), "weekday": "월화수목금토일"[day.weekday()] + "요일", "events": events})
     return {"days": found}
 
 
 def checked(diary: Diary) -> tuple[bool, str]:
     """Whether the address works, for the one who has just put it there. Of the entries it tells only how many there are."""
-    if not there():
+    if not diary.there():
         return False, f"주소를 넣은 파일이 없습니다: {ADDRESS}"
     try:
         today, week = (sum(len(day["events"]) for day in diary.look(when)["days"]) for when in ("오늘", "이번 주"))
