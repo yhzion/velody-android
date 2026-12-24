@@ -15,6 +15,7 @@ from unittest import mock
 from test_stage_sandbox import StageTest, common, cues, director, painter
 
 import foresight
+import prompts
 import streams
 import vectors
 
@@ -187,6 +188,71 @@ class SessionTest(SessionCase):
             return str([s.data, self.store.just])
         self.assertNotIn("110-123", asyncio.run(day(True)))
         self.assertIn("110-123", asyncio.run(day(False)))
+
+    def test_every_entry_of_his_day_stands_on_the_screen(self) -> None:
+        def entry(n: int, title: str) -> dict:
+            return {"title": title, "place": "3층", "time": f"오전 {n}시", "clock": f"{n:02d}:00", "state": "지났다"}
+
+        def day(name: str, *events: dict) -> dict:
+            return {"day": name, "date": "2027-01-13", "weekday": "수요일", "events": list(events)}
+
+        one = {"schedule": {"days": [day("오늘", entry(9, "제품 시연"), entry(10, "주간 회의"))]}}
+        self.assertEqual(prompts.entries(one), ["09:00 제품 시연 (3층)", "10:00 주간 회의 (3층)"])
+        week = {"schedule": {"days": [day("오늘", entry(9, "제품 시연"), entry(10, "주간 회의")), day("내일"), day("모레", entry(9, "교육"))]}}
+        self.assertEqual(prompts.entries(week), ["오늘 수요일: 09:00 제품 시연, 10:00 주간 회의", "모레 수요일: 09:00 교육"])
+        self.assertEqual(prompts.entries({"schedule": {"days": [day("오늘")]}}), [])
+        asked = prompts.hand_prompt("오늘 일정", one, HELLO, [], "main", "0 .3 1 .5", "a clock")
+        self.assertIn("09:00 제품 시연 (3층)", asked)
+        self.assertNotIn("a clock", asked)
+
+    def test_his_day_stands_there_before_anybody_has_drawn_it(self) -> None:
+        """2026-12-24: she had told him his whole day before a hand had written the list; the list is exact already and waits for nobody."""
+        events = [{"title": "제품 <b>시연</b>", "place": "3층", "clock": "09:00–10:00", "state": "지났다"}, {"title": "주간 회의", "clock": "14:00–15:00", "state": "아직 안 했다"}]
+        asked: list[str] = []
+        early: list[bool] = []
+        pages: list[Page] = []
+
+        async def speak(who):
+            asked.append(name := who.id.split("-", 1)[1])
+            if name == "open":
+                await asyncio.sleep(0.3)
+                early.append(any("주간 회의" in m.get("xml", "") for m in pages[-1].got))
+            yield "".join(DRAWN)
+
+        async def day(*days: list[dict]) -> list[str]:
+            asked.clear()
+            pages.append(page := Page())
+            s = self.session(page)
+            await asyncio.wait_for(s.spawn(s.ask({"ask": "오늘 일정", "data": {"schedule": {"days": [{"day": "오늘", "weekday": "수요일", "events": e} for e in days]}}, "private": True})), 5)
+            return [m["xml"] for m in page.got if m["type"] == "cue" and cues.attr(m["xml"], "id") in ("main", "lead") and cues.attr(m["xml"], "op") != "hand"]
+
+        with mock.patch.object(streams.models, "speak", speak):
+            main, lead = asyncio.run(day(events))
+            self.assertEqual([cues.attr(x, "id") for x in (main, lead)], ["main", "lead"])
+            for words in ("09:00–10:00", "제품 &lt;b&gt;시연&lt;/b&gt;", "3층", "14:00–15:00", "주간 회의"):
+                self.assertIn(words, main)
+            self.assertEqual(early, [True], "the words above it are not waited for")
+            self.assertNotIn("main", asked, "nobody writes it down once more")
+            asyncio.run(day(events, events))
+            self.assertIn("main", asked, "a week is composed by a hand")
+        self.assertIn("stands right below", prompts.opening_prompt("오늘 일정", {"schedule": {"days": [{"events": events}]}}, HELLO))
+        self.assertNotIn("stands right below", prompts.opening_prompt("날씨", {"t": 1}, HELLO))
+
+    def test_what_a_model_calls_a_schedule_is_not_his_day(self) -> None:
+        good = {"title": "회의", "clock": "09:00"}
+        for named in ("내일 세 시 회의", ["회의"], {"회의": "세 시"}, {"days": "내일"}, {"days": ["내일"]}, {"days": [{"events": "회의"}]}, {"days": [{"events": [good, "회의"]}]},
+                      {"days": [{"events": [{"title": "회의"}]}]}, {"days": [{"events": [good]}, "모레"]}, {"days": [{"events": [good]}, {"events": [good]}]}):
+            with self.subTest(named):
+                data = {"schedule": named}
+                self.assertEqual((prompts.one_day(data), prompts.entries(data)), ([], []))
+                self.assertIn("lead", prompts.opening_prompt("일정", data, HELLO))
+
+    def test_a_day_with_more_than_there_is_room_for_says_how_many_are_left_out(self) -> None:
+        events = [{"title": f"회의 {n}", "clock": f"{n:02d}:00", "state": "아직 안 했다"} for n in range(20)]
+        cue = prompts.day_cue({"schedule": {"days": [{"events": events}]}}, "0 .3 1 .4", HELLO)  # 300 px
+        shown = sum(f"회의 {n}<" in cue for n in range(20))
+        self.assertGreater(shown, 8)
+        self.assertIn(f"외 {20 - shown}개", cue)
 
     def test_what_a_model_calls_materials_is_no_picture(self) -> None:
         """2026-12-24: the mind had written the titles of videos into the data of its screen, and drawing them broke."""

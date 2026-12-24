@@ -65,6 +65,19 @@ def allow(name: str, on: bool) -> None:
     tmp.replace(PATH)
 
 
+def switch(name: str, on: bool) -> None:
+    """His own word. What he says of his calendars goes for the one of his company, too."""
+    allow(name, on)
+    if name == "calendar":
+        allow("company", on)
+
+
+def reads_company() -> bool:
+    """Whether his company calendar (``company_calendar.py``) may be read. That he has put its address on this machine says so, until he says otherwise;
+    that he has been asked about the others, and has not answered or has said no, is about those."""
+    return _settings().get("company") is not False
+
+
 def asked_before(name: str) -> bool:
     """Whether he has decided about it already, either way: he is not asked a second time by itself."""
     return name in _settings()

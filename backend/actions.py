@@ -26,6 +26,7 @@ from typing import Any, Awaitable, Callable
 
 import agent_acts
 import answer
+import company_calendar
 import consent
 import handover
 import means
@@ -49,7 +50,7 @@ SCRAP_S = 180.0  # a scrap of an order belongs to the last one for this long
 ORDER_CHARS = 120  # an order longer than this is no short question
 # What a button may ask for by itself. The model that writes the buttons reads web pages, so whatever changes something or reaches
 # the agent has to be said aloud, unless the gateway itself put that choice on the screen.
-TOUCHABLE = {"none", "chat", "recall", "research", "explain", "weather", "time", "rex_status", "music", "song", "screen", "clear", "unable"}
+TOUCHABLE = {"none", "chat", "recall", "research", "explain", "weather", "schedule", "time", "rex_status", "music", "song", "screen", "clear", "unable"}
 ORDERS = {"agent", "job", "allow", "dev", "memory", "approve", "reject"}  # not given up when the boss says something else instead
 LOOKUP_S = 25.0  # what is found later is on the screen, but no news for the voice any more
 JOB_LOOK_S = 0.5
@@ -158,11 +159,12 @@ class Actions:
     """Facts and actions for one gateway; one instance shared by all phones."""
 
     def __init__(self, deps, *, roles=None, music=None, weather=None, stage=None, observer=None,
-                 devloop=None, agent=None, models=None):
+                 devloop=None, agent=None, models=None, diary=None):
         self.deps = deps
         self.roles = roles
         self.music = music
         self.weather = weather
+        self.diary = diary  # his company calendar (``company_calendar.Diary``)
         self.stage = stage
         self.observer = observer
         self.devloop = devloop
@@ -227,7 +229,7 @@ class Actions:
         return time.time() < session.context.get("private_until", 0.0)
 
     def confides(self, session) -> bool:
-        """Whether she has told him a moment ago what stands in his mail or calendar, or what a job has found in his files, on his Mac or in his tabs, or the
+        """Whether she has told him a moment ago what stands in his mail or a calendar, or what a job has found in his files, on his Mac or in his tabs, or the
         mind can see it. What the mind writes now may hold some of it: only his own words go to the web or to a job that has the web."""
         now = time.time()
         return self.confides_mail(session) or now < session.context.get("files_until", 0.0) or self.agent is not None and any(
@@ -488,6 +490,8 @@ class Actions:
         if (where := self.location(session)) is not None:
             with contextlib.suppress(Exception):
                 self.sky(where).add_done_callback(lambda sky: sky.cancelled() or sky.exception())  # he often asks for it, and it takes up to a second
+        if self.reads_diary():
+            self.spawn(asyncio.to_thread(self.diary.warm))
         turn.read = session.context.get("research", "")[:1200]
         turn.others = [other for other in session.context.get("working", []) if other is not turn and not other.answered]
         tracks = session.context.get("playlist", {}).get("tracks", [])
@@ -586,7 +590,7 @@ class Actions:
     async def find(self, session, turn: Turn, fact: dict) -> dict:
         """One of the facts the mind asked for. Whatever goes wrong is a fact too: she says so instead of guessing. He may not have
         finished his sentence: what a tool changes or draws waits for that (``handover.sentence_over``, ``Turn.draws``)."""
-        tools = {"weather": self.find_weather, "look_up": self.find_out, "tabs": self.find_tabs, "songs": self.find_songs,
+        tools = {"weather": self.find_weather, "calendar": self.find_schedule, "look_up": self.find_out, "tabs": self.find_tabs, "songs": self.find_songs,
                  "memory": self.find_memories}
         args = fact.get("args") if isinstance(fact.get("args"), dict) else {}
         tool = tools.get(str(fact.get("tool")))
@@ -615,6 +619,30 @@ class Actions:
         days = [facts["days"][day] for day in asked]
         turn.draws.append(lambda: self.show(session, turn.ask, data={"weather": {**facts, "asked_days": [day["day"] for day in days]}}))
         return {**facts, "days": days}
+
+    def reads_diary(self) -> bool:
+        """Whether there is a company calendar of his that she reads herself. Every other calendar is the agent's (``means``)."""
+        return self.diary is not None and self.diary.there() and means.reads_company()
+
+    async def find_schedule(self, session, turn: Turn, args: dict) -> dict:
+        """What stands in his company calendar. He has allowed all of it to be told and drawn. It goes no further than what stands in his files: from here
+        on only his own words go to the web, and nothing of it is kept or recorded."""
+        if not self.reads_diary():
+            return {"failed": "회사 일정을 읽을 수 없다"}
+        if re.search(r"구글|google", turn.heard, re.I):
+            return {"failed": "이것은 회사 일정이다. 구글 일정은 여기 없고 에이전트가 허락을 받아 읽는다. '구글 일정 찾아봐'라고 다시 말해 달라고 한다"}
+        try:
+            found = await asyncio.to_thread(self.diary.look, str(args.get("when") or ""))
+        except company_calendar.Unread as exc:
+            return {"failed": str(exc)}
+        if any(day["events"] for day in found["days"]):
+            await handover.sentence_over()  # what it shuts stays shut for an hour, so it is not done for half a sentence, and it is done before the mind sees any of it
+            session.context["files_until"] = time.time() + PRIVATE_S
+            if self.deps.memory is not None:
+                self.deps.memory.hush(PRIVATE_S)
+        # The mind may have his mail before its eyes: what is drawn are his words and the calendar's.
+        turn.draws.append(lambda: self.show(session, turn.heard, data={"schedule": found}, private=True))
+        return found
 
     def sky(self, where: dict, named: str = "") -> asyncio.Future:
         """The weather there, as it was at most ``SKY_S`` ago."""
@@ -952,7 +980,7 @@ class Actions:
             raise Refused("무엇을 허용하거나 막으라는 것인지 알 수 없다. 메일인지 일정인지 묻는다")
 
         async def switch(phone) -> None:
-            means.allow(what.name, raw["on"])
+            means.switch(what.name, raw["on"])
 
         if not raw["on"]:
             return Ready(switch)
@@ -1178,7 +1206,7 @@ class Actions:
         """The code's own question, when the mind asks him for a decision about a change of the app or a new version: only its
         buttons decide that. What a tab waits for, or a fact about some version, is another matter."""
         text = " ".join([about, question.text, *(b["answer"] for b in question.buttons)])
-        if turn.template in ("agent", "job", "allow", "research", "music", "song", "weather", "screen") or re.search(r"탭|세션", text):
+        if turn.template in ("agent", "job", "allow", "research", "music", "song", "weather", "schedule", "screen") or re.search(r"탭|세션", text):
             return None
         offers = self.live_offers(session)
         if "dev" in offers and re.search(r"적용|돌려보|반영|승인|반려", text) and self.names_change(offers["dev"], text) and (task := await self.waiting_change(offers["dev"]["task_id"])):
@@ -2161,7 +2189,7 @@ def install(deps) -> Actions:
         devloop = dev_loop.DevLoop()
     stage = stage_link.StageLink()
     actions = Actions(deps, roles=roles, music=music, weather=weather, stage=stage,
-                      observer=observer, devloop=devloop, agent=agent_jobs, models=model_choice)
+                      observer=observer, devloop=devloop, agent=agent_jobs, models=model_choice, diary=company_calendar.Diary())
     stage.on_song, stage.on_next, stage.on_lesson, stage.on_back = actions.on_song, actions.on_next, actions.on_lesson, actions.stage_is_back
 
     def start() -> None:
