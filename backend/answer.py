@@ -213,7 +213,8 @@ class Question:
     repeated: bool = False  # it has been said a second time
     say: str = ""  # spoken once it is agreed
     until: float = 0.0  # when it expires, however often other words come in between; counted from when she has read it aloud
-    unread: str | None = None  # he answered before she had begun to read it: what she had said last then
+    voice: Any = None  # the ``Voice`` that reads it aloud
+    read: bool = False  # he has heard it to its end: only then do words agree to it
     heard: str = ""  # how it was put by voice, when that has been done already
     told: str = ""  # the order in it, to the letter
     remake: Callable[[str], Question] | None = None  # the same question about another order
@@ -455,7 +456,7 @@ class Voice:
     """Speaks one answer while it is being written. What is ready goes out together, the next words are synthesized
     meanwhile, and nobody else's answer comes in between (``floor``)."""
 
-    def __init__(self, actions, session, passing: bool, keep: bool = True):
+    def __init__(self, actions, session, passing: bool, keep: bool = True, waits: bool = False):
         self.actions = actions
         self.session = session
         self.passing = passing  # no news to a boss who comes back later
@@ -467,6 +468,9 @@ class Voice:
         self._changed = asyncio.Event()
         self._warm: set[asyncio.Task] = set()
         self._task: asyncio.Task | None = None
+        self.at_hand, self.go = asyncio.Event(), asyncio.Event()  # with ``waits``: nobody else speaks and the first sound is there; it may begin
+        if not waits:
+            self.go.set()
         self._line: tuple[Any, tuple[str, str], int] | None = None  # the phone, what it is given to say as it will stand in the conversation, and how often that stood there before
 
     def add(self, sentence: str) -> None:
@@ -479,6 +483,7 @@ class Voice:
         self._changed.set()
         if self._task is None:
             self._task = asyncio.create_task(self._speak())
+            self._task.add_done_callback(lambda _: self.at_hand.set())
         elif (synthesize := getattr(self.actions.deps, "synthesize", None)) is not None:
             warm = asyncio.create_task(synthesize(phrases.breaths(sentence)[0]))  # kept by the synthesizer's cache
             self._warm.add(warm)
@@ -493,17 +498,32 @@ class Voice:
         self._ready.clear()
         self.close()
 
-    def hush(self) -> bool:
-        """He needs to hear no more of it: she stops in the middle of a word. False when she had not begun, and says nothing of it."""
+    def _spoken(self) -> list[str]:
+        """What stands in the conversation of these words since they were given to the phone."""
+        phone, line, before = self._line or (None, None, 0)
+        return [said for said in phone.transcript if said == line][before:] if phone is not None else []
+
+    @property
+    def ended(self) -> bool:
+        return self._task is None or self._task.done()
+
+    @property
+    def whole(self) -> bool:
+        """Whether he has heard it, but for its last word at most. What Haru says herself does not stand there, and is not cut by a sound."""
+        if spoken := self._spoken():
+            said = spoken[-1][1]
+            return said.rpartition(" ")[0] in getattr(said, "heard", said)
+        return self._task is not None and self._task.done() and not self._task.cancelled() and self._task.exception() is None and self._task.result()
+
+    def hush(self) -> None:
+        """He needs to hear no more of it: she stops in the middle of a word, or does not begin."""
         self.drop()
         if self._task is None or self._task.done():
-            return self._task is not None
-        phone, line, before = self._line or (None, None, 0)
-        if phone is None or phone.transcript.count(line) <= before:  # it waits for the voice, or for another answer to end
+            return
+        if self._spoken():
+            self.actions.spawn(self._cut(self._line[0]))
+        else:  # it waits for the voice, or for another answer to end
             self._task.cancel()
-            return False
-        self.actions.spawn(self._cut(phone))
-        return True
 
     async def _cut(self, phone) -> None:
         while not self._task.done() and phone.clip_playing:  # a clip that is just beginning forgets that it was stopped
@@ -522,9 +542,19 @@ class Voice:
         words, self._ready = " ".join(self._ready), []
         return words
 
+    async def _get_ready(self, words: str) -> None:
+        if (synthesize := getattr(self.actions.deps, "synthesize", None)) is not None:
+            with contextlib.suppress(Exception):  # then Haru says it
+                await synthesize(phrases.breaths(phrases.spoken(words))[0])
+        await self.actions.phone(self.session).let_boss_finish()
+
     async def _speak(self) -> bool:
         async with self.actions.floor(self.session):
             while words := await self._more():
+                if not self.go.is_set():
+                    await self._get_ready(words)
+                    self.at_hand.set()
+                    await self.go.wait()
                 phone = self.actions.phone(self.session)
                 line = ("assistant", phrases.spoken(words))
                 self._line = phone, line, phone.transcript.count(line)

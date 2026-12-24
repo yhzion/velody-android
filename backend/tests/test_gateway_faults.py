@@ -159,7 +159,7 @@ class FaultSetting:
         """Waits and files that are other ones in a test."""
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        for module, name, value in ((actions, "STATE_FILE", Path(self.tmp.name) / "state.json"), (answer, "WAIT_S", 5.0),
+        for module, name, value in ((actions, "STATE_FILE", Path(self.tmp.name) / "state.json"), (actions, "TOUCH_S", 0.0), (answer, "WAIT_S", 5.0),
                                     (voice_gateway, "MERGE_GAP_S", 0.1)):
             patch = mock.patch.object(module, name, value)
             patch.start()
@@ -1374,7 +1374,7 @@ class OneSessionTest(FaultCase):
             await session.music_requested()
             await session.unheard("스노우맨 틀어줘")
             await self.until(lambda: phone.music("play"))
-            self.assertIn("Sia의 스노우맨 틀어 드릴게요.", phone.said(), "the conversation is muted by the song, so the words must be spoken")
+            self.assertIn("Sia의 Snowman 들려 드릴게요.", phone.said(), "the conversation is muted by the song, so the words must be spoken")
             self.assertEqual(phone.music("play"), ["snow1aaa"])
         await phone.drop()
 
