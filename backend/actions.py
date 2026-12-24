@@ -32,6 +32,7 @@ import means
 import phrases
 import protocol
 import roles as role_pool
+import speech
 from memory import is_secret
 import teaching
 from answer import NO_MODEL, Answer, Question, Ready, Refused, Turn, as_facts, history, merged, tell_about, told_about
@@ -50,6 +51,7 @@ ORDER_CHARS = 120  # an order longer than this is no short question
 # What a button may ask for by itself. The model that writes the buttons reads web pages, so whatever changes something or reaches
 # the agent has to be said aloud, unless the gateway itself put that choice on the screen.
 TOUCHABLE = {"none", "chat", "recall", "research", "explain", "weather", "time", "rex_status", "music", "song", "screen", "clear", "unable"}
+PRIVATE = {"rex_status", "agent", "job", "allow", "dev", "memory", "approve", "reject"}  # not before other people, who hear the answer and may be the ones who ask
 ORDERS = {"agent", "job", "allow", "dev", "memory", "approve", "reject"}  # not given up when the boss says something else instead
 LOOKUP_S = 25.0  # what is found later is on the screen, but no news for the voice any more
 JOB_LOOK_S = 0.5
@@ -59,6 +61,7 @@ JOBS_IN_VIEW = 5
 PRIVATE_S = 3600.0  # so long after news from his mail, his calendar or his files nothing she says is kept
 # Only a job for something near him is told where he is, and only about.
 _NEAR_RE = re.compile(r"근처|주변|가까|여기|동네|날씨|위치|맛집|가는\s*길|길\s*찾|어디\s*있")
+TURNS_BEFORE = 6  # a company he has named in these may be looked up when she is to speak to its people
 LATE_S = 1800.0  # a result that finds no phone is still told when the phone comes back within this time
 HANDED_S = 60.0  # a command for the phone, a song to start for instance, is stale after this
 LYRICS_WAIT_S = 6.5  # how long the staging of a song waits for its lyrics; the sound never does
@@ -268,6 +271,8 @@ class Actions:
 
     def show(self, session, ask: str, **what) -> str:
         """Put the answer to ``ask`` on the phone's screen; returns its id."""
+        if session.has_guests():
+            what["guests"] = True
         return self.stage.show(session.device, ask, location=self.location(session), **what)
 
     # ------------------------------------------------- phones come and go
@@ -368,9 +373,16 @@ class Actions:
         no_answer = session.question is not None and not reply_to
         turn = Turn(ask=text.strip(), reply_to=reply_to, on=reply.get("on"), choices=reply.get("choices", ""), at=time.time(), words="" if touched else words, turns=merged(session.transcript[:-1]), heard=text.strip(),
                     touched=touched, strange=strange, unheard=unheard, no_answer=no_answer, follows=follows, sounded=(over or session.music_playing) and not reply_to and not touched, task=asyncio.current_task())
+        if session.has_guests():
+            guests = session.context["guests"]
+            guests.stay()
+            turn.turns = merged(guests.heard(session.transcript[:-1]))
         if any(_norm(ask) == _norm(text) for ask in self.prepared.get(session.device, ())):
             turn.template, turn.facts = "research", [{"tool": "look_up", "args": {"question": text}}]
         working.append(turn)
+        if turn.words and not turn.sounded and speech.likely(turn.words):
+            turn.talk = speech.Speech(self, session, turn.words)
+            await session.hold_haru()  # she would begin to answer him
         started = time.monotonic()
         try:
             await Answer(self, session, turn).run()
@@ -427,9 +439,16 @@ class Actions:
         if 0 < turn.instead <= len(turn.others) and self.replaces(turn):
             await handover.sentence_over()
             self.drop(turn.others[turn.instead - 1])
+        if turn.template in PRIVATE and session.has_guests():
+            return False, "여기 다른 사람들이 있고 그중 누가 한 말일 수 있다. 휴대폰 주인의 일과 부탁은 둘이 있을 때 하겠다고 공손하고 재치 있게 말한다"
         if turn.strange and turn.template not in TOUCHABLE:
             return False, "화면의 버튼만으로는 할 수 없는 일이다. 보스가 직접 말해야 한다."
-        if not self.live(session) and (turn.template != "chat" or phrases.needs_checking(turn.heard)):
+        if turn.template == "speech":
+            await session.hold_haru()  # she would answer him, and it is they who are to hear her
+            turn.talk = turn.talk or speech.Speech(self, session, turn.words or turn.heard)
+            await session.close_haru()  # she serves two talks at a time
+            self.spawn(self.speaks(turn.talk))
+        elif not self.live(session) and (turn.template != "chat" or phrases.needs_checking(turn.heard)):
             await session.hold_haru()
         if turn.template == "chat" and not session.held and not turn.unheard and session.mode == "tap" and not await session.haru_answers():
             await session.hold_haru()  # he has tapped and said something: he is not left without a reply
@@ -501,6 +520,8 @@ class Actions:
 
     async def on_hand(self, session, turn: Turn) -> dict[str, str]:
         """What is known without looking anything up."""
+        if session.has_guests():
+            return {"People are here": session.context["guests"].for_mind(), "Waiting for him": "nothing"}
         about = ""
         if self.deps.memory is not None:
             with contextlib.suppress(Exception):
@@ -601,6 +622,31 @@ class Actions:
             self.show(session, str(not self.confides(session) and screen.get("ask") or turn.ask)[:300], data=data or (None if turn.template == "chat" else {"answer": said}),
                       optional=not screen, private=self.confides(session))
 
+    # ------------------------------------------- people who are there (#177)
+
+    @staticmethod
+    async def speaks(talk) -> None:
+        """She speaks to the people who are with him, as soon as his sentence is over; the mind may still be writing who they are."""
+        try:
+            await talk.ready()
+            await handover.sentence_over()
+        except asyncio.CancelledError:
+            await talk.drop()  # he goes on with it
+            raise
+        await talk.run()
+
+    async def speak_to(self, session, turn: Turn) -> None:
+        """The mind has written who is there. Returns when she speaks: from then on it counts as work, and the talk is not given back in between."""
+        before = " ".join(line for who, line in turn.turns[-TURNS_BEFORE:] if who == "user")
+        turn.talk.to(speech.Audience.of(turn.speech, turn.words or turn.heard, before))
+        await turn.talk.began.wait()
+        turn.talk = None
+
+    async def alone(self, session) -> None:
+        """Returns when nobody but the boss hears her: news of his work waits for that."""
+        while self.phone(session).has_guests():
+            await asyncio.sleep(1)
+
     # ---------------------------------------------------------------- facts
 
     async def find(self, session, turn: Turn, fact: dict) -> dict:
@@ -609,6 +655,8 @@ class Actions:
         tools = {"weather": self.find_weather, "look_up": self.find_out, "tabs": self.find_tabs, "songs": self.find_songs,
                  "memory": self.find_memories}
         args = fact.get("args") if isinstance(fact.get("args"), dict) else {}
+        if session.has_guests() and fact.get("tool") in ("tabs", "memory"):
+            return {"failed": "다른 사람들이 있는 데서는 보스의 일을 말하지 않는다"}
         tool = tools.get(str(fact.get("tool")))
         if tool is None:
             return {"failed": "그런 자료는 없다"}
@@ -1560,6 +1608,8 @@ class Actions:
         return consent.same_words(job.order, act["body"], tab, list(names.values()))
 
     async def _job_news(self, session, job, moment: str) -> None:
+        await self.alone(session)
+        session = self.phone(session)
         result = "\n".join(line for line in job.result.splitlines() if not is_secret(line)) if job.state == "done" else ""
         failed = {"failed": "결과에 비밀번호나 키가 들어 있어서 말하지 않는다" if job.state == "done" else "끝내지 못했다. 다시 말하면 한 번 더 해 본다"}
         if job.private:  # his mail or calendar: spoken, and neither kept nor drawn
@@ -2106,6 +2156,7 @@ class Actions:
             await self.in_line(session, [(None, tell)])
 
         async def tell(session, shown: asyncio.Event) -> bool:
+            await self.alone(session)
             facts = {"request": task.request, "done": phrases.spoken(task.summary), "problem": phrases.spoken(task.error)}
             question = None
             if task.stage == "failed":
@@ -2226,6 +2277,7 @@ def install(deps) -> Actions:
 
     def start() -> None:
         stage.start()
+        actions.spawn(speech.voice(deps))  # her first words to people do not wait for it
         for job in agent_jobs.load():  # they went on while the gateway was away
             actions.spawn(actions.follow(job))
         actions.spawn(asyncio.to_thread(model_choice.catalog))  # the first look at the list is slow

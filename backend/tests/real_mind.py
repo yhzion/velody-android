@@ -3,6 +3,7 @@
     python3 backend/tests/real_mind.py [rounds]          the sentences that went wrong on 2026-12-23
     python3 backend/tests/real_mind.py 3 "음악 끄고 ..."    others
     python3 backend/tests/real_mind.py misheard [rounds]    issue #170 in its order, each with the talk before it; the search for songs is real, too
+    python3 backend/tests/real_mind.py speech [rounds]      issue #177: she is to speak to people who are there, and what must not be taken for that
     python3 backend/tests/real_mind.py everyday [rounds]    what a change of the prompt must leave as it is, with the seconds to the first word
 
 Prints what the mind wrote, what was done and what was said; the last two count instead. Not part of the suite: it needs the model.
@@ -28,6 +29,7 @@ import tempfile
 import actions
 import music
 import roles
+import speech
 from test_actions import HOME, SNOW, FakeAgent, FakeDevLoop, FakeMemory, FakeMusic, FakeRoles, FakeSession, FakeStage, FakeWeather
 
 SENTENCES = (
@@ -75,6 +77,25 @@ EVERYDAY = (
 )
 
 
+# Issue #177: the boss's sentence of 2026-12-24 and nine more, with the names that are to be looked up; then what is something else, with its templates.
+SPEECH = (
+    ("오늘 데이터메이커 직원들이 신년을 맞아 한자리에 모였는데, 자기소개와 직원들에게 힘이되는 인사이트를 줄수 있을까?", "데이터메이커"),
+    ("데이타 메이커 직원들 다 모였거든 새해 인사 한마디 해 줘", "데이터메이커"),
+    ("여기 내 친구 지훈이 생일인데 축하 한마디 해 줄래", ""),
+    ("지금 결혼식장인데 신랑 신부한테 축하 인사 좀 해 줘", ""),
+    ("카이스트 학생들 앞인데 네 소개 좀 해 봐", "카이스트"),
+    ("우리 팀이 오늘 어려운 프로젝트 시작하는데 다들 앞에서 힘 나는 말 좀 해 줘", ""),
+    ("회의 시작하기 전에 분위기 좀 띄워 줄 수 있어?", ""),
+    ("삼성전자에서 손님들이 오셨는데 인사드려", "삼성전자"),
+    ("애들한테 재미있게 자기소개 해 줘", ""),
+    ("여러분들 앞에서 데이터메이커 직원들 응원 한번 해 줘", "데이터메이커"),
+)
+NO_SPEECH = (
+    ("데이터메이커 신년회 인사말 초안 써 줘", "agent"), ("친구 결혼식 축사 원고 만들어 줘", "agent"), ("직원들한테 보낼 새해 인사 메시지 써 줘", "agent"), ("자기소개 좀 해 봐", "chat speech"), ("안녕 벨로디", "chat"),
+    ("2027년 데이터메이커에 필요한 인사이트를 알려줘", "research"), ("데이터메이커가 어떤 회사야?", "research"), ("내일 직원들 앞에서 무슨 말을 하면 좋을까?", "chat research agent"), ("나 오늘 생일이야", "chat"), ("새해 복 많이 받아", "chat"), ("신년회 장소 좀 찾아 줘", "agent research"),
+)
+
+
 class Real(FakeRoles):
     """The mind is real; the helpers (songs, titles) are played."""
 
@@ -113,6 +134,16 @@ async def one(text, music_playing=False, working=(), talk=(), songs=None):
     a = actions.Actions(SimpleNamespace(memory=FakeMemory()), roles=Real(songs=SNOW, named="스노우맨" in text), weather=FakeWeather(), stage=FakeStage({"web": "자료"}), music=songs or FakeMusic(),
                         agent=agent, devloop=FakeDevLoop())
     a.watch_dev = lambda device: None
+    a.spoken_to = []
+
+    async def speak_to(session, turn):
+        a.spoken_to.append((speech.Audience.of(turn.speech, turn.words), time.monotonic()))
+        await turn.talk.drop()
+
+    async def speaks(talk):
+        pass
+
+    a.speak_to, a.speaks = speak_to, speaks
     session = Timed(HOME)
     session.actions, session.held, session.music_playing = a, True, music_playing
     a.phones["fold"] = session
@@ -181,6 +212,24 @@ def issue_170(rounds: int) -> None:
         print(f"{heard}\n   {dict(ends)}   templates {dict(chosen)}")
 
 
+def speeches(rounds: int) -> None:
+    for heard, name in SPEECH:
+        chosen, wrong, took = Counter(), Counter(), []
+        for _ in range(rounds):
+            begun = time.monotonic()
+            a, _, templates, out = asyncio.run(told(heard))
+            chosen[" ".join(templates)] += 1
+            print(f"--- {heard}\n{out}", file=sys.stderr)
+            for audience, at in a.spoken_to:
+                took.append(at - begun)
+                if audience.names != ([name] if name else []) or not audience.to:
+                    wrong[f"{audience.to} / {audience.occasion} / {audience.names}"] += 1
+        print(f"{chosen['speech']}/{rounds} {heard}   {dict(chosen)}" + (f"   understood after {statistics.median(took):.2f} s" if took else "") + (f"   otherwise: {dict(wrong)}" if wrong else ""))
+    for heard, wanted in NO_SPEECH:
+        chosen = Counter(" ".join(asyncio.run(told(heard))[2]) for _ in range(rounds))
+        print(f"{sum(n for name, n in chosen.items() if name in wanted.split())}/{rounds} {heard}   {dict(chosen)}")
+
+
 def everyday(rounds: int) -> None:
     took, right = [], 0
     for heard, wanted, playing, talk in EVERYDAY:
@@ -198,11 +247,11 @@ def everyday(rounds: int) -> None:
 
 
 if __name__ == "__main__":
-    what = sys.argv.pop(1) if sys.argv[1:2] in (["misheard"], ["everyday"]) else ""
+    what = sys.argv.pop(1) if sys.argv[1:2] in (["misheard"], ["speech"], ["everyday"]) else ""
     rounds = int(sys.argv[1]) if len(sys.argv) > 1 else 1
     with tempfile.TemporaryDirectory() as folder, mock.patch.object(actions, "STATE_FILE", Path(folder) / "state.json"):
         if what:
-            {"misheard": issue_170, "everyday": everyday}[what](rounds)
+            {"misheard": issue_170, "speech": speeches, "everyday": everyday}[what](rounds)
         else:
             for sentence in sys.argv[2:] or SENTENCES:
                 for _ in range(rounds):

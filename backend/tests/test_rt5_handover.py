@@ -1008,10 +1008,11 @@ class EffectsTest(ActionsCase):
         "memory": [{"action": {"remember": "내일 저녁 약속이 있어"}}, {"action": {"correct": True}}],
         "approve": [{"action": {"target": "update"}}], "reject": [{"action": {"target": "pending"}}],
         "explain": [{"wait": "에펠탑, 설명을 준비할게요.", "facts": [fact("look_up", question="에펠탑이 왜 서 있는지")]}, {"kept": 1}],
+        "speech": [{"speech": {"names": [], "to": "우리 팀원들", "occasion": "회의"}}],
         "none": [],
     }
     WORDS = {"chat": "오늘 좀 피곤하네", COMMAND: "빌드 탭에 테스트 돌리라고 해", "dev": "시계 글자를 키워 줘", "memory": "내일 저녁 약속이 있어 기억해 줘",
-             "approve": "지금 업데이트해", "research": "에펠탑 높이 조사해 줘", "job": "그거 그만해", "allow": "이제 메일 읽어도 돼"}
+             "approve": "지금 업데이트해", "research": "에펠탑 높이 조사해 줘", "job": "그거 그만해", "allow": "이제 메일 읽어도 돼", "speech": "회의 시작하는데 우리 팀원들한테 인사 한마디 해 줘"}
 
     def test_nothing_happens_for_any_template_before_the_sentence_is_over(self):
         self.assertEqual(set(self.ANSWERS), set(answer.TEMPLATES), "a new template needs its answer here")

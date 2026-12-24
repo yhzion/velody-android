@@ -406,6 +406,25 @@ def _pages(query: str) -> list[dict]:
         page.result() for page in reading.values() if good(page)]
 
 
+def sources(queries: list[str], names: list[str], room: int = 1100, most: int = 9) -> list[dict]:
+    """What the web says to these queries, as passages to read, the pages that speak of one of ``names`` first; nothing else goes out than the queries.
+    What a page writes is by strangers. Where ``names`` are given a page without any of them is about somebody else."""
+    def plain(text: str) -> str:
+        return re.sub(r"\W", "", text).lower()
+
+    wanted = [plain(name) for name in names]
+    found: dict[str, dict] = {}
+    for pages in JOBS.map(_pages, queries):
+        for page in pages:
+            text = plain(page["title"] + page["text"])
+            if page["text"] and (not wanted or any(name in text for name in wanted)):
+                key = plain(page["title"]) or page["text"][:60]
+                if key not in found or len(page["text"]) > len(found[key]["text"]):
+                    found[key] = page
+    ranked = sorted(found.values(), key=lambda p: (p["name"] == "네이버", -sum(plain(p["title"]).count(name) for name in wanted)))  # Korea's search page mixes the firm with advertisements
+    return [{**p, "text": _passages(p["text"], " ".join([*names, *queries]), room)} for p in ranked[:most]]
+
+
 def _figures(text: str) -> set[str]:
     """Every number in a text, however it is punctuated."""
     text = text.replace(",", "")
@@ -1367,7 +1386,7 @@ def _jobs(plan: dict, here: str, ask: str, model: str, location: dict | None, ha
     return jobs
 
 
-def _look(ask: str, model: str, have: dict | None, location: dict | None, said: str, show: Callable[[dict], None]) -> dict:
+def _look(ask: str, model: str, have: dict | None, location: dict | None, said: str, show: Callable[[dict], None], guests: bool = False) -> dict:
     t0 = time.monotonic()
     have = json.loads(json.dumps(have or {}, ensure_ascii=False))  # it is still on a screen, and this one grows
     JOBS.submit(partial(_warm, location))  # the sky over the phone is asked for most; it costs nothing to have it ready
@@ -1386,6 +1405,8 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
         log.warning("no plan for %r: %r", ask, exc)
         plan = _shaped({"follows": True})
         lost.append(ask)
+    if guests and plan.pop("work", None):
+        lost.append("작업 기록")
     planned = time.monotonic() - t0
     if plan.get("song"):
         return {"song": plan["song"]}
@@ -1477,24 +1498,24 @@ def _warm(location: dict | None):
         log.info("no sky yet: %s", str(exc)[:120])
 
 
-def look_up(ask: str, model: str, have: dict | None = None, location: dict | None = None, said: str = "") -> dict:
+def look_up(ask: str, model: str, have: dict | None = None, location: dict | None = None, said: str = "", guests: bool = False) -> dict:
     """The true data behind an answer.
 
     `have` is the data of the moment before, `said` the last words between the boss and Velody: both only serve to
     understand a follow-up. `location` is {"lat", "lon"} of the phone. What could not be found is named in `not_found`.
     """
-    return _look(ask, model, have, location, said, lambda _: None)
+    return _look(ask, model, have, location, said, lambda _: None, guests)
 
 
 async def look_up_stream(ask: str, model: str, have: dict | None = None, location: dict | None = None,
-                         said: str = "") -> AsyncIterator[dict]:
+                         said: str = "", guests: bool = False) -> AsyncIterator[dict]:
     """`look_up` as it grows: every item is all that is known so far, with `pending` naming what is still on its way.
 
     The last item has no `pending` and is what `look_up` would have returned. An empty `pending` means that only a 3D
-    thing nobody asked for may still come.
+    thing nobody asked for may still come. `guests`: others see and hear it, so his work is not looked at.
     """
     loop, grown = asyncio.get_running_loop(), asyncio.Queue()
-    job = loop.run_in_executor(None, partial(_look, ask, model, have, location, said, lambda d: loop.call_soon_threadsafe(grown.put_nowait, d)))
+    job = loop.run_in_executor(None, partial(_look, ask, model, have, location, said, lambda d: loop.call_soon_threadsafe(grown.put_nowait, d), guests))
     job.add_done_callback(lambda _: grown.put_nowait(None))
     while (data := await grown.get()) is not None:
         yield data
