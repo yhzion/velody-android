@@ -19,6 +19,7 @@ from collections.abc import AsyncIterator
 
 import models
 import song_stock as stock
+import type_direction
 
 log = logging.getLogger("song_space")
 KINDS = ("plaster stone concrete marble wood metal glass cloth brick tile asphalt sand leaf snow lacquer light paper water windows ice rust glitter grass stripes checker planks velvet squares led dots feather").split()
@@ -41,6 +42,7 @@ SIDE_BY_SIDE = 8  # scenes that are written at once: a provider that is asked fo
 SPARE = "anthropic/claude-sonnet-5-6"  # writes what the chosen model could not
 MOST_FORMS, MOST_PARTS, MOST_SETS = 20, 14, 10
 SMALL = 0.02
+LIGHT_BEHIND = {"neon": 0.18, "paper": 0.075, "print": 0.075, "clay": 0.075, "metal": 0.03}  # a quarter of the light that thin letters of this matter have in the picture
 
 JOURNEY = """You direct a music video that is one single take: a camera that never cuts travels through a chain of scenes from the first bar to the last. The lyrics stand in the scenes as things.
 Velody, a small drop of luminous liquid with a face, is who we follow. A program builds every scene from your line, out of a store of places, things and lights. You choose, combine and give the meaning.
@@ -565,6 +567,7 @@ def whole(plan: dict, ink: str, palette: list[str], look: dict, stuff: list[str]
         l += 0.01
         plan["sky"]["low"] = _hue(h, l, sat)
     dark = light_of(plan["ink"]) > 0.3
+    plan["behind"] = LIGHT_BEHIND.get(plan.pop("letters", ""), 0.06) if dark else -0.3  # how light it may be behind the line that is sung, or must be at least
     plan["matters"]["board"] = {"kind": "plaster", "color": _towards(plan["sky"]["low"], dark=True) if dark else _hue(_hls(plan["matters"]["pale"]["color"])[0], 0.74, min(0.3, _hls(plan["matters"]["pale"]["color"])[2])), "glow": 0, "shine": 0}
     plan["board"] = "board"
     return plan
@@ -712,11 +715,16 @@ def by_rule(track: dict, scenes: list[dict], sheet: dict[str, str], genre: str |
         fit = stock.HOLES if link in ("into", "out") else tuple(stock.TOPS)
         journey["scenes"].append({"link": link, "thing": fit[(seed[(k + 9) % 20] + k) % len(fit)] if link else "", "told": ""})
         stands = stock.PLACES[place]["words"].split()
-        plan = {"place": place, "mood": mood, "hero": {"form": hero, **({"moves": stock.LIVES[hero]} if hero in stock.LIVES else {})}, "words": [*stands[k % len(stands):], *stands[:k % len(stands)]], "she": [{"act": DEEDS[(seed[8] + k) % len(DEEDS)]}],
+        plan = {"place": place, "mood": mood, "letters": _letters(sheet), "hero": {"form": hero, **({"moves": stock.LIVES[hero]} if hero in stock.LIVES else {})}, "words": [*stands[k % len(stands):], *stands[:k % len(stands)]], "she": [{"act": DEEDS[(seed[8] + k) % len(DEEDS)]}],
                 "move": "rise" if one["hook"] and k > len(scenes) / 2 else ("glide", "walk", "low", "push", "sink")[(seed[9] + k) % 5]}
         out.append(whole(plan, ink, palette, looks[k], stuff_of("", genre, seed), one, seed[(k + 5) % 20]))
     _turned(journey["scenes"], looks, scenes)
     return journey, out
+
+
+def _letters(sheet: dict[str, str]) -> str:
+    """What the letters of a song are made of."""
+    return type_direction.letters_line(sheet).get("matter", "paper")
 
 
 def stuff_of(said: str, genre: str | None, seed: bytes) -> list[str]:
@@ -809,7 +817,7 @@ async def described(about: str, scenes: list[dict], text: dict[int, str], sheet:
             stuff, told = stuff_of(journey.get("stuff", ""), genre, seed), _from_journey(journey, scenes, text, looks, seed)
 
             def made_of(k: int, plan: dict) -> dict:
-                return whole(copy.deepcopy(plan), ink, palette, looks[k], stuff, scenes[k], seed[(k + 5) % 20])
+                return whole({**copy.deepcopy(plan), "letters": _letters(sheet)}, ink, palette, looks[k], stuff, scenes[k], seed[(k + 5) % 20])
             made = {k: made_of(k, told[k]) for k in range(first, len(scenes))}
             yield journey, made
             limit.reschedule(asyncio.get_running_loop().time() + WRITER_S)
