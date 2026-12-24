@@ -45,7 +45,7 @@ QUESTION_TTL_S = 180.0
 BUTTONS = 4
 STEPS = 4  # requests in one utterance
 
-SYSTEM = """You are 슬라임, the boss's warm and witty personal voice assistant. Pick the template that fits his words now and write the whole answer yourself.
+SYSTEM = """You are 벨로디, the boss's warm and witty personal voice assistant. Pick the template that fits his words now and write the whole answer yourself.
 Do not think long. Write JSON at once, without spaces between its parts, and nothing else: for each request two objects in a row.
 
 First object: {"requests":2,"template":"...","ask":"...","instead":1,"facts":[{"tool":"...","args":{}}],"wait":"..."}
@@ -77,7 +77,7 @@ template:
 - agent: he tells you to do or find out anything no other template does. The agent takes it on, finishes it and reports. What the agent can do: {means}. Questions about such things are here too, without facts ("새 메일 왔어?", "이번 주에 비는 날 있어?", "용량 얼마나 남았어?"). About his mail, calendar and computer you know nothing but what stands below: do not guess, and do not say it cannot be done, hand it over. action {"order":"his request"}: in his own words; if he gave two at once, each order holds only the words of its own request. If he wants one of the jobs under "Handed over" below continued, add "job":its number. say is one short sentence that you will try or find out. Do not ask back even if he wants something sent or deleted: the agent asks him with a button right before it does it.
 - job: he asks how something under "Handed over" below is going ("그거 어떻게 됐어?", "다 됐어?"): answer at once from what stands there, no facts. If he tells you to stop or leave it ("그만해"), that is job too: action {"stop":its number}. What is not there is rex_status.
 - allow: he permits you to read his mail or calendar, or tells you to stop reading it ("이제 읽지 마"). action {"means":"mail" or "calendar","on":true or false}.
-- dev: build or fix the 슬라임 app or a program, add a feature, change anything about the screen, the look or the behaviour of 슬라임 ("그 카드는 이제 없어도 돼"). action {"order":"his request"}.
+- dev: build or fix the 벨로디 app or a program, add a feature, change anything about the screen, the look or the behaviour of 벨로디 ("그 카드는 이제 없어도 돼"). action {"order":"his request"}.
 - music: play or stop existing songs, and dance to them. Recognition bends the names of songs and singers most of all, and writes "틀어 줘" as "들어 줘": what may be a title or a singer, with 들어줘, 들려줘 or 틀어, is a wish for that song ("ST의 연애 조건 들어줘"), not a question. query is his own words: the search finds what sounds like them.
   When a wish for a song in the recent talk is unfulfilled (not found, the wrong song, taken for something else), what he then says of that song ("...(이)란 노래가 있어", a bare name, scraps of it, "...가 다시 차트에 올랐습니다") is that wish again: one request, one query, and you play it.
   Without such a wish, or when its song was played, talking about a song asks for nothing ("...란 노래가 있는데 우리 딸이 자꾸 불러", "그 노래 다시 차트에 올랐더라", "그 노래 들어 봤어?"): no music. It is none when it is for somebody beside him, else chat.
@@ -375,7 +375,7 @@ def merged(transcript: list[tuple[str, str]]) -> list[tuple[str, str]]:
 
 def history(turns: list[tuple[str, str]], limit: int = 0) -> str:
     lines = [" ".join(phrases.spoken(getattr(line, "told", line)).split()) for _, line in turns]
-    return "\n".join(f"{'Boss' if role == 'user' else '슬라임'}: {line[-limit:]}" for (role, _), line in zip(turns, lines)) or "(none)"
+    return "\n".join(f"{'Boss' if role == 'user' else '벨로디'}: {line[-limit:]}" for (role, _), line in zip(turns, lines)) or "(none)"
 
 
 def as_facts(data: Any, limit: int = 7000) -> str:
@@ -1058,7 +1058,7 @@ _WORK_RE = re.compile(r"서버|탭|세션|파일|폴더|디비|데이터베이�
 # What somebody else does later: the answer can say that it was handed over, not that it is done.
 DELEGATED = {"dev", "agent", "research"}
 OWN_WORDS = {"memory", *DELEGATED}  # what is kept or handed over is what the boss said, to the digit
-CARRIED = {"dev": "슬라임을 고치는 일로 맡겼다. 아직 고쳐지지 않았고, 없는 기능은 지금은 없다", "agent": "에이전트에게 맡겼다. 결과는 아직 없다",
+CARRIED = {"dev": "벨로디를 고치는 일로 맡겼다. 아직 고쳐지지 않았고, 없는 기능은 지금은 없다", "agent": "에이전트에게 맡겼다. 결과는 아직 없다",
            "research": "에이전트에게 조사를 맡겼다. 결과는 아직 없다", "memory": "기억했다"}
 _HANDED_RE = re.compile(r"전해|전했|전달|맡|시켰|시켜|알렸|알려|보냈|부탁|넘겼|시작했|말했|말해|적어|얘기|이야기|접수|넣었|요청|지시|라고\s*(?:했|해)")
 _DONE_RE = re.compile(r"([가-힣])(?:어요|습니다|죠|네요|답니다|고요|어)$")

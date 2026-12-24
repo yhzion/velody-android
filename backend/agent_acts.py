@@ -33,7 +33,7 @@ import agent_reach
 from agent_reach import HOME, UNSEEN_RE, Refused, in_home, line, told
 
 FOLDERS = {"Documents": "문서", "Downloads": "다운로드", "Desktop": "바탕화면", "Pictures": "사진", "Music": "음악", "Videos": "동영상"}
-OURS = Path("Documents/슬라임")  # new papers in here need no button
+OURS = Path("Documents/벨로디")  # new papers in here need no button
 HERSELF = Path(__file__).resolve().parents[1]  # the code she runs from
 # What is no paper might be run, or read as an order by some program: he sees all that stands in it.
 PAPERS = {".txt", ".md", ".csv", ".tsv", ".xlsx", ".docx", ".pptx", ".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp3", ".m4a", ".wav", ".mp4", ".srt", ".ics", ".zip"}
@@ -69,7 +69,7 @@ def _place(path) -> Path:
     if place.name.startswith(".") or agent_reach.SECRET_NAME_RE.search(place.name):
         raise Refused("숨은 파일이나 비밀은 다룰 수 없다")
     if HERSELF in (place, *place.parents):  # half a change there breaks her at once, and nobody has tried it
-        raise Refused("슬라임이 지금 돌고 있는 자기 코드라 여기서 바꿀 수 없다. 만든 것은 ~/Documents/슬라임/에 놓고, 벨로디 앱을 고치는 일로 따로 부탁해 달라고 보스에게 말한다")
+        raise Refused("벨로디가 지금 돌고 있는 자기 코드라 여기서 바꿀 수 없다. 만든 것은 ~/Documents/벨로디/에 놓고, 벨로디 앱을 고치는 일로 따로 부탁해 달라고 보스에게 말한다")
     return place
 
 
@@ -199,7 +199,7 @@ def _text(path: Path, name: str) -> str | None:
     if _paper(name) and head.startswith(BEGINS.get(Path(name).suffix.lower()) or ()):
         return None
     if path.stat().st_size > SCRIPT * 4:
-        raise Refused(f"{name}: 글로 된 파일은 보스가 다 읽어야 해서 {SCRIPT}자까지만 된다. 더 긴 글은 ~/Documents/슬라임/에 놓는다")
+        raise Refused(f"{name}: 글로 된 파일은 보스가 다 읽어야 해서 {SCRIPT}자까지만 된다. 더 긴 글은 ~/Documents/벨로디/에 놓는다")
     try:
         raw = path.read_bytes().decode()
     except UnicodeDecodeError:

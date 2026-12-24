@@ -838,7 +838,7 @@ class AnswerTest(ActionsCase):
         for haru, told in ((None, [actions.NO_MODEL]), (object(), [])):
             a = self.make(roles=Refusing())
             session = self.phone(a, held=haru is None, haru=haru)
-            run(self.say(a, session, "슬라임 너는 어떻게 생각해?"))
+            run(self.say(a, session, "벨로디 너는 어떻게 생각해?"))
             self.assertEqual(session.reports, told)
 
     def broken(self, text):
@@ -1759,7 +1759,7 @@ class OverMusicTest(ActionsCase):
 
     def test_a_bare_stop_stops_the_music_whatever_the_mind_calls_it(self):
         for template in ("chat", "none"):
-            for words, stops in (("종료", 1), ("조용히 해", 1), ("그만", 1), ("슬라임, 종료", 1), ("슬라임 조용히 해", 1), ("이제 종료하고 싶은 밤", 0)):
+            for words, stops in (("종료", 1), ("조용히 해", 1), ("그만", 1), ("벨로디, 종료", 1), ("벨로디 조용히 해", 1), ("이제 종료하고 싶은 밤", 0)):
                 a, session = self.playing([{"template": template}, {"say": "네."}])
                 run(self.say(a, session, words))
                 self.assertEqual(len(session.of("music")), stops, words)
@@ -2708,7 +2708,7 @@ class SongTest(ActionsCase):
         async def flow():
             await self.say(a, session, "고래 노래 하나 만들어 줘")
             self.assertTrue(a.stage.of("show")[0][2]["look_up"])
-            await a.on_song("fold", {"id": "20261222-131400", "title": "고래", "artist": "슬라임", "duration_ms": 90000, "lyrics": [],
+            await a.on_song("fold", {"id": "20261222-131400", "title": "고래", "artist": "벨로디", "duration_ms": 90000, "lyrics": [],
                                      "url": "songs/20261222-131400/song.m4a", "path": str(source)})
 
         with mock.patch.object(actions, "MEDIA_DIR", media):

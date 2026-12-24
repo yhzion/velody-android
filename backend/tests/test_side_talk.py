@@ -163,9 +163,9 @@ class SideTalkTest(Talk, unittest.TestCase):
             self.assertEqual((words.sounds > 0, bool(words.captions), ("user", "양말은 어디 뒀어") in self.notebook.turns), (hers,) * 3)
 
     def test_her_name_counts_whatever_the_models_say(self):
-        call, = self.talk(("슬라임 그거 말이야", "none"), ear=self.ear())
+        call, = self.talk(("벨로디 그거 말이야", "none"), ear=self.ear())
         self.assertGreater(call.sounds, 0)
-        self.assertEqual(self.notebook.turns[0], ("user", "슬라임 그거 말이야"))
+        self.assertEqual(self.notebook.turns[0], ("user", "벨로디 그거 말이야"))
 
     def test_an_ear_that_does_not_answer_changes_nothing_unless_they_are_talking_among_themselves(self):
         async def away(text, turns, music):
@@ -279,7 +279,7 @@ class SingingTest(unittest.IsolatedAsyncioTestCase):
         async def deaf(text, moment):
             return False
 
-        for text in ("노래 꺼", "꺼 줘", "뱅 뱅 뱅 노래 꺼", "그만", "멈춰", "슬라임 뱅 뱅 뱅", "대화 끝", "다음 곡", "다음 곡 틀어 줘", "소리 좀 줄여", "내일 비 와?"):
+        for text in ("노래 꺼", "꺼 줘", "뱅 뱅 뱅 노래 꺼", "그만", "멈춰", "벨로디 뱅 뱅 뱅", "대화 끝", "다음 곡", "다음 곡 틀어 줘", "소리 좀 줄여", "내일 비 와?"):
             for singing in (None, deaf):
                 self.assertFalse(await self.side(singing=singing).sings(text, 50.0), text)
 

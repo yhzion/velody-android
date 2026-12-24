@@ -218,9 +218,9 @@ class DevLoop:
         self._save(task)
 
         body = (
-            "보스가 슬라임에게 음성으로 요청했어요.\n\n"
+            "보스가 벨로디에게 음성으로 요청했어요.\n\n"
             f"> {request}\n\n"
-            "슬라임 개발 루프가 자동으로 연 이슈입니다."
+            "벨로디 개발 루프가 자동으로 연 이슈입니다."
         )
         code, out, err = self.runner(
             ["gh", "issue", "create", "-R", self.repo, "--title", title,
@@ -262,7 +262,7 @@ class DevLoop:
             return self._fail(task, f"작업 브리프를 쓰지 못했어요: {exc}")
 
         code, out, err = self.rex([
-            "rex", "session", "new", f"슬라임 개발 #{task.issue_number}",
+            "rex", "session", "new", f"벨로디 개발 #{task.issue_number}",
             "--json", "--keep-open", "--cwd", str(worktree), "--",
             "omp", "-p", "--no-title", "--auto-approve",
             "--model", f"opencodex/{model_choice.chosen('app')}", "--thinking", "high", "@.velody-brief.md",
@@ -285,7 +285,7 @@ class DevLoop:
             sessions = json.loads(out).get("sessions") or []
         except ValueError:
             return None
-        label = f"슬라임 개발 #{task.issue_number}"
+        label = f"벨로디 개발 #{task.issue_number}"
         session_id = next((s.get("session_id") for s in sessions if s.get("label") == label), None)
         if not session_id:
             return None

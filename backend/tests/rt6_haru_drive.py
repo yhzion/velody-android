@@ -26,7 +26,7 @@ audio = np.resize(audio, len(audio) * 3)  # the same sentence again and again, ~
 
 async def main():
     session = HaruSession("ws://127.0.0.1:8110/v1/realtime?duplex=1")
-    card = build_card(boss_context="", transcript="보스: 오늘 날씨 어때?\n슬라임: 대전은 맑고 추워요.")
+    card = build_card(boss_context="", transcript="보스: 오늘 날씨 어때?\n벨로디: 대전은 맑고 추워요.")
     t0 = time.time()
     await session.open(card, REF_VOICE.read_bytes(), speak_first=True)
     open_took = time.time() - t0

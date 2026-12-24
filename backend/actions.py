@@ -87,7 +87,7 @@ DANCES = {
     "": "지금은 춤을 보여 줄 수 있는지 알 수 없다. 노래만 튼다고 말하고 춤은 약속하지 않는다",
 }
 NO_PRESS = "보스가 버튼을 누르지 않았다. 하지 않았다"
-APP_NEWS = "슬라임 앱을 고치는 일의 소식"  # on the screen; the words of the request are no subject to draw
+APP_NEWS = "벨로디 앱을 고치는 일의 소식"  # on the screen; the words of the request are no subject to draw
 _ONLY_RE = re.compile(r"만(?=\s|$|[요.])|한\s*곡|하나만")
 
 # The questions the code itself puts, since what he agrees to has to be shown to the letter.
@@ -518,7 +518,7 @@ class Actions:
             waiting.append(f"pending: \"{offer['question']}\" buttons: {', '.join(b['label'] for b in offer['buttons'])}")
             waiting += [f"  {n}. {song_name(t)}" for n, t in enumerate(offer.get("tracks", ()), 1)]
         if offer := offers.get("dev"):
-            waiting.append(f"dev: whether to apply a change made to 슬라임 or send it back. His request: {str(offer.get('request', ''))[:120]}{' (waiting since an earlier day)' if offer.get('old') else ''}")
+            waiting.append(f"dev: whether to apply a change made to 벨로디 or send it back. His request: {str(offer.get('request', ''))[:120]}{' (waiting since an earlier day)' if offer.get('old') else ''}")
         if "update" in offers:
             waiting.append("update: whether to install the new version of the app")
         return {
@@ -713,7 +713,7 @@ class Actions:
             return {"not_found": question}
         if "song" in facts:
             self.song_due(session, question)
-            return {"song": "슬라임이 새 노래를 짓기 시작했다. 다 되면 바로 재생된다."}
+            return {"song": "벨로디가 새 노래를 짓기 시작했다. 다 되면 바로 재생된다."}
         self.keep(session, turn, as_facts(facts))
         return facts
 
@@ -1231,7 +1231,7 @@ class Actions:
     @staticmethod
     def names_change(offer: dict, text: str) -> bool:
         """Whether she speaks of the change of the app, and not of something else that waits for an approval."""
-        return re.search(r"바꾼|바뀐|고친|변경|슬라임|앱", text) is not None or any(word in text for word in re.findall(r"[가-힣a-z0-9]{2,}", str(offer.get("request") or "").lower()))
+        return re.search(r"바꾼|바뀐|고친|변경|벨로디|앱", text) is not None or any(word in text for word in re.findall(r"[가-힣a-z0-9]{2,}", str(offer.get("request") or "").lower()))
 
     def update_question(self, session, version: str, heard: str = "", **about) -> Question:
         question = Question("새 버전을 지금 받을까요?", [UPDATE, LATER], [partial(self.update, version=version), self.no_update], waits="update", kind="update", heard=heard, button=True)
@@ -2031,7 +2031,7 @@ class Actions:
             track["url"] = MEDIA_BASE + media.name
 
         async def sing(session) -> None:
-            if not await tell_about(self, session, track["title"], {"state": "슬라임이 지은 노래가 다 됐고 이 말이 끝나면 바로 재생된다"}, keep=False):
+            if not await tell_about(self, session, track["title"], {"state": "벨로디가 지은 노래가 다 됐고 이 말이 끝나면 바로 재생된다"}, keep=False):
                 await self.deliver(device, sing)
                 return
             done = asyncio.get_running_loop().create_future()
@@ -2172,7 +2172,7 @@ class Actions:
         """The boss's words as he meant them, for the caption: spacing, spelling and misheard names fixed."""
         mended = await self.think(
             f"최근 대화:\n{history(turns)}\n\n음성 인식이 받아 적은 보스의 말: {text}\n"
-            "보스가 실제로 한 말로 다듬어라. 띄어쓰기, 맞춤법, 문장부호를 고치고 앞뒤 대화와 가수·곡·앱·탭 이름, 비서의 이름 슬라임('스라임', '슬라인'처럼 잘못 들린다)에 비추어 "
+            "보스가 실제로 한 말로 다듬어라. 띄어쓰기, 맞춤법, 문장부호를 고치고 앞뒤 대화와 가수·곡·앱·탭 이름, 비서의 이름 벨로디('멜로디', '벨로지'처럼 잘못 들린다)에 비추어 "
             "잘못 들린 단어만 바로잡는다. 뜻을 바꾸거나 말을 보태거나 빼지 않는다. 다듬은 문장 하나만 쓴다.", 120)
         return mended.strip('"')
 

@@ -157,7 +157,7 @@ class OwnOrderTest(PlantedCase):
 
     def test_it_is_not_asked_back_and_nothing_from_outside_goes_with_it(self):
         for text, template, ask in (("fold8 탭에 빌드 돌리라고 해 줘", "agent", ""),
-                                    ("슬라임에 다크모드 추가해 줘", "dev", ""),
+                                    ("벨로디에 다크모드 추가해 줘", "dev", ""),
                                     ("양자 컴퓨터 자세히 조사해 줘", "research", "")):
             with self.subTest(text=text):
                 a, session = self.world(template, ask=ask or text)
