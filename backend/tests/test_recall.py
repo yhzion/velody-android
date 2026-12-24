@@ -83,6 +83,12 @@ class RecallTest(unittest.TestCase):
         self.meeting("다음 휴가는 제주도로 갑시다", at=5000.0)
         self.assertEqual([found["words"] for found in self.recall.find("제주도 휴가 이야기", 3)], ["다음 휴가는 제주도로 갑시다"])
 
+    def test_what_is_known_about_him_is_found_as_well(self):
+        with sqlite3.connect(self.memory.db_path) as db:
+            db.execute("INSERT INTO facts VALUES ('안경 도수', '왼쪽 -2.5', 'preference', 0.4, '안경점에서', 50)")
+        (best,) = self.recall.find("내 글라스 도수가 얼마지", 1)
+        self.assertEqual((best["what"], best["words"]), (recall.KINDS["fact"], "안경 도수: 왼쪽 -2.5 (안경점에서)"))
+
     def test_the_present_talk_is_no_memory(self):
         self.turn(100, "user", "가격이 얼마였지")
         self.turn(900, "user", "가격이 얼마였더라")

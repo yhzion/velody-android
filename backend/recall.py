@@ -1,5 +1,5 @@
-"""What was said some time ago, found by what it means. ``memory.py`` keeps the facts about him, which are few and always at hand; here is everything else: what he and Velody have
-said to each other, what was said around him (``support_store.py``) and the minutes of it.
+"""What was said some time ago, found by what it means. ``memory.py`` keeps the facts about him, of which the mind is given
+the surest; here they are all found, and everything else: what he and Velody have said to each other, what was said around him (``support_store.py``) and the minutes of it.
 
 The words themselves are kept, not somebody's account of them, and a question finds the ones that mean the same (``senses.mean``). The index is made from the two stores and holds
 nothing of its own: what is forgotten there is gone here with the next question. Without the senses the letters are compared, which finds half as much."""
@@ -27,8 +27,9 @@ log = logging.getLogger("velody.recall")
 PATH = Path(os.environ.get("VELODY_RECALL_DB", Path.home() / ".local/share/velody/recall.db"))
 ANSWERED_S = 180  # an answer so long after his words belongs to something else
 PIECE = 420  # characters of what was said around him that are one piece
+FACTS = 3  # so many facts about him come along in any case
 AT_ONCE = 256  # so many new pieces are read in one go
-KINDS = {"talk": "보스와 벨로디가 나눈 말", "heard": "보스 곁에서 오간 말", "notes": "그때의 요약"}
+KINDS = {"fact": "보스에 대해 아는 것", "talk": "보스와 벨로디가 나눈 말", "heard": "보스 곁에서 오간 말", "notes": "그때의 요약"}
 
 
 def talks(turns: list[tuple[int, float, str, str]]) -> dict[str, tuple[float, str]]:
@@ -92,6 +93,8 @@ class Recall:
     def pieces(self) -> dict[str, tuple[float, str]]:
         """All there is to find: key -> (when, words)."""
         found = talks(self._rows(self.memory_db, "SELECT id, ts, role, text FROM turns WHERE role IN ('user', 'assistant') ORDER BY id"))
+        for key, value, evidence, at in self._rows(self.memory_db, "SELECT key, value, evidence, updated_ts FROM facts"):
+            found[f"fact/{key}"] = (at, f"{key}: {value}" + (f" ({evidence})" if evidence else ""))
         found |= heard(self._rows(self.support_db, "SELECT id, record, at, text FROM lines WHERE kind <> 'song' ORDER BY record, id"))
         for record, began, title, summary in self._rows(self.support_db, "SELECT id, began, title, summary FROM records WHERE summary <> ''"):
             found[f"notes/{record}"] = (began, f"{title}\n{_plain(summary)}"[:1600])
@@ -112,9 +115,9 @@ class Recall:
         return np.stack([np.frombuffer(known[key][1], np.float32) for key in pieces])
 
     def find(self, question: str, most: int = 8, before: float | None = None) -> list[dict]:
-        """What was said that may answer ``question``, the best first: {"when", "what", "words"}. ``before``: nothing newer than that, which stands in the present talk anyway."""
+        """What was said that may answer ``question``, the best first, and then the facts about him that come closest: {"when", "what", "words"}. ``before``: nothing newer than that, which stands in the present talk anyway."""
         with self._lock:
-            pieces = {key: piece for key, piece in self.pieces().items() if len(piece[1]) > 8}
+            pieces = {key: piece for key, piece in self.pieces().items() if len(piece[1]) > 5}
             if not pieces or not question.strip():
                 return []
             began = time.monotonic()
@@ -125,7 +128,9 @@ class Recall:
                 scores = by_letters(question, [text for _, text in pieces.values()])
                 scores[scores <= 0] = -np.inf
             keys = list(pieces)
-            order = [int(n) for n in np.argsort(-scores) if np.isfinite(scores[n]) and (before is None or pieces[keys[n]][0] < before)][:most]
+            ranked = [int(n) for n in np.argsort(-scores) if np.isfinite(scores[n]) and (before is None or pieces[keys[n]][0] < before)]
+            order = ranked[:most] + [n for n in ranked if keys[n].startswith("fact/")][:FACTS]  # they are short, and much talk about the same would hide them
+            order = list(dict.fromkeys(order))
             log.info("recall among %d pieces in %.2f s", len(pieces), time.monotonic() - began)
         return [{"when": time.strftime("%Y-%m-%d %H:%M", time.localtime(pieces[keys[n]][0])), "what": KINDS[keys[n].split("/")[0]], "words": pieces[keys[n]][1]} for n in order]
 
