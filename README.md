@@ -62,7 +62,7 @@ flowchart LR
   page <-- WebSocket 8122 --> stage[스테이지 서버\nstage/director.py]
   native <-- 화면 신호 --> page
   gw <-- 요청과 사실 --> stage
-  gw <--> haru[Haru\n전이중 음성 모델]
+  gw -. 지정할 때만 .-> haru[Haru\n전이중 음성 모델]
   gw --> stt[전사 8130]
   gw --> tts[보고 음성 18765]
   stage --> llm[언어 모델\nOpenCodeX 10100]
@@ -74,7 +74,7 @@ flowchart LR
 - **폰**은 소리와 화면만 맡습니다. 듣기, 판단, 조사, 그리기, 기억은 모두 워크스테이션에서 합니다.
 - **게이트웨이**는 말을 알아듣고 무엇을 할지 정합니다. 화면이 필요하면 스테이지 서버에 요청하고, 찾은 사실을 돌려받아 같은 내용을 말합니다.
 - **스테이지 서버**는 사실을 찾고, 언어 모델이 쓰는 화면 조각을 폰으로 흘려보냅니다. 그림, 3D, 노래도 여기서 주문합니다.
-- GPU 0은 그림·노래 모델과 답변을 쓰는 텍스트 모델이 씁니다. GPU 1은 Haru가 쓰고, 음성 인식이 그 옆의 여유 공간(약 2.3GB)을 씁니다. 음성 인식을 GPU 0에 두면 텍스트 모델이 바쁠 때 인식이 3배 느려집니다.
+- GPU 0은 그림·노래 모델과 답변을 쓰는 텍스트 모델이 씁니다. 음성 인식은 GPU 1에 둡니다. GPU 0에 두면 텍스트 모델이 바쁠 때 인식이 3배 느려집니다.
 
 ## 실행하기
 
@@ -97,7 +97,12 @@ python3 tools/stage/health.py           # 모든 부분이 답하는지 한눈�
 | `velody-vectors` | `127.0.0.1:8192` | 그림을 부분마다 움직이는 삽화로 (SAM 3.1) |
 | `velody-songs` | `127.0.0.1:23765` | 노래 모델 |
 
-Haru(`haru-122b`), 보고용 TTS(`tts-serve`, `127.0.0.1:18765`), 언어 모델 연결(OpenCodeX, `127.0.0.1:10100`)은 저장소 밖에서 관리합니다. 화면 쪽에는 `ffmpeg`, `yt-dlp`, `uv`, `omp`, `acemusic` 명령도 필요합니다. 기록은 `journalctl --user -u velody-stage -f`처럼 봅니다.
+보고용 TTS(`tts-serve`, `127.0.0.1:18765`)와 언어 모델 연결(OpenCodeX, `127.0.0.1:10100`)은 저장소 밖에서 관리합니다. 화면 쪽에는 `ffmpeg`, `yt-dlp`, `uv`, `omp`, `acemusic` 명령도 필요합니다. 기록은 `journalctl --user -u velody-stage -f`처럼 봅니다.
+
+게이트웨이의 선택 설정(서비스 환경변수):
+
+- `VELODY_HARU_WS`: 전이중 음성 모델 Haru 서버의 주소. 없으면 마음 모델이 답하고 TTS가 말합니다.
+- `VELODY_RAON_URL`: 로컬 Raon 서버의 `/v1/chat/completions` 주소. 지정하면 빠른 답을 Raon이 쓰고, 생각이 필요한 답과 Raon이 실패한 답은 마음 모델이 씁니다. 기본은 꺼짐(#198).
 
 ### 2. 폰
 

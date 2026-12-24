@@ -87,11 +87,6 @@ def transcription() -> str:
     return f"{heard['duration_s']:.0f}초짜리 말을 받아 적는 시간"
 
 
-def haru() -> str:
-    fetch("http://127.0.0.1:8110/health")  # a conversation would take her away from the boss
-    return ""
-
-
 def model(slot: str):
     def first_word() -> str:
         chosen, enough = model_choice.current()[slot], threading.Event()
@@ -111,7 +106,6 @@ PARTS = [
     ("노래", songs, "새 노래를 부르지 못합니다"),
     ("목소리", speech, "준비된 말을 하지 못합니다"),
     ("받아쓰기", transcription, "말을 글로 옮기지 못합니다"),
-    ("하루", haru, "대화가 되지 않습니다"),
     ("생각 모델", model("mind"), "질문에 답하지 못합니다"),
     ("화면 모델", model("screen"), "화면을 그리지 못합니다"),
 ]
