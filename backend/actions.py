@@ -26,8 +26,9 @@ from typing import Any, Awaitable, Callable
 
 import agent_acts
 import answer
+import company
 import company_calendar
-import company_read
+import connectors
 import consent
 import handover
 import means
@@ -1133,7 +1134,7 @@ class Actions:
             raise Refused("보스의 메일이나 일정에 있던 것을 인터넷에서 찾거나 화면에 띄우지 않는다. 무엇을 할지 보스가 직접 말해 달라고 한다")
         if private and (busy := [job.order for job in self.agent.recent() if job.state == "working" and not job.private]):
             raise Refused(f"다른 일을 하는 동안에는 메일이나 일정을 읽지 않는다. 지금 하는 일: {busy[0][:60]}. 그 일이 끝나거나 그 일을 멈추면 읽을 수 있으니 그때 다시 말해 달라고 한다")
-        if needs is not None and not means.allowed(needs) and (_GOOGLE_RE.search(told or order) or not company_read.reads(needs.name)):
+        if needs is not None and not means.allowed(needs) and (_GOOGLE_RE.search(told or order) or not company.reads(needs.name)):
             return self.may_read(needs, partial(hand_over, order=told or order, agreed=True))
         if told and not turn.overheard:
             return Ready(partial(hand_over, order=told, agreed=False), told=told, settled=True)
@@ -1167,6 +1168,7 @@ class Actions:
 
         async def switch(phone) -> None:
             means.switch(what.name, raw["on"])
+            await phone.send_json(protocol.msg("connectors", items=await asyncio.to_thread(connectors.cards, phone.device)))  # the settings may be open
 
         if not raw["on"]:
             return Ready(switch)
@@ -2458,6 +2460,8 @@ class Actions:
             self.silence(session)
         elif kind in ("models", "set_model"):
             self.spawn(self.answer_models(session, data))  # takes seconds; the phone link must go on
+        elif kind in protocol.CONNECTING:
+            self.spawn(self.answer_connectors(session, data))
 
     async def answer_models(self, session, data: dict) -> None:
         def answer() -> dict:
@@ -2465,6 +2469,11 @@ class Actions:
             return {"items": self.models.catalog(), "roles": self.models.offered(), "current": self.models.current(), "error": error}
 
         await session.send_json(protocol.msg("models", **await asyncio.to_thread(answer)))
+
+    @staticmethod
+    async def answer_connectors(session, data: dict) -> None:
+        kind, what = await asyncio.to_thread(connectors.answer, session.device, data)
+        await session.send_json(protocol.msg(kind, **what))
 
 
 def install(deps) -> Actions:

@@ -75,6 +75,16 @@ always enough for the thing it was shown for. A finished change (6 h) or a new v
 - phone -> gateway: `{"type":"say","text"}` is handled as if the boss had said it; `{"type":"video","playing":bool}` is
   treated like music playing (the Haru session stays open and muted meanwhile); `{"type":"models"}`; `{"type":"set_model","slot":role id,"id":str}`
 - gateway -> phone: `{"type":"models","items":[{"id","name","provider"}],"roles":[{"id","title","about"}],"current":{role id: model id},"error":str|null}` as the answer to both; the phone shows the roles as they come, and `error` is the Korean reason why a choice was refused
+- phone -> gateway: `{"type":"connectors"}` asks how the services stand that she reads for him (#182), also when he comes back to the settings; `{"type":"set_connector","id":str,"name":str,"on":bool}`
+  is the switch of one thing read there; `{"type":"connect","id":str}`, `{"type":"disconnect","id":str}`; `{"type":"signed_in","state":str,"code":str?,"error":str?,"error_description":str?}`
+  passes on what a sign-in page has sent back, as it came
+- gateway -> phone: `{"type":"connectors","items":[{"id","name","by","about","account","state","status","note","trouble","read","reads":[{"id","title","on"}],"connect","disconnect","again","share"}]}`,
+  the answer to these, and by itself when he has switched something by voice. The app shows it as it comes and knows no service by its name: `connect`, `disconnect` and `again` are the labels of buttons, `share` a text
+  to pass on to an administrator, `""` is none; `state` (`"on"|"off"|"unknown"`) is only a colour. A connect that begins is answered with `{"type":"sign_in","id":str,"url":str}`: an `https` page the app
+  opens in the real browser, never in a view of its own. The page leads back to `msauth://io.github.yhzion.velody/<any path>`, which `SignedInActivity` takes
+- Only his touch in the settings begins a sign-in or switches something on there: the page cannot send these messages, and the mind has no action for them; his words go through the template `allow`. What proves
+  the sign-in stays in the gateway (`backend/microsoft.py`); its `state` counts once, for 15 min, and only from the phone that began. The code is held in memory by a phone whose line is away, and written nowhere;
+  tokens never leave the workstation
 - `user_text` carries `"seq"`: a correction of the same words keeps its number, and so does the whole sentence that takes the place of its first half
 - `hello` and `set_mode` carry `"aecho": bool`: whether the phone cancels Velody's own voice with its playback reference
   (the call audio mode's echo canceller, fed by her voice track; #90). With it the gateway drops nothing by timing. Without it the gateway drops

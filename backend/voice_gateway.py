@@ -45,7 +45,7 @@ import phrases
 import speech
 from handover import Handed, Said, Sentence, Stretch
 import side_talk
-from protocol import FEATURES, GATEWAY_PORT, SERVER_VERSION, TAP_IDLE_SECONDS, Pressed, msg
+from protocol import CONNECTING, FEATURES, GATEWAY_PORT, SERVER_VERSION, TAP_IDLE_SECONDS, Pressed, msg
 from side_talk import WAIT_FRAMES, SideTalk
 
 log = logging.getLogger("velody.gateway")
@@ -1896,7 +1896,7 @@ class PhoneSession:
                 await self.unheard(text, touched=True)
         elif kind == "video":
             await self.video_reported(bool(data.get("playing")))
-        elif kind in ("music", "playback", "models", "set_model"):
+        elif kind in ("music", "playback", "models", "set_model", *CONNECTING):
             if kind == "playback":
                 self.side.plays(data)
                 await self.music_reported(bool(data.get("playing")))
@@ -2084,10 +2084,16 @@ def make_deps() -> Deps:
     return deps
 
 
+def no_code(record: logging.LogRecord) -> bool:
+    """Whether a trace of the phone's socket may be written: not when it shows what a sign-in page has sent back."""
+    return not any(b'"signed_in"' in bytes(getattr(arg, "data", None) or b"") for arg in record.args or ())
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     if os.environ.get("VELODY_DEBUG_LOG") == "1":
         logging.getLogger().setLevel(logging.DEBUG)  # protocol-level traces of the phone and Haru sockets
+        logging.getLogger("websockets.server").addFilter(no_code)
     gateway = Gateway(make_deps(), load_token())
     port = int(os.environ.get("VELODY_GATEWAY_PORT", GATEWAY_PORT))
     asyncio.run(gateway.serve(port=port))

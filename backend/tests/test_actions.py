@@ -20,6 +20,7 @@ import company_read
 import handover
 import means
 import memory as memory_mod
+import microsoft
 import phrases
 import protocol
 import music as real_music
@@ -30,7 +31,7 @@ from actions import Actions
 
 
 means.PATH = Path(tempfile.mkdtemp()) / "means.json"  # nothing he has allowed or refused is seen or changed here
-company_read.STATE, company_read.CLAUDE = means.PATH.with_name("company.json"), "/nowhere/claude"  # and nothing of his company is read
+company_read.STATE, company_read.CLAUDE, microsoft.FOLDER = means.PATH.with_name("company.json"), "/nowhere/claude", means.PATH.parent  # and nothing of his company is read
 
 
 class FakeSession:

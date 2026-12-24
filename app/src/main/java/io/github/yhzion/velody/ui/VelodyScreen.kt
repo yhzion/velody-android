@@ -115,9 +115,17 @@ fun VelodyRoot(
     val online by controller.part { it.connection == Connection.ONLINE }
     val mode by controller.part { it.mode }
     val question by controller.part { it.question }
+    val signIn by controller.part { it.signIn }
     var showPermissionIntro by rememberSaveable { mutableStateOf(startWithPermissionIntro) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     val stage = remember { StageState() }
+
+    val context = LocalContext.current
+    LaunchedEffect(signIn) {
+        val page = signIn ?: return@LaunchedEffect
+        controller.signInOpened() // before it opens: an activity made anew meanwhile does not open it twice
+        context.openInBrowser(page)
+    }
 
     val view = LocalView.current
     DisposableEffect(settings.keepScreenOn) {

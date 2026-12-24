@@ -31,8 +31,6 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-import means
-
 log = logging.getLogger("velody.company")
 CLAUDE = os.environ.get("VELODY_CLAUDE") or shutil.which("claude") or str(Path.home() / ".local/bin/claude")
 STATE = Path(os.environ.get("VELODY_COMPANY_STATE", Path.home() / ".local/state/velody/company.json"))  # how the last run went, and nothing of what it read
@@ -66,11 +64,11 @@ class Unread(Exception):
     """It cannot be read now. The text is for him and the mind, and holds nothing of what has come."""
 
     def __init__(self, state: str, until: float = 0.0, why: str = ""):
-        super().__init__(why or WHY.get(state, "회사 계정에서 이것을 읽지 못했다") + (f". {_moment(until)}에 다시 쓸 수 있다" if state == SPENT and until > time.time() else ""))
+        super().__init__(why or WHY.get(state, "회사 계정에서 이것을 읽지 못했다") + (f". {moment(until)}에 다시 쓸 수 있다" if state == SPENT and until > time.time() else ""))
         self.state, self.until = state, until
 
 
-def _moment(at: float) -> str:
+def moment(at: float) -> str:
     when = datetime.fromtimestamp(at, HERE)
     return f"{when.month}월 {when.day}일 {'오전' if when.hour < 12 else '오후'} {when.hour % 12 or 12}시" + (f" {when.minute}분" if when.minute else "")
 
@@ -90,16 +88,6 @@ def state() -> dict:
 def there() -> bool:
     """Whether there is such a connector, also when it cannot be used just now."""
     return state()["state"] not in ("", GONE)
-
-
-def reads(name: str) -> bool:
-    """Whether his ``name`` ("mail", "calendar") is read here, and he lets it be."""
-    return there() and means.reads_company(name)
-
-
-def consents() -> list[str]:
-    """What a job may read of it, by the names of ``means.COMPANY``."""
-    return [consent for name, consent in means.COMPANY.items() if reads(name)]
 
 
 def _note(state_: str, until: float = 0.0, read: bool = False) -> None:
@@ -357,7 +345,7 @@ def mails(asked: dict) -> dict:
     pages = ask(MAILS, [about | {"offset": PAGE * n} for n in range(3 if more else 1)])
     found = {part["uri"]: part for page in pages for part in page if str(part.get("uri")).startswith(MAIL)}
     fit = sorted((mail for mail in found.values() if not mail.get("isDraft") and _fits(mail, asked)), key=lambda mail: mail["receivedDateTime"], reverse=True)
-    return {"mails": [{"id": ID + mail["uri"][len(MAIL):], "subject": mail.get("subject") or "", "from": _who(mail.get("senderName"), mail.get("sender")), "at": f"{_at(mail):%Y-%m-%d %H:%M}", "unread": mail.get("isRead") is False,
+    return {"mails": [{"id": ID + mail["uri"][len(MAIL):], "subject": mail.get("subject") or "", "from": who(mail.get("senderName"), mail.get("sender")), "at": f"{_at(mail):%Y-%m-%d %H:%M}", "unread": mail.get("isRead") is False,
                        "attachments": mail.get("hasAttachments") is True, "begins": " ".join((mail.get("summary") or "").split())[:300]} for mail in fit[:asked["max"]]],
             "more": len(fit) > asked["max"] or sum("uri" in part for part in pages[-1]) == PAGE, "looked_in": "the sent mails" if sent else "the inbox" if "order" in about else "all folders, deleted and junk mail too"}
 
@@ -379,13 +367,13 @@ def mail(id: str) -> dict:
     if "body" not in said:
         raise Unread("", why="그런 메일이 없다")
     body = said["body"] or {}
-    text = _plain(body.get("content") or "") if body.get("contentType") == "html" else body.get("content") or ""
+    text = plain(body.get("content") or "") if body.get("contentType") == "html" else body.get("content") or ""
     names = [one.get("name") or "" for one in said.get("attachments") or () if not one.get("isInline")]
-    return {"id": id, "subject": said.get("subject") or "", "from": _who(**(said.get("sender") or {})), "to": [_who(**one) for one in (said.get("toRecipients") or ())[:20]], "cc": [_who(**one) for one in (said.get("ccRecipients") or ())[:20]],
+    return {"id": id, "subject": said.get("subject") or "", "from": who(**(said.get("sender") or {})), "to": [who(**one) for one in (said.get("toRecipients") or ())[:20]], "cc": [who(**one) for one in (said.get("ccRecipients") or ())[:20]],
             "at": f"{_at(said):%Y-%m-%d %H:%M}", "text": text[:BODY_CHARS] + (" [...]" if len(text) > BODY_CHARS else ""), **({"attachments": names} if names else {})}
 
 
-def _plain(page: str) -> str:
+def plain(page: str) -> str:
     page = re.sub(r"(?is)<(style|script|head)\b.*?</\1>|<!--.*?-->", "", page)
     page = html.unescape(re.sub(r"<[^>]*>", "", re.sub(r"(?i)<br\b[^>]*>|</(?:p|div|tr|li|h\d)>", "\n", page)))
     return re.sub(r"\s*\n\s*", "\n", re.sub(r"[^\S\n]+", " ", page)).strip()
@@ -395,7 +383,7 @@ def _at(mail: dict) -> datetime:
     return datetime.fromisoformat(mail["receivedDateTime"]).astimezone(HERE)
 
 
-def _who(name: str | None = "", address: str | None = "", **_) -> str:
+def who(name: str | None = "", address: str | None = "", **_) -> str:
     return f"{name} <{address}>" if name and address and name != address else address or name or ""
 
 
