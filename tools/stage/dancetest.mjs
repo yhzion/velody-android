@@ -9,7 +9,7 @@ const WEB = path.resolve(process.env.WEB || path.join(path.dirname(fileURLToPath
 const wanted = process.argv.slice(2);
 const { AT, Body, pose, REST, SIZE } = await import(`${WEB}/body.js`);
 const { KEYS, read, STEP, table } = await import(`${WEB}/moves.js`);
-const { compose, countsOf, Dancer, Repertoire, sample } = await import(`${WEB}/dance.js`);
+const { compose, countsOf, Dancer, Repertoire, sample, TIPS } = await import(`${WEB}/dance.js`);
 const known = new Repertoire(async (file) => (fs.existsSync(`${WEB}/${file}`) ? JSON.parse(fs.readFileSync(`${WEB}/${file}`)) : null));
 await known.ready;
 
@@ -33,6 +33,15 @@ const invented = (counts, keys) => {
   for (let i = 0; i <= counts * keys; i++) {
     const c = i / keys, p = pose({ handL: [-0.6, -0.7 * Math.cos(Math.PI * c / 2), 0.2], handR: [0.8, 0.5 * Math.sin(Math.PI * c / 2), 0.1], hips: [12 * Math.cos(Math.PI * c), 10, 0] });
     p.forEach((v, k) => { out[i * SIZE + k] = Math.max(-127, Math.min(127, Math.round(v / STEP[k]))); });
+  }
+  return Buffer.from(out.buffer).toString('base64');
+};
+/** The hands to it: the index of her right hand bends from count to count, all else is stretched. */
+const bending = (counts, keys) => {
+  const out = new Uint8Array((counts * keys + 1) * 2 * TIPS).fill(9);
+  for (let i = 0; i <= counts * keys; i++) {
+    out[i * 2 * TIPS + 5] = out[i * 2 * TIPS + TIPS + 5] = 0;
+    out[i * 2 * TIPS + TIPS + 1] = Math.floor(i / keys) % 2 ? 0 : 9;
   }
   return Buffer.from(out.buffer).toString('base64');
 };
@@ -284,6 +293,65 @@ const TESTS = {
     assert(most < 1.4, `a jump of ${most}`);
     const later = dancer.score.slots.filter((s) => s.name === 'point real').map((s) => s.from);
     assert.deepEqual(later, [128]);
+  },
+  'a whole dance: on its own counts wherever it was seen, composed moves in the gaps, and joined in the middle without a jump': () => {
+    const music = song(), b = music.beats.beats;
+    const full = { from: 6, counts: 200, keys: 8, table: invented(200, 8), fingers: bending(200, 8), seen: [[0, 60], [70, 72], [80, 200]] };
+    const point = { name: 'real', kind: 'real', counts: 8, keys: 8, says: '', hands: ['soft', 'soft'], at: [b[2 + 20], b[2 + 72], b[2 + 230]], table: invented(8, 8), full, dancers: 5 };
+    const score = compose(music, known, { styles: ['kpop'], point });
+    const danced = Array.from({ length: score.total }, (_, c) => score.slots.find((s) => s.from <= c && c < s.from + s.counts));
+    danced.forEach((s, c) => {
+      const whole = (c >= 6 && c < 66) || (c >= 86 && c < 206), again = (c >= 72 && c < 80) || (c >= 230 && c < 238); // the point stands where the whole dance has a gap
+      assert.equal(s.name, whole ? 'all of real' : again ? 'point real' : s.name, `count ${c}`);
+      assert.equal(!!s.limbs, whole || again, `limbs at ${c}`);
+      if (whole) assert.equal(c - s.from + s.skip, c - 6);
+    });
+    let at = score.slots[0].from;
+    for (const s of score.slots) { assert.equal(s.from, at, 'a gap, or two at once'); at += s.counts; }
+    assert(score.dancers === 5 && score.comes === 6);
+    const steer = score.slots.filter((s) => s.is === 'point' && s.point !== false).map((s) => [s.from, s.counts]);
+    assert.deepEqual(steer, [[6, 16], [22, 16], [72, 8], [230, 8]], 'the camera goes by the places of the point alone');
+    const busy = compose({ ...music, along: { from: b[2 + 100], till: b[2 + 120] } }, known, { point });
+    assert(busy.slots.every((s) => s.is !== 'point' || s.from >= 120 || s.from + s.counts <= 100), 'she dances it while he is to sing');
+    const alone = new Dancer(known);
+    alone.learn({ ...music, along: { from: b[2 + 100], till: b[2 + 120] } }, { point });
+    assert.deepEqual([90, 100, 110, 124].map((c) => (alone.at(b[2 + c] + 0.01, REST.slice()), alone.many)), [5, 1, 1, 5], 'she asks him alone');
+
+    const dancer = new Dancer(known), under = REST.slice();
+    dancer.learn(music, { styles: ['kpop'], point: { ...point, full: undefined, dancers: undefined } });
+    let last = null, most = 0, told = false, joined = null;
+    for (let t = b[90]; t < b[130]; t += 1 / 60) {
+      if (!told && t > b[101]) { dancer.learn(music, { styles: ['kpop'], point }); told = true; }
+      dancer.at(t, under);
+      if (last) most = Math.max(most, apart(under, last));
+      last = under.slice();
+      if (dancer.now === 'all of real') joined ??= t;
+    }
+    assert(joined && joined < b[113], `she waits until ${joined}`);
+    assert(most < 1.4, `a jump of ${most}`);
+    assert.equal(dancer.many, 5);
+    dancer.ask('disco', b[130]);
+    dancer.at(b[142], under);
+    assert(dancer.now !== 'all of real' && !dancer.fingers && !dancer.limbs, 'a wish is not heard');
+  },
+  'every finger is as it was seen, and without that a hand has the shape it was told': () => {
+    const music = song(), b = music.beats.beats;
+    const point = { name: 'real', kind: 'real', counts: 8, keys: 8, says: '', hands: ['vee', 'soft'], at: [b[2 + 64]], table: invented(8, 8), fingers: bending(8, 8) };
+    const long = (plan, count) => { // of the fingers of both hands, thumb first
+      const body = new Body(), d = new Dancer(known), under = REST.slice();
+      d.learn(music, plan);
+      d.at(b[2 + 64 + count] + 0.01, under);
+      body.pose.set(under);
+      body.grow(d.limbs, 1);
+      body.solve();
+      for (let i = 0; i < 60; i++) body.project([1, 0, 0, 1], 0, 0, null, 0.016, [[1, 1, 1], [1, 1, 1], [1, 1, 1]], d.hands, d.fingers);
+      return ['L', 'R'].map((s) => Array.from({ length: 5 }, (_, n) => body.shapes[s][n * 4 + 2]));
+    };
+    const [open, bent] = [long({ point }, 2), long({ point }, 3)];
+    assert(open[1][1] > 11 && bent[1][1] < 4, `${open[1][1]} and ${bent[1][1]}`);
+    assert(Math.abs(bent[0][1] - open[0][1]) < 0.1 && Math.abs(bent[1][2] - open[1][2]) < 0.1, 'other fingers bend with it');
+    const [left, right] = long({ point: { ...point, fingers: undefined } }, 3);
+    assert(Math.abs(left[0] - 14) < 0.1 && Math.abs(right[0] - 7) < 0.1, `${left} ${right}`);
   },
   'a dance that does not fit the metre of the song gives way to one that does': () => {
     const score = compose(song({ metre: 4 }), known, { styles: ['waltz'] });

@@ -6,7 +6,7 @@ import { KINDS } from './forms.js';
 import { Space } from './space.js';
 import { spoken } from './singalong.js';
 import { Singer } from './singer.js';
-import { Painter, PICTURE } from './velody.js';
+import { across, Painter, PICTURE } from './velody.js';
 import { Verses } from './verses.js';
 import { lens, linesOf, toward, Way } from './way.js';
 
@@ -66,6 +66,7 @@ export class Take {
     this.singer?.play(null);
     this.music = this.way = this.next = this.score = null;
     this.points = [];
+    this.wide = across(1); // how far she reaches there to each side, with those who dance beside her
     this.plan = null;
     this.verses.clear();
     for (const set of this.sets.values()) set.dispose();
@@ -99,9 +100,11 @@ export class Take {
     this.score = score;
     const { beats } = this.music.beats;
     const at = (count) => beats[clamp(Math.round(score.first + count * score.per), 0, beats.length - 1)];
-    const points = score.slots.filter((s) => s.is === 'point').map((s) => [at(s.from), at(s.from + s.counts)]);
-    if (`${points}` === `${this.points}`) return;
+    const points = score.slots.filter((s) => s.is === 'point' && s.point !== false).map((s) => [at(s.from), at(s.from + s.counts)]);
+    const wide = across(score.dancers);
+    if (`${points}` === `${this.points}` && wide === this.wide) return;
     this.points = points;
+    this.wide = wide;
     this.changed = true;
   }
 
@@ -122,7 +125,7 @@ export class Take {
     this.changed = false;
     this.turned = false;
     this.worker ??= Object.assign(new Worker(new URL('bake.js', import.meta.url), { type: 'module' }), { onmessage: ({ data }) => this.built(data) });
-    this.worker.postMessage({ lay: { music: { ...this.music, points: this.points }, plan: this.plan, screen: { w: this.w, h: this.h } }, keep: now + SOON, anew: now < 0.5 || !this.way });
+    this.worker.postMessage({ lay: { music: { ...this.music, points: this.points, wide: this.wide }, plan: this.plan, screen: { w: this.w, h: this.h } }, keep: now + SOON, anew: now < 0.5 || !this.way });
   }
 
   /** The phone has been opened or folded: the same way with its lines set for the other screen. */

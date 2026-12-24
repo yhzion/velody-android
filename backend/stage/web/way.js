@@ -103,7 +103,7 @@ export function planned({ music, plan, screen }) {
     return { n: l.n, t: l.t, end: l.end, chars: l.chars, text: l.text, on, falls: !!s.lines?.[l.n]?.act, long: l.text.length, large: plan.large ?? 1 };
   });
   const seed = Math.floor(chance([...String(music.id ?? music.title)].reduce((a, c) => (Math.imul(a, 31) + c.codePointAt(0)) | 0, 7)) * 1e6);
-  return { music: { beats: music.beats, duration: music.duration ?? music.beats.duration, points: music.points, along: music.along }, scenes, lines, screen, seed };
+  return { music: { beats: music.beats, duration: music.duration ?? music.beats.duration, points: music.points, wide: music.wide, along: music.along }, scenes, lines, screen, seed };
 }
 
 /** The matters and forms of a scene as the page needs them, with the opening or the upper side that a form has. */
@@ -196,6 +196,7 @@ export class Way {
   constructor({ music, scenes, lines, screen, seed }, old = null, keep = 0) {
     Object.assign(this, { seed, screen });
     this.beats = music.beats;
+    this.wide = music.wide ?? WIDE; // more when others dance beside her
     this.points = music.points ?? []; // [from, till] wherever she dances the point of the song: then she has arms and legs, and wants to be seen whole
     this.duration = Math.max(8, music.duration || 240);
     this.lens = lens(screen.w, screen.h);
@@ -1307,7 +1308,7 @@ export class Way {
         const h = this.read(s, 'she', i / RATE, [0, 0, 0, 0, 0], 5);
         const q = this.seen(cam, [h[0], h[1] + h[4] + h[3], h[2]]);
         const p = this.grown(i / RATE);
-        const hers = q[2] < 0.5 ? 0 : Math.max((Math.abs(q[0]) + h[3] * lerp(0.4, WIDE, p)) / q[2] / tx, (Math.max(-q[1], q[1] + h[3] * (TALL - 2) * p) + h[3] * 0.4) / q[2] / ty);
+        const hers = q[2] < 0.5 ? 0 : Math.max((Math.abs(q[0]) + h[3] * lerp(0.4, this.wide, p)) / q[2] / tx, (Math.max(-q[1], q[1] + h[3] * (TALL - 2) * p) + h[3] * 0.4) / q[2] / ty);
         const own = clamp(Math.min(0.9 / most, hers < 1 ? 1 / hers : CLOSE), 1, CLOSE);
         z[i] = i < sung ? Math.min(z[i], own) : own;
       }
@@ -1509,7 +1510,7 @@ export class Way {
       for (const cam of frames) {
         const [a, b, far] = this.seen(cam, [x, y, z]);
         if (far < 3.4 * r) { score -= 8; continue; }
-        const [x0, x1, y0, y1] = [(a - WIDE * r) / far, (a + WIDE * r) / far, (b - 0.2 * r) / far, (b + TALL * r) / far];
+        const [x0, x1, y0, y1] = [(a - this.wide * r) / far, (a + this.wide * r) / far, (b - 0.2 * r) / far, (b + TALL * r) / far];
         score -= 30 * (Math.max(0, x1 - tx * 0.98) + Math.max(0, -tx * 0.98 - x0) + Math.max(0, y1 - ty * 0.98) + Math.max(0, -ty * 0.98 - y0));
         score += 5 * Math.min(r / far / Math.min(tx, ty), 0.2);
         if (cam.line) {
@@ -1582,7 +1583,7 @@ export class Way {
       const [x, y, z, r, leap] = s.she.subarray(i * 5, i * 5 + 5);
       const q = this.seen(cam, [x, y + leap + r, z]);
       const p = (grown[i] = this.grown(t));
-      const wide = r * (1 + (WIDE - 1) * p);
+      const wide = r * (1 + (this.wide - 1) * p);
       const room = (left, right, weight) => [q[0] - left, right - q[0]].forEach((v, c) => (need[c][i] = Math.max(need[c][i], v * weight)));
       if (q[2] < (keep + 1) * r && q[2] > -2.5 * r) { // where her way leads past the camera she goes past beside the picture, not through the lens
         const out = Math.max(0, q[2]) * tx + 1.5 * r;

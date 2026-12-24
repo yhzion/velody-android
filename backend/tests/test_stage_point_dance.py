@@ -1,5 +1,7 @@
 """The point choreography of a song, learned from a video: all dancers here are invented, and so is their movement."""
 import asyncio
+import base64
+import contextlib
 import importlib.util
 import json
 import socket
@@ -15,8 +17,8 @@ import numpy as np
 from test_stage_sandbox import StageTest
 
 import choreo
-import lookup
-import models
+import dance_judge
+import dance_sync
 import motion
 import performance
 import point_dance
@@ -75,7 +77,7 @@ def filmed(body: dict, mirrored: bool = False) -> dict:
         for a, b in ((3, 4), (5, 6), (7, 8), (9, 10), (11, 12), (13, 14), (15, 16), (17, 20), (91, 112)):
             for v in (xy, z):
                 v[:, [a, b]] = v[:, [b, a]]
-    return {"xy": xy, "z": z, "score": score, "box": np.tile([500.0, 50, 780, 640], (n, 1)), "size": (720, 1280)}
+    return {"t": body["t"].copy(), "xy": xy, "z": z, "score": score, "box": np.tile([500.0, 50, 780, 640], (n, 1)), "who": np.zeros(n, int), "size": np.array((720, 1280))}
 
 
 class Dances(StageTest):
@@ -91,12 +93,13 @@ class Dances(StageTest):
 
     def keep(self, track: dict = TRACK, sound: str = "AAAA:12", **about) -> Path:
         body, b = invented(), beats()
-        at, per = point_dance.grid(b)
+        at, _ = point_dance.grid(b)
         rows = point_dance.phrases(body, at, LINES, track["title"], 8, point_dance.hooks(b, LINES)[:2])
         told = {"name": "Arm Eight", "says": "", "sure": 7, "by": "test", "long": 8, "hands": ["soft", "vee"], "hands_sure": [0.1, 0.9], **about}
-        head = {"song": {"id": track["id"], "title": track["title"], "artist": track["artist"], "seconds": 96}, "source": {}, "parts": []}
-        point_dance._keep(track, head, sound, body, rows[0], told, at, per, point_dance.Song(Path("x"), b, LINES), rows)
-        return point_dance._file(track["id"])
+        head = {"song": {"id": track["id"], "title": track["title"], "artist": track["artist"], "seconds": 96}, "source": {}, "dancers": 5, "lengths": {},
+                "parts": point_dance._parts(body, rows[0], told, at, point_dance.Song(Path("x"), b, LINES), track["title"])}
+        skeleton.write(file := point_dance._file(track["id"]), head, sound, body["t"], body["way"], body["turns"], body["hands"], body["sure"])
+        return file
 
 
 class SkeletonTest(Dances):
@@ -104,7 +107,8 @@ class SkeletonTest(Dances):
         real = invented(12.0)
         want = skeleton.places(real["turns"], real["way"])
         for mirrored in (False, True):
-            got = skeleton.body(filmed(real, mirrored), mirrored)
+            seen = filmed(real, mirrored)
+            got = skeleton.body(skeleton.turned(seen) if mirrored else seen)
             at = skeleton.places(got["turns"], got["way"], got["lengths"])
             for joint in ("elbowL", "elbowR", "wristL", "wristR", "kneeL", "ankleR"):
                 far = np.linalg.norm(((at[joint] - at["pelvis"]) - (want[joint] - want["pelvis"]))[5:-5, :2], axis=1)
@@ -155,27 +159,6 @@ class PointTest(Dances):
         got = point_dance._apart([row(64, 128), row(68), row(60), row(128, 64), row(80), row(88), row(84)])
         self.assertEqual([p.count for p in got], [64, 80, 88])
 
-    def test_a_lesson_filmed_from_behind_loses_to_a_smaller_dancer_seen_from_the_front(self) -> None:
-        class Seen:
-            def read(self, video, windows, out):
-                tall, back = {"behind": (420, 0.95), "front": (260, 0.1)}[video.name]
-                yield {"file": "x", "dancer": [0, 0, 100, tall], "seen": 0.8, "whole": 1.0, "people": 1.0, "back": back}
-        videos = [point_dance.Video(n, n, "", 96, 5.0, spans=[[0.0, 96.0]], match=1.0) for n in ("behind", "front")]
-        files = {n: mock.Mock(result=lambda n=n: Path(n)) for n in ("behind", "front")}
-        self.assertEqual(point_dance._sample(videos, 32.0, Seen(), files, self.folder).id, "front")
-
-    def test_who_plays_an_instrument_is_not_taken_for_a_dancer(self) -> None:
-        class Seen:
-            def read(self, video, windows, out):
-                yield {"file": "x", "dancer": [0, 0, 100, 700], "seen": 0.9, "whole": {"guitar": 0.0, "band": 0.43, "dancer": 0.97}[video.name], "people": 1.0 if video.name != "dancer" else 5.0, "back": 0.0}
-
-        def chosen(*names: str) -> str:
-            videos = [point_dance.Video(n, n, "", 96, 5.0, spans=[[0.0, 96.0]], match=1.0) for n in names]
-            return point_dance._sample(videos, 32.0, Seen(), {n: mock.Mock(result=lambda n=n: Path(n)) for n in names}, self.folder).id
-        self.assertEqual(chosen("band", "guitar", "dancer"), "dancer")
-        with self.assertRaisesRegex(point_dance.Unlearned, "no video shows one dancer whole"):
-            chosen("band", "guitar")
-
     def test_a_phrase_that_never_comes_back_is_not_the_point_while_others_do(self) -> None:
         at = np.arange(0, 100, 0.5)
         lines = [{"n": 0, "t": 10.0, "text": "only once"}, {"n": 1, "t": 20.0, "text": "Hook, hook!"}, {"n": 2, "t": 60.0, "text": "hook hook"}]
@@ -185,41 +168,24 @@ class PointTest(Dances):
 
     def test_two_of_three_looks_decide(self) -> None:
         rows = [point_dance.Phrase(c, [], 1.0, 0.5, 0.9, worth=9 - c / 16) for c in (16, 32, 64)]
-        said = iter(["ROW: 1\nSURE: 9\nNAME: a wave", "ROW: 3\nSURE: 6\nNAME: Arm Eight\nLONG: 16", "ROW: 3\nSURE: 7\nNAME: Arm Eight\nLONG: 8"])
-        lock = threading.Lock()
-
-        def model(name, system, ask, told, stop, most) -> None:
-            with lock:
-                told(next(said))
-        with mock.patch.object(point_dance, "_strips", return_value=b""), mock.patch.object(point_dance.models, "stream_model", model):
+        said = ["ROW: 1\nSURE: 9\nNAME: a wave", "ROW: 3\nSURE: 6\nNAME: Arm Eight\nLONG: 16", "ROW: 3\nSURE: 7\nNAME: Arm Eight\nLONG: 8"]
+        with mock.patch.object(point_dance, "_strips", return_value=b""):
+            with mock.patch.object(dance_judge, "ask", side_effect=said):
+                row, about = point_dance.choose(rows, np.arange(200.0), self.folder, 0.0, False, TRACK, "")
+            self.assertEqual((row.count, about["name"], about["sure"], about["long"]), (64, "Arm Eight", 7, 8))
             row, about = point_dance.choose(rows, np.arange(200.0), self.folder, 0.0, False, TRACK, "")
-        self.assertEqual((row.count, about["name"], about["sure"], about["long"]), (64, "Arm Eight", 7, 8))
-
-    def test_a_sound_lies_where_it_belongs_and_another_speed_nowhere(self) -> None:
-        rng = np.random.default_rng(1)
-        song = rng.normal(size=(6000, 24)).astype(np.float32)
-        noisy = np.concatenate([rng.normal(size=(250, 24)), song + rng.normal(size=song.shape) * 0.8]).astype(np.float32)
-        offset, match, spans = point_dance.lay(noisy, song)
-        self.assertAlmostEqual(offset, 250 * point_dance.HOP / point_dance.RATE, delta=0.02)
-        self.assertGreater(match, 0.95)
-        faster = song[(np.arange(5200) * 6000 / 5200).astype(int)]
-        self.assertLess(point_dance.lay(faster, song)[1], 0.3)
-        self.assertEqual(len(spans), 1)
-        cut = np.concatenate([song[:2000], song[4000:]])
-        self.assertLess(point_dance.lay(cut, song)[1], 0.75, "a video that leaves something out has only a part")
+        self.assertEqual((row.count, about["by"]), (16, "rule"), "the model is away")
 
     def test_the_same_words_with_another_dance_are_no_place_for_the_point(self) -> None:
         b = beats()
         lines = [*LINES, {"n": 6, "t": 0.4, "text": "made up song made up song"}]  # quietly, at the very beginning, while he shuffles about
-        at, per = point_dance.grid(b)
+        at, _ = point_dance.grid(b)
         body = invented()
         point = next(p for p in point_dance.phrases(body, at, lines, "") if p.count == 64)
         told = {"name": "x", "says": "", "sure": 7, "by": "test", "long": 8, "hands": ["soft", "soft"], "hands_sure": [0, 0]}
 
         def places(body: dict) -> list[float]:
-            head = {"song": {"id": "abc_123", "title": "x", "artist": "y"}, "parts": []}
-            point_dance._keep(TRACK, head, "AAAA:12", body, point, told, at, per, point_dance.Song(Path("x"), b, lines), [point])
-            return [p["at"] for p in head["parts"][0]["places"]]
+            return [p["at"] for p in point_dance._parts(body, point, told, at, point_dance.Song(Path("x"), b, lines), "x")[0]["places"]]
         self.assertEqual(places(body), [32.0, 64.0])
         late = {k: v if k == "lengths" else v[body["t"] > 20] for k, v in body.items()}
         self.assertEqual(places(late), [0.0, 32.0, 64.0], "nobody saw what is danced there")
@@ -232,19 +198,25 @@ class PointTest(Dances):
         arm = rows[:, 4 + 3 * motion.BONES.index("upperL") + 1]
         self.assertLess(arm.min(), -0.5, "the arm goes up")
         self.assertGreater(arm.max(), 0.5, "and down")
+        whole, keys = got["full"], got["keys"]
+        self.assertEqual((got["dancers"], len(base64.b64decode(got["fingers"])), len(base64.b64decode(whole["fingers"]))), (5, len(rows) * 12, (whole["counts"] * keys + 1) * 12))
+        self.assertLessEqual(whole["from"], 1)
+        self.assertGreaterEqual(whole["counts"], 185, "from the first count to the last")
+        self.assertEqual(whole["seen"], [[0, whole["counts"]]])
+        self.assertEqual(motion.unpack(whole["table"]).shape, (whole["counts"] * keys + 1, motion.SIZE))
 
     def test_another_recording_of_the_song_has_the_same_dance_at_its_own_times(self) -> None:
         rng = np.random.default_rng(2)
         song = np.maximum(0, rng.normal(size=(9600, 24))).astype(np.float32)
-        self.keep(sound=point_dance._print_of(song))
+        self.keep(sound=dance_sync.print_of(song))
         other = {"id": "zzz", "title": "Made up song", "artist": "NOBODY"}
         file = point_dance.known(other)
         self.assertEqual(file, point_dance._file("abc_123"))
-        late = np.concatenate([np.zeros((round(4 * point_dance.RATE / point_dance.HOP), 24), np.float32), song])
-        with mock.patch.object(point_dance, "bands", return_value=late):
+        late = np.concatenate([np.zeros((round(4 * dance_sync.RATE / dance_sync.HOP), 24), np.float32), song])
+        with mock.patch.object(dance_sync, "wave"), mock.patch.object(dance_sync, "bands", return_value=late):
             got = point_dance.move(file, beats(104), Path("a"), "zzz")
         self.assertEqual(got["at"], [36.0, 68.0])
-        with mock.patch.object(point_dance, "bands", return_value=rng.normal(size=(9600, 24)).astype(np.float32)):
+        with mock.patch.object(dance_sync, "wave"), mock.patch.object(dance_sync, "bands", return_value=rng.normal(size=(9600, 24)).astype(np.float32)):
             self.assertIsNone(point_dance.move(file, beats(), Path("a"), "zzz"), "a remix is another dance")
 
     def test_a_dance_is_known_by_the_other_names_in_the_title_of_its_video_and_no_other_song_is(self) -> None:
@@ -283,8 +255,7 @@ class PointTest(Dances):
                 Image.new("RGB", (112, 112)).save(self.folder / f"{cs:06d}-{kind}.png")
         for said, want in ((["UPPER: vee 8\nLOWER: point 7", "UPPER: vee 7\nLOWER: soft 6", "UPPER: vee 9\nLOWER: open 5"], ["vee", "soft"]),
                            (["UPPER: point 2\nLOWER: soft 5"] * 3, ["soft", "soft"]), (["nonsense"] * 3, ["soft", "soft"])):
-            answers = iter(said)
-            with mock.patch.object(models, "stream_model", lambda m, s, a, on_text, stop, n: on_text(next(answers))):
+            with mock.patch.object(dance_judge, "ask", side_effect=said):
                 self.assertEqual(point_dance.hands_of(self.folder, np.array([1.0, 5.0]), False, "", "")[0], want)
 
     def test_videos_of_one_dancer_from_the_front_come_first_and_other_songs_not_at_all(self) -> None:
@@ -586,6 +557,11 @@ class PreparedTest(Dances):
 
 
 class AheadTest(Dances):
+    def keep(self, *of, **about) -> Path:
+        file = super().keep(*of, **about)
+        skeleton.keypoints(file).touch()  # one that is done
+        return file
+
     def ahead(self, wanted: list[dict], quiet=lambda: True, most: int = 9, videos: dict | None = None, **learned) -> tuple[dict, list[str]]:
         """`videos`: the titles that are found for a song; a dance practice when nothing is said of it."""
         tried = []
@@ -600,9 +576,9 @@ class AheadTest(Dances):
                 raise why
             self.keep(track)
 
-        async def hear(track, quiet):
+        async def hear(track, audio, quiet):
             return None
-        with mock.patch.object(point_dance, "learn", side_effect=one), mock.patch.object(learn, "_hear", hear), mock.patch.object(point_dance, "find", find), \
+        with mock.patch.object(point_dance, "learn", side_effect=one), mock.patch.object(learn, "_hear", hear), mock.patch.object(learn, "_audio", contextlib.nullcontext), mock.patch.object(point_dance, "find", find), \
                 mock.patch.object(learn, "_recording", lambda s: {**s, "id": s.get("id") or "rec-" + s["title"].replace(" ", "")}):
             return learn.run(wanted, most, quiet), tried
 

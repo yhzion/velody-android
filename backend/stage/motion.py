@@ -97,6 +97,7 @@ FINE = 8  # keys per count of a move that was learned: hits are sharper than wha
 UPPER, FORE = 46.4, 44.1  # her arms when they are bold, and where they grow (LIMB, ARMY in body.js)
 ROOT = np.array([50.0, -4.0])
 REACH = UPPER + FORE
+PHRASES = 32  # counts; what is longer is no phrase any more but a dance
 METRES = 1.65  # the dancer's measures below are those of a body this tall
 
 
@@ -211,15 +212,16 @@ def her(body: dict, lengths: dict | None, at: np.ndarray, one: int, counts: int)
     for i, bone in enumerate(BONES):
         rows[:, 4 + 3 * i: 7 + 3 * i] = d[bone] * [1, -1, 1]
     way = j["hips"] * k
-    calm = np.median(way, 0)
-    rows[:, 0], rows[:, 2] = (way[:, 0] - calm[0]) * 1.15, (way[:, 2] - calm[2]) * 0.6
+    long = counts > PHRASES
+    calm = smooth(way, 8 * FINE) if long else np.median(way, 0)[None]  # in a whole song the dancer wanders, or the camera does
+    rows[:, 0], rows[:, 2] = (way[:, 0] - calm[:, 0]) * 1.15, (way[:, 2] - calm[:, 2]) * 0.6
     low = np.minimum(j["ankleL"][:, 1], j["ankleR"][:, 1])
     floor = np.array([np.percentile(low[max(0, i - 2 * FINE): i + 2 * FINE + 1], 20) for i in range(len(low))])
     rows[:, 1] = np.maximum(0, (low - floor) * k - 2.0) * 1.5
     side = np.cross(j["up"], j["face"])
     rows[:, 3] = np.arctan2(-side[:, 1], np.hypot(side[:, 0], side[:, 2])) * 1.4
     for c in (0, 2):
-        rows[:, c] *= min(1.0, 58 / max(1.0, np.abs(rows[:, c]).max()))
+        rows[:, c] = np.clip(rows[:, c] * min(1.0, 58 / max(1.0, np.percentile(np.abs(rows[:, c]), 98 if long else 100))), -58, 58)
     arms = np.concatenate([d[f"{b}{s}"] * w for b, w in (("upper", UPPER), ("fore", FORE)) for s in "LR"], 1)
     line = d["shoulders"]
     turning = np.abs(np.gradient(np.unwrap(np.arctan2(line[:, 2], line[:, 0]))))
@@ -227,3 +229,45 @@ def her(body: dict, lengths: dict | None, at: np.ndarray, one: int, counts: int)
     for i in range(4, SIZE, 3):
         rows[:, i: i + 3] = unit(rows[:, i: i + 3])
     return rows[pad * FINE: (pad + counts) * FINE + 1]
+
+
+SEEN = 0.4  # certainty from which on a picture shows the dancer
+BLINK, LEAST = 2, 4  # counts: a shorter gap lies between what was seen before and after it, and a shorter dance is none
+
+
+def whole(body: dict, lengths: dict | None, at: np.ndarray) -> tuple[int, np.ndarray, list[list[int]]]:
+    """All that was seen of a dance: the count at which it begins, its poses as her() makes them, and from which count to which the
+    dancer was really seen. Between those the poses only lead from one to the other."""
+    good = body["sure"] >= SEEN
+    t = body["t"][good]
+    first = int(np.searchsorted(at, t[0])) if len(t) else 0
+    counts = int(np.searchsorted(at, t[-1], "right")) - 1 - first if len(t) else 0
+    if counts < LEAST:
+        return first, np.zeros((1, SIZE)), []
+    edges = at[first: first + counts + 1]
+    seen = np.histogram(t, edges)[0] >= 0.6 * np.diff(edges) * skeleton.FPS
+    change = np.flatnonzero(np.diff(np.r_[False, seen, False]))
+    spans: list[list[int]] = []
+    for a, z in change.reshape(-1, 2).tolist():
+        if spans and a - spans[-1][1] <= BLINK:
+            spans[-1][1] = z
+        else:
+            spans.append([a, z])
+    clear = {**body, **{k: body[k][good] for k in ("t", "way", "turns")}}  # what was guessed in between pulls at nothing
+    return first, her(clear, lengths, at, first, counts), [s for s in spans if s[1] - s[0] >= LEAST]
+
+
+def fingers(body: dict, at: np.ndarray, one: int, counts: int) -> np.ndarray:
+    """What her hands do on the same keys as the rows of her(), her left one first: how straight every finger is, thumb first, and how near
+    thumb and index are, 0 to 9."""
+    t = np.interp(np.arange(counts * FINE + 1) / FINE + one, np.arange(len(at)), at)
+    good = body["sure"] >= SEEN
+    if not good.any():
+        good[:] = True
+    hands = body["hands"][good]
+    keys = np.stack([np.interp(t, body["t"][good], hands[:, c]) for c in range(12)], 1)
+    return np.clip(np.round(keys * 9), 0, 9).astype(np.uint8).reshape(-1, 2, 6)
+
+
+def pack_fingers(a: np.ndarray) -> str:
+    return base64.b64encode(a.astype(np.uint8).tobytes()).decode()

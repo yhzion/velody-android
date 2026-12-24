@@ -1,13 +1,13 @@
 [Unit]
-Description=Velody learns the point choreographies of the K-pop chart and of the songs he has played
+Description=Velody learns the choreographies of the K-pop groups, of the chart and of the songs he has played
 After=network-online.target
 
 [Service]
 Type=oneshot
 Environment=PYTHONUNBUFFERED=1
 Environment=PATH=%h/.local/bin:%h/.deno/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=/usr/bin/python3 %h/yhzion/velody-android/tools/dance/learn.py --chart --played --most 16
-TimeoutStartSec=45min
+ExecStart=/usr/bin/python3 %h/yhzion/velody-android/tools/dance/learn.py --catalog --played --chart --most 300 --until 07:00
+TimeoutStartSec=8h
 # Everything else comes first, on the processor and on the disk; the graphics card is left alone while he needs anything (see learn.py).
 Nice=19
 IOSchedulingClass=idle

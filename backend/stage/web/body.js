@@ -13,6 +13,10 @@
 // whoever writes poses by hand; the tables of the dances hold nothing else.
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, v) => {
+  const x = clamp((v - a) / (b - a), 0, 1);
+  return x * x * (3 - 2 * x);
+};
 
 // ------------------------------------------------------------------ poses
 
@@ -134,8 +138,8 @@ export const REST = pose();
 
 // ------------------------------------------------------------------ hands
 
-// Up to four fingers besides the palm: [angle from the hand, where it begins along the palm, length, thickness], in units.
-const FINGERS = 4;
+// Up to five fingers besides the palm: [angle from the hand, where it begins along the palm, length, thickness], in units.
+const FINGERS = 5;
 const HANDS = Object.fromEntries(Object.entries({
   mitt: [[-1.05, 0.1, 4.5, 3.4]],
   soft: [[-1, 0.15, 7, 3.5], [-0.36, 0.75, 6.5, 3.7], [0, 0.85, 7.5, 3.7], [0.36, 0.75, 6.5, 3.7]], // open and relaxed
@@ -149,6 +153,24 @@ const HANDS = Object.fromEntries(Object.entries({
   pinch: [[-0.55, 0.7, 9, 3], [0.1, 0.9, 7, 3]],
   grip: [[-0.9, 0.5, 5, 4], [0.9, 0.5, 5, 4]],
 }).map(([name, f]) => [name, Float32Array.from({ length: FINGERS * 4 }, (_, i) => f[i >> 2]?.[i & 3] ?? [0, 0.3, 0, 2][i & 3])]));
+// The fingers of a dancer, thumb first: stretched, bent, and between which measured straightness they go from one to the other. A bent
+// thumb is still nearly straight, and a little finger hardly ever looks it.
+const STRETCHED = [[-1.2, 0.1, 9.5, 3], [-0.44, 0.8, 12, 2.8], [-0.13, 0.9, 13.5, 2.8], [0.18, 0.87, 12.5, 2.8], [0.5, 0.74, 10, 2.7]];
+const BENT = [[-0.75, 0.35, 4, 3.4], [-0.42, 0.62, 2.5, 3.5], [-0.12, 0.68, 2.5, 3.6], [0.16, 0.66, 2.5, 3.5], [0.42, 0.6, 2, 3.3]];
+const BENDS = [[0.65, 0.95], [0.5, 0.85], [0.45, 0.82], [0.45, 0.8], [0.4, 0.75]];
+const PINCH = [[-0.72, 0.4, 10.5, 3], [-0.5, 0.85, 7.5, 3]]; // thumb and index when they meet
+/** One hand as `tips` tell it from place `a` on (dance.js: fold), into `out`. */
+function folded(tips, a, out) {
+  const meet = smooth(0.6, 0.85, tips[a + 5]) * smooth(0.5, 0.7, tips[a + 1]); // in a fist they are near each other, too
+  for (let n = 0; n < FINGERS; n++) {
+    const k = smooth(BENDS[n][0], BENDS[n][1], tips[a + n]);
+    for (let c = 0; c < 4; c++) {
+      const v = lerp(BENT[n][c], STRETCHED[n][c], k);
+      out[n * 4 + c] = n < 2 ? lerp(v, PINCH[n][c], meet) : v;
+    }
+  }
+  return out;
+}
 
 // ------------------------------------------------------------------ the drop
 
@@ -164,10 +186,6 @@ for (let i = 0; i < EDGE; i++) {
   const t = along(SIN[i] / SKIN), g = 1 - t;
   MIX.set([g * g * g, 3 * g * g * t, 3 * g * t * t, t * t * t, g, t], i * 6);
 }
-const smooth = (a, b, v) => {
-  const x = clamp((v - a) / (b - a), 0, 1);
-  return x * x * (3 - 2 * x);
-};
 const soft = (v, most) => most * Math.tanh(v / most);
 
 // The dancer inside, in her own units.
@@ -192,6 +210,7 @@ export const LIMBS = 2 * (3 + FINGERS) + 2 * 3; // strokes at most
 const SOLID = ['head', 'hips', 'tipL', 'tipR', 'toeL', 'toeR'];
 // How far the colour of a limb goes from her second colour towards her first (arms) or third (legs). Left and right are alike.
 const LEGGY = 0.16, ARMY = 0.16, HAND = 0.4; // so much more of them when they are bold
+const TELLING = 0.7; // and of her hands when every finger has something to tell
 const SHADE = { arm: 0.5, leg: 0.42 };
 
 export class Body {
@@ -214,6 +233,8 @@ export class Body {
     this.paint = new Float32Array(LIMBS * 4);
     this.dress = {};
     this.shapes = { L: HANDS.mitt.slice(), R: HANDS.mitt.slice() };
+    this.folded = HANDS.mitt.slice();
+    this.telling = 0; // whether her fingers do what a dancer's did, 0..1
     this.box = new Float32Array(4); // what she covers, in pixels of the stage
     this.solve(); // at rest she is round, whatever the reckoning says of that pose
     this.round = Float32Array.of(...this.raw);
@@ -411,8 +432,9 @@ export class Body {
     face[3] = round[3] + round[1] * bend;
   }
 
-  /** On the stage: `m` is the matrix of her frame, x and y where her middle is when she stands still. */
-  project(m, x, y, act, dt, colors, hands) {
+  /** On the stage: `m` is the matrix of her frame, x and y where her middle is when she stands still. `hands`: the names of their shapes; `tips`:
+   *  what every finger of a dancer does. */
+  project(m, x, y, act, dt, colors, hands, tips) {
     const { at, box, edge, grown, near, spot, pose: p } = this;
     const size = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) * near;
     this.count = 0;
@@ -439,6 +461,7 @@ export class Body {
     }
     [corner.x, corner.y, corner.r] = [cx, cy, cr];
     const ease = 1 - Math.exp(-dt * 26);
+    this.telling += ((tips ? 1 : 0) - this.telling) * ease;
     for (let i = 0; i < 4; i++) {
       const { name, arm, x: qx, y: qy, bones, long, thick, joints, dress } = LIMB[i];
       const g = grown[i];
@@ -462,8 +485,9 @@ export class Body {
       const [r, gr, b] = arm ? colors[0] : colors[2];
       const own = colors[1], k = arm ? SHADE.arm : SHADE.leg;
       const red = lerp(own[0], r, k), green = lerp(own[1], gr, k), blue = lerp(own[2], b, k);
-      const shape = arm ? HANDS[act?.[`shape${name}`] ?? hands?.[i]] ?? HANDS.mitt : null;
-      const big = arm ? act?.[`scale${name}`] ?? 1 + HAND * this.bold : 1;
+      const held = arm && act?.[`shape${name}`];
+      const shape = !arm ? null : tips && !held ? folded(tips, i * (FINGERS + 1), this.folded) : HANDS[held || hands?.[i]] ?? HANDS.mitt;
+      const big = arm ? act?.[`scale${name}`] ?? 1 + (HAND + TELLING * this.telling) * this.bold : 1;
       for (let j = 0; j < 3; j++) {
         const d = AT[bones[j]];
         ux += p[d] * long[j] * l;
