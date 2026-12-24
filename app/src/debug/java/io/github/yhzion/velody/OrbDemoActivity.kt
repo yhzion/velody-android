@@ -61,6 +61,7 @@ class OrbDemoActivity : ComponentActivity() {
             override fun say(text: String) = log("say $text")
             override fun music(action: String) = log("music $action")
             override fun video(playing: Boolean) = log("video $playing")
+            override fun sing(on: Boolean) = log("sing $on")
         }
         setContent {
             VelodyTheme {

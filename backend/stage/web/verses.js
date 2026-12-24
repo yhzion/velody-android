@@ -15,6 +15,15 @@ const LETTERS = 128; // on the graphics card
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const smooth = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
 
+const SPOTS = [[1, 0.8, 0.22], [0.34, 0.1, 0.62]]; // where a place has only one colour: the light of a follow spot, and what is left of it by day
+/** The colour, of those of a place, that is told best from its letters and can be read before its air. */
+function apart({ ink, hazy }, colors) {
+  const all = [...colors, ...colors.flatMap((c) => [c.map((v) => v * 0.72), c.map((v) => v * 0.5), c.map((v) => 1 - (1 - v) * 0.45)]), ...SPOTS];
+  const shine = (c) => lum(c) ** 2.2 + 0.05;
+  const clear = (c) => Math.max(shine(c), shine(hazy)) / Math.min(shine(c), shine(hazy));
+  const worth = (c) => 1.8 * Math.min(1, (clear(c) - 1) / 4) + Math.min(1, Math.hypot(...c.map((v, k) => v - ink[k])) / 0.7) + 0.6 * (Math.max(...c) - Math.min(...c));
+  return all.reduce((a, b) => (worth(b) > worth(a) ? b : a));
+}
 const lum = (c) => c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11;
 
 export class Verses extends Case {
@@ -97,7 +106,11 @@ export class Verses extends Case {
       type.line({ ...cue, ...how, name, words, until: times.until, rows: cue.rows?.map((r) => r.map((i) => words[i])) ?? null, box: area });
     };
     const line = lyrics[at];
-    const own = said.cue;
+    let own = said.cue;
+    if (board.call || board.asks) { // what she calls, and what he is to sing, has a colour that nothing else in this place has
+      const c = apart(w, w.colors);
+      own = { ...own, color: board.call ? c : own.color, words: own.words.map((q) => (q.color ? { ...q, color: c } : q)) };
+    }
     const falls = !!own.out; // it goes when it has been sung; the others stand there for good
     const korean = said.korean && this.knows(said.korean) ? said.korean : null;
     const foot = korean ? Math.min(bh * 0.2, WIDE * 0.085) : 0;
@@ -106,7 +119,7 @@ export class Verses extends Case {
     const align2 = ['center', align];
     const air = board.h < board.whole.h * 0.99 ? bh * 0.04 : 0; // between lines that stand together
     const area = { ...box, y: box.y + air, h: bh - foot * 1.25 - 2 * air };
-    put('line', { ...own, in: '', align: align2 }, area, { waits: true, shown: board.shown, over: falls ? undefined : board.t1 + 0.3 }, times);
+    put('line', { ...own, in: '', align: align2 }, area, { waits: true, shown: board.shown, over: falls ? undefined : board.t1 + 0.3, asks: board.asks, quick: board.call }, times);
     if (korean) put('korean', { ...korean, align: ['center', 'center'], in: '', hold: '', out: '' }, { x: box.x, y: box.y + bh - foot, w: bw, h: foot }, { waits: true, shown: board.shown, over: board.t1 + 0.3 }, { until: Infinity, words: korean.words.map(() => ({ t: line.t, end: line.end, chars: [line.t] })) });
     for (const l of type.lines.values()) { // where the words really are, for the lamp, for her and for whoever measures
       if (l.name !== 'line') continue;

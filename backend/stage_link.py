@@ -30,16 +30,18 @@ class StageLink:
     """Start it on the running loop with ``start``; every other call may come from that loop at any time.
 
     ``on_song(device, track)`` and ``on_next(device, asks)`` receive what the stage offers by itself, ``on_lesson(message)`` what
-    belongs to a lesson: its sentences, news of its making, and what he touches on the board; ``on_back()`` tells that it
-    was away and has forgotten everything."""
+    belongs to a lesson: its sentences, news of its making, and what he touches on the board; ``on_sing(device, message)`` when
+    he is asked to sing along in a song; ``on_back()`` tells that it was away and has forgotten everything."""
 
     def __init__(self, url: str = STAGE_URL, *, on_song: Callable[[str, dict], Awaitable[None]] | None = None,
-                 on_next: Callable[[str, list[str]], None] | None = None, on_lesson: Callable[[dict], None] | None = None, on_back: Callable[[], None] | None = None, connect=websockets.connect):
+                 on_next: Callable[[str, list[str]], None] | None = None, on_lesson: Callable[[dict], None] | None = None, on_back: Callable[[], None] | None = None,
+                 on_sing: Callable[[str, dict], None] | None = None, connect=websockets.connect):
         self.url = url
         self.on_song = on_song
         self.on_next = on_next
         self.on_lesson = on_lesson
         self.on_back = on_back
+        self.on_sing = on_sing
         self.connected = False
         self._connect = connect
         self._outbox: deque[tuple[float, dict]] = deque()
@@ -215,5 +217,7 @@ class StageLink:
                 task.add_done_callback(self._songs.discard)
             elif kind in ("lesson", "steer") and self.on_lesson is not None:
                 self.on_lesson(message)
+            elif kind == "sing" and self.on_sing is not None:
+                self.on_sing(str(message.get("device") or ""), message)
             elif kind == "next" and self.on_next is not None:
                 self.on_next(str(message.get("device") or ""), [str(a) for a in message.get("asks") or []])

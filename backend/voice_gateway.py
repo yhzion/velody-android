@@ -436,6 +436,7 @@ class Deps:
     clock: Callable[[], float] = time.monotonic
     to_stage: Callable[[dict], None] | None = None  # a waiting question goes to the stage server through this
     for_her: Callable[[str, list, bool], Awaitable[bool]] | None = None  # a quick look at whether words are for Velody (``side_talk``)
+    singing: Callable[[str, dict], Awaitable[bool]] | None = None  # ... and at whether he sings along where she has asked him to
 
 
 class PhoneSession:
@@ -1188,8 +1189,8 @@ class PhoneSession:
         except Exception as exc:
             log.debug("early check failed: %s", exc)
             return
-        if not text or not self.vad.active or phrases.is_hallucination(text):
-            return
+        if not text or not self.vad.active or phrases.is_hallucination(text) or self.side.to_sing(self._voiced_since):
+            return  # while he is asked to sing only the whole of what he says can tell
         self.words_at = self.deps.clock()
         sentence = self._sentence
         self.side.hears(" ".join(filter(None, (sentence and sentence.text, text))), sentence and sentence.open and sentence.began or self._voiced_since)
@@ -1482,6 +1483,8 @@ class PhoneSession:
             # dropped for that (measured 2026-12-22: the text rule caught no echo and dropped 5 real utterances).
             if not self.aecho and self.velody_spoke_around(seg.ended):
                 log.info("session %s dropped words heard while Velody speaks: %s", self.id, text)
+                continue
+            if await self.side.sings(text, seg.began):
                 continue
             if seg.short and not sentence.open and phrases.normalize(text) not in phrases.ALONE:
                 log.info("session %s dropped a short sound taken for %r", self.id, text)
@@ -1842,6 +1845,7 @@ class PhoneSession:
             await self.video_reported(bool(data.get("playing")))
         elif kind in ("music", "playback", "models", "set_model"):
             if kind == "playback":
+                self.side.plays(data)
                 await self.music_reported(bool(data.get("playing")))
             if self.deps.on_control is not None:
                 await self.deps.on_control(self, data)
@@ -2018,6 +2022,7 @@ def make_deps() -> Deps:
         strip_wake=phrases.strip_wake,
         memory=memory,
         for_her=side_talk.ask_ear,
+        singing=side_talk.ask_singing,
     )
     import actions
 

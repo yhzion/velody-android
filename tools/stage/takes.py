@@ -13,6 +13,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parents[2] / "backend"
 sys.path[:0] = [str(HERE), str(HERE / "stage")]
 import glyphs  # noqa: E402
+import sing_along  # noqa: E402
 import song_concept  # noqa: E402
 import song_space  # noqa: E402
 import type_direction  # noqa: E402
@@ -22,6 +23,7 @@ args = argparse.ArgumentParser()
 args.add_argument("songs"), args.add_argument("id"), args.add_argument("out")
 args.add_argument("--model", default="datamaker/bunker-flash"), args.add_argument("--rule", action="store_true")
 args.add_argument("--said", required=True), args.add_argument("--blind", action="store_true"), args.add_argument("--korean")
+args.add_argument("--along", action="store_true", help="with the moment in which she wants him to sing, if the song has one")
 a = args.parse_args()
 song = next(s for s in json.loads(Path(a.songs).read_text()) if s["id"] == a.id)
 kept = song_concept.KEPT / f"{song_concept._named(song)}-concept.json"
@@ -67,16 +69,23 @@ async def written() -> list[dict]:
     return song_space.chain([], [(scenes[k], journey["scenes"][k], made.get(k, plan)) for k, plan in enumerate(plans)])
 
 
+along = sing_along.fit(asyncio.run(sing_along.choose(song, lines, b, sheet)), lines, b) if a.along else None
 plan = {"ink": ink, "palette": palette, "scenes": asyncio.run(written())}
-rows = [{"type": "moment", "id": 1}, {"type": "data", "key": "music", "value": {k: song[k] for k in ("id", "title", "artist", "tempo", "duration", "url", "beats", "lyrics") if k in song}},
+rows = [{"type": "moment", "id": 1}, {"type": "data", "key": "music", "value": {k: song[k] for k in ("id", "title", "artist", "tempo", "duration", "url", "beats", "lyrics") if k in song} | {"along": along}},
         {"type": "data", "key": "space", "value": {"id": song["id"], **plan}}]
 korean = json.loads(Path(a.korean).read_text()) if a.korean else {}
 if lines and lines[0]["t"] > 4:
     cue, shapes = type_direction.ready(with_attr(with_attr(type_direction.title(song, sheet), "id", "title"), "line", "-1"))
     rows += [shapes, {"type": "cue", "stream": "song", "seq": 0, "xml": cue}]
+for name, cue in (sing_along.cues(along, sheet) if along else {}).items():
+    cue, shapes = type_direction.ready(with_attr(cue, "id", name))
+    rows += [shapes, {"type": "cue", "stream": "song", "seq": 0, "xml": cue}]
+turns = {t["n"]: t for t in along["turns"]} if along else {}
 for k, s in enumerate(sections):
     for n in s["lines"]:
         cues = [(f"l{n}", type_direction.verse(n, text[n], sheet, s["energy"], act=next((l["act"] for c in plan["scenes"] if (l := c["lines"].get(str(n))) and "act" in l), None), song=text))]
+        if n in turns:
+            cues = [(f"l{n}", sing_along.asked(cues[0][1], text[n], turns[n]))]
         if str(n) in korean:
             cues.append((f"l{n}-ko", type_direction.below(korean[str(n)])))
         for name, cue in cues:

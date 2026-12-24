@@ -500,7 +500,8 @@ export class Type {
 
   /** A line to be sung: {name, box, words: [{text, t, end, size, letters: [{glyph, t}], in, hold, out}], until, set, align, path, in, hold,
    *  out, color, seed}. All times are of the song. One that is known already is replaced. `waits`: all of it stands there from `shown` on without light, and
-   *  every letter lights up when it is sung; `over`: when the line has been read, for one that stays. */
+   *  every letter lights up when it is sung; `over`: when the line has been read, for one that stays; `asks`: he is to sing its coloured words, which
+   *  are plain until then; `quick`: it is there at once. */
   line(l) {
     l.seed = seedOf(l.name + l.words.map((w) => w.text).join(' '));
     l.align ??= ['center', 'center'];
@@ -529,6 +530,7 @@ export class Type {
         c.from = c.start = c.T - time;
         c.old = null;
       });
+      if (l.asks) for (const c of w.letters) c.T = c.due = c.t - LEAD; // each fills just when the voice is at it: by that he knows when to come in
       if (l.waits) for (const c of w.letters) c.from = c.start = Math.min(l.shown, c.T - 0.05);
       w.from = Math.min(...w.letters.map((c) => c.from));
     });
@@ -1132,7 +1134,7 @@ export class Type {
     const { ink, ground, colors } = this.look;
     const c = w.color ?? l.color;
     const chosen = Array.isArray(c) ? c : c == null ? (this.matter.glows ? brightest(colors, ink) : ink) : colors[clamp(c - 1, 0, colors.length - 1)] ?? ink;
-    return far(chosen, ground) ? chosen : ink; // what would drown in the ground gets the ink
+    return ((l.asks || l.quick) && Array.isArray(c)) || far(chosen, ground) ? chosen : ink; // what would drown in the ground gets the ink
   }
 
   // ---- for whoever draws
@@ -1196,9 +1198,10 @@ export class Type {
       if (l.waits && t < c.T) {
         this.pose(l, w, c, null, c.T, POSE);
         POSE.heat = 0;
-        POSE.dim = 0.25 * (1 - smooth((t - c.T + LEAD) / LEAD));
-        POSE.see = 0.85 * smooth((t - l.shown) / 0.6);
-        this.put(c.glyph, c.glyph.whole[0], POSE, c.em, color, l.seed + c.k);
+        const asked = l.asks && w.color; // he is to sing it: it has to be plain where the voice is
+        POSE.dim = (asked ? 0.12 : 0.25) * (1 - smooth((t - c.T + LEAD) / LEAD));
+        POSE.see = (asked ? 0.75 : 0.85) * smooth((t - l.shown) / (l.quick || asked ? 0.12 : 0.6));
+        this.put(c.glyph, c.glyph.whole[0], POSE, c.em, asked ? this.look.ink : color, l.seed + c.k);
         continue;
       }
       if (t < c.from) {
