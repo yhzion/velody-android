@@ -176,14 +176,7 @@ fun SettingsSheet(
                     Connection.CONNECTING -> "연결 중…" to Color(0xFFFFD166)
                     Connection.OFFLINE -> "연결 안 됨" to Color(0xFFFF9B9B)
                 }
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(color.copy(alpha = 0.16f))
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                ) {
-                    Text(label, color = color, fontSize = 18.sp, fontWeight = FontWeight.Medium)
-                }
+                Badge(label, color)
             }
             ui.error?.takeIf { it.isNotBlank() }?.let { error ->
                 Text(error, color = Color(0xFFFF9B9B), fontSize = 18.sp)
@@ -194,6 +187,15 @@ fun SettingsSheet(
                 online = ui.connection == Connection.ONLINE,
                 onRequest = controller::requestModels,
                 onChoose = controller::chooseModel,
+            )
+
+            ConnectorSettings(
+                connectors = ui.connectors,
+                online = ui.connection == Connection.ONLINE,
+                onRequest = controller::requestConnectors,
+                onSwitch = controller::switchConnector,
+                onConnect = controller::connect,
+                onDisconnect = controller::disconnect,
             )
 
             Text("서버", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
@@ -315,12 +317,27 @@ fun SettingsSheet(
     }
 }
 
+/** How something stands, in a word. */
 @Composable
-private fun SettingsToggle(
+internal fun Badge(label: String, color: Color) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .background(color.copy(alpha = 0.16f))
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+    ) {
+        Text(label, color = color, fontSize = 18.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+internal fun SettingsToggle(
     title: String,
     subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -330,7 +347,7 @@ private fun SettingsToggle(
             Text(title, fontSize = 20.sp, fontWeight = FontWeight.Medium)
             Text(subtitle, fontSize = 16.sp, color = Color(0xFFB7BED3))
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, onCheckedChange = onCheckedChange, modifier = modifier, enabled = enabled)
     }
 }
 

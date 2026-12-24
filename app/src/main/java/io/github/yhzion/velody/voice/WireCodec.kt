@@ -12,6 +12,8 @@ sealed interface ServerEvent {
     data class StateChanged(val state: VoiceState) : ServerEvent
     data class UserText(val text: String, val sentence: Long?) : ServerEvent
     data class Models(val catalog: ModelCatalog) : ServerEvent
+    data class Connectors(val items: List<Connector>) : ServerEvent
+    data class SignIn(val url: String) : ServerEvent
     data class Music(val action: String, val track: Track?, val tracks: List<Track>) : ServerEvent
     data class Error(val code: String, val message: String) : ServerEvent
     data class Pong(val t: Long) : ServerEvent
@@ -84,6 +86,17 @@ object WireCodec {
     fun setModel(slot: String, id: String): String =
         JSONObject().put("type", "set_model").put("slot", slot).put("id", id).toString()
 
+    fun connectors(): String = JSONObject().put("type", "connectors").toString()
+
+    fun setConnector(id: String, name: String, on: Boolean): String =
+        JSONObject().put("type", "set_connector").put("id", id).put("name", name).put("on", on).toString()
+
+    fun connect(id: String): String = JSONObject().put("type", "connect").put("id", id).toString()
+
+    fun disconnect(id: String): String = JSONObject().put("type", "disconnect").put("id", id).toString()
+
+    fun signedIn(answer: Map<String, String>): String = JSONObject(answer).put("type", "signed_in").toString()
+
     fun music(action: String): String =
         JSONObject().put("type", "music").put("action", action).toString()
 
@@ -153,6 +166,11 @@ object WireCodec {
                     ),
                 )
             }
+
+            "connectors" -> ServerEvent.Connectors(obj.optJSONArray("items").connectorList())
+
+            // Only a page on a line nobody else can read is opened.
+            "sign_in" -> obj.optText("url").takeIf { it.startsWith("https://") }?.let { ServerEvent.SignIn(it) }
 
             else -> null
         }
@@ -231,9 +249,31 @@ internal fun JSONArray?.modelList(): List<ModelItem> {
     return out.distinctBy { it.id }
 }
 
-internal fun JSONArray?.roleList(): List<ModelRole> {
+internal fun JSONArray?.roleList(): List<ModelRole> =
+    objects().map { ModelRole(it.optText("id"), it.optText("title"), it.optText("about")) }.distinctBy { it.id }
+
+internal fun JSONArray?.connectorList(): List<Connector> = objects().map { item ->
+    Connector(
+        id = item.optText("id"),
+        name = item.optText("name"),
+        by = item.optText("by"),
+        about = item.optText("about"),
+        state = item.optText("state"),
+        status = item.optText("status"),
+        note = item.optText("note"),
+        read = item.optText("read"),
+        reads = item.optJSONArray("reads").objects()
+            .map { ConnectorRead(it.optText("id"), it.optText("title"), it.optBoolean("on", false)) },
+        account = item.optText("account"),
+        trouble = item.optText("trouble"),
+        connect = item.optText("connect"),
+        disconnect = item.optText("disconnect"),
+        again = item.optText("again"),
+        share = item.optText("share"),
+    )
+}.distinctBy { it.id }
+
+private fun JSONArray?.objects(): List<JSONObject> {
     val arr = this ?: return emptyList()
     return (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
-        .map { ModelRole(it.optText("id"), it.optText("title"), it.optText("about")) }
-        .distinctBy { it.id }
 }

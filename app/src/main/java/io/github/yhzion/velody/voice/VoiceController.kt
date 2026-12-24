@@ -68,6 +68,9 @@ class VoiceController(
     @Volatile
     private var heSings = false
     private var modelsWait: Job? = null
+
+    /** What a sign-in page has sent back while the link was away, and when. It is a key: it stays in memory, and not for long. */
+    private var signedIn: Pair<Map<String, String>, Long>? = null
     private val lastLevelUiAt = AtomicLong(0L)
     private var lastKnownLocation: Location? = null
 
@@ -218,6 +221,34 @@ class VoiceController(
 
     override fun chooseModel(slot: String, id: String) = askModels(WireCodec.setModel(slot, id))
 
+    override fun requestConnectors() {
+        socket.sendText(WireCodec.connectors())
+    }
+
+    /** Shown at once; the answer of the gateway says what it really is. */
+    override fun switchConnector(id: String, name: String, on: Boolean) {
+        if (socket.sendText(WireCodec.setConnector(id, name, on))) {
+            _ui.update { it.copy(connectors = it.connectors.switched(id, name, on)) }
+        }
+    }
+
+    override fun connect(id: String) {
+        _ui.update { it.copy(signIn = null) }
+        socket.sendText(WireCodec.connect(id))
+    }
+
+    override fun disconnect(id: String) {
+        socket.sendText(WireCodec.disconnect(id))
+    }
+
+    override fun signInOpened() = _ui.update { it.copy(signIn = null) }
+
+    /** The system may have ended the app while the browser was in front: then the link is not there yet. */
+    @Synchronized
+    override fun signedIn(answer: Map<String, String>) {
+        signedIn = if (socket.isOnline && socket.sendText(WireCodec.signedIn(answer))) null else answer to SystemClock.elapsedRealtime()
+    }
+
     private fun askModels(message: String) {
         modelsWait?.cancel()
         _ui.update { it.copy(models = it.models.ask()) }
@@ -348,6 +379,12 @@ class VoiceController(
                 aecho = audio.declaredEchoReference, // the conversation the gateway may open from here
             ),
         )
+        synchronized(this) {
+            signedIn?.let { (answer, at) ->
+                if (SystemClock.elapsedRealtime() - at < SIGNED_IN_KEPT_MS) socket.sendText(WireCodec.signedIn(answer))
+            }
+            signedIn = null
+        }
         applyCapture()
         // The new session knows nothing of a video that is already playing.
         if (videoPlaying) socket.sendText(WireCodec.video(true))
@@ -527,6 +564,9 @@ class VoiceController(
         /** Choosing a model includes a real trial answer from it. */
         private const val MODELS_LIMIT_MS = 60_000L
         private const val NOTICE_MS = 8_000L
+
+        /** What a sign-in page gives is good for about this long. */
+        private const val SIGNED_IN_KEPT_MS = 10 * 60_000L
 
         /** A continuous conversation has no end of turn: the music stays low this long after it opened or he was heard. */
         private const val CONTINUOUS_TURN_MS = 10_000L

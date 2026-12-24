@@ -12,11 +12,13 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import handover
+import phrases
 import side_talk
 import voice_gateway
 from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE
 from side_talk import SideTalk
-from test_actions import ActionsCase, fact, run
+from test_actions import ActionsCase, FakeAgent, fact, run
 from test_voice_gateway import FakeHaru, GatewayCase
 
 
@@ -206,20 +208,153 @@ class SideTalkTest(Talk, unittest.TestCase):
             self.assertEqual(self.notebook.distilled, 1)
 
 
+class TapTest(GatewayCase, unittest.TestCase):
+    """He taps and asks for one thing; there are people around him."""
+    __test__ = True
+
+    def tap(self, *said, ear=(), every=1.2, lasts=0.8, synthesize=None, start=None, glued=False, recognising=0.0):
+        """Says the first of ``said`` after a tap and waits for the answer; the others follow it, ``every`` seconds from the beginning of one to that of the next.
+        ``ear``: what it takes for hers, None when it does not answer. Returns what the router was given, and when the tap was over after the end of her answer."""
+        holder, read, over = {}, [], []
+
+        async def on_user_text(session, text):
+            read.append(text)
+            if text == said[0] or glued and text.startswith(said[0]):
+                await handover.sentence_over()
+                await (start(session) if start else session.report("내일은 오후에 비가 와요."))
+                holder["answered"] = session.deps.clock()
+            elif await session.side.reads(text, "chat"):
+                await session.report("모레는 맑아요.")
+
+        async def listens(text, turns, music):
+            await asyncio.sleep(0.05)
+            if ear is None:
+                raise OSError("no line")
+            return text in ear
+
+        async def script(ws):
+            holder["deps"].for_her = listens
+            recognise = holder["deps"].transcribe
+
+            async def transcribe(wav):
+                await asyncio.sleep(recognising)
+                return await recognise(wav)
+
+            holder["deps"].transcribe = transcribe
+            await ws.send(json.dumps({"type": "hello", "device": "test", "mode": "idle", "wake": False, "aecho": True}))
+            await ws.send(json.dumps({"type": "set_mode", "mode": "tap", "reason": "orb_tap"}))
+            await self.listen(ws, 0.5)
+            self.session = session = next(iter(holder["gw"].sessions.values()))
+            self.began = session.deps.clock()
+            await self.speak(ws, 0.8, 0.2, quiet=0.5 if glued else 0.0)
+            while not glued and (start is None and "answered" not in holder or start and not session.clip_playing):
+                await self.listen(ws, 0.2)
+            for _ in said[1:]:
+                await self.speak(ws, lasts, 0.2, quiet=every - lasts)
+            await self.listen(ws, 5.0)
+
+        async def sound(text):
+            return np.full(int(SAMPLE_RATE * 0.4), 0.1, np.float32)
+
+        modes, real = [], voice_gateway.PhoneSession.set_mode
+
+        async def set_mode(session, mode, reason, report=None):
+            modes.append((mode, reason, session.deps.clock()))
+            await real(session, mode, reason, report)
+
+        with mock.patch.object(voice_gateway.PhoneSession, "set_mode", set_mode):
+            self.run_session(list(said), script, synthesize=synthesize or sound, on_user_text=on_user_text, holder=holder)
+        ends = [at for mode, reason, at in modes if (mode, reason) == ("idle", "turn_end")]
+        return read, ends[0] - holder["answered"] if ends else None
+
+    def test_talk_among_people_starts_nothing_and_does_not_keep_the_tap_open(self):
+        room = ("양말은 어디 뒀어", "그건 형이 먼저 먹었잖아", "이모네는 몇 시에 온대", "거기 놔둬 이따 치울게", "저기 비행기 간다", "숙제는 다 했니", "이쪽으로 접어야지", "과자 하나만 더")
+        read, over = self.tap("내일 비 와?", *room)
+        self.assertEqual(read, ["내일 비 와?"], "the mind reads his request and nothing else")
+        self.assertIsNotNone(over)
+        self.assertLess(over, 5.0)
+
+    def test_what_he_adds_to_her_answer_is_answered(self):
+        read, _ = self.tap("내일 비 와?", "그럼 모레는", ear=("그럼 모레는",), every=2.0)
+        self.assertEqual(read, ["내일 비 와?", "그럼 모레는"])
+        self.assertIn(("assistant", "모레는 맑아요."), self.session.transcript)
+
+    def test_a_follow_up_is_heard_when_the_ear_is_away_until_somebody_else_has_spoken(self):
+        read, over = self.tap("내일 비 와?", "그럼 모레는", ear=None, every=2.0)
+        self.assertEqual(read, ["내일 비 와?", "그럼 모레는"])
+
+    def test_a_sentence_that_begins_in_time_is_heard_to_its_end(self):
+        read, _ = self.tap("내일 비 와?", "그럼 모레 아침에는 우산을 챙겨서 나가는 게 좋을까", ear=("그럼 모레 아침에는 우산을 챙겨서 나가는 게 좋을까",), every=4.5, lasts=3.4)
+        self.assertEqual(len(read), 2)
+
+    def test_the_tap_is_not_over_while_his_words_are_being_recognised(self):
+        read, _ = self.tap("내일 비 와?", "그럼 모레는 어떨까", ear=("그럼 모레는 어떨까",), every=2.0, lasts=1.4, recognising=1.2)
+        self.assertEqual(len(read), 2)
+
+    def test_her_words_go_on_through_talk_that_is_not_for_her(self):
+        """2026-12-24, 19:42:23: a word in the room, and a sentence of the lesson began anew."""
+        begun = []
+
+        async def sound(text):
+            return np.full(int(SAMPLE_RATE * 3.0), 0.1, np.float32)
+
+        async def lesson(session):
+            session.on_clip = lambda piece, audio, wait: begun.append(piece)
+            self.told = await session.report("먼저 왼발을 앞으로 내딛어요.", again=True)
+            session.on_clip = None
+
+        self.tap("춤 가르쳐 줘", "그건 형이 먼저 먹었잖아", synthesize=sound, start=lesson)
+        self.assertEqual(begun, ["먼저 왼발을 앞으로 내딛어요."], "the sentence has begun once")
+        self.assertEqual(self.session.said, "먼저 왼발을 앞으로 내딛어요.")
+
+    def test_a_word_for_her_stops_the_lesson(self):
+        async def sound(text):
+            return np.full(int(SAMPLE_RATE * 4.0), 0.1, np.float32)
+
+        async def lesson(session):
+            session.on_clip = lambda piece, audio, wait: None
+            await session.report("먼저 왼발을 앞으로 내딛어요.", again=True)
+            session.on_clip, self.told = None, session.said
+
+        self.tap("춤 가르쳐 줘", "벨로디 잠깐만", synthesize=sound, start=lesson)
+        self.assertEqual(self.told, "", "nothing of it was said to its end")
+
+    def test_talk_that_begins_with_his_request_does_not_put_its_answer_off_for_ever(self):
+        """Without a pause between them, all of it is one sentence that never ends."""
+        room = ["내일 비 와?"]
+        for more in ("양말은", "어디 뒀어", "그건 형이", "먹었잖아", "이모네는", "언제 온대", "숙제는", "다 했니", "저기 봐", "비행기다"):
+            room.append(f"{room[-1]} {more}")
+        spoken = []
+
+        async def begins(session):
+            spoken.append(session.deps.clock())
+            session.on_clip = lambda piece, audio, wait: setattr(self, "begun", session.deps.clock())
+            await session.report("내일은 오후에 비가 와요.")
+
+        with mock.patch.object(voice_gateway, "GOES_ON_S", 1.5):
+            _, over = self.tap(*room, start=begins, glued=True)
+        self.assertEqual(len(spoken), 1)
+        self.assertLess(spoken[0] - self.began, 4.0)
+        self.assertLess(self.begun - self.began, 9.5, "they talked for thirteen seconds; without a look at their words she waits PATIENCE_S for a pause")
+
+
 class EvidenceTest(unittest.TestCase):
     def test_what_counts_without_a_model(self):
-        def evidence(text, *, mode="continuous", voice=-1e9, said="", waits=False, offered=False, aside=None, orb=None, music=False, spoken=-1e9):
+        def evidence(text, *, mode="continuous", voice=-1e9, said="", waits=False, offered=False, aside=None, orb=None, music=False, spoken=-1e9, tapped=False):
             session = SimpleNamespace(mode=mode, deps=SimpleNamespace(clock=lambda: 100.0, match_stop=lambda t: "대화 끝" in t), said=said, said_at=voice,
-                                      assistant_last_voice=voice, music_playing=music, question=waits or None, question_waits=lambda: offered)
+                                      assistant_last_voice=voice, music_playing=music, has_guests=lambda: False, question=waits or None, question_waits=lambda: offered)
             side = SideTalk(session)
-            side.aside_at, side.for_her_at = aside, spoken
+            side.aside_at, side.for_her_at, side.tapped = aside, spoken, tapped
             if orb is not None:
                 side.pressed_at = side.for_her_at = orb
             why, sure = side.evidence(text, 100.0)
             return bool(why), sure
 
         self.assertEqual(evidence("바지는"), (False, False))
-        self.assertEqual(evidence("바지는", mode="tap"), (True, True))
+        self.assertEqual(evidence("바지는", mode="tap", tapped=True), (True, True))
+        self.assertEqual(evidence("바지는", mode="tap", voice=60.0), (False, False), "a tap is for one request")
+        self.assertEqual(evidence("바지는", mode="tap", voice=95.0), (True, False), "he may go on with her answer")
+        self.assertEqual(evidence("벨로디 바지는", mode="tap", voice=60.0), (True, True))
         self.assertEqual(evidence("바지는", waits=True), (True, True))
         self.assertEqual(evidence("바지는", offered=True, voice=80.0), (True, False))
         self.assertEqual(evidence("바지는", offered=True, voice=80.0, spoken=90.0, aside=99.0), (False, False), "he has answered it, or turned away")
@@ -358,16 +493,52 @@ class MindTest(ActionsCase):
 
     def test_a_remark_over_a_song_does_not_change_its_screen(self):
         for words, hers in (("퓨어 차일드가 잘하는 편이네", False), ("글자가 좀 컸으면 좋겠다 배경은 어둡게", True)):
-            plan = {"template": "music", "action": {"do": "wish", "text": "글자를 더 크게"}, "say": "네, 글자 크기를 키워 드릴게요."}
+            plan = {"template": "music", "action": {"do": "wish", "letters": "larger"}, "say": "네, 글자 크기를 키워 드릴게요."}
             a = self.make(plan)
             session = self.phone(a, music_playing=True)
-            session.side = SideTalk(SimpleNamespace(id="s", music_playing=True, transcript=[], assistant_last_voice=-1e9, assistant_text="", invited_at=0.0,
+            session.side = SideTalk(SimpleNamespace(id="s", mode="continuous", music_playing=True, transcript=[], assistant_last_voice=-1e9, assistant_text="", invited_at=0.0,
                                                     deps=SimpleNamespace(clock=lambda: 100.0)))
             line = ("user", words)
             kept = []
             session.side.waiting.append(side_talk.Words(99.0, 99.0, text=words, line=line, keep=lambda: kept.append(words)))
             run(self.say(a, session, words))
             self.assertEqual((bool(session.reports), any(sent[0] == "wish" for sent in a.stage.sent), bool(kept)), (hers,) * 3, words)
+
+    def test_words_that_only_the_router_calls_his_start_no_job_and_ask_him_for_nothing(self):
+        """2026-12-24, 19:29:18: a scrap that the ear had refused became a job, which asked him three times to allow a command."""
+        for doubtful in (True, False):
+            for plan in ({"template": "agent", "action": {"order": "바다코 바람 조사"}, "say": "알아볼게요."},
+                         {"template": "research", "facts": [fact("look_up", question="바다코 바람")], "action": {"order": "바다코 바람 조사"}, "say": "더 알아볼게요."},
+                         {"template": "agent", "action": {"order": "빌드 탭에 배포하라고 해"}, "say": "전할게요."}):
+                a = self.make(plan, agent=FakeAgent())
+                session = self.phone(a, doubtful=("바다코 바람 조사해 줘",) if doubtful else ())
+                run(self.say(a, session, "바다코 바람 조사해 줘", settle=0.2))
+                self.assertEqual(bool(a.agent.prompts or session.questions), not doubtful, (plan, session.questions))
+
+    def test_the_ear_has_its_say_before_the_router(self):
+        """What it has refused is his only when it asks for something by its form."""
+        for words, kind, hers in (("바다코가 지금 바람아", "research", False), ("올해는 비가 두 번밖에 안 왔대", "chat", False), ("올해는 비가 두 번밖에 안 왔대", "recall", False),
+                                  ("요즘 배추값이 왜 이렇게 비싸", "research", True), ("그 회사는 누가 세웠어", "recall", True), ("서버 좀 봐 두자", "agent", False)):
+            side = SideTalk(SimpleNamespace(id="s", mode="continuous", music_playing=False, transcript=[], assistant_last_voice=-1e9, invited_at=0.0, deps=SimpleNamespace(clock=lambda: 100.0)))
+            for followed in (False, True):
+                side.waiting.append(side_talk.Words(99.0, 99.0, denied=True, followed=followed, text=words, line=("user", words), keep=lambda: None))
+                self.assertEqual(side.judged(words, kind), hers, (words, kind, followed))
+                self.assertFalse(side.vouches(words) and hers, "nothing but the router speaks for it")
+
+    def test_a_request_is_his_when_somebody_else_has_said_the_same_before(self):
+        side = SideTalk(SimpleNamespace(id="s", mode="tap", music_playing=False, transcript=[], assistant_last_voice=-1e9, invited_at=0.0, question=None, has_guests=lambda: False,
+                                        turn=SimpleNamespace(user_voice=lambda at: None), deps=SimpleNamespace(clock=lambda: 100.0, match_stop=lambda text: False)))
+        side.refused.append("내일 비 와"), side.doubtful.append("내일 비 와")
+        side.begins("orb_tap")
+        side.handed_over("내일 비 와", ("user", "내일 비 와"), lambda: None, lambda: None, typed=False)
+        self.assertTrue(run(side.reads("내일 비 와", "weather")) and side.vouches("내일 비 와"))
+
+    def test_wishes_about_the_screen_of_a_song(self):
+        for words in ("글자가 너무 커졌어", "니가 화면을 가리고 있어", "네가 가리고 있잖아", "벨로디 좀 비켜 봐", "앞을 가리지 마", "화면 치워", "가사만 보여 줘", "글씨가 너무 작아", "화면 초기화해 줘", "원래대로 돌려 줘",
+                      "처음처럼 해 줘", "배경이 너무 어두워", "자막 지워 줘", "색을 파란색으로 해 줘"):
+            self.assertTrue(side_talk.WISH_RE.search(phrases.normalize(words)), words)
+        for words in ("너 이제 방에서 나와", "앞에 차 좀 치워 달라고 해", "앞에 앉은 사람이 다 가리네", "너 언제 나와?", "옷 색이 너무 예쁘다", "이 그림 너무 잘 그렸다", "자리 원래대로 해 놔", "처음처럼 한 병 더", "가사가 참 슬프다"):
+            self.assertFalse(side_talk.WISH_RE.search(phrases.normalize(words)), words)
 
     def test_talk_in_a_cinema_plays_no_song_unless_it_asks_for_one(self):
         """2026-12-24, 14:37: "키모트 들어가죠", the ear had said no, played "키노트(Key Note)"."""
@@ -378,7 +549,7 @@ class MindTest(ActionsCase):
                 a = self.make({"template": "music", "facts": [fact("songs", query="키모트")], "action": {"do": "play"}, "say": "네."}, )
                 a.roles.songs, a.roles.named = [{"title": "Snowman", "artist": "Sia"}], True
                 session = self.phone(a, music_playing=playing)
-                session.side = SideTalk(SimpleNamespace(id="s", music_playing=playing, transcript=[], assistant_last_voice=-1e9, assistant_text="", invited_at=0.0,
+                session.side = SideTalk(SimpleNamespace(id="s", mode="continuous", music_playing=playing, transcript=[], assistant_last_voice=-1e9, assistant_text="", invited_at=0.0,
                                                         deps=SimpleNamespace(clock=lambda: 100.0)))
                 session.side.aside_at = aside
                 session.side.waiting.append(side_talk.Words(99.0, 99.0, why=why, denied=denied, followed=followed, text=words, line=("user", words), keep=lambda: None))

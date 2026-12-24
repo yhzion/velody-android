@@ -1,5 +1,5 @@
 """What a job that reads his mail or calendar may ask for, and from which of his accounts: his own at Google (``google_read``) and that of his
-company at Microsoft (``company_read``). An answer in which the company has a part says of everything which account it comes from, and the id of a thread
+company at Microsoft (``company``). An answer in which the company has a part says of everything which account it comes from, and the id of a thread
 leads back to the one it is from.
 
 The agent says what it looks for in fields that both can carry out. The search language of one of them would mean something else to the other, or
@@ -12,8 +12,9 @@ import re
 import subprocess
 from datetime import date, datetime, time, timedelta
 
+import company
 import company_calendar
-import company_read
+from company_read import Unread
 import google_read
 from agent_reach import Refused
 
@@ -28,31 +29,31 @@ _WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 def read(tool: str, given: dict, may: list[str]) -> str:
     """The answer for the agent; ``Refused`` when none of the accounts he allows has one."""
-    own, company = (consent in may for consent in TOOLS[tool])
+    own, his = (consent in may for consent in TOOLS[tool])
     if tool == "mail_search":
         given = search(given)
     elif tool == "calendar_events":
         first, last = span(given)
         opens, closes = company_calendar.edges([first, last])
         given = given | {"from": f"{opens:%Y-%m-%dT%H:%M:%S}+09:00", "to": f"{closes:%Y-%m-%dT%H:%M:%S}+09:00"}  # the same days for both
-    elif str(given.get("id") or "").startswith(company_read.ID):
+    elif str(given.get("id") or "").startswith(company.IDS):
         own = False
     else:
-        company = False
+        his = False
     told, failed = [], []
     if own:
         good, text = _google(tool, given)
         (told if good else failed).append((GOOGLE, text))
-    if company:
+    if his:
         try:
-            found = (company_read.mails(given) if tool == "mail_search" else company_read.mail(given["id"]) if tool == "mail_read" else
-                     company_calendar.entries(company_read.events(opens, closes), first, last, str(given.get("query") or "")))
+            found = (company.mails(given) if tool == "mail_search" else company.mail(given["id"]) if tool == "mail_read" else
+                     company_calendar.entries(company.events(opens, closes), first, last, str(given.get("query") or "")))
             told.append((COMPANY, json.dumps(found, ensure_ascii=False)))
-        except company_read.Unread as exc:
+        except Unread as exc:
             failed.append((COMPANY, f"{exc}."))
     if not told:
         raise Refused(" ".join(text for _, text in failed) or "보스가 이 계정을 읽도록 허용하지 않았다")
-    if not company:
+    if not his:
         return told[0][1]
     return "\n\n".join([*(f"[{account}]\n{text[:CHARS]}" for account, text in told), *(f"[{account}] 읽지 못했다: {text}" for account, text in failed)])
 

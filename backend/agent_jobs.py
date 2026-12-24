@@ -29,7 +29,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-import company_read
+import company
 import means
 import model_choice
 
@@ -161,7 +161,7 @@ def _launch_when_free(job: Job) -> None:
 
 def _launch(job: Job) -> None:
     """Start the run. Tests put something else here."""
-    given = {key: value for key, value in os.environ.items() if key in ("PATH", "SSH_AUTH_SOCK", "VELODY_GOG", "VELODY_MAC", "VELODY_MODEL_PORT", "VELODY_CLAUDE", "VELODY_COMPANY_STATE")}
+    given = {key: value for key, value in os.environ.items() if key in ("PATH", "SSH_AUTH_SOCK", "VELODY_GOG", "VELODY_MAC", "VELODY_MODEL_PORT", "VELODY_CLAUDE", "VELODY_COMPANY_STATE", "VELODY_MICROSOFT")}
     subprocess.run(["systemd-run", "--user", "--collect", "--quiet", "--unit", job.unit, "--working-directory", str(HERE), "-p", f"RuntimeMaxSec={LONGEST_S}", "-p", "UMask=0077", "-p", "MemoryMax=12G",
                     "-p", "MemorySwapMax=0", "-p", "TasksMax=1024", "-p", "LimitFSIZE=8G", "-p", "CPUWeight=30", *(f"--setenv={key}={value}" for key, value in given.items()), sys.executable, str(HERE / "agent_box.py"), str(job.folder)],
                    check=True, capture_output=True, text=True, timeout=20)
@@ -220,7 +220,7 @@ def start(order: str, prompt: str, *, device: str = "", tabs: bool = False, agre
     if read and not job.read:
         Path(job.work).mkdir(parents=True, exist_ok=True, mode=0o700)
         _write(Path(job.work) / "read", "앞서 한 일의 결과\n")
-    allowed = [m.name for m in means.MEANS if m.allows and means.allowed(m)] + company_read.consents() if private else []
+    allowed = [m.name for m in means.MEANS if m.allows and means.allowed(m)] + company.consents() if private else []
     system = (HERE / ("agent_private_prompt.md" if private else "agent_system_prompt.md")).read_text().replace("{means}", means.for_agent())
     _write(job.folder / "system.md", system)
     _write(job.folder / "spec.json", json.dumps({"order": order, "private": private, "chore": chore, "means": allowed, "models": model_choice.pool("agent"), "thinking": THINKING, "omp": os.path.realpath(OMP),

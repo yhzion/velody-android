@@ -20,11 +20,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import agent_box
 import agent_jobs
+import company
 import company_calendar as cc
 import company_read as cr
+import connectors
 import google_read
 import means
 import memory
+import microsoft
 import private_read
 from agent_reach import Refused
 from test_actions import ActionsCase, FakeAgent, FakeMemory, FakeRoles, fact, run
@@ -107,7 +110,7 @@ class Played(unittest.TestCase):
         claude = self.folder / "claude"
         claude.write_text(CLAUDE.replace("@PYTHON@", sys.executable))
         claude.chmod(0o755)
-        for patch in (mock.patch.object(cr, "CLAUDE", str(claude)), mock.patch.object(cr, "STATE", self.folder / "company.json"), mock.patch.object(cr, "_private", {}), mock.patch.object(cr, "_denied", set(cr._denied)),
+        for patch in (mock.patch.object(cr, "CLAUDE", str(claude)), mock.patch.object(cr, "STATE", self.folder / "company.json"), mock.patch.object(microsoft, "FOLDER", self.folder), mock.patch.object(cr, "_private", {}), mock.patch.object(cr, "_denied", set(cr._denied)),
                       mock.patch.object(means, "PATH", self.folder / "means.json"), mock.patch.object(cc, "ADDRESS", self.folder / "outlook-ics-url"), mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.memory), "GATEWAY_KEY": "SECRET-KEY"})):
             patch.start()
             self.addCleanup(patch.stop)
@@ -472,7 +475,7 @@ class AllowedTest(Played, JobsCase):
         for says, consents in ((None, ["company"]), (("mail", True), ["company_mail", "company"]), (("calendar", False), ["company_mail"]), (("mail", False), [])):
             if says:
                 means.switch(*says)
-            self.assertEqual(cr.consents(), consents, says)
+            self.assertEqual(company.consents(), consents, says)
             made = [json.loads((agent_jobs.start("일", "부탁", private=private).folder / "spec.json").read_text())["means"] for private in (False, True)]
             self.assertEqual((made[0], [one for one in made[1] if one.startswith("company")]), ([], consents))
 
@@ -557,6 +560,55 @@ class ConversationTest(Played, ActionsCase):
         self.assertEqual((session.questions, [job.private for job in a.agent.jobs]), ([], [True]))
         a, session = self.asked(order("구글 메일 새로 온 거 알려 줘"), "구글 메일 새로 온 거 알려 줘")
         self.assertEqual((len(session.questions), a.agent.jobs), (1, []))
+
+    def told(self, session, a, **data):
+        """What the phone is sent for a touch in its settings."""
+        async def touch():
+            before = len(session.sent)
+            await a.on_control(session, data)
+            for _ in range(100):
+                await asyncio.sleep(0.05)
+                if len(session.sent) > before:
+                    return session.sent[-1]["items"][-1]
+
+        return run(touch())
+
+    def test_the_card_says_how_it_stands_and_what_he_lets_her_read(self):
+        a = self.make(agent=FakeAgent())
+        session = self.phone(a)
+        card = self.told(session, a, type="connectors")
+        self.assertEqual((card["state"], card["status"], card["note"], card["read"], [(one["title"], one["on"]) for one in card["reads"]]), ("on", "사용 중", "", "아직 읽은 적이 없어요", [("메일", False), ("일정", True)]))
+        self.assertIn("언어 모델 회사", card["about"])
+        self.assertIn("Claude를 거쳐", card["about"])
+        cr.events(FROM, TO)
+        self.assertEqual(self.told(session, a, type="connectors")["read"], "방금 읽었어요")
+        until = int(time.time()) + 90000
+        for mode, status, note in (("signed_out", "로그인 풀림", "다시 로그인"), ("gone", "연결 안 됨", "claude.ai")):
+            self.play(mode=mode)
+            cr.STATE.write_text(json.dumps({"state": cr.AWAY, "at": 0, "until": 0}))
+            with quiet():
+                card = self.told(session, a, type="connectors")
+            self.assertEqual((card["state"], card["status"], note in card["note"]), ("off", status, True))
+        cr.STATE.write_text(json.dumps({"state": cr.SPENT, "at": time.time(), "until": until}))
+        self.assertIn(f"{cr.moment(until)}에 다시", self.told(session, a, type="connectors")["note"])
+
+    def test_a_switch_is_for_the_company_alone_and_his_word_for_all_and_the_card_follows(self):
+        a = self.make({"template": "allow", "action": {"means": "mail", "on": False}, "say": "네, 알겠어요."}, agent=FakeAgent())
+        session = self.phone(a)
+        card = self.told(session, a, type="set_connector", id="company", name="mail", on=True)
+        self.assertEqual(([one["on"] for one in card["reads"]], means.allowed(means.switched("mail")), company.consents()), ([True, True], False, ["company_mail", "company"]))
+        run(self.say(a, session, "메일 읽지 마"))
+        self.assertEqual([[one["on"] for one in message["items"][-1]["reads"]] for message in session.of("connectors")][-1], [False, True])
+        for wrong in ({"id": "company", "name": "files"},):
+            self.told(session, a, type="set_connector", on=True, **wrong)
+        self.assertEqual(company.consents(), ["company"])
+
+    def test_no_words_of_a_page_or_a_song_switch_it_on(self):
+        a = self.make({"template": "allow", "action": {"means": "mail", "on": True}, "say": "네."}, agent=FakeAgent())
+        run(self.say(a, self.phone(a), "메일 읽어도 돼", touched=True))
+        a.roles.plan["action"]["on"] = True
+        run(self.say(a, self.phone(a, music_playing=True), "메일 읽어 줘"))
+        self.assertFalse(means.reads_company("mail"))
 
 
 if __name__ == "__main__":

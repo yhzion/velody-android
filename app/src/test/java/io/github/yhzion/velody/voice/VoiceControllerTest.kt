@@ -296,6 +296,43 @@ class VoiceControllerTest {
         assertTrue("the real state of the audio session follows the declaration", types.indexOf("hello") < types.indexOfFirst { it == "aecho" })
     }
 
+    @Test
+    fun aSwitchOfAServiceIsShownAtOnceAndTheGatewayHasTheLastWord() {
+        fun company(mail: Boolean) = Connector("company", "회사", "", "", "on", "연결됨", "", "", listOf(ConnectorRead("mail", "메일", mail), ConnectorRead("calendar", "일정", true)))
+        fun shown() = controller.ui.value.connectors.single().reads.map { it.on }
+        goOnline()
+        hooks.onEvent(ServerEvent.Connectors(listOf(company(mail = false))))
+        controller.switchConnector("company", "mail", true)
+        assertEquals("mail", link.sent("set_connector").single().getString("name"))
+        assertEquals(listOf(true, true), shown())
+        hooks.onEvent(ServerEvent.Connectors(listOf(company(mail = false))))
+        assertEquals(listOf(false, true), shown())
+        link.isOnline = false
+        controller.switchConnector("company", "mail", true)
+        assertEquals("nothing is shown as allowed that the gateway has not heard", listOf(false, true), shown())
+    }
+
+    @Test
+    fun whatASignInPageHasSentBackWaitsForTheLinkAndIsSentOnce() {
+        val answer = mapOf("state" to "s", "code" to "c")
+        controller.signedIn(answer) // the system had ended the app, and it has only just come back
+        link.sent.clear()
+        goOnline()
+        val sent = link.sent.map { it.optString("type") }
+        assertEquals("c", link.sent("signed_in").single().getString("code"))
+        assertTrue("the gateway must know the phone first", sent.indexOf("hello") < sent.indexOf("signed_in"))
+        hooks.onConnection(Connection.OFFLINE)
+        goOnline()
+        assertEquals(1, link.sent("signed_in").size)
+        controller.signedIn(answer)
+        assertEquals("at once while the link is there", 2, link.sent("signed_in").size)
+        link.isOnline = false
+        controller.signedIn(answer)
+        android.os.SystemClock.setCurrentTimeMillis(android.os.SystemClock.elapsedRealtime() + 11 * 60_000)
+        goOnline()
+        assertEquals("a code this old is worth nothing", 2, link.sent("signed_in").size)
+    }
+
     /** A song of the gateway, playing. */
     private fun playSong(): ShadowMediaPlayer {
         lateinit var song: ShadowMediaPlayer

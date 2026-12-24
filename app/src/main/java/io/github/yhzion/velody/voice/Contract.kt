@@ -73,6 +73,40 @@ data class ModelCatalog(
         catalog.copy(asked = asked, pending = (pending - 1).coerceAtLeast(0))
 }
 
+/** One thing that is read at a service, and whether he lets it be read. */
+data class ConnectorRead(val id: String, val title: String, val on: Boolean)
+
+/** A service Velody reads for him. All of it is worded by the gateway, which knows what services there are. */
+data class Connector(
+    val id: String,
+    val name: String,
+    val by: String,
+    val about: String,
+    /** "on", "off" (it cannot be read now) or "unknown". */
+    val state: String,
+    val status: String,
+    val note: String,
+    /** When something was last read there. */
+    val read: String,
+    /** What is read by this way now. */
+    val reads: List<ConnectorRead>,
+    val account: String = "",
+    /** Why what he has just done did not work. */
+    val trouble: String = "",
+    /** The labels of the buttons to sign in, to sign out and to look again; without one there is no button. */
+    val connect: String = "",
+    val disconnect: String = "",
+    val again: String = "",
+    /** A text for somebody else, who has to approve. */
+    val share: String = "",
+)
+
+/** As it will be once the gateway has taken the touch of a switch. */
+fun List<Connector>.switched(id: String, name: String, on: Boolean): List<Connector> = map { connector ->
+    if (connector.id != id) connector
+    else connector.copy(reads = connector.reads.map { if (it.id == name) it.copy(on = on) else it })
+}
+
 /** The app updating itself. [progress] is null when there is nothing left to wait for. */
 data class UpdateNotice(val text: String, val progress: Float? = null)
 
@@ -101,6 +135,9 @@ data class UiState(
     val heard: Heard = Heard(),
     val music: MusicState = MusicState(),
     val models: ModelCatalog = ModelCatalog(),
+    val connectors: List<Connector> = emptyList(),
+    /** The page on which he signs in to a service, until the browser has it. */
+    val signIn: String? = null,
     val update: UpdateNotice? = null,
     val settings: Settings = Settings(),
     val error: String? = null,
@@ -115,6 +152,8 @@ fun UiState.after(event: ServerEvent): UiState = when (event) {
     is ServerEvent.StateChanged -> copy(state = event.state)
     is ServerEvent.UserText -> copy(heard = heard.then(event.text, event.sentence))
     is ServerEvent.Models -> copy(models = models.answer(event.catalog))
+    is ServerEvent.Connectors -> copy(connectors = event.items)
+    is ServerEvent.SignIn -> copy(signIn = event.url)
     is ServerEvent.Error -> copy(error = event.message.ifBlank { "오류 (${event.code})" })
     is ServerEvent.Question ->
         if (event.done) (if (question?.id == event.id) copy(question = null) else this)
@@ -158,6 +197,20 @@ interface VoiceControllerApi {
 
     /** [slot] is "mind" or "screen". */
     fun chooseModel(slot: String, id: String)
+    fun requestConnectors()
+
+    /** He touched the switch of [name] at the service [id]. */
+    fun switchConnector(id: String, name: String, on: Boolean)
+
+    /** He wants to sign in to the service [id]: the page comes as [UiState.signIn]. */
+    fun connect(id: String)
+    fun disconnect(id: String)
+
+    /** The browser has the page. */
+    fun signInOpened()
+
+    /** What the page has sent back, as it came. */
+    fun signedIn(answer: Map<String, String>)
     fun updateSettings(settings: Settings)
     fun onPermissionsChanged()
 }
@@ -184,6 +237,15 @@ open class PreviewVoiceController(initial: UiState = UiState()) : VoiceControlle
     override fun sing(on: Boolean) {}
     override fun requestModels() {}
     override fun chooseModel(slot: String, id: String) {}
+    override fun requestConnectors() {}
+    override fun switchConnector(id: String, name: String, on: Boolean) {}
+    override fun connect(id: String) {}
+    override fun disconnect(id: String) {}
+    override fun signInOpened() {
+        state.value = state.value.copy(signIn = null)
+    }
+
+    override fun signedIn(answer: Map<String, String>) {}
     override fun updateSettings(settings: Settings) {
         state.value = state.value.copy(settings = settings)
     }
