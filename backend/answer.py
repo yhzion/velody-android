@@ -214,6 +214,7 @@ class Question:
     say: str = ""  # spoken once it is agreed
     until: float = 0.0  # when it expires, however often other words come in between; counted from when she has read it aloud
     voice: Any = None  # the ``Voice`` that reads it aloud
+    readings: int = 0  # how often she has begun to
     read: bool = False  # he has heard it to its end: only then do words agree to it
     heard: str = ""  # how it was put by voice, when that has been done already
     told: str = ""  # the order in it, to the letter
@@ -504,8 +505,9 @@ class Voice:
         return [said for said in phone.transcript if said == line][before:] if phone is not None else []
 
     @property
-    def ended(self) -> bool:
-        return self._task is None or self._task.done()
+    def begun(self) -> bool:
+        """Whether any of it has sounded."""
+        return bool(self._spoken()) or self._task.done() and not self._task.cancelled()
 
     @property
     def whole(self) -> bool:

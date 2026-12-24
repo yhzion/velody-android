@@ -77,7 +77,8 @@ OPEN_LESSONS = 4  # prepared, waiting for him or given
 QUEUED_S = 600.0  # the next songs of a list that is playing
 WISH_S = 2.0  # the stage says at once what of a wish cannot be done
 DANCE_S = 3.0  # the stage tells in no time whether it knows the dance of a song, unless it has only just started; without its word nothing is promised
-READINGS = 4  # so often she begins to read an order that room talk has cut
+READINGS = 2  # so often she begins to read an order, whatever cuts her
+RECOGNISED_S = 0.5  # his words are recognised at least so long after the last of them
 TOUCH_S = 0.7  # a touch so soon after buttons have appeared was meant for what stood there before
 AGAIN_S = 300.0  # so long after its last note "다시 틀어 줘" still means the song that has ended
 ADDS_S = 60.0  # what he says without an order this soon after a search for songs may be more about those
@@ -1478,7 +1479,7 @@ class Actions:
         if not approved and question.kind != "change" and not consent.agrees(turn.words):  # over a song, too: a no that was none changes nothing
             return Ready(partial(self.withdraw, waits=question.waits))
         early = bool(question.kind) and not question.read and not on_screen  # her voice had not come to its end
-        if approved and not question.button and heard and not early and not (question.kind and self.echoes(turn.words, question)) and (
+        if approved and not question.button and heard and not early and (
                 not asked or on_screen and not turn.unsure and (consent.agrees(turn.words, turn.part) or self.repeats(turn.words, question.told))):
             async def run(phone) -> None:
                 await self.carry_out(phone, offer, offer["run"])
@@ -1490,7 +1491,7 @@ class Actions:
             hint, silent = PRESS, question.hint == PRESS
         else:  # said once more, and then it only stays
             hint, silent = "", question.repeated and on_screen
-        again = dataclasses.replace(question, hint=hint, repeated=question.repeated or not hint, heard=question.text if silent else "", voice=None, read=False,
+        again = dataclasses.replace(question, hint=hint, repeated=question.repeated or not hint, heard=question.text if silent else "", voice=None, read=False, readings=0 if hint else question.readings,
                                     until=question.until if silent else 0.0)
         if question.waits != "action":
             offer.update(question=again.text, again=again)
@@ -1505,7 +1506,7 @@ class Actions:
 
     @staticmethod
     def echoes(words: str, question: Question) -> bool:
-        """Whether his words are a piece of the question: then they may be her own voice, reading it. A bare no is his all the same."""
+        """Whether his words are a piece of the question: heard while she reads it, they may be her own voice. A bare no is his all the same."""
         said, put, of = _norm(words), _norm(question.text), [_norm(word) for word in question.text.split()]
         run = [_norm(word) for word in words.split() if _norm(word)]
         return not consent.refuses(words) and bool(said) and (len(said) > 2 and said in put or any(of[at:at + len(run)] == run for at in range(len(of))))
@@ -1658,15 +1659,15 @@ class Actions:
     async def _ask(self, phone, shown: asyncio.Event, turn: Turn | None, question: Question) -> bool:
         """Put one question and carry its answer out. An order is on the screen when she begins to read it aloud, which is when nobody else has her voice;
         a press silences her, and words count once he has heard it. True when he has stopped it or left."""
-        question.read, reading, appeared = not question.kind or bool(question.heard), None, 0.0
+        question.read, reading, appeared, pointed = not question.kind or bool(question.heard), None, 0.0, False
         try:
-            if not question.read and (phone := await self._take_the_floor(phone, question)) is None:
+            if self.to_read(question) and (phone := await self._take_the_floor(phone, question)) is None:
                 return False
             offer = self.offer_for(phone, turn, question)
             question.until = question.until or time.monotonic() + answer.QUESTION_TTL_S + (0.0 if question.read else answer.READING_S)
             while (left := question.until - time.monotonic()) > 0 and self.undecided(phone, question, offer):
                 self._let_go(phone)
-                if not question.read and phone.mode == "idle":  # nothing can be asked before her voice has opened the conversation
+                if question.voice is not None and phone.mode == "idle":  # nothing can be asked before her voice has opened the conversation
                     question.voice.go.set()
                     await asyncio.sleep(0)
                     if phone.mode == "idle":
@@ -1676,9 +1677,9 @@ class Actions:
                 await asyncio.sleep(0)  # now the question waits, and has its id
                 shown.set()
                 question.shown_as, appeared = getattr(phone.question, "id", None), appeared or time.monotonic()
-                if not question.read:
-                    if reading is None or reading.done():
-                        reading = self.spawn(self._read_out(phone, question, offer))
+                if self.to_read(question) and (reading is None or reading.done()):
+                    reading = self.spawn(self._read_out(phone, question, offer))
+                if reading is not None and not reading.done():
                     await asyncio.wait({asking, reading}, return_when=asyncio.FIRST_COMPLETED)
                 await asyncio.wait({asking}, timeout=max(0.0, question.until - time.monotonic()))
                 if not asking.done():
@@ -1693,7 +1694,7 @@ class Actions:
                     phone = await self.back(phone, max(0.0, question.until - time.monotonic()))
                     if phone is None:
                         return False  # its time is over; he may be back for the ones behind it
-                    if not question.read and (phone := await self._take_the_floor(phone, question)) is None:
+                    if self.to_read(question) and (phone := await self._take_the_floor(phone, question)) is None:
                         return False
                     continue
                 phone = self.phone(phone)
@@ -1715,9 +1716,15 @@ class Actions:
                         if phone.transcript and phone.transcript[-1] == ("user", reply):
                             phone.transcript.pop()
                         continue
-                elif question.kind and (self.echoes(reply, question) or not (question.read or question.voice.whole) and consent.agrees(reply)):
-                    continue  # her own voice, or a yes to something else: she reads on, and his yes after it counts
-                question.read = question.read or question.voice.whole
+                question.read = question.read or question.voice is not None and question.voice.whole
+                if question.kind and not isinstance(reply, protocol.Pressed):
+                    if self.echoes(reply, question) and (phone.velody_spoke_around(phone.utterance_began) or phone.velody_spoke_around(phone.words_at - RECOGNISED_S)):
+                        continue  # it is her own voice
+                    if not question.read and consent.agrees(reply):  # a yes to something else: she reads on, and his yes after it counts
+                        if question.readings >= READINGS and not phone.clip_playing and not pointed:  # she does not read it a third time, and what he has not heard he can only press
+                            pointed = True
+                            self.spawn(self.tell(phone, PRESS, passing=True))
+                        continue
                 if reading is not None:
                     reading.cancel()
                 phone.early_held = False  # as with any request: from here on the answer decides when the conversation resumes
@@ -1730,6 +1737,10 @@ class Actions:
                 reading.cancel()
             if question.voice is not None:
                 question.voice.hush()
+
+    @staticmethod
+    def to_read(question: Question) -> bool:
+        return not question.read and question.readings < READINGS
 
     async def _take_the_floor(self, phone, question: Question):
         """Returns the phone when her voice is about to read ``question``: nobody else is speaking now, nor asking. None when he does not come back in time."""
@@ -1749,22 +1760,24 @@ class Actions:
         return voice
 
     async def _read_out(self, phone, question: Question, offer: dict | None) -> None:
-        """Reads the question aloud until he has heard it. What cuts her may be talk in the room, and is no answer then: she begins it again."""
+        """Reads the question aloud until he has heard it. What cuts her may be talk in the room, and is no answer then: she begins it again, once.
+        After that it only stands on the screen."""
         try:
-            for again in range(READINGS):
-                if again or question.voice.ended:
-                    question.voice = self.reader(phone, question)
-                question.voice.go.set()
-                await question.voice.done()
-                if question.voice.whole:
-                    question.read = True
-                    question.until = time.monotonic() + answer.QUESTION_TTL_S  # from now on he has all the time there is
-                    if offer is not None:
-                        offer["at"] = time.time()
-                    return
-        except asyncio.CancelledError:
-            question.voice.hush()
-            raise
+            while question.readings < READINGS and not question.read:
+                voice = question.voice = question.voice or self.reader(phone, question)
+                voice.go.set()
+                try:
+                    await voice.done()
+                    question.read = voice.whole
+                finally:
+                    voice.hush()  # when nobody waits for its end any more
+                    question.readings += voice.begun
+                    question.voice = None
+        finally:
+            if question.read or question.readings >= READINGS:  # from now on he has all the time there is
+                question.until = time.monotonic() + answer.QUESTION_TTL_S
+                if offer is not None:
+                    offer["at"] = time.time()
 
     async def _settled(self, phone, question: Question, offer: dict | None, reply: str) -> bool:
         """Do what he answered. False when the question still waits."""

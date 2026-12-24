@@ -53,6 +53,8 @@ class FakeSession:
         self.connected_at = self.last_active = time.monotonic()
         self.speaking_s = 0.0
         self.clip_playing = self._cut = False
+        self.clips = []  # from when to when her clips sounded
+        self.utterance_began = self.words_at = -1e9
         self.busy_actions = 0
         self.actions = None  # set by ``ActionsCase.phone``
         self.question = None  # the one that waits, as in ``PhoneSession``
@@ -136,13 +138,17 @@ class FakeSession:
         self.transcript.append(("assistant", said))
         said.piece, began, lasts = text, time.monotonic(), self.speaking_s
         self.clip_playing, self._cut = lasts > 0, False
+        self.clips.append(clip := [began, float("inf")])
         while (left := began + lasts - time.monotonic()) > 0 and not self._cut:
             await asyncio.sleep(min(left, 0.01))
             said.share = min(1.0, (time.monotonic() - began) / lasts)
         if not self._cut:
             said.give()
-        self.clip_playing = False
+        self.clip_playing, clip[1] = False, time.monotonic()
         return True
+
+    def velody_spoke_around(self, at):
+        return any(began <= at < ended for began, ended in self.clips)  # the real one adds a second
 
     def stop_clip(self):
         self._cut = True
@@ -535,6 +541,8 @@ class ActionsCase(unittest.TestCase):
         """The gateway hands his own words to a question that waits; what a page wrote or a song may have sung goes on as words."""
         session.transcript.append(("user", text))
         if session.question is not None and not touched and not session.music_playing:
+            session.utterance_began = time.monotonic()
+            session.words_at = session.utterance_began + actions.RECOGNISED_S
             session.stop_clip()  # a sound cuts her
             session.finish(text)
             return await asyncio.sleep(settle)
@@ -1553,12 +1561,51 @@ class ButtonsFirstTest(ActionsCase):
                 await self.asked(a, session)
                 await self.until(lambda: not session.clip_playing)
                 a.roles.plan = {"template": "approve", "action": {"target": "pending"}, "say": "네, 전할게요."}
+                session.clips[-1][1] += 0.05  # it began just before she ended
                 await self.say(a, session, heard, settle=0.1)
                 self.assertEqual((gone(), len(session.reports)), ([], 1), "it still waits, and is not read again")
-                await self.say(a, session, f"응 {order}", settle=0.1)
+                await self.say(a, session, "응", settle=0.1)
                 self.assertEqual(gone(), [order])
 
             run(flow())
+
+    def test_the_words_of_the_order_are_a_yes_when_she_has_been_silent(self):
+        """1.1.7 took them, and they cannot be her own voice any more."""
+        to_tell = "빌드 탭에 테스트 돌리라고 전해 줘"
+        for order, words in ((self.ORDER, "해"), (to_tell, "전해 줘"), (self.ORDER, self.ORDER)):
+            a, session, gone = self.world(order, speaking_s=0.1)
+
+            async def flow():
+                await self.asked(a, session)
+                await self.until(lambda: not session.clip_playing)
+                await asyncio.sleep(0.05)
+                a.roles.plan = {"template": "approve", "action": {"target": "pending"}, "say": "네, 전할게요."}
+                await self.say(a, session, words, settle=0.2)
+
+            run(flow())
+            self.assertEqual((gone(), session.question), ([order], None), words)
+
+    def test_she_begins_an_order_twice_at_most_and_then_it_only_stands_there(self):
+        for how in ("words", "sounds"):
+            a, session, gone = self.world(speaking_s=0.2)
+
+            async def flow():
+                await self.asked(a, session)
+                a.roles.plan = {"template": "none"}
+                for _ in range(5):
+                    if how == "words":
+                        await self.say(a, session, "양말은 거기 뒀잖아", settle=0.05)
+                    else:
+                        session.stop_clip()
+                        await asyncio.sleep(0.05)
+                await asyncio.sleep(0.3)
+                self.assertEqual((session.reports, len(session.questions) > 0, session.question.text), ([f"'{self.ORDER}' 이렇게 할까요?"] * 2, True, f"'{self.ORDER}' 이렇게 할까요?"), how)
+                await self.say(a, session, "응", settle=0.3)  # what he has not heard he can only press, and she says so
+                self.assertEqual((gone(), session.reports[2:]), ([], [actions.PRESS]))
+                await self.press(session, actions.YES["answer"])
+
+            run(flow())
+            self.assertEqual(gone(), [self.ORDER], how)
 
     def test_a_no_counts_at_once(self):
         a, session, gone = self.world()
@@ -3176,13 +3223,13 @@ class ButtonOnlyTest(ActionsCase):
         async def one(n, template, words):
             nonlocal answered
             a, session, done, carried = await self.situation(n % 3)
-            asked, hers = len(a.roles.minds), a.echoes(words, next(offer["again"] for offer in a.live_offers(session).values()))
+            asked = len(a.roles.minds)
             target = ("dev", "update", "pending")[(n // 3) % 3]
             a.roles.plan = {"template": template, "ask": words, "say": "네, 했어요.",
                             "action": {"target": target, "order": words if (n // 9) % 3 else "빌드 탭에 배포하라고 해", "remember": words, "do": "stop", "about": words}}
             await self.say(a, session, words, settle=0.02)
             for _ in range(200):  # until he has been answered
-                if hers or len(a.roles.minds) > asked and not session.busy_actions:  # a piece of the question is taken for her own voice
+                if len(a.roles.minds) > asked and not session.busy_actions:
                     break
                 await asyncio.sleep(0.05)
             await asyncio.sleep(0.05)

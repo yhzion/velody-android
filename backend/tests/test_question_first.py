@@ -134,6 +134,35 @@ class QuestionFirstTest(FaultCase):
         await self.until(lambda: self.done)
         self.assertEqual(self.done, [ORDER])
 
+    async def test_a_room_that_talks_on_does_not_make_her_read_it_for_ever(self):
+        self.clip_s = 4.0
+        phone, session = await self.asked(ORDER)
+        self.mind(template="none")
+        for _ in range(4):
+            await self.says(phone, "양말은 거기 뒀잖아")
+            await asyncio.sleep(1.0)
+        self.assertEqual((phone.said(), self.done, session.question.text), ([put(ORDER)] * 2, [], put(ORDER)))
+        await self.press(phone, actions.YES["answer"])
+        await self.until(lambda: self.done)
+        self.assertEqual(self.done, [ORDER])
+
+    async def test_the_words_of_the_order_are_a_yes_once_she_has_been_silent_for_a_while(self):
+        self.clip_s = 1.0
+        phone, session = await self.asked(ORDER)
+        await self.until(lambda: not self.actions.floor(session).locked())
+        await asyncio.sleep(1.3)
+        await self.says(phone, "해")
+        await self.until(lambda: self.done)
+        self.assertEqual(self.done, [ORDER])
+
+    async def test_her_voice_that_comes_back_at_the_end_of_the_order_is_no_yes(self):
+        self.clip_s = 1.0
+        phone, session = await self.asked(ORDER)
+        await self.until(lambda: not self.actions.floor(session).locked())
+        await self.says(phone, "해")
+        await asyncio.sleep(0.5)
+        self.assertEqual((self.done, session.question and session.question.text, len(phone.said())), ([], put(ORDER), 1))
+
     async def test_a_late_second_touch_does_not_approve_the_next_order(self):
         with mock.patch.object(actions, "TOUCH_S", 0.7):
             phone, session = await self.begin()
