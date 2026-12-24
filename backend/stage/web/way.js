@@ -1206,8 +1206,9 @@ export class Way {
       const on = (cam) => ({ t: v.read, look: cam.look });
       from = on(cams.at(-1));
       const e = this.read(s, 'at', (v.t0 + v.read) / 2);
-      const next = all[i + 1] ?? (after?.t0 > v.read - 0.5 ? after : null);
-      const ends = next && this.read(s, 'at', v.read);
+      const ends = this.read(s, 'at', v.read);
+      const out = leave?.kind === 'out' && { t0: s.end - 0.4, x: ends[0] + leave.into[0] * 20, z: ends[2] + leave.into[2] * 20 }; // backwards through an opening it has to look straight at it, or one sees past its edge
+      const next = all[i + 1] ?? (out || (after?.t0 > v.read - 0.5 ? after : null));
       const hard = next ? strain(v, next, ends) : 0;
       if (now < BADLY && hard < 0.15) continue;
       let best = { bad: now, cost: now * WORSE + 8 * hard };
