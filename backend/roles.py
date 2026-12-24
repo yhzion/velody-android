@@ -20,6 +20,7 @@ ROLES_PATH = Path(__file__).with_name("model_roles.json")
 EAGER = "datamaker/bunker-flash"  # with effort low it thinks for up to 7 s before its first word, with none it has begun after 0.2 to 1.2
 RESERVE = "anthropic/claude-opus-5-6"  # stands in where the chosen model is the one that would
 REST_S = 60.0  # a model that was silent or refused is asked last for this long: he waits for it once, not at every step
+AGAIN_S, INSISTS_S = 0.5, 20.0  # one that is busy is asked again after so long, and for so long at most, when nobody is left behind it
 _resting: dict[str, float] = {}
 JSON_HINT = "Respond with exactly one JSON object and nothing else. No markdown fences."
 
@@ -118,15 +119,16 @@ def call_role(
         request_messages = [{"role": "system", "content": JSON_HINT}, *request_messages]
     attempts: list[str] = []
 
-    for entry in sorted(entries, key=lambda e: isinstance(e, dict) and _resting.get(e.get("model"), 0.0) > started):
+    line_up = sorted(entries, key=lambda e: isinstance(e, dict) and _resting.get(e.get("model"), 0.0) > started)
+    for place, entry in enumerate(line_up, 1):
         if not isinstance(entry, dict) or not entry.get("model"):
             attempts.append(f"invalid role entry: {entry!r}")
             continue
         model = entry["model"]
         try:
-            text = model_choice.ask(
+            text = _insisting(entry, line_up[place:], lambda: model_choice.ask(
                 model, request_messages, max_tokens, entry.get("reasoning_effort"), entry.get("timeout", 30), transport
-            )
+            ))
             if not text:
                 attempts.append(f"{model}: empty content")
                 continue
@@ -147,6 +149,29 @@ def call_role(
         f"all attempts failed for role {role}: " + "; ".join(attempts),
         attempts=attempts,
     )
+
+
+def _asks_again(exc: Exception, entry: dict, behind: list[dict], since: float) -> bool:
+    """Whether a model that turned a request away is asked once more, after a moment. GLM serves a handful of an account's requests at a time and refuses
+    the others within a tenth of a second (2026-12-24): no reason to leave him without an answer when everybody behind it is away as well."""
+    now = time.monotonic()
+    if getattr(exc, "code", None) != 429 or now + AGAIN_S > since + min(entry.get("timeout", 30), INSISTS_S):
+        return False
+    if any(isinstance(e, dict) and _resting.get(e.get("model"), 0.0) <= now for e in behind):
+        return False
+    time.sleep(AGAIN_S)
+    return True
+
+
+def _insisting(entry: dict, behind: list[dict], ask: Callable[[], str]) -> str:
+    since = time.monotonic()
+    while True:
+        try:
+            return ask()
+        except urllib.error.HTTPError as exc:
+            if not _asks_again(exc, entry, behind, since):
+                raise
+            exc.close()
 
 
 # --- An answer as it is written ---
@@ -224,10 +249,11 @@ def stream_role(role: str, messages: list[dict], max_tokens: int = 600, connect:
     entries = load_roles().get(role) or []
     now = time.monotonic()
     attempts: list[str] = []
-    for entry in sorted(entries, key=lambda e: _resting.get(e["model"], 0.0) > now):
-        model, effort = entry["model"], _effort(entry, thinks)
+    line_up = sorted(entries, key=lambda e: _resting.get(e["model"], 0.0) > now)
+    for place, entry in enumerate(line_up, 1):
+        model, effort, since = entry["model"], _effort(entry, thinks), time.monotonic()
         written = without = dropped = False
-        for _ in range(3):  # a request that is refused is sent again without the finished thought, then without the effort
+        while True:  # a request that is refused is sent again without the finished thought, then without the effort
             try:
                 for text in _pieces(entry, messages, max_tokens, connect or _connect, thinks or without):
                     if text and not written and served is not None:
@@ -241,10 +267,13 @@ def stream_role(role: str, messages: list[dict], max_tokens: int = 600, connect:
                     return
                 attempts.append(f"{model}: empty content")
             except Exception as exc:
-                attempts.append(f"{model}: {_reason_for(exc)}")
-                wrong_request = getattr(exc, "code", None) in (400, 422)
                 if isinstance(exc, urllib.error.HTTPError):
                     exc.close()
+                if not written and _asks_again(exc, entry, line_up[place:], since):
+                    yield ""  # the caller may have given up meanwhile
+                    continue
+                attempts.append(f"{model}: {_reason_for(exc)}")
+                wrong_request = getattr(exc, "code", None) in (400, 422)
                 if isinstance(exc, OSError) and not wrong_request:
                     _resting[model] = time.monotonic() + REST_S
                 if written:
