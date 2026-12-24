@@ -21,6 +21,7 @@ const far = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 const rgb = (hex) => [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16) / 255);
 const film = (c) => clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), 0, 1) ** (1 / 2.2);
 
+const MOST_POINTS = 1.6e6; // of the picture: the Fold keeps 60 a second with these, and not with the 3.6 million its open screen would ask for
 export class Take {
   constructor(canvas) {
     this.canvas = canvas;
@@ -111,7 +112,7 @@ export class Take {
   size(w, h, dpr) {
     const other = this.w !== w || this.h !== h;
     Object.assign(this, { w, h, dpr, lens: lens(w, h) });
-    this.space.size(w, h, Math.min(dpr, 2));
+    this.space.size(w, h, Math.min(dpr, 2, Math.sqrt(MOST_POINTS / (w * h))));
     if (other && this.worker) this.turned = true;
   }
 
