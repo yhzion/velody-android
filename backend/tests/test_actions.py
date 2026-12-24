@@ -144,6 +144,7 @@ class FakeStage:
         self.found = found
         self.delay = delay
         self.dances = "new"  # what is known of the dance of any song
+        self.cannot = []  # what it says of a wish
         self.sent = []
 
     def show(self, device, ask, **what):
@@ -189,14 +190,15 @@ class FakeStage:
     def prepare(self, device, track):
         self.sent.append(("prepare", device, track["id"]))
 
-    def wish(self, device, translation=None, text=None):
-        self.sent.append(("wish", device, translation, text))
+    async def wish(self, device, wish, limit):
+        self.sent.append(("wish", device, wish))
+        return self.cannot
 
     def lyrics(self, track):
         self.sent.append(("lyrics", track["id"], list(track["lyrics"])))
 
-    def clear(self, device):
-        self.sent.append(("clear", device))
+    def clear(self, device, **how):
+        self.sent.append(("clear", device, *([how] if how else [])))
 
     async def looked_up(self, moment, limit):
         if self.delay > limit:
@@ -2054,8 +2056,10 @@ class ActionTableTest(ActionsCase):
 
     def test_clearing_the_screen(self):
         a = self.make({"template": "clear", "action": {"do": "clear"}})
-        run(self.say(a, self.phone(a), "화면 좀 치워줘"))
-        self.assertEqual(a.stage.of("clear"), [("fold",)])
+        for playing in (False, True):
+            a.stage.sent.clear()
+            run(self.say(a, self.phone(a, music_playing=playing, called=True), "화면 좀 치워줘"))
+            self.assertEqual(a.stage.of("clear"), [("fold", {"anew": True, "song": playing})])
 
 
 SNOW = [{"title": "Snowman", "artist": "Sia"}, {"title": "겨울잠", "artist": "아이유"}, {"title": "없는노래", "artist": "Nobody"}]
@@ -2956,10 +2960,11 @@ class AgentAsksTest(ActionsCase):
 class SongScreenTest(ActionsCase):
     """What he wishes of the screen while a song plays takes effect at once."""
 
-    def wished(self, words, action, playing=True, question=None, **about):
+    def wished(self, words, action, playing=True, question=None, say="네, 그렇게 할게요.", cannot=(), **about):
         agent, devloop = FakeAgent(), FakeDevLoop()
         devloop.start = mock.Mock()
-        a = self.make({"template": "music", "action": {"do": "wish", **action}, "say": "네, 그렇게 할게요.", **({"question": question} if question else {})}, agent=agent, devloop=devloop)
+        a = self.make({"template": "music", "action": {"do": "wish", **action}, "say": say, **({"question": question} if question else {})}, agent=agent, devloop=devloop)
+        a.stage.cannot = cannot
         session = self.phone(a, music_playing=playing, **about)
         run(self.say(a, session, words))
         self.assertEqual(agent.prompts, [])
@@ -2968,18 +2973,39 @@ class SongScreenTest(ActionsCase):
 
     def test_it_is_done_without_a_question_and_confirmed(self):
         sure = {"text": "번역을 보일까요?", "buttons": [{"label": "네", "answer": "응", "do": True}, {"label": "아니요", "answer": "아니"}]}
-        for words, action, sent in (("번역도 보여 줘", {"translation": True}, (True, None)), ("번역 꺼", {"translation": False}, (False, None)), ("글자 더 크게", {"text": " 글자를 더 크게 "}, (None, "글자를 더 크게")),
-                                    ("번역 보여 주고 배경 어둡게", {"translation": True, "text": "배경을 어둡게"}, (True, "배경을 어둡게"))):
+        for words, action, sent in (("번역도 보여 줘", {"translation": True}, {"translation": True}), ("번역 꺼", {"translation": False}, {"translation": False}), ("글자 더 크게", {"letters": "larger", "text": " "}, {"letters": "larger"}),
+                                    ("번역 보여 주고 배경 어둡게", {"translation": True, "text": " 배경을 어둡게 "}, {"translation": True, "text": "배경을 어둡게"}), ("원래대로 해 줘", {"usual": True}, {"usual": True}),
+                                    ("네가 화면을 가려", {"away": ["velody"]}, {"away": ["velody"]}), ("글자는 노란색으로", {"color": "#ffe14d"}, {"color": "#ffe14d"})):
             for question in (None, sure):
                 for about in ({"mode": "tap", "called": True}, {"mode": "continuous", "called": False}):
                     a, session = self.wished(words, action, question=question, **about)
-                    self.assertEqual((a.stage.of("wish"), session.questions, session.reports), ([("fold", *sent)], [], ["네, 그렇게 할게요."]), words)
+                    self.assertEqual((a.stage.of("wish"), session.questions, session.reports), ([("fold", sent)], [], ["네, 그렇게 할게요."]), words)
                     self.assertEqual(session.of("music"), [], "the song goes on")
 
     def test_a_malformed_wish_or_one_without_a_song_is_refused(self):
-        for action, playing in (({}, True), ({"translation": "true"}, True), ({"text": "  "}, True), ({"text": 3}, True), ({"translation": True}, False)):
+        for action, playing in (({}, True), ({"translation": "true"}, True), ({"text": "  "}, True), ({"text": 3}, True), ({"letters": "half"}, True), ({"away": ["screen"]}, True), ({"color": "노랑"}, True), ({"translation": True}, False)):
             a, session = self.wished("번역도 보여 줘", action, playing)
             self.assertEqual((a.stage.of("wish"), session.reports), ([], [a.roles.refusal]), action)
+
+    def test_what_the_stage_cannot_do_is_not_said_to_be_done(self):
+        for cannot in (["글자는 이미 가장 커서 더 키울 수 없다"], None):
+            a, session = self.wished("글자 더 크게", {"letters": "larger"}, say="네, 글자를 키웠어요.", cannot=cannot)
+            self.assertEqual(session.reports, [a.roles.refusal])
+            self.assertIn(cannot[0] if cannot else "알 수 없다", a.roles.minds[-1])
+
+    def test_what_no_deed_can_do_is_said_to_be_impossible(self):
+        for more in ({}, {"away": ["velody"]}):
+            a, session = self.wished("화면을 반만 써 줘", {"cannot": "화면을 반만 쓰기", **more}, say="네, 반만 쓸게요.")
+            self.assertEqual((a.stage.of("wish"), session.reports), ([("fold", more)] if more else [], [a.roles.refusal]))
+            self.assertIn("할 수 없는 일이다: 화면을 반만 쓰기", a.roles.minds[-1])
+
+    def test_she_says_what_was_done_and_nothing_else(self):
+        """2026-12-24: "글자와 번역 원래대로 되돌렸어요", and the letters were as large as before."""
+        for action, say, told in (({"letters": "usual"}, "네, 글자 크기를 원래대로 돌려놨어요.", None), ({"usual": True}, "네, 글자와 번역 원래대로 되돌렸어요.", None), ({"letters": "smaller"}, "네, 글자를 더 크게 했어요.", "네, 글자를 줄였어요."),
+                                  ({"text": "배경을 어둡게"}, "네, 배경을 어둡게 했어요.", "네, 다음 장면부터 그렇게 그려 볼게요."), ({"translation": False}, "네, 번역 빼고 글자 크기도 줄였어요.", "네, 번역은 뺐어요."),
+                                  ({"text": "반만 쓰기"}, "네, 화면을 가리지 않게 비켜 있을게요.", "네, 다음 장면부터 그렇게 그려 볼게요."), ({"away": ["velody"]}, "네, 저는 비켜 있을게요.", None), ({"back": ["velody"]}, "네, 다시 나왔어요.", None)):
+            _, session = self.wished("그렇게 해 줘", action, say=say, called=True)
+            self.assertEqual(session.reports, [told or say], action)
 
     def test_the_mind_is_told_of_it_only_while_a_song_plays(self):
         for playing in (True, False):

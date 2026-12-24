@@ -15,6 +15,7 @@ from unittest import mock
 from test_stage_sandbox import StageTest, common, cues, director, painter
 
 import foresight
+import lesson
 import prompts
 import streams
 import vectors
@@ -323,6 +324,53 @@ class SessionTest(SessionCase):
             await s.arrive(page, {**HELLO, "have": {"song": 40, "q1": 14}})  # numbers of the server before this one
             return [m["type"] for m in page.got]
         self.assertEqual(asyncio.run(day()), ["moment", "cue"])
+
+    def test_a_page_that_was_away_when_the_screen_was_cleared_clears_it(self) -> None:
+        async def day() -> list:
+            page = Page()
+            s = self.session(page)
+            await s.send({"type": "moment"})
+            await s.send({"type": "cue", "stream": "q1", "xml": DRAWN[1]})
+            had = {**HELLO, "have": dict(s.seqs), "moment": s.moment}
+            s.pages.clear()
+            await s.clear()
+            s.pages.append(page)
+            page.got.clear()
+            await s.arrive(page, had)
+            return [m["type"] for m in page.got]
+        self.store.worlds = []
+        self.assertEqual(asyncio.run(day())[0], "clear")
+
+    def test_nothing_of_a_screen_that_is_over_reaches_the_next_one(self) -> None:
+        """Her own world, a speech and a lesson are sent piece by piece, and a song may begin in between."""
+        async def day(begin) -> list:
+            page, s = Page(), None
+            s = self.session(page)
+            s.hello = HELLO
+            passed, held = s._pass_on, asyncio.Event()
+
+            async def slow(link, msg):
+                if msg["type"] == "stream" and msg["id"] != "song":
+                    await held.wait()
+                await passed(link, msg)
+            s._pass_on = slow
+            older = asyncio.create_task(begin(s))
+            await asyncio.sleep(0.01)
+            s.leave()
+            newer = asyncio.create_task(s.send({"type": "moment"}))
+            await asyncio.sleep(0.01)
+            held.set()
+            await asyncio.gather(older, newer)
+            last = max(i for i, m in enumerate(page.got) if m["type"] == "moment")
+            self.assertGreater(last, 0)
+            return page.got[last + 1:]
+
+        async def lecture(s) -> None:
+            one = lesson.Lecture(s, "q1", "m1")
+            await one._takes_screen()
+            await one._put(DRAWN[1])
+        for begin in (lambda s: s.rest(foresight.World("k", "a", 0.0, 0.0, list(DRAWN))), lambda s: s.speech({"id": "s1", "to": "우리 팀", "occasion": "회식"}), lecture):
+            self.assertEqual(asyncio.run(day(begin)), [])
 
     def test_a_late_light_leaves_velody_and_the_picture_room(self) -> None:
         async def speak(who):

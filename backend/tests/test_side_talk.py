@@ -358,7 +358,7 @@ class MindTest(ActionsCase):
 
     def test_a_remark_over_a_song_does_not_change_its_screen(self):
         for words, hers in (("퓨어 차일드가 잘하는 편이네", False), ("글자가 좀 컸으면 좋겠다 배경은 어둡게", True)):
-            plan = {"template": "music", "action": {"do": "wish", "text": "글자를 더 크게"}, "say": "네, 글자 크기를 키워 드릴게요."}
+            plan = {"template": "music", "action": {"do": "wish", "letters": "larger"}, "say": "네, 글자 크기를 키워 드릴게요."}
             a = self.make(plan)
             session = self.phone(a, music_playing=True)
             session.side = SideTalk(SimpleNamespace(id="s", music_playing=True, transcript=[], assistant_last_voice=-1e9, assistant_text="", invited_at=0.0,

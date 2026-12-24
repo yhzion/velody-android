@@ -255,7 +255,7 @@ export class Take {
   /** Whether he is wanted to sing now, or was a moment ago and may still be at it. */
   asks(t) {
     const along = this.way?.along;
-    return !!along?.place && t > along.from && t < along.till + 5;
+    return !!along?.place && !this.plan?.away?.length && t > along.from && t < along.till + 5;
   }
 
   /** The camera and she for a moment after the phone has been opened or folded: still a little as they were on the other screen. */
@@ -437,7 +437,8 @@ export class Take {
     space.time = t;
     for (const l of layers) space.aim(l);
     // her
-    const alive = v && v.pos.r > 1;
+    const away = this.plan.away ?? []; // what he does not want to see while this song plays
+    const alive = v && v.pos.r > 1 && !away.includes('velody');
     const places = new Map();
     const hers = (scene) => {
       if (!alive) return null;
@@ -460,11 +461,12 @@ export class Take {
       space.lamps.set([at.x, at.y, at.z, (0.55 + 0.2 * sig.pulse) * own * (1 - goes)], 0);
       const c = v.color?.[0] ?? [0.8, 0.8, 1];
       space.lampColors.set([c[0] ** 2.2, c[1] ** 2.2, c[2] ** 2.2], 0);
-    }
+    } else space.lamps[3] = 0;
     // the words; those that are sung light up what is around them
     const byScene = new Map(layers.map((l) => [l.scene, l]));
     verses.move(t, step, this.boards, [...this.lines, ...spoken(way.along)], (q) => byScene.get(q), hers, space);
-    const sung = verses.sheets.find((q) => q.board.scene === s && t > q.board.t0 && t < q.board.t1);
+    const sheets = away.includes('letters') ? [] : verses.sheets;
+    const sung = sheets.find((q) => q.board.scene === s && t > q.board.t0 && t < q.board.t1);
     const glow = sung ? smooth((t - sung.board.t0) / 0.35) * smooth((sung.board.t1 - t) / 0.35) : 0;
     space.lamps[7] = 0;
     if (sung) space.lamps.set([sung.board.x + sung.n[0] * 1.2, sung.board.y0 + sung.board.h * 0.5, sung.board.z + sung.n[1] * 1.2, glow * (verses.kind === 'neon' ? 1.6 : /wall|wrap|shadow/.test(sung.board.on) ? 1.1 : 0.45) * (0.8 + 0.5 * sig.pulse) * own], 4);
@@ -479,7 +481,7 @@ export class Take {
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       const card = homes.includes(layer) ? this.card(layer, v, hers(layer.scene), goes) : null;
       let done = !card;
-      for (const q of verses.sheets) {
+      for (const q of sheets) {
         if (!q.shown || q.board.scene !== layer.scene) continue;
         if (!done && q.far < card.far) done = this.put(layer, view, flip, card);
         verses.draw(q, layer, view, flip);

@@ -140,14 +140,21 @@ class StageLink:
         """The words of a song that was sent without them; whoever performs it, or is about to, takes them up."""
         self._send({"type": "lyrics", "track": track})
 
-    def wish(self, device: str, *, translation: bool | None = None, text: str | None = None) -> None:
-        """What he asks of the songs while they play: a small Korean line under every foreign one, on or off, and in his own words how
-        it is to look ("글자 더 크게"); an empty text takes back all he has said about the looks. It holds for the song that is
-        playing, from the next line on, for those that follow and for the next session."""
-        self._send({"type": "wish", "device": device, "translation": translation, "text": text})
+    async def wish(self, device: str, wish: dict, limit: float) -> list[str] | None:
+        """What he asks of the songs while they play (stage/wishes.py): ``translation``, ``letters``, ``color``, ``text``, ``usual``, which hold for the songs that follow
+        and the next session, and ``away`` and ``back`` for this song. Returns what of it cannot be done, None when the stage does not answer."""
+        if not self.connected:
+            return None
+        moment = uuid.uuid4().hex[:12]
+        self._lookups[moment] = asyncio.get_running_loop().create_future()
+        self._send({"type": "wish", "id": moment, "device": device, "wish": wish})
+        found = await self.looked_up(moment, limit)
+        self._lookups.pop(moment, None)
+        return None if found is None else list(found.get("cannot") or ())
 
-    def clear(self, device: str) -> None:
-        self._send({"type": "clear", "device": device})
+    def clear(self, device: str, anew: bool = False, song: bool = False) -> None:
+        """Nothing is left on the screen. ``anew``: he has asked for it, and what he has wished for the looks of songs is taken back with it. ``song``: one goes on, and its stage, too."""
+        self._send({"type": "clear", "device": device, "anew": anew, "song": song})
 
     async def looked_up(self, moment: str, limit: float) -> dict | None:
         """The facts found for ``moment``; {} when there are none to find, None when the stage has

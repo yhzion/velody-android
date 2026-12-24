@@ -1528,6 +1528,7 @@ function carry() {
   letters?.clear();
   spelled.clear();
   leaveSpace();
+  without([]);
   for (const id of [...pending.keys()]) arrived(id);
   handsUp = false;
   ownPlace = base.moved = null;
@@ -1562,10 +1563,18 @@ function settle() {
   }
 }
 
+const NIGHT = 'radial-gradient(120% 90% at 50% 40%, #0d1020 0%, #05060a 70%)';
+/** A song has the screen for itself. Its stream ends only with it, so it is now that everything goes that an answer or her own world has left, also what she wears of it. */
+function yieldAll() {
+  undress();
+  setSky(NIGHT);
+  for (const c of cues.values()) if (c.stale) letGo(c, new Set(), MORPH, 0);
+}
+
 /** Back to just Velody, by the same continuous movement. */
 function rest() {
   carry();
-  setSky('radial-gradient(120% 90% at 50% 40%, #0d1020 0%, #05060a 70%)');
+  setSky(NIGHT);
   setPalette(['#9fe8ff', '#b8a6ff', '#ff9ec7', '#ffe08a', '#ffffff'], '#f3f5ff');
   base.placeExpr = null;
   base.setProps([]);
@@ -2121,6 +2130,8 @@ function receiveCue(stream, xml) {
     if (!spell(stream, el)) plainly(el);
   }
   if (el.getAttribute('layer') === 'letters') return;
+  const [, line, korean] = /^l(\d+)(-ko)?$/.exec(op === 'remove' && stream === 'song' ? id : '') ?? [];
+  if (line && take?.able) return take.verse(+line, { words: [] }, !!korean);
   const spelt = op === 'patch' && spelled.get(`${stream}/${id}`);
   if (spelt) { // the same word somewhere else
     if (el.hasAttribute('place')) spelt[1].setAttribute('place', el.getAttribute('place'));
@@ -2190,8 +2201,13 @@ let surroundings = null; // the description of the space, as the server has sent
 function settleIn() {
   if (!surroundings || surroundings.id !== media.data?.id) return;
   take?.learn(surroundings);
+  without(surroundings.away ?? []);
   setPalette(surroundings.palette, surroundings.ink);
   base.setPalette(surroundings.palette.slice(1, 4));
+}
+/** What he wants off the screen while this song plays, where it does not stand in the space: `take` leaves it out by itself. */
+function without(away) {
+  for (const what of ['velody', 'letters']) stageEl.classList.toggle(`v-no-${what}`, away.includes(what));
 }
 let inSpace = false;
 let asks = false; // he is wanted to sing, and the app knows it
@@ -2850,6 +2866,7 @@ function handle(msg) {
     }
     account();
     media.data = msg.value;
+    yieldAll();
     base.wardrobe.begin(patterns);
     rehearse();
     choreograph();
@@ -2883,7 +2900,10 @@ function handle(msg) {
     hear(msg.text, `said ${++serial}`);
     heardEl.classList.remove('alone'); // the answer comes in the same breath, and stands where the words of an empty screen would
   } else if (msg.type === 'question') ask(msg);
-  else if (msg.type === 'clear') rest();
+  else if (msg.type === 'clear') {
+    screenId = msg.id ?? screenId;
+    rest();
+  }
   else if (msg.type === 'models') {
     modelSel.replaceChildren(...msg.models.map((m) => Object.assign(document.createElement('option'), { value: m, textContent: m })));
     if (msg.default) modelSel.value = msg.default;
