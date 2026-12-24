@@ -1288,9 +1288,19 @@ const shares = (a, b) => materials(a.body).some((f) => materials(b.body).some((g
 /** Cues on their way out that still show a real thing the new one needs. */
 const others = (to, sources) => [...cues.values()].filter((o) => o !== to && !sources.includes(o) && o.leaving != null && shares(o, to));
 
+const LETTER = /[\p{L}\p{N}]/u;
+/** The first lines of an answer stand there and more of it has come: which word of the new comes from which of the old, in the order in which they
+ *  are read. Null when this is something else. */
+function grown(from, to) {
+  if (!/^<cue\b[^>]* begun=/.test(from?.xml ?? '')) return null;
+  const [old, fresh] = [from, to].map((cue) => cue.words.filter((w) => LETTER.test(w.textContent)));
+  return old.every((w, i) => w.textContent === fresh[i]?.textContent) ? new Map(old.map((w, i) => [fresh[i], w])) : null;
+}
+
 /** Makes `to` out of what is there. `before` is the cue it replaces, `past` everything else that gives way to it. */
 function transform(before, past, to) {
-  const ms = to.lyric != null ? 450 : MORPH;
+  const origin = grown(before, to);
+  const ms = to.lyric != null ? 450 : origin ? Math.min(MORPH, 500) : MORPH; // he is reading them
   const memo = new Map();
   const sources = [...(before ? [before] : []), ...past];
   const words = sources.flatMap((c) => [...c.words, ...drawnWords(c)]).map((w) => wordState(w, memo)).filter((w) => w.r.width * w.r.height > 0 && w.o > 0.03);
@@ -1308,9 +1318,9 @@ function transform(before, past, to) {
   for (const w of nextWords) {
     let best = null;
     for (const o of words) {
-      if (o.used || o.text !== w.text) continue;
+      if (origin?.has(w.el) ? o.el !== origin.get(w.el) : o.used || o.text !== w.text) continue;
       const d = apart(o.r, w.r);
-      if ((w.text.length > 1 || d < 0.2) && (!best || d < best.d)) best = { o, d };
+      if ((w.text.length > 1 || d < 0.2 || origin?.has(w.el)) && (!best || d < best.d)) best = { o, d };
     }
     if (best) {
       best.o.used = true;
@@ -1357,8 +1367,9 @@ function transform(before, past, to) {
     const [x, y] = [Math.min(a.left, b.left), Math.min(a.top, b.top)];
     return new DOMRect(x, y, Math.max(a.right, b.right) - x, Math.max(a.bottom, b.bottom) - y);
   });
+  if (origin) moving.push(to.root.getBoundingClientRect()); // all that is new waits equally long: a line that came before the one above it would say something else
   const grounds = before ? [...pathTo(used, before.body)].filter((e) => e instanceof HTMLElement && stance(e, memo).o > 0.95) : [];
-  arrive(to.body, kept, pathTo(kept, to.body), grounds, going, moving, ms);
+  arrive(to.body, kept, pathTo(kept, to.body), grounds, going, moving, origin ? ms * 1.2 : ms); // it comes when what he reads stands
   for (const [o, n] of staying) stay(o, n);
   for (const [o, s] of forms) becomeShape(o, s, ms, to);
   const covers = to.box.full && (nextThings.length || drawable(to).some((e) => e.getBoundingClientRect().width >= V.w * 0.9));

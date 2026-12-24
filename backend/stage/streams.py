@@ -49,6 +49,7 @@ class Stream:
         self.system = system or system_text()
         self.rank, self.limit = rank, limit
         self.eager = False  # he waits for its first word
+        self.ahead = False  # the lines of the lead are passed on one by one, before all of it is written
         self.cues: list[str] = []
         self.nexts: list[dict] = []
         self.subs: list[asyncio.Queue] = []
@@ -81,13 +82,16 @@ class Stream:
     def _emit(self, cue: str | None):
         if cue is not None:
             self.cues.append(cue)
-            if self.first_cue is None:
-                self.first_cue = time.monotonic() - self.started
+        self._pass_on(cue)
+
+    def _pass_on(self, cue: str | None):
+        if cue is not None and self.first_cue is None:
+            self.first_cue = time.monotonic() - self.started
         for q in self.subs:
             q.put_nowait(cue)
 
     async def run(self):
-        parser = CueParser()
+        parser, shown = CueParser(), ""
         try:
             async for text in models.speak(self):
                 if text is None:
@@ -103,6 +107,10 @@ class Stream:
                     if attr(cue, "op") == "next":
                         self.nexts.append({"key": attr(cue, "key"), "ask": attr(cue, "ask")})
                     self._emit(cue)
+                if self.ahead and ">" in text and len(cue := prompts.begun(parser.buf)) > len(shown):
+                    shown = cue
+                    if cue := clean(cue):
+                        self._pass_on(cue)
         except Exception as exc:  # noqa: BLE001 - the rest of the screen goes on
             self.error = str(exc)[:200]
             log.warning("stream %s failed: %s", self.id, self.error)
@@ -223,9 +231,11 @@ class Answer(Stream):
         """The words of the answer, begun with the facts and put up in their light."""
         settled = None if self.optional else self.work.create_task(self._settle())
         lead = "" if self.optional or not self._light_here() else spot(self._words_at())
-        async for cue in self._read(self._child("open", prompts.opening_prompt(
-                self.ask, self.data, self._space(), light=prompts.unify(self._light_here()), lead=lead,
-                choices=self.choices, optional=self.optional))):
+        writer = self._child("open", prompts.opening_prompt(
+            self.ask, self.data, self._space(), light=prompts.unify(self._light_here()), lead=lead,
+            choices=self.choices, optional=self.optional))
+        early = False
+        async for cue in self._read(writer):
             op, name = attr(cue, "op") or "add", attr(cue, "id") or f"part{len(self.now)}"
             if settled:
                 await settled
@@ -238,7 +248,13 @@ class Answer(Stream):
             elif op in ("add", "velody"):
                 if name == "lead" and "lead" in self.taken:
                     cue = with_attr(cue, "place", spot(self.taken["lead"]))
-                self._show(cue)
+                if name != "lead" or not attr(cue, "begun"):
+                    self._show(cue)
+                elif "lead" not in self.now and attr(cue, "place") and not any(attr(c, "id") == "lead" for c in writer.cues):
+                    early = True
+                    self._pass_on(cue)  # for his eyes alone: whoever goes by the words waits for all of them
+        if early and "lead" not in self.now:
+            self._pass_on('<cue op="remove" id="lead"></cue>')  # half an answer may say the opposite of the whole one
 
     async def _great_parts(self):
         """The hands of the great picture and of Velody begin as soon as both have a name."""
@@ -468,6 +484,7 @@ class Answer(Stream):
         s = Stream(f"{self.id}-{name}", self.model, user, self.situation, rank=self.rank if rank is None else rank)
         s.stop = self.stop
         s.eager = name in ("light", "open") and s.rank != AHEAD
+        s.ahead = name == "open" and s.rank != AHEAD
         return s
 
     async def _read(self, child: Stream):

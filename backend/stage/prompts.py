@@ -13,7 +13,7 @@ import time
 from html import escape
 
 import song_acting
-from cues import FULL, Box, attr, box
+from cues import FULL, MARK, TAG, Box, attr, box, with_attr, words
 
 ONCE = ("velody", "world", "aside")  # parts that are drawn once, and fully: a second form of them changes nothing he would notice
 SERIES = 8  # so many values in a row are a line, not a few words
@@ -370,6 +370,38 @@ def opening_prompt(ask: str, data, hello: dict, *, light: str = "", lead: str = 
     parts.append(LEAD.replace("{SCENE}", SCENE_FIRST if optional else SCENE_AGAIN.replace("{LIGHT}", f"is up: {light}" if light else "for it goes up this moment").replace(
         "{LEAD}", lead and f', at place="{lead}"')))
     return "\n\n".join([*parts, AT_ONCE])
+
+
+BLOCKS = {"div", "p", "h1", "h2", "h3", "ul", "ol", "li", "section"}
+PLAIN = BLOCKS | {"span", "b", "strong", "i", "em", "small", "br"}
+
+
+def begun(written: str) -> str:
+    """The lead as far as its lines are whole, out of a cue that is still being written; nothing while there is no such line, or when more than
+    the style of its elements decides what it looks like."""
+    tag = TAG.match(written)
+    if not tag or attr(tag[0], "id") != "lead" or attr(tag[0], "layer") in ("letters", "art", "back") or attr(tag[0], "split"):
+        return ""
+    open_, whole, since, lines = [], "", tag.end(), 0
+    for mark in MARK.finditer(written, tag.end()):
+        name = re.match(r"</?([\w-]*)", mark[0])[1].lower()
+        if name not in PLAIN or re.search(r"\s(?:class|id)\s*=", mark[0]):
+            break
+        if name in BLOCKS | {"br"} and words(f"<cue>{written[since:mark.start()]}</cue>"):  # here a line ends
+            whole, since = written[tag.end():mark.start()] + "".join(f"</{n}>" for n in reversed(open_)), mark.end()
+            lines += 1
+        if mark[0].startswith("</"):
+            if name not in open_:
+                break
+            while open_.pop() != name:
+                pass
+        elif name != "br":
+            open_.append(name)
+    if not whole:
+        return ""
+    # Type that is as large as its place allows leaves room for the lines to come, so that it is hardly set anew when they do.
+    room = "" if lines > 2 or re.search(r"font[^;\"']*\dpx", whole) else f'<div style="height:{(3.4, 1.4)[lines - 1]}em"></div>'
+    return f"{with_attr(tag[0], 'begun', '1')}{whole}{room}</cue>"
 
 
 def more_prompt(ask: str, data, hello: dict, world: list[str], aside: str = "") -> str:
