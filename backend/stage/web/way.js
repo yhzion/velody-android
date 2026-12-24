@@ -7,6 +7,7 @@
 // (size, turn, shift). The tables of a scene reach over its ends with what its neighbours do, in its own measure; smoothing them is linear, so
 // both sides of a link get the very same camera.
 import { boxes, build, chance, hills, KINDS, meets, Mesh, STRIDE } from './forms.js';
+import * as singalong from './singalong.js';
 
 export const RATE = 30; // moments a second in the tables
 const TAU = Math.PI * 2;
@@ -102,7 +103,7 @@ export function planned({ music, plan, screen }) {
     return { n: l.n, t: l.t, end: l.end, chars: l.chars, text: l.text, on, falls: !!s.lines?.[l.n]?.act, long: l.text.length, large: plan.large ?? 1 };
   });
   const seed = Math.floor(chance([...String(music.id ?? music.title)].reduce((a, c) => (Math.imul(a, 31) + c.codePointAt(0)) | 0, 7)) * 1e6);
-  return { music: { beats: music.beats, duration: music.duration ?? music.beats.duration, points: music.points }, scenes, lines, screen, seed };
+  return { music: { beats: music.beats, duration: music.duration ?? music.beats.duration, points: music.points, along: music.along }, scenes, lines, screen, seed };
 }
 
 /** The matters and forms of a scene as the page needs them, with the opening or the upper side that a form has. */
@@ -206,7 +207,9 @@ export class Way {
     this.lines = lines;
     this.scenes.forEach((s, k) => (s.k = k));
     for (const s of this.scenes) s.id ??= ++serial;
+    this.along = singalong.invited(this, music.along); // the moment in which she wants him to sing
     this.cuts(kept.length);
+    this.along = singalong.settled(this, kept.length, old);
     for (const s of this.scenes.slice(kept.length)) this.route(s, s.k && s.k === kept.length ? old.scenes[s.k] : undefined);
     const from = Math.max(0, kept.length - 1); // the last that is kept gets its new neighbour's tail; what it does itself does not change
     for (let k = from; k < this.scenes.length - 1; k++) if (k >= kept.length - 1) this.fit(k);
@@ -272,11 +275,12 @@ export class Way {
         s.begin = lines.find((l) => l.t > (scenes[k - 1].lines.at(-1)?.t ?? s.t - 0.35))?.t ?? s.t;
         continue;
       }
+      s.t = singalong.aside(this, k);
       const usual = lines.findIndex((l) => l.t >= s.t - 0.35);
       const rest = (i) => Math.min(2.5, lines[i].t - (lines[i - 1] ? this.time(lines[i - 1]).read : -9)) - 0.25 * Math.abs(lines[i].t - lines[usual].t);
       let i = usual; // the first line of the new scene; near by there may be one before which the voice takes a breath
       lines.forEach((l, q) => {
-        if (usual >= 0 && Math.abs(l.t - lines[usual].t) < 5 && l.t > scenes[k - 1].t + 9 && l.t < (scenes[k + 1]?.t ?? Infinity) - 9 && rest(q) > rest(i) + 0.01) i = q;
+        if (usual >= 0 && !singalong.barred(this, l.t) && Math.abs(l.t - lines[usual].t) < 5 && l.t > scenes[k - 1].t + 9 && l.t < (scenes[k + 1]?.t ?? Infinity) - 9 && rest(q) > rest(i) + 0.01) i = q;
       });
       if (i !== usual) s.t += lines[i].t - lines[usual].t;
       const early = EARLY[scenes[k - 1].link] ?? 0.5;
@@ -311,7 +315,7 @@ export class Way {
     s.side = was?.side ?? (r(1) < 0.5 ? 1 : -1); // the way turns to this side; what matters most stands there
     if (was) Object.assign(s, { points: was.points, long: was.long, exit: was.exit });
     else {
-      const long = Math.max(5, s.v * (s.end - s.t) * (s.link && s.k < this.scenes.length - 1 ? 0.8 : 0.95));
+      const long = Math.max(5, s.v * (s.end - s.t - singalong.idle(this, s)) * (s.link && s.k < this.scenes.length - 1 ? 0.8 : 0.95));
       const open = bend * s.side * lerp(0.75, 1.25, r(2)) * clamp(long / 24, 0.45, s.move === 'orbit' ? 1.6 : 1.25);
       const n = Math.ceil(long / 0.25);
       const points = [[0, 0]];
@@ -500,7 +504,7 @@ export class Way {
       while (d < downs.length - 1 && downs[d + 1] <= t) d++;
       const long = (downs[d + 1] ?? downs[d] + 4) - downs[d];
       const u = downs.length > 2 && t >= downs[d] && long < 7 ? (t - downs[d]) / long : 0.25;
-      v[i - i0] = 1 - (0.12 + 0.3 * s.energy) * Math.cos(u * TAU);
+      v[i - i0] = (1 - (0.12 + 0.3 * s.energy) * Math.cos(u * TAU)) * singalong.pace(this, s, t);
       all += v[i - i0];
     }
     const way = s.long - start;
@@ -515,6 +519,7 @@ export class Way {
       raw.set([lerp(p[0], q[0], at - k), lerp(lerp(y0, y1, smooth(u)), lead, settle), lerp(p[1], q[1], at - k)], i * 3);
       done += v[i - i0];
     }
+    singalong.level(this, s, raw, RATE);
   }
 
   /** A table of a scene with its neighbours' ends in its own measure. `key` holds numbers a, b, c [, size]; directions have no shift. */
@@ -691,12 +696,13 @@ export class Way {
     const [prev, next] = [this.scenes[s.k - 1], this.scenes[s.k + 1]]; // on the things of the links the great ones of the neighbours are seen in small
     if (s.leave?.kind === 'onto') small(next.heroStones, (p) => s.leave.fit.point(p), (p) => s.leave.fit.turn(p), s.leave.fit.s);
     if (prev?.leave.kind === 'lift') small(prev.heroStones, (p) => prev.leave.fit.back(p), (p) => prev.leave.fit.unturn(p), 1 / prev.leave.fit.s);
+    singalong.room(this, s, (e, p) => solid.some((q) => blocks(q, e, p)));
     const done = [];
     const verses = this.verses(s);
     for (const [q, lines] of verses.entries()) {
       const left = this.turning(s, verses.slice(q));
       const past = done.slice(-3);
-      let best = this.scout(s, lines, past, solid, left);
+      let best = singalong.within(this, s, lines[0]) ? singalong.board(this, lines, block) : this.scout(s, lines, past, solid, left);
       for (const on of ['stand', 'hang']) if (best.score < -1.5 && best.on !== on) { // something is before it wherever it could stand so: perhaps not if it stands otherwise
         const other = this.scout(s, [{ ...lines[0], on }, ...lines.slice(1)], past, solid, left);
         if (other.score > best.score) best = other;
@@ -721,6 +727,7 @@ export class Way {
       const o = all.slice(i + 1).find((q) => Math.hypot(v.x - q.x, v.z - q.z) < (v.w + q.w) * 0.3 || crossed(v, q));
       if (o) for (const b of v.mates) b.till = Math.max(v.t1 + 0.4, o.mates[0].shown - 0.4);
     });
+    singalong.shows(this, all);
   }
 
   /** How far the camera can still turn from the first of these stanzas on until it has to look where the scene is left: only while nobody sings. */
@@ -738,7 +745,7 @@ export class Way {
     for (const l of s.lines) {
       const v = out.at(-1);
       const all = v?.reduce((a, q) => a + q.long, l.long);
-      if (v && !v.at(-1).falls && v.length < 3 && all < 80 && l.t - this.time(v.at(-1)).read < TOGETHER && v[0].t > s.t) v.push(l);
+      if (v && !singalong.within(this, s, l) && !singalong.within(this, s, v[0]) && !v.at(-1).falls && v.length < 3 && all < 80 && l.t - this.time(v.at(-1)).read < TOGETHER && v[0].t > s.t) v.push(l);
       else out.push([l]);
     }
     return out;
@@ -1018,14 +1025,14 @@ export class Way {
         const back = before.kind === 'out' ? [-e[0], s.from.hole.y - e[1], -e[2]] : [s.stand0.x - e[0], s.from.top.y - e[1], s.stand0.z - e[2]];
         look = unit(back.map((v, c) => v + (c ? 0 : -0.4)));
       }
-      looks.set(look, i * 3);
+      looks.set(singalong.gaze(this, s, t, e) ?? look, i * 3);
       ups.set(up, i * 3);
     }
     // It turns so early that it is there when a line begins, but not before the one before it has been read; and never quicker than is pleasant.
     const most = ((QUICK / RATE) * Math.PI) / 180;
     all.filter((o) => !o.far || /into|onto/.test(after.kind)).forEach((o, k) => {
       const from = Math.round((o.t0 - 0.35 - s.t) * RATE);
-      const least = Math.max(0, Math.round(((all[k - 1]?.read ?? -1) - s.t) * RATE));
+      const least = Math.max(0, Math.round((Math.max(all[k - 1]?.read ?? -1, singalong.leaves(this, s, o.t0)) - s.t) * RATE));
       if (from > least && from < s.n) { // with no time for anything between two lines it turns straight from the one to the other, and a song begins with its title before one's eyes
         const [a, b] = [least, from].map((i) => looks.slice(i * 3, i * 3 + 3));
         const rest = (Math.acos(clamp(a[0] * b[0] + a[1] * b[1] + a[2] * b[2], -1, 1)) / most) * 1.7 > from - least;
@@ -1223,7 +1230,7 @@ export class Way {
       const out = leave?.kind === 'out' && { t0: s.end - 0.4, x: ends[0] + leave.into[0] * 20, z: ends[2] + leave.into[2] * 20 }; // backwards through an opening it has to look straight at it, or one sees past its edge
       const next = all[i + 1] ?? (out || (after?.t0 > v.read - 0.5 ? after : null));
       const hard = next ? strain(v, next, ends) : 0;
-      if (now < BADLY && hard < 0.15) continue;
+      if ((now < BADLY && hard < 0.15) || v.along) continue;
       let best = { bad: now, cost: now * WORSE + 8 * hard };
       const first = best.cost;
       let tried = 0;
@@ -1309,6 +1316,7 @@ export class Way {
     const k = 1 + DRAWN / RATE; // no quicker than a hand turns the ring
     for (let i = 1; i < n; i++) z[i] = Math.min(z[i], z[i - 1] * k);
     for (let i = n - 2; i >= 0; i--) z[i] = Math.min(z[i], z[i + 1] * k);
+    singalong.still(this, z, RATE);
     this.near = eased(z, 1, 0.3);
     if (old) for (let i = 0; i < Math.min(n, old.near.length, (keep + 5) * RATE); i++) this.near[i] = lerp(old.near[i], this.near[i], smooth((i / RATE - keep) / 5)); // from what it is now to what it will be
   }
@@ -1372,6 +1380,7 @@ export class Way {
     } else put(s.t - 9, ...forward(s.t + 1));
     const verses = this.stanzas(s);
     verses.forEach((o, i) => {
+      if (o.along) return; // then she is where the moment wants her
       const next = verses[i + 1];
       const [w, h] = [o.w * o.fit, o.h * o.fit];
       let best = null;
@@ -1417,6 +1426,7 @@ export class Way {
       put(p - 0.7, at.x, at.y, at.z, at.r);
       spots.sort((u, v) => u.t - v.t);
     }
+    singalong.comes(this, s, spots, put, forward);
     const after = s.leave;
     if (after) { // she is the first through it
       const f = level(s.exit);
@@ -1670,6 +1680,7 @@ export class Way {
       const h = this.read(s, 'she', t, [0, 0, 0, 0, 0], 5);
       if (t > s.t && t < s.end) sights.push({ eyes: [this.read(s, 'at', t)], aims: [0.6, 2, 3.2].map((k) => [h[0], h[1] + h[4] + h[3] * k, h[2]]), x: h[0], z: h[2], far: 16 });
     }
+    sights.push(...singalong.sights(this, s));
     const hosts = s.boards.flatMap((b) => b.stones);
     const free = (item, r, { gap = 0.4, crowd = true, over = false } = {}) => {
       if (this.stopped(s, item.x, item.z, r)) return false;
@@ -1943,6 +1954,7 @@ function displaced(v, e, { far, round, up, size }) {
 }
 /** Where the camera at `e` looks when a line is sung: a little along with the voice. */
 function aimed(o, t, e) {
+  if (o.look) return unit(o.look.map((v, c) => v - e[c])); // the picture is composed around more than the line
   const slide = (clamp((t - o.t0) / (o.t1 - o.t0), 0, 1) - 0.5) * 0.14 * o.w;
   return unit([o.x + Math.sin(o.facing) * slide - e[0], (o.on === 'road' ? 0.2 * o.h : lerp(o.whole.y0 + o.whole.h * 0.5, o.y0 + o.h * 0.5, 0.45)) - e[1], o.z - Math.cos(o.facing) * slide - e[2]]);
 }

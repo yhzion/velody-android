@@ -61,6 +61,10 @@ class VoiceController(
 
     @Volatile
     private var videoPlaying = false
+
+    /** She has asked him to sing with the song: his voice does not turn it down then. */
+    @Volatile
+    private var heSings = false
     private var modelsWait: Job? = null
     private val lastLevelUiAt = AtomicLong(0L)
     private var lastKnownLocation: Location? = null
@@ -106,7 +110,7 @@ class VoiceController(
             baseUrl = { VoiceEndpoint.httpBase(settings.serverHost.ifBlank { DEFAULT_HOST }) ?: "" },
             sendMessage = { json -> socket.sendText(json) },
             voiceLevel = { audio.voiceLevel },
-            heSpeaks = { audio.heSpeaks },
+            heSpeaks = { audio.heSpeaks && !heSings },
             onState = { musicState ->
                 _ui.update { it.copy(music = musicState) }
                 (musicState.current != null).let { if (it != songOn) syncService(songOn = it) }
@@ -183,6 +187,10 @@ class VoiceController(
         if (playing == videoPlaying) return
         videoPlaying = playing
         socket.sendText(WireCodec.video(playing))
+    }
+
+    override fun sing(on: Boolean) {
+        heSings = on
     }
 
     override fun requestModels() = askModels(WireCodec.models())

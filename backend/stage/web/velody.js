@@ -936,6 +936,7 @@ export class Velody {
     this.poseV = new Float64Array(KEYS.length);
     this.feeling = new Feeling(this.rand);
     this.wardrobe = new Wardrobe(this);
+    this.held = null; // whoever draws what is in her hand: { draw(wardrobe) }
     this.flesh = new Float32Array(4); // what she covers without the things she wears
     this.face = new Float32Array(FACE_DATA); // as its shader reads it
     this.spot = new Float64Array(4);
@@ -1132,7 +1133,7 @@ export class Velody {
     const dance = this.dance(dt, sig);
     this.perform(dt, sig);
     this.body.aim(this.under, this.act);
-    this.body.grow(this.limbs, dt, this.dances > 0.5 ? this.dancer.limbs : null);
+    this.body.grow(this.limbs, dt, this.act?.limbs ?? (this.dances > 0.5 ? this.dancer.limbs : null)); // an act that has limbs of its own wants no others
     for (let i = 0; i < steps; i++) {
       this.move(t - dt + h * (i + 1), h, dance);
       this.body.move(h);

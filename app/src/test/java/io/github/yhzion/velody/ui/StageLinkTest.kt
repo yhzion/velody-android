@@ -116,6 +116,7 @@ class StageLinkTest {
         assertEquals(PageMessage.Say("내일은 어때?"), PageMessage.parse("""{"type":"say","text":" 내일은 어때? "}"""))
         assertEquals(PageMessage.Music("next"), PageMessage.parse("""{"type":"music","action":"next"}"""))
         assertEquals(PageMessage.Video(true), PageMessage.parse("""{"type":"video","playing":true}"""))
+        assertEquals(PageMessage.Sing(true), PageMessage.parse("""{"type":"sing","on":true}"""))
         assertEquals(PageMessage.Ink(0xFF102030L), PageMessage.parse("""{"type":"ink","color":"#102030"}"""))
         assertEquals(PageMessage.Answer("q1", "네 하세요"), PageMessage.parse("""{"type":"answer","id":"q1","answer":" 네 하세요 "}"""))
         for (bad in listOf(

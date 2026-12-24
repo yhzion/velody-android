@@ -4,6 +4,8 @@
 // reloading need nothing.
 import { KINDS } from './forms.js';
 import { Space } from './space.js';
+import { spoken } from './singalong.js';
+import { Singer } from './singer.js';
 import { Painter, PICTURE } from './velody.js';
 import { Verses } from './verses.js';
 import { lens, linesOf, toward, Way } from './way.js';
@@ -60,6 +62,7 @@ export class Take {
 
   /** Nothing is known of any song. */
   end() {
+    this.singer?.play(null);
     this.music = this.way = this.next = this.score = null;
     this.points = [];
     this.plan = null;
@@ -142,6 +145,7 @@ export class Take {
       s.weather ??= this.weather(way, s);
       for (const b of s.boards) b.scene = s;
     }
+    for (const b of way.along?.boards ?? []) b.scene = way.scenes[way.along.k];
     if (this.way && (anew || turned || this.next)) this.next = Object.assign(way, { turned: turned || this.next?.turned });
     else this.take(way);
   }
@@ -152,7 +156,7 @@ export class Take {
     this.next = null;
     this.laid = (this.laid ?? 0) + 1;
     for (const s of this.sets.keys()) if (!way.scenes.includes(s)) this.forget(s);
-    this.boards = way.scenes.flatMap((s) => s.boards);
+    this.boards = [...way.scenes.flatMap((s) => s.boards), ...(way.along?.boards ?? [])].sort((a, b) => a.shown - b.shown);
   }
 
   forget(s) {
@@ -238,12 +242,19 @@ export class Take {
     return this.able && !!this.music && !!this.plan && this.w > 0 && this.space.ready();
   }
 
-  /** Before she moves: her place on the stage that she believes to be on. */
-  seat(v) {
+  /** Before she moves: her place on the stage that she believes to be on, and what she does when she wants him to sing. */
+  seat(v, t, sig) {
     if (v.painter !== this.painter) v.into(this.painter, HER.x, HER.y, HER.r);
     v.placeExpr = null;
     v.home = true;
     if (Math.abs(v.target.x - HER.x) + Math.abs(v.target.r - HER.r) > 1) v.place(HER.x, HER.y, HER.r, true);
+    (this.singer ??= new Singer(v)).play(this.way?.along, t, sig);
+  }
+
+  /** Whether he is wanted to sing now, or was a moment ago and may still be at it. */
+  asks(t) {
+    const along = this.way?.along;
+    return !!along?.place && t > along.from && t < along.till + 5;
   }
 
   /** The camera and she for a moment after the phone has been opened or folded: still a little as they were on the other screen. */
@@ -451,7 +462,7 @@ export class Take {
     }
     // the words; those that are sung light up what is around them
     const byScene = new Map(layers.map((l) => [l.scene, l]));
-    verses.move(t, step, this.boards, this.lines, (q) => byScene.get(q), hers, space);
+    verses.move(t, step, this.boards, [...this.lines, ...spoken(way.along)], (q) => byScene.get(q), hers, space);
     const sung = verses.sheets.find((q) => q.board.scene === s && t > q.board.t0 && t < q.board.t1);
     const glow = sung ? smooth((t - sung.board.t0) / 0.35) * smooth((sung.board.t1 - t) / 0.35) : 0;
     space.lamps[7] = 0;

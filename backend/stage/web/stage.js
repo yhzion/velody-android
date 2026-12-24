@@ -2194,6 +2194,7 @@ function settleIn() {
   base.setPalette(surroundings.palette.slice(1, 4));
 }
 let inSpace = false;
+let asks = false; // he is wanted to sing, and the app knows it
 /** Its surface comes up over what was there, once, when its first picture is drawn; from then on there is no change of scene until the song is over. */
 function showSpace(on) {
   if (inSpace === on) return;
@@ -2778,7 +2779,7 @@ const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get(
 // The page lives as long as the app. When the server comes back with other files, the page makes room for its successor as
 // soon as nobody would notice: no song, nobody speaking, no question waiting, nothing on the screen that he may be reading, now or
 // when he comes back.
-const FILES = ['./', 'stage.js', 'lesson.js', 'pace.js', 'velody.js', 'body.js', 'face.js', 'score.js', 'tailor.js', 'wardrobe.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js', 'letters.js', 'type.js', 'ink.js', 'field.js', 'signs.js', 'tumble.js', 'core.wasm', 'spell.js', 'take.js', 'way.js', 'verses.js', 'space.js', 'forms.js', 'bake.js'];
+const FILES = ['./', 'stage.js', 'lesson.js', 'pace.js', 'velody.js', 'body.js', 'face.js', 'score.js', 'tailor.js', 'wardrobe.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js', 'letters.js', 'type.js', 'ink.js', 'field.js', 'signs.js', 'tumble.js', 'core.wasm', 'spell.js', 'take.js', 'way.js', 'singalong.js', 'singer.js', 'verses.js', 'space.js', 'forms.js', 'bake.js'];
 const versions = () => Promise.all(FILES.map((f) => fetch(f, { cache: 'no-cache' }).then((r) => (r.ok ? r.headers.get('etag') : null)))).then((v) => (v.includes(null) ? null : v.join()), () => null);
 let version = versions();
 let outgrown = 0;
@@ -3051,7 +3052,8 @@ function loop(ts) {
   }
   owed += dt;
   const inside = !!media.data && take?.ready; // she and the words are in the space of the song
-  if (inside) take.seat(base);
+  if (inside) take.seat(base, t, sig);
+  if (asks !== (inside && playing() && take.asks(t))) tell({ type: 'sing', on: (asks = !asks) }); // his voice does not turn the song down then
   if (frames % pace.has.rate === 0) {
     for (const [id, v] of velodies) {
       if (!v.frame(wall(), owed, sig) && id !== 'velody') {

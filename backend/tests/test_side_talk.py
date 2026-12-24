@@ -259,6 +259,84 @@ class EarTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((asked, ended), (["저 배는", "저 배는 얼마야"], ["저 배는 얼마야"]))
 
 
+class SingingTest(unittest.IsolatedAsyncioTestCase):
+    """When she holds the microphone out to him, what he sings is no request, and an order is one."""
+
+    MOMENT = {"track_id": "bang", "from": 100.0, "till": 110.0, "words": "뱅 뱅 뱅", "lines": ["오늘 밤 다 같이 뱅 뱅 뱅"], "calls": ["다 같이!", "안 들려!"]}
+
+    def side(self, at=105.0, *, singing=None, mode="continuous", moment=None, track="bang", question=None):
+        side = SideTalk(SimpleNamespace(id="s", mode=mode, question=question, context={"sing": moment or self.MOMENT},
+                                        deps=SimpleNamespace(clock=lambda: 50.0, match_stop=lambda text: "대화 끝" in text, singing=singing)))
+        side.plays({"track_id": track, "position_ms": at * 1000, "playing": True})
+        return side
+
+    async def test_the_line_and_shouts_are_no_request(self):
+        for text in ("뱅 뱅 뱅", "뱅뱅뱅!", "뱅 뱅 뱅 뱅 예", "예!", "와", "우와 예 예", "Yeah!", "오늘 밤 다 같이", "다 같이 와"):
+            self.assertTrue(await self.side().sings(text, 50.0), text)
+        self.assertTrue(side_talk.sung("당신이 장이랍니다", {**self.MOMENT, "words": "당신이 짱이랍니다", "lines": ["당신이 짱이랍니다"]}), "a syllable misheard")
+
+    async def test_an_order_is_one_in_that_moment_too(self):
+        async def deaf(text, moment):
+            return False
+
+        for text in ("노래 꺼", "꺼 줘", "뱅 뱅 뱅 노래 꺼", "그만", "멈춰", "슬라임 뱅 뱅 뱅", "대화 끝", "다음 곡", "다음 곡 틀어 줘", "소리 좀 줄여", "내일 비 와?"):
+            for singing in (None, deaf):
+                self.assertFalse(await self.side(singing=singing).sings(text, 50.0), text)
+
+    async def test_what_the_rule_cannot_tell_a_model_does_and_without_an_answer_it_is_a_request(self):
+        async def hears(text, moment):
+            return "오 마이" in text
+
+        async def away(text, moment):
+            raise OSError("no line")
+
+        self.assertTrue(await self.side(singing=hears).sings("오 마이 마이 마이", 50.0))
+        self.assertFalse(await self.side(singing=hears).sings("내일 우산 챙겨야 하나", 50.0))
+        self.assertFalse(await self.side(singing=away).sings("오 마이 마이 마이", 50.0))
+
+    async def test_a_line_that_reads_like_an_order_is_sung_only_as_a_whole(self):
+        moment = {**self.MOMENT, "words": "내 손을 잡아 줘", "lines": ["내 손을 잡아 줘"]}
+        self.assertTrue(await self.side(moment=moment).sings("내 손을 잡아줘", 50.0))
+        self.assertFalse(await self.side(moment=moment).sings("노래 바꿔 줘", 50.0))
+
+    async def test_it_lasts_as_long_as_the_moment_and_a_little_longer(self):
+        for at, sings in ((98.0, False), (99.5, True), (109.0, True), (114.0, True), (116.0, False)):
+            self.assertEqual(await self.side(at).sings("뱅 뱅 뱅", 50.0), sings, at)
+        self.assertTrue(await self.side(118.0).sings("뱅 뱅 뱅", 46.0), "it counts when he began")
+        self.assertFalse(await self.side(track="another").sings("뱅 뱅 뱅", 50.0))
+        self.assertFalse(await self.side(mode="tap").sings("뱅 뱅 뱅", 50.0), "he has pressed to say something")
+        self.assertFalse(await self.side(question=object()).sings("예", 50.0), "it answers her question")
+        side = self.side()
+        side.plays({"track_id": "bang", "position_ms": 105000, "playing": False})
+        self.assertFalse(await side.sings("뱅 뱅 뱅", 50.0), "nothing plays")
+
+
+class SingingLineTest(GatewayCase, unittest.TestCase):
+    """The same through the gateway: from the microphone to whoever carries out what he wants."""
+    __test__ = True
+
+    def test_only_the_order_is_handed_over(self):
+        heard, holder = [], {}
+
+        async def on_user_text(session, text):
+            heard.append(text)
+
+        async def script(ws):
+            await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "phone"}))
+            await self.listen(ws, 0.4)
+            session = next(iter(holder["gw"].sessions.values()))
+            session.context["sing"] = SingingTest.MOMENT
+            for at in (101, 104, 107):
+                await ws.send(json.dumps({"type": "playback", "track_id": "bang", "position_ms": at * 1000, "playing": True}))
+                await self.speak(ws, 0.8, 0.2, quiet=2.6)
+            await self.listen(ws, 1.0)
+            self.sounds = set(session.sounds)
+
+        self.run_session(["뱅 뱅 뱅", "예!", "노래 꺼"], script, on_user_text=on_user_text, holder=holder)
+        self.assertEqual(heard, ["노래 꺼"])
+        self.assertEqual(self.sounds, {"music"}, "the song has gone on")
+
+
 class MindTest(ActionsCase):
     """What the action lane makes of side talk."""
 

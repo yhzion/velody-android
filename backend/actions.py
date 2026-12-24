@@ -1987,6 +1987,11 @@ class Actions:
 
         await self.deliver(device, sing)
 
+    def on_sing(self, device: str, moment: dict) -> None:
+        """In this song she will hold the microphone out to him: what he sings then is no request (``side_talk``)."""
+        if session := self.phones.get(device):
+            session.context["sing"] = moment
+
     def on_next(self, device: str, asks: list[str]) -> None:
         self.prepared[device] = asks
 
@@ -2163,6 +2168,7 @@ def install(deps) -> Actions:
     actions = Actions(deps, roles=roles, music=music, weather=weather, stage=stage,
                       observer=observer, devloop=devloop, agent=agent_jobs, models=model_choice)
     stage.on_song, stage.on_next, stage.on_lesson, stage.on_back = actions.on_song, actions.on_next, actions.on_lesson, actions.stage_is_back
+    stage.on_sing = actions.on_sing
 
     def start() -> None:
         stage.start()
