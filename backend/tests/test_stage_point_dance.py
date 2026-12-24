@@ -326,7 +326,7 @@ class StoppedTest(Dances):
                 here[0] = not left
                 raise BrokenPipeError(32, "Broken pipe")
 
-            with mock.patch.object(point_dance, "scout", scout), self.assertRaises(point_dance.Unlearned) as caught:
+            with mock.patch.object(point_dance, "scout", scout), mock.patch.object(point_dance, "_broom"), self.assertRaises(point_dance.Unlearned) as caught:
                 point_dance.learn(TRACK, mock.Mock(), wanted=lambda: here[0])
             self.assertEqual(caught.exception.again, again)
 
