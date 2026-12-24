@@ -1114,7 +1114,7 @@ def move(file: Path, beats: dict, audio: Path | None = None, track_id: str | Non
     return {"name": re.sub(r"[^a-z0-9]+", "-", part["name"].lower()).strip("-") or "point", "says": part["says"], "kind": "real", "sure": part["sure"], "counts": counts, "keys": motion.FINE,
             "table": motion.pack(rows), "fingers": motion.pack_fingers(motion.fingers(body, at, one, counts)), "at": [round(float(at[c]), 3) for c in ones], "hands": part["hands"],
             **({"full": {"from": first, "counts": long, "keys": motion.FINE, "table": motion.pack(every), "fingers": motion.pack_fingers(motion.fingers(body, at, first, long)), "seen": spans}} if spans else {}),
-            "dancers": head.get("dancers") or catalog.members(head["song"]["artist"])}
+            "dancers": max(head.get("dancers") or 1, catalog.members(head["song"]["artist"]))}  # a file may say 1 of a name that was not known then
 
 
 # ------------------------------------------------------------------ for a song that is being prepared

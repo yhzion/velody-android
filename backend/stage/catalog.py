@@ -30,6 +30,7 @@ LIST = "https://www.melon.com/artist/songPaging.htm?startIndex=1&pageSize=50&lis
 _VARIANT = re.compile(r"\b(?:inst(?:rumental)?|remix|mix|edit|ver(?:sion)?|tv size|sped|slowed|acoustic|live|karaoke|english|japanese|chinese|jpn|eng|mr)\b|리믹스", re.I)
 _EXTRA = re.compile(r"[(\[].*?[)\]]|\s-\s.*$|-[^-]*\bver\b[^-]*-", re.I)
 _KANA = re.compile(r"[\u3040-\u30ff]")
+_TOGETHER = re.compile(r"\s+(?:&|feat\.?|ft\.?)\s+|\s*,\s*", re.I)  # several who sing: "A2O & A2O LITE"; "&TEAM" is one
 
 
 def _key(text: str) -> str:
@@ -41,11 +42,16 @@ def groups() -> list[list]:
     return json.loads(GROUPS.read_text())
 
 
-def members(artist: str) -> int:
-    """How many the group of this name has; 1 when it is no group that is known here."""
+def _group(artist: str) -> int:
+    """How many the group of this name has; 0 when it is no group that is known here."""
     said = {_key(x) for x in (re.sub(r"\(.*?\)", " ", artist), *re.findall(r"\((.*?)\)", artist),
                               re.sub(r"[^A-Za-z0-9&!*_ ]", " ", artist), re.sub(r"[^가-힣 ]", " ", artist))} - {""}
-    return next((count for name, ko, _, count, _ in groups() if said & {_key(name), _key(ko)}), 1)
+    return next((count for name, ko, _, count, _ in groups() if said & {_key(name), _key(ko)}), 0)
+
+
+def members(artist: str) -> int:
+    """How many the group of this name has, of several that are named together the largest; 1 when none is a group that is known here."""
+    return _group(artist) or max(map(_group, _TOGETHER.split(artist))) or 1
 
 
 def _rows(order: str, artist: int) -> list[tuple[str, bool]]:

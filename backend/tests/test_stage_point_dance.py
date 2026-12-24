@@ -205,6 +205,11 @@ class PointTest(Dances):
         self.assertEqual(whole["seen"], [[0, whole["counts"]]])
         self.assertEqual(motion.unpack(whole["table"]).shape, (whole["counts"] * keys + 1, motion.SIZE))
 
+    def test_a_group_that_was_kept_as_one_is_danced_by_all_of_it(self) -> None:
+        file = self.keep({**TRACK, "artist": "A2O & A2O LITE"})
+        file.write_text(file.read_text().replace('"dancers": 5', '"dancers": 1', 1))
+        self.assertEqual(point_dance.move(file, beats(), track_id="abc_123")["dancers"], 5)
+
     def test_another_recording_of_the_song_has_the_same_dance_at_its_own_times(self) -> None:
         rng = np.random.default_rng(2)
         song = np.maximum(0, rng.normal(size=(9600, 24))).astype(np.float32)
