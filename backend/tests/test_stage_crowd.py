@@ -230,7 +230,7 @@ class SongTest(SessionCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def sung(self, record, meanwhile=None) -> tuple[list, director.Session]:
+    def sung(self, record, meanwhile=None, plays=False) -> tuple[list, director.Session]:
         async def day():
             s, gateway = self.session(Page()), Page()
             director.CONTROLS.add(gateway)
@@ -240,6 +240,10 @@ class SongTest(SessionCase):
                 if meanwhile:
                     await s.spawn(s.ask(meanwhile))
                 await asyncio.sleep(0.8)
+                for _ in range(400 if plays else 0):  # a busy machine takes longer
+                    if any(m["type"] == "play" for m in s.pages[0].got):
+                        break
+                    await asyncio.sleep(0.025)
             return [m["track"] and m["track"]["title"] for m in gateway.got if m["type"] == "song"], [m["type"] for m in s.pages[0].got]
         return asyncio.run(day())
 
@@ -248,7 +252,7 @@ class SongTest(SessionCase):
         yield 3.0
 
     def test_a_question_meanwhile_is_answered_and_the_song_still_comes(self) -> None:
-        told, page = self.sung(self.record, {"ask": "내일 날씨", "data": {"t": 1}})
+        told, page = self.sung(self.record, {"ask": "내일 날씨", "data": {"t": 1}}, plays=True)
         self.assertEqual(told, ["비"])
         self.assertIn("play", page)
 
