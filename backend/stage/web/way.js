@@ -463,8 +463,10 @@ export class Way {
       const all = Math.hypot(to[0] - p[0], to[1] - p[1], to[2] - p[2]);
       let g = 0;
       const v = (a.lifted * ZOOM + 0.5) / m.s;
+      const edge = p[1] > to[1] ? clamp((s.stand0.x + s.from.top.r * 1.25 - p[0]) / (to[0] - p[0]), 0, 0.7) : 0; // it comes down when it is past the edge of what it stood on
       while (g < all) {
-        head.push([0, 1, 2].map((c) => lerp(p[c], to[c], g / all)));
+        const u = g / all;
+        head.push([lerp(p[0], to[0], u), lerp(p[1], to[1], edge ? smooth((u - edge) / (1 - edge)) : u), lerp(p[2], to[2], u)]);
         g += dt * Math.min(ZOOM * (g + v), s.v * 1.15);
       }
       start = 0.6;
@@ -682,6 +684,13 @@ export class Way {
     if (s.hero) solid.push(...s.heroStones);
     for (const [at, name] of [[s.stand, s.thing], [s.stand0, s.from?.thing]]) if (at && s.own.forms[name]) solid.push(...boxes({ parts: s.own.forms[name].parts, ...at, y: 0, size: 1 }, s.own.matters));
     if (s.leave?.kind === 'tilt') solid.push(this.wall(s)); // the next ground stands there already
+    const small = (stones, point, turn, k) => solid.push(...(stones ?? []).map((q) => {
+      const [x, y, z] = point([q.x, q.y, q.z]);
+      return { ...q, x, y, z, ax: turn(q.ax), ay: turn(q.ay), az: turn(q.az), hx: q.hx * k, hy: q.hy * k, hz: q.hz * k };
+    }));
+    const [prev, next] = [this.scenes[s.k - 1], this.scenes[s.k + 1]]; // on the things of the links the great ones of the neighbours are seen in small
+    if (s.leave?.kind === 'onto') small(next.heroStones, (p) => s.leave.fit.point(p), (p) => s.leave.fit.turn(p), s.leave.fit.s);
+    if (prev?.leave.kind === 'lift') small(prev.heroStones, (p) => prev.leave.fit.back(p), (p) => prev.leave.fit.unturn(p), 1 / prev.leave.fit.s);
     const done = [];
     const verses = this.verses(s);
     for (const [q, lines] of verses.entries()) {
@@ -1644,6 +1653,14 @@ export class Way {
     const sights = s.boards.map((b) => ({ eyes: [0.02, 0.3, 0.55, 0.8, 1].map((u) => this.read(s, 'at', lerp(b.t0, b.t1, u))), aims: aims(b, 9, 4), x: b.x, z: b.z, far: b.d * 2.4, board: plate(b) }));
     if (s.leave?.at) for (const _ of [0]) sights.push({ eyes: [2.6, 1.8, 1, 0.4].map((u) => this.read(s, 'at', s.end - u)), aims: [[s.leave.at[0], Math.max(0.3, s.leave.at[1]), s.leave.at[2]]], x: s.leave.at[0], z: s.leave.at[2], far: 14 });
     if (s.stand0) sights.push({ eyes: [0.4, 1.2, 2, 2.8].map((u) => this.read(s, 'at', s.t + u)), aims: [[s.stand0.x, (s.from.hole ?? s.from.top).y, s.stand0.z]], x: s.stand0.x, z: s.stand0.z, far: 12 });
+    const next = s.leave?.kind === 'lift' ? this.scenes[s.k + 1] : null;
+    for (const b of next?.boards ?? []) { // the first lines above all this are read over it, while it is getting small
+      if (b.t0 > (s.leave.till ?? next.t + 3)) break;
+      const there = (p) => s.leave.fit.point(p);
+      const [x, , z] = there([b.x, b.y0, b.z]);
+      const eyes = [0.02, 0.25, 0.5, 0.75, 1].map((u) => there(this.read(next, 'at', lerp(b.t0, b.read, u))));
+      sights.push({ eyes, aims: aims(b, 9, 4).map(there), x, z, far: Math.max(...eyes.map((e) => Math.hypot(e[0] - x, e[2] - z))) });
+    }
     for (const b of s.boards) { // and Velody, while she is beside a line
       const seen = [0.15, 0.5, 0.85].map((u) => lerp(b.t0, b.t1, u)).map((t) => [this.read(s, 'at', t), this.read(s, 'she', t, [0, 0, 0, 0, 0], 5)]);
       for (const [e, h] of seen) sights.push({ eyes: [e], aims: [[h[0], h[1] + h[4] + h[3] * 1.2, h[2]]], x: h[0], z: h[2], far: 16 });
