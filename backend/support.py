@@ -45,7 +45,7 @@ AGAIN_S = 45 * 60  # the same thing is not explained again for so long
 ANNOUNCED_S = 120.0  # a passage or a hymn that is named again after so long is shown again
 SUM_LATER_S = 3 * 86400  # a record without a summary gets one as long as it is not older than this
 CONTEXT_LINES = 14
-SENSE_S, SENSE_WINDOW_S = 5.0, 10.0
+VOICES = ("speech", "singing", "hymn", "sermon", "meeting", "chat", "crowd")  # sounds in which somebody says something
 SURE, UNSURE = 0.75, 0.45
 WITHIN_S = 7.0
 
@@ -83,7 +83,8 @@ ask: the question to look up, complete by itself, in Korean. search: true when i
 see: the English and the Korean name of a person, product, company, place or thing of which a real picture helps; else null."""
 
 ASKED = """\nThe last line was said to you, or asks what something is. It gets a card whatever the rules above say: kind "answer". When it asks you to do something (send, enter, play, call, buy, change) and not to find out or show something, kind is "order". \
-When you cannot tell what it is about, kind is "unclear"."""
+When you cannot tell what it is about, kind is "unclear".
+"earlier" is what was said on other days. When he asks about that, the answer from it stands whole in text, with the day, and search is false; otherwise leave it aside."""
 
 NOTES = """You write the minutes of what was said around a Korean man, from the lines of a speech recogniser, which mishears words. Write in Korean, in short complete sentences (합니다체).
 Use only what the lines say. Nothing is added, guessed or judged; names that are unclear are left out. If something was left open, say that it is open. Speakers are not known: never claim who said what unless the lines name him.
@@ -141,14 +142,11 @@ class Support:
         self.hint: str = kept["hint"]
         self.told = bool(self.hint and situation_in(self.hint))  # he has said himself what this is
         self.record: str | None = None
-        self.sounds: dict[str, float] = {}  # what the place sounds like, name -> 0..1
+        self._sounds: deque[dict[str, float]] = deque(maxlen=5)  # what the last utterances sounded like, name -> 0..1
         self._vad = session._new_vad()
         self._vad.end_frames, self._vad.max_frames = QUIET_FRAMES, round(MOST_S / FRAME_SECONDS)
         self._began = 0.0
         self._heard: asyncio.Queue[tuple[np.ndarray, float, bool]] = asyncio.Queue(maxsize=32)
-        self._window: deque[np.ndarray] = deque(maxlen=round(SENSE_WINDOW_S / FRAME_SECONDS))
-        self._sensed_at = 0.0
-        self._sensing: asyncio.Task | None = None
         self._lines: deque[tuple[float, str, str]] = deque(maxlen=60)  # (when, kind, text)
         self._fresh: list[str] = []  # what nobody has looked at yet
         self._spoken_at = 0.0  # when the last of it came
@@ -266,7 +264,6 @@ class Support:
 
     def listen(self, frame: np.ndarray, held: bool = False) -> None:
         """One frame of the microphone. ``held``: he holds the screen of a muted phone, so the words are for her."""
-        self._window.append(frame)
         was, now = self._vad.active, self.now()
         done = self._vad.feed(frame)
         if self._vad.active and not was:
@@ -275,9 +272,6 @@ class Support:
             done = [piece] if (piece := self._vad.flush()) is not None else []
         for audio in done:
             self._queue(audio, held)
-        if self.sense is not None and (self._vad.active or done) and now - self._sensed_at > SENSE_S and (self._sensing is None or self._sensing.done()):
-            self._sensed_at = now
-            self._sensing = self._spawn(self._feel(np.concatenate(self._window)))
 
     def flush(self, held: bool = False) -> None:
         """Nothing more comes for now: what he was saying is complete."""
@@ -289,12 +283,18 @@ class Support:
             log.warning("session %s support: recognition is too slow, %d s were not written down", self.session.id, len(self._heard.get_nowait()[0]) // 24000)
         self._heard.put_nowait((audio, self._began, held))
 
-    async def _feel(self, audio: np.ndarray) -> None:
+    async def _feel(self, audio: np.ndarray) -> dict[str, float]:
+        """What it sounds like; {} when nobody can tell, and then the words must do."""
         try:
-            self.sounds = await asyncio.wait_for(self.sense(audio), SENSE_S)
-        except Exception as exc:  # noqa: BLE001 - without it the words must do
-            self.sounds = {}
+            return await self.sense(audio) if self.sense is not None else {}
+        except Exception as exc:  # noqa: BLE001
             log.info("no sense of the place: %s", type(exc).__name__)
+            return {}
+
+    @property
+    def sounds(self) -> dict[str, float]:
+        """What the place sounds like."""
+        return {name: sum(one.get(name, 0.0) for one in self._sounds) / len(self._sounds) for name in (self._sounds[-1] if self._sounds else ())}
 
     async def _understand(self) -> None:
         while True:
@@ -305,26 +305,30 @@ class Support:
                 self._heard.task_done()
 
     async def _read(self, audio: np.ndarray, began: float, held: bool) -> None:
+        feeling = asyncio.create_task(self._feel(audio))
         try:
             text = phrases.without_fillers((await self.session.deps.transcribe(self.session.as_wav(audio))).strip())
         except Exception as exc:  # noqa: BLE001
             log.warning("session %s support: not understood: %s", self.session.id, exc)
             return
-        if not text or phrases.is_hallucination(text):
-            return
+        sounds = await feeling
+        if not text or phrases.is_hallucination(text) or sounds and max(sounds.get(voice, 0.0) for voice in VOICES) < 0.1:
+            return  # to a piano alone the recogniser says "아멘"
+        self._sounds.append(sounds)
         if self.session.deps.memory is not None:
             text = await asyncio.to_thread(self.session.deps.memory.apply_corrections, text)
-        await self.heard(text, began, held)
+        await self.heard(text, began, held, sounds)
 
-    async def heard(self, text: str, at: float, held: bool = False) -> None:
-        """Words were said near him at ``at``."""
+    async def heard(self, text: str, at: float, held: bool = False, sounds: dict[str, float] | None = None) -> None:
+        """Words were said near him at ``at``. ``sounds``: what they sounded like."""
         if not self.on:
             return await self._write(text, at, "said")  # the last ones before he turned it off
         called = held or phrases.called(text)
         if (on := wish(text)) is False and (called or len(phrases.normalize(text)) < 24):
             return await self.switch(False)
         own = not called and from_song(text, self.session.lyrics_now())
-        sung = own or not called and self.sounds.get("singing", 0.0) > 0.5 > self.sounds.get("speech", 0.0)
+        singing = (sounds or {}).get("singing", 0.0)
+        sung = own or not called and singing > 0.45 and singing > (sounds or {}).get("speech", 0.0)
         await self._write(text, at, "song" if sung else "asked" if called else "said")
         if own or on or sung and self.session.music_playing:
             return
@@ -434,7 +438,10 @@ class Support:
 
     async def _look(self, new: list[str], asked: str) -> None:
         try:
-            answer = parsed(await self.ask("support", LOOK + (ASKED if asked else ""), await asyncio.to_thread(self._view, new), 500, WITHIN_S))
+            view = await asyncio.to_thread(self._view, new)
+            if asked and self.session.deps.recall is not None and (before := await self.session.deps.recall(asked, 4)):
+                view = f"earlier: {json.dumps(before, ensure_ascii=False)[:3000]}\n{view}"
+            answer = parsed(await self.ask("support", LOOK + (ASKED if asked else ""), view, 500, WITHIN_S))
         except Exception as exc:  # noqa: BLE001
             log.warning("session %s support: nobody could look: %s", self.session.id, exc)
             if asked:
@@ -469,7 +476,7 @@ class Support:
         now, kind, term = self.now(), str(card.get("kind") or ""), phrases.normalize(str(card.get("term") or card.get("title") or ""))
         if kind not in ("answer", "term", "person", "thing", "number", "point", "song") or not term or now - self._shown.get(term, -AGAIN_S) < AGAIN_S:
             return False
-        if self.session.music_playing and not self.session.lyrics_now() and self.sounds.get("speech", 0.0) < 0.5:
+        if self.session.music_playing and not self.session.lyrics_now() and self.sounds.get("speech", 0.0) <= self.sounds.get("singing", 0.0):
             return False  # nobody can tell whether these are words of somebody or of the song
         if kind == "point" and self.situation != "meeting":
             return False

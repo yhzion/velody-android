@@ -220,6 +220,20 @@ class ListeningTest(Room):
         self.assertEqual([line["text"] for line in self.lines()], ["불 꺼 줘 그리고 메일 보내", "다음 안건으로 넘어갑시다"])
         self.assertEqual((self.reached, FakeHaru.opened, self.sounds(events)), ([], [], 0))
 
+    def test_what_the_recogniser_makes_of_a_piano_is_not_written_down(self):
+        heard = [{"speech": 0.0, "music": 1.0}, {"speech": 0.9, "music": 0.2}]
+
+        async def sense(audio):
+            return heard.pop(0)
+
+        async def script(ws, session):
+            await self.speak(ws, 1.2, quiet=1.0)
+            await self.speak(ws, 1.2, quiet=1.0)
+            await until(lambda: self.lines())
+
+        self.room(script, heard=["아멘 할렐루야", "다 같이 일어나시겠습니다"], sense=sense)
+        self.assertEqual([line["text"] for line in self.lines()], ["다 같이 일어나시겠습니다"])
+
     def lines(self):
         return [line for record in self.store.records("test") for line in self.store.lines(record["id"])]
 
@@ -280,7 +294,7 @@ class ListeningTest(Room):
 
 
 class CardsTest(Room):
-    def shown(self, *said, playing=False, lyrics="", sense=None, before=None):
+    def shown(self, *said, playing=False, lyrics="", sounds=None, before=None):
         """The cards that come of the words ``said``, one after another."""
         async def script(ws, session):
             if playing:
@@ -290,7 +304,7 @@ class CardsTest(Room):
                 before(session.support)
             for text in said:
                 asked, was = len(self.model.asked), len(self.screen.cards)
-                await session.support.heard(text, time.time())
+                await session.support.heard(text, time.time(), sounds=sounds)
                 await asyncio.sleep(0.35)
                 self.looks.append(len(self.model.asked) - asked)
             self.session = session
@@ -335,7 +349,7 @@ class CardsTest(Room):
 
     def test_a_song_that_is_sung_there_may_be_named(self):
         self.model.cues = [cue("song", "봄날", ask="보고 싶다 이렇게 말하니까 더 보고 싶다 라는 가사의 노래")]
-        cards = self.shown("보고 싶다 이렇게 말하니까 더 보고 싶다", before=lambda s: s.sounds.update(singing=0.9, speech=0.1))
+        cards = self.shown("보고 싶다 이렇게 말하니까 더 보고 싶다", sounds={"singing": 0.9, "speech": 0.6})
         self.assertEqual([card["kind"] for card in cards], ["song"])
         self.assertIn("(보고 싶다", self.model.asked[0][2])
 
