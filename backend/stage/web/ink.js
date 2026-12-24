@@ -245,7 +245,11 @@ void main() {
   c = clear(c * uLamp.rgb, base);
   sideC *= uLamp.rgb;
   c = mix(c, uBright > .5 ? min(vec3(1.), c * 1.25 + .12) : c * .8, heat * .7);
+#ifdef METAL
+  c = mix(c, uGround, fInk.w * .46); // grey already: a word that waits must not sink
+#else
   c = mix(c, uGround, fInk.w * .62);
+#endif
   sideC = mix(sideC, uGround, fInk.w * .55);
   float all = a + sa * (1. - a);
   o = vec4(c * a + sideC * sa * (1. - a), all) * see;
