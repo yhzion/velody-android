@@ -151,12 +151,14 @@ class VadSegmenter:
 
     The noise floor adapts on quiet frames. An utterance starts after
     ``start_frames`` voiced frames and ends after ``end_frames`` quiet frames;
-    it keeps ``preroll`` frames before the start. ``flush`` ends an utterance
+    it keeps ``preroll`` frames before the start, because a soft first sound ("ㅎ", "ㅅ")
+    fills too little of its frame to count as voiced. With them the longest one is 30 s,
+    which is what recognition hears at once. ``flush`` ends an utterance
     when the phone stops sending (its wake gate only sends voiced audio).
     """
 
     def __init__(self, start_frames: int = 2, end_frames: int = END_FRAMES, preroll: int = 3, min_frames: int = 3,
-                 max_frames: int = 225, ratio: float = 3.0, floor: float = 0.004):
+                 max_frames: int = 222, ratio: float = 3.0, floor: float = 0.004):
         self.start_frames = start_frames
         self.end_frames = end_frames
         self.preroll = preroll
@@ -166,6 +168,7 @@ class VadSegmenter:
         self.noise = floor
         self.floor = floor
         self._recent: list[np.ndarray] = []
+        self._lead = 0  # how many quiet frames ``speech`` begins with
         self.speech: list[np.ndarray] = []
         self._voiced_run = 0
         self._quiet_run = 0
@@ -187,21 +190,18 @@ class VadSegmenter:
             self.noise = 0.95 * self.noise + 0.05 * max(level, self.floor)
         out: list[np.ndarray] = []
         if not self.active:
-            if voiced:
-                self._voiced_run += 1
-                self._recent.append(frame)
-            else:
-                self._voiced_run = 0
-                self._recent = list(self._recent[-self.preroll:])
+            self._voiced_run = self._voiced_run + 1 if voiced else 0
+            self._recent = [*self._recent, frame][-(self.preroll + self._voiced_run):]
             if self._voiced_run >= self.start_frames:
                 self.active = True
                 self.speech = list(self._recent)
+                self._lead = len(self.speech) - self._voiced_run
                 self._recent = []
                 self._quiet_run = 0
             return out
         self.speech.append(frame)
         self._quiet_run = 0 if voiced else self._quiet_run + 1
-        if self._quiet_run >= self.end_frames or len(self.speech) >= self.max_frames:
+        if self._quiet_run >= self.end_frames or len(self.speech) - self._lead >= self.max_frames:
             seg = self.flush()
             if seg is not None:
                 out.append(seg)
@@ -217,7 +217,7 @@ class VadSegmenter:
         self._voiced_run = 0
         self._quiet_run = 0
         core = speech[: max(0, len(speech) - quiet)]
-        if len(core) - self.start_frames < self.min_frames:
+        if len(core) - self._lead - self.start_frames < self.min_frames:
             return None
         return np.concatenate(core)
 

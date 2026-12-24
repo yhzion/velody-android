@@ -13,6 +13,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Before
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.AudioDeviceInfoBuilder
@@ -102,7 +103,14 @@ class DuplexAudioTest {
         idle()
     }
 
+    private val opened = mutableListOf<DuplexAudio>()
+
+    /** A recorder that is left running reads on through the tests after this one. */
+    @After
+    fun down() = opened.forEach { it.switch(CaptureMode.OFF) }
+
     private fun audio(): DuplexAudio = DuplexAudio(context, thread).also {
+        opened.add(it)
         idle()
         it.listener = object : DuplexAudio.Listener {
             override fun onAudioInUse(now: AudioInUse) {
@@ -239,13 +247,13 @@ class DuplexAudioTest {
     }
 
     @Test
-    fun aBluetoothHeadsetStillTalksThroughItsOwnMicrophone() {
+    fun aBluetoothHeadsetIsAskedForItsMicrophoneAndThePhonesOwnListensUntilItIsThere() {
         connectBluetooth(BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET)
         val audio = audio()
         audio.switch(CaptureMode.FULL)
         assertEquals(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, manager.communicationDevice?.type)
         assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
-        assertEquals(listOf(AudioInUse(true, "bt_sco", "bt_sco")), inUse)
+        assertEquals("its link never stands here", listOf(AudioInUse(true, "builtin_mic", "bt_sco")), inUse)
         audio.switch(CaptureMode.OFF)
         assertNull(manager.communicationDevice)
     }
@@ -298,7 +306,7 @@ class DuplexAudioTest {
         shadow.addOutputDevice(calls, true)
         settle()
         assertEquals(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, manager.communicationDevice?.type)
-        assertEquals(AudioInUse(true, "bt_sco", "bt_sco"), inUse.last())
+        assertEquals("the phone's microphone until the headset's delivers", AudioInUse(true, "builtin_mic", "bt_sco"), inUse.last())
     }
 
     @Test

@@ -543,10 +543,10 @@ class QuickEndTest(HandoverCase):
             self.assertEqual(session.closing(text, before), closing, text)
 
     async def test_what_is_longer_than_recognition_can_hear_is_recognised_in_parts(self):
-        """Nothing falls out when the detector cuts a piece for its length: the 10 frames here are 30 s in service."""
+        """Nothing falls out when the detector cuts a piece for its length: the 9 frames here (and the quiet ones before them) are 30 s in service."""
         self.mind_.plans = {}
         phone, session = await self.conversation("tap")
-        session.vad.max_frames = 10
+        session.vad.max_frames = 9
         parts = "아주 긴 설명", "그 다음 말", "맨 끝 말"
         for words in parts:
             self.pitches[words] = 220 + 170 * len(self.pitches)

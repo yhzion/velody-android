@@ -51,6 +51,17 @@ class VadTest(unittest.TestCase):
         self.assertIsNotNone(seg)
         self.assertFalse(vad.active)
 
+    def test_the_soft_beginning_of_a_word_is_kept_and_an_older_sound_is_not(self) -> None:
+        vad = VadSegmenter()
+        knock, quiet, soft, loud = (np.full(FRAME_SAMPLES, level, np.float32) for level in (0.2, 0.0, 0.005, 0.1))
+        out = [s for f in [knock] + [quiet] * 10 + [soft] + [loud] * 8 + [quiet] * 6 for s in vad.feed(f)]
+        self.assertEqual([round(float(rms(f)), 3) for f in frames(out[0])], [0.0, 0.0, 0.005] + [0.1] * 8)
+
+    def test_a_click_after_silence_is_not_an_utterance(self) -> None:
+        vad = VadSegmenter()
+        audio = np.concatenate([np.zeros(SAMPLE_RATE, np.float32), tone(0.3), np.zeros(SAMPLE_RATE, np.float32)])
+        self.assertEqual([s for f in frames(audio) for s in vad.feed(f)], [])
+
     def test_click_is_not_an_utterance(self) -> None:
         vad = VadSegmenter()
         audio = np.concatenate([tone(0.3), np.zeros(SAMPLE_RATE, np.float32)])
