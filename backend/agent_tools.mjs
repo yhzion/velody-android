@@ -38,7 +38,9 @@ export default function tools(pi) {
   add("calendar_events", "List the boss's calendar entries. When he has two accounts, the answer says which one each part comes from.", { from: s("a date (2026-12-24), today, tomorrow, a weekday or RFC3339"), to: s("the end, in the same form"), query: o("words to look for") }, true);
 
   // What changes something outside goes to the gateway as a proposal. It is frozen when it is made, and the gateway itself words the question.
-  const propose = (kind, description, parameters) => REACH.has("propose") && pi.registerTool({
+  // A job that reads his mail or calendar may only propose what is about those (agent_acts.PRIVATE_ACTS): the broker refuses the rest.
+  const PRIVATE = REACH.has("mail_search") || REACH.has("calendar_events"), ABOUT = new Set(["cal_add", "cal_change", "cal_delete", "mail", "mail_move"]);
+  const propose = (kind, description, parameters) => REACH.has("propose") && (!PRIVATE || ABOUT.has(kind)) && pi.registerTool({
     name: kind, label: kind, approval: "read", description, parameters: z.object(parameters).strict(),
     execute: async (_id, given, signal) => {
       const made = await ask("propose", { kind, given }, signal);
@@ -52,13 +54,24 @@ export default function tools(pi) {
     },
   });
   const BUTTON = " The boss is asked with a button, in the gateway's own words; this waits for him.";
+  const account = about => z.enum(["company", "google"]).optional().describe(about + " company (his work account, Microsoft 365) or google (his Gmail and Google Calendar); company when he has not said, google for a mail with files.");
+  const at = about => z.string().describe(about + ", as Korean local time 2026-12-25T15:00; a whole day is a bare date, and then end is the day after the last one");
+  propose("cal_add", "Put one entry into his calendar, without guests." + BUTTON,
+    { calendar: account("Which calendar:"), title: s("the title"), start: at("when it begins"), end: at("when it ends; an hour after the start when he has not said"), place: o("where") });
+  if (PRIVATE) {
+    propose("cal_change", "Change one entry of his calendar: its title, time or place. Give only what changes; start alone keeps its length." + BUTTON,
+      { id: s("the id that calendar_events gave, such as c3"), title: o("new title"), start: o("new start, 2026-12-25T15:00"), end: o("new end"), place: o("new place") });
+    propose("cal_delete", "Take one entry out of his calendar." + BUTTON, { id: s("the id that calendar_events gave, such as c3") });
+    propose("mail_move", "Move mails that mail_search or mail_read has shown: to the trash (that is how a mail is deleted), the archive or the spam folder. The company's mail cannot be moved to spam, only his Gmail." + BUTTON,
+      { ids: z.array(z.string()).describe("the ids exactly as they were given, at most 20"), to: z.enum(["trash", "archive", "spam"]) });
+  }
   propose("place", "Put finished files from /work or /in where the boss wants them. New documents below ~/Documents/벨로디/ need no question; the boss is asked with a button about any other place, about replacing a file, and about scripts and settings, which he reads whole (text of at most 8000 characters).",
     { files: z.array(z.object({ from: z.string().describe("/work/..."), to: z.string().describe("whole path, ~/Documents/벨로디/표.xlsx") })) });
   propose("move", "Move or rename the boss's own files within ~/Documents, ~/Downloads, ~/Desktop, ~/Pictures, ~/Music and ~/Videos. Never replaces anything; folders are made as needed. Documents and pictures that keep their names need no question; the boss is asked with a button about new names, folders and programs.",
     { moves: z.array(z.object({ from: z.string(), to: z.string() })) });
   propose("delete", "Move files or folders of the boss to the trash." + BUTTON, { paths: z.array(z.string()) });
-  propose("mail", "Send a mail." + BUTTON, { to: z.array(z.string()).describe("addresses; never guessed"), cc: z.array(z.string()).optional(), bcc: z.array(z.string()).optional(), subject: z.string(), body: z.string().describe("whole text"),
-    files: z.array(z.string()).optional().describe("/work/... to attach") });
+  propose("mail", "Send a mail from one of his accounts." + BUTTON, { from: account("From which account:"), to: z.array(z.string()).describe("addresses; never guessed"), cc: z.array(z.string()).optional(), bcc: z.array(z.string()).optional(),
+    subject: z.string(), body: z.string().describe("whole text"), files: z.array(z.string()).optional().describe("/work/... to attach; only when it goes from google") });
   propose("telegram", "Send text and files to the boss's own Telegram." + BUTTON, { text: z.string(), files: z.array(z.string()).optional() });
   propose("command", "Run one short line of shell on the workstation or the Mac, for what no other tool does: restarting a service, pushing a branch. He reads the line itself, so keep it short and plain: no wildcards, variables, braces or backslashes, and nothing in ~/Documents and its like." + BUTTON,
     { command: z.string(), where: z.string().optional().describe("here or mac") });

@@ -59,6 +59,7 @@ class Span(NamedTuple):
     ends: datetime
     whole: bool
     told: dict
+    key: str = ""  # by which the agent may name this entry again to have it changed: none for one of the published calendar
 
 
 # ------------------------------------------------------------- the way to it
@@ -110,6 +111,10 @@ class Diary:
 
     def there(self) -> bool:
         return there() or company.way("calendar") is not None
+
+    def forget(self) -> None:
+        """An entry has been put in, moved or taken out: the copy of the account is read again when he next asks."""
+        self._near = None
 
     def warm(self) -> None:
         """He may be about to ask."""
@@ -368,7 +373,7 @@ def _spans_of(events: list[dict]) -> list[Span]:
         else:
             place = _plain(event.get("location") or "", PLACE_CHARS)
             told = {"title": _plain(title, TITLE_CHARS) or UNTITLED, **({"place": place} if place else {})}
-        spans.append(Span(begins, ends, whole, told))
+        spans.append(Span(begins, ends, whole, told, str(event.get("id") or "")))
     if bad:
         log.warning("%d entries cannot be read", bad)
     return spans
@@ -379,23 +384,23 @@ def _here(at: dict, whole: bool) -> datetime:
     return datetime.fromisoformat(at["dateTime"]) if whole else company_read.here(at)
 
 
-def entries(events: list[dict], first: date, last: date, words: str = "") -> dict:
-    """The entries of the account on these days for the agent; with ``words``, those that show one of them. Days without any are left out."""
-    days = on_days(_spans_of(events), [first + timedelta(days=n) for n in range((last - first).days + 1)], datetime.now(HERE).replace(tzinfo=None))["days"]
+def entries(events: list[dict], first: date, last: date, words: str = "", keys: bool = False) -> dict:
+    """The entries of the account on these days for the agent; with ``words``, those that show one of them; ``keys``: and the mark each is named by. Days without any are left out."""
+    days = on_days(_spans_of(events), [first + timedelta(days=n) for n in range((last - first).days + 1)], datetime.now(HERE).replace(tzinfo=None), keys=keys)["days"]
     asked = words.lower().split()
     for day in days:
         day["events"] = [event for event in day["events"] if not asked or any(word in f"{event['title']} {event.get('place', '')}".lower() for word in asked)]
     return {"days": [day for day in days if day["events"]]}
 
 
-def on_days(spans: list[Span], days: list[date], now: datetime) -> dict:
-    """What stands on these days, as one set of facts for screen and voice."""
+def on_days(spans: list[Span], days: list[date], now: datetime, keys: bool = False) -> dict:
+    """What stands on these days, as one set of facts for screen and voice; ``keys``: and by which mark the agent may name each one again."""
     found = []
     for day in days:
         opens = datetime.combine(day, datetime.min.time())
         closes, away = opens + timedelta(days=1), (day - now.date()).days
         events = []
-        for begins, ends, whole, told in sorted(spans, key=lambda span: (not span.whole, span.begins, span.ends)):
+        for begins, ends, whole, told, key in sorted(spans, key=lambda span: (not span.whole, span.begins, span.ends)):
             if not (begins < closes and ends > opens or begins == ends and opens <= begins < closes):
                 continue
             a, z = max(begins, opens), min(ends, closes)
@@ -406,7 +411,7 @@ def on_days(spans: list[Span], days: list[date], now: datetime) -> dict:
             else:
                 when = {"time": f"{_spoken(a)}부터 {'자정' if z == closes else _spoken(z)}까지", "clock": f"{a:%H:%M}–{'24:00' if z == closes else f'{z:%H:%M}'}"}
             state = {"state": "지났다" if z <= now else "하는 중" if a <= now else "아직 안 했다"} if away == 0 and when["clock"] != WHOLE_DAY else {}
-            events.append({**told, **when, **state})
+            events.append({**told, **when, **state, **({"id": key} if keys and key else {})})
         found.append({"day": {0: "오늘", 1: "내일", 2: "모레"}.get(away, f"{day.month}월 {day.day}일"), "date": day.isoformat(), "weekday": "월화수목금토일"[day.weekday()] + "요일", "events": events})
     return {"days": found}
 

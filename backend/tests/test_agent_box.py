@@ -151,19 +151,27 @@ print([call(248, b"user", b"velody-test", b"x", 1, ring) for ring in (-3, -4, -5
 
 class BrokerTest(BoxCase):
     def broker(self, **about):
-        spec = {"order": "일", "private": False, "chore": False, "means": [], "models": ["m"]} | about
+        spec = {"order": "일", "private": False, "chore": False, "means": [], "models": ["m"], "memory": str(self.folder / "memory")} | about
         broker = agent_box.Broker(self.memory / f"s{len(list(self.memory.iterdir()))}", spec, self.folder, {}, self.memory)
         self.addCleanup(broker.server_close)
         return broker
 
     def test_what_reads_his_mail_has_no_other_way_out(self):
         broker = self.broker(private=True, means=["mail"])
-        self.assertEqual(broker.reach, {"mail_search", "mail_read"})
-        for name in ("search_web", "open_page", "bring", "propose", "outcome", "progress", "calendar_events", "rex_tab"):
+        self.assertEqual(broker.reach, {"mail_search", "mail_read", "propose"})
+        for name in ("search_web", "open_page", "bring", "progress", "calendar_events", "rex_tab"):
             with self.assertRaises(Refused):
                 broker.look(name, {"query": "하나은행"})
+        for kind in ("web", "place", "move", "delete", "command", "telegram", "tab_say"):  # what it may propose is only about his mail and calendar
+            with self.assertRaises(Refused, msg=kind):
+                broker.look("propose", {"kind": kind, "given": {}})
+        self.assertFalse(list(self.folder.glob("acts/*")), "nothing of it lies on the disk")
+        self.assertEqual(self.broker(private=True, means=[]).reach, set())
         for other in (self.broker(), self.broker(chore=True)):
             self.assertFalse(other.reach & set(agent_box.private_read.TOOLS))
+        for kind in ("cal_change", "cal_delete", "mail_move"):  # by the marks of what has been read, which only that job has
+            with self.assertRaises(Refused, msg=kind):
+                self.broker().look("propose", {"kind": kind, "given": {}})
 
     def test_what_it_does_not_know_in_a_request_is_left_out(self):
         call = {"id": "1", "type": "function", "function": {"name": "f", "arguments": "{}"}}

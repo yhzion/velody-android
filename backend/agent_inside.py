@@ -15,7 +15,8 @@ import threading
 BROKER, PORT = "/run/broker.sock", 9000
 OMP = "/opt/velody/omp"
 TOOLS = ["bash", "read", "write", "edit", "grep", "glob", "eval", "task", "wait"]  # of omp's own; its web search would only say that there is no way out
-ACTS = ["place", "move", "delete", "mail", "telegram", "command", "mac_place", "tab_say", "tab_close", "tab_new"]  # of agent_tools.mjs
+ACTS = ["place", "move", "delete", "mail", "cal_add", "telegram", "command", "mac_place", "tab_say", "tab_close", "tab_new"]  # of agent_tools.mjs
+PRIVATE_ACTS = ["cal_add", "cal_change", "cal_delete", "mail", "mail_move"]  # of a job that reads his mail or calendar
 
 
 def outside() -> str:
@@ -74,7 +75,8 @@ def main(models: list[str]) -> int:
         shutil.copy(f"/opt/velody/{name}", "/home/agent/.omp/agent/")
     prompt, goes_on = sys.stdin.buffer.read(), any(name.endswith(".jsonl") for name in os.listdir("/session"))
     reach, code = os.environ["VELODY_REACH"].split(","), 1
-    tools = ",".join([*TOOLS, *(name for name in reach if name != "propose"), *(ACTS if "propose" in reach else [])])
+    acts = PRIVATE_ACTS if {"mail_search", "calendar_events"} & set(reach) else ACTS
+    tools = ",".join([*TOOLS, *(name for name in reach if name != "propose"), *(acts if "propose" in reach else [])])
     for model in models:  # the next one goes on where one has given up without an answer
         done = subprocess.run([OMP, "-p", "--model", f"velody/{model}", "--thinking", os.environ["VELODY_THINKING"], "--auto-approve", "--tools", tools, "--no-title", "--no-lsp", "--offline", "--wait-async", "--no-extensions", "--no-skills",
                                "--no-rules", "--no-context-files", "--trusted-extension", "/opt/velody/agent_tools.mjs", "--append-system-prompt", "/opt/velody/system.md", "--session-dir", "/session",

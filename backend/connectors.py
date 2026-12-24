@@ -22,6 +22,7 @@ import microsoft
 from company_read import AWAY, GONE, HERE, SIGNED_OUT, SPENT, Unread
 
 READS = "읽기만 해요. 메일을 보내거나 일정을 고치지 않아요. 읽은 내용은 {}대답을 만들려고 고르신 언어 모델 회사로 보내져요."
+CHANGES = "메일을 보내고 지우고 옮기고, 일정을 넣고 고치고 지우는 것은 할 때마다 버튼으로 확인한 뒤에만 해요. 읽은 내용은 {}대답을 만들려고 고르신 언어 모델 회사로 보내져요."
 AGAIN = "다시 확인"
 AGAIN_S = 5.0  # what does not work is looked at again when he opens the settings, but not at every touch there
 
@@ -72,8 +73,8 @@ def _through_claude(device: str) -> dict:
 
 
 CONNECTORS = (
-    Connector("microsoft", "회사 메일과 일정", "Microsoft 365", READS.format("") + " 로그인은 마이크로소프트 화면에서 하고, 비밀번호는 벨로디에게 오지 않아요.", _official, microsoft, microsoft),
-    Connector("company", "회사 메일과 일정", "Microsoft 365, Claude를 통해", READS.format("보스의 Claude를 거쳐 오고, ") + " 읽을 때마다 Claude 사용량을 조금 써요.", _through_claude, company_read),
+    Connector("microsoft", "회사 메일과 일정", "Microsoft 365", READS.format("") + " 보내기와 고치기는 Claude를 통해서만 해요. 로그인은 마이크로소프트 화면에서 하고, 비밀번호는 벨로디에게 오지 않아요.", _official, microsoft, microsoft),
+    Connector("company", "회사 메일과 일정", "Microsoft 365, Claude를 통해", CHANGES.format("보스의 Claude를 거쳐 오고, ") + " 읽고 바꿀 때마다 Claude 사용량을 조금 써요.", _through_claude, company_read),
 )
 
 

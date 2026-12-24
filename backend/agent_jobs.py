@@ -88,6 +88,11 @@ class Job:
     def unit(self) -> str:
         return f"velody-job-{self.id}"
 
+    @property
+    def acts_dir(self) -> Path:
+        """Where its proposals lie: those of a job that reads his mail or calendar hold what stands there, and are kept in memory."""
+        return (self.memory if self.private else self.folder) / "acts"
+
 
 _jobs: dict[str, Job] = {}
 _strays: dict[str, Job] | None = None  # boxes that run and that nobody knows any more; None: it has not been possible to look for them
@@ -161,7 +166,7 @@ def _launch_when_free(job: Job) -> None:
 
 def _launch(job: Job) -> None:
     """Start the run. Tests put something else here."""
-    given = {key: value for key, value in os.environ.items() if key in ("PATH", "SSH_AUTH_SOCK", "VELODY_GOG", "VELODY_MAC", "VELODY_MODEL_PORT", "VELODY_CLAUDE", "VELODY_COMPANY_STATE", "VELODY_MICROSOFT")}
+    given = {key: value for key, value in os.environ.items() if key in ("PATH", "SSH_AUTH_SOCK", "VELODY_MAC", "VELODY_MODEL_PORT", "VELODY_CLAUDE", "VELODY_COMPANY_STATE", "VELODY_GOOGLE_STATE", "VELODY_GMAIL_STATE", "VELODY_MICROSOFT", "VELODY_MEANS_FILE")}
     subprocess.run(["systemd-run", "--user", "--collect", "--quiet", "--unit", job.unit, "--working-directory", str(HERE), "-p", f"RuntimeMaxSec={LONGEST_S}", "-p", "UMask=0077", "-p", "MemoryMax=12G",
                     "-p", "MemorySwapMax=0", "-p", "TasksMax=1024", "-p", "LimitFSIZE=8G", "-p", "CPUWeight=30", *(f"--setenv={key}={value}" for key, value in given.items()), sys.executable, str(HERE / "agent_box.py"), str(job.folder)],
                    check=True, capture_output=True, text=True, timeout=20)
@@ -267,7 +272,7 @@ def look(job: Job) -> Job:
         if not alive:
             _end(job, "failed")
             return job
-        job.acts = sorted(int(path.parent.name) for path in (job.folder / "acts").glob("*/act.json") if not (path.parent / "done.json").exists())
+        job.acts = sorted(int(path.parent.name) for path in job.acts_dir.glob("*/act.json") if not (path.parent / "done.json").exists())
         return job
 
 
@@ -278,16 +283,16 @@ def doing(job: Job) -> str:
 
 
 def act(job: Job, number: int) -> tuple[dict, Path]:
-    folder = job.folder / "acts" / str(number)
+    folder = job.acts_dir / str(number)
     return json.loads((folder / "act.json").read_text()), folder
 
 
 def spend(job: Job, number: int) -> bool:
     """Whether an act may be done now. It is said once, for good: what broke off in the middle is not done a second time."""
     try:
-        (job.folder / "acts" / str(number) / "spent").touch(exist_ok=False)
+        (job.acts_dir / str(number) / "spent").touch(exist_ok=False)
         return True
-    except FileExistsError:
+    except (FileExistsError, FileNotFoundError):  # spent already, or gone with the job that had it in memory
         return False
 
 
@@ -303,7 +308,7 @@ def once(job: Job, what: str) -> bool:
 def settle(job: Job, number: int, good: bool, text: str) -> None:
     """What came of an act, for the run that waits for it."""
     with contextlib.suppress(FileNotFoundError):  # the job was removed meanwhile
-        _write(job.folder / "acts" / str(number) / "done.json", json.dumps({"ok": good, "text": text}, ensure_ascii=False))
+        _write(job.acts_dir / str(number) / "done.json", json.dumps({"ok": good, "text": text}, ensure_ascii=False))
 
 
 def stop(job: Job) -> bool:

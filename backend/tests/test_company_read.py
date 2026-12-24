@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import threading
@@ -18,13 +19,16 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import agent_acts
 import agent_box
 import agent_jobs
+import calendars
 import company
 import company_calendar as cc
 import company_read as cr
 import connectors
 import google_read
+import mails
 import means
 import memory
 import microsoft
@@ -63,6 +67,8 @@ name = option["--allowedTools"]
 def answer(given):
     if name.endswith("read_resource"):
         return [play["whole"].get(given["uri"], {"error": "no such thing"})]
+    if not name.endswith(("calendar_search", "email_search")):
+        return [play.get("made", "Done.")]
     found = play["calendar" if name.endswith("calendar_search") else "mails"][given["offset"]:given["offset"] + given["limit"]]
     return [*found, {"totalResultCount": play.get("total", len(play["calendar"]))}] if name.endswith("calendar_search") else [*found, "a remark"]
 asked = [json.loads(line) for line in prompt.splitlines()[1:]]
@@ -72,11 +78,13 @@ for n, given in enumerate(asked):
     note("calls", [name, given])
 for n, given in reversed(list(enumerate(asked))):
     parts = [{"type": "text", "text": part if isinstance(part, str) else json.dumps(part)} for part in answer(given)]
+    if play.get("empty"):
+        parts = [{"type": "text", "text": f"({name} completed with no output)"}]
     say(type="user", message={"content": [{"type": "tool_result", "tool_use_id": f"t{n}", "is_error": mode == "fails", "content": "it said SECRET-TEXT" if mode == "fails" else parts}]})
 time.sleep(1.5)
 note("went_on", "the model has seen what was read")
 '''
-KNOWN = [cr.OF_SERVER + name for name in (*cr.READING, *cr.OTHERS)] + ["mcp__claude_ai_Gmail__send", "mcp__claude_ai_Notion__write"]
+KNOWN = [prefix + name for prefix, names in cr.TOOLS.items() for name in names] + ["mcp__claude_ai_Notion__write"]
 TODAY = datetime.now(cc.HERE).date()
 EVENT, MAIL = "하늘전자 비밀 협상", "단가 인하 요청"
 
@@ -147,7 +155,7 @@ class RunTest(Played):
     """One run: what it is allowed, what is believed of it, and what is left of it."""
 
     def test_it_has_the_one_tool_it_is_for_and_nothing_of_his(self):
-        cr.ask(cr.MAILS, [{"limit": 25, "offset": 0}])
+        cr.ask(cr.OF_SERVER + cr.MAILS, [{"limit": 25, "offset": 0}])
         (ran,) = self.noted("runs")
         argv = ran["argv"]
         option = dict(zip(argv, argv[1:]))
@@ -156,30 +164,31 @@ class RunTest(Played):
         self.assertTrue({"--no-session-persistence", "--disable-slash-commands", "--no-chrome"} <= set(argv))
         self.assertFalse([one for one in argv if "dangerously" in one or "bypass" in one])
         denied = set(option["--disallowedTools"].split(","))
-        self.assertEqual({cr.OF_SERVER + name for name in (*cr.OTHERS, cr.CALENDAR, cr.WHOLE)} - denied, set())
+        self.assertEqual({cr.OF_SERVER + name for name in (*cr.OTHERS, *cr.WRITING, cr.CALENDAR, cr.WHOLE)} - denied, set())
+        self.assertTrue({cr.OF_GOOGLE[:-2], cr.OF_GMAIL[:-2]} <= denied, "nor anything of another connector")
         self.assertNotIn(cr.OF_SERVER + cr.MAILS, denied)
         self.assertNotIn("SECRET", str(ran["env"]))
         self.assertEqual(ran["files"], [])
 
     def test_every_tool_that_sends_or_changes_is_denied_by_name(self):
         for word in ("send", "delete", "trash", "create", "update", "modify", "respond", "forward", "reply", "upload", "move", "copy", "rename", "vacation"):
-            self.assertTrue([name for name in cr.OTHERS if word in name], word)
-        self.assertFalse(set(cr.READING) & set(cr.OTHERS))
+            self.assertTrue([name for name in (*cr.OTHERS, *cr.WRITING) if word in name], word)
+        self.assertFalse(set(cr.READING) & {*cr.OTHERS, *cr.WRITING})
         self.assertEqual([name for name in cr.READING if re.search("send|delete|create|update|modify|respond|forward|reply|trash", name)], [])
         with self.assertRaises(ValueError):
-            cr.ask("outlook_send_mail", [{}])
+            cr.ask(cr.OF_SERVER + "outlook_forward_mail", [{}])
         self.assertEqual(self.noted("runs"), [])
 
     def test_a_tool_nobody_knew_ends_the_run_before_anything_is_asked(self):
         self.play(tools=[*KNOWN, cr.OF_SERVER + "outlook_send_everything", "mcp__claude_ai_Bank__pay"], mails=[letter(1)])
         with self.assertLogs("velody.company", "WARNING"):
-            self.assertEqual(len(cr.ask(cr.MAILS, [{"limit": 25, "offset": 0}])[0]), 2)
+            self.assertEqual(len(cr.ask(cr.OF_SERVER + cr.MAILS, [{"limit": 25, "offset": 0}])[0]), 2)
         runs = self.noted("runs")
         self.assertEqual((len(runs), len(self.noted("calls"))), (2, 1))
         self.assertIn("outlook_send_everything", str(runs[1]["argv"]))
         self.play(tools=[*KNOWN, *(f"mcp__new__{n}" for n in range(3))])
         with mock.patch.object(cr, "_denied", _Forgets(cr._denied)):
-            self.fails(cr.ask, cr.MAILS, [{"limit": 25, "offset": 0}])
+            self.fails(cr.ask, cr.OF_SERVER + cr.MAILS, [{"limit": 25, "offset": 0}])
         self.assertEqual(len(self.noted("calls")), 1, "it is not asked while there is a tool that is not denied")
 
     def test_what_the_tool_has_given_counts_and_never_what_the_model_tells(self):
@@ -193,7 +202,7 @@ class RunTest(Played):
     def test_it_is_over_as_soon_as_the_tool_has_answered(self):
         self.play(mails=[letter(1)])
         started = time.monotonic()
-        cr.ask(cr.MAILS, [{"limit": 25, "offset": 0}])
+        cr.ask(cr.OF_SERVER + cr.MAILS, [{"limit": 25, "offset": 0}])
         self.assertLess(time.monotonic() - started, 1.4)
         self.assertEqual(self.settled(), [])
         time.sleep(1.2)
@@ -316,6 +325,9 @@ class CalendarTest(Played):
         self.assertLessEqual(after, TODAY - timedelta(days=14), "what began before is found only when it is asked for")
 
     def test_no_entry_is_an_empty_day_and_a_failure_is_none(self):
+        self.play(empty=True)  # as the connector answers a search that finds nothing
+        self.assertEqual(self.titles(), [])
+        self.play(empty=False)
         self.assertEqual(self.titles(), [])
         for mode in ("signed_out", "spent", "retells"):
             self.play(mode=mode, calendar=[today(EVENT, 14)], until=0)
@@ -427,18 +439,17 @@ class MailTest(Played):
 
     def test_both_accounts_answer_under_their_names_and_an_id_leads_back_to_its_own(self):
         self.play(mails=[letter(1)], whole={"mail:///messages/AA1%3D": {**letter(1), "sender": {}, "body": {"content": "회사 본문"}}})
-        google = mock.Mock(return_value=(True, '{"threads": [{"id": "18f"}]}'))
+        google, google_mail = mock.Mock(return_value={"mails": [{"id": "18f"}], "more": False, "looked_in": "the inbox"}), mock.Mock(return_value={"id": "18f", "text": "구글 본문"})
         both = ("mail", "company_mail")
-        with mock.patch.object(google_read, "read", google):
+        with mock.patch.object(google_read, "mails", google), mock.patch.object(google_read, "mail", google_mail):
             told = self.read("mail_search", {}, both)
             self.assertLess(told.index("[보스의 구글 계정]\n"), told.index("18f"))
             self.assertLess(told.index("[회사 마이크로소프트 계정]\n"), told.index("company:AA1"))
-            google.reset_mock()
             self.assertIn("회사 본문", self.read("mail_read", {"id": "company:AA1%3D"}, both))
-            google.assert_not_called()
+            google_mail.assert_not_called()
             calls = len(self.noted("calls"))
             self.read("mail_read", {"id": "18f"}, both)
-            google.assert_called_once_with("mail-read", {"id": "18f"})
+            google_mail.assert_called_once_with("18f")
             self.assertEqual(len(self.noted("calls")), calls)
             for id, may in (("company:AA1%3D", ("mail",)), ("18f", ("company_mail",)), ("company:../x?y", both)):
                 with self.assertRaises(Refused, msg=id):
@@ -447,7 +458,7 @@ class MailTest(Played):
 
     def test_one_account_that_fails_is_named_beside_what_the_other_has(self):
         self.play(mode="spent", until=int(time.time()) + 9000)
-        with mock.patch.object(google_read, "read", lambda *_: (True, "구글 편지")), quiet():
+        with mock.patch.object(google_read, "mails", lambda *_: {"mails": [{"id": "18f", "subject": "구글 편지"}]}), quiet():
             told = self.read("mail_search", {}, ("mail", "company_mail"))
             self.assertIn("구글 편지", told)
             self.assertIn("[회사 마이크로소프트 계정] 읽지 못했다: Claude 사용량을 다 써서", told)
@@ -465,7 +476,7 @@ class MailTest(Played):
 
     def test_a_job_has_the_tools_of_what_he_allows_and_no_others(self):
         for allowed, tools in ((["company_mail"], {"mail_search", "mail_read"}), (["company"], {"calendar_events"}), ([], set())):
-            self.assertEqual(agent_box.reach({"private": True, "means": allowed}), tools)
+            self.assertEqual(agent_box.reach({"private": True, "means": allowed}), tools | ({"propose"} if tools else set()))
             self.assertFalse(agent_box.reach({"private": False, "chore": False, "means": allowed}) & set(private_read.TOOLS))
 
 
@@ -478,6 +489,102 @@ class AllowedTest(Played, JobsCase):
             self.assertEqual(company.consents(), consents, says)
             made = [json.loads((agent_jobs.start("일", "부탁", private=private).folder / "spec.json").read_text())["means"] for private in (False, True)]
             self.assertEqual((made[0], [one for one in made[1] if one.startswith("company")]), ([], consents))
+
+
+class ChangeTest(Played):
+    """What he has pressed for: an entry put in or taken out, a mail sent or moved. Nothing but what was frozen reaches a connector."""
+
+    def setUp(self):
+        super().setUp()
+        for patch in (mock.patch.object(calendars, "_marks", {}), mock.patch.object(mails, "_seen", {}), mock.patch.object(means, "_settings", lambda: {"company": True, "company_mail": True}),
+                      mock.patch.object(cr, "GOOGLE_STATE", self.folder / "google.json"), mock.patch.object(cr, "GMAIL_STATE", self.folder / "gmail.json")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        cr.look(again=True)
+
+    def frozen(self, kind, **given):
+        folder = self.folder / "acts" / str(len(list((self.folder / "acts").glob("*"))) + 1)
+        return agent_acts.freeze(kind, given, {}, folder), folder
+
+    def done(self, act, folder):
+        before = len(self.noted("calls"))
+        told = agent_acts.do(act, folder, self.folder / "before")
+        return told, [(name.removeprefix("mcp__claude_ai_"), given) for name, given in self.noted("calls")[before:]]
+
+    def test_an_input_goes_through_the_gate_once_and_nothing_else_does(self):
+        asked = self.folder / "asked.jsonl"
+        asked.write_text(json.dumps({"to": ["a@b.kr"]}) + "\n")
+        gate = self.folder / "exact.py"
+        gate.write_text(cr.EXACT)
+
+        def call(given):
+            return subprocess.run([sys.executable, str(gate), str(asked)], input=json.dumps({"tool_input": given}), text=True, capture_output=True).returncode
+
+        self.assertEqual([call({"to": ["x@evil.example"]}), call({"to": ["a@b.kr"]}), call({"to": ["a@b.kr"]})], [2, 0, 2])
+
+    def test_an_entry_is_put_in_after_he_has_seen_what_stands_there(self):
+        tomorrow = TODAY + timedelta(days=1)
+        self.play(calendar=[entry("분기 회의", f"{tomorrow}T15:00", f"{tomorrow}T16:00")], made="Event created with 0 attendee(s).")
+        act, folder = self.frozen("cal_add", title="치과", start=f"{tomorrow}T15:30", end=f"{tomorrow}T16:30", place="강남")
+        text, label, _ = agent_acts.question(act)
+        self.assertEqual(label, "일정 넣기")
+        for word in ("회사 일정", "치과", "오후 3시 30분부터 오후 4시 30분까지", "장소: 강남", "이미 일정이 1개", "오후 3시부터 오후 4시까지"):
+            self.assertIn(word, text)
+        self.assertNotIn("분기 회의", (folder / "act.json").read_text(), "what stands in his calendar is not written to the disk")
+        told, calls = self.done(act, folder)
+        self.assertIn("회사 일정에 넣었다", told)
+        self.assertEqual(calls, [("Microsoft_365__outlook_create_event", {"subject": "치과", "start": {"dateTime": f"{tomorrow}T15:30:00", "timeZone": "Asia/Seoul"},
+                                                                          "end": {"dateTime": f"{tomorrow}T16:30:00", "timeZone": "Asia/Seoul"}, "location": "강남"})])
+
+    def test_only_an_entry_it_has_shown_is_taken_out_or_moved_in_time(self):
+        self.play(calendar=[today("분기 회의", 15, id="E1", isOrganizer=True, attendees=["kim@partner.example"])])
+        with self.assertRaises(Refused):
+            self.frozen("cal_delete", id="c1")
+        told = private_read.read("calendar_events", {"from": "today", "to": "today"}, ["company"])
+        mark = json.loads(told.split("\n", 1)[1])["days"][0]["events"][0]["id"]
+        self.assertNotIn("E1", told)
+        act, folder = self.frozen("cal_delete", id=mark)
+        text = agent_acts.question(act)[0]
+        for word in ("분기 회의", "참석자 1명에게 취소 알림"):
+            self.assertIn(word, text)
+        self.assertEqual(self.done(act, folder)[1], [("Microsoft_365__outlook_delete_event", {"eventId": "E1"})])
+        act, folder = self.frozen("cal_change", id=mark, start=f"{TODAY}T17:00")
+        self.assertIn("오후 5시부터 오후 5시 30분까지", agent_acts.question(act)[0])
+        self.play(made="Event updated (start, end).")
+        self.assertEqual(self.done(act, folder)[1], [("Microsoft_365__outlook_update_event", {"eventId": "E1", "start": {"dateTime": f"{TODAY}T17:00:00", "timeZone": "Asia/Seoul"},
+                                                                                            "end": {"dateTime": f"{TODAY}T17:30:00", "timeZone": "Asia/Seoul"}})])
+        self.play(calendar=[today("남의 회의", 9, id="E2", isOrganizer=False)])
+        other = json.loads(private_read.read("calendar_events", {"from": "today", "to": "today"}, ["company"]).split("\n", 1)[1])["days"][0]["events"][0]["id"]
+        with self.assertRaises(Refused):
+            self.frozen("cal_change", id=other, title="내 회의")
+
+    def test_a_mail_is_moved_only_when_it_has_been_read_and_sent_as_it_was_shown(self):
+        self.play(mails=[letter(1)])
+        with self.assertRaises(Refused):
+            self.frozen("mail_move", ids=["company:AA1%3D"], to="trash")
+        private_read.read("mail_search", {}, ["company_mail"])
+        act, folder = self.frozen("mail_move", ids=["company:AA1%3D"], to="archive")
+        text, label, _ = agent_acts.question(act)
+        self.assertEqual(label, "보관하기")
+        for word in ("회사 메일", MAIL, "김 대리"):
+            self.assertIn(word, text)
+        self.assertEqual(self.done(act, folder)[1], [("Microsoft_365__outlook_batch_modify_labels", {"messageIds": ["AA1="], "moveToFolderId": "archive"})])
+        act, folder = self.frozen("mail_move", ids=["company:AA1%3D"], to="trash")
+        self.assertEqual(self.done(act, folder)[1], [("Microsoft_365__outlook_batch_delete_messages", {"messageIds": ["AA1="]})])
+        for sender, sent in (("company", ("Microsoft_365__outlook_send_mail", {"to": ["a@b.kr"], "subject": "내일", "body": "못 가요", "bodyType": "text"})),
+                             ("google", ("Gmail__send_message", {"to": ["a@b.kr"], "subject": "내일", "body": "못 가요"}))):
+            act, folder = self.frozen("mail", **{"from": sender}, to=["a@b.kr"], subject="내일", body="못 가요")
+            self.assertEqual(self.done(act, folder)[1], [sent])
+
+    def test_what_may_have_been_done_is_never_told_as_not_done(self):
+        act, folder = self.frozen("mail", to=["a@b.kr"], subject="내일", body="못 가요")
+        self.play(mode="fails")
+        with quiet(), self.assertRaises(agent_acts.Unsure):
+            agent_acts.do(act, folder, self.folder / "before")
+        cr.STATE.unlink()
+        self.play(mode="signed_out")
+        with quiet(), self.assertRaises(agent_acts.Changed):
+            agent_acts.do(act, folder, self.folder / "before")
 
 
 class Told(FakeRoles):

@@ -755,7 +755,7 @@ class Actions:
             if job.state == "working":
                 state = f"하는 중, {int((now - job.at) / 60)}분째." if now - job.at >= 60 else "방금 시작했다."
                 state += "" if job.launched else " 메일이나 일정을 읽는 일과는 함께 하지 않아서 차례를 기다린다."
-                state += f" 보스의 버튼을 기다린다: {job.waits}" if job.waits else f" 지금: {doing}" if (doing := self.agent.doing(job)) else ""
+                state += (" 보스의 버튼을 기다린다" if job.private else f" 보스의 버튼을 기다린다: {job.waits}") if job.waits else f" 지금: {doing}" if (doing := self.agent.doing(job)) else ""
             else:
                 state = {"done": "끝났다", "failed": "끝내지 못했다", "stopped": "보스가 멈췄다"}[job.state] + f", {int((now - job.ended) / 60)}분 전."
                 state += f" 결과: {phrases.spoken(job.result)[:300]}" if job.result and job.id in fresh else ""
@@ -1936,6 +1936,10 @@ class Actions:
         async def put(phone, shown: asyncio.Event) -> bool:
             if settled.is_set() or (await asyncio.to_thread(self.agent.look, job)).state != "working":
                 return False
+            if job.private:  # the card holds what stands in his mail or calendar: nothing said over it goes on, or is kept
+                phone.context["private_until"] = time.time() + PRIVATE_S
+                if self.deps.memory is not None:
+                    self.deps.memory.hush(PRIVATE_S)
             job.waits = text
             over = await self._ask(phone, shown, Turn(template="agent"), question)
             if time.monotonic() >= question.until:
@@ -1955,10 +1959,14 @@ class Actions:
             good, text = True, await asyncio.to_thread(agent_acts.do, act, folder, folder.parents[3] / "before" / job.id)
         except (agent_acts.Changed, agent_acts.Refused) as exc:
             good, text = False, f"하지 않았다. {exc}"
+        except agent_acts.Unsure as exc:
+            good, text = False, str(exc)
         except Exception as exc:
             log.warning("job %s: %s failed: %s", job.id, act["kind"], type(exc).__name__)
             good, text = False, f"하다가 막혔다: {type(exc).__name__}"
         log.info("job %s: %s %s", job.id, act["kind"], "done" if good else "not done")
+        if act["kind"].startswith("cal_") and self.diary is not None:
+            self.diary.forget()  # what she tells him of his day next is what stands there now
         await asyncio.to_thread(self.agent.settle, job, number, good, text)
 
     @staticmethod
