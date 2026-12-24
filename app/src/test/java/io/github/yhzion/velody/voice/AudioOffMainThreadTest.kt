@@ -246,9 +246,9 @@ class AudioOffMainThreadTest {
             hooks.onOpen()
             hooks.onEvent(ServerEvent.Music("play", Track("t1", 200_000, "http://bridge/media/t1"), emptyList()))
             controller.pass(1_000)
-            controller.onOrbTap()
+            controller.onHold()
             controller.pass(1_000)
-            controller.onOrbLongPress()
+            controller.toggleMute()
             controller.music("pause")
             controller.music("resume")
             controller.onPermissionsChanged()
@@ -287,14 +287,14 @@ class AudioOffMainThreadTest {
         controller.pass(0)
         val slow = CountDownLatch(1)
         controller.audioThread.handler.post { slow.await() }
-        controller.onOrbTap()
+        controller.onHold()
         assertEquals(Mode.TAP, controller.ui.value.mode)
         assertTrue("the gateway knows as well", sent.last { "set_mode" in it }.contains("\"tap\""))
         controller.onOrbTap()
         assertEquals(Mode.IDLE, controller.ui.value.mode)
         slow.countDown()
         controller.pass(0)
-        assertEquals("a tap taken back ends closed", AudioManager.MODE_NORMAL, (context.getSystemService(Context.AUDIO_SERVICE) as AudioManager).mode)
+        assertEquals("an exchange taken back ends closed", AudioManager.MODE_NORMAL, (context.getSystemService(Context.AUDIO_SERVICE) as AudioManager).mode)
         controller.stopFromService() // a recorder that is left running reads on through the tests after this one
         controller.pass(0)
     }

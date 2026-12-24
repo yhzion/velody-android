@@ -1,12 +1,12 @@
 package io.github.yhzion.velody.voice
 
 /**
- * Wake-listening gate: while closed it keeps the last 300 ms of audio as pre-roll and stays silent.
- * When a 20 ms frame exceeds a noise floor threshold it opens, emits the pre-roll and voiced
- * audio, then keeps streaming for 800 ms of hang time after speech stops. The floor is the quiet
- * fifth of the last two seconds: steady noise (a fan, traffic) becomes its own floor, while the
- * pauses between words keep the floor low while the boss speaks. [noiseFloorLevel] is shared with
- * the gateway so its own gate starts from the same floor.
+ * Finds his voice in what the microphone records: over music from a loudspeaker only what stands out from it is passed on
+ * ([Uplink]), and one recorder takes over from another where he pauses ([MicRelay]). While closed it keeps the last 300 ms
+ * of audio as pre-roll and stays silent. When a 20 ms frame exceeds a noise floor threshold it opens, emits the pre-roll
+ * and voiced audio, then keeps streaming for the hang time after speech stops. The floor is the quiet fifth of the last two
+ * seconds: steady noise (a fan, traffic, a song) becomes its own floor, while the pauses between words keep the floor low
+ * while he speaks.
  */
 class EnergyGate(
     val sampleRate: Int = AudioMath.SAMPLE_RATE,

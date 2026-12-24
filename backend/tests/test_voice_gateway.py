@@ -162,6 +162,21 @@ class TurnClockTest(unittest.TestCase):
         clock.busy = True
         self.assertFalse(clock.finished(30))
 
+    def test_a_hold_keeps_the_turn_open_and_letting_go_without_a_word_ends_it(self) -> None:
+        clock = TurnClock(started=0, held=True)
+        self.assertFalse(clock.finished(60), "he may think as long as he likes")
+        clock.held = False
+        self.assertTrue(clock.finished(60))
+
+    def test_letting_go_after_words_leaves_her_the_usual_time_to_answer(self) -> None:
+        clock = TurnClock(started=0, held=True)
+        clock.last_words = 2
+        clock.held, clock.let_go_at = False, 3
+        self.assertFalse(clock.finished(9))
+        clock.assistant_voice(9)
+        self.assertFalse(clock.finished(11))
+        self.assertTrue(clock.finished(12))
+
 
 class CardTest(unittest.TestCase):
     def test_card_respects_haru_limit_and_carries_report(self) -> None:
@@ -1001,7 +1016,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
                                               match_wake=lambda t: "벨로디" in t)
         self.assertEqual(holder["state"], ("continuous", True, True))
         self.assertEqual(FakeHaru.opened, [], "no conversation is opened while the song plays")
-        self.assertEqual(spoken, ["네, 보스."])
+        self.assertEqual(spoken, [voice_gateway.GREETINGS[0]])
         states = [e["state"] for e in events if isinstance(e, dict) and e.get("type") == "state"]
         self.assertEqual(states[-1], "listening", "after the greeting clip Velody listens again")
 
@@ -1036,7 +1051,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
         reasons = [e.get("reason") for e in events if isinstance(e, dict) and e.get("type") == "mode"]
         self.assertEqual(reasons[-1], "stop_phrase")
         texts = "".join(e.get("delta", "") for e in events if isinstance(e, dict) and e.get("type") == "assistant_text")
-        self.assertIn("이따 또 불러 주세요", texts, "the unspoken goodbye is still shown")
+        self.assertIn("이따 또 봬요", texts, "the unspoken goodbye is still shown")
 
     def test_the_conversation_stays_muted_until_the_clip_ends_when_the_music_stops(self):
         async def synthesize(text):

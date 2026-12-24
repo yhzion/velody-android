@@ -58,6 +58,7 @@ HARU_URL = os.environ.get("VELODY_HARU_WS", "ws://127.0.0.1:8110/v1/realtime?dup
 FRAME_SECONDS = FRAME_SAMPLES / SAMPLE_RATE
 ROLLOVER_FRAMES = int(os.environ.get("VELODY_ROLLOVER_FRAMES", "24000"))
 TAP_NO_SPEECH_SECONDS = 10.0
+LET_GO_S = 1.0  # an exchange he opened by holding the screen is over so soon when he lets go without a word
 ASSISTANT_TURN_GAP = 1.2
 EARLY_HOLD_S = 5.0  # an early stop that no request follows is lifted after this
 EARLY_FIRST_FRAMES = 11  # no look-ahead before the boss has spoken 1.5 s
@@ -79,8 +80,8 @@ HARU_BEGINS_S = 1.3  # Haru has this long after his last word to begin its answe
 INVITATION_S = 6.0  # Haru may start to speak this long after the boss's words
 REPEAT_S = 120.0  # within this time Velody does not say the same sentence again
 STEER_S = 90.0  # how long a background fact ("the song is starting") is news for the conversation
-GOODBYES = ("네, 보스. 이따 또 불러 주세요.", "네, 쉬고 있을게요. 언제든 부르세요.")
-GREETINGS = ("네, 보스.", "네, 듣고 있어요.")
+GOODBYES = ("네, 이따 또 봬요.", "네, 쉬고 있을게요.")
+GREETINGS = ("네, 말씀하세요.", "네, 듣고 있어요.")
 
 
 def load_token() -> str:
@@ -293,7 +294,7 @@ class HearingGate:
 
 @dataclass
 class TurnClock:
-    """Decides when a push-to-talk exchange is over."""
+    """Decides when an exchange that is not a continuous conversation is over."""
 
     started: float
     last_user_voice: float = 0.0
@@ -301,6 +302,9 @@ class TurnClock:
     user_spoke: bool = False
     assistant_spoke: bool = False
     busy: bool = False
+    held: bool | None = None  # he holds the screen to talk, or has let go of it or muted: nobody is heard any more. None: the phone hears him without that
+    let_go_at: float = -math.inf
+    last_words: float = -math.inf  # when words of his to her were last recognised; looked at only when nobody is heard any more
 
     def user_voice(self, now: float) -> None:
         self.user_spoke = True
@@ -311,8 +315,12 @@ class TurnClock:
         self.last_assistant_voice = now
 
     def finished(self, now: float, idle_seconds: float = TAP_IDLE_SECONDS) -> bool:
-        if self.busy:
+        if self.busy or self.held:
             return False
+        if self.held is False:  # only what he has said counts, and no sound beside it
+            if self.last_words > max(self.started, self.last_assistant_voice):
+                return now - self.last_words > TAP_NO_SPEECH_SECONDS
+            return now - self.let_go_at > LET_GO_S and not (self.assistant_spoke and now - self.last_assistant_voice <= idle_seconds)
         if not self.user_spoke and not self.assistant_spoke:
             return now - self.started > TAP_NO_SPEECH_SECONDS
         if self.user_spoke and not self.assistant_spoke:
@@ -327,7 +335,7 @@ MANAGER_PERSONA = (
     "보스를 대신해 Rex 세션 전체를 관리하는 만능 매니저이자 다정한 동반자. 말은 짧고 다정하며 재치 있다. "
     "보스의 의도를 먼저 헤아리고, 기술적인 선택은 묻지 않고 알아서 처리한다고 말한다. "
     "전달받은 사실만 말하고, 확인하지 않은 작업 결과나 세션 상태는 절대 지어내지 않는다. 모르는 것은 확인해 보겠다고 한다. "
-    "숫자와 이름은 들은 그대로 말한다."
+    "숫자와 이름은 들은 그대로 말한다. 상대를 '보스'나 이름으로 부르지 않는다."
 )
 
 CHECK_RULE = (
@@ -374,11 +382,11 @@ def build_card(*, boss_context: str = "", transcript: str = "", report: str | No
         persona += f" 벨로디는 방금 확인을 끝냈고, 결과는 다음과 같다: {report}"
     situation_parts = []
     if farewell:
-        situation_parts.append("보스가 대화를 마치자고 했다. 벨로디는 '네, 보스. 이따 또 불러 주세요!'처럼 한마디로 다정하게 인사만 하고 다른 말은 하지 않는다.")
+        situation_parts.append("보스가 대화를 마치자고 했다. 벨로디는 '네, 이따 또 봬요!'처럼 한마디로 다정하게 인사만 하고 다른 말은 하지 않는다.")
     elif report:
         situation_parts.append("벨로디가 먼저 보스에게 방금 확인한 결과를 한두 문장으로 보고하고, 보스의 반응을 기다린다.")
     elif greeting:
-        situation_parts.append("보스가 '헤이 벨로디'라고 불렀다. 벨로디는 '네, 보스!'처럼 한마디로 반갑게 대답만 하고, 보고나 다른 이야기 없이 보스의 말을 기다린다.")
+        situation_parts.append("보스가 '헤이 벨로디'라고 불렀다. 벨로디는 '네, 듣고 있어요!'처럼 한마디로 반갑게 대답만 하고, 보고나 다른 이야기 없이 보스의 말을 기다린다.")
     else:
         situation_parts.append("보스가 음성으로 말을 걸면 벨로디가 짧게 대답한다.")
     if situation_extra:
@@ -557,28 +565,50 @@ class PhoneSession:
             await self.send_json(msg("state", state=state))
 
     async def set_mode(self, mode: str, reason: str, report: str | None = None) -> None:
-        previous = self.mode
+        if reason == "mute":
+            return await self.mute()
+        previous, muted = self.mode, self.turn.held is False
         self.mode = mode
-        if self.speech is not None and (mode == "idle" or reason.startswith("orb")):
+        held = self.turn.held = True if reason == "orb_hold" else None
+        if self.speech is not None and (mode == "idle" or reason.startswith("orb") and reason != "orb_unmute"):
             self.speech.stop(reason)
         self.side.begins(reason)
+        if held and previous != "idle" and not self.aecho:
+            self.fall_silent()
         if mode == "idle":
             self.vad = self._new_vad()
             await self.sentence_ends()
             await self.end_question(None)
             await self.close_haru()
             await self.set_state("idle")
-        elif previous == "idle" or self.haru is None:
-            self.turn = TurnClock(started=self.deps.clock())
+        elif previous == "idle" or self.haru is None and not (self.speech is not None and reason == "orb_unmute"):  # her speech goes on, and the conversation opens after it
+            self.turn = TurnClock(started=self.deps.clock(), held=held)
             if self.busy_actions:
                 await self.hold_haru()  # an answer is on its way; the conversation opens after it
             else:
                 await self.open_haru(report=report, greeting=(reason == "wake"))
-        if mode == "tap" and previous != "tap":
-            self.turn = TurnClock(started=self.deps.clock())
+        if mode == "tap" and previous != "tap" and not (muted and previous == "continuous"):
+            self.turn = TurnClock(started=self.deps.clock(), held=held)
             self._waiting.clear()  # he begins something new: what is left of a late answer is stale
         await self.send_json(msg("mode", mode=mode, reason=reason))
         log.info("session %s mode %s -> %s (%s)", self.id, previous, mode, reason)
+
+    async def mute(self) -> None:
+        """He has muted an open conversation. What is under way goes on to its end without his voice, and then ``ticker`` ends it. The mode stays what it was
+        here, whatever the phone calls it: his last words are judged and answered as in the conversation he said them in."""
+        if self.mode == "idle":  # it has just ended by itself
+            self.mode, self.turn = "continuous", TurnClock(started=self.deps.clock())
+        self.turn.held = False
+        await self.send_json(msg("mode", mode="tap", reason="mute"))
+        log.info("session %s muted in mode %s", self.id, self.mode)
+
+    def fall_silent(self) -> None:
+        """She stops at once, and what waits of her voice is dropped: while she sounds, a phone without the playback reference sends nothing of him."""
+        self.stop_clip()
+        self._waiting.clear()
+        self._withheld.clear()
+        self._hushed, self._quiet_frames = True, 0
+        self.invited_at = -math.inf
 
     # ---------------------------------------------------------------- Haru
 
@@ -738,7 +768,11 @@ class PhoneSession:
 
     def addressed(self) -> bool:
         """Whether the boss is talking to Velody: pushed to talk, or called it by name lately."""
-        return self.mode == "tap" or self.deps.clock() - self.called_at < CALL_WINDOW_S
+        if self.mode == "tap":
+            handed = handover.current()
+            if self.side.one_request or handed is None or self.side.held(handed.began):  # and not what he said before he muted and held the screen
+                return True
+        return self.deps.clock() - self.called_at < CALL_WINDOW_S
 
     def question_waits(self) -> bool:
         """Whether a question (``ask``) still waits for the boss's answer. The conversation stays muted
@@ -975,6 +1009,12 @@ class PhoneSession:
         sentence = self._sentence
         return sentence is not None and (sentence.fresh or sentence.handed is not None and sentence.handed is not but)
 
+    @property
+    def only_listens(self) -> bool:
+        """He holds the screen of a phone without the playback reference. It cannot tell her voice from his, so what he says over hers would be
+        dropped as her echo: she keeps silent until he has let go."""
+        return bool(self.turn.held) and not self.aecho
+
     async def let_boss_finish(self, unless_words_since: float = math.inf) -> None:
         """Do not start to speak into the boss's sentence, nor between two halves of it: only what answers the first half
         may come before the second. Noise opens the voice detector as well, a television talks on and a song never ends:
@@ -984,13 +1024,16 @@ class PhoneSession:
         if (answer := asyncio.current_task()) is not self._waits:
             self._waits, self._waited_s, self._wordless_s = answer, 0.0, 0.0
         then = self.deps.clock()
-        while (self.boss_goes_on() or self.unsettled(but=handover.current())) and not self.side.others_talk:
+        while (self.only_listens or self.boss_goes_on() or self.unsettled(but=handover.current())) and not self.side.others_talk:
             if handover.withdrawn():
                 raise asyncio.CancelledError  # this answers a half sentence, and must not hold up the answer to the whole
-            if self.closed or self.out_of_patience() or self.invited_at >= unless_words_since:
+            if self.closed or not self.only_listens and self.out_of_patience() or self.invited_at >= unless_words_since:
                 return
             await asyncio.sleep(0.05)
             now = self.deps.clock()
+            if self.only_listens:
+                then = now  # he says himself when he is done: that uses up no patience
+                continue
             self._waited_s += now - then
             # An early hold has recognised words in what he is saying, and there is no look-ahead after it.
             words = self.words_at > then or self.early_held and self.vad.active
@@ -1282,7 +1325,9 @@ class PhoneSession:
     def began(self, piece: float) -> float:
         """When the sentence began that goes on with the utterance that began at ``piece``. Once she has begun to answer it, what he adds stands alone."""
         sentence = self._sentence
-        return piece if sentence is None or not sentence.open or sentence.handed is not None and sentence.handed.said else sentence.began
+        if sentence is None or not sentence.open or sentence.handed is not None and sentence.handed.said:
+            return piece
+        return piece if self.side.held(piece) and not self.side.held(sentence.began) else sentence.began  # begun before he muted
 
     def piece_begins(self) -> None:
         """He starts to speak: a new sentence, or more of the one he may still go on with."""
@@ -1392,6 +1437,10 @@ class PhoneSession:
             self._quiet_frames = 0 if voiced else self._quiet_frames + 1
             self._hushed = self._quiet_frames < 4
             return []
+        if self.only_listens:
+            self._withheld.clear()
+            self._hushed, self._quiet_frames = voiced, 0  # said into the middle of what he says; ``haru_answers`` sees to the answer
+            return []
         in_turn = self.haru_speaks(now)
         # Going on with his sentence takes the invitation back until it is known whether he said anything.
         goes_on = self.unsettled() and self.boss_goes_on()
@@ -1494,15 +1543,25 @@ class PhoneSession:
                 self.close_speech()
             if self.assistant_text and now - self.assistant_last_voice > ASSISTANT_TURN_GAP and not self.side.open_words():
                 self.flush_assistant_turn()
-            if self.mode == "tap" and not self.clip_playing:
-                self.turn.busy = self.busy_actions > 0 or self.question is not None  # a waiting question keeps the turn
-                idle = GUESTS_IDLE_S if self.has_guests() else TAP_IDLE_SECONDS
-                if self.turn.finished(now, idle) and not self.side.holds(max(self.turn.last_user_voice, self.turn.last_assistant_voice) + idle):
-                    await self.set_mode("idle", "turn_end")
+            if (self.mode == "tap" or self.turn.held is False) and not self.clip_playing and self.exchange_over(now):
+                await self.set_mode("idle", "turn_end")
             if self.close_after_speech and self.mode != "idle" and self.turn.assistant_spoke \
                     and now - self.assistant_last_voice > 1.5:
                 self.close_after_speech = False
                 await self.set_mode("idle", "stop_phrase")
+
+    def exchange_over(self, now: float) -> bool:
+        """Whether an exchange that is not a continuous conversation has come to its end."""
+        turn = self.turn
+        turn.busy = self.busy_actions > 0 or self.question is not None  # a waiting question keeps the turn
+        if turn.held is False:
+            # What he has said is still being recognised, or put together; or she has something to say that does not sound yet.
+            turn.busy = turn.busy or self.boss_goes_on() or self._sentence is not None or self._speak_lock.locked() \
+                or self._remute_task is not None and not self._remute_task.done()
+            turn.last_words = self.side.last_words()
+            return turn.finished(now, TAP_IDLE_SECONDS)  # and no guest is heard either
+        idle = GUESTS_IDLE_S if self.has_guests() else TAP_IDLE_SECONDS
+        return turn.finished(now, idle) and not self.side.holds(max(turn.last_user_voice, turn.last_assistant_voice) + idle)
 
     # ----------------------------------------------------------- hearing
 
@@ -1621,7 +1680,7 @@ class PhoneSession:
         out at once, and until then the request may be taken back (``handover``)."""
         if self._sentence is not sentence:
             return
-        if self.mode == "tap" and self._whole_since is not None and self._whole_since[0] is sentence and self.deps.clock() - self._whole_since[1] > GOES_ON_S \
+        if self.side.one_request and self._whole_since is not None and self._whole_since[0] is sentence and self.deps.clock() - self._whole_since[1] > GOES_ON_S \
                 and not (sentence.fresh or self._transcribing or not self.segments.empty()):
             sentence.handed.settle()  # people go on talking, and he would never be answered: what is being said now stands alone
             self._sentence = None
@@ -1906,6 +1965,10 @@ class PhoneSession:
                 await self.set_mode(mode, str(data.get("reason") or "phone"))
                 if mode == "idle" and self.deps.on_control is not None:
                     await self.deps.on_control(self, {"type": "cancel"})
+        elif kind == "release":
+            if self.turn.held:
+                self.turn.held, self.turn.let_go_at = False, self.deps.clock()
+                self.close_speech()  # he has let go: nothing more of him comes, so no pause has to be waited for
         elif kind == "location":
             self.location = {k: data.get(k) for k in ("lat", "lon", "accuracy")}
         elif kind == "ping":

@@ -50,6 +50,7 @@ CARD = os.environ.get("VELODY_DANCE_GPU", "0")
 ROOM_MB = 6000  # that stay free on the card beside the watcher's own 3 GB
 TALL = 720  # lines of the videos
 TRIED = 3  # videos whose sound is laid over the song
+WHOLE = 0.6  # of the pictures show the dancer down to the feet; who plays an instrument is seen without them
 AGAIN_S = 14 * 86400  # a song without a usable video is looked for again after two weeks; one whose search broke, after a day
 BROKEN_S = 86400
 
@@ -68,24 +69,55 @@ def _file(track_id: str) -> Path:
     return DANCES / f"{re.sub(r'[^\w-]', '_', track_id)}.jsonl"
 
 
+_ANOTHER = r"remix|리믹스|\bcover(?:ed)?\b|커버|mash ?up|매시업|medley|메들리|\bsped\b|\bslowed\b|nightcore"  # it has the name of a song, and is not that song
+
+
 def _name(title: str, artist: str) -> tuple[str, str]:
-    """A song by whatever name: without brackets, `feat.` and signs."""
-    title = re.sub(r"[(\[].*?[)\]]|\b(?:feat|ft)\b.*|\b(?:official|mv|m/v|audio|lyrics?)\b", " ", title, flags=re.I)
+    """A song by whatever name: without brackets, `feat.` and signs. A remix or a cover keeps the brackets that say so."""
+    title = re.sub(rf"[(\[](?![^)\]]*(?:{_ANOTHER})).*?[)\]]|"
+                   r"\b(?:feat|ft)\b.*|\b(?:official|mv|m/v|audio|lyrics?)\b", " ", title, flags=re.I)
     return tuple(re.sub(r"[\W_]+", "", x).lower() for x in (title, artist))
 
 
+_ABOUT = re.compile(r"[(\[][^)\]]*\b(?:official|audio|video|m/?v|lyrics?|ver|version|practice|performance|live|prod|from)\b[^)\]]*[)\]]|[(\[]?\b(?:feat|ft)\b.*", re.I)  # no name of the song
+
+
+def _stands(names: set[str], others: set[str], script: set[str], other: set[str], said: list[str]) -> bool:
+    """Whether the title of a video calls one thing by both of these names: they share one, or are written in different scripts, 뉴진스 and
+    NewJeans. Two names in one script are two songs, or one who sings and one who dances."""
+    if names & others:
+        return music._run_of(said, names) is not None
+    return bool(script and other and not script & other and music._run_of(said, names) and music._run_of(said, others))
+
+
+def _also_called(title: str, artist: str, head: dict) -> bool:
+    """Whether the video of a kept dance names this song, too: the chart says 뉴진스 where he has played NewJeans."""
+    song, said = head.get("song", {}), music._tokens(re.sub(r"\bcover(?:ed)? by\b.*", "", head.get("source", {}).get("title") or "", flags=re.I))
+    theirs, singer = song.get("title") or "", song.get("artist") or ""
+    if re.search(_ANOTHER, f"{title} {theirs}", re.I):
+        return False
+    called = lambda t: music._called(_ABOUT.sub("", t) or t)  # noqa: E731
+    sung = lambda a: set().union(*map(music._called, [a, *re.split(r"\s*[,&]\s*", a)]))  # noqa: E731
+    return (_stands(sung(artist), sung(singer), music._scripts(artist), music._scripts(singer), said)
+            and _stands(called(title), called(theirs), music._scripts(title), music._scripts(theirs), said))
+
+
 def known(track: dict) -> Path | None:
-    """The file of a song, by its recording or by its name: another recording has the same dance."""
+    """The file of a song, by its recording, by its name or by another name of it: another recording has the same dance."""
     if skeleton.head_of(own := _file(track["id"])):
         return own
-    want = _name(track.get("title") or "", track.get("artist") or "")
+    title, artist = track.get("title") or "", track.get("artist") or ""
+    want, also = _name(title, artist), None
     if not all(want) or not DANCES.is_dir():
         return None
     for file in DANCES.glob("*.jsonl"):
-        song = (skeleton.head_of(file) or {}).get("song", {})
+        head = skeleton.head_of(file) or {}
+        song = head.get("song", {})
         if _name(song.get("title", ""), song.get("artist", "")) == want:
             return file
-    return None
+        if also is None and _also_called(title, artist, head):
+            also = file
+    return also
 
 
 def _failures() -> dict:
@@ -144,6 +176,8 @@ _BETTER = ((re.compile(r"1인|solo ver|혼자|한 ?명", re.I), 2.6), (re.compil
            (re.compile(r"dance practice|안무 ?(?:연습|영상)|choreography (?:video|practice)", re.I), 1.5), (re.compile(r"dance cover|커버 ?댄스|댄스 ?커버|cover dance|안무", re.I), 1.0),
            (re.compile(r"직캠|fancam|focus|포커스|단독샷|full ?cam|풀캠", re.I), 1.2), (re.compile(r"\bin public\b|챌린지|challenge", re.I), -0.6), (re.compile(r"\b(?:4k|60fps)\b", re.I), 0.2))
 
+_DANCED = re.compile(r"dance (?:practice|cover|ver)|cover dance|안무|커버 ?댄스|댄스 ?커버|choreograph|직캠|fancam|full ?cam|풀캠|1인|mirror|거울|performance video", re.I)
+
 
 @dataclass
 class Video:
@@ -200,6 +234,11 @@ def find(title: str, artist: str, seconds: float = 0.0) -> list[Video]:
     if not any(lists):
         raise Unlearned("the video search did not answer", BROKEN_S)
     return _rank([e for row in zip_longest(*lists) for e in row if e], title, artist, seconds)
+
+
+def danced(videos: list[Video]) -> bool:
+    """Whether the title of any video worth a look names a dance. Of a song without one there are only singers and players to be seen."""
+    return any(v.worth > 0 and _DANCED.search(v.title) for v in videos)
 
 
 def replayed(video: Video) -> list[tuple[float, float, float]]:
@@ -643,6 +682,8 @@ def _sample(videos: list[Video], a: float, watcher: Watcher, files: dict, folder
         clear = row["seen"] * (0.4 + 0.6 * row["whole"]) * min(1.0, (y1 - y0) / 420) / (1 + 0.12 * (row["people"] - 1)) * (0.5 + 0.5 * v.match)
         clear *= 1 - 0.75 * max(0.0, row["back"] - 0.25) / 0.75  # a turn is part of a dance; a lesson filmed from behind shows neither face nor hands
         log.info("%s: seen %.2f whole %.2f back %.2f people %s tall %s -> %.2f", v.title[:60], row["seen"], row["whole"], row["back"], row["people"], y1 - y0, clear)
+        if row["whole"] < WHOLE:
+            continue
         if clear > worth:
             best, worth = v, clear
         if clear > 0.55:

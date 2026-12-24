@@ -13,7 +13,11 @@ Phone -> gateway
             "wake":bool,"location":Location|null,"aecho":bool}
            aecho: the phone cancels Velody's own voice with its playback reference (the call
            audio mode's echo canceller fed by her voice track); the gateway then drops nothing by timing
-  set_mode {"type":"set_mode","mode":Mode,"reason":str,"aecho":bool}   aecho: for the mode asked for
+  set_mode {"type":"set_mode","mode":Mode,"reason":str,"aecho":bool}   aecho: for the mode asked for.
+           reason "orb_hold" (tap): the phone is muted and he holds the screen to talk; the exchange stays open until ``release``.
+           reason "mute" (tap): he has muted a continuous conversation; what is under way is finished, then it is idle
+  release  {"type":"release"}                             he has let go of the screen: silence comes in the place of his voice, so that
+           the conversation goes on to its answer. An exchange in which no words were recognised ends about a second later
   location {"type":"location","lat":float,"lon":float,"accuracy":float}
   say      {"type":"say","text":str}                      the boss touched words that speak for him; handled as if he said them
   aecho    {"type":"aecho","aecho":bool,"mic":str?,"output":str?}   whether the phone's conversation audio cancels Velody's own voice right now
@@ -58,9 +62,9 @@ Gateway -> phone
   pong     {"type":"pong","t":int}
   app_update {"type":"app_update","version":str}           phone fetches, verifies and installs the release
 
-Mode: "idle" (nothing streams; wake listening when wake is on),
+Mode: "idle" (nothing streams; apps up to 1.1.6 listen for the wake call when wake is on),
       "tap" (one exchange; the gateway returns to idle after the answer and
-             TAP_IDLE_SECONDS of silence),
+             TAP_IDLE_SECONDS of silence, but never while he holds the screen),
       "continuous" (stays open until a stop phrase or set_mode).
 State: "idle" | "listening" | "thinking" | "speaking".
 
@@ -79,7 +83,7 @@ import json
 
 SAMPLE_RATE = 24_000
 GATEWAY_PORT = 8121
-SERVER_VERSION = "1.1.6"
+SERVER_VERSION = "1.1.7"
 TAP_IDLE_SECONDS = 2.5
 MODES = ("idle", "tap", "continuous")
 STATES = ("idle", "listening", "thinking", "speaking")

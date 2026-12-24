@@ -40,7 +40,7 @@
   .cue.v-song { will-change: opacity; } /* what comes and goes stays a layer in between */
   .cue.v-lasting { will-change: transform, opacity; transform-origin: 0 0; }
   .v-spared { display: none !important; }
-  .v-no-velody #velody, .v-no-letters :is(#letters, .cue.v-song) { visibility: hidden !important; }
+  .v-no-velody :is(#velody, #velody + canvas), .v-no-letters :is(#letters, .cue.v-song) { visibility: hidden !important; } /* the canvas is her body, for as long as she is not in the space */
   /* When the phone cannot carry it: no filters over things that move, and cut-outs that simply lie there. */
   .v-plain .cue :not(svg *) { filter: none !important; backdrop-filter: none !important; }
   .v-plain .cue .u { text-shadow: inherit !important; }

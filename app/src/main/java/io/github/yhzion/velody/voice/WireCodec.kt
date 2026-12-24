@@ -35,7 +35,6 @@ object WireCodec {
         device: String,
         appVersion: String,
         mode: Mode,
-        wake: Boolean,
         location: LocationPayload?,
         aecho: Boolean = false,
     ): String {
@@ -44,7 +43,7 @@ object WireCodec {
             .put("device", device)
             .put("app_version", appVersion)
             .put("mode", mode.wire)
-            .put("wake", wake)
+            .put("wake", false) // a phone that says nothing of it waits for "헤이 벨로디"; this one is muted or in a conversation
             .put("aecho", aecho)
             .put(
                 "location",
@@ -57,13 +56,12 @@ object WireCodec {
         return obj.toString()
     }
 
-    /** [micNoise] (RMS 0..1) is the noise floor the phone measured while listening for the wake call. */
-    fun setMode(mode: Mode, reason: String, micNoise: Float? = null, aecho: Boolean? = null): String =
-        JSONObject().put("type", "set_mode").put("mode", mode.wire).put("reason", mode.let { reason })
-            .apply {
-                if (micNoise != null) put("mic_noise", micNoise.toDouble())
-                if (aecho != null) put("aecho", aecho)
-            }.toString()
+    fun setMode(mode: Mode, reason: String, aecho: Boolean? = null): String =
+        JSONObject().put("type", "set_mode").put("mode", mode.wire).put("reason", reason)
+            .apply { if (aecho != null) put("aecho", aecho) }.toString()
+
+    /** He has let go of the screen: his words are whole, and until he holds it again only silence comes. */
+    fun release(): String = JSONObject().put("type", "release").toString()
 
     /** Whether the phone's conversation audio cancels Velody's own voice right now (#90), and with which microphone and output. */
     fun aecho(now: AudioInUse): String = JSONObject().put("type", "aecho").put("aecho", now.cancelsEcho)
