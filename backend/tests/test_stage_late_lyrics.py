@@ -87,7 +87,7 @@ class LateCase(StageTest):
         self.read = mock.patch.object(performance.Performance, "_read", hands)
         for patch in (self.read, mock.patch.object(songs, "HEARD", Path(temp.name) / "heard"), mock.patch.object(performance, "PAST", Path(temp.name) / "past.json"),
                       mock.patch.object(performance, "system_text", lambda: ""),
-                      mock.patch.object(music, "other_lyrics", self.others), mock.patch.object(director, "screen_model", lambda: "test/model"),
+                      mock.patch.object(music, "other_lyrics", self.others), mock.patch.object(director, "song_model", lambda: "test/model"),
                       mock.patch.object(director.Session, "record", lambda *a: None), mock.patch.dict(performance._known, clear=True)):
             patch.start()
             self.addCleanup(patch.stop)
@@ -160,6 +160,19 @@ class LateLyricsTest(LateCase):
             await settle()
             self.assertEqual(next(m for m in page.got if m["type"] == "data")["value"]["lyrics"][0]["text"], WORDS[0])
             self.assertEqual(page.lines()[0], WORDS[0])
+        self.play(story)
+
+    def test_a_song_prepared_by_a_model_that_is_no_longer_chosen_is_prepared_anew(self) -> None:
+        async def story(session, page):
+            preparing = asyncio.create_task(performance.prepare(session.hello, self.track(lyrics=checked(SYNCED)), "old/model"))
+            await settle()
+            old = performance._known["song"]
+            session.perform(self.track(lyrics=checked(SYNCED)))
+            await settle()
+            new = performance._known["song"]
+            self.assertEqual((old.model, new.model), ("old/model", "test/model"))
+            self.assertTrue(old.task.done() and preparing.done(), "nothing goes on writing for the old one")
+            self.assertEqual(page.lines(), WORDS[1:], "as in a song that nobody has prepared")
         self.play(story)
 
     def test_they_may_come_in_the_same_breath_as_the_song(self) -> None:

@@ -115,9 +115,15 @@ class ModelChoiceTest(unittest.TestCase):
             self.assertEqual(model_choice.readable(id), name)
 
     def test_a_choice_is_kept_per_slot(self):
-        self.assertIsNone(model_choice.choose("mind", "zai/glm-5.4"))
-        self.assertIsNone(model_choice.choose("screen", "zai/glm-5"))
-        self.assertEqual(model_choice.current(), {"mind": "zai/glm-5.4", "screen": "zai/glm-5"})
+        chosen = {"mind": "zai/glm-5.4", "screen": "zai/glm-5", "song": "anthropic/claude-opus-5-6"}
+        for slot, model in chosen.items():
+            self.assertIsNone(model_choice.choose(slot, model))
+        self.assertEqual(model_choice.current(), chosen)
+
+    def test_a_file_from_before_songs_had_their_own_model_is_still_good(self):
+        model_choice.PATH.parent.mkdir(parents=True)
+        model_choice.PATH.write_text('{"mind": "zai/glm-5.4", "screen": "zai/glm-5"}', encoding="utf-8")
+        self.assertEqual(model_choice.current()["song"], model_choice.DEFAULTS["song"])
 
     def test_a_model_that_does_not_answer_changes_nothing_and_says_why(self):
         for answer, reason in (

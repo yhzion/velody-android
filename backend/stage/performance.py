@@ -1201,6 +1201,9 @@ _known: dict[str, Performance] = {}  # by track: prepared, or on a stage
 
 def _performance(track: dict, hello: dict, model: str) -> Performance:
     p = _known.get(track["id"])
+    if p and p.session is None and p.model != model:  # another model has been chosen since it was prepared
+        _forget(p)
+        p = None
     if p is None or p.task.done() or p.session:
         p = _known[track["id"]] = Performance(track, hello, model)
     elif not track.get("lyrics_late"):

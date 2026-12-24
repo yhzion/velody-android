@@ -73,8 +73,8 @@ always enough for the thing it was shown for. A finished change (6 h) or a new v
 ## Phone <-> gateway (additions to `backend/protocol.py`; `card`, `card_patch`, `scene`, `card_action` are removed)
 
 - phone -> gateway: `{"type":"say","text"}` is handled as if the boss had said it; `{"type":"video","playing":bool}` is
-  treated like music playing (the Haru session stays open and muted meanwhile); `{"type":"models"}`; `{"type":"set_model","slot":"mind"|"screen","id":str}`
-- gateway -> phone: `{"type":"models","items":[{"id","name","provider"}],"current":{"mind":id,"screen":id},"error":str|null}` as the answer to both; `error` is the Korean reason why a choice was refused
+  treated like music playing (the Haru session stays open and muted meanwhile); `{"type":"models"}`; `{"type":"set_model","slot":"mind"|"screen"|"song","id":str}`
+- gateway -> phone: `{"type":"models","items":[{"id","name","provider"}],"current":{"mind":id,"screen":id,"song":id},"error":str|null}` as the answer to both; `error` is the Korean reason why a choice was refused
 - `user_text` carries `"seq"`: a correction of the same words keeps its number, and so does the whole sentence that takes the place of its first half
 - `hello` and `set_mode` carry `"aecho": bool`: whether the phone cancels Velody's own voice with its playback reference
   (the call audio mode's echo canceller, fed by her voice track; #90). With it the gateway drops nothing by timing. Without it the gateway drops
@@ -177,8 +177,8 @@ Files in `~/.local/share/velody/stage/materials/<key>` are served as `media/mate
 being made waits for it. In a cue, `<figure data-material="key"></figure>` holds a photo, painted picture, video
 (`yt-...`) or 3D thing (`3d-....glb`).
 
-`backend/model_choice.py`: `catalog() -> [{"id","name","provider"}]`, `current() -> {"mind","screen"}`, `choose(slot, id)`,
-kept in `~/.config/velody/models.json`. `roles.py` uses `mind` first; the stage reads `screen` for every request.
+`backend/model_choice.py`: `catalog() -> [{"id","name","provider"}]`, `current() -> {"mind","screen","song"}`, `choose(slot, id)`,
+kept in `~/.config/velody/models.json`. `roles.py` uses `mind` first; the stage reads `screen` for every answer and `song` for every song.
 
 ## Testing without wasting anything
 

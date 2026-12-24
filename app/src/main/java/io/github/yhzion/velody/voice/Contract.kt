@@ -50,11 +50,12 @@ data class Choice(val label: String, val answer: String)
 /** A question that waits for the boss (#86). The conversation stays open and muted until it ends. */
 data class Question(val id: String, val text: String, val buttons: List<Choice>)
 
-/** The language models the boss can choose from, and the present choice for thinking and for drawing. */
+/** The language models the boss can choose from, and the present choice for thinking, for drawing and for staging songs. */
 data class ModelCatalog(
     val items: List<ModelItem> = emptyList(),
     val mind: String = "",
     val screen: String = "",
+    val song: String = "",
     val error: String? = null,
     /** How often the gateway was asked, and how many of its answers are still to come. */
     val asked: Int = 0,

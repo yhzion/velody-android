@@ -151,6 +151,7 @@ object WireCodec {
                         items = obj.optJSONArray("items").modelList(),
                         mind = current?.optText("mind").orEmpty(),
                         screen = current?.optText("screen").orEmpty(),
+                        song = current?.optText("song").orEmpty(),
                         error = obj.stringOrNull("error"),
                     ),
                 )

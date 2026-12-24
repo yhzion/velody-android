@@ -61,6 +61,14 @@ class ModelPickerTest {
     }
 
     @Test
+    fun theModelForSongsIsChosenByItself() {
+        val before = ModelCatalog(all, mind = opus.id, screen = opus.id, song = opus.id)
+        val choice = ModelChoice(ModelSlot.SONG, bunker, before)
+        assertTrue(choice.settle(before.ask().answer(before.copy(screen = bunker.id, error = "x")), online = true).refusal != null)
+        assertTrue(choice.settle(before.copy(song = bunker.id), online = true).accepted)
+    }
+
+    @Test
     fun aRefusedChoiceKeepsItsReason() {
         val before = ModelCatalog(all, mind = opus.id, screen = opus.id)
         val choice = ModelChoice(ModelSlot.MIND, gpt, before)

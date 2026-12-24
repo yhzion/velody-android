@@ -226,7 +226,7 @@ class SongTest(SessionCase):
             yield {"beats": BEATS, "lines": [{"n": 0, "t": 1.0, "end": 3.0, "text": "비가 온다", "chars": [1, 1.5, 2, 2.5]}]}
         for patch in (mock.patch.object(performance, "system_text", lambda: ""), mock.patch.object(songs, "write_song", lambda *_: SONG),
                       mock.patch.object(songs.ear, "wake", mock.AsyncMock()), mock.patch.object(songs, "hear", hear),
-                      mock.patch.object(performance, "CURTAIN_S", 0.1)):
+                      mock.patch.object(performance, "CURTAIN_S", 0.1), mock.patch.object(director, "song_model", lambda: "fake/one")):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -235,7 +235,7 @@ class SongTest(SessionCase):
             s, gateway = self.session(Page()), Page()
             director.CONTROLS.add(gateway)
             with mock.patch.object(songs, "record", record):
-                s._sing("비 노래", "fake/one")
+                s._sing("비 노래")
                 await asyncio.sleep(0.2)
                 if meanwhile:
                     await s.spawn(s.ask(meanwhile))

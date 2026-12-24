@@ -85,11 +85,13 @@ private val Bad = Color(0xFFFF9B9B)
 enum class ModelSlot(val wire: String, val title: String) {
     MIND("mind", "대화와 판단"),
     SCREEN("screen", "화면 만들기"),
+    SONG("song", "노래 장면"),
 }
 
 internal fun ModelCatalog.chosen(slot: ModelSlot): String = when (slot) {
     ModelSlot.MIND -> mind
     ModelSlot.SCREEN -> screen
+    ModelSlot.SONG -> song
 }
 
 // ---- A choice on its way to the gateway ----

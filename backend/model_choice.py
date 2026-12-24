@@ -18,7 +18,7 @@ BASE_URL = "http://127.0.0.1:10100/v1"
 CHAT_URL = f"{BASE_URL}/chat/completions"
 HEADERS = {"Content-Type": "application/json", "Authorization": "Bearer opencodex-loopback"}
 PATH = Path.home() / ".config" / "velody" / "models.json"
-DEFAULTS = {"mind": "datamaker/bunker-flash", "screen": "datamaker/bunker-flash"}
+DEFAULTS = {"mind": "datamaker/bunker-flash", "screen": "datamaker/bunker-flash", "song": "datamaker/bunker-flash"}
 
 Transport = Callable[[str, dict, dict, float], dict]
 
@@ -221,7 +221,7 @@ _choice_lock = threading.Lock()
 
 
 def current() -> dict[str, str]:
-    """The model ids in use: `{"mind", "screen"}`."""
+    """The model ids in use: `{"mind", "screen", "song"}`."""
     try:
         return {**DEFAULTS, **json.loads(PATH.read_text(encoding="utf-8"))}
     except FileNotFoundError:

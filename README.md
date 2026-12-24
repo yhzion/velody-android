@@ -109,7 +109,7 @@ CUE_PORT=8222 python3 backend/stage/director.py
 | 환경 변수 | 뜻 | 기본값 |
 |---|---|---|
 | `CUE_PORT` | 포트 | `8122` |
-| `CUE_MODEL` | 화면을 쓰는 모델 | `anthropic/claude-opus-5-6` |
+| `CUE_MODEL` | 화면과 노래 장면을 만드는 모델. 정해 두면 앱에서 고른 모델보다 먼저 씁니다 | 없음(앱에서 고른 모델) |
 | `CUE_URL` | 폰이 쓰는 서버 주소. 유튜브 재생 허용 여부를 이 주소로 확인합니다 | 이 워크스테이션의 Tailscale 주소 |
 | `CUE_DATA` | 글꼴, 재료, 녹화를 두는 폴더 | `~/.local/share/velody/stage` |
 
@@ -170,7 +170,7 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 
 ## 모델과 기억
 
-- 화면과 대화는 기본으로 Claude Opus 5.6이 맡습니다. 설정에서 "대화와 판단", "화면 만들기" 모델을 따로 고를 수 있습니다.
+- 대화와 화면, 노래 장면은 기본으로 Bunker Flash가 맡습니다. 설정에서 "대화와 판단", "화면 만들기", "노래 장면" 모델을 따로 고를 수 있습니다. 노래 장면 모델은 다음에 트는 노래부터 바뀝니다.
 - 앞 모델이 실패하면 `backend/model_roles.json`에 적힌 다음 모델로 넘어갑니다. 단계별 설명(`lesson`)만은 정한 모델 하나가 쓰고, 그 모델이 답하지 않으면 지금은 준비할 수 없다고 말합니다.
 - 대화와 기억은 워크스테이션의 `~/.local/share/velody/memory.db`에 저장합니다. 잘못 들은 말을 바로잡으면 다음 전사부터 적용됩니다.
 
