@@ -298,7 +298,7 @@ class SideTalk:
             return "the first words after the orb", False
         if phrases.requests(text) or ORDER_RE.search(phrases.normalize(text)):
             return "an order", False
-        if session.mode == "tap" and SHORT_RE.fullmatch(phrases.normalize(text)):
+        if self.one_request and SHORT_RE.fullmatch(phrases.normalize(text)):
             return "a word for her", False
         if (session.question_waits() or session.said.rstrip().endswith("?")) and self.for_her_at < session.said_at \
                 and began - session.assistant_last_voice < ANSWER_S:
@@ -415,7 +415,7 @@ class SideTalk:
         """An ear that gives no answer takes nothing from him, but in a tap in which they talk among themselves."""
         if words.sure or words.heard or not words.weak and words.why != THE_ROUTER:
             return True
-        return words.unanswered and not (self.session.mode == "tap" and self.aside_at is not None)
+        return words.unanswered and not (self.one_request and self.aside_at is not None)
 
     def _believe(self, words: Words, why: str) -> None:
         if words.known or words.why:
@@ -518,7 +518,7 @@ class SideTalk:
     def _hers(self, words: Words, kind: str) -> bool:
         if words.why or kind == "none":
             return words.why == "the ear" or kind != "none"
-        if words.denied and self.session.mode == "tap":
+        if words.denied and self.one_request:
             return False  # the ear has taken its time
         if kind in WORKS:
             return self._vouched(words)
