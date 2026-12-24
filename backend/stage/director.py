@@ -730,6 +730,9 @@ async def control_link(ws):
                 for track in msg["tracks"]:
                     if not await asyncio.to_thread(point_dance.known, track):
                         point_dance.scout(track, learning=False)
+            elif kind == "dance":
+                import point_dance
+                await ws.send(json.dumps({"type": "facts", "id": msg["id"], "data": {"dance": await asyncio.to_thread(point_dance.asked_for, msg["track"])}}))
             elif kind == "lyrics":
                 import performance
                 asyncio.get_running_loop().call_soon(performance.late_lyrics, msg["track"])  # after a song that was sent just before

@@ -91,6 +91,20 @@ class StageLinkTest(unittest.IsolatedAsyncioTestCase):
         await self.stage.say(type="facts", id=nothing, data={}, empty=True)
         self.assertEqual(await self.link.looked_up(nothing, 1.0), {}, "found nothing is not the same as no answer")
 
+    async def test_the_stage_tells_what_it_knows_of_a_dance_and_nobody_waits_for_a_silent_one(self):
+        track = {"id": "a", "title": "연애의 조건", "artist": "베스티", "duration_ms": 197000, "url": "http://x"}
+        asked = asyncio.create_task(self.link.dance(track, 1.0))
+        await until(lambda: self.stage.heard)
+        wanted = self.stage.heard[0]
+        self.assertEqual((wanted["type"], wanted["track"]), ("dance", {k: track[k] for k in ("id", "title", "artist", "duration_ms")}))
+        await self.stage.say(type="facts", id=wanted["id"], data={"dance": "new"})
+        self.assertEqual(await asked, "new")
+        self.assertEqual(await self.link.dance(track, 0.05), "")
+        self.assertEqual(self.link._lookups, {})
+        await self.stage.down()
+        await until(lambda: not self.link.connected)
+        self.assertEqual(await asyncio.wait_for(self.link.dance(track, 30), 1), "")
+
     async def test_songs_and_prepared_questions_are_passed_on(self):
         await self.stage.say(type="song", device="fold", track={"id": "s"})
         await self.stage.say(type="next", device="fold", asks=["내일은?"])

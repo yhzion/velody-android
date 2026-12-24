@@ -1109,7 +1109,7 @@ class SaysMoreTest(HandoverCase):
                             self.AGAIN: {"template": "music", "instead": 1, "facts": [fact("songs", query="호위 그룹 쿠바투 엔젤 바이트")], "action": {"do": "play"}, "say": "찾지 못했어요."},
                             "아니 됐어": {"template": "chat", "instead": 1, "say": "네."}}
 
-        async def curate(session, query, text, declined=(), count=6):
+        async def curate(session, query, text, declined=(), count=6, alone=False):
             tracks = self.finds[text]
             await asyncio.sleep(self.search_s if text == self.ORDER else 0.3)
             return "", bool(tracks), [dict(track) for track in tracks]

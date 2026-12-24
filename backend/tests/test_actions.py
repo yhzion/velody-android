@@ -133,6 +133,7 @@ class FakeStage:
         self.connected = True
         self.found = found
         self.delay = delay
+        self.dances = "new"  # what is known of the dance of any song
         self.sent = []
 
     def show(self, device, ask, **what):
@@ -163,6 +164,10 @@ class FakeStage:
 
     def scout(self, tracks):
         self.sent.append(("scout", [t["id"] for t in tracks]))
+
+    async def dance(self, track, limit):
+        self.sent.append(("dance", track["id"]))
+        return self.dances
 
     def prepare(self, device, track):
         self.sent.append(("prepare", device, track["id"]))
@@ -2045,7 +2050,7 @@ class MusicTest(ActionsCase):
     @staticmethod
     def named(a):
         """He has named what he wants to hear, and it was found."""
-        async def curate(session, query, text, declined=(), count=6):
+        async def curate(session, query, text, declined=(), count=6, alone=False):
             return "", True, await asyncio.to_thread(a.music.playlist, query, count)
 
         a.curate = curate
@@ -2401,13 +2406,14 @@ class SoonerTest(ActionsCase):
 
         song_s = 0.0
         log = None
+        either = False
 
         def stream_role(self, role, messages, max_tokens=600, thinks=False, served=None):
             if role != "quick":
                 yield from super().stream_role(role, messages, max_tokens, thinks, served)
                 return
             self.prompts.append(messages[-1]["content"])
-            yield json.dumps({"need_list": "", "named": self.named, "count": 3}, ensure_ascii=False)[:-1] + ', "songs": ['
+            yield json.dumps({"need_list": "", "named": self.named, "either": self.either, "count": 3}, ensure_ascii=False)[:-1] + ', "songs": ['
             for n, song in enumerate(self.songs):
                 time.sleep(self.song_s)
                 yield (", " if n else "") + json.dumps(song, ensure_ascii=False)
@@ -2476,6 +2482,49 @@ class SoonerTest(ActionsCase):
             a, session = self.world(plan={**self.PLAY, "ask": words})
             run(self.say(a, session, words, settle=0.5))
             self.assertEqual([m["action"] for m in session.of("music")][:1], ["play" if played else "offer"], words)
+
+    def test_a_wish_that_names_no_song_means_the_one_they_talk_about(self):
+        """Live, 2026-12-24: "노래로 틀어 줘" after a talk about 연애의 조건 -> six songs that nobody had spoken of."""
+        about = [("user", "아이유 밤편지는 언제 나왔어?"), ("assistant", "2017년에 나왔어요.")]
+        for talk, query, played in ((about, "아이유 밤편지", True), (about, "노래", False), (about[1:], "아이유 밤편지", False)):
+            a, session = self.world(plan={**self.PLAY, "facts": [fact("songs", query=query)], "ask": "노래로 틀어 줘"}, songs=[{"title": "밤편지 (Through the Night)", "artist": "아이유"}, *self.PICK[1:]])
+            session.transcript = list(talk)
+            run(self.say(a, session, "노래로 틀어 줘", settle=0.5))
+            self.assertEqual([m["action"] for m in session.of("music")][:1], ["play" if played else "offer"], (talk, query))
+
+    DANCE = {**PLAY, "facts": [fact("songs", query="아이유 밤편지", dance=True)], "say": "밤편지 틀게요. 안무는 아직 몰라서 배워서 출게요."}
+
+    def test_the_dance_of_a_song_is_the_song_played_and_the_stage_asked_to_dance_it(self):
+        for knows, told in (("known", "알고 있어서"), ("new", "아직 모른다"), ("failed", "배우지 못했다"), ("", "약속하지 않는다")):
+            a, session = self.world(plan=self.DANCE)
+            a.stage.dances = knows
+            run(self.say(a, session, "밤편지 안무 알려 줘", settle=0.5))
+            self.assertIn(told, a.roles.minds[1])
+            self.assertEqual((a.stage.of("dance"), self.songs(session)), ([("id-밤편지",)], ["id-밤편지"]), "he wants to see that one, and nothing after it")
+            kinds = [item[0] for item in a.stage.sent]
+            self.assertLess(kinds.index("dance"), kinds.index("prepare"), "whoever prepares the song has to know")
+
+    def test_he_hears_that_she_does_not_know_the_dance_yet_in_a_live_talk_too(self):
+        a, session = self.world(plan=self.DANCE)
+        session.held, session.haru = False, object()
+        run(self.say(a, session, "밤편지 안무 알려 줘", settle=0.5))
+        self.assertEqual(" ".join(session.reports), self.DANCE["say"])
+        self.assertEqual(self.songs(session, "play"), ["id-밤편지"])
+
+    def test_of_two_songs_that_he_may_mean_he_chooses_with_a_button(self):
+        for plan in (self.PLAY, {**self.PLAY, "action": None, "say": "두 곡이 있어요."}, self.DANCE):
+            a, session = self.world(songs=[{"title": "밤편지", "artist": "아이유"}, {"title": "좋은 날", "artist": "아이유"}, {"title": "Blueming", "artist": "아이유"}], plan=plan)
+            a.roles.either = True
+
+            async def flow():
+                await self.say(a, session, "그 노래 틀어 줘", settle=0.3)
+                self.assertEqual((session.questions, self.songs(session, "play")), ([("아이유의 밤편지, 아니면 아이유의 좋은 날, 어느 걸 틀까요?", ["아이유 밤편지", "아이유 좋은 날"])], []))
+                self.assertEqual(session.reports, [session.questions[0][0]], "nothing is said to play before he has chosen")
+                await self.press(session, "아이유의 좋은 날 틀어 줘", settle=0.5)
+
+            run(flow())
+            self.assertEqual(self.songs(session), ["id-좋은날"])
+            self.assertEqual(a.stage.of("dance"), [("id-좋은날",)] if plan is self.DANCE else [])
 
     def test_only_that_song_stays_alone(self):
         a, session = self.world(plan={**self.PLAY, "action": {"do": "play", "songs": [1], "only": True}})

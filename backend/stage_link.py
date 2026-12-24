@@ -112,6 +112,18 @@ class StageLink:
         """Songs that are proposed: their dances are looked for, cheaply, before he has chosen one."""
         self._send({"type": "scout", "tracks": [{k: t.get(k) for k in ("id", "title", "artist", "duration_ms")} for t in tracks]})
 
+    async def dance(self, track: dict, limit: float) -> str:
+        """He wants to see the dance of this song. The stage learns it with the next performance if it can, whatever kind of song it is, and
+        tells what it has of it now: "known", "new" (nobody has tried yet), "failed" (it was looked for, and not learned), or "" when it is away."""
+        if not self.connected:
+            return ""
+        moment = uuid.uuid4().hex[:12]
+        self._lookups[moment] = asyncio.get_running_loop().create_future()
+        self._send({"type": "dance", "id": moment, "track": {k: track.get(k) for k in ("id", "title", "artist", "duration_ms")}})
+        found = await self.looked_up(moment, limit)
+        self._lookups.pop(moment, None)
+        return str((found or {}).get("dance") or "")
+
     def lyrics(self, track: dict) -> None:
         """The words of a song that was sent without them; whoever performs it, or is about to, takes them up."""
         self._send({"type": "lyrics", "track": track})

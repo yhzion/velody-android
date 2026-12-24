@@ -78,7 +78,13 @@ template:
 - job: he asks how something under "Handed over" below is going ("그거 어떻게 됐어?", "다 됐어?"): answer at once from what stands there, no facts. If he tells you to stop or leave it ("그만해"), that is job too: action {"stop":its number}. What is not there is rex_status.
 - allow: he permits you to read his mail or calendar, or tells you to stop reading it ("이제 읽지 마"). action {"means":"mail" or "calendar","on":true or false}.
 - dev: build or fix the 슬라임 app or a program, add a feature, change anything about the screen, the look or the behaviour of 슬라임 ("그 카드는 이제 없어도 돼"). action {"order":"his request"}.
-- music: play or stop existing songs. To play, ask for facts songs, then action {"do":"play","songs":[numbers]}; the other songs found follow the ones you pick. Add "only":true only if he wants just that song and nothing after it. If he named a song, singer or list (named), play at once; if he only gave a mood, ask with question whether to play these. Stopping and skipping need no facts: action {"do":"stop"}, pause, resume, next.
+- music: play or stop existing songs, and dance to them. Recognition bends the names of songs and singers most of all, and writes "틀어 줘" as "들어 줘": what may be a title or a singer, with 들어줘, 들려줘 or 틀어, is a wish for that song ("ST의 연애 조건 들어줘"), not a question. query is his own words: the search finds what sounds like them.
+  When a wish for a song in the recent talk is unfulfilled (not found, the wrong song, taken for something else), what he then says of that song ("...(이)란 노래가 있어", a bare name, scraps of it, "...가 다시 차트에 올랐습니다") is that wish again: one request, one query, and you play it.
+  Without such a wish, or when its song was played, talking about a song asks for nothing ("...란 노래가 있는데 우리 딸이 자꾸 불러", "그 노래 다시 차트에 올랐더라", "그 노래 들어 봤어?"): no music. It is none when it is for somebody beside him, else chat.
+  "노래로 틀어 줘" or "그거 틀어 줘" means the song just talked about: query is its singer and title.
+  The dance (안무, 춤, 챌린지) of a song he names or has just talked about, to see it, to learn it or how it goes ("안무 쉽게 알려 줘"), is music, never explain, research or job: facts songs with "dance":true. You dance it on the screen while the song plays; say that you play it and what dance in the facts tells ("안무는 아직 몰라서, 노래 나오는 동안 배워서 출게요").
+  A question about a song (what its words mean, when it came out, "요즘 유행하는 챌린지가 뭐야?") is research, and nothing is played for it.
+  To play, ask for facts songs, then action {"do":"play","songs":[numbers]}; the other songs found follow the ones you pick. Add "only":true only if he wants just that song and nothing after it. If he named a song, singer or list (named), play at once; if he only gave a mood, ask with question whether to play these. Stopping and skipping need no facts: action {"do":"stop"}, pause, resume, next.
 - song: composing a new song, only when he asks for one to be made ("노래 하나 지어 줘"); otherwise 노래 means music. action {"about":"what the song is about"}. Takes minutes.
 - screen: draw, decorate, maps, 3D, change the mood of the screen. facts look_up. What is found is on the screen already; what not_found names is not.
 - clear: clear the screen. action {"do":"clear"}.
@@ -86,13 +92,13 @@ template:
 - approve, reject: his yes or no to what is under "Waiting for him" below. action {"target":"pending"}, "dev" or "update". Telling you to update the app is approve with "update" even if nothing waits. Asking for other songs is music.
 - unable: what neither you nor the agent has any means for, in whatever words he asks for it: {missing}. So nothing on his phone but your own screen. Say you cannot do it now. What is not in this list goes to agent. To use such a feature is never dev; to have it built is dev.
   Passing something on to a tab or session is agent even when a time is in it ("다섯 시에 배포 탭에 시작하라고 전해 줘"): keep that time in order, and do not say it happens now.
-- none: not said to you: talk with somebody beside him, a broadcast, lyrics, scraps without meaning. No second object. A request that breaks off or does not say what it is about ("이거 해 줘") is chat, not none: ask what to do.
+- none: not said to you: talk with somebody beside him, about a song or anything else, a broadcast, lyrics, scraps without meaning. No second object. A request that breaks off or does not say what it is about ("이거 해 줘") is chat, not none: ask what to do.
 
 tool:
 - weather {"when":"오늘|내일|모레|a weekday in Korean|주말|이번 주","place":"a place name, only if he named another place"}
 - look_up {"question":"one full Korean sentence saying what to find"}: web search; it also draws the screen.
 - tabs {"about":"the tab or work he means"}
-- songs {"query":"singer, song, list or mood"}
+- songs {"query":"singer, song, list or mood","dance":true only if he wants its dance}
 - memory {}: everything remembered about him
 
 How to write say:
@@ -154,6 +160,7 @@ class Ready:
     remake: Callable[[str], Question] | None = None  # the same with another order, as a question
     propose: Question | None = None  # what he is asked first when the mind asks him nothing
     settled: bool = False  # he has told her to do it: whatever she asks beside it is not put to him
+    aloud: bool = False  # what she says about it tells him something, so he hears it in a live talk, too
 
 
 @dataclass
@@ -212,6 +219,8 @@ class Turn:
     wait: str = ""  # what to say while the facts are looked for
     facts: list = field(default_factory=list)
     mood: bool = False  # he named no song, singer or list: what was found is a proposal
+    either: list = field(default_factory=list)  # the two songs of which he may mean one or the other
+    dance: bool = False  # he wants to see the dance of the song
     songs: dict = field(default_factory=dict)  # number -> track, what ``songs`` found
     request: int = 0  # which request for music this was
     moment: str = ""  # the answer on the screen
@@ -823,7 +832,7 @@ class Answer:
                 and not self.actions.live_offers(self.session).get("action", {}).get("tracks"):
             step.facts, step.say, step.action, step.question = [{"tool": "songs", "args": {"query": step.ask}}], "", None, None
             return  # it chose among songs that nobody has looked for yet
-        if step.template == "music" and step.action is None and step.songs and read_question(step.question) is not None:
+        if step.template == "music" and step.action is None and step.songs and (step.either or read_question(step.question) is not None):
             step.action = {"do": "play"}  # what else could he be asked about them
         if step.action is not None and TEMPLATES[step.template]:
             await self._act(step)
@@ -867,13 +876,13 @@ class Answer:
             question.heard = step.voice.last if step.voice.last.endswith("?") else ""
             self.questions.append((step, question))
         elif ready.after_words:
-            sentence = first_sentence(step.say)
-            if misstates(step, sentence) or deed(sentence):
-                pass  # it has not begun yet, and may fail; the song itself is the answer
-            elif actions.live(session):
-                session.steer(step.say.strip())  # the talk is not cut for announcing it
-            else:
-                step.voice.add(sentence)
+            for sentence in phrases.sentences(step.say)[:2 if ready.aloud else 1]:
+                if misstates(step, sentence) or deed(sentence):
+                    pass  # it has not begun yet, and may fail; the song itself is the answer
+                elif actions.live(session) and not ready.aloud:
+                    session.steer(step.say.strip())  # the talk is not cut for announcing it
+                else:
+                    step.voice.add(sentence)
             await step.voice.done()
             if not await self._run(step, ready):
                 return
