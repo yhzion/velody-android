@@ -2,6 +2,12 @@
 
 이 파일의 형식은 [Keep a Changelog](https://keepachangelog.com/)를 따르고, 버전은 [Semantic Versioning](https://semver.org/)을 따릅니다.
 
+## [Unreleased]
+
+### Fixed
+
+- 슬라임이 위아래로 아주 긴 그림처럼 큰 것을 걸치거나 그런 모습으로 바뀔 때 몸이 까맣게 변하던 문제를 고쳤습니다(#174).
+
 ## [1.1.3] - 2026-12-24
 
 ### Added

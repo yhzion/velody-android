@@ -8,10 +8,11 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const web = path.join(here, '../../backend/stage/web');
-const { ready, MOST } = await import(path.join(web, 'tumble.js'));
+const { core, ready } = await import(path.join(web, 'core.js'));
+const { MOST } = await import(path.join(web, 'tumble.js'));
 const { Glyph, NAMES, Type, read } = await import(path.join(web, 'type.js'));
 const { SIGNS, points, trace } = await import(path.join(web, 'signs.js'));
-const { field, N, BAND } = await import(path.join(web, 'field.js'));
+const { field, N } = await import(path.join(web, 'field.js'));
 await ready(fs.readFileSync(path.join(web, 'core.wasm')));
 
 // Letters that need no font: a square with a hole, a bar with a dot, a tall one, a wide one.
@@ -273,7 +274,7 @@ const tests = {
 
   'the field of a letter is its shape'() {
     const g = glyphs[0];
-    const f = field(g.shape, g.cx, g.cy, g.half, N, BAND);
+    const f = field(core(), g, N);
     const at = (x, y, channel = 3) => {
       const v = f[(Math.round(((y - g.cy + g.half) / (2 * g.half)) * N - 0.5) * N + Math.round(((x - g.cx + g.half) / (2 * g.half)) * N - 0.5)) * 4 + channel];
       const e = (v >> 10) & 31;

@@ -26,6 +26,10 @@ class PageTest(unittest.TestCase):
         run = subprocess.run(["node", "--no-warnings", str(SCRIPT)], capture_output=True, text=True, timeout=180)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
+    def test_the_fields_are_what_they_were(self) -> None:
+        run = subprocess.run(["node", "--no-warnings", str(SCRIPT.with_name("fieldtest.mjs"))], capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
     @unittest.skipUnless(Path(BROWSER).exists(), "needs the workstation's browser")
     def test_they_are_drawn_on_the_real_page(self) -> None:
         run = subprocess.run(["node", "--no-warnings", str(SCRIPT.with_name("lettertest.mjs"))], capture_output=True, text=True, timeout=180)
