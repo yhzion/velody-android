@@ -236,6 +236,9 @@ class HappyPathTest(unittest.TestCase):
         )
         self.assertIn("업데이트할까요", self.loop.speech(task))
         self.assertEqual(self.loop.active(), [])
+        # The server part of what he has agreed to is applied as well, by somebody who outlives the gateway.
+        (roll,) = [argv for argv in self.runner.args() if argv[0] == "systemd-run"]
+        self.assertEqual(roll[-3:], [str(self.checkout / "deploy/roll.py"), "--to", "v0.2.4"])
 
     def test_release_cleans_up_merged_worktree_branch_and_closes_issue(self):
         task = self._ready_task()

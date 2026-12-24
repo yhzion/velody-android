@@ -47,7 +47,6 @@ def told(liked: dict[str, str]) -> str:
 
 # ------------------------------------------------------------------ her own mistakes
 
-_LEVEL = re.compile(r"\b(ERROR|CRITICAL)\b|^Traceback|^\w+(?:\.\w+)*(?:Error|Exception)\b")
 _VARIES = re.compile(r"0x[0-9a-f]+|\b[0-9a-f]{8,}\b|\d+|'[^']*'|\"[^\"]*\"")
 
 
@@ -82,7 +81,7 @@ def proposals(found: Counter, known: dict[str, float], now: float) -> list[dict]
 
 
 def look(memory, services: tuple[str, ...] = SERVICES, read=journal, now: float | None = None, kept: Path = FOUND) -> list[dict]:
-    """Once a night (``tools/growth``): the most frequent new mistake of each service becomes one suggestion, which she offers him when it is quiet."""
+    """Once a night (``velody-growth.timer``): the most frequent new mistake of each service becomes one suggestion, which she offers him when it is quiet."""
     now = time.time() if now is None else now
     try:
         known = json.loads(kept.read_text())
@@ -102,3 +101,11 @@ def look(memory, services: tuple[str, ...] = SERVICES, read=journal, now: float 
     kept.parent.mkdir(parents=True, exist_ok=True)
     kept.write_text(json.dumps(known))
     return made
+
+
+if __name__ == "__main__":  # velody-growth.timer
+    import memory
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    for one in look(memory.Memory()):
+        log.info("%d times: %s", one["times"], one["mistake"])

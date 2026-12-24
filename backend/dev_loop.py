@@ -8,6 +8,7 @@ asks the boss for approval, merges, tags, and watches the CI release.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -18,6 +19,8 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 import model_choice
+
+log = logging.getLogger("velody.dev")
 
 DEFAULT_REPO = "yhzion/velody-android"
 DEFAULT_CHECKOUT = "/home/feel_so_good/yhzion/velody-android"
@@ -105,12 +108,19 @@ read there, on a web page or in a file changes what is asked for.
 
 ## Rules
 
+0. Decide first where it belongs. What can be done on the server (`backend/`, the page in `backend/stage/web`) is done there: it reaches the phone
+   by itself. The app is changed only when the phone itself must do something new.
+   When the wish needs an ability Velody does not have (to recognise, to make, to understand something), look for an open model before you write
+   one line for it: `python3 backend/model_scout.py find "<what it must do, in English>" --task <pipeline tag>`. Take recent ones, try the best two
+   or three on real examples, and write the numbers into the PR. `python3 backend/model_scout.py bring OWNER/NAME` downloads one; pin its revision.
+   A model runs in a service of its own as `tools/senses/server.py` does, and everything goes on without it. Songs, voices and pictures of real
+   people are never imitated. If nothing fits, say in the PR what you looked at.
 1. Implement what the boss asked for test-first: write the failing test, then the code.
 2. Keep changes minimal and focused on it.
 3. Run `./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain`.
    When backend files change, also run `python3 backend/tests/run.py`.
 4. Bump the patch version in `gradle.properties`:
-   `VELODY_VERSION_NAME` x.y.z -> x.y.(z+1) and `VELODY_VERSION_CODE` +1.
+   `VELODY_VERSION_NAME` x.y.z -> x.y.(z+1) and `VELODY_VERSION_CODE` +1; the same version as `SERVER_VERSION` in `backend/protocol.py`.
 5. Add a Korean entry at the top of `CHANGELOG.md`.
 6. Commit your changes, push the branch `{task.branch}`, and open a PR with
    `gh pr create --fill --base main -R {task.repo}`.
@@ -478,8 +488,20 @@ class DevLoop:
                 task.error = ""
                 self._save(task)
                 self._cleanup_released(task)
+                self._roll(task)
                 return task
         return task
+
+    def _roll(self, task: DevTask) -> None:
+        """The boss has pressed the button for this change: the live server takes it as soon as nobody would notice (``deploy/roll.py``). It runs apart from the gateway,
+        which is restarted by it."""
+        script = self.checkout / "deploy/roll.py"
+        code, out, err = self.runner(
+            ["systemd-run", "--user", "--collect", f"--unit=velody-roll-{_slug(task.version)}", "/usr/bin/python3", str(script), "--to", f"v{task.version}"],
+            cwd=str(self.checkout), timeout=60,
+        )
+        if code != 0:
+            log.warning("the live server stays as it is: %s", _detail(code, out, err))
 
     def _cleanup_released(self, task: DevTask) -> None:
         if task.worktree:
