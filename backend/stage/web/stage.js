@@ -2822,7 +2822,7 @@ const versions = () => Promise.all(FILES.map((f) => fetch(f, { cache: 'no-cache'
 let version = versions();
 let outgrown = 0;
 const resting = () => streams.size > 0 && [...streams.keys()].every((id) => id === 'rest'); // her own world: nothing in it is to be read
-const idle = () => !playing() && level.state === 'idle' && !question && !cards.busy && !records.isOpen && !sounding && !heard.letters.length && !pending.size && (resting() || !(cues.size || queue.length));
+const idle = () => !playing() && (level.state === 'idle' || (records.now.on && level.state === 'listening')) && !question && !cards.busy && !records.isOpen && !sounding && !heard.letters.length && !pending.size && (resting() || !(cues.size || queue.length));
 async function compare() {
   const [mine, now] = [await version, await versions()];
   if (!mine) version = Promise.resolve(now); // it was not there to be asked when this page began
