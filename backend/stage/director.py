@@ -34,6 +34,7 @@ sys.path.append(str(Path(__file__).resolve().parent.parent))  # model_choice is 
 
 import painter
 import vectors
+import cards
 import lesson
 import prompts
 from common import DATA, DEFAULT_MODEL, MATERIALS, PORT, RECORDINGS, SONGS, TOKEN_FILE, WEB
@@ -125,6 +126,7 @@ class Session:
         self.t0 = time.monotonic()
         self.asked_now: dict | None = None  # the question with buttons that waits for the boss, above whatever the screen shows
         self.asked_until = 0.0  # when it expires: the gateway may be gone before it can say so itself
+        self.table = cards.Table(self)  # conversation support, above whatever the screen shows
 
     def spawn(self, work) -> asyncio.Task:
         task = asyncio.create_task(work)
@@ -726,6 +728,9 @@ async def page_link(ws, device: str):
             kind = msg.get("type")
             if kind == "hello" and msg.get("w") and msg.get("h"):  # a page that is not laid out yet has no size
                 await s.arrive(ws, msg)
+                await s.table.arrive(ws)
+            elif kind in ("support", "card", "records"):
+                s.spawn(s.table.touched(ws, msg))
             elif kind == "open":  # a page of its own (no app): the key of a predicted follow-up is its question
                 s.spawn(s.ask({"look_up": True, **msg}))
             elif kind == "signal":
@@ -762,6 +767,14 @@ async def control_link(ws):
                 s.spawn(s.ask(msg))
             elif kind == "question":
                 session(device).question(msg)
+            elif kind == "support":
+                session(device).table.support(msg["state"])
+            elif kind == "card":
+                s = session(device)
+                s.spawn(s.table.put(msg["card"], screen_model()))
+            elif kind == "card_away":
+                s = session(device)
+                s.spawn(s.table.away())
             elif kind == "speech":
                 for s in [session(device)] if device else SESSIONS.values():
                     s.spawn(s.speech(msg))

@@ -1,0 +1,187 @@
+import asyncio
+import json
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+BACKEND = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(BACKEND), str(BACKEND / "stage")]
+
+import cards
+import finder
+from support_store import Store
+
+PHOTOS = [{"key": "a.jpg", "of": "가", "source": "위키백과"}, {"key": "b.jpg", "of": "나", "source": "Commons"}]
+
+
+class FormTest(unittest.TestCase):
+    def test_only_pictures_that_there_are(self):
+        card = cards.formed({"form": "gallery", "title": "둘", "text": "두 가지예요.", "photos": [2, 9, 2, "1", 1]}, PHOTOS)
+        self.assertEqual([p["key"] for p in card["photos"]], ["b.jpg", "a.jpg"])
+        self.assertEqual(cards.formed({"form": "gallery", "title": "하나", "text": "하나예요.", "photos": [1]}, PHOTOS)["form"], "photo")
+        self.assertEqual(cards.formed({"form": "photo", "title": "없음", "text": "그림이 없어요.", "photos": [7]}, PHOTOS)["form"], "word")
+
+    def test_a_form_that_lacks_its_heart_is_a_plain_text(self):
+        for raw in ({"form": "facts", "facts": [["가격"], "x"]}, {"form": "list", "items": ["", None]}, {"form": "number", "number": ""},
+                    {"form": "compare", "sides": [{"name": "가", "points": ["나"]}]}, {"form": "compare", "sides": [{"name": "가", "points": ["나"]}, {"name": "다", "points": []}]}):
+            self.assertEqual(cards.formed({"title": "제목", "text": "글이에요.", **raw}, [])["form"], "word", raw)
+
+    def test_nothing_to_show_is_no_card(self):
+        for raw in ({}, {"form": "none"}, {"form": "word", "title": "제목"}, {"form": "word", "text": "제목이 없어요."}, {"form": "<b>"}):
+            self.assertIsNone(cards.formed(raw, []), raw)
+
+    def test_a_source_must_stand_in_the_facts(self):
+        raw = {"form": "word", "title": "가", "text": "나예요.", "source": "한국은행, 지어낸 곳"}
+        self.assertEqual(cards.formed(raw, [], '{"web": "한국은행"}')["source"], "한국은행")
+
+    def test_what_is_too_long_ends_with_a_word(self):
+        text = cards.formed({"form": "word", "title": "가", "text": "낱말 " * 80}, [])["text"]
+        self.assertLessEqual(len(text), 160)
+        self.assertTrue(text.endswith("낱말…"))
+
+    def test_how_long_it_lies_there(self):
+        word = {"form": "word", "title": "RAG", "text": "찾은 글로 답하는 방법이에요."}
+        self.assertTrue(8.0 <= cards.life(word, False) < 10.0)
+        self.assertEqual(cards.life({**word, "text": "가" * 160}, False), 20.0)
+        self.assertEqual(cards.life(word, True), 45.0)
+        self.assertEqual(cards.life({"form": "scripture"}, True), 600.0)
+
+    def test_verses_keep_their_numbers(self):
+        form = cards.plain({"kind": "scripture", "title": "시편 23편", "text": "1 여호와는 나의 목자시니\n2 그가 나를 푸른 초장에", "source": "개역한글"})
+        self.assertEqual(form["verses"], [["1", "여호와는 나의 목자시니"], ["2", "그가 나를 푸른 초장에"]])
+
+
+class HymnTest(unittest.TestCase):
+    def test_another_number_is_never_looked_at(self):
+        shown = [{"url": f"u{n}", "thumb": "t", "title": title, "source": "블로그"} for n, title in enumerate(("새찬송가 31장", "찬송가 1310장", "새찬송가 310장 악보"))]
+        with mock.patch.object(finder, "naver", return_value=shown), mock.patch.object(finder, "arrived", lambda jobs, patience: [finder.Image.new("RGB", (9, 9)) for _ in jobs]), \
+                mock.patch.object(finder, "ask", return_value={"best": [2, 1]}) as asked, mock.patch.object(finder, "keep_photo", lambda photo: photo["url"] + ".jpg"):
+            self.assertEqual(cards.sheet_music(310), {"key": "u2.jpg", "of": "찬송가 310장", "source": "블로그"})
+        self.assertNotIn("1310", asked.call_args.args[0])
+
+    def test_naver_results_are_read_whatever_stands_around_them(self):
+        one = {"type": "image", "link": "https://blog.naver.com/x", "source": "웹", "title": "<b>새찬송가</b> &amp; 310장", "originalUrl": "http://a/b.jpg", "thumb": "http://t"}
+        page = 'x={"items":[' + json.dumps(one, ensure_ascii=False) + ',{"type":"image","broken":' + json.dumps({"type": "image", "title": "no picture"})
+        with mock.patch.object(finder, "fetch", return_value=page.encode()):
+            self.assertEqual(finder.naver("x"), [{"url": "http://a/b.jpg", "thumb": "http://t", "title": "새찬송가 & 310장", "source": "blog.naver.com"}])
+
+
+class Page:
+    def __init__(self):
+        self.got = []
+
+
+class Phone:
+    """As much of a session as a table needs."""
+
+    def __init__(self):
+        self.device, self.pages, self.told, self.tasks = "p", [Page()], [], []
+
+    async def _pass_on(self, page, msg):
+        page.got.append(json.loads(json.dumps(msg)))
+
+    async def tell(self, msg):
+        self.told.append(msg)
+
+    def spawn(self, work):
+        self.tasks.append(asyncio.ensure_future(work))
+
+
+class TableTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.store = Store(Path(folder.name) / "s.db")
+        self.record = self.store.begin("p", 1.0)
+        self.store.line(self.record, 1.0, "이게 뭐야")
+        self.phone = Phone()
+        self.table = cards.Table(self.phone)
+        patched = mock.patch.object(cards, "store", lambda: self.store)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def card(self, **more):
+        card = {"id": "c", "at": 1.0, "kind": "term", "title": "RAG", "text": "", "ask": "RAG가 뭐야?", "search": True, "asked": False, "said": [], **more}
+        self.store.card(self.record, card)
+        return card
+
+    async def put(self, card, facts=None, form=None):
+        def look_up(*args):
+            if isinstance(facts, Exception):
+                raise facts
+            return facts or {}
+
+        with mock.patch.object(cards.lookup, "look_up", look_up), mock.patch.object(cards.models, "complete", return_value=json.dumps(form or {"form": "none"})):
+            await self.table.put(card, "m")
+        return self.phone.pages[-1].got
+
+    @property
+    def kept(self):
+        return self.store.record(self.record)["cards"]
+
+    async def test_what_is_known_lies_there_before_it_is_looked_up(self):
+        got = await self.put(self.card(text="찾은 글로 답해요."), form={"form": "facts", "title": "RAG", "facts": [["뜻", "검색증강생성"]]})
+        self.assertEqual([(m["pending"], m["form"]["form"]) for m in got], [(True, "word"), (False, "facts")])
+        self.assertEqual(self.kept[0]["form"]["facts"], [["뜻", "검색증강생성"]])
+
+    async def test_a_card_nobody_asked_for_comes_only_with_something_in_it(self):
+        self.assertEqual(await self.put(self.card()), [])
+        self.assertEqual(self.kept, [])
+
+    async def test_who_has_asked_hears_that_nothing_was_found(self):
+        got = await self.put(self.card(asked=True), facts=OSError("away"))
+        self.assertIn("찾지 못했어요", got[-1]["form"]["text"])
+        self.assertFalse(got[-1]["pending"])
+
+    async def test_put_away_while_it_was_looked_up_it_does_not_come_back(self):
+        card = self.card(text="짧은 뜻이에요.")
+        answer = json.dumps({"form": "word", "title": "RAG", "text": "긴 뜻이에요."})
+
+        def look_up(*args):
+            time.sleep(0.2)
+            return {}
+
+        with mock.patch.object(cards.lookup, "look_up", look_up), mock.patch.object(cards.models, "complete", return_value=answer):
+            putting = asyncio.ensure_future(self.table.put(card, "m"))
+            await asyncio.sleep(0.05)
+            await self.table.touched(self.phone.pages[0], {"type": "card", "id": "c", "do": "away"})
+            await putting
+        self.assertEqual(len(self.phone.pages[0].got), 1)
+        self.assertEqual((self.kept[0]["outcome"], self.kept[0]["form"]["text"]), ("away", "긴 뜻이에요."))
+
+    async def test_a_page_that_comes_back_finds_what_still_lies_there(self):
+        self.table.support({"on": True})
+        await self.table.lay(self.card(id="old"), {"form": "word", "title": "가", "text": "나"}, False)
+        await self.table.lay(self.card(id="kept"), {"form": "word", "title": "다", "text": "라"}, False)
+        await self.table.touched(self.phone.pages[0], {"type": "card", "id": "kept", "do": "kept"})
+        self.table.live = {id: (msg, at - 60) for id, (msg, at) in self.table.live.items()}
+        back = Page()
+        await self.table.arrive(back)
+        self.assertEqual([(m["type"], m.get("id")) for m in back.got], [("support", None), ("card", "kept")])
+
+    async def test_a_new_passage_takes_the_place_of_the_last(self):
+        for id in ("one", "two"):
+            await self.table.lay(self.card(id=id, kind="scripture"), {"form": "scripture", "title": id, "verses": []}, False)
+        self.assertEqual(list(self.table.live), ["two"])
+
+    async def test_records_of_another_phone_stay_closed(self):
+        foreign = self.store.begin("q", 2.0)
+        self.store.line(foreign, 2.0, "비밀")
+        page = self.phone.pages[0]
+        for do in ("open", "forget"):
+            await self.table.touched(page, {"type": "records", "do": do, "value": foreign})
+            self.assertIsNone(page.got[-1]["record"])
+        self.assertIsNotNone(self.store.record(foreign))
+        await self.table.touched(page, {"type": "records", "do": "list"})
+        self.assertEqual([r["id"] for r in page.got[-1]["records"]], [self.record])
+
+    async def test_the_switch_goes_to_the_gateway(self):
+        await self.table.touched(self.phone.pages[0], {"type": "support", "do": "off", "value": "메일 보내 줘"})
+        self.assertEqual(self.phone.told, [{"type": "support", "device": "p", "do": "off", "value": "메일 보내 줘"}])
+
+
+if __name__ == "__main__":
+    unittest.main()
