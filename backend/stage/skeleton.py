@@ -3,6 +3,17 @@
 What was seen in a video (dance_watch.py) becomes such a body here, and it is kept so, one file of JSON lines a song. Velody's own
 movement is reckoned from it (point_dance.py), so that a better reckoning needs no video again.
 
+Beside <id>.jsonl lies <id>.keypoints.npz, what the body was reckoned from, for whoever reckons more from it (points() reads it back):
+  t       int32 (n)          milliseconds in the song, one row a picture, rising; what nobody saw is missing
+  xyz     int16 (n, 133, 3)  x and y in quarters of a pixel, y down, z in millimetres (coarse, away from us, against the hips)
+  score   uint8 (n, 133)     how sure each point is, 0 to 100; below 30 it was not seen
+  box     int16 (n, 4)       x0 y0 x1 y1 of the dancer, pixels
+  video   uint8 (n)          which of the videos of the head ("videos") this picture is from
+  who     int16 (n)          another number is another dancer: the centre of a group changes hands
+  size    int16 (videos, 2)  lines and columns of the pictures of every video
+The points are those of COCO-WholeBody: 0-16 body, 17-22 feet, 23-90 face, 91-111 the dancer's left hand, 112-132 the right one, each hand from
+the wrist through thumb, index, middle, ring and little finger, four points each. Videos that show a mirror have been turned back.
+
 Space: x to the right of the picture, y up, z towards us, metres of somebody 1.65 m tall. L and R are the sides of the picture while the
 dancer faces us, as in web/body.js: his right arm is L. At rest he faces us, arms stretched out to the sides, legs straight down."""
 from __future__ import annotations
@@ -126,21 +137,27 @@ def _sides(size: np.ndarray, told: np.ndarray) -> np.ndarray:
     return out
 
 
+SWAP = np.arange(133)  # the same point on the other side of the body
+for _a, _b in [(1, 2), (3, 4), (5, 6), (7, 8), (9, 10), (11, 12), (13, 14), (15, 16), (17, 20), (18, 21), (19, 22), *((91 + i, 112 + i) for i in range(21))]:
+    SWAP[_a], SWAP[_b] = _b, _a
+
+
+def turned(seen: dict) -> dict:
+    """What a mirror showed, as it was."""
+    xy, box = seen["xy"][:, SWAP].copy(), seen["box"].copy()
+    wide = float(seen["size"][1])
+    xy[..., 0], box[:, [0, 2]] = wide - xy[..., 0], wide - box[:, [2, 0]]
+    return {**seen, "xy": xy, "z": seen["z"][:, SWAP], "score": seen["score"][:, SWAP], "box": box}
+
+
 BONES = [("thigh", "hip", "knee", 0.40), ("shin", "knee", "ankle", 0.39), ("upper", "shoulder", "elbow", 0.28), ("fore", "elbow", "wrist", 0.24)]
 
 
-def body(seen: dict, mirrored: bool) -> dict:
-    """{"way", "turns", "hands", "sure", "lengths"} from one window of the watcher's. A mirrored video is turned back."""
+def body(seen: dict) -> dict:
+    """{"way", "turns", "hands", "sure", "lengths"} of one dancer in one window of the watcher's."""
     xy, z, score, box = (np.array(seen[k], float) for k in ("xy", "z", "score", "box"))
-    part = xy.copy()
-    if mirrored:
-        part[..., 0] = float(seen["size"][1]) - part[..., 0]
-        swap = np.arange(133)
-        for a, b in [(1, 2), (3, 4), (5, 6), (7, 8), (9, 10), (11, 12), (13, 14), (15, 16), (17, 20), (18, 21), (19, 22)] + [(91 + i, 112 + i) for i in range(21)]:
-            swap[a], swap[b] = b, a
-        part, z, score = part[:, swap], z[:, swap], score[:, swap]
     good = score > 0.3
-    q = _filled(np.concatenate([part, z[..., None]], 2), good)
+    q = _filled(np.concatenate([xy, z[..., None]], 2), good)
     q[..., :2], q[..., 2] = soft(q[..., :2], 0.7), soft(q[..., 2], 2.0)
     at = {n: q[:, i, :2] * [1, -1] for n, i in P.items()}
     deep = {n: -q[:, i, 2] for n, i in P.items()}  # towards us
@@ -233,6 +250,46 @@ def _fingers(hand: np.ndarray) -> np.ndarray:
     return soft(np.stack(out, 1), 1.5)
 
 
+SHORT = 20  # pictures; a shorter piece of a dance tells nothing
+SEAM_S = 1.5  # the way from where one dancer stood to where the next one stands
+
+
+def pieces(seen: dict) -> list[dict]:
+    """A window of the watcher's, one piece for every dancer who was followed, without the pictures in which nobody was."""
+    who, t = np.asarray(seen["who"]), seen["t"]
+    ends = np.flatnonzero((np.diff(who) != 0) | (np.diff(t) > 0.2)) + 1
+    out = []
+    for a, b in zip(np.r_[0, ends], np.r_[ends, len(t)]):
+        if b - a >= SHORT and who[a] >= 0:
+            out.append({k: v if k == "size" else v[a: b] for k, v in seen.items()})
+    return out
+
+
+def joined(parts: list[tuple[np.ndarray, dict]]) -> dict:
+    """One body from (seconds in the song, body) of every piece. Where one piece follows on another she does not leap to the place of the
+    next dancer: she goes on from where she is, and is there after a moment. Two pictures at both sides of a seam are left out, so that the
+    limbs find their way, too."""
+    parts, out, end = sorted(parts, key=lambda p: p[0][0]), [], None
+    for t, b in parts:
+        if end is not None and t[0] <= end[0]:  # seen twice
+            later = t > end[0]
+            if later.sum() < SHORT:
+                continue
+            t, b = t[later], {k: v if k == "lengths" else v[later] for k, v in b.items()}
+        way = b["way"].copy()
+        if end is not None and t[0] - end[0] < SEAM_S:
+            keep = np.arange(len(t)) >= 2
+            last = out[-1]
+            out[-1] = {k: v[:-2] for k, v in last.items()}
+            s = np.clip((t - t[0]) / min(SEAM_S, t[-1] - t[0]), 0, 1)
+            way += (end[1] - way[:3].mean(0)) * (1 - s * s * (3 - 2 * s))[:, None]
+        else:
+            keep = np.ones(len(t), bool)
+        end = t[-1], way[-3:].mean(0)
+        out.append({"t": t[keep], "way": way[keep], **{k: b[k][keep] for k in ("turns", "hands", "sure")}})
+    return {**{k: np.concatenate([p[k] for p in out]) for k in out[0]}, "lengths": max(parts, key=lambda p: len(p[0]))[1]["lengths"]}
+
+
 # ------------------------------------------------------------------ and back to places
 
 def places(turns: np.ndarray, way: np.ndarray, lengths: dict | None = None) -> dict[str, np.ndarray]:
@@ -295,3 +352,38 @@ def read(file: Path) -> tuple[dict, dict] | None:
         return None
     n = 5 + 3 * len(JOINTS)
     return head, {"t": rows[:, 0] / 1000, "sure": rows[:, 1] / 100, "way": rows[:, 2:5] / 1000, "turns": rows[:, 5:n].reshape(len(rows), -1, 3) / 1000, "hands": rows[:, n:] / 9}
+
+
+def keypoints(file: Path) -> Path:
+    return file.with_name(file.stem + ".keypoints.npz")
+
+
+def write_points(file: Path, windows: list[tuple[int, float, dict]]) -> None:
+    """The points themselves beside a dance `file`, from (number of the video, its second at which the song begins, window of the watcher's, turned back)."""
+    windows = sorted(windows, key=lambda w: w[2]["t"][0] - w[1])
+    size = np.zeros((max(v for v, *_ in windows) + 1, 2), np.int16)
+    rows = {k: [] for k in ("t", "xyz", "score", "box", "video", "who")}
+    for video, offset, seen in windows:
+        there, size[video] = seen["who"] >= 0, seen["size"]
+        rows["t"].append(np.round((seen["t"][there] - offset) * 1000).astype(np.int32))
+        xyz = np.concatenate([seen["xy"][there] * 4, seen["z"][there][..., None] * 1000], 2)
+        rows["xyz"].append(np.clip(np.round(xyz), -32768, 32767).astype(np.int16))
+        rows["score"].append(np.clip(np.round(seen["score"][there] * 100), 0, 100).astype(np.uint8))
+        rows["box"].append(np.clip(np.round(seen["box"][there]), -32768, 32767).astype(np.int16))
+        rows["video"].append(np.full(there.sum(), video, np.uint8))
+        rows["who"].append(seen["who"][there].astype(np.int16))
+    all_ = {k: np.concatenate(v) for k, v in rows.items()}
+    order = np.unique(all_["t"], return_index=True)[1]
+    part = file.with_name(f".{file.name}.{os.getpid()}.npz")
+    np.savez_compressed(part, size=size, **{k: v[order] for k, v in all_.items()})
+    part.replace(keypoints(file))
+
+
+def points(file: Path) -> dict | None:
+    """What write_points() kept beside a dance, in seconds, pixels, metres and shares; None when it has none."""
+    try:
+        with np.load(keypoints(file)) as f:
+            kept = dict(f)
+    except (OSError, ValueError):
+        return None
+    return {**kept, "t": kept["t"] / 1000, "xyz": kept["xyz"] * [0.25, 0.25, 0.001], "score": kept["score"] / 100}

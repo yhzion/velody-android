@@ -1,16 +1,18 @@
-"""The point choreography of a song, learned from a video of it.
+"""The choreography of a song, learned from videos of it, and which part of it is the point.
 
-While a song is being prepared: what its dance is called and looks like (web), a video in which one dancer is seen whole (YouTube), the
-sound of that video laid over the recording, so that every picture has its time in the song, the body read from it (dance_watch.py, in a
-process of its own), and the part that comes back at the same place of every chorus. What is kept is the skeleton (skeleton.py); her own
-movement is reckoned from it (motion.py) whenever it is asked for. The videos are deleted once they are read.
+What its dance is called and looks like (web), videos in which one dancer or the one in the centre of a group is seen whole (YouTube), the
+sound of every video laid over the recording, so that every picture has its time in the song (dance_sync.py), which of them are good
+(dance_judge.py), the body read from the best (dance_watch.py, in a process of its own), what that one lacks from the others, and the part that
+comes back at the same place of every chorus. What is kept is the skeleton and the points it was reckoned from (skeleton.py); her own
+movement is reckoned from it (motion.py) whenever it is asked for. The videos and their sound are deleted once they are read, whatever happens.
+All models that see and judge here run in this house.
 
     python3 backend/stage/point_dance.py <id> <title> <artist>     learns one song that has been heard, and tells the steps"""
 from __future__ import annotations
 
 import asyncio
-import base64
 import contextlib
+import io
 import json
 import logging
 import os
@@ -18,9 +20,9 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
-import urllib.parse
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -33,10 +35,11 @@ import numpy as np
 if __name__ == "__main__":
     sys.path[:0] = [str(Path(__file__).parents[1]), str(Path(__file__).parent)]
 
+import catalog
+import dance_judge
+import dance_sync
 import finder
 import lookup
-import model_choice
-import models
 import motion
 import music
 import skeleton
@@ -48,9 +51,11 @@ HOME = Path(os.environ.get("VELODY_DANCE", Path.home() / ".local/share/velody/da
 WATCHER = Path(__file__).with_name("dance_watch.py")
 CARD = os.environ.get("VELODY_DANCE_GPU", "0")
 ROOM_MB = 6000  # that stay free on the card beside the watcher's own 3 GB
-TALL = 720  # lines of the videos
-TRIED = 3  # videos whose sound is laid over the song
-WHOLE = 0.6  # of the pictures show the dancer down to the feet; who plays an instrument is seen without them
+TALL = 1080  # lines of the videos at most: fingers are small
+HEARD_OF, SEEN_OF, READ_OF = 7, 4, 3  # videos whose sound is laid over the song, that are looked at, that one dance is read from
+MISSING_S = 3.0  # a longer part that nobody was seen in is looked for in another video
+PROOF_S = 20.0  # of the same part of the song are read from a second video, to see that both are in time
+LIKE, LATE_MS = 0.2, 125  # two dancers who move that much alike and no further apart are in time with one song
 AGAIN_S = 14 * 86400  # a song without a usable video is looked for again after two weeks; one whose search broke, after a day
 BROKEN_S = 86400
 
@@ -190,6 +195,12 @@ class Video:
     match: float = 0.0
     spans: list = field(default_factory=list)  # seconds of the song that it has
     views: int = 0
+    drift: float = 0.0  # ms by which its sound parts from the song
+    waves: float = 0.0  # share of the places at which the very waves of the song were found
+    mirrored: bool = False
+    seen: dict = field(default_factory=dict)  # what dance_watch.py's survey says
+    points: float = 0.0  # what that is worth, 0 to 100
+    said: dict = field(default_factory=dict)  # and what the judge says
 
 
 def _rank(entries: Iterable[dict], title: str, artist: str, seconds: float) -> list[Video]:
@@ -250,7 +261,7 @@ def replayed(video: Video) -> list[tuple[float, float, float]]:
 
 
 def _alone(videos: list[Video], watcher: "Watcher", folder: Path) -> None:
-    """Three pictures that YouTube shows of every video tell whether one dancer is seen whole."""
+    """Three pictures that YouTube shows of every video tell whether one dancer is seen whole. A group will do, but one alone is better."""
     names = [(v, n, folder / f"{v.id}-{n}.jpg") for v in videos for n in (1, 2, 3)]
 
     def get(one) -> None:
@@ -264,7 +275,7 @@ def _alone(videos: list[Video], watcher: "Watcher", folder: Path) -> None:
         first = max(boxes, key=lambda b: b[3] - b[1], default=None)
         many = sum(t > 0.45 * tall[0] for t in tall) if tall else 0
         whole = first is not None and first[3] < 0.97 and first[1] > 0.02 and first[3] - first[1] > 1.4 * (first[2] - first[0]) * 480 / 360 * 0.6
-        seen.setdefault(v.id, []).append((1.8 if many == 1 else 0.6 if many == 2 else -0.3 * min(many, 6)) + (0.8 if whole else -0.4) if many else -0.5)
+        seen.setdefault(v.id, []).append((1.8 if many == 1 else 0.8 if many == 2 else 0.3) + (0.8 if whole else -0.4) if many else -0.5)
     for v in videos:
         v.worth = round(v.worth + float(np.mean(seen.get(v.id) or [0])), 2)
 
@@ -299,57 +310,7 @@ def scout(track: dict, learning: bool = True) -> tuple[Future, Future | None]:
     return videos, said
 
 
-# ------------------------------------------------------------------ 2. the sound of a video, laid over the song
-
-RATE, HOP = 11025, 110  # 100 steps a second
-
-
-def bands(path: str | Path) -> np.ndarray:
-    """When something begins to sound, in 24 bands."""
-    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-ac", "1", "-ar", str(RATE), "-f", "f32le", "-"], capture_output=True, check=True).stdout
-    x, n = np.frombuffer(raw, np.float32), 1024
-    if len(x) < RATE * 10:
-        raise Unlearned("a recording without sound")
-    f = np.lib.stride_tricks.sliding_window_view(np.pad(x, n // 2), n)[::HOP] * np.hanning(n).astype(np.float32)
-    m = np.abs(np.fft.rfft(f, axis=1))
-    e = np.unique(np.geomspace(4, n // 2, 25).astype(int))
-    b = np.log1p(20 * np.stack([m[:, a:c].sum(1) for a, c in zip(e, e[1:])], 1))
-    d = np.maximum(0, np.diff(b, axis=0, prepend=b[:1]))
-    return ((d - d.mean(0)) / (d.std(0) + 1e-6)).astype(np.float32)
-
-
-def _over(a: np.ndarray, b: np.ndarray) -> tuple[int, float]:
-    """How many steps later b's beginning lies in a, and how clearly."""
-    n = 1 << int(np.ceil(np.log2(len(a) + len(b))))
-    c = sum(np.fft.irfft(np.fft.rfft(a[:, k], n) * np.conj(np.fft.rfft(b[:, k], n)), n) for k in range(a.shape[1]))
-    i = int(c.argmax())
-    return (i if i < n // 2 + len(a) // 2 else i - n), float(c[i] / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-9))
-
-
-def lay(video: np.ndarray, song: np.ndarray) -> tuple[float, float, list[list[float]]]:
-    """(offset, share of the song that lies there, its spans). A cut, another version or another speed shows as pieces that lie elsewhere."""
-    per = RATE / HOP
-    whole, _ = _over(video, song)
-    piece, hop = int(8 * per), int(4 * per)
-    lies = []
-    for s in range(0, len(song) - piece + 1, hop):
-        a = s + whole
-        near = video[max(0, a - 60): max(0, a + piece + 60)]
-        if len(near) < piece * 0.9:
-            lies.append(False)
-            continue
-        o, r = _over(near, song[s: s + piece])
-        lies.append(abs(o + max(0, a - 60) - a) <= 4 and r > 0.12)
-    spans: list[list[float]] = []
-    for k, there in enumerate(lies):
-        if there:
-            a, b = k * hop / per, (k * hop + piece) / per
-            if spans and a <= spans[-1][1] + 0.01:
-                spans[-1][1] = b
-            else:
-                spans.append([a, b])
-    return whole / per, sum(lies) / max(1, len(lies)), spans
-
+# ------------------------------------------------------------------ 2. fetching
 
 def _fetch(video: str, folder: Path, sound: bool) -> Path:
     kind = "a" if sound else "v"
@@ -357,7 +318,7 @@ def _fetch(video: str, folder: Path, sound: bool) -> Path:
     if old and not old.name.endswith(".part"):
         return old
     # First the short way, for the best alone (music.FORMAT_UNSOLVED), then for the best there is.
-    unsolved = music.FORMAT_UNSOLVED if sound else f"bv*[height={TALL}][vcodec^=avc1]"
+    unsolved = music.FORMAT_UNSOLVED if sound else f"bv*[height={TALL}][vcodec^=avc1]/bv*[height=720][vcodec^=avc1]"
     pick = "ba[ext=m4a]/ba/b" if sound else f"bv*[height<={TALL}][vcodec^=avc1]/bv*[height<={TALL}]/b[height<={TALL}]/bv*[width<={TALL}]"
     rest = ["-N", "4", "-o", str(folder / f"{video}.{kind}.%(ext)s"), f"https://www.youtube.com/watch?v={video}"]
     try:
@@ -503,8 +464,6 @@ VOTES = 3  # looks at different moments; only what all but one of them see count
 
 def hands_of(shots: Path, times: np.ndarray, mirrored: bool, move: str, said: str) -> tuple[list[str], list[float]]:
     """The shapes of her left and right hand, on the screen, and how sure they are, 0 to 1. A hand of which nobody is sure is a relaxed one."""
-    import io
-
     from PIL import Image, ImageOps
     files: dict[str, dict[int, Path]] = {"112": {}, "91": {}}
     for p in shots.glob("*-*.png"):
@@ -522,18 +481,9 @@ def hands_of(shots: Path, times: np.ndarray, mirrored: bool, move: str, said: st
                 sheet.paste(ImageOps.mirror(im) if mirrored else im, (i * 116 + 2, row * 116 + 2))
         out = io.BytesIO()
         sheet.save(out, "PNG")
-        ask = [{"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(out.getvalue()).decode()}},
-               {"type": "text", "text": HANDS.replace("{MOVE}", move).replace("{SAID}", said[:1500] or "(nothing)")}]
-        heard, stop = [], threading.Event()
-        late = threading.Timer(12, stop.set)
-        late.start()
-        try:
-            models.stream_model(model_choice.chosen("eyes"), "You look closely and answer in the form asked for.", ask, heard.append, stop, 60)
-        except Exception as why:  # noqa: BLE001  a relaxed hand is never wrong
-            log.info("nobody looked at the hands: %s", str(why)[:120])
-        finally:
-            late.cancel()
-        return {m[1]: (m[2].lower(), int(m[3])) for m in re.finditer(r"^\W*(UPPER|LOWER)\W*:\s*(\w+)\s+(\d)", "".join(heard), re.M)}
+        said_ = dance_judge.ask("You look closely and answer in the form asked for.", [
+            dance_judge.picture(out.getvalue(), "png"), {"type": "text", "text": HANDS.replace("{MOVE}", move).replace("{SAID}", said[:1500] or "(nothing)")}])
+        return {m[1]: (m[2].lower(), int(m[3])) for m in re.finditer(r"^\W*(UPPER|LOWER)\W*:\s*(\w+)\s+(\d)", said_, re.M)}
     with ThreadPoolExecutor(VOTES) as pool:
         votes = list(pool.map(look, range(VOTES)))
     shapes, sure = [], []
@@ -561,7 +511,6 @@ def _strips(rows: list[Phrase], at: np.ndarray, long: int, pictures: Path, offse
             t = (np.interp(c, np.arange(len(at)), at) + offset) * 100
             im = Image.open(files[int(there[np.abs(there - t).argmin()])]).resize((w, h))
             sheet.paste(im.transpose(Image.Transpose.FLIP_LEFT_RIGHT) if mirrored else im, (44 + i * w, k * (h + 6)))
-    import io
     out = io.BytesIO()
     sheet.save(out, "JPEG", quality=85)
     return out.getvalue()
@@ -582,34 +531,22 @@ def choose(rows: list[Phrase], at: np.ndarray, pictures: Path, offset: float, mi
     likeliest = max(rows, key=lambda p: p.worth)
     told = {"name": "", "says": "", "sure": 0, "long": 8, "by": "rule"}
     if len(rows) > 1 or said:
-        image = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(_strips(rows, at, 8, pictures, offset, mirrored)).decode()}}
         about = "\n".join(f"{k}: begins at {at[p.count]:.0f} s, {f'watched again {round(p.heat * 100)}, ' if p.heat else ''}danced {1 + len(p.again)} times, sung to it: {p.lines or 'nothing'}" for k, p in enumerate(rows, 1))
-        ask = [image, {"type": "text", "text": f'The song: "{track.get("title")}" by {track.get("artist")}\n\nThe rows:\n{about}\n\nWhat the web says:\n{said or "(nothing)"}'}]
+        ask = [dance_judge.picture(_strips(rows, at, 8, pictures, offset, mirrored)),
+               {"type": "text", "text": f'The song: "{track.get("title")}" by {track.get("artist")}\n\nThe rows:\n{about}\n\nWhat the web says:\n{said or "(nothing)"}'}]
 
-        def look(model: str) -> tuple[Phrase, dict] | None:
-            heard, stop = [], threading.Event()
-            late = threading.Timer(25, stop.set)
-            late.start()
-            try:
-                models.stream_model(model, CHOOSE, ask, heard.append, stop, 1200)
-            except Exception as why:  # noqa: BLE001  the other one may see it
-                log.info("%s did not look at the dance: %s", model, str(why)[:120])
-                return None
-            finally:
-                late.cancel()
-            got = {m[1]: m[2].strip() for m in re.finditer(r"^\W*(ROW|SURE|NAME|SAYS|LONG)\W*:\s*(.+)$", "".join(heard), re.M)}
+        def look(_) -> tuple[Phrase, dict] | None:
+            got = {m[1]: m[2].strip() for m in re.finditer(r"^\W*(ROW|SURE|NAME|SAYS|LONG)\W*:\s*(.+)$", dance_judge.ask(CHOOSE, ask), re.M)}
             number = re.search(r"\d+", got.get("ROW", ""))
             if not number or not 1 <= int(number[0]) <= len(rows):
                 return None
             return rows[int(number[0]) - 1], {"name": got.get("NAME", "")[:60], "says": got.get("SAYS", "")[:240], "sure": int((re.findall(r"\d", got.get("SURE", "")) or ["5"])[0]),
-                                              "long": 16 if "16" in got.get("LONG", "") else 8, "by": model}
-        for model in model_choice.pool("eyes"):
-            with ThreadPoolExecutor(VOTES) as pool:
-                votes = [v for v in pool.map(look, [model] * VOTES) if v]
-            if votes:
-                many = lambda p: (sum(q is p for q, _ in votes), p.worth)  # noqa: E731
-                row = max((p for p, _ in votes), key=many)
-                return row, max((t for p, t in votes if p is row), key=lambda t: t["sure"])
+                                              "long": 16 if "16" in got.get("LONG", "") else 8, "by": dance_judge.MODEL}
+        with ThreadPoolExecutor(VOTES) as pool:
+            votes = [v for v in pool.map(look, range(VOTES)) if v]
+        if votes:
+            row = max((p for p, _ in votes), key=lambda p: (sum(q is p for q, _ in votes), p.worth))
+            return row, max((t for p, t in votes if p is row), key=lambda t: t["sure"])
     return likeliest, told
 
 
@@ -625,18 +562,23 @@ class Watcher:
         free = subprocess.run(["nvidia-smi", f"--id={CARD}", "--query-gpu=memory.free", "--format=csv,noheader,nounits"], capture_output=True, text=True).stdout.strip()
         if not free.isdigit() or int(free) < ROOM_MB + 3000:
             raise Unlearned(f"no room on the graphics card ({free or 'no answer'} MB free)", 0)
-        self.turn = threading.Lock()
         self.process = subprocess.Popen(["nice", "-n", "19", str(python), str(WATCHER)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                                         env={**os.environ, "CUDA_VISIBLE_DEVICES": CARD, "VELODY_DANCE": str(HOME), "OMP_NUM_THREADS": "4"})
 
-    def look(self, pictures: list[Path]) -> list[list]:
-        with self.turn:
-            self.process.stdin.write(json.dumps({"pictures": [str(p) for p in pictures]}) + "\n")
-            self.process.stdin.flush()
-            for line in self.process.stdout:
-                if "boxes" in (row := json.loads(line)):
-                    return row["boxes"]
+    def _ask(self, what: dict, answer: str) -> list:
+        self.process.stdin.write(json.dumps(what) + "\n")
+        self.process.stdin.flush()
+        for line in self.process.stdout:
+            if answer in (row := json.loads(line)):
+                return row[answer]
         raise Unlearned("the watcher is gone", BROKEN_S)
+
+    def look(self, pictures: list[Path]) -> list[list]:
+        return self._ask({"pictures": [str(p) for p in pictures]}, "boxes")
+
+    def survey(self, videos: list[tuple[Path, list, Path]]) -> list[dict | None]:
+        """What dance_watch.py makes of (file, spans in seconds of it, where its sheet goes) of every video."""
+        return self._ask({"surveys": [{"video": str(v), "spans": spans, "sheet": str(sheet)} for v, spans, sheet in videos]}, "surveys")
 
     def read(self, video: Path, windows: list, out: Path) -> Iterable[dict]:
         self.process.stdin.write(json.dumps({"video": str(video), "windows": windows, "out": str(out)}) + "\n")
@@ -669,157 +611,47 @@ class Song:
     lines: list[dict]
 
 
-def _sample(videos: list[Video], a: float, watcher: Watcher, files: dict, folder: Path) -> Video:
-    """The video in which one dancer is seen best: a few seconds out of the hook of each tell."""
-    best, worth = None, 0.0
-    for v in videos:
-        inside = [s for s in v.spans if s[0] <= a + 4 and s[1] >= a + 10] or v.spans
-        start = max(inside[0][0], min(a + 4, inside[0][1] - 5)) + v.offset
-        row = next(iter(list(watcher.read(files[v.id].result(), [[start, start + 5]], folder / f"{v.id}-try"))), None)
-        if not row or not row.get("file"):
-            continue
-        x0, y0, x1, y1 = row["dancer"]
-        clear = row["seen"] * (0.4 + 0.6 * row["whole"]) * min(1.0, (y1 - y0) / 420) / (1 + 0.12 * (row["people"] - 1)) * (0.5 + 0.5 * v.match)
-        clear *= 1 - 0.75 * max(0.0, row["back"] - 0.25) / 0.75  # a turn is part of a dance; a lesson filmed from behind shows neither face nor hands
-        log.info("%s: seen %.2f whole %.2f back %.2f people %s tall %s -> %.2f", v.title[:60], row["seen"], row["whole"], row["back"], row["people"], y1 - y0, clear)
-        if row["whole"] < WHOLE:
-            continue
-        if clear > worth:
-            best, worth = v, clear
-        if clear > 0.55:
-            break
-    if best is None or worth < 0.2:
-        raise Unlearned("no video shows one dancer whole")
-    return best
+def _broom(folder: Path) -> subprocess.Popen:
+    """Somebody who sweeps the folder away when this process is gone, however it ends: nobody else would delete the videos of one that was killed."""
+    return subprocess.Popen(["/bin/sh", "-c", 'trap "" TERM INT HUP; read -r _; rm -rf -- "$1"', "broom", str(folder)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def _sweep(pool: ThreadPoolExecutor, folder: Path, broom: subprocess.Popen) -> None:
+    """Deletes the folder when nothing is fetched into it any more: a fetch that loses its file takes the long way, and makes the folder anew."""
+    pool.shutdown(wait=True, cancel_futures=True)
+    shutil.rmtree(folder, ignore_errors=True)
+    broom.stdin.close()
+    broom.wait()
 
 
 def learn(track: dict, song: Callable[[], Song], step: Callable[[str, float], None] = lambda name, s: None, ready: Callable[[Path], None] = lambda file: None,
           wanted: Callable[[], bool] = lambda: True, whole: bool = True) -> Path:
     """Learns the dance of a song and keeps it. `song` may still be measured when this begins: it is asked for when it is needed, and may
-    wait. `ready` hears of the file as soon as the point is known; then the rest of the dance is read, if `whole`. Raises Unlearned."""
-    t0 = last = time.monotonic()
-
-    def told(name: str) -> None:
-        nonlocal last
-        now = time.monotonic()
-        step(name, round(now - last, 1))
-        last = now
-
-    def go_on() -> None:
-        if not wanted():
-            raise Unlearned("it was given up for something that matters more", 0)
-    title, artist = track.get("title") or "", track.get("artist") or ""
+    wait. `ready` hears of the file as soon as the point is known; then the rest of the dance is read, if `whole`, and it hears of it again. Raises Unlearned."""
+    title = track.get("title") or ""
     for left in DANCES.glob(".*-*/"):  # what somebody who was killed has left, videos among it
         if (pid := left.name.rpartition("-")[2]).isdigit() and not Path("/proc", pid).exists():
             shutil.rmtree(left, ignore_errors=True)
-    folder = DANCES / f".{track['id']}-{os.getpid()}"
-    folder.mkdir(parents=True, exist_ok=True)
-    watcher = None
-    pool = ThreadPoolExecutor(8)
+    DANCES.mkdir(parents=True, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(prefix=f".{track['id']}-", suffix=f"-{os.getpid()}", dir=DANCES))
+    kept = bool(os.environ.get("VELODY_DANCE_LOOK"))  # somebody wants to see what was read
+    broom = None if kept else _broom(folder)
     over = threading.Event()
+    study = _Study(track, folder, step, wanted)
 
     def guard() -> None:
         """Whoever waits for the watcher hears within a second that he is not needed any more."""
         while not over.wait(1):
-            if watcher and not wanted():
-                watcher.process.kill()
+            if study.watcher and not wanted():
+                study.watcher.process.kill()
                 return
     threading.Thread(target=guard, daemon=True).start()
     try:
-        videos, said = scout(track)
-        videos = videos.result(30)
-        if not videos:
-            raise Unlearned("no video of its dance was found")
-        told("find")
-        crowd = max(videos, key=lambda v: v.views)  # what many have watched tells which seconds they come for
-        watcher = Watcher()
-        _alone(videos[:14], watcher, folder)
-        videos = [v for v in sorted(videos[:14], key=lambda v: -v.worth) if v.worth > 0][:TRIED + 2]
-        told("looked at")
-        if not videos:
-            raise Unlearned("no video of its dance was found")
-        listened = videos + [crowd] * (crowd not in videos)
-        again = {v.id: pool.submit(replayed, v) for v in sorted(listened, key=lambda v: -v.views)[:3]}
-        sounds = {v.id: pool.submit(lambda i=v.id: bands(_fetch(i, folder, True))) for v in listened}
-        files = {v.id: pool.submit(_fetch, v.id, folder, False) for v in videos[:2]}
-        heard = song()
-        own = bands(heard.audio)
-        told("the song is heard")
-        good: list[Video] = []
-        for v in [crowd, *(v for v in videos if v is not crowd)]:
-            if len(good) >= 3 and not sounds[v.id].done():
-                continue  # enough of them have been heard
-            try:
-                v.offset, v.match, v.spans = lay(sounds[v.id].result(60), own)
-            except Exception as why:  # noqa: BLE001  another video may do
-                log.info("%s: %s", v.title[:60], str(why)[:100])
-                continue
-            log.info("%s: offset %.2f s, %.0f %% of the song lies there", v.title[:60], v.offset, v.match * 100)
-            if v.match >= 0.3:
-                good.append(v)
-        told("laid over the song")
-        if not good:
-            raise Unlearned("no video has the sound of this recording: other versions or other speeds")
-        go_on()
-        # a video of one part only is watched from its beginning, whatever is danced there
-        heat = _heat([(v, again[v.id].result(30)) for v in good if v.id in again and v.match >= 0.7], heard.beats["duration"])
-        loud = hooks(heard.beats, heard.lines)
-        if heat:  # the parts where people go back to come first
-            loud.sort(key=lambda p: -float(np.sort(heat[1][(heat[0] >= p[0] - 1) & (heat[0] < p[1])])[-8:].mean()))
-        showing = [v for v in good if any(_within(a, min(z, a + 12), v.spans) for a, z in loud[:2])]
-        good = sorted([v for v in showing if v in videos] or showing, key=lambda v: -v.worth)[:TRIED]
-        if not good:
-            raise Unlearned("no video shows the hook")
-        for v in good:
-            if v.id not in files:  # two that fetch the same one spoil it for each other
-                files[v.id] = pool.submit(_fetch, v.id, folder, False)
-        best = _sample(good, loud[0][0], watcher, files, folder)
-        told("a video is chosen")
-        go_on()
-
-        # the two likeliest hooks first, then whatever else there is of the dance
-        at, per = grid(heard.beats)
-        first = sorted(loud[:2])
-        windows = [w for a, z in first for w in _within(*_middle(a - 1.5, z + 6, heat), best.spans)]
-        shots = folder / "shots"
-        seen = [r for r in watcher.read(files[best.id].result(), [[a + best.offset, z + best.offset] for a, z in windows], shots) if r.get("file")]
-        if not seen:
-            raise Unlearned("nobody is seen in the hook of the video")
-        mirrored = bool(re.search(r"mirror|거울|좌우 ?반전", best.title, re.I))
-        body = _joined(seen, best.offset, mirrored)
-        told("watched")
-        rows = phrases(body, at, heard.lines, title, 8, first, heat, heard.beats["sections"])
-        if not rows:
-            raise Unlearned("the dancer is not seen clearly for eight counts")
-        rows = _returning(rows, at, heard.lines)
-        if os.environ.get("VELODY_DANCE_LOOK"):
-            (folder / "rows.jpg").write_bytes(_strips(rows[:8], at, 8, shots, best.offset, mirrored))
-            (folder / "rows.txt").write_text("\n".join(f"{k} {at[p.count]:.1f} s {p}" for k, p in enumerate(rows[:12], 1)) + "\n" + said.result(20))
-        point, about = choose(rows, at, shots, best.offset, mirrored, track, said.result(20))
-        about["hands"], about["hands_sure"] = hands_of(shots, np.array([at[point.count], at[min(point.count + about["long"], len(at) - 1)]]) + best.offset, mirrored, about["says"], said.result(0))
-        told("the point is known")
-        head = {"song": {"id": track["id"], "title": title, "artist": artist, "seconds": heard.beats["duration"]},
-                "source": {"video": f"https://www.youtube.com/watch?v={best.id}", "title": best.title, "channel": best.channel, "offset": round(best.offset, 3), "speed": 1.0, "by": "the artists" if _theirs(best, artist) else "somebody else who dances it", "mirrored": mirrored,
-                           "dancer": {"box": seen[0]["dancer"], "people": seen[0]["people"]}},
-                "parts": []}
-        sound = _print_of(own)
-        _keep(track, head, sound, body, point, about, at, per, heard, rows)
-        told("kept")
-        log.info("%s: %s at %s s after %.1f s: %s", title, about["name"], ", ".join(f"{a['at']:.1f}" for a in head["parts"][0]["places"]), time.monotonic() - t0, about["says"])
-        ready(_file(track["id"]))
-        if whole:
-            rest = _besides(windows, best.spans)
-            for row in watcher.read(files[best.id].result(), [[a + best.offset, z + best.offset] for a, z in rest], shots):
-                go_on()
-                if row.get("file"):
-                    seen.append(row)
-            _keep(track, head, sound, _joined(seen, best.offset, mirrored), point, about, at, per, heard, rows)
-            told("the whole dance is kept")
-        return _file(track["id"])
+        return study.learn(song, ready, whole)
     except Unlearned as why:
         if not wanted():  # what has been found of it is good for the next time
             raise Unlearned("it was given up for something that matters more", 0) from why
-        _ahead.pop(_name(title, artist), None)
+        _ahead.pop(_name(title, track.get("artist") or ""), None)
         raise
     except (OSError, ValueError, music.MusicError, subprocess.SubprocessError, TimeoutError, StopIteration) as why:
         if not wanted():  # its watcher has been stopped for that
@@ -828,11 +660,339 @@ def learn(track: dict, song: Callable[[], Song], step: Callable[[str, float], No
         raise Unlearned(f"it broke: {why!r}"[:200], BROKEN_S) from why
     finally:
         over.set()
-        if watcher:
-            watcher.close()
-        pool.shutdown(wait=False, cancel_futures=True)
-        if not os.environ.get("VELODY_DANCE_LOOK"):  # else somebody wants to see what was read
-            shutil.rmtree(folder, ignore_errors=True)
+        if study.watcher:
+            study.watcher.close()
+        if broom:
+            sweeper = threading.Thread(target=_sweep, args=(study.pool, folder, broom))
+            sweeper.start()
+            sweeper.join(1)  # longer only when something is still being fetched; then it goes on without us
+        else:
+            study.pool.shutdown(wait=False, cancel_futures=True)
+
+
+Window = tuple[Video, dict]  # what the watcher saw in one window of a video, no mirror any more
+
+
+class _Study:
+    """One song, from its videos to the file."""
+
+    def __init__(self, track: dict, folder: Path, step: Callable[[str, float], None], wanted: Callable[[], bool]):
+        self.track, self.folder, self.step, self.wanted = track, folder, step, wanted
+        self.title, self.artist = track.get("title") or "", track.get("artist") or ""
+        self.watcher: Watcher | None = None
+        self.pool = ThreadPoolExecutor(8)
+        self.files: dict[str, Future] = {}
+        self.begun = self.last = time.monotonic()
+
+    def told(self, name: str) -> None:
+        now = time.monotonic()
+        self.step(name, round(now - self.last, 1))
+        self.last = now
+        if not self.wanted():
+            raise Unlearned("it was given up for something that matters more", 0)
+
+    def learn(self, song: Callable[[], Song], ready: Callable[[Path], None], whole: bool) -> Path:
+        videos, said = scout(self.track)
+        videos = videos.result(30)
+        if not videos:
+            raise Unlearned("no video of its dance was found")
+        self.told("find")
+        good, heat = self.laid(videos, song)
+        self.at, self.per = grid(self.song.beats)
+        loud = hooks(self.song.beats, self.song.lines)
+        if heat:  # the parts where people go back to come first
+            loud.sort(key=lambda p: -float(np.sort(heat[1][(heat[0] >= p[0] - 1) & (heat[0] < p[1])])[-8:].mean()))
+        showing = [v for v in good if any(_within(a, min(z, a + 12), v.spans) for a, z in loud[:2])]
+        if not showing:
+            raise Unlearned("no video shows the hook")
+        order = self.chosen(showing[:SEEN_OF])
+        more = [v for v in good if v not in showing[:SEEN_OF]]
+        why = Unlearned("nobody is seen in the hook of the video")
+        for k, best in enumerate(order[:READ_OF]):
+            try:
+                return self.danced(best, order[k + 1:] + more, sorted(loud[:2]), heat, said, ready, whole)
+            except Unlearned as this:
+                if not self.wanted():
+                    raise
+                why = this
+                log.info("%s is not the one: %s", best.title[:60], this)
+                self.drop(best)
+        raise why
+
+    # ---- which videos
+
+    def laid(self, videos: list[Video], song: Callable[[], Song]) -> tuple[list[Video], Heat | None]:
+        """Those that have the sound of the recording, the most promising first, and what people watch again."""
+        crowd = max(videos, key=lambda v: v.views)  # what many have watched tells which seconds they come for
+        self.watcher = Watcher()
+        _alone(videos[:14], self.watcher, self.folder)
+        videos = [v for v in sorted(videos[:14], key=lambda v: -v.worth) if v.worth > 0][:HEARD_OF]
+        self.told("looked at")
+        if not videos:
+            raise Unlearned("no video of its dance was found")
+        listened = videos + [crowd] * (crowd not in videos)
+        again = {v.id: self.pool.submit(replayed, v) for v in sorted(listened, key=lambda v: -v.views)[:3]}
+        sounds = {v.id: self.pool.submit(_fetch, v.id, self.folder, True) for v in listened}
+        self.song = song()
+        self.own = dance_sync.wave(self.song.audio)
+        self.sound = dance_sync.bands(self.own)
+        self.told("the song is heard")
+        good: list[Video] = []
+        for v in listened:
+            try:
+                file = sounds[v.id].result(90)
+                wave_ = dance_sync.wave(file)
+                late = dance_sync.begins(file, "a")
+                file.unlink()
+                offset, v.match, v.spans = dance_sync.lay(dance_sync.bands(wave_), self.sound)
+                offset, v.drift, v.waves = dance_sync.refined(wave_, self.own, offset, v.spans)
+                v.offset = offset + late
+            except Exception as why:  # noqa: BLE001  another video may do
+                log.info("%s: %s", v.title[:60], str(why)[:100])
+                continue
+            log.info("%s: offset %.4f s, %.0f %% of the song lies there, waves %.2f, drift %.1f ms", v.title[:60], v.offset, v.match * 100, v.waves, v.drift)
+            if v.match >= 0.3 and v.drift <= dance_sync.DRIFT_MS:
+                good.append(v)
+        self.told("laid over the song")
+        if not good:
+            if not any(f.done() and not f.exception() for f in sounds.values()):
+                raise Unlearned("the sound of no video could be fetched", BROKEN_S)
+            raise Unlearned("no video has the sound of this recording: other versions or other speeds")
+        # a video of one part only is watched from its beginning, whatever is danced there
+        heat = _heat([(v, again[v.id].result(30)) for v in good if v.id in again and v.match >= 0.7], self.song.beats["duration"])
+        good = [v for v in good if v in videos] or good
+        return sorted(good, key=lambda v: -(v.worth + 2 * v.match)), heat
+
+    def fetched(self, v: Video) -> Path | None:
+        """Its pictures; None when they cannot be had. From here on its times are those of the pictures."""
+        if v.id not in self.files:  # two that fetch the same one spoil it for each other
+            self.files[v.id] = self.pool.submit(_fetch, v.id, self.folder, False)
+        try:
+            return self.files[v.id].result(240)
+        except Exception as why:  # noqa: BLE001  another video may do
+            log.info("%s: its pictures cannot be had: %s", v.title[:60], str(why)[:120])
+            return None
+
+    def drop(self, v: Video) -> None:
+        """Its pictures are not needed any more; if they are after all, they are fetched again."""
+        with contextlib.suppress(Exception):
+            self.files.pop(v.id).result(0).unlink()
+
+    def surveyed(self, videos: list[Video], parts: list[tuple[float, float]] | None = None) -> list[Video]:
+        """Those somebody can be read from, looked at in these parts of the song or in all they have."""
+        for v in videos:
+            if v.id not in self.files:
+                self.files[v.id] = self.pool.submit(_fetch, v.id, self.folder, False)
+        there = [(v, file) for v in videos if (file := self.fetched(v))]
+        if videos and not there and parts is None:
+            raise Unlearned("the pictures of no video could be fetched", BROKEN_S)
+        for v, file in there:
+            v.offset -= dance_sync.begins(file, "v")
+        spans = lambda v: [[a + v.offset, z + v.offset] for a, z in ([w for a, z in parts for w in _within(a, z, v.spans, 1)] if parts else v.spans)]  # noqa: E731
+        fit = []
+        for (v, _), seen in zip(there, self.watcher.survey([(file, spans(v), self.folder / f"{v.id}-sheet.jpg") for v, file in there]) if there else ()):
+            v.seen, why = seen or {}, "nobody is there" if seen is None else dance_judge.unfit(seen)
+            v.mirrored = bool(re.search(r"mirror|거울|좌우 ?반전|反転", v.title, re.I))
+            v.points = dance_judge.measured(seen, v.worth, v.match) if seen else 0.0
+            log.info("%s: %.0f points, %s%s", v.title[:60], v.points, v.seen, f": {why}" if why else "")
+            if why:
+                self.drop(v)
+                v.said = {"says": why}
+            else:
+                fit.append(v)
+        return sorted(fit, key=lambda v: -v.points)
+
+    def chosen(self, videos: list[Video]) -> list[Video]:
+        """The best first: measured, and then looked at by the judge, whose word counts for more."""
+        fit = self.surveyed(videos)
+        self.told("the videos are looked through")
+        if not fit:
+            raise Unlearned(f"no video shows a dancer well enough: {'; '.join(v.said.get('says', 'its pictures cannot be had') for v in videos)}")
+        about = [(v.title, f"by {v.channel}, {v.views} views, has {v.match:.0%} of the song, people in it: {v.seen['people']:.0f}, the dancer fills {v.seen['tall']:.0%} of the height and is seen down to the feet in "
+                           f"{v.seen['whole']:.0%}, the camera moves {v.seen['shake']} pixels a picture, {v.seen['cuts']} cuts, {v.points:.0f} of 100 points by these measures") for v in fit]
+        judged = dance_judge.pick(f'"{self.title}" by {self.artist}', about, [(self.folder / f"{v.id}-sheet.jpg").read_bytes() for v in fit])
+        if judged:
+            for v, word in zip(fit, judged):
+                v.said = word or {}
+                v.mirrored = v.mirrored or bool(word and word["backwards"])
+                log.info("%s: the judge gives %s", v.title[:60], word)
+            fit.sort(key=lambda v: (v.said.get("place", 99), -v.points))
+            fit = [v for v in fit if v.said.get("score", 5) > 1] or fit[:1]
+        self.told("a video is chosen")
+        return fit
+
+    # ---- reading them
+
+    def read(self, v: Video, windows: list[tuple[float, float]]) -> list[Window]:
+        """What is seen of the dancer in these windows, in seconds of the song."""
+        if not windows:
+            return []
+        if (file := self.fetched(v)) is None:
+            raise Unlearned("its pictures cannot be had")
+        out = []
+        for row in self.watcher.read(file, [[a + v.offset, z + v.offset] for a, z in windows], self.folder / v.id):
+            if row.get("file"):
+                with np.load(row["file"]) as f:
+                    seen = dict(f)
+                out.append((v, skeleton.turned(seen) if v.mirrored else seen))
+                v.said.setdefault("dancer", {"box": row["dancer"], "people": row["people"]})
+            if not self.wanted():
+                raise Unlearned("it was given up for something that matters more", 0)
+        return out
+
+    def danced(self, best: Video, others: list[Video], first: list, heat: Heat | None, said: Future, ready: Callable[[Path], None], whole: bool) -> Path:
+        """The dance as this video shows it, completed from the others. The two likeliest hooks first, then whatever else there is."""
+        at, song, file = self.at, self.song, _file(self.track["id"])
+        windows: list[tuple[float, float]] = []
+        for a, z in sorted(w for a, z in first for w in _within(*_middle(a - 1.5, z + 6, heat), best.spans)):
+            if windows and a <= windows[-1][1]:
+                windows[-1] = windows[-1][0], max(z, windows[-1][1])
+            else:
+                windows.append((a, z))
+        seen = self.read(best, windows)
+        body = _body(seen)
+        if body is None:
+            raise Unlearned("nobody is seen in the hook of the video")
+        self.told("watched")
+        rows = phrases(body, at, song.lines, self.title, 8, first, heat, song.beats["sections"])
+        if not rows:
+            raise Unlearned("the dancer is not seen clearly for eight counts")
+        rows, shots = _returning(rows, at, song.lines), self.folder / best.id
+        if os.environ.get("VELODY_DANCE_LOOK"):
+            (self.folder / "rows.jpg").write_bytes(_strips(rows[:8], at, 8, shots, best.offset, best.mirrored))
+            (self.folder / "rows.txt").write_text("\n".join(f"{k} {at[p.count]:.1f} s {p}" for k, p in enumerate(rows[:12], 1)) + "\n" + said.result(20))
+        point, about = choose(rows, at, shots, best.offset, best.mirrored, self.track, said.result(20))
+        about["hands"], about["hands_sure"] = hands_of(shots, np.array([at[point.count], at[min(point.count + about["long"], len(at) - 1)]]) + best.offset, best.mirrored, about["says"], said.result(0))
+        self.told("the point is known")
+        early = not file.exists()  # a dance that is learned anew stays as it was until all of the new one is known to be good
+        if early or not whole:
+            self.keep(seen, body, point, about, {"says": "unproven"}, False)  # without its points: so whoever learns ahead knows that it is not done
+            ready(file)
+            self.told("kept")
+        if not whole:
+            return file
+        seen += self.read(best, _besides(windows, best.spans))
+        self.told("all of the video is read")
+        seen, proofs = self.completed(best, seen, others)
+        body = _body(seen)
+        sync = self.in_time(body, proofs)
+        if sync["says"] == "out of time" or not early and sync["says"] != "in time":  # an old dance gives way only to one that is proven
+            if early:
+                file.unlink(missing_ok=True)
+            raise Unlearned(f"what was seen is not proven to be in time with the song: {json.dumps(sync)}"[:290])
+        self.keep(seen, body, point, about, sync, True)
+        ready(file)
+        self.told("the whole dance is kept")
+        log.info("%s: %s, all of it kept after %.1f s: %s", self.title, about["name"], time.monotonic() - self.begun, about["says"])
+        return file
+
+    def completed(self, best: Video, seen: list[Window], others: list[Video]) -> tuple[list[Window], list[dict]]:
+        """What the best video lacks, taken from the others. The first of those is read a little in any case: two who dance the same prove
+        each other to be in time; when they do not agree, a third one is asked."""
+        proofs, used = [], 0
+        for v in others:
+            lacks = self.missing(_body(seen))
+            if used >= READ_OF or (_agreed(proofs) and not lacks):
+                break
+            has, body = [w for a, z in lacks for w in _within(a - 1, z + 1, v.spans, MISSING_S)], _body(seen)
+            shared = [w for a, z in self.shown(body) for w in _within(a, z, v.spans, PROOF_S / 2)]
+            if not shared or not has and _agreed(proofs) or not v.seen and not self.surveyed([v], has or None):
+                self.drop(v)
+                continue
+            used += 1
+            a, z = max(shared, key=lambda w: (min(w[1] - w[0], PROOF_S), self.level(*w)))
+            read = self.read(v, [(a, min(z, a + PROOF_S)), *has])
+            self.drop(v)
+            if not (own := _body([w for w in read if w[1]["t"][0] - v.offset < z and w[1]["t"][-1] - v.offset > a])):
+                continue
+            pair = dance_sync.between(body, own)
+            if pair and pair["unlike"] >= max(LIKE, 1.3 * pair["like"]):  # one of the two titles says nothing of a mirror
+                v.mirrored = not v.mirrored
+                read = [(v, skeleton.turned(s)) for _, s in read]
+                pair["like"], pair["unlike"] = pair["unlike"], pair["like"]
+            if not pair:
+                continue
+            proofs.append({"video": v.id, **pair})
+            log.info("%s beside the best: %s", v.title[:60], pair)
+            if pair["like"] >= LIKE and abs(pair["late_ms"]) > LATE_MS:
+                continue
+            for a, z in lacks:
+                seen = _filled(seen, read, a, z)
+        self.told("what was missing is looked for")
+        return seen, proofs
+
+    def level(self, a: float, z: float) -> float:
+        fps = self.song.beats["fps"]
+        return float(np.mean(self.song.beats["energy"][int(a * fps): int(z * fps)] or [0]))
+
+    def shown(self, body: dict) -> list[tuple[float, float]]:
+        """From when to when the dancer is seen, holes of a moment aside."""
+        t = body["t"][body["sure"] >= motion.SEEN]
+        if not len(t):
+            return []
+        ends = np.flatnonzero(np.diff(t) > 0.5)
+        return [(float(a), float(z)) for a, z in zip(t[np.r_[0, ends + 1]], t[np.r_[ends, len(t) - 1]])]
+
+    def missing(self, body: dict) -> list[tuple[float, float]]:
+        """The parts of the song, from its first count to its last, in which nobody was seen for longer than MISSING_S."""
+        ends = [self.at[0], *(x for span in self.shown(body) for x in span), self.at[-1]]
+        return [(float(a), float(z)) for a, z in zip(ends[::2], ends[1::2]) if z - a > MISSING_S]
+
+    def in_time(self, body: dict, proofs: list[dict]) -> dict:
+        """Whether all of it is in time, by the music and by those who dance the same elsewhere."""
+        heard = dance_sync.heard(body, self.sound, self.song.beats)
+        by_others = _agreed(proofs)
+        says = "in time" if by_others > 0 or (by_others == 0 and heard["says"] == "in time") else "out of time" if by_others < 0 and heard["says"] != "in time" or heard["says"] == "out of time" else "unproven"
+        log.info("%s: %s; by the music %s, by others %s", self.title, says, heard, proofs)
+        return {"says": says, "music": heard, "others": proofs}
+
+    def keep(self, seen: list[Window], body: dict, point: Phrase, about: dict, sync: dict, done: bool) -> None:
+        videos = list({v.id: v for v, _ in seen}.values())  # the best first
+        best, file = videos[0], _file(self.track["id"])
+        spans = self.shown(body)
+        head = {"song": {"id": self.track["id"], "title": self.title, "artist": self.artist, "seconds": self.song.beats["duration"]},
+                "source": {"video": f"https://www.youtube.com/watch?v={best.id}", "title": best.title, "channel": best.channel, "offset": round(best.offset, 4), "speed": 1.0,
+                           "by": "the artists" if _theirs(best, self.artist) else "somebody else who dances it", "mirrored": best.mirrored, "dancer": best.said.get("dancer")},
+                "videos": [{"id": v.id, "title": v.title, "channel": v.channel, "offset": round(v.offset, 4), "mirrored": v.mirrored, "has": round(v.match, 2), "drift_ms": round(v.drift, 1), "waves": v.waves,
+                            "points": v.points, "seen": v.seen, "judge": {k: v.said[k] for k in ("score", "says") if k in v.said},
+                            "gives": [[round(float(w["t"][0] - v.offset), 1), round(float(w["t"][-1] - v.offset), 1)] for x, w in seen if x is v]} for v in videos],
+                "dancers": self.track.get("members") or catalog.members(self.artist),
+                "covers": round(sum(max(0.0, min(z, self.at[-1]) - max(a, self.at[0])) for a, z in spans) / float(self.at[-1] - self.at[0]), 3),
+                "sync": sync,
+                "parts": _parts(body, point, about, self.at, self.song, self.title),
+                "lengths": body["lengths"]}
+        skeleton.write(file, head, dance_sync.print_of(self.sound), body["t"], body["way"], body["turns"], body["hands"], body["sure"])
+        if done:
+            skeleton.write_points(file, [(videos.index(v), v.offset, w) for v, w in seen])
+
+
+def _agreed(proofs: list[dict]) -> int:
+    """How many more of those who dance the same are in time with a dance than are not."""
+    return sum(1 if abs(p["late_ms"]) <= LATE_MS else -1 for p in proofs if p["like"] >= LIKE)
+
+
+def _body(seen: list[Window]) -> dict | None:
+    """One body from all windows, in the time of the song; None when nobody is in them."""
+    parts = [(piece["t"] - v.offset, skeleton.body(piece)) for v, window in seen for piece in skeleton.pieces(window)]
+    return skeleton.joined(parts) if parts else None
+
+
+def _only(window: dict, there: np.ndarray) -> dict:
+    return {k: v if k == "size" else v[there] for k, v in window.items()}
+
+
+def _filled(seen: list[Window], other: list[Window], a: float, z: float) -> list[Window]:
+    """With what another video shows between two seconds of the song, instead of the little that was seen there."""
+    out, new = seen, []
+    for v, window in other:
+        t = window["t"] - v.offset
+        for piece in skeleton.pieces(_only(window, (t > a) & (t < z))):
+            if np.median(piece["score"][:, :17]) < motion.SEEN:
+                continue
+            new.append((v, piece))
+            begin, end = piece["t"][0] - v.offset, piece["t"][-1] - v.offset
+            out = [(w, _only(s, (s["t"] - w.offset < begin) | (s["t"] - w.offset > end))) for w, s in out]
+    return [w for w in out if len(w[1]["t"])] + new
 
 
 HOOK_S = 26.0  # of a hook that are watched before she knows it; the rest of the dance follows
@@ -850,8 +1010,8 @@ def _middle(a: float, z: float, heat: Heat | None) -> tuple[float, float]:
     return begin, begin + HOOK_S
 
 
-def _within(a: float, z: float, spans: list) -> list[tuple[float, float]]:
-    return [(max(a, s), min(z, e)) for s, e in spans if min(z, e) - max(a, s) > 4]
+def _within(a: float, z: float, spans: list, least: float = 4) -> list[tuple[float, float]]:
+    return [(max(a, s), min(z, e)) for s, e in spans if min(z, e) - max(a, s) > least]
 
 
 def _besides(windows: list, spans: list) -> list[tuple[float, float]]:
@@ -866,25 +1026,9 @@ def _besides(windows: list, spans: list) -> list[tuple[float, float]]:
     return [(a, z) for a, z in out if z - a > 1]
 
 
-def _joined(rows: list[dict], offset: float, mirrored: bool) -> dict:
-    """One body from all windows, in the time of the song."""
-    out = []
-    for r in rows:
-        with np.load(r["file"]) as f:
-            seen = dict(f)
-        b = skeleton.body(seen, mirrored)
-        out.append((seen["t"] - offset, b))
-    out.sort(key=lambda x: x[0][0])
-    join = {k: np.concatenate([b[k] for _, b in out]) for k in ("way", "turns", "hands", "sure")}
-    t = np.concatenate([t for t, _ in out])
-    order = np.argsort(t, kind="stable")
-    order = order[np.r_[True, np.diff(t[order]) > 1e-3]]
-    return {"t": t[order], **{k: v[order] for k, v in join.items()}, "lengths": max((b["lengths"] for _, b in out), key=lambda l: l["fore"])}
-
-
-def _keep(track: dict, head: dict, sound: str, body: dict, point: Phrase, about: dict, at: np.ndarray, per: float, song: Song, rows: list[Phrase]) -> None:
+def _parts(body: dict, point: Phrase, about: dict, at: np.ndarray, song: Song, title: str) -> list[dict]:
     """The point with every place at which it is danced, or sung again."""
-    again = {p.count: p for p in phrases(body, at, song.lines, track.get("title") or "")}
+    again = {p.count: p for p in phrases(body, at, song.lines, title)}
     places = {point.count: "seen", **{c: "seen" for c in (again.get(point.count) or point).again}}
     # Where the words return the dance does, too, unless the dancers are seen to do something else there. A hook in which they do keeps
     # the point all the same: it is what the song is known for.
@@ -898,10 +1042,8 @@ def _keep(track: dict, head: dict, sound: str, body: dict, point: Phrase, about:
         alone = part is not None and level(*part) >= mean and not any(part[0] - 1 <= at[o] < part[1] for o in places)
         if _alike(body, at, point.count, c, about["long"]) or alone:
             places[c] = "sung"
-    head["parts"] = [{"name": about["name"], "says": about["says"], "hands": about["hands"], "hands_sure": about["hands_sure"], "sure": about["sure"], "by": about["by"], "counts": about["long"], "like": point.far,
+    return [{"name": about["name"], "says": about["says"], "hands": about["hands"], "hands_sure": about["hands_sure"], "sure": about["sure"], "by": about["by"], "counts": about["long"], "like": point.far,
                       "places": [{"at": round(float(at[c]), 3), "why": why} for c, why in sorted(places.items())]}]
-    head["lengths"] = body["lengths"]
-    skeleton.write(_file(track["id"]), head, sound, body["t"], body["way"], body["turns"], body["hands"], body["sure"])
 
 
 def _alike(body: dict, at: np.ndarray, one: int, other: int, long: int) -> bool:
@@ -938,19 +1080,12 @@ def _returning(rows: list[Phrase], at: np.ndarray, lines: list[dict], long: int 
     return [p for p in rows if p.again or _sung_again(p.count, long, at, lines)] or rows
 
 
-def _print_of(sound: np.ndarray) -> str:
-    """The sound in few bytes, 50 steps a second in 12 bands, so that another recording can be laid over it later."""
-    n = len(sound) // 2 * 2
-    x = sound[:n].reshape(-1, 2, sound.shape[1]).mean(1)
-    x = x[:, : x.shape[1] // 2 * 2].reshape(len(x), -1, 2).mean(2)
-    return base64.b64encode(np.clip(np.round(x * 32), -127, 127).astype(np.int8).tobytes()).decode() + f":{x.shape[1]}"
-
-
 # ------------------------------------------------------------------ her own
 
 def move(file: Path, beats: dict, audio: Path | None = None, track_id: str | None = None) -> dict | None:
-    """What the page needs to dance it to a recording: {"name", "says", "kind", "counts", "keys", "table", "at", "hands"}. For another
-    recording of the song the two are laid over each other first."""
+    """What the page needs to dance it to a recording: {"name", "says", "kind", "counts", "keys", "table", "fingers", "at", "hands",
+    "full", "dancers"}. `full` is all of the dance that was seen: {"from": count, "counts", "keys", "table", "fingers", "seen": [[from, to), ...] in counts
+    after "from"}; `dancers` how many dance it. For another recording of the song the two are laid over each other first."""
     kept = skeleton.read(file)
     if not kept or not kept[0]["parts"]:
         return None
@@ -960,15 +1095,9 @@ def move(file: Path, beats: dict, audio: Path | None = None, track_id: str | Non
     if track_id and head["song"]["id"] != track_id:
         if audio is None:
             return None
-        text, wide = head["sound"].rsplit(":", 1)
-        old = np.frombuffer(base64.b64decode(text), np.int8).reshape(-1, int(wide)).astype(np.float32)
-        new = bands(audio)
-        new = new[: len(new) // 2 * 2].reshape(-1, 2, new.shape[1]).mean(1)
-        new = new[:, : new.shape[1] // 2 * 2].reshape(len(new), -1, 2).mean(2)
-        steps, clear = _over(new, old)
-        if clear < 0.2:
+        late = dance_sync.later(dance_sync.bands(dance_sync.wave(audio)), head["sound"])
+        if late is None:
             return None
-        late = steps * 2 * HOP / RATE
     at, _ = grid(beats)
     body = {**body, "t": body["t"] + late}
     seen = [p["at"] + late for p in part["places"] if p["why"] == "seen"]
@@ -978,9 +1107,14 @@ def move(file: Path, beats: dict, audio: Path | None = None, track_id: str | Non
     if not ones:
         return None
     best = max(seen, key=lambda t: float(np.interp(np.linspace(t, t + 4, 40), body["t"], body["sure"]).mean()))
-    rows = motion.her(body, head.get("lengths"), at, int(np.abs(at - best).argmin()), counts)
+    one = int(np.abs(at - best).argmin())
+    rows = motion.her(body, head.get("lengths"), at, one, counts)
+    first, every, spans = motion.whole(body, head.get("lengths"), at)
+    long = (len(every) - 1) // motion.FINE
     return {"name": re.sub(r"[^a-z0-9]+", "-", part["name"].lower()).strip("-") or "point", "says": part["says"], "kind": "real", "sure": part["sure"], "counts": counts, "keys": motion.FINE,
-            "table": motion.pack(rows), "at": [round(float(at[c]), 3) for c in ones], "hands": part["hands"]}
+            "table": motion.pack(rows), "fingers": motion.pack_fingers(motion.fingers(body, at, one, counts)), "at": [round(float(at[c]), 3) for c in ones], "hands": part["hands"],
+            **({"full": {"from": first, "counts": long, "keys": motion.FINE, "table": motion.pack(every), "fingers": motion.pack_fingers(motion.fingers(body, at, first, long)), "seen": spans}} if spans else {}),
+            "dancers": head.get("dancers") or catalog.members(head["song"]["artist"])}
 
 
 # ------------------------------------------------------------------ for a song that is being prepared

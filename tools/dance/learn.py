@@ -1,34 +1,42 @@
 """Learns the point choreographies of songs ahead of time (backend/stage/point_dance.py).
 
     python3 tools/dance/learn.py "NewJeans - Hype Boy" ...     these songs
-    python3 tools/dance/learn.py --chart --played [--most 6]   what velody-dances.timer runs once a day: what he has played and the K-pop chart, in turns
+    python3 tools/dance/learn.py --catalog --played --chart --most 300 --until 07:00
 
-It gives way: while he talks, a song plays or something is being made for him it does nothing, and stops what it was doing. Whatever is
-known already is skipped, and a song that failed is not tried again before the time that belongs to its reason (dances/unlearned.json).
-A song is only fetched and heard when the title of some video names a dance of it; one that has none does not count as tried.
+The second is what velody-dances.timer runs at midnight: what he has played, the songs of the K-pop groups (backend/stage/catalog.py) and the
+chart, in turns, until the morning. It gives way: while he talks, a song plays or something is being made for him it does nothing, and
+stops what it was doing; with --until it waits for him to be done. Whatever is known already is skipped, and a song that failed is not tried
+again before the time that belongs to its reason (dances/unlearned.json). A song is only fetched and heard when the title of some video
+names a dance of it; one that has none does not count as tried. The sound fetched for learning is deleted with the videos.
 One line at the end tells what was asked, learned and not learned, and why."""
 from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import html
+import http.client
 import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
 import time
 import urllib.request
+from datetime import datetime, timedelta
 from itertools import zip_longest
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parents[2] / "backend"
 sys.path[:0] = [str(BACKEND), str(BACKEND / "stage")]
 
+import catalog
 import music
 import point_dance
+import skeleton
 import songs
 import taste
 from common import BROWSER
@@ -40,6 +48,9 @@ ROOM = 50e9  # bytes for all dances: a catalogue of famous group songs, seven MB
 APPLE = "https://rss.marketingtools.apple.com/api/v2/kr/music/most-played/100/songs.json"
 MELON = "https://www.melon.com/chart/index.htm"
 NO_DANCE = re.compile(r"발라드|클래식|재즈|CCM|동요|ballad|classical|jazz", re.I)
+PAUSE_S = 20  # between two songs of a night, so that YouTube keeps answering
+BREAKS = 6  # songs in a row that broke: then it is not the songs
+SONG_S = 20 * 60  # longer than that no song takes: something hangs
 
 
 def _get(url: str) -> str:
@@ -82,7 +93,7 @@ def busy() -> bool:
     try:
         with urllib.request.urlopen(GATEWAY, timeout=3) as r:
             return bool(json.loads(r.read()).get("busy"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):  # it must not end the thread that watches
         return False
 
 
@@ -102,9 +113,42 @@ class Quiet:
         return self.now
 
 
-async def _hear(track: dict, quiet: Quiet) -> point_dance.Song:
+def deadline(until: str, now: datetime | None = None) -> float:
+    """The next time at which the clock shows `until` (HH:MM)."""
+    now = now or datetime.now()
+    hour, minute = map(int, until.split(":"))
+    end = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return (end if end > now else end + timedelta(days=1)).timestamp()
+
+
+def _wait(quiet: Quiet, end: float) -> bool:
+    """Whether he does not need the machine, after waiting for that until `end` (0: not at all)."""
+    while not quiet():
+        if time.time() + 10 >= end:
+            return False
+        time.sleep(10)
+    return True
+
+
+@contextlib.contextmanager
+def _audio(track_id: str):
+    """The sound of a recording: what is there for him stays, what is fetched only to learn goes again."""
+    if music.here(track_id):
+        yield music.prepare(track_id)
+        return
+    folder = point_dance.DANCES / f".song-{os.getpid()}"
+    folder.mkdir(parents=True, exist_ok=True)
+    broom = point_dance._broom(folder)  # also when this process is killed
+    try:
+        yield music.prepare(track_id, cache_dir=folder)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+        broom.stdin.close()
+        broom.wait()
+
+
+async def _hear(track: dict, audio: Path, quiet: Quiet) -> point_dance.Song:
     """Beats, words and style of a song, by an ear of this process, which is sent away before the dancer is watched."""
-    audio = await asyncio.to_thread(music.prepare, track["id"])
     track |= {"path": str(audio), "url": ""}
     try:
         return await _measured(track, quiet)
@@ -117,7 +161,8 @@ async def _hear(track: dict, quiet: Quiet) -> point_dance.Song:
 
 
 async def _measured(track: dict, quiet: Quiet) -> point_dance.Song:
-    words = await asyncio.to_thread(music.lyrics, track["title"], track["artist"], track.get("duration_ms") or 0) or []
+    # no model reads a web page for the words: that one is in a cloud, and nothing of the night goes there
+    words = await asyncio.to_thread(music.lyrics, track["title"], track["artist"], track.get("duration_ms") or 0, read=lambda *_: []) or []
     found: dict = {}
 
     async def beats() -> dict:
@@ -143,7 +188,7 @@ def _recording(song: dict) -> dict:
     track = music.fitting(found, song["title"], song["artist"]) or next(iter(found), None)
     if track is None:
         raise point_dance.Unlearned("no recording was found")
-    return {**track, "title": song["title"], "artist": song["artist"]}
+    return {**track, **{k: song[k] for k in ("title", "artist", "members") if k in song}}
 
 
 def _apart(song: dict) -> dict:
@@ -151,16 +196,29 @@ def _apart(song: dict) -> dict:
     return {**song, "id": song.get("id") or "-".join(point_dance._name(song["title"], song["artist"]))[:60] or "unnamed"}
 
 
-def run(wanted: list[dict], most: int, quiet: Quiet) -> dict:
+def _at(track: dict) -> dict | None:
+    """What is to be learned; None when its dance is kept with the keypoints. One that was kept without them is learned again from the
+    recording it was learned from, so that the new file takes the place of the old one."""
+    file = point_dance.known(track)
+    if file is None:
+        return track
+    if file.with_name(f"{file.stem}.keypoints.npz").exists():
+        return None
+    head = skeleton.head_of(file)
+    return {**track, "id": head["song"]["id"]} if head else track
+
+
+def run(wanted: list[dict], most: int, quiet: Quiet, end: float = 0.0) -> dict:
+    """Learns them in their order, `most` at the most. `end`: the time of the morning until which he is waited for."""
     told = {"asked": len(wanted), "known": 0, "later": 0, "learned": [], "failed": {}, "stopped": ""}
-    seen, tries = set(), 0
-    for song in wanted:
+    queue, seen, tries, breaks = list(wanted), set(), 0, 0
+    for song in queue:
         name = f"{song['artist']} - {song['title']}"
         key = point_dance._name(song["title"], song["artist"])
         if key in seen:
             continue
         seen.add(key)
-        if point_dance.known(_apart(song)):
+        if _at(_apart(song)) is None:
             told["known"] += 1
             continue
         if point_dance.not_yet(_apart(song)):
@@ -169,53 +227,80 @@ def run(wanted: list[dict], most: int, quiet: Quiet) -> dict:
         if tries >= most:
             told["stopped"] = f"{most} songs are enough for one run"
             break
-        if not quiet():
+        if end and time.time() >= end:
+            told["stopped"] = "the night is over"
+            break
+        if not _wait(quiet, end):
             told["stopped"] = "he needs the machine"
             break
-        if sum(f.stat().st_size for f in point_dance.DANCES.glob("*.jsonl")) > ROOM:
+        if sum(f.stat().st_size for f in point_dance.DANCES.glob("*") if f.is_file()) > ROOM:
             told["stopped"] = "no room for more dances"
             break
         tries += 1
+        interrupted, limit = [], min(time.time() + SONG_S, end or float("inf"))
+
+        def going() -> bool:
+            if not quiet():
+                interrupted.append(True)
+            return not interrupted and time.time() < limit
         try:
-            track = _recording(song)
-            if point_dance.known(track):
+            track = _at(_recording(song))
+            if track is None:
                 told["known"] += 1
                 tries -= 1
                 continue
             if not point_dance.danced(point_dance.scout(track, learning=False)[0].result(30)):
                 tries -= 1
                 raise point_dance.Unlearned("no title of a video names a dance of it")
-            heard = asyncio.run(_hear(track, quiet))
-            point_dance.learn(track, lambda: heard, wanted=quiet)
+            with _audio(track["id"]) as audio:
+                heard = asyncio.run(_hear(track, audio, going))
+                point_dance.learn(track, lambda: heard, wanted=going)
             told["learned"].append(name)
+            breaks = 0
         except Exception as why:  # noqa: BLE001  the next song may do
             why = why if isinstance(why, point_dance.Unlearned) else point_dance.Unlearned(f"it broke: {why!r}"[:200], point_dance.BROKEN_S)
-            if not quiet():
-                told["stopped"] = "he needs the machine"
-                break
+            if interrupted or not quiet():  # he came in between: this one is tried again when he is done
+                seen.discard(key)
+                queue.append(song)
+                tries -= 1
+                continue
+            if time.time() >= limit:
+                if end and time.time() >= end:
+                    told["stopped"] = "the night is over"
+                    break
+                why = point_dance.Unlearned("it took too long", point_dance.BROKEN_S)
             told["failed"][name] = str(why)
             if why.again:
                 point_dance.failed(_apart(song), why)
+            breaks = breaks + 1 if why.again <= point_dance.BROKEN_S else 0  # what is not about the song
+            if breaks >= BREAKS:
+                told["stopped"] = f"{BREAKS} songs in a row broke"
+                break
+        if end:
+            time.sleep(PAUSE_S)
     return told
 
 
 def main() -> None:
     ask = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ask.add_argument("songs", nargs="*", help='"artist - title"')
+    ask.add_argument("--catalog", action="store_true", help="the songs of the K-pop groups")
     ask.add_argument("--chart", action="store_true")
     ask.add_argument("--played", action="store_true")
     ask.add_argument("--most", type=int, default=6, help="songs that are tried in one run")
+    ask.add_argument("--until", metavar="HH:MM", help="until then he is waited for while he needs the machine")
     given = ask.parse_args()
     logging.basicConfig(level=logging.WARNING, format="%(message)s")
     log.setLevel(logging.INFO)
     wanted = [{"artist": a.strip(), "title": t.strip()} for a, _, t in (s.partition(" - ") for s in given.songs)]
     if bad := [s for s, w in zip(given.songs, wanted) if not w["title"]]:
         ask.error(f'"artist - title", please: {bad[0]}')
-    quiet = Quiet()
-    if quiet():
-        # in turns: the chart alone would fill the nights of two weeks
-        wanted += [s for two in zip_longest(played() if given.played else [], chart() if given.chart else []) for s in two if s]
-        told = run(wanted, given.most, quiet)
+    quiet, end = Quiet(), deadline(given.until) if given.until else 0.0
+    if _wait(quiet, end):
+        # in turns: any one of them alone would fill the nights of weeks
+        lists = [played() if given.played else [], catalog.wanted() if given.catalog else [], chart() if given.chart else []]
+        wanted += [s for turn in zip_longest(*lists) for s in turn if s]
+        told = run(wanted, given.most, quiet, end)
     else:
         told = {"asked": len(wanted), "known": 0, "later": 0, "learned": [], "failed": {}, "stopped": "he needs the machine"}
     print(f"asked {told['asked']}, known {told['known']}, not yet again {told['later']}, learned {len(told['learned'])}"

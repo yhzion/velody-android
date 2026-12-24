@@ -1,7 +1,7 @@
 // The stage. Cues arrive over a WebSocket (or from the app, or from a recording), wait on the clock of the scene, and are
 // drawn the moment they are due. Nothing on this stage ever cuts: whatever comes grows out of what is there, by one
 // mechanism (`transform`), and everything that moves is driven by one frame loop that stops when nobody is looking.
-import { Painter, Velody, VELODY_MOODS } from './velody.js';
+import { Company, COMPANY, Painter, Velody, VELODY_MOODS } from './velody.js';
 import { lipsAt } from './face.js';
 import { readFeel, readRows, Score } from './score.js';
 import { PIECES, readLook, tailored } from './wardrobe.js';
@@ -626,6 +626,7 @@ const base = new Velody(velodySvg, 'velody', {});
 velodies.set('velody', base);
 base.dancer = new Dancer();
 base.dancer.repertoire.ready.then(() => base.dancer.warm());
+const company = new Company(velodySvg, base, velodies);
 const dances = new Map(); // song id -> what the server has chosen for her to dance; it may come before the song
 const choreograph = () => base.dancer.repertoire.ready.then(() => media.data ? base.dancer.learn(media.data, dances.get(media.data.id)) : base.dancer.forget());
 const middle = () => [V.w / 2, V.h * 0.46, Math.min(V.w, V.h) * 0.13];
@@ -1532,6 +1533,7 @@ function carry() {
   for (const id of [...pending.keys()]) arrived(id);
   handsUp = false;
   ownPlace = base.moved = null;
+  company.part(wall());
   for (const [id, v] of velodies) if (id !== 'velody') v.leave(wall());
   base.home = false;
   lastBeat = lastSection = -1;
@@ -2219,8 +2221,9 @@ let fading = null;
 /** She goes in when the first scene stands and not before: until then the space is empty and unseen. What was last painted of her on the stage fades while it comes up. */
 function goIn(t) {
   const { canvas, crowd, lost } = base.painter;
-  const alone = crowd.size === 1 && !lost;
+  const alone = !lost && [...crowd].every((v) => v === base || v.like === base);
   take.seat(base, t, sig);
+  company.follow();
   if (!alone) return;
   canvas.style.visibility = '';
   fading = canvas.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 600, easing: 'ease-in-out' });
@@ -2242,6 +2245,7 @@ function leaveSpace() {
   fading?.cancel();
   showSpace(false);
   base.into(Painter.of(velodySvg), ...middle());
+  company.follow();
 }
 
 /** The same words as text, for a phone that cannot draw letters, and for letters that a typeface does not have. */
@@ -3094,6 +3098,7 @@ function loop(ts) {
   else if (inside && take.stands(t)) goIn(t);
   if (asks !== (inside && playing() && take.asks(t))) tell({ type: 'sing', on: (asks = !asks) }); // his voice does not turn the song down then
   if (frames % pace.has.rate === 0) {
+    company.step(wall(), owed, base.dances > 0.05 ? Math.min(base.dancer.many, pace.has.fine < 2 ? 3 : COMPANY) : 1);
     for (const [id, v] of velodies) {
       if (!v.frame(wall(), owed, sig) && id !== 'velody') {
         v.dispose();

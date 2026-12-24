@@ -70,7 +70,7 @@ class Performance:
         self.at, self.since = 0.0, None  # the page's clock: position, and when it was there; None while it stands still
         self.dance = choreo.by_rule(track)  # what she dances until somebody has thought about it
         self.point: dict | None = None  # the real point choreography, once it is known
-        self.pointed: tuple[str, str] | None | bool = False  # what the page was last told of it
+        self.pointed: dict | bool = False  # what the page was last told of all that
         self.along: dict | None = None  # the moment in which she wants him to sing
         self.invited: dict | None = None  # ... as the gateway knows it
         self.tasted = asyncio.Event()
@@ -416,11 +416,12 @@ class Performance:
             plan = {**plan, "point": self.point or plan.get("point") or choreo.made(self.track, plan)}
         else:
             plan = {**plan, "point": None}
-        if self.session:
-            told = plan["point"] and (plan["point"]["kind"], plan["point"]["name"])
-            if told != self.pointed:
-                self.pointed = told
-                log.info("%s: point choreography: %s", self.track["title"], f"{told[0]}, {told[1]}" if told else "none")
+        if self.session and plan != self.pointed:  # a whole dance is some 300 KB
+            point = plan["point"]
+            if not self.pointed or point != self.pointed["point"]:
+                full = f", all of it from count {point['full']['from']} on" if point and point.get("full") else ""
+                log.info("%s: point choreography: %s", self.track["title"], f"{point['kind']}, {point['name']}{full}, {point.get('dancers', 1)} dancing" if point else "none")
+            self.pointed = plan
             await self._send({"type": "dance", "id": self.track["id"], "plan": plan})
 
     async def _invite(self) -> None:
