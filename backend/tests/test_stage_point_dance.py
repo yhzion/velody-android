@@ -164,6 +164,18 @@ class PointTest(Dances):
         files = {n: mock.Mock(result=lambda n=n: Path(n)) for n in ("behind", "front")}
         self.assertEqual(point_dance._sample(videos, 32.0, Seen(), files, self.folder).id, "front")
 
+    def test_who_plays_an_instrument_is_not_taken_for_a_dancer(self) -> None:
+        class Seen:
+            def read(self, video, windows, out):
+                yield {"file": "x", "dancer": [0, 0, 100, 700], "seen": 0.9, "whole": {"guitar": 0.0, "band": 0.43, "dancer": 0.97}[video.name], "people": 1.0 if video.name != "dancer" else 5.0, "back": 0.0}
+
+        def chosen(*names: str) -> str:
+            videos = [point_dance.Video(n, n, "", 96, 5.0, spans=[[0.0, 96.0]], match=1.0) for n in names]
+            return point_dance._sample(videos, 32.0, Seen(), {n: mock.Mock(result=lambda n=n: Path(n)) for n in names}, self.folder).id
+        self.assertEqual(chosen("band", "guitar", "dancer"), "dancer")
+        with self.assertRaisesRegex(point_dance.Unlearned, "no video shows one dancer whole"):
+            chosen("band", "guitar")
+
     def test_a_phrase_that_never_comes_back_is_not_the_point_while_others_do(self) -> None:
         at = np.arange(0, 100, 0.5)
         lines = [{"n": 0, "t": 10.0, "text": "only once"}, {"n": 1, "t": 20.0, "text": "Hook, hook!"}, {"n": 2, "t": 60.0, "text": "hook hook"}]
@@ -234,6 +246,23 @@ class PointTest(Dances):
         self.assertEqual(got["at"], [36.0, 68.0])
         with mock.patch.object(point_dance, "bands", return_value=rng.normal(size=(9600, 24)).astype(np.float32)):
             self.assertIsNone(point_dance.move(file, beats(), Path("a"), "zzz"), "a remix is another dance")
+
+    def test_a_dance_is_known_by_the_other_names_in_the_title_of_its_video_and_no_other_song_is(self) -> None:
+        def kept(title: str, artist: str, video: str) -> None:
+            file = self.keep({"id": "k", "title": title, "artist": artist})
+            head, *rest = file.read_text().splitlines(keepends=True)
+            file.write_text(json.dumps({**json.loads(head), "source": {"title": video}}, ensure_ascii=False) + "\n" + "".join(rest))
+
+        def known(title: str, artist: str) -> bool:
+            return point_dance.known({"id": "z", "title": title, "artist": artist}) is not None
+        kept("Night Bus (밤 버스)", "Nobodies", "[MIRRORED] Nobodies(노바디즈) - Night Bus 밤 버스 | Kim Dancer 1인 안무 거울모드")
+        for title, artist in (("Night Bus", "노바디즈"), ("밤버스", "노바디즈"), ("밤 버스", "Nobodies"), ("Night Bus (Official Audio)", "Nobodies (노바디즈)"), ("Night Bus", "Somebody & Nobodies")):
+            self.assertTrue(known(title, artist), (title, artist))
+        for title, artist in (("Night Bus (Slow Remix)", "노바디즈"), ("Night Bus (Remix)", "Nobodies"), ("Night Bus (Cover)", "노바디즈"), ("Night Bus", "Kim Dancer"), ("Night Bus", "다른 가수"),
+                              ("Night", "노바디즈"), ("Day Bus", "노바디즈")):
+            self.assertFalse(known(title, artist), (title, artist))
+        kept("Night Bus", "Nobodies", "이달의 가수 'Night Bus' Dance Practice")
+        self.assertFalse(known("Night Bus", "이달의 가수"), "they dance to it, and have a recording of their own")
 
     def test_a_held_pose_makes_her_neither_late_nor_early(self) -> None:
         keys, n = motion.FINE, 12 * motion.FINE + 1
@@ -542,8 +571,13 @@ class PreparedTest(Dances):
 
 
 class AheadTest(Dances):
-    def ahead(self, wanted: list[dict], quiet=lambda: True, most: int = 9, **learned) -> tuple[dict, list[str]]:
+    def ahead(self, wanted: list[dict], quiet=lambda: True, most: int = 9, videos: dict | None = None, **learned) -> tuple[dict, list[str]]:
+        """`videos`: the titles that are found for a song; a dance practice when nothing is said of it."""
         tried = []
+        point_dance._ahead.clear()  # every night is a process of its own
+
+        def find(title, artist, seconds):
+            return [point_dance.Video(n, n, "", 180, 2.0) for n in (videos or {}).get(title, ["Dance Practice"])]
 
         def one(track, song, wanted):
             tried.append(track["title"])
@@ -553,7 +587,7 @@ class AheadTest(Dances):
 
         async def hear(track, quiet):
             return None
-        with mock.patch.object(point_dance, "learn", side_effect=one), mock.patch.object(learn, "_hear", hear), \
+        with mock.patch.object(point_dance, "learn", side_effect=one), mock.patch.object(learn, "_hear", hear), mock.patch.object(point_dance, "find", find), \
                 mock.patch.object(learn, "_recording", lambda s: {**s, "id": s.get("id") or "rec-" + s["title"].replace(" ", "")}):
             return learn.run(wanted, most, quiet), tried
 
@@ -576,6 +610,18 @@ class AheadTest(Dances):
         told, tried = self.ahead([{"title": f"Song {i}", "artist": "A"} for i in range(5)], most=2)
         self.assertEqual((len(tried), told["stopped"]), (2, "2 songs are enough for one run"))
 
+    def test_a_song_whose_dance_no_title_names_is_not_heard_and_does_not_count(self) -> None:
+        songs = [{"title": t, "artist": "A"} for t in ("Sung", "Danced", "Played", "Other")]
+        videos = {"Sung": ["A - Sung (Live)", "A - Sung Official Audio"], "Played": []}
+        told, tried = self.ahead(songs, most=2, videos=videos)
+        why = "no title of a video names a dance of it"
+        self.assertEqual((tried, told["failed"], told["stopped"]), (["Danced", "Other"], {"A - Sung": why, "A - Played": why}, ""))
+        self.assertEqual(point_dance.not_yet({"id": "z", "title": "Sung", "artist": "A"}), why)
+        told, tried = self.ahead(songs)
+        self.assertEqual((tried, told["later"]), ([], 2))
+        with mock.patch.object(time, "time", return_value=time.time() + 14 * 86400 + 1):
+            self.assertEqual(self.ahead(songs)[1], ["Sung", "Played"])
+
     def test_what_he_has_played_and_the_chart_take_turns(self):
         asked = []
         with mock.patch.object(learn, "played", lambda: ["p1", "p2", "p3"]), mock.patch.object(learn, "chart", lambda: ["c1"]), mock.patch.object(learn, "Quiet", lambda: lambda: True), \
@@ -587,10 +633,12 @@ class AheadTest(Dances):
     def test_the_second_chart_when_the_first_is_gone(self) -> None:
         page = '<div class="ellipsis rank01"><span><a href="#" title="x">Up &amp; Down</a></span></div><br><div class="ellipsis rank02"><a href="#">Nobody</a>'
         with mock.patch.object(learn, "_get", side_effect=lambda url: page if "melon" in url else (_ for _ in ()).throw(OSError("gone"))):
-            self.assertEqual(learn.chart(), [{"title": "Up & Down", "artist": "Nobody", "date": ""}])
+            self.assertEqual(learn.chart(), [{"title": "Up & Down", "artist": "Nobody"}])
+
+    def test_the_chart_goes_by_rank_and_not_by_age(self) -> None:
         rows = [{"name": n, "artistName": "A", "releaseDate": d, "genres": [{"name": g}]} for n, d, g in (("Old", "2020-01-01", "음악"), ("Slow", "2099-01-01", "발라드"), ("New", "2099-01-01", "음악"))]
         with mock.patch.object(learn, "_get", return_value=json.dumps({"feed": {"results": rows}})):
-            self.assertEqual([s["title"] for s in learn.chart()], ["New", "Old"])
+            self.assertEqual([s["title"] for s in learn.chart()], ["Old", "New"])
 
     def test_a_gateway_that_is_away_has_nobody_to_serve(self) -> None:
         self.assertFalse(learn.busy())
