@@ -266,12 +266,29 @@ export function compose({ beats, lyrics, id, title, along }, repertoire, plan = 
     }
   });
   const busy = along ? [nearest(along.from), nearest(along.till + 1)] : null; // then she has something else to do, and she sets out for a dance 0.7 s before it
-  const danced = plan.point === null ? slots.map((s) => ({ ...s, limbs: null })) : pointed(slots, plan.point && repertoire.point(plan.point), plan.point?.at?.map(nearest) ?? hooks, busy, total);
-  return { ...clock, styles, slots: danced, parts, total, dancers: plan.point?.dancers ?? 1, comes: danced.find((s) => s.is === 'point')?.from ?? Infinity, busy };
+  const move = plan.point && repertoire.point(plan.point);
+  const danced = plan.point === null ? slots.map((s) => ({ ...s, limbs: null })) : pointed(slots, move, plan.point?.at?.map(nearest) ?? hooks, busy, total);
+  return { ...clock, styles, slots: danced, parts, total, dancers: plan.point?.dancers ?? 1, comes: danced.find((s) => s.is === 'point')?.from ?? Infinity, busy, whole: move?.full ? wholes(danced, busy, total) : [] };
 }
 
 const BAR = 4; // counts: less of a dance is not worth growing arms for
 const PHRASE = 16; // so long she keeps her place in the space of a song while she dances all of it
+/** The stretches, in counts, in which she dances all that was learned of the song's dance. A short gap between two parts of it belongs to it, and so
+ *  does what is short before the first and behind the last; what she does instead of dancing does not. */
+function wholes(slots, busy, total) {
+  const apart = (a, z) => busy && busy[0] < z && busy[1] > a;
+  const spans = [];
+  for (const { is, from, counts } of slots) {
+    if (is !== 'point') continue;
+    const last = spans.at(-1);
+    if (last && from - last[1] <= PHRASE && !apart(last[1], from)) last[1] = from + counts;
+    else spans.push([from, from + counts]);
+  }
+  if (spans.length && spans[0][0] <= PHRASE && !apart(0, spans[0][0])) spans[0][0] = -Infinity;
+  if (spans.length && total - spans.at(-1)[1] <= PHRASE && !apart(spans.at(-1)[1], total)) spans.at(-1)[1] = Infinity;
+  return spans;
+}
+
 /** The choreography with the point of the song in its places, or with all that was seen of its dance. There she has arms and legs, and nowhere else. */
 function pointed(slots, move, at, busy, total) {
   if (!move) return slots;
@@ -426,6 +443,13 @@ export class Dancer {
     this.cursor = i;
     const gap = (b[i + 1] ?? b[i] + score.beat) - b[i];
     return (i + (t - b[i]) / gap - score.first) / score.per;
+  }
+
+  /** Whether at second `t` of the song she is in a stretch of all of its dance. */
+  whole(t) {
+    if (!this.score?.whole.length) return false;
+    const count = this.countAt(t);
+    return this.score.whole.some(([a, z]) => count >= a - 0.5 && count < z);
   }
 
   /** Writes how she stands at second `t` of the song into `out`; false when she has nothing to dance. */

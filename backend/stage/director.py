@@ -151,7 +151,7 @@ class Session:
                 self.keep_question()
             elif kind == "stream":
                 self.board[("stream", msg["id"])] = msg
-            elif kind in ("data", "play"):
+            elif kind in ("data", "play", "dance"):  # without what she dances a page that comes back in a song shows her without her dance
                 self.board[(kind, msg.get("key"))] = msg
             elif kind in ("lesson", "saying"):  # of what she says only the last counts for a page that comes back
                 self.board.pop(kind, None)
