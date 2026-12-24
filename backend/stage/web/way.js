@@ -1442,7 +1442,7 @@ export class Way {
     leave.she = leave.kind === 'onto' ? s.end - 1.2 : s.end;
     if (!/into|out|under/.test(leave.kind)) return;
     if (leave.kind === 'out') { // after the camera, as soon as she is on the other side; what she does there later does not matter
-      while (leave.she < s.end + 3 && this.read(next, 'she', leave.she, [0, 0, 0, 0, 0], 5)[0] <= 0) leave.she += 1 / RATE;
+      while (leave.she < s.end + 1 && this.read(next, 'she', leave.she, [0, 0, 0, 0, 0], 5)[0] <= 0) leave.she += 1 / RATE;
       return;
     }
     const beyond = (p) => (leave.kind === 'under' ? p[1] < 0 : (p[0] - leave.at[0]) * leave.into[0] + (p[2] - leave.at[2]) * leave.into[2] > 0);
@@ -1540,14 +1540,17 @@ export class Way {
       return { t0: b.t0, read: b.read, half: (h / 2) * size, ends: [-0.5, 0.5].map((u) => to([b.x - Math.sin(b.facing) * b.w * b.fit * u, y, b.z + Math.cos(b.facing) * b.w * b.fit * u])) };
     });
     const need = [new Float64Array(n), new Float64Array(n)]; // how far she has to go to the left, or to the right, at every moment
-    const rights = new Float64Array(n * 3);
+    const rights = new Float64Array(n * 3); // to the right of the picture along the ground, for the camera may be rolling over; and how much farther she has to go for that
+    const gain = new Float64Array(n);
     const grown = new Float64Array(n);
     const seen = new Float64Array(n * 2);
     const lens = new Uint8Array(n);
     for (let i = 0; i < n; i++) {
       const t = s.t + (i - s.pad) / RATE;
       const cam = this.at(t, s);
-      rights.set(cross3(cam.look, cam.up), i * 3);
+      const [rx, , rz] = cross3(cam.look, cam.up);
+      rights.set([rx, 0, rz], i * 3);
+      gain[i] = 1 / Math.max(0.25, rx * rx + rz * rz);
       const [x, y, z, r, leap] = s.she.subarray(i * 5, i * 5 + 5);
       const q = this.seen(cam, [x, y + leap + r, z]);
       const p = (grown[i] = this.grown(t));
@@ -1587,14 +1590,14 @@ export class Way {
       for (let i = Math.max(0, a - 9); i < Math.min(n, b + 9); i++) {
         let most = 0;
         for (let k = Math.max(a, i - 9); k <= Math.min(b - 1, i + 9); k++) most = Math.max(most, side[k]);
-        for (let c = 0; c < 3; c++) aside[i * 3 + c] = rights[i * 3 + c] * sign * most;
+        for (let c = 0; c < 3; c++) aside[i * 3 + c] = rights[i * 3 + c] * gain[i] * sign * most;
       }
       a = b;
     }
     for (let i = 0; i < n; i++) if (grown[i] && seen[i * 2 + 1] > 0 && !lens.subarray(Math.max(0, i - 15), i + 16).includes(1)) { // but her dance stays in the picture, unless she is just passing the lens
       const x = seen[i * 2] + aside[i * 3] * rights[i * 3] + aside[i * 3 + 1] * rights[i * 3 + 1] + aside[i * 3 + 2] * rights[i * 3 + 2];
       const back = (clamp(x, -seen[i * 2 + 1], seen[i * 2 + 1]) - x) * grown[i];
-      for (let c = 0; c < 3; c++) aside[i * 3 + c] += rights[i * 3 + c] * back;
+      for (let c = 0; c < 3; c++) aside[i * 3 + c] += rights[i * 3 + c] * gain[i] * back;
     }
     const soft = eased(aside, 3, 0.14);
     for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) s.she[i * 5 + c] += soft[i * 3 + c];
