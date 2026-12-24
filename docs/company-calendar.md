@@ -21,7 +21,7 @@
 아래 명령을 실행하고, 주소를 붙여 넣고, Enter를 누른 다음 Ctrl+D를 누릅니다. 이렇게 하면 주소가 명령 기록에 남지 않습니다.
 
 ```bash
-mkdir -p ~/.config/velody && (umask 077; cat > ~/.config/velody/company-calendar.url) && chmod 600 ~/.config/velody/company-calendar.url
+mkdir -p ~/.config/velody && (umask 077; cat > ~/.config/velody/outlook-ics-url) && chmod 600 ~/.config/velody/outlook-ics-url
 ```
 
 잘 되는지 확인합니다. 일정의 개수만 나오고 내용과 주소는 나오지 않습니다.
@@ -45,5 +45,5 @@ python3 ~/yhzion/velody-android/backend/company_calendar.py
 ## 4. 끄기
 
 - "일정 읽지 마"라고 말하면 회사 일정과 구글 일정을 모두 읽지 않습니다. "일정 읽어도 돼"라고 말하면 둘 다 읽습니다.
-- 완전히 없애려면 `~/.config/velody/company-calendar.url`을 지웁니다.
+- 완전히 없애려면 `~/.config/velody/outlook-ics-url`을 지웁니다.
 - 주소가 새어 나갔으면 Outlook의 같은 화면에서 게시를 취소하세요. 그 주소는 더 이상 열리지 않습니다. 다시 게시한 뒤 새 주소를 넣으면 됩니다.

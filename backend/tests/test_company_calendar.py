@@ -4,6 +4,8 @@ Every entry here is made up. No calendar, no agent and no model is asked."""
 import asyncio
 import json
 import logging
+import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -145,7 +147,7 @@ class AddressCase(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        patch = mock.patch.object(cc, "ADDRESS", Path(folder.name) / "company-calendar.url")
+        patch = mock.patch.object(cc, "ADDRESS", Path(folder.name) / "outlook-ics-url")
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -155,6 +157,12 @@ class AddressCase(unittest.TestCase):
 
 
 class AddressTest(AddressCase):
+    def test_it_is_looked_for_where_he_was_told_to_put_it(self):
+        bare = {name: value for name, value in os.environ.items() if name != "VELODY_CALENDAR_FILE"} | {"HOME": "/home/made-up"}
+        place = subprocess.run([sys.executable, "-c", "import company_calendar; print(company_calendar.ADDRESS)"], cwd=Path(cc.__file__).parent,
+                               env=bare, capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(place, "/home/made-up/.config/velody/outlook-ics-url")
+
     def test_without_the_file_there_is_no_calendar(self):
         self.assertFalse(cc.there())
         self.place()

@@ -28,7 +28,7 @@ from phrases import hour_ko
 from weather import day_offsets
 
 log = logging.getLogger("velody.calendar")
-ADDRESS = Path(os.environ.get("VELODY_CALENDAR_FILE", Path.home() / ".config" / "velody" / "company-calendar.url"))
+ADDRESS = Path(os.environ.get("VELODY_CALENDAR_FILE", Path.home() / ".config" / "velody" / "outlook-ics-url"))
 HERE = ZoneInfo("Asia/Seoul")
 TIMEOUT_S = 6.0
 MOST_BYTES = 30 << 20
