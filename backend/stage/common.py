@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -17,3 +18,4 @@ AGENT = {"User-Agent": "velody/1.1 (https://github.com/yhzion/velody-android; pe
 BROWSER = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
 for folder in (MATERIALS, RECORDINGS, SONGS):
     folder.mkdir(parents=True, exist_ok=True)
+IN_3D = re.compile(r"(?:3\s?d|[3삼]\s?차원|삼디|쓰리\s?디|입체)\s?(?:모델|모형|(?:적)?으?로(?![딩고봇]))", re.IGNORECASE)  # he wants to see the thing itself in 3D

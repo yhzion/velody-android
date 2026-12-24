@@ -18,6 +18,7 @@ import actions
 import answer
 import handover
 import means
+import memory as memory_mod
 import phrases
 import protocol
 import music as real_music
@@ -65,6 +66,9 @@ class FakeSession:
     async def hold_haru(self):
         self.held = True
 
+    async def close_haru(self):
+        pass
+
     async def let_boss_finish(self):
         pass
 
@@ -110,6 +114,9 @@ class FakeSession:
         self.sent.append({"type": "music_requested"})
         self.music_playing = True
 
+    def has_guests(self):
+        return "guests" in self.context and self.context["guests"].here()
+
     def addressed(self):
         return self.mode == "tap" or self.called
 
@@ -121,6 +128,9 @@ class FakeSession:
         self.transcript.append(("assistant", text))
         await asyncio.sleep(self.speaking_s)
         return True
+
+    async def address(self, speech):
+        self.reports.append(f"to {speech.audience.to}")
 
     def of(self, kind):
         return [m for m in self.sent if m["type"] == kind]
@@ -155,6 +165,13 @@ class FakeStage:
 
     def answered(self, moment, n, words):
         self.sent.append(("answered", moment, n, words))
+
+    def speech(self, device, to, occasion):
+        self.sent.append(("speech", device, to, occasion))
+        return f"m{len(self.sent)}"
+
+    def thought(self, moment, text):
+        self.sent.append(("thought", moment, text))
 
     def facts(self, moment, data, private=False):
         self.sent.append(("facts", moment, data, *(["private"] if private else [])))
@@ -227,8 +244,8 @@ class FakeRoles:
             return [{"say": self.text}]
         if last.startswith("The facts you asked for"):
             return [whole]
-        head = {key: self.plan[key] for key in ("template", "ask", "instead", "kept", "anew", "facts", "wait") if key in self.plan}
-        return [head] if head.get("facts") or head["template"] == "none" else [head, whole]
+        head = {key: self.plan[key] for key in ("template", "ask", "instead", "kept", "anew", "speech", "facts", "wait") if key in self.plan}
+        return [head] if head.get("facts") or head["template"] in ("none", "speech") else [head, whole]
 
     def stream_role(self, role, messages, max_tokens=600, thinks=False, served=None):
         if role == "quick":
@@ -1702,7 +1719,7 @@ class BareOrderTest(ActionsCase):
         self.assertEqual(len(a.agent.jobs), 2, "another matter")
         a.agent.jobs.clear()
         a.agent.start(words, f"\n보스의 부탁(음성): {words}\n")
-        self.assertIn("루꼴라가 왜 품절인지", run(a.on_hand(session, SimpleNamespace(others=[], read="")))["Handed over"])
+        self.assertIn("루꼴라가 왜 품절인지", run(a.on_hand(session, answer.Turn()))["Handed over"])
 
     def test_an_order_does_not_run_while_she_asks_whether_to_send_it(self):
         """Real mind, 2026-12-23: "그래도 전할까요?", and it had been sent already."""
@@ -3536,6 +3553,250 @@ class DecisionTest(ActionsCase):
         a.offer(session, "action", question="틀까요?", buttons=[], run=None, order=False)["at"] = time.time() - 3600
         run(self.say(a, session, "응"))
         self.assertEqual((session.of("music"), session.reports), ([], [a.roles.refusal]))
+
+
+class CorrectionTest(ActionsCase):
+    """Issue #178, 2026-12-24, 14:38: a name he corrects belongs to the request it was in."""
+
+    WRONG, RIGHT, FIX = "홍영주의 최근에 나온 앨범 알려줘", "송영주의 최근에 나온 앨범 알려줘", "홍영주 말고 송영주 송씨야 송영주"
+
+    class Names(FakeMemory):
+        detect_correction = staticmethod(memory_mod._detect_correction)
+
+    def mind(self, a, template="research"):
+        """Reads its words as the real one does: "A 말고 B" alone is something to remember."""
+        heard = []
+
+        def write(messages):
+            words = re.search(r"His words now: (.*)", messages[1]["content"])[1]
+            if messages[-1]["content"].startswith("The facts you asked for"):
+                return [{"say": f"{words.split()[0]} 찾은 거예요."}]
+            heard.append(words)
+            if words == self.FIX:
+                return [{"template": "memory"}, {"action": {"correct": True}, "say": "네, 기억해 둘게요."}]
+            if template == "research":
+                return [{"template": "research", "facts": [fact("look_up", question=words)]}]
+            return [{"template": template}, {"action": {"order": words}, "say": "네, 해 볼게요."}]
+
+        a.roles.write = write
+        return heard
+
+    def corrected(self, *, during, template="research", over=False, wrong=None, agent=None):
+        a = self.make(memory=self.Names(), stage=FakeStage({"web": "앨범"}, delay=0.3 if during else 0), agent=agent)
+        heard, session = self.mind(a, template), self.phone(a)
+        wrong = wrong or self.WRONG
+
+        async def flow():
+            if over:
+                session.context["over_sound"] = [wrong]
+            first = asyncio.create_task(self.say(a, session, wrong))
+            await (asyncio.sleep(0.15) if during else first)
+            before = list(session.reports)
+            await self.say(a, session, self.FIX)
+            await first
+            await asyncio.sleep(0.4)
+            return before
+
+        before = run(flow())
+        return a, session, heard, session.reports[len(before):]
+
+    def test_the_request_is_done_again_with_the_right_name_and_the_older_one_is_silent(self):
+        for during in (True, False):
+            a, session, heard, said = self.corrected(during=during)
+            self.assertEqual(heard, [self.WRONG, self.RIGHT], during)
+            self.assertEqual((said, session.questions), (["송영주의 찾은 거예요."], []), during)
+            self.assertEqual([show[1] for show in a.stage.of("show")], [self.WRONG, self.RIGHT])
+            self.assertIn(("clear", "fold"), a.stage.sent, "the older screen does not stay beside the new one")
+            self.assertEqual(a.deps.memory.learned, [("홍영주", "송영주")])
+            self.assertNotIn("홍영주", a.roles.minds[-2], "with the wrong name in the talk the mind takes the right one for misheard")
+
+    def test_what_was_asked_over_a_song_is_done_again_without_a_question(self):
+        """That day a song nobody had asked for was playing, so she asked "'홍영주의 ...' 이렇게 할까요?"."""
+        a, session, _, _ = self.corrected(during=False, template="agent", over=True, agent=FakeAgent("찾았다"))
+        self.assertEqual([text for text, _ in session.questions], [f"'{self.WRONG}' 이렇게 할까요?"])
+        self.assertIsNone(session.question, "it is not on the screen any more")
+        self.assertEqual((a.agent.orders(), a.live_offers(session)), ([self.RIGHT], {}))
+
+    def test_a_job_that_has_changed_nothing_is_stopped_and_given_again(self):
+        a, session, _, said = self.corrected(during=False, template="agent", agent=FakeAgent("찾았다", takes_s=0.2))
+        self.assertEqual([(job.order, job.state) for job in a.agent.jobs][0], (self.WRONG, "stopped"))
+        self.assertEqual(said.count("네, 해 볼게요."), 1)
+        self.assertEqual(a.agent.orders(), [self.WRONG, self.RIGHT])
+        self.assertNotIn(self.WRONG, a.jobs_in_view(answer.Turn()))
+
+    def test_one_request_that_the_mind_has_made_two_of_is_taken_back_whole(self):
+        a = self.make(memory=self.Names(), agent=FakeAgent("찾았다", takes_s=5))
+        session, asked = self.phone(a), "홍영주에 대해 조사해서 문서로 정리해 줘"
+
+        def write(messages):
+            words = re.search(r"His words now: (.*)", messages[1]["content"])[1]
+            two = [{"requests": 2, "template": "agent"}, {"action": {"order": words}, "say": "네, 해 볼게요."}, {"template": "time"}, {"say": "세 시예요."}]
+            return two if words == asked else two[:2]
+
+        a.roles.write = write
+
+        async def flow():
+            await self.say(a, session, asked)
+            await self.say(a, session, self.FIX)
+
+        run(flow())
+        self.assertEqual([(job.order, job.state) for job in a.agent.jobs], [(asked, "stopped"), (asked.replace("홍영주", "송영주"), "working")])
+
+    def test_a_job_that_is_done_already_is_not_reported_any_more(self):
+        a = self.make(memory=self.Names(), agent=FakeAgent("홍영주를 찾았다"))
+        _, session = self.mind(a, "agent"), self.phone(a)
+
+        async def flow():
+            await self.say(a, session, self.WRONG)
+            job = a.agent.jobs[0]
+            job.state, job.result, job.ended = "done", "홍영주를 찾았다", time.time()
+            await self.say(a, session, self.FIX)
+            before = list(session.reports)
+            await a._job_news(session, job, "")
+            self.assertEqual(session.reports, before)
+
+        run(flow())
+
+    def test_a_correction_he_goes_on_with_takes_nothing_back(self):
+        """Until his sentence is over the older request stands; it only does not begin to speak."""
+        a = self.make(memory=self.Names(), stage=FakeStage({"web": "앨범"}, delay=0.1))
+        self.mind(a)
+        session = self.phone(a)
+
+        async def flow():
+            first = asyncio.create_task(self.say(a, session, self.WRONG))
+            await asyncio.sleep(0.05)
+            handed = handover.Handed(self.FIX, 0.0, words=self.FIX)
+
+            async def fix():
+                handed.enter()
+                session.transcript.append(("user", self.FIX))
+                await a.on_user_text(session, self.FIX)
+
+            second = asyncio.create_task(fix())
+            await asyncio.sleep(0.25)
+            self.assertEqual(session.reports, [], "she waits for the end of his sentence")
+            handed.withdraw()
+            await asyncio.gather(second, return_exceptions=True)
+            await first
+
+        run(flow())
+        self.assertEqual((session.reports, a.deps.memory.learned), (["홍영주의 찾은 거예요."], []))
+
+    def test_what_waits_for_his_button_keeps_it(self):
+        agent = FakeAgent("찾았다", takes_s=5)
+        agent.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(agent.folder.cleanup)
+        a = self.make(memory=self.Names(), agent=agent)
+        heard, session = self.mind(a, "agent"), self.phone(a)
+
+        async def flow():
+            await self.say(a, session, "홍영주한테 보낼 메일 써서 보내 줘")
+            agent.jobs[0].acts = [1]  # it has proposed something
+            await self.say(a, session, self.FIX)
+
+        run(flow())
+        self.assertEqual((agent.jobs[0].state, len(agent.jobs), heard[-1]), ("working", 1, self.FIX))
+
+    def test_only_a_word_of_a_request_of_the_last_two_minutes_is_corrected(self):
+        a = self.make(memory=self.Names(), stage=FakeStage({"web": "앨범"}))
+        heard, session = self.mind(a), self.phone(a)
+
+        async def flow():
+            await self.say(a, session, self.WRONG)
+            session.context["answered"][0].ended -= handover.CORRECTS_S + 1
+            await self.say(a, session, self.FIX)
+
+        run(flow())
+        self.assertEqual((heard[-1], a.deps.memory.learned), (self.FIX, [("홍영주", "송영주")]), "then it is remembered, as before")
+
+    def test_how_a_word_is_corrected(self):
+        pair = memory_mod._detect_correction
+        for said, asked, wanted in (
+                (self.FIX, self.WRONG, self.RIGHT), ("송영주 말고 송영주", self.WRONG, self.RIGHT), ("아니 송영주라고", self.WRONG, self.RIGHT),
+                ("홍영주 말고 송영주 앨범 알려줘", self.WRONG, "홍영주 말고 송영주 앨범 알려줘"),
+                ("서울이 아니라 수원이야", "내일 서울 비 와?", "내일 수원 비 와?"), ("오늘 말고 내일", "오늘 날씨 어때", "내일 날씨 어때"),
+                ("조용한 노래 말고 신나는 거", "조용한 노래 틀어줘", None), ("아니 좋아", "좋은 노래 틀어줘", None), ("고마워", self.WRONG, None),
+                (self.FIX, self.RIGHT, None), ("콜라 말고 사이다", self.WRONG, None)):
+            fixed = handover.amended(said, asked, pair(said))
+            self.assertEqual(fixed and fixed[2], wanted, said)
+
+    def test_a_day_instead_of_another_is_no_word_to_learn(self):
+        a = self.make({"template": "weather", "facts": [fact("weather", when="오늘")]}, memory=self.Names())
+        session = self.phone(a, location=HOME)
+
+        async def flow():
+            await self.say(a, session, "오늘 날씨 어때")
+            await self.say(a, session, "오늘 말고 내일")
+
+        run(flow())
+        self.assertIn("His words now: 내일 날씨 어때", a.roles.minds[2])
+        self.assertEqual(a.deps.memory.learned, [])
+
+
+class BareNameTest(ActionsCase):
+    def test_a_name_that_is_a_thing_as_well_is_looked_for_among_songs(self):
+        """2026-12-24: "키노트" finds talks about a program; the choir of that name is found among music."""
+        shop = FakeMusic()
+        choir = [{"id": "noel", "title": "Noel - 키노트(Key Note)", "artist": "CCMHUB Official", "duration_ms": 227000}]
+        shop.search = lambda query, limit=5: {"키노트 들려줘": [{"id": "talk", "title": "키노트 사용법", "artist": "Mac and Tips", "duration_ms": 300000}], "키노트 음악": choir,
+                                              "키노트 Noel 가사": choir}.get(query, [])
+        a = self.make({"template": "music", "facts": [fact("songs", query="키노트 들려줘")], "action": {"do": "play", "songs": [1]}, "say": "네."}, music=shop)
+        a.roles.songs, a.roles.named = [{"title": "Noel", "artist": "키노트"}], True
+        session = self.phone(a)
+        run(self.say(a, session, "키노트 들려줘", settle=0.2))
+        self.assertIn("- Noel - 키노트(Key Note)", a.roles.prompts[0])
+        self.assertEqual([m["track"]["title"] for m in session.of("music") if m["track"]], ["Noel"])
+
+
+class AlbumTest(ActionsCase):
+    """Issue #178, 14:39: "11집 틀어줘", just after she had told him of it."""
+
+    SONGS = ("Spring Again", "Awakening Morning", "Sky Blue", "Flowers Fall")
+
+    class Shop(FakeMusic):
+        def __init__(self, songs, missing=(), named=()):
+            super().__init__()
+            self.songs, self.missing, self.named, self.asked, self.slow = songs, missing, named, [], 0.0
+
+        def album(self, singer, title, choose):
+            self.asked.append((singer, title))
+            return [{"title": song, "artist": singer, "by": "Song Young Joo", "duration_ms": 200000} for song in self.songs]
+
+        def recording(self, song):
+            time.sleep(0 if song["title"] == self.songs[0] else self.slow)
+            return None if song["title"] in self.missing else {"id": "id-" + song["title"].replace(" ", ""), "title": song["title"], "artist": "Youngjoo Song", "duration_ms": 200000}
+
+        def under_the_name(self, singer, title):
+            return [{"id": f"id-{name}", "title": name, "artist": singer, "duration_ms": 200000} for name in self.named]
+
+    def play(self, shop, settle=0.3):
+        a = self.make({"template": "music", "facts": [fact("songs", query="송영주 11집 심플리시티", singer="송영주", album="심플리시티")],
+                       "action": {"do": "play", "songs": [1]}, "say": "네, 11집 틀어 드릴게요."}, music=shop)
+        session = self.phone(a)
+        run(self.say(a, session, "11집 틀어줘", settle=settle))
+        return a, session, [(m["action"], m["track"]["title"]) for m in session.of("music") if m["track"]]
+
+    def test_its_songs_are_played_in_order_without_those_nobody_has(self):
+        for missing in ((), ("Sky Blue",), ("Spring Again",)):
+            shop = self.Shop(self.SONGS, missing)
+            _, session, sent = self.play(shop)
+            there = [song for song in self.SONGS if song not in missing]
+            self.assertEqual(sent, [("play", there[0]), *(("queue", song) for song in there[1:])])
+            self.assertEqual((shop.asked, session.questions), ([("송영주", "심플리시티")], []))
+
+    def test_the_first_song_does_not_wait_for_the_others(self):
+        shop = self.Shop(self.SONGS)
+        shop.slow = 0.4
+        _, _, sent = self.play(shop, settle=0)
+        self.assertEqual(sent, [("play", "Spring Again")])
+
+    def test_without_a_list_the_songs_under_its_name_are_played_and_else_she_says_so(self):
+        _, _, sent = self.play(self.Shop((), named=("Simplicity", "Atmosphere")))
+        self.assertEqual(sent, [("play", "Simplicity"), ("queue", "Atmosphere")])
+        a, _, sent = self.play(self.Shop(()))
+        self.assertEqual(sent, [])
+        self.assertIn("송영주의 앨범 심플리시티", a.roles.minds[1])
 
 
 if __name__ == "__main__":

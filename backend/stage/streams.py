@@ -12,7 +12,7 @@ import time
 import model_choice
 import models
 import prompts
-from common import DATA
+from common import DATA, IN_3D
 from cues import FULL, Box, CueParser, attr, box, clean, free_room, outline, spot, with_attr, within, words, yield_room
 from models import AHEAD, HANDS, RICHER  # noqa: F401 - the ranks belong to a stream's interface
 
@@ -123,6 +123,7 @@ class Answer(Stream):
                  past: str = "", rank: int = HANDS):
         super().__init__(sid, model, "", situation, rank=rank)
         self.ask, self.data, self.hello, self.before = ask, data or {}, hello, before
+        self.in_3d = IN_3D.search(ask) is not None  # he wants the thing itself, whatever else is known of it
         self.facts = facts  # awaited for them; None when they are all here
         self.private = False  # it shows what stands in his files: nothing is looked up from it later
         self.choices, self.optional, self.past = list(choices or ()), optional, past
@@ -242,7 +243,7 @@ class Answer(Stream):
     async def _great_parts(self):
         """The hands of the great picture and of Velody begin as soon as both have a name."""
         await asyncio.wait([self.plan], timeout=LIGHT_S)
-        for part in ("velody",) if self.great == "world" else (self.great, "velody"):
+        for part in ("velody",) if self.great == "world" or self.great == "main" and "main" in self.now else (self.great, "velody"):
             self._name(part, spot(self.taken[part]), self.named.get("velody" if part == "velody" else "main") or prompts.UNNAMED[part])
 
     def _main(self) -> str:
@@ -252,8 +253,8 @@ class Answer(Stream):
             return "choices"
         if prompts.the_map(self.data):
             return "world"
-        only = self.thing and self.thing["kind"] == "video" or self.data.keys() <= ABOUT_IT  # with a price or a sky, it is only one of the parts
-        return "thing" if only and (self.thing or any(map(is_look, self.data.get("pending") or ()))) else "main"
+        only = self.in_3d or self.thing and self.thing["kind"] == "video" or self.data.keys() <= ABOUT_IT  # with a price or a sky, it is only one of the parts
+        return "thing" if only and (self.thing or any(self.in_3d or is_look(p) for p in self.data.get("pending") or ())) else "main"
 
     async def _settle(self):
         """As soon as the light is up, the place of everything is known."""
@@ -297,6 +298,8 @@ class Answer(Stream):
             self._put_up()
         else:
             self._emit(f'<cue op="hand" id="thing" place="{spot(self.taken["thing"])}"></cue>')
+        if self.great == "main" and prompts.one_day(self.data):  # nor does his day
+            self._show(prompts.day_cue(self.data, spot(self.taken["main"]), self._space()))
         self.work.create_task(self._great_parts())
         self.work.create_task(self._more())
         if not shared and not self.ground and self.scene and (world := attr(self.scene, "world")):
@@ -306,7 +309,8 @@ class Answer(Stream):
         return (self.host or self).scene
 
     def _choose(self):
-        self.thing = min((m for m in self.data.get("materials") or () if m["kind"] in KINDS), key=lambda m: KINDS.index(m["kind"]), default=None)
+        self.thing = min((m for m in self.data.get("materials") or () if m["kind"] in KINDS),
+                         key=lambda m: (self.in_3d and m["kind"] != "solid", KINDS.index(m["kind"])), default=None)
 
     def _lay_ground(self):
         """A true map lies behind everything as soon as it is there."""

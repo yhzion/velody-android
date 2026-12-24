@@ -20,6 +20,7 @@ import re
 import sys
 import time
 from collections import deque
+from html import escape
 from http.cookies import SimpleCookie
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -79,7 +80,13 @@ def store():
 
 def says(cue: str) -> bool:
     """Whether there is something in a cue to be read or seen: the words, or the thing itself."""
-    return (attr(cue, "id") in ("lead", "thing") or 'data-material="map-' in cue) and attr(cue, "op") in (None, "add")
+    return (attr(cue, "id") in ("lead", "thing") or 'data-material="map-' in cue or "<div data-day " in cue) and attr(cue, "op") in (None, "add")
+
+
+def _large(name: str, text: str, size: float, place: str, shade: float = 1.0) -> str:
+    """A few words to be read from some way off."""
+    return (f'<cue id="{name}" layer="text" place="{place}" align="center middle"><p style="margin:0;text-align:center;text-wrap:balance;word-break:keep-all;opacity:{shade};'
+            f'font:700 {size}em/1.25 \'Gowun Dodum\',\'Noto Sans KR\'">{escape(text[:40])}</p></cue>')
 
 
 class Session:
@@ -110,6 +117,7 @@ class Session:
         self.line = asyncio.Lock()  # what a page has missed reaches it before anything newer
         self.lecture: lesson.Lecture | None = None  # the one on the screen, prepared or given
         self.lectures: dict[str, lesson.Lecture] = {}  # those the voice may begin
+        self.speaks_in = None  # the speech whose words are on the screen
         self.quiet: asyncio.Event | None = None
         self.ready: dict[str, str] = {}  # key of a predicted follow-up -> its question
         self.rec = None
@@ -275,6 +283,7 @@ class Session:
 
     def leave(self, but: Answer | None = None):
         """The hands of everything that was asked before stop."""
+        self.speaks_in = None
         for a in self.answers:
             if a is not but:
                 a.stop.set()
@@ -321,7 +330,7 @@ class Session:
                     return await self.tell({"type": "lesson", "id": req.get("id"), "failed": "no page is open"})
                 if req.get("look_up"):
                     from lookup import look_up
-                    data = await asyncio.to_thread(look_up, ask, screen_model(), self.data, self.location, self.said)
+                    data = await asyncio.to_thread(look_up, ask, screen_model(), self.data, self.location, self.said, bool(req.get("guests")))
                     await self.tell({"type": "facts", "id": req.get("id"), "data": data, "empty": not known(data)})
                     if data.get("song"):
                         self._sing(data["song"])
@@ -335,6 +344,7 @@ class Session:
         a = Answer(f"q{self.n}", model, ask, req.get("data"), self.hello, choices=req.get("choices"), optional=bool(req.get("optional")),
                    past=self.past)
         a.req, a.begun, a.held, a.private = req.get("id") or a.id, False, deque(), bool(req.get("private"))
+        a.guests = bool(req.get("guests"))
         a.task = asyncio.current_task()
         beside = [x for x in self.answers if not (x.done.is_set() or x.optional) and time.monotonic() - x.asked < TOGETHER_S]
         if beside and not a.optional and not self.singing() and len(beside) < ROOMS:
@@ -386,7 +396,7 @@ class Session:
         told = False
         found: dict = {}
         try:
-            async for found in look_up_stream(a.ask, a.model, self.data, self.location, self.said):
+            async for found in look_up_stream(a.ask, a.model, self.data, self.location, self.said, a.guests):
                 if first.done() and (materials := found.get("materials")):
                     a.see(materials)
                 pending = found.get("pending") or ()
@@ -550,6 +560,32 @@ class Session:
             a.task = asyncio.current_task()
             await self._draw(a)
 
+    # -- people who are there
+
+    async def speech(self, req: dict):
+        """She speaks to them (backend/speech.py). They look at a phone from some way off: whom she speaks to, and then the one thought they are to remember."""
+        if not self.hello:
+            return
+        wide = self.hello.get("w", 475) > self.hello.get("h", 751)
+        if "thought" in req:
+            if self.speaks_in != req.get("id"):
+                return  # something else has taken the screen meanwhile
+            cues = [f'<cue op="patch" id="velody" place="{"0.36 0.04 0.28 0.32" if wide else "0.3 0.6 0.4 0.26"}" mood="happy"></cue>',
+                    _large("lead", str(req["thought"]), 2.6, "0.08 0.4 0.84 0.4" if wide else "0.07 0.14 0.86 0.42")]
+        else:
+            self.leave()
+            self.n += 1
+            self.speaks_in, self.resting = req.get("id"), False
+            self.data, self.said, self.past = {}, "", ""  # they see the screen: nothing they ask goes on from what he had asked before
+            await self.send({"type": "moment"})
+            await self.send({"type": "stream", "id": f"q{self.n}", "state": "start", "model": ""})
+            cues = [lesson.SCENE, f'<cue op="velody" id="velody" place="{"0.3 0.06 0.4 0.6" if wide else "0.18 0.16 0.64 0.42"}" mood="talk" palette="#ffd479 #ff9fb2 #8ec5ff" shape="0.3"></cue>',
+                    _large("lead", str(req.get("to") or ""), 1.7, "0.08 0.7 0.84 0.16" if wide else "0.07 0.64 0.86 0.14")]
+            if occasion := str(req.get("occasion") or ""):
+                cues.append(_large("occasion", occasion, 1.0, "0.08 0.87 0.84 0.08" if wide else "0.07 0.79 0.86 0.07", 0.8))
+        for cue in cues:
+            await self.send({"type": "cue", "stream": f"q{self.n}", "xml": cue})
+
     # -- songs
 
     def _sing(self, wish: str):
@@ -708,6 +744,9 @@ async def control_link(ws):
                 s.spawn(s.ask(msg))
             elif kind == "question":
                 session(device).question(msg)
+            elif kind == "speech":
+                for s in [session(device)] if device else SESSIONS.values():
+                    s.spawn(s.speech(msg))
             elif kind == "facts":
                 for s in SESSIONS.values():
                     s.spawn(s.more(msg))

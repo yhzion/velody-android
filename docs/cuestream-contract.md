@@ -122,10 +122,11 @@ always enough for the thing it was shown for. A finished change (6 h) or a new v
 
 gateway -> stage
 
-- `{"type":"show","id":str,"device":str,"ask":str,"data":obj|null,"look_up":bool,"choices":[{"label","say"}],"optional":bool,"location":{lat,lon}|null,"private":bool}`
+- `{"type":"show","id":str,"device":str,"ask":str,"data":obj|null,"look_up":bool,"choices":[{"label","say"}],"optional":bool,"location":{lat,lon}|null,"private":bool,"guests":bool}`
   Put this answer on that phone's screen. `look_up`: find the facts yourself. `optional`: draw only if a screen adds something.
   Several `show` close together are answered side by side (child Velodys), not one after the other.
   `private`: it may hold what stands in his files. It is drawn, but not kept as what a later look-up starts from.
+  `guests`: other people see it (#177), so the log of his work is not looked at.
 - `{"type":"facts","id":str,"data":obj,"private":bool}` more true data for a moment that is already on screen: it transforms, it does not restart
 - `{"type":"perform","device":str,"track":Track}` stage this song (native playback starts by itself; the page follows its clock)
 - `{"type":"prepare","device":str,"track":Track}` get the next song's performance ready
@@ -140,6 +141,8 @@ gateway -> stage
 - `{"type":"begin","id":str}` the lesson takes the whole screen now; answered with `"began":true`
 - `{"type":"saying","id":str,"n":int,"from":int,"to":int,"wait":s,"lasts":s}` the characters `from` to `to` of sentence `n` of that lesson sound in `wait` s, for `lasts` s (#142).
   The board moves by this alone. `{"type":"saying","id":str,"done":true}`: nothing more is said, what has been told stands there whole
+- `{"type":"speech","id":str,"device":str,"to":str,"occasion":str}` she speaks to people who are there (#177): the screen says to whom, large and calm. No model writes it.
+  `{"type":"speech","id":str,"thought":str}`: the one thought they are to remember takes the place of that, unless something else is on the screen by now
 - `{"type":"answered","id":str,"n":int,"said":str}` his answer to the question in sentence `n`, "" when he was silent
 
 stage -> gateway

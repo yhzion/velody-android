@@ -15,6 +15,9 @@ sentence. What does not wait can be undone: Haru's mute, "thinking" on the phone
     he leaves                      -> taken back, with whatever of it has not been recognised yet
     the window passes               -> ``settle``: everything that waited is done, once
 
+Once his sentence is over he may still find that a word of it was misheard: "홍영주 말고 송영주". Then the request is done again with
+the right word, and nothing more comes of the older one (``amended``, ``Actions.take_back``).
+
 A ``Sentence`` owns all that is kept of what he is saying: the sound, the words, the request. It ends with the window, or when
 he takes it back, and what is recognised afterwards belongs to nobody. So no sound of his is acted on twice.
 """
@@ -23,8 +26,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+import unicodedata
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from typing import Any
 
 import phrases
@@ -206,3 +212,50 @@ async def sentence_over() -> None:
     handed = _current.get()
     if handed is not None:
         await asyncio.shield(handed.whole)
+
+
+# ------------------------------------------------------------ a word he corrects
+
+CORRECTS_S = 120.0  # so long after its answer a request is done again when he corrects a word of it
+ALIKE = 0.7  # of their single sounds: 홍영주 and 송영주 have 0.88 in common, 서울 and 수원 0.4
+_NO_RE = re.compile(r"^\s*(?:아니(?:야|요|아)?|아냐|아뇨)[\s,.]+")
+_INSISTS_RE = re.compile(r"(?:이라니까|라니까|이라고|라고)요?$")
+_TWICE_RE = re.compile(r"([가-힣]{2,})\s*말고\s*\1")  # "송영주 말고 송영주": both were heard as the right one
+
+
+def alike(one: str, other: str) -> bool:
+    """Whether one word may have been heard for the other."""
+    return SequenceMatcher(None, *(unicodedata.normalize("NFD", word) for word in (one, other)), autojunk=False).ratio() >= ALIKE
+
+
+def _heard_as(word: str, request: str) -> str:
+    """How ``word`` stands in ``request``: as it is, or as something that sounds like it."""
+    if word in request:
+        return word
+    return next((head for one in request.split() if len(head := one[:len(word)]) == len(word) and alike(head, word)), "")
+
+
+def amended(said: str, request: str, pair: tuple[str, str] | None) -> tuple[str, str, str] | None:
+    """When ``said`` corrects a word of ``request``: that word, the right one, and what he wants now. ``pair``: the wrong and the right word, if
+    he says both ("홍영주 말고 송영주"). None when it corrects nothing of it, or when only the mind can tell what he means."""
+    said = phrases.without_call(said)
+    asks = phrases.requests(said) or phrases.asks(said)  # "홍영주 말고 송영주 앨범 알려줘" says itself what he wants
+    if pair is not None:
+        wrong, right = _heard_as(pair[0], request), pair[1]
+        if not wrong or wrong == right:
+            return None
+        if not alike(pair[0], right):  # "오늘 말고 내일"; but "조용한 노래 말고 신나는 거" is more than a word for a word
+            only = rf"(?:{_NO_RE.pattern})?\s*{re.escape(pair[0])}\S*\s*(?:말고|아니\S*)[\s,]*{re.escape(right)}\S*\s*"
+            if asks or re.fullmatch(only, said) is None:
+                return None
+        return wrong, right, said if asks else request.replace(wrong, right)
+    rest = _NO_RE.sub("", said).rstrip(" .!?")
+    if asks or len(rest.split()) > 4 or not (rest != said.rstrip(" .!?") or _INSISTS_RE.search(rest) or _TWICE_RE.search(rest)):
+        return None
+    for word in rest.split():
+        right = _INSISTS_RE.sub("", word.strip(" ,.!?"))
+        if len(right) < (2 if right != word else 3) or not re.fullmatch("[가-힣]+", right):  # "아니 좋아" is no name
+            continue
+        if (wrong := _heard_as(right, request)) and wrong != right:
+            return wrong, right, request.replace(wrong, right)
+    return None

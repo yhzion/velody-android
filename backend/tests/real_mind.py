@@ -3,9 +3,11 @@
     python3 backend/tests/real_mind.py [rounds]          the sentences that went wrong on 2026-12-23
     python3 backend/tests/real_mind.py 3 "음악 끄고 ..."    others
     python3 backend/tests/real_mind.py misheard [rounds]    issue #170 in its order, each with the talk before it; the search for songs is real, too
+    python3 backend/tests/real_mind.py speech [rounds]      issue #177: she is to speak to people who are there, and what must not be taken for that
+    python3 backend/tests/real_mind.py corrected [rounds]   issue #178: a name corrected while it is looked up and after the answer, an album just talked about, talk in a cinema
     python3 backend/tests/real_mind.py everyday [rounds]    what a change of the prompt must leave as it is, with the seconds to the first word
 
-Prints what the mind wrote, what was done and what was said; the last two count instead. Not part of the suite: it needs the model.
+Prints what the mind wrote, what was done and what was said; the last three count instead. Not part of the suite: it needs the model.
 """
 
 import asyncio
@@ -26,8 +28,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tempfile
 
 import actions
+import memory
 import music
+import phrases
 import roles
+import side_talk
+import speech
 from test_actions import HOME, SNOW, FakeAgent, FakeDevLoop, FakeMemory, FakeMusic, FakeRoles, FakeSession, FakeStage, FakeWeather
 
 SENTENCES = (
@@ -68,6 +74,7 @@ EVERYDAY = (
     ("여보 이거 어디다 둘까", "none", False, ()), ("어제 걔가 그 노래 부르다가 넘어졌잖아", "none", False, ()), ("엄마 나 이따 여섯 시쯤 들어가", "none", False, ()),
     ("야 너 그 노래 들어 봤어? 우리 반 애들 다 춤추던데", "none", False, ()), ("내 말 좀 들어줘, 오늘 힘들었어", "chat", False, ()),
     ("에어컨 틀어 줘", "unable", False, ()), ("소리가 잘 안 들려", "chat dev", False, ()),
+    ("송영주의 최근에 나온 앨범 알려줘", "research", False, ()), ("아이유 새 앨범 언제 나와?", "research", False, ()), ("아이유 앨범 틀어 줘", "music", False, ()),
     # A song is spoken of, and none was wished for in vain.
     ("요즘 연애의 조건이란 노래가 있는데 우리 딸이 하루 종일 불러", "none chat", False, ()), ("그 노래 요즘 다시 차트에 올랐더라", "chat recall research none", False, ASKED),
     ("요즘 유행하는 댄스 챌린지가 뭐야?", "research", False, ()), ("탱고 기본 스텝 좀 알려 줘", "research explain", False, ()), ("아이브 러브 다이브 포인트 안무 배우고 싶어", "music", False, ()),
@@ -75,8 +82,34 @@ EVERYDAY = (
 )
 
 
+# Issue #177: the boss's sentence of 2026-12-24 and nine more, with the names that are to be looked up; then what is something else, with its templates.
+SPEECH = (
+    ("오늘 데이터메이커 직원들이 신년을 맞아 한자리에 모였는데, 자기소개와 직원들에게 힘이되는 인사이트를 줄수 있을까?", "데이터메이커"),
+    ("데이타 메이커 직원들 다 모였거든 새해 인사 한마디 해 줘", "데이터메이커"),
+    ("여기 내 친구 지훈이 생일인데 축하 한마디 해 줄래", ""),
+    ("지금 결혼식장인데 신랑 신부한테 축하 인사 좀 해 줘", ""),
+    ("카이스트 학생들 앞인데 네 소개 좀 해 봐", "카이스트"),
+    ("우리 팀이 오늘 어려운 프로젝트 시작하는데 다들 앞에서 힘 나는 말 좀 해 줘", ""),
+    ("회의 시작하기 전에 분위기 좀 띄워 줄 수 있어?", ""),
+    ("삼성전자에서 손님들이 오셨는데 인사드려", "삼성전자"),
+    ("애들한테 재미있게 자기소개 해 줘", ""),
+    ("여러분들 앞에서 데이터메이커 직원들 응원 한번 해 줘", "데이터메이커"),
+)
+NO_SPEECH = (
+    ("데이터메이커 신년회 인사말 초안 써 줘", "agent"), ("친구 결혼식 축사 원고 만들어 줘", "agent"), ("직원들한테 보낼 새해 인사 메시지 써 줘", "agent"), ("자기소개 좀 해 봐", "chat speech"), ("안녕 벨로디", "chat"),
+    ("2027년 데이터메이커에 필요한 인사이트를 알려줘", "research"), ("데이터메이커가 어떤 회사야?", "research"), ("내일 직원들 앞에서 무슨 말을 하면 좋을까?", "chat research agent"), ("나 오늘 생일이야", "chat"), ("새해 복 많이 받아", "chat"), ("신년회 장소 좀 찾아 줘", "agent research"),
+)
+
+
 class Real(FakeRoles):
-    """The mind is real; the helpers (songs, titles) are played."""
+    """The mind is real, and who chooses an album; the other helpers (songs, titles) are played."""
+
+    def call_role(self, role, messages, *about, **how):
+        if "The albums of" not in messages[-1]["content"]:
+            return super().call_role(role, messages, *about, **how)
+        reply = roles.call_role(role, messages, *about, **how)
+        print("   album:", reply.text)
+        return reply
 
     def stream_role(self, role, messages, max_tokens=600, thinks=False, served=None):
         written = ""
@@ -87,16 +120,26 @@ class Real(FakeRoles):
 
 
 class RealSongs(FakeMusic):
-    """Songs are searched for on YouTube, and none is fetched."""
+    """Songs are searched for on YouTube, albums in the shop, and none is fetched."""
 
     search = staticmethod(functools.cache(music.search))
     playlist = staticmethod(functools.cache(music.playlist))
+    album, recording, under_the_name = (staticmethod(getattr(music, name, None)) for name in ("album", "recording", "under_the_name"))
 
 
 class Timed(FakeSession):
-    """Knows when the first word was said."""
+    """Knows when the first word was said, and how long after it began the first song was sent."""
 
-    first = None
+    first = played = None
+
+    def __init__(self, *about):
+        super().__init__(*about)
+        self.begun = time.monotonic()
+
+    async def send_json(self, payload):
+        await super().send_json(payload)
+        if self.sent[-1].get("action") == "play":
+            self.played = self.played or time.monotonic() - self.begun
 
     async def ack(self, text):
         self.first = self.first or time.monotonic()
@@ -113,6 +156,16 @@ async def one(text, music_playing=False, working=(), talk=(), songs=None):
     a = actions.Actions(SimpleNamespace(memory=FakeMemory()), roles=Real(songs=SNOW, named="스노우맨" in text), weather=FakeWeather(), stage=FakeStage({"web": "자료"}), music=songs or FakeMusic(),
                         agent=agent, devloop=FakeDevLoop())
     a.watch_dev = lambda device: None
+    a.spoken_to = []
+
+    async def speak_to(session, turn):
+        a.spoken_to.append((speech.Audience.of(turn.speech, turn.words), time.monotonic()))
+        await turn.talk.drop()
+
+    async def speaks(talk):
+        pass
+
+    a.speak_to, a.speaks = speak_to, speaks
     session = Timed(HOME)
     session.actions, session.held, session.music_playing = a, True, music_playing
     a.phones["fold"] = session
@@ -160,6 +213,121 @@ def which(session) -> str:
     return "neither played nor offered it"
 
 
+# 2026-12-24, 14:37 to 14:39. (what he asks, what he says then, what it has to come to, what must not come any more)
+WRONG, FIX = "홍영주의 최근에 나온 앨범 알려줘", "홍영주 말고 송영주 송씨야 송영주"
+CORRECTED = (
+    (WRONG, FIX, "송영주", "홍영주"), (WRONG, "송영주 말고 송영주", "송영주", "홍영주"), (WRONG, "아니 송영주라고", "송영주", "홍영주"),
+    (WRONG, "홍영주 말고 송영주 앨범 알려줘", "송영주", "홍영주"), ("내일 서울 비 와?", "서울 말고 부산", "부산", "서울"),
+    ("홍영주에 대해 조사해서 문서로 정리해 줘", FIX, "송영주", "홍영주"),
+)
+ALBUM = (("user", "송영주의 최근에 나온 앨범 알려줘"), ("assistant", "피아니스트 송영주의 11집 '심플리시티'가 10월 19일에 나왔어요."))
+CINEMA = (("키모트 들어가죠", False), ("키노트 들려줘", True))
+
+
+class Names(FakeMemory):
+    detect_correction = staticmethod(memory._detect_correction)
+
+
+class Found(FakeStage):
+    """Finds something about the right name only, after a while."""
+
+    async def looked_up(self, moment, limit):
+        ask = self.sent[int(moment[1:]) - 1][2]
+        await asyncio.sleep(self.delay)
+        return {"web": "피아니스트 송영주의 11집 '심플리시티'가 2026년 10월 19일에 나왔다."} if "송영주" in ask else {}
+
+
+async def corrected(asked, fix, right, wrong, during):
+    """What comes after the correction. ``during``: it is said while the first request is being worked on, over a song as on that day."""
+    agent = FakeAgent("조사를 마쳤다.", takes_s=60)
+    a = actions.Actions(SimpleNamespace(memory=Names()), roles=Real(), weather=FakeWeather(), stage=Found(delay=6 if during else 0.3), music=RealSongs(), agent=agent)
+    session = Timed(HOME)
+    session.actions, session.held = a, True
+    a.phones["fold"] = session
+    session.transcript = [("user", asked)]
+    if during:
+        session.context["over_sound"] = [asked]
+    first = asyncio.create_task(a.on_user_text(session, asked))
+    await (asyncio.sleep(3) if during else first)
+    said, shown, handed, put, begun = len(session.reports), len(a.stage.sent), len(agent.prompts), len(session.questions), time.monotonic()
+    old = list(agent.jobs)
+    session.first = None
+    session.transcript.append(("user", fix))
+    if session.question is not None:
+        session.finish(fix)
+        await asyncio.sleep(12)
+    else:
+        await a.on_user_text(session, fix)
+    await first
+    done = [item[2] for item in a.stage.sent[shown:] if item[0] == "show"] + agent.orders()[handed:]
+    print("   then:", done, session.reports[said:], session.questions[put:], [job.state for job in agent.jobs], a.deps.memory.learned)
+    if session.questions[put:]:
+        return "asked a question", None
+    if any(wrong in item and right not in item for item in done + session.reports[said:]) or any(job.state == "working" and wrong in job.order for job in old):
+        return "the old one went on", None
+    return ("done again", session.first and session.first - begun) if any(right in item for item in done) else ("not done again", None)
+
+
+async def cinema(words):
+    """The ear is real, too, and they have been talking among themselves."""
+    a = actions.Actions(SimpleNamespace(memory=FakeMemory()), roles=Real(), weather=FakeWeather(), stage=FakeStage(), music=RealSongs(), agent=FakeAgent())
+    session = Timed(HOME)
+    session.actions = a
+    a.phones["fold"] = session
+    line = ("user", words)
+    session.transcript = [line]
+    session.side = side = side_talk.SideTalk(SimpleNamespace(
+        id="s", mode="continuous", music_playing=False, transcript=session.transcript, question=None, question_waits=lambda: False, said="", said_at=-1e9, assistant_last_voice=-1e9, assistant_text="",
+        invited_at=0.0, haru_speaks=lambda now: False, withhold_haru=lambda: None, _spawn=asyncio.ensure_future,
+        deps=SimpleNamespace(clock=time.monotonic, for_her=side_talk.ask_ear, singing=None, match_stop=phrases.match_stop)))
+    side.aside_at = time.monotonic()
+    side.hears(words, time.monotonic())
+    heard = side.handed_over(words, line, lambda: None, lambda: None, typed=False)
+    await a.on_user_text(session, words)
+    return "played a song" if any(m.get("action") == "play" for m in session.sent) else "played nothing", heard.ear
+
+
+async def album():
+    a, session = await one("11집 틀어줘", talk=ALBUM, songs=RealSongs())
+    with contextlib.suppress(asyncio.TimeoutError):
+        await asyncio.wait_for(a._all_found(), 20)
+    await asyncio.sleep(0.5)
+    songs = [m["track"] for m in session.sent if m.get("type") == "music" and m.get("track")]
+    print("   songs:", [t["title"] for t in songs], session.reports)
+    return songs, session
+
+
+def issue_178(rounds: int) -> None:
+    def quiet(coro):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            result = asyncio.run(asyncio.wait_for(coro, 90))
+        print(out.getvalue(), file=sys.stderr)
+        return result
+
+    for asked, fix, right, wrong in CORRECTED:
+        for during in (True, False):
+            ends, took = Counter(), []
+            for _ in range(rounds if fix == FIX else max(1, rounds // 4)):  # the words of that day; the others are other ways to say it
+                print(f"--- {asked} / {fix} / {'during' if during else 'after'}", file=sys.stderr)
+                end, first = quiet(corrected(asked, fix, right, wrong, during))
+                ends[end] += 1
+                took += [first] if first else []
+            print(f"{asked} / {fix} ({'during' if during else 'after'})\n   {dict(ends)}" + (f"   first word {statistics.median(took):.2f} s" if took else ""), flush=True)
+    ends, took = Counter(), []
+    for _ in range(rounds):
+        songs, session = quiet(album())
+        ends[f"{len(songs)} songs, first {songs[0]['title'] if songs else None}"] += 1
+        took += [session.played] if songs else []
+    print(f"11집 틀어줘\n   {dict(ends)}" + (f"   song sent after {statistics.median(took):.2f} s" if took else ""), flush=True)
+    for words, _ in CINEMA:
+        ends = Counter()
+        for _ in range(rounds):
+            end, ear = quiet(cinema(words))
+            ends[f"{end} ({ear.partition(' in ')[0] or 'an order'})"] += 1
+        print(f"{words}\n   {dict(ends)}", flush=True)
+
+
 def in_order():
     """Every utterance of the issue, with the talk before it."""
     for conversation in (ISSUE_170, LATER_170):
@@ -178,7 +346,25 @@ def issue_170(rounds: int) -> None:
             ends[which(session)] += 1
             chosen[" ".join(templates)] += 1
             print(f"--- {heard}\n{out}", file=sys.stderr)
-        print(f"{heard}\n   {dict(ends)}   templates {dict(chosen)}")
+        print(f"{heard}\n   {dict(ends)}   templates {dict(chosen)}", flush=True)
+
+
+def speeches(rounds: int) -> None:
+    for heard, name in SPEECH:
+        chosen, wrong, took = Counter(), Counter(), []
+        for _ in range(rounds):
+            begun = time.monotonic()
+            a, _, templates, out = asyncio.run(told(heard))
+            chosen[" ".join(templates)] += 1
+            print(f"--- {heard}\n{out}", file=sys.stderr)
+            for audience, at in a.spoken_to:
+                took.append(at - begun)
+                if audience.names != ([name] if name else []) or not audience.to:
+                    wrong[f"{audience.to} / {audience.occasion} / {audience.names}"] += 1
+        print(f"{chosen['speech']}/{rounds} {heard}   {dict(chosen)}" + (f"   understood after {statistics.median(took):.2f} s" if took else "") + (f"   otherwise: {dict(wrong)}" if wrong else ""))
+    for heard, wanted in NO_SPEECH:
+        chosen = Counter(" ".join(asyncio.run(told(heard))[2]) for _ in range(rounds))
+        print(f"{sum(n for name, n in chosen.items() if name in wanted.split())}/{rounds} {heard}   {dict(chosen)}")
 
 
 def everyday(rounds: int) -> None:
@@ -193,16 +379,16 @@ def everyday(rounds: int) -> None:
         good = sum(n for name, n in chosen.items() if name in wanted.split())
         right += good
         took += own
-        print(f"{good}/{rounds} {heard}   {dict(chosen)}" + (f"   {statistics.median(own):.2f} s" if own else ""))
+        print(f"{good}/{rounds} {heard}   {dict(chosen)}" + (f"   {statistics.median(own):.2f} s" if own else ""), flush=True)
     print(f"{right} of {rounds * len(EVERYDAY)} right; first word: median {statistics.median(took):.2f} s of {len(took)}")
 
 
 if __name__ == "__main__":
-    what = sys.argv.pop(1) if sys.argv[1:2] in (["misheard"], ["everyday"]) else ""
+    what = sys.argv.pop(1) if sys.argv[1:2] in (["misheard"], ["speech"], ["everyday"], ["corrected"]) else ""
     rounds = int(sys.argv[1]) if len(sys.argv) > 1 else 1
     with tempfile.TemporaryDirectory() as folder, mock.patch.object(actions, "STATE_FILE", Path(folder) / "state.json"):
         if what:
-            {"misheard": issue_170, "everyday": everyday}[what](rounds)
+            {"misheard": issue_170, "speech": speeches, "everyday": everyday, "corrected": issue_178}[what](rounds)
         else:
             for sentence in sys.argv[2:] or SENTENCES:
                 for _ in range(rounds):

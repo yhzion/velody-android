@@ -17,7 +17,8 @@ taken out of the conversation again: no caption, nothing in the memory, nothing 
 When it is not clear, his request wins: an ear that does not answer changes nothing, and what the router wants done is done.
 Small talk asks for nothing, and what people say to each other reads like it ("양말은 어디 뒀어?"): bunker-flash takes 22 of 52 such
 sentences for small talk with Velody. So it is hers only when something else tells so too. A question about the world is not held to
-that: on 2026-12-23 the ear took "루꼴라 가격이 왜 이렇게 올랐어" for talk about the kitchen, and he had to ask again.
+that: on 2026-12-23 the ear took "루꼴라 가격이 왜 이렇게 올랐어" for talk about the kitchen, and he had to ask again. A song is: the router hears the
+name of one in anything, and on 2026-12-24 "키모트 들어가죠" played one in a cinema. When the ear says no, or nothing while they talk among themselves, he has to have asked for it.
 
 Near the end of some songs Velody holds the microphone out to him and wants him to sing (stage/sing_along.py). The stage says when that is and what is sung, the
 phone where the song is. What he sings or shouts then is no request and goes nowhere (``sings``); an order in that moment is one as ever.
@@ -51,6 +52,7 @@ MERGING_S = 2.0  # words not handed over so long after they were recognised neve
 
 FOLLOWS = "follows after"
 WISH_RE = re.compile(r"(?:번역|글자|글씨|자막|가사|배경|그림|화면|색).*(?:좋겠|싶|빼|없애|바꿔|바꾸|줄여|키워|크게|작게|밝|어둡|어두|안보|안나)")  # said of a song's screen
+PLAY_RE = re.compile(r"틀어|틀자|틀래|틀까|들려|골라|불러|들을|듣자|듣고싶|들어줘|들어볼|들어보자|재생|플레이|신청곡|다음곡|노래|음악|안무|챌린지|앨범|차트")  # with the router, a clear wish for music: "들어가죠" is none
 ORDER_RE = re.compile(r"(?:줄수있|꺼(?:져|버려)?$|그만(?:해|하자|틀어)?$)")  # beside ``phrases.requests``
 
 EAR = """너는 음성 비서 벨로디의 귀다. 마이크가 늘 켜져 있어서 보스가 벨로디에게 하는 말뿐 아니라 옆 사람과 나누는 대화, 방송, 노랫말도 들린다. 음성 인식은 자주 틀리니 비슷한 소리로 바로잡아 읽는다.
@@ -58,7 +60,7 @@ EAR = """너는 음성 비서 벨로디의 귀다. 마이크가 늘 켜져 있�
 벨로디가 하는 일: 노래 찾고 틀고 끄기, 날씨와 시각, 세상일 찾아보기, 화면과 지도 보여 주기, 작업 탭과 세션 살피고 지시하기, 앱 고치기, 말동무.
 1: 그런 일을 부탁하거나 묻는 말, 벨로디가 한 말이나 한 일에 대한 대답과 불만과 고침, 벨로디에게 건넨 인사나 기분 이야기. 말이 끊겼어도 그런 일에 관한 말이면 1이다.
 0: 옆 사람과 먹을 것, 물건, 집안일, 아는 사람 이야기를 주고받는 말, 방송, 노랫말, 뜻이 통하지 않는 조각
-예: "그 노래 말고 다른 거" 1, "내일 우산 챙겨야 하나" 1, "나 오늘 좀 힘들었어" 1, "화면이 안 바뀌는데" 1, "그건 형이 먹었잖아" 0, "양말은?" 0, "그 사람이 그랬다니까" 0
+예: "그 노래 말고 다른 거" 1, "내일 우산 챙겨야 하나" 1, "나 오늘 좀 힘들었어" 1, "화면이 안 바뀌는데" 1, "그건 형이 먹었잖아" 0, "양말은?" 0, "이제 들어가죠" 0, "그 사람이 그랬다니까" 0
 숫자 하나만 쓴다."""
 
 
@@ -356,13 +358,15 @@ class SideTalk:
         else:
             self._once_over(lambda: self.judged(text, "done"))
 
-    @staticmethod
-    def _hers(words: Words, kind: str) -> bool:
-        asks_nothing = kind in ("chat", "wish")
-        return words.why == "the ear" or kind != "none" and not (asks_nothing and words.denied and not words.why and not words.followed)
+    def _hers(self, words: Words, kind: str) -> bool:
+        if words.why or kind == "none":
+            return words.why == "the ear" or kind != "none"
+        song = kind in ("music", "play") and PLAY_RE.search(phrases.normalize(words.text)) is None
+        # While they talk among themselves an ear that has not answered speaks for no song either.
+        return not ((kind in ("chat", "wish") or song) and words.denied and not words.followed or song and self.aside_at is not None)
 
     def judged(self, text: str, kind: str) -> bool:
-        """The router has read ``text``: ``none`` is side talk, ``wish`` changes how the song's screen looks. Words whose request ends without that were for her.
+        """The router has read ``text``: ``none`` is side talk, ``wish`` changes how the song's screen looks, ``play`` starts another one. Words whose request ends without that were for her.
         Returns whether they are."""
         words = next((words for words in self.waiting if words.text == text), None)
         if words is None:

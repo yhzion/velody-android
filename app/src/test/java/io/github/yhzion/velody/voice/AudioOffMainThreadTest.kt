@@ -295,5 +295,7 @@ class AudioOffMainThreadTest {
         slow.countDown()
         controller.pass(0)
         assertEquals("a tap taken back ends closed", AudioManager.MODE_NORMAL, (context.getSystemService(Context.AUDIO_SERVICE) as AudioManager).mode)
+        controller.stopFromService() // a recorder that is left running reads on through the tests after this one
+        controller.pass(0)
     }
 }

@@ -1,19 +1,17 @@
 // The world in which letters fall, stack, push and are blown about. It is worked out by core.wasm (source: ../core); this gives its
 // memory names. Units are CSS pixels and seconds, y grows downwards. One tick is 1/60 s and depends on nothing but the tick
 // before and on what was put in, so the same song gives the same heap.
+import { instance } from './core.js';
+
 export const TICK = 1 / 60;
 export const MOST = 72; // bodies at once
 const HULLS = 3; // of a body
 const CORNERS = 8; // of a hull
 const COLUMNS = ['x', 'y', 'a', 'vx', 'vy', 'w', 'im', 'ii', 'reach', 'bounce', 'grip', 'drag', 'gx', 'gy', 'wx', 'wy', 'px', 'py', 'pull', 'level', 'still', 'used', 'tie', 'tieLength', 'hulls'];
 
-let module = null;
-/** Must have come before the first world is made. */
-export const ready = (source = fetch(new URL('core.wasm', import.meta.url)).then((r) => r.arrayBuffer())) => Promise.resolve(source).then((b) => WebAssembly.compile(b)).then((m) => (module = m));
-
 export class Tumble {
   constructor() {
-    this.core = new WebAssembly.Instance(module, {}).exports; // every world has a memory of its own
+    this.core = instance(); // every world has a memory of its own
     const { memory, column } = this.core;
     const at = (k, n) => new Float64Array(memory.buffer, column(k), n);
     COLUMNS.forEach((name, k) => (this[name] = at(k, MOST)));

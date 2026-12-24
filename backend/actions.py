@@ -26,12 +26,14 @@ from typing import Any, Awaitable, Callable
 
 import agent_acts
 import answer
+import company_calendar
 import consent
 import handover
 import means
 import phrases
 import protocol
 import roles as role_pool
+import speech
 from memory import is_secret
 import teaching
 from answer import NO_MODEL, Answer, Question, Ready, Refused, Turn, as_facts, history, merged, tell_about, told_about
@@ -49,7 +51,9 @@ SCRAP_S = 180.0  # a scrap of an order belongs to the last one for this long
 ORDER_CHARS = 120  # an order longer than this is no short question
 # What a button may ask for by itself. The model that writes the buttons reads web pages, so whatever changes something or reaches
 # the agent has to be said aloud, unless the gateway itself put that choice on the screen.
-TOUCHABLE = {"none", "chat", "recall", "research", "explain", "weather", "time", "rex_status", "music", "song", "screen", "clear", "unable"}
+TOUCHABLE = {"none", "chat", "recall", "research", "explain", "weather", "schedule", "time", "rex_status", "music", "song", "screen", "clear", "unable"}
+PRIVATE = {"schedule", "rex_status", "agent", "job", "allow", "dev", "memory", "approve", "reject"}  # not before other people, who hear the answer and may be the ones who ask
+REDONE = {"recall", "research", "explain", "weather", "schedule", "time", "rex_status", "music", "screen", "agent"}  # done again when he corrects a word of it; the rest cannot be taken back
 ORDERS = {"agent", "job", "allow", "dev", "memory", "approve", "reject"}  # not given up when the boss says something else instead
 LOOKUP_S = 25.0  # what is found later is on the screen, but no news for the voice any more
 JOB_LOOK_S = 0.5
@@ -59,6 +63,7 @@ JOBS_IN_VIEW = 5
 PRIVATE_S = 3600.0  # so long after news from his mail, his calendar or his files nothing she says is kept
 # Only a job for something near him is told where he is, and only about.
 _NEAR_RE = re.compile(r"근처|주변|가까|여기|동네|날씨|위치|맛집|가는\s*길|길\s*찾|어디\s*있")
+TURNS_BEFORE = 6  # a company he has named in these may be looked up when she is to speak to its people
 LATE_S = 1800.0  # a result that finds no phone is still told when the phone comes back within this time
 HANDED_S = 60.0  # a command for the phone, a song to start for instance, is stale after this
 LYRICS_WAIT_S = 6.5  # how long the staging of a song waits for its lyrics; the sound never does
@@ -67,6 +72,7 @@ OPEN_LESSONS = 4  # prepared, waiting for him or given
 QUEUED_S = 600.0  # the next songs of a list that is playing
 DANCE_S = 3.0  # the stage tells in no time whether it knows the dance of a song, unless it has only just started; without its word nothing is promised
 ADDS_S = 60.0  # what he says without an order this soon after a search for songs may be more about those
+ALBUM_SEARCHES = 4  # songs of an album that are looked for side by side, the first ones first
 SKY_S = 300.0  # the weather is fetched again after this
 SONG_S = 600.0  # writing and singing a song never takes longer
 
@@ -138,6 +144,7 @@ def _norm(text: str) -> str:
 
 
 EITHER = "either"
+_VERB_RE = re.compile(r"\s*(?:좀\s*)?(?:틀어|들려|들어)\s*(?:줘|줄래|주세요)?\W*$")
 _WHICH_RE = re.compile(r"추천|골라|고른|뭐|뭘|무슨|어떤|어느|목록|리스트|알려|보여|몇|\?")  # he wants to hear which songs, not only the songs
 
 
@@ -178,11 +185,12 @@ class Actions:
     """Facts and actions for one gateway; one instance shared by all phones."""
 
     def __init__(self, deps, *, roles=None, music=None, weather=None, stage=None, observer=None,
-                 devloop=None, agent=None, models=None):
+                 devloop=None, agent=None, models=None, diary=None):
         self.deps = deps
         self.roles = roles
         self.music = music
         self.weather = weather
+        self.diary = diary  # his company calendar (``company_calendar.Diary``)
         self.stage = stage
         self.observer = observer
         self.devloop = devloop
@@ -203,6 +211,9 @@ class Actions:
         self.lessons: list[teaching.Teaching] = []  # the newest last
         self._playlist = 0  # which playlist prefetch work belongs to
         self._background: set[asyncio.Task] = set()
+        self._acted: set[str] = set()  # the jobs that have wanted something done outside their box
+        self._replaced: set[str] = set()  # the jobs of a request that he has corrected: nobody speaks of them any more
+        self._shown: dict[str, str] = {}  # the last answer he asked for on each phone's screen
         self._skies: dict[tuple, tuple[float, asyncio.Future]] = {}
         self._line: dict[str, list[tuple[Question | None, Callable]]] = {}  # what is to be settled with him, one after the other
         self._asker: dict[str, asyncio.Task] = {}
@@ -247,7 +258,7 @@ class Actions:
         return time.time() < session.context.get("private_until", 0.0)
 
     def confides(self, session) -> bool:
-        """Whether she has told him a moment ago what stands in his mail or calendar, or what a job has found in his files, on his Mac or in his tabs, or the
+        """Whether she has told him a moment ago what stands in his mail or a calendar, or what a job has found in his files, on his Mac or in his tabs, or the
         mind can see it. What the mind writes now may hold some of it: only his own words go to the web or to a job that has the web."""
         now = time.time()
         return self.confides_mail(session) or now < session.context.get("files_until", 0.0) or self.agent is not None and any(
@@ -268,7 +279,12 @@ class Actions:
 
     def show(self, session, ask: str, **what) -> str:
         """Put the answer to ``ask`` on the phone's screen; returns its id."""
-        return self.stage.show(session.device, ask, location=self.location(session), **what)
+        if session.has_guests():
+            what["guests"] = True
+        moment = self.stage.show(session.device, ask, location=self.location(session), **what)
+        if not what.get("optional"):
+            self._shown[session.device] = moment
+        return moment
 
     # ------------------------------------------------- phones come and go
 
@@ -356,21 +372,40 @@ class Actions:
         reply_to, touched = reply.get("to", ""), strange or reply.get("pressed", False)
         handed = handover.current()
         follows = handed.follows if handed is not None and not reply_to else None
-        words = text  # what the guards read: a question she has answered is no part of the order he adds to it
+        words, said, older = text, "", None  # what the guards read: a question she has answered is no part of the order he adds to it
         if follows is not None:
             text = f"{follows.all_words} {text}"
             if follows.undone or not phrases.complete(follows.all_words):  # what he goes on with is part of what is to be done
                 words = text
         # What is still being looked for and is asked again, impatiently or after a drop, is answered once.
-        if any(_norm(turn.heard) == _norm(text) and not turn.answered for turn in working):
+        if any(_norm(text) in (_norm(turn.heard), _norm(turn.said)) and not turn.answered for turn in working):
             return
+        if follows is None and not touched and not session.has_guests() and (fixed := await self.corrects(session, text, reply.get("on"))) is not None:
+            # Not before guests: a word that one of them sets right is no order of his, and is not kept for him.
+            # A request of his own: that he corrects a word of it tells so, whatever could be heard meanwhile.
+            older, said, words = fixed[0], text, fixed[1][2]
+            text, reply_to, reply, over = words, "", {}, False
+        talk = session.transcript[:-1]
+        if older is not None:
+            talk = self.without(talk, older)
         # The gateway hands a reply to the one who asked. Words that come here while a question waits are no answer to it.
         no_answer = session.question is not None and not reply_to
-        turn = Turn(ask=text.strip(), reply_to=reply_to, on=reply.get("on"), choices=reply.get("choices", ""), at=time.time(), words="" if touched else words, turns=merged(session.transcript[:-1]), heard=text.strip(),
-                    touched=touched, strange=strange, unheard=unheard, no_answer=no_answer, follows=follows, sounded=(over or session.music_playing) and not reply_to and not touched, task=asyncio.current_task())
+        turn = Turn(ask=text.strip(), reply_to=reply_to, on=reply.get("on"), choices=reply.get("choices", ""), at=time.time(), words="" if touched else words, turns=merged(talk), heard=text.strip(),
+                    touched=touched, strange=strange, unheard=unheard, no_answer=no_answer, follows=follows, sounded=(over or session.music_playing) and not reply_to and not touched and older is None, task=asyncio.current_task(),
+                    said=said, redoes=older)
+        if older is not None:
+            log.info("%r corrects %r: %r", said[:80], older.heard[:80], text[:80])
+            turn.taking = self.spawn(self.take_back(session, older, *fixed[1][:2]))
+        if session.has_guests():
+            guests = session.context["guests"]
+            guests.stay()
+            turn.turns = merged(guests.heard(session.transcript[:-1]))
         if any(_norm(ask) == _norm(text) for ask in self.prepared.get(session.device, ())):
             turn.template, turn.facts = "research", [{"tool": "look_up", "args": {"question": text}}]
         working.append(turn)
+        if turn.words and not turn.sounded and speech.likely(turn.words):
+            turn.talk = speech.Speech(self, session, turn.words)
+            await session.hold_haru()  # she would begin to answer him
         started = time.monotonic()
         try:
             await Answer(self, session, turn).run()
@@ -389,9 +424,84 @@ class Actions:
             raise
         finally:
             working.remove(turn)
+            diary = any(fact.get("tool") == "calendar" for step in turn.steps for fact in step.facts)  # nothing of his calendar is kept, not even to do it again
+            if not turn.corrected and not handover.withdrawn() and not diary:
+                turn.ended = time.time()
+                session.context["answered"] = [*(old for old in session.context.get("answered", []) if turn.ended - old.ended < handover.CORRECTS_S), turn]
             log.info("%r -> %s %s in %.1fs", text[:80], [step.template for step in turn.steps], [fact.get("tool") for step in turn.steps for fact in step.facts],
                      time.monotonic() - started)
         return turn.template != "none" or touched
+
+    # A word of a request was misheard, and he says the right one: the request is done again with it, and the older one is taken back.
+
+    async def corrects(self, session, said: str, on: Question | None = None) -> tuple[Turn, tuple[str, str, str]] | None:
+        """The request of which ``said`` corrects a word, and what that comes to (``handover.amended``). None when there is none, or when it cannot be taken back any more: then
+        the mind reads his words like any others. ``on``: the question on the screen that they answer."""
+        pair = None
+        if self.deps.memory is not None:
+            with contextlib.suppress(Exception):
+                pair = self.deps.memory.detect_correction(said)
+        for older in reversed([*session.context.get("answered", []), *session.context.get("working", [])]):
+            if older.ended and time.time() - older.ended > handover.CORRECTS_S or older.corrected or older.touched or older.reply_to:
+                continue
+            if (fixed := handover.amended(said, older.heard, pair)) is None:
+                continue
+            kinds = {step.template for step in older.steps}
+            if kinds == {"none"}:
+                continue
+            if not kinds <= REDONE or older.ended and not kinds or consent.requests_in(older.heard) > 1:  # by his words: the mind sometimes makes two of one
+                return None
+            if on is not None and (on.refused is not None or not any(on is asked for asked in older.asked)):
+                return None  # they are about what waits for his answer
+            return (older, fixed) if await self._changes_nothing(older) else None
+        return None
+
+    @staticmethod
+    def without(talk: list, older: Turn) -> list:
+        """The conversation as if ``older`` had not been asked: with the wrong name in it, and an answer about that name, the mind takes the right one for misheard."""
+        said = _norm(older.said or older.heard)
+        at = next((n for n in range(len(talk) - 1, -1, -1) if talk[n][0] == "user" and _norm(talk[n][1]) == said), None)
+        if at is None:
+            return talk
+        end = next((n for n in range(at + 1, len(talk)) if talk[n][0] == "user"), len(talk))
+        return [*talk[:at], *talk[end:]]
+
+    async def _changes_nothing(self, turn: Turn) -> bool:
+        """Whether no job of this request has wanted to change anything yet. What waits for his button keeps it."""
+        for starting in turn.given:
+            job = await asyncio.shield(starting)
+            await asyncio.to_thread(self.agent.look, job)
+            if job.acts or job.id in self._acted:
+                return False
+        return True
+
+    async def take_back(self, session, older: Turn, wrong: str, right: str) -> None:
+        """He has corrected ``wrong`` in ``older``: as soon as his sentence is over nothing more is said, shown or done for it, and the word is remembered.
+        Until then it does not begin to speak."""
+        floor = self.floor(session)
+        async with contextlib.nullcontext() if floor.locked() else floor:
+            await handover.sentence_over()
+        older.corrected = True
+        self._replaced |= {starting.result().id for starting in older.given}
+        for step in older.steps:
+            step.voice.drop()
+        if not older.ended:
+            older.task.cancel()
+        session.context["answered"] = [old for old in session.context.get("answered", []) if old is not older]
+        for task in [task for lesson, task in older.lessons if lesson.preparing]:
+            task.cancel()
+        offers = self.live_offers(session)
+        if (offer := offers.get("action")) is not None and any(offer.get("again") is asked for asked in older.asked):
+            del offers["action"]  # it is put to him again, with the right word
+            if (phone := self.phone(session)).question is not None:
+                await phone.end_question(None)
+        if self._shown.get(session.device) in {older.moment, *(step.moment for step in older.steps)} - {""} and session.device not in self._songs_due:
+            self.stage.clear(session.device)  # two that are asked soon after each other would share the screen
+        if older.given and await self._changes_nothing(older):
+            for starting in older.given:
+                await asyncio.to_thread(self.agent.stop, starting.result())
+        if self.deps.memory is not None and len(wrong) > 1 and handover.alike(wrong, right):  # from now on it is heard right; "오늘 말고 내일" was no mishearing
+            await asyncio.to_thread(self.deps.memory.learn_correction, wrong, right)
 
     async def begin(self, session, turn: Turn) -> tuple[bool, str]:
         """The mind has chosen the template. Returns whether the turn ends here, and why it is refused, if it is."""
@@ -411,7 +521,7 @@ class Actions:
         turn.overheard = turn.sounded and not session.addressed() and not _SWITCH_RE.search(turn.heard)
         if turn.overheard and turn.template in ("chat", "recall", "memory"):
             return await self.aside(session, turn)  # the microphone hears lyrics too
-        if not await session.side.reads(turn.heard, turn.template):
+        if not await session.side.reads(turn.said or turn.heard, turn.template):
             turn.template = "none"
             return True, ""
         if turn.no_answer and turn.template in ("approve", "reject") and not (turn.template == "reject" and turn.sounded and not consent.agrees(turn.words)):  # a no counts over a song, too: she says so, and what was not done can be asked for again
@@ -427,9 +537,16 @@ class Actions:
         if 0 < turn.instead <= len(turn.others) and self.replaces(turn):
             await handover.sentence_over()
             self.drop(turn.others[turn.instead - 1])
+        if turn.template in PRIVATE and session.has_guests():
+            return False, "여기 다른 사람들이 있고 그중 누가 한 말일 수 있다. 휴대폰 주인의 일과 부탁은 둘이 있을 때 하겠다고 공손하고 재치 있게 말한다"
         if turn.strange and turn.template not in TOUCHABLE:
             return False, "화면의 버튼만으로는 할 수 없는 일이다. 보스가 직접 말해야 한다."
-        if not self.live(session) and (turn.template != "chat" or phrases.needs_checking(turn.heard)):
+        if turn.template == "speech":
+            await session.hold_haru()  # she would answer him, and it is they who are to hear her
+            turn.talk = turn.talk or speech.Speech(self, session, turn.words or turn.heard)
+            await session.close_haru()  # she serves two talks at a time
+            self.spawn(self.speaks(turn.talk))
+        elif not self.live(session) and (turn.template != "chat" or phrases.needs_checking(turn.heard)):
             await session.hold_haru()
         if turn.template == "chat" and not session.held and not turn.unheard and session.mode == "tap" and not await session.haru_answers():
             await session.hold_haru()  # he has tapped and said something: he is not left without a reply
@@ -442,8 +559,8 @@ class Actions:
     @staticmethod
     def replaces(turn: Turn) -> bool:
         """Whether a request takes the place of the older one the mind says it corrects. What only says more about it ("그 그룹이야")
-        does nothing instead, so the older one goes on; and a search for songs gives way when there is a better one (``find_songs``)."""
-        return phrases.withdraws(turn.heard) or turn.template != "chat" and not (turn.template == "music" and Actions.adds(turn))
+        does nothing instead, so the older one goes on, as it does when the word is only remembered; and a search for songs gives way when there is a better one (``find_songs``)."""
+        return phrases.withdraws(turn.heard) or turn.template not in ("chat", "memory") and not (turn.template == "music" and Actions.adds(turn))
 
     @staticmethod
     def adds(turn: Turn) -> bool:
@@ -454,7 +571,7 @@ class Actions:
     async def aside(session, turn: Turn) -> tuple[bool, str]:
         """This was not for Velody; when it was only a part of what he said, another part may be."""
         if not turn.part:
-            await session.side.reads(turn.heard, "none")
+            await session.side.reads(turn.said or turn.heard, "none")
         return True, ""
 
     def asks_her(self, session, turn: Turn) -> bool:
@@ -501,6 +618,8 @@ class Actions:
 
     async def on_hand(self, session, turn: Turn) -> dict[str, str]:
         """What is known without looking anything up."""
+        if session.has_guests():
+            return {"People are here": session.context["guests"].for_mind(), "Waiting for him": "nothing"}
         about = ""
         if self.deps.memory is not None:
             with contextlib.suppress(Exception):
@@ -508,13 +627,16 @@ class Actions:
         if (where := self.location(session)) is not None:
             with contextlib.suppress(Exception):
                 self.sky(where).add_done_callback(lambda sky: sky.cancelled() or sky.exception())  # he often asks for it, and it takes up to a second
-        turn.read = session.context.get("research", "")[:1200]
-        turn.others = [other for other in session.context.get("working", []) if other is not turn and not other.answered]
+        if self.reads_diary():
+            self.spawn(asyncio.to_thread(self.diary.warm))
+        wrong = turn.redoes is not None and session.context.get("research_at") == turn.redoes.at  # what was found under the misheard name
+        turn.read = "" if wrong else session.context.get("research", "")[:1200]
+        turn.others = [other for other in session.context.get("working", []) if other is not turn and other is not turn.redoes and not other.answered]
         tracks = session.context.get("playlist", {}).get("tracks", [])
         playing = next((song_name(t) for t in tracks if t["id"] == session.context.get("now_playing")), "")
         waiting = []
         offers = self.live_offers(session)
-        if offer := offers.get("action"):
+        if (offer := offers.get("action")) and not (turn.redoes and any(offer.get("again") is asked for asked in turn.redoes.asked)):
             waiting.append(f"pending: \"{offer['question']}\" buttons: {', '.join(b['label'] for b in offer['buttons'])}")
             waiting += [f"  {n}. {song_name(t)}" for n, t in enumerate(offer.get("tracks", ()), 1)]
         if offer := offers.get("dev"):
@@ -536,7 +658,8 @@ class Actions:
 
     def jobs_in_view(self, turn: Turn) -> str:
         """What the agent is at and what it has done lately, so that he is told at once when he asks."""
-        if self.agent is None or not (jobs := self.agent.recent()[-JOBS_IN_VIEW:]):
+        gone = self._replaced | {starting.result().id for starting in (turn.redoes.given if turn.redoes else ())}
+        if self.agent is None or not (jobs := [job for job in self.agent.recent() if job.id not in gone][-JOBS_IN_VIEW:]):
             return ""
         now = time.time()
         jobs = [job for job in jobs if not job.private or job.state == "working" or now - job.ended < PRIVATE_S]
@@ -601,14 +724,41 @@ class Actions:
             self.show(session, str(not self.confides(session) and screen.get("ask") or turn.ask)[:300], data=data or (None if turn.template == "chat" else {"answer": said}),
                       optional=not screen, private=self.confides(session))
 
+    # ------------------------------------------- people who are there (#177)
+
+    @staticmethod
+    async def speaks(talk) -> None:
+        """She speaks to the people who are with him, as soon as his sentence is over; the mind may still be writing who they are."""
+        try:
+            await talk.ready()
+            await handover.sentence_over()
+        except asyncio.CancelledError:
+            await talk.drop()  # he goes on with it
+            raise
+        await talk.run()
+
+    async def speak_to(self, session, turn: Turn) -> None:
+        """The mind has written who is there. Returns when she speaks: from then on it counts as work, and the talk is not given back in between."""
+        before = " ".join(line for who, line in turn.turns[-TURNS_BEFORE:] if who == "user")
+        turn.talk.to(speech.Audience.of(turn.speech, turn.words or turn.heard, before))
+        await turn.talk.began.wait()
+        turn.talk = None
+
+    async def alone(self, session) -> None:
+        """Returns when nobody but the boss hears her: news of his work waits for that."""
+        while self.phone(session).has_guests():
+            await asyncio.sleep(1)
+
     # ---------------------------------------------------------------- facts
 
     async def find(self, session, turn: Turn, fact: dict) -> dict:
         """One of the facts the mind asked for. Whatever goes wrong is a fact too: she says so instead of guessing. He may not have
         finished his sentence: what a tool changes or draws waits for that (``handover.sentence_over``, ``Turn.draws``)."""
-        tools = {"weather": self.find_weather, "look_up": self.find_out, "tabs": self.find_tabs, "songs": self.find_songs,
+        tools = {"weather": self.find_weather, "calendar": self.find_schedule, "look_up": self.find_out, "tabs": self.find_tabs, "songs": self.find_songs,
                  "memory": self.find_memories}
         args = fact.get("args") if isinstance(fact.get("args"), dict) else {}
+        if session.has_guests() and fact.get("tool") in ("tabs", "memory", "calendar"):
+            return {"failed": "다른 사람들이 있는 데서는 보스의 일을 말하지 않는다"}
         tool = tools.get(str(fact.get("tool")))
         if tool is None:
             return {"failed": "그런 자료는 없다"}
@@ -635,6 +785,30 @@ class Actions:
         days = [facts["days"][day] for day in asked]
         turn.draws.append(lambda: self.show(session, turn.ask, data={"weather": {**facts, "asked_days": [day["day"] for day in days]}}))
         return {**facts, "days": days}
+
+    def reads_diary(self) -> bool:
+        """Whether there is a company calendar of his that she reads herself. Every other calendar is the agent's (``means``)."""
+        return self.diary is not None and self.diary.there() and means.reads_company()
+
+    async def find_schedule(self, session, turn: Turn, args: dict) -> dict:
+        """What stands in his company calendar. He has allowed all of it to be told and drawn. It goes no further than what stands in his files: from here
+        on only his own words go to the web, and nothing of it is kept or recorded."""
+        if not self.reads_diary():
+            return {"failed": "회사 일정을 읽을 수 없다"}
+        if re.search(r"구글|google", turn.heard, re.I):
+            return {"failed": "이것은 회사 일정이다. 구글 일정은 여기 없고 에이전트가 허락을 받아 읽는다. '구글 일정 찾아봐'라고 다시 말해 달라고 한다"}
+        try:
+            found = await asyncio.to_thread(self.diary.look, str(args.get("when") or ""))
+        except company_calendar.Unread as exc:
+            return {"failed": str(exc)}
+        if any(day["events"] for day in found["days"]):
+            await handover.sentence_over()  # what it shuts stays shut for an hour, so it is not done for half a sentence, and it is done before the mind sees any of it
+            session.context["files_until"] = time.time() + PRIVATE_S
+            if self.deps.memory is not None:
+                self.deps.memory.hush(PRIVATE_S)
+        # The mind may have his mail before its eyes: what is drawn are his words and the calendar's.
+        turn.draws.append(lambda: self.show(session, turn.heard, data={"schedule": found}, private=True))
+        return found
 
     def sky(self, where: dict, named: str = "") -> asyncio.Future:
         """The weather there, as it was at most ``SKY_S`` ago."""
@@ -676,7 +850,7 @@ class Actions:
             self.state["lessons"].remove(old)  # the stage has it no more
             order = old["ask"]
         self.announce(session, turn, wait)
-        self.spawn(lesson.run(order, wait, old["key"] if old else ""))
+        turn.lessons.append((lesson, self.spawn(lesson.run(order, wait, old["key"] if old else ""))))
         return True
 
     def keep_lesson(self, lesson) -> None:
@@ -749,7 +923,9 @@ class Actions:
         declined = self.live_offers(session).get("action", {}).get("tracks", ())
         started = time.monotonic()
         turn.dance = turn.dance or args.get("dance") is True
-        choose = partial(self.curate, session, query, turn.ask, declined, alone=turn.dance)
+        singer, album = (str(args.get(key) or "").strip()[:80] for key in ("singer", "album"))
+        album = "" if not singer or self.confides(session) or turn.dance else album
+        choose = partial(self.album, session, singer, album) if album else partial(self.curate, session, query, turn.ask, declined, alone=turn.dance)
         choosing = asyncio.create_task(choose())
         try:
             await handover.sentence_over()
@@ -790,6 +966,8 @@ class Actions:
                 return {"not_found": "말한 목록을 알아내지 못했다"}
         if named and tracks:
             session.context["songs_found"] = {"at": time.time(), "tracks": tracks}
+        if album and not tracks:
+            return {"not_found": f"{singer}의 앨범 {album}", "music": "그 앨범의 노래를 하나도 찾지 못해서 틀 수 없다"}
         if not tracks or len(tracks) < 2 and not named:
             named, tracks = False, await asyncio.to_thread(self.music.playlist, query, 6)
         log.info("music %r -> named=%s %d tracks in %.1fs: %s", query[:60], named, len(tracks), time.monotonic() - started,
@@ -818,7 +996,7 @@ class Actions:
             found["dance"] = DANCES[dance]
         if len(songs) < len(tracks):
             self.spawn(self._forget_unfound(turn))
-            found["then"] = f"그 뒤에 어울리는 노래 {len(tracks) - len(songs)}곡이 저절로 이어서 나온다"
+            found["then"] = f"그 앨범의 나머지 {len(tracks) - len(songs)}곡이 순서대로 이어서 나온다" if album else f"그 뒤에 어울리는 노래 {len(tracks) - len(songs)}곡이 저절로 이어서 나온다"
         return found
 
     # -------------------------------------------------------------- actions
@@ -832,7 +1010,8 @@ class Actions:
         (2026-12-23, "퓨어 타일드가 잘하는 편이네": "네, 글자 크기를 키워 드릴게요.")."""
         if turn.template != "music" or turn.part:
             return True
-        return session.side.judged(turn.heard, "wish" if isinstance(raw, dict) and raw.get("do") == "wish" else "an order to the player")
+        do = raw.get("do") if isinstance(raw, dict) else ""
+        return session.side.judged(turn.said or turn.heard, do if do in ("wish", "play") else "an order to the player")
 
     async def check(self, session, turn: Turn, raw: Any) -> Ready | Question:
         checks = {"music": self.check_music, "song": self.check_song, "clear": self.check_clear, "memory": self.check_memory,
@@ -840,6 +1019,8 @@ class Actions:
                   "approve": self.check_decision, "reject": self.check_decision}
         if not isinstance(raw, dict):
             raise Refused("action의 모양이 틀려서 할 수 없었다")
+        if turn.taking is not None:
+            await turn.taking  # else the older one is still at the same work
         return await checks[turn.template](session, turn, raw)
 
     def tab_names(self) -> list[str]:
@@ -904,11 +1085,11 @@ class Actions:
         after = turn.jobs[number - 1] if isinstance(number, int) and 0 < number <= len(turn.jobs) else None
 
         async def hand_over(phone, order: str, agreed: bool, proof=None, kind: str = "task") -> None:
-            moment = turn.moment or self.show(phone, order, data={"state": "하는 중"})
+            turn.moment = moment = turn.moment or self.show(phone, order, data={"state": "하는 중"})
             phone.context["last_order"] = (order, time.time())
             # What she has said may come from a page: it goes along only when the order points at it, or he has agreed to it.
             said = turn.turns if agreed or after or kind == "task" and consent.points(turn.words) else [line for line in turn.turns if line[0] == "user"] if kind == "task" else ()
-            await self.entrust(phone, order, kind, said, moment, proof, after, private)
+            await self.entrust(phone, order, kind, said, moment, proof, after, private, turn.given)
 
         before, at = session.context.get("last_order", ("", 0.0))
         adds = turn.at - at < SCRAP_S and consent.about_tabs(before) and not consent.says_all(turn.words)  # "개발 서버에만"
@@ -928,7 +1109,7 @@ class Actions:
         order = order.strip()
         # What he tells her to look up is looked up without a question, in words he has said or heard; his mail is not among them.
         search = consent.own_search(turn.words, order, turn.turns, hers=not self.confides(session))
-        told = search or consent.own_words(turn.words, order)
+        told = "" if turn.instead and not phrases.requests(turn.words) else search or consent.own_words(turn.words, order)  # "송영주 송씨야" is no order by itself
         at_work = [job.order for job in self.agent.recent() if job.state == "working"]  # now: another request may have started it while this one was thought about
         if {_norm(order), _norm(told)} & set(map(_norm, at_work)) or search and any(consent.same_search(said, before) for before in at_work for said in (search, order)):
             raise Refused("그것은 이미 맡겨서 하는 중이다. 묻지 말고 그렇다고, 끝나는 대로 알려 주겠다고 답한다")
@@ -981,7 +1162,7 @@ class Actions:
             raise Refused("무엇을 허용하거나 막으라는 것인지 알 수 없다. 메일인지 일정인지 묻는다")
 
         async def switch(phone) -> None:
-            means.allow(what.name, raw["on"])
+            means.switch(what.name, raw["on"])
 
         if not raw["on"]:
             return Ready(switch)
@@ -1213,7 +1394,7 @@ class Actions:
         """The code's own question, when the mind asks him for a decision about a change of the app or a new version: only its
         buttons decide that. What a tab waits for, or a fact about some version, is another matter."""
         text = " ".join([about, question.text, *(b["answer"] for b in question.buttons)])
-        if turn.template in ("agent", "job", "allow", "research", "music", "song", "weather", "screen") or re.search(r"탭|세션", text):
+        if turn.template in ("agent", "job", "allow", "research", "music", "song", "weather", "schedule", "screen") or re.search(r"탭|세션", text):
             return None
         offers = self.live_offers(session)
         if "dev" in offers and re.search(r"적용|돌려보|반영|승인|반려", text) and self.names_change(offers["dev"], text) and (task := await self.waiting_change(offers["dev"]["task_id"])):
@@ -1264,6 +1445,8 @@ class Actions:
 
     async def put(self, session, questions: list[tuple[Turn, Question]]) -> None:
         """Show the questions one after the other. They wait beside the conversation: what led to them is done with."""
+        for turn, question in questions:
+            turn.asked.append(question)
         await self.in_line(session, [(question, partial(self._ask, turn=turn, question=question)) for turn, question in questions],
                            first=bool(questions[0][0].reply_to))
 
@@ -1457,7 +1640,7 @@ class Actions:
 
     # --------------------------------------------------- the boss's agents
 
-    async def entrust(self, session, order: str, kind: str, turns: list, moment: str, proof=None, after=None, private: bool = False) -> None:
+    async def entrust(self, session, order: str, kind: str, turns: list, moment: str, proof=None, after=None, private: bool = False, given: list | None = None) -> None:
         """The one door to a job of the agent. ``kind``: "order", what goes to a tab, passes only when it is known to be harmless or
         with the button he pressed (``proof``); "task" can do nothing outside its box by itself."""
         if kind != "task" and not consent.harmless(kind, order):
@@ -1469,8 +1652,22 @@ class Actions:
         # What an earlier job has read in his files goes along only when he speaks of it, and then this one has read them, too.
         read = any(job.read for job in self.agent.recent()) and (after is not None or consent.points(order) or any(who != "user" for who, _ in turns))
         prompt = self.agent_prompt(session, order, turns, found=session.context.get("research", "") if private and after is not None or private and turns else "", read=read)
-        job = await asyncio.to_thread(partial(self.agent.start, order, prompt, device=session.device, tabs=kind == "order", agreed=proof is not None, private=private, read=read, after=None if asked_again else after))
-        self.spawn(self.follow(job, moment))
+        start = partial(self.agent.start, order, prompt, device=session.device, tabs=kind == "order", agreed=proof is not None, private=private, read=read, after=None if asked_again else after)
+
+        async def begin():
+            job = await asyncio.to_thread(start)
+            self.spawn(self.follow(job, moment))
+            return job
+
+        starting = asyncio.ensure_future(begin())  # a request that is taken back in this moment must know its job
+        if given is not None:
+            given.append(starting)
+        try:
+            await asyncio.shield(starting)
+        except Exception:
+            if given is not None:
+                given.remove(starting)  # there is no job
+            raise
 
     async def follow(self, job, moment: str = "") -> None:
         """Stay with a job until it ends, also with one from before a restart: do outside what it proposes, and tell what came of it."""
@@ -1478,6 +1675,7 @@ class Actions:
         while (await asyncio.to_thread(self.agent.look, job)).state == "working":
             for number in [n for n in job.acts if n not in taken]:
                 taken.add(number)
+                self._acted.add(job.id)
                 self.spawn(self._outside(job, number))
             await asyncio.sleep(JOB_LOOK_S)
         if not job.told:
@@ -1560,6 +1758,10 @@ class Actions:
         return consent.same_words(job.order, act["body"], tab, list(names.values()))
 
     async def _job_news(self, session, job, moment: str) -> None:
+        if job.id in self._replaced:
+            return
+        await self.alone(session)
+        session = self.phone(session)
         result = "\n".join(line for line in job.result.splitlines() if not is_secret(line)) if job.state == "done" else ""
         failed = {"failed": "결과에 비밀번호나 키가 들어 있어서 말하지 않는다" if job.state == "done" else "끝내지 못했다. 다시 말하면 한 번 더 해 본다"}
         if job.private:  # his mail or calendar: spoken, and neither kept nor drawn
@@ -1592,7 +1794,7 @@ class Actions:
             quoted["최근 대화"] = history(turns[-6:]).splitlines()
         if found:
             quoted["방금 알아본 것"] = found
-        if done := [f"{job.order} -> {job.result[:600]}" for job in self.agent.recent()[-3:] if job.result and not job.private and (read or not job.read)]:
+        if done := [f"{job.order} -> {job.result[:600]}" for job in self.agent.recent()[-3:] if job.result and job.id not in self._replaced and not job.private and (read or not job.read)]:
             quoted["앞서 한 일"] = done
         if self.deps.memory is not None:
             with contextlib.suppress(Exception):
@@ -1647,6 +1849,9 @@ class Actions:
                 taste = self.deps.memory.card_context(400)
         worded = asyncio.create_task(self._search(f"{query} 가사", 8))
         hits = await self._search(query, 8)
+        name = _VERB_RE.sub("", query).strip()
+        if name and " " not in name and not any(self.music.sung(h) for h in hits):  # one word may be a thing as well: "키노트" brings talks about a program, and is a choir
+            hits = [*await self._search(f"{name} 음악", 8), *hits]
         likely = asyncio.create_task(self._likely(hits, worded))
         heard = "\n".join(f"- {h['title']} ({h.get('artist', '')})" for h in hits) or "(none)"
         turns, found = session.transcript[-10:], session.context.get("research", "")
@@ -1683,7 +1888,7 @@ class Actions:
 
         picks: asyncio.Queue = asyncio.Queue()
         reading = self.spawn(self._read_picks(prompt, names, likely, picks))
-        found, tracks, head = self._found(picks, session.context.get("research", "")), [], {}
+        found, tracks, head = self._found(picks, session.context.get("research", ""), hits), [], {}
         try:
             async for head, track in found:
                 if head.get("need_list"):
@@ -1712,6 +1917,61 @@ class Actions:
         finally:
             if reading is not None:
                 reading.cancel()
+
+    async def album(self, session, singer: str, title: str) -> tuple[str, bool, list[dict]]:
+        """The songs of an album in its order, as ``curate`` returns what it has picked: the first that can be played, and places for the others,
+        which are looked for while it is fetched. Without a list of them, what the singer has under the name of the album."""
+        started = time.monotonic()
+        try:
+            songs = await asyncio.to_thread(self.music.album, singer, title, partial(self._which_album, singer, title, history(session.transcript[-6:])))
+        except Exception as exc:
+            log.warning("no list of the album %s by %s: %s", title[:60], singer[:60], exc)
+            songs = []
+        log.info("album %r by %r: %d songs in %.1fs", title[:60], singer[:60], len(songs), time.monotonic() - started)
+        if not songs:
+            return "", True, await asyncio.to_thread(self.music.under_the_name, singer, title)
+        found = self._recordings(songs)
+        _, first = await anext(found)
+        if first is None:
+            return "", True, []
+        places = [{"title": "", "artist": ""} for _ in range(len(songs) - 1)]
+        if places:
+            filling = self.spawn(self._fill(places, found))
+            self._filling.add(filling)
+            filling.add_done_callback(self._filling.discard)
+        return "", True, [first, *places]
+
+    def _which_album(self, singer: str, title: str, talk: str, names: list[str]) -> int | None:
+        """Which of ``names`` he means, when none of them is written or sounds like ``title`` ("꽃갈피" is "A Flower Bookmark"). Runs in a thread."""
+        listed = "\n".join(f"{n}. {name}" for n, name in enumerate(names, 1))
+        reply = self.roles.call_role("quick", [{"role": "user", "content": (
+            f"Recent talk:\n{talk}\n\nHe wants to hear the album \"{title}\" by {singer}. The albums of {singer} in a shop, which may name them in English:\n{listed}\n"
+            'Which one is it? Only one JSON object: {"album":its number}, 0 when it is none of them or you are not sure.')}], 60, True)
+        number = json.loads(reply.text).get("album")
+        return number - 1 if isinstance(number, int) and 0 < number <= len(names) else None
+
+    async def _recordings(self, songs: list[dict]):
+        """({}, track) for every song of a list that can be played, in its order; then ({}, None)."""
+        at_once = asyncio.Semaphore(ALBUM_SEARCHES)
+
+        async def look(song: dict) -> dict | None:
+            async with at_once:
+                try:
+                    return await asyncio.to_thread(self.music.recording, song)
+                except Exception as exc:
+                    log.warning("search for %r failed: %s", song["title"][:60], exc)
+                    return None
+
+        looks, seen = [asyncio.create_task(look(song)) for song in songs], set()
+        try:
+            for song, task in zip(songs, looks):
+                if (hit := await task) is not None and hit["id"] not in seen:
+                    seen.add(hit["id"])
+                    yield {}, {**hit, "title": song["title"], "artist": song["artist"]}
+            yield {}, None
+        finally:
+            for task in looks:
+                task.cancel()
 
     async def _search(self, words: str, limit: int) -> list[dict]:
         try:
@@ -1773,8 +2033,9 @@ class Actions:
                 return [known]
         return await self._search(f"{song['artist']} {song['title']} 가사", 4)
 
-    async def _found(self, picks: asyncio.Queue, research: str):
-        """(What stands before the songs, track) for every song that can be played, in their order; then (all of it, None)."""
+    async def _found(self, picks: asyncio.Queue, research: str, heard: list[dict] = ()):
+        """(What stands before the songs, track) for every song that can be played, in their order; then (all of it, None). ``heard``: what was found
+        with his own words. The song he named is taken from there when the singer the model has written has none of that name."""
         seen: set[str] = set()
         first = True
         while True:
@@ -1784,7 +2045,7 @@ class Actions:
             asked = first and bool(head.get("named")) and _norm(song["title"]) not in _norm(research)
             first = False
             hits = [h for h in await uploads if h["id"] not in seen]
-            hit = self.music.fitting(hits, song["title"], song["artist"], by_anyone=asked)
+            hit = self.music.fitting(hits, song["title"], song["artist"], by_anyone=asked) or asked and self.music.fitting(heard, song["title"], song["artist"], by_anyone=True) or None
             if hit is not None:
                 seen.add(hit["id"])
                 yield head, {**hit, **song}
@@ -1793,7 +2054,7 @@ class Actions:
         yield head, None
 
     @staticmethod
-    async def _fill(places: list[dict], found, reading: asyncio.Task) -> None:
+    async def _fill(places: list[dict], found, reading: asyncio.Task | None = None) -> None:
         try:
             for place in places:
                 _, track = await anext(found)
@@ -1801,7 +2062,9 @@ class Actions:
                     break
                 place.update(track)
         finally:
-            reading.cancel()
+            await found.aclose()
+            if reading is not None:
+                reading.cancel()
 
     async def _all_found(self) -> None:
         if self._filling:
@@ -2106,6 +2369,7 @@ class Actions:
             await self.in_line(session, [(None, tell)])
 
         async def tell(session, shown: asyncio.Event) -> bool:
+            await self.alone(session)
             facts = {"request": task.request, "done": phrases.spoken(task.summary), "problem": phrases.spoken(task.error)}
             question = None
             if task.stage == "failed":
@@ -2220,12 +2484,13 @@ def install(deps) -> Actions:
         devloop = dev_loop.DevLoop()
     stage = stage_link.StageLink()
     actions = Actions(deps, roles=roles, music=music, weather=weather, stage=stage,
-                      observer=observer, devloop=devloop, agent=agent_jobs, models=model_choice)
+                      observer=observer, devloop=devloop, agent=agent_jobs, models=model_choice, diary=company_calendar.Diary())
     stage.on_song, stage.on_next, stage.on_lesson, stage.on_back = actions.on_song, actions.on_next, actions.on_lesson, actions.stage_is_back
     stage.on_sing = actions.on_sing
 
     def start() -> None:
         stage.start()
+        actions.spawn(speech.voice(deps))  # her first words to people do not wait for it
         for job in agent_jobs.load():  # they went on while the gateway was away
             actions.spawn(actions.follow(job))
         actions.spawn(asyncio.to_thread(model_choice.catalog))  # the first look at the list is slow

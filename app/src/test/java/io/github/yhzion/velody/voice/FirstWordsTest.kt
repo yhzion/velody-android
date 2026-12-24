@@ -1,0 +1,229 @@
+package io.github.yhzion.velody.voice
+
+import android.bluetooth.BluetoothClass
+import android.content.Context
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import androidx.test.core.app.ApplicationProvider
+import java.util.concurrent.CopyOnWriteArrayList
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
+import org.robolectric.shadows.AudioDeviceInfoBuilder
+
+/** Recorders in real time. One of the call audio mode is the headset's once the link stands, and a link is behind. */
+@Implements(AudioRecord::class)
+class RecordersInARoom {
+    companion object {
+        val opened = CopyOnWriteArrayList<Int>() // audio sources, in the order they were opened
+
+        /** What sounds at a moment, in samples of the clock. */
+        @Volatile
+        var sound: (Long) -> Short = { 0 }
+
+        /** When the headset's link stands; null: he wears none. */
+        @Volatile
+        var linkAt: Long? = null
+        const val BEHIND = 24 * 120
+        val headset: AudioDeviceInfo by lazy { AudioDeviceInfoBuilder.newBuilder().setType(AudioDeviceInfo.TYPE_BLUETOOTH_SCO).build() }
+
+        fun now(): Long = System.nanoTime() / 1_000 * 24 / 1_000
+    }
+
+    @RealObject
+    private lateinit var real: AudioRecord
+    private var at = 0L
+
+    private val linked get() = real.audioSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION && linkAt?.let { now() >= it } == true
+
+    @Implementation
+    fun getRoutedDevice(): AudioDeviceInfo? = if (linked) headset else null // Robolectric cannot build the phone's own
+
+    @Implementation
+    fun startRecording() {
+        opened.add(real.audioSource)
+        at = now()
+    }
+
+    @Implementation
+    fun read(into: ShortArray, offset: Int, size: Int): Int {
+        val behind = if (linked) BEHIND else 0
+        val wait = (at + size - now()) / 24
+        if (wait > 0) Thread.sleep(wait)
+        while (now() < at + size) Thread.yield()
+        for (i in 0 until size) into[offset + i] = sound(at + i - behind)
+        at += size
+        return size
+    }
+}
+
+/** From the touch of the orb on nothing he says is lost (#178), on the real audio path with recorders that open late. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], shadows = [WatchedAudioManager::class, ShadowEchoCanceler::class, ShadowAudioEffectSwitch::class, RecordersInARoom::class])
+class FirstWordsTest {
+    private val context: Context = ApplicationProvider.getApplicationContext()
+    private val manager get() = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val thread = AudioThread()
+    private val inUse = CopyOnWriteArrayList<AudioInUse>()
+    private val sent = CopyOnWriteArrayList<ShortArray>()
+    private lateinit var audio: DuplexAudio
+
+    @Before
+    fun up() {
+        shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>()).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        RecordersInARoom.opened.clear()
+        RecordersInARoom.linkAt = null
+        RecordersInARoom.sound = { 0 }
+        audio = DuplexAudio(context, thread)
+        audio.listener = object : DuplexAudio.Listener {
+            override fun onAudioInUse(now: AudioInUse) {
+                inUse.add(now)
+            }
+
+            override fun onCapture(samples: ShortArray) {
+                sent.add(samples)
+            }
+
+            override fun onLevels(micLevel: Float, micWave: FloatArray, voiceLevel: Float, voiceWave: FloatArray) {}
+        }
+    }
+
+    @After
+    fun down() {
+        audio.setCaptureMode(CaptureMode.OFF)
+        idle()
+    }
+
+    private fun idle() = shadowOf(thread.looper).idle()
+
+    private var worn = false
+
+    private fun wear(deviceClass: Int) {
+        worn = true
+        val speaker = AudioDeviceInfoBuilder.newBuilder().setType(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER).build()
+        shadowOf(manager).addAvailableCommunicationDevice(speaker, false)
+        shadowOf(manager).addAvailableCommunicationDevice(bluetooth(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, deviceClass), false)
+        shadowOf(manager).setOutputDevices(listOf(speaker, bluetooth(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, deviceClass)))
+    }
+
+    /** From [t0] on: words of 500 ms, pauses of 400 ms; no two samples of a word are alike. */
+    private fun speech(t0: Long): (Long) -> Short = { t ->
+        val since = t - t0
+        if (since < 0 || since % (900 * 24) >= 500 * 24) 0 else (3000 + since % 25_000).toInt().toShort()
+    }
+
+    /** Listens for the wake call for a second; then he touches the orb and speaks at once, for [ms]. The audio system needs
+     * [openingMs] before it even begins to open a conversation. Returns what he said and what the gateway got of it. */
+    private fun touchAndSpeak(ms: Long, inHand: Boolean, openingMs: Long = 400): Pair<List<Short>, List<Short>> {
+        audio.setCaptureMode(CaptureMode.GATED)
+        idle()
+        Thread.sleep(1_000)
+        sent.clear()
+        val touch = RecordersInARoom.now()
+        val said = speech(touch)
+        if (worn) RecordersInARoom.linkAt = touch + 1_300 * 24
+        RecordersInARoom.sound = said
+        audio.setCaptureMode(CaptureMode.FULL, inHand)
+        Thread.sleep(openingMs)
+        val until = touch + ms * 24
+        while (RecordersInARoom.now() < until) {
+            idle()
+            Thread.sleep(20)
+        }
+        val got = sent.flatMap { it.asIterable() }.filter { it.toInt() != 0 }
+        return (0 until (ms + 1_000) * 24).map { said(touch + it) }.filter { it.toInt() != 0 } to got
+    }
+
+    private fun assertHeardOnce(said: List<Short>, got: List<Short>) {
+        assertTrue("${got.size} of ${said.size} samples", got.size >= said.size - 24 * 1_100) // a second more than he was heard
+        val wrong = got.indices.firstOrNull { got[it] != said.getOrNull(it) }
+        assertNull("the first sample that is not his, of ${got.size}: at ${wrong?.div(24)} ms of his words", wrong)
+    }
+
+    @Test
+    fun everyWordFromTheTouchOnIsHeardOnceWhenTheHeadsetsMicrophoneComesLate() {
+        wear(BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET)
+        val (said, got) = touchAndSpeak(4_500, inHand = false)
+        assertHeardOnce(said, got)
+        assertEquals("the headset's microphone in the end", AudioInUse(true, "bt_sco", "bt_sco"), inUse.last())
+        assertTrue("the phone's before it: $inUse", AudioInUse(true, "builtin_mic", "bt_sco") in inUse)
+        assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
+    }
+
+    @Test
+    fun withThePhoneInHisHandTheMicrophoneThatIsOpenStaysAndTheEarphonesKeepTheirMusic() {
+        wear(BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET)
+        val (said, got) = touchAndSpeak(2_000, inHand = true)
+        assertHeardOnce(said, got)
+        assertEquals("one recorder all the time", listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION), RecordersInARoom.opened)
+        assertNull("no call link is asked for", manager.communicationDevice)
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+        assertEquals("she is in his ears only", AudioInUse(true, "builtin_mic", "bt_a2dp"), inUse.last())
+    }
+
+    @Test
+    fun aRequestThatBecomesAConversationGetsTheHeadsetsMicrophone() {
+        wear(BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET)
+        touchAndSpeak(600, inHand = true)
+        audio.setCaptureMode(CaptureMode.FULL, inHand = false) // he holds the orb
+        shadowOf(thread.looper).idleFor(java.time.Duration.ofSeconds(1))
+        assertEquals(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, manager.communicationDevice?.type)
+        val until = System.nanoTime() + 5_000_000_000
+        while (inUse.last().mic != "bt_sco" && System.nanoTime() < until) {
+            Thread.sleep(20)
+            idle()
+        }
+        assertEquals(AudioInUse(true, "bt_sco", "bt_sco"), inUse.last())
+    }
+
+    @Test
+    fun aCarIsNoEarphoneSoItsMicrophoneAndTheCancellerAreUsedEvenAfterATouch() {
+        wear(BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO)
+        audio.setCaptureMode(CaptureMode.FULL, inHand = true)
+        idle()
+        assertEquals(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, manager.communicationDevice?.type)
+        assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
+    }
+
+    @Test
+    fun withoutAHeadsetTheFirstWordsAreHeardAsWellAndTheEchoCancellerTakesOver() {
+        val (said, got) = touchAndSpeak(3_000, inHand = true)
+        // Two recorders of one microphone meet by the clock they were read with, which a busy test machine reads late.
+        val lead = said.zip(got).takeWhile { (a, b) -> a == b }.size
+        assertTrue("whole up to ${lead / 24} ms, longer than the wake recorder used to live", lead > 24 * 250)
+        // From there on nothing is missing and nothing comes twice, but for the few milliseconds that clock is off.
+        val shift = (-480..480).firstOrNull { s -> (got.size - 4_800 until got.size).all { got[it] == said.getOrNull(it + s) } }
+        assertTrue("the last of ${got.size} samples are his", shift != null)
+        assertEquals(AudioInUse(true, "builtin_mic", "builtin_speaker"), inUse.last())
+        assertEquals(MediaRecorder.AudioSource.VOICE_COMMUNICATION, RecordersInARoom.opened.last())
+    }
+
+    @Test
+    fun wordsBegunWhileTheOrbIsStillHeldDownAreHeardToo() {
+        audio.setCaptureMode(CaptureMode.GATED)
+        idle()
+        Thread.sleep(1_000)
+        sent.clear()
+        val begun = RecordersInARoom.now()
+        // So quiet that the wake gate keeps it back: 0.003 of full scale.
+        RecordersInARoom.sound = { t -> if (t < begun) 0 else 100 }
+        Thread.sleep(400) // holding counts after this long
+        audio.setCaptureMode(CaptureMode.FULL)
+        Thread.sleep(600)
+        idle()
+        val got = sent.sumOf { chunk -> chunk.count { it.toInt() == 100 } }
+        assertTrue("${got / 24} ms", got > 24 * 750)
+    }
+}

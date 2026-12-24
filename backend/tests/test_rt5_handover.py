@@ -31,6 +31,7 @@ from handover import Handed, Said
 from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, Frame, f32_to_pcm16, pcm16_to_f32
 from roles import RoleError
 from test_actions import HOME, LOOK_UP, ActionsCase, FakeAgent, FakeDevLoop, FakeRoles, FakeStage, FakeTabs, fact
+from test_company_calendar import Diary
 from side_by_side import SideBySide
 from test_gateway_faults import FaultSetting, Haru, tone
 
@@ -543,10 +544,10 @@ class QuickEndTest(HandoverCase):
             self.assertEqual(session.closing(text, before), closing, text)
 
     async def test_what_is_longer_than_recognition_can_hear_is_recognised_in_parts(self):
-        """Nothing falls out when the detector cuts a piece for its length: the 10 frames here are 30 s in service."""
+        """Nothing falls out when the detector cuts a piece for its length: the 9 frames here (and the quiet ones before them) are 30 s in service."""
         self.mind_.plans = {}
         phone, session = await self.conversation("tap")
-        session.vad.max_frames = 10
+        session.vad.max_frames = 9
         parts = "아주 긴 설명", "그 다음 말", "맨 끝 말"
         for words in parts:
             self.pitches[words] = 220 + 170 * len(self.pitches)
@@ -997,6 +998,7 @@ class EffectsTest(ActionsCase):
     SCREEN = {"screen": {"ask": "보여 줄 것", "data": {"값": 1}}}
     ANSWERS = {
         "chat": [{}, {"say": "새 버전이 나왔어요. 지금 업데이트할까요?"}], "recall": [SCREEN, {"say": "새 버전이 나왔어요. 지금 업데이트할까요?"}], "time": [SCREEN], "screen": [SCREEN], "weather": [{"facts": [fact("weather")]}],
+        "schedule": [{"facts": [fact("calendar", when="오늘")]}],
         "rex_status": [{"facts": [fact("tabs")]}],
         "unable": [{"question": {"text": text, "buttons": [{"label": "네", "answer": "그렇게 해 줘"}, {"label": "아니요", "answer": "아니"}]}}
                    for text in ("메모로 남길까요?", "새 버전으로 지금 업데이트할까요?")],
@@ -1008,10 +1010,11 @@ class EffectsTest(ActionsCase):
         "memory": [{"action": {"remember": "내일 저녁 약속이 있어"}}, {"action": {"correct": True}}],
         "approve": [{"action": {"target": "update"}}], "reject": [{"action": {"target": "pending"}}],
         "explain": [{"wait": "에펠탑, 설명을 준비할게요.", "facts": [fact("look_up", question="에펠탑이 왜 서 있는지")]}, {"kept": 1}],
+        "speech": [{"speech": {"names": [], "to": "우리 팀원들", "occasion": "회의"}}],
         "none": [],
     }
     WORDS = {"chat": "오늘 좀 피곤하네", COMMAND: "빌드 탭에 테스트 돌리라고 해", "dev": "시계 글자를 키워 줘", "memory": "내일 저녁 약속이 있어 기억해 줘",
-             "approve": "지금 업데이트해", "research": "에펠탑 높이 조사해 줘", "job": "그거 그만해", "allow": "이제 메일 읽어도 돼"}
+             "approve": "지금 업데이트해", "research": "에펠탑 높이 조사해 줘", "job": "그거 그만해", "allow": "이제 메일 읽어도 돼", "speech": "회의 시작하는데 우리 팀원들한테 인사 한마디 해 줘"}
 
     def test_nothing_happens_for_any_template_before_the_sentence_is_over(self):
         self.assertEqual(set(self.ANSWERS), set(answer.TEMPLATES), "a new template needs its answer here")
@@ -1030,10 +1033,10 @@ class EffectsTest(ActionsCase):
         """``acts``: something does happen once the sentence is over."""
         kept, asked = [], []
         memory = SimpleNamespace(record=lambda *a, **k: kept.append(a), detect_correction=lambda text: ("리센스", "리센느"),
-                                 learn_correction=lambda *a: kept.append(a), agent_context=lambda n: "기억")
+                                 learn_correction=lambda *a: kept.append(a), agent_context=lambda n: "기억", hush=lambda *a: kept.append(a))
         roles = FakeRoles(**{"template": template, "say": "네, 그래요.", **plan})
         lane = self.make(roles=roles, stage=FakeStage({"web": "자료"}), devloop=FakeDevLoop(), memory=memory,
-                         agent=FakeAgent(heard=asked))
+                         agent=FakeAgent(heard=asked), diary=Diary())
         lane.watch_dev = lambda device: None
         lane.agent.running = True
         job = lane.agent.start("사진 정리해 줘", "\n보스의 부탁(음성): 사진 정리해 줘\n")

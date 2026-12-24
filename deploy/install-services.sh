@@ -7,6 +7,8 @@ dest="$HOME/.config/systemd/user"
 mkdir -p "$dest"
 # The boss's agent works in a box; without bubblewrap it does not work at all.
 command -v bwrap >/dev/null || echo "bubblewrap is missing (apt install bubblewrap): the agent will refuse every job" >&2
+# The gateway reads repeated entries of the company calendar with this, and does not start without it.
+/usr/bin/python3 -c 'import dateutil' 2>/dev/null || echo "python3-dateutil is missing (apt install python3-dateutil): the gateway will not start" >&2
 # What the agent reads and writes documents with. The box sees this folder and no other python packages of the user.
 libs="$HOME/.local/share/velody/agent-libs"
 if [ ! -d "$libs/openpyxl" ]; then

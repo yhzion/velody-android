@@ -298,6 +298,8 @@ class Memory:
             return
         now = int(time.time())
         with self._connect() as conn:
+            if conn.execute("SELECT 1 FROM corrections WHERE wrong = right AND wrong IN (?,?)", (wrong, right)).fetchone():
+                return  # he has said that both are words of his (``apply_corrections``)
             conn.execute(
                 "INSERT INTO corrections (wrong, right, count, updated_ts) VALUES (?,?,1,?) "
                 "ON CONFLICT(wrong) DO UPDATE SET right = excluded.right, "
@@ -309,6 +311,9 @@ class Memory:
         if not text:
             return text or ""
         with self._connect() as conn:
+            if (said := _detect_correction(text)) is not None:
+                # "송영주 말고 홍영주", after 홍영주 was learned to be 송영주: both exist, and neither stands for the other from now on.
+                conn.execute("UPDATE corrections SET right = wrong WHERE wrong = ? AND right = ?", (said[1], said[0]))
             rows = conn.execute("SELECT wrong, right FROM corrections").fetchall()
         pairs = sorted(((r["wrong"], r["right"]) for r in rows), key=lambda p: len(p[0]), reverse=True)
         result = text

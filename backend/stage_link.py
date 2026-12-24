@@ -63,9 +63,9 @@ class StageLink:
     # ------------------------------------------------------- to the stage
 
     def show(self, device: str, ask: str, *, data: dict | None = None, look_up: bool = False, choices: list[dict] = (),
-             optional: bool = False, location: dict | None = None, private: bool = False) -> str:
+             optional: bool = False, location: dict | None = None, private: bool = False, guests: bool = False) -> str:
         """Put an answer on the phone's screen and return its id. With ``look_up`` the stage finds
-        the facts itself; ``looked_up`` hands them to the voice. ``private``: it may hold what stands in his files, and the stage looks nothing up from it later."""
+        the facts itself; ``looked_up`` hands them to the voice. ``private``: it may hold what stands in his files, and the stage looks nothing up from it later. ``guests``: other people see it."""
         moment = uuid.uuid4().hex[:12]
         if look_up:
             while len(self._lookups) >= KEPT_LOOKUPS:
@@ -73,7 +73,7 @@ class StageLink:
             self._lookups[moment] = asyncio.get_running_loop().create_future()
         where = {"lat": location["lat"], "lon": location["lon"]} if location else None
         self._send({"type": "show", "id": moment, "device": device, "ask": ask, "data": data, "look_up": look_up,
-                    "choices": list(choices), "optional": optional, "location": where, "private": private})
+                    "choices": list(choices), "optional": optional, "location": where, "private": private, "guests": guests})
         return moment
 
     def teach(self, device: str, ask: str, wait: str, location: dict | None = None, kept: str = "", before: str = "") -> str:
@@ -99,6 +99,16 @@ class StageLink:
     def answered(self, moment: str, n: int, words: str) -> None:
         """What he has answered to the question in sentence ``n``."""
         self._send({"type": "answered", "id": moment, "n": n, "said": words})
+
+    def speech(self, device: str, to: str, occasion: str) -> str:
+        """She speaks to people who are there: the screen says to whom, and is calm. Returns its id."""
+        moment = uuid.uuid4().hex[:12]
+        self._send({"type": "speech", "id": moment, "device": device, "to": to, "occasion": occasion})
+        return moment
+
+    def thought(self, moment: str, text: str) -> None:
+        """The one thought of the speech that they are to remember."""
+        self._send({"type": "speech", "id": moment, "thought": text})
 
     def facts(self, moment: str, data: dict, private: bool = False) -> None:
         """More true data for an answer already on screen."""

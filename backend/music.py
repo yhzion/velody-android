@@ -587,6 +587,81 @@ def playlist(mood_query: str, count: int = 6, runner=None) -> list[dict]:
     return picked
 
 
+# ------------------------------------------------------------------ albums
+
+SHOP = "https://itunes.apple.com/"  # the American one: it finds a singer by the Korean name, too, and the Korean one tells nothing
+SHOP_ALBUMS = 200  # as many as it gives
+SAME_LENGTH_S = 4.0  # a recording this close to the length in the shop is that of the album, and not one from a stage
+_EDITION_RE = re.compile(r"\s+-\s+(?:EP|Single|the\b.*\balbum)$", re.IGNORECASE)
+
+
+def _sound(name: str) -> str:
+    """The consonants of a name, so that 심플리시티 and Simplicity are nearly the same."""
+    latin = re.sub(r"c(?=[eiy])", "s", name.lower())
+    out = "".join(_FIRST[k // 588] + _LAST[k % 28] if 0 <= (k := ord(c) - 0xAC00) < 11172 else c for c in latin)
+    bare = re.sub(r"[^a-z0-9]|[aeiouwyh]", "", out.replace("ng", "n").replace("ch", "j")).translate(str.maketrans("gdblzcqfvx", "ktprskkppk"))
+    return re.sub(r"(.)\1+", r"\1", bare)
+
+
+def _named_alike(title: str, name: str) -> float:
+    """How surely an album the shop calls ``name`` is the one he calls ``title``: 0 to 1."""
+    wanted, bare = _called(title), _EDITION_RE.sub("", name)
+    if wanted & _called(bare):
+        return 1.0
+    if _run_of(_tokens(bare), wanted):
+        return 0.9
+    ours, theirs = _sound(title), _sound(bare)
+    alike = difflib.SequenceMatcher(None, ours, theirs, autojunk=False).ratio() if min(len(ours), len(theirs)) > 2 else 0.0
+    return alike * 0.85 if alike >= 0.8 else 0.0
+
+
+def album(singer: str, title: str, choose: Callable[[list[str]], int | None] | None = None, fetch=None) -> list[dict]:
+    """The songs of an album in their order, {"title", "artist", "duration_ms"}; [] when no list is known. ``choose`` is given the names of
+    all the singer's albums when none of them is called so, and tells which it is."""
+    fetch = fetch or _lyrics_fetch
+    found = fetch(SHOP + "search?" + urlencode({"term": singer, "entity": "album", "limit": SHOP_ALBUMS, "country": "US"}))["results"]
+    if not found:
+        return []
+    # A name in other letters is the singer's own when it comes most often; of the same letters it has to be the name.
+    names, others = _called(singer), collections.Counter(one["artistName"] for one in found if not _scripts(one["artistName"]) & _scripts(singer))
+    most, times = next(iter(others.most_common(1)), ("", 0))
+    ours = [one for one in found if _called(one["artistName"]) & names or one["artistName"] == most and (times > 1 or len(found) == 1)]
+    if not ours:
+        return []
+    ours.sort(key=lambda one: one["trackCount"] < 4)  # a single is often called like its album
+    best = max(ours, key=lambda one: _named_alike(title, one["collectionName"]))
+    if not _named_alike(title, best["collectionName"]):
+        which = choose([f'{one["collectionName"]} ({one["releaseDate"][:4]}, {one["trackCount"]} songs)' for one in ours]) if choose else None
+        if which is None:
+            return []
+        best = ours[which]
+    listed = fetch(SHOP + "lookup?" + urlencode({"id": best["collectionId"], "entity": "song", "limit": SHOP_ALBUMS, "country": "US"}))["results"]
+    songs = [one for one in listed if one.get("kind") == "song"]
+    songs.sort(key=lambda one: (one.get("discNumber", 1), one.get("trackNumber", 0)))
+    log.info("%s by %s is %s by %s: %d songs", title, singer, best["collectionName"], best["artistName"], len(songs))
+    return [{"title": one["trackName"], "artist": singer, "by": one["artistName"], "duration_ms": one.get("trackTimeMillis", 0)} for one in songs]
+
+
+def recording(song: dict, runner=None) -> dict | None:
+    """The upload of one song of an album: the one as long as on the record, whoever has put it there."""
+    videos = search(f"{song['artist']} {song['title']}", 6, runner)
+    known = [video for video in videos if _fits(video["title"], video["artist"], song["title"], song["artist"]) is not None or _fits(video["title"], video["artist"], song["title"], song["by"]) is not None]
+    if song["duration_ms"]:
+        exact = [video for video in known if abs(video["duration_ms"] - song["duration_ms"]) <= SAME_LENGTH_S * 1000]
+        if exact:
+            return fitting(exact, song["title"], song["artist"], by_anyone=True) or exact[0]
+    return fitting(known, song["title"], song["artist"]) or fitting(known, song["title"], song["by"])
+
+
+def under_the_name(singer: str, title: str, runner=None) -> list[dict]:
+    """What the singer has under the name of an album nobody has a list of: songs in the singer's own channel, or with both names in the title."""
+    names, wanted = _called(singer), _called(title)
+    videos = search(f"{singer} {title}", 10, runner)
+    channel, times = next(iter(collections.Counter(video["artist"] for video in videos if not _scripts(video["artist"]) & _scripts(singer)).most_common(1)), ("", 0))
+    return [video for video in videos if _called(video["artist"]) & names or video["artist"] == channel and times > 2  # the singer's own, in other letters
+            or _run_of(_tokens(video["title"]), names) and _run_of(_tokens(video["title"]), wanted)]
+
+
 def _trim_cache(cache: Path, keep: Path) -> None:
     cap = CACHE_CAP_BYTES
     entries: list[tuple[float, int, Path]] = []

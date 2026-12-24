@@ -76,7 +76,7 @@ class StageLinkTest(unittest.IsolatedAsyncioTestCase):
         await until(lambda: len(self.stage.heard) == 5)
         self.assertEqual(self.stage.heard, [
             {"type": "show", "id": moment, "device": "fold", "ask": "날씨 어때?", "data": {"temp": 3}, "look_up": False,
-             "choices": [{"label": "가", "say": "나"}], "optional": False, "location": {"lat": 1.0, "lon": 2.0}, "private": False},
+             "choices": [{"label": "가", "say": "나"}], "optional": False, "location": {"lat": 1.0, "lon": 2.0}, "private": False, "guests": False},
             {"type": "facts", "id": moment, "data": {"more": 1}, "private": False},
             {"type": "perform", "device": "fold", "track": {"id": "a"}},
             {"type": "prepare", "device": "fold", "track": {"id": "b"}},
