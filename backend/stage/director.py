@@ -80,7 +80,7 @@ def store():
 
 def says(cue: str) -> bool:
     """Whether there is something in a cue to be read or seen: the words, or the thing itself."""
-    return (attr(cue, "id") in ("lead", "thing") or 'data-material="map-' in cue) and attr(cue, "op") in (None, "add")
+    return (attr(cue, "id") in ("lead", "thing") or 'data-material="map-' in cue or "<div data-day " in cue) and attr(cue, "op") in (None, "add")
 
 
 def _large(name: str, text: str, size: float, place: str, shade: float = 1.0) -> str:

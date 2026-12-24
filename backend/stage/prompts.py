@@ -334,6 +334,9 @@ plain words, what is asked for, in exactly the cues you are shown and nothing el
 ON_MAP = """The true map of the place is the whole screen behind your words, with the place itself marked by a blue dot in the middle; both are drawn already.
 You draw no map, no pin and no direction. Say where this is in one short line, or whatever else he asked, in var(--ink) alone."""
 
+ON_DAY = """His whole day, every entry with its time, stands right below your words already. You write no list and no entry over again: one large line of at most
+30 characters, how many there are or what comes next."""
+
 MORE = """{ASIDE}Then two cues <cue op="next" ask="..."></cue>: what he will probably say to you next, in his own short Korean words."""
 
 ASIDE = """Name what belongs around the answer; another hand of yours draws it. In at most 18 English words, the picture itself, as you would tell it to a
@@ -362,6 +365,8 @@ def opening_prompt(ask: str, data, hello: dict, *, light: str = "", lead: str = 
                      "of yourself can be enough. Otherwise write nothing at all.")
     if the_map(data):
         parts.append(ON_MAP)
+    if one_day(data):
+        parts.append(ON_DAY)
     parts.append(LEAD.replace("{SCENE}", SCENE_FIRST if optional else SCENE_AGAIN.replace("{LIGHT}", f"is up: {light}" if light else "for it goes up this moment").replace(
         "{LEAD}", lead and f', at place="{lead}"')))
     return "\n\n".join([*parts, AT_ONCE])
@@ -373,14 +378,57 @@ def more_prompt(ask: str, data, hello: dict, world: list[str], aside: str = "") 
                         MORE.replace("{ASIDE}", ASIDE.replace("{PLACE}", aside) if aside else ""), AT_ONCE])
 
 
+def _days(data: dict) -> list[dict]:
+    """The days of his calendar (``company_calendar.look``). A model may call something else of its own a schedule; that is none."""
+    days = named.get("days") if isinstance(named := data.get("schedule"), dict) else None
+
+    def ours(day) -> bool:
+        return isinstance(day, dict) and isinstance(day.get("events"), list) and all(isinstance(e, dict) and isinstance(e.get("title"), str) and isinstance(e.get("clock"), str) for e in day["events"])
+    return days if isinstance(days, list) and all(map(ours, days)) and (len(days) == 1 or all("day" in d and "weekday" in d for d in days)) else []
+
+
+def _day(day: dict, places: bool = True) -> list[str]:
+    return [f"{e['clock']} {e['title']}" + (f" ({e['place']})" if places and e.get("place") else "") for e in day["events"]]
+
+
 def entries(data: dict) -> list[str]:
-    """The entries of a list he has asked for: many facts of one kind from one source."""
+    """The entries of a list he has asked for: his day or his week, or many facts of one kind from one source."""
+    if days := _days(data):
+        return _day(days[0]) if len(days) == 1 else [f"{d['day']} {d['weekday']}: {', '.join(_day(d, False))}" for d in days if d["events"]]
     facts = (data.get("web") or {}).get("facts") or []
     lists: dict[tuple, list[str]] = {}
     for f in facts:
         lists.setdefault((f.get("source"), f.get("at")), []).append(f"{f.get('what')}: {f.get('value')}")
     longest = max(lists.values(), key=len, default=[])
     return longest if len(longest) > 3 else []
+
+
+def one_day(data: dict) -> list[dict]:
+    """What stands in the one day he has asked for; nothing when it is empty, or when there are more days than one."""
+    days = _days(data)
+    return days[0]["events"] if len(days) == 1 else []
+
+
+def day_cue(data: dict, place: str, hello: dict) -> str:
+    """His day, one row each, put up by itself: it is exact already, so it waits for no hand, and none can copy it wrongly."""
+    events, (w, h) = one_day(data), size_of(place, hello)
+    room = max(h // 27, 2)
+    shown = events if len(events) <= room else events[:room - 1]
+    rows = len(shown) + (len(shown) < len(events))
+    high = min(h / rows, 60)
+    size, wide = min(high * 0.44, w / 22, 25), w > 520
+    grid = f"display:grid;grid-template-columns:{6.6 * size:.0f}px minmax(0,1fr){' minmax(0,auto)' if wide else ''};column-gap:{size * 0.8:.0f}px;align-items:center"
+    cut = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+
+    def row(e: dict) -> str:
+        now, over = e.get("state") == "하는 중", e.get("state") == "지났다"
+        where = f'<span style="{cut};font-size:{size * 0.72:.0f}px;font-weight:400;opacity:.75{"" if wide else ";display:block"}">{escape(e.get("place") or "")}</span>' if wide or high > 48 else ""
+        return (f'<div style="{grid};height:{high - 5:.0f}px;margin-bottom:5px;padding:0 {size * 0.7:.0f}px;border-radius:10px;border-left:4px solid color-mix(in srgb,var(--ink) 45%,var(--c1));'
+                f'background:color-mix(in srgb,var({"--ink" if now else "--ground"}) {16 if now else 62}%,transparent);opacity:{0.5 if over else 1}">'
+                f'<b style="font-variant-numeric:tabular-nums;white-space:nowrap">{escape(e["clock"])}</b>'
+                f'<span style="{cut};font-weight:600">{escape(e["title"])}{"</span>" + where if wide else where + "</span>"}</div>')
+    more = f'<div style="height:{high - 5:.0f}px;opacity:.75;text-align:center">외 {len(events) - len(shown)}개</div>' if len(shown) < len(events) else ""
+    return f'<cue id="main" place="{place}"><div data-day style="width:{w}px;font-size:{size:.0f}px;line-height:1.3;color:var(--ink)">{"".join(map(row, shown))}{more}</div></cue>'
 
 
 def figure(material: dict, style: str = "") -> str:

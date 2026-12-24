@@ -2879,7 +2879,9 @@ function handle(msg) {
     lesson.put(0);
   } else if (msg.type === 'saying') follow(msg);
   else if (msg.type === 'say') {
-    if (!APP) hear(msg.text, `said ${++serial}`);
+    if (APP) return;
+    hear(msg.text, `said ${++serial}`);
+    heardEl.classList.remove('alone'); // the answer comes in the same breath, and stands where the words of an empty screen would
   } else if (msg.type === 'question') ask(msg);
   else if (msg.type === 'clear') rest();
   else if (msg.type === 'models') {

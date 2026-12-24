@@ -286,6 +286,24 @@ class SpeechTest(FaultCase):
         await self.until(lambda: "사이의 일" in self.words())
         self.assertNotIn("탭이 세 개", self.words())
 
+    async def test_a_guest_does_not_hear_his_calendar(self):
+        """Neither as an answer of its own, nor as a fact that another answer asks for."""
+        looked = []
+        self.actions.diary = SimpleNamespace(there=lambda: True, warm=lambda: None, look=lambda when: looked.append(when) or {"days": []})
+        with mock.patch.object(actions.means, "reads_company", lambda: True):
+            await self.asks()
+            await self.over()
+            plan = self.actions.roles
+            del plan.write
+            self.mind(template="schedule", say="세 시에 임원 회의가 있어요.")
+            plan.refusal = "그건 그분과 저 사이의 일이에요."
+            await self.says("이분 오늘 일정이 뭐예요?")
+            await self.until(lambda: "사이의 일" in self.words())
+            self.assertNotIn("임원 회의", self.words())
+            told = await self.actions.find(self.session(), actions.Turn(heard="이분 오늘 일정이 뭐예요?"), {"tool": "calendar", "args": {"when": "오늘"}})
+            self.assertIn("failed", told)
+        self.assertEqual(looked, [])
+
     async def test_he_goes_on_with_his_sentence_and_nothing_was_heard(self):
         session = self.session()
         self.actions.roles.write = lambda messages: [{"template": "speech", "speech": WHO}]

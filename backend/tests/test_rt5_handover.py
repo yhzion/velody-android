@@ -31,6 +31,7 @@ from handover import Handed, Said
 from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, Frame, f32_to_pcm16, pcm16_to_f32
 from roles import RoleError
 from test_actions import HOME, LOOK_UP, ActionsCase, FakeAgent, FakeDevLoop, FakeRoles, FakeStage, FakeTabs, fact
+from test_company_calendar import Diary
 from side_by_side import SideBySide
 from test_gateway_faults import FaultSetting, Haru, tone
 
@@ -997,6 +998,7 @@ class EffectsTest(ActionsCase):
     SCREEN = {"screen": {"ask": "보여 줄 것", "data": {"값": 1}}}
     ANSWERS = {
         "chat": [{}, {"say": "새 버전이 나왔어요. 지금 업데이트할까요?"}], "recall": [SCREEN, {"say": "새 버전이 나왔어요. 지금 업데이트할까요?"}], "time": [SCREEN], "screen": [SCREEN], "weather": [{"facts": [fact("weather")]}],
+        "schedule": [{"facts": [fact("calendar", when="오늘")]}],
         "rex_status": [{"facts": [fact("tabs")]}],
         "unable": [{"question": {"text": text, "buttons": [{"label": "네", "answer": "그렇게 해 줘"}, {"label": "아니요", "answer": "아니"}]}}
                    for text in ("메모로 남길까요?", "새 버전으로 지금 업데이트할까요?")],
@@ -1031,10 +1033,10 @@ class EffectsTest(ActionsCase):
         """``acts``: something does happen once the sentence is over."""
         kept, asked = [], []
         memory = SimpleNamespace(record=lambda *a, **k: kept.append(a), detect_correction=lambda text: ("리센스", "리센느"),
-                                 learn_correction=lambda *a: kept.append(a), agent_context=lambda n: "기억")
+                                 learn_correction=lambda *a: kept.append(a), agent_context=lambda n: "기억", hush=lambda *a: kept.append(a))
         roles = FakeRoles(**{"template": template, "say": "네, 그래요.", **plan})
         lane = self.make(roles=roles, stage=FakeStage({"web": "자료"}), devloop=FakeDevLoop(), memory=memory,
-                         agent=FakeAgent(heard=asked))
+                         agent=FakeAgent(heard=asked), diary=Diary())
         lane.watch_dev = lambda device: None
         lane.agent.running = True
         job = lane.agent.start("사진 정리해 줘", "\n보스의 부탁(음성): 사진 정리해 줘\n")

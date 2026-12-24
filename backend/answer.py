@@ -33,7 +33,7 @@ log = logging.getLogger("velody.answer")
 
 # What each template is for, and whether its answer does something.
 TEMPLATES = {
-    "chat": False, "recall": False, "weather": False, "time": False, "rex_status": False, "screen": False, "unable": False, "none": False,
+    "chat": False, "recall": False, "weather": False, "schedule": False, "time": False, "rex_status": False, "screen": False, "unable": False, "none": False,
     "research": True, "explain": True, "speech": True, "agent": True, "job": True, "allow": True, "music": True, "song": True, "clear": True, "dev": True, "memory": True,
     "approve": True, "reject": True,
 }
@@ -65,7 +65,7 @@ template:
 - recall: he asks again for something that stands in the recent talk below. Answer from there. If the answer is not there, it is research.
 - time: the time, the date, where he is. Answer at once from what is below.
 - weather: weather, temperature, rain, fine dust, what to wear. facts weather.
-- research: questions about the world (people, places, things, events, news, prices, rankings, how-to, recommendations). facts look_up. Deep research that compares or sorts out several things, or whose result he wants as a file or document, is agent. If look_up found nothing, hand it to the agent with action {"order":"what to research"} and say you will find out and tell him.
+- research: questions about the world (people, places, things, events, news, prices, rankings, how-to, recommendations, trends, outlooks and insights: "내년에 우리 회사에 필요한 인사이트 알려 줘"). facts look_up. Deep research that compares or sorts out several things, or whose result he wants as a file or document, is agent. If look_up found nothing, hand it to the agent with action {"order":"what to research"} and say you will find out and tell him.
 - explain: he wants to understand something: what an idea, a law or a principle means, how something works, why it is so. He gets a lesson with a moving picture.
   A new one takes a while to prepare: wait, always before facts, is one short natural Korean sentence of your own that names the subject and says that you prepare the explanation; never that it is quick or takes
   a moment. facts look_up; its question is the order for the lesson: one full Korean sentence that says what he is to understand, about the subject itself, never about a lesson or ways of explaining it.
@@ -118,6 +118,8 @@ His words now: 오늘 좀 피곤하네
 {"template":"chat"}{"say":"고생 많으셨어요. 오늘은 조금 일찍 쉬세요."}
 His words now: 내일 부산 비 와?
 {"template":"weather","facts":[{"tool":"weather","args":{"when":"내일","place":"부산"}}],"wait":"부산 하늘 볼게요."}
+His words now: 내년에 쏘카에 필요한 인사이트 알려 줘
+{"template":"research","facts":[{"tool":"look_up","args":{"question":"내년에 쏘카에 필요한 인사이트"}}],"wait":"쏘카 소식하고 전망 찾아볼게요."}
 His words now: 음악 꺼 줘
 {"template":"music"}{"action":{"do":"stop"},"say":"네, 껐어요."}
 His words now: 다섯 시에 깨워 줘
@@ -134,6 +136,27 @@ His words now: 음악 끄고 화면도 치워 줘
 Reasoning strength: 1.""".replace("{wit}", ", ".join(row.split(" | ")[0] for row in speech.part("Expressions"))).replace("{means}", means.for_mind()).replace("{missing}", means.missing())
 # The last line is read by the chat template of Muse Glimmer 1.5, which writes it itself when it is missing: 8 for the
 # effort "low", the least a request can ask for. At 1 it thinks about a quarter less.
+
+# What it is told besides when his company calendar can be read (``Actions.reads_diary``). Without one it never hears of this.
+_CALENDAR = (
+    ("- agent: he tells you to do", """- schedule: his own schedule: what he has today or on another day, when something is, when he is free ("오늘 내 일정 알려 줘", "내일 회의 몇 시야?", "이번 주에 비는 날 있어?"). facts calendar, always, also when some of it stands in the talk. It is on the screen whole: say how many there are and the one or two that matter, with their times, and write no screen. When he names Google ("구글 캘린더 일정 알려 줘") it is agent, never schedule, and so is his mail; to enter, move or cancel something is unable.
+- agent: he tells you to do"""),
+    (', "이번 주에 비는 날 있어?", "용량', ', "용량'),
+    ("- memory {}: everything", """- calendar {"when":"오늘|내일|모레|a weekday in Korean|주말|이번 주|다음 주|YYYY-MM-DD"}: his company calendar
+- memory {}: everything"""),
+    ("His words now: 음악 꺼 줘\n", """His words now: 오늘 내 일정 알려 줘
+{"template":"schedule","facts":[{"tool":"calendar","args":{"when":"오늘"}}],"wait":"일정 볼게요."}
+His words now: 음악 꺼 줘
+"""),
+)
+
+
+def system(calendar: bool) -> str:
+    text = SYSTEM
+    for place, more in _CALENDAR if calendar else ():
+        text = text.replace(place, more, 1)
+    return text
+
 
 WITH_FACTS = "The facts you asked for:\n{facts}\n\nNow write the second object of the request not answered yet. If there are several, write each after its {{\"template\": ...}}. Do not ask for the same facts again."
 REST = "He asked for {requests} things and you have answered {done}. Go on with the rest in the same way."
@@ -562,7 +585,7 @@ class Answer:
 
     async def _run_calls(self) -> None:
         turn = self.turn
-        self.messages = [{"role": "system", "content": SYSTEM},
+        self.messages = [{"role": "system", "content": system(self.actions.reads_diary())},
                          {"role": "user", "content": situation(turn, await self.actions.on_hand(self.session, turn))}]
         if turn.facts:  # the stage has prepared this very question: what it needs is known
             self._open(turn.template).facts = turn.facts
@@ -840,7 +863,7 @@ class Answer:
                 step.talk = talk
             else:
                 self.actions.spawn(talk.drop())
-        step.voice.passing = step.template in ("chat", "recall", "time", "weather", "rex_status", "job")
+        step.voice.passing = step.template in ("chat", "recall", "time", "weather", "schedule", "rex_status", "job")
         step.dropped, refused = await self.actions.begin(self.session, step)
         if refused:
             self.refusals.append(refused)
@@ -849,13 +872,16 @@ class Answer:
     @staticmethod
     def _talks(step: Turn) -> bool:
         """Whether its words may be said while they are written: no action of its own stands behind them."""
-        return not TEMPLATES[step.template] or step.template == "research" and step.found and step.action is None or step.template == "job" and step.action is None
+        return not TEMPLATES[step.template] and (step.template != "schedule" or step.found) or step.template == "research" and step.found and step.action is None or step.template == "job" and step.action is None
 
     async def _complete(self, step: Turn) -> None:
         """The answer to one request is written: do what it says, then say it."""
         if step.template in ("research", "explain") and step.action is None and not step.found:
             step.facts, step.say, step.question = [{"tool": "look_up", "args": {"question": step.ask}}], "", None
             return  # what nobody has looked up is not told as a fact
+        if step.template == "schedule" and not step.found:
+            step.facts, step.say, step.question = [{"tool": "calendar", "args": {"when": named[0] if (named := _WHEN_RE.search(step.heard)) else "오늘"}}], "", None
+            return
         if step.template == "music" and isinstance(step.action, dict) and step.action.get("do") == "play" and not step.found \
                 and not self.actions.live_offers(self.session).get("action", {}).get("tracks"):
             step.facts, step.say, step.action, step.question = [{"tool": "songs", "args": {"query": step.ask}}], "", None, None
@@ -1059,6 +1085,7 @@ class Answer:
             await self.actions.put(self.session, self.questions)
 
 
+_WHEN_RE = re.compile(r"오늘|내일|모레|글피|주말|(?:이번|다음)\s*주|[월화수목금토일]요일")
 _PROMISE_RE = re.compile(r"([가-힣])게요?$|(?:하|드리|두|보|놓)겠습니다$")
 
 
@@ -1108,7 +1135,7 @@ _DOES = {"clear": {"clear"}, "memory": {"memory"}, "music": {"music", "clear"}, 
 
 def turn_over(turn: Turn, step: Turn) -> bool:
     """Whether he has corrected the utterance meanwhile and nobody waits for this part of it. An order in it still counts."""
-    return turn.corrected and step.template in ("chat", "recall", "time", "weather", "rex_status", "research", "screen", "music")
+    return turn.corrected and step.template in ("chat", "recall", "time", "weather", "schedule", "rex_status", "research", "screen", "music")
 
 
 def deed(sentence: str) -> bool:

@@ -242,7 +242,7 @@ class Answer(Stream):
     async def _great_parts(self):
         """The hands of the great picture and of Velody begin as soon as both have a name."""
         await asyncio.wait([self.plan], timeout=LIGHT_S)
-        for part in ("velody",) if self.great == "world" else (self.great, "velody"):
+        for part in ("velody",) if self.great == "world" or self.great == "main" and "main" in self.now else (self.great, "velody"):
             self._name(part, spot(self.taken[part]), self.named.get("velody" if part == "velody" else "main") or prompts.UNNAMED[part])
 
     def _main(self) -> str:
@@ -297,6 +297,8 @@ class Answer(Stream):
             self._put_up()
         else:
             self._emit(f'<cue op="hand" id="thing" place="{spot(self.taken["thing"])}"></cue>')
+        if self.great == "main" and prompts.one_day(self.data):  # nor does his day
+            self._show(prompts.day_cue(self.data, spot(self.taken["main"]), self._space()))
         self.work.create_task(self._great_parts())
         self.work.create_task(self._more())
         if not shared and not self.ground and self.scene and (world := attr(self.scene, "world")):
