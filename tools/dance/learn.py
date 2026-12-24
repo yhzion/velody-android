@@ -36,7 +36,7 @@ from common import BROWSER
 log = logging.getLogger("dances")
 GATEWAY = os.environ.get("VELODY_GATEWAY_HEALTH", "http://127.0.0.1:8121/health")
 STATE = Path(os.environ.get("VELODY_STATE", Path.home() / ".local/share/velody/state.json"))
-ROOM = 600e6  # bytes for all dances: some thousand songs
+ROOM = 50e9  # bytes for all dances: a catalogue of famous group songs, seven MB a song with the keypoints kept beside the turns
 APPLE = "https://rss.marketingtools.apple.com/api/v2/kr/music/most-played/100/songs.json"
 MELON = "https://www.melon.com/chart/index.htm"
 NO_DANCE = re.compile(r"발라드|클래식|재즈|CCM|동요|ballad|classical|jazz", re.I)
