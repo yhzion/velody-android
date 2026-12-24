@@ -66,6 +66,9 @@ class FakeSession:
     async def reads(self, text, kind):
         return self.judged(text, kind)
 
+    def vouches(self, text):
+        return text not in getattr(self, "doubtful", ())
+
     async def hold_haru(self):
         self.held = True
 
