@@ -11,6 +11,7 @@ const MOTES = 420;
 const HALOS = 160;
 // Units 0 to 2 are Velody's, 6 and 7 those of the letters.
 const [SHADOW, MIRROR, HERS, PAINTED] = [8, 9, 10, 11];
+const NOBODY = [0, 0, 0, 0];
 const NOWHERE = [0, 0, 0, -1]; // a cut that takes nothing away
 
 const COMMON = `#version 300 es
@@ -24,10 +25,31 @@ vec3 film(vec3 c) { c *= uHush; c = c * (2.51 * c + .03) / (c * (2.43 * c + .59)
 float chance(vec2 p) { vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 `;
 const GRAIN = `
-uniform vec2 uSize;
-vec3 shown(vec3 c) { // the lens is a little darker towards its edge, and film has a grain; without it broad light would show steps
+uniform vec2 uSize; uniform vec4 uSung; uniform vec3 uSungIs; // where the line stands that is sung and how much it is, 0 to 1; half its width and height, and how light it may be behind its letters; less than nothing: how light it must be at least
+/** What lies behind the line that is sung stands back: behind light letters bright things are tamed, behind dark ones dark things are lifted, softly and only as far as reading needs it. */
+float behind(vec3 p) {
+  if (uSung.w <= 0.) return 0.;
+  vec3 a = uSung.xyz - uEye, d = p - uEye; float l = dot(a, a), far = length(d), q = dot(d, a) / far;
+  if (q <= .05) return 0.;
+  vec3 off = d / far * (l / q) - a;
+  vec2 r = vec2(length(off.xz), abs(off.y)) / (uSungIs.xy + vec2(.9, .7)); r *= r; r *= r;
+  float edge = smoothstep(2.3, .8, pow(r.x + r.y, .25));
+  return uSung.w * edge * edge * (3. - 2. * edge) * smoothstep(.1, 1., far - sqrt(l));
+}
+vec3 back(vec3 c, float m) {
+  if (m <= 0.) return c;
+  float y = dot(pow(max(c, 0.), vec3(2.2)), vec3(.2126, .7152, .0722)) + 1e-4;
+  vec3 tint = pow(film(uLow), vec3(2.2)); tint /= dot(tint, vec3(.2126, .7152, .0722)) + .02;
+  if (uSungIs.z > 0.) { // what is tamed goes towards the colour of the air: dark yellow would be olive
+    float low = uSungIs.z * .4, room = uSungIs.z - low, to = y < low ? y : low + room * (1. - exp((low - y) / room));
+    vec3 own = pow(max(c, 0.), vec3(2.2)) / y;
+    return mix(c, pow(mix(own, tint, .5 * (1. - to / y)) * to, vec3(1. / 2.2)), m);
+  }
+  return mix(c, pow(pow(max(c, 0.), vec3(2.2)) + max(0., -uSungIs.z + .5 * y - y) * mix(vec3(1.), tint, .7), vec3(1. / 2.2)), m);
+}
+vec3 shown(vec3 c, vec3 p) { // the lens is a little darker towards its edge, and film has a grain; without it broad light would show steps
   vec2 q = gl_FragCoord.xy / uSize - .5;
-  c = film(c * (1. - .55 * dot(q, q)));
+  c = back(film(c * (1. - .55 * dot(q, q))), behind(p));
   return c + (chance(gl_FragCoord.xy + fract(uTime) * 61.) - .5) * .016;
 }`;
 
@@ -116,7 +138,7 @@ void main() {
   else if (${is('checker')}) { vec2 q = floor(u / .9); float r = mod(q.x + q.y, 2.), j = max(line(u.x, .004, .9), line(u.y, .004, .9)); c = mix(c * .1, mix(c, vec3(.86), .35), r) * (.86 + .2 * mid.r) * (1. - .4 * j); rough = .16; wet = .5; }
   else if (${is('planks')}) { float r = floor(u.x / .24), y = u.y + chance(vec2(r, 1.)) * 3.; vec4 g = texture(uNoise, vec2(u.x * 1.3 + r * .37, u.y * .09 + r * .61)); float j = max(line(u.x, .006, .24), line(y, .006, 3.)); c *= .62 + .42 * g.b + .3 * chance(vec2(r, floor(y / 3. + .5))); c *= 1. - .7 * j; h = g.b * .003 - j * .004; rough = .46; }
   else if (${is('velvet')}) { c *= .55 + .2 * small.b; c += vC * pow(1. - max(0., dot(n, V)), 1.6) * .9; rough = .9; through = .15; }
-  else if (${is('squares')}) { vec2 q = floor(u / 1.3), f = abs(fract(u / 1.3) - .5); float beat = floor(uTime * 1.7 + chance(q) * 3.), r = chance(q + beat * 1.7), edge = smoothstep(.47, .455, max(f.x, f.y)); c *= .3; glow += edge * (step(.62, r) * (.5 + .5 * uPulse) + .05) * smoothstep(60., 14., far); rough = .14; wet = .55; }
+  else if (${is('squares')}) { vec2 q = floor(u / 1.3), f = abs(fract(u / 1.3) - .5); float at = uTime * 1.7 + chance(q) * 3., beat = floor(at), on = mix(step(.62, chance(q + beat * vec2(17., 31.))), step(.62, chance(q + (beat + 1.) * vec2(17., 31.))), smoothstep(.65, 1., fract(at))), edge = smoothstep(.47, .455, max(f.x, f.y)); c *= .3; glow += edge * (on * (.5 + .5 * uPulse) + .05) * smoothstep(60., 14., far); rough = .14; wet = .55; }
   else if (${is('led')}) { vec2 q = floor(u / .16), f = fract(u / .16) - .5; float n1 = texture(uNoise, q * vec2(.011, .006) + vec2(uTime * .012, -uTime * .045)).r, on = smoothstep(.47, .6, n1 + .07 * uPulse); float dotted = mix(smoothstep(.46, .3, length(f)), .55, smoothstep(12., 30., far)); c *= .1; glow = glow * dotted * (.08 + on); rough = .3; }
   else if (${is('dots')}) { vec2 q = u / .5; q.x += .5 * mod(floor(q.y), 2.); float r = length(fract(q) - .5), w = fwidth(q.y) + .01; c = mix(mix(c, vec3(max(c.r, max(c.g, c.b)) + .12), .85), c, smoothstep(.27 - w, .27 + w, r)); rough = .6; }
   else if (${is('feather')}) { vec2 q = u / vec2(.3, .42); q.x += .5 * mod(floor(q.y), 2.); vec2 f = fract(q) - vec2(.5, 1.); float r = length(f * vec2(1., .9)); c *= .74 + .34 * smoothstep(.95, .3, r) - .16 * smoothstep(.04, .0, abs(f.x)); rough = .85; through = .45; }
@@ -154,7 +176,7 @@ void main() {
   float w = max(air(vP), uVeil);
   vec3 dir = -V;
   float up = dot(dir, uZenith);
-  o = vec4(shown(mix(col, sky(dir - uZenith * (up - max(up, 0.) * w)) + glare(dir) * .8, w)), 1.);
+  o = vec4(shown(mix(col, sky(dir - uZenith * (up - max(up, 0.) * w)) + glare(dir) * .8, w), vP), 1.);
 }`;
 
 const SHADOW_VERT = `#version 300 es
@@ -193,13 +215,13 @@ void main() {
     c = mix(c, lit, e * .75);
   }
   c += glare(d) * (1. - smoothstep(.0, .6, uAir * 12.) * .3);
-  o = vec4(shown(c), 1.);
+  o = vec4(shown(c, uEye + normalize(vD - uEye) * 900.), 1.);
 }`;
 
 const HALO_VERT = `${COMMON}
 layout(location=0) in vec4 aAt; layout(location=1) in vec4 aColor;
 uniform mat4 uView; uniform vec3 uRight, uUp; uniform float uPulse;
-out vec2 vQ; out vec4 vC;
+out vec2 vQ; out vec4 vC; out vec3 vP;
 void main() {
   vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2. - 1.;
   float far = length(aAt.xyz - uEye);
@@ -207,11 +229,12 @@ void main() {
   float r = aAt.w * (1. + .12 * uPulse);
   vQ = q; float before = dot(aAt.xyz - uEye, cross(uUp, uRight)); // it goes before it is behind the lens
   vC = vec4(aColor.rgb, aColor.a * (1. - air(aAt.xyz)) * smoothstep(.6, 3., far) * smoothstep(0., 1. + r * .6, before));
-  gl_Position = uView * vec4(aAt.xyz + (uRight * q.x + uUp * q.y) * r + to * min(aAt.w * .25, far * .4), 1.);
+  vP = aAt.xyz + (uRight * q.x + uUp * q.y) * r;
+  gl_Position = uView * vec4(vP + to * min(aAt.w * .25, far * .4), 1.);
 }`;
-const HALO_FRAG = `${COMMON} // a piece of a beam comes with less than no glow and has no core
-in vec2 vQ; in vec4 vC; out vec4 o;
-void main() { float l = length(vQ); float a = vC.a < 0. ? -pow(max(0., 1. - l * l), 2.) : pow(max(0., 1. - l), 2.6) * .55 + exp(-l * 11.) * .5; a *= vC.a; o = vec4(pow(vC.rgb, vec3(.5)) * a * uHush, 0.); }`;
+const HALO_FRAG = `${COMMON}${GRAIN} // a piece of a beam comes with less than no glow and has no core
+in vec2 vQ; in vec4 vC; in vec3 vP; out vec4 o;
+void main() { float l = length(vQ); float a = vC.a < 0. ? -pow(max(0., 1. - l * l), 2.) : pow(max(0., 1. - l), 2.6) * .55 + exp(-l * 11.) * .5; a *= vC.a * (1. - .85 * step(0., uSungIs.z) * behind(vP)); o = vec4(pow(vC.rgb, vec3(.5)) * a * uHush, 0.); }`;
 
 const MOTE_VERT = `${COMMON}
 uniform mat4 uView; uniform vec3 uRight, uUp; uniform vec4 uFlow; uniform float uKind, uPixel; // where they drift, and how large they are
@@ -463,6 +486,9 @@ export class Space {
     this.lamps = new Float32Array(8);
     this.lampColors = new Float32Array(6);
     this.none = new Float32Array(8);
+    this.words = new Float32Array([4, 2]); // half the width and height of the line that is sung, m
+    this.sung = new Float32Array(4);
+    this.sungIs = new Float32Array(3);
     this.shadows = []; // textures that nobody uses
     this.build();
   }
@@ -611,7 +637,29 @@ export class Space {
     if (at.uStart) gl.uniform1f(at.uStart, layer.start);
     if (at.uHush) gl.uniform1f(at.uHush, w.bright);
     if (at.uPulse) gl.uniform1f(at.uPulse, this.pulse);
+    if (at.uSung) {
+      gl.uniform4fv(at.uSung, layer.lamps && !flip ? this.sung : NOBODY);
+      gl.uniform3fv(at.uSungIs, this.sungIs);
+    }
     return at;
+  }
+
+  /** Follows the lamp of the line that is sung: from one line to the next what stands back does not leap, and it does not come and go between two words. */
+  rest(layer, time) {
+    const { sung, sungIs, lamps, words } = this;
+    const place = layer?.place;
+    const dt = time - this.rested;
+    this.rested = time;
+    const on = lamps[7] > 0.03;
+    const anew = !(dt >= 0 && dt < 0.5) || place !== this.restedIn;
+    this.restedIn = place;
+    if (on) {
+      const k = anew || sung[3] < 0.02 ? 1 : 1 - Math.exp(-9 * dt);
+      for (let i = 0; i < 3; i++) sung[i] += (lamps[4 + i] - sung[i]) * k;
+      for (let i = 0; i < 2; i++) sungIs[i] += (words[i] - sungIs[i]) * k;
+      sungIs[2] = layer.scene.behind ?? 0.06;
+    }
+    sung[3] = anew ? +on : Math.max(0, Math.min(1, sung[3] + (on ? dt / 0.35 : -dt / 1.1)));
   }
 
   /** The matter of one scene, into whatever is bound. */
@@ -801,6 +849,7 @@ export class Space {
   draw(layers, { time, pulse, rich, motes, scale, lens }, among) {
     const { gl, canvas } = this;
     Object.assign(this, { time, pulse, scale, lens, drawn: 0 });
+    this.rest(layers.find((l) => l.lamps), time);
     this.dw = Math.round(canvas.width * scale);
     this.dh = Math.round(canvas.height * scale);
     for (const layer of layers) {
