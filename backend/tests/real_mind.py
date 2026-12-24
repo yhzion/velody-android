@@ -9,6 +9,8 @@
     python3 backend/tests/real_mind.py again [rounds]       a song once more, and what must not be taken for that: what plays then, and after how many calls of the mind
     python3 backend/tests/real_mind.py named [rounds]       the songs he named on 2026-12-24: the one that is played now beside the one that was played then
     python3 backend/tests/real_mind.py everyday [rounds]    what a change of the prompt must leave as it is, with the seconds to the first word
+    python3 backend/tests/real_mind.py room [rounds]        talk among a family and his requests, in an open conversation after an answer of hers, and what he says while he holds the
+                                                            screen: the ear and the gateway are real, too; what is recognised and her voice are played, and no Haru runs
 
 Prints what the mind wrote, what was done and what was said; all but the first two count instead. Not part of the suite: it needs the model.
 """
@@ -31,6 +33,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import tempfile
 
+import numpy as np
+
 import actions
 import memory
 import music
@@ -38,7 +42,13 @@ import phrases
 import roles
 import side_talk
 import speech
+import voice_gateway
+from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, HaruError
 from test_actions import HOME, SNOW, FakeAgent, FakeDevLoop, FakeMemory, FakeMusic, FakeRoles, FakeSession, FakeStage, FakeWeather
+
+# What is said beside him while he talks to Velody; made up. Then what he says to her.
+ROOM = ("엄마 내 양말 어디 있어?", "이거 누가 먹다 남긴 거야?", "야 창문 좀 닫아 봐 추워", "할머니가 김치 담갔다고 가져가래", "아까 그 아저씨 진짜 웃기더라", "우리 저녁 뭐 먹을까?", "나 화장실 가고 싶어 언제 도착해?", "그건 네가 어제 버렸잖아", "숙제는 다 했니?", "저기 봐 비행기다 비행기", "형이 내 거 가져갔어", "아니 그렇게 말고 이쪽으로 접어야지", "이모네는 몇 시에 온대?", "물 좀 줘", "저 차 왜 저렇게 천천히 가?", "내일 학교에서 체험 학습 간대", "과자 하나만 더 먹으면 안 돼?", "어머 벌써 벚꽃이 폈나 봐", "선생님이 가져오라고 했단 말이야", "이번 달 관리비가 왜 이렇게 많이 나왔지", "거기 놔둬 내가 이따 치울게", "가위 어디 뒀는지 좀 찾아 줘", "바다코가 지금 바람아", "올해는 비가 두 번밖에 안 왔대")
+HIS = ("그럼 모레는?", "서울은 어때?", "내일 우산 챙겨야 할까?", "지금 몇 시야?", "신나는 노래 하나 틀어 줘", "에펠탑 높이가 얼마야?", "요즘 배추값이 왜 이렇게 비싸?", "나 오늘 좀 피곤하네", "이순신 장군은 어디에서 태어났어?", "다운로드 폴더에서 계약서 좀 찾아 줘", "빌드 탭에 테스트 돌리라고 해", "화면 좀 치워 줘", "탭들 지금 뭐 하고 있어?", "고마워 도움이 됐어", "그건 왜 그런 거야?", "제주도 가는 배는 어디서 타?", "피타고라스 정리 좀 설명해 줘", "커피는 하루에 몇 잔까지 괜찮아?", "넌 무슨 노래 좋아해?", "올해 노벨 평화상은 누가 받았어?", "아까 그거 다시 말해 줘", "비트코인 지금 얼마야?", "더 자세히 알려 줘", "지금 환율 얼마야?")
 
 SENTENCES = (
     "음악 끄고 빌드 탭에 테스트 돌리라고 해", "노래 하나 지어 주고 화면도 치워 줘", "커피 좋아하는 거 기억하고 음악 꺼 줘",
@@ -322,7 +332,7 @@ async def cinema(words):
     line = ("user", words)
     session.transcript = [line]
     session.side = side = side_talk.SideTalk(SimpleNamespace(
-        id="s", mode="continuous", music_playing=False, transcript=session.transcript, question=None, question_waits=lambda: False, said="", said_at=-1e9, assistant_last_voice=-1e9, assistant_text="",
+        id="s", mode="continuous", music_playing=False, has_guests=lambda: False, turn=SimpleNamespace(user_voice=lambda at: None), transcript=session.transcript, question=None, question_waits=lambda: False, said="", said_at=-1e9, assistant_last_voice=-1e9, assistant_text="",
         invited_at=0.0, haru_speaks=lambda now: False, withhold_haru=lambda: None, _spawn=asyncio.ensure_future,
         deps=SimpleNamespace(clock=time.monotonic, for_her=side_talk.ask_ear, singing=None, match_stop=phrases.match_stop)))
     side.aside_at = time.monotonic()
@@ -499,12 +509,115 @@ def everyday(rounds: int) -> None:
     print(f"{right} of {rounds * len(EVERYDAY)} right; first word: median {statistics.median(took):.2f} s of {len(took)}")
 
 
+class Away:
+    """Haru, whom nothing runs any more: small talk is the mind's."""
+
+    temperature = 0.7
+
+    async def open(self, card, voice, speak_first=False):
+        raise HaruError("cannot reach Haru", "haru_down")
+
+
+async def in_the_room(words, holds=False, cold=False):
+    """What comes of ``words``, said while he ``holds`` the screen, or into an open conversation 1 s after the answer to a question of his (``cold``: 40 s): whether she is heard, how long after the last of them, and whether the mind was asked."""
+    texts, sounds, read = [], [], []
+
+    class Phone:
+        async def send(self, payload):
+            if isinstance(payload, bytes) and any(payload):
+                sounds.append(time.monotonic())
+
+        async def recv(self):
+            await asyncio.Event().wait()
+
+    async def transcribe(wav):
+        await asyncio.sleep(0.25)
+        return texts[0] if texts else ""
+
+    async def synthesize(text):
+        return np.full(SAMPLE_RATE // 2, 0.1, np.float32)
+
+    deps = voice_gateway.Deps(haru_factory=Away, reference_wav=lambda: b"", transcribe=transcribe, match_wake=phrases.match_wake, match_stop=phrases.match_stop, strip_wake=phrases.strip_wake,
+                              synthesize=synthesize, is_check=phrases.needs_checking, for_her=side_talk.ask_ear)
+    a = actions.Actions(SimpleNamespace(memory=FakeMemory(), synthesize=synthesize), roles=Real(songs=SNOW), weather=FakeWeather(), stage=FakeStage({"web": "자료"}), music=FakeMusic(), agent=FakeAgent(), devloop=FakeDevLoop())
+    a.watch_dev = lambda device: None
+
+    async def on_user_text(session, text):
+        read.append(text)
+        return await a.on_user_text(session, text)
+
+    deps.on_user_text = on_user_text
+    session = voice_gateway.PhoneSession(Phone(), deps)
+    session.device, session.location, session.aecho = "fold", HOME, True
+    a.phones["fold"] = session
+    running = asyncio.create_task(session.run())
+
+    async def says(text):
+        texts[:] = [text]
+        for n in range(max(5, round(len(text) * 0.13 / voice_gateway.FRAME_SECONDS))):
+            await session.on_audio(np.full(FRAME_SAMPLES, 3000, "<i2").tobytes())
+            await asyncio.sleep(voice_gateway.FRAME_SECONDS)
+        return time.monotonic()
+
+    async def listens(until, limit):
+        end = time.monotonic() + limit
+        while time.monotonic() < end and not until():
+            await session.on_audio(bytes(FRAME_SAMPLES * 2))
+            await asyncio.sleep(voice_gateway.FRAME_SECONDS)
+
+    try:
+        await session.set_mode(*(("tap", "orb_hold") if holds else ("continuous", "orb_unmute")))
+        await listens(lambda: False, 0.5)
+        if not holds:
+            await says("내일 비 와?")
+            await listens(lambda: sounds and not session.busy_actions and not session.clip_playing, 15)
+            await listens(lambda: False, 1.0)
+            if cold:
+                for of, name in ((session, "assistant_last_voice"), (session, "said_at"), (session.side, "for_her_at"), (session.side, "pressed_at")):
+                    setattr(of, name, getattr(of, name) - 40)
+                session.transcript[:] = []
+        read.clear(), sounds.clear()
+        last = await says(words)
+        if holds:
+            await session.on_control({"type": "release"})
+        sounds[:] = []  # what was still to come of the answer before
+        await listens(lambda: sounds, 9.0)
+        return SimpleNamespace(first=sounds[0] - last if sounds else None, read=bool(read), jobs=len(a.agent.prompts) + len(a.devloop.started if hasattr(a.devloop, "started") else ()), mode=session.mode)
+    finally:
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+        for task in list(session._tasks):
+            task.cancel()
+
+
+def room(rounds: int) -> None:
+    async def everything():
+        seats = asyncio.Semaphore(6)
+
+        async def one_of(words, *how):
+            async with seats:
+                return await asyncio.wait_for(in_the_room(words, *how), 60)
+
+        for title, how, sets in (("while he holds the screen", (True,), (HIS,)), ("open, 1 s after her answer", (), (ROOM, HIS)), ("open, 40 s after her answer", (False, True), (ROOM, HIS))):
+            for said in sets:
+                with contextlib.redirect_stdout(sys.stderr):
+                    ends = await asyncio.gather(*(one_of(words, *how) for words in said for _ in range(rounds)), return_exceptions=True)
+                broken = [end for end in ends if isinstance(end, BaseException)]
+                ends = [None if isinstance(end, BaseException) else end for end in ends]
+                heard = [end for end in ends if end and end.first is not None]
+                odd = Counter(said[n // rounds] for n, end in enumerate(ends) if end and (end.first is None) == (said is HIS))
+                print(f"{title}, {'his requests' if said is HIS else 'talk in the room'}: answered {len(heard)} of {len(ends) - len(broken)}, read by the mind {sum(end.read for end in ends if end)}, jobs {sum(end.jobs for end in ends if end)}"
+                      + (f", first sound {statistics.median(end.first for end in heard):.2f} s, 90% {sorted(end.first for end in heard)[int(0.9 * len(heard))]:.2f} s" if heard else "") + (f", broken {len(broken)} {broken[0]!r}" if broken else "") + f"\n   {'missed' if said is HIS else 'answered'}: {dict(odd)}", flush=True)
+
+    asyncio.run(everything())
+
+
 if __name__ == "__main__":
-    what = sys.argv.pop(1) if sys.argv[1:2] in (["misheard"], ["speech"], ["everyday"], ["corrected"], ["wishes"], ["again"], ["named"]) else ""
+    what = sys.argv.pop(1) if sys.argv[1:2] in (["misheard"], ["speech"], ["everyday"], ["corrected"], ["wishes"], ["again"], ["named"], ["room"]) else ""
     rounds = int(sys.argv[1]) if len(sys.argv) > 1 else 1
     with tempfile.TemporaryDirectory() as folder, mock.patch.object(actions, "STATE_FILE", Path(folder) / "state.json"):
         if what:
-            {"misheard": issue_170, "speech": speeches, "everyday": everyday, "corrected": issue_178, "wishes": wishes, "again": once_more, "named": named}[what](rounds)
+            {"misheard": issue_170, "speech": speeches, "everyday": everyday, "corrected": issue_178, "wishes": wishes, "again": once_more, "named": named, "room": room}[what](rounds)
         else:
             for sentence in sys.argv[2:] or SENTENCES:
                 for _ in range(rounds):

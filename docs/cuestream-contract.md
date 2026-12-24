@@ -106,6 +106,11 @@ always enough for the thing it was shown for. A finished change (6 h) or a new v
   loudspeaker, and listens with its own microphones: no canceller, so `aecho` is false. In headphones nobody else hears her, so it is true.
   With a loudspeaker the phone sends silence while her voice can sound in the room (up to half a second and the length of its buffer after her last
   sound), so her clips are not cut by their own echo; the rule above catches what still slips through. He cannot barge in by voice there, only by touch.
+  In a car (`"car":true`: a hands-free device that is not worn on the head) the conversation goes through the car's own microphone and loudspeakers, and an
+  attached canceller does not keep all of her out. There an utterance that begins while she can be heard and is over within a second after her
+  voice was sent is hers and is dropped, unless it is her name, an order, a stop or an answer of one word that she is not saying herself. A sound cuts her
+  clip short, so what goes on after that is his; what he says into her answer in less than a second and is none of these is lost.
+  While he holds the screen in a car she is silent, as on a phone without the playback reference, and all that is heard is his
   While a song plays there, the phone sends silence for everything that does not stand out from the song: his sentence has an end only then
 - gateway -> phone `{"type":"question","id":str,"text":str,"buttons":[{"label":str,"answer":str}]}` and `{"type":"question","id":str,"done":true}`;
   phone -> gateway `{"type":"answer","id":str,"answer":str}` (#86). One question waits at a time; it ends by an answer, by expiry (180 s), by a stop

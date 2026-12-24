@@ -247,4 +247,10 @@ class WireCodecTest {
         assertNull(WireCodec.parseColor("#gggggg"))
         assertNull(WireCodec.parseColor(null))
     }
+
+    @Test
+    fun onlyACarIsNamedOne() {
+        assertTrue(JSONObject(WireCodec.aecho(AudioInUse(true, "bt_sco", "bt_sco", inCar = true))).getBoolean("car"))
+        assertFalse(JSONObject(WireCodec.aecho(AudioInUse(true, "bt_sco", "bt_sco"))).has("car"))
+    }
 }

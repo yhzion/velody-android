@@ -20,9 +20,10 @@ Phone -> gateway
            the conversation goes on to its answer. An exchange in which no words were recognised ends about a second later
   location {"type":"location","lat":float,"lon":float,"accuracy":float}
   say      {"type":"say","text":str}                      the boss touched words that speak for him; handled as if he said them
-  aecho    {"type":"aecho","aecho":bool,"mic":str?,"output":str?}   whether the phone's conversation audio cancels Velody's own voice right now
+  aecho    {"type":"aecho","aecho":bool,"mic":str?,"output":str?,"car":true?}   whether the phone's conversation audio cancels Velody's own voice right now
            (its echo canceller attached for the session that just started, or not); sent whenever that changes.
            mic, output: the types of the microphone and the output in use ("builtin_mic", "bt_a2dp"), for the log
+           car: her voice comes out of a car's loudspeakers: the canceller leaves some of it, so words that come and go with her own are dropped
   answer   {"type":"answer","id":str,"answer":str}         the boss touched a button of the question with that id; it is not speech.
            An answer that names a question already ended, or words that are not one of its buttons, is dropped
   music    {"type":"music","action":"pause"|"resume"|"next"|"stop"}
