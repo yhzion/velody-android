@@ -105,6 +105,16 @@ class DescriptionTest(unittest.TestCase):
                 a, b = sorted(song_space.light_of(c) for c in (made["ink"], made["sky"]["low"]))
                 self.assertGreater((b + 0.05) / (a + 0.05), 3, f"{ink} in {name}")
 
+    def test_the_hero_is_what_the_director_took_from_the_words_that_are_sung_there(self) -> None:
+        text, scenes = {0: "a lonely rail", 1: "the clock is ticking"}, [dict(PARTS[0], lines=[0]), dict(PARTS[1], lines=[1])]
+
+        def heroes(*rows: str) -> list[str]:
+            told = "\n".join(f'S{k}: PLACE street | LIGHT moon | {row} | WITH bench | IDEA x | SHE on | LINK into door' for k, row in enumerate(rows))
+            return [q["hero"]["form"] for q in song_space._from_journey(song_space.read_journey(told, scenes), scenes, text, [NIGHT] * 2, bytes(20))]
+        self.assertEqual(["heart", "teacup"], heroes('WORDS "a lonely rail" | HERO heart', 'WORDS "the clock is ticking" | HERO teacup'), "as he says")
+        self.assertEqual(["rising-rails", "clock"], heroes('WORDS "the clock is ticking" | HERO heart', 'WORDS "the clock is ticking" | HERO blimp-of-doom'), "not with the words of another scene, nor a thing that is not there")
+        self.assertEqual("clock", heroes('WORDS "a lonely rail" | HERO heart', 'WORDS "ticking" | HERO heart')[1], "never twice in a row")
+
     def test_links_need_a_rest_where_the_world_turns(self) -> None:
         text = {n: f"line {n}" for n in range(4)}
         sections = [{"start": 0.0, "end": 30.0, "energy": 0.4, "lines": [0, 1]}, {"start": 30.0, "end": 60.0, "energy": 0.9, "lines": [2, 3]}]
