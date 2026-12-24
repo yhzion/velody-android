@@ -98,6 +98,7 @@ class FirstWordsTest {
 
             override fun onLevels(micLevel: Float, micWave: FloatArray, voiceLevel: Float, voiceWave: FloatArray) {}
         }
+        idle() // it reads the list of devices when it begins, which wear() changes
     }
 
     @After
