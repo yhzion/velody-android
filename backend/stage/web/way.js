@@ -115,8 +115,12 @@ function matter(s) {
   const forms = {};
   for (const [name, all] of Object.entries(s.forms)) {
     const parts = all.filter((p) => p.kind !== 'hole');
-    const hole = all.find((p) => p.kind === 'hole');
+    const hole = all.filter((p) => p.kind === 'hole').map((p) => ({ ...p }))[0];
     const deep = Math.max(0, ...parts.map((p) => p.z + p.d / 2));
+    if (hole) { // what is painted on the opening lies behind it: in the same plane the two would flicker through each other
+      const on = parts.filter((p) => Math.abs(p.x - hole.x) < hole.w / 2 && p.y < hole.y + hole.h && p.y + p.h > hole.y).map((p) => p.z + p.d / 2);
+      hole.z = Math.max(hole.z, ...on.filter((z) => Math.abs(z - hole.z) < 0.06)) + 0.015;
+    }
     const top = parts.length ? parts.reduce((a, b) => (b.y + b.h > a.y + a.h ? b : a)) : null;
     forms[name] = { parts, r: Math.max(0.3, ...parts.map((p) => Math.hypot(p.x, p.z) + Math.max(p.w, /rope|sheet|arch|ring|tube/.test(p.kind) ? 0 : p.d) / 2)), high: Math.max(0, ...parts.map((p) => p.y + p.h)),
       hole: hole ? { x: hole.x, y: hole.y + hole.h / 2, z: hole.z, w: hole.w, h: hole.h, d: Math.min(4, 0.4 + deep - hole.z + hole.w * 1.2), shape: hole.shape ?? 'round' } : null, top: top ? { y: top.y + top.h, r: Math.min(top.w, top.d) / 2 } : null };
@@ -1139,6 +1143,7 @@ export class Way {
     const point = this.screen.h / 2 / ty;
     const each = new Map(mates.map((b) => [b, 1 / cams.filter((c) => c.line === b).length])); // a short line counts as much as a long one
     const points = new Map(mates.map((b) => [b, aims({ ...b, w: b.w * 1.03 }, 5, 3)]));
+    const plates = new Map(mates.map((b) => [b, plate(b)]));
     const door = this.scenes[s.k - 1]?.leave;
     const outside = (e, p) => { // seen from before the opening, it is beside it
       if (door?.kind !== 'into' || e[0] > -0.05) return false;
@@ -1159,8 +1164,9 @@ export class Way {
         wide = Math.max(wide, x, y);
         if (far < 0.5 || x > 0.98 || y > 0.98 || outside(cam.eye, p) || stones.some((o) => blocks(o, cam.eye, p))) lost++;
       }
+      for (const o of stones) if (inFront(o, eye, plates.get(cam.line))) lost++; // also what is so small that it is between those points
       const px = ((cam.line.em ?? 1) * point) / Math.max(0.5, this.seen(cam, all[7])[2]);
-      bad += each.get(cam.line) * (lost / all.length + Math.max(0, 1 - (px * clamp(0.88 / wide, 1, CLOSE * 0.9)) / LEAST));
+      bad += each.get(cam.line) * (Math.min(1, lost / all.length) + Math.max(0, 1 - (px * clamp(0.88 / wide, 1, CLOSE * 0.9)) / LEAST));
       if (bad > enough) break;
     }
     return bad;
@@ -1623,7 +1629,7 @@ export class Way {
     const taken = [];
     const n = s.n + pad; // with what the last scene sees of it
     const from = Math.max(0, pad - (s.k && /into|tilt|under/.test(this.scenes[s.k - 1].leave.kind) ? pad * 0.8 : 0));
-    const sights = s.boards.map((b) => ({ eyes: [0.02, 0.3, 0.55, 0.8, 1].map((u) => this.read(s, 'at', lerp(b.t0, b.t1, u))), aims: aims(b, 9, 4), x: b.x, z: b.z, far: b.d * 2.4 }));
+    const sights = s.boards.map((b) => ({ eyes: [0.02, 0.3, 0.55, 0.8, 1].map((u) => this.read(s, 'at', lerp(b.t0, b.t1, u))), aims: aims(b, 9, 4), x: b.x, z: b.z, far: b.d * 2.4, board: plate(b) }));
     if (s.leave?.at) for (const _ of [0]) sights.push({ eyes: [2.6, 1.8, 1, 0.4].map((u) => this.read(s, 'at', s.end - u)), aims: [[s.leave.at[0], Math.max(0.3, s.leave.at[1]), s.leave.at[2]]], x: s.leave.at[0], z: s.leave.at[2], far: 14 });
     if (s.stand0) sights.push({ eyes: [0.4, 1.2, 2, 2.8].map((u) => this.read(s, 'at', s.t + u)), aims: [[s.stand0.x, (s.from.hole ?? s.from.top).y, s.stand0.z]], x: s.stand0.x, z: s.stand0.z, far: 12 });
     for (const b of s.boards) { // and Velody, while she is beside a line
@@ -1648,16 +1654,16 @@ export class Way {
         for (const b of all) if (b.y - reachY(b) < dy + 0.6 && b.y + reachY(b) > dy - 1.2 && near(b, at[i * 3], at[i * 3 + 2]) < CLEAR) return false;
       }
       for (const q of all) if (hosts.some((h) => near(q, h.x, h.z) < 0.3 && q.y - reachY(q) < h.y + reachY(h))) return false;
-      for (const { eyes, aims: list, x, z, far } of sights) {
+      for (const { eyes, aims: list, x, z, far, board } of sights) {
         if (Math.hypot(x - item.x, z - item.z) > far + r + 8) continue;
-        for (const q of hiding) for (const e of eyes) for (const p of list) if (blocks(q, e, p)) return false;
+        for (const q of hiding) for (const e of eyes) if ((board && inFront(q, e, board)) || list.some((p) => blocks(q, e, p))) return false;
       }
       return true;
     };
     const stand = (name, x, z, yaw, when, { size = 1, id = 0, moves = null, sure = false, level = false, ...how } = {}) => { // `level`: at height 0, for a link counts on it
       const form = plan.forms[name];
       if (!form) return false;
-      const item = { name, parts: form.parts, x, z, yaw, size, moves, seed: (this.seed ^ Math.imul(id + s.k * 1000 + 1, 2654435761)) >>> 8, when, y: how.over || level ? 0 : this.ground(s, x, z, plan.ground.relief) - (plan.ground.relief ? 0.1 : 0) };
+      const item = { name, parts: form.parts, x, z, yaw, size, moves, seed: (this.seed ^ Math.imul(id + s.k * 1000 + 1, 2654435761)) >>> 8, when, y: level ? 0 : LYING * (1 + Object.keys(plan.forms).indexOf(name)) + (how.over ? 0 : this.ground(s, x, z, plan.ground.relief) - (plan.ground.relief ? 0.1 : 0)) }; // no two flat things lie at the same height
       const wide = form.r * size;
       if (sure && form.parts.length > 7) { // of what is repeated in it, the piece that stands before a line is left out
         const many = (p) => form.parts.filter((o) => o.kind === p.kind && Math.abs(o.h - p.h) < 0.1).length > 3;
@@ -1849,6 +1855,11 @@ const HOST = { board: { glow: 0 } };
 const column = (x, z, r, h) => ({ x, y: h / 2, z, ax: [1, 0, 0], ay: UP, az: [0, 0, 1], hx: r * 0.85, hy: h / 2, hz: r * 0.85, m: HOST.board });
 const reachY = (b) => Math.abs(b.ax[1]) * b.hx + Math.abs(b.ay[1]) * b.hy + Math.abs(b.az[1]) * b.hz;
 const blocks = (q, e, p) => meets(q, ...e, p[0] - e[0], p[1] - e[1], p[2] - e[2]) < 0.985;
+/** Whether something, seen from `e`, stands before a board, however small it is: its middle is on this side of it. */
+const inFront = (q, e, board) => {
+  const at = meets(board, ...e, q.x - e[0], q.y - e[1], q.z - e[2]);
+  return at > 1 && at < 50;
+};
 /** How far a point of the ground is from a box, seen from above. */
 function near(b, x, z) {
   const [dx, dz] = [x - b.x, z - b.z];

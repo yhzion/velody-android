@@ -345,7 +345,8 @@ export class Take {
       const left = s.end - t;
       const c = way.through(cam, s, true);
       if (kind === 'into' && t >= leave.from) {
-        const pane = opening(leave);
+        const u = Math.max(0.001, comes(leave, s, t)); // where it is in the picture from the first moment on it opens like an eye
+        const pane = opening({ ...leave, w: leave.w * u, h: leave.h * u });
         const d = far(cam.eye, pane.at);
         const before = (pane.at[0] - cam.eye[0]) * leave.into[0] + (pane.at[2] - cam.eye[2]) * leave.into[2];
         main.near = Math.min(main.near, clamp(before * 0.12, 0.0008, 0.09));
@@ -356,7 +357,7 @@ export class Take {
         const pane = opening({ ...leave, r: leave.r * smooth((6 - left) / 2.5) }, cam.eye[1]);
         main.near = Math.min(main.near, clamp(cam.eye[1] * 0.12, 0.0002, 0.09));
         out.push(layer(next, { cam: c, of: main, pane, cut: [0, 1, 0, 0.05] }));
-      } else if (kind === 'onto' && t >= leave.from) out.push(together(layer(next, { cam: c, start: Math.max(0, far(c.eye, [0, 1.6, 0]) - 2), sky: false }), leave.at, s.thingRoom, 1 / fit.s));
+      } else if (kind === 'onto' && t >= leave.from) out.push(together(layer(next, { cam: c, start: Math.max(0, far(c.eye, [0, 1.6, 0]) - 2), sky: false, ...uncovered(next, comes(leave, s, t)) }), leave.at, s.thingRoom, 1 / fit.s));
       else if (kind === 'lift') { // what is around all of this comes out of the air
         const u = clamp(1 - (left - 0.6) / Math.min(7, (s.end - s.t) * 0.45), 0, 1);
         if (u > 0) {
@@ -549,6 +550,11 @@ const heaven = (a, b, u) => {
 };
 const brightest = (colors) => colors.reduce((a, b) => (Math.max(...b) * 2 - Math.min(...b) > Math.max(...a) * 2 - Math.min(...a) ? b : a));
 const blend = (a, b, u) => Object.fromEntries(['top', 'low', 'haze', 'heaven', 'hazy'].map((k) => [k, Array.isArray(a[k]) ? a[k].map((v, c) => lerp(v, b[k][c], u)) : lerp(a[k], b[k], u)]));
+
+/** How far the next scene has come out, 0..1, since it lies in this one. */
+const comes = (leave, s, t) => smooth((t - Math.max(leave.from, s.t)) / 1.4);
+/** A scene that lies on a thing is uncovered from one side to the other: nothing of it is there at once. */
+const uncovered = ({ middle, round }, u) => (u < 1 ? { cut: [-1, 0, 0, round * (1 - 2 * u) - middle[0]] } : {});
 
 /** An opening as a surface: its middle and half its sides. A pool lies on the ground, always between it and the eye at height `y`. */
 function opening({ kind, at, into, w, h, r, shape }, y) {
