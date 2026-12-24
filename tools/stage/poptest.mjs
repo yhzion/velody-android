@@ -71,6 +71,7 @@ await page.evaluate(([w, h]) => {
     what: (t) => take.layers(t, sig).map((l) => `${l.scene.k}${l.pane ? 'p' : ''}${l.over ? 'o' : ''}${l.sky ? 's' : ''}`).join(' '),
     /** Halves the time between two pictures until of the change in one part only what pops is left. */
     halve(a, b, part) {
+      take.space.rest = () => {}; // what stands back behind a line follows the time, and here the time goes to and fro
       let [x, y] = [eye.shot(a, 0, false), eye.shot(b, 0, false)];
       for (let k = 0; k < 9; k++) {
         const m = (a + b) / 2;
@@ -79,6 +80,7 @@ await page.evaluate(([w, h]) => {
         if (p > q) [b, y] = [m, z];
         else [a, x] = [m, z];
       }
+      delete take.space.rest;
       const d = eye.apart(x, y);
       return { at: (a + b) / 2, most: d[part], parts: d.filter((v) => v > LEAST).length, pair: [x, y] };
     },
