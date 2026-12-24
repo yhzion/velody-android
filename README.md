@@ -16,6 +16,7 @@
 | [구성 요소 사이의 계약](docs/cuestream-contract.md) | 앱, 게이트웨이, 스테이지 서버가 주고받는 메시지 |
 | [메일과 일정 연결하기](docs/connectors.md) | 회사 Microsoft 365와 구글 계정을 연결하고 끊는 법, 관리자가 승인하는 것, 무엇을 읽고 무엇을 바꾸는지 |
 | [회사 일정 주소 넣기](docs/company-calendar.md) | 계정을 연결할 수 없을 때 Outlook이 게시한 주소로 일정만 읽는 법 |
+| [대화 지원](docs/conversation-support.md) | 회의나 예배에서 소리 없이 듣고 카드로 돕는 모드. 음소거와의 관계, 기록, 고른 모델과 측정값 |
 | [변경 기록](CHANGELOG.md) | 버전별로 달라진 점 |
 
 ## 할 수 있는 일
@@ -34,6 +35,8 @@
 | "내일 3시에 치과 일정 넣어 줘", "그 광고 메일 지워 줘" | 회사와 구글 계정의 일정을 넣고 고치고 지우고, 메일을 보내고 휴지통·보관함으로 옮깁니다(지메일은 스팸함도). [바꾸기 전에 버튼](docs/connectors.md#8-바꾸는-일)으로 확인합니다 |
 | 노래 후반에 벨로디가 마이크를 건네면 | 화면의 가사를 함께 부르면 됩니다. 어울리는 노래에서만 나오고, 부르는 소리는 부탁으로 듣지 않습니다 |
 | "직원들이 신년이라 모였는데 자기소개랑 힘이 되는 말 좀 해 줘" | 앞에 있는 사람들에게 바로 인사와 농담을 건네고, 그사이 회사를 찾아보고 그 사람들에게 맞는 이야기로 이어 갑니다 |
+| "대화 지원 켜 줘" | 소리를 내지 않고 곁에서 오가는 말을 적으면서, 모르는 말과 필요한 정보를 [카드로 보여 줍니다](docs/conversation-support.md). 예배의 말씀과 찬송, 회의에서 정한 것도 나옵니다 |
+| "지난번 회의에서 가격을 얼마로 정했지?" | 전에 나눈 말과 회의 기록에서 뜻이 같은 것을 찾아 답합니다 |
 | "지금 내가 결정해야 하는 거 있어?" | 작업 세션을 살펴 결정이 필요한 일을 쉬운 말로 알려 줍니다 |
 | "벨로디 설정에 이런 기능 추가해 줘" | 구현을 맡기고, 병합 전에 물어서 화면의 버튼을 눌러야만 적용하고, 새 버전이 나오면 폰 업데이트까지 이어 갑니다 |
 | "기타가 아니라 깃허브야" | 잘못 들은 말을 기억해 다음부터 바로잡습니다 |
@@ -82,8 +85,9 @@ flowchart LR
 
 ```bash
 deploy/install-services.sh              # 음성 쪽: 게이트웨이, 브리지, 전사 (설치하고 다시 시작)
+tools/senses/install.sh                 # 소리와 기억 쪽: 모델 두 개와 성경 본문 (시작하지는 않음)
 tools/stage/install.sh                  # 화면 쪽: 폴더, 글꼴, 서비스 파일 (시작하지는 않음)
-systemctl --user enable --now velody-images velody-vectors velody-songs velody-stage velody-tidy.timer
+systemctl --user enable --now velody-images velody-vectors velody-songs velody-stage velody-senses velody-tidy.timer velody-growth.timer
 python3 tools/stage/health.py           # 모든 부분이 답하는지 한눈에 확인
 ```
 
@@ -93,6 +97,7 @@ python3 tools/stage/health.py           # 모든 부분이 답하는지 한눈�
 | `velody-stage` | `0.0.0.0:8122` | 생성 화면 |
 | `velody-bridge` | `0.0.0.0:8120` | 상태 확인, 음악 파일 |
 | `velody-stt` | `127.0.0.1:8130` | 음성 전사 (faster-whisper) |
+| `velody-senses` | `127.0.0.1:8131` | 어떤 소리인지 가려내기(PE-A-Frame), 글의 뜻 비교(EmbeddingGemma 2) |
 | `velody-images` | `127.0.0.1:8188` | 그림(FLUX.2-klein-4B)과 오려낸 그림. ComfyUI |
 | `velody-vectors` | `127.0.0.1:8192` | 그림을 부분마다 움직이는 삽화로 (SAM 3.1) |
 | `velody-songs` | `127.0.0.1:23765` | 노래 모델 |

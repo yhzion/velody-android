@@ -40,6 +40,7 @@ LOOK_S = 7.0  # she looks for something helpful no more often than this
 LOOK_CHARS = 24  # ... and at once only when so much has been said since
 LULL_S = 6.0  # ... or when nobody goes on
 BETWEEN_S = 25.0  # between two cards nobody has asked for
+POINT_S = 5.0  # ... and before one that notes a decision: those come one after the other
 SELDOM_S = 240.0  # ... of a kind that he mostly puts away (``growth.habits``)
 AGAIN_S = 45 * 60  # the same thing is not explained again for so long
 ANNOUNCED_S = 120.0  # a passage or a hymn that is named again after so long is shown again
@@ -177,8 +178,8 @@ class Support:
             self.situation, self.hint, self.told = situation_in(hint), hint, bool(situation_in(hint))
             self._keep()
             self._begin()
-            self.tell_stage()
-            return await self.session.goes_silent()
+            await self.session.goes_silent()
+            return self.tell_stage()
         self.flush()
         self._keep()
         self.tell_stage()
@@ -480,7 +481,7 @@ class Support:
             return False  # nobody can tell whether these are words of somebody or of the song
         if kind == "point" and self.situation != "meeting":
             return False
-        return now - self._card_at >= BETWEEN_S and (self._habits.get(kind) != "less" or now - self._kinds_at.get(kind, -SELDOM_S) >= SELDOM_S)
+        return now - self._card_at >= (min(POINT_S, BETWEEN_S) if kind == "point" else BETWEEN_S) and (self._habits.get(kind) != "less" or now - self._kinds_at.get(kind, -SELDOM_S) >= SELDOM_S)
 
     @staticmethod
     def _shaped(card: dict, asked: str) -> dict:
