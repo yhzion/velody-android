@@ -162,6 +162,25 @@ class TableTest(unittest.IsolatedAsyncioTestCase):
         await self.table.arrive(back)
         self.assertEqual([(m["type"], m.get("id")) for m in back.got], [("support", None), ("card", "kept")])
 
+    async def test_a_page_hears_first_whether_anything_may_sound(self):
+        """A video on the screen begins by itself, and its sound does not pass the gateway."""
+        import director
+
+        class Line(Page):
+            async def __aiter__(line):
+                yield json.dumps({"type": "hello", "w": 475, "h": 751})
+
+            async def send(line, raw):
+                line.got.append(json.loads(raw)["type"])
+
+        phone = director.session("videos")
+        self.addCleanup(director.SESSIONS.pop, "videos")
+        phone.table.state = {"on": True}
+        await phone.send({"type": "cue", "stream": "s", "xml": '<cue id="film" layer="art"><figure data-material="yt-x"></figure></cue>'})
+        line = Line()
+        await director.page_link(line, "videos")
+        self.assertEqual(line.got, ["support", "cue"])
+
     async def test_a_new_passage_takes_the_place_of_the_last(self):
         for id in ("one", "two"):
             await self.table.lay(self.card(id=id, kind="scripture"), {"form": "scripture", "title": id, "verses": []}, False)

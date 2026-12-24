@@ -727,8 +727,8 @@ async def page_link(ws, device: str):
             msg = json.loads(raw)
             kind = msg.get("type")
             if kind == "hello" and msg.get("w") and msg.get("h"):  # a page that is not laid out yet has no size
+                await s.table.arrive(ws)  # first of all whether anything may sound
                 await s.arrive(ws, msg)
-                await s.table.arrive(ws)
             elif kind in ("support", "card", "records"):
                 s.spawn(s.table.touched(ws, msg))
             elif kind == "open":  # a page of its own (no app): the key of a predicted follow-up is its question

@@ -2482,7 +2482,8 @@ function syncVideo(dt) {
     frame.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
     frame.allowFullscreen = true;
     frame.referrerPolicy = 'strict-origin-when-cross-origin';
-    frame.src = `${YT}/embed/${id}?autoplay=1&playsinline=1&enablejsapi=1&rel=0&origin=${encodeURIComponent(location.origin)}`;
+    const quiet = records.now.on ? '&mute=1' : ''; // this sound does not pass the gateway: in conversation support a video that comes is seen and not heard
+    frame.src = `${YT}/embed/${id}?autoplay=1${quiet}&playsinline=1&enablejsapi=1&rel=0&origin=${encodeURIComponent(location.origin)}`;
     frame.onload = () => frame.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1 }), YT);
     el.append(frame);
     byId('players').append(el);
