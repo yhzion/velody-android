@@ -8,6 +8,8 @@ chart, in turns, until the morning. It gives way: while he talks, a song plays o
 stops what it was doing; with --until it waits for him to be done. Whatever is known already is skipped, and a song that failed is not tried
 again before the time that belongs to its reason (dances/unlearned.json). A song is only fetched and heard when the title of some video
 names a dance of it; one that has none does not count as tried. The sound fetched for learning is deleted with the videos.
+YouTube is asked as anybody, never as him, and nothing in the two hours before the morning: a night of it got this computer refused on
+2026-12-25, and the song he asked for at breakfast could not be had. Once YouTube refuses, the night is over.
 One line at the end tells what was asked, learned and not learned, and why."""
 from __future__ import annotations
 
@@ -132,15 +134,16 @@ def _wait(quiet: Quiet, end: float) -> bool:
 
 @contextlib.contextmanager
 def _audio(track_id: str):
-    """The sound of a recording: what is there for him stays, what is fetched only to learn goes again."""
+    """The sound of a recording: what is there for him stays, what is fetched only to learn goes again. Asked for as anybody: a night of
+    asking must not be as him."""
     if music.here(track_id):
-        yield music.prepare(track_id)
+        yield music.prepare(track_id, sign_in=False)
         return
     folder = point_dance.DANCES / f".song-{os.getpid()}"
     folder.mkdir(parents=True, exist_ok=True)
     broom = point_dance._broom(folder)  # also when this process is killed
     try:
-        yield music.prepare(track_id, cache_dir=folder)
+        yield music.prepare(track_id, cache_dir=folder, sign_in=False)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
         broom.stdin.close()
@@ -227,11 +230,11 @@ def run(wanted: list[dict], most: int, quiet: Quiet, end: float = 0.0) -> dict:
         if tries >= most:
             told["stopped"] = f"{most} songs are enough for one run"
             break
-        if end and time.time() >= end:
-            told["stopped"] = "the night is over"
-            break
         if not _wait(quiet, end):
             told["stopped"] = "he needs the machine"
+            break
+        if end and time.time() >= end - music.REFUSED_S:  # what YouTube refuses then, it refuses when he asks for a song
+            told["stopped"] = "YouTube is left in peace before his morning"
             break
         if sum(f.stat().st_size for f in point_dance.DANCES.glob("*") if f.is_file()) > ROOM:
             told["stopped"] = "no room for more dances"
@@ -269,6 +272,9 @@ def run(wanted: list[dict], most: int, quiet: Quiet, end: float = 0.0) -> dict:
                     told["stopped"] = "the night is over"
                     break
                 why = point_dance.Unlearned("it took too long", point_dance.BROKEN_S)
+            if music.refused():  # it is not about the song: it is tried another night
+                told["stopped"] = "YouTube asks him to sign in"
+                break
             told["failed"][name] = str(why)
             if why.again:
                 point_dance.failed(_apart(song), why)
