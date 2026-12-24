@@ -530,7 +530,8 @@ class Session:
         a = next((x for x in self.answers if x.req == req.get("id")), None)
         if a:
             a.private = a.private or bool(req.get("private"))
-            await self._learn(a, {**a.data, **(req.get("data") or {})})
+            told = {k: v for k, v in (req.get("data") or {}).items() if k != "materials"}  # those are found here; what a model calls so is none
+            await self._learn(a, {**a.data, **told})
 
     async def _learn(self, a: Answer, data: dict, take_up=None):
         news = {k for k, v in data.items() if k != "pending" and a.data.get(k) != v}
@@ -728,7 +729,7 @@ async def control_link(ws):
                 import point_dance
                 for track in msg["tracks"]:
                     if not await asyncio.to_thread(point_dance.known, track):
-                        point_dance.scout(track)
+                        point_dance.scout(track, learning=False)
             elif kind == "lyrics":
                 import performance
                 asyncio.get_running_loop().call_soon(performance.late_lyrics, msg["track"])  # after a song that was sent just before

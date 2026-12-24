@@ -188,6 +188,18 @@ class SessionTest(SessionCase):
         self.assertNotIn("110-123", asyncio.run(day(True)))
         self.assertIn("110-123", asyncio.run(day(False)))
 
+    def test_what_a_model_calls_materials_is_no_picture(self) -> None:
+        """2026-12-24: the mind had written the titles of videos into the data of its screen, and drawing them broke."""
+        async def day() -> dict:
+            s = self.session(Page())
+            asking = s.spawn(s.ask({"id": "m1", "ask": "포인트 안무 알려 줘", "data": {"state": "찾는 중"}}))
+            await asyncio.sleep(0.05)
+            await s.more({"id": "m1", "data": {"materials": ["안무 연습 영상"], "result": "두 가지"}})
+            await asyncio.wait_for(asking, 5)
+            return s.answers[-1].data
+        data = asyncio.run(day())
+        self.assertEqual((data["result"], "materials" in data), ("두 가지", False))
+
     def test_what_stands_in_his_files_and_what_he_is_asked_is_not_recorded(self) -> None:
         def recorded() -> str:
             return "".join(path.read_text() for path in director.RECORDINGS.glob("*.jsonl"))

@@ -19,14 +19,14 @@ from __future__ import annotations
 
 import json
 import os
-import select
-import subprocess
 import sys
 import time
 import traceback
 from pathlib import Path
 
 import numpy as np
+
+import helper
 
 HOME = Path(os.environ.get("VELODY_PALATE", Path.home() / ".local/share/velody/palate/weights"))
 RATE, HOP, BANDS = 16000, 256, 96
@@ -55,8 +55,7 @@ def spectrogram(sound: np.ndarray) -> np.ndarray:
 
 
 def decode(source: str, part: list[float] | None) -> np.ndarray:
-    raw = subprocess.run(["ffmpeg", "-loglevel", "error", *(["-ss", str(part[0]), "-t", str(part[1])] if part else []), "-i", source, "-ac", "1", "-ar", str(RATE), "-f", "f32le", "-"],
-                         capture_output=True, check=True).stdout
+    raw = helper.output(["ffmpeg", "-loglevel", "error", *(["-ss", str(part[0]), "-t", str(part[1])] if part else []), "-i", source, "-ac", "1", "-ar", str(RATE), "-f", "f32le", "-"])
     return np.frombuffer(raw, np.float32)
 
 
@@ -118,7 +117,7 @@ def main():
     sys.stdout = sys.stderr
     palate = Palate()
     print(json.dumps({"ready": True}), file=say, flush=True)
-    while select.select([sys.stdin], [], [], IDLE)[0] and (row := sys.stdin.readline()):
+    for row in helper.requests(IDLE):
         request = json.loads(row)
         t0 = time.monotonic()
         try:

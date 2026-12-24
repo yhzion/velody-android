@@ -385,9 +385,89 @@ class PreparedTest(Dances):
                 if ended:
                     return
                 await asyncio.sleep(0.02)
-        with mock.patch.object(point_dance, "learn", side_effect=learned), mock.patch.object(point_dance, "scout"):
+        with mock.patch.object(point_dance, "learn", side_effect=learned), mock.patch.object(point_dance, "scout"), mock.patch.object(point_dance, "GRACE_S", 0.1):
             asyncio.run(go())
         self.assertTrue(ended)
+
+    def follow(self, story, learned) -> None:
+        """`story` gets a way to follow the dance of a song: it returns the task, and the names of what came."""
+        async def go() -> None:
+            async def heard():
+                return point_dance.Song(Path("x"), beats(), LINES)
+
+            def begin(track: dict, playing) -> tuple[asyncio.Task, list[str]]:
+                got: list[str] = []
+
+                async def follow() -> None:
+                    async for point in point_dance.of(track, heard, playing):
+                        got.append(point["name"])
+                return asyncio.create_task(follow()), got
+            await asyncio.wait_for(story(begin), 20)
+        with mock.patch.object(point_dance, "learn", side_effect=learned), mock.patch.object(point_dance, "scout"):
+            asyncio.run(go())
+
+    def test_the_song_he_hears_goes_before_one_that_is_only_prepared(self) -> None:
+        next_one, order = {**TRACK, "id": "next", "title": "Next One"}, []
+
+        def learned(track, song, step, ready, wanted):
+            order.append(track["id"])
+            for _ in range(30 if track["id"] == "abc_123" else 100):
+                if not wanted():
+                    raise point_dance.Unlearned("given up", 0)
+                time.sleep(0.01)
+            ready(self.keep(track))
+
+        async def story(begin) -> None:
+            prepared, later = begin(next_one, lambda: False)
+            await asyncio.sleep(0.3)
+            played, now = begin(TRACK, lambda: True)
+            await asyncio.gather(prepared, played)
+            self.assertEqual((now, later), (["arm-eight"], ["arm-eight"]))
+        self.follow(story, learned)
+        self.assertEqual(order, ["next", "abc_123", "next"])
+        self.assertIsNone(point_dance.not_yet(next_one), "making room is no failure")
+
+    def test_a_song_that_is_begun_anew_goes_on_being_learned(self) -> None:
+        calls = []
+
+        def learned(track, song, step, ready, wanted):
+            calls.append(track["id"])
+            for _ in range(60):
+                if not wanted():
+                    raise point_dance.Unlearned("given up", 0)
+                time.sleep(0.01)
+            ready(self.keep(track))
+
+        async def story(begin) -> None:
+            first, _ = begin(TRACK, lambda: True)
+            await asyncio.sleep(0.2)
+            first.cancel()
+            await asyncio.gather(first, return_exceptions=True)
+            await asyncio.sleep(0.1)
+            again, got = begin(TRACK, lambda: True)
+            await again
+            self.assertEqual(got, ["arm-eight"])
+        self.follow(story, learned)
+        self.assertEqual(calls, ["abc_123"])
+
+    def test_without_its_beats_a_song_is_tried_again_the_next_time(self) -> None:
+        async def go() -> None:
+            async def heard():
+                return point_dance.Song(Path("x"), {**beats(), "beats": []}, LINES)
+            async for _ in point_dance.of(TRACK, heard):
+                pass
+        with mock.patch.object(point_dance, "learn", side_effect=AssertionError("learned")), mock.patch.object(point_dance, "scout"), self.assertRaises(point_dance.Unlearned):
+            asyncio.run(go())
+        self.assertIsNone(point_dance.not_yet(TRACK))
+
+    def test_a_song_that_is_only_proposed_costs_no_search_of_the_web(self) -> None:
+        with mock.patch.object(point_dance, "find", return_value=["v"]) as find, mock.patch.object(point_dance, "words", return_value="w") as words:
+            videos, said = point_dance.scout(TRACK, learning=False)
+            self.assertEqual((videos.result(5), said, words.call_count), (["v"], None, 0))
+            videos, said = point_dance.scout(TRACK)
+            self.assertEqual((videos.result(5), said.result(5)), (["v"], "w"))
+            point_dance.scout(TRACK)
+            self.assertEqual((find.call_count, words.call_count), (1, 1))
 
     def test_a_model_writes_the_point_with_limbs_or_none_is_taken(self) -> None:
         got = choreo.read("STYLES: kpop\nPOINT Phone Ring: 8 hit | 0 R.15,-.35,.4 | 4 L.8,-.5 <i> | hands soft claw\nHOOK: shoulder-pops", 2)["point"]
