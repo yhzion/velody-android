@@ -176,9 +176,7 @@ def _insisting(entry: dict, behind: list[dict], ask: Callable[[], str]) -> str:
 
 # --- An answer as it is written ---
 
-# The chat template of Muse Glimmer 1.5 draws this as a thought that is finished, so the model writes its answer at once (#94).
-# Sent only to the model an entry names in ``finished_thought``: another one chosen for the slot gets the messages as they are.
-FINISHED_THOUGHT = {"role": "assistant", "content": "", "reasoning_content": "Answer now.", "reasoning": "Answer now."}
+# ``model_choice.FINISHED_THOUGHT`` is sent to the model an entry names in ``finished_thought`` while it is not to think: another one chosen for the slot gets the messages as they are.
 
 _refused_thoughts: set[str] = set()  # models whose server does not take it (any more)
 
@@ -204,12 +202,13 @@ def _pieces(entry: dict, messages: list[dict], max_tokens: int, connect: Connect
     if effort and (model, effort) in model_choice._refused_efforts:
         effort = None
     if _skips_thought(entry, thinks):
-        messages = [*messages, FINISHED_THOUGHT]
+        messages = [*messages, model_choice.FINISHED_THOUGHT]
     # Left to itself a model may think at length.
     room = model_choice.REASONING_HEADROOM.get(effort or "high", 0) if entry.get("reasoning_effort") else 0
     payload = {"model": model, "messages": messages, "max_tokens": max_tokens + room, "stream": True}
     if effort:
         payload["reasoning_effort"] = effort
+    payload = model_choice.shaped(payload)
     deadline = time.monotonic() + timeout
     written = finished = False
     with connect(model_choice.CHAT_URL, payload, model_choice.HEADERS, timeout) as lines:
