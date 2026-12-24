@@ -120,6 +120,15 @@ class CorrectionTest(MemoryTestBase):
         )
         self.assertEqual(m.apply_corrections("변경할 것 없음"), "변경할 것 없음")
 
+    def test_a_name_that_was_learned_to_be_another_can_be_said_again(self) -> None:
+        m = Memory(self.db)
+        m.learn_correction("홍영주", "송영주")
+        self.assertEqual(m.apply_corrections("홍영주 노래 틀어줘"), "송영주 노래 틀어줘")
+        self.assertEqual(m.apply_corrections("송영주 말고 홍영주"), "송영주 말고 홍영주")
+        m.learn_correction("송영주", "홍영주")
+        for name in ("홍영주", "송영주"):
+            self.assertEqual(m.apply_corrections(f"{name} 노래 틀어줘"), f"{name} 노래 틀어줘")
+
     def test_learn_correction_increments_and_applies_longest_first(self) -> None:
         m = Memory(self.db)
         m.learn_correction("깃", "X")

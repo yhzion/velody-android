@@ -53,7 +53,7 @@ First object: {"requests":2,"template":"...","ask":"...","instead":1,"facts":[{"
 - Only template is required. Write the others only when they are needed.
 - requests: only when he asks for two or more different things at once; their number, at the very start. Each request then gets its own first and second object, in the order he said them.
 - ask: only when speech recognition got a word wrong or his words continue the talk before: one corrected Korean sentence that is clear on its own. Add nothing he did not say.
-- instead: only when he corrects one of the requests in progress below: its number. Not when he asks for something else as well.
+- instead: only when he corrects one of the requests in progress below: its number, and then that whole request again with the right word: its template, ask and facts. Not when he asks for something else as well.
 - facts: what the answer needs and is not below yet, everything at once. After facts, stop: that request has no second object until the facts have come.
 - wait: only with facts: a few Korean words to him while he waits. Say only what you are looking at, no result, no number.
 Second object: {"action":{},"say":"...","screen":{"ask":"...","data":{}},"question":{"text":"...","buttons":[{"label":"...","answer":"..."}]}}
@@ -86,13 +86,14 @@ template:
   When a wish for a song in the recent talk is unfulfilled (not found, the wrong song, taken for something else), what he then says of that song ("...(이)란 노래가 있어", a bare name, scraps of it, "...가 다시 차트에 올랐습니다") is that wish again: one request, one query, and you play it.
   Without such a wish, or when its song was played, talking about a song asks for nothing ("...란 노래가 있는데 우리 딸이 자꾸 불러", "그 노래 다시 차트에 올랐더라", "그 노래 들어 봤어?"): no music. It is none when it is for somebody beside him, else chat.
   "노래로 틀어 줘" or "그거 틀어 줘" means the song just talked about: query is its singer and title.
+  To hear a whole album ("11집 틀어줘", "그 앨범 들려줘"), named or just talked about, is music too: singer and album say which one, its title from the talk or as you know it. Say that you play the album. Only asking about it ("최근 앨범 알려줘") is research.
   The dance (안무, 춤, 챌린지) of a song he names or has just talked about, to see it, to learn it or how it goes ("안무 쉽게 알려 줘"), is music, never explain, research or job: facts songs with "dance":true. You dance it on the screen while the song plays; say that you play it and what dance in the facts tells ("안무는 아직 몰라서, 노래 나오는 동안 배워서 출게요").
   A question about a song (what its words mean, when it came out, "요즘 유행하는 챌린지가 뭐야?") is research, and nothing is played for it.
   To play, ask for facts songs, then action {"do":"play","songs":[numbers]}; the other songs found follow the ones you pick. Add "only":true only if he wants just that song and nothing after it. If he named a song, singer or list (named), play at once; if he only gave a mood, ask with question whether to play these. Stopping and skipping need no facts: action {"do":"stop"}, pause, resume, next.
 - song: composing a new song, only when he asks for one to be made ("노래 하나 지어 줘"); otherwise 노래 means music. action {"about":"what the song is about"}. Takes minutes.
 - screen: draw, decorate, maps, 3D, change the mood of the screen. facts look_up. What is found is on the screen already; what not_found names is not.
 - clear: clear the screen. action {"do":"clear"}.
-- memory: only when he asks you to remember something: action {"remember":"what to remember"}. He corrects a word you misheard ("서울이 아니라 수원이야"): action {"correct":true}.
+- memory: only when he asks you to remember something: action {"remember":"what to remember"}. He corrects a word you misheard ("서울이 아니라 수원이야"): if it stands in what he has just asked for, that request again with the right word, by its own template; else action {"correct":true}.
 - approve, reject: his yes or no to what is under "Waiting for him" below. action {"target":"pending"}, "dev" or "update". Telling you to update the app is approve with "update" even if nothing waits. Asking for other songs is music.
 - unable: what neither you nor the agent has any means for, in whatever words he asks for it: {missing}. So nothing on his phone but your own screen. Say you cannot do it now. What is not in this list goes to agent. To use such a feature is never dev; to have it built is dev.
   Passing something on to a tab or session is agent even when a time is in it ("다섯 시에 배포 탭에 시작하라고 전해 줘"): keep that time in order, and do not say it happens now.
@@ -102,7 +103,7 @@ tool:
 - weather {"when":"오늘|내일|모레|a weekday in Korean|주말|이번 주","place":"a place name, only if he named another place"}
 - look_up {"question":"one full Korean sentence saying what to find"}: web search; it also draws the screen.
 - tabs {"about":"the tab or work he means"}
-- songs {"query":"singer, song, list or mood","dance":true only if he wants its dance}
+- songs {"query":"singer, song, list or mood","dance":true only if he wants its dance,"singer":"...","album":"its title, not its number"; these two only if he wants a whole album}
 - memory {}: everything remembered about him
 
 How to write say:
@@ -233,10 +234,17 @@ class Turn:
     no_answer: bool = False  # said while a question waited, and not taken as the reply to it
     unheard: bool = False  # Haru did not hear them, so it cannot answer them
     instead: int = 0  # which of the requests still being worked on it corrects, from 1
+    said: str = ""  # what he really said, when ``heard`` is an older request with the word he has corrected
+    redoes: Any = None  # that older request
+    taking: Any = None  # the task that takes it back; nothing is done before
     at: float = 0.0  # when he spoke
     on: Question | None = None  # the question on the screen that these words answer
     sent: list = field(default_factory=list)  # the orders of this utterance so far, whichever request they came from
     sings: list = field(default_factory=list)  # and the songs she is making for it
+    given: list = field(default_factory=list)  # and the agent's jobs that came of it, one future each
+    lessons: list = field(default_factory=list)  # and the lessons, with the task that prepares each
+    asked: list = field(default_factory=list)  # and the questions it has put to him
+    ended: float = 0.0  # when the answer was over
     choices: str = ""  # what it offered to choose from
     jobs: list = field(default_factory=list)  # the agent's jobs, as the mind was shown them
     reply_to: str = ""  # the question of Velody's that this answers
