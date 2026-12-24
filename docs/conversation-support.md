@@ -55,7 +55,7 @@
 | `backend/senses.py`, `tools/senses/server.py` | 소리와 뜻을 가려내는 서비스 `velody-senses` |
 | `backend/recall.py` | 전에 오간 말 찾기 |
 | `backend/model_scout.py` | 허깅페이스에서 모델 찾기와 받기 |
-| `backend/growth.py` | 카드 취향, 되풀이되는 자기 오류 |
+| `backend/growth.py` | 카드 취향, 되풀이되는 자기 오류. 밤마다 로그를 보고, 낮에 하루 한 번까지 카드로 고칠지 묻습니다 |
 | `deploy/roll.py` | 아무도 쓰지 않을 때 서버를 새 버전으로 바꾸기 |
 
 소리를 막는 곳은 하나입니다. `PhoneSession.send_audio`와 `send_json`이 모드가 켜진 동안 모든 소리와 음악 시작을 버립니다. 누가 소리를 내려고 하든 게이트웨이를 나가지 못합니다. 게이트웨이를 거치지 않는 소리는 화면의 유튜브 영상 하나뿐이라서, 모드가 켜져 있을 때 새로 뜨는 영상은 음소거로 시작합니다. 켜기 전부터 나오던 노래와 영상은 직접 튼 것이므로 그대로 둡니다. 들은 말은 `Support.listen`으로만 가고, 행동을 하는 쪽에는 닿지 않습니다.

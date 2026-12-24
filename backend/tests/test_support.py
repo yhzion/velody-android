@@ -485,23 +485,72 @@ class ScriptureTest(unittest.TestCase):
 
 
 class GrowthTest(unittest.TestCase):
-    def test_a_mistake_is_one_whatever_its_numbers_are(self):
-        log = ["Traceback (most recent call last):", '  File "a.py", line 3, in f', "KeyError: 'id17'", "INFO fine", "2026-12-25 10:00:01 ERROR velody.stage lost 12 of 40"] * 3
-        self.assertEqual(growth.errors("velody-stage", log), Counter({"velody-stage: KeyError: …": 3, "velody-stage: velody.stage lost … of …": 3}))
+    LOG = ["2026-12-25 10:00:01 velody.actions ERROR 김 대리 메일 failed", "Traceback (most recent call last):", '  File "/home/x/yhzion/velody-android/backend/actions.py", line 12, in find', "    work()",
+           '  File "/usr/lib/python3.14/json/decoder.py", line 3, in decode', "json.decoder.JSONDecodeError: 김 대리에게 보낼 말: line 1", "INFO fine"]
 
-    def test_it_is_proposed_once(self):
-        offered = []
-        memory = mock.Mock(suggest=lambda text, reason: offered.append((text, reason)))
-        log = ["Traceback (most recent call last):", "ValueError: x"] * 4
-        with tempfile.TemporaryDirectory() as folder:
-            kept = Path(folder) / "growth.json"
-            for now in (1e9, 1e9 + 86400):
-                growth.look(memory, ("velody-stage",), lambda service: log, now, kept)
-        self.assertEqual(len(offered), 1)
-        self.assertEqual(offered[0][1], "어제부터 4번")
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.repairs = growth.Repairs(Path(folder.name) / "growth.json")
+
+    def test_a_mistake_is_named_by_its_place_and_never_by_words_that_may_be_his(self):
+        self.assertEqual(growth.errors("velody-gateway", self.LOG * 3), Counter({"velody-gateway: JSONDecodeError in backend/actions.py, find": 3}))
+
+    def test_what_happens_in_code_of_others_is_not_hers_to_repair(self):
+        self.assertEqual(growth.errors("s", ["Traceback (most recent call last):", '  File "/usr/lib/python3.14/x.py", line 3, in y', "EOFError: z"]), Counter())
+
+    def test_it_is_laid_ready_once_and_asked_once_a_day(self):
+        for day in range(3):
+            growth.look(self.repairs, ("velody-gateway",), lambda service: self.LOG * 4, 1e9 + day * 86400)
+        self.repairs.propose("another", "?", "!", 1e9)
+        first = self.repairs.next(1e9)
+        self.assertIn("JSONDecodeError in backend/actions.py, find", first["order"])
+        self.assertIsNone(self.repairs.next(1e9 + 3600))
+        self.assertEqual(self.repairs.decided(first["key"]), first)
+        self.assertIsNone(self.repairs.decided(first["key"]), "a button that is pressed twice does it once")
+        self.assertEqual(self.repairs.next(1e9 + 86400)["order"], "!")
+
+    def test_he_is_asked_by_a_card_in_a_quiet_moment_and_only_his_button_starts_it(self):
+        import actions
+
+        started, cards = [], []
+
+        class Loop(actions.Actions):
+            def __init__(this, repairs):  # as much of it as this needs
+                this.repairs, this.devloop, this.phones, this.tasks = repairs, object(), {}, []
+                this.stage = mock.Mock(card=lambda device, card: cards.append(card))
+
+            async def _start_dev(this, session, order):
+                started.append(order)
+
+            def spawn(this, work):
+                this.tasks.append(asyncio.ensure_future(work))
+
+        async def flow(press):
+            a = Loop(self.repairs)
+            phone = a.phones["p"] = mock.Mock(device="p", closed=False, mode="idle", silent=False, busy=lambda: talks[0])
+            talks = [True]
+            with mock.patch.object(actions, "datetime", mock.Mock(now=lambda: mock.Mock(hour=10))):
+                asking = asyncio.ensure_future(a.offer_repairs(0.01))
+                await asyncio.sleep(0.08)
+                self.assertEqual(cards, [], "not while he talks")
+                talks[0] = False
+                await until(lambda: cards)
+                asking.cancel()
+            button = next(b for b in cards[0]["buttons"] if b["do"] == press)
+            for _ in range(2):
+                a.on_support(phone.device, {"type": "support", **button})
+            await asyncio.gather(*a.tasks)
+
+        for press, orders in (("leave", []), ("repair", ["repair it"])):
+            cards.clear()
+            self.repairs.path.unlink(missing_ok=True)
+            self.repairs.propose("x", "?", "repair it")
+            asyncio.run(flow(press))
+            self.assertEqual(started, orders)
 
     def test_rare_mistakes_are_left_alone(self):
-        self.assertEqual(growth.proposals(Counter({"a": 2}), {}, 1e9), [])
+        self.assertEqual(growth.look(self.repairs, ("velody-gateway",), lambda service: self.LOG * 2, 1e9), [])
 
 
 if __name__ == "__main__":

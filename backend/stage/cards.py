@@ -98,13 +98,15 @@ def plain(card: dict) -> dict:
         return {**shape, "form": "scripture", "text": "", "verses": [line.split(" ", 1) for line in text.splitlines() if " " in line]}
     if kind == "hymn":
         return {**shape, "form": "sheet", "photos": []}
-    if card.get("buttons") or kind in ("situation", "note", "order", "summary"):
+    if card.get("buttons") or kind in ("situation", "note", "order", "summary", "repair"):
         return {**shape, "form": "note", "buttons": card.get("buttons") or []}
     return {**shape, "form": "word"}
 
 
-def life(form: dict, asked: bool) -> float:
-    """How many seconds it lies there: as long as it takes to notice and read it, and what he has asked for longer."""
+def life(form: dict, asked: bool, kind: str = "") -> float | None:
+    """How many seconds it lies there: as long as it takes to notice and read it, and what he has asked for longer. None: until he has touched it."""
+    if kind == "repair":
+        return None  # nobody waits for it: it lies there when he takes the phone in his hand
     if form["form"] in STAYS_S:
         return STAYS_S[form["form"]]
     if form.get("buttons"):
@@ -174,7 +176,7 @@ class Table:
                 await self.session._pass_on(page, {**msg, "age": now - at})
 
     async def lay(self, card: dict, form: dict, pending: bool) -> None:
-        msg = {"type": "card", "id": card["id"], "kind": card["kind"], "asked": bool(card.get("asked")), "form": form, "pending": pending, "life": life(form, bool(card.get("asked")))}
+        msg = {"type": "card", "id": card["id"], "kind": card["kind"], "asked": bool(card.get("asked")), "form": form, "pending": pending, "life": life(form, bool(card.get("asked")), card["kind"])}
         if form["form"] in STAYS_S:  # the one before it is done with
             self.live = {id: held for id, held in self.live.items() if held[0]["form"]["form"] not in STAYS_S}
         self.live[card["id"]] = (msg, time.monotonic())

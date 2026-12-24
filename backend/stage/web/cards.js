@@ -46,7 +46,7 @@ export class Cards {
   }
 
   get busy() {
-    return this.cards.size > 0;
+    return [...this.cards.values()].some((card) => card.m.life != null); // what lies there until he touches it is told again to the next page
   }
 
   /** News of a card: it comes, it has got its form, or it goes. */

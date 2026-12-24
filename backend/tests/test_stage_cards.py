@@ -48,6 +48,7 @@ class FormTest(unittest.TestCase):
         self.assertEqual(cards.life({**word, "text": "가" * 160}, False), 20.0)
         self.assertEqual(cards.life(word, True), 45.0)
         self.assertEqual(cards.life({"form": "scripture"}, True), 600.0)
+        self.assertIsNone(cards.life(cards.plain({"kind": "repair", "title": "고쳐도 될까요?", "buttons": [{"label": "네"}]}), False, "repair"))
 
     def test_verses_keep_their_numbers(self):
         form = cards.plain({"kind": "scripture", "title": "시편 23편", "text": "1 여호와는 나의 목자시니\n2 그가 나를 푸른 초장에", "source": "개역한글"})

@@ -617,14 +617,6 @@ class Memory:
 
     # -- suggestions -----------------------------------------------------
 
-    def suggest(self, text: str, reason: str) -> bool:
-        """Something to propose to him when it is quiet. False when the same is waiting already."""
-        with self._connect() as conn:
-            if conn.execute("SELECT 1 FROM suggestions WHERE text = ? AND status IN ('new','offered')", (text,)).fetchone():
-                return False
-            conn.execute("INSERT INTO suggestions (ts, text, reason, status) VALUES (?,?,?,'new')", (time.time(), text, reason))
-            return True
-
     def pending_suggestions(self, limit: int = 3) -> list[dict]:
         with self._connect() as conn:
             rows = conn.execute(
