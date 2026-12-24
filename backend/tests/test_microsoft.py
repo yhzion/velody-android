@@ -191,6 +191,7 @@ class SignInTest(Signed):
             self.assertNotIn(verifier, text)
         self.assertNotIn(asked["state"], str(logs.output))
         self.assertEqual((self.folder / "microsoft-token.json").stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("id_token", self.kept(), "of who he is only the address is kept")
         self.assertEqual([path.name for path in self.folder.glob("microsoft-token.json.*")], [])
 
     def test_an_answer_counts_once_in_time_and_only_from_the_phone_that_began(self):

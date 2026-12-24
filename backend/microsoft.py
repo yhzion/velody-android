@@ -242,8 +242,9 @@ def finish(device: str, answer: dict) -> None:
         raise Trouble("로그인을 마치지 못했어요. ‘관리자 승인 필요’라는 화면이 나왔다면 회사 관리자가 먼저 승인해야 해요.") from None
     except Trouble:
         raise Trouble("마이크로소프트에 닿지 못했어요. 잠시 뒤에 연결을 다시 눌러 주세요.") from None
+    name = _name(got.pop("id_token"))
     with _alone():
-        kept = _keep(began.app, **{**got, "state": "on", "account": _name(got.pop("id_token")), "granted": []})
+        kept = _keep(began.app, **{**got, "state": "on", "account": name, "granted": []})
         with contextlib.suppress(Trouble):  # then it is looked at again when something is to be read
             _renew(began.app, kept)
     log.info("signed in")
