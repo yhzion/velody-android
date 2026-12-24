@@ -861,8 +861,23 @@ def pokemon(name_en: str, name_ko: str) -> list[dict]:
             for m in candidates([name_en], 3) if m["source"] == "Pokémon 3D API" and (name_ko in m["tags"].split() or "pok" in f"{name_en} {name_ko}".lower())]
 
 
+def naver(query: str) -> list[dict]:
+    """What Naver's picture search shows, best first."""
+    page = fetch("https://search.naver.com/search.naver?" + urllib.parse.urlencode({"where": "image", "query": query}), 5).decode("utf-8", "ignore")
+    read, out = json.JSONDecoder(), []
+    for start in re.finditer(r'\{"type":\s*"image"', page):
+        with contextlib.suppress(ValueError, KeyError):
+            e = read.raw_decode(page, start.start())[0]
+            out.append({"url": e["originalUrl"], "thumb": e.get("thumb332") or e["thumb"], "title": re.sub(r"<[^>]+>", "", html.unescape(e["title"])), "source": e["source"] if e.get("source") not in (None, "", "웹") else urllib.parse.urlparse(e["link"]).netloc.removeprefix("www.")})
+    return out
+
+
 def web(name: str, query: str = "") -> list[dict]:
-    """Pictures from all over the web whose page title carries the name, asked for by it or in other words."""
+    """Pictures from all over the web whose page title carries the name, asked for by it or in other words. Bing often answers this machine with pictures of something else
+    (measured 2026-12-25), so it is asked only when Naver knows none."""
+    with contextlib.suppress(OSError, http.client.HTTPException):
+        if found := [p for p in naver(query or name) if alike(name, p["title"]) and not STOCK.search(p["source"] + urllib.parse.urlparse(p["url"]).netloc)]:
+            return found[:10]
     page = fetch("https://www.bing.com/images/async?" + urllib.parse.urlencode({"q": query or name, "first": 0, "count": 35}), 5).decode("utf-8", "ignore")
     out = []
     for m in re.findall(r'class="iusc"[^>]*? m="([^"]+)"', page):
@@ -958,8 +973,8 @@ def photos(name_en: str, name_ko: str = "", n: int = 3) -> list[dict]:
                    "Choose only pictures in which this very thing, in the usual meaning of its name, is whole, uncropped, alone, large and clear, as it really looks. "
                    "Captions tell who a person is and what a product is called. Leave out everything else, even if that leaves one picture: other things or brands "
                    "of the same name, other versions, parts and inside views, maps, plans, collages, screenshots, watermarks or lettering over the picture, "
-                   'souvenirs, sketches and outlines, fan drawings when a real or official picture is there. Answer with JSON only: {"best": [up to %d numbers, best first]}, '
-                   'or {"best": []} if none is right.' % (n + 2), sheet([s for _, s in shown], 4, 256), 4)
+                   f'souvenirs, sketches and outlines, fan drawings when a real or official picture is there. Answer with JSON only: {{"best": [up to {n + 2} numbers, best first]}}, '
+                   'or {"best": []} if none is right.', sheet([s for _, s in shown], 4, 256), 4)
         best: list[tuple[dict, Image.Image]] = []
         for i in said["best"][:n + 2]:
             if isinstance(i, int) and 0 < i <= len(shown) and not any(twins(shown[i - 1][1], other) for _, other in best):
