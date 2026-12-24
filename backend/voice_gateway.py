@@ -54,7 +54,7 @@ HOME = Path.home()
 STATE_DIR = HOME / ".local/share/velody"
 REF_VOICE = STATE_DIR / "voice/ref.wav"
 TOKEN_FILE = Path(os.environ.get("VELODY_GATEWAY_TOKEN_FILE") or HOME / ".config/velody/gateway.token")
-HARU_URL = os.environ.get("VELODY_HARU_WS", "ws://127.0.0.1:8110/v1/realtime?duplex=1")
+HARU_URL = os.environ.get("VELODY_HARU_WS", "")  # a full-duplex Haru server for conversations; unset: the mind answers, said through TTS
 FRAME_SECONDS = FRAME_SAMPLES / SAMPLE_RATE
 ROLLOVER_FRAMES = int(os.environ.get("VELODY_ROLLOVER_FRAMES", "24000"))
 TAP_NO_SPEECH_SECONDS = 10.0
@@ -431,7 +431,7 @@ def build_card(*, boss_context: str = "", transcript: str = "", report: str | No
 class Deps:
     """Pluggable collaborators (real ones in ``make_deps``; fakes in tests)."""
 
-    haru_factory: Callable[[], Any]
+    haru_factory: Callable[[], Any] | None  # None: there is no Haru
     reference_wav: Callable[[], bytes]
     transcribe: Callable[[bytes], Awaitable[str]]
     match_wake: Callable[[str], bool]
@@ -676,8 +676,8 @@ class PhoneSession:
             await self._close_haru_locked()
             if self.closed:
                 return  # the phone has gone: nobody would ever close this conversation
-            if self.music_playing:
-                self.held = True
+            if self.music_playing or self.deps.haru_factory is None:  # no conversation to open: what she must say is shown or said through TTS
+                self.held = self.music_playing or (self.holding or self.question_waits()) and not (report or farewell)
                 if report:
                     # Speech synthesis failed: show the words rather than open the conversation.
                     await self.send_json(msg("assistant_text", delta=report + " "))
@@ -2198,7 +2198,7 @@ def make_deps() -> Deps:
         memory = memory_mod.Memory(llm=llm)
     deps = Deps(
         synthesize=tts_synthesize,
-        haru_factory=lambda: HaruSession(HARU_URL),
+        haru_factory=(lambda: HaruSession(HARU_URL)) if HARU_URL else None,
         reference_wav=lambda: REF_VOICE.read_bytes(),
         transcribe=stt_transcribe,
         match_wake=phrases.match_wake,

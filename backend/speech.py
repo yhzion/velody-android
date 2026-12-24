@@ -532,6 +532,9 @@ class Speech:
         try:
             greeting = f"{self._lines[0]} {phrases.sentences(self._lines[1])[0]}"
             ready = asyncio.gather(*map(self._sound, phrases.breaths(greeting)), return_exceptions=True)  # kept by the synthesizer, and mostly not needed
+            if self.actions.deps.haru_factory is None:
+                await ready  # there is no Haru: it is said in the other voice
+                return
             card, clip = opening_card(self.script), await voice(self.actions.deps)
             for _ in range(TRIES):
                 haru = self.actions.deps.haru_factory()

@@ -1,6 +1,6 @@
 [Unit]
-Description=Velody voice gateway (phone <-> Haru full-duplex, intents, memory on 0.0.0.0:8121)
-After=network-online.target haru-122b.service velody-stt.service tts-serve.service
+Description=Velody voice gateway (phone <-> voice, intents, memory on 0.0.0.0:8121)
+After=network-online.target velody-stt.service tts-serve.service
 Wants=network-online.target velody-stt.service velody-bridge.service
 
 [Service]
