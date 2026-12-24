@@ -586,6 +586,8 @@ class Actions:
             await session.hold_haru()
         if turn.template == "chat" and not session.held and not turn.unheard and session.mode == "tap" and not await session.haru_answers():
             await session.hold_haru()  # he has tapped and said something: he is not left without a reply
+        elif turn.template == "chat" and not session.held and not turn.unheard and getattr(session, "haru", None) is None:
+            await session.hold_haru()  # no conversation is running to answer it: the mind answers instead of silence
         elif turn.template == "chat" and not session.held and not turn.unheard:
             await handover.sentence_over()
             self.show(session, turn.ask, optional=True)
