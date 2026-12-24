@@ -2194,6 +2194,10 @@ function unspell(name) {
 function enterSpace() {
   if (!take?.able) return;
   take.play(media.data);
+  if (!inSpace) { // until its first scene stands she waits for it in the middle
+    base.placeExpr = null;
+    base.place(...middle());
+  }
   settleIn();
 }
 let surroundings = null; // the description of the space, as the server has sent it last
@@ -2211,6 +2215,17 @@ function without(away) {
 }
 let inSpace = false;
 let asks = false; // he is wanted to sing, and the app knows it
+let fading = null;
+/** She goes in when the first scene stands and not before: until then the space is empty and unseen. What was last painted of her on the stage fades while it comes up. */
+function goIn(t) {
+  const { canvas, crowd, lost } = base.painter;
+  const alone = crowd.size === 1 && !lost;
+  take.seat(base, t, sig);
+  if (!alone) return;
+  canvas.style.visibility = '';
+  fading = canvas.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 600, easing: 'ease-in-out' });
+  fading.finished.then(() => crowd.size || (canvas.style.visibility = 'hidden'), () => {});
+}
 /** Its surface comes up over what was there, once, when its first picture is drawn; from then on there is no change of scene until the song is over. */
 function showSpace(on) {
   if (inSpace === on) return;
@@ -2224,6 +2239,7 @@ function leaveSpace() {
   if (!take?.able || !take.music) return;
   take.end();
   if (!inSpace) return;
+  fading?.cancel();
   showSpace(false);
   base.into(Painter.of(velodySvg), ...middle());
 }
@@ -3074,7 +3090,8 @@ function loop(ts) {
   }
   owed += dt;
   const inside = !!media.data && take?.ready; // she and the words are in the space of the song
-  if (inside) take.seat(base, t, sig);
+  if (inside && inSpace) take.seat(base, t, sig);
+  else if (inside && take.stands(t)) goIn(t);
   if (asks !== (inside && playing() && take.asks(t))) tell({ type: 'sing', on: (asks = !asks) }); // his voice does not turn the song down then
   if (frames % pace.has.rate === 0) {
     for (const [id, v] of velodies) {

@@ -252,6 +252,11 @@ export class Take {
     (this.singer ??= new Singer(v)).play(this.way?.along, t, sig);
   }
 
+  /** Whether the scene has been built in which the song is now. */
+  stands(t) {
+    return !!this.way && !!this.sets.get(this.way.scene(Math.max(0, t)))?.shaped;
+  }
+
   /** Whether he is wanted to sing now, or was a moment ago and may still be at it. */
   asks(t) {
     const along = this.way?.along;
@@ -416,7 +421,7 @@ export class Take {
     this.upload(t);
     const { way, space, verses } = this;
     const s = way.scene(t);
-    if (!this.sets.get(s)?.shaped) return false;
+    if (!this.stands(t) || v?.painter !== this.painter) return false; // she comes in before there is a picture
     for (const set of this.sets.values()) if (set.done) set.lit = Math.min(1, set.lit + dt / 1.2);
     const layers = this.layers(t, sig);
     const main = layers.find((l) => l.scene === s);
