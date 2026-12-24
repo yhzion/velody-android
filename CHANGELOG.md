@@ -2,7 +2,7 @@
 
 이 파일의 형식은 [Keep a Changelog](https://keepachangelog.com/)를 따르고, 버전은 [Semantic Versioning](https://semver.org/)을 따릅니다.
 
-## [Unreleased]
+## [1.1.7] - 2026-12-24
 
 ### Added
 
