@@ -323,8 +323,9 @@ class PreparedTest(Dances):
             p = performance.Performance.__new__(performance.Performance)
             told: list[dict] = []
             p.track, p.sung, p.beats, p.lines, p.dance, p.point, p.pointed = track, None, beats(), LINES, {"styles": ["kpop"]}, None, False
+            p.moment = 1
             p.concept = mock.Mock(sheet={})
-            p.session = mock.Mock(send=mock.AsyncMock(side_effect=lambda m: told.append(m["plan"])))
+            p.session = mock.Mock(send=mock.AsyncMock(side_effect=lambda m, of: told.append(m["plan"])))
             p.measured, p.heard, p.tasted = asyncio.Event(), asyncio.Event(), asyncio.Event()
             for e in (p.measured, p.heard, p.tasted):
                 e.set()
