@@ -1421,13 +1421,15 @@ class Actions:
         offer = self.live_offers(session)[question.waits]
         asked = question.kind not in ("", "memory")  # for these the mind's reading is not enough
         last = next((line for role, line in reversed(turn.turns) if role == "assistant"), "")
-        if not any(put and last.endswith(put) and put.rpartition(" ")[0] in getattr(last, "heard", last) for put in (question.text, question.heard, question.hint)):
-            on_screen = False  # she has said something else since, and his words may be about that; or he spoke before he had heard it
+        read = [put for put in (question.text, question.heard, question.hint) if put and last.endswith(put)]
+        whole = any(put.rpartition(" ")[0] in getattr(last, "heard", last) for put in read)  # else the order he repeats may be her own voice, reading it
+        if not read and last != question.unread or not whole and question.shown_as is None:
+            on_screen = False  # she has said something else since, and his words may be about that; or he has neither seen the question nor heard it
         heard = not turn.sounded or not question.kind  # a song or a video may have said it
         if not approved and question.kind != "change" and not consent.agrees(turn.words):  # over a song, too: a no that was none changes nothing
             return Ready(partial(self.withdraw, waits=question.waits))
         if approved and not question.button and heard and (
-                not asked or on_screen and not turn.unsure and (consent.agrees(turn.words, turn.part) or self.repeats(turn.words, question.told))):
+                not asked or on_screen and not turn.unsure and (consent.agrees(turn.words, turn.part) or whole and self.repeats(turn.words, question.told))):
             async def run(phone) -> None:
                 await self.carry_out(phone, offer, offer["run"])
 
@@ -1435,10 +1437,10 @@ class Actions:
         if question.waits == "action":
             del session.context["offers"]["action"]
         if on_screen and (question.button or turn.unsure):  # how to decide it, once
-            hint, silent = PRESS, question.hint == PRESS
+            hint, silent = PRESS, question.hint == PRESS and question.unread is None
         else:  # said once more, and then it only stays
             hint, silent = "", question.repeated and on_screen
-        again = dataclasses.replace(question, hint=hint, repeated=question.repeated or not hint, heard=question.text if silent else "",
+        again = dataclasses.replace(question, hint=hint, repeated=question.repeated or not hint, heard=question.text if silent else "", unread=None,
                                     until=question.until if silent else 0.0)
         if question.waits != "action":
             offer.update(question=again.text, again=again)
@@ -1597,20 +1599,41 @@ class Actions:
         return offer is None or offers.get("action") is offer
 
     async def _ask(self, phone, shown: asyncio.Event, turn: Turn | None, question: Question) -> bool:
-        """Put one question and carry its answer out. True when he has stopped it or left."""
-        if question.kind and not question.heard:
-            await self.tell(phone, question.hint or question.text, passing=True)
-            phone = self.phone(phone)
+        """Put one question and carry its answer out. An order is on the screen when she begins to read it aloud, and his answer silences her. True when he has
+        stopped it or left."""
+        voice = answer.Voice(self, phone, passing=True) if question.kind and not question.heard else None
+        aloud = phrases.sentences(question.hint or question.text) if voice else []
+        if voice and phone.mode == "idle":  # nothing can be asked before her voice has opened the conversation
+            self.read_out(voice, aloud)
+            await asyncio.sleep(0)
+            if phone.mode == "idle":
+                await voice.done()
+                phone = self.phone(phone)
         offer = self.offer_for(phone, turn, question)
-        question.until = question.until or time.monotonic() + answer.QUESTION_TTL_S
+        said_before = self.last_said(phone)
+        question.until = question.until or time.monotonic() + answer.QUESTION_TTL_S + (answer.READING_S if voice else 0.0)
         while (left := question.until - time.monotonic()) > 0 and self.undecided(phone, question, offer):
             self._let_go(phone)
             asking = asyncio.ensure_future(phone.ask(question.text, question.buttons, left))
             await asyncio.sleep(0)  # now the question waits, and has its id
             shown.set()
             question.shown_as = getattr(phone.question, "id", None)
+            if voice:
+                self.read_out(voice, aloud)
+                await asyncio.wait({asking, asyncio.ensure_future(voice.done())}, return_when=asyncio.FIRST_COMPLETED)
+                question.until = time.monotonic() + answer.QUESTION_TTL_S  # from now on he has all the time there is
+                if offer is not None:
+                    offer["at"] = time.time()
+                if not asking.done():
+                    voice = None
+            await asyncio.wait({asking}, timeout=max(0.0, question.until - time.monotonic()))
+            if not asking.done():
+                await phone.end_question(None)
             reply = await asking
             newest = self.phones.get(phone.device, phone)
+            if voice and (reply is not None or not phone.closed and newest is phone) and not voice.hush():
+                question.unread = said_before
+            voice = None  # it is read once
             if reply is None and (phone.closed or newest is not phone):
                 # The line is down, or was given up for a new one: on the screen again, without a word, when he is back in time.
                 phone = await self.back(phone, max(0.0, question.until - time.monotonic()))
@@ -1628,6 +1651,18 @@ class Actions:
             if await self._settled(phone, question, offer, reply):
                 break
         return False
+
+    @staticmethod
+    def read_out(voice: answer.Voice, sentences: list[str]) -> None:
+        if not voice.said:
+            for sentence in sentences:
+                voice.add(sentence)
+            voice.close()
+
+    @staticmethod
+    def last_said(session) -> str:
+        """What she has said since he last spoke, or before."""
+        return next((line for role, line in reversed(merged(session.transcript)) if role == "assistant"), "")
 
     async def _settled(self, phone, question: Question, offer: dict | None, reply: str) -> bool:
         """Do what he answered. False when the question still waits."""

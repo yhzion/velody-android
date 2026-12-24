@@ -52,6 +52,7 @@ class FakeSession:
         self.closed = False
         self.connected_at = self.last_active = time.monotonic()
         self.speaking_s = 0.0
+        self.clip_playing = self._cut = False
         self.busy_actions = 0
         self.actions = None  # set by ``ActionsCase.phone``
         self.question = None  # the one that waits, as in ``PhoneSession``
@@ -131,9 +132,20 @@ class FakeSession:
 
     async def report(self, text, again=False):
         self.reports.append(text)
-        self.transcript.append(("assistant", text))
-        await asyncio.sleep(self.speaking_s)
+        said = handover.Said(text)
+        self.transcript.append(("assistant", said))
+        said.piece, began = text, time.monotonic()
+        self.clip_playing, self._cut = self.speaking_s > 0, False
+        while (left := began + self.speaking_s - time.monotonic()) > 0 and not self._cut:
+            await asyncio.sleep(min(left, 0.01))
+            said.share = min(1.0, (time.monotonic() - began) / self.speaking_s)
+        if not self._cut:
+            said.give()
+        self.clip_playing = False
         return True
+
+    def stop_clip(self):
+        self._cut = True
 
     async def address(self, speech):
         self.reports.append(f"to {speech.audience.to}")
@@ -1469,6 +1481,148 @@ class QuestionTest(ActionsCase):
 
                 run(flow())
                 self.assertEqual(len(a.deps.memory.recorded), 1, "and its button still does it")
+
+
+class ButtonsFirstTest(ActionsCase):
+    """2026-12-24: the buttons of an order came when she had read it to its end, 4.3 to 10.7 s later, and he pressed one 1.0 to 1.9 s after that."""
+
+    ORDER, FINAL = "빌드 탭에 테스트 돌리라고 해", "빌드 탭에 로그 지우라고 해"
+
+    def world(self, order=None, speaking_s=0.6):
+        agent = FakeAgent(takes_s=60)
+        a = self.make({"template": "agent", "action": {"order": order or self.ORDER}, "say": "전할게요."}, agent=agent)
+        session = self.phone(a, speaking_s=speaking_s)
+        session.transcript = [("assistant", f"{order or self.ORDER}래요.")]
+        return a, session, agent.orders
+
+    async def until(self, condition, limit=3.0):
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(limit):
+                while not condition():
+                    await asyncio.sleep(0.005)
+
+    async def asked(self, a, session, words="그거 해 줘"):
+        """Until she has begun to read the order aloud."""
+        asking = asyncio.create_task(self.say(a, session, words))
+        await self.until(lambda: session.clip_playing)
+        return asking
+
+    def test_the_question_is_up_while_she_reads_it_and_a_press_silences_her(self):
+        a, session, gone = self.world()
+
+        async def flow():
+            await self.asked(a, session)
+            self.assertEqual(session.questions, [(f"'{self.ORDER}' 이렇게 할까요?", ["네", "아니요"])])
+            began = time.monotonic()
+            session.speaking_s = 0.0
+            await self.press(session, actions.YES["answer"], settle=0.0)
+            await self.until(lambda: gone() and not session.clip_playing)
+            self.assertLess(time.monotonic() - began, 0.3, "neither she nor the order waits for the end of the sentence")
+            await asyncio.sleep(0.1)
+
+        run(flow())
+        self.assertEqual((gone(), session.reports), ([self.ORDER], [f"'{self.ORDER}' 이렇게 할까요?", "전할게요."]))
+
+    def test_his_yes_by_voice_counts_while_she_reads(self):
+        a, session, gone = self.world()
+
+        async def flow():
+            await self.asked(a, session)
+            a.roles.plan = {"template": "approve", "action": {"target": "pending"}, "say": "네, 전할게요."}
+            session.speaking_s = 0.0
+            await self.say(a, session, "응", settle=0.2)
+
+        run(flow())
+        self.assertEqual((gone(), session.question, session.reports), ([self.ORDER], None, [f"'{self.ORDER}' 이렇게 할까요?", "네, 전할게요."]))
+
+    def test_what_cannot_be_undone_still_wants_its_button_while_she_reads(self):
+        a, session, gone = self.world(self.FINAL)
+
+        async def flow():
+            await self.asked(a, session, self.FINAL)
+            a.roles.plan = {"template": "approve", "action": {"target": "pending"}, "say": "네, 전할게요."}
+            session.speaking_s = 0.0
+            await self.say(a, session, "응", settle=0.2)
+            self.assertEqual((gone(), session.reports), ([], [f"'{self.FINAL}' 이렇게 할까요?", actions.PRESS]))
+            await self.press(session, actions.YES["answer"])
+
+        run(flow())
+        self.assertEqual(gone(), [self.FINAL])
+
+    def test_her_own_voice_reading_the_order_is_no_yes_to_it(self):
+        a, session, gone = self.world()
+
+        async def flow():
+            await self.asked(a, session)
+            session.speaking_s = 0.0
+            await self.say(a, session, self.ORDER, settle=0.2)  # what the microphone has caught of her: he says the order after he has heard it, or not at all
+
+        run(flow())
+        self.assertEqual(gone(), [])
+        self.assertIsNotNone(session.question, "it still waits")
+
+    def test_an_answer_before_she_has_begun_leaves_it_unread(self):
+        for how in ("press", "voice"):
+            a, session, gone = self.world(speaking_s=0.0)
+
+            async def flow():
+                async with a.floor(session):  # another answer is being spoken
+                    asking = asyncio.create_task(self.say(a, session, "그거 해 줘"))
+                    await self.until(lambda: session.question is not None)
+                    await asyncio.sleep(0.05)
+                    if how == "press":
+                        await self.press(session, actions.YES["answer"])
+                    else:
+                        a.roles.plan = {"template": "approve", "action": {"target": "pending"}, "say": "네, 전할게요."}
+                        await self.say(a, session, "응")
+                await asking
+                await asyncio.sleep(0.1)
+
+            run(flow())
+            self.assertEqual((gone(), session.question), ([self.ORDER], None), how)
+            self.assertNotIn(f"'{self.ORDER}' 이렇게 할까요?", session.reports)
+
+    def test_he_hears_that_it_takes_the_button_even_when_he_has_spoken_before_she_could_say_so(self):
+        a, session, gone = self.world(self.FINAL, speaking_s=0.0)
+
+        async def flow():
+            await self.say(a, session, self.FINAL)
+            a.roles.plan = {"template": "approve", "action": {"target": "pending"}, "say": "네, 전할게요."}
+            async with a.floor(session):  # another answer is being spoken
+                for _ in range(2):
+                    await self.say(a, session, "응", settle=0.1)
+                self.assertNotIn(actions.PRESS, session.reports)
+            await asyncio.sleep(0.1)
+
+        run(asyncio.wait_for(flow(), 10))
+        self.assertEqual((gone(), session.reports), ([], [f"'{self.FINAL}' 이렇게 할까요?", actions.PRESS]))
+
+    def test_his_time_begins_when_she_has_read_it(self):
+        a, session, gone = self.world(speaking_s=0.5)
+        with mock.patch.object(answer, "QUESTION_TTL_S", 0.3), mock.patch.dict(actions.OFFER_TTL_S, action=0.3):
+            async def flow():
+                await (await self.asked(a, session))
+                await self.until(lambda: not session.clip_playing)
+                await asyncio.sleep(0.2)
+                self.assertIsNotNone(session.question)
+                self.assertIn("action", a.live_offers(session), "a yes by voice would still find it")
+                await asyncio.sleep(0.2)
+                self.assertIsNone(session.question)
+
+            run(flow())
+        self.assertEqual((gone(), session.context["offers"], len(session.reports)), ([], {}, 1))
+
+    def test_words_for_somebody_else_do_not_make_her_read_it_again(self):
+        a, session, gone = self.world()
+
+        async def flow():
+            await self.asked(a, session)
+            a.roles.plan = {"template": "none"}
+            await self.say(a, session, "저쪽 테이블에 놔 주세요", settle=0.2)
+            self.assertIsNotNone(session.question)
+
+        run(flow())
+        self.assertEqual((gone(), session.reports), ([], [f"'{self.ORDER}' 이렇게 할까요?"]))
 
 
 class SeveralRequestsTest(ActionsCase):
@@ -3573,6 +3727,7 @@ class DecisionTest(ActionsCase):
 
                 async def flow():
                     await a.announce_dev("fold", devloop.task)
+                    await asyncio.sleep(0.02)  # she reads the question while it is up
                     a.roles.plan = {"template": "recall", "say": text}
                     before = len(session.reports)
                     await self.say(a, session, "지금 나 기다리는 거 뭐 있어?", settle=0.3)

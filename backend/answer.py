@@ -43,6 +43,7 @@ WAIT_S = 1.5  # an answer that needs facts and has not begun by then is bridged 
 PREPARES = "설명을 준비할게요."  # when the mind has written nothing itself
 WAIT_WORD = "잠시만요."  # when the mind has written none that can be said
 QUESTION_TTL_S = 180.0
+READING_S = 60.0  # no order takes her longer to read aloud
 BUTTONS = 4
 STEPS = 4  # requests in one utterance
 
@@ -210,7 +211,8 @@ class Question:
     hint: str = ""  # spoken in place of ``text``: how to decide it
     repeated: bool = False  # it has been said a second time
     say: str = ""  # spoken once it is agreed
-    until: float = 0.0  # when it expires, however often other words come in between
+    until: float = 0.0  # when it expires, however often other words come in between; counted from when she has read it aloud
+    unread: str | None = None  # he answered before she had begun to read it: what she had said last then
     heard: str = ""  # how it was put by voice, when that has been done already
     told: str = ""  # the order in it, to the letter
     remake: Callable[[str], Question] | None = None  # the same question about another order
@@ -463,6 +465,7 @@ class Voice:
         self._changed = asyncio.Event()
         self._warm: set[asyncio.Task] = set()
         self._task: asyncio.Task | None = None
+        self._line: tuple[Any, tuple[str, str], int] | None = None  # the phone, what it is given to say as it will stand in the conversation, and how often that stood there before
 
     def add(self, sentence: str) -> None:
         sentence = phrases.spoken(sentence.encode("utf-8", "ignore").decode())[:SAY_CHARS]  # half a surrogate cannot be sent
@@ -488,6 +491,23 @@ class Voice:
         self._ready.clear()
         self.close()
 
+    def hush(self) -> bool:
+        """He needs to hear no more of it: she stops in the middle of a word. False when she had not begun, and says nothing of it."""
+        self.drop()
+        if self._task is None or self._task.done():
+            return self._task is not None
+        phone, line, before = self._line or (None, None, 0)
+        if phone is None or phone.transcript.count(line) <= before:  # it waits for the voice, or for another answer to end
+            self._task.cancel()
+            return False
+        self.actions.spawn(self._cut(phone))
+        return True
+
+    async def _cut(self, phone) -> None:
+        while not self._task.done() and phone.clip_playing:  # a clip that is just beginning forgets that it was stopped
+            phone.stop_clip()
+            await asyncio.sleep(0.05)
+
     async def done(self) -> bool:
         """False when the phone went away before the end; the rest is told when it is back."""
         self.close()
@@ -504,6 +524,8 @@ class Voice:
         async with self.actions.floor(self.session):
             while words := await self._more():
                 phone = self.actions.phone(self.session)
+                line = ("assistant", phrases.spoken(words))
+                self._line = phone, line, phone.transcript.count(line)
                 if phone.closed or not await phone.report(words, again=True):
                     break
                 if len(phrases.normalize(getattr(phone, "said", words))) < len(phrases.normalize(words)):
