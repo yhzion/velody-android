@@ -323,7 +323,8 @@ def _fetch(video: str, folder: Path, sound: bool) -> Path:
     rest = ["-N", "4", "-o", str(folder / f"{video}.{kind}.%(ext)s"), f"https://www.youtube.com/watch?v={video}"]
     try:
         music._run_ytdlp(["--no-js-runtimes", "-f", unsolved, *rest], None)
-    except music.MusicError:
+    except music.MusicError as why:
+        log.info("%s of %s takes the long way: %s", "sound" if sound else "pictures", video, str(why)[-120:])
         for piece in folder.glob(f"{video}.{kind}.*"):
             piece.unlink()
         music._run_ytdlp(["-f", pick, *rest], None)
