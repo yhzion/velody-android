@@ -676,5 +676,40 @@ Genie duplicate line four
             self.assertEqual(music._read_lyrics("좋은 날", "아이유", "ref"), ["첫 줄", "둘째 줄"])
 
 
+class AlbumTest(unittest.TestCase):
+    """The shop names a Korean singer and her albums in Latin letters."""
+
+    ALBUMS = [("송영주", "찬송 모음", 1, 9), ("Song Young Joo", "Jazz Meets Hymns", 12, 1), ("Song Young Joo", "Simplicity - Single", 1, 2), ("Song Young Joo", "Simplicity", 13, 3), ("Woong San", "Longing for Mother", 1, 4)]
+    SONGS = [("Sky Blue", 1, 3), ("Spring Again", 1, 1), ("Encore", 2, 1), ("Awakening Morning", 1, 2)]
+
+    def fetch(self, url):
+        asked = parse_qs(urlparse(url).query)
+        if "/search" in url:
+            return {"results": [{"artistName": by, "collectionName": name, "trackCount": n, "collectionId": at, "releaseDate": "2026-10-19T07:00:00Z"} for by, name, n, at in self.ALBUMS]}
+        self.opened = asked["id"]
+        return {"results": [{"wrapperType": "collection"}, *({"kind": "song", "trackName": name, "artistName": "Song Young Joo", "discNumber": disc, "trackNumber": at, "trackTimeMillis": 1000} for name, disc, at in self.SONGS)]}
+
+    def test_an_album_is_found_by_its_sound_and_its_songs_stand_in_order(self) -> None:
+        for title in ("심플리시티", "Simplicity"):
+            songs = music.album("송영주", title, fetch=self.fetch)
+            self.assertEqual((self.opened, [song["title"] for song in songs]), (["3"], ["Spring Again", "Awakening Morning", "Sky Blue", "Encore"]), title)
+
+    def test_an_album_of_another_name_is_chosen_from_the_list_or_not_at_all(self) -> None:
+        given = []
+        self.assertEqual(music.album("송영주", "재즈로 만난 찬송가", lambda names: given.append(names), fetch=self.fetch), [])
+        self.assertTrue(any(name.startswith("Jazz Meets Hymns") for name in given[0]))
+        self.assertFalse(any("Longing" in name for name in given[0]), "another singer's")
+        self.assertTrue(music.album("송영주", "재즈로 만난 찬송가", lambda names: next(n for n, name in enumerate(names) if "Hymns" in name), fetch=self.fetch))
+        self.assertEqual(self.opened, ["1"])
+
+    def test_the_recording_is_the_one_as_long_as_on_the_album(self) -> None:
+        song = {"title": "Flowers Fall", "artist": "송영주", "by": "Song Young Joo", "duration_ms": 281246}
+        entries = [{"id": "live", "title": "피아니스트 송영주 'Flowers Fall'", "duration": 393, "channel": "TBS eFM", "uploader": "TBS eFM"},
+                   {"id": "record", "title": "Flowers Fall", "duration": 282, "channel": "Youngjoo Song", "uploader": "Youngjoo Song"},
+                   {"id": "other", "title": "Late Fall", "duration": 281, "channel": "Youngjoo Song", "uploader": "Youngjoo Song"}]
+        self.assertEqual(music.recording(song, lambda args: search_json(entries))["id"], "record")
+        self.assertIsNone(music.recording(song, lambda args: search_json(entries[2:])))
+
+
 if __name__ == "__main__":
     unittest.main()
