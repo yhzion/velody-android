@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
-from test_stage_sandbox import HOME, StageTest, lookup
+from test_stage_sandbox import HOME, StageTest, lookup, model_choice
 
 PHOTO = {"key": "tower.jpg", "of": "남산서울타워", "source": "위키미디어 공용"}
 QUOTES = {"USD": {"name": "미국 USD", "currency": "USD", "value": 1339.1, "unit": "KRW"},
@@ -199,11 +199,11 @@ class LookUpTest(Staged):
         self.patch("QUICK_PATIENCE", 0.05)
 
         def speak(model, *rest):
-            if model != lookup.QUICK:
+            if model != model_choice.chosen("fast"):
                 raise urllib.error.URLError("quota spent")
             time.sleep(0.3)
             self.speak(model, *rest)
-        for asker in ("some/model", lookup.QUICK):  # also when there is no rival at all
+        for asker in ("some/model", model_choice.chosen("fast")):  # also when there is no rival at all
             with self.subTest(asker), mock.patch.object(lookup.models, "stream_model", speak):
                 self.assertIn("encyclopedia", lookup.look_up("남산타워 보여 줘", asker))
 

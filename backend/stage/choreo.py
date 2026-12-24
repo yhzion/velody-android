@@ -13,12 +13,12 @@ import threading
 import time
 import zlib
 
+import model_choice
 import models
 import songs
 from common import WEB
 
 log = logging.getLogger("choreo")
-CHOREOGRAPHERS = ("datamaker/bunker-flash", "anthropic/claude-opus-5-6")
 EFFORT = "none"  # 11 to 20 s; with "low" 77, and no better
 PLAN_S = 40.0  # for one of them, and what is there by then counts; until then she dances by rule
 MOST = 420  # characters of a move of its own
@@ -167,7 +167,7 @@ async def plan(track: dict, sections: list[dict], text: dict[int, str], sheet: d
     if file.is_file():
         return json.loads(file.read_text())
     prompt = _song(track, sections, text, sheet, beats)
-    for model in CHOREOGRAPHERS:
+    for model in model_choice.pool("dance"):
         t0, said, stop = time.monotonic(), [], threading.Event()
         try:
             await asyncio.wait_for(asyncio.to_thread(models.stream_model, model, PROMPT.replace("{DANCES}", _told()), prompt, said.append, stop, 6000, effort=EFFORT), PLAN_S)

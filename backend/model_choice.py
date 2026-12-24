@@ -1,4 +1,4 @@
-"""Which language models Velody thinks and draws with, chosen by the boss from the live OpenCodeX catalogue."""
+"""Which language model does what for Velody, chosen by the boss role by role from the live OpenCodeX catalogue."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -18,7 +19,35 @@ BASE_URL = "http://127.0.0.1:10100/v1"
 CHAT_URL = f"{BASE_URL}/chat/completions"
 HEADERS = {"Content-Type": "application/json", "Authorization": "Bearer opencodex-loopback"}
 PATH = Path.home() / ".config" / "velody" / "models.json"
-DEFAULTS = {"mind": "datamaker/bunker-flash", "screen": "datamaker/bunker-flash", "song": "datamaker/bunker-flash"}
+BUNKER, OPUS, SONNET = "datamaker/bunker-flash", "anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6"
+
+
+@dataclass(frozen=True)
+class Role:
+    """A part of Velody's work that a language model does."""
+
+    title: str
+    about: str  # what he reads under the title when he chooses
+    default: str = BUNKER
+    stand_ins: tuple[str, ...] = ()  # asked in this order when the chosen one fails; `mind` has its own in model_roles.json
+    effort: str = "low"  # what it is asked with when it is tried
+    within: float = 8  # seconds: an answer that takes longer is of no use here
+    sees: bool = False  # it is shown pictures
+
+
+ROLES = {  # in the order in which he sees them
+    "mind": Role("대화와 판단", "말씀을 알아듣고, 무엇을 할지 정해서 대답해요."),
+    "fast": Role("빠른 판단", "옆 사람과 나누는 말을 가려내고, 찾은 자료를 간추려요. 2초 안에 답하는 모델만 쓸 수 있어요.", effort="none", within=2),
+    "screen": Role("화면 만들기", "대답에 맞는 화면을 그려요."),
+    "lesson": Role("선생님 설명", "단계별로 가르치는 수업을 쓰고, 틀린 곳이 없는지 확인해요.", OPUS, within=30),
+    "eyes": Role("그림과 영상 보기", "사진과 무대 영상을 보고 알맞은 것을 골라요. 그림을 볼 수 있는 모델만 쓸 수 있어요.", stand_ins=(BUNKER, OPUS), effort="none", sees=True),
+    "song": Role("노래 장면", "노래의 장면을 연출하고, 새 노래를 지어요. 다음에 트는 노래부터 바뀌어요."),
+    "dance": Role("안무", "노래에 맞는 춤을 짜요.", stand_ins=(BUNKER, OPUS), effort="none"),
+    "lyrics": Role("가사 번역", "외국어 가사를 한국어로 옮겨요.", stand_ins=(BUNKER, OPUS, SONNET), effort="none"),
+    "agent": Role("맡긴 일", "파일 정리나 조사처럼 맡기신 일을 해요.", stand_ins=(BUNKER, OPUS), within=30),
+    "app": Role("앱 고치기", "슬라임 앱에 기능을 넣거나 고쳐요.", within=30),
+}
+DEFAULTS = {id: role.default for id, role in ROLES.items()}
 
 Transport = Callable[[str, dict, dict, float], dict]
 
@@ -216,33 +245,41 @@ def _resting(cheapest: dict[str, str]) -> set[str]:
 
 # --- The choice ---
 
-CHOICE_SECONDS = 8  # what the quickest role allows a model
 _choice_lock = threading.Lock()
+# A red square, for a model that has to see
+RED = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAT0lEQVR42u3PQQkAAAgEsAtx/ZMZxgi+hcEKLNO+FgEBAQEBAQEBAQEBAQEBAQEB"
+       "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQGBywKqxUDxqh7TUQAAAABJRU5ErkJggg==")
 
 
 def current() -> dict[str, str]:
-    """The model ids in use: `{"mind", "screen", "song"}`."""
+    """The model id in use for every role."""
     try:
         return {**DEFAULTS, **json.loads(PATH.read_text(encoding="utf-8"))}
     except FileNotFoundError:
         return dict(DEFAULTS)
 
 
+def chosen(role: str) -> str:
+    return current()[role]
+
+
+def pool(role: str) -> list[str]:
+    """The chosen model, then those that stand in for it."""
+    return list(dict.fromkeys((chosen(role), *ROLES[role].stand_ins)))
+
+
+def offered() -> list[dict]:
+    """The roles as he sees them, `{"id", "title", "about"}`."""
+    return [{"id": id, "title": role.title, "about": role.about} for id, role in ROLES.items()]
+
+
 def choose(slot: str, id: str) -> str | None:
-    """Use this model from now on. If it does not answer, nothing changes and the reason comes back in Korean."""
-    if slot not in DEFAULTS:
-        raise ValueError(f"unknown slot: {slot}")
+    """Use this model for a role from now on. If it cannot do that work, nothing changes and the reason comes back in Korean."""
+    if slot not in ROLES:
+        raise ValueError(f"unknown role: {slot}")
     if not any(item["id"] == id for item in catalog()):
         return "지금 목록에 없는 모델이에요."
-    messages = [
-        {"role": "system", "content": "한국어로 아주 짧게 답한다."},
-        {"role": "user", "content": "하늘은 무슨 색이야? 한 단어로 답해."},
-    ]
-    try:
-        why = None if ask(id, messages, 60, "low", CHOICE_SECONDS) else "빈 대답만 돌아와요."
-    except Exception as exc:
-        why = _why(exc)
-    if why:
+    if why := _unfit(id, ROLES[slot]):
         return f"{readable(id)} 모델을 쓸 수 없어요. {why}"
     with _choice_lock:
         PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -252,7 +289,24 @@ def choose(slot: str, id: str) -> str | None:
     return None
 
 
-def _why(exc: Exception) -> str:
+def _unfit(id: str, role: Role) -> str | None:
+    """Tries the model the way this role will use it."""
+    ask_it = "하늘은 무슨 색이야? 한 단어로 답해."
+    if role.sees:
+        ask_it = [{"type": "image_url", "image_url": {"url": RED}}, {"type": "text", "text": "이 그림은 무슨 색이야? 한 단어로 답해."}]
+    messages = [{"role": "system", "content": "한국어로 아주 짧게 답한다."}, {"role": "user", "content": ask_it}]
+    try:
+        said = ask(id, messages, 60, role.effort, role.within)
+    except Exception as exc:
+        return _why(exc, role)
+    if not said:
+        return "빈 대답만 돌아와요."
+    if role.sees and not re.search(r"빨|붉|적색|레드|red", said.lower()):
+        return "그림을 알아보지 못해요."
+    return None
+
+
+def _why(exc: Exception, role: Role) -> str:
     if isinstance(exc, urllib.error.HTTPError):
         with exc:
             detail = exc.read().decode("utf-8", "replace")
@@ -266,10 +320,10 @@ def _why(exc: Exception) -> str:
         if exc.code in (401, 403):
             return "로그인이 풀려 있어요."
         if exc.code < 500:
-            return "대화 요청을 받아 주지 않아요."
+            return "그림을 보지 못해요." if role.sees else "대화 요청을 받아 주지 않아요."
         return "지금 응답이 없어요. 잠시 뒤에 다시 골라 주세요."
     if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
-        return f"{CHOICE_SECONDS}초 안에 대답하지 못해서 대화하기에는 느려요."
+        return f"{role.within:g}초 안에 대답하지 못해서 이 일을 맡기기에는 느려요."
     if isinstance(exc, OSError):
         return "모델 서버에 연결하지 못했어요."
     return "알아들을 수 없는 대답이 돌아와요."

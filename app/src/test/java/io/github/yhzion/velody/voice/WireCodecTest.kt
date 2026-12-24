@@ -141,9 +141,16 @@ class WireCodecTest {
         assertEquals(7L, numbered.sentence)
 
         val models = WireCodec.decodeServerEvent(
-            """{"type":"models","items":[{"id":"p/m","name":"엠","provider":"피"}],"current":{"mind":"p/m","screen":"q/n","song":"r/o"},"error":null}""",
+            """{"type":"models","items":[{"id":"p/m","name":"엠","provider":"피"}],"roles":[{"id":"mind","title":"대화","about":"대답해요."},{"id":"song","title":"노래","about":"연출해요."}],"current":{"mind":"p/m","song":"q/n"},"error":null}""",
         ) as ServerEvent.Models
-        assertEquals(ModelCatalog(listOf(ModelItem("p/m", "엠", "피")), mind = "p/m", screen = "q/n", song = "r/o"), models.catalog)
+        assertEquals(
+            ModelCatalog(
+                items = listOf(ModelItem("p/m", "엠", "피")),
+                roles = listOf(ModelRole("mind", "대화", "대답해요."), ModelRole("song", "노래", "연출해요.")),
+                current = mapOf("mind" to "p/m", "song" to "q/n"),
+            ),
+            models.catalog,
+        )
 
         val error = WireCodec.decodeServerEvent("""{"type":"error","code":"busy","message":"잠시만요"}""")
                 as ServerEvent.Error

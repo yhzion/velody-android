@@ -30,14 +30,13 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import means
+import model_choice
 
 log = logging.getLogger("velody.agent")
 
 OMP = shutil.which("omp") or str(Path.home() / ".local/bin/omp")
 STATE = Path(os.environ.get("VELODY_AGENT_STATE", Path.home() / ".local/state/velody"))
 RUN = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "velody-jobs"  # memory, not a disk
-# The second goes on where the first has given up without an answer.
-MODELS = os.environ.get("VELODY_AGENT_MODELS", "datamaker/bunker-flash anthropic/claude-opus-5-6").split()
 THINKING = os.environ.get("VELODY_AGENT_THINKING", "high")
 HERE = Path(__file__).resolve().parent
 
@@ -223,7 +222,7 @@ def start(order: str, prompt: str, *, device: str = "", tabs: bool = False, agre
     allowed = [m.name for m in means.MEANS if m.allows and means.allowed(m)] if private else []
     system = (HERE / ("agent_private_prompt.md" if private else "agent_system_prompt.md")).read_text().replace("{means}", means.for_agent())
     _write(job.folder / "system.md", system)
-    _write(job.folder / "spec.json", json.dumps({"order": order, "private": private, "chore": chore, "means": allowed, "models": MODELS, "thinking": THINKING, "omp": os.path.realpath(OMP),
+    _write(job.folder / "spec.json", json.dumps({"order": order, "private": private, "chore": chore, "means": allowed, "models": model_choice.pool("agent"), "thinking": THINKING, "omp": os.path.realpath(OMP),
                                                  "work": job.work, "memory": str(job.memory)}, ensure_ascii=False))
     _write(job.memory / "prompt.txt", prompt)
     _save(job)

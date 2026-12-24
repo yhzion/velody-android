@@ -2,6 +2,7 @@ package io.github.yhzion.velody.ui
 
 import io.github.yhzion.velody.voice.ModelCatalog
 import io.github.yhzion.velody.voice.ModelItem
+import io.github.yhzion.velody.voice.ModelRole
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -14,6 +15,11 @@ class ModelPickerTest {
     private val deepseek = ModelItem("opencode-go/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "OpenCode Go")
     private val bunker = ModelItem("datamaker/bunker-flash", "Bunker Flash", "데이터메이커")
     private val all = listOf(opus, sonnet, gpt, gemini, deepseek, bunker)
+    private val mind = ModelRole("mind", "대화와 판단", "")
+    private val song = ModelRole("song", "노래 장면", "")
+
+    private fun catalog(error: String? = null, mind: ModelItem = opus, song: ModelItem = opus) =
+        ModelCatalog(all, listOf(this.mind, this.song), mapOf("mind" to mind.id, "song" to song.id), error)
 
     private fun find(query: String): List<ModelItem> {
         val tokens = searchTokens(query)
@@ -53,26 +59,25 @@ class ModelPickerTest {
 
     @Test
     fun aChoiceWaitsForTheGatewayAndEndsAccepted() {
-        val before = ModelCatalog(all, mind = opus.id, screen = opus.id)
-        val choice = ModelChoice(ModelSlot.SCREEN, bunker, before)
+        val before = catalog()
+        val choice = ModelChoice(song, bunker, before)
         assertTrue(choice.settle(before, online = true).waiting)
         assertTrue(choice.settle(before.ask(), online = true).waiting)
-        assertTrue(choice.settle(before.copy(screen = bunker.id), online = true).accepted)
+        assertTrue(choice.settle(catalog(song = bunker), online = true).accepted)
     }
 
     @Test
-    fun theModelForSongsIsChosenByItself() {
-        val before = ModelCatalog(all, mind = opus.id, screen = opus.id, song = opus.id)
-        val choice = ModelChoice(ModelSlot.SONG, bunker, before)
-        assertTrue(choice.settle(before.ask().answer(before.copy(screen = bunker.id, error = "x")), online = true).refusal != null)
-        assertTrue(choice.settle(before.copy(song = bunker.id), online = true).accepted)
+    fun theSameModelInAnotherRoleIsNotTheAnswerToAChoice() {
+        val before = catalog()
+        val choice = ModelChoice(song, bunker, before)
+        assertEquals("느려요.", choice.settle(before.ask().answer(catalog("느려요.", mind = bunker)), online = true).refusal)
     }
 
     @Test
     fun aRefusedChoiceKeepsItsReason() {
-        val before = ModelCatalog(all, mind = opus.id, screen = opus.id)
-        val choice = ModelChoice(ModelSlot.MIND, gpt, before)
-        val refused = choice.settle(before.ask().answer(before.copy(error = "사용 한도를 다 썼어요.")), online = true)
+        val before = catalog()
+        val choice = ModelChoice(mind, gpt, before)
+        val refused = choice.settle(before.ask().answer(catalog("사용 한도를 다 썼어요.")), online = true)
         assertEquals("사용 한도를 다 썼어요.", refused.refusal)
         assertEquals(refused, refused.settle(before, online = true))
         assertTrue(!choice.settle(before, online = false).waiting)
@@ -80,19 +85,19 @@ class ModelPickerTest {
 
     @Test
     fun theSameRefusalTwiceEndsTheSecondWaitingToo() {
-        val refusal = ModelCatalog(all, mind = opus.id, screen = opus.id, error = "대답이 없어요.")
+        val refusal = catalog("대답이 없어요.")
         val before = ModelCatalog(pending = 1, asked = 1).answer(refusal)
-        val choice = ModelChoice(ModelSlot.MIND, gpt, before)
+        val choice = ModelChoice(mind, gpt, before)
         assertEquals("대답이 없어요.", choice.settle(before.ask().answer(refusal), online = true).refusal)
     }
 
     @Test
     fun theListThatWasStillOnItsWayIsNotTheAnswerToAChoice() {
-        val list = ModelCatalog(all, mind = opus.id, screen = opus.id)
+        val list = catalog()
         val before = list.ask() // the sheet has just been opened over a list from earlier
-        val choice = ModelChoice(ModelSlot.MIND, gpt, before)
+        val choice = ModelChoice(mind, gpt, before)
         val listed = before.ask().answer(list)
         assertTrue(choice.settle(listed, online = true).waiting)
-        assertTrue(choice.settle(listed.answer(list.copy(mind = gpt.id)), online = true).accepted)
+        assertTrue(choice.settle(listed.answer(catalog(mind = gpt)), online = true).accepted)
     }
 }

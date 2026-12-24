@@ -4,5 +4,5 @@
   "deep": [{"slot": "mind", "reasoning_effort": "high", "timeout": 120}, {"model": "datamaker/bunker-flash", "reasoning_effort": "high", "timeout": 120}],
   "hard": [{"slot": "mind", "reasoning_effort": "high", "timeout": 180}, {"model": "datamaker/bunker-flash", "reasoning_effort": "max", "timeout": 240}],
   "creative": [{"slot": "mind", "reasoning_effort": "low", "timeout": 20}, {"model": "datamaker/bunker-flash", "reasoning_effort": "low", "timeout": 30}],
-  "lesson": [{"model": "anthropic/claude-opus-5-6", "reasoning_effort": "low", "timeout": 150}]
+  "lesson": [{"slot": "lesson", "reasoning_effort": "low", "timeout": 150}]
 }

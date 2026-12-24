@@ -1,5 +1,6 @@
 package io.github.yhzion.velody.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -47,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +66,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -72,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.yhzion.velody.voice.ModelCatalog
 import io.github.yhzion.velody.voice.ModelItem
+import io.github.yhzion.velody.voice.ModelRole
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -81,24 +85,13 @@ private val Quiet = Color(0xFFB7BED3)
 private val Good = Color(0xFF7BE3A1)
 private val Bad = Color(0xFFFF9B9B)
 
-/** What a language model does for Velody; [wire] names it to the gateway. */
-enum class ModelSlot(val wire: String, val title: String) {
-    MIND("mind", "대화와 판단"),
-    SCREEN("screen", "화면 만들기"),
-    SONG("song", "노래 장면"),
-}
-
-internal fun ModelCatalog.chosen(slot: ModelSlot): String = when (slot) {
-    ModelSlot.MIND -> mind
-    ModelSlot.SCREEN -> screen
-    ModelSlot.SONG -> song
-}
+internal fun ModelCatalog.chosen(role: ModelRole): String = current[role.id].orEmpty()
 
 // ---- A choice on its way to the gateway ----
 
 /** The gateway tries the model before it accepts it, so a choice is answered a moment after the touch. */
 internal data class ModelChoice(
-    val slot: ModelSlot,
+    val role: ModelRole,
     val item: ModelItem,
     /** The catalogue at the moment of the touch: the answer is there once everything asked since then is answered. */
     val before: ModelCatalog,
@@ -110,7 +103,7 @@ internal data class ModelChoice(
 
 internal fun ModelChoice.settle(models: ModelCatalog, online: Boolean): ModelChoice = when {
     !waiting -> this
-    models.chosen(slot) == item.id -> copy(accepted = true)
+    models.chosen(role) == item.id -> copy(accepted = true)
     !online -> copy(refusal = "연결이 끊겨서 바꾸지 못했어요.")
     models.loading || models.asked == before.asked -> this
     else -> copy(refusal = models.error?.takeIf { it.isNotBlank() } ?: "바꾸지 못했어요.")
@@ -176,7 +169,8 @@ fun ModelSettings(
     onRequest: () -> Unit,
     onChoose: (slot: String, id: String) -> Unit,
 ) {
-    var picking by remember { mutableStateOf<ModelSlot?>(null) }
+    var open by rememberSaveable { mutableStateOf(false) }
+    var picking by remember { mutableStateOf<ModelRole?>(null) }
     var choice by remember { mutableStateOf<ModelChoice?>(null) }
     val haptics = LocalHapticFeedback.current
 
@@ -194,32 +188,63 @@ fun ModelSettings(
     }
 
     Column {
-        Text("언어 모델", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-        ModelSlot.entries.forEach { slot ->
-            ModelRow(
-                slot = slot,
-                models = models,
-                online = online,
-                choice = choice?.takeIf { it.slot == slot },
-                // One choice at a time: the gateway's answer does not say which one it belongs to.
-                enabled = online && choice?.waiting != true,
-                onClick = { picking = slot },
-            )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .clickable(
+                    enabled = models.roles.isNotEmpty(),
+                    role = Role.Button,
+                    onClickLabel = if (open) "접기" else "펼치기",
+                ) { open = !open }
+                .semantics { stateDescription = if (open) "펼쳐짐" else "접힘" }
+                .heightIn(min = 68.dp)
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("언어 모델", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    when {
+                        models.roles.isNotEmpty() -> "${models.roles.size}가지 역할마다 고를 수 있어요"
+                        !online -> "연결되면 고를 수 있어요"
+                        models.loading -> "불러오는 중…"
+                        else -> "모델을 불러오지 못했어요"
+                    },
+                    fontSize = 16.sp,
+                    color = Quiet,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            if (models.roles.isNotEmpty()) Glyph(if (open) UP else DOWN, Quiet)
+        }
+        AnimatedVisibility(open) {
+            Column {
+                models.roles.forEach { role ->
+                    ModelRow(
+                        role = role,
+                        models = models,
+                        choice = choice?.takeIf { it.role == role },
+                        // One choice at a time: the gateway's answer does not say which one it belongs to.
+                        enabled = online && choice?.waiting != true,
+                        onClick = { picking = role },
+                    )
+                }
+            }
         }
     }
 
-    picking?.let { slot ->
+    picking?.let { role ->
         ModelPicker(
-            title = slot.title,
+            role = role,
             models = models,
-            chosen = models.chosen(slot),
             onRetry = onRequest,
             onPick = { item ->
-                if (item.id == models.chosen(slot)) {
+                if (item.id == models.chosen(role)) {
                     choice = null
                 } else {
-                    choice = ModelChoice(slot, item, before = models)
-                    onChoose(slot.wire, item.id)
+                    choice = ModelChoice(role, item, before = models)
+                    onChoose(role.id, item.id)
                 }
             },
             onClosed = { picking = null },
@@ -229,21 +254,15 @@ fun ModelSettings(
 
 @Composable
 private fun ModelRow(
-    slot: ModelSlot,
+    role: ModelRole,
     models: ModelCatalog,
-    online: Boolean,
     choice: ModelChoice?,
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    val id = models.chosen(slot)
-    val present = when {
-        id.isNotEmpty() -> models.items.firstOrNull { it.id == id }?.let { "${it.name} · ${it.provider}" }
-            ?: id.substringAfterLast('/').replace('-', ' ')
-        !online -> "연결되면 고를 수 있어요"
-        models.loading -> "불러오는 중…"
-        else -> "모델을 불러오지 못했어요"
-    }
+    val id = models.chosen(role)
+    val present = models.items.firstOrNull { it.id == id }?.let { "${it.name} · ${it.provider}" }
+        ?: id.substringAfterLast('/').replace('-', ' ')
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -254,7 +273,7 @@ private fun ModelRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(slot.title, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+            Text(role.title, fontSize = 20.sp, fontWeight = FontWeight.Medium)
             Text(if (choice?.waiting == true) choice.item.name else present, fontSize = 16.sp, color = Quiet)
             val (note, color) = when {
                 choice == null -> null to Quiet
@@ -285,9 +304,8 @@ private fun ModelRow(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ModelPicker(
-    title: String,
+    role: ModelRole,
     models: ModelCatalog,
-    chosen: String,
     onRetry: () -> Unit,
     onPick: (ModelItem) -> Unit,
     onClosed: () -> Unit,
@@ -305,9 +323,8 @@ private fun ModelPicker(
         contentWindowInsets = { WindowInsets.statusBars }, // the list runs on under the navigation bar
     ) {
         ModelPickerContent(
-            title = title,
+            role = role,
             models = models,
-            chosen = chosen,
             onRetry = onRetry,
             onPick = {
                 onPick(it)
@@ -320,9 +337,8 @@ private fun ModelPicker(
 
 @Composable
 internal fun ModelPickerContent(
-    title: String,
+    role: ModelRole,
     models: ModelCatalog,
-    chosen: String,
     onRetry: () -> Unit,
     onPick: (ModelItem) -> Unit,
     onClose: () -> Unit,
@@ -339,7 +355,7 @@ internal fun ModelPickerContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                title,
+                role.title,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f).semantics { heading() },
@@ -348,6 +364,7 @@ internal fun ModelPickerContent(
                 Glyph(CROSS, Quiet)
             }
         }
+        Text(role.about, fontSize = 16.sp, color = Quiet, modifier = Modifier.padding(start = 22.dp, end = 22.dp, bottom = 12.dp))
         Crossfade(
             targetState = when {
                 models.items.isNotEmpty() -> Contents.LIST
@@ -360,7 +377,7 @@ internal fun ModelPickerContent(
             when (contents) {
                 Contents.LIST -> Column(Modifier.fillMaxSize()) {
                     SearchField(query, onQuery = { query = it })
-                    ModelList(models.items, chosen, query, onPick)
+                    ModelList(models.items, models.chosen(role), query, onPick)
                 }
                 Contents.WAITING -> Notice("쓸 수 있는 모델을 알아보고 있어요") {
                     CircularProgressIndicator(Modifier.size(34.dp), strokeWidth = 3.dp)
@@ -496,6 +513,8 @@ private fun Notice(text: String, extra: @Composable () -> Unit = {}) {
 
 private val CHECK = listOf(5f to 12.5f, 10f to 17.5f, 19.5f to 7f)
 private val CHEVRON = listOf(9.5f to 5.5f, 16f to 12f, 9.5f to 18.5f)
+private val DOWN = listOf(5.5f to 9.5f, 12f to 16f, 18.5f to 9.5f)
+private val UP = listOf(5.5f to 14.5f, 12f to 8f, 18.5f to 14.5f)
 private val CROSS = listOf(6.5f to 6.5f, 17.5f to 17.5f, 12f to 12f, 17.5f to 6.5f, 6.5f to 17.5f)
 private val LENS = listOf(15.5f to 15.5f, 20f to 20f)
 

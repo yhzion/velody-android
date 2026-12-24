@@ -31,6 +31,7 @@ with mock.patch.dict(os.environ, ALONE):
     import cues  # noqa: F401 (imported here so that it binds to the empty home)
     import director  # noqa: F401 (imported here so that it binds to the empty home)
     import lookup  # noqa: F401 (imported here so that it binds to the empty home)
+    import model_choice  # noqa: F401 (imported here so that it binds to the empty home)
     import painter  # noqa: F401 (imported here so that it binds to the empty home)
     import song_concept
 
@@ -43,7 +44,8 @@ class StageTest(unittest.TestCase):
         self.program = mock.Mock(side_effect=FileNotFoundError("no programs in tests"))
         for patch in (mock.patch.dict(os.environ, ALONE), mock.patch("urllib.request.urlopen", self.internet),
                       mock.patch("subprocess.run", self.program), mock.patch("subprocess.Popen", self.program),
-                      mock.patch.object(song_concept, "look_up", return_value=song_concept.Evidence())):
+                      mock.patch.object(song_concept, "look_up", return_value=song_concept.Evidence()),
+                      mock.patch.object(model_choice, "PATH", HOME / ".config/velody/models.json")):  # another test may have imported it before
             patch.start()
             self.addCleanup(patch.stop)
         logging.disable(logging.CRITICAL)
