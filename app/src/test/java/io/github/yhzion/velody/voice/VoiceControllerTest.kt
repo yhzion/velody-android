@@ -3,6 +3,7 @@ package io.github.yhzion.velody.voice
 import android.content.Context
 import android.content.Intent
 import io.github.yhzion.velody.VelodyService
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.audiofx.AcousticEchoCanceler
 import androidx.test.core.app.ApplicationProvider
@@ -12,6 +13,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -80,6 +82,13 @@ class VoiceControllerTest {
             hooks = h
             FakeLink(h).also { link = it }
         }
+    }
+
+    /** A recorder that is left running reads on through the tests after this one. */
+    @After
+    fun down() {
+        controller.stopFromService()
+        idle()
     }
 
     /** Waits until the audio thread has done what it was asked for. */
@@ -277,6 +286,22 @@ class VoiceControllerTest {
         hooks.onEvent(ServerEvent.UserText("노래 틀어 줘", 1)) // the corrected words come late
         idle()
         assertEquals(1f, song.leftVolume)
+    }
+
+    @Test
+    fun aTouchKeepsThePhonesMicrophoneForOneRequestAndHoldingTheOrbAsksForTheEarphones() {
+        val worn = android.bluetooth.BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET
+        shadowOf(manager).addAvailableCommunicationDevice(bluetooth(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, worn), false)
+        shadowOf(manager).setOutputDevices(listOf(bluetooth(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, worn)))
+        goOnline()
+        controller.onOrbTap()
+        idle()
+        assertNull(manager.communicationDevice)
+        assertEquals("bt_a2dp", link.sent("aecho").last().getString("output"))
+        assertTrue("her voice is in his ears only", link.sent("aecho").last().getBoolean("aecho"))
+        controller.onOrbLongPress()
+        pass(1_000)
+        assertEquals(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, manager.communicationDevice?.type)
     }
 
     @Test

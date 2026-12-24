@@ -302,7 +302,7 @@ class VoiceController(
             syncService(true)
             return
         }
-        audio.setCaptureMode(effective)
+        audio.setCaptureMode(effective, inHand = machine.mode == Mode.TAP)
         syncService(effective != CaptureMode.OFF)
     }
 

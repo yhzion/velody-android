@@ -121,8 +121,165 @@ class PcmJitterBuffer(
 }
 
 /**
+ * Makes one sound of the recorders that follow each other in a conversation: opening the next one takes half a second, a
+ * Bluetooth microphone two, and he speaks from the touch on. The recorder that is heard stays it until the next really
+ * delivers, and the next goes on at the very sample where the old one ends, by the clock both were read with.
+ *
+ * Blocks come in from the recorders' own threads; [hear] gets them one after the other. [taken] tells which recorder may go.
+ */
+internal class MicRelay<M : Any>(private val hear: (ShortArray, Int) -> Unit, private val taken: (old: M, by: M) -> Unit) {
+    /** Where a recorder is on the clock. A read can return late but never early, so the earliest of the last few is right. */
+    private class Line {
+        private val zeros = LongArray(3)
+        private var blocks = 0
+        private var read = 0L
+
+        /** The clock at the end of the block of [count] samples that was read at [now]. */
+        fun end(count: Int, now: Long): Long {
+            read += count
+            zeros[blocks++ % zeros.size] = now - read
+            var zero = zeros[0]
+            for (i in 1 until minOf(blocks, zeros.size)) zero = minOf(zero, zeros[i])
+            return zero + read
+        }
+    }
+
+    /** The recorder that is heard. */
+    @Volatile
+    var heard: M? = null
+        private set
+
+    /** The one that is to follow it. */
+    @Volatile
+    var coming: M? = null
+        private set
+
+    private var heardLine = Line()
+    private var heardTo = 0L // the clock at the last sample that was heard
+    private var late = 0L // samples of the heard recorder that the one before it has already delivered
+
+    private var comingLine = Line()
+    private val held = ArrayDeque<ShortArray>() // what [coming] delivered lately
+    private var heldSamples = 0
+    private var heldTo = 0L
+    private var waited = 0L
+    private var otherPlace = false
+    private var pause = EnergyGate(hangTimeMs = PAUSE_MS)
+
+    /**
+     * [mic] is heard at once if none is, otherwise as soon as it delivers. [otherPlace]: it does not hear what the present
+     * one hears at the same moment (a Bluetooth link is a tenth of a second behind), so it takes over while he pauses, where
+     * nothing can be said twice or be missing.
+     */
+    @Synchronized
+    fun begin(mic: M, otherPlace: Boolean = false) {
+        if (heard == null) {
+            heard = mic
+            heardLine = Line()
+            late = 0
+            return
+        }
+        forgetComing()
+        coming = mic
+        this.otherPlace = otherPlace
+        pause = EnergyGate(hangTimeMs = PAUSE_MS)
+    }
+
+    /** [mic] recorded [count] samples, read when the clock (in samples) said [now]. [delivers]: they are sound of the
+     * microphone it was opened for, not of another one or of a link that is still being made. */
+    @Synchronized
+    fun push(mic: M, samples: ShortArray, count: Int, now: Long, delivers: Boolean = true) {
+        if (mic === heard) {
+            heardTo = heardLine.end(count, now)
+            pass(samples, count)
+            if (coming == null) return
+            if (otherPlace) pause.process(samples, 0, count)
+            change()
+        } else if (mic === coming) {
+            if (!delivers) {
+                clearHeld()
+                return
+            }
+            held.addLast(samples.copyOf(count))
+            heldSamples += count
+            heldTo = comingLine.end(count, now)
+            waited += count
+            while (heldSamples - held.first().size >= HOLD) heldSamples -= held.removeFirst().size
+            change()
+        }
+    }
+
+    /** [mic] is closed or broken; if it was heard, the one that was to follow takes its place with all it has. */
+    @Synchronized
+    fun end(mic: M) {
+        if (mic === coming) forgetComing()
+        if (mic !== heard) return
+        heard = null
+        if (coming != null) follow(mic, 0)
+    }
+
+    private fun change() {
+        if (waited < SETTLE) return
+        val from = heldTo - heldSamples
+        if (from > heardTo) {
+            // Nothing may be missing between the two: wait for the present one, unless it has stopped delivering.
+            if (heldSamples < HOLD) return
+        } else if (otherPlace && pause.isOpen && waited < PATIENCE) {
+            return
+        }
+        follow(heard ?: return, maxOf(heardTo - from, 0L))
+    }
+
+    /** [coming] is heard from now on, without its first [known] samples. */
+    private fun follow(old: M, known: Long) {
+        val next = coming ?: return
+        heard = next
+        heardLine = comingLine
+        heardTo = maxOf(heldTo, heardTo)
+        late = known
+        val delivered = held.toList()
+        forgetComing()
+        for (block in delivered) pass(block, block.size)
+        taken(old, next)
+    }
+
+    private fun pass(samples: ShortArray, count: Int) {
+        if (late == 0L) return hear(samples, count)
+        val skipped = minOf(late, count.toLong()).toInt()
+        late -= skipped
+        if (skipped < count) hear(samples.copyOfRange(skipped, count), count - skipped)
+    }
+
+    private fun forgetComing() {
+        coming = null
+        clearHeld()
+    }
+
+    private fun clearHeld() {
+        held.clear()
+        heldSamples = 0
+        waited = 0
+        comingLine = Line()
+    }
+
+    companion object {
+        /** So much sound of the next recorder shows that it delivers, and where it is on the clock. */
+        const val SETTLE = AudioMath.SAMPLE_RATE * 3 / 10
+
+        /** So much of it is kept; a present recorder that is further behind has stopped. */
+        const val HOLD = AudioMath.SAMPLE_RATE
+
+        /** Longer than a Bluetooth link is behind. */
+        const val PAUSE_MS = 300
+
+        /** In a noise that never lets a pause be found the next one takes over all the same: the phone may be in his pocket. */
+        const val PATIENCE = AudioMath.SAMPLE_RATE * 10
+    }
+}
+
+/**
  * Full-duplex voice audio: 24 kHz mono PCM16 capture with platform AEC/NS/AGC and a
- * voice-communication AudioTrack fed from [PcmJitterBuffer]. Capture and playback run on
+ * voice-communication AudioTrack fed from [PcmJitterBuffer]. Each recorder and playback run on
  * their own threads; everything that opens, routes and closes the audio runs on [thread], so no caller waits for it.
  */
 internal class DuplexAudio(private val context: Context, private val thread: AudioThread) {
@@ -159,8 +316,18 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     @Volatile
     private var sessionActive = false
 
-    @Volatile
-    private var audioRecord: AudioRecord? = null
+    /** An open recorder with its effects and the thread that reads it. [call]: one of the call audio mode, with its echo
+     * canceller. [device]: the type of microphone it was opened for. */
+    private class Microphone(val record: AudioRecord, val call: Boolean, val device: Int) {
+        var canceller: AcousticEchoCanceler? = null
+        var suppressor: NoiseSuppressor? = null
+        var reader: Thread? = null
+
+        @Volatile
+        var closed = false
+    }
+
+    private val microphones = MicRelay<Microphone>(::hear) { old, by -> thread.handler.post { takenOver(old, by) } }
 
     @Volatile
     private var audioTrack: AudioTrack? = null
@@ -204,6 +371,8 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
             if (fits(next.route)) {
                 route = next
                 routeAudio()
+                // The headset went while its microphone was still awaited: the phone's own one is it now.
+                if (microphones.coming != null) listenWith(call = true, microphoneOf(route?.device?.type))
             } else {
                 // Its audio objects are built for the other kind. Devices come and go in several steps: act on the last.
                 thread.handler.removeCallbacks(rebuild)
@@ -240,7 +409,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     /** The conversation goes on with audio objects of the other kind; what she has not said yet is kept. */
     private fun rebuildForRoute() {
         if (!sessionActive || !sessionDuplex || !call.on || fits(decideRoute().route)) return
-        stopSession(tell = false, keepVoice = true)
+        stopSession(tell = false, keepVoice = true, keepMicrophone = true)
         startSession(true)
     }
 
@@ -273,8 +442,19 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
 
     private fun decideRoute(): RouteChoice {
         val calls = if (Build.VERSION.SDK_INT >= 31) audioManager.availableCommunicationDevices else outputDevices()
-        return chooseRoute(calls.map(::soundDevice), bluetoothMusic()?.let(::soundDevice)).also { nextRoute = it.route }
+        val music = bluetoothMusic()?.let(::soundDevice)
+        var choice = chooseRoute(calls.map(::soundDevice), music)
+        if (inHand && choice.route == AudioRoute.HEADSET) {
+            // The phone is nearer to his mouth than to his pocket, and its microphone is open already; the headset's comes
+            // two seconds later and takes the music's sound down to a call's. What he wears is only listened to.
+            chooseRoute(emptyList(), music).takeIf { it.route == AudioRoute.HEADPHONES }?.let { choice = it }
+        }
+        nextRoute = choice.route
+        return choice
     }
+
+    /** He opened this conversation with a touch for one request and has the phone in his hand. */
+    private var inHand = false
 
     /** The route a conversation would take, as far as is known, for those who must not wait for the audio system. */
     @Volatile
@@ -284,14 +464,15 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     private var cancellerAvailable = false
 
     private val routing = AudioRouting.OnRoutingChangedListener { of ->
-        if (of === audioRecord || of === audioTrack) tellAudioInUse()
+        if (of === microphones.heard?.record || of === audioTrack) tellAudioInUse()
     }
     private var toldAudio: AudioInUse? = null
 
     /** Names the microphone and the output in use, in the log and to the gateway: the real ones once the system says them. */
     private fun tellAudioInUse(always: Boolean = false) {
         val planned = route?.device?.type
-        val mic = audioRecord?.routedDevice?.type ?: microphoneOf(planned)
+        val heard = microphones.heard
+        val mic = heard?.record?.routedDevice?.type ?: heard?.device ?: microphoneOf(planned)
         val output = audioTrack?.routedDevice?.type ?: planned ?: bluetoothMusic()?.type ?: AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
         val now = AudioInUse(cancelsEcho, deviceName(mic), deviceName(output))
         if (now == toldAudio && !always) return
@@ -319,7 +500,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
                     val before = route?.route?.call
                     call.enter()
                     if (before != route?.route?.call) { // a headset came or the loudspeaker went during the call
-                        stopSession(tell = false, keepVoice = true)
+                        stopSession(tell = false, keepVoice = true, keepMicrophone = true)
                         startSession(true)
                     }
                 } else {
@@ -343,11 +524,6 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         audioManager.removeOnModeChangedListener(modes)
         modesHeard = false
     }
-
-    private var echoCanceler: AcousticEchoCanceler? = null
-    private var noiseSuppressor: NoiseSuppressor? = null
-    @Volatile
-    private var captureThread: Thread? = null
 
     @Volatile
     private var playbackThread: Thread? = null
@@ -473,16 +649,28 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
      * session with echo cancellation and Velody's voice track, except with a Bluetooth loudspeaker
      * (see [AudioRoute]): there the phone's audio mode stays alone as well.
      *
-     * Returns at once. An opening that is no longer wanted when its turn comes is left out; a closing never is, because
+     * [inHand]: he touched the phone for one request and holds it, so it listens itself even when he wears a headset.
+     *
+     * Returns at once. What is recorded from now on is already heard as [mode] asks, whatever the audio system still has
+     * to open for it. An opening that is no longer wanted when its turn comes is left out; a closing never is, because
      * the gateway is told of it.
      */
-    fun setCaptureMode(mode: CaptureMode) {
-        wanted.set(mode)
-        thread.run { if (mode == CaptureMode.OFF || mode == wanted.get()) switchTo(mode) }
+    fun setCaptureMode(mode: CaptureMode, inHand: Boolean = false) {
+        if (wanted.getAndSet(mode) != mode) askedAt = System.nanoTime()
+        thread.run { if (mode == CaptureMode.OFF || mode == wanted.get()) switchTo(mode, inHand) }
     }
 
-    private fun switchTo(mode: CaptureMode) {
-        if (mode == captureMode) return
+    private fun switchTo(mode: CaptureMode, inHand: Boolean) {
+        if (mode == captureMode) {
+            // One request became a conversation: the phone may go into his pocket now. The other way round nothing is
+            // gained by a change, the headset's microphone is open.
+            if (this.inHand && !inHand) {
+                this.inHand = false
+                call.outputChanged()
+            }
+            return
+        }
+        this.inHand = inHand
         val previous = captureMode
         captureMode = mode
         if (micHandedOver && mode != CaptureMode.OFF) {
@@ -499,11 +687,10 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
             }
             !sessionActive -> startSession(duplex)
             sessionDuplex != duplex -> {
-                stopSession(tell = false) // the next session tells what it has; nothing reports "none" in between
+                // The next session tells what it has; nothing reports "none" in between.
+                stopSession(tell = false, keepMicrophone = true)
                 startSession(duplex)
             }
-
-            else -> gate.reset()
         }
         Log.d(TAG, "capture mode $previous -> $mode (active=$sessionActive, duplex=$sessionDuplex)")
     }
@@ -550,7 +737,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
 
     /** Whether the live session really keeps her voice out: its echo canceller was attached for it, or none is needed. */
     val cancelsEcho: Boolean
-        get() = sessionActive && sessionDuplex && (echoCanceler != null || route?.route == AudioRoute.HEADPHONES)
+        get() = sessionActive && sessionDuplex && ((microphones.coming ?: microphones.heard)?.canceller != null || route?.route == AudioRoute.HEADPHONES)
 
     fun flushPlayback() {
         jitter.clear()
@@ -569,48 +756,22 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         }
         try {
             sessionDuplex = duplex
-            // One call audio mode for the whole conversation (#90), set before the audio objects are built so
-            // the voice-communication source and its echo canceller get the route from the first sample.
-            if (duplex && !debugNeverCommunication) call.enter()
+            if (duplex) {
+                // He speaks already: something listens before the call audio mode is set, which takes half a second.
+                if (microphones.heard == null) openMicrophone(call = false, AudioDeviceInfo.TYPE_BUILTIN_MIC)
+                // One call audio mode for the whole conversation (#90), set before the call's audio objects are built so
+                // the voice-communication source and its echo canceller get the route from the first sample.
+                if (!debugNeverCommunication) call.enter()
+            }
             // Without the call audio mode there is no canceller to feed: the microphone is taken unprocessed, and her
             // voice is music to the phone, so it comes out where the music plays and nothing is routed anew.
             val callAudio = duplex && route?.route?.call != false
-            val minRec = AudioRecord.getMinBufferSize(
-                AudioMath.SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-            )
-            val recBufferBytes = maxOf(minRec, AudioMath.SAMPLE_RATE * 2 * 2 / 5)
-            // Not privacy sensitive: that would keep the microphone from every other app. Velody hands
-            // it over to an app that starts recording instead (see recordingWatch).
-            val record = AudioRecord.Builder()
-                .setAudioSource(if (callAudio) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION)
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setSampleRate(AudioMath.SAMPLE_RATE)
-                        .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .build(),
-                )
-                .setBufferSizeInBytes(recBufferBytes)
-                .setPrivacySensitive(false)
-                .build()
-            if (record.state != AudioRecord.STATE_INITIALIZED) {
-                record.release()
+            if (!listenWith(callAudio, if (callAudio) microphoneOf(route?.device?.type) else AudioDeviceInfo.TYPE_BUILTIN_MIC)) {
                 call.leave()
                 givenUp()
-                Log.e(TAG, "AudioRecord not initialized")
+                Log.e(TAG, "no microphone")
                 return
             }
-            audioRecord = record
-            synchronized(ownSessions) {
-                ownSessions.addLast(record.audioSessionId)
-                while (ownSessions.size > 8) ownSessions.removeFirst()
-            }
-            watch()
-            if (callAudio) attachEffects(record.audioSessionId)
-            record.addOnRoutingChangedListener(routing, thread.handler)
-            gate.reset()
             micSmoother.reset()
             voiceSmoother.reset()
             micWaveform.reset()
@@ -618,9 +779,6 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
             uplink = if (duplex) Uplink(open = route?.route == AudioRoute.LOUDSPEAKER) else null
             sessionActive = true
             tellAudioInUse(always = true)  // what this session's audio really has
-            // Each loop goes on only while it is the session's own thread: it is named before it starts.
-            Thread({ audioThread("velody-capture") { captureLoop() } }, "velody-capture").also { captureThread = it }.start()
-
             if (!duplex) return
 
             val minTrack = AudioTrack.getMinBufferSize(
@@ -650,6 +808,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
             track.addOnRoutingChangedListener(routing, thread.handler)
             if (debugMute) track.setVolume(0f)
             track.play()
+            // The loop goes on only while it is the session's own thread: it is named before it starts.
             Thread({ audioThread("velody-playback") { playbackLoop() } }, "velody-playback").also { playbackThread = it }.start()
         } catch (e: Exception) {
             Log.e(TAG, "audio session start failed", e)
@@ -664,18 +823,113 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         captureMode = CaptureMode.OFF
     }
 
-    private fun attachEffects(sessionId: Int) {
+    /** Hears him with a recorder for [device], one of the call audio mode or not. The present one stays until it delivers. */
+    private fun listenWith(call: Boolean, device: Int): Boolean {
+        fun Microphone.fits() = this.call == call && (!call || this.device == device)
+        val heard = microphones.heard
+        val coming = microphones.coming
+        if (coming != null) {
+            if (coming.fits()) return true
+            close(coming)
+        }
+        if (heard?.fits() == true) return true
+        // Without the new one the present one goes on: a worse microphone is better than none.
+        return openMicrophone(call, device) || microphones.heard != null
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openMicrophone(call: Boolean, device: Int): Boolean {
+        val minRec = AudioRecord.getMinBufferSize(
+            AudioMath.SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        val recBufferBytes = maxOf(minRec, AudioMath.SAMPLE_RATE * 2 * 2 / 5)
+        val record = try {
+            // Not privacy sensitive: that would keep the microphone from every other app. Velody hands
+            // it over to an app that starts recording instead (see recordingWatch).
+            AudioRecord.Builder()
+                .setAudioSource(if (call) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(AudioMath.SAMPLE_RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .build(),
+                )
+                .setBufferSizeInBytes(recBufferBytes)
+                .setPrivacySensitive(false)
+                .build()
+        } catch (e: Exception) {
+            Log.e(TAG, "AudioRecord not built", e)
+            return false
+        }
+        if (record.state != AudioRecord.STATE_INITIALIZED) {
+            record.release()
+            Log.e(TAG, "AudioRecord not initialized")
+            return false
+        }
+        synchronized(ownSessions) {
+            ownSessions.addLast(record.audioSessionId)
+            while (ownSessions.size > 8) ownSessions.removeFirst()
+        }
+        watch()
+        // The phone's own microphone stays it when the call audio mode turns to a headset: Android would move a running
+        // recorder there with a hole in the middle of a word.
+        if (!call) ownMicrophone()?.let { record.setPreferredDevice(it) }
+        val mic = Microphone(record, call, device)
+        if (call) attachEffects(mic)
+        record.addOnRoutingChangedListener(routing, thread.handler)
+        microphones.begin(mic, otherPlace = device != AudioDeviceInfo.TYPE_BUILTIN_MIC)
+        mic.reader = Thread({ audioThread("velody-capture") { captureLoop(mic) } }, "velody-capture").also { it.start() }
+        return true
+    }
+
+    /** The phone's microphone, unless one on a cable is there: that one is nearer to him and the system's own choice. */
+    private fun ownMicrophone(): AudioDeviceInfo? {
+        val inputs = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+        if (inputs.any { it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || it.type == AudioDeviceInfo.TYPE_USB_HEADSET }) return null
+        return inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+    }
+
+    /** [by] is heard now, and [old] has nothing left to do. */
+    private fun takenOver(old: Microphone, by: Microphone) {
+        close(old)
+        if (microphones.heard !== by) return
+        Log.i(TAG, "microphone taken over by ${deviceName(by.record.routedDevice?.type ?: by.device)} ${(System.nanoTime() - askedAt) / 1_000_000} ms after it was asked for")
+        if (sessionActive) tellAudioInUse()
+    }
+
+    private fun close(mic: Microphone) {
+        if (mic.closed) return
+        mic.closed = true
+        microphones.end(mic)
+        try {
+            mic.record.stop()
+        } catch (_: Exception) {
+        }
+        joinThread(mic.reader)
+        releaseEffect(mic.canceller)
+        releaseEffect(mic.suppressor)
+        try {
+            mic.record.release()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun attachEffects(mic: Microphone) {
+        val sessionId = mic.record.audioSessionId
         try {
             if (!debugNoAec && AcousticEchoCanceler.isAvailable()) {
                 // It counts only once it is really switched on: a canceller that cannot be is no reference.
-                echoCanceler = AcousticEchoCanceler.create(sessionId)?.takeIf { it.setEnabled(true) == AudioEffect.SUCCESS }
+                mic.canceller = AcousticEchoCanceler.create(sessionId)?.takeIf { it.setEnabled(true) == AudioEffect.SUCCESS }
             }
         } catch (e: Exception) {
             Log.w(TAG, "AEC unavailable", e)
         }
         try {
             if (NoiseSuppressor.isAvailable()) {
-                noiseSuppressor = NoiseSuppressor.create(sessionId)?.apply { enabled = true }
+                mic.suppressor = NoiseSuppressor.create(sessionId)?.apply { enabled = true }
             }
         } catch (e: Exception) {
             Log.w(TAG, "NS unavailable", e)
@@ -693,8 +947,9 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
             if (audioManager.communicationDevice?.type == device.type) return
             communicationDeviceSet = trySetCommunicationDevice(device)
             if (!communicationDeviceSet && target.route == AudioRoute.HEADSET) {
-                audioManager.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-                    ?.let { communicationDeviceSet = trySetCommunicationDevice(it) }
+                val speaker = audioManager.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                speaker?.let { communicationDeviceSet = trySetCommunicationDevice(it) }
+                route = RouteChoice(AudioRoute.PHONE, speaker?.let(::soundDevice)) // nobody waits for the headset's microphone
             }
         } else {
             val speaker = target.route == AudioRoute.PHONE
@@ -740,15 +995,11 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         }
     }
 
-    private fun stopSession(tell: Boolean = true, keepVoice: Boolean = false) {
-        if (!sessionActive && audioRecord == null && audioTrack == null) return
+    /** [keepMicrophone]: another session follows, and what he says until its own microphone is open is heard by this one. */
+    private fun stopSession(tell: Boolean = true, keepVoice: Boolean = false, keepMicrophone: Boolean = false) {
+        if (!sessionActive && microphones.heard == null && audioTrack == null) return
         sessionActive = false
-        val rec = audioRecord
         val track = audioTrack
-        try {
-            rec?.stop()
-        } catch (_: Exception) {
-        }
         try {
             track?.pause()
             track?.flush()
@@ -756,25 +1007,18 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         }
         if (!keepVoice && (sessionDuplex || captureMode == CaptureMode.OFF)) jitter.clear()
         jitter.wake()
-        joinThread(captureThread)
-        joinThread(playbackThread)
-        captureThread = null
-        playbackThread = null
-
-        releaseEffect(echoCanceler)
-        releaseEffect(noiseSuppressor)
-        echoCanceler = null
-        noiseSuppressor = null
-        try {
-            rec?.release()
-        } catch (_: Exception) {
+        if (!keepMicrophone) {
+            microphones.coming?.let(::close)
+            microphones.heard?.let(::close)
+            heardAs = CaptureMode.OFF
         }
+        joinThread(playbackThread)
+        playbackThread = null
         try {
             track?.stop()
             track?.release()
         } catch (_: Exception) {
         }
-        audioRecord = null
         audioTrack = null
         uplink = null
         herVoice = null
@@ -820,63 +1064,103 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         }
     }
 
-    @SuppressLint("MissingPermission")
-    private fun captureLoop() {
+    private fun captureLoop(mic: Microphone) {
         val buf = ShortArray(AudioMath.SAMPLE_RATE / 10) // 100 ms reads
-        var chunker = AudioMath.Chunker()
-        var lastMode: CaptureMode? = null
+        val opened = System.nanoTime()
+        var sounded = 0L // samples since it delivers
+        var live = false
         try {
-            if (debugCapture == null) audioRecord?.startRecording()
-        } catch (e: Exception) {
-            Log.e(TAG, "startRecording failed", e)
-            return
-        }
-        try {
-            // A restarted session owns the new thread; an old one that was still blocked exits here.
-            while (sessionActive && captureMode != CaptureMode.OFF && Thread.currentThread() === captureThread) {
-                val mode = captureMode
-                if (mode != lastMode) {
-                    chunker = AudioMath.Chunker()
-                    if (mode == CaptureMode.GATED) gate.reset()
-                    lastMode = mode
-                }
+            if (debugCapture == null) mic.record.startRecording()
+            while (!mic.closed) {
                 val source = debugCapture
                 val n = if (source != null) {
                     val block = source()
                     if (block == null || block.isEmpty()) 0 else minOf(block.size, buf.size).also { System.arraycopy(block, 0, buf, 0, it) }
-                } else try {
-                    audioRecord?.read(buf, 0, buf.size) ?: -1
-                } catch (_: Exception) {
-                    -1
+                } else {
+                    mic.record.read(buf, 0, buf.size)
                 }
-                if (n <= 0) {
-                    if (n < 0) break else continue
+                val now = System.nanoTime() / 1_000 * AudioMath.SAMPLE_RATE / 1_000_000
+                if (n < 0) break
+                if (n == 0) continue
+                if (!live && mic === microphones.coming) {
+                    // A recorder that is still being switched on gives nothing but zeros, and one for a headset records
+                    // with the phone's microphone until the link stands. Of the phone's own a second of zeros is silence.
+                    // A link that does not come is not waited for longer: this recorder has the echo canceller.
+                    val own = mic.device == AudioDeviceInfo.TYPE_BUILTIN_MIC || System.nanoTime() - opened > LINK_NS
+                    val there = own || source != null || mic.record.routedDevice?.type == mic.device
+                    if (there) sounded += n else sounded = 0
+                    live = there && ((0 until n).any { buf[it].toInt() != 0 } || own && sounded >= AudioMath.SAMPLE_RATE)
                 }
-                val level = micSmoother.next(AudioMath.dbLevel(AudioMath.rms(buf, 0, n)))
-                micLevel = level
-                micWaveform.push(level)
-                emitLevels()
-
-                val l = listener
-                when (mode) {
-                    CaptureMode.FULL -> {
-                        val end = System.nanoTime() / 1_000_000
-                        val hers = herVoice?.sounds(end - n * 1000L / AudioMath.SAMPLE_RATE, end) == true
-                        uplink?.push(buf, n, musicLoudness(), hers) { samples, count ->
-                            chunker.push(samples, 0, count) { chunk -> l?.onCapture(chunk) }
-                        }
-                    }
-                    CaptureMode.GATED -> {
-                        val frames = gate.process(buf, 0, n)
-                        for (frame in frames) chunker.push(frame) { chunk -> l?.onCapture(chunk) }
-                    }
-
-                    CaptureMode.OFF -> Unit
-                }
+                microphones.push(mic, buf, n, now, live)
             }
         } catch (e: Exception) {
-            Log.e(TAG, "capture loop failed", e)
+            if (!mic.closed) Log.e(TAG, "capture loop failed", e)
         }
+        microphones.end(mic)
+    }
+
+    // What follows belongs to the thread of the microphone that is heard; [microphones] lets in one at a time.
+    private var heardAs = CaptureMode.OFF
+    private var chunker = AudioMath.Chunker()
+    private val unsent = ArrayDeque<ShortArray>() // the last sound the wake gate kept back
+
+    /** When the present mode was asked for, and how much was heard since. */
+    @Volatile
+    private var askedAt = 0L
+    private var heardSince = 0L
+
+    private fun hear(samples: ShortArray, count: Int) {
+        val mode = wanted.get() // not the session's: the touch counts at once, the session follows it half a second later
+        if (mode != heardAs) hearAs(mode)
+        if (mode == CaptureMode.OFF) return
+        val level = micSmoother.next(AudioMath.dbLevel(AudioMath.rms(samples, 0, count)))
+        micLevel = level
+        micWaveform.push(level)
+        emitLevels()
+        if (mode == CaptureMode.GATED) {
+            val frames = gate.process(samples, 0, count)
+            for (frame in frames) send(frame, frame.size)
+            if (frames.isNotEmpty()) {
+                unsent.clear()
+            } else {
+                unsent.addLast(samples.copyOf(count))
+                if (unsent.size > BEFORE_TOUCH_BLOCKS) unsent.removeFirst()
+            }
+            return
+        }
+        val end = System.nanoTime() / 1_000_000
+        val hers = herVoice?.sounds(end - count * 1000L / AudioMath.SAMPLE_RATE, end) == true
+        val up = uplink
+        when {
+            // The microphone that only stands in has no canceller.
+            hers && microphones.coming != null -> send(ShortArray(count), count)
+            up != null -> up.push(samples, count, musicLoudness(), hers, ::send)
+            else -> send(samples, count)
+        }
+        val before = heardSince
+        heardSince += count
+        if (before < HEARD_LOG_SAMPLES && heardSince >= HEARD_LOG_SAMPLES) {
+            val passed = (System.nanoTime() - askedAt) / 1_000_000
+            val heard = heardSince * 1000 / AudioMath.SAMPLE_RATE
+            Log.i(TAG, "since the touch: $heard ms heard in $passed ms, microphone ${deviceName(microphones.heard?.device ?: 0)}")
+        }
+    }
+
+    private fun hearAs(mode: CaptureMode) {
+        val opens = mode == CaptureMode.FULL && heardAs == CaptureMode.GATED
+        // What he was saying when he touched the phone goes on; the rest of an older sound does not.
+        if (!opens || unsent.isNotEmpty()) chunker = AudioMath.Chunker()
+        // Holding the orb takes half a second to count, and he may speak while he does it.
+        if (opens) for (block in unsent) send(block, block.size)
+        unsent.clear()
+        gate.reset()
+        heardSince = 0
+        heardAs = mode
+    }
+
+    private fun send(samples: ShortArray, count: Int) {
+        val l = listener
+        chunker.push(samples, 0, count) { chunk -> l?.onCapture(chunk) }
     }
 
     private fun playbackLoop() {
@@ -933,6 +1217,15 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
 
         /** A Bluetooth device comes and goes in steps (its calls, its music): the route follows once they are over. */
         private const val SETTLE_MS = 500L
+
+        /** A headset's link stands after two seconds, or something is wrong with it. */
+        private const val LINK_NS = 6_000_000_000L
+
+        /** So many blocks of 100 ms before the touch are heard as well. */
+        private const val BEFORE_TOUCH_BLOCKS = 6
+
+        /** After so much sound the log says how long it took: a hole in it would show. */
+        private const val HEARD_LOG_SAMPLES = AudioMath.SAMPLE_RATE * 3L
 
         private val MUSIC_ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
