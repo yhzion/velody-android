@@ -107,10 +107,16 @@ function backdrop(s, ground) {
   });
   const put = (name, size, k, more) => {
     const form = s.own.forms[name];
-    const [x, z] = rim[k % 120].map((v, c) => v + (v - s.middle[c]) * more);
-    if (!form || way.stopped(s, x, z, back.close ? 0.5 : 3)) return;
+    if (!form) return;
     const [p, q] = [rim[(k + 118) % 120], rim[(k + 2) % 120]];
-    out.push({ name, back: true, parts: form.parts, x, y: way.ground(s, x, z, ground.relief) - (ground.relief ? 0.6 : 0), z, yaw: back.close ? Math.atan2(p[1] - q[1], q[0] - p[0]) : Math.PI / 2 - Math.atan2(mz - z, mx - x), size, seed: way.seed + k * 13 });
+    for (const further of [0, 0.15, 0.35, 0.6]) { // what is wide would reach before a line: it stands further away, or not at all
+      const [x, z] = rim[k % 120].map((v, c) => v + (v - s.middle[c]) * (more + further));
+      if (way.stopped(s, x, z, back.close ? 0.5 : 3)) return;
+      const item = { name, back: true, parts: form.parts, x, y: way.ground(s, x, z, ground.relief) - (ground.relief ? 0.6 : 0), z, yaw: back.close ? Math.atan2(p[1] - q[1], q[0] - p[0]) : Math.PI / 2 - Math.atan2(mz - z, mx - x), size, seed: way.seed + k * 13 };
+      if (way.hides(s, item, s.own.matters)) continue;
+      out.push(item);
+      return;
+    }
   };
   let [free, n] = [0, 0];
   for (let k = 0; k < 120; k++) { // one beside the other

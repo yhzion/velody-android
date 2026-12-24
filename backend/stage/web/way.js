@@ -1742,6 +1742,18 @@ export class Way {
     return this.composed(s, out, plan, (name, x, z, yaw, t) => stand(name, x, z, yaw, t, { id: id++, gap: 0.05 }), sets);
   }
 
+  /** Whether a thing stands before a line while it is read. */
+  hides(s, item, matters) {
+    const list = boxes(item, matters, true);
+    return s.boards.some((b) => {
+      const [board, points] = [plate(b), aims(b, 9, 4)];
+      return [0.02, 0.25, 0.5, 0.75, 1].some((u) => {
+        const e = this.read(s, 'at', lerp(b.t0, b.read, u));
+        return list.some((q) => inFront(q, e, board) || points.some((p) => blocks(q, e, p)));
+      });
+    });
+  }
+
   /** Looks at the scene second by second as the camera will: whatever fills the picture from near by goes, and where there is nothing to be seen something
    *  is put, as far away as it looks well. */
   composed(s, out, plan, stand, sets) {
