@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Velody herself; the layers are painted by tools/stage/icon.mjs. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@mipmap/ic_velody_background" />
+    <foreground android:drawable="@mipmap/ic_velody_foreground" />
+    <monochrome android:drawable="@drawable/ic_velody_mono" />
+</adaptive-icon>
