@@ -346,7 +346,7 @@ def _ask(question: str, picture: bytes | None, patience: float) -> dict:
     content: list[dict] = [{"type": "text", "text": question}]
     if picture:
         content.insert(0, {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(picture).decode()}})
-    body = {"model": model_choice.chosen("eyes"), "max_tokens": 200, "temperature": 0, "reasoning_effort": "none", "messages": [{"role": "user", "content": content}]}
+    body = model_choice.shaped({"model": model_choice.chosen("eyes"), "max_tokens": 200, "temperature": 0, "reasoning_effort": "none", "messages": [{"role": "user", "content": content}]})
     req = urllib.request.Request(CHAT_URL, data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json", "Authorization": f"Bearer {API_KEY}"})
     with urllib.request.urlopen(req, timeout=patience) as r:

@@ -19,7 +19,8 @@ BASE_URL = "http://127.0.0.1:10100/v1"
 CHAT_URL = f"{BASE_URL}/chat/completions"
 HEADERS = {"Content-Type": "application/json", "Authorization": "Bearer opencodex-loopback"}
 PATH = Path.home() / ".config" / "velody" / "models.json"
-BUNKER, OPUS, SONNET, HAIKU = "datamaker/bunker-flash", "anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6", "anthropic/claude-haiku-5-5"
+BUNKER, OPUS, SONNET = "datamaker/bunker-flash", "anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6"
+GLIMMER = "local/dmvm-flash"  # Muse Glimmer on this workstation, two instances behind one address
 GLM = "zai/glm-5.4"  # the last to stand in: it answers when all of Anthropic is away
 
 
@@ -42,13 +43,13 @@ ROLES = {  # in the order in which he sees them
     "screen": Role("화면 만들기", "대답에 맞는 화면을 그려요."),
     "lesson": Role("선생님 설명", "단계별로 가르치는 수업을 쓰고, 틀린 곳이 없는지 확인해요.", OPUS, within=30),
     "speech": Role("사람들 앞에서 하는 말", "앞에 있는 사람들에게 할 이야기를 써요. 바로 인사하는 동안 쓰니까 조금 느려도 돼요.", OPUS, within=30),
-    "eyes": Role("그림과 영상 보기", "사진과 무대 영상을 보고 알맞은 것을 골라요. 그림을 볼 수 있는 모델만 쓸 수 있어요.", stand_ins=(HAIKU, OPUS, GLM), effort="none", sees=True),
-    "support": Role("대화 지원", "곁에서 오가는 말을 듣고, 지금 도움이 될 카드를 골라요.", SONNET, stand_ins=(HAIKU, GLM), effort="none", within=7),
+    "eyes": Role("그림과 영상 보기", "사진과 무대 영상을 보고 알맞은 것을 골라요. 그림을 볼 수 있는 모델만 쓸 수 있어요.", stand_ins=(GLIMMER, OPUS, GLM), effort="none", sees=True),
+    "support": Role("대화 지원", "곁에서 오가는 말을 듣고, 지금 도움이 될 카드를 골라요.", SONNET, stand_ins=(GLIMMER, GLM), effort="none", within=7),
     "notes": Role("대화 요약", "대화 지원으로 적어 둔 말을 회의록처럼 정리해요.", SONNET, stand_ins=(OPUS, GLM), within=90),
     "song": Role("노래 장면", "노래의 장면을 연출하고, 새 노래를 지어요. 다음에 트는 노래부터 바뀌어요."),
-    "dance": Role("안무", "노래에 맞는 춤을 짜요.", stand_ins=(HAIKU, OPUS, GLM), effort="none"),
-    "lyrics": Role("가사 번역", "외국어 가사를 한국어로 옮겨요.", stand_ins=(HAIKU, OPUS, SONNET, GLM), effort="none"),
-    "agent": Role("맡긴 일", "파일 정리나 조사처럼 맡기신 일을 해요.", stand_ins=(HAIKU, OPUS, GLM), within=30),
+    "dance": Role("안무", "노래에 맞는 춤을 짜요.", stand_ins=(GLIMMER, OPUS, GLM), effort="none"),
+    "lyrics": Role("가사 번역", "외국어 가사를 한국어로 옮겨요.", stand_ins=(GLIMMER, OPUS, SONNET, GLM), effort="none"),
+    "agent": Role("맡긴 일", "파일 정리나 조사처럼 맡기신 일을 해요.", stand_ins=(GLIMMER, OPUS, GLM), within=30),
     "app": Role("앱 고치기", "벨로디 앱에 기능을 넣거나 고쳐요.", within=30),
 }
 DEFAULTS = {id: role.default for id, role in ROLES.items()}
@@ -60,8 +61,32 @@ Transport = Callable[[str, dict, dict, float], dict]
 
 # Reasoning models spend completion tokens on thinking first; without headroom a
 # short answer budget (e.g. a 60-token title) comes back as empty content.
-REASONING_HEADROOM = {"low": 1024, "medium": 2048, "high": 4096, "max": 8192}
+REASONING_HEADROOM = {"low": 1024, "medium": 2048, "high": 4096, "xhigh": 8192, "max": 8192}
 _refused_efforts: set[tuple[str, str]] = set()
+
+# The chat template of Muse Glimmer 1.5 draws this as a thought that is finished, so the model writes its answer at once (#94).
+FINISHED_THOUGHT = {"role": "assistant", "content": "", "reasoning_content": "Answer now.", "reasoning": "Answer now."}
+
+
+HEADER_TOKENS = 8  # a turn without a thought still begins with its own header (`` to=user``), paid from the same budget as the answer
+GLIMMER_TEMPERATURE = 0.3  # at its own 1.0 it misreads dates and makes things up while it talks (tests/real_grounded.py)
+
+
+def shaped(payload: dict) -> dict:
+    """The request as its model takes it. Glimmer cannot be told not to think (``none`` is a 400), and left without an effort it thinks at length: it is shown a finished thought instead."""
+    if payload["model"] != GLIMMER:
+        return payload
+    skips = payload.get("reasoning_effort") in (None, "none", "minimal")
+    plain = dict(payload)
+    # one answer taken whole without a thought is a verdict or a pick: sampled, the ear took others' words for his
+    plain.setdefault("temperature", 0 if skips and not plain.get("stream") else GLIMMER_TEMPERATURE)
+    if not skips:
+        return plain
+    plain.pop("reasoning_effort", None)
+    plain["max_tokens"] += HEADER_TOKENS
+    if plain["messages"][-1] != FINISHED_THOUGHT:
+        plain["messages"] = [*plain["messages"], FINISHED_THOUGHT]
+    return plain
 
 
 def post(url: str, payload: dict, headers: dict, timeout: float) -> dict:
@@ -86,7 +111,7 @@ def ask(
         payload["max_tokens"] = max_tokens + REASONING_HEADROOM.get(effort, 0)
         payload["reasoning_effort"] = effort
         try:
-            return _text(send(CHAT_URL, payload, HEADERS, timeout))
+            return _text(send(CHAT_URL, shaped(payload), HEADERS, timeout))
         except urllib.error.HTTPError as exc:
             if exc.code not in (400, 422):
                 raise
@@ -94,7 +119,7 @@ def ask(
         del payload["reasoning_effort"]
     # Left to itself a model may think at length.
     payload["max_tokens"] = max_tokens + (REASONING_HEADROOM["high"] if effort else 0)
-    text = _text(send(CHAT_URL, payload, HEADERS, timeout))
+    text = _text(send(CHAT_URL, shaped(payload), HEADERS, timeout))
     if effort:
         _refused_efforts.add((model, effort))
     return text
@@ -141,12 +166,12 @@ NOT_FOR_TALK = re.compile(
     r"embed|bge-|rerank|whisper|transcri|tts|voice|speech|kokoro|sonic|realtime"  # vectors, ears, mouths
     r"|image|banana|seedream|flux\b|imagen|video|veo-|sora|minimax-h"  # pictures
     r"|decision|\bjev|\bclef|guard|moderation"  # judges: they grade, they do not talk
-    r"|dmvm-flash"  # the boss does not want this one
 )
 MIN_CONTEXT = 32_000  # Velody's own instructions and memory have to fit
 
 # Best standing first; a provider not named here follows them.
 PROVIDERS = {
+    "local": "이 워크스테이션",
     "anthropic": "Anthropic",
     "openai": "OpenAI",
     "datamaker": "데이터메이커",
@@ -238,6 +263,8 @@ def _standing(id: str) -> tuple:
 
 def readable(id: str) -> str:
     """`anthropic/claude-opus-5-6` is "Claude Opus 5.6"."""
+    if id == GLIMMER:
+        return "글리머"
     tail = re.sub(r"-(\d{8}|value)$", "", id.split("/")[-1])
     tail = re.sub(r"(?<=-\d)-(?=\d\b)", ".", tail)
     name = _spell(tail.split("-"))

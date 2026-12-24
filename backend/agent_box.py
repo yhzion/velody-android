@@ -32,6 +32,7 @@ from pathlib import Path
 
 import agent_acts
 import agent_reach
+import model_choice
 import private_read
 
 HERE = Path(__file__).resolve().parent
@@ -264,7 +265,7 @@ class Request(BaseHTTPRequestHandler):
 
 def settings(models: list[str]) -> dict[str, str]:
     """All the agent in the box knows of this machine."""
-    listed = "\n".join(f"      - {{id: {model}, name: {model}, reasoning: true, input: [text, image], contextWindow: 400000, maxTokens: 32000, thinking: {{mode: effort, efforts: [low, high, max]}}}}" for model in models)
+    listed = "\n".join(f"      - {{id: {model}, name: {model}, reasoning: true, input: [text, image], contextWindow: {131072 if model == model_choice.GLIMMER else 400000}, maxTokens: 32000, thinking: {{mode: effort, efforts: [low, high, max]}}}}" for model in models)
     main = f"velody/{models[0]}"
     return {"models.yml": f"providers:\n  velody:\n    baseUrl: http://127.0.0.1:9000/v1\n    api: openai-completions\n    apiKey: none\n    models:\n{listed}\n",
             "config.yml": "autolearn: {enabled: false}\nmemory: {backend: off}\n" + "modelRoles: {" + ", ".join(f"{role}: {main}" for role in ("default", "smol", "slow", "plan", "task", "tiny", "judge", "vision", "commit", "advisor")) + "}\n",

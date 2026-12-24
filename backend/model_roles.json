@@ -1,9 +1,9 @@
 {
-  "mind": [{"slot": "mind", "reasoning_effort": "low", "timeout": 8, "finished_thought": "local/dmvm-flash"}, {"model": "anthropic/claude-haiku-5-5", "reasoning_effort": "none", "timeout": 8}, {"model": "zai/glm-5.4", "reasoning_effort": "none", "timeout": 8}],
-  "quick": [{"slot": "mind", "reasoning_effort": "low", "timeout": 20}, {"model": "anthropic/claude-haiku-5-5", "reasoning_effort": "low", "timeout": 30}, {"model": "zai/glm-5.4", "reasoning_effort": "none", "timeout": 30}],
-  "deep": [{"slot": "mind", "reasoning_effort": "high", "timeout": 120}, {"model": "anthropic/claude-haiku-5-5", "reasoning_effort": "high", "timeout": 120}, {"model": "zai/glm-5.4", "reasoning_effort": "high", "timeout": 120}],
-  "hard": [{"slot": "mind", "reasoning_effort": "high", "timeout": 180}, {"model": "anthropic/claude-haiku-5-5", "reasoning_effort": "max", "timeout": 240}, {"model": "zai/glm-5.4", "reasoning_effort": "max", "timeout": 240}],
-  "creative": [{"slot": "mind", "reasoning_effort": "low", "timeout": 20}, {"model": "anthropic/claude-haiku-5-5", "reasoning_effort": "low", "timeout": 30}, {"model": "zai/glm-5.4", "reasoning_effort": "none", "timeout": 30}],
+  "mind": [{"slot": "mind", "reasoning_effort": "low", "timeout": 8, "finished_thought": "local/dmvm-flash"}, {"model": "local/dmvm-flash", "reasoning_effort": "low", "timeout": 8, "finished_thought": "local/dmvm-flash"}, {"model": "zai/glm-5.4", "reasoning_effort": "none", "timeout": 8}],
+  "quick": [{"slot": "mind", "reasoning_effort": "low", "timeout": 20}, {"model": "local/dmvm-flash", "reasoning_effort": "low", "timeout": 30}, {"model": "zai/glm-5.4", "reasoning_effort": "none", "timeout": 30}],
+  "deep": [{"slot": "mind", "reasoning_effort": "high", "timeout": 120}, {"model": "local/dmvm-flash", "reasoning_effort": "high", "timeout": 120}, {"model": "zai/glm-5.4", "reasoning_effort": "high", "timeout": 120}],
+  "hard": [{"slot": "mind", "reasoning_effort": "high", "timeout": 180}, {"model": "local/dmvm-flash", "reasoning_effort": "xhigh", "timeout": 240}, {"model": "zai/glm-5.4", "reasoning_effort": "max", "timeout": 240}],
+  "creative": [{"slot": "mind", "reasoning_effort": "low", "timeout": 20}, {"model": "local/dmvm-flash", "reasoning_effort": "low", "timeout": 30}, {"model": "zai/glm-5.4", "reasoning_effort": "none", "timeout": 30}],
   "lesson": [{"slot": "lesson", "reasoning_effort": "low", "timeout": 150}],
-  "speech": [{"slot": "speech", "reasoning_effort": "low", "timeout": 25}, {"model": "anthropic/claude-haiku-5-5", "reasoning_effort": "none", "timeout": 12}, {"model": "zai/glm-5.4", "reasoning_effort": "none", "timeout": 20}]
+  "speech": [{"slot": "speech", "reasoning_effort": "low", "timeout": 25}, {"model": "local/dmvm-flash", "reasoning_effort": "none", "timeout": 12}, {"model": "zai/glm-5.4", "reasoning_effort": "none", "timeout": 20}]
 }
