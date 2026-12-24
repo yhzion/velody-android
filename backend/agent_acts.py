@@ -590,7 +590,7 @@ def question(act: dict) -> tuple[str, str, str] | None:
         place = f"\n장소: {act['place']}" if act["place"] else ""
         when = calendars.told_at(calendars.when(act["start"], "시작"), calendars.when(act["end"], "끝"), act["whole"])
         name = calendars.TITLE[act["account"]]
-        return f"{name}에 넣을까요?\n{act['title']}\n{when}{place}{_taken(act['busy'])}", "일정 넣기", f"{name}에 넣을까요? {when}이에요. 내용은 화면에 있어요."
+        return f"{name}에 넣을까요?\n{act['title']}\n{when}{place}{_taken(act['busy'])}", "일정 넣기", f"{name}에 넣을까요? {when}{'이에요' if (ord(when[-1]) - 0xAC00) % 28 else '예요'}. 내용은 화면에 있어요."
     if kind == "cal_change":
         changes, rows = act["changes"], []
         if "start" in changes:
