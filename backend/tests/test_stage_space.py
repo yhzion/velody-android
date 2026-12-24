@@ -158,6 +158,7 @@ class EnteringTest(LateCase):
         async def story(session, page):
             session.perform(self.track(lyrics=checked(SYNCED)))
             await until(lambda: self.scenes(page)[-1:] == [[(0.0, ""), (30.0, "")]])
+            await performance._known["song"].concept.known.wait()  # with it the lines may change once more
             await settle()
             self.assertEqual([[(0.0, ""), (30.0, "")]], self.scenes(page)[-1:])
             before, lines = page.space()[-1]["scenes"][0], page.lines()
