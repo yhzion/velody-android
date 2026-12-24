@@ -1,21 +1,20 @@
-"""What a job that reads his mail or calendar may ask for, and from which of his accounts: his own at Google (``google_read``) and that of his
-company at Microsoft (``company``). An answer in which the company has a part says of everything which account it comes from, and the id of a thread
-leads back to the one it is from.
-
-The agent says what it looks for in fields that both can carry out. The search language of one of them would mean something else to the other, or
-nothing, without a word about it: it is refused."""
+"""What a job that reads his mail or calendar may ask for, and from which of his accounts: his own at Google (``google_read``, and ``calendars`` for what
+stands in his calendar there) and that of his company (``company``). Each account is asked only when he lets it be read; the job is told which account
+each thing comes from. What it has read of mail can be moved later (``mails``), and of the calendar changed, only by what was shown to it here.
+Anything that does not belong to a way to read reaches neither account, without a word about it: it is refused."""
 
 from __future__ import annotations
 
 import json
 import re
-import subprocess
 from datetime import date, datetime, time, timedelta
 
+import calendars
 import company
 import company_calendar
 from company_read import Unread
 import google_read
+import mails
 from agent_reach import Refused
 
 TOOLS = {"mail_search": ("mail", "company_mail"), "mail_read": ("mail", "company_mail"), "calendar_events": ("calendar", "company")}  # the consent each account needs (``means``)
@@ -34,23 +33,22 @@ def read(tool: str, given: dict, may: list[str]) -> str:
         given = search(given)
     elif tool == "calendar_events":
         first, last = span(given)
-        opens, closes = company_calendar.edges([first, last])
-        given = given | {"from": f"{opens:%Y-%m-%dT%H:%M:%S}+09:00", "to": f"{closes:%Y-%m-%dT%H:%M:%S}+09:00"}  # the same days for both
     elif str(given.get("id") or "").startswith(company.IDS):
         own = False
     else:
         his = False
     told, failed = [], []
-    if own:
-        good, text = _google(tool, given)
-        (told if good else failed).append((GOOGLE, text))
-    if his:
+    for account, allowed, ask in ((GOOGLE, own, _own), (COMPANY, his, _company)):
+        if not allowed:
+            continue
         try:
-            found = (company.mails(given) if tool == "mail_search" else company.mail(given["id"]) if tool == "mail_read" else
-                     company_calendar.entries(company.events(opens, closes), first, last, str(given.get("query") or "")))
-            told.append((COMPANY, json.dumps(found, ensure_ascii=False)))
+            found = ask(tool, given, (first, last) if tool == "calendar_events" else ())
         except Unread as exc:
-            failed.append((COMPANY, f"{exc}."))
+            failed.append((account, f"{exc}."))
+            continue
+        if tool != "calendar_events":
+            mails.note(found["mails"] if tool == "mail_search" else [found])
+        told.append((account, json.dumps(found, ensure_ascii=False)))
     if not told:
         raise Refused(" ".join(text for _, text in failed) or "보스가 이 계정을 읽도록 허용하지 않았다")
     if not his:
@@ -58,13 +56,16 @@ def read(tool: str, given: dict, may: list[str]) -> str:
     return "\n\n".join([*(f"[{account}]\n{text[:CHARS]}" for account, text in told), *(f"[{account}] 읽지 못했다: {text}" for account, text in failed)])
 
 
-def _google(tool: str, given: dict) -> tuple[bool, str]:
-    try:
-        return google_read.read({"mail_search": "mail-search", "mail_read": "mail-read", "calendar_events": "calendar"}[tool], given)
-    except subprocess.TimeoutExpired:
-        return False, "지금은 읽지 못했다."
-    except ValueError as exc:
-        raise Refused(str(exc)) from None
+def _own(tool: str, given: dict, days: tuple) -> dict:
+    if tool == "calendar_events":
+        return calendars.entries(calendars.OWN, *days, str(given.get("query") or ""))
+    return google_read.mails(given) if tool == "mail_search" else google_read.mail(str(given.get("id") or ""))
+
+
+def _company(tool: str, given: dict, days: tuple) -> dict:
+    if tool == "calendar_events":
+        return calendars.entries(calendars.COMPANY, *days, str(given.get("query") or ""))
+    return company.mails(given) if tool == "mail_search" else company.mail(given["id"])
 
 
 def search(given: dict) -> dict:

@@ -289,7 +289,7 @@ class EntrustedTest(ActionsCase):
         with mock.patch.object(actions, "JOB_LOOK_S", 0.01):
             run(flow())
 
-    MAIL = {"kind": "mail", "to": ["kim@partner.example"], "cc": [], "bcc": [], "subject": "내일", "body": "못 갑니다", "files": []}
+    MAIL = {"kind": "mail", "from": "company", "to": ["kim@partner.example"], "cc": [], "bcc": [], "subject": "내일", "body": "못 갑니다", "files": []}
 
     def proposed(self, does, act=MAIL):
         """A job of his that wants something done outside; ``does(a, session, agent)`` is what he does then. Returns what was done and what the run hears."""
@@ -314,7 +314,7 @@ class EntrustedTest(ActionsCase):
 
     def test_what_goes_out_goes_only_after_his_press(self):
         async def presses(a, session, agent):
-            self.assertEqual(session.questions, [("kim@partner.example에게 메일을 보낼까요?\n제목: 내일\n내용: 못 갑니다", ["메일 보내기", "아니요"])])
+            self.assertEqual(session.questions, [("kim@partner.example에게 메일을 보낼까요?\n보내는 계정: 회사 메일\n제목: 내일\n내용: 못 갑니다", ["메일 보내기", "아니요"])])
             await self.press(session, "네, 메일 보내기")
 
         async def refuses(a, session, agent):

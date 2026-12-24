@@ -141,7 +141,7 @@ Reasoning strength: 1.""".replace("{wit}", ", ".join(row.split(" | ")[0] for row
 
 # What it is told besides when his company calendar can be read (``Actions.reads_diary``). Without one it never hears of this.
 _CALENDAR = (
-    ("- agent: he tells you to do", """- schedule: his own schedule: what he has today or on another day, when something is, when he is free ("오늘 내 일정 알려 줘", "내일 회의 몇 시야?", "이번 주에 비는 날 있어?"). facts calendar, always, also when some of it stands in the talk. It is on the screen whole: say how many there are and the one or two that matter, with their times, and write no screen. When he names Google ("구글 캘린더 일정 알려 줘") it is agent, never schedule, and so is his mail; to enter, move or cancel something is unable.
+    ("- agent: he tells you to do", """- schedule: his own schedule: what he has today or on another day, when something is, when he is free ("오늘 내 일정 알려 줘", "내일 회의 몇 시야?", "이번 주에 비는 날 있어?"). facts calendar, always, also when some of it stands in the talk. It is on the screen whole: say how many there are and the one or two that matter, with their times, and write no screen. When he names Google ("구글 캘린더 일정 알려 줘") it is agent, never schedule, and so is his mail; to enter, move or cancel something is agent, never schedule or unable.
 - agent: he tells you to do"""),
     (', "이번 주에 비는 날 있어?", "용량', ', "용량'),
     ("- memory {}: everything", """- calendar {"when":"오늘|내일|모레|a weekday in Korean|주말|이번 주|다음 주|YYYY-MM-DD"}: his company calendar

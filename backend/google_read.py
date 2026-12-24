@@ -1,23 +1,16 @@
-#!/usr/bin/env python3
-"""The boss's mail and calendar, to be read and nothing else: the only way from the agent to ``gog``.
+"""The boss's mail at Google, to be read, through the connector of his Claude account (``company_read``). What changes it is in ``mails.py``, on his press;
+what stands in his calendar there is read in ``calendars.py``. Nothing that is read is written down here.
 
-    google_read.py mail-read '{"id": "<thread>"}'
-    google_read.py calendar '{"from": "today", "to": "tomorrow", "query": ""}'
-
-A search for mail comes from ``private_read.search``, in fields; ``gmail`` puts it into Google's words. ``argv`` knows three commands of ``gog``, all of which only read, and everything that comes from outside stands where ``gog`` takes it
-for a word and never for an option. The sign-in used is one of Velody's own (``--client velody``), made with read-only scopes, so
-Google refuses anything else as well. Nothing that is read is written down here."""
+A search comes from ``private_read.search``, in fields; ``gmail`` puts it into Google's words."""
 
 from __future__ import annotations
 
-import json
-import os
 import re
-import subprocess
-import sys
+from datetime import datetime
 
-GOG = os.environ.get("VELODY_GOG", "gog")
-TIMEOUT_S = 45
+import company_read as cr
+
+LOOKED_IN = {"inbox": "the inbox", "sent": "the sent mails", "all": "all mail but spam and trash"}
 
 
 def gmail(asked: dict) -> str:
@@ -27,45 +20,43 @@ def gmail(asked: dict) -> str:
                      *(["has:attachment"] if asked["attachments"] else []), *({"inbox": ["in:inbox"], "sent": ["in:sent"]}.get(asked["where"], []))])
 
 
-def argv(what: str, given: dict) -> list[str]:
-    def count(default: int) -> str:
-        return str(min(max(int(given.get("max") or default), 1), 50))
-
-    def moment(key: str, default: str) -> str:
-        value = str(given.get(key) or default)
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9:+.\-]*", value):
-            raise ValueError(f"{key} is no time: {value!r}")
-        return value
-
-    common = [GOG, "--client", "velody", "--enable-commands", "gmail,calendar", "--json", "--no-input"]
-    if what == "mail-search":
-        return [*common, "gmail", "search", f"--max={count(20)}", "--", gmail(given)]
-    if what == "mail-read":
-        if not re.fullmatch(r"[0-9A-Za-z]+", str(given.get("id") or "")):
-            raise ValueError("no such mail")
-        return [*common, "gmail", "thread", "get", "--full", "--", given["id"]]
-    if what == "calendar":
-        return [*common, "calendar", "events", "--all", f"--from={moment('from', 'today')}", f"--to={moment('to', 'tomorrow')}", f"--max={count(50)}",
-                *([f"--query={given['query']}"] if given.get("query") else [])]
-    raise ValueError(f"not a way to read: {what}")
+def mails(asked: dict) -> dict:
+    """The threads that fit, the newest first, as ``company_read.mails`` gives its mails."""
+    (parts,) = cr.ask(cr.OF_GMAIL + "search_threads", [{"query": gmail(asked), "pageSize": min(asked["max"], 50), "view": "THREAD_VIEW_MINIMAL"}])
+    page = next((part for part in parts if "threads" in part), {})
+    found = []
+    for thread in page.get("threads") or ():
+        if not (said := thread.get("messages")):
+            continue
+        first, last = said[0], said[-1]
+        found.append({"id": str(thread.get("id") or ""), "subject": first.get("subject") or "", "from": _who(last), "at": _at(last), "unread": any("UNREAD" in (one.get("labelIds") or ()) for one in said),
+                      "begins": " ".join(str(last.get("snippet") or "").split())[:300]})
+    return {"mails": found, "more": bool(page.get("nextPageToken")), "looked_in": LOOKED_IN[asked["where"]]}
 
 
-def read(what: str, given: dict) -> tuple[bool, str]:
-    command = argv(what, given)
-    if "GOG_KEYRING_PASSWORD" not in os.environ:  # a service of systemd does not have what his login shell sets
-        command = ["bash", "-lc", 'exec "$0" "$@"', *command]
-    done = subprocess.run(command, capture_output=True, text=True, timeout=TIMEOUT_S)
-    if done.returncode == 0:
-        return True, done.stdout
-    if re.search(r"invalid_grant|no token|not found in keyring|credentials|auth", done.stderr):
-        return False, "구글 로그인이 풀려 있거나 아직 하지 않았다. 보스가 다시 로그인해야 읽을 수 있다."
-    return False, "지금은 읽지 못했다."
+def mail(id: str) -> dict:
+    """One thread: the text of its messages, the newest first, bounded, and of what is attached the names."""
+    if not re.fullmatch(r"[0-9A-Za-z]+", id):
+        raise cr.Unread(text="그런 메일이 없다", of=cr.GMAIL)
+    (parts,) = cr.ask(cr.OF_GMAIL + "get_thread", [{"threadId": id, "messageFormat": "PLAIN_TEXT"}])
+    said = next((part["messages"] for part in parts if part.get("messages")), None)
+    if not said:
+        raise cr.Unread(text="그런 메일이 없다", of=cr.GMAIL)
+    last = said[-1]
+    text = "\n\n".join(f"{_who(one)} ({_at(one)}):\n{one.get('plaintextBody') or one.get('snippet') or ''}" for one in reversed(said))
+    names = [one.get("filename") or "" for part in said for one in part.get("attachments") or ()]
+    return {"id": id, "subject": said[0].get("subject") or "", "from": _who(last), "to": list(last.get("toRecipients") or ())[:20], "cc": list(last.get("ccRecipients") or ())[:20], "at": _at(last),
+            "text": text[:cr.BODY_CHARS] + (" [...]" if len(text) > cr.BODY_CHARS else ""), **({"attachments": names} if names else {})}
 
 
-if __name__ == "__main__":
+def _who(message: dict) -> str:
+    sender = str(message.get("sender") or "")
+    name = next((one.get("displayName") for one in message.get("addressDisplayNames") or () if one.get("emailAddress") == sender), "")
+    return cr.who(name, sender)
+
+
+def _at(message: dict) -> str:
     try:
-        good, text = read(sys.argv[1], json.loads(sys.argv[2]))
-    except (ValueError, IndexError, subprocess.TimeoutExpired) as exc:
-        good, text = False, f"읽지 못했다: {type(exc).__name__}"
-    print(text)
-    sys.exit(0 if good else 1)
+        return f"{datetime.fromisoformat(str(message.get('date') or '').replace('Z', '+00:00')).astimezone(cr.HERE):%Y-%m-%d %H:%M}"
+    except ValueError:
+        return ""

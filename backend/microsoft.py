@@ -61,7 +61,7 @@ class Trouble(Unread):
     """It did not work. The text is for the mind, or for him when he signs in, and never holds anything that Microsoft or the phone has sent."""
 
     def __init__(self, why: str = AWAY):
-        super().__init__("", why=why)
+        super().__init__("", text=why)
 
 
 class Shut(Trouble):

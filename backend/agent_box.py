@@ -9,7 +9,7 @@ socket, no process and no network of this machine is in it. Whatever runs there 
 What it needs from outside goes through one socket to the broker here, which knows a short list of requests: the language model, and what
 ``agent_reach`` may look at. What it wants to have done outside it can only propose (``agent_acts.freeze``); the gateway asks the boss and does it.
 
-A job that reads his mail or calendar has another list: those, the model, and nothing else. Its work and its conversation are never on a disk.
+A job that reads his mail or calendar has another list: those, the model, and proposals about them (which he presses for), and nothing else. Its work, its conversation and its proposals are never on a disk.
 
 Two boxes that run at the same time are not wholly shut off from each other. So a job that reads his mail or calendar runs alone (``agent_jobs``)."""
 
@@ -51,7 +51,8 @@ OF_A_MESSAGE = {"role", "name", "tool_call_id", "reasoning_content", "reasoning"
 def reach(spec: dict) -> set[str]:
     """What this job may ask its broker for."""
     if spec["private"]:
-        return {name for name, consents in private_read.TOOLS.items() if any(consent in spec["means"] for consent in consents)}
+        read = {name for name, consents in private_read.TOOLS.items() if any(consent in spec["means"] for consent in consents)}
+        return read | {"propose"} if read else read  # what it proposes is only about his mail and calendar (``agent_acts.PRIVATE_ACTS``), and he presses for it
     return {"search_web", "open_page"} if spec["chore"] else {*READS, "progress", "propose"}
 
 
@@ -103,9 +104,10 @@ class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
     def __init__(self, path: Path, spec: dict, folder: Path, box: dict[str, Path], shared: Path):
         self.spec, self.folder, self.box, self.shared = spec, folder, box, shared
+        self.acts_dir = (Path(spec["memory"]) if spec["private"] else folder) / "acts"  # as ``agent_jobs.Job.acts_dir``
         self.reach = reach(spec)
         self.web = agent_reach.Web(spec["order"])
-        self.acts = len(list((folder / "acts").glob("*")))
+        self.acts = len(list(self.acts_dir.glob("*")))
         self.lock, self.asking = threading.Lock(), threading.Lock()
         self.shown: list[str] = []  # what he knew that it had read when he let it use the web
         self.known: dict[str, object] = {}  # what each of it held when it was last looked at
@@ -139,7 +141,9 @@ class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             number = self.acts
         if number > 60:
             raise agent_reach.Refused("한 일에서 바깥일은 예순 번까지다")
-        agent_acts.freeze(kind, given, self.box, self.folder / "acts" / str(number), self.read() if read is None else read)
+        if self.spec["private"]:  # any of what it has read may stand in what goes out
+            read = ["보스의 메일이나 일정"]
+        agent_acts.freeze(kind, given, self.box, self.acts_dir / str(number), self.read() if read is None else read)
         return number
 
     def may_search(self, name: str, given: dict) -> None:
@@ -151,7 +155,7 @@ class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
                 self.web.little()
                 self.web.check(name, given)
                 about = {"what": name, "text": given.get("query" if name == "search_web" else "url"), "searches": self.web.searches, "pages": self.web.pages, "more": self.asked}
-                done = self.folder / "acts" / str(self.propose("web", about, new + [one for one in read if one in self.shown])) / "done.json"
+                done = self.acts_dir / str(self.propose("web", about, new + [one for one in read if one in self.shown])) / "done.json"
                 while not done.exists():
                     time.sleep(0.3)
                 self.asked, self.forbidden, self.shown = True, not json.loads(done.read_text())["ok"], read
@@ -169,11 +173,16 @@ class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             (self.folder / "doing.part").replace(self.folder / "doing")
             return "ok"
         if name == "propose":
-            if given.get("kind") == "web":
+            kind = str(given.get("kind"))
+            if kind == "web":
                 raise agent_reach.Refused("그런 일은 없다: web")
-            return str(self.propose(str(given.get("kind")), given.get("given")))
+            if self.spec["private"] and kind not in agent_acts.PRIVATE_ACTS:
+                raise agent_reach.Refused("메일이나 일정을 읽는 일에서는 메일과 일정 말고는 바꿀 수 없다")
+            if not self.spec["private"] and kind in agent_acts.SEEN_ACTS:
+                raise agent_reach.Refused("그 일은 메일이나 일정을 읽은 일에서만 할 수 있다")
+            return str(self.propose(kind, given.get("given")))
         if name == "outcome":
-            act = self.folder / "acts" / str(int(given.get("act") or 0))
+            act = self.acts_dir / str(int(given.get("act") or 0))
             if not act.is_dir():
                 raise agent_reach.Refused("그런 제안이 없다")
             if not (act / "done.json").exists():
