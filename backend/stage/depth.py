@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import json
 import os
-import select
-import sys
 from pathlib import Path
+
+import helper
 
 IDLE_S = 300
 MODEL = "depth-anything/Depth-Anything-V2-Small-hf"
@@ -39,7 +39,7 @@ def main() -> None:
         grey.save(part, "WEBP", lossless=True)
         part.rename(target)
 
-    while select.select([sys.stdin], [], [], IDLE_S)[0] and (line := sys.stdin.readline()):
+    for line in helper.requests(IDLE_S):
         try:
             measure(*json.loads(line))
             print(flush=True)

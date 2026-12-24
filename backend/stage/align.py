@@ -28,8 +28,6 @@ import io
 import json
 import random
 import re
-import select
-import subprocess
 import sys
 import time
 import traceback
@@ -42,6 +40,7 @@ import torch
 from torchaudio.functional import forced_align, merge_tokens, resample
 from torchaudio.pipelines import HDEMUCS_HIGH_MUSDB_PLUS, MMS_FA
 
+import helper
 from analyze import RATE, Pulse, loudness, measure
 
 STT = "http://127.0.0.1:8130/transcribe"
@@ -317,8 +316,7 @@ def finish(lines: list[dict], env: np.ndarray, duration: float) -> None:
 
 
 def decode(source: str) -> torch.Tensor:
-    raw = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", source, "-ac", "2", "-ar", str(RATE), "-f", "f32le", "-"],
-                         capture_output=True, check=True).stdout
+    raw = helper.output(["ffmpeg", "-loglevel", "error", "-i", source, "-ac", "2", "-ar", str(RATE), "-f", "f32le", "-"])
     return torch.frombuffer(bytearray(raw), dtype=torch.float32).reshape(-1, 2).T.cuda()
 
 
@@ -337,7 +335,7 @@ def main():
     sys.stdout = sys.stderr  # libraries print; the answers must stay clean
     ear = Ear()
     print(json.dumps({"ready": True}), file=say, flush=True)
-    while select.select([sys.stdin], [], [], IDLE)[0] and (row := sys.stdin.readline()):
+    for row in helper.requests(IDLE):
         request = json.loads(row)
         t0 = time.monotonic()
         try:
