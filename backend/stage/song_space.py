@@ -42,7 +42,7 @@ SIDE_BY_SIDE = 8  # scenes that are written at once: a provider that is asked fo
 SPARE = "anthropic/claude-sonnet-5-6"  # writes what the chosen model could not
 MOST_FORMS, MOST_PARTS, MOST_SETS = 20, 14, 10
 SMALL = 0.02
-LIGHT_BEHIND = {"neon": 0.18, "paper": 0.075, "print": 0.075, "clay": 0.075, "metal": 0.03}  # a quarter of the light that thin letters of this matter have in the picture
+LIGHT_BEHIND = {"neon": 0.27, "paper": 0.12, "print": 0.12, "metal": 0.06}  # a third of the light that thin letters of this matter have in the picture
 
 JOURNEY = """You direct a music video that is one single take: a camera that never cuts travels through a chain of scenes from the first bar to the last. The lyrics stand in the scenes as things.
 Velody, a small drop of luminous liquid with a face, is who we follow. A program builds every scene from your line, out of a store of places, things and lights. You choose, combine and give the meaning.
@@ -567,7 +567,8 @@ def whole(plan: dict, ink: str, palette: list[str], look: dict, stuff: list[str]
         l += 0.01
         plan["sky"]["low"] = _hue(h, l, sat)
     dark = light_of(plan["ink"]) > 0.3
-    plan["behind"] = LIGHT_BEHIND.get(plan.pop("letters", ""), 0.06) if dark else -0.3  # how light it may be behind the line that is sung, or must be at least
+    letters = plan.pop("letters", "")
+    plan["behind"] = LIGHT_BEHIND.get(letters, 0.09) if dark else -0.22  # how light it may be behind the line that is sung, or must be at least
     plan["matters"]["board"] = {"kind": "plaster", "color": _towards(plan["sky"]["low"], dark=True) if dark else _hue(_hls(plan["matters"]["pale"]["color"])[0], 0.74, min(0.3, _hls(plan["matters"]["pale"]["color"])[2])), "glow": 0, "shine": 0}
     plan["board"] = "board"
     return plan

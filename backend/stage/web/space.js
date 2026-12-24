@@ -27,26 +27,21 @@ float chance(vec2 p) { vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 
 `;
 const GRAIN = `
 uniform vec2 uSize; uniform vec4 uSung; uniform vec4 uSungIs; // where the line stands that is sung and how much it is, 0 to 1; half its width and height, and how light it may be behind its letters; less than nothing: how light it must be at least; and how long a metre is there
-/** What lies behind the line that is sung stands back: behind light letters bright things are tamed, behind dark ones dark things are lifted, softly and only as far as reading needs it. */
+/** What lies behind the line that is sung stands back: behind light letters what is too bright is tamed, behind dark ones what is too dark is lifted, close around the words and only as far as reading needs it. */
 float behind(vec3 p) {
   if (uSung.w <= 0.) return 0.;
   vec3 a = uSung.xyz - uEye, d = p - uEye; float l = dot(a, a), far = length(d), q = dot(d, a) / far;
   if (q <= .05 * uSungIs.w) return 0.;
   vec3 off = d / far * (l / q) - a;
-  vec2 r = vec2(length(off.xz), abs(off.y)) / (uSungIs.xy + vec2(.9, .7) * uSungIs.w); r *= r; r *= r;
-  float edge = smoothstep(2.3, .8, pow(r.x + r.y, .25));
+  vec2 r = vec2(length(off.xz), abs(off.y)) / (uSungIs.xy + vec2(.3, .25) * uSungIs.w); r *= r; r *= r;
+  float edge = smoothstep(1.5, .9, pow(r.x + r.y, .25));
   return uSung.w * edge * edge * (3. - 2. * edge) * smoothstep(.1, 1., (far - sqrt(l)) / uSungIs.w);
 }
-vec3 back(vec3 c, float m) {
-  if (m <= 0.) return c;
-  float y = dot(pow(max(c, 0.), vec3(2.2)), vec3(.2126, .7152, .0722)) + 1e-4;
-  vec3 tint = pow(film(uLow), vec3(2.2)); tint /= dot(tint, vec3(.2126, .7152, .0722)) + .02;
-  if (uSungIs.z > 0.) { // what is tamed goes towards the colour of the air: dark yellow would be olive
-    float low = uSungIs.z * .4, room = uSungIs.z - low, to = y < low ? y : low + room * (1. - exp((low - y) / room));
-    vec3 own = pow(max(c, 0.), vec3(2.2)) / y;
-    return mix(c, pow(mix(own, tint, .5 * (1. - to / y)) * to, vec3(1. / 2.2)), m);
-  }
-  return mix(c, pow(pow(max(c, 0.), vec3(2.2)) + max(0., -uSungIs.z + .5 * y - y) * mix(vec3(1.), tint, .7), vec3(1. / 2.2)), m);
+vec3 back(vec3 c, float m) { // whatever leaves the letters three times as light, or as dark, is not touched
+  float to = abs(uSungIs.z), y = dot(pow(max(c, 0.), vec3(2.2)), vec3(.2126, .7152, .0722)) + 1e-4;
+  if (m <= 0. || (uSungIs.z > 0. ? y <= to * .8 : y >= to)) return c;
+  if (uSungIs.z > 0.) return c * mix(1., pow(to * (1. - .2 * exp((.8 - y / to) * 5.)) / y, 1. / 2.2), m); // it keeps its colour
+  return mix(c, pow(pow(max(c, 0.), vec3(2.2)) + (to - y) * .85, vec3(1. / 2.2)), m);
 }
 vec3 shown(vec3 c, vec3 p) { // the lens is a little darker towards its edge, and film has a grain; without it broad light would show steps
   vec2 q = gl_FragCoord.xy / uSize - .5;
@@ -661,7 +656,7 @@ export class Space {
       const k = anew || sung[3] < 0.02 ? 1 : 1 - Math.exp(-9 * dt);
       for (let i = 0; i < 3; i++) sung[i] += (lamps[4 + i] - sung[i]) * k;
       for (let i = 0; i < 2; i++) sungIs[i] += (words[i] - sungIs[i]) * k;
-      sungIs[2] = layer.scene.behind ?? 0.06;
+      sungIs[2] = layer.scene.behind ?? 0.09;
     }
     sung[3] = anew ? +on : Math.max(0, Math.min(1, sung[3] + (on ? dt / 0.35 : -dt / 1.1)));
   }
