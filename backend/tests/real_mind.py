@@ -204,10 +204,11 @@ class Timed(FakeSession):
         return await super().report(text, again)
 
 
-async def one(text, music_playing=False, working=(), talk=(), songs=None, context=None):
+async def one(text, music_playing=False, working=(), talk=(), songs=None, context=None, found={"web": "자료"}):
+    """``found``: what the search for facts brings; empty for nothing."""
     done = []
     agent = FakeAgent(heard=done)
-    a = actions.Actions(SimpleNamespace(memory=FakeMemory()), roles=Real(songs=SNOW, named="스노우맨" in text), weather=FakeWeather(), stage=FakeStage({"web": "자료"}), music=songs or FakeMusic(),
+    a = actions.Actions(SimpleNamespace(memory=FakeMemory()), roles=Real(songs=SNOW, named="스노우맨" in text), weather=FakeWeather(), stage=FakeStage(found), music=songs or FakeMusic(),
                         agent=agent, devloop=FakeDevLoop())
     a.watch_dev = lambda device: None
     a.spoken_to = []
