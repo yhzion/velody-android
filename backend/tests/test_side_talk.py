@@ -3,6 +3,7 @@ import asyncio
 import json
 import sys
 import unittest
+import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -13,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import handover
+import model_choice
 import phrases
 import side_talk
 import voice_gateway
@@ -212,9 +214,10 @@ class TapTest(GatewayCase, unittest.TestCase):
     """He taps and asks for one thing; there are people around him."""
     __test__ = True
 
-    def tap(self, *said, ear=(), every=1.2, lasts=0.8, synthesize=None, start=None, glued=False, recognising=0.0):
+    def tap(self, *said, ear=(), every=1.2, lasts=0.8, synthesize=None, start=None, glued=False, recognising=0.0, hears=None, looks=False):
         """Says the first of ``said`` after a tap and waits for the answer; the others follow it, ``every`` seconds from the beginning of one to that of the next.
-        ``ear``: what it takes for hers, None when it does not answer. Returns what the router was given, and when the tap was over after the end of her answer."""
+        ``ear``: what it takes for hers, None when it does not answer, or the ear itself. ``hears``: what is recognised in so many seconds, before or after her answer.
+        ``looks``: he is listened to while he speaks. Returns what the router was given, and when the tap was over after the end of her answer."""
         holder, read, over = {}, [], []
 
         async def on_user_text(session, text):
@@ -233,12 +236,13 @@ class TapTest(GatewayCase, unittest.TestCase):
             return text in ear
 
         async def script(ws):
-            holder["deps"].for_her = listens
+            holder["deps"].for_her = ear if callable(ear) else listens
+            holder["deps"].is_check = (lambda text: False) if looks else None
             recognise = holder["deps"].transcribe
 
             async def transcribe(wav):
                 await asyncio.sleep(recognising)
-                return await recognise(wav)
+                return hears(len(wav) / 2 / SAMPLE_RATE, "answered" in holder) if hears else await recognise(wav)
 
             holder["deps"].transcribe = transcribe
             await ws.send(json.dumps({"type": "hello", "device": "test", "mode": "idle", "wake": False, "aecho": True}))
@@ -290,6 +294,44 @@ class TapTest(GatewayCase, unittest.TestCase):
     def test_the_tap_is_not_over_while_his_words_are_being_recognised(self):
         read, _ = self.tap("내일 비 와?", "그럼 모레는 어떨까", ear=("그럼 모레는 어떨까",), every=2.0, lasts=1.4, recognising=1.2)
         self.assertEqual(len(read), 2)
+
+    def test_the_answer_is_not_cut_by_the_request_it_answers(self):
+        """She begins before his sentence is over for certain, and when it is, that is no new word of his."""
+        async def sound(text):
+            return np.full(int(SAMPLE_RATE * 2.0), 0.1, np.float32)
+
+        read, _ = self.tap("내일 비 와?", "양말은 거기 뒀잖아", "모레 날씨도 알려 줘", every=2.3, synthesize=sound)
+        self.assertEqual(read, ["내일 비 와?", "모레 날씨도 알려 줘"])
+        self.assertEqual(self.session.said, "모레는 맑아요.")
+
+    def test_the_ear_may_refuse_the_beginning_of_what_he_says(self):
+        whole = "그럼 모레 저녁에 한강에 나가면 많이 추울 것 같은데"
+        for last in (True, None):  # it takes the whole for hers, or gives no answer to that
+            async def ear(text, turns, music):
+                if text == whole and last is None:
+                    raise OSError("no line")
+                return text == whole
+
+            read, _ = self.tap("내일 비 와?", whole, every=5.0, lasts=4.0, looks=True, ear=ear,
+                               hears=lambda seconds, answered: ("그럼 모레" if seconds < 3.0 else whole) if answered else "내일 비 와?")
+            self.assertEqual(read, ["내일 비 와?", whole], last)
+
+    def test_what_he_begins_just_before_the_end_is_heard(self):
+        side = SideTalk(SimpleNamespace(mode="tap", deps=SimpleNamespace(clock=lambda: 100.0), vad=SimpleNamespace(begins=True, active=False), boss_goes_on=lambda: True, utterance_began=90.0))
+        self.assertTrue(side.holds(99.9), "his first sound")
+        side.session.vad.active, side.session.utterance_began = True, 99.95
+        self.assertTrue(side.holds(99.8), "the detector opens a little later")
+        self.assertFalse(side.holds(99.0), "it began when the tap was over")
+
+    def test_talk_that_is_glued_to_his_request_is_not_as_certain_as_that(self):
+        now = [100.0]
+        side = SideTalk(SimpleNamespace(id="s", mode="tap", music_playing=False, transcript=[], assistant_last_voice=-1e9, said="", said_at=-1e9, question=None, question_waits=lambda: False,
+                                        has_guests=lambda: False, haru_speaks=lambda at: False, turn=SimpleNamespace(user_voice=lambda at: None), deps=SimpleNamespace(clock=lambda: now[0], for_her=None, match_stop=lambda text: False)))
+        side.begins("orb_tap")
+        side.pressed_at = -1e9
+        for now[0], text, began in ((102.0, "내일 비 와?", 101.0), (105.0, "내일 비 와? 저기 새 간다", 101.0), (106.5, "저기 새 간다 그건 형이 먹었잖아", 102.4)):
+            side.hears(text, began)
+        self.assertFalse(side.speaking.sure)
 
     def test_her_words_go_on_through_talk_that_is_not_for_her(self):
         """2026-12-24, 19:42:23: a word in the room, and a sentence of the lesson began anew."""
@@ -355,6 +397,8 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(evidence("바지는", mode="tap", voice=60.0), (False, False), "a tap is for one request")
         self.assertEqual(evidence("바지는", mode="tap", voice=95.0), (True, False), "he may go on with her answer")
         self.assertEqual(evidence("벨로디 바지는", mode="tap", voice=60.0), (True, True))
+        for words in ("다음", "정지", "잠깐만", "소리 줄여", "소리 좀 더 키워", "응"):
+            self.assertEqual((evidence(words, mode="tap", voice=60.0), evidence(words, voice=60.0)), ((True, False), (False, False)), words)
         self.assertEqual(evidence("바지는", waits=True), (True, True))
         self.assertEqual(evidence("바지는", offered=True, voice=80.0), (True, False))
         self.assertEqual(evidence("바지는", offered=True, voice=80.0, spoken=90.0, aside=99.0), (False, False), "he has answered it, or turned away")
@@ -392,6 +436,45 @@ class EarTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.01)
         await asyncio.sleep(0.03)
         self.assertEqual((asked, ended), (["저 배는", "저 배는 얼마야"], ["저 배는 얼마야"]))
+
+
+class StandInTest(unittest.IsolatedAsyncioTestCase):
+    """The model of the ear is away: the next one is asked in the same two seconds."""
+
+    async def test_the_next_model_hears_at_once_and_goes_first_until_the_other_has_rested(self):
+        asked, now = [], [1000.0]
+
+        def post(url, payload, headers, timeout):
+            asked.append((payload["model"], round(timeout, 1)))
+            if payload["model"] == model_choice.BUNKER:
+                now[0] += 0.5
+                raise urllib.error.HTTPError(url, 530, "HM", {}, None)
+            return {"choices": [{"message": {"content": "1"}}]}
+
+        with mock.patch.object(model_choice, "PATH", Path("/nowhere/models.json")), mock.patch.object(model_choice, "_rests", {}), mock.patch.object(model_choice, "post", post), \
+                mock.patch.object(model_choice, "time", SimpleNamespace(monotonic=lambda: now[0])):
+            stand_in = model_choice.pool("fast")[1]
+            for _ in range(2):
+                self.assertTrue(await side_talk.ask_ear("내일 우산 챙겨야 하나", [], False))
+            now[0] += model_choice.REST_S + 1
+            self.assertTrue(await side_talk.ask_ear("내일 우산 챙겨야 하나", [], False))
+        self.assertEqual(asked, [(model_choice.BUNKER, 2.0), (stand_in, 1.5), (stand_in, 2.0), (model_choice.BUNKER, 2.0), (stand_in, 1.5)])
+
+    async def test_he_does_not_wait_for_a_slow_ear_and_its_no_still_counts(self):
+        async def for_her(text, turns, music):
+            await asyncio.sleep(0.15)
+            return False
+
+        side = SideTalk(SimpleNamespace(
+            id="s", mode="continuous", music_playing=False, transcript=[], question=None, question_waits=lambda: False, said="", said_at=-1e9, assistant_last_voice=-1e9, assistant_text="", invited_at=0.0,
+            haru_speaks=lambda now: False, withhold_haru=lambda: None, _spawn=asyncio.ensure_future, turn=SimpleNamespace(user_voice=lambda at: None), deps=SimpleNamespace(clock=lambda: 100.0, for_her=for_her, match_stop=lambda text: False)))
+        side.for_her_at = -1e9
+        with mock.patch.object(side_talk, "EAR_S", 0.05):
+            side.hears("바다코가 지금 바람아", 99.0)
+            await asyncio.sleep(0.1)
+            self.assertEqual(side.speaking.why, side_talk.NO_TALK, "she may answer")
+            side.handed_over("바다코가 지금 바람아", ("user", "바다코가 지금 바람아"), lambda: None, lambda: None, typed=False)
+            self.assertFalse(await side.reads("바다코가 지금 바람아", "research"), "the router has read them sooner than the ear")
 
 
 class SingingTest(unittest.IsolatedAsyncioTestCase):
@@ -524,6 +607,34 @@ class MindTest(ActionsCase):
                 side.waiting.append(side_talk.Words(99.0, 99.0, denied=True, followed=followed, text=words, line=("user", words), keep=lambda: None))
                 self.assertEqual(side.judged(words, kind), hers, (words, kind, followed))
                 self.assertFalse(side.vouches(words) and hers, "nothing but the router speaks for it")
+
+    def test_questions_by_their_form_and_what_was_just_talked_about_are_his(self):
+        """2026-12-24, 11:33:50, 14:44:16 and 14:46:15: the ear had refused them, and he had meant her."""
+        song, film, way = "ST의 연애 조건 찾아볼게요.", "그 말씀은 쿠키 영상 얘기로 들려요.", "지금 계신 곳은 동구예요."
+        for talk, words, kind, hers in ((song, "베스팅 연애 조건도 레트로 조건도", "research", True), (song, "베스티 연예의 조건은 다시 차트에 올랐습니다", "research", True), (film, "쿠키 영상", "recall", True),
+                                        (way, "지금 시청 앞으로 가고 있어", "chat", True), ("", "그 회사는 삼성과 관련이 있니", "recall", True), ("", "그 배는 얼마야", "research", True), ("", "거기 날씨는 어떠니", "recall", True),
+                                        (song, "바다코가 지금 바람아", "research", False), ("오늘은 비가 와요.", "올해는 비가 두 번밖에 안 왔대", "chat", False), ("오늘은 비가 와요.", "오늘 거기 문 닫았대", "research", False),
+                                        (song, "대문적인", "chat", False)):
+            line = ("user", words)
+            side = SideTalk(SimpleNamespace(id="s", mode="continuous", music_playing=False, transcript=[("assistant", talk), line], assistant_text="", assistant_last_voice=-1e9, invited_at=0.0,
+                                            deps=SimpleNamespace(clock=lambda: 100.0)))
+            side.waiting.append(side_talk.Words(99.0, 99.0, denied=True, followed=True, text=words, line=line, keep=lambda: None))
+            self.assertEqual(side.judged(words, kind), hers, words)
+            self.assertFalse(hers and side.vouches(words), "a job is more than an answer")
+
+    def test_without_any_ear_his_orders_count_but_not_among_people_in_a_tap(self):
+        """2026-12-24, 20:21:52: "꽂혀져", and the ear could not be reached."""
+        for mode, aside, hers in (("continuous", None, True), ("continuous", 90.0, True), ("tap", None, True), ("tap", 90.0, False)):
+            side = SideTalk(SimpleNamespace(id="s", mode=mode, music_playing=False, transcript=[], assistant_text="", assistant_last_voice=-1e9, invited_at=0.0, turn=SimpleNamespace(user_voice=lambda at: None),
+                                            deps=SimpleNamespace(clock=lambda: 100.0)))
+            side.aside_at = aside
+            for kind in ("dev", "agent"):
+                words = side_talk.Words(99.0, 99.0, text="꽂혀져", line=("user", "꽂혀져"), keep=lambda: None)
+                side.waiting.append(words)
+                side._no_ear(words)
+                self.assertEqual(side.vouches("꽂혀져"), hers, (mode, aside, kind))
+                self.assertEqual(side.judged("꽂혀져", kind) and side.vouches("꽂혀져"), hers, (mode, aside, kind))
+                side.aside_at = aside
 
     def test_a_request_is_his_when_somebody_else_has_said_the_same_before(self):
         side = SideTalk(SimpleNamespace(id="s", mode="tap", music_playing=False, transcript=[], assistant_last_voice=-1e9, invited_at=0.0, question=None, has_guests=lambda: False,
