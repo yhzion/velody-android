@@ -2,6 +2,16 @@
 
 이 파일의 형식은 [Keep a Changelog](https://keepachangelog.com/)를 따르고, 버전은 [Semantic Versioning](https://semver.org/)을 따릅니다.
 
+## [Unreleased]
+
+### Changed
+
+- 밤마다 포인트 안무를 배우는 노래가 8곡에서 16곡으로 늘었습니다. 차트는 순위대로 보고, 안무 영상이 없는 노래는 미리 걸러 냅니다. 차트에는 "뉴진스", 들은 노래에는 "NewJeans"로 적힌 같은 안무를 두 번 배우지 않습니다.
+
+### Fixed
+
+- 드럼, 기타, 밴드 커버 영상을 안무로 잘못 알고 배우지 않습니다. 춤추는 사람의 온몸이 보이는 영상만 고릅니다.
+
 ## [1.1.7] - 2026-12-24
 
 ### Added

@@ -6,7 +6,7 @@ After=network-online.target
 Type=oneshot
 Environment=PYTHONUNBUFFERED=1
 Environment=PATH=%h/.local/bin:%h/.deno/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=/usr/bin/python3 %h/yhzion/velody-android/tools/dance/learn.py --chart --played --most 8
+ExecStart=/usr/bin/python3 %h/yhzion/velody-android/tools/dance/learn.py --chart --played --most 16
 TimeoutStartSec=45min
 # Everything else comes first, on the processor and on the disk; the graphics card is left alone while he needs anything (see learn.py).
 Nice=19
