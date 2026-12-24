@@ -192,7 +192,7 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 
 ```bash
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
-(cd backend && python3 -m unittest discover -s tests)
+python3 backend/tests/run.py
 ```
 
 디버그 빌드는 `io.github.yhzion.velody.debug`로 설치되어 정식 빌드와 나란히 쓸 수 있습니다.

@@ -316,6 +316,32 @@ class GivesWayTest(Dances):
         self.assertEqual(run([True, OSError("away")], 50), [False, True], "a server that is away needs nothing")
 
 
+class FetchTest(unittest.TestCase):
+    def fetched(self, offered: dict[bool, str]) -> tuple[list[list[str]], str]:
+        """What yt-dlp is asked, and the file that comes of it. `offered`: what there is without (False) and with (True) the riddle solved."""
+        asked = []
+        with tempfile.TemporaryDirectory() as folder:
+            def ytdlp(args, runner):
+                asked.append(args)
+                ext = offered.get("--no-js-runtimes" not in args)
+                if not ext:
+                    Path(folder, "vid.a.m4a.ytdl").write_text("left behind")
+                    raise point_dance.music.MusicError("HTTP Error 403: Forbidden")
+                Path(folder, f"vid.a.{ext}").write_text("sound")
+            with mock.patch.object(point_dance.music, "_run_ytdlp", ytdlp):
+                return asked, point_dance._fetch("vid", Path(folder), True).name
+
+    def test_the_riddle_is_not_solved_for_what_is_there_without(self) -> None:
+        asked, name = self.fetched({False: "m4a", True: "m4a"})
+        self.assertEqual((len(asked), name), (1, "vid.a.m4a"))
+
+    def test_what_is_refused_without_it_is_fetched_with_it_and_nothing_half_is_taken(self) -> None:
+        asked, name = self.fetched({True: "webm"})
+        self.assertEqual((len(asked), name), (2, "vid.a.webm"))
+        with self.assertRaises(point_dance.music.MusicError):
+            self.fetched({})
+
+
 class PreparedTest(Dances):
     def prepared(self, track: dict, learned=None) -> list[dict]:
         """What the page is told of her dance while a song is prepared; `learned` stands for the whole learning."""

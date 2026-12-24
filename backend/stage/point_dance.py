@@ -317,8 +317,16 @@ def _fetch(video: str, folder: Path, sound: bool) -> Path:
     old = next(folder.glob(f"{video}.{kind}.*"), None)
     if old and not old.name.endswith(".part"):
         return old
+    # First without solving YouTube's riddle, for the best alone (music.FORMAT_UNSOLVED tells why), then for the best there is.
+    unsolved = music.FORMAT_UNSOLVED if sound else f"bv*[height={TALL}][vcodec^=avc1]"
     pick = "ba[ext=m4a]/ba/b" if sound else f"bv*[height<={TALL}][vcodec^=avc1]/bv*[height<={TALL}]/b[height<={TALL}]/bv*[width<={TALL}]"
-    music._run_ytdlp(["-f", pick, "-N", "4", "-o", str(folder / f"{video}.{kind}.%(ext)s"), f"https://www.youtube.com/watch?v={video}"], None)
+    rest = ["-N", "4", "-o", str(folder / f"{video}.{kind}.%(ext)s"), f"https://www.youtube.com/watch?v={video}"]
+    try:
+        music._run_ytdlp(["--no-js-runtimes", "-f", unsolved, *rest], None)
+    except music.MusicError:
+        for piece in folder.glob(f"{video}.{kind}.*"):
+            piece.unlink()
+        music._run_ytdlp(["-f", pick, *rest], None)
     return next(p for p in folder.glob(f"{video}.{kind}.*") if p.suffix != ".part")
 
 
