@@ -163,7 +163,7 @@ class BrokerTest(BoxCase):
             with self.assertRaises(Refused):
                 broker.look(name, {"query": "하나은행"})
         for other in (self.broker(), self.broker(chore=True)):
-            self.assertFalse(other.reach & set(agent_box.PRIVATE))
+            self.assertFalse(other.reach & set(agent_box.private_read.TOOLS))
 
     def test_what_it_does_not_know_in_a_request_is_left_out(self):
         call = {"id": "1", "type": "function", "function": {"name": "f", "arguments": "{}"}}

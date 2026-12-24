@@ -5,7 +5,7 @@ import threading
 import time
 from unittest import mock
 
-from test_stage_late_lyrics import LENGTH, LateCase, checked, settle
+from test_stage_late_lyrics import LENGTH, LateCase, checked, settle, until
 
 import model_choice
 import models
@@ -63,7 +63,7 @@ class TranslationTest(WishCase):
             p = await self.begin(session)
             self.assertEqual(self.cues(page, "l1-ko"), [])
             performance.wish(session, True, None)
-            await asyncio.sleep(0.05)
+            await until(lambda: self.cues(page, "l1-ko"))
             await settle()
             self.assertIn("난 잠들 수 없어", self.cues(page, "l1-ko")[-1])
             self.assertEqual(self.cues(page, "l2-ko"), [], "a Korean line needs none")
@@ -85,7 +85,7 @@ class TranslationTest(WishCase):
 
         async def later(session, page):
             await self.begin(session, name="second")
-            await asyncio.sleep(0.05)
+            await until(lambda: self.cues(page, "l1-ko"))
             await settle()
             self.assertTrue(self.cues(page, "l1-ko"))
             performance.wish(session, False, None)
@@ -104,7 +104,7 @@ class TranslationTest(WishCase):
 
         async def story(session, page):
             await self.begin(session)
-            await asyncio.sleep(0.05)
+            await until(lambda: self.cues(page, "l1-ko"))
             await settle()
             self.assertIn("난 잠들 수 없어", self.cues(page, "l1-ko")[-1])
         self.play(story)

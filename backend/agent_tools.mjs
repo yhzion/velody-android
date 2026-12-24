@@ -13,7 +13,7 @@ async function ask(name, given, signal) {
 
 export default function tools(pi) {
   const z = pi.zod;
-  const s = about => z.string().describe(about), o = about => z.string().optional().describe(about), n = about => z.number().optional().describe(about);
+  const s = about => z.string().describe(about), o = about => z.string().optional().describe(about), n = about => z.number().optional().describe(about), yes = about => z.boolean().optional().describe(about);
   const add = (name, description, parameters, strange = false) => REACH.has(name) && pi.registerTool({
     name, label: name, description, approval: "read", parameters: z.object(parameters).strict(),
     execute: async (_id, given, signal) => { const { good, text } = await ask(name, given, signal); return said(good && strange ? STRANGERS + text : text, !good); },
@@ -31,9 +31,11 @@ export default function tools(pi) {
   add("rex_screen", "The last lines on the screen of a Rex tab.", { block: s("block id from rex_tabs") }, true);
   add("mac_look", "Look at the boss's Mac.", { what: s("apps, files or status"), folder: o("for files, such as ~/Desktop") });
   add("mac_bring", "Copy a file from the Mac to /in/mac.", { path: s("such as ~/Desktop/a.pdf") }, true);
-  add("mail_search", "List the boss's mail threads (Gmail query syntax, for example newer_than:1d is:unread).", { query: s("the query"), max: n("at most so many") }, true);
-  add("mail_read", "Read one mail thread by the id that mail_search gave.", { id: s("the id") }, true);
-  add("calendar_events", "List the boss's calendar entries.", { from: s("a date (2026-12-24), today, tomorrow, a weekday or RFC3339"), to: s("the end, in the same form"), query: o("words to look for") }, true);
+  add("mail_search", "List the boss's mail threads, the newest first. All fields together narrow it down; without any it is the inbox of the last 24 hours. He may have two accounts, his own at Google and his company's at Microsoft: then the answer says which one each part comes from. Plain words only, no search syntax (no in:, is:, from:).",
+    { words: o("words that must all stand in the mail"), from: o("name or address of the sender"), to: o("name or address of a recipient"), subject: o("words of the subject"), days: n("only the last so many days"),
+      after: o("from this day on, such as 2026-12-01"), before: o("before this day"), unread: yes("only what he has not read"), attachments: yes("only with something attached"), where: o("inbox (default), sent or all"), max: n("at most so many (default 20)") }, true);
+  add("mail_read", "Read one mail thread by the id that mail_search gave, exactly as it stands there.", { id: s("the id") }, true);
+  add("calendar_events", "List the boss's calendar entries. When he has two accounts, the answer says which one each part comes from.", { from: s("a date (2026-12-24), today, tomorrow, a weekday or RFC3339"), to: s("the end, in the same form"), query: o("words to look for") }, true);
 
   // What changes something outside goes to the gateway as a proposal. It is frozen when it is made, and the gateway itself words the question.
   const propose = (kind, description, parameters) => REACH.has("propose") && pi.registerTool({

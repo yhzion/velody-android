@@ -32,7 +32,7 @@ from pathlib import Path
 
 import agent_acts
 import agent_reach
-import google_read
+import private_read
 
 HERE = Path(__file__).resolve().parent
 PROXY = ("127.0.0.1", int(os.environ.get("VELODY_MODEL_PORT", "10100")))
@@ -43,7 +43,6 @@ KEEPS_S = 3600  # so long the answer of a private job waits, in memory, for a ga
 
 READS = {"search_web", "open_page", "find_files", "bring", "computer", "git_log", "rex_tabs", "rex_tab", "rex_screen", "mac_look", "mac_bring"}
 LISTS = {"find_files", "computer", "rex_tabs", "mac_look"}  # names and sizes; one more look at the same list needs no new yes
-PRIVATE = {"mail_search": "mail-search", "mail_read": "mail-read", "calendar_events": "calendar"}
 # What of a request goes on to the model; nothing in it makes the proxy or the provider fetch anything. The rest is left out.
 PLAIN = {"stream", "temperature", "top_p", "max_tokens", "max_completion_tokens", "reasoning_effort", "parallel_tool_calls", "tool_choice"}
 OF_A_MESSAGE = {"role", "name", "tool_call_id", "reasoning_content", "reasoning"}
@@ -52,7 +51,7 @@ OF_A_MESSAGE = {"role", "name", "tool_call_id", "reasoning_content", "reasoning"
 def reach(spec: dict) -> set[str]:
     """What this job may ask its broker for."""
     if spec["private"]:
-        return {name for name in PRIVATE if ("calendar" if name == "calendar_events" else "mail") in spec["means"]}
+        return {name for name, consents in private_read.TOOLS.items() if any(consent in spec["means"] for consent in consents)}
     return {"search_web", "open_page"} if spec["chore"] else {*READS, "progress", "propose"}
 
 
@@ -162,11 +161,8 @@ class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     def look(self, name: str, given: dict) -> str:
         if name not in self.reach and not (name == "outcome" and "propose" in self.reach):
             raise agent_reach.Refused("이 일에서는 쓸 수 없다")
-        if name in PRIVATE:
-            good, text = google_read.read(PRIVATE[name], given)
-            if not good:
-                raise agent_reach.Refused(text)
-            return text[:120_000]
+        if name in private_read.TOOLS:
+            return private_read.read(name, given, self.spec["means"])[:125_000]
         if name == "progress":
             sentence = " ".join(str(given.get("sentence") or "").split())[:200]
             (self.folder / "doing.part").write_text(sentence)

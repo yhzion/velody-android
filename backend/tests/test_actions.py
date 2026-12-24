@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import actions
 import answer
+import company_read
 import handover
 import means
 import memory as memory_mod
@@ -29,6 +30,7 @@ from actions import Actions
 
 
 means.PATH = Path(tempfile.mkdtemp()) / "means.json"  # nothing he has allowed or refused is seen or changed here
+company_read.STATE, company_read.CLAUDE = means.PATH.with_name("company.json"), "/nowhere/claude"  # and nothing of his company is read
 
 
 class FakeSession:

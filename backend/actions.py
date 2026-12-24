@@ -27,6 +27,7 @@ from typing import Any, Awaitable, Callable
 import agent_acts
 import answer
 import company_calendar
+import company_read
 import consent
 import handover
 import means
@@ -63,6 +64,7 @@ JOBS_IN_VIEW = 5
 PRIVATE_S = 3600.0  # so long after news from his mail, his calendar or his files nothing she says is kept
 # Only a job for something near him is told where he is, and only about.
 _NEAR_RE = re.compile(r"근처|주변|가까|여기|동네|날씨|위치|맛집|가는\s*길|길\s*찾|어디\s*있")
+_GOOGLE_RE = re.compile(r"구글|google|지메일|gmail", re.I)  # the account that is his own and not the company's
 TURNS_BEFORE = 6  # a company he has named in these may be looked up when she is to speak to its people
 LATE_S = 1800.0  # a result that finds no phone is still told when the phone comes back within this time
 HANDED_S = 60.0  # a command for the phone, a song to start for instance, is stale after this
@@ -291,6 +293,8 @@ class Actions:
     def phone_arrived(self, session) -> None:
         """A phone reconnects often; the conversation goes on in its new session."""
         threading.Thread(target=self.music.warm, daemon=True).start()  # he may ask for a song
+        if self.diary is not None and means.reads_company():
+            threading.Thread(target=self.diary.warm, daemon=True).start()  # or for his day, and that takes seconds
         before = self.phones.get(session.device)
         self.phones[session.device] = session
         if before is not None and before is not session and time.monotonic() - before.last_active < LATE_S:
@@ -795,7 +799,7 @@ class Actions:
         on only his own words go to the web, and nothing of it is kept or recorded."""
         if not self.reads_diary():
             return {"failed": "회사 일정을 읽을 수 없다"}
-        if re.search(r"구글|google", turn.heard, re.I):
+        if _GOOGLE_RE.search(turn.heard):
             return {"failed": "이것은 회사 일정이다. 구글 일정은 여기 없고 에이전트가 허락을 받아 읽는다. '구글 일정 찾아봐'라고 다시 말해 달라고 한다"}
         try:
             found = await asyncio.to_thread(self.diary.look, str(args.get("when") or ""))
@@ -1129,7 +1133,7 @@ class Actions:
             raise Refused("보스의 메일이나 일정에 있던 것을 인터넷에서 찾거나 화면에 띄우지 않는다. 무엇을 할지 보스가 직접 말해 달라고 한다")
         if private and (busy := [job.order for job in self.agent.recent() if job.state == "working" and not job.private]):
             raise Refused(f"다른 일을 하는 동안에는 메일이나 일정을 읽지 않는다. 지금 하는 일: {busy[0][:60]}. 그 일이 끝나거나 그 일을 멈추면 읽을 수 있으니 그때 다시 말해 달라고 한다")
-        if needs is not None and not means.allowed(needs):
+        if needs is not None and not means.allowed(needs) and (_GOOGLE_RE.search(told or order) or not company_read.reads(needs.name)):
             return self.may_read(needs, partial(hand_over, order=told or order, agreed=True))
         if told and not turn.overheard:
             return Ready(partial(hand_over, order=told, agreed=False), told=told, settled=True)
