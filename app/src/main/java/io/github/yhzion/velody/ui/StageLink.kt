@@ -88,6 +88,9 @@ sealed interface PageMessage {
     data class Music(val action: String) : PageMessage
     data class Video(val playing: Boolean) : PageMessage
 
+    /** She holds the microphone out to him in a song, or no longer does. */
+    data class Sing(val on: Boolean) : PageMessage
+
     /** He touched a button of the question [id]: the answer is bound to it. */
     data class Answer(val id: String, val answer: String) : PageMessage
 
@@ -104,6 +107,7 @@ sealed interface PageMessage {
                 "say" -> obj.optText("text").trim().ifEmpty { null }?.let { Say(it) }
                 "music" -> Music(obj.optText("action"))
                 "video" -> Video(obj.getBoolean("playing"))
+                "sing" -> Sing(obj.getBoolean("on"))
                 "answer" -> obj.optText("answer").trim().ifEmpty { null }?.let { Answer(obj.optText("id"), it) }
                 "ink" -> WireCodec.parseColor(obj.optText("color"))?.let { Ink(it) }
                 else -> null

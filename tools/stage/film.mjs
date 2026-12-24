@@ -64,7 +64,7 @@ for (const [n, part] of parts.entries()) {
     const feed = () => {
       while (left.length && (left[0].dt ?? 0) <= player.now()) __stage.handle(left.shift());
     };
-    for (const m of rows) if (m.type === 'data' && m.key === 'music') m.value.id = id;
+    for (const m of rows) if (m.type === 'data' && /^(music|space)$/.test(m.key)) m.value.id = id;
     const tell = () => velody.receive({ type: 'music', id, position: player.now() * 1000, playing: true });
     feed();
     tell();

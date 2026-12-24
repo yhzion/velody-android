@@ -119,7 +119,7 @@ class DuplexAudioTest {
     @Test
     fun aWakeCallThatTheGatewayOpensKeepsTheReferenceThePhoneDeclared() {
         val audio = audio()
-        audio.switch(CaptureMode.GATED) // idle, waiting for "헤이 슬라임": `hello` is sent from here
+        audio.switch(CaptureMode.GATED) // idle, waiting for "헤이 벨로디": `hello` is sent from here
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
         assertFalse("the idle mode itself has no reference", audio.echoReference(CaptureMode.GATED))
         assertTrue("hello declares the reference a conversation has, not the mode of this moment", audio.declaredEchoReference)

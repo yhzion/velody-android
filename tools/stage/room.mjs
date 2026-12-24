@@ -11,5 +11,6 @@ export function room() {
     return false; // no card, or nobody can tell
   }
 }
-export const GPU = ['--use-angle=gl-egl', '--ignore-gpu-blocklist', '--enable-gpu-rasterization'];
+// Vulkan, as on the phone: over GL the driver of this machine draws a frame now and then in which all that is lit is black.
+export const GPU = ['--use-angle=vulkan', '--enable-features=Vulkan', '--ignore-gpu-blocklist', '--enable-gpu-rasterization'];
 export const CPU = ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'];

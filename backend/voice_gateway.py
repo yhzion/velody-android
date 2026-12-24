@@ -329,13 +329,13 @@ MANAGER_PERSONA = (
 
 CHECK_RULE = (
     " 보스가 날씨, 음악, Rex 세션 상황, 조사, 개발 작업처럼 확인이나 실행이 필요한 것을 말하면 답을 지어내지 말고 "
-    "'네, 확인해 볼게요'처럼 한마디만 하고 기다린다. 결과는 슬라임이 확인한 뒤 곧바로 따로 말한다. "
+    "'네, 확인해 볼게요'처럼 한마디만 하고 기다린다. 결과는 벨로디가 확인한 뒤 곧바로 따로 말한다. "
     "보스가 묻지 않은 결과를 먼저 다시 말하지 않는다. 보스의 말을 따라 하지 않는다. "
     "보스가 방금 보고받은 내용을 다시 물으면 대화 기록에 있는 그대로 짧게 답한다."
 )
 
 
-SAID_MARK = "슬라임: (대답함)"
+SAID_MARK = "벨로디: (대답함)"
 
 
 def without_velody_words(transcript: str) -> str:
@@ -350,7 +350,7 @@ def without_velody_words(transcript: str) -> str:
     for line in transcript.splitlines():
         if line.startswith("보스:"):
             velody = False
-        elif line.startswith(("슬라임:", "벨로디:")):
+        elif line.startswith("벨로디:"):
             velody = True
             if not out or out[-1] != SAID_MARK:
                 out.append(SAID_MARK)
@@ -368,23 +368,23 @@ def build_card(*, boss_context: str = "", transcript: str = "", report: str | No
 
     persona = MANAGER_PERSONA + CHECK_RULE
     if report:
-        persona += f" 슬라임은 방금 확인을 끝냈고, 결과는 다음과 같다: {report}"
+        persona += f" 벨로디는 방금 확인을 끝냈고, 결과는 다음과 같다: {report}"
     situation_parts = []
     if farewell:
-        situation_parts.append("보스가 대화를 마치자고 했다. 슬라임은 '네, 보스. 이따 또 불러 주세요!'처럼 한마디로 다정하게 인사만 하고 다른 말은 하지 않는다.")
+        situation_parts.append("보스가 대화를 마치자고 했다. 벨로디는 '네, 보스. 이따 또 불러 주세요!'처럼 한마디로 다정하게 인사만 하고 다른 말은 하지 않는다.")
     elif report:
-        situation_parts.append("슬라임이 먼저 보스에게 방금 확인한 결과를 한두 문장으로 보고하고, 보스의 반응을 기다린다.")
+        situation_parts.append("벨로디가 먼저 보스에게 방금 확인한 결과를 한두 문장으로 보고하고, 보스의 반응을 기다린다.")
     elif greeting:
-        situation_parts.append("보스가 '헤이 슬라임'라고 불렀다. 슬라임은 '네, 보스!'처럼 한마디로 반갑게 대답만 하고, 보고나 다른 이야기 없이 보스의 말을 기다린다.")
+        situation_parts.append("보스가 '헤이 벨로디'라고 불렀다. 벨로디는 '네, 보스!'처럼 한마디로 반갑게 대답만 하고, 보고나 다른 이야기 없이 보스의 말을 기다린다.")
     else:
-        situation_parts.append("보스가 음성으로 말을 걸면 슬라임이 짧게 대답한다.")
+        situation_parts.append("보스가 음성으로 말을 걸면 벨로디가 짧게 대답한다.")
     if situation_extra:
         situation_parts.append(situation_extra)
     card = {
-        "name": "슬라임",
+        "name": "벨로디",
         "backchannel": "mid",
         "other_name": "보스",
-        "relationship": "슬라임은 보스의 Rex 세션 관리자이자 개인 비서다. 보스를 잘 알고 아낀다.",
+        "relationship": "벨로디는 보스의 Rex 세션 관리자이자 개인 비서다. 보스를 잘 알고 아낀다.",
         "persona": persona,
         "situation": " ".join(situation_parts),
     }
@@ -399,7 +399,7 @@ def build_card(*, boss_context: str = "", transcript: str = "", report: str | No
         extra.append(f"보스에 대해 아는 것: {piece}")
         budget -= len(piece) + 20
     if greeting:
-        transcript = ""  # "헤이 슬라임" needs no history: the model would start acting on old requests
+        transcript = ""  # "헤이 벨로디" needs no history: the model would start acting on old requests
     elif past:
         # Earlier sessions: keep what the boss asked, drop Velody's old reports. Numbers go
         # stale and the speech model tends to repeat whatever sits in front of it.
@@ -436,6 +436,7 @@ class Deps:
     clock: Callable[[], float] = time.monotonic
     to_stage: Callable[[dict], None] | None = None  # a waiting question goes to the stage server through this
     for_her: Callable[[str, list, bool], Awaitable[bool]] | None = None  # a quick look at whether words are for Velody (``side_talk``)
+    singing: Callable[[str, dict], Awaitable[bool]] | None = None  # ... and at whether he sings along where she has asked him to
 
 
 class PhoneSession:
@@ -578,7 +579,7 @@ class PhoneSession:
         if self.deps.memory is not None:
             with contextlib.suppress(Exception):
                 return self.deps.memory.recent_transcript(max_chars)
-        lines = [f"{'보스' if role == 'user' else '슬라임'}: {text}" for role, text in self.transcript[-12:]]
+        lines = [f"{'보스' if role == 'user' else '벨로디'}: {text}" for role, text in self.transcript[-12:]]
         return "\n".join(lines)[-max_chars:]
 
     def boss_context(self) -> str:
@@ -647,7 +648,7 @@ class PhoneSession:
                 await self.set_state("listening")
                 return
             request = self.wake_request if greeting else ""
-            extra = f"보스가 부르면서 이어서 이렇게 말했다: '{request}' 슬라임은 짧게 인사한 뒤 바로 그 말에 답한다." if request else ""
+            extra = f"보스가 부르면서 이어서 이렇게 말했다: '{request}' 벨로디는 짧게 인사한 뒤 바로 그 말에 답한다." if request else ""
             card = build_card(boss_context=self.boss_context(), transcript="" if farewell else self.transcript_text(),
                               past=not (self.user_turns or self.transcript), report=report, greeting=greeting, farewell=farewell,
                               situation_extra=extra, steering=self.steered())
@@ -659,7 +660,7 @@ class PhoneSession:
                 await session.open(card, self.deps.reference_wav(), speak_first=bool(report or greeting or farewell))
             except Exception as exc:  # a refused handshake, a drop before the first frame, a crash
                 log.warning("haru open failed: %s", exc)
-                await self.send_json(msg("error", code=exc.code if isinstance(exc, HaruError) else "engine", message="슬라임 목소리 엔진에 연결하지 못했어요."))
+                await self.send_json(msg("error", code=exc.code if isinstance(exc, HaruError) else "engine", message="벨로디 목소리 엔진에 연결하지 못했어요."))
                 self.haru = None
                 return
             finally:
@@ -1188,8 +1189,8 @@ class PhoneSession:
         except Exception as exc:
             log.debug("early check failed: %s", exc)
             return
-        if not text or not self.vad.active or phrases.is_hallucination(text):
-            return
+        if not text or not self.vad.active or phrases.is_hallucination(text) or self.side.to_sing(self._voiced_since):
+            return  # while he is asked to sing only the whole of what he says can tell
         self.words_at = self.deps.clock()
         sentence = self._sentence
         self.side.hears(" ".join(filter(None, (sentence and sentence.text, text))), sentence and sentence.open and sentence.began or self._voiced_since)
@@ -1483,6 +1484,8 @@ class PhoneSession:
             if not self.aecho and self.velody_spoke_around(seg.ended):
                 log.info("session %s dropped words heard while Velody speaks: %s", self.id, text)
                 continue
+            if await self.side.sings(text, seg.began):
+                continue
             if seg.short and not sentence.open and phrases.normalize(text) not in phrases.ALONE:
                 log.info("session %s dropped a short sound taken for %r", self.id, text)
                 continue
@@ -1712,9 +1715,9 @@ class PhoneSession:
         if self.mode == "idle":
             if not (self.wake and self.deps.match_wake(text)):
                 return
-            # "헤이 슬라임, 날씨 알려줘": wake, then handle what was asked as if said next.
+            # "헤이 벨로디, 날씨 알려줘": wake, then handle what was asked as if said next.
             stripped = self.deps.strip_wake(text)
-            request = stripped if stripped is not None else phrases.without_call(text)  # "날씨 알려줘 슬라임"
+            request = stripped if stripped is not None else phrases.without_call(text)  # "날씨 알려줘 벨로디"
             await self.show_said(text, handed)
             show = lambda: None
             self.wake_request = request
@@ -1842,6 +1845,7 @@ class PhoneSession:
             await self.video_reported(bool(data.get("playing")))
         elif kind in ("music", "playback", "models", "set_model"):
             if kind == "playback":
+                self.side.plays(data)
                 await self.music_reported(bool(data.get("playing")))
             if self.deps.on_control is not None:
                 await self.deps.on_control(self, data)
@@ -2018,6 +2022,7 @@ def make_deps() -> Deps:
         strip_wake=phrases.strip_wake,
         memory=memory,
         for_her=side_talk.ask_ear,
+        singing=side_talk.ask_singing,
     )
     import actions
 

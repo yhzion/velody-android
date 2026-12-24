@@ -156,7 +156,7 @@ const SCALE = { open: 0.75, verse: 0.85, quiet: 0.65, hook: 1.12, break: 1.15, e
 
 /** A choreography for the whole song: phrases of eight counts, each with a move, that begin on a one.
  *  `plan` is what a model has chosen, all of it optional: { styles, hook: [moves], final, sections: { number: [moves] }, own: { name: text } }. */
-export function compose({ beats, lyrics, id, title }, repertoire, plan = {}) {
+export function compose({ beats, lyrics, id, title, along }, repertoire, plan = {}) {
   const clock = countsOf(beats);
   const { phrase, per, first } = clock;
   const chance = random(id ?? title ?? '');
@@ -242,7 +242,7 @@ export function compose({ beats, lyrics, id, title }, repertoire, plan = {}) {
       c += counts;
     }
   });
-  return { ...clock, styles, slots: plan.point === null ? slots.map((s) => ({ ...s, limbs: null })) : pointed(slots, plan.point && repertoire.point(plan.point), plan.point?.at?.map(nearest) ?? hooks, total), parts, total };
+  return { ...clock, styles, slots: plan.point === null ? slots.map((s) => ({ ...s, limbs: null })) : pointed(slots, plan.point && repertoire.point(plan.point), (plan.point?.at?.map(nearest) ?? hooks).filter((c) => !along || c >= nearest(along.till) || c + 8 <= nearest(along.from)), total), parts, total };
 }
 
 /** The choreography with the point of the song in its places. There she has arms and legs, and nowhere else. */

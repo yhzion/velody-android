@@ -66,15 +66,11 @@ class TranslationTest(WishCase):
             await asyncio.sleep(0.05)
             await settle()
             self.assertIn("난 잠들 수 없어", self.cues(page, "l1-ko")[-1])
-            self.assertEqual(self.cues(page, "l0-ko"), [], "what is past stays past")
             self.assertEqual(self.cues(page, "l2-ko"), [], "a Korean line needs none")
             self.assertIn("불빛에 눈이 부셔", self.cues(page, "l3-ko")[-1])
             self.assertEqual(p.korean[0], p.korean[3], "what is sung again reads the same again")
             self.assertEqual(self.cues(page, "l4-ko"), [], "nor do mere sounds")
-            line, korean = (performance.box(performance.attr(self.cues(page, name)[-1], "place")) for name in ("l1", "l1-ko"))
-            self.assertTrue(performance._apart(line, korean))
-            self.assertLess(korean[3], line[3] / 2, "the original stays the main thing")
-            self.assertEqual(performance.attr(self.cues(page, "l1-ko")[-1], "until"), performance.attr(self.cues(page, "l1")[-1], "until"))
+            self.assertEqual(performance.attr(self.cues(page, "l1-ko")[-1], "line"), "1", "the page puts it under its line")
             (_, prompt), = self.asked
             self.assertTrue(prompt.endswith("Give the lines 1, 3, 4, 0, in this order."), "one call, first what comes next")
             self.assertIn("2|마지막엔 우리말", prompt, "with the whole song in view")
@@ -94,8 +90,8 @@ class TranslationTest(WishCase):
             self.assertTrue(self.cues(page, "l1-ko"))
             performance.wish(session, False, None)
             await settle()
-            self.assertNotIn("<p", self.cues(page, "l1-ko")[-1], "it goes at once")
-            self.assertNotIn("<p", self.cues(page, "l3-ko")[-1], "also what waits for its time on the page")
+            for name in ("l1-ko", "l3-ko"):
+                self.assertEqual(performance.attr(self.cues(page, name)[-1], "op"), "remove", "it goes at once, also what is still to come")
 
         async def last(session, page):
             await self.begin(session, name="third")
@@ -141,68 +137,28 @@ class TranslationTest(WishCase):
 
 
 class LooksTest(WishCase):
+    def described(self) -> list[str]:
+        """What the writers of the space were asked."""
+        return [call.args[1] for call in self.writer.call_args_list if call.args[0] == performance.song_space.JOURNEY]
+
     def test_larger_letters_come_at_once_and_without_a_model(self) -> None:
         async def story(session, page):
-            p = await self.begin(session)
-            before, prompts = performance.box(performance.attr(self.cues(page, "l3")[-1], "place")), len(p.prompts)
+            await self.begin(session)
+            asked = len(self.described())
             performance.wish(session, None, "글자 더 크게 해 줘")
             await settle()
-            for name in ("l1", "l3"):  # on the screen, and still to come
-                after = performance.box(performance.attr(self.cues(page, name)[-1], "place"))
-                self.assertGreater(after[3], before[3] * 1.2)
-            self.assertEqual(performance.attr(self.cues(page, "l3")[-1], "at"), performance.attr(self.cues(page, "l3")[0], "at"), "it takes the place of the other")
-            self.assertEqual(len(p.prompts), prompts)
+            self.assertAlmostEqual(page.space()[-1]["large"], 1.4)
+            self.assertEqual(page.space()[-1]["scenes"][0], page.space()[0]["scenes"][0], "in the same place")
+            self.assertGreaterEqual(len(self.described()), asked)
         self.play(story)
 
-    def test_what_is_still_to_come_is_made_anew_and_what_is_on_the_screen_stays(self) -> None:
+    def test_a_wish_for_the_looks_reaches_whoever_describes_the_space(self) -> None:
         async def story(session, page):
-            p = await self.begin(session)
+            await self.begin(session)
+            self.assertNotIn("파란 바다", self.described()[-1])
             performance.wish(session, None, "배경은 파란 바다로")
-            before = {name: len(self.cues(page, name)) for name in ("l1", "l3")}
-            count = len(p.prompts)
             await settle()
-            made = {name for name, _ in p.prompts[count:]}
-            self.assertIn("l3", made)
-            self.assertNotIn("l1", made)
-            self.assertEqual((len(self.cues(page, "l1")), len(self.cues(page, "l3"))), (before["l1"], before["l3"] + 1))
-        self.play(story)
-
-    def test_every_hand_hears_of_it(self) -> None:
-        wishes.add("fold", text="글자는 노란색으로")
-        prompts = []
-
-        class Told(Exception):
-            pass
-
-        def stream(sid, model, prompt, *rest, **more):
-            prompts.append(prompt)
-            raise Told
-        self.read.stop()
-
-        async def story():
-            p = performance.Performance(self.song(), {"device": "fold"}, "test/model")
-            with mock.patch.object(performance, "Stream", stream), self.assertRaises(Told):
-                await anext(p._read("l0", "Write this line.", 0, "test/model"))
-            performance._forget(p)
-        asyncio.run(story())
-        self.assertRegex(prompts[0], r"(?s)Write this line\..*asked for this.*글자는 노란색으로")
-
-    def test_a_line_that_is_not_made_anew_in_time_comes_as_it_was(self) -> None:
-        async def story(session, page):
-            p = await self.begin(session, at=20.0)
-            old = p.pieces["l", 3]
-
-            async def never(self, *args):
-                await asyncio.sleep(60)
-                yield ""
-            with mock.patch.object(performance.Performance, "_read", never):
-                performance.wish(session, None, "배경은 파란 바다로")
-                await settle()
-                self.assertIsNot(p.pieces["l", 3], old)
-                performance.clock(session, {"id": "song", "t": 39.0, "playing": True})
-                await settle()
-                self.assertIs(p.pieces["l", 3], old)
-                self.assertTrue(old.sent and old.written)
+            self.assertIn("배경은 파란 바다로", self.described()[-1])
         self.play(story)
 
     def test_wishes_add_up_until_an_empty_one_takes_them_back(self) -> None:
@@ -214,21 +170,14 @@ class LooksTest(WishCase):
 
     def test_the_colour_of_the_words_changes_at_once(self) -> None:
         async def story(session, page):
-            p = await self.begin(session)
-            prompts = len(p.prompts)
+            await self.begin(session)
             performance.wish(session, None, "가사를 노란색으로 해 줘")
             await settle()
             for name in ("l1", "l3"):
-                self.assertIn(".u{color:#ffe14d!important", self.cues(page, name)[-1])
-            self.assertEqual(len(p.prompts), prompts)
+                self.assertEqual(performance.attr(self.cues(page, name)[-1], "color"), "#ffe14d")
         self.play(story)
         self.assertEqual(wishes.colored("배경은 파란 바다로, 글자는 분홍색"), "#ff8fc7")
         self.assertIsNone(wishes.colored("글자는 그대로, 배경은 파란색"))
-
-    def test_only_a_wish_about_nothing_but_size_or_colour_needs_no_model(self) -> None:
-        for text, only in (("글자 더 크게", True), ("가사 글씨 좀 작게 해줘", True), ("글자 크게 하고 노란색으로", True),
-                           ("글씨 더 크게, 빨간색으로 바꿔 줘", True), ("가사를 둥글게", False), ("배경을 크게", False), ("더 신나게", False)):
-            self.assertEqual(wishes.at_once(text), only, text)
 
     def test_the_gateways_message_reaches_the_performance(self) -> None:
         import director

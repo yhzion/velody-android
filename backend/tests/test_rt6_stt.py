@@ -34,7 +34,7 @@ def bare_session(texts: list[str], delay: float = 0.0) -> tuple[PhoneSession, li
         return texts.pop(0) if texts else ""
 
     deps = Deps(haru_factory=FakeHaru, reference_wav=lambda: b"", transcribe=transcribe,
-                match_wake=lambda t: "슬라임" in t, match_stop=lambda t: "그만" in t, is_check=lambda text: False)
+                match_wake=lambda t: "벨로디" in t, match_stop=lambda t: "그만" in t, is_check=lambda text: False)
     session = PhoneSession(None, deps)
     session.mode = "tap"
     session.vad.active = True

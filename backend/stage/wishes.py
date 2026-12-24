@@ -85,12 +85,6 @@ def colored(text: str) -> str | None:
     return next((value for names, value in COLORS.items() if re.search(rf"{LETTERS}[^,.]*?(?:{names})", text, re.I)), None)
 
 
-def at_once(text: str) -> bool:
-    """Whether size and colour are all of it, so that nothing has to be made anew: "글자 더 크게 해 줘"."""
-    rest = re.sub(rf"{LETTERS}|{'|'.join(COLORS)}|크기|크게|키워|작게|줄여|조금|좀|더|많이|훨씬|너무|바꿔|하고|해|줘|줄래|주세요|[를을도은는로만으색고]|[\s.,!?~]", "", text, flags=re.I)
-    return (sized(text) != 1.0 or colored(text) is not None) and not rest
-
-
 def asked(looks: list[str]) -> str:
     """The wishes for the looks, as every hand gets them."""
     return "" if not looks else ("The person watching has asked for this while the songs play. It goes before everything said above about looks; where "

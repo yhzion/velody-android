@@ -13,6 +13,7 @@ import director
 import music
 import performance
 import songs
+from cues import words
 
 LENGTH = 60
 BEATS = {"tempo": 120, "beats": [0.0], "downbeats": [0], "downbeatPhase": 0, "sections": [0.0], "duration": float(LENGTH), "fps": 1,
@@ -55,26 +56,34 @@ class Page:
 
     def lines(self) -> list[str]:
         """The words that were put on the screen, in order."""
-        cues = [m["xml"] for m in self.got if m["type"] == "cue" and ' line="' in m["xml"]]
-        return [next(text for text in [*WORDS, *(w["text"] for w in WRONG)] if text in cue) for cue in cues]
+        said = [words(m["xml"]) for m in self.got if m["type"] == "cue" and ' line="' in m["xml"] and 'line="-1"' not in m["xml"]]
+        return [text for cue in said for text in [*WORDS, *(w["text"] for w in WRONG)] if text == cue]
+
+    def space(self) -> list[dict]:
+        """The descriptions of the space that it got."""
+        return [m["value"] for m in self.got if m["type"] == "data" and m["key"] == "space"]
 
     def known(self) -> list[str]:
         """The lines of the song as the page has them last."""
-        told = [m["value"]["lyrics"] for m in self.got if m["type"] == "data"]
+        told = [m["value"]["lyrics"] for m in self.got if m["type"] == "data" and m["key"] == "music"]
         return [line["text"] for line in told[-1]] if told else []
 
 
-async def hands(self, name, prompt, rank, model):
-    """The models: a curtain, no storyboard, and every line in plain words."""
-    self.prompts = [*getattr(self, "prompts", []), (name, prompt)]
-    if name == "curtain":
-        yield '<cue op="scene" idea="밤" ink="#ffffff" palette="#000000"><style>.v1{color:#fff}</style></cue>'
-    elif name[0] == "l" and name[1:].isdigit():
-        yield f'<cue split="words"><p class="v1">{self.text[int(name[1:])]}</p></cue>'
+def silent(system, question, model, stop):
+    """No model answers: the song is staged by rule."""
+    raise OSError("no model in tests")
 
 
 async def settle(rounds: int = 60) -> None:
     for _ in range(rounds):
+        await asyncio.sleep(0.002)
+
+
+async def until(there, seconds: float = 5) -> None:
+    """Waits for what a busy machine may bring late; the assertion that follows says what is missing."""
+    for _ in range(int(seconds / 0.002)):
+        if there():
+            return
         await asyncio.sleep(0.002)
 
 
@@ -84,9 +93,8 @@ class LateCase(StageTest):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.others = mock.Mock(return_value=([], []))
-        self.read = mock.patch.object(performance.Performance, "_read", hands)
-        for patch in (self.read, mock.patch.object(songs, "HEARD", Path(temp.name) / "heard"), mock.patch.object(performance, "PAST", Path(temp.name) / "past.json"),
-                      mock.patch.object(performance, "system_text", lambda: ""),
+        self.writer = mock.Mock(side_effect=silent)
+        for patch in (mock.patch.object(performance.song_space, "write", self.writer), mock.patch.object(songs, "HEARD", Path(temp.name) / "heard"), mock.patch.object(performance, "PAST", Path(temp.name) / "past.json"),
                       mock.patch.object(music, "other_lyrics", self.others), mock.patch.object(director, "song_model", lambda: "test/model"),
                       mock.patch.object(director.Session, "record", lambda *a: None), mock.patch.dict(performance._known, clear=True)):
             patch.start()
@@ -128,9 +136,9 @@ class LateLyricsTest(LateCase):
                 self.late(lyrics=lyrics)
                 await settle()
                 self.assertEqual(page.known(), WORDS)
-                self.assertEqual(set(page.lines()), {"지금 줄", "다음 줄", "마지막 줄"}, "what is past is skipped")
-                p = performance._known["song"]
-                self.assertEqual([("지금 줄" in prompt) for name, prompt in p.prompts if name == "shots"], [False, True], "directed again, with the words")
+                self.assertEqual(page.lines(), WORDS, "all of them, and each once: the page knows where it is in the song")
+                asked = [call.args[1] for call in self.writer.call_args_list if call.args[0] == performance.song_space.JOURNEY]
+                self.assertIn("지금 줄", asked[-1], "described again, with the words")
 
             with self.subTest(lyrics=lyrics):
                 self.play(story)
@@ -143,11 +151,10 @@ class LateLyricsTest(LateCase):
             self.ear.free.clear()
             self.late()
             await settle()
-            self.assertEqual((page.known(), page.lines()), (WORDS, ["지금 줄"]))
+            self.assertEqual((page.known(), page.lines()), (WORDS, WORDS))
             self.ear.free.set()
             await settle()
-            self.assertEqual(page.lines()[0], "지금 줄")
-            self.assertIn("다음 줄", page.lines())
+            self.assertEqual(page.lines(), WORDS, "better times do not send the words again")
         self.play(story)
 
     def test_a_song_that_is_only_prepared_begins_with_them(self) -> None:
@@ -158,7 +165,7 @@ class LateLyricsTest(LateCase):
             await settle()
             session.perform(self.track(lyrics=checked(SYNCED)))
             await settle()
-            self.assertEqual(next(m for m in page.got if m["type"] == "data")["value"]["lyrics"][0]["text"], WORDS[0])
+            self.assertEqual(next(m for m in page.got if m.get("key") == "music")["value"]["lyrics"][0]["text"], WORDS[0])
             self.assertEqual(page.lines()[0], WORDS[0])
         self.play(story)
 
@@ -172,7 +179,15 @@ class LateLyricsTest(LateCase):
             new = performance._known["song"]
             self.assertEqual((old.model, new.model), ("old/model", "test/model"))
             self.assertTrue(old.task.done() and preparing.done(), "nothing goes on writing for the old one")
-            self.assertEqual(page.lines(), WORDS[1:], "as in a song that nobody has prepared")
+            self.assertEqual(list(dict.fromkeys(page.lines())), WORDS)  # each may come again when the look of the song is decided: it takes its own place
+        self.play(story)
+
+    def test_whoever_waits_for_a_preparation_is_let_go_when_it_is_dropped_before_it_began(self) -> None:
+        async def story(session, page):
+            old, new = (performance._performance(self.track(), session.hello, model) for model in ("old/model", "test/model"))
+            await settle()
+            self.assertTrue(old.task.cancelled() and old.ready.is_set())
+            self.assertIs(performance._known["song"], new)
         self.play(story)
 
     def test_they_may_come_in_the_same_breath_as_the_song(self) -> None:
@@ -267,7 +282,7 @@ class ConfirmedTest(LateCase):
             performance.clock(session, {"id": "song", "t": 19.5, "playing": True})
             await settle()
             self.assertEqual((page.known(), page.lines()), ([], []))
-            self.assertFalse([1 for _, prompt in performance._known["song"].prompts if WORDS[0] in prompt], "nor is anything made for them")
+            self.assertFalse([1 for call in self.writer.call_args_list if WORDS[0] in call.args[1]], "nor is anything made for them")
             self.ear.free.set()
             await settle()
             self.assertEqual(page.known(), WORDS)
@@ -331,7 +346,7 @@ class ConfirmedTest(LateCase):
             await asyncio.sleep(0.05)
             await settle()
             self.assertEqual(page.known(), WORDS)
-            self.assertEqual(page.lines()[-3:], ["지금 줄", "다음 줄", "마지막 줄"])
+            self.assertEqual(page.lines()[-len(WORDS):], WORDS)
             self.assertFalse(performance._known["song"].task.done())
         self.play(story)
 

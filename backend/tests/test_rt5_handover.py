@@ -376,7 +376,7 @@ class HandoverTest(HandoverCase):
         await telling
         self.assertTrue(holds, "the first half did mute the conversation")
         self.assertEqual((session.mode, session.holding, session.busy_actions), ("idle", False, 0))
-        await self.says(phone, "슬라임", quiet=2.5)
+        await self.says(phone, "벨로디", quiet=2.5)
         self.assertEqual((session.mode, session.quiet), ("continuous", False), "the next conversation is not muted")
 
     async def test_the_conversation_stays_muted_from_one_half_to_the_whole(self):
@@ -398,9 +398,9 @@ class HandoverTest(HandoverCase):
         self.deps.haru_factory = SlowHaru
         phone, session = await self.conversation("idle")
         session.wake = True
-        await self.says(phone, "슬라임 부산 날씨 알려줘", 1.9, "모레는 어때", quiet=4.0)
+        await self.says(phone, "벨로디 부산 날씨 알려줘", 1.9, "모레는 어때", quiet=4.0)
         self.assertEqual([text for _, text in self.handed], ["부산 날씨 알려줘", "모레는 어때"])
-        self.assertEqual([line for role, line in session.transcript if role == "user"], ["슬라임 부산 날씨 알려줘", "모레는 어때"])
+        self.assertEqual([line for role, line in session.transcript if role == "user"], ["벨로디 부산 날씨 알려줘", "모레는 어때"])
 
     async def test_a_line_that_drops_inside_the_window_loses_a_finished_order_as_little_as_it_runs_half_a_one(self):
         self.plan_orders()
@@ -688,7 +688,7 @@ class OwnerTest(HandoverCase):
 
     async def test_words_still_being_recognised_when_he_leaves_belong_to_nobody(self):
         self.recognition_s = 0.6
-        for name, words, taps_again in (("he taps again", self.A, True), ("her name was in them", f"슬라임 {self.A}", False)):
+        for name, words, taps_again in (("he taps again", self.A, True), ("her name was in them", f"벨로디 {self.A}", False)):
             with self.subTest(name):
                 self.mind_.plans = {self.A: order(self.A), words: order(self.A)}
                 phone, session = await self.afresh()
@@ -1109,7 +1109,7 @@ class SaysMoreTest(HandoverCase):
                             self.AGAIN: {"template": "music", "instead": 1, "facts": [fact("songs", query="호위 그룹 쿠바투 엔젤 바이트")], "action": {"do": "play"}, "say": "찾지 못했어요."},
                             "아니 됐어": {"template": "chat", "instead": 1, "say": "네."}}
 
-        async def curate(session, query, text, declined=(), count=6):
+        async def curate(session, query, text, declined=(), count=6, alone=False):
             tracks = self.finds[text]
             await asyncio.sleep(self.search_s if text == self.ORDER else 0.3)
             return "", bool(tracks), [dict(track) for track in tracks]
@@ -1257,7 +1257,7 @@ class CutShortTest(HandoverCase):
         await self.says(phone, 0.8, "그거 다시 말해 줘")
         await telling
         conversation = self.mind_.minds[-1].rsplit("Recent talk:\n", 1)[1]
-        self.assertRegex(conversation, r'^슬라임: 빌드 탭과 .*중이에요 \(cut off, he heard only "빌드 탭과[^"]*"\)\nHis words now: 그거 다시 말해 줘$')
+        self.assertRegex(conversation, r'^벨로디: 빌드 탭과 .*중이에요 \(cut off, he heard only "빌드 탭과[^"]*"\)\nHis words now: 그거 다시 말해 줘$')
         self.assertEqual([role for role, _ in session.transcript][:2], ["assistant", "user"])
 
     async def test_an_answer_he_has_hardly_heard_does_not_count_as_given(self):

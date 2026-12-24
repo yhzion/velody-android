@@ -4,7 +4,7 @@
 export const N = 176; // points on a side
 export const BAND = 0.2; // em; beyond it a point is only "far"
 export const ROOM = 0.17; // em around the letter, for what grows out of it
-export const LAYERS = 80;
+export const LAYERS = 80; // letters on the graphics card at once
 
 /** Fills a layer of RGBA half floats from {p: [{c: pieces}]}, a letter in thousandths of an em around its middle (cx, cy) with half size
  *  `half`: red, green and blue are its parts, alpha the whole. Self-contained, because it also runs as the text of a worker. */

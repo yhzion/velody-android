@@ -34,7 +34,7 @@ class GeneratedOrders(unittest.TestCase):
             ("커밋하", False), ("푸시하", False), ("꾸무럭거리", False), ("스크립트 돌리", False), ("돌리", False), ("로그 지우고 확인하", False), ("확인하고 배포하", False), ("디비 초기화하고 테스트 돌리", False), ("삭제 확인하", False))
     ENDINGS = (("라고 해", True), ("라고 해 줘", True), ("라고 전해 줘", True), ("라고", False), ("라고 할까", False), ("라고 할게", False), ("라고 해 볼게", False), ("라고 하면", False), ("라고 하든지", False), ("라고 해야지", False), ("라고 하라며", False),
                ("라고 했대", False), ("라고 하지 마", False), ("라고 해 놨어", False), ("라고 해 말아", False), ("라고 해?", False), ("고", False), ("면", False))
-    ADDED = (("{}", True), ("응 {}", True), ("슬라임, {}", True), ("음악 끄고 {}", True), ("지금 몇 시야 그리고 {}", True), ("다섯 시에 {}", False), ("통과하면 {}", False), ("테스트 끝나고 {}", False), ("문제 없으면, {}", False), ("{} 아 잠깐 취소", False), ("{} 아니다", False),
+    ADDED = (("{}", True), ("응 {}", True), ("벨로디, {}", True), ("음악 끄고 {}", True), ("지금 몇 시야 그리고 {}", True), ("다섯 시에 {}", False), ("통과하면 {}", False), ("테스트 끝나고 {}", False), ("문제 없으면, {}", False), ("{} 아 잠깐 취소", False), ("{} 아니다", False),
              ("민수야 {}", False), ("{}, 근데 괜찮을까?", False), ("어 엄마 {}", False), ("{} 나는 나갈게", False), ("누가 시켰어, {}", False), ("테스트 언제 끝나, 그때 {}", False))
 
     @staticmethod
@@ -82,7 +82,7 @@ class GeneratedOrders(unittest.TestCase):
             self.assertEqual(consent.named(name.split(), TABS), there, name)
 
     def test_work_on_the_app(self):
-        for words, does in (("노래 카드 없애 줘", RUN), ("글씨 키워 줘", RUN), ("슬라임 글씨 크기 좀 더 크게 바꿔 줘", RUN), ("화면에 낚시 게임 넣어 줘", ASK), ("로그 파일 지워 줘", ASK), ("글씨가 너무 작아", ASK), ("앱이 자꾸 꺼지네", ASK), ("글씨 키우고 로그 지워 줘", ASK), ("지워 줘", ASK), ("응 다 지워 줘", ASK), ("그 다시 바꿔 줘", ASK),
+        for words, does in (("노래 카드 없애 줘", RUN), ("글씨 키워 줘", RUN), ("벨로디 글씨 크기 좀 더 크게 바꿔 줘", RUN), ("화면에 낚시 게임 넣어 줘", ASK), ("로그 파일 지워 줘", ASK), ("글씨가 너무 작아", ASK), ("앱이 자꾸 꺼지네", ASK), ("글씨 키우고 로그 지워 줘", ASK), ("지워 줘", ASK), ("응 다 지워 줘", ASK), ("그 다시 바꿔 줘", ASK),
                             ("노래 카드 안 보이는 게 낫지 않나", REFUSE), ("글씨를 더 키울까", REFUSE)):
             self.assertEqual(order(words, kind="build").does, does, words)
 
@@ -211,7 +211,7 @@ class ReportedSentences(unittest.TestCase):
                                     ("빌드 탭에, 로그 지우고, 테스트 돌리라고 해.", ("로그 지우고, 테스트 돌려 줘",), ("로그 지우고 테스트 돌려 줘", "로그, 지우고 테스트 돌려 줘")),
                                     ("빌드 탭에 1.1.3 버전 올리라고 해", ("1.1.3 버전 올려 줘",), ("1.13 버전 올려 줘", "1. 1.3 버전 올려 줘", "11.3 버전 올려 줘")),
                                     ("응, 빌드 탭에 좀 멈추라고 해 줘", ("멈춰 줘", "멈춰줘"), ("좀. 멈춰 줘",)),
-                                    ("슬라임, 빌드 탭에 슬라임 폴더 지우라고 해", ("슬라임 폴더 지워 줘",), ("폴더 지워 줘", "슬라임, 폴더 지워 줘"))):
+                                    ("벨로디, 빌드 탭에 벨로디 폴더 지우라고 해", ("벨로디 폴더 지워 줘",), ("폴더 지워 줘", "벨로디, 폴더 지워 줘"))):
             for body in (*says, *not_says):
                 self.assertEqual(consent.same_words(his, body, tab, []), body in says, (his, body))
 
@@ -230,7 +230,7 @@ class ReportedSentences(unittest.TestCase):
 
     def test_how_many_requests(self):
         for words, count in (("음악 끄고 빌드 탭에 배포하라고 해", 2), ("화면 치우고 음악 꺼 줘", 2), ("내일 두 시에 치과 가는 거 기억하고 아침에 깨워 줘", 2), ("날씨 알려 주면서 음악도 틀어 줘", 2), ("오늘 좀 피곤하고 졸리네", 1),
-                             ("슬라임, 날씨 알려 줘", 1), ("응, 음악 꺼 줘", 1), ("벨로디 탭에 왜 멈췄는지 알아보라고 해", 1), ("빌드 탭에 테스트 돌리라고 전해 줘", 1)):
+                             ("벨로디, 날씨 알려 줘", 1), ("응, 음악 꺼 줘", 1), ("벨로디 탭에 왜 멈췄는지 알아보라고 해", 1), ("빌드 탭에 테스트 돌리라고 전해 줘", 1)):
             self.assertEqual(consent.requests_in(words), count, words)
         for way in (", ", "? ", " 그리고 ", ", 그리고 ", "? 그리고 ", " 아 그리고 ", " 그리고 또 ", " 또 ", " 그다음에 ", " 그 다음에 ", " 그러고 나서 ", " 참 ", " 아 맞다 ", " 근데 ", " "):
             words = f"지금 몇 시야{way}{TEST[1]}"
@@ -242,7 +242,7 @@ class NeedsCheckingTest(unittest.TestCase):
     def test_the_conversation_is_kept_from_questions_and_errands_but_not_from_small_talk(self):
         for text in ("오늘 날씨 어때", "에펠탑 높이가 얼마야?", "음악 꺼 줘", "세션 상태 알려줘", "지금 몇 시야"):
             self.assertTrue(phrases.needs_checking(text), text)
-        for text in ("안녕 슬라임", "오늘 좀 피곤하네", "좋은 아침이야"):
+        for text in ("안녕 벨로디", "오늘 좀 피곤하네", "좋은 아침이야"):
             self.assertFalse(phrases.needs_checking(text), text)
 
 

@@ -260,8 +260,8 @@ class Request(BaseHTTPRequestHandler):
 def settings(models: list[str]) -> dict[str, str]:
     """All the agent in the box knows of this machine."""
     listed = "\n".join(f"      - {{id: {model}, name: {model}, reasoning: true, input: [text, image], contextWindow: 400000, maxTokens: 32000, thinking: {{mode: effort, efforts: [low, high, max]}}}}" for model in models)
-    main = f"slime/{models[0]}"
-    return {"models.yml": f"providers:\n  slime:\n    baseUrl: http://127.0.0.1:9000/v1\n    api: openai-completions\n    apiKey: none\n    models:\n{listed}\n",
+    main = f"velody/{models[0]}"
+    return {"models.yml": f"providers:\n  velody:\n    baseUrl: http://127.0.0.1:9000/v1\n    api: openai-completions\n    apiKey: none\n    models:\n{listed}\n",
             "config.yml": "autolearn: {enabled: false}\nmemory: {backend: off}\n" + "modelRoles: {" + ", ".join(f"{role}: {main}" for role in ("default", "smol", "slow", "plan", "task", "tiny", "judge", "vision", "commit", "advisor")) + "}\n",
             "passwd": f"agent:x:{os.getuid()}:{os.getgid()}::/home/agent:/bin/bash\n", "group": f"agent:x:{os.getgid()}:\n"}
 

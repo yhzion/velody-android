@@ -348,7 +348,7 @@ class EntrustedTest(ActionsCase):
         async def nothing(a, session, agent):
             self.assertEqual(session.questions, [])
 
-        act = {"kind": "place", "files": [{"to": str(agent_acts.HOME / "Documents/슬라임/표.xlsx"), "file": "file0", "over": None, "left": False}]}
+        act = {"kind": "place", "files": [{"to": str(agent_acts.HOME / "Documents/벨로디/표.xlsx"), "file": "file0", "over": None, "left": False}]}
         self.assertEqual(self.proposed(nothing, act), (["place"], [True]))
 
     def test_what_broke_off_with_the_gateway_is_not_done_a_second_time(self):

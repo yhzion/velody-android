@@ -86,7 +86,7 @@ await s.evaluate(([lyrics, glyphs]) => {
   __stage.handle({ type: 'data', key: 'glyphs l0', value: glyphs });
 }, [lyrics, glyphs]);
 await say(s, '<cue id="thing" layer="info" place=".1 .55 .8 .3" at="t:0.4" until="t:50"><figure data-material="cut-box.png" style="width:100%;height:100%"></figure></cue>', 'song');
-await say(s, '<cue id="l0" line="0" layer="letters" font="Test|400" place=".2 .05 .6 .2" at="t:0.4" until="t:3" in="drop" out="g:0,1 stay:10"></cue>'.replace('></cue>', '>ㅁㅁㅁ</cue>'), 'song');
+await say(s, '<cue id="l0" layer="letters" font="Test|400" place=".2 .05 .6 .2" at="t:0.4" until="t:3" in="drop" out="g:0,1 stay:10"></cue>'.replace('></cue>', '>ㅁㅁㅁ</cue>'), 'song');
 await s.waitForFunction(() => __stage.letters.type.time > 5.5, null, { timeout: 30000 });
 const lies = await s.evaluate(() => {
   const { type } = __stage.letters;
