@@ -1372,7 +1372,7 @@ class OneSessionTest(FaultCase):
             await session.music_requested()
             await session.unheard("스노우맨 틀어줘")
             await self.until(lambda: phone.music("play"))
-            self.assertIn("Sia의 Snowman 들려 드릴게요.", phone.said(), "the conversation is muted by the song, so the words must be spoken")
+            self.assertIn("Sia의 스노우맨 틀어 드릴게요.", phone.said(), "the conversation is muted by the song, so the words must be spoken")
             self.assertEqual(phone.music("play"), ["snow1aaa"])
         await phone.drop()
 

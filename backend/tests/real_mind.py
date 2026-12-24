@@ -7,6 +7,7 @@
     python3 backend/tests/real_mind.py corrected [rounds]   issue #178: a name corrected while it is looked up and after the answer, an album just talked about, talk in a cinema
     python3 backend/tests/real_mind.py wishes [rounds]      issue #184: what he says of the screen of a song: the deed that comes of it, and what she says of it
     python3 backend/tests/real_mind.py again [rounds]       a song once more, and what must not be taken for that: what plays then, and after how many calls of the mind
+    python3 backend/tests/real_mind.py named [rounds]       the songs he named on 2026-12-24: the one that is played now beside the one that was played then
     python3 backend/tests/real_mind.py everyday [rounds]    what a change of the prompt must leave as it is, with the seconds to the first word
 
 Prints what the mind wrote, what was done and what was said; all but the first two count instead. Not part of the suite: it needs the model.
@@ -126,6 +127,17 @@ ONCE_MORE = (
     ("이 노래 처음부터 다시 듣고 싶어", AGAIN, True, ()), ("공감있게 처음부터 다시 틀어줘", AGAIN, True, ()), ("다시 틀어줘", AGAIN, True, LETTER),
     ("다른 노래 다시 틀어줘", SEARCH, True, ()), ("아까 그 노래 말고 다른 거 틀어줘", "search next", True, ()), ("아이유 밤편지 다시 틀어줘", SEARCH, True, LETTER), ("신나는 걸로 다시 틀어줘", SEARCH, True, ()),
     ("계속 틀어줘", "resume", False, ()), ("다음 곡", "next", True, ()), ("다시 사랑한다 말할까", NOTHING, True, ()), ("다시 한번 나를 안아 줘", NOTHING, True, ()),
+)
+# 2026-12-24: (when, what was heard, the song that played then, the song that came of it, the talk before). The last five were before the day's first sleep.
+NAMED = (
+    ("12:03", "SD 연애 조건 틀어줘", "", OPTIONS, LATER_170[:2]), ("12:04", "처음부터 다시 틀어줘", OPTIONS, OPTIONS, ()), ("14:18", "A2O 라이트의 A2O 라이트의 니온 노래 틀어줘", "", NEON, ()),
+    ("14:19", "가사를 조사 후에 다시 틀어 줘", NEON, NEON, ()), ("14:21", "HO 라이트의 니온", NEON, NEON, ()), ("14:37", "키모트 들어가죠", "", "GqYRHc84KEs", ()), ("19:20", "리션르의 러브어택 틀어줘", "", ATTACK, ()),
+    ("19:22", "다시 틀어줘 내 털도 텍스트는 지워 줘", ATTACK, "", ()), ("19:22", "내 털도가 더 커졌어 약간 멜로디가 리셋느의 러브어택 처음부터 다시 틀어줘", ATTACK, ATTACK, ()),
+    ("19:23", "리션르의 러브어택 쓰러줘 이 날이 감 2% 부족하니까 엄마다!", ATTACK, "", ()), ("19:23", "리션리의 러브어택트 하나죠. 리셋느의 러브어택 틀어줘", ATTACK, ATTACK, ()),
+    ("19:24", "리셋은 러브어택 처음부터 틀어줘.", "", ATTACK, ()), ("19:46", "리센느의 러브어택 틀어줘", "", ATTACK, ()), ("20:16", "아일리스에 체포하겠어 노래 틀어", "", ARREST, ()), ("20:18", "다시 틀어줘", ARREST, ARREST, ()),
+    ("20:20", "다시 처음부터 틀어줘", ARREST, ARREST, ()),
+    ("00:03", "여름 안에서 노래 틀어", "", "04rpINAP2Zs", ()), ("00:05", "난 알아요 노래 틀어 주", "", "0zqjMTVKtaE", ()), ("00:13", "이 애매한 바빌론 노래 틀어", "", "", ()), ("00:14", "오니엠 고니엠의 노래", "", "TpLCz8cylZQ", (("이 애매한 바빌론 노래 틀어", ""),)),
+    ("00:18", "마라이어 캐리의 크리스마스 캐롤 들어줘", "", "c5SUQgjObwY", ()),
 )
 UNABLE = re.compile(r"못|없|안 (?:돼|되)|어려")
 
@@ -419,6 +431,18 @@ def once_more(rounds: int) -> None:
     print(f"{good} of {rounds * len(ONCE_MORE)} right")
 
 
+def named(rounds: int) -> None:
+    for at, heard, now, then, talk in NAMED:
+        lines = [(role, line) for said, answered in talk for role, line in (("user", said), ("assistant", answered)) if line]
+        for _ in range(rounds):
+            a, session, _, out = asyncio.run(told(heard, bool(now), talk=lines, songs=Heard(), context=plays(now) if now else {}))
+            print(f"--- {heard}\n{out}", file=sys.stderr)
+            track = next((m["track"] for m in session.sent if m.get("action") == "play"), None)
+            print(f"{at} {heard}\n   then {then or 'nothing'}   now {track['id'] if track else 'nothing'} {track and actions.song_name(track) or [q[0] for q in session.questions]}   "
+                  f"{'SAME' if track and track['id'] == then or not track and not then else 'other'}   calls {a.roles.calls}" + (f"   after {session.played:.2f} s" if session.played else "")
+                  + f"   said {session.acks + session.reports}", flush=True)
+
+
 def speeches(rounds: int) -> None:
     for heard, name in SPEECH:
         chosen, wrong, took = Counter(), Counter(), []
@@ -476,11 +500,11 @@ def everyday(rounds: int) -> None:
 
 
 if __name__ == "__main__":
-    what = sys.argv.pop(1) if sys.argv[1:2] in (["misheard"], ["speech"], ["everyday"], ["corrected"], ["wishes"], ["again"]) else ""
+    what = sys.argv.pop(1) if sys.argv[1:2] in (["misheard"], ["speech"], ["everyday"], ["corrected"], ["wishes"], ["again"], ["named"]) else ""
     rounds = int(sys.argv[1]) if len(sys.argv) > 1 else 1
     with tempfile.TemporaryDirectory() as folder, mock.patch.object(actions, "STATE_FILE", Path(folder) / "state.json"):
         if what:
-            {"misheard": issue_170, "speech": speeches, "everyday": everyday, "corrected": issue_178, "wishes": wishes, "again": once_more}[what](rounds)
+            {"misheard": issue_170, "speech": speeches, "everyday": everyday, "corrected": issue_178, "wishes": wishes, "again": once_more, "named": named}[what](rounds)
         else:
             for sentence in sys.argv[2:] or SENTENCES:
                 for _ in range(rounds):

@@ -38,6 +38,7 @@ import roles as role_pool
 import side_talk
 import speech
 from memory import is_secret
+from music import _NOISE_RE, _called, _named_alike
 import teaching
 from answer import NO_MODEL, Answer, Question, Ready, Refused, Turn, as_facts, history, merged, tell_about, told_about
 
@@ -188,6 +189,46 @@ _WHICH_RE = re.compile(r"추천|골라|고른|뭐|뭘|무슨|어떤|어느|목�
 
 # He leaves the choice to her, whatever the model says that he has named: what it picks then is proposed.
 _ANY_SONG_RE = re.compile(r"(?:음악|노래|곡|아무(?:거나|나)?|내가|제가|좋아하는|좋은|한|하나|좀|거|이?나|[을를로도]|틀어|골라|들려|듣고|싶어|줘|주세요|줄래|봐|\W)+")
+
+
+# What may stand beside the song and its singer in a wish that leaves nothing open; "라이브로", "가사 없이" or another singer do.
+_BESIDE_RE = re.compile(r"(?:음악|노래|곡|좀|한|번|한번|다시|처음부터|처음|부터|지금|바로|이제|그럼|그|이|틀어\S*|들려\S*|들어\S*|재생\S*|줘요?|주세요|줄래요?|해)[을를의에은는이가]?")
+WISH_WORDS = 16  # more than these name no song without a doubt
+
+
+def title_in(words: str, title: str) -> tuple[str, list[str]]:
+    """How he has said ``title``, however it is written ("러브어택" is LOVE ATTACK), and the words beside it that tell something; ("", ...) when he has not said it."""
+    said, best, sure = re.sub(r"[.,!?~…]", " ", words).split(), slice(0), 0.0
+    for start in range(len(said)):
+        for end in range(start + 1, min(len(said), start + 8) + 1):
+            run = " ".join(said[start:end])
+            alike = 1.0 if _called(title) & _called(run) else alike if (alike := _named_alike(title, run)) < 0.9 else 0.0  # above it the name is only a part of these words
+            # Of two that sound the same the shorter one: "아이유의" has no consonant, and is no part of 러브어택.
+            if alike and (alike, start - end) > (sure, best.start - best.stop if sure else 0) and not all(map(_BESIDE_RE.fullmatch, said[start:end])):
+                best, sure = slice(start, end), alike
+    return " ".join(said[best]), [word for word in [*said[:best.start or 0], *said[best.stop:]] if not _BESIDE_RE.fullmatch(word)]
+
+
+def heard_as(word: str, track: dict) -> str:
+    """The name of the singer of ``track`` that recognition may have written as ``word``: 리센느 for 리션르. What the video calls itself has it in Korean, too."""
+    word = re.sub(r"(?<=[가-힣]{2})[의에은는이가]$", "", word)
+    names = [*re.split(r"\s*[()\[\],&]\s*", track.get("artist") or ""), *re.findall(r"\w+", _NOISE_RE.sub(" ", (track.get("video") or {}).get("title", "")))]
+    names.sort(key=lambda name: re.search("[가-힣]", name) is None)  # she says it as he does
+    return next((name for name in names if name and (handover.alike(word.lower(), name.lower()) or _named_alike(name, word))), "")
+
+
+def clear_wish(words: str, track: dict) -> str:
+    """How she calls the song when ``words`` ask for ``track``, by its title and nothing beside it but its singer: then nobody needs to look at it again. Else ""."""
+    if len(words.split()) > WISH_WORDS or _ONLY_RE.search(words) or not phrases.requests(words):
+        return ""
+    said, beside = title_in(words, track["title"])
+    artist = track.get("artist") or ""
+    names = [heard_as(word, track) for word in beside]
+    if not said or not all(names) and not _called(" ".join(beside)) & _called(artist):
+        return ""
+    names = [name for name in [*re.split(r"\s*[()\[\]]\s*", artist), *names] if name]
+    singer = next((name for name in names if re.search("[가-힣]", name)), next(iter(names), ""))
+    return f"{singer}의 {said}" if singer else said
 
 
 def picked(text: str) -> tuple[dict, list[dict]]:
@@ -1022,6 +1063,8 @@ class Actions:
         dance = await self.stage.dance(tracks[0], DANCE_S) if turn.dance and named and not either else ""  # before the song is prepared, which asks whether it is danced
         if named and not either:
             self.spawn(self.get_ready(session, tracks[0]))  # he will hear it: it is fetched while the answer is written
+            if not album and not turn.dance and not turn.reply_to:
+                turn.clear = clear_wish(turn.words, tracks[0])
         self.stage.scout([t for t in tracks if "id" in t])
         songs = {n: {"title": t["title"], "artist": t.get("artist", ""), "minutes": round(t.get("duration_ms", 0) / 60000, 1)}
                  for n, t in enumerate(tracks, first) if "id" in t}
@@ -1038,6 +1081,10 @@ class Actions:
             self.spawn(self._forget_unfound(turn))
             found["then"] = f"그 앨범의 나머지 {len(tracks) - len(songs)}곡이 순서대로 이어서 나온다" if album else f"그 뒤에 어울리는 노래 {len(tracks) - len(songs)}곡이 저절로 이어서 나온다"
         return found
+
+    @staticmethod
+    def names(words: str, track: dict) -> bool:
+        return bool(title_in(words, track["title"])[0])
 
     # -------------------------------------------------------------- actions
     #

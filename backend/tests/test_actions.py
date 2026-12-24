@@ -2310,8 +2310,7 @@ class MusicTest(ActionsCase):
         session = self.phone(a)
         run(self.say(a, session, "스노우맨 틀어줘"))
         self.assertIn("Wham! - Last Christmas", a.roles.prompts[0])
-        self.assertIn('"named": true', a.roles.minds[1])
-        self.assertEqual(session.reports, ["겨울 노래 들려 드릴게요."])
+        self.assertEqual(session.reports, ["Sia의 스노우맨 틀어 드릴게요."])
         play, = [m for m in session.of("music") if m["action"] == "play"]
         self.assertEqual((play["track"]["title"], play["track"]["artist"]), ("Snowman", "Sia"))
 
@@ -2320,7 +2319,7 @@ class MusicTest(ActionsCase):
         session = self.phone(a, held=False, haru=object())
         run(self.say(a, session, "스노우맨 틀어줘"))
         self.assertEqual((session.reports, session.held), ([], False))
-        self.assertEqual(session.steered[0], "겨울 노래 들려 드릴게요.")
+        self.assertEqual(session.steered[0], "Sia의 스노우맨 틀어 드릴게요.")
         self.assertIn("play", [m.get("action") for m in session.sent])
 
     def test_the_songs_the_mind_picks_are_played_in_its_order(self):
@@ -2909,6 +2908,78 @@ class AgainTest(ActionsCase):
         self.assertEqual(a.last_songs(session), [])
         run(a.on_control(session, {"type": "playback", "track_id": "vid1aaaa", "playing": True}))
         self.assertEqual([t["id"] for t in a.last_songs(session)], ["vid1aaaa", "vid2aaaa", "vid3aaaa"])
+
+
+class ClearWishTest(ActionsCase):
+    """2026-12-24: of 14 songs he had named and that played, the mind was asked a second time for each, 1.2 s, and took the first one found every time."""
+
+    ATTACK = {"id": "attack1", "title": "LOVE ATTACK", "artist": "RESCENE (리센느)", "duration_ms": 180000}
+    NEXT = {"id": "next1", "title": "Magnetic", "artist": "아일릿", "duration_ms": 180000}
+
+    def world(self, wait="잠시만요.", found=None, named=True, takes_s=0.0, plan=None):
+        """A second call of the mind refuses: whatever plays has been played without it."""
+        a = self.make({"template": "music", "facts": [fact("songs", query="러브어택")], "wait": wait, "say": "그건 다른 노래예요.", "action": {"do": "stop"}, **(plan or {})})
+        tracks = [dict(track) for track in found or (self.ATTACK, self.NEXT)]
+
+        async def curate(session, query, text, declined=(), count=6, alone=False):
+            await asyncio.sleep(takes_s)
+            return "", named, tracks
+
+        a.curate = curate
+        return a, self.phone(a)
+
+    def played(self, session):
+        return [m["track"]["id"] for m in session.of("music") if m["action"] in ("play", "queue")]
+
+    def test_a_song_asked_for_by_its_name_plays_without_a_second_call(self):
+        for words in ("리센느의 러브어택 틀어줘", "리션르의 러브어택 틀어줘", "러브 어택 좀 틀어 줘.", "리셋느 love attack 들려줘"):
+            a, session = self.world()
+            run(self.say(a, session, words, settle=0.1))
+            self.assertEqual((self.played(session), len(a.roles.minds)), (["attack1", "next1"], 1), words)
+            self.assertEqual([said.replace(" ", "") for said in session.reports], [f"리센느의{'loveattack' if 'love' in words else '러브어택'}틀어드릴게요."], words)
+
+    def test_whatever_leaves_a_doubt_goes_to_the_mind_as_ever(self):
+        other = {**self.ATTACK, "id": "other1", "title": "밤편지", "artist": "아이유"}
+        for words, about in (("리센느의 러브어택 틀어줘", {"found": [other]}), ("아이유의 러브어택 틀어줘", {}), ("러브어택 라이브로 틀어줘", {}), ("러브어택만 틀어줘", {}), ("러브어택 한 곡 틀어 줘", {}),
+                             ("러브어택 같은 노래 추천해 줘", {}), ("러브어택이랑 밤편지 틀어 줘", {}), ("리센느의 러브어택", {}), ("그 노래 틀어 줘", {}), ("러브어택 말고 다른 거 틀어 줘", {}),
+                             ("러브어택 틀어줘", {"named": False}), ("러브어택 틀어줘", {"named": actions.EITHER}), ("러브어택 안무 보여 줘", {"plan": {"facts": [fact("songs", query="러브어택", dance=True)]}}),
+                             ("러브어택 틀어줘", {"plan": {"facts": [fact("songs", query="러브어택", dance=True)]}}), ("러브어택 틀어줘", {"plan": {"facts": [fact("songs", query="러브어택"), fact("songs", query="밤편지")]}})):
+            a, session = self.world(**about)
+            run(self.say(a, session, words, settle=0.1))
+            self.assertGreater(len(a.roles.minds), 1, (words, about))
+            self.assertEqual(self.played(session), [], (words, about))
+
+    def test_words_that_were_not_for_her_play_nothing(self):
+        a, session = self.world()
+        with mock.patch.object(session, "judged", lambda text, kind: kind != "play"):
+            run(self.say(a, session, "러브어택 틀어줘", settle=0.1))
+        self.assertEqual((self.played(session), session.reports), ([], []))
+
+    def test_she_names_it_once_and_it_does_not_begin_under_her_words(self):
+        for wait, said in (("리센느 러브 어택 찾아볼게요.", []), ("노래 찾아볼게요.", ["리센느의 러브어택 틀어 드릴게요."])):
+            a, session = self.world(wait=wait, takes_s=0.15)
+            over = []
+
+            async def ack(text):
+                session.acks.append(text)
+                await asyncio.sleep(0.3)
+                over.append(self.played(session))
+
+            session.ack = ack
+            run(self.say(a, session, "리센느 러브어택 틀어줘", settle=0.1))
+            self.assertEqual((session.acks, over, session.reports), ([wait], [[]], said))
+            self.assertEqual(self.played(session), ["attack1", "next1"])
+
+    def test_a_song_that_cannot_be_fetched_is_told(self):
+        a, session = self.world()
+        with mock.patch.object(a, "play", mock.AsyncMock(return_value=False)):
+            run(self.say(a, session, "러브어택 틀어줘"))
+        self.assertIn("막혔다", a.roles.minds[-1])
+
+    def test_how_a_title_is_said(self):
+        for words, title, said in (("에스빠 위플레시 들어줘", "Whiplash", "위플레시"), ("아이유의 러브 어택", "LOVE ATTACK", "러브 어택"), ("아일리스에 체포하겠어 노래 틀어", "체포하겠어 (You're Under Arrest)", "체포하겠어"),
+                                   ("노래 하나 틀어 줘", "노래", ""), ("아이유 밤편지 틀어 줘", "좋은 날", ""), ("", "밤편지", "")):
+            self.assertEqual(actions.title_in(words, title)[0], said, (words, title))
 
 
 class SongTest(ActionsCase):

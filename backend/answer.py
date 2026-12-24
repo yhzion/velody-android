@@ -261,6 +261,7 @@ class Turn:
     facts: list = field(default_factory=list)
     mood: bool = False  # he named no song, singer or list: what was found is a proposal
     either: list = field(default_factory=list)  # the two songs of which he may mean one or the other
+    clear: str = ""  # the song he has asked for by its name, as she calls it: the first one found is that one without a doubt
     dance: bool = False  # he wants to see the dance of the song
     songs: dict = field(default_factory=dict)  # number -> track, what ``songs`` found
     request: int = 0  # which request for music this was
@@ -595,6 +596,7 @@ class Answer:
         self.rested = False  # the mind has been asked for what it left open
         self._raw = ""
         self._word: asyncio.Task | None = None  # bridges a long wait, once
+        self._bridge = ""  # what it says, from its first sound on
 
     async def run(self) -> None:
         try:
@@ -629,6 +631,9 @@ class Answer:
                 await self._look_up(waiting)
                 if not any(step.found and not step.answered for step in turn.steps):
                     continue  # a newer request took over: what was found is stale
+                if len(turn.steps) == turn.requests == len(waiting[0].facts) == 1 and waiting[0].clear:
+                    await self._play(waiting[0])
+                    continue
             elif (self._left_open() or turn.steps and len(turn.steps) < turn.requests) and not self.rested and not self._ends():
                 self.rested = True
                 count = max(turn.requests, len(turn.steps))
@@ -648,6 +653,18 @@ class Answer:
             await self._tell(REFUSED.format(why="\n".join(f"- {why}" for why in self.refusals)),
                              lambda sentence: not promises(sentence) and not deed(sentence), NOT_DONE)
         await self._finish()
+
+    async def _play(self, step: Turn) -> None:
+        """Plays the song he has named. The mind could only say so once more; every guard of an action of its own stands before this one, too."""
+        if self._bridge:
+            await asyncio.wait({self._word})  # the song does not begin under her words
+        else:
+            self._word.cancel()
+        number, track = next(iter(step.songs.items()))
+        step.action = {"do": "play", "songs": [number]}
+        step.say, step.whole = "" if self.actions.names(self._bridge, track) else f"{step.clear} 틀어 드릴게요.", True
+        self._raw = json.dumps({"action": step.action, "say": step.say}, ensure_ascii=False)
+        await self._act(step)
 
     def _left_open(self) -> list[Turn]:
         """The requests whose answer the mind has not written, though it has all it needs."""
@@ -1109,6 +1126,7 @@ class Answer:
         if not word or claims_done(word) or re.search(r"\d", word):
             word = WAIT_WORD
         if self.session.held:
+            self._bridge = word
             await asyncio.shield(self.actions.spawn(self.actions.phone(self.session).ack(word[:40])))
 
     async def _finish(self) -> None:
