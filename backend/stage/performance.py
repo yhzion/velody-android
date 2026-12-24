@@ -372,7 +372,7 @@ class Performance:
             path = self.track.get("path") or await asyncio.to_thread(music.prepare, self.track["id"])
             return point_dance.Song(Path(path), self.beats, self.lines)
         try:
-            async for point in point_dance.of(self.track, heard):
+            async for point in point_dance.of(self.track, heard, lambda: self.session is not None):
                 self.point = point
                 await self._tell_dance()
         except point_dance.Unlearned as why:

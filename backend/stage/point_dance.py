@@ -221,19 +221,22 @@ def words(title: str, artist: str) -> str:
     return "\n".join(said)[:5000]
 
 
-_ahead: dict[tuple[str, str], tuple[float, Future, Future]] = {}  # what has been looked for already, by song: when, its videos, the words
+_ahead: dict[tuple[str, str], tuple[float, Future, Future | None]] = {}  # what has been looked for already, by song: when, its videos, the words
 _scouts = ThreadPoolExecutor(3, "scout")
 
 
-def scout(track: dict) -> tuple[Future, Future]:
-    """The cheap part, for every song that is proposed: a second of searching, no video, no graphics card. learn() takes it up."""
+def scout(track: dict, learning: bool = True) -> tuple[Future, Future | None]:
+    """The cheap part, no video, no graphics card: its videos for every song that is proposed, and once she is `learning` it also what
+    people say about the dance. That costs two of the few searches the web gives away, which his questions need too. learn() takes it up."""
     title, artist = track.get("title") or "", track.get("artist") or ""
     key, now = _name(title, artist), time.monotonic()
     for old in [k for k, (at, *_) in _ahead.items() if now - at > 3600]:
         del _ahead[old]
-    if key not in _ahead:
-        _ahead[key] = (now, _scouts.submit(find, title, artist, (track.get("duration_ms") or 0) / 1000), _scouts.submit(words, title, artist))
-    return _ahead[key][1:]
+    at, videos, said = _ahead.get(key) or (now, _scouts.submit(find, title, artist, (track.get("duration_ms") or 0) / 1000), None)
+    if learning and said is None:
+        said = _scouts.submit(words, title, artist)
+    _ahead[key] = at, videos, said
+    return videos, said
 
 
 # ------------------------------------------------------------------ 2. the sound of a video, laid over the song
@@ -742,8 +745,10 @@ def learn(track: dict, song: Callable[[], Song], step: Callable[[str, float], No
             told("the whole dance is kept")
         return _file(track["id"])
     except Unlearned as why:
+        if not wanted():  # what has been found of it is good for the next time
+            raise Unlearned("it was given up for something that matters more", 0) from why
         _ahead.pop(_name(title, artist), None)
-        raise why if wanted() else Unlearned("it was given up for something that matters more", 0) from why
+        raise
     except (OSError, ValueError, music.MusicError, subprocess.SubprocessError, TimeoutError, StopIteration) as why:
         log.warning("%s: learning broke: %r", title, why)
         raise Unlearned(f"it broke: {why!r}"[:200], BROKEN_S) from why
@@ -907,6 +912,81 @@ def move(file: Path, beats: dict, audio: Path | None = None, track_id: str | Non
 # ------------------------------------------------------------------ for a song that is being prepared
 
 _one = threading.Semaphore(1)  # at a time: the graphics card belongs to others
+GRACE_S = 5.0  # when he begins a song anew its old performance ends a moment before the new one asks, and nothing is given up for that
+
+
+class _Learning:
+    """A dance that is being learned, for everybody who waits for it. The song he hears goes first: one that is only prepared makes room for
+    it, and has its turn again afterwards."""
+    under_way: dict[str, _Learning] = {}
+    lock = threading.Lock()
+
+    def __init__(self, track: dict, song: Song):
+        self.track, self.song, self.file = track, song, None
+        self.waiting: dict[Callable[[Path | None], None], Callable[[], bool]] = {}  # who is told -> whether he hears the song now
+        self.left = time.monotonic()  # when the last of them went away
+
+    @classmethod
+    def join(cls, track: dict, song: Song, tell: Callable[[Path | None], None], playing: Callable[[], bool]) -> _Learning:
+        with cls.lock:
+            it = cls.under_way.get(track["id"])
+            if it is None:
+                it = cls.under_way[track["id"]] = cls(track, song)
+                threading.Thread(target=it.work, name="point-dance", daemon=True).start()
+            it.waiting[tell] = playing
+            if it.file:
+                tell(it.file)
+        return it
+
+    def leave(self, tell: Callable[[Path | None], None]) -> None:
+        with self.lock:
+            self.waiting.pop(tell, None)
+            self.left = time.monotonic()
+
+    def awaited(self) -> bool:
+        return bool(self.waiting) or time.monotonic() - self.left < GRACE_S
+
+    def played(self) -> bool:
+        return any(playing() for playing in list(self.waiting.values()))
+
+    def wanted(self) -> bool:
+        return self.awaited() and (self.played() or not any(other.played() for other in list(self.under_way.values()) if other is not self))
+
+    def ready(self, file: Path) -> None:
+        with self.lock:
+            self.file = file
+            for tell in self.waiting:
+                tell(file)
+
+    def work(self) -> None:
+        title = self.track.get("title")
+        try:
+            while self.awaited():
+                if not self.wanted():
+                    time.sleep(0.5)
+                elif _one.acquire(timeout=0.5):
+                    try:
+                        t0, steps = time.monotonic(), []
+                        learn(self.track, lambda: self.song, lambda name, s: steps.append(f"{name} {s}"), self.ready, self.wanted)
+                        log.info("%s: learned in %.1f s (%s)", title, time.monotonic() - t0, ", ".join(steps))
+                        return
+                    except Unlearned:
+                        if self.file or not self.awaited() or self.wanted():
+                            raise
+                        log.info("%s: its dance waits for that of the song he hears", title)
+                    finally:
+                        _one.release()
+        except Unlearned as why:
+            log.info("%s: its dance was not learned: %s", title, why)
+            if why.again:
+                failed(self.track, why)
+        except Exception:  # the song goes on
+            log.exception("%s: learning its dance broke", title)
+        finally:
+            with self.lock:
+                del self.under_way[self.track["id"]]
+                for tell in self.waiting:
+                    tell(None)
 
 
 def is_danced(track: dict, sheet: dict | None = None) -> bool:
@@ -919,47 +999,33 @@ def is_danced(track: dict, sheet: dict | None = None) -> bool:
     return kind not in ("ballad", "ambient", "classical", "blues", "country")
 
 
-async def of(track: dict, heard: Callable[[], Awaitable[Song]]) -> AsyncIterator[dict]:
+async def of(track: dict, heard: Callable[[], Awaitable[Song]], playing: Callable[[], bool] = lambda: True) -> AsyncIterator[dict]:
     """The real point of a song, for the page (move()): at once when it was learned before, else as soon as it is known; nothing when there is
-    none. `heard` waits for the measurements, and raises Unlearned for a song that is not danced. Ending this ends the learning."""
+    none. `heard` waits for the measurements, and raises Unlearned for a song that is not danced; `playing` tells whether he hears it or it is
+    only prepared. Ending this ends the learning, if nobody else takes it up."""
     title = track.get("title")
     file = await asyncio.to_thread(known, track)
     if file is None:
         if why := not_yet(track):
             log.info("%s: its dance is not looked for: %s", title, why)
             return
-        await asyncio.to_thread(lambda: scout(track))
+        await asyncio.to_thread(lambda: scout(track, learning=False))
     song = await heard()
+    if not song.beats["beats"]:
+        raise Unlearned("nobody has heard its beats", 0)
     if file is None:
-        loop, news, stopped = asyncio.get_running_loop(), asyncio.Queue(), threading.Event()
+        loop, news = asyncio.get_running_loop(), asyncio.Queue()
 
-        def work() -> None:
-            try:
-                while not _one.acquire(timeout=0.5):
-                    if stopped.is_set():
-                        return
-                try:
-                    t0, steps = time.monotonic(), []
-                    learn(track, lambda: song, lambda name, s: steps.append(f"{name} {s}"), lambda f: loop.call_soon_threadsafe(news.put_nowait, f), lambda: not stopped.is_set())
-                    log.info("%s: learned in %.1f s (%s)", title, time.monotonic() - t0, ", ".join(steps))
-                finally:
-                    _one.release()
-            except Unlearned as why:
-                log.info("%s: its dance was not learned: %s", title, why)
-                if why.again:
-                    failed(track, why)
-            except Exception:  # the song goes on
-                log.exception("%s: learning its dance broke", title)
-            finally:
-                with contextlib.suppress(RuntimeError):  # the loop is gone
-                    loop.call_soon_threadsafe(news.put_nowait, None)
-        threading.Thread(target=work, name="point-dance", daemon=True).start()
+        def tell(file: Path | None) -> None:
+            with contextlib.suppress(RuntimeError):  # the loop is gone
+                loop.call_soon_threadsafe(news.put_nowait, file)
+        learning = _Learning.join(track, song, tell, playing)
         try:
             while file := await news.get():
                 if point := await asyncio.to_thread(move, file, song.beats, song.audio, track["id"]):
                     yield point
         finally:
-            stopped.set()
+            learning.leave(tell)
     elif point := await asyncio.to_thread(move, file, song.beats, song.audio, track["id"]):
         yield point
 
