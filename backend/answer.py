@@ -43,6 +43,7 @@ WAIT_S = 1.5  # an answer that needs facts and has not begun by then is bridged 
 PREPARES = "설명을 준비할게요."  # when the mind has written nothing itself
 WAIT_WORD = "잠시만요."  # when the mind has written none that can be said
 QUESTION_TTL_S = 180.0
+READING_S = 60.0  # no order takes her longer to read aloud
 BUTTONS = 4
 STEPS = 4  # requests in one utterance
 
@@ -90,6 +91,8 @@ template:
   The dance (안무, 춤, 챌린지) of a song he names or has just talked about, to see it, to learn it or how it goes ("안무 쉽게 알려 줘"), is music, never explain, research or job: facts songs with "dance":true. You dance it on the screen while the song plays; say that you play it and what dance in the facts tells ("안무는 아직 몰라서, 노래 나오는 동안 배워서 출게요").
   A question about a song (what its words mean, when it came out, "요즘 유행하는 챌린지가 뭐야?") is research, and nothing is played for it.
   To play, ask for facts songs, then action {"do":"play","songs":[numbers]}; the other songs found follow the ones you pick. Add "only":true only if he wants just that song and nothing after it. If he named a song, singer or list (named), play at once; if he only gave a mood, ask with question whether to play these. Stopping and skipping need no facts: action {"do":"stop"}, pause, resume, next.
+  To hear the song under "Music" below once more ("다시 틀어 줘", "처음부터 다시 틀어 줘", "한 번 더 들려 줘") needs none either: action {"do":"again"}; it begins anew, and what followed it follows again.
+  again is only for that very song: another one ("다른 노래 다시"), one he names or one from earlier in the talk is a search for songs, "계속" is resume. When no song stands under "Music", "다시 틀어 줘" is a search for the song of the talk.
 - song: composing a new song, only when he asks for one to be made ("노래 하나 지어 줘"); otherwise 노래 means music. action {"about":"what the song is about"}. Takes minutes.
 - screen: draw, decorate, maps, 3D, change the mood of the screen. facts look_up. What is found is on the screen already; what not_found names is not.
 - clear: clear the screen, also while a song plays ("화면 초기화해 줘", "화면 다 치워"). action {"do":"clear"}.
@@ -208,7 +211,8 @@ class Question:
     hint: str = ""  # spoken in place of ``text``: how to decide it
     repeated: bool = False  # it has been said a second time
     say: str = ""  # spoken once it is agreed
-    until: float = 0.0  # when it expires, however often other words come in between
+    until: float = 0.0  # when it expires, however often other words come in between; counted from when she has read it aloud
+    unread: str | None = None  # he answered before she had begun to read it: what she had said last then
     heard: str = ""  # how it was put by voice, when that has been done already
     told: str = ""  # the order in it, to the letter
     remake: Callable[[str], Question] | None = None  # the same question about another order
@@ -257,6 +261,7 @@ class Turn:
     facts: list = field(default_factory=list)
     mood: bool = False  # he named no song, singer or list: what was found is a proposal
     either: list = field(default_factory=list)  # the two songs of which he may mean one or the other
+    clear: str = ""  # the song he has asked for by its name, as she calls it: the first one found is that one without a doubt
     dance: bool = False  # he wants to see the dance of the song
     songs: dict = field(default_factory=dict)  # number -> track, what ``songs`` found
     request: int = 0  # which request for music this was
@@ -461,6 +466,7 @@ class Voice:
         self._changed = asyncio.Event()
         self._warm: set[asyncio.Task] = set()
         self._task: asyncio.Task | None = None
+        self._line: tuple[Any, tuple[str, str], int] | None = None  # the phone, what it is given to say as it will stand in the conversation, and how often that stood there before
 
     def add(self, sentence: str) -> None:
         sentence = phrases.spoken(sentence.encode("utf-8", "ignore").decode())[:SAY_CHARS]  # half a surrogate cannot be sent
@@ -486,6 +492,23 @@ class Voice:
         self._ready.clear()
         self.close()
 
+    def hush(self) -> bool:
+        """He needs to hear no more of it: she stops in the middle of a word. False when she had not begun, and says nothing of it."""
+        self.drop()
+        if self._task is None or self._task.done():
+            return self._task is not None
+        phone, line, before = self._line or (None, None, 0)
+        if phone is None or phone.transcript.count(line) <= before:  # it waits for the voice, or for another answer to end
+            self._task.cancel()
+            return False
+        self.actions.spawn(self._cut(phone))
+        return True
+
+    async def _cut(self, phone) -> None:
+        while not self._task.done() and phone.clip_playing:  # a clip that is just beginning forgets that it was stopped
+            phone.stop_clip()
+            await asyncio.sleep(0.05)
+
     async def done(self) -> bool:
         """False when the phone went away before the end; the rest is told when it is back."""
         self.close()
@@ -502,6 +525,8 @@ class Voice:
         async with self.actions.floor(self.session):
             while words := await self._more():
                 phone = self.actions.phone(self.session)
+                line = ("assistant", phrases.spoken(words))
+                self._line = phone, line, phone.transcript.count(line)
                 if phone.closed or not await phone.report(words, again=True):
                     break
                 if len(phrases.normalize(getattr(phone, "said", words))) < len(phrases.normalize(words)):
@@ -571,6 +596,7 @@ class Answer:
         self.rested = False  # the mind has been asked for what it left open
         self._raw = ""
         self._word: asyncio.Task | None = None  # bridges a long wait, once
+        self._bridge = ""  # what it says, from its first sound on
 
     async def run(self) -> None:
         try:
@@ -605,6 +631,9 @@ class Answer:
                 await self._look_up(waiting)
                 if not any(step.found and not step.answered for step in turn.steps):
                     continue  # a newer request took over: what was found is stale
+                if len(turn.steps) == turn.requests == len(waiting[0].facts) == 1 and waiting[0].clear:
+                    await self._play(waiting[0])
+                    continue
             elif (self._left_open() or turn.steps and len(turn.steps) < turn.requests) and not self.rested and not self._ends():
                 self.rested = True
                 count = max(turn.requests, len(turn.steps))
@@ -624,6 +653,18 @@ class Answer:
             await self._tell(REFUSED.format(why="\n".join(f"- {why}" for why in self.refusals)),
                              lambda sentence: not promises(sentence) and not deed(sentence), NOT_DONE)
         await self._finish()
+
+    async def _play(self, step: Turn) -> None:
+        """Plays the song he has named. The mind could only say so once more; every guard of an action of its own stands before this one, too."""
+        if self._bridge:
+            await asyncio.wait({self._word})  # the song does not begin under her words
+        else:
+            self._word.cancel()
+        number, track = next(iter(step.songs.items()))
+        step.action = {"do": "play", "songs": [number]}
+        step.say, step.whole = "" if self.actions.names(self._bridge, track) else f"{step.clear} 틀어 드릴게요.", True
+        self._raw = json.dumps({"action": step.action, "say": step.say}, ensure_ascii=False)
+        await self._act(step)
 
     def _left_open(self) -> list[Turn]:
         """The requests whose answer the mind has not written, though it has all it needs."""
@@ -894,6 +935,9 @@ class Answer:
                 and not self.actions.live_offers(self.session).get("action", {}).get("tracks"):
             step.facts, step.say, step.action, step.question = [{"tool": "songs", "args": {"query": step.ask}}], "", None, None
             return  # it chose among songs that nobody has looked for yet
+        if step.template == "music" and isinstance(step.action, dict) and step.action.get("do") == "again" and not step.found and not self.actions.once_more(self.session, step):
+            step.facts, step.say, step.action, step.question = [{"tool": "songs", "args": {"query": step.ask}}], "", None, None
+            return  # nothing is known to have played: the song he means has to be found
         if step.template == "music" and step.action is None and step.songs and (step.either or read_question(step.question) is not None):
             step.action = {"do": "play"}  # what else could he be asked about them
         if step.action is not None and TEMPLATES[step.template]:
@@ -1082,6 +1126,7 @@ class Answer:
         if not word or claims_done(word) or re.search(r"\d", word):
             word = WAIT_WORD
         if self.session.held:
+            self._bridge = word
             await asyncio.shield(self.actions.spawn(self.actions.phone(self.session).ack(word[:40])))
 
     async def _finish(self) -> None:
