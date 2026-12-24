@@ -51,7 +51,7 @@ What makes such a take great:
 - Who sees one still of a scene can say at once where this is and what the great thing in it is, and who hears the line that is sung there understands why it is that thing. So take the hero from the words of
   that scene: its strongest picture, not its general feeling. First quote the few words that one can see or touch, or that somebody does, only from the lines that are listed for this very scene, as they stand there; then take the thing they name, or the one that does what they say. A word like love, night
   or sadness is no picture: look for the thing or the deed beside it. When nobody sings, the hero is the one of the scene before or after it, seen otherwise. Never explain, never decorate.
-- When lines come back, their hero comes back, too, and something has happened to it: it is larger, broken, lit, there are many of them. Never in two scenes that follow each other, and no hero more than three times.
+- When lines come back, their hero comes back, too, and something has happened to it: it is larger, broken, lit, there are many of them. In two scenes that follow each other only when the words of both name it.
 - One witty idea in every scene, that a child would understand and be surprised by: an everyday thing as large as a house, a thing in a place where it does not belong, a thing that does what the words say. The hero belongs to the line, the place to the story.
 - One story with one rule: somebody wants something, it gets harder, it turns once, late, and the last scene answers the first. A place may come back changed. Three to six places in a song, never the same in two scenes that follow each other.
 - Verses hold back, hooks burst with light. Two scenes that follow each other never have the same light.
@@ -767,10 +767,15 @@ def _from_journey(journey: dict, scenes: list[dict], text: dict[int, str], looks
         place = next((p for p in places if p in stock.PLACES and p not in been[-1:]), "street")
         hero = stock.called(told.get("hero", ""))
         hero = stock.INSTEAD.get(hero, hero)
-        if hero and (hero in heroes[-1:] or heroes.count(hero) > 2 or _strayed(told.get("words", ""), k, scenes, text)):
+        silent = not any(n in text for n in one["lines"])  # then the hero of the scene beside it is there once more, seen otherwise
+        named = bool(hero) and _call(stock.THINGS[hero][1], f"{told.get('words', '')} {words}") > 0
+        if hero and (not named and not silent and (hero in heroes[-1:] or heroes.count(hero) > 2) or _strayed(told.get("words", ""), k, scenes, text)):
             hero, told = None, {**told, "words": "", "idea": "", "hero": ""}
         if not hero or not stock.THINGS[hero][1] and hero in SCENERY:
-            hero = next((n for w in told.get("with", []) if (n := stock.called(w)) and n not in SCENERY and n not in heroes), None) if not _call_any(f"{told.get('words', '')} {words}") else _hero(f"{told.get('words', '')} {words}", everywhere, place, heroes, seed[k % 20])
+            beside = [n for w in told.get("with", []) if (n := stock.called(w)) and n not in heroes and _measure(stock.thing(n))[0] > 0.8 and (stock.THINGS[n][1] or n not in SCENERY)]
+            own = f"{told.get('words', '')} {' '.join(text.get(n, '') for n in one['lines'])}"  # what is sung there; where nobody sings, what the director put beside it says more than the words of another scene
+            hero = _hero(own, everywhere, place, heroes, seed[k % 20]) if _call_any(own) else next(iter(beside), None)
+            hero = hero if hero not in heroes[-1:] else next(iter(beside), None)
             hero = hero or _hero("", "", place, heroes, seed[k % 20])
         mood = _mood(told.get("light", ""), looks[k], one, place, f"{told['told']} {words}", moods, seed[(k + 3) % 20])
         been.append(place), heroes.append(hero), moods.append(mood)

@@ -97,7 +97,7 @@ THINGS: dict[str, tuple[str, str]] = {
     "battery": ("post c 0 0 0 1.3 .9 1.3; post e 0 .9 0 1.3 1.6 1.3; disc m 0 2.5 0 1.24 .08 1.24; post m 0 2.58 0 .5 .22 .5; block l 0 .2 .62 .56 .2 .1; block l 0 .52 .62 .56 .2 .1; block l 0 .94 .62 .56 .2 .1; bolt p 0 1.36 .6 .7 1 .12", r"battery|배터리|energy|charge|충전|power|電池"),
     "plug": ("block p 0 .9 0 1 1 .8; block m -.24 1.9 0 .1 .6 .24; block m .24 1.9 0 .1 .6 .24; post c 0 0 0 .3 .92 .3; coil c 0 -.1 -.5 1 .5 1", r"plug|connect|플러그|꽂|繋"),
     "light-bulb": ("bulb l 0 .5 0 1.4 1.9 1.4; post m 0 2.05 0 .56 .5 .56; post c 0 2.5 0 .3 .14 .3; rope c 0 2.6 0 .05 2.4 .05", r"\bidea|light(?!ning)|\bshine|빛나|빛이|밝|輝|光"),
-    "light-switch": ("block p 0 0 0 1.4 2.1 .14; block a 0 .55 .07 .5 1 .06; block p 0 .95 .1 .36 .5 .24 0 0; ball m 0 1.86 .08 .1 .1 .05; ball m 0 .16 .08 .1 .1 .05", r"switch|turn (?:it )?on|스위치|켜"),
+    "light-switch": ("block p 0 0 0 1.4 2.1 .14; block a 0 .55 .07 .5 1 .06; block p 0 .95 .1 .36 .5 .24 0 0; ball m 0 1.86 .08 .1 .1 .05; ball m 0 .16 .08 .1 .1 .05", r"\bbuttons?\b|버튼|switch|turn (?:it )?on|스위치|켜"),
     "heart": ("heart e 0 0 0 2.2 2 .6", r"\blove|heart|사랑|심장|마음|가슴|愛|心|恋|好き"),
     "neon-heart": ("heart n 0 1.4 0 2.4 2.2 .1; heart c 0 1.6 .03 2 1.8 .1; post c 0 0 -.1 .1 1.8 .1; disc c 0 0 -.1 .8 .1 .8", r"with luv|사랑해|\bbaby\b"),
     "lightning": ("bolt l 0 .2 0 1.5 3.6 .4; disc c 0 0 0 1.4 .2 1.4", r"lightning|thunder|electric|\bshock|번개|천둥|전기|찌릿|짜릿|稲妻|雷|電気"),
