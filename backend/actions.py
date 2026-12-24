@@ -2477,6 +2477,14 @@ class Actions:
         """It has forgotten what it showed: what still plays is staged again at the phone's next report."""
         for session in self.phones.values():
             session.context.pop("now_playing", None)
+            if getattr(session, "support", None) is not None:
+                session.support.tell_stage()
+
+    def on_support(self, device: str, message: dict) -> None:
+        """What he has touched on the screen about conversation support."""
+        session = self.phones.get(device)
+        if session is not None and session.support is not None and not session.closed:
+            self.spawn(session.support.touched(str(message.get("do") or ""), str(message.get("value") or "")))
 
     def on_playback(self, session, track_id: str | None) -> None:
         """The phone went on to its next song by itself: stage it, and get the one after it ready."""
@@ -2718,6 +2726,8 @@ def install(deps) -> Actions:
     import music
     import roles
     import stage_link
+    import support
+    import support_store
     import weather
 
     observer = None
@@ -2735,7 +2745,13 @@ def install(deps) -> Actions:
     actions = Actions(deps, roles=roles, music=music, weather=weather, stage=stage,
                       observer=observer, devloop=devloop, agent=agent_jobs, models=model_choice, diary=company_calendar.Diary())
     stage.on_song, stage.on_next, stage.on_lesson, stage.on_back = actions.on_song, actions.on_next, actions.on_lesson, actions.stage_is_back
-    stage.on_sing = actions.on_sing
+    stage.on_sing, stage.on_support = actions.on_sing, actions.on_support
+    records = support_store.Store()
+
+    async def look(role: str, system: str, user: str, max_tokens: int, within: float) -> str:
+        return await asyncio.to_thread(model_choice.answer, role, [{"role": "system", "content": system}, {"role": "user", "content": user}], max_tokens, within)
+
+    deps.support = lambda session: support.Support(session, records, stage, look)
 
     def start() -> None:
         stage.start()

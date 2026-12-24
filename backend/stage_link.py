@@ -31,17 +31,19 @@ class StageLink:
 
     ``on_song(device, track)`` and ``on_next(device, asks)`` receive what the stage offers by itself, ``on_lesson(message)`` what
     belongs to a lesson: its sentences, news of its making, and what he touches on the board; ``on_sing(device, message)`` when
-    he is asked to sing along in a song; ``on_back()`` tells that it was away and has forgotten everything."""
+    he is asked to sing along in a song; ``on_support(device, message)`` what he does with conversation support on the screen; ``on_back()`` tells that it was away and
+    has forgotten everything."""
 
     def __init__(self, url: str = STAGE_URL, *, on_song: Callable[[str, dict], Awaitable[None]] | None = None,
                  on_next: Callable[[str, list[str]], None] | None = None, on_lesson: Callable[[dict], None] | None = None, on_back: Callable[[], None] | None = None,
-                 on_sing: Callable[[str, dict], None] | None = None, connect=websockets.connect):
+                 on_sing: Callable[[str, dict], None] | None = None, on_support: Callable[[str, dict], None] | None = None, connect=websockets.connect):
         self.url = url
         self.on_song = on_song
         self.on_next = on_next
         self.on_lesson = on_lesson
         self.on_back = on_back
         self.on_sing = on_sing
+        self.on_support = on_support
         self.connected = False
         self._connect = connect
         self._outbox: deque[tuple[float, dict]] = deque()
@@ -152,6 +154,18 @@ class StageLink:
         self._lookups.pop(moment, None)
         return None if found is None else list(found.get("cannot") or ())
 
+    def support(self, device: str, state: dict) -> None:
+        """How conversation support stands on this phone: the screen shows it as long as it is on."""
+        self._send({"type": "support", "device": device, "state": state})
+
+    def card(self, device: str, card: dict) -> None:
+        """One card of conversation support. It lies above whatever is on the screen; the stage finds what it still lacks."""
+        self._send({"type": "card", "device": device, "card": card})
+
+    def card_away(self, device: str) -> None:
+        """He is done with the card that lies there."""
+        self._send({"type": "card_away", "device": device})
+
     def clear(self, device: str, anew: bool = False, song: bool = False) -> None:
         """Nothing is left on the screen. ``anew``: he has asked for it, and what he has wished for the looks of songs is taken back with it. ``song``: one goes on, and its stage, too."""
         self._send({"type": "clear", "device": device, "anew": anew, "song": song})
@@ -248,5 +262,7 @@ class StageLink:
                 self.on_lesson(message)
             elif kind == "sing" and self.on_sing is not None:
                 self.on_sing(str(message.get("device") or ""), message)
+            elif kind == "support" and self.on_support is not None:
+                self.on_support(str(message.get("device") or ""), message)
             elif kind == "next" and self.on_next is not None:
                 self.on_next(str(message.get("device") or ""), [str(a) for a in message.get("asks") or []])
