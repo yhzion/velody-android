@@ -226,9 +226,9 @@ async function enlighten(job) {
 function send(job, id, lit) {
   const mesh = job.made[id];
   if (!mesh.n) return;
-  const bytes = mesh.bytes.slice(0, mesh.n * STRIDE);
+  const box = (mesh.box ??= extent(mesh)); // light moves no corner
+  const bytes = lit && mesh.bytes.buffer.transferToFixedLength ? new Uint8Array(mesh.bytes.buffer.transferToFixedLength(mesh.n * STRIDE)) : mesh.bytes.slice(0, mesh.n * STRIDE); // with its light a mesh is done with
   const one = id ? job.lists[id - 1][0] : null;
-  const box = extent(mesh);
   postMessage({ scene: job.scene, id, n: mesh.n, runs: job.runs[id], bytes, lit, box, back: !!one?.back, moves: one?.moves ? { ...one.moves, x: one.x, y: one.moves.kind === 'swinging' ? box[4] : one.y, z: one.z, yaw: one.yaw, high: box[4] - box[1], half: ((box[3] - box[0]) * Math.abs(Math.cos(one.yaw)) + (box[5] - box[2]) * Math.abs(Math.sin(one.yaw))) / 2, seed: one.seed % 7 } : null }, [bytes.buffer]);
 }
 const breath = () => new Promise((ok) => setTimeout(ok));

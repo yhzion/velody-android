@@ -41,7 +41,8 @@ internal class HerVoice(private val bufferMs: Long, private val tailMs: Long = T
  * As much sound leaves as came in, because the gateway's clock runs on it.
  */
 internal class Uplink(private val open: Boolean) {
-    private val gate = EnergyGate(hangTimeMs = 300)
+    // Only [open] sound leaves as the gate's frames; elsewhere the gate just tells whether he speaks.
+    private val gate = EnergyGate(hangTimeMs = 300, retainAudio = open)
     private val silence = ShortArray(AudioMath.SAMPLE_RATE / 10)
     private var music = 0f
     private var learning = 0 // samples until the gate knows how loud the music is

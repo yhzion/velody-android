@@ -2,8 +2,11 @@ package io.github.yhzion.velody.voice
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.sqrt
+import kotlin.random.Random
 
 class AudioMathTest {
     @Test
@@ -34,6 +37,58 @@ class AudioMathTest {
 
         val tone = ShortArray(240) { 16384 }
         assertEquals(AudioMath.dbLevel(0.5f), AudioMath.level(tone), 1e-4f)
+    }
+
+    /** The floating-point sum that the integer sum in [AudioMath.rms] must reproduce bit for bit. */
+    private fun scalarRms(samples: ShortArray, offset: Int, count: Int): Float {
+        if (count <= 0) return 0f
+        var sum = 0.0
+        for (i in 0 until count) {
+            val v = samples[offset + i] / 32768.0
+            sum += v * v
+        }
+        return sqrt(sum / count).toFloat()
+    }
+
+    private fun assertSameRmsBits(signal: String, sampleAt: (Int) -> Int) {
+        for (count in intArrayOf(1, 2, 3, 480, 960, 2400, 3200)) {
+            for (offset in intArrayOf(0, 1, 37)) {
+                // Samples outside the span differ from the signal, so reading them changes the result.
+                val samples = ShortArray(offset + count + 5) { 12345 }
+                for (i in 0 until count) samples[offset + i] = sampleAt(i).toShort()
+                assertEquals(
+                    "$signal, offset $offset, count $count",
+                    scalarRms(samples, offset, count).toRawBits(),
+                    AudioMath.rms(samples, offset, count).toRawBits(),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun pcm16RmsMatchesFloatingPointSumBitForBit() {
+        val random = Random(20261226)
+        assertSameRmsBits("silence") { 0 }
+        assertSameRmsBits("one step") { i -> if (i % 2 == 0) 1 else -1 }
+        assertSameRmsBits("negative full scale") { -32768 }
+        assertSameRmsBits("positive full scale") { 32767 }
+        assertSameRmsBits("alternating full scale") { i -> if (i % 2 == 0) -32768 else 32767 }
+        assertSameRmsBits("single peak") { i -> if (i == 0) -32768 else 0 }
+        assertSameRmsBits("quiet noise") { random.nextInt(-40, 41) }
+        assertSameRmsBits("full range noise") { random.nextInt(-32768, 32768) }
+    }
+
+    @Test
+    fun pcm16RmsHandlesEmptyAndInvalidSpans() {
+        val samples = shortArrayOf(100, 200, Short.MIN_VALUE)
+        assertEquals(0f, AudioMath.rms(samples, 0, 0), 0f)
+        assertEquals(0f, AudioMath.rms(samples, 1, -1), 0f)
+        assertEquals(0f, AudioMath.rms(samples, samples.size), 0f)
+        assertEquals(0f, AudioMath.rms(samples, 99, 0), 0f)
+        assertEquals(1f, AudioMath.rms(samples, 2), 0f)
+        assertThrows(IndexOutOfBoundsException::class.java) { AudioMath.rms(samples, 1, 3) }
+        assertThrows(IndexOutOfBoundsException::class.java) { AudioMath.rms(samples, -1, 2) }
+        assertThrows(IndexOutOfBoundsException::class.java) { AudioMath.rms(samples, Int.MAX_VALUE, 2) }
     }
 
     @Test

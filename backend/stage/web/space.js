@@ -1217,7 +1217,7 @@ export class Space {
     this.dh = Math.round(canvas.height * scale);
     for (const layer of layers) {
       if (layer.scene.atmosphere) layer.gust = weatherAt(layer.scene, time, layer.place.gust ??= {});
-      this.aim(layer);
+      // Take.frame has already aimed each layer for the singer and the words.
       layer.place.shade(layer.weather);
     }
     const wet = layers.find((l) => l.beam > 0.01);
