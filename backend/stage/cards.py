@@ -73,10 +73,10 @@ NOT_WORDS = ("velody", "world", "main", "aside", "thing", "choices")  # drawn, n
 
 
 def said_in(now: dict[str, str]) -> list[str]:
-    """What an answer has put in words (``streams.Answer.now``): what it said first, then what was added to it."""
+    """What an answer has put in words (``streams.Answer.now``): what it said first, then what was added to it. A line of signs alone is not words."""
     return [text for name, cue in now.items()
             if name.partition("-")[0] not in NOT_WORDS and (cues.attr(cue, "op") or "add") in ("add", "patch") and not DRAWN_IN.search(cue)
-            for text in cues.lines(cue)]
+            for text in cues.lines(cue) if any(c.isalnum() for c in text)]
 
 
 def formed(raw: dict, photos: list[dict], known: str = "") -> dict | None:
