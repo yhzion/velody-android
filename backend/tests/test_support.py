@@ -351,9 +351,9 @@ class CardsTest(Room):
         self.assertTrue(all(support.ASKED in system for _, system, _ in self.model.asked))
         self.assertIn("못 들었어요", cards[1]["title"])
 
-    def test_what_the_model_only_believes_about_people_and_things_is_looked_up(self):
+    def test_what_the_model_only_believes_is_looked_up(self):
         for kind, asked, text, looked_up in (("person", "", "주한 대사예요.", True), ("thing", "", "전통찻집이에요.", True), ("answer", "", "2016년이에요.", True),
-                                             ("number", "", "약 105만 원이에요.", False), ("term", "", "틈을 채우는 재료예요.", False), ("point", "", "", False),
+                                             ("number", "", "약 105만 원이에요.", False), ("term", "", "틈을 채우는 재료예요.", True), ("point", "", "", False),
                                              ("answer", "지난주에 뭐라고 했지?", "화요일에 만나기로 했어요.", False), ("answer", "이게 뭐야?", "", True)):
             card = support.Support._shaped({"kind": kind, "term": "이름", "text": text, "search": False}, asked)
             self.assertEqual(card["search"], looked_up, (kind, asked))
