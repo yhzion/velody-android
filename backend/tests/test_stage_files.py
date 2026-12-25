@@ -1,6 +1,8 @@
 import asyncio
 import unittest
+from concurrent.futures import Future
 from types import SimpleNamespace
+from unittest import mock
 
 from websockets.datastructures import Headers
 from websockets.http11 import Request
@@ -41,6 +43,18 @@ class FilesTest(StageTest):
                 self.assertEqual(int(answer.headers["Content-Length"]), len(answer.body))
         self.assertEqual(self.get("/media/materials/fox.webp").body, self.picture)
         self.assertEqual(self.get("/media/materials/none.webp").status_code, 404)
+
+    def test_a_waiting_song_has_its_cover(self) -> None:
+        picture = common.MATERIALS / "fox.webp"
+        for result, status in ((picture, 200), (None, 404), (OSError("away"), 404)):
+            job = Future()
+            job.set_exception(result) if isinstance(result, OSError) else job.set_result(result)
+            with self.subTest(status), mock.patch.object(director.song_concept, "coming_sleeve", return_value=job) as asked:
+                answer = self.get("/cover?title=Super+Shy&artist=NewJeans")
+                self.assertEqual(answer.status_code, status)
+                asked.assert_called_once_with({"title": "Super Shy", "artist": "NewJeans"})
+        self.assertEqual(self.get("/cover?title=Super+Shy").status_code, 404)
+        self.assertEqual(self.get("/cover?title=a&artist=b", "100.64.7.7").status_code, 403)
 
     def test_only_finished_surface_images_can_be_served_from_the_library(self):
         for key in ('index.db', 'index.db-wal', 'tile-zinc.webp.part', 'tile-zinc.webp'):

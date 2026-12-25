@@ -11,6 +11,7 @@ import colorsys
 import base64
 import contextlib
 import dataclasses
+import functools
 import hashlib
 import html
 import io
@@ -23,8 +24,9 @@ import time
 import urllib.parse
 from collections import Counter
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageStat
 
@@ -172,15 +174,25 @@ def _shop(country: str, title: str, artist: str, found: Evidence) -> None:
                             f'{song["releaseDate"][:4]}, {song["primaryGenreName"]}', "Apple", _picture(song["artworkUrl100"].replace("100x100", "600x600")), song["releaseDate"][:10])
 
 
-def _annotated(title: str, artist: str, found: Evidence) -> None:
-    """Genius: covers and artist, what the song is about, and what readers make of its lines."""
+def _on_genius(title: str, artist: str) -> dict | None:
     for query in dict.fromkeys((f"{artist} {title}", *(f"{name} {title}" for name in music._apart(artist)), title)):
         hits = [h["result"] for part in _json("https://genius.com/api/search/song?per_page=10&q=" + urllib.parse.quote(query))["response"]["sections"]
                 for h in part["hits"]]
         song = next((s for s in hits if "Genius" not in s["artist_names"] and _sure(s["title"], s["artist_names"], title, artist)), None)
         if song:
-            break
-    else:
+            return song
+    return None
+
+
+def _genius_cover(song: dict, found: Evidence) -> None:
+    if "default" not in (url := song["song_art_image_thumbnail_url"]):
+        found.add("song", f'cover of the song "{song["title"]}" by {song["artist_names"]}', "Genius", _picture(url.replace(".300x300x", ".1000x1000x")))
+
+
+def _annotated(title: str, artist: str, found: Evidence) -> None:
+    """Genius: covers and artist, what the song is about, and what readers make of its lines."""
+    song = _on_genius(title, artist)
+    if not song:
         return
     found.names.append(song["artist_names"])
 
@@ -206,7 +218,7 @@ def _annotated(title: str, artist: str, found: Evidence) -> None:
             found.texts.append(("Genius, readers about single lines", said.replace("\n\n", " ")))
 
     with ThreadPoolExecutor(5, "concept") as pool:
-        for one in (pool.submit(picture, "song", f'cover of the song "{song["title"]}" by {song["artist_names"]}', song["song_art_image_thumbnail_url"].replace(".300x300x", ".1000x1000x")),
+        for one in (pool.submit(_genius_cover, song, found),
                     pool.submit(about), pool.submit(notes)):
             try:
                 one.result()
@@ -655,9 +667,46 @@ def sleeve(track: dict, found: Evidence) -> dict:
     cover = p.picture.copy()
     cover.thumbnail((400, 400), Image.Resampling.LANCZOS)
     KEPT.mkdir(parents=True, exist_ok=True)
-    file = KEPT / f"{_named(track)}-cover.webp"
+    file = _sleeve_file(track)
     cover.save(file, "WEBP", quality=86)
     return {"cover": f"/media/heard/{file.name}", "released": p.released}
+
+
+def _sleeve_file(track: dict) -> Path:
+    return KEPT / f"{_named(track)}-cover.webp"
+
+
+_sleeves: dict[str, Future] = {}  # by file name: a list of songs is drawn again and again, and asks each time
+_shelves = ThreadPoolExecutor(3, "sleeve")  # the catalogues count how often they are asked
+
+
+def coming_sleeve(track: dict) -> Future:
+    """The file with the cover of a song that waits in the playlist, or None when no catalogue has it. Nothing else is looked up: it may never be played."""
+    file = _sleeve_file(track)
+    job = _sleeves.get(file.name)
+    if job and (not job.done() or not job.exception() and (job.result() is None or file.is_file())):
+        return job
+    while len(_sleeves) >= 500:
+        _sleeves.pop(next(iter(_sleeves)), None)
+    job = _sleeves[file.name] = _shelves.submit(_find_sleeve, track, file)
+    return job
+
+
+def _find_sleeve(track: dict, file: Path) -> Path | None:
+    if file.is_file():
+        return file
+    title, artist = music._clean_title(track["title"]), track["artist"]
+    found, failed = Evidence(), None
+    for source in (*(functools.partial(_shop, country) for country in ("us", "kr", "jp")), lambda *song: (hit := _on_genius(*song[:2])) and _genius_cover(hit, song[2])):
+        try:
+            source(title, artist, found)
+        except Exception as why:  # noqa: BLE001  another catalogue may have it
+            failed = why
+        if sleeve(track, found):
+            return file
+    if failed:
+        raise failed  # it may be there the next time
+    return None
 
 
 class Concept:

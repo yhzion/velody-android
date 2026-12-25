@@ -95,6 +95,37 @@ class SourcesTest(ConceptTest):
         with Image.open(self.kept / Path(result["cover"]).name) as image:
             self.assertEqual(image.size, (400, 400))
 
+    def test_a_song_that_waits_gets_its_cover_from_the_first_catalogue_that_has_it(self) -> None:
+        asked = []
+
+        def fetch(url, timeout=10, limit=0):
+            at = urllib.parse.urlsplit(url)
+            asked.append(at.netloc + (urllib.parse.parse_qs(at.query).get("country", [""])[0]))
+            if at.netloc == "art":
+                return jpeg(3, (600, 600))
+            if at.netloc == "genius.com":
+                raise OSError("away")
+            here = [{"trackName": "Super Shy", "artistName": "NewJeans", "artworkUrl100": "https://art/1/100x100bb.jpg", "releaseDate": "2023-07-07", "collectionName": "Get Up",
+                     "primaryGenreName": "K-Pop"}] if "country=kr" in at.query and "Super" in at.query else []
+            return json.dumps({"results": here}).encode()
+
+        with mock.patch.object(song_concept.finder, "fetch", fetch), mock.patch.dict(song_concept._sleeves, clear=True):
+            song = {"title": "Super Shy", "artist": "NewJeans"}
+            file = song_concept.coming_sleeve(song).result(5)
+            self.assertEqual(file.parent, self.kept)
+            self.assertEqual(asked[-1], "art")
+            self.assertNotIn("itunes.apple.comjp", asked)
+            before = len(asked)
+            self.assertEqual(song_concept.coming_sleeve(song).result(5), file)
+            self.assertEqual(len(asked), before, "a list that is drawn again asks the catalogues again")
+            file.unlink()  # tidied away after a day
+            self.assertTrue(song_concept.coming_sleeve(song).result(5).is_file())
+            other = {"title": "Nobody Knows It", "artist": "Nobody"}
+            for _ in range(2):  # one of the catalogues did not answer: the next time it may
+                before = len(asked)
+                self.assertIsInstance(song_concept.coming_sleeve(other).exception(5), OSError)
+                self.assertGreater(len(asked), before)
+
     def test_only_what_belongs_to_the_song_and_the_artist_is_found(self) -> None:
         def fetch(url, timeout=10, limit=0):
             at = urllib.parse.urlsplit(url)
