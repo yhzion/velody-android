@@ -2498,13 +2498,20 @@ class Actions:
 
     async def _prepare(self, track: dict) -> dict:
         started = time.monotonic()
-        words = asyncio.create_task(asyncio.to_thread(self.music.lyrics, track["title"], track.get("artist", ""), track.get("duration_ms", 0)))
+        words = self._look_for_words(track)
         try:
             path = await asyncio.shield(self.sound(track["id"]))
         except BaseException:
             words.cancel()
             self._ready.pop(track["id"], None)
             raise
+        return self._with_recording(track, path, words, started)
+
+    def _look_for_words(self, track: dict) -> asyncio.Task:
+        return asyncio.create_task(asyncio.to_thread(self.music.lyrics, track["title"], track.get("artist", ""), track.get("duration_ms", 0)))
+
+    def _with_recording(self, track: dict, path: Path | str, words: asyncio.Task, started: float) -> dict:
+        """The track with its recording, and with its lyrics if they are found; if not, the stage is given them when they are."""
         track["url"] = MEDIA_BASE + Path(path).name
         track["path"] = str(path)
 
@@ -2683,7 +2690,8 @@ class Actions:
     def remember_played(self, track: dict) -> None:
         played = [t for t in self.state.get("played", []) if t.get("id") != track.get("id")]
         played.append({"id": track.get("id"), "title": track.get("title", ""), "artist": track.get("artist", ""),
-                       "duration_ms": track.get("duration_ms", 0), "ts": time.time()})
+                       "duration_ms": track.get("duration_ms", 0), "ts": time.time(),
+                       **({"video": track["video"]} if "video" in track else {})})  # by which the stage looks for its lyrics
         self.state["played"] = played[-100:]
         save_state(self.state)
 
@@ -2770,11 +2778,21 @@ class Actions:
         if not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", track["id"]):
             return
         file = MEDIA_DIR / f"{track['id']}.m4a"
-        if file.is_file() and not file.is_symlink():
-            show = self.stage.perform if perform else self.stage.prepare
-            cached = self._ready.get(track["id"])
-            item = cached.result() if cached and cached.done() and not cached.cancelled() and cached.exception() is None else track
-            show(session.device, {**item, "radio": bool(track.get("radio")), "path": str(file), "url": MEDIA_BASE + file.name})
+        if not file.is_file() or file.is_symlink():
+            return
+        cached = self._ready.get(track["id"])
+        if cached is not None and not cached.done():  # it is being made ready just now: staged when that is done
+            cached.add_done_callback(lambda _: None if perform and session.context.get("now_playing") != track["id"]
+                                     else self._stage_local(session, track, perform))
+            return
+        if cached is None or cached.cancelled() or cached.exception() is not None:
+            # nobody has asked for its lyrics yet: a song of the radio, or one that was played before the gateway was restarted
+            kept = {key: value for key, value in track.items() if key not in ("radio", "playlist")}
+            kept.setdefault("video", {"title": kept.get("title", ""), "channel": kept.get("artist", "")})
+            cached = self._ready[track["id"]] = asyncio.get_running_loop().create_future()
+            cached.set_result(self._with_recording(kept, file, self._look_for_words(kept), time.monotonic()))
+        show = self.stage.perform if perform else self.stage.prepare
+        show(session.device, {**cached.result(), "radio": bool(track.get("radio")), "path": str(file), "url": MEDIA_BASE + file.name})
 
     # --------------------------------------------------- Velody's own songs
 

@@ -2677,6 +2677,56 @@ class MusicTest(ActionsCase):
         with mock.patch.object(actions, "MEDIA_DIR", folder):
             run(flow())
 
+    def test_a_song_of_the_radio_has_its_lyrics_looked_for_and_handed_to_the_stage(self):
+        """2026-12-25: every song that followed the ones he had asked for stayed without lyrics, however long it played."""
+        a, session = self.make(), FakeSession()
+        folder = Path(self.tmp.name)
+        (folder / "likely22.m4a").write_bytes(b"local fixture")
+        a.state["played"] = [{"id": "likely22", "artist": "가", "title": "옛 노래"}]  # kept before videos were kept with it
+        staged = []
+        a.stage.prepare = a.stage.perform = lambda device, track: staged.append(dict(track))
+        words = [{"t_ms": 0, "text": "라라"}]
+
+        async def flow():
+            await a.play(session, [{"id": "first111", "artist": "가", "title": "처음", "video": {"title": "처음 MV", "channel": "가 채널"}}], "처음")
+            report = {"type": "playback", "track_id": "first111", "remaining": 0, "playing": True}
+            await a.on_control(session, report)
+            await asyncio.gather(*a._background)
+            await asyncio.sleep(0.1)
+            ahead = staged[-1]
+            self.assertEqual((ahead["id"], ahead["lyrics_late"], ahead["radio"]), ("likely22", True, True), "it is staged at once")
+            self.assertEqual(ahead["video"], {"title": "옛 노래", "channel": "가"}, "so that the stage checks the words by ear and looks further")
+            self.assertIn(("likely22", words), a.stage.of("lyrics"))
+            await a.on_control(session, {**report, "track_id": "likely22"})
+            self.assertEqual((staged[-1]["id"], staged[-1]["lyrics"]), ("likely22", words))
+            self.assertNotIn("lyrics_late", staged[-1])
+            self.assertNotIn("radio", await a.ready({"id": "likely22", "title": "옛 노래"}), "asked for by name it is no song of the radio")
+
+        with mock.patch.object(actions, "MEDIA_DIR", folder):
+            run(flow())
+        self.assertEqual(a.state["played"][0]["video"], {"title": "처음 MV", "channel": "가 채널"}, "the radio has it the next time")
+
+    def test_a_song_that_is_still_being_made_ready_is_staged_when_it_is(self):
+        a, session = self.make(), FakeSession()
+        folder = Path(self.tmp.name)
+        (folder / "ahead111.m4a").write_bytes(b"local fixture")
+        staged = []
+        a.stage.prepare = lambda device, track: staged.append(dict(track))
+        track = {"id": "ahead111", "artist": "가", "title": "다음"}
+
+        async def flow():
+            fetching = a.ready(track)
+            a._stage_local(session, track, False)
+            self.assertEqual(staged, [])
+            await fetching
+            await asyncio.sleep(0.1)
+
+        with mock.patch.object(actions, "MEDIA_DIR", folder):
+            run(flow())
+        self.assertEqual([t["id"] for t in staged], ["ahead111"])
+        self.assertTrue(staged[0].get("lyrics_late") and ("ahead111", [{"t_ms": 0, "text": "라라"}]) in a.stage.of("lyrics")
+                        or staged[0]["lyrics"], "its words are there, or follow")
+
     def test_prefetch_of_a_replaced_playlist_does_not_leak_into_the_new_one(self):
         class SlowMusic(FakeMusic):
             def prepare(self, track_id):
