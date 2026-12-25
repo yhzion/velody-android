@@ -2997,6 +2997,15 @@ class AgainTest(ActionsCase):
             run(self.say(a, session, "다시 틀어 줘"))
         self.assertEqual(session.reports, [a.roles.refusal])
 
+    def test_when_youtube_refuses_this_computer_that_is_what_he_hears(self):
+        for why, heard in ((real_music.SignInRequired("yt-dlp failed (1): ERROR: [youtube] vid1aaaa: Sign in to confirm you’re not a bot"), "유튜브가 이 컴퓨터에 노래를 주지 않고 있어서 받아 올 수 없다"),
+                           (real_music.SignInRequired("yt-dlp failed (1): Sign in to confirm you’re not a bot", signed=True), "로그인한 쿠키로도 받아 오지 못했다")):
+            a, session = self.playing()
+            with mock.patch.object(a, "play", mock.AsyncMock(side_effect=why)):
+                run(self.say(a, session, "다시 틀어 줘"))
+            self.assertEqual(session.reports, [a.roles.refusal])
+            self.assertIn(heard, a.roles.minds[-1])
+
     def test_how_long_ago_a_song_has_ended_goes_by_what_the_phone_reports(self):
         a, session = self.playing(ago=actions.AGAIN_S + 1)
         run(a.on_control(session, {"type": "playback", "track_id": "vid1aaaa", "playing": False}))
@@ -3071,6 +3080,22 @@ class ClearWishTest(ActionsCase):
         with mock.patch.object(a, "play", mock.AsyncMock(return_value=False)):
             run(self.say(a, session, "러브어택 틀어줘"))
         self.assertIn("막혔다", a.roles.minds[-1])
+
+    def test_when_youtube_refuses_this_computer_he_hears_that_and_not_that_she_is_stuck(self):
+        """2026-12-25: "Feliz Navidad" could not be had because YouTube refused this computer for two hours. He heard that she got stuck
+        while fetching it, and told her to fetch songs with yt-dlp, which is what she does."""
+        for why, heard in ((real_music.SignInRequired("yt-dlp failed (1): ERROR: Sign in to confirm you’re not a bot"), "유튜브가 이 컴퓨터에 노래를 주지 않고 있어서 받아 올 수 없다"),
+                           (real_music.SignInRequired("yt-dlp failed (1): ERROR: Sign in to confirm you’re not a bot", signed=True), "유튜브가 이 컴퓨터에 노래를 주지 않고 있고, 로그인한 쿠키로도 받아 오지 못했다")):
+            class Refused(FakeMusic):
+                def prepare(self, track_id, why=why):
+                    raise why
+
+            a, session = self.world()
+            a.music = Refused()
+            run(self.say(a, session, "러브어택 틀어줘"))
+            self.assertEqual((self.played(session), session.of("music")), ([], []))
+            self.assertIn(heard, a.roles.minds[-1])
+            self.assertNotIn("막혔다", a.roles.minds[-1])
 
     def test_how_a_title_is_said(self):
         for words, title, said in (("에스빠 위플레시 들어줘", "Whiplash", ""), ("봄밤 틀어 줘", "봄봄봄", ""), ("밤편지를 틀어 줘", "밤편지", "밤편지"), ("리센느의 러브 어택", "LOVE ATTACK (러브어택)", "러브 어택"), ("아일리스에 체포하겠어 노래 틀어", "체포하겠어 (You're Under Arrest)", "체포하겠어"),

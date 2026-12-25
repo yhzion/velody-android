@@ -26,6 +26,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 DEFAULT_CACHE_DIR = Path.home() / ".local/share/velody/music"
+COOKIE_FILE = Path(os.environ.get("VELODY_YOUTUBE_COOKIES", Path.home() / ".config" / "velody" / "youtube-cookies.txt"))  # his YouTube sign-in, when he has exported it (README)
 CACHE_CAP_BYTES = 2 * 1024**3
 USER_AGENT = "velody/1.0"
 TIMEOUT_S = 120
@@ -37,10 +38,20 @@ _LRC_LINE_RE = re.compile(r"^((?:\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\])+)\s*(.*)$"
 _LRC_TAG_RE = re.compile(r"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]")
 _LRC_META_RE = re.compile(r"^\[[A-Za-z]{1,10}:[^\]]*\]$")
 _TOPIC_RE = re.compile(r"\s*-\s*topic\s*$", re.IGNORECASE)
+_SIGN_IN_RE = re.compile(r"Sign in to confirm you.re not a bot")  # YouTube's words to a computer it does not trust
 
 
 class MusicError(RuntimeError):
     """Raised when yt-dlp or an audio conversion fails."""
+
+
+class SignInRequired(MusicError):
+    """YouTube would not give this computer the song as anybody: it asks him to sign in ("Sign in to confirm you're not a bot"). `signed`:
+    it would not as him either, with the cookies in ``COOKIE_FILE``."""
+
+    def __init__(self, why: str, signed: bool = False):
+        super().__init__(why)
+        self.signed = signed
 
 
 def _ytdlp_bin() -> str:
@@ -56,10 +67,10 @@ def _run_ytdlp(args: list[str], runner) -> str:
     if runner is not None:
         try:
             result = runner(list(args))
-        except MusicError:
-            raise
+        except MusicError as exc:
+            raise _told_apart(exc)
         except Exception as exc:
-            raise MusicError(f"yt-dlp failed: {exc}") from exc
+            raise _told_apart(MusicError(f"yt-dlp failed: {exc}")) from exc
     else:
         try:
             proc = subprocess.run(
@@ -71,8 +82,11 @@ def _run_ytdlp(args: list[str], runner) -> str:
         except Exception as exc:
             raise MusicError(f"yt-dlp could not run: {exc}") from exc
         if proc.returncode != 0:
-            detail = (proc.stderr or proc.stdout or "").strip()[:500]
-            raise MusicError(f"yt-dlp failed ({proc.returncode}): {detail}")
+            said = (proc.stderr or proc.stdout or "").strip()
+            shown = said
+            if "--cookies" in args:  # yt-dlp quotes a line of a cookie file that it cannot read: only what it says of the video is repeated
+                shown = "\n".join(line for line in said.splitlines() if line.startswith("ERROR: [")) or "its words are not kept, they may quote the cookie file"
+            raise _told_apart(MusicError(f"yt-dlp failed ({proc.returncode}): {shown[:500]}"), said)
         result = proc.stdout
     if hasattr(result, "stdout"):
         result = result.stdout
@@ -83,6 +97,24 @@ def _run_ytdlp(args: list[str], runner) -> str:
     return result
 
 
+_refused_at = float("-inf")  # when YouTube last refused this one
+
+
+def _told_apart(error: MusicError, said: str = "") -> MusicError:
+    """The same error, as ``SignInRequired`` when it is YouTube's refusal of this computer (in it, or in all that yt-dlp has `said`);
+    that is remembered (``refused``)."""
+    global _refused_at
+    if not _SIGN_IN_RE.search(said or str(error)):
+        return error
+    _refused_at = time.monotonic()
+    return SignInRequired(str(error))
+
+
+def refused() -> bool:
+    """Whether YouTube has refused this computer in the last ``REFUSED_S``."""
+    return time.monotonic() - _refused_at < REFUSED_S
+
+
 FORMAT = "bestaudio[ext=m4a]/bestaudio"  # taken as it is: turning the other formats into this one costs 4 to 6 s
 # Who solves YouTube's riddle in JavaScript is looked up in 3 s and asked to wait 4 to 5 s more. Who does not is answered as another kind
 # of device: in 1 s, and asked for no wait. The boss has chosen to try that first (2026-12-24, #156). It may be offered less, so only
@@ -90,6 +122,7 @@ FORMAT = "bestaudio[ext=m4a]/bestaudio"  # taken as it is: turning the other for
 FORMAT_UNSOLVED = "bestaudio[ext=m4a][abr>100]"
 HELPER_IDLE_S = 3600.0
 SEARCH_S = 10.0  # a search takes about 1 s
+REFUSED_S = 2 * 3600.0  # so long YouTube went on refusing this computer (2026-12-25: from 06:02 to 08:03)
 
 
 class Helper:
@@ -136,7 +169,7 @@ class Helper:
             self._let_go(process)  # one that hangs would keep the next ones waiting, too
             raise MusicError("the yt-dlp helper does not answer") from exc
         if not good:
-            raise MusicError(result)
+            raise _told_apart(MusicError(result))
         return result
 
     def _let_go(self, process: subprocess.Popen) -> None:
@@ -185,8 +218,8 @@ def _help() -> None:
     def unsolved() -> yt_dlp.YoutubeDL:
         return fetcher(format=FORMAT_UNSOLVED, js_runtimes={})
 
-    def solved() -> yt_dlp.YoutubeDL:
-        return fetcher(format=FORMAT)
+    def solved(**how) -> yt_dlp.YoutubeDL:
+        return fetcher(format=FORMAT, **how)
 
     # Each is used by one request at a time, and keeps its connection and the site's player for the next.
     idle = {searcher: [searcher(), searcher()], unsolved: [unsolved()], solved: [solved()]}
@@ -218,16 +251,24 @@ def _help() -> None:
 
     def take(kind: Callable[[], yt_dlp.YoutubeDL], track_id: str, pattern: str) -> None:
         with one(kind) as ytdlp:
-            ytdlp.params["outtmpl"] = {**ytdlp.params["outtmpl"], "default": pattern}
-            video = ytdlp.extract_info(f"https://www.youtube.com/watch?v={track_id}", download=False)
-            # The site asks for this wait. yt-dlp keeps it in whole seconds and so up to one too long; it runs from the page, not from here.
-            time.sleep(max(0.0, (video.get("available_at") or 0) - time.time()))
-            ytdlp.process_info(video)
+            download(ytdlp, track_id, pattern)
+
+    def signed(track_id: str, pattern: str) -> None:
+        """The long way, as the account whose cookies are in ``COOKIE_FILE``: for a computer that YouTube refuses as anybody. A new yt-dlp
+        for every song, so that cookies he has renewed are his from the next song on."""
+        download(solved(cookiefile=str(COOKIE_FILE)), track_id, pattern)
+
+    def download(ytdlp: yt_dlp.YoutubeDL, track_id: str, pattern: str) -> None:
+        ytdlp.params["outtmpl"] = {**ytdlp.params["outtmpl"], "default": pattern}
+        video = ytdlp.extract_info(f"https://www.youtube.com/watch?v={track_id}", download=False)
+        # The site asks for this wait. yt-dlp keeps it in whole seconds and so up to one too long; it runs from the page, not from here.
+        time.sleep(max(0.0, (video.get("available_at") or 0) - time.time()))
+        ytdlp.process_info(video)
 
     def answer(number: int, do: str, what: str, more) -> None:
         nonlocal last
         try:
-            good, result = True, {"search": search, "fetch": fetch}[do](what, more)
+            good, result = True, {"search": search, "fetch": fetch, "sign in": signed}[do](what, more)
         except Exception as exc:  # noqa: BLE001 - it is told to who has asked
             good, result = False, f"yt-dlp failed: {str(exc)[:500]}"
         with telling:
@@ -716,7 +757,26 @@ def here(track_id: str, cache_dir: str | Path = DEFAULT_CACHE_DIR) -> bool:
     return (Path(cache_dir) / f"{track_id}.m4a").exists()
 
 
-def prepare(track_id: str, cache_dir: str | Path = DEFAULT_CACHE_DIR, runner=None) -> Path:
+def _fetch_recording(track_id: str, pattern: str, runner, signed: bool) -> None:
+    """One try with yt-dlp: by the helper, and by its command line when it cannot. `signed`: as the account whose cookies are in
+    ``COOKIE_FILE``. What YouTube has refused is not asked for a second way."""
+    cookies = ["--cookies", str(COOKIE_FILE)] if signed else []
+    if runner is None:
+        try:
+            if why := _helper.ask("sign in" if signed else "fetch", track_id, pattern):
+                log.info("fetch of %s took the long way: %s", track_id, why)
+            return
+        except SignInRequired:
+            raise
+        except MusicError as exc:
+            log.warning("fetch of %s without the helper: %s", track_id, exc)
+    _run_ytdlp(["-f", FORMAT, "-x", "--audio-format", "m4a", *cookies, "-o", pattern, f"https://www.youtube.com/watch?v={track_id}"], runner)
+
+
+def prepare(track_id: str, cache_dir: str | Path = DEFAULT_CACHE_DIR, runner=None, sign_in: bool = True) -> Path:
+    """The recording, fetched with yt-dlp when it is not in the cache. Where YouTube refuses this computer as anybody (``SignInRequired``)
+    and he has put his YouTube cookies in ``COOKIE_FILE``, the song is asked for signed in, and for ``REFUSED_S`` so are the next ones.
+    ``sign_in`` False: as anybody only, as for a night of learning, which asks for so much that it must not be as him."""
     if not isinstance(track_id, str) or not _TRACK_ID_RE.fullmatch(track_id):
         raise ValueError(f"invalid track id: {track_id!r}")
     cache = Path(cache_dir)
@@ -727,14 +787,20 @@ def prepare(track_id: str, cache_dir: str | Path = DEFAULT_CACHE_DIR, runner=Non
         _trim_cache(cache, keep=target)
         return target
     pattern = str(cache / f"{track_id}.%(ext)s")
-    if runner is None:
+    cookies = sign_in and COOKIE_FILE.exists()
+    ways = [cookies and refused()]  # as anybody, unless YouTube has just refused this computer; then as him
+    if cookies and not ways[0]:
+        ways.append(True)
+    for signed in ways:
         try:
-            if why := _helper.ask("fetch", track_id, pattern):
-                log.info("fetch of %s took the long way: %s", track_id, why)
-        except MusicError as exc:
-            log.warning("fetch of %s without the helper: %s", track_id, exc)
-    if not target.exists():
-        _run_ytdlp(["-f", FORMAT, "-x", "--audio-format", "m4a", "-o", pattern, f"https://www.youtube.com/watch?v={track_id}"], runner)
+            _fetch_recording(track_id, pattern, runner, signed)
+            break
+        except SignInRequired as why:
+            if signed:
+                raise SignInRequired(f"{why} (signed in with {COOKIE_FILE.name})", signed=True) from None
+            if not cookies:
+                raise
+            log.warning("YouTube refuses this computer as anybody: %s is asked for signed in", track_id)
     if not target.exists():
         raise MusicError(f"yt-dlp did not produce {target.name}")
     os.utime(target, None)
