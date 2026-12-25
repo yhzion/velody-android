@@ -137,6 +137,22 @@ always enough for the thing it was shown for. A finished change (6 h) or a new v
   - He taps to cancel or goes idle: the request is cancelled, and what is still being recognised is dropped. The line drops: a sentence he had finished is still carried out, half of one is not
   - A sound of less than 0.67 s counts only as part of a sentence that is open, or as one of the words in `phrases.ALONE`
 
+## A big screen beside the phone
+
+`/?watch=<device>` shows what the phone of that name shows, for a talk: same cues, same moment, drawn by the big screen itself. It is
+never the page that counts, and it makes no sound: voice, songs and videos are the phone's. All it can do is touch a question for him.
+
+- stage -> big screen: `{"type":"shape","w":int,"h":int,"dpr":num,"here":bool}` when it comes, and whenever the phone is turned, folded or
+  opened, or its page comes or goes; then `moment` (or `clear`, when no answer stands there) with all that is on the screen, so that nothing is
+  left of what it showed before its line broke; from then on everything the phone's page gets. The page passes `shape` to the one around it as
+  `postMessage({velody:"shape",w,h,here})`, which gives the frame that size.
+- stage -> phone page: `{"type":"watched","on":bool}`, again for each big screen that comes. While it is on, the page sends
+  `{"type":"show","m":<voice|heard|music>}`, what the app has told it, and the big screen gets it as `{"type":"phone","m":...}`.
+- The page around it -> big screen `postMessage({velody:"say",text})` -> stage `{"type":"say","text"}` (120 characters at most) -> phone page
+  `{"type":"touched","text"}` -> app `say`. For the gateway that is a button of a page, so it does only what `TOUCHABLE` allows. Nothing else that
+  a big screen sends is read: no answer to a waiting question comes from there.
+- The page forbids every frame around it (`frame-ancestors 'none'`). Whoever puts it into one serves it himself and allows his own page only.
+
 ## Gateway <-> stage server: WebSocket `ws://127.0.0.1:8122/control`, one JSON object per message
 
 gateway -> stage
