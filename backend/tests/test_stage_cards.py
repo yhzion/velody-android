@@ -293,22 +293,19 @@ class TableTest(unittest.IsolatedAsyncioTestCase):
         self.table.queue([])
         later = Page()
         await self.table.arrive(later)
-        self.assertEqual(later.got, [], "a page that opens later, after it was told, hears nothing about a queue that is empty")
+        self.assertEqual(later.got, [{"type": "queue", "jobs": []}])
 
     async def test_a_page_that_was_away_when_the_last_job_ended_is_told_that_nothing_waits(self):
-        """It may still show the pills it was last given."""
-        pages, self.phone.pages = self.phone.pages, []
-        self.table.queue([{"id": "a", "t": "새 메일", "s": "run", "p": True}])
+        pill = {"id": "a", "t": "새 메일", "s": "run", "p": True}
+        self.table.queue([pill])
         await asyncio.sleep(0)
+        page = self.phone.pages.pop()
+        self.assertEqual(page.got, [{"type": "queue", "jobs": [pill]}])
         self.table.queue([])
         await asyncio.sleep(0)
-        back = Page()
-        await self.table.arrive(back)
-        self.assertEqual(back.got, [{"type": "queue", "jobs": []}])
-        self.phone.pages = pages
-        later = Page()
-        await self.table.arrive(later)
-        self.assertEqual(later.got, [], "and one that opens after that hears nothing about it")
+        self.phone.pages.append(page)
+        await self.table.arrive(page)
+        self.assertEqual(page.got[-1], {"type": "queue", "jobs": []})
 
     async def test_the_gateways_word_reaches_the_table_and_the_queue_goes_with_its_last_line(self):
         import director

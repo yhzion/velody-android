@@ -39,8 +39,11 @@ export class Queue {
     this.pills = [];
     this.moreText = el('span');
     this.more = el('span', 'q-pill q-more', this.moreText);
-    if (document.getElementById('sign')) new ResizeObserver(() => this.place()).observe(document.getElementById('sign')); // its words change, and so the room
-    new ResizeObserver(() => this.place()).observe(document.getElementById('cards')); // on a wide screen its column comes first
+    const resize = new ResizeObserver(() => this.place());
+    for (const id of ['sign', 'onair', 'cards']) {
+      const neighbor = document.getElementById(id);
+      if (neighbor) resize.observe(neighbor);
+    }
     addEventListener('resize', () => this.place());
   }
 
@@ -53,17 +56,20 @@ export class Queue {
     this.place();
   }
 
-  /** The row lies between the sign and the edge of the screen. On a wide screen the column of the cards, and that of a question, come first. */
+  /** Give the signs their room when they share a row; in landscape leave room for the cards too. */
   place() {
     const row = this.row;
     if (!this.pills.length) return;
     const W = innerWidth;
-    let left = (document.getElementById('sign')?.getBoundingClientRect().right ?? 6) + 14; // a big screen has no sign; a wider gap than between pills: the sign is no pill
-    let right = 6;
+    const top = row.getBoundingClientRect().top;
+    const sign = document.getElementById('sign')?.getBoundingClientRect();
+    const air = document.getElementById('onair')?.getBoundingClientRect();
+    let left = sign && sign.bottom > top ? sign.right + 14 : 6;
+    let right = air && air.bottom > top ? W - air.left + 8 : 6;
     if (W > innerHeight) {
       const band = document.getElementById('cards').getBoundingClientRect();
       if (band.height && band.left < W / 2) left = Math.max(left, band.right + 8);
-      else if (band.height) right = W - band.left + 8;
+      else if (band.height) right = Math.max(right, W - band.left + 8);
       const card = document.getElementById('question');
       if (!card.hidden && document.body.classList.contains('asked-side')) right = Math.max(right, W - card.getBoundingClientRect().left + 8);
     }

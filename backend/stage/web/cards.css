@@ -2,7 +2,7 @@
    a video, a bright drawing and the night alike. Nothing here is blurred or blended, so that a song under it keeps its frames. */
 :root { --k-ground: #11141d; --k-raised: #1c202c; --k-line: #ffffff24; --k-ink: #f5f7fc; --k-quiet: #b3bacb; --k-mark: #8fd3ff; --k-on: #2f9e6e; }
 
-#cards { position: fixed; z-index: 24; left: 12px; right: 12px; top: 84px; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+#cards { position: fixed; z-index: 24; left: 12px; right: 12px; top: calc(84px + var(--queue-extra, 0px)); display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
 .k-card { position: relative; box-sizing: border-box; width: min(480px, 100%); padding: 13px 16px 14px; border-radius: 20px; overflow: hidden; background: var(--k-ground); color: var(--k-ink); border: 1px solid var(--k-line);
   font: 400 15.5px/1.5 var(--ui); word-break: keep-all; overflow-wrap: anywhere; text-align: left; }
 #cards .k-card { pointer-events: auto; touch-action: pan-y; box-shadow: 0 6px 20px #0008; display: flex; flex-direction: column; max-height: min(46vh, 400px); }
@@ -102,7 +102,10 @@ body:is(.performing, .answering) :is(#sign:not(.on), #onair:not(.on, .there)) { 
 #queue.q-brief .q-pill > svg { display: none; } /* and the lock goes with it: the words of the label say whether it is his mail or his calendar */
 #queue.q-tight .q-pill { flex: 0 1 auto; min-width: 0; padding: 0 7px 0 6px; gap: 4px; } /* narrower still: less air in a pill, and then some of the label; a pill stays 6px from the next */
 #queue.q-tight .q-more { padding: 0 8px; }
-@media (orientation: portrait) { #queue.q-tight { margin-left: -6px; } } /* and the sign comes a little nearer, but never as near as a pill is */
+@media (orientation: portrait) and (max-width: 540px) {
+  #queue { top: 84px; }
+  body:has(#queue:not(:empty)) { --queue-extra: 44px; }
+}
 
 #support { position: fixed; inset: 0; z-index: 28; display: flex; justify-content: center; align-items: stretch; padding: 50px 10px 12px; background: #030408c7; }
 #support[hidden] { display: none; }

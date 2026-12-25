@@ -248,8 +248,7 @@ class Table:
     def __init__(self, session):
         self.session = session
         self.state: dict | None = None
-        self.jobs: list[dict] = []  # the sub-tasks of his agent that wait or run, as the page shows them (``queue``)
-        self.over: bool = False  # pills may still stand on a page that is away: it is told that they are over when it comes back
+        self.jobs: list[dict] | None = None
         self.live: dict[str, tuple[dict, float]] = {}  # id -> what the page was told, and when
 
     async def send(self, msg: dict) -> None:
@@ -262,26 +261,17 @@ class Table:
     def queue(self, jobs: list[dict]) -> None:
         """What the gateway knows now of the sub-tasks of his agent that wait or run (``actions.queue_of``): the page shows them as pills beside the sign.
         It goes to the phone's page alone, as a private order may stand in it."""
-        fresh = [dict(job) for job in jobs]
-        if fresh == self.jobs:
-            return  # nothing changed: the page has it, and a word about it would stand after what it was told last
-        self.jobs = fresh
-        self.session.spawn(self.told())
-
-    async def told(self) -> None:
-        """Says to the page what waits or runs now. With no page there, one that comes back is told then."""
-        if self.session.pages:
-            await self.send({"type": "queue", "jobs": self.jobs})
-        else:
-            self.over = not self.jobs
+        if self.jobs == jobs or (self.jobs is None and not jobs):
+            return
+        self.jobs = jobs
+        self.session.spawn(self.send({"type": "queue", "jobs": jobs}))
 
     async def arrive(self, page) -> None:
         """Everything for a page that has just opened, or says that it is there again."""
         if self.state is not None:
             await self.session._pass_on(page, {"type": "support", "state": self.state})
-        if self.jobs or self.over:
+        if self.jobs is not None:
             await self.session._pass_on(page, {"type": "queue", "jobs": self.jobs})
-        self.over = False
         now = time.monotonic()
         for card, (msg, at) in list(self.live.items()):
             if msg["life"] is not None and not msg["pending"] and now - at > msg["life"]:
