@@ -265,6 +265,9 @@ export class Wardrobe {
   away(list) {
     for (const w of list) {
       w.gone = this.v.time;
+      w.yaw = this.v.facing.yaw;
+      w.front = this.v.body.front;
+      w.profile = this.v.body.side;
       w.fly = [(this.v.rand() - 0.5) * 240 + w.side * 90, -200 - this.v.rand() * 120, (this.v.rand() - 0.5) * 9];
       if (w.name === 'lips') this.lips = null;
     }
@@ -404,24 +407,25 @@ export class Wardrobe {
         const age = w.gone == null ? 0 : t - w.gone;
         const alpha = clamp(w.k * 1.6, 0, 1) * (1 - ease(clamp(age / 0.6, 0, 1))) * v.how.out;
         const face = /^(cheeks|mouth|front|belly)$/.test(w.piece.at);
-        const visible = face ? ease(clamp(Math.cos(v.facing.yaw) * 3, 0, 1)) : 1;
+        const visible = face ? ease(clamp(Math.cos(w.yaw ?? v.facing.yaw) * 3, 0, 1)) : 1;
         if (!visible) continue;
         const o = PLACE;
         this.place(w, t, o);
-        if (w.gone != null) { // off it goes
-          o[0] += w.fly[0] * age;
-          o[1] += w.fly[1] * age + 420 * age * age;
-          o[2] += w.fly[2] * age;
-        }
+        if (w.gone != null) o[2] += w.fly[2] * age;
         const grow = w.gone == null ? w.k : 1;
         const cos = Math.cos(o[2]) * grow, sin = Math.sin(o[2]) * grow;
         const twice = w.piece.at === 'cheeks' || w.piece.at === 'ears';
+        const front = w.front ?? v.body.front, profile = w.profile ?? v.body.side;
         for (let s = twice ? -1 : 1; s <= 1; s += 2) {
           let [x, y] = o;
-          if (w.piece.at === 'ears') [x, y] = [s * 58 * v.body.front, 10];
+          if (w.piece.at === 'ears') [x, y] = [s * 58 * front, 10];
           else if (twice && s > 0) [x, y] = [v.face[54], v.face[55] + 1];
-          if (w.piece.at === 'front' || w.piece.at === 'belly') x = x * v.body.front + 40 * v.body.side;
-          const opacity = w.piece.at === 'ears' ? ease(clamp(1 - s * v.body.side * 1.6, 0, 1)) : visible;
+          if (w.piece.at === 'front' || w.piece.at === 'belly') x = x * front + 40 * profile;
+          const opacity = w.piece.at === 'ears' ? ease(clamp(1 - s * profile * 1.6, 0, 1)) : visible;
+          if (w.gone != null) {
+            x += w.fly[0] * age;
+            y += w.fly[1] * age + 420 * age * age;
+          }
           if (w.piece.at === 'feet' && w.gone == null) {
             const [left, , right, bottom] = w.piece.box;
             this.sole = v.at.y + m[1] * x + m[3] * y + grow * (Math.max(left * m[1], right * m[1]) + (bottom - 3) * m[3]);

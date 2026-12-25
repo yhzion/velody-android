@@ -197,8 +197,8 @@ export class Way {
   constructor({ music, scenes, lines, screen, seed }, old = null, keep = 0) {
     Object.assign(this, { seed, screen });
     this.beats = music.beats;
-    this.points = music.points ?? []; // the whole score, including steps with tucked-in hands and feet
     this.duration = Math.max(8, music.duration || 240);
+    this.points = music.points?.length ? music.points : music.along ? [[0, music.along.from], [music.along.till, this.duration]] : [[0, this.duration]];
     this.lens = lens(screen.w, screen.h);
     const kept = old ? old.scenes.filter((s) => s.t < keep) : [];
     const last = kept.at(-1);
@@ -867,7 +867,7 @@ export class Way {
     const top = foot + h;
     const parts = { wall: [{ kind: 'block', w: w * 1.16, h: top + h * 0.16, d: 0.35, z: -0.21 }, { kind: 'block', w: w * 1.19, h: 0.3, d: 0.5, z: -0.21 }, { kind: 'block', w: w * 1.19, h: 0.16, d: 0.55, y: top + h * 0.16, z: -0.21 }], shadow: [{ kind: 'block', w: w * 1.3, h: top + h * 0.2 + 0.3, d: 0.35, z: -0.21 }], wrap: [{ kind: 'post', w: 2 / b.curve - 0.08, d: 2 / b.curve - 0.08, h: top + 2.5, z: -1 / b.curve }],
       door: [{ kind: 'arch', w: b.w * 1.18 + 0.6, h: top * 1.25 + 1, d: 0.7 }] }[b.on]
-      ?? (b.y0 > 0.45 && b.on === 'stand' ? [{ kind: 'block', w: b.w * 1.02, h: b.y0 - 0.02, d: 0.5 }] : []);
+      ?? (b.y0 > 0.45 && b.on === 'stand' ? [{ kind: 'block', w: w * 1.02, h: b.y0 - 0.02, d: 0.5 }] : []);
     if (!parts.length) return [];
     return [{ name: 'host', parts: parts.map((p) => ({ x: 0, y: 0, z: 0, turn: 0, tilt: 0, matter: 'board', ...p })), x: b.x, y: 0, z: b.z, yaw: Math.PI / 2 - b.facing, size: 1, seed: b.n * 31 + 5, when: b.t0 }];
   }
@@ -901,7 +901,9 @@ export class Way {
     }
     const able = ((QUICK * Math.PI) / 180) * 0.8 * Math.max(0.1, Math.min(3, t0 + 0.1 - read)); // how far the camera can turn until it is sung
     const inward = Math.atan2(s.heart[1] - M[2], s.heart[0] - M[0]);
-    const share = Math.min(0.94, (tall ? 0.94 : long > 22 ? 0.9 : 0.76) * largest);
+    // In a narrow frame compose the stanza and the dancer together, on the same sides throughout a scene.
+    const margin = smooth((1.6 - tx / ty) / 0.4) * this.grown((t0 + till) / 2);
+    const share = Math.min(0.94 - 0.3 * margin, (tall ? 0.94 : long > 22 ? 0.9 : 0.76) * largest);
     const before = this.scenes[s.k - 1]?.leave;
     const door = before?.kind === 'into' && t0 < s.t + SOON ? before : null; // it is read through the opening already
     const leaving = s.leave && lines.at(-1).n === s.lines.at(-1).n && s.end - t1 < 2.4 + (EARLY[s.leave.kind] ?? 0) ? s.leave : null; // the last one stands where the way goes on
@@ -999,7 +1001,7 @@ export class Way {
       best.h = eye * 0.78;
     }
     const { y0 } = best;
-    const b = { n: l.n, verse: l.n, t0, t1, read: till, on: mode, ...best, curve: mode === 'wrap' ? 1 / (best.w * 0.52) : 0 };
+    const b = { n: l.n, verse: l.n, t0, t1, read: till, on: mode, ...best, pan: s.side * tx * 0.25 * margin, curve: mode === 'wrap' ? 1 / (best.w * 0.52) : 0 };
     if (mode === 'scatter') b.scatter = { eye: at(t0 - 0.35), deep: 0.55 }; // seen from here, and from nowhere else, the letters are the line
     if (mode === 'shadow') { // a lamp stands to the side of the camera's way; before it hangs a tangle that throws the line on the wall
       const [nx, nz] = [Math.cos(best.facing), Math.sin(best.facing)];
@@ -1594,8 +1596,8 @@ export class Way {
     for (let i = 0; i < s.n; i++) {
       const t = s.t + i / RATE;
       let weight = this.grown(t);
-      if (before) weight *= smooth((t - s.t - (before.kind === 'out' ? 3.5 : 1)) / 2);
-      if (s.leave) weight *= smooth((s.end - t - 2.6) / 2);
+      if (before) weight *= before.kind === 'lift' ? smooth((t - s.t - 0.2) / 0.7) : smooth((t - s.t - (before.kind === 'out' ? 3.5 : 1)) / 2);
+      if (s.leave) weight *= s.leave.kind === 'lift' ? smooth((s.end - t - 0.2) / 0.7) : smooth((s.end - t - 2.6) / 2);
       if (call) weight *= smooth(Math.max(call[0] - t, t - call[1]) / 1.6);
       if (!weight) continue;
       const j = (i + s.pad) * 5;
@@ -1607,22 +1609,36 @@ export class Way {
       const height = ty * d / zoom, width = tx * d / zoom;
       const wanted = Math.min(height * (s.hook || s.move === 'orbit' ? 0.25 : 0.19), width * 0.24);
       let radius = Math.min(Math.max(h[j + 3], wanted), (height * 0.92 - v) / TALL, width * 0.32);
+      let board, distance = 0.65;
       for (const b of s.boards) {
-        if (t < b.t0 - 0.65 || t > b.read + 0.65) continue;
-        const line = this.frame(cam, b);
-        if (!line || line[3] * d < v) continue;
-        const beside = (width * 0.96 + (u > 0 ? -line[2] : line[0]) * d) / (2 * WIDE);
-        const below = (line[1] * d - v) / TALL;
-        radius = Math.min(radius, Math.max(h[j + 3], wanted * 0.82, beside, below));
+        const gap = Math.max(b.t0 - t, t - b.read, 0);
+        if (gap < distance) {
+          board = b;
+          distance = gap;
+          if (!gap) break;
+        }
+      }
+      let side = u < 0 ? -1 : 1, inner = 0;
+      if (board) {
+        const foot = (board.on === 'stand' && board.whole.y0 > 0.45) || /wall|wrap|shadow/.test(board.on);
+        const line = this.frame(cam, board, foot ? board.whole : board);
+        if (line && line[3] * d >= v && line[0] * d < width && line[2] * d > -width) {
+          const below = foot ? 0 : (line[1] * d - v) / TALL;
+          side = Math.sign(board.pan) || side;
+          const boundary = (side > 0 ? line[2] : -line[0]) * d;
+          const beside = (width * 0.96 - boundary) / (WIDE + 2);
+          radius = Math.min(radius, Math.max(Math.min(wanted, height * 0.12), beside, below));
+          if (radius > below) inner = Math.max(0, boundary + 2 * radius);
+        }
       }
       if (radius <= 0) continue;
       const edge = width * 0.96 - WIDE * radius;
-      const aside = clamp(u, -edge, edge) - u;
+      const aside = clamp(inner ? side * Math.max(u * side, inner) : u, -edge, edge) - u;
       shift[i * 3] = aside * right[0] * weight;
       shift[i * 3 + 1] = (radius - h[j + 3]) * weight;
       shift[i * 3 + 2] = aside * right[2] * weight;
     }
-    const soft = eased(shift, 3, 0.38);
+    const soft = eased(shift, 3, 0.24);
     for (let i = 0; i < s.n; i++) {
       const j = (i + s.pad) * 5;
       s.she[j] += soft[i * 3];
@@ -1661,7 +1677,7 @@ export class Way {
         const size = r / far / Math.min(tx, ty);
         score += 8 * Math.min(size, 0.3) - 22 * Math.max(0, 0.15 - size);
         if (!cam.line) score -= 1.5 * Math.abs(a / (far * tx) - 0.16 * s.side);
-        else if (a * s.side < 0) score -= 0.7;
+        else if (a * s.side < 0) score -= o.pan ? 6 : 0.7;
         if (cam.line) {
           const [ox, oy] = [Math.min(x1, cam.line[2]) - Math.max(x0, cam.line[0]), Math.min(y1, cam.line[3]) - Math.max(y0, cam.line[1])];
           if (ox > 0 && oy > 0) score -= 3 + (45 * ox * oy) / ((cam.line[2] - cam.line[0]) * (cam.line[3] - cam.line[1]));
@@ -1674,9 +1690,9 @@ export class Way {
   }
 
   /** The part of the picture that a board takes: [left, bottom, right, top]. */
-  frame(cam, o) {
-    const [w, h] = [o.w * o.fit, o.h * o.fit];
-    const y = o.y0 + (o.h - h) * (o.on === 'hang' ? 1 : /wall|wrap/.test(o.on) ? 0.5 : 0);
+  frame(cam, o, area = o) {
+    const [w, h] = [area.w * o.fit, area.h * o.fit];
+    const y = area.y0 + (area.h - h) * (o.on === 'hang' ? 1 : /wall|wrap/.test(o.on) ? 0.5 : 0);
     const c = [[-0.5, 0], [0.5, 0], [-0.5, 1], [0.5, 1]].map(([i, j]) => this.seen(cam, [o.x - Math.sin(o.facing) * w * i, y + h * j, o.z + Math.cos(o.facing) * w * i]));
     if (c.some((p) => p[2] < 0.3)) return null;
     const [x, v] = [0, 1].map((k) => c.map((p) => p[k] / p[2]));
@@ -2164,7 +2180,9 @@ function displaced(v, e, { far, round, up, size }) {
 function aimed(o, t, e) {
   if (o.look) return unit(o.look.map((v, c) => v - e[c])); // the picture is composed around more than the line
   const slide = (clamp((t - o.t0) / (o.t1 - o.t0), 0, 1) - 0.5) * 0.14 * o.w;
-  return unit([o.x + Math.sin(o.facing) * slide - e[0], (o.on === 'road' ? 0.2 * o.h : lerp(o.whole.y0 + o.whole.h * 0.5, o.y0 + o.h * 0.5, 0.45)) - e[1], o.z - Math.cos(o.facing) * slide - e[2]]);
+  const x = o.x + Math.sin(o.facing) * slide - e[0], z = o.z - Math.cos(o.facing) * slide - e[2];
+  const pan = o.pan ?? 0;
+  return unit([x - z * pan, (o.on === 'road' ? 0.2 * o.h : lerp(o.whole.y0 + o.whole.h * 0.5, o.y0 + o.h * 0.5, 0.45)) - e[1], z + x * pan]);
 }
 /** Whether something solid goes through a board. */
 function cutBy(b, stones) {
