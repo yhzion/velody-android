@@ -38,6 +38,7 @@ class PcmJitterBuffer(
     private val lock = ReentrantLock()
     private val dataAvailable = lock.newCondition()
     private val queue = ArrayDeque<ShortArray>()
+    private var headOffset = 0 // samples of the queue's first frame that are already consumed or dropped
     private var queuedSamples = 0
     private var receivedFrames = 0
     private var started = false
@@ -50,12 +51,14 @@ class PcmJitterBuffer(
             receivedFrames++
             if (!started && receivedFrames >= startFrames) started = true
             while (queuedSamples > maxBacklogSamples && queue.isNotEmpty()) {
-                val oldest = queue.removeFirst()
+                val left = queue.first().size - headOffset
                 val excess = queuedSamples - maxBacklogSamples
-                if (oldest.size <= excess) {
-                    queuedSamples -= oldest.size
+                if (left <= excess) {
+                    queue.removeFirst()
+                    headOffset = 0
+                    queuedSamples -= left
                 } else {
-                    queue.addFirst(oldest.copyOfRange(excess, oldest.size))
+                    headOffset += excess
                     queuedSamples -= excess
                 }
             }
@@ -74,15 +77,40 @@ class PcmJitterBuffer(
             if (waitMs > 0) await(waitMs)
             return 0
         }
+        drain(out)
+    }
+
+    /**
+     * Waits without a time limit until playback can start, and takes what fits into [out]. Returns 0, with nothing
+     * consumed, once [active] is false or the thread is interrupted (it stays interrupted). [active] is asked under the
+     * lock: whoever makes it false calls [wake] afterwards.
+     */
+    internal fun take(out: ShortArray, active: () -> Boolean): Int = lock.withLock {
+        while (active()) {
+            if (started) return drain(out)
+            try {
+                dataAvailable.await()
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return 0
+            }
+        }
+        0
+    }
+
+    /** Moves the oldest samples into [out]; the caller holds the lock. */
+    private fun drain(out: ShortArray): Int {
         var copied = 0
         while (copied < out.size && queue.isNotEmpty()) {
             val head = queue.first()
-            val take = minOf(head.size, out.size - copied)
-            System.arraycopy(head, 0, out, copied, take)
-            copied += take
-            // Always drop the consumed head; only an unconsumed suffix goes back to the front.
-            queue.removeFirst()
-            if (take < head.size) queue.addFirst(head.copyOfRange(take, head.size))
+            val count = minOf(head.size - headOffset, out.size - copied)
+            System.arraycopy(head, headOffset, out, copied, count)
+            copied += count
+            headOffset += count
+            if (headOffset == head.size) {
+                queue.removeFirst()
+                headOffset = 0
+            }
         }
         queuedSamples -= copied
         if (queuedSamples <= 0) {
@@ -90,12 +118,13 @@ class PcmJitterBuffer(
             started = false
             receivedFrames = 0
         }
-        copied
+        return copied
     }
 
     fun clear() {
         lock.withLock {
             queue.clear()
+            headOffset = 0
             queuedSamples = 0
             receivedFrames = 0
             started = false
@@ -1161,11 +1190,16 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
 
     private fun playbackLoop() {
         val out = ShortArray(AudioMath.SAMPLE_RATE * 2 / 50) // 40 ms writes
+        val self = Thread.currentThread()
+        val active = { sessionActive && playbackThread === self }
         try {
-            while (sessionActive && Thread.currentThread() === playbackThread) {
-                val n = jitter.poll(out, waitMs = 10L)
-                if (!sessionActive) break
+            while (active()) {
+                // Only a level that still falls needs a beat; in silence the thread sleeps until she speaks or it ends.
+                val silent = voiceLevel == 0f
+                val n = if (silent) jitter.take(out, active) else jitter.poll(out, waitMs = 10L)
+                if (!active()) break
                 if (n <= 0) {
+                    if (silent) break // interrupted
                     if (voiceLevel > 0f) {
                         val decayed = voiceSmoother.next(0f)
                         voiceLevel = if (decayed < 0.01f) 0f else decayed

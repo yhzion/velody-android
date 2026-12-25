@@ -6,7 +6,8 @@ package io.github.yhzion.velody.voice
  * of audio as pre-roll and stays silent. When a 20 ms frame exceeds a noise floor threshold it opens, emits the pre-roll
  * and voiced audio, then keeps streaming for the hang time after speech stops. The floor is the quiet fifth of the last two
  * seconds: steady noise (a fan, traffic, a song) becomes its own floor, while the pauses between words keep the floor low
- * while he speaks.
+ * while he speaks. With [retainAudio] false it only decides: [isOpen] and the floor are the same, but no sound is kept and
+ * [process] returns nothing.
  */
 class EnergyGate(
     val sampleRate: Int = AudioMath.SAMPLE_RATE,
@@ -17,6 +18,7 @@ class EnergyGate(
     val minThreshold: Float = 0.004f,
     private val windowMs: Int = 2000,
     private val floorInitial: Float = 0.002f,
+    private val retainAudio: Boolean = true,
 ) {
     val frameSamples: Int = sampleRate * frameMs / 1000
     private val preRollFrames: Int = (preRollMs / frameMs).coerceAtLeast(0)
@@ -24,7 +26,7 @@ class EnergyGate(
 
     private val frame = ShortArray(frameSamples)
     private var frameCount = 0
-    private val preRoll = ArrayDeque<ShortArray>(preRollFrames + 1)
+    private val preRoll = ArrayDeque<ShortArray>(if (retainAudio) preRollFrames + 1 else 0)
     private val window = (windowMs / frameMs).coerceAtLeast(3)
     private val levels = FloatArray(window)
     private val scratch = FloatArray(window)
@@ -46,7 +48,7 @@ class EnergyGate(
         }
 
     fun process(samples: ShortArray, offset: Int = 0, count: Int = samples.size - offset): List<ShortArray> {
-        val out = ArrayList<ShortArray>()
+        val out = if (retainAudio) ArrayList<ShortArray>() else null
         var pos = 0
         while (pos < count) {
             val take = minOf(frameSamples - frameCount, count - pos)
@@ -54,46 +56,38 @@ class EnergyGate(
             frameCount += take
             pos += take
             if (frameCount == frameSamples) {
-                handleFrame(frame.copyOf(), out)
+                handleFrame(out)
                 frameCount = 0
             }
         }
-        return out
+        return out ?: emptyList()
     }
 
-    private fun handleFrame(current: ShortArray, out: MutableList<ShortArray>) {
-        val rms = AudioMath.rms(current)
+    /** Decides on the full [frame], and adds what is to be heard to [out] unless this gate only decides. */
+    private fun handleFrame(out: MutableList<ShortArray>?) {
+        val rms = AudioMath.rms(frame)
         levels[levelNext] = rms
         levelNext = (levelNext + 1) % window
         if (levelCount < window) levelCount++
         val threshold = maxOf(noiseFloorLevel * thresholdRatio, minThreshold)
-        val voiced = rms > threshold
 
-        if (!open) {
-            if (voiced) {
-                if (preRollFrames > 0) out.addAll(preRoll)
-                out.add(current)
-                open = true
-                silenceFrames = 0
-                preRoll.clear()
-            } else {
-                pushPreRoll(current)
-            }
-            return
+        if (rms > threshold) {
+            open = true
+            silenceFrames = 0
+        } else if (open && ++silenceFrames > hangFrames) {
+            open = false
+            silenceFrames = 0
         }
 
-        if (voiced) {
-            silenceFrames = 0
+        if (out == null) return
+        val current = frame.copyOf()
+        if (open) {
+            // Holds something only when the gate has just opened.
+            out.addAll(preRoll)
+            preRoll.clear()
             out.add(current)
         } else {
-            silenceFrames++
-            if (silenceFrames <= hangFrames) {
-                out.add(current)
-            } else {
-                open = false
-                silenceFrames = 0
-                pushPreRoll(current)
-            }
+            pushPreRoll(current)
         }
     }
 
