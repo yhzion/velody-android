@@ -890,7 +890,8 @@ class Cue {
     const b = (this.box = this.laid = box(this.place, this.layer));
     if (this.stretches) this.root.style.translate = this.root.style.scale = '';
     const [ax, ay] = this.align;
-    Object.assign(this.root.style, { left: `${b.x}px`, top: `${b.y}px`, width: `${b.w}px`, height: `${b.h}px`, justifyContent: HALVES[ax] ?? 'center', alignItems: HALVES[ay] ?? 'center' });
+    const [w, h] = b.full ? ['100%', '100%'] : [`${b.w}px`, `${b.h}px`]; // the screen is a fraction of a pixel larger than its size in whole ones
+    Object.assign(this.root.style, { left: `${b.x}px`, top: `${b.y}px`, width: w, height: h, justifyContent: HALVES[ax] ?? 'center', alignItems: HALVES[ay] ?? 'center' });
     const body = this.body.style;
     body.textAlign = HALVES[ax] === 'flex-start' ? 'left' : HALVES[ax] === 'flex-end' ? 'right' : 'center';
     if (!this.isArt && this.fit === 'none') body.fontSize = `${Math.round(Math.min(b.h, b.w) * 0.12)}px`;
@@ -1026,7 +1027,7 @@ class Cue {
     show(this.root); // commits the state before entering, so transitions have a start
     this.root.classList.add('is-in');
     const plain = !finite(this.root).length;
-    this.root.animate([plain ? { opacity: 0, translate: '0 14px', scale: 0.985 } : { opacity: 0 }, {}], { duration: plain ? 620 : 420, easing: plain ? SOFT : 'ease-out' });
+    this.root.animate([plain && !this.box.full ? { opacity: 0, translate: '0 14px', scale: 0.985 } : { opacity: 0 }, {}], { duration: plain ? 620 : 420, easing: plain ? SOFT : 'ease-out' });
     this.guard();
   }
 
@@ -1590,7 +1591,8 @@ function fadeOut(a) {
 /** Whatever the new moment did not use dissolves, and a Velody nobody has placed steps aside. */
 function settle() {
   if (cueMood === 'think') mood('calm');
-  for (const c of cues.values()) if (c.stale) letGo(c, new Set(), MORPH, 0.05);
+  const waits = queue.some(unpainted); // then the old world stays behind until the picture of the next one is there
+  for (const c of cues.values()) if (c.stale && !(waits && c.layer === 'back')) letGo(c, new Set(), MORPH, 0.05);
   if (!base.home && cues.size) {
     if (taken().some((b) => inTheWay(b, base.target))) giveWay();
     base.home = true;

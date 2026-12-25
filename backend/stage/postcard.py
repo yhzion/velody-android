@@ -1,7 +1,11 @@
 """A quiet square landscape. Velody is the live actor, not a second face painted on the paper."""
 from __future__ import annotations
 
+import functools
 import html
+
+import numpy as np
+from PIL import Image
 
 import painter
 from cues import attr
@@ -15,12 +19,15 @@ Use conditions, temperature_2m in Celsius, wind, snow depth and local_sun times 
 When data is missing do not invent measurements. Current illumination overrides the usual time of day. No clocks or numbers.
 Choose where to hide the small, living character. The painter adds that object separately, so describe its surroundings, NOT the object or the character:
 moon: an open starry night sky above a centre of interest low in the picture; boat: quiet water across the lower half;
-cloud: airy sky above a village, orchard, hills or city. Pick side left or right to balance the scene. No writing, borders, frames or falling precipitation.'''
+cloud: airy sky above a village, orchard, hills or city. Pick side left or right to balance the scene. No writing or falling precipitation.
+Describe the place itself, never paint, paper, borders or technique.'''
 
-PAPER = ('Full-bleed hand-painted picture book landscape, soft matte gouache on fine uncoated paper, '
-         'charming cartoon shapes, subtle dry brush, quiet colours, sparse details. ')
-EDGE = ('. Fill the entire square all the way through every edge, landscape detail through the middle. '
-        'No margins, no letterbox, no frame, no text or logo, no characters.')
+# Paper, picture book, margin and frame bring a mat of bare paper around the picture, also when they are forbidden: 9 of 22 had one, with these words none.
+LOOK = ('Background art of an animated film, a wide shot: painterly matte gouache colours, charming cartoon shapes, visible dry brush strokes, '
+        'quiet colours, sparse details. ')
+EDGE = ('. The camera is inside the landscape: sky, land and water run on past all four sides of the shot, '
+        'and the colours of the scene reach every corner. No characters, no lettering.')
+SIDE = 1536
 
 # The rim of the perch is in front of her. Both halves are drawn in a local 200-unit square, with her radius 30.
 MOON = '''<path fill="#fff3c4" d="M-28-95A84 84 0 1 0 84 15C40 56-65 8-28-95Z"/>
@@ -48,6 +55,30 @@ PERCHES = {
 }
 
 
+def mat(im: Image.Image) -> tuple[int, int, int, int]:
+    """How far bare paper reaches in from the left, top, right and bottom: lines of the one colour that the corners have."""
+    a = np.asarray(im.convert('RGB'), np.float32)
+    k, deepest = len(a) // 64, len(a) // 6  # what reaches farther in is a sky
+    corners = np.array([np.median(a[y, x].reshape(-1, 3), axis=0) for y in (np.s_[:k], np.s_[-k:]) for x in (np.s_[:k], np.s_[-k:])])
+    tone = np.median(corners, axis=0)
+    if np.sort(np.abs(corners - tone).max(axis=1))[2] > 30:  # one corner may be painted over
+        return 0, 0, 0, 0
+    bare = np.abs(a - tone).max(axis=2) < 26
+    left, top, right, bottom = [int(np.argmin(np.append(lines.mean(axis=1) > 0.8, False))) for lines in (bare.T, bare, bare.T[::-1], bare[::-1])]
+    around = [d if d <= deepest else 0 for d in (left, top, right, bottom)]
+    return tuple(around) if around[0] and around[2] or around[1] and around[3] else (0, 0, 0, 0)  # an even sky lies along one side only
+
+
+def endless(im: Image.Image) -> Image.Image:
+    """The painting without its edge, so that the landscape goes on beyond every side of the screen."""
+    w, h = im.size
+    cut = max(max(mat(im)) + w // 50, w // 40)  # the same all around: paper under a pale sky is not told from it, and paint is uneven where it ends
+    im = im.crop((cut, cut, w - cut, h - cut))
+    if max(mat(im)) > 4:
+        raise ValueError(f'the landscape has a frame {mat(im)}')
+    return im.resize((w, h), Image.Resampling.LANCZOS)
+
+
 def compose(description: str, night: bool) -> tuple[str, list[str]]:
     words = html.unescape(attr(description, 'picture') or '').strip()[:900]
     if not words:
@@ -58,8 +89,8 @@ def compose(description: str, night: bool) -> tuple[str, list[str]]:
     elif kind not in ('boat', 'cloud'):
         kind = 'cloud'
     back, front, wear, setting = PERCHES[kind]
-    prompt = PAPER + setting + ' ' + words.rstrip(' .') + EDGE
-    key = painter.ask(painter.named('pic', 'postcard-1536', prompt), prompt, (1536, 1536))
+    prompt = LOOK + setting + ' ' + words.rstrip(' .') + EDGE
+    key = painter.ask(painter.named('pic', f'postcard-{SIDE}', prompt), prompt, (SIDE, SIDE), by=functools.partial(painter.paint, finish=endless))
     side = 'left' if attr(description, 'side') == 'left' else 'right'
     place = f"perch {side} {'low' if kind == 'boat' else 'high'}"
     ink, ground, skin = ('#fff8e5', '#283553', '#afdfed #acaae6 #ffcfac') if night else ('#19273f', '#d4decb', '#b7e9e8 #8caddf #ffac91')
