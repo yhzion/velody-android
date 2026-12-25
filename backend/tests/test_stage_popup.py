@@ -52,6 +52,11 @@ class CardTest(unittest.TestCase):
         pop = self.answer({"lead": '<cue id="lead"><div><div>3.9°</div><div>밤 10시 눈, 내일 <b>-10°</b><br>지금은 초미세먼지 <b>매우나쁨</b></div></div></cue>'})
         self.assertEqual(pop.form(), {"form": "word", "title": "3.9°", "text": "밤 10시 눈, 내일 -10°\n지금은 초미세먼지 매우나쁨"})
 
+    def test_a_line_of_signs_alone_is_not_the_title(self) -> None:
+        pop = self.answer({"lead": '<cue id="lead"><div>♪ ? ♪</div><div>어떤 노래인지</div><div>제겐 안 들려요</div></cue>'})
+        self.assertEqual(pop.form(), {"form": "word", "title": "어떤 노래인지", "text": "제겐 안 들려요"})
+        self.assertIsNone(self.answer({"lead": '<cue id="lead"><div>♪ ? ♪</div></cue>'}).form())
+
     def test_nothing_to_read_is_no_card(self) -> None:
         for now in ({}, {"world": '<cue id="world"><figure data-material="pic-1.webp"></figure></cue>', "velody": '<cue op="velody" id="velody"></cue>'}):
             self.assertIsNone(self.answer(now).form(), now)
