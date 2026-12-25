@@ -17,19 +17,19 @@ BROWSER = re.search(r"executablePath: '([^']+)'", (TOOLS / "page.mjs").read_text
 TITLE, LONG = "A Song", 72.0
 
 
-def song_with_its_space() -> list[dict]:
+def song_with_its_space(title: str = TITLE) -> list[dict]:
     beats = [0.5 * n for n in range(int(LONG * 2))]
     starts = [0.0, 24.0, 48.0]
     lyrics = [{"n": n, "t": 4.0 + 6 * n, "end": 8.0 + 6 * n, "text": f"verse number {n} goes its own way"} for n in range(10)]
     text = {line["n"]: line["text"] for line in lyrics}
     sections = [{"start": a, "end": a + 24, "energy": 0.5, "lines": [q["n"] for q in lyrics if a <= q["t"] < a + 24]} for a in starts]
-    track = {"title": TITLE, "artist": "x"}
+    track = {"title": title, "artist": "x"}
     parts = song_space.scenes_of(sections, text, lyrics)
     journey, plans = song_space.by_rule(track, parts, {}, None, text)
     scenes = song_space.chain([], list(zip(parts, journey["scenes"], plans)))
     ink, palette = song_space.colours({}, bytes(20))
     measured = {"tempo": 120, "beats": beats, "downbeats": list(range(0, len(beats), 4)), "sections": starts, "duration": LONG, "fps": 10, "energy": [0.5] * int(LONG * 10)}
-    return [{"type": "data", "key": "music", "value": {"title": TITLE, "duration": LONG, "lyrics": lyrics, "beats": measured}},
+    return [{"type": "data", "key": "music", "value": {"title": title, "duration": LONG, "lyrics": lyrics, "beats": measured}},
             {"type": "data", "key": "space", "value": {"ink": ink, "palette": palette, "large": 1, "scenes": scenes}}]
 
 

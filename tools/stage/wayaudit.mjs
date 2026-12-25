@@ -70,7 +70,7 @@ for (const s of way.scenes) {
         const q = way.seen(cam, p);
         all++;
         if (h[2] > 0.3 && h[2] < q[2] && Math.hypot(q[0] / q[2] - h[0] / h[2], q[1] / q[2] - h[1] / h[2]) < (her[3] * 1.05) / h[2]) hers++;
-        if (q[2] > 0.2 && Math.abs(q[0] / q[2]) < tx / way.zoom(t) && Math.abs(q[1] / q[2]) < ty / way.zoom(t)) inside++;
+        if (q[2] > 0.2 && Math.abs(q[0] / q[2]) < tx && Math.abs(q[1] / q[2]) < ty) inside++;
         const hit = stones.find(([name, o]) => name !== `host ${b.n}` && meets(o, ...cam.eye, p[0] - cam.eye[0], p[1] - cam.eye[1], p[2] - cam.eye[2]) < 0.985);
         if (hit) {
           hidden++;

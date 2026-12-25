@@ -3,6 +3,7 @@
 //   {from, till, words, turns: [{n, t, end}], steps: [{t, do: front|call|out|ear|joy|back}], calls: [{n, t, end, text}]}
 // Here is where all of it is, for the way (way.js); how she plays it is in singer.js. The take stays one take: the camera comes to rest before her, the lines
 // of the moment stand one after the other above her, and what she calls stands beside her. This file knows no page and no graphics card.
+import { R } from './blocking.js';
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
 const smooth = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
@@ -10,11 +11,10 @@ const turned = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
 
 // ---------------------------------------------------------------- where it is
 
-const R = 0.8; // m, her radius
 const LARGE = 0.168; // her radius in m a metre away from the camera
-const DEEP = 7.4; // m from the camera to the line
-const EYE = 1.6; // m: the camera comes down to her
-const IDLE = 0.045; // of its usual way the camera makes while it is with her
+const DEEP = 9.25 * R; // m from the camera to the line
+const EYE = 2 * R; // m: the camera comes down to her
+const IDLE = 0.008; // of its usual way the camera makes while it is with her
 const [BEFORE, AFTER] = [1.5, 4.2]; // s that a link of the take keeps away from it: the camera is on its way through that so long
 const [SOFT, EARLY] = [1.6, 2.6]; // s in which the camera comes to rest; s before it is sung a line of the moment stands there
 const LEAST = 9; // s that a scene lasts
@@ -74,7 +74,7 @@ export const idle = (way, s) => (here(way, s) ? (1 - IDLE) * (way.along.hold[1] 
 export function level(way, s, raw, rate) {
   const along = here(way, s);
   if (!along) return;
-  const [a, b] = along.hold;
+  const [a, b] = [Math.max(s.t + 0.4, along.hold[0] - 1), along.hold[1] + 0.8]; // it is there before she comes: what stands around her is set for that height
   const [from, till] = [Math.max(s.t + 0.2, a - 2.8), Math.min(s.end - 1.2, b + 2.8)];
   for (let i = 0; i < raw.length / 3; i++) {
     const t = s.t + i / rate;
@@ -99,13 +99,17 @@ export function room(way, s, blocks) {
     const tilt = Math.atan(0.92 * ty) - Math.atan(eye[1] / far); // so high it looks that she stands on the lower edge of the picture
     const height = (y, d) => eye[1] + d * Math.tan(tilt + Math.atan(y * ty)); // of a point that is seen so high in the picture
     const at = (x, d) => [eye[0] + c * d - n * x * tx * d, eye[2] + n * d + c * x * tx * d];
-    const hers = at(tall ? 0 : -Math.min(0.26, Math.max(0, 0.9 - 3.3 * R / (far * tx))), far);
+    const aside = tall ? 0 : -Math.min(0.26, Math.max(0, 0.9 - 3.3 * R / (far * tx)));
+    const hers = at(aside, far);
     const line = at(0, DEEP);
-    const call = at(tall ? 0.3 : 0.56, far - 0.3); // on the side of the microphone: with the other hand she waves
+    const near = far - 0.4 * R; // of what she calls: on the side of the microphone, beside her cheek, for with the other hand she waves
+    const [left, right] = tall ? [-0.35, 0.95] : [Math.max(0.2, aside + (1.12 * R) / (far * tx)), 0.95];
+    const call = at((left + right) / 2, near);
+    const facing = Math.atan2(eye[2] - line[1], eye[0] - line[0]);
     return {
-      along: true, a, look: [eye[0] + c * far, eye[1] + far * Math.tan(tilt), eye[2] + n * far], facing: Math.atan2(eye[2] - line[1], eye[0] - line[0]), hers: [hers[0], 0, hers[1]],
-      line: { x: line[0], z: line[1], y0: height(tall ? 0.36 : 0.29, DEEP), y1: height(0.92, DEEP), w: 1.86 * tx * DEEP * Math.cos(tilt) },
-      call: { x: call[0], z: call[1], y0: height(tall ? 0.0 : -0.42, far - 0.3), y1: height(tall ? 0.3 : 0.02, far - 0.3), w: (tall ? 1.25 : 0.72) * tx * far, facing: Math.atan2(eye[2] - call[1], eye[0] - call[0]) },
+      along: true, a, look: [eye[0] + c * far, eye[1] + far * Math.tan(tilt), eye[2] + n * far], facing, hers: [hers[0], 0, hers[1]],
+      line: { x: line[0], z: line[1], y0: height(tall ? 0.36 : 0.35, DEEP), y1: height(0.92, DEEP), w: 1.86 * tx * DEEP * Math.cos(tilt) }, // above the hand with which she waves
+      call: { x: call[0], z: call[1], y0: height(tall ? 0.0 : -0.42, near), y1: height(tall ? 0.3 : 0.02, near), w: (right - left) * tx * near, facing }, // turned to the camera itself it would be drawn out over the edge of the picture
     };
   };
   let best = null;
@@ -175,25 +179,6 @@ export function gaze(way, s, t, eye) {
 
 /** Before a line that is sung after it the camera does not turn away from her sooner than this. */
 export const leaves = (way, s, t) => (here(way, s)?.place && t >= way.along.hold[1] ? way.along.hold[1] : -Infinity);
-
-/** She comes from wherever she is to the front, on the beat, and stays there. `forward(t)`: a place ahead on the way. */
-export function comes(way, s, spots, put, forward) {
-  const along = here(way, s);
-  if (!along?.place) return;
-  const [a, b] = along.hold;
-  const { hers, a: angle } = along.place;
-  for (let k = spots.length - 1; k > 0; k--) if (spots[k].t > a - 0.9 && spots[k].t < b) spots.splice(k, 1);
-  const back = [Math.cos(angle) * 1.7 - Math.sin(angle) * 1.5 * s.side, Math.sin(angle) * 1.7 + Math.cos(angle) * 1.5 * s.side];
-  if (along.from - a > 1) put(a - 0.4, hers[0] + back[0], 0, hers[2] + back[1]); // she is in the picture while the line before it is sung
-  put(along.from + 0.5, ...hers); // a leap begins half a second before its place
-  if (!spots.some((p) => p.t >= b && p.t < b + 1.2)) put(b + 0.4, ...forward(b + 0.6));
-  spots.sort((p, q) => p.t - q.t);
-}
-
-/** Nothing is drawn in or out while the camera is with her. `z`: how far the lens is drawn in, by moments. */
-export function still(way, z, rate) {
-  if (way.along?.place) z.fill(1, Math.max(0, Math.floor((way.along.hold[0] - 0.4) * rate)), Math.min(z.length, Math.ceil((way.along.hold[1] + 0.4) * rate)));
-}
 
 /** What the things of the place must not hide: she, whole, and what she calls. */
 export function sights(way, s) {
