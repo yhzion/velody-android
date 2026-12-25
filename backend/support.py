@@ -90,7 +90,7 @@ No card for small talk, for everyday words, for private matters, for what the li
 
 term: the bare name of the thing, corrected; of a question or a figure what it is about. title: what stands large on the card, at most 18 characters, usually the term in Korean.
 text: one short Korean sentence in 해요체, at most 60 characters, that already helps. Only what you know for certain and what does not change with the news; otherwise "".
-ask: the question to look up, complete by itself, in Korean. search: true when it needs facts from the web, is about today, or you are not certain. For "song" always true, with the heard words in ask. For "point" always false.
+ask: the question to look up, complete by itself, in Korean. search: false only for "point" and for a "number" that is worked out from figures in the lines. For everything else true, however sure you are: also for a year, a height or a meaning. For "song" the heard words stand in ask.
 see: the English and the Korean name of a person, product, company, place or thing of which a real picture helps; else null."""
 
 ASKED = """\nThe last line was said to you, or asks what something is. "벨로디" in it is your name, by which he calls you, and never what he asks about. It gets a card whatever the rules above say: kind "answer", also when it is about a figure. \

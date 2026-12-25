@@ -246,29 +246,27 @@ class Table:
             await self.send({"type": "card", "id": gone, "gone": True})
 
     async def put(self, card: dict, model: str) -> None:
-        """Lays ``card`` on the screen, and what is found for it as soon as it is there."""
+        """Lays ``card`` on the screen. What a model only believes is not to be seen: a card nobody has asked for comes when it has been confirmed or not at all, and who has
+        asked sees at once that he was heard, and the rest then."""
         form = plain(card)
         seeks = card["kind"] == "hymn" or card.get("search") or card.get("see")
-        waits = seeks and not card.get("asked") and (card["kind"] == "song" or not form["text"])  # nobody waits for it: it comes when there is something in it
+        waits = seeks and not card.get("asked") and (card["kind"] == "song" or card.get("search") or not form["text"])
         if not waits:
-            await self.lay(card, form, bool(seeks))
+            await self.lay(card, {**form, "text": ""} if card.get("search") else form, bool(seeks))
         if not seeks:
             return
         began = time.monotonic()
         try:
             found = await (self._hymn(card, form) if card["kind"] == "hymn" else self._found(card, model))
-        except Exception as exc:  # noqa: BLE001 - what lies there already stays
-            log.warning("card %s stays as it is: %r", card["id"], exc)
+        except Exception as exc:  # noqa: BLE001 - then it could not be confirmed
+            log.warning("card %s was not looked up: %r", card["id"], exc)
             found = None
         log.info("card %s %s: %s after %.1f s", card["id"], card["kind"], found["form"] if found else "nothing found", time.monotonic() - began)
-        if found is None and (waits or not form["text"] and not card.get("asked")):
+        if waits and (found is None or UNCHECKED in found["source"]):
             return await asyncio.to_thread(store().withdraw, card["id"])
-        if card["id"] not in self.live and not waits:
-            if found:
-                await asyncio.to_thread(store().drawn, card["id"], found)  # he has put it away meanwhile, and finds it whole in the record
-            return
         final = found or ({**form, "source": UNCHECKED} if form["text"] and card.get("search") else {**form, "text": form["text"] or "찾아봤지만 확실한 답을 찾지 못했어요."})
-        await self.lay(card, final, False)
+        if waits or card["id"] in self.live:  # else he has put it away meanwhile, and finds it whole in the record
+            await self.lay(card, final, False)
         await asyncio.to_thread(store().drawn, card["id"], final)
 
     async def _hymn(self, card: dict, form: dict) -> dict:
