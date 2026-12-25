@@ -347,7 +347,7 @@ class SilentModelTest(StageTest):
         over = threading.Event()
         self.addCleanup(over.set)
 
-        def call(model, system, user, on_text, stop, max_tokens=0, opened=None, taken=None, effort=None):
+        def call(model, system, user, on_text, stop, max_tokens=0, opened=None, taken=None, effort=None, **_):
             taken()
             over.wait(20 if model == "one/great" else 0.01)
             on_text(model)

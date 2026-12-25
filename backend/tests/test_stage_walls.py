@@ -117,7 +117,7 @@ class SessionCase(StageTest):
             yield "".join(f'<cue op="hand" id="h{n}" place="0 .5 .5 .4">x</cue>' for n in range(40)) if who.id.endswith("-parts") else "".join(DRAWN)
 
         self.store = foresight.Store(common.DATA / "none.json")
-        for patch in (mock.patch.object(streams.models, "speak", speak), mock.patch.object(streams, "system_text", lambda: ""),
+        for patch in (mock.patch.object(streams.models, "speak", speak), mock.patch.object(streams, "system_text", lambda: ""), mock.patch.object(streams, "fonts", lambda: {"Jua": "display"}),
                       mock.patch.object(director, "store", lambda: self.store), mock.patch.object(director, "DEFAULT_MODEL", "fake/one"),
                       mock.patch.object(director, "CONTROLS", set())):
             patch.start()

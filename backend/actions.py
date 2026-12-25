@@ -980,8 +980,11 @@ class Actions:
             return await self.find_out(session, turn, {"question": turn.ask})
         asked = [day for day in self.weather.day_offsets(args.get("when"), date.today()) if day < len(facts["days"])] or [0]
         days = [facts["days"][day] for day in asked]
-        turn.draws.append(lambda: self.show(session, turn.ask, data={"weather": {**facts, "asked_days": [day["day"] for day in days]}}))
-        return {**facts, "days": days}
+        dates = {day["date"] for day in days}
+        rows = facts.get("by_hour") or []  # the voice has no use for them
+        hours = rows[:25] if 0 in asked else [hour for hour in rows if hour["time"][:10] in dates]
+        turn.draws.append(lambda: self.show(session, turn.ask, data={"weather": {**facts, "by_hour": hours, "asked_days": [day["day"] for day in days]}}))
+        return {**{k: v for k, v in facts.items() if k != "by_hour"}, "days": days}
 
     def reads_diary(self) -> bool:
         """Whether there is a company calendar of his that she reads herself. Every other calendar is the agent's (``means``)."""

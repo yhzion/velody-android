@@ -126,7 +126,7 @@ def _forecast_url(lat: float, lon: float) -> str:
         f"{OPEN_METEO_URL}?latitude={lat}&longitude={lon}"
         "&current=temperature_2m,apparent_temperature,relative_humidity_2m,"
         "precipitation,weather_code,wind_speed_10m,is_day"
-        "&hourly=temperature_2m,precipitation_probability,weather_code"
+        "&hourly=temperature_2m,precipitation_probability,weather_code,wind_speed_10m"
         "&forecast_days=7&timezone=auto&wind_speed_unit=ms"
     )
 
@@ -462,4 +462,23 @@ def look(lat: float, lon: float, place: str | None = None, fetch=None) -> dict:
     }
     if "air" in data:
         facts["air"] = data["air"]
+    facts["by_hour"] = by_hour(data)
+    facts["source"] = "Open-Meteo"
     return facts
+
+
+def by_hour(data: dict) -> list[dict]:
+    """Every hour of the forecast from this one on, as it was told: what a chart is drawn from. What is not known of an hour is left out."""
+    hourly, now = data["hourly"], str(data["current"]["time"])[:13]
+    rows = {"temp": hourly.get("temperature_2m"), "rain_chance": hourly.get("precipitation_probability"), "wind": hourly.get("wind_speed_10m")}
+    unit = str((data.get("hourly_units") or {}).get("wind_speed_10m", "m/s"))
+    out = []
+    for i, stamp in enumerate(hourly.get("time") or ()):
+        if str(stamp)[:13] >= now:
+            hour = {name: row[i] for name, row in rows.items() if row and i < len(row) and row[i] is not None}
+            if "temp" in hour:
+                hour["temp"] = round(hour["temp"])  # as finely as it is said everywhere else
+            if "wind" in hour:
+                hour["wind"] = round(_wind_to_ms(hour["wind"], unit), 1)
+            out.append({"time": str(stamp)[:16], **hour})
+    return out

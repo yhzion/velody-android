@@ -11,7 +11,14 @@ const MOTES = 420;
 export const CAST = ['head', 'toeL', 'toeR', 'footL', 'footR', 'tipL', 'tipR']; // spheres that move with her
 const HALOS = 160;
 // Units 0 to 2 are Velody's, 6 and 7 those of the letters.
-const [SHADOW, MIRROR, HERS, PAINTED] = [8, 9, 10, 11];
+const [SHADOW, MIRROR, HERS, PAINTED, MATTER] = [8, 9, 10, 11, 12];
+// The surfaces in matter.webp, one square under the other (tools/stage/matter.py), and which matter has which: [layer, how many metres a square covers,
+// how much lighter and darker it makes, how far it is raised in metres]. One set for all songs: the colour comes from the song, so nothing is painted while he waits.
+const SKINS = ['plaster', 'stone', 'concrete', 'marble', 'wood', 'metal', 'cloth', 'brick', 'asphalt', 'sand', 'snow', 'rust', 'velvet', 'paper'];
+const SKIN = 512; // points on a side of a square
+const WORN = { plaster: ['plaster', 1.3, 0.5, 0.005], stone: ['stone', 1.1, 0.75, 0.012], concrete: ['concrete', 1.9, 0.7, 0.004], marble: ['marble', 2.2, 0.45, 0], wood: ['wood', 0.7, 0.8, 0.002], planks: ['wood', 0.7, 0.8, 0.002],
+  metal: ['metal', 0.6, 0.3, 0.0004], cloth: ['cloth', 0.35, 0.6, 0.002], stripes: ['cloth', 0.35, 0.5, 0.002], dots: ['cloth', 0.35, 0.5, 0.002], brick: ['brick', 0.45, 0.7, 0.004], asphalt: ['asphalt', 0.8, 0.9, 0.006],
+  sand: ['sand', 0.9, 0.55, 0.004], snow: ['snow', 1.2, 0.2, 0.008], rust: ['rust', 1, 0.8, 0.005], velvet: ['velvet', 0.8, 0.55, 0.003], paper: ['paper', 0.7, 0.4, 0.0015] };
 const NOBODY = [0, 0, 0, 0];
 const TINY = 0.002;
 const NOWHERE = [0, 0, 0, -1]; // a cut that takes nothing away
@@ -70,7 +77,15 @@ const kind = (name) => `${KINDS.indexOf(name)}.`;
 const is = (name) => `abs(k - ${kind(name)}) < .5`;
 const WORLD_FRAG = `${COMMON}${GRAIN}
 precision highp sampler2DShadow;
-uniform sampler2D uNoise, uMirror; uniform sampler2DShadow uShadow;
+uniform sampler2D uNoise, uMirror; uniform sampler2DShadow uShadow; uniform mediump sampler2DArray uMatter; uniform float uWorn;
+const vec4 WORN[${KINDS.length}] = vec4[](${KINDS.map((k) => (WORN[k] ? `vec4(${[SKINS.indexOf(WORN[k][0]), 1 / WORN[k][1], ...WORN[k].slice(2)].map((v) => v.toFixed(5)).join()})` : 'vec4(0.)')).join()});
+/** How much lighter or darker a surface is here, about -1 to 1. Two layers of it, turned and of another size, so that nobody finds the same spot again. */
+float skin(vec2 u, float layer, bool grain) {
+  float a = texture(uMatter, vec3(u, layer)).r;
+  vec2 v = grain ? vec2(u.x * .63 + .41, u.y * .57 + .23) : vec2(u.x * .489 - u.y * .371, u.x * .371 + u.y * .489) + .37; // wood and brushed steel keep their direction
+  float b = texture(uMatter, vec3(v, layer)).r;
+  return ((a - .502) * .72 + (b - .502) * .62) * 2.;
+}
 uniform vec4 uCut; uniform float uVeil, uWet, uPulse, uRich, uBeam, uLit; uniform vec4 uLamp[2]; uniform vec3 uLampC[2];
 uniform vec4 uCaster[${CAST.length}]; uniform float uPresence;
 in vec3 vP, vN, vC, vL; in vec2 vU; in vec4 vS; flat in vec4 vM;
@@ -163,6 +178,13 @@ void main() {
   else if (${is('led')}) { vec2 q = floor(u / .16), f = fract(u / .16) - .5; float n1 = texture(uNoise, q * vec2(.011, .006) + vec2(uTime * .012, -uTime * .045)).r, on = smoothstep(.47, .6, n1 + .07 * uPulse); float dotted = mix(smoothstep(.46, .3, length(f)), .55, smoothstep(12., 30., far)); c *= .1; glow = glow * dotted * (.08 + on); rough = .3; }
   else if (${is('dots')}) { vec2 q = u / .5; q.x += .5 * mod(floor(q.y), 2.); float r = length(fract(q) - .5), w = fwidth(q.y) + .01; c = mix(mix(c, vec3(max(c.r, max(c.g, c.b)) + .12), .85), c, smoothstep(.27 - w, .27 + w, r)); rough = .6; }
   else if (${is('feather')}) { vec2 q = u / vec2(.3, .42); q.x += .5 * mod(floor(q.y), 2.); vec2 f = fract(q) - vec2(.5, 1.); float r = length(f * vec2(1., .9)); c *= .74 + .34 * smoothstep(.95, .3, r) - .16 * smoothstep(.04, .0, abs(f.x)); rough = .85; through = .45; }
+  vec4 worn = WORN[int(k + .5)];
+  if (uWorn > 0. && worn.z > 0. && far < 34.) {
+    float s = skin(u * worn.y, worn.x, worn.x == ${SKINS.indexOf('wood')}. || worn.x == ${SKINS.indexOf('metal')}.) * uWorn * smoothstep(34., 16., far);
+    c *= clamp(1. + s * worn.z, .25, 1.8);
+    float filled = uWet * smoothstep(.12, .0, abs(vP.y)); // water stands in the pits of a wet floor, and it mirrors as calmly as before
+    h += s * worn.w * (1. - filled); rough = clamp(rough - s * .1 * (1. - filled), .04, 1.); // what is raised is worn smoother
+  }
   rough = mix(rough, .08, shine * .85); wet = max(wet, shine * .5);
   vec3 N = h != 0. ? bump(n, h * (uRich > .3 ? 1. : 0.)) : n;
   N = normalize(mix(n, N, clamp(1.4 - far / 40., .15, 1.)));
@@ -500,6 +522,26 @@ class Place {
   }
 }
 
+/** The surfaces as single bytes; null when they cannot be had, and then the space is as good as it was without them. */
+let read = null;
+export function skins() {
+  return (read ??= (async () => {
+    const r = await fetch('matter.webp');
+    if (!r.ok) return null;
+    const picture = await createImageBitmap(await r.blob());
+    const c = new OffscreenCanvas(SKIN, SKIN).getContext('2d', { willReadFrequently: true });
+    const out = new Uint8Array(SKIN * SKIN * SKINS.length);
+    for (let n = 0; n < SKINS.length; n++) {
+      c.drawImage(picture, 0, -n * SKIN);
+      const { data } = c.getImageData(0, 0, SKIN, SKIN);
+      for (let i = 0, o = n * SKIN * SKIN; i < SKIN * SKIN; i++) out[o + i] = data[i * 4];
+      await new Promise((r) => setTimeout(r)); // between two of them the page goes on
+    }
+    picture.close();
+    return out;
+  })().catch(() => null));
+}
+
 export class Space {
   constructor(canvas) {
     this.canvas = canvas;
@@ -554,6 +596,11 @@ export class Space {
     this.grain = texture(7, gl.TEXTURE_2D, [[gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR]]);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 128, 128, 0, gl.RGBA, gl.UNSIGNED_BYTE, noise());
     gl.generateMipmap(gl.TEXTURE_2D);
+    this.skins = texture(MATTER, gl.TEXTURE_2D_ARRAY, [[gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR]]);
+    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R8, 4, 4, SKINS.length, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array(16 * SKINS.length).fill(128));
+    gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+    this.worn = 0; // until they are there every matter looks as it does without them
+    skins().then((bytes) => bytes && (this.fresh = bytes));
     this.mirrorFrame = gl.createFramebuffer();
     this.mirrorDepth = gl.createRenderbuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -573,9 +620,25 @@ export class Space {
         p.at[name] = gl.getUniformLocation(p.program, name);
       }
       gl.useProgram(p.program);
-      for (const [name, unit] of [['uNoise', 7], ['uShadow', SHADOW], ['uMirror', MIRROR], ['uPicture', HERS]]) if (p.at[name]) gl.uniform1i(p.at[name], unit);
+      for (const [name, unit] of [['uNoise', 7], ['uShadow', SHADOW], ['uMirror', MIRROR], ['uPicture', HERS], ['uMatter', MATTER]]) if (p.at[name]) gl.uniform1i(p.at[name], unit);
     }
     return true;
+  }
+
+  /** Brings the surfaces to the card, before the first picture or between two scenes. */
+  dress() {
+    const { gl, fresh } = this;
+    if (!fresh || gl.isContextLost()) return;
+    this.fresh = null;
+    gl.activeTexture(gl.TEXTURE0 + MATTER);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.skins);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R8, SKIN, SKIN, SKINS.length, 0, gl.RED, gl.UNSIGNED_BYTE, fresh);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+    const sharp = gl.getExtension('EXT_texture_filter_anisotropic'); // a floor is seen at a flat angle
+    if (sharp) gl.texParameteri(gl.TEXTURE_2D_ARRAY, sharp.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(4, gl.getParameter(sharp.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+    this.worn = 1;
   }
 
   size(w, h, dpr) {
@@ -722,6 +785,7 @@ export class Space {
     gl.uniform4fv(at.uCut, flip ? [0, 1, 0, 0.02] : layer.cut ?? NOWHERE);
     gl.uniform1f(at.uWet, w.wet);
     gl.uniform1f(at.uRich, rich);
+    gl.uniform1f(at.uWorn, flip ? 0 : this.worn * Math.min(1, rich * 1.5)); // a phone that gets too warm does without
     gl.uniform1f(at.uLit, place.lit);
     gl.uniform1f(at.uVeil, layer.veil ?? 0);
     gl.uniform1f(at.uBeam, flip ? 0 : layer.beam ?? 0);
@@ -892,6 +956,7 @@ export class Space {
    *  the place but in it. */
   draw(layers, { time, pulse, rich, motes, scale, lens }, among) {
     const { gl, canvas } = this;
+    this.dress();
     Object.assign(this, { time, pulse, scale, lens, drawn: 0 });
     this.rest(layers.find((l) => l.lamps), time);
     this.dw = Math.round(canvas.width * scale);

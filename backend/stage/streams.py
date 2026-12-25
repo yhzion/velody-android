@@ -9,6 +9,7 @@ import logging
 import threading
 import time
 
+import charts
 import model_choice
 import models
 import prompts
@@ -20,12 +21,17 @@ log = logging.getLogger("streams")
 KINDS = ("video", "solid", "photo")  # what shows a thing best, first: he gets a video only if he wants to watch one
 ABOUT_IT = {"now", "asked", "not_found", "pending", "materials", "encyclopedia", "encyclopedia_en"}  # what is known of a thing in itself
 LOOKS = ("영상", "사진")  # what the looks of a thing are called while they are still being searched for
-LIGHT_S = 5  # how long the words of an answer wait for the light they stand in
+LIGHT_S = 5  # how long an answer waits for its light, if its words are not there before
+NAMES_S = 8  # how long the great parts wait for what they are to show
 WORDS_S = 4  # how long what is small waits for the words, so as not to say them again
 # In a room next to other answers there is nothing to compose: the words above, below them the picture and Velody or her child
 WORDS, MAIN, HER = (0.0, 0.0, 1.0, 0.38), (0.0, 0.42, 0.7, 0.58), (0.73, 0.42, 0.27, 0.58)
 # Where the great picture and Velody stand below the words if the light, which would have settled it, is late: on a tall screen, on a wide one
 LATE = ((0.05, 0.31, 0.9, 0.46), (0.25, 0.79, 0.5, 0.2)), ((0.42, 0.32, 0.54, 0.64), (0.05, 0.36, 0.32, 0.58))
+
+# Where a chart and Velody stand below the words, on a tall screen and on a wide one: known at once, so that figures wait for no light
+CHARTED = ((0.05, 0.31, 0.9, 0.47), (0.3, 0.8, 0.4, 0.19)), ((0.05, 0.34, 0.63, 0.63), (0.72, 0.42, 0.26, 0.5))
+FIRST = (0.06, 0.05, 0.88, 0.24)  # the words, where nothing has settled their place
 
 # With a true map behind everything, its middle, where the place is marked, stays free
 ABOVE, BELOW = (0.05, 0.03, 0.9, 0.14), (0.3, 0.77, 0.4, 0.17)
@@ -34,6 +40,12 @@ ABOVE, BELOW = (0.05, 0.03, 0.9, 0.14), (0.3, 0.77, 0.4, 0.17)
 @functools.cache
 def system_text() -> str:
     return prompts.system_prompt(json.loads((DATA / "fonts/catalog.json").read_text()))
+
+
+@functools.cache
+def fonts() -> dict[str, str]:
+    """The typefaces that are there, and of which kind they are."""
+    return {f["family"]: f["category"] for f in json.loads((DATA / "fonts/catalog.json").read_text())}
 
 
 def is_look(label: str) -> bool:
@@ -49,6 +61,7 @@ class Stream:
         self.system = system or system_text()
         self.rank, self.limit = rank, limit
         self.eager = False  # he waits for its first word
+        self.hurried = False  # and it is short: worth a place before others at the provider
         self.cues: list[str] = []
         self.nexts: list[dict] = []
         self.subs: list[asyncio.Queue] = []
@@ -133,6 +146,7 @@ class Answer(Stream):
         self.host: Answer | None = None  # whose light it stands in
         self.scene = ""  # the light it stands in
         self.lit = asyncio.Event()
+        self.worded = asyncio.Event()  # the words of the answer are written; he waits for them, so they do not wait for the light
         self.told = asyncio.Event()  # the words of the answer are up
         self.idea = ""  # what its first part shows
         self.plan: asyncio.Task | None = None  # settles light, places and names
@@ -151,6 +165,8 @@ class Answer(Stream):
         self.served: set[str] = set()  # the models that really wrote it
         self.enough = False
         self.changes: list[str] = []
+        self.chart: charts.Chart | None = None  # what can be measured in its facts
+        self.exact: set[str] = set()  # the parts that code has made of the facts; no hand touches them
         self.pop = None  # it lies above a song as a card (director.Session.ask): its words only
 
     # -- the course of an answer
@@ -211,7 +227,7 @@ class Answer(Stream):
             child = self._child("light", prompts.light_prompt(self.ask, self.hello, self.before, self.past))
         async for cue in self._read(child):
             op, name = attr(cue, "op"), attr(cue, "id")
-            if op == "hand" and name in ("main", "velody"):
+            if op == "hand" and name in ("main", "velody", "world"):
                 self.named[name] = words(cue)
             elif op == "velody" and name not in self.hands:
                 if placed := self.now.get("velody"):  # the light took so long that she has already been sent somewhere
@@ -222,13 +238,20 @@ class Answer(Stream):
 
     async def _open(self):
         """The words of the answer, begun with the facts and put up in their light."""
+        if not self.optional:
+            self.chart = charts.of(self.ask, self.data)
         settled = None if self.optional or self.pop is not None else self.work.create_task(self._settle())
-        lead = "" if self.optional or not self._light_here() else spot(self._words_at())
+        if not self.optional and not self.choices and charts.words(self.ask, self.data):  # what is known needs nobody to say it
+            if settled:
+                await settled
+            self._say_exactly()
+            return
         async for cue in self._read(self._child("open", prompts.opening_prompt(
-                self.ask, self.data, self._space(), light=prompts.unify(self._light_here()), lead=lead,
-                choices=self.choices, optional=self.optional))):
+                self.ask, self.data, self._space(), light=prompts.unify(self._light_here()), choices=self.choices, optional=self.optional))):
             op, name = attr(cue, "op") or "add", attr(cue, "id") or f"part{len(self.now)}"
             if settled:
+                if self.rank != AHEAD:
+                    self.worded.set()
                 await settled
             if name == "lead":  # some models call the words a scene
                 op, cue = "add", with_attr(cue, "op", "add")
@@ -237,15 +260,36 @@ class Answer(Stream):
                 self.plan = self.work.create_task(self._plan())
                 await self._settle()
             elif op in ("add", "velody"):
-                if name == "lead" and "lead" in self.taken:
-                    cue = with_attr(cue, "place", spot(self.taken["lead"]))
-                self._show(cue)
+                self._show(self._set(cue) if name == "lead" else cue)
+
+    def _set(self, said: str | list[str]) -> str:
+        """The words of the answer in their place, as large as it allows."""
+        place = spot(self.taken.get("lead") or self._words_at())
+        return charts.typeset(said, place, prompts.size_of(place, self._space()), fonts())
+
+    def _say_exactly(self) -> bool:
+        """The words of an answer that is nothing but a figure."""
+        if said := charts.words(self.ask, self.data):
+            self.exact.add("lead")
+            self._show(self._set(said))
+        return bool(said)
+
+    def _chart_up(self) -> None:
+        self.exact.add("main")
+        place = spot(self.taken["main"])
+        self._show(charts.cue(self.chart, "main", place, prompts.size_of(place, self._space())))
+
+    def _charted(self) -> bool:
+        """Whether the greatest part of it is a chart; its place is known without the light."""
+        return self.chart is not None and self._main() == "main"
 
     async def _great_parts(self):
         """The hands of the great picture and of Velody begin as soon as both have a name."""
-        await asyncio.wait([self.plan], timeout=LIGHT_S)
+        await asyncio.wait([self.plan], timeout=NAMES_S)
         for part in ("velody",) if self.great == "world" or self.great == "main" and "main" in self.now else (self.great, "velody"):
             self._name(part, spot(self.taken[part]), self.named.get("velody" if part == "velody" else "main") or prompts.UNNAMED[part])
+        if self.room == FULL and not self.ground and (world := self.named.get("world")):
+            self._name("world", "full", world + (" Soft light and matter alone: no lines, waves or bands, because a chart stands in front of it." if self.chart else ""))
 
     def _main(self) -> str:
         """What the greatest part is: what he has to choose from, the thing itself if he asked about nothing else, or a picture."""
@@ -259,14 +303,21 @@ class Answer(Stream):
 
     async def _settle(self):
         """As soon as the light is up, the place of everything is known."""
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for((self.host or self).lit.wait(), LIGHT_S)
+        if not self._charted():
+            first = [asyncio.create_task(e.wait()) for e in ((self.host or self).lit, self.worded)]
+            try:
+                await asyncio.wait(first, timeout=LIGHT_S, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for waiting in first:
+                    waiting.cancel()
         self._compose(self._words_at())
 
     def _words_at(self) -> Box:
         if self.room != FULL:
             return WORDS
-        return ABOVE if prompts.the_map(self.data) else box(attr(self.scene, "lead") if self.scene else None) or (0.06, 0.05, 0.88, 0.24)
+        if prompts.the_map(self.data):
+            return ABOVE
+        return FIRST if self.chart else box(attr(self.scene, "lead") if self.scene else None) or FIRST
 
     def _compose(self, lead: Box):
         """The place of the answer is known, and with it the room for everything else."""
@@ -282,8 +333,11 @@ class Answer(Stream):
             return box(attr(self.scene, name)) if self.scene else None
         waiting = self.now.get("velody")
         main, her = LATE[self.hello["w"] > self.hello["h"]]
+        charted = self.great == "main" and self.chart is not None
         if self.great == "world":
             self.taken["velody"] = HER if shared else BELOW
+        elif charted and not shared:
+            self.taken["main"], self.taken["velody"] = CHARTED[self.hello["w"] > self.hello["h"]]
         elif not shared and self.great == "main" and prompts.entries(self.data):  # a list needs all the room there is
             x, y, w, h = free_room([lead])
             self.taken["main"], self.taken["velody"] = (x, y + h * 0.02, w, h * 0.78), (x, y + h * 0.82, w, h * 0.18)
@@ -299,12 +353,12 @@ class Answer(Stream):
             self._put_up()
         else:
             self._emit(f'<cue op="hand" id="thing" place="{spot(self.taken["thing"])}"></cue>')
-        if self.great == "main" and prompts.one_day(self.data):  # nor does his day
+        if charted:  # nor does what can be measured
+            self._chart_up()
+        elif self.great == "main" and prompts.one_day(self.data):  # nor his day
             self._show(prompts.day_cue(self.data, spot(self.taken["main"]), self._space()))
         self.work.create_task(self._great_parts())
         self.work.create_task(self._more())
-        if not shared and not self.ground and self.scene and (world := attr(self.scene, "world")):
-            self._name("world", "full", world)
 
     def _light_here(self) -> str:
         return (self.host or self).scene
@@ -345,6 +399,11 @@ class Answer(Stream):
                 self._emit(with_attr(with_attr(cue, "key", f"{self.id}.{n}"), "id", f"n{n}"))
 
     def _name(self, name: str, place: str, brief: str):
+        if charts.asks_for_one(brief):
+            log.info("%s: no hand draws a chart: %s", self.id, brief)
+            if name not in prompts.UNNAMED:
+                return
+            brief = prompts.UNNAMED[name]
         if name == self.great:
             self.idea = brief
         self.hands[name] = place, brief
@@ -417,11 +476,18 @@ class Answer(Stream):
             self._show(prompts.drawn(cue, self.data, prompts.size_of(self.hands[name][0], self._space())))
 
     async def _revise(self, why: str, only: str = ""):
-        shown = [c for c in self.now.values()]
+        if "main" in self.exact and "main" in self.taken:
+            self.chart = charts.of(self.ask, self.data) or self.chart
+            self._chart_up()
+        if "lead" in self.exact and self._say_exactly() and only == "lead":
+            return
+        shown = [outline(c) if name in self.exact else c for name, c in self.now.items()]
         async for cue in self._read(self._child("again", prompts.revise_prompt(self.ask, self.data, self.hello, self.room, shown, why))):
             op, name = attr(cue, "op") or "add", attr(cue, "id")
-            if only and name != only:
+            if only and name != only or name in self.exact:
                 continue
+            if name == "lead" and op == "add":
+                cue = self._set(cue)
             if name and (op in ("add", "remove", "velody") or op == "scene" and self.room == FULL):
                 self._show(prompts.drawn(cue, self.data, prompts.BOARD))
                 if name in self.taken and (area := box(attr(cue, "place"))):
@@ -469,6 +535,7 @@ class Answer(Stream):
         s = Stream(f"{self.id}-{name}", self.model, user, self.situation, rank=self.rank if rank is None else rank)
         s.stop = self.stop
         s.eager = name in ("light", "open") and s.rank != AHEAD
+        s.hurried = s.eager
         return s
 
     async def _read(self, child: Stream):
@@ -479,6 +546,9 @@ class Answer(Stream):
         try:
             while (cue := await q.get()) is not None:
                 self.served.add(child.spoken_by)
+                if charts.fake(cue):
+                    log.warning("%s drew a chart of its own, which nobody sees: %s", child.id, cue[:300])
+                    continue
                 yield cue
             if child.error and not self.now:
                 self.error = child.error  # not even the answer itself came

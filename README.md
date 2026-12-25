@@ -193,6 +193,7 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 | `backend/stage/director.py`, `streams.py`, `prompts.py`, `cues.py` | 화면을 쓰는 스트림, 프롬프트, 조각 해석, 서버 |
 | `backend/stage/lookup.py`, `finder.py` | 사실, 사진, 영상, 3D 자료 찾기 |
 | `backend/stage/maps.py` | 위치를 표시한 실제 지도 |
+| `backend/stage/charts.py` | 찾은 수치로만 그리는 차트. 모델이 그린 가짜 차트는 걸러 낸다 |
 | `backend/stage/painter.py`, `vectors.py` | 그림, 벡터 그림 만들기 |
 | `backend/stage/songs.py`, `performance.py`, `analyze.py`, `align.py` | 노래 쓰기와 녹음, 박자 분석, 공연 |
 | `backend/stage/taste.py`, `palate.py` | 노래의 소리로 장르, 분위기, 춤추기 좋은 정도, 목소리 알아내기 |

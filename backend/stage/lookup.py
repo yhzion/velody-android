@@ -1138,6 +1138,25 @@ def _adds_up(expr: str, unit: str, coins: dict[str, frozenset], said: dict[float
     return price or (frozenset({(aim, 1)}) if aim else PURE) in found
 
 
+def _grounded(expr: str, said: dict[float, set[str]], today: date) -> bool:
+    """Whether what a sum compares was told. A model that is asked who is taller takes both heights from its memory and has them subtracted, and the result looked
+    like a fact: numbers may only be added, subtracted or compared when they stand in what was said or found. What multiplies converts a unit. A day of another
+    year than these is one that somebody has to have told, too."""
+    def known(n: ast.AST) -> bool:
+        return not (isinstance(n, ast.Constant) and isinstance(n.value, int | float) and not isinstance(n.value, bool)) or n.value in said or abs(n.value) <= 12
+
+    for n in ast.walk(ast.parse(expr, mode="eval")):
+        match n:
+            case ast.BinOp(op=ast.Add() | ast.Sub()):
+                if not (known(n.left) and known(n.right)):
+                    return False
+            case ast.Compare() if not all(map(known, (n.left, *n.comparators))):
+                return False
+            case ast.Call(func=ast.Name(id="date"), args=[ast.Constant(value=int() as year), *_]) if abs(year - today.year) > 1 and year not in said:
+                return False
+    return True
+
+
 def money_and_sums(wanted: list[dict], sums: list[dict], elsewhere: Callable[[str], None], told: str = "", held: list[dict] = ()) -> dict:
     """Live values and what is calculated with them. `told` is all that was said and known, where the amounts must come from;
     `held` are the listed values among it."""
@@ -1158,6 +1177,10 @@ def money_and_sums(wanted: list[dict], sums: list[dict], elsewhere: Callable[[st
     for s in sums:
         what, unit = str(s.get("what") or ""), str(s.get("unit") or "").strip()
         try:
+            if not _grounded(s["expr"], said, datetime.now(SEOUL).date()):
+                log.warning("sum %s: its numbers were told by nobody", s)
+                elsewhere(what)
+                continue
             if not _adds_up(s["expr"], unit, coins, said, rates):
                 raise ValueError("its currencies or amounts do not add up")
             done = {"what": what, "value": calculate(s["expr"], names, unit, _year_named(what))}
