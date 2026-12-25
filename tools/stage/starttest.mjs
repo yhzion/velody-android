@@ -76,10 +76,11 @@ await inside();
 const dance = await page.evaluate(async () => {
   const { take, velodies, pace } = __stage;
   const v = velodies.get('velody');
-  const result = { many: 0, outside: false, below: 0, rises: 0, moving: 0, poses: 0, floor: take.way.grown(1) };
+  const result = { many: 0, outside: false, below: 0, rises: 0, moving: 0, poses: 0, scaleError: 0, floor: take.way.grown(1) };
   const draw = take.space.card;
   take.space.card = function (layer, view, card, flip) {
     if (!flip && v.body.at.toeL.r > 0) {
+      result.scaleError = Math.max(result.scaleError, Math.abs(v.body.at.head.r / v.pos.r - 1));
       const bottom = card.at[1] + card.y[1] * (((1 - v.body.box[3] / 768) * take.painter.dpr - card.part[1]) / (card.part[3] - card.part[1]) - 0.5);
       result.below = Math.max(result.below, -bottom);
       result.rises = Math.max(result.rises, bottom);
@@ -108,6 +109,7 @@ assert.equal(dance.many, 1, 'there are doubles in a group song');
 assert.ok(!dance.outside && dance.poses > 4 && dance.floor === 1, `not dancing in the space: ${JSON.stringify(dance)}`);
 assert.equal(await page.evaluate(() => __stage.take.way.grown(__stage.take.way.duration - 0.1)), 1, 'the framing ends on the last beat, before the song ends');
 assert.ok(dance.moving > 2, 'no intermediate poses at half simulation rate');
+assert.ok(dance.scaleError < 1e-6, `her body zooms independently of the camera: ${dance.scaleError}`);
 assert.ok(dance.below === 0 && dance.rises > 0.04, `lost the floor or the jump: ${JSON.stringify(dance)}`);
 
 // The finger must hit exactly one control. The phone remains the authority on what it did.

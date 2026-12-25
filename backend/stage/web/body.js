@@ -295,7 +295,7 @@ export class Body {
   }
 
   /** The shape of the drop from the dancer inside. */
-  solve() {
+  solve(perspective = 1) {
     this.dancer();
     const { seen: p, ghost: u, shape: s, edge } = this;
     const hx = u[G.hips], hy = u[G.hips + 1], dx = u[G.head] - hx, dy = u[G.head + 1] - hy;
@@ -364,7 +364,7 @@ export class Body {
     s[7] = w3;
     s[8] = tilt(AT.hips) * 0.8;
     s[9] = tilt(AT.shoulders);
-    this.near = 1 + clamp(p[AT.z], -60, 60) / 230;
+    this.near = 1 + perspective * clamp(p[AT.z], -60, 60) / 230;
 
     // She stands on whatever of her is lowest; with legs these.
     this.x = this.y = 0;
