@@ -48,6 +48,7 @@ NEARLY_S = 2.5  # the drawing begins with the facts there are when nothing has b
 KEPT_S = 900  # whoever looks again, on a new page or after a while, finds the last screen for this long
 LOOPBACK = ("127.0.0.1", "::1")
 PAGE_S = 8  # a phone that is just opening its page has a screen by then
+TOUCHED_CHARS = 120  # a question that a big screen passes on is no longer than this
 LINE_S = 3  # a socket that takes nothing for so long belongs to nobody any more
 START = int(time.time())  # numbers begin here, so that a page never takes what a new server says for what it already has
 
@@ -96,6 +97,7 @@ class Session:
     def __init__(self, device: str):
         self.device = device
         self.pages: list = []
+        self.watchers: set[asyncio.Queue] = set()  # the big screens that show what this device shows, each with what is still to be sent
         self.hello: dict = {}
         self.there = asyncio.Event()  # the size of the screen is known
         self.location: dict | None = None
@@ -171,9 +173,34 @@ class Session:
                     line = json.dumps({"dt": round(time.monotonic() - self.t0, 3), **msg}, ensure_ascii=False)
                     self.rec.write(re.sub(r"([?&]token=)[\w-]+", r"\1", line) + "\n")  # a file is kept and passed on, the key is not
                     self.rec.flush()
+            self.show_watchers(msg)
             if self.pages:
                 await self._pass_on(self.pages[-1], msg)
             return self.moment
+
+    # -- a big screen beside the phone
+
+    def show_watchers(self, *msgs: dict) -> None:
+        """Never waits: a big screen on a bad line must not hold up the phone. Written down at once, because the board changes its messages."""
+        for m in msgs if self.watchers else ():
+            line = json.dumps(m, ensure_ascii=False)
+            for news in self.watchers:
+                news.put_nowait(line)
+
+    def shape(self) -> dict:
+        return {"type": "shape", **{k: self.hello.get(k) for k in ("w", "h", "dpr")}, "here": bool(self.pages)}
+
+    async def watch(self, news: asyncio.Queue, on: bool) -> None:
+        """A big screen comes, and gets what stands on the phone, or goes. The phone's page tells what only it knows as long as one is there."""
+        if on:
+            stands = any(m["type"] == "cue" for m in self.board.values())
+            for m in (self.shape(), {"type": "moment" if stands else "clear", "id": self.moment}, *self.board.values()):  # what it showed before its line broke is past
+                news.put_nowait(json.dumps(m, ensure_ascii=False))
+            self.watchers.add(news)
+        else:
+            self.watchers.discard(news)
+        if self.pages:
+            await self._pass_on(self.pages[-1], {"type": "watched", "on": bool(self.watchers)})
 
     def _pin(self, sid: str, msg: dict):
         """The board holds the last form of every cue."""
@@ -244,6 +271,9 @@ class Session:
         again = hello.get("seen") and not self.hello.get("seen", True)
         self.hello = hello
         self.there.set()
+        if self.watchers:
+            self.show_watchers(self.shape())
+            await self._pass_on(page, {"type": "watched", "on": True})
         have = hello.get("have") or {}
         if again and self.over() and not self.resting:
             return await self.clear()
@@ -253,6 +283,7 @@ class Session:
             self.board.clear()
             self.resting = True
             self.keep_question()
+            self.show_watchers({"type": "clear"}, *self.board.values())  # a big screen must not keep what the phone has given up
         cleared = self.resting and have.keys() - {"rest"} and not any(msg["type"] == "cue" for msg in self.board.values())  # while it was away, and nothing has come since that its past could give way to
         if self.board or cleared:
             async with self.line:
@@ -321,6 +352,7 @@ class Session:
         """Nothing of before is left. `song`: one is playing, and its stage is set up anew at the place where it is."""
         if song and self.performing():
             async with self.line:
+                self.show_watchers({"type": "clear"}, {"type": "moment", "id": self.moment}, *self.board.values())
                 if self.pages:
                     page = self.pages[-1]  # it may leave meanwhile
                     await self._pass_on(page, {"type": "clear"})
@@ -761,6 +793,8 @@ async def page_link(ws, device: str):
                         store().seen.set()
                         if s.over() and not s.resting:
                             await s.clear()
+            elif kind == "show" and ws is s.pages[-1]:  # what the app has told the page: her voice, his words, where the song is
+                s.show_watchers({"type": "phone", "m": msg.get("m")})
             elif kind == "steer" and s.lecture:
                 await s.tell({"type": "steer", "id": s.lecture.req, "do": str(msg.get("do"))})
             elif kind in ("rest", "cleared"):
@@ -772,6 +806,29 @@ async def page_link(ws, device: str):
                 log.info("pace %s: %s", device, how_it_went(msg))
     finally:
         s.pages.remove(ws)
+        s.show_watchers(s.shape())
+
+
+async def watch_link(ws, device: str):
+    """A big screen that shows what the phone of that name shows, at a talk. It is never the page that counts. All it can do is touch a
+    question for him: the phone's page passes it on as if his finger had been there, so it may do no more than any button of a page."""
+    s, news = session(device), asyncio.Queue()
+
+    async def pass_on():
+        with contextlib.suppress(ConnectionClosed):
+            while True:
+                await ws.send(await news.get())
+    sender = asyncio.create_task(pass_on())
+    await s.watch(news, True)
+    log.info("%s is watched, by %d now", device, len(s.watchers))
+    try:
+        async for raw in ws:
+            msg = json.loads(raw)
+            if isinstance(msg, dict) and msg.get("type") == "say" and 0 < len(text := str(msg.get("text") or "").strip()) <= TOUCHED_CHARS and s.pages:
+                await s._pass_on(s.pages[-1], {"type": "touched", "text": text})
+    finally:
+        sender.cancel()
+        await s.watch(news, False)
 
 
 async def control_link(ws):
@@ -842,10 +899,13 @@ async def control_link(ws):
 
 async def ws_handler(ws):
     url = urlsplit(ws.request.path)
+    asked = parse_qs(url.query)
     if url.path == "/control":
         await control_link(ws)
+    elif "watch" in parse_qs(url.query, keep_blank_values=True):  # an empty name is still no phone's page
+        await watch_link(ws, asked.get("watch", [""])[0])
     else:
-        await page_link(ws, parse_qs(url.query).get("device", ["browser"])[0])
+        await page_link(ws, asked.get("device", ["browser"])[0])
 
 
 # ------------------------------------------------------------------ files

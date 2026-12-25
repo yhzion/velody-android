@@ -16,7 +16,8 @@ import { Cards } from './cards.js';
 import { Records } from './records.js';
 
 const Q = new URLSearchParams(location.search);
-const APP = Q.get('app') === '1';
+const WATCH = Q.has('watch'); // a big screen that shows what the phone shows: everything comes from there, nothing goes back
+const APP = WATCH || Q.get('app') === '1';
 const LAYERS = ['back', 'art', 'info', 'text', 'front'];
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -2500,7 +2501,7 @@ function syncVideo(dt) {
     frame.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
     frame.allowFullscreen = true;
     frame.referrerPolicy = 'strict-origin-when-cross-origin';
-    const quiet = records.now.on ? '&mute=1' : ''; // this sound does not pass the gateway: in conversation support a video that comes is seen and not heard
+    const quiet = WATCH || records.now.on ? '&mute=1' : ''; // on a big screen the phone makes the sound; in conversation support this sound does not pass the gateway, so a video that comes is seen and not heard
     frame.src = `${YT}/embed/${id}?autoplay=1${quiet}&playsinline=1&enablejsapi=1&rel=0&origin=${encodeURIComponent(location.origin)}`;
     frame.onload = () => frame.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1 }), YT);
     el.append(frame);
@@ -2830,7 +2831,7 @@ stageEl.addEventListener('click', (e) => {
 let ws = null;
 let got = {}; // stream -> the last cue received, so that a lost link continues where it broke
 let screenId = null; // which of the server's screens this is
-const send = (m) => ws?.readyState === 1 && ws.send(JSON.stringify(m));
+const send = (m) => ws?.readyState === 1 && !WATCH && ws.send(JSON.stringify(m));
 const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get('device') || 'browser', app: APP, w: V.w, h: V.h, safe: V.safe, dpr: devicePixelRatio, have: got, moment: screenId, seen: leftAt == null });
 
 // The page lives as long as the app. When the server comes back with other files, the page makes room for its successor as
@@ -2869,6 +2870,7 @@ function connect(anew = false) {
 
 // Conversation support lies above all of it.
 const records = new Records({ send });
+if (WATCH) records.sign.remove(); // a control of the phone's: from a big screen nothing could be done with it, and it would not know the state
 const cards = new Cards({ send, open: (record) => records.open(record) });
 
 let lesson = null;
@@ -2880,12 +2882,33 @@ function follow(msg) {
   else lesson.say(msg);
 }
 
+if (WATCH) addEventListener('message', (e) => { // the page around it, which the server has let in, passes on a question that was touched there
+  if (e.source === parent && e.data?.velody === 'say' && ws?.readyState === 1) ws.send(JSON.stringify({ type: 'say', text: String(e.data.text) }));
+});
+
+// What only the app knows, kept for a big screen that shows this one.
+let bigScreen = false;
+const appSaid = {};
+function tellBigScreen(m) {
+  if (!['voice', 'heard', 'music'].includes(m.type)) return;
+  appSaid[m.type] = m;
+  if (bigScreen) send({ type: 'show', m });
+}
+
 const modelSel = byId('model');
 function handle(msg) {
   takeIn(msg);
   document.body.classList.toggle('answering', streams.size > 0 && !resting()); // something stands there that he reads
 }
 function takeIn(msg) {
+  if (msg.type === 'watched') {
+    bigScreen = msg.on; // said again for each one that comes: it does not know yet where the song is
+    if (msg.on) for (const m of Object.values(appSaid)) if (m.type !== 'heard') send({ type: 'show', m });
+    return;
+  }
+  if (msg.type === 'touched') return void (APP && tell({ type: 'say', text: msg.text })); // on the big screen, for him
+  if (WATCH && msg.type === 'phone') return void window.velody.receive(msg.m);
+  if (WATCH && msg.type === 'shape') return void parent.postMessage({ velody: 'shape', w: msg.w, h: msg.h, here: msg.here }, '*'); // the page around it makes a phone of this size
   if (msg.type === 'cue') {
     if (msg.seq) got[msg.stream] = Math.max(got[msg.stream] ?? 0, msg.seq);
     receiveCue(msg.stream, msg.xml);
@@ -2996,6 +3019,7 @@ document.addEventListener('visibilitychange', () => present(!document.hidden));
 
 window.velody = {
   receive(m) {
+    tellBigScreen(m);
     if (m.type === 'voice') {
       level.mic = m.mic;
       level.voice = m.voice;
