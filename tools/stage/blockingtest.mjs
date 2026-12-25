@@ -19,7 +19,7 @@ const rowsOf = (way, s) => Array.from({ length: s.n }, (_, i) => way.read(s, 'sh
 const apart = (b, p) => Math.hypot(...[[b.ax, b.hx], [b.ay, b.hy], [b.az, b.hz]].map(([a, half]) =>
   Math.max(0, Math.abs((p[0] - b.x) * a[0] + (p[1] - b.y) * a[1] + (p[2] - b.z) * a[2]) - half)));
 
-const worst = { inside: [0], quick: [0], gone: [0], small: [0] };
+const worst = { inside: [0], quick: [0], gone: [0], small: [0], lost: [Infinity], afloat: [0] };
 for (const rows of songs) for (const [w, h] of SCREENS) {
   const of = (key) => rows.find((m) => m.key === key).value;
   const make = () => new Way(planned({ music: of('music'), plan: of('space'), screen: { w, h } }));
@@ -60,6 +60,14 @@ for (const rows of songs) for (const [w, h] of SCREENS) {
       if (seen[2] < 0.2 || Math.abs(seen[0] / seen[2]) + r / seen[2] > tx * 1.02 || Math.abs(seen[1] / seen[2]) > ty) gone++;
       else if ((r / seen[2] / tx) * w < LEAST) small++;
     }
+    // On her way to the thing through which she leaves she becomes smaller only as the camera comes near for good, and rises from the ground only before that thing.
+    if (/into|onto/.test(s.leave?.kind)) for (let i = last + 1; i < s.n - 2.5 * RATE; i++) {
+      const [t, [x, y, z, r, leap]] = [s.t + i / RATE, she[i]];
+      const px = (r / way.seen(way.at(t, s), [x, y + leap + 2 * r, z])[2] / tx) * w;
+      if (px > 0 && px < worst.lost[0]) worst.lost = [px, name, +t.toFixed(1)];
+      const off = Math.hypot(x - s.leave.at[0], z - s.leave.at[2]);
+      if (y > 0.2 && !leap && off > worst.afloat[0]) worst.afloat = [off, name, +t.toFixed(1)];
+    }
   }
   for (const [key, v] of Object.entries({ inside, gone, small })) if (v / n > worst[key][0]) worst[key] = [v / n, name];
   if (list) console.log(name, way.scenes.map((s) => s.leave?.kind ?? 'end').join(' '), JSON.stringify({ inside: +(inside / n).toFixed(4), gone: +(gone / n).toFixed(4), small: +(small / n).toFixed(4), through }));
@@ -69,4 +77,6 @@ assert.ok(worst.inside[0] < 0.005, `she is inside a thing: ${worst.inside}`);
 assert.ok(worst.quick[0] < QUICK, `she rushes: ${worst.quick}`);
 assert.ok(worst.gone[0] < 0.03, `she is not whole in the picture: ${worst.gone}`);
 assert.ok(worst.small[0] < 0.05, `she is too small for her fingers to be read: ${worst.small}`);
+assert.ok(worst.lost[0] > 45, `she is lost on her way to a door, px across: ${worst.lost}`);
+assert.ok(worst.afloat[0] < 4, `she floats, m from the door: ${worst.afloat}`);
 console.log('she is staged');

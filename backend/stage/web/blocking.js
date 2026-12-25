@@ -234,6 +234,18 @@ export function path(way, s) {
     const begins = clamp(Math.round((start - s.t) * way.rate), 0, s.n - 1);
     const away = Math.max(0, Math.hypot(rows[begins][0] - leave.at[0], rows[begins][2] - leave.at[2]) - rim - 1);
     const takes = clamp((1.5 * away) / RUN, 1.2, Math.max(1.2, s.end - 2 - start)); // s to the thing through which she leaves
+    const before = (i, r) => { // on her way to that thing, a little in front of it
+      const door = leave.at.map((v, c) => (c === 1 ? 0 : v - f[c] * (rim + 0.25 + (0.9 * r) / R)));
+      return mix(rows[i].slice(0, 3), door, smooth((s.t + i / way.rate - start) / takes));
+    };
+    // m from her to the camera at most, from a moment on until it passes her: it may come near her and fall back again, and she does not shrink for that
+    const [ahead, soonest] = [new Float64Array(s.n + 1), Math.round(way.rate / 2)];
+    if (/into|onto/.test(kind)) {
+      let past = begins;
+      for (let i = begins; i < s.n; i++) if ((ahead[i] = apart(i, before(i, R), R)) < ahead[past]) past = i;
+      ahead.fill(0, past);
+      for (let i = past - 1; i >= begins; i--) ahead[i] = Math.max(ahead[i], ahead[i + 1]);
+    }
     for (let i = begins; i < s.n; i++) {
       const t = s.t + i / way.rate;
       const row = rows[i];
@@ -248,16 +260,15 @@ export function path(way, s) {
         row.splice(0, 3, ...(u < 1 ? mix(was, foot, smooth(u)) : mix(foot, to, smooth((t - start - 1.5) / (s.end - 0.3 - start - 1.5)))));
         continue;
       }
-      const before = leave.at.map((v, c) => (c === 1 ? 0 : v - f[c] * (rim + 0.25 + (0.9 * r) / R)));
-      const p = mix(was, before, smooth((t - start) / takes));
+      const p = before(i, r);
       if (gone < 0 && t > start + takes - 0.8 && ((r <= Math.max(least * 1.2, fits) && !waits(t)) || t > s.end - 1.3)) gone = t;
       const u = gone < 0 ? 0 : smooth((t - gone) / Math.min(1.1, s.end - 0.1 - gone));
       const e = eye(i);
-      p[1] = clamp(e[1] - 0.4 * Math.hypot(e[0] - p[0], e[2] - p[2]), 0, floor); // she rises with the look of the camera, which comes to the height of the opening
+      p[1] = clamp(e[1] - 0.4 * Math.hypot(e[0] - p[0], e[2] - p[2]), 0, floor) * smooth(((t - start) / takes - 0.6) / 0.4); // once she is there she rises with the look of the camera, which comes to the height of the opening
       const at = mix(p, to, u);
       const lands = smooth((t - s.end + 1.9) / 1.2); // when the link comes she has the measure of what is there
       if (!lands) large = r;
-      r = clamp(Math.min((R * apart(i, at, r)) / near, lerp(large, least, lands)), least, Math.max(least, r));
+      r = clamp(Math.min((R * Math.max(ahead[Math.min(i + soonest, s.n)], apart(i, at, r))) / near, lerp(large, least, lands)), least, Math.max(least, r));
       row.splice(0, 5, ...at, r, u && u < 1 ? Math.sin(Math.PI * u) * r * 1.5 : 0);
     }
   }
