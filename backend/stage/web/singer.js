@@ -73,7 +73,7 @@ export class Singer {
     this.now = p;
     this.k = p.k;
     const { act } = this;
-    Object.assign(act, { limbs: p.step === 'back' ? NONE : LIMBS, trunk: 0.85 * p.k, head: p.k, armL: p.k, armR: p.k, shapeL: p.hand, shapeR: 'fist', scaleL: 1.3, scaleR: 1.3 + 0.6 * p.near });
+    Object.assign(act, { limbs: p.step === 'back' ? NONE : LIMBS, trunk: 0.85 * p.k, head: p.k, armL: p.k, armR: p.k, shapeL: p.hand, shapeR: 'grip', stickR: Math.atan2(p.axis[1], p.axis[0]), scaleL: 1.3, scaleR: 1.3 + 0.6 * p.near });
     v.act = act;
     v.gaze = { yaw: p.step === 'ear' ? -0.42 : 0, pitch: -0.1, until: v.time + 0.3 }; // into the lens, wherever her head is turned
     v.interest = null;
@@ -121,13 +121,14 @@ export class Singer {
     const [dx, dy] = [x / Math.hypot(x, y), y / Math.hypot(x, y)];
     const size = 0.9 + 0.65 * now.near;
     const palm = v.body.at.tipR;
-    const [hx, hy] = [(tip.x + palm.x) / 2, (tip.y + palm.y) / 2];
+    const grip = palm.r / 10.7; // it lies in the palm, under the fingers
+    const [hx, hy] = [palm.x + Math.cos(palm.a) * 3.5 * grip, palm.y + Math.sin(palm.a) * 3.5 * grip];
     const reach = 26 * s * size * Math.max(0.42, flat); // from the hand to the head of it
     const [bx, by] = [hx + dx * reach, hy + dy * reach];
-    const depth = Math.max(tip.z, palm.z) * tip.s;
+    const depth = palm.z * palm.s;
     const k = s * size;
     // its own axis goes down from the head: turned so that it runs from the head to the hand and beyond
-    wardrobe.sheet(stick, MIC.box, bx, by, -dy * k * lerp(1, 1.1, now.near), dx * k, -dx * k * Math.max(0.5, flat), -dy * k * Math.max(0.5, flat), 1, depth + 1.5 * s);
+    wardrobe.sheet(stick, MIC.box, bx, by, -dy * k * lerp(1, 1.1, now.near), dx * k, -dx * k * Math.max(0.5, flat), -dy * k * Math.max(0.5, flat), 1, depth + 6.2 * grip);
     wardrobe.sheet(ball, MIC.ball, bx, by, k * 1.02, 0, 0, k * 1.02, 1, depth + 60 * s);
   }
 }

@@ -33,7 +33,7 @@ const PART = new Uint8Array(SIZE);
 for (const [part, names] of [[1, ['roll', 'face', 'neck']], [2, ['upperL', 'foreL', 'handL']], [3, ['upperR', 'foreR', 'handR']], [4, ['lift', 'hips', 'thighL', 'shinL', 'footL', 'thighR', 'shinR', 'footR']]])
   for (const n of names) for (let i = 0; i < (AT[n] < 4 ? 1 : 3); i++) PART[AT[n] + i] = part;
 
-const UPPER = 35, FORE = 34, THIGH = 35, SHIN = 34; // of the dancer; the drop has shorter ones
+const UPPER = 35, FORE = 34, THIGH = 35, SHIN = 34; // the skeleton used by the motion tables
 const ARM = UPPER + FORE, LEG = THIGH + SHIN;
 const SPINE = 17.5; // hips to waist, and waist to neck
 const SHOULDER = 17, HIP = 8.5;
@@ -138,8 +138,21 @@ export const REST = pose();
 
 // ------------------------------------------------------------------ hands
 
-// A mitten opens as one pad. Keep the dancer's grip and thumb motion without drawing individual fingers.
-const HANDS = { mitt: 0.45, soft: 0.65, open: 1, fist: 0, point: 0.4, gun: 0.6, vee: 0.85, thumb: 0.3, flat: 0.9, pinch: 0.25, grip: 0.15 };
+// How straight index, middle, ring and little finger and the thumb are, how far the fingers are spread, and how much the tips of thumb and index meet.
+const HANDS = {
+  open: [1, 1, 1, 1, 1, 0.6, 0], soft: [0.88, 0.8, 0.72, 0.64, 0.8, 0.3, 0], flat: [1, 1, 1, 1, 0.25, 0, 0],
+  vee: [1, 1, 0, 0, 0, 0.9, 0], point: [1, 0, 0, 0, 0.45, 0.2, 0], gun: [1, 0, 0, 0, 1, 0.2, 0], thumb: [0, 0, 0, 0, 1, 0, 0],
+  pinch: [0.64, 0.05, 0, 0, 0.4, 0, 1], grip: [0.3, 0.28, 0.27, 0.27, 0.32, 0, 0], fist: [0, 0, 0, 0, 0, 0, 0], mitt: [0.52, 0.47, 0.42, 0.36, 0.55, 0, 0],
+};
+/** The same seven from what was seen of a dancer: `tips` has thumb to little finger, and how near thumb and index are. */
+const seen = (tips, a, k) => k < 4 ? tips[a + 1 + k] * (k ? 1 : 1 - 0.3 * tips[a + 5]) : k === 4 ? tips[a] * (1 - 0.6 * tips[a + 5])
+  : k === 5 ? 0.5 * (1 - tips[a + 5] + Math.max(0, tips[a + 2] - tips[a + 3])) : tips[a + 5];
+// Index to little finger: where the knuckle is, along the hand and towards the thumb, how the finger fans out, how long and how thick it is.
+const FINGERS = [[5, 7.5, 0.36, 12.4, 3.25], [6, 2.6, 0.1, 14.2, 3.4], [5.3, -2.5, -0.14, 13, 3.25], [3.6, -7.1, -0.42, 10.2, 2.9]];
+// Of its three phalanges: how much of the length each is, how far its joint turns in a fist and how late it begins to, and how thick its end is.
+const PHALANX = [[0.43, 1.3, 1.25, 1.07], [0.32, 1.75, 0.9, 1], [0.25, 1.05, 1.3, 0.93]];
+const SLANT = 0.45; // the hand is seen a little from the side of the thumb, or a bent finger would only look shorter
+export const HAND = 1 + 4 * 3 + 2; // strokes: the palm, the phalanges of four fingers, those of the thumb
 
 // ------------------------------------------------------------------ the drop
 
@@ -169,15 +182,18 @@ const TALL = { spine: 2 * SPINE + 43, legs: LEG * 0.985 + 3 };
 const SIDES = ['L', 'R'].map((name, i) => ({
   name, sign: i ? 1 : -1, arm: [AT[`upper${name}`], AT[`fore${name}`], AT[`hand${name}`]],
   joints: [`shoulder${name}`, `elbow${name}`, `hand${name}`, `tip${name}`],
-  ankle: G[`foot${name}`], toe: AT[`foot${name}`], heel: `foot${name}`, end: `toe${name}`,
+  thigh: AT[`thigh${name}`], shin: AT[`shin${name}`], toe: AT[`foot${name}`],
+  leg: [`hip${name}`, `knee${name}`, `foot${name}`, `toe${name}`],
 }));
-const LENGTH = [21, 20], RADIUS = [13, 10, 9];
-const DRESS = ['upperArm', 'foreArm', 'hand'];
-export const JOINTS = ['head', 'chest', 'hips', ...SIDES.flatMap((s) => [...s.joints, s.heel, s.end])];
+const LENGTH = [37, 35], RADIUS = [12, 8.5, 6.6];
+const SHOE = 14, SOLE = 10.6;
+// Straight ends and a quadratic bend around the joint, in weights of the two endpoints.
+const BEND = 0.57;
+const CURVE = [...[0, 0.25, 0.5, 0.75, 1].map((t) => [BEND * (1 - t) ** 2, BEND * t ** 2]), [0, 1]];
+export const JOINTS = ['head', 'chest', 'hips', ...SIDES.flatMap((s) => [...s.joints, ...s.leg])];
 const TRUNK = [['head', 0], ['chest', 8], ['hips', 34]]; // where on the drop
-export const LIMBS = 2 * (3 + 1 + 1); // each arm, its thumb and one rounded sole
+export const LIMBS = 2 * (2 * CURVE.length + 1 + HAND); // arm, leg, sole and hand per side
 const SOLID = ['head', 'hips', 'tipL', 'tipR', 'toeL', 'toeR'];
-const SHADE = { arm: 0.5, leg: 0.42 };
 
 export class Body {
   constructor() {
@@ -191,16 +207,17 @@ export class Body {
     this.x = this.y = 0;
     this.edge = new Float32Array(4);
     this.spot = new Float64Array(2);
-    this.grown = new Float32Array(3); // left arm, right arm, feet
+    this.grown = new Float32Array(3); // left arm, right arm, legs
     this.bold = 0; // extra reach to hold out the microphone
     this.at = Object.fromEntries(JOINTS.map((n) => [n, { x: 0, y: 0, z: 0, r: 0, a: 0, s: 1 }]));
     this.count = 0; // strokes to be painted
     this.strokes = new Float32Array(LIMBS * 8); // as the shader reads them: from x y z r, to x y z r
     this.paint = new Float32Array(LIMBS * 4);
     this.dress = {};
-    this.open = new Float32Array(2);
-    this.thumb = new Float32Array(2);
-    this.feet = new Float32Array(12); // heel and toe of each foot, in the same space as the skin
+    this.fingers = [new Float32Array(7), new Float32Array(7)];
+    this.held = 0; // which side of the microphone her right hand is on, -1 to 1
+    this.grips = new Float32Array(8); // of each hand: x, y and how far from there it reaches, in pixels, and its first stroke, -1 without one
+    this.legs = new Float32Array(24); // hip, knee, heel and toe of each leg, before projection
     this.box = new Float32Array(4); // what she covers, in pixels of the stage
     this.solve(); // at rest she is round, whatever the reckoning says of that pose
     this.round = Float32Array.of(...this.raw);
@@ -354,26 +371,30 @@ export class Body {
     if (grown[2] > 0) this.step(legged);
   }
 
-  /** Only two little shoes emerge. The knees still set the weight, but never make strokes of their own. */
+  /** The legs follow the same pose as the drop. Lift all of her by the lower sole, never by the mean of the two. */
   step(g) {
-    const { feet, ghost, pose: p, spot } = this;
+    const { legs: q, pose: p, spot } = this;
     const floor = SKIN - p[AT.lift] * 0.85;
     let low = floor;
     for (let i = 0; i < 2; i++) {
-      const { sign, ankle, toe } = SIDES[i];
-      this.skin(sign * 20, 43);
-      const j = i * 6;
-      feet[j] = spot[0] + g * (ghost[ankle] - sign * HIP) * 0.27;
-      feet[j + 1] = spot[1] + g * ghost[ankle + 1] * 0.25;
-      feet[j + 2] = g * (8 + ghost[ankle + 2] * 0.42);
-      feet[j + 3] = feet[j] + g * (sign * 12 + 4 * p[toe]);
-      feet[j + 4] = feet[j + 1] + g * (p[toe + 1] * 5 - 2);
-      feet[j + 5] = feet[j + 2] + g * p[toe + 2] * 5;
-      low = Math.max(low, feet[j + 1] + 11 * g, feet[j + 4] + 12 * g);
+      const { sign, thigh, shin, toe } = SIDES[i];
+      this.skin(sign * 21, 44);
+      const j = i * 12;
+      q[j] = spot[0]; q[j + 1] = spot[1]; q[j + 2] = 1;
+      for (let k = 0; k < 3; k++) {
+        q[j + 3 + k] = q[j + k] + g * 35 * p[thigh + k];
+        q[j + 6 + k] = q[j + 3 + k] + g * 33 * p[shin + k];
+      }
+      const dx = sign * 0.38 + p[toe], dy = p[toe + 1] * 0.78 - 0.27;
+      const length = SHOE * g / Math.max(0.25, Math.hypot(dx, dy));
+      q[j + 9] = q[j + 6] + dx * length;
+      q[j + 10] = q[j + 7] + dy * length;
+      q[j + 11] = q[j + 8] + p[toe + 2] * g * 5;
+      low = Math.max(low, q[j + 7] + (SOLE - 1) * g, q[j + 10] + SOLE * g);
     }
     const lift = low - floor;
     this.y -= lift;
-    for (let i = 1; i < feet.length; i += 3) feet[i] -= lift;
+    for (let i = 1; i < q.length; i += 3) q[i] -= lift;
   }
 
   /** Where a point of the round drop is now, in units, into `spot`. The shader goes the same way back. */
@@ -407,9 +428,10 @@ export class Body {
 
   /** The solid silhouette in stage pixels, after the liquid ripple, tilt and squash. */
   project(m, x, y, act, dt, colors, hands, tips, rim) {
-    const { at, box, feet, grown, near, spot, pose: p } = this;
+    const { at, box, legs, grown, near, spot, pose: p } = this;
     const size = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) * near;
     this.count = 0;
+    this.grips.fill(-1);
     box[0] = box[1] = 1e9;
     box[2] = box[3] = -1e9;
     const put = (o, ux, uy, z, r) => {
@@ -432,56 +454,115 @@ export class Body {
       this.cover(x + (m[0] * spot[0] + m[2] * spot[1]) * near, y + (m[1] * spot[0] + m[3] * spot[1]) * near, 0);
     }
     const ease = 1 - Math.exp(-dt * 26);
-    const own = colors[1];
+    const g = smooth(0, 1, grown[2]);
     for (let i = 0; i < 2; i++) {
-      const { name, sign, arm, joints, heel, end } = SIDES[i];
-      const foot = at[heel], toe = at[end], g = smooth(0, 1, grown[2]);
+      const { name, sign, arm, joints, leg } = SIDES[i];
       if (g) {
-        const j = i * 6, color = colors[2];
-        put(foot, feet[j], feet[j + 1], feet[j + 2], 11 * g);
-        put(toe, feet[j + 3], feet[j + 4], feet[j + 5], 12 * g);
+        const j = i * 12, hip = at[leg[0]], knee = at[leg[1]], foot = at[leg[2]], toe = at[leg[3]];
+        put(hip, legs[j], legs[j + 1], legs[j + 2], 13.8 * g);
+        put(knee, legs[j + 3], legs[j + 4], legs[j + 5], 9.5 * g);
+        put(foot, legs[j + 6], legs[j + 7], legs[j + 8], 7.4 * g);
+        put(toe, legs[j + 9], legs[j + 10], legs[j + 11], SOLE * g);
+        this.curve(hip, knee, foot, colors[1], colors[2]);
         foot.a = toe.a = Math.atan2(toe.y - foot.y, toe.x - foot.x);
-        this.stroke(foot.x, foot.y, foot.z * size, foot.r, toe.x, toe.y, toe.z * size, toe.r, this.dress.foot,
-          lerp(own[0], color[0], SHADE.leg), lerp(own[1], color[1], SHADE.leg), lerp(own[2], color[2], SHADE.leg));
-      } else foot.r = toe.r = 0;
+        foot.r = (SOLE - 1) * g * size;
+        this.stroke(foot.x, foot.y, foot.z * size, foot.r, toe.x, toe.y, toe.z * size, toe.r, this.dress.foot, colors[2][0], colors[2][1], colors[2][2]);
+      } else for (const joint of leg) at[joint].r = 0;
 
       const reach = smooth(0, 1, grown[i]);
       if (!reach) {
         for (const joint of joints) at[joint].r = 0;
         continue;
       }
-      const held = act?.[`shape${name}`], grip = HANDS[held || hands?.[i]] ?? HANDS.mitt;
-      const a = i * 6, tracked = tips && !held;
-      const open = tracked ? (tips[a + 1] + tips[a + 2] + tips[a + 3] + tips[a + 4]) / 4 : grip;
-      const thumb = tracked ? tips[a] * (1 - tips[a + 5]) : grip;
-      this.open[i] += (open - this.open[i]) * ease;
-      this.thumb[i] += (thumb - this.thumb[i]) * ease;
-      const [r, gr, b] = colors[0];
-      const red = lerp(own[0], r, SHADE.arm), green = lerp(own[1], gr, SHADE.arm), blue = lerp(own[2], b, SHADE.arm);
       this.skin(sign * 49, 2);
-      let ux = spot[0], uy = spot[1], uz = 6;
+      let ux = spot[0], uy = spot[1], uz = 5;
       const fat = Math.min(1, reach * 1.8);
-      put(at[joints[0]], ux, uy, uz, RADIUS[0] * fat);
-      const palm = (13 + this.open[i] * 3) * lerp(1, (act?.[`scale${name}`] ?? 1) * 0.7, this.bold);
-      for (let j = 0; j < 3; j++) {
-        const d = arm[j];
-        const len = reach * (j === 2 ? 6 + 3 * this.open[i] : lerp(LENGTH[j], j ? 44 : 46, this.bold));
+      const shoulder = at[joints[0]], elbow = at[joints[1]], wrist = at[joints[2]], palm = at[joints[3]];
+      put(shoulder, ux, uy, uz, RADIUS[0] * fat);
+      for (let j = 0; j < 2; j++) {
+        const d = arm[j], len = reach * lerp(LENGTH[j], j ? 44 : 46, this.bold);
         ux += p[d] * len;
         uy += p[d + 1] * len;
         uz += p[d + 2] * len;
         const from = at[joints[j]], to = at[joints[j + 1]];
-        put(to, ux, uy, uz + 34 * smooth(2, 16, uz), fat * (j === 2 ? palm : RADIUS[j + 1]));
+        put(to, ux, uy, uz + 34 * smooth(2, 16, uz), RADIUS[j + 1] * fat);
         to.a = Math.atan2(to.y - from.y, to.x - from.x);
-        this.stroke(from.x, from.y, from.z * size, from.r, to.x, to.y, to.z * size, to.r, this.dress[DRESS[j]], red, green, blue);
       }
-      at[joints[0]].a = at[joints[1]].a;
-      const pad = at[joints[3]], angle = pad.a - sign * 1.85;
-      const span = pad.r * (0.55 + 0.34 * this.thumb[i]);
-      this.stroke(pad.x, pad.y, pad.z * size, pad.r * 0.55, pad.x + Math.cos(angle) * span, pad.y + Math.sin(angle) * span, pad.z * size, pad.r * 0.49, this.dress.hand, red, green, blue);
+      shoulder.a = elbow.a;
+      this.curve(shoulder, elbow, wrist, colors[1], colors[0]);
+      const d = arm[2], length = reach * 9.5 / Math.max(0.35, Math.hypot(p[d], p[d + 1]));
+      const scale = fat * lerp(1, (act?.[`scale${name}`] ?? 1) * 0.8, this.bold);
+      put(palm, ux + p[d] * length, uy + p[d + 1] * length, wrist.z + p[d + 2] * reach * 9.5, 10.7 * scale);
+      palm.a = Math.atan2(palm.y - wrist.y, palm.x - wrist.x);
+      const held = act?.[`shape${name}`], stick = act?.[`stick${name}`];
+      let side = sign;
+      if (stick != null) { // her fingers close around it, and her thumb is towards its head
+        this.held += ((Math.sin(palm.a - stick) < 0 ? -1 : 1) - this.held) * ease;
+        side = this.held;
+        palm.a = stick + side * Math.PI / 2;
+      }
+      this.hand(i, side, wrist, palm, colors[0], scale * size, ease, held || hands?.[i], held ? null : tips);
     }
   }
 
-  stroke(x0, y0, z0, r0, x1, y1, z1, r1, cloth, red, green, blue) {
+  curve(start, joint, end, base, tint) {
+    let x = start.x, y = start.y, z = start.z, r = start.r;
+    for (let j = 0; j < CURVE.length; j++) {
+      const [a, b] = CURVE[j], mid = 1 - a - b, t = (j + 0.5) / CURVE.length;
+      const nx = start.x * a + joint.x * mid + end.x * b, ny = start.y * a + joint.y * mid + end.y * b;
+      const nz = start.z * a + joint.z * mid + end.z * b, nr = start.r * a + joint.r * mid + end.r * b;
+      this.stroke(x, y, z * start.s, r, nx, ny, nz * start.s, nr, null,
+        lerp(base[0], tint[0], t), lerp(base[1], tint[1], t), lerp(base[2], tint[2], t));
+      x = nx; y = ny; z = nz; r = nr;
+    }
+  }
+
+  /** Every joint turns by itself: what bends comes towards us and folds over the palm. */
+  hand(i, sign, wrist, palm, color, size, ease, shape, tips) {
+    const f = this.fingers[i], named = HANDS[shape] ?? HANDS.soft;
+    for (let k = 0; k < f.length; k++) f[k] += ((tips ? seen(tips, i * 6, k) : named[k]) - f[k]) * ease;
+    const z = palm.z * palm.s, cloth = this.dress.hand, first = this.count;
+    const dx = Math.cos(palm.a) * size, dy = Math.sin(palm.a) * size;
+    let px, py, pz, pr, reach = Math.max(palm.r, Math.hypot(wrist.x - palm.x, wrist.y - palm.y) + wrist.r);
+    const to = (along, aside, up, r, bone) => {
+      const a = sign * (aside - up * SLANT);
+      const x = palm.x + dx * along + dy * a, y = palm.y + dy * along - dx * a, depth = z + (up * 0.9 + aside * 0.3) * size;
+      r *= size;
+      if (bone) this.stroke(px, py, pz, pr, x, y, depth, r, cloth, color[0], color[1], color[2], true);
+      reach = Math.max(reach, Math.hypot(x - palm.x, y - palm.y) + r);
+      px = x; py = y; pz = depth; pr = r;
+    };
+    this.stroke(wrist.x, wrist.y, wrist.z * wrist.s, wrist.r, palm.x, palm.y, z - (4.2 + 2.8 * (1 - f[1])) * size, palm.r, cloth, color[0], color[1], color[2]);
+    let tipAlong, tipAside, tipUp; // of the index
+    for (let j = FINGERS.length - 1; j >= 0; j--) {
+      const [knuckle, lane, fan, length, r] = FINGERS[j], a = fan * f[j] * (0.35 + 1.1 * f[5]);
+      let along = knuckle, aside = lane, up = 1.5, turn = 0;
+      to(along, aside, up, r * 1.12, false);
+      for (const [part, most, late, thick] of PHALANX) {
+        turn += most * (1 - f[j]) ** late;
+        const flat = Math.cos(turn) * length * part;
+        along += flat * Math.cos(a);
+        aside += flat * Math.sin(a);
+        up += Math.sin(turn) * length * part;
+        to(along, aside, up, r * thick, true);
+      }
+      [tipAlong, tipAside, tipUp] = [along, aside, up];
+    }
+    const out = f[4], touch = 0.85 * f[6] * smooth(0.15, 0.45, f[0]);
+    let turn = lerp(0.25, 1.12, out), lift = lerp(1.25, 0.12, out);
+    const along = -4 + 7 * Math.cos(lift) * Math.cos(turn), aside = 6.4 + 7 * Math.cos(lift) * Math.sin(turn), up = 1 + 7 * Math.sin(lift) + 2.5 * (1 - out) * (1 - f[0]);
+    turn = lerp(-0.8, 1.05, out);
+    lift = lerp(0.8, 0, out);
+    const endAlong = lerp(along + 5.4 * Math.cos(lift) * Math.cos(turn), tipAlong + 2.4, touch), endAside = lerp(aside + 5.4 * Math.cos(lift) * Math.sin(turn), tipAside - 0.8, touch);
+    const endUp = lerp(up + 5.4 * Math.sin(lift), tipUp + 4, touch);
+    to(-4, 6.4, 1, 4.5, false);
+    to(lerp(along, (endAlong - 4) / 2 - 1, touch), lerp(aside, (endAside + 6.4) / 2 + 4.4, touch), lerp(up, (endUp + 1) / 2, touch), 3.9, true);
+    to(endAlong, endAside, endUp, 3.2, true);
+    this.grips.set([palm.x, palm.y, reach, first], i * 4);
+  }
+
+  /** `bone`: it is slimmer between its ends, as a phalanx is between two joints. */
+  stroke(x0, y0, z0, r0, x1, y1, z1, r1, cloth, red, green, blue, bone) {
     const { strokes: s, paint: c } = this;
     let k = this.count * 8;
     s[k] = x0; s[k + 1] = y0; s[k + 2] = z0; s[k + 3] = r0;
@@ -491,7 +572,7 @@ export class Body {
     c[k] = a ? lerp(red, cloth[0], a) : red;
     c[k + 1] = a ? lerp(green, cloth[1], a) : green;
     c[k + 2] = a ? lerp(blue, cloth[2], a) : blue;
-    c[k + 3] = a;
+    c[k + 3] = bone ? a + 2 : a;
     this.cover(x0, y0, r0);
     this.cover(x1, y1, r1);
   }

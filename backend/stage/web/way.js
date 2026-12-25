@@ -31,7 +31,7 @@ const unit = (v) => {
 
 /** How the camera goes through a scene: its height at the beginning and the end, how much the way turns, and how fast. */
 const TOGETHER = 0.6; // s without a voice: when it rests less, the next line stands with the one before it
-const [WIDE, TALL] = [2.25, 3.6]; // in radii, including her reach, sway and headdress
+const [WIDE, TALL] = [2.8, 4.3]; // in radii, including fingertips, sway and headdress above the extended legs
 const LEAST = 26; // css px: no letter of a line is smaller while it is sung
 const CLOSE = 1.8; // times: so far the lens can be drawn in
 const DRAWN = 0.45; // of itself in a second

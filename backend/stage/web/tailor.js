@@ -213,7 +213,8 @@ export class Wardrobe {
   thing(l) {
     const piece = this.own[l.name] ?? PIECES[l.name];
     const colors = (piece.of?.[l.way] ?? piece.c).map((c, i) => l.colors[i] ?? c);
-    return { name: l.name, piece, way: l.way, colors, pattern: l.pattern, text: l.text };
+    const tint = piece.slot === 'hands' || piece.slot === 'feet' ? rgb(colors[0]) : null;
+    return { name: l.name, piece, way: l.way, colors, tint, pattern: l.pattern, text: l.text };
   }
 
   draw(w, soon) {
@@ -291,6 +292,7 @@ export class Wardrobe {
   step(t, dt, sig) {
     const { v } = this;
     if (this.tailor) this.tailor.now = t;
+    v.body.dress.hand = v.body.dress.foot = null;
     for (let i = this.due.length - 1; i >= 0; i--) if (t >= this.due[i].at) this.do(...this.due.splice(i, 1)[0].what);
     const beat = v.groove > 0.05 && sig?.beat >= 0 ? Math.sin((sig.beat + sig.phase) * Math.PI) * v.groove : 0;
     const vx = v.vel.x / Math.max(1, v.pos.r);
@@ -302,6 +304,7 @@ export class Wardrobe {
         continue;
       }
       const to = w.gone == null ? 1 : 0;
+      if (w.tint && w.gone == null) v.body.dress[w.piece.slot === 'hands' ? 'hand' : 'foot'] = w.tint;
       if (w.gone == null) {
         if (this.draw(w).ready) {
           const a = 260 * (to - w.k) - 17 * w.kv; // a little over, and back
@@ -395,6 +398,8 @@ export class Wardrobe {
       const from = this.n;
       for (const w of this.worn) {
         if (!!w.piece.behind !== behind || w.k < 0.02) continue;
+        // The paired sprites fit only the round drop. On a dancer their colour follows the moving hands or feet.
+        if (w.tint && (w.piece.slot === 'hands' ? v.body.grown[0] || v.body.grown[1] : v.body.grown[2])) continue;
         const z = near + (w.piece.z ?? 1.05) * 60 * r;
         const age = w.gone == null ? 0 : t - w.gone;
         const alpha = clamp(w.k * 1.6, 0, 1) * (1 - ease(clamp(age / 0.6, 0, 1))) * v.how.out;
