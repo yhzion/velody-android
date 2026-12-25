@@ -231,7 +231,10 @@ export function path(way, s) {
     const sung = way.verses(s).map((v) => [way.time(v[0]).t0, way.time(v.at(-1)).read - 0.3]);
     const waits = (t) => kind === 'onto' && t < s.end - 4.5 && sung.some(([a, b]) => t > a && t < b); // she leaps up between two verses, not before the words of one
     let [r, gone, large] = [R, -1, R];
-    for (let i = Math.max(0, Math.round((start - s.t) * way.rate)); i < s.n; i++) {
+    const begins = clamp(Math.round((start - s.t) * way.rate), 0, s.n - 1);
+    const away = Math.max(0, Math.hypot(rows[begins][0] - leave.at[0], rows[begins][2] - leave.at[2]) - rim - 1);
+    const takes = clamp((1.5 * away) / RUN, 1.2, Math.max(1.2, s.end - 2 - start)); // s to the thing through which she leaves
+    for (let i = begins; i < s.n; i++) {
       const t = s.t + i / way.rate;
       const row = rows[i];
       const was = [row[0], row[1], row[2]];
@@ -246,8 +249,8 @@ export function path(way, s) {
         continue;
       }
       const before = leave.at.map((v, c) => (c === 1 ? 0 : v - f[c] * (rim + 0.25 + (0.9 * r) / R)));
-      const p = mix(was, before, smooth((t - start) / 1.2));
-      if (gone < 0 && t > start + 0.4 && ((r <= Math.max(least * 1.2, fits) && !waits(t)) || t > s.end - 1.3)) gone = t;
+      const p = mix(was, before, smooth((t - start) / takes));
+      if (gone < 0 && t > start + takes - 0.8 && ((r <= Math.max(least * 1.2, fits) && !waits(t)) || t > s.end - 1.3)) gone = t;
       const u = gone < 0 ? 0 : smooth((t - gone) / Math.min(1.1, s.end - 0.1 - gone));
       const e = eye(i);
       p[1] = clamp(e[1] - 0.4 * Math.hypot(e[0] - p[0], e[2] - p[2]), 0, floor); // she rises with the look of the camera, which comes to the height of the opening

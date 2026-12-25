@@ -42,7 +42,7 @@ for (const rows of songs) for (const [w, h] of SCREENS) {
       if (i <= first) assert.ok(she[i][3] >= she[i - 1][3] - 1e-6, `${name}: she shrinks on her way into scene ${s.k}`);
       if (i > last) assert.ok(she[i][3] <= she[i - 1][3] + 1e-6, `${name}: she grows on her way out of scene ${s.k}`);
       const v = Math.hypot(she[i][0] - she[i - 1][0], she[i][2] - she[i - 1][2]) * RATE;
-      if (i > first && i < last && v > worst.quick[0]) worst.quick = [v, name, +(s.t + i / RATE).toFixed(1)];
+      if (i > first && i < (last === s.n - 1 ? last : s.n - 2 * RATE) && v > worst.quick[0]) worst.quick = [v, name, +(s.t + i / RATE).toFixed(1)]; // but for the leap into the link
     }
     // What stands there, without the things of the links: through those she is meant to go.
     const own = { ...s.own, ground: { relief: 0, ...s.own.ground } };
