@@ -46,7 +46,7 @@ from websockets.sync.client import connect
 
 import model_choice
 from common import DATA, MATERIALS, WEB
-from models import API_KEY, CHAT_URL
+from models import API_KEY, CHAT_URL, EFFORT, provider
 
 log = logging.getLogger("finder")
 FINDER = DATA / "finder"
@@ -343,10 +343,15 @@ def ask(question: str, picture: bytes | None = None, patience: float = 5) -> dic
 
 
 def _ask(question: str, picture: bytes | None, patience: float) -> dict:
+    model = model_choice.chosen("eyes")
+    effort = EFFORT.get(provider(model), "none")
+    if effort != "none":  # it thinks unseen, for longer than there is, unless it is told not to
+        question += "\nDecide at once and answer without thinking it over: the first character of your answer is {."
     content: list[dict] = [{"type": "text", "text": question}]
     if picture:
         content.insert(0, {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(picture).decode()}})
-    body = model_choice.shaped({"model": model_choice.chosen("eyes"), "max_tokens": 200, "temperature": 0, "reasoning_effort": "none", "messages": [{"role": "user", "content": content}]})
+    body = model_choice.shaped({"model": model, "max_tokens": 900, "reasoning_effort": effort, **({"temperature": 0} if effort == "none" else {}),
+                                "messages": [{"role": "user", "content": content}]})
     req = urllib.request.Request(CHAT_URL, data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json", "Authorization": f"Bearer {API_KEY}"})
     with urllib.request.urlopen(req, timeout=patience) as r:

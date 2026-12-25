@@ -64,6 +64,11 @@ def screen_model() -> str:
     return _chosen("screen")
 
 
+def cards_model() -> str:
+    """Who writes the cards of conversation support: they are waited for while people talk, a screen may take longer."""
+    return _chosen("cards")
+
+
 def song_model() -> str:
     """Who writes her songs and stages every song."""
     return _chosen("song")
@@ -847,7 +852,7 @@ async def control_link(ws):
                 session(device).table.support(msg["state"])
             elif kind == "card":
                 s = session(device)
-                s.spawn(s.table.put(msg["card"], screen_model()))
+                s.spawn(s.table.put(msg["card"], cards_model()))
             elif kind == "card_away":
                 s = session(device)
                 s.spawn(s.table.away())

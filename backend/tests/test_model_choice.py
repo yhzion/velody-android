@@ -140,7 +140,7 @@ class ModelChoiceTest(unittest.TestCase):
 
         def post(url, payload, headers, timeout):
             tried.append((payload["messages"][-1]["content"], payload.get("reasoning_effort"), timeout))
-            return {"choices": [{"message": {"content": "빨간색"}}]}
+            return {"choices": [{"message": {"content": '{"best": [5, 12, 15]}'}}]}
         with mock.patch.object(model_choice, "post", post):
             self.assertEqual([model_choice.choose(role, "zai/glm-5.4") for role in ("eyes", "fast", "lesson")], [None] * 3)
         looked, quick, lesson = tried[-3:]
@@ -150,6 +150,8 @@ class ModelChoiceTest(unittest.TestCase):
     def test_a_model_that_cannot_do_the_work_of_a_role_is_not_taken_for_it(self):
         for role, answer, reason in (
             ("eyes", "잘 모르겠어요", "알아보지 못해요"),
+            ("eyes", '{"best": [4, 12, 15]}', "알아보지 못해요"),
+            ("eyes", TimeoutError("timed out"), "4초 안에"),
             ("eyes", refusal(415), "그림을 보지 못해요"),
             ("fast", TimeoutError("timed out"), "2초 안에"),
         ):
