@@ -123,22 +123,33 @@ class TableTest(unittest.IsolatedAsyncioTestCase):
     def kept(self):
         return self.store.record(self.record)["cards"]
 
-    async def test_what_is_known_lies_there_before_it_is_looked_up(self):
-        got = await self.put(self.card(text="찾은 글로 답해요."), form={"form": "facts", "title": "RAG", "facts": [["뜻", "검색증강생성"]]})
-        self.assertEqual([(m["pending"], m["form"]["form"]) for m in got], [(True, "word"), (False, "facts")])
+    async def test_what_nobody_has_asked_for_comes_when_it_is_confirmed(self):
+        got = await self.put(self.card(text="찾은 글로 답해요."), facts={"web": ["RAG"]}, form={"form": "facts", "title": "RAG", "facts": [["뜻", "검색증강생성"]]})
+        self.assertEqual([(m["pending"], m["form"]["form"]) for m in got], [(False, "facts")])
         self.assertEqual(self.kept[0]["form"]["facts"], [["뜻", "검색증강생성"]])
 
     async def test_a_card_nobody_asked_for_comes_only_with_something_in_it(self):
         self.assertEqual(await self.put(self.card()), [])
         self.assertEqual(self.kept, [])
 
-    async def test_what_could_not_be_checked_says_so(self):
+    async def test_what_could_not_be_confirmed_says_so_or_does_not_come(self):
         for n, (facts, form) in enumerate(((OSError("away"), {"form": "none"}), ({"summary": "다른 이야기"}, {"form": "none"}), (OSError("away"), {"form": "word", "title": "RAG", "text": "모델이 아는 뜻이에요."}),
                                              ({"asked": "RAG가 뭐야?", "now": "10:40", "not_found": ["RAG"]}, {"form": "word", "title": "RAG", "text": "모델이 아는 뜻이에요."}))):
-            got = await self.put(self.card(id=f"c{n}", text="찾은 글로 답해요."), facts=facts, form=form)
+            self.assertEqual(await self.put(self.card(id=f"n{n}", text="찾은 글로 답해요."), facts=facts, form=form), [])
+            self.assertEqual(self.kept, [])
+        for n, (facts, form) in enumerate(((OSError("away"), {"form": "none"}), ({"asked": "RAG가 뭐야?"}, {"form": "word", "title": "RAG", "text": "모델이 아는 뜻이에요."}))):
+            got = await self.put(self.card(id=f"a{n}", asked=True, text="찾은 글로 답해요."), facts=facts, form=form)
             self.assertEqual((got[-1]["pending"], got[-1]["form"]["source"]), (False, cards.UNCHECKED), (facts, form))
         got = await self.put(self.card(text="찾은 글로 답해요."), facts={"summary": "RAG는 검색증강생성"}, form={"form": "word", "title": "RAG", "text": "검색한 글로 답하는 방법이에요."})
         self.assertNotIn(cards.UNCHECKED, got[-1]["form"]["source"])
+
+    async def test_who_has_asked_sees_at_once_that_he_was_heard_but_no_guess(self):
+        got = await self.put(self.card(asked=True, text="찾은 글로 답해요."), facts={"web": ["RAG"]}, form={"form": "word", "title": "RAG", "text": "검색한 글로 답해요."})
+        self.assertEqual([(m["pending"], m["form"]["text"]) for m in got], [(True, ""), (False, "검색한 글로 답해요.")])
+
+    async def test_what_needs_no_look_up_is_there_at_once(self):
+        got = await self.put(self.card(kind="point", text="3월 2일로 정했어요.", search=False))
+        self.assertEqual([(m["pending"], m["form"]["text"]) for m in got], [(False, "3월 2일로 정했어요.")])
 
     async def test_who_has_asked_hears_that_nothing_was_found(self):
         got = await self.put(self.card(asked=True), facts=OSError("away"))
@@ -146,7 +157,7 @@ class TableTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(got[-1]["pending"])
 
     async def test_put_away_while_it_was_looked_up_it_does_not_come_back(self):
-        card = self.card(text="짧은 뜻이에요.")
+        card = self.card(asked=True, text="짧은 뜻이에요.")
         answer = json.dumps({"form": "word", "title": "RAG", "text": "긴 뜻이에요."})
 
         def look_up(*args):
