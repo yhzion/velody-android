@@ -173,6 +173,33 @@ class AgentJobsTest(JobsCase):
         agent_jobs.look(agent_jobs._jobs[mail.id])
         self.assertEqual(self.started[3].id, mail.id)
 
+    def test_what_reads_his_mail_goes_next_once_it_waits(self):
+        """While it waits for its turn nothing else begins, or work that comes later could keep it waiting for good."""
+        first = agent_jobs.start("사진 정리해 줘", "부탁")
+        mail = agent_jobs.start("새 메일 알려 줘", "부탁", private=True)
+        late = agent_jobs.start("노트북 조사해 줘", "부탁")
+        self.assertEqual((self.started, [agent_jobs.look(job).state for job in (mail, late)]), ([first], ["working"] * 2))
+        self.left(first)
+        agent_jobs.look(first)
+        agent_jobs.look(late)
+        self.assertEqual(self.started, [first], "nothing runs, and what runs beside nothing still goes first")
+        agent_jobs.look(mail)
+        self.assertEqual(self.started, [first, mail])
+        self.left(mail)
+        agent_jobs.look(mail)
+        agent_jobs.look(late)
+        self.assertEqual(self.started, [first, mail, late])
+
+    def test_other_work_is_not_held_back_for_long_by_what_waits_for_its_turn(self):
+        """A long run may keep it waiting for an hour: new work is not made to wait behind it for that long."""
+        first, research = (agent_jobs.start(order, "부탁") for order in ("벨로디 고쳐 줘", "오늘 뉴스 정리해 줘"))
+        mail = agent_jobs.start("새 메일 알려 줘", "부탁", private=True)
+        self.assertEqual((agent_jobs.look(mail).state, self.started), ("working", [first, research]))
+        with mock.patch.object(agent_jobs.time, "time", lambda: mail.at + agent_jobs.FIRST_TURN_S):
+            late = agent_jobs.start("노트북 조사해 줘", "부탁")
+        self.assertEqual(self.started, [first, research, late])
+        self.assertEqual(agent_jobs.look(mail).state, "working")
+
     def test_a_box_has_ended_only_when_that_is_known(self):
         """Last review: one missing answer of systemctl, or a start that was only slow, and a job with his mail ran beside another."""
         first = agent_jobs.start("사진 정리해 줘", "부탁")
@@ -245,6 +272,44 @@ class AgentJobsTest(JobsCase):
         with mock.patch.object(means, "_settings", lambda: {"mail": True}):
             made = [json.loads((agent_jobs.start("일", "부탁", private=private).folder / "spec.json").read_text()) for private in (False, True)]
         self.assertEqual([spec["means"] for spec in made], [[], ["mail"]])
+
+
+class HandOverTest(JobsCase, ActionsCase):
+    """The door to a job (``Actions``) with the real scheduler behind it: nothing of ``agent_jobs`` is played but the start of a box."""
+
+    def setUp(self):
+        JobsCase.setUp(self)
+        ActionsCase.setUp(self)
+        patch = mock.patch.object(means, "PATH", Path(tempfile.mkdtemp()) / "means.json")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_his_words_are_kept_while_something_runs_and_the_job_goes_next(self):
+        """2026-12-25 07:44: his correction of a schedule was refused while other work was on. It is kept: the job waits, and begins once that is over."""
+        means.allow("mail", True)
+        a = self.make({"template": "agent", "action": {"order": "새 메일 알려 줘"}, "say": "네, 해 볼게요."}, agent=agent_jobs, memory=FakeMemory())
+        a.roles.reworded = "맡겼어요. 하던 일이 끝나면 시작할게요."
+        session = self.phone(a)
+        first = agent_jobs.start("사진 정리해 줘", "부탁")
+
+        async def flow():
+            await self.say(a, session, "새 메일 알려 줘")
+            mail = agent_jobs.recent()[-1]
+            self.assertEqual((mail.order, mail.private, mail.launched, self.started), ("새 메일 알려 줘", True, False, [first]))
+            self.left(first)
+            agent_jobs.look(first)
+            for _ in range(200):
+                if mail.launched:
+                    break
+                await asyncio.sleep(0.01)
+            for task in list(a._background):
+                task.cancel()
+            await asyncio.sleep(0.1)
+            return mail
+
+        mail = run(flow())
+        self.assertEqual((session.reports, self.started, mail.launched), (["맡겼어요. 하던 일이 끝나면 시작할게요."], [first, mail], True))
+        self.assertEqual(a.stage.of("facts"), [("m1", {"state": actions.WAITS_FOR_TURN}, "private")])
 
 
 class EntrustedTest(ActionsCase):
@@ -591,14 +656,45 @@ class EntrustedTest(ActionsCase):
             run(self.say(a, session, words))
             self.assertEqual(("36.35," in agent.prompts[-1], "36.351" in agent.prompts[-1]), (near, False), words)
 
-    def test_mail_is_not_read_beside_other_work_and_he_is_told_so(self):
+    def test_what_reads_his_mail_waits_for_other_work_and_he_is_told_so(self):
+        """It is refused no longer: his words are kept, the job waits for its turn, and he hears that he need not say them again."""
         means.allow("mail", True)
         a, session, agent = self.entrusted("새 메일 알려 줘")
+        a.roles.reworded = "맡겼어요. 하던 일이 끝나면 시작할게요."
         agent.running = True
         agent.start("사진 정리해 줘", "\n보스의 부탁(음성): 사진 정리해 줘\n")
+        agent.launches = False
         run(self.say(a, session, "새 메일 알려 줘"))
-        self.assertEqual(len(agent.jobs), 1)
-        self.assertIn("사진 정리해 줘", str(a.roles.minds[-1]))
+        self.assertEqual([(job.order, job.private, job.launched) for job in agent.jobs], [("사진 정리해 줘", False, True), ("새 메일 알려 줘", True, False)])
+        self.assertEqual((session.reports, a.stage.of("facts")), (["맡겼어요. 하던 일이 끝나면 시작할게요."], [("m1", {"state": actions.WAITS_FOR_TURN}, "private")]))
+        self.assertIn("차례를 기다린다", str(a.roles.minds[-1]))
+
+    def test_his_correction_is_taken_at_once_when_the_other_work_only_waits(self):
+        """2026-12-25 07:44: "예배는 10시 반인데 나는 칸타타 리허설 때문에 8시 30분까지 가야 돼", said of the schedule a job had just been asked to make, was
+        refused: a job that only waited for its turn counted as work going on. He never said it again."""
+        means.allow("calendar", True)
+        words = "예배는 10시 반인데 나는 칸타타 리허설 때문에 8시 30분까지 가야 돼"
+        a, session, agent = self.entrusted(words, order=words)
+        agent.running = True
+        agent.launches = False
+        agent.start("성탄절 감사예배 일정을 잡아 줘", "\n보스의 부탁(음성): 성탄절 감사예배 일정을 잡아 줘\n", private=True)
+        agent.start("동계는 한글 교회 홈페이지에 들어가서 예배 시간 알려 줘", "\n보스의 부탁(음성): 예배 시간 알려 줘\n")
+        a.roles.plan["action"]["job"] = 1  # it goes on with the schedule, the first in view
+        agent.launches = True
+        run(self.say(a, session, words))
+        self.assertEqual([(job.order, job.private, job.launched) for job in agent.jobs],
+                         [("성탄절 감사예배 일정을 잡아 줘", True, False), ("동계는 한글 교회 홈페이지에 들어가서 예배 시간 알려 줘", False, False), (words, True, True)])
+        self.assertIs(agent.jobs[2].after, agent.jobs[0])
+        self.assertEqual((session.reports, a.stage.of("facts"), len(a.roles.minds)), (["네, 해 볼게요."], [], 1))
+
+    def test_other_work_that_waits_for_a_job_with_his_calendar_is_told_so_too(self):
+        a, session, agent = self.entrusted("사진 정리해 줘")
+        agent.running = True
+        a.roles.reworded = "맡겼어요. 하던 일이 끝나면 시작할게요."
+        agent.launches = False
+        run(self.say(a, session, "사진 정리해 줘"))
+        self.assertEqual((agent.jobs[0].launched, session.reports), (False, ["맡겼어요. 하던 일이 끝나면 시작할게요."]))
+        self.assertEqual(a.stage.of("facts"), [("m1", {"state": actions.WAITS_FOR_TURN})])
 
     def test_a_private_job_ends_without_an_offer_on_the_screen(self):
         means.allow("mail", True)

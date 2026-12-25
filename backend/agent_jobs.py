@@ -45,6 +45,7 @@ AT_ONCE = 6
 LONGEST_S = 4 * 3600  # a run that takes longer hangs
 KEPT_S = 48 * 3600  # so long he can come back to a job
 RECENT_S = 6 * 3600  # so long the mind has it in view
+FIRST_TURN_S = 300  # so long what reads his mail or calendar, waiting for its turn, keeps other work from beginning; a longer wait holds nobody back
 ALIVE_EVERY_S = 5.0
 
 
@@ -93,6 +94,11 @@ class Job:
     def acts_dir(self) -> Path:
         """Where its proposals lie: those of a job that reads his mail or calendar hold what stands there, and are kept in memory."""
         return (self.memory if self.private else self.folder) / "acts"
+
+    @property
+    def waiting(self) -> bool:
+        """Whether it is to run and has not begun: it waits for its turn."""
+        return self.state == "working" and not self.launched
 
 
 _jobs: dict[str, Job] = {}
@@ -147,13 +153,18 @@ def _find_strays() -> None:
 
 
 def _launch_when_free(job: Job) -> None:
-    """Two boxes that run at the same time are not wholly apart (``agent_box``): what reads his mail or calendar runs beside nothing else."""
+    """Two boxes that run at the same time are not wholly apart (``agent_box``): what reads his mail or calendar runs beside nothing else. Nor does it
+    wait behind what comes later: for its first ``FIRST_TURN_S`` of waiting nothing else begins, so what he has just said is done once what runs is
+    over. Kept waiting longer than that by a long run, it no longer holds other work back."""
     with _lock:
         if job.launched:
             return
         if _strays is None:
             _find_strays()
-        if _strays is None or any(_runs(other) for other in [*_strays.values(), *(other for other in _jobs.values() if other.id != job.id and (job.private or other.private))]):
+        if _strays is None:
+            return
+        others = [*_strays.values(), *(other for other in _jobs.values() if other is not job)]
+        if any(_runs(other) for other in others if job.private or other.private) or not job.private and any(time.time() - other.at < FIRST_TURN_S for other in others if other.waiting and other.private):
             return
         job.launched = True
         _save(job)

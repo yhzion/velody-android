@@ -258,6 +258,7 @@ class Turn:
     choices: str = ""  # what it offered to choose from
     jobs: list = field(default_factory=list)  # the agent's jobs, as the mind was shown them
     reply_to: str = ""  # the question of Velody's that this answers
+    later: str = ""  # what is true of what was carried out, though the mind could not know it when it wrote its say: he hears it now
     follows: Any = None  # the request he goes on with, when she had begun to answer it (``handover.Handed``)
     others: list = field(default_factory=list)  # those requests, as the mind was shown them
     corrected: bool = False  # he said it again, better, or left; an order in it still counts
@@ -1067,8 +1068,8 @@ class Answer:
             step.told = ready.told
             said = first_sentence(step.say)
             step.done = ready.done
-            if misstates(step, said) or ready.settled and said.endswith("?"):
-                self.reworded.append((step, ready.done or f"{CARRIED.get(step.template, '했다')}: {ready.told or step.ask}"))
+            if misstates(step, said) or ready.settled and said.endswith("?") or step.later:
+                self.reworded.append((step, step.later or ready.done or f"{CARRIED.get(step.template, '했다')}: {ready.told or step.ask}"))
             else:
                 step.voice.add(first_sentence(step.say))
         await self._done(step)

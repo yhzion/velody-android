@@ -440,7 +440,7 @@ class FakeAgent:
     """``agent_jobs`` as the actions see it. ``answer`` is what comes of every job (None: it fails), ``heard`` gets the orders."""
 
     def __init__(self, answer=None, heard=None, takes_s=0.0):
-        self.answer_, self.takes_s, self.prompts, self.jobs, self.settled, self.running = answer, takes_s, [], [], [], False
+        self.answer_, self.takes_s, self.prompts, self.jobs, self.settled, self.running, self.launches = answer, takes_s, [], [], [], False, True
         self.heard = [] if heard is None else heard
 
     def orders(self):
@@ -452,7 +452,7 @@ class FakeAgent:
 
     def start(self, order, prompt, *, device="", tabs=False, agreed=False, private=False, read=False, after=None):
         self._take(prompt)
-        self.jobs.append(SimpleNamespace(id=f"j{len(self.jobs)}", order=order, device=device, tabs=tabs, agreed=agreed, private=private, read=[], began_read=read, after=after, at=time.time(), ended=0.0, state="working", came={}, acts=[], waits="", told=False, launched=True,
+        self.jobs.append(SimpleNamespace(id=f"j{len(self.jobs)}", order=order, device=device, tabs=tabs, agreed=agreed, private=private, read=[], began_read=read, after=after, at=time.time(), ended=0.0, state="working", came={}, acts=[], waits="", told=False, launched=self.launches,
                                          result="", at_=time.monotonic()))
         return self.jobs[-1]
 
