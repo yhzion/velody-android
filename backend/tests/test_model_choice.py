@@ -122,6 +122,14 @@ class ModelChoiceTest(unittest.TestCase):
         self.assertEqual(model_choice.pool("lyrics")[0], "anthropic/claude-opus-5-6", "and once only")
         self.assertEqual(len(model_choice.pool("lyrics")), 4)
 
+    def test_what_others_say_around_him_is_never_handed_on_to_a_model_outside(self):
+        for role in ("support", "notes"):
+            with mock.patch.object(model_choice, "_rests", {}), mock.patch.object(model_choice, "ask", side_effect=OSError("down")) as ask, self.assertRaises(OSError):
+                model_choice.answer(role, [], 10, 5)
+            self.assertEqual([call.args[0] for call in ask.call_args_list], ["local/dmvm-flash"])
+            self.assertIsNone(model_choice.choose(role, "anthropic/claude-opus-5-6"))
+            self.assertEqual(model_choice.pool(role), ["anthropic/claude-opus-5-6", "local/dmvm-flash"], "his own choice counts, and only this workstation stands in for it")
+
     def test_a_file_from_before_a_role_had_its_own_model_is_still_good(self):
         model_choice.PATH.parent.mkdir(parents=True)
         model_choice.PATH.write_text('{"mind": "zai/glm-5.4", "screen": "zai/glm-5"}', encoding="utf-8")
