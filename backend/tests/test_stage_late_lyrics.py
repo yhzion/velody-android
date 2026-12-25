@@ -335,6 +335,7 @@ class ConfirmedTest(LateCase):
     def test_a_song_that_he_asks_for_again_is_made_anew_and_one_that_goes_on_is_not(self) -> None:
         async def story(session, page):
             session.perform(self.track(lyrics=checked(SYNCED), anew=True))
+            await until(lambda: self.ear.asked)  # a play that is over before it is heard is never heard
             await settle()
             first = performance._known["song"]
             session.perform(self.track(lyrics=checked(SYNCED)))  # the gateway has started anew

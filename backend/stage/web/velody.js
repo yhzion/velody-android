@@ -7,7 +7,7 @@
 // painted together by one fragment shader (the Painter below). What a cue draws for her stays
 // real SVG in front of the body; when it covers her, she takes its shape and it shows through
 // her as through glass. All lengths of the body are in the units of the cue language: 60 is her skin.
-import { AT, Body, LIMBS, REST } from './body.js';
+import { AT, Body, LIMBS, PARTED, REST } from './body.js';
 import { ready } from './core.js';
 import { FACE_DATA, Feeling, KEY, KEYS, lay, Mask, pull, REST as PLAIN, RIG } from './face.js';
 import { CELL, flow, formOf, GRID, REACH, relax } from './liquid.js';
@@ -108,9 +108,10 @@ uniform float uT;
 uniform float uPx;
 layout(std140) uniform Limbs { // in a buffer: a phone has room for 224 uniforms of its own in a program, and a crowd has 180 of these
   vec4 uL[LIMBS * 2]; // strokes of her arms, legs and trunk: from x y z r, to x y z r
-  vec4 uS[LIMBS]; // the colour of each, and how much of it is cloth
+  vec4 uS[LIMBS]; // the colour of each, and how much of it is cloth; 2 more for a phalanx, which is slimmer between its joints
+  vec4 uG[PARTED * 2]; // which of them lie together, as body.js writes it
 };
-uniform int uLs;
+uniform int uGs;
 uniform float uHead; // how near her head is
 in vec2 vP;
 out vec4 outColor;
@@ -263,49 +264,83 @@ float over(float d) { return smoothstep(-.7, .7, d / uPx); }
 
 // Her limbs and her trunk are rounded strokes at different depths. Every pixel sees the nearest surface, and surfaces that
 // are equally near flow into each other. Beyond its edge a stroke falls away steeply, so that joints close smoothly.
-struct Flesh { float d, z, at, h; vec3 n; vec4 tint; };
+struct Flesh { float d, z, at, h, crease, air; vec3 n; vec4 tint; };
 const float SOFT = 2.6;
+/** How far p is from the line around which some strokes lie. */
+float away(int g, vec2 p) {
+  vec4 s = uG[g * 2];
+  vec2 ab = s.zw - s.xy, ap = p - s.xy;
+  return length(ap - ab * clamp(dot(ap, ab) / max(dot(ab, ab), .01), 0., 1.));
+}
+vec4 bone(vec4 a, vec4 b, float t, float slim) {
+  vec4 c = mix(a, b, t);
+  c.w *= 1. - slim * t * (1. - t);
+  return c;
+}
 Flesh limbs(vec2 p, float unit) {
-  float top = -1e5, sum = 1e-6, d = -1e5, deep = 0.;
+  float top = -1e5, sum = 1e-6, d = -1e5, deep = 0., full = -1e5, air = -1e5;
+  vec3 last = vec3(1e5, 1e5, -1e5); // where the stroke before ended, and how deep one was inside before the limb it belongs to
   vec4 nh = vec4(0), tint = vec4(0);
-  for (int i = 0; i < uLs; i++) {
-    vec4 a = uL[i * 2], b = uL[i * 2 + 1];
-    vec2 ab = b.xy - a.xy, ap = p - a.xy;
-    float L = max(length(ab), .1);
-    float t = clamp(dot(ap, ab) / (L * L), 0., 1.);
-    vec4 c = mix(a, b, t);
-    vec2 e = p - c.xy;
-    float q = c.w - length(e), qa = a.w - length(ap), qb = b.w - length(p - b.xy);
-    if (qa > q || qb > q) { t = qb > qa ? 1. : 0.; c = qb > qa ? b : a; e = p - c.xy; q = max(qa, qb); } // the thicker end covers more than its own side
-    float lean = (b.z - a.z) / L; // what we see of a stroke that points at us lies nearer to its near end
-    c = mix(a, b, clamp(t + sqrt(max(c.w * c.w - dot(e, e), 0.)) * lean / sqrt(1. + lean * lean) / L, 0., 1.));
-    e = p - c.xy;
-    float l = length(e), x = min(l / c.w, 1.);
-    float nz = sqrt(1. - x * x);
-    float soft = min(5. * unit, c.w * .6);
-    float k = max(soft - abs(d - q), 0.) / soft;
-    d = max(d, q) + k * k * soft * .25;
-    float face = c.z + c.w * nz, z = face + min(q, 0.) * 60.;
-    float up = max(z - top, 0.), w = exp((min(z - top, 0.)) / (SOFT * unit));
-    float fade = exp(-up / (SOFT * unit));
-    top = max(top, z);
-    sum = sum * fade + w;
-    deep = deep * fade + face * w;
-    nh = nh * fade + vec4(e / max(l, .001) * x, nz, 1. - x * x) * w;
-    tint = tint * fade + uS[i] * w;
+  vec2 own = vec2(0); // of what is on top: how far its own edge is, and how much of it is a finger
+  for (int g = 0; g < uGs; g++) {
+    vec4 part = uG[g * 2 + 1];
+    float far = away(g, p);
+    air = max(air, part.y - far);
+    if (far > part.x) continue;
+    for (int i = int(part.z); i < int(part.w); i++) {
+      vec4 a = uL[i * 2], b = uL[i * 2 + 1], skin = uS[i];
+      float finger = step(1.5, skin.w), slim = .3 * finger;
+      skin.w -= 2. * finger;
+      vec2 ab = b.xy - a.xy, ap = p - a.xy;
+      float L = max(length(ab), .1);
+      float t = clamp(dot(ap, ab) / (L * L), 0., 1.);
+      vec4 c = bone(a, b, t, slim);
+      vec2 e = p - c.xy;
+      float q = c.w - length(e), qa = a.w - length(ap), qb = b.w - length(p - b.xy);
+      if (qa > q || qb > q) { t = qb > qa ? 1. : 0.; c = qb > qa ? b : a; e = p - c.xy; q = max(qa, qb); } // the thicker end covers more than its own side
+      last = vec3(b.xy, finger < .5 && distance(a.xy, last.xy) < .01 ? last.z : d); // a limb goes on without a bulge; the joints of a finger swell a little
+      if (q < -5. * unit) continue;
+      float lean = (b.z - a.z) / L; // what we see of a stroke that points at us lies nearer to its near end
+      c = bone(a, b, clamp(t + sqrt(max(c.w * c.w - dot(e, e), 0.)) * lean / sqrt(1. + lean * lean) / L, 0., 1.), slim);
+      e = p - c.xy;
+      float l = length(e), x = min(l / c.w, 1.);
+      float nz = sqrt(1. - x * x);
+      float soft = min(4. * unit, c.w * .54);
+      float k = max(soft - abs(last.z - q), 0.) / soft;
+      d = max(d, q) + k * k * soft * (.25 - .15 * finger);
+      float face = c.z + c.w * nz, z = face + min(q, 0.) * 60.;
+      float up = max(z - top, 0.), w = exp((min(z - top, 0.)) / (SOFT * unit));
+      float fade = exp(-up / (SOFT * unit));
+      top = max(top, z);
+      sum = sum * fade + w;
+      deep = deep * fade + face * w;
+      nh = nh * fade + vec4(e / max(l, .001) * x, nz, 1. - x * x) * w;
+      tint = tint * fade + skin * w;
+      own = own * fade + vec2(q, finger) * w;
+      full = max(full, q);
+    }
   }
   nh /= sum;
-  return Flesh(d, top, deep / sum, clamp(nh.w, 0., 1.), normalize(nh.xyz + vec3(0, 0, 1e-4)), tint / sum);
+  own /= sum;
+  float crease = own.y * smoothstep(.3, 1.8, (full - own.x) / unit); // the edge of a finger that lies before another one or before the palm
+  float silk = smoothstep(0., 9., d / unit);
+  nh.w = mix(nh.w, .95, silk * .83);
+  nh.xy *= 1. - .55 * silk;
+  return Flesh(d, top, deep / sum, clamp(nh.w, 0., 1.), crease, air, normalize(nh.xyz + vec3(0, 0, 1e-4)), tint / sum);
 }
 /** How much of the light the nearer limbs keep from a surface at depth z. */
 float shaded(vec2 p, float z, float unit) {
   float s = 1.;
-  for (int i = 0; i < uLs; i++) {
-    vec4 a = uL[i * 2], b = uL[i * 2 + 1];
-    vec2 ab = b.xy - a.xy, ap = p + vec2(-1.5, -2.5) * unit - a.xy;
-    float t = clamp(dot(ap, ab) / max(dot(ab, ab), .01), 0., 1.);
-    vec4 c = mix(a, b, t);
-    s = min(s, 1. - .55 * smoothstep(-6. * unit, 1. * unit, c.w - length(ap - ab * t)) * smoothstep(5. * unit, 13. * unit, c.z + c.w * .6 - z));
+  for (int g = 0; g < uGs; g++) {
+    vec4 part = uG[g * 2 + 1];
+    if (away(g, p) > part.x) continue;
+    for (int i = int(part.z); i < int(part.w); i++) {
+      vec4 a = uL[i * 2], b = uL[i * 2 + 1];
+      vec2 ab = b.xy - a.xy, ap = p + vec2(-1.5, -2.5) * unit - a.xy;
+      float t = clamp(dot(ap, ab) / max(dot(ab, ab), .01), 0., 1.);
+      vec4 c = mix(a, b, t);
+      s = min(s, 1. - .55 * smoothstep(-6. * unit, 1. * unit, c.w - length(ap - ab * t)) * smoothstep(5. * unit, 13. * unit, c.z + c.w * .6 - z));
+    }
   }
   return s;
 }
@@ -316,6 +351,7 @@ vec3 vein(Flesh f, float unit, float inner) {
   vec3 wet = mix(mix(full * .85, c, smoothstep(.1, .8, f.h)), mix(c, vec3(1), .6), f.h * f.h * f.h * .45 * B(0, 2).z);
   c = mix(wet, c * (.66 + .4 * f.h), f.tint.a);
   c = mix(c, full * .42, .8 * smoothstep(.62, .1, f.h) * inner); // before her body it has a dark edge
+  c = mix(c, full * .45, .75 * smoothstep(.85, .2, f.h) * f.crease);
   return mix(c, full * .5, .72 * smoothstep(4., -36., f.at / unit));
 }
 
@@ -330,12 +366,13 @@ void main() {
     float k = max(5. * unit - abs(m.x - f.d), 0.) / (5. * unit);
     m.x = max(m.x, f.d) + k * k * unit * 1.25;
   }
+  float air = max(drop, f.air); // from where the light around her is reckoned
   vec4 o = vec4(0);
 
   // ---- around her: light, and the voices on their way
   if (m.x < uPx) {
     for (int i = 0; i < uCount; i++) {
-      float D = max(0., -(i == 0 ? m.x : dist[i])) / (60. * B(i, 0).z) * B(i, 6).w;
+      float D = max(0., -(i == 0 ? air : dist[i])) / (60. * B(i, 0).z) * B(i, 6).w;
       if (D > 1.15) continue;
       vec3 A = B(i, 3).rgb, M = B(i, 4).rgb, C = B(i, 5).rgb;
       float edge = smoothstep(1.12, .45, D);
@@ -422,7 +459,7 @@ void main() {
     // Towards the edge light has come a longer way through her: deeper and purer in colour, never grey.
     vec3 deep = mix(C, M, .4);
     vec3 pure = clamp(mix(vec3(dot(deep, vec3(.3, .59, .11))), deep, 1.9), 0., 1.);
-    c = mix(mix(c, pure, .7) * .9, c, smoothstep(.05, .72, h));
+    c = mix(mix(c, pure, .4 + .3 * mine) * .9, c, smoothstep(.05, .72, h));
     float back = max(0., dot(n.xy, -L));
     float bounce = smoothstep(.35, .95, back) * smoothstep(1., .8, length(n.xy)); // light gathered on the far side
     c = mix(c, white, bounce * .5);
@@ -438,6 +475,7 @@ void main() {
     float pane = length(win / vec2(.3, .115));
     spec += smoothstep(1., .55, pane) * (.62 + .3 * smoothstep(.06, -.09, win.y));
     spec += smoothstep(1., .3, length((n.xy - vec2(-.66, -.3)) / .06)) * .75;
+    spec *= mix(.21, 1., mine);
     c = mix(c, vec3(1), clamp(spec, 0., 1.));
     float seen = mix(f.at, front, mine);
     float dim = shaded(p, seen, unit) * mix(1. - .4 * smoothstep(-7. * unit, 0., drop) * smoothstep(2. * unit, 8. * unit, front - min(drop, 0.) * 60. - f.at), 1., mine);
@@ -477,6 +515,7 @@ export class Painter {
     this.strokes = new Float32Array((STROKES[1] + LIMBS) * 8);
     this.paints = new Float32Array((STROKES[1] + LIMBS) * 4);
     this.boxes = new Float32Array(4);
+    this.parts = new Float32Array((STROKES[1] / LIMBS) * PARTED * 8);
     this.time = 0;
     this.fine = 2;
     this.box = { x: 0, y: 0, w: 0, h: 0 };
@@ -530,7 +569,7 @@ export class Painter {
     this.parallel = gl.getExtension('KHR_parallel_shader_compile');
     this.programs = [1, CROWD].map((n) => {
       const program = gl.createProgram();
-      for (const [type, src] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, `#define N ${n}\n#define LIMBS ${STROKES[n > 1 ? 1 : 0]}\n${FRAG}`]]) {
+      for (const [type, src] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, `#define N ${n}\n#define LIMBS ${STROKES[n > 1 ? 1 : 0]}\n#define PARTED ${(STROKES[n > 1 ? 1 : 0] / LIMBS) * PARTED}\n${FRAG}`]]) {
         const s = gl.createShader(type);
         gl.shaderSource(s, `#version 300 es\n${src}`);
         gl.compileShader(s);
@@ -540,7 +579,7 @@ export class Painter {
       return { program, at: null };
     });
     gl.bindBuffer(gl.UNIFORM_BUFFER, (this.limbs = gl.createBuffer()));
-    gl.bufferData(gl.UNIFORM_BUFFER, STROKES[1] * 48, gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.UNIFORM_BUFFER, STROKES[1] * 48 + this.parts.byteLength, gl.DYNAMIC_DRAW);
     this.mask = new Mask(gl, this.parallel);
     this.tailor = new Tailor(gl, this.parallel);
     const texture = (unit, kind) => {
@@ -576,7 +615,7 @@ export class Painter {
       this.lost = true; // this graphics card cannot paint her: said once, then the stage goes on without her body
       throw new Error(gl.getAttachedShaders(p.program).map((s) => gl.getShaderInfoLog(s)).join('\n') + gl.getProgramInfoLog(p.program));
     }
-    p.at = Object.fromEntries(['uB', 'uCount', 'uDrop', 'uDrops', 'uRing', 'uField', 'uT', 'uPx', 'uBox', 'uView', 'uLs', 'uHead'].map((n) => [n, gl.getUniformLocation(p.program, n)]));
+    p.at = Object.fromEntries(['uB', 'uCount', 'uDrop', 'uDrops', 'uRing', 'uField', 'uT', 'uPx', 'uBox', 'uView', 'uGs', 'uHead'].map((n) => [n, gl.getUniformLocation(p.program, n)]));
     gl.useProgram(p.program);
     gl.uniform1i(p.at.uRing, 0);
     gl.uniform1i(p.at.uField, 1);
@@ -706,13 +745,14 @@ export class Painter {
     const box = this.around(group, 'flesh');
     if (box[0] >= box[2] || box[1] >= box[3]) return;
     const most = STROKES[group.length > 1 ? 1 : 0];
-    let limbs = 0;
+    let limbs = 0, parts = 0;
     group.forEach((v, i) => {
       this.uniforms.set(v.data, i * VEC * 4);
-      const { count, strokes, paint } = v.body;
+      const { count, strokes, paint, part } = v.body;
       if (!count || limbs + count > most) return;
       this.strokes.set(strokes, limbs * 8); // more than there are; the rest is not read
       this.paints.set(paint, limbs * 4);
+      for (let k = 0; k < v.body.parts * 8; k++) this.parts[parts++] = part[k] + (k % 8 > 5 ? limbs : 0);
       limbs += count;
     });
     for (const v of group) v.wardrobe.behind(gl, this);
@@ -722,8 +762,9 @@ export class Painter {
     if (limbs) {
       gl.bufferSubData(gl.UNIFORM_BUFFER, 0, this.strokes, 0, limbs * 8);
       gl.bufferSubData(gl.UNIFORM_BUFFER, most * 32, this.paints, 0, limbs * 4);
+      gl.bufferSubData(gl.UNIFORM_BUFFER, most * 48, this.parts, 0, parts);
     }
-    gl.uniform1i(u.uLs, limbs);
+    gl.uniform1i(u.uGs, parts / 8);
     gl.uniform1f(u.uHead, group[0].body.at.head.z * group[0].data[40]);
     gl.uniform1i(u.uCount, group.length);
     const drops = group[0].drops;

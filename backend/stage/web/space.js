@@ -8,7 +8,7 @@ import { KINDS, STRIDE } from './forms.js';
 
 const SHADE = 2048; // points on a side of the picture in which the sun sees the place
 const MOTES = 420;
-export const CAST = ['head', 'toeL', 'toeR', 'footL', 'footR', 'tipL', 'tipR']; // spheres that move with her
+export const CAST = ['head', 'toeL', 'toeR', 'footL', 'footR', 'kneeL', 'kneeR', 'elbowL', 'elbowR', 'tipL', 'tipR']; // spheres that move with her
 const HALOS = 160;
 // Units 0 to 2 are Velody's, 6 and 7 those of the letters.
 const [SHADOW, MIRROR, HERS, PAINTED, MATTER] = [8, 9, 10, 11, 12];
@@ -106,7 +106,7 @@ float shade() {
   float l = texture(uShadow, s) * .28 + (texture(uShadow, s + vec3(e.xy, 0.)) + texture(uShadow, s - vec3(e.xy, 0.)) + texture(uShadow, s + vec3(e.yx, 0.)) + texture(uShadow, s - vec3(e.yx, 0.))) * .18;
   return mix(1., l, edge);
 }
-// Trace from the receiving surface toward the sun against the drop, feet and hands. The sun has width:
+// Trace from the receiving surface toward the sun against the drop and her limbs. The sun has width:
 // the farther the blocker, the wider its penumbra. The other term is contact shade from the sky.
 vec2 castShade(vec3 p, vec3 n) {
   vec2 occlusion = vec2(0.);
