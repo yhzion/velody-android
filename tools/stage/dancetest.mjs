@@ -316,9 +316,12 @@ const TESTS = {
     const alone = new Dancer(known);
     alone.learn({ ...music, along: { from: b[2 + 100], till: b[2 + 120] } }, { point });
     assert.deepEqual([90, 100, 110, 124].map((c) => (alone.at(b[2 + c] + 0.01, REST.slice()), alone.many)), [5, 1, 1, 5], 'she asks him alone');
+    assert.deepEqual([0, 70, 110, 124, 220].map((c) => alone.whole(b[2 + c] + 0.01)), [true, true, false, true, false],
+      'before the space from the start and over a short gap, in it while he is to sing and where nothing of the dance comes for long');
 
     const dancer = new Dancer(known), under = REST.slice();
     dancer.learn(music, { styles: ['kpop'], point: { ...point, full: undefined, dancers: undefined } });
+    assert(!dancer.whole(b[2 + 20] + 0.01), 'out of the space without a whole dance');
     let last = null, most = 0, told = false, joined = null;
     for (let t = b[90]; t < b[130]; t += 1 / 60) {
       if (!told && t > b[101]) { dancer.learn(music, { styles: ['kpop'], point }); told = true; }

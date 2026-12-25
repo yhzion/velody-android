@@ -631,6 +631,20 @@ class Changed(Exception):
     """What he has agreed to is not what is there any more; nothing was done."""
 
 
+class Short(str):
+    """What is said of an act that did less than it was asked to. ``note`` says how much less (``agent_jobs.settle``)."""
+
+    note = "partly"
+
+
+class Nothing(Short):
+    note = "not done"
+
+
+class Unclear(Short):
+    note = "unsure"
+
+
 class Unsure(Exception):
     """It was sent off, and no answer says whether it was done."""
 
@@ -696,7 +710,7 @@ def do_move(act: dict, folder: Path, before: Path) -> str:
             place.parent.mkdir(parents=True, exist_ok=True)
             _rename_new(source, place)
         except OSError as exc:
-            return f"{len(done)}개를 옮기고 멈췄다. {told(source)}: {exc.strerror}"
+            return (Short if done else Nothing)(f"{len(done)}개를 옮기고 멈췄다. {told(source)}: {exc.strerror}")
         done.append(f"{told(source)} -> {told(place)}")
     return f"{len(done)}개를 옮겼다:\n" + "\n".join(done[:100])
 
@@ -735,7 +749,8 @@ def do_cal_delete(act: dict, folder: Path, before: Path) -> str:
 def do_mail_move(act: dict, folder: Path, before: Path) -> str:
     missed = _sure(mails.move, [one["id"] for one in act["mails"]], act["to"])
     moved = len(act["mails"]) - missed
-    return f"메일 {moved}통을 {mails.FOLDER[act['to']]}으로 옮겼다" + (f". {missed}통은 옮기지 못했다" if missed else "")
+    said = f"메일 {moved}통을 {mails.FOLDER[act['to']]}으로 옮겼다"
+    return (Short if moved else Nothing)(f"{said}. {missed}통은 옮기지 못했다") if missed else said
 
 
 def do_mail(act: dict, folder: Path, before: Path) -> str:
@@ -788,7 +803,8 @@ def do_command(act: dict, folder: Path, before: Path) -> str:
         own = [] if re.fullmatch(r"(?:kill|pkill|killall)(?: [\w.:/=-]+)+", act["command"]) else ["--unshare-pid", "--proc", "/proc"]
         done = subprocess.run(["bwrap", "--dev-bind", "/", "/", *own, *(arg for place in shut for arg in ("--tmpfs", str(place), "--remount-ro", str(place))), "--chdir", str(HOME), "--die-with-parent", "bash", "-lc", act["command"]], capture_output=True, timeout=600, stdin=subprocess.DEVNULL)
     said = (done.stdout + done.stderr).decode("utf-8", "replace").strip()
-    return f"끝났다(코드 {done.returncode}). {said[-6000:]}"
+    ended = f"끝났다(코드 {done.returncode}). {said[-6000:]}"
+    return Unclear(ended) if done.returncode else ended  # a command that failed may have done part of what it does
 
 
 def do_mac_place(act: dict, folder: Path, before: Path) -> str:

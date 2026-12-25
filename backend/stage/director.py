@@ -151,7 +151,7 @@ class Session:
                 self.keep_question()
             elif kind == "stream":
                 self.board[("stream", msg["id"])] = msg
-            elif kind in ("data", "play"):
+            elif kind in ("data", "play", "dance"):  # without what she dances a page that comes back in a song shows her without her dance
                 self.board[(kind, msg.get("key"))] = msg
             elif kind in ("lesson", "saying"):  # of what she says only the last counts for a page that comes back
                 self.board.pop(kind, None)
@@ -291,16 +291,24 @@ class Session:
             self.rec = open(RECORDINGS / f"{name}-{time.strftime('%m%d-%H%M%S')}-{re.sub(r'\W+', '_', self.device)}-{model.split('/')[-1]}.jsonl", "w")
         self.t0 = time.monotonic()
 
+    def performing(self) -> bool:
+        """A song is on the stage, and still being performed."""
+        return self.play is not None and not self.play.done()
+
     # -- moments
 
-    def leave(self, but: Answer | None = None):
-        """The hands of everything that was asked before stop."""
-        self.speaks_in = None
+    def settle(self, but: Answer | None = None):
+        """The hands of every answer but ``but`` stop."""
         for a in self.answers:
             if a is not but:
                 a.stop.set()
                 a.task.cancel()
         self.answers = [but] if but else []
+
+    def leave(self, but: Answer | None = None):
+        """The hands of everything that was asked before stop."""
+        self.speaks_in = None
+        self.settle(but)
         if self.lecture:
             if self.lecture.begun and not self.lecture.over:
                 self.spawn(self.tell({"type": "lesson", "id": self.lecture.req, "dropped": True}))
@@ -311,7 +319,7 @@ class Session:
 
     async def clear(self, song: bool = False):
         """Nothing of before is left. `song`: one is playing, and its stage is set up anew at the place where it is."""
-        if song and self.play and not self.play.done():
+        if song and self.performing():
             async with self.line:
                 if self.pages:
                     page = self.pages[-1]  # it may leave meanwhile
@@ -322,6 +330,7 @@ class Session:
         self.leave()
         self.resting = True
         await self.send({"type": "clear"})
+        await self.table.away(kind=cards.REPLY)  # what he asked while a song was on
         if self.resting and self.hello and (world := store().world(self.hello)):
             await self.rest(world)
 
@@ -364,10 +373,14 @@ class Session:
         a.req, a.begun, a.held, a.private = req.get("id") or a.id, False, deque(), bool(req.get("private"))
         a.guests = bool(req.get("guests"))
         a.task = asyncio.current_task()
-        beside = [x for x in self.answers if not (x.done.is_set() or x.optional) and time.monotonic() - x.asked < TOGETHER_S]
+        beside = [x for x in self.answers if not (x.done.is_set() or x.optional or x.pop) and time.monotonic() - x.asked < TOGETHER_S]
         if beside and not a.optional and not self.singing() and len(beside) < ROOMS:
             self.answers = [*beside, a]
             await self._share(a)
+        elif not a.optional and self.performing():  # a song is on the stage: the answer lies above it, and the song goes on
+            self.settle()
+            self.answers = [a]
+            a.pop = cards.Popup(self.table, a)
         else:
             a.before = list(self.screen.values())
             if not a.optional:
@@ -465,6 +478,9 @@ class Session:
             return a
         b = ready.stream
         b.wanted()
+        b.pop = a.pop
+        if b.pop is not None:
+            b.pop.answer = b
         b.before = a.before
         b.id, b.req, b.begun, b.held, b.task, b.asked = a.id, a.req, False, deque(), a.task, a.asked
         self.answers = [b if x is a else x for x in self.answers]
@@ -474,7 +490,7 @@ class Session:
         if a.running or a.done.is_set():  # prepared, or just being prepared
             await self._relay(a, a.subscribe())
         await self._draw(a)
-        if "lead" in a.now:
+        if a.pop is None and "lead" in a.now:
             self.past = prompts.composition(a.now, a.great)
 
     async def _show(self, stream: str, cue: str) -> None:
@@ -513,6 +529,8 @@ class Session:
         async with self.sending:
             if a not in self.answers:
                 return
+            if a.pop is not None:
+                return await a.pop.put()
             if a.optional and not a.begun:
                 self.leave(but=a)
             if not any(x.begun for x in self.answers):
@@ -642,6 +660,7 @@ class Session:
         if self.inherited:  # nobody here could take it away line by line
             self.inherited = False
             self.spawn(self.send({"type": "clear"}))
+        self.spawn(self.table.away(kind=cards.REPLY))  # what he asked while the song before was on
         self.play = self.spawn(performance.perform(self, track, model))
 
     # -- the person

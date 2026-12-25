@@ -14,6 +14,7 @@ const HER = { x: PICTURE / 2, y: PICTURE * 0.54, r: 92 }; // where and how large
 const AHEAD = 2; // scenes that are built before the camera is in them
 const FAR = 240; // m that can be seen
 const SOON = 7; // s; what begins sooner than that stays as it is when the song or its description is another
+const TOP = 0.92; // in halves of the picture above its middle: no higher are words moved for her sake
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
 const smooth = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
@@ -68,6 +69,7 @@ export class Take {
     this.points = [];
     this.wide = across(1); // how far she reaches there to each side, with those who dance beside her
     this.plan = null;
+    this.lift = this.space.lift = 0;
     this.verses.clear();
     for (const set of this.sets.values()) set.dispose();
     this.sets.clear();
@@ -100,7 +102,8 @@ export class Take {
     this.score = score;
     const { beats } = this.music.beats;
     const at = (count) => beats[clamp(Math.round(score.first + count * score.per), 0, beats.length - 1)];
-    const points = score.slots.filter((s) => s.is === 'point' && s.point !== false).map((s) => [at(s.from), at(s.from + s.counts)]);
+    // While she dances all of it she stands before the space and not in it: nothing there has to make room for her.
+    const points = score.whole.length ? [] : score.slots.filter((s) => s.is === 'point' && s.point !== false).map((s) => [at(s.from), at(s.from + s.counts)]);
     const wide = across(score.dancers);
     if (`${points}` === `${this.points}` && wide === this.wide) return;
     this.points = points;
@@ -246,6 +249,27 @@ export class Take {
     return this.able && !!this.music && !!this.plan && this.w > 0 && this.space.ready();
   }
 
+  /** She stands before the space and not in it: it is drawn without her. `floor`: how high she reaches then, in halves of the picture above its middle. */
+  out = false;
+  floor = 0;
+  lift = 0; // halves of the picture by which it is moved up
+
+  /** How far up it has to be moved for the words that are being sung to stand above her, as far as there is room above them. Until others are sung it stays. */
+  raise(layer, t) {
+    if (!this.out) return 0;
+    let low = Infinity, high = -Infinity;
+    for (const { board: b, shown, ink, model } of this.verses.sheets) {
+      if (!shown || !ink || b.scene !== layer?.scene || t < b.t0 - 0.4 || t > b.t1) continue;
+      for (let k = 0; k < 4; k++) { // the four corners of where its words are
+        const at = height(layer.view, model, k & 1 ? ink.x1 : ink.x0, k & 2 ? ink.y1 : ink.y0);
+        if (at === null) continue;
+        low = Math.min(low, at - this.lift);
+        high = Math.max(high, at - this.lift);
+      }
+    }
+    return low < Infinity ? clamp(this.floor - low, 0, Math.max(0, TOP - high)) : this.lift;
+  }
+
   /** Before she moves: her place on the stage that she believes to be on, and what she does when she wants him to sing. */
   seat(v, t, sig) {
     if (v.painter !== this.painter) v.into(this.painter, HER.x, HER.y, HER.r);
@@ -340,7 +364,7 @@ export class Take {
         main.near = Math.min(main.near, clamp(cam.eye[0] * 0.12, 0.0008, 0.09));
         const { into, at } = leave;
         const old = layer(prev, { cam: c, of: main, start: Math.max(0, d * fit.s - leave.reach), pane, cut: [...into, into[0] * at[0] + into[1] * at[1] + into[2] * at[2]] });
-        if (covers(this.lens, cam, pane)) out[0] = Object.assign(old, { pane: null });
+        if (covers(this.lens, cam, pane, this.lift)) out[0] = Object.assign(old, { pane: null });
         else out.push(old);
       } else if (kind === 'onto') { // what was around goes in the air of this scene
         const u = clamp((since - 0.3) / Math.min(9, (s.end - s.t) * 0.45), 0, 1);
@@ -371,7 +395,7 @@ export class Take {
         const before = (pane.at[0] - cam.eye[0]) * leave.into[0] + (pane.at[2] - cam.eye[2]) * leave.into[2];
         main.near = Math.min(main.near, clamp(before * 0.12, 0.0008, 0.09));
         const beyond = layer(next, { cam: c, of: main, start: Math.max(0, d / fit.s - 1), pane, cut: [1, 0, 0, -0.4] });
-        if (left < 1 && covers(this.lens, cam, pane)) return [Object.assign(beyond, { pane: null })]; // nothing of this scene is to be seen any more
+        if (left < 1 && covers(this.lens, cam, pane, this.lift)) return [Object.assign(beyond, { pane: null })]; // nothing of this scene is to be seen any more
         out.push(beyond);
       } else if (kind === 'under' && left < 6) { // it opens before one's feet
         const pane = opening({ ...leave, r: leave.r * smooth((6 - left) / 2.5) }, cam.eye[1]);
@@ -424,7 +448,7 @@ export class Take {
     this.upload(t);
     const { way, space, verses } = this;
     const s = way.scene(t);
-    if (!this.stands(t) || v?.painter !== this.painter) return false; // she comes in before there is a picture
+    if (!this.stands(t) || (!this.out && v?.painter !== this.painter)) return false; // she comes in before there is a picture
     for (const set of this.sets.values()) if (set.done) set.lit = Math.min(1, set.lit + dt / 1.2);
     const layers = this.layers(t, sig);
     const main = layers.find((l) => l.scene === s);
@@ -446,7 +470,7 @@ export class Take {
     for (const l of layers) space.aim(l);
     // her
     const away = this.plan.away ?? []; // what he does not want to see while this song plays
-    const alive = v && v.pos.r > 1 && !away.includes('velody');
+    const alive = !this.out && v && v.pos.r > 1 && !away.includes('velody');
     const places = new Map();
     const hers = (scene) => {
       if (!alive) return null;
@@ -473,6 +497,8 @@ export class Take {
     // the words; those that are sung light up what is around them
     const byScene = new Map(layers.map((l) => [l.scene, l]));
     verses.move(t, step, this.boards, [...this.lines, ...spoken(way.along)], (q) => byScene.get(q), hers, space);
+    // What is sung while she stands before the space is not behind her.
+    space.lift = this.lift += (this.raise(main, t) - this.lift) * (1 - Math.exp(-3 * dt));
     const sheets = away.includes('letters') ? [] : verses.sheets;
     const sung = sheets.find((q) => q.board.scene === s && t > q.board.t0 && t < q.board.t1);
     const glow = sung ? smooth((t - sung.board.t0) / 0.35) * smooth((sung.board.t1 - t) / 0.35) : 0;
@@ -584,15 +610,22 @@ function opening({ kind, at, into, w, h, r, shape }, y) {
   return { at, x: [(-into[2] * w) / 2, 0, (into[0] * w) / 2], y: [0, h / 2, 0], shape };
 }
 
+/** How high the point (x, y) of a sheet of words is seen, in halves of the picture above its middle; null when it is behind the lens. */
+function height(view, m, x, y) {
+  const px = m[0] * x + m[4] * y + m[12], py = m[1] * x + m[5] * y + m[13], pz = m[2] * x + m[6] * y + m[14];
+  const far = view[3] * px + view[7] * py + view[11] * pz + view[15];
+  return far > 0.01 ? (view[1] * px + view[5] * py + view[9] * pz + view[13]) / far : null;
+}
+
 /** Whether nothing but the opening is to be seen: every corner of the picture looks through it. */
-function covers({ tx, ty }, cam, pane) {
+function covers({ tx, ty }, cam, pane, lift) {
   const n = norm([pane.x[1] * pane.y[2] - pane.x[2] * pane.y[1], pane.x[2] * pane.y[0] - pane.x[0] * pane.y[2], pane.x[0] * pane.y[1] - pane.x[1] * pane.y[0]]);
   const r = [cam.look[1] * cam.up[2] - cam.look[2] * cam.up[1], cam.look[2] * cam.up[0] - cam.look[0] * cam.up[2], cam.look[0] * cam.up[1] - cam.look[1] * cam.up[0]];
   const d = [0, 1, 2].map((c) => pane.at[c] - cam.eye[c]);
   const away = d[0] * n[0] + d[1] * n[1] + d[2] * n[2];
   const inside = pane.shape === 'square' ? 0.98 : pane.shape === 'pool' ? 0.7 : pane.shape === 'keyhole' ? 0.4 : 0.98;
   return [[-1, -1], [1, -1], [-1, 1], [1, 1]].every(([i, j]) => {
-    const v = [0, 1, 2].map((c) => cam.look[c] + r[c] * tx * 1.04 * i + cam.up[c] * ty * 1.04 * j);
+    const v = [0, 1, 2].map((c) => cam.look[c] + r[c] * tx * 1.04 * i + cam.up[c] * ty * (1.04 * j - lift));
     const k = away / (v[0] * n[0] + v[1] * n[1] + v[2] * n[2]);
     if (!(k > 0)) return false;
     const p = [0, 1, 2].map((c) => v[c] * k - d[c]);
