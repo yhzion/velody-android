@@ -38,7 +38,8 @@ QUIET_FRAMES, LONG_S, MOST_S = 4, 7.0, 15.0  # an utterance ends with a pause; a
 GAP_S = 20 * 60  # so long without a word, and the next words begin a new record
 LOOK_S = 7.0  # she looks for something helpful no more often than this
 LOOK_CHARS = 24  # ... and at once only when so much has been said since
-LULL_S = 6.0  # ... or when nobody goes on
+LULL_S = 6.0  # ... or when no other words have come
+QUIET_S = 2.0  # ... or when nobody has made a sound: a line comes only when it has been spoken to its end, so that no words are not yet silence
 BETWEEN_S = 25.0  # between two cards nobody has asked for
 POINT_S = 5.0  # ... and before one that notes a decision: those come one after the other
 SELDOM_S = 240.0  # ... of a kind that he mostly puts away (``growth.habits``)
@@ -50,7 +51,7 @@ VOICES = ("speech", "singing", "hymn", "sermon", "meeting", "chat", "crowd")  # 
 SURE, UNSURE = 0.75, 0.45
 WITHIN_S = 7.0
 LOOK_TOKENS = 500
-LOOKED_UP = ("answer", "term", "person", "thing", "song")  # a model that chooses quickly is sure of false things: these never stand on its word alone
+LOOKED_UP = ("answer", "term", "person", "thing", "number", "song")  # a model that chooses quickly is sure of false things: these never stand on its word alone
 
 _MODE = r"(?:대화|회의|예배|조용히)\s*(?:지원|도우미|기록)\s*(?:모드)?"
 _OFF = re.compile(_MODE + r"\s*(?:를|을|는|은|좀)?\s*(?:이제\s*)?(?:꺼|끄|끝|종료|중지|그만|멈춰|나가|해제)")
@@ -66,14 +67,14 @@ _HINT = re.compile(r"(?:지금|여기|이제|오늘)[^?]*(?:중이|이야|야$|�
 LOOK = """You sit silently beside a Korean man, 보스, and listen to what is said around him. You never speak. You may lay one small card on his phone when it truly helps him to follow or take part.
 You get the last lines as a speech recogniser wrote them (it mishears names and foreign words: read what was meant), what the place sounds like, and what has been shown already.
 Answer with JSON only:
-{"situation": "worship"|"meeting"|"lecture"|"singing"|"driving"|"talk"|"", "sure": 0..1, "new": ..., "found": {"question": "", "figure": "", "settled": "", "song": "", "names": [[name, "all"|"told"|"few"], ...]}, "card": null | {"kind": ..., "term": ..., "title": ..., "text": ..., "ask": ..., "search": true|false, "see": {"en": ..., "ko": ...} | null}}
+{"situation": "worship"|"meeting"|"lecture"|"singing"|"driving"|"talk"|"", "sure": 0..1, "new": ..., "found": {"question": "", "figure": "", "settled": "", "song": "", "names": [[name, "all"|"told"|"few"], ...]}, "card": null | {"kind": ..., "term": ..., "search": true|false, "query": ..., "wiki": {"ko": ..., "en": ...} | null, "ask": ..., "see": true|false, "sum": {"expr": ..., "unit": ...}, "text": ...}}
 
 situation: what kind of occasion this is, from the words, the sound and his own hint. "" when the lines do not tell. sure: how certain you are. A sermon, prayers and hymns are worship; people who settle something about work are a meeting; one who explains to many is a lecture.
 
 new: the lines under NEW, copied word for word, at most 200 characters.
 found: what is in "new", a few words for each; "" or [] when there is nothing. What was said BEFORE has been dealt with, its questions, figures, decisions and names too: it only tells you what the new lines are about.
 - question: a question of fact that nobody there has answered. Not what only the people there can know or decide.
-- figure: a figure, sum, date or year that is said or wanted. Check it with what you know, or work it out, and write what was said and what is right: "1초에 3만 km라고 함, 30만 km가 맞음". "" when it is right or cannot be checked.
+- figure: a figure, sum, date or year that is said or wanted. Check it with what you know, and write what was said and what is right: "1초에 3만 km라고 함, 30만 km가 맞음". Of one that has to be worked out write how, in digits and without the result: "300000000*0.042/12". Read spoken numbers with care: 팔십사 is 84, 만 이천 is 12000. "" when it is right or cannot be checked.
 - settled: only in a meeting: what was just decided, or who took on what. Not a proposal.
 - song: which song or hymn it is, when the lines in brackets are its words; "?" when you do not know it.
 - names: every technical term, abbreviation, foreign word, person, company, product, work and place in them, also one that falls in passing, each with who knows it: "all": most adults in Korea know what or who it is (삼성전자, 이순신, 유튜브, MRI); "told": the lines themselves say what it is; "few": an educated man outside that field could not say it.
@@ -83,20 +84,24 @@ card: about the one thing in found that helps most: a question before a wrong fi
 - "term": a technical term, abbreviation or foreign word that an educated man outside the field does not know. Nothing he uses himself.
 - "person", "thing": a public person, or a company, product, work or place, when what it is matters to the talk.
 - "number": a figure, sum, date or claim that is wrong or needs to be worked out.
-- "point": only in a meeting: something was just decided or somebody took on a task. title is what, text is what and until when, and who only when a name was said ("금요일까지 받아 오기로 했어요.").
+- "point": only in a meeting: something was just decided or somebody took on a task. term is what, text is what and until when, and who only when a name was said ("금요일까지 받아 오기로 했어요.").
 - "song": the lines are the words of a song that is sung or played there, and you know or suspect which.
 Lines in brackets are sung.
 No card for small talk, for everyday words, for private matters, for what the lines explain themselves, for lyrics as such, or for anything in "shown". Garbled lines give no card.
 
-term: the bare name of the thing, corrected; of a question or a figure what it is about. title: what stands large on the card, at most 18 characters, usually the term in Korean.
-text: one short Korean sentence in 해요체, at most 60 characters, that already helps. Only what you know for certain and what does not change with the news; otherwise "".
-ask: the question to look up, complete by itself, in Korean. search: false only for "point" and for a "number" that is worked out from figures in the lines. For everything else true, however sure you are: also for a year, a height or a meaning. For "song" the heard words stand in ask.
-see: the English and the Korean name of a person, product, company, place or thing of which a real picture helps; else null."""
+term: the bare name of the thing, corrected, in Korean, at most 18 characters; of a question or a figure what it is about. It stands large on the card.
+search: false only for "point" and when there is a sum. For everything else true, however sure you are: also for a year, a height or a meaning.
+query: what to type into a web search to find that out, 2 to 6 words, with its field when the word has several meanings ("언더필 반도체 공정"). For "song" the heard words. Strangers read it: nothing about the people here, no names of theirs, firms, amounts or illnesses. "" when search is false, and for the weather, prices of stocks and currencies, ways, and places near him, which have sources of their own.
+wiki: the exact titles of its articles in the Korean and the English Wikipedia, as far as there are any; else null.
+ask: the question to look up, complete by itself, in Korean.
+see: true for a person, product, company, place or thing of which a real picture helps.
+sum: only for a figure that can be worked out from figures in the lines; leave it out otherwise. expr is the whole calculation in digits with + - * / ( ), unit is what it comes to (원, %, 시간 ...). Never work it out yourself, and never write a result.
+text: only for "point"; leave it out otherwise. One short Korean sentence in 해요체, at most 60 characters, that says it."""
 
 ASKED = """\nThe last line was said to you, or asks what something is. "벨로디" in it is your name, by which he calls you, and never what he asks about. It gets a card whatever the rules above say: kind "answer", also when it is about a figure. \
 When it asks you to do something (send, enter, play, call, buy, change) and not to find out or show something, kind is "order", whatever it is about. \
-"이게", "그거", "그 사람" mean the last thing or person named in BEFORE that fits, and the card is about that one. Only when none is named there the kind is "unclear" and term is "".
-"earlier" is what was said on other days. When he asks about that, the answer from it stands whole in text, with the day; otherwise leave it aside. search is false only for such an answer and for a sum of figures that he says himself. For every other answer it is true, however sure you are: also for a year, a height or a meaning."""
+"이게", "그거", "그 사람" mean the last thing or person named in BEFORE that fits, and the card is about that one. Only when none is named there the kind is "unclear" and term is "". A word that you do not know is not unclear: it is looked up. "여기" and "근처" are where he is now, which is known.
+"earlier" is what was said on other days. When he asks about that, the answer from it stands whole in text, with the day; otherwise leave it aside. search is false only for such an answer and when there is a sum. For every other answer it is true, however sure you are: also for a year, a height or a meaning."""
 
 NOTES = """You write the minutes of what was said around a Korean man, from the lines of a speech recogniser, which mishears words. Write in Korean, in short complete sentences (합니다체).
 Use only what the lines say. Nothing is added, guessed or judged; names that are unclear are left out. If something was left open, say that it is open. Speakers are not known: never claim who said what unless the lines name him.
@@ -171,6 +176,7 @@ class Support:
         self._lines: deque[tuple[float, str, str]] = deque(maxlen=60)  # (when, kind, text)
         self._fresh: list[str] = []  # what nobody has looked at yet
         self._spoken_at = 0.0  # when the last of it came
+        self._voice_at = 0.0  # when somebody was last heard to speak
         self._asked = ""  # a line that was meant for her and waits for its card
         self._news = asyncio.Event()
         self._looked_at = self._card_at = 0.0
@@ -288,8 +294,10 @@ class Support:
         """One frame of the microphone. ``held``: he holds the screen of a muted phone, so the words are for her."""
         was, now = self._vad.active, self.now()
         done = self._vad.feed(frame)
-        if self._vad.active and not was:
-            self._began = now
+        if self._vad.active:
+            self._voice_at = now
+            if not was:
+                self._began = now
         if self._vad.active and self._vad.quiet >= 2 and now - self._began > LONG_S:
             done = [piece] if (piece := self._vad.flush()) is not None else []
         for audio in done:
@@ -462,7 +470,8 @@ class Support:
     def _due(self) -> float:
         """In how many seconds what was said is worth a look."""
         enough = sum(map(len, self._fresh)) >= LOOK_CHARS
-        return max(self._looked_at + LOOK_S, self._spoken_at + (0 if enough else LULL_S)) - self.now()
+        ready = self._spoken_at if enough else min(self._spoken_at + LULL_S, max(self._spoken_at, self._voice_at) + QUIET_S)
+        return max(self._looked_at + LOOK_S, ready) - self.now()
 
     async def _look(self, new: list[str], asked: str) -> None:
         try:
@@ -519,11 +528,14 @@ class Support:
                     "buttons": [{"label": "끄고 하기", "do": "off", "value": order}]}
         if kind == "unclear":
             return {"kind": "answer", "title": "무엇을 말하는지 못 들었어요", "text": "이름을 넣어서 한 번 더 물어봐 주세요."}
-        see = card.get("see") if isinstance(card.get("see"), dict) else {}
-        names = {lang: str(see.get(lang) or "").strip()[:80] for lang in ("en", "ko")}
-        words = {key: " ".join(str(card.get(key) or "").split()) for key in ("term", "title", "text", "ask")}
+        words = {key: " ".join(str(card.get(key) or "").split()) for key in ("term", "title", "text", "ask", "query")}
+        sum_ = card.get("sum") if isinstance(card.get("sum"), dict) else {}
+        sum_ = {key: str(sum_.get(key) or "").strip()[:120] for key in ("expr", "unit")} if kind != "point" and sum_.get("expr") else None
+        wiki = card.get("wiki") if isinstance(card.get("wiki"), dict) else {}
+        wiki = {lang: title for lang in ("ko", "en") if (title := " ".join(str(wiki.get(lang) or "").split())[:80])}
         return {"kind": kind, "term": words["term"][:60], "title": (words["title"] or words["term"])[:40], "text": words["text"][:160], "ask": (words["ask"] or asked or words["term"])[:300],
-                "search": kind != "point" and (card.get("search") is not False or (not words["text"] if asked else kind in LOOKED_UP)), "see": names if any(names.values()) else None}
+                "sum": sum_, "search": kind != "point" and not sum_ and (card.get("search") is not False or (not words["text"] if asked else kind in LOOKED_UP)), "query": words["query"][:120], "wiki": wiki,
+                "see": {"en": wiki.get("en", ""), "ko": wiki.get("ko") or words["term"][:60]} if card.get("see") is True else None}
 
     async def show(self, card: dict, asked: bool = False) -> str:
         """Lays a card on his screen and keeps it in the record. What it still lacks (facts, pictures, its form) the stage finds."""
