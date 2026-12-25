@@ -227,6 +227,7 @@ class AudioOffMainThreadTest {
         object : VoiceLink {
             override val isOnline get() = online
             override fun connect(host: String, token: String) {}
+            override fun disconnect() { online = false }
             override fun sendText(text: String) = sent.add(text)
             override fun sendBinary(bytes: ByteArray) = online
         }

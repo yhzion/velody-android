@@ -1,16 +1,16 @@
 package io.github.yhzion.velody.ui
 
+import java.time.LocalDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class HudFormatTest {
     @Test
-    fun `clock formats as zero padded 24 hour time`() {
-        assertEquals("09:05", formatClock(9, 5))
-        assertEquals("00:00", formatClock(0, 0))
-        assertEquals("23:59", formatClock(23, 59))
-        assertEquals("00:00", formatClock(24, 60))
-        assertEquals("23:03", formatClock(-1, 3))
+    fun `clock rolls the day at midnight and switches to afternoon at noon`() {
+        val night = LocalDateTime.of(2026, 1, 1, 23, 59, 59)
+        assertEquals("1월 1일 목요일\n오후 11:59:59", formatClock(night))
+        assertEquals("1월 2일 금요일\n오전 12:00:00", formatClock(night.plusSeconds(1)))
+        assertEquals("1월 2일 금요일\n오후 12:00:00", formatClock(night.plusSeconds(1).plusHours(12)))
     }
 
     @Test

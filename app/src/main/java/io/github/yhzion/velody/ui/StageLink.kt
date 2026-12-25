@@ -178,7 +178,8 @@ class StageFeed {
 
     private fun music(music: MusicState): String =
         """{"type":"music","id":${JSONObject.quote(music.current?.id.orEmpty())},""" +
-                """"position":${music.positionMs},"playing":${music.playing}}"""
+                """"title":${JSONObject.quote(music.current?.title.orEmpty())},"artist":${JSONObject.quote(music.current?.artist.orEmpty())},"radio":${music.current?.radio == true},""" +
+                """"position":${music.positionMs},"playing":${music.playing},"previous":${music.previous},"next":${music.next},"shuffle":${music.shuffle},"repeatOne":${music.repeatOne}}"""
 
     /** The waiting question with its buttons lies above whatever the page shows; "done" takes it off. */
     private fun question(question: Question?): String {

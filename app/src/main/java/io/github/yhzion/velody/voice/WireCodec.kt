@@ -101,12 +101,16 @@ object WireCodec {
     fun music(action: String): String =
         JSONObject().put("type", "music").put("action", action).toString()
 
-    fun playback(trackId: String, positionMs: Long, playing: Boolean): String =
+    fun playback(trackId: String, positionMs: Long, playing: Boolean, remaining: Int? = null,
+                 next: String? = null, playlist: String? = null): String =
         JSONObject()
             .put("type", "playback")
             .put("track_id", trackId)
             .put("position_ms", positionMs)
             .put("playing", playing)
+            .putOpt("remaining", remaining)
+            .putOpt("next_id", next)
+            .putOpt("playlist", playlist)
             .toString()
 
     fun ping(t: Long): String = JSONObject().put("type", "ping").put("t", t).toString()
@@ -183,7 +187,8 @@ object WireCodec {
         if (obj == null) return null
         val id = obj.optText("id")
         if (id.isEmpty()) return null
-        return Track(id = id, durationMs = obj.optLong("duration_ms", 0L), url = obj.stringOrNull("url"))
+        return Track(id, obj.optLong("duration_ms", 0L), obj.stringOrNull("url"), obj.optText("title"),
+            obj.optText("artist"), obj.stringOrNull("playlist"), obj.optBoolean("radio"))
     }
 
     /** "#rrggbb" (or "#aarrggbb") -> opaque/ARGB Long. Returns null for invalid input. */

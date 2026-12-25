@@ -270,6 +270,25 @@ class HoldToTalkTest {
     }
 
     @Test
+    fun turningOffIsSeparateFromMutingAndLeavesOnlyTheOnButton() {
+        wholeScreen()
+        compose.onNodeWithContentDescription("벨로디 끄기").performClick()
+        pass(300)
+        compose.onNodeWithText("취소").performClick()
+        pass(300)
+        compose.onNodeWithContentDescription("마이크").assertExists()
+        compose.onNodeWithContentDescription("벨로디 끄기").performClick()
+        pass(300)
+        compose.onNodeWithText("끄기").performClick()
+        pass(300)
+        compose.onNodeWithContentDescription("마이크").assertDoesNotExist()
+        compose.onNodeWithText("벨로디 켜기").performClick()
+        pass(300)
+        compose.onNodeWithContentDescription("마이크").assertExists()
+        assertTrue(done.isEmpty())
+    }
+
+    @Test
     fun theScreenTalksOnlyWhileItIsMutedAndTheButtonChangesThat() {
         wholeScreen()
         val button = compose.onNodeWithContentDescription("마이크")

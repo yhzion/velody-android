@@ -31,7 +31,7 @@ const unit = (v) => {
 
 /** How the camera goes through a scene: its height at the beginning and the end, how much the way turns, and how fast. */
 const TOGETHER = 0.6; // s without a voice: when it rests less, the next line stands with the one before it
-const [WIDE, TALL] = [2.4, 4.4]; // her own radii: how far her arms reach to each side while she has some, and how high she is then
+const [WIDE, TALL] = [2.25, 3.6]; // in radii, including her reach, sway and headdress
 const LEAST = 26; // css px: no letter of a line is smaller while it is sung
 const CLOSE = 1.8; // times: so far the lens can be drawn in
 const DRAWN = 0.45; // of itself in a second
@@ -72,10 +72,10 @@ const TOP = { y: 0.8, r: 0.5 };
 const MOST = { wall: 1, shadow: 1, scatter: 2, road: 2, door: 2, wrap: 3 }; // how often lines of one song may stand like that
 export const TITLE = -1; // its number among the lines
 /** The lines as they stand in the space: before the first one there may be time for the title. */
-export function linesOf({ lyrics = [], title = '' }) {
+export function linesOf({ lyrics = [], title = '', sleeve = false }) {
   const lines = lyrics.filter((l) => l.t != null);
   const first = lines[0]?.t ?? 0;
-  if (!title || first <= 4) return lines;
+  if (sleeve || !title || first <= 4) return lines;
   const till = Math.min(first - 1.2, 6);
   return [{ n: TITLE, t: 0.9, end: till, text: title, chars: [...title.replace(/\s/g, '')].map(() => 0.9) }, ...lines];
 }
@@ -103,7 +103,7 @@ export function planned({ music, plan, screen }) {
     return { n: l.n, t: l.t, end: l.end, chars: l.chars, text: l.text, on, falls: !!s.lines?.[l.n]?.act, long: l.text.length, large: plan.large ?? 1 };
   });
   const seed = Math.floor(chance([...String(music.id ?? music.title)].reduce((a, c) => (Math.imul(a, 31) + c.codePointAt(0)) | 0, 7)) * 1e6);
-  return { music: { beats: music.beats, duration: music.duration ?? music.beats.duration, points: music.points, wide: music.wide, along: music.along }, scenes, lines, screen, seed };
+  return { music: { beats: music.beats, duration: music.duration ?? music.beats.duration, points: music.points, along: music.along }, scenes, lines, screen, seed };
 }
 
 /** The matters and forms of a scene as the page needs them, with the opening or the upper side that a form has. */
@@ -196,8 +196,7 @@ export class Way {
   constructor({ music, scenes, lines, screen, seed }, old = null, keep = 0) {
     Object.assign(this, { seed, screen });
     this.beats = music.beats;
-    this.wide = music.wide ?? WIDE; // more when others dance beside her
-    this.points = music.points ?? []; // [from, till] wherever she dances the point of the song: then she has arms and legs, and wants to be seen whole
+    this.points = music.points ?? []; // the whole score, including steps with tucked-in hands and feet
     this.duration = Math.max(8, music.duration || 240);
     this.lens = lens(screen.w, screen.h);
     const kept = old ? old.scenes.filter((s) => s.t < keep) : [];
@@ -1308,11 +1307,24 @@ export class Way {
         const h = this.read(s, 'she', i / RATE, [0, 0, 0, 0, 0], 5);
         const q = this.seen(cam, [h[0], h[1] + h[4] + h[3], h[2]]);
         const p = this.grown(i / RATE);
-        const hers = q[2] < 0.5 ? 0 : Math.max((Math.abs(q[0]) + h[3] * lerp(0.4, this.wide, p)) / q[2] / tx, (Math.max(-q[1], q[1] + h[3] * (TALL - 2) * p) + h[3] * 0.4) / q[2] / ty);
-        const own = clamp(Math.min(0.9 / most, hers < 1 ? 1 / hers : CLOSE), 1, CLOSE);
+        const hers = q[2] < 0.5 ? 0 : Math.max((Math.abs(q[0]) + h[3] * lerp(0.4, WIDE, p)) / q[2] / tx, (Math.abs(q[1] + h[3] * (TALL / 2 - 1) * p) + h[3] * lerp(0.4, TALL / 2, p)) / q[2] / ty);
+        const own = clamp(Math.min(0.9 / most, p ? 0.91 / hers : hers < 1 ? 1 / hers : CLOSE), 1, CLOSE);
         z[i] = i < sung ? Math.min(z[i], own) : own;
       }
       sung = Math.max(sung, Math.ceil((e + 0.3) * RATE));
+    }
+    // Frame the dancer between lines too. Leave room for the actual sole and the headdress on a leap.
+    for (let i = 0; i < n; i++) {
+      const t = i / RATE, weight = this.grown(t);
+      if (!weight) continue;
+      const s = this.scene(t);
+      const [x, y, depth, r, jump] = this.read(s, 'she', t, [0, 0, 0, 0, 0], 5);
+      const cam = this.at(t, s);
+      if (cam.up[1] < 0.85) continue;
+      const [u, v, d] = this.seen(cam, [x, y + jump, depth]);
+      if (d < 2 * r) continue;
+      const extent = Math.max((Math.abs(u) + WIDE * r) / tx, (Math.max(-v, v + TALL * r) + 0.15 * r) / ty);
+      z[i] = Math.min(z[i], lerp(CLOSE, Math.max(0.72, 0.9 * d / extent), weight));
     }
     const k = 1 + DRAWN / RATE; // no quicker than a hand turns the ring
     for (let i = 1; i < n; i++) z[i] = Math.min(z[i], z[i - 1] * k);
@@ -1417,16 +1429,21 @@ export class Way {
       if ((next?.t0 ?? s.end) - o.t1 > 2.4) rest(o.t1 + 0.5, (next?.t0 ?? s.end) - 1.6);
     });
     if (!s.boards.length) rest(s.t + 1.5, s.end - 2);
-    const [open, shut] = [s.t + (before ? (/out|lift/.test(before.kind) ? 2.4 : 1) : 0), s.end - (s.leave ? 3.4 : 0)]; // on her way through a link she has other things to do
+    const [open, shut] = [s.t + (before ? (/out|lift/.test(before.kind) ? 2.4 : 1) : 0), s.end - (s.leave ? (s.leave.kind === 'onto' ? 1.8 : 3.4) : 0)];
     for (const [a, b] of this.points) for (const [i, o] of [null, ...verses].entries()) { // line by line, and before the first one
       const [p, q] = [Math.max(a, open, o ? o.t0 - 0.3 : -Infinity), Math.min(b, shut, (verses[i]?.t0 ?? Infinity) - 0.3)];
       if (q - p < 0.7) continue;
-      const at = this.floor(s, p, q, o && o.read > p + 0.3 ? o : null);
-      if (!at) continue;
-      for (let k = spots.length - 1; k > 0; k--) if (spots[k].t > p - 0.8 && spots[k].t < q - 0.4) spots.splice(k, 1);
-      put(p - 0.7, at.x, at.y, at.z, at.r);
-      spots.sort((u, v) => u.t - v.t);
+      for (let start = p; start < q; ) {
+        const end = q - start > 4 ? start + 3 : q;
+        const at = this.floor(s, start, end, o && o.read > start ? o : null);
+        if (at) {
+          for (let k = spots.length - 1; k > 0; k--) if (spots[k].t > start - 0.8 && spots[k].t < end - 0.4) spots.splice(k, 1);
+          put(start - 0.7, at.x, at.y, at.z, at.r);
+        }
+        start = end;
+      }
     }
+    if (this.points.length) spots.sort((a, b) => a.t - b.t);
     singalong.comes(this, s, spots, put, forward);
     const after = s.leave;
     if (after) { // she is the first through it
@@ -1478,28 +1495,28 @@ export class Way {
     while (leave.she > s.end - 4 && beyond(this.read(s, 'she', leave.she, [0, 0, 0, 0, 0], 5))) leave.she -= 1 / RATE;
   }
 
-  /** How much of her limbs she has at a moment, 0..1. */
+  /** Room to reserve for the solo, 0..1. */
   grown(t) {
     let most = 0;
     for (const [a, b] of this.points) most = Math.max(most, smooth((t - a + 0.7) / 0.5) * smooth((b + 0.6 - t) / 0.5));
     return most;
   }
 
-  /** The place from which her dance is seen best between two moments: whole, as large as may be, not before the line `o` that is sung, perhaps on top of it. */
+  /** A spot on the ground from which her dance is seen whole without crossing the words. */
   floor(s, from, till, o) {
     const { tx, ty } = this.lens;
     const frames = [0, 0.25, 0.5, 0.75, 1].map((u) => {
       const cam = this.at(lerp(from, till, u), s);
-      return { ...cam, right: cross3(cam.look, cam.up), line: o && this.frame(cam, o) };
+      return { ...cam, line: o && this.frame(cam, o) };
     });
     const { eye, look } = frames[2];
     const l = Math.hypot(look[0], look[2]) || 1;
     const [ux, uz] = [look[0] / l, look[2] / l];
     const tries = [];
-    for (const far of [4.5, 6, 8, 11, 15]) for (const u of [-0.8, -0.62, -0.42, -0.2, 0, 0.2, 0.42, 0.62, 0.8]) for (const r of [0.8, 0.62, 0.48]) tries.push([eye[0] + (ux - uz * u * tx) * far, 0, eye[2] + (uz + ux * u * tx) * far, r]);
-    if (o && o.on !== 'road') for (const u of [-0.32, 0, 0.32]) for (const r of [0.8, 0.62, 0.48, 0.36]) {
-      const w = o.w * o.fit;
-      tries.push([o.x - Math.sin(o.facing) * w * u, o.y0 + (o.on === 'hang' ? o.h : o.h * o.fit) * 0.98, o.z + Math.cos(o.facing) * w * u, r]);
+    for (const far of [3.6, 4.5, 6, 8, 11, 15]) for (const u of [-0.8, -0.62, -0.42, -0.2, 0, 0.2, 0.42, 0.62, 0.8]) {
+      const x = eye[0] + (ux - uz * u * tx) * far, z = eye[2] + (uz + ux * u * tx) * far;
+      const y = this.ground(s, x, z, s.ground?.relief);
+      for (const r of [0.8, 0.62, 0.48, 0.36]) tries.push([x, y, z, r]);
     }
     const stones = [...(s.solid ?? []), ...s.boards.filter((b) => b.t0 < till + 1).flatMap((b) => b.stones ?? [])];
     let best = null;
@@ -1510,9 +1527,11 @@ export class Way {
       for (const cam of frames) {
         const [a, b, far] = this.seen(cam, [x, y, z]);
         if (far < 3.4 * r) { score -= 8; continue; }
-        const [x0, x1, y0, y1] = [(a - this.wide * r) / far, (a + this.wide * r) / far, (b - 0.2 * r) / far, (b + TALL * r) / far];
-        score -= 30 * (Math.max(0, x1 - tx * 0.98) + Math.max(0, -tx * 0.98 - x0) + Math.max(0, y1 - ty * 0.98) + Math.max(0, -ty * 0.98 - y0));
-        score += 5 * Math.min(r / far / Math.min(tx, ty), 0.2);
+        const [x0, x1, y0, y1] = [(a - WIDE * r) / far, (a + WIDE * r) / far, (b - 0.1 * r) / far, (b + TALL * r) / far];
+        score -= 30 * (Math.max(0, x1 - tx * 0.92) + Math.max(0, -tx * 0.92 - x0) + Math.max(0, y1 - ty * 0.9) + Math.max(0, -ty * 0.84 - y0));
+        const size = r / far / Math.min(tx, ty);
+        score += 6 * Math.min(size, 0.2) - 22 * Math.max(0, 0.12 - size);
+        if (a * s.side < 0) score -= 0.7; // prefer one wing to a leap across every new line
         if (cam.line) {
           const [ox, oy] = [Math.min(x1, cam.line[2]) - Math.max(x0, cam.line[0]), Math.min(y1, cam.line[3]) - Math.max(y0, cam.line[1])];
           if (ox > 0 && oy > 0) score -= 3 + (45 * ox * oy) / ((cam.line[2] - cam.line[0]) * (cam.line[3] - cam.line[1]));
@@ -1583,24 +1602,29 @@ export class Way {
       const [x, y, z, r, leap] = s.she.subarray(i * 5, i * 5 + 5);
       const q = this.seen(cam, [x, y + leap + r, z]);
       const p = (grown[i] = this.grown(t));
-      const wide = r * (1 + (this.wide - 1) * p);
+      const wide = r * lerp(1, WIDE, p);
       const room = (left, right, weight) => [q[0] - left, right - q[0]].forEach((v, c) => (need[c][i] = Math.max(need[c][i], v * weight)));
       if (q[2] < (keep + 1) * r && q[2] > -2.5 * r) { // where her way leads past the camera she goes past beside the picture, not through the lens
         const out = Math.max(0, q[2]) * tx + 1.5 * r;
         room(-out, out, smooth(keep + 1 - q[2] / r) * smooth(q[2] / r + 2.5));
         lens[i] = 1;
       }
-      seen.set([q[0], q[2] * tx * 0.98 - wide], i * 2);
+      // The zoom pass can widen the lens for a sidestep. Leave a gutter beyond the words for her outstretched hand.
+      seen.set([q[0], q[2] * tx * lerp(0.98, 1.05, p) - wide], i * 2);
       if (q[2] < 0.3) continue;
       for (const b of lines) { // and she steps aside from a line that is being read
         if (t < b.t0 - 0.9 || t > b.read + 0.9) continue;
         const [c, d] = b.ends.map((p) => this.seen(cam, p));
         const far = (c[2] + d[2]) / 2;
-        if (Math.min(c[2], d[2]) < 0.3 || far < q[2]) continue;
+        if (Math.min(c[2], d[2]) < 0.3 || (!p && far < q[2])) continue;
         const middle = (c[1] + d[1]) / 2 / far;
         const high = Math.min((q[1] + r * (1 + (TALL - 2) * p)) / q[2], middle + b.half / far) - Math.max((q[1] - r * (1 - 0.2 * p)) / q[2], middle - b.half / far);
         const [x0, x1] = [Math.min(c[0] / c[2], d[0] / d[2]) * q[2], Math.max(c[0] / c[2], d[0] / d[2]) * q[2]];
-        if (high > 0 && x0 - wide < q[0] && x1 + wide > q[0]) room(x0 - wide, x1 + wide, smooth((t - b.t0 + 0.9) / 0.8) * smooth((b.read + 0.9 - t) / 0.8) * smooth(((high * q[2]) / r) * 6));
+        // Keep both alternatives for the duration of a line, even when she already clears it on the other side.
+        // Otherwise the return from a sidestep takes her straight through the words.
+        if (high > 0 && (p || (x0 - wide < q[0] && x1 + wide > q[0]))) {
+          room(x0 - wide, x1 + wide, smooth((t - b.t0 + 0.9) / 0.8) * smooth((b.read + 0.9 - t) / 0.8) * smooth(((high * q[2]) / r) * 6));
+        }
       }
     }
     // She goes to one side for as long as something is in her way, and early enough: not less because the movement is a soft one.
@@ -1630,6 +1654,25 @@ export class Way {
     }
     const soft = eased(aside, 3, 0.14);
     for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) s.she[i * 5 + c] += soft[i * 3 + c];
+    // The camera may be looking up at a gate. Back along the ground until the soles clear the lower edge;
+    // the last step through a raised opening is a leap, not a walk through the thing it stands on.
+    for (let i = 0; i < n; i++) {
+      if (!grown[i]) continue;
+      const t = s.t + (i - s.pad) / RATE;
+      const cam = this.at(t, s);
+      if (cam.up[1] < 0.85) continue;
+      const a = i * 5, h = s.she;
+      const q = this.seen(cam, [h[a], h[a + 1] + h[a + 4], h[a + 2]]);
+      if (q[2] <= 0 || q[1] >= -0.8 * ty * q[2]) continue;
+      const length = Math.hypot(cam.look[0], cam.look[2]);
+      const forward = (cam.look[0] * cam.up[0] + cam.look[2] * cam.up[2]) / length + 0.8 * ty * length;
+      const need = (-0.8 * ty * q[2] - q[1]) * grown[i];
+      const gate = s.leave && /into|onto/.test(s.leave.kind) ? smooth((t - s.end + 8) / 3) : 0;
+      const back = Math.min(5, need / Math.max(0.1, forward)) * (1 - gate);
+      h[a] += cam.look[0] * back / length;
+      h[a + 2] += cam.look[2] * back / length;
+      h[a + 4] += gate * need / (cam.up[1] + 0.8 * ty * cam.look[1]);
+    }
   }
 
   // ---------------------------------------------------------------- the things of a scene
@@ -1676,10 +1719,11 @@ export class Way {
       const seen = [0.15, 0.5, 0.85].map((u) => lerp(b.t0, b.t1, u)).map((t) => [this.read(s, 'at', t), this.read(s, 'she', t, [0, 0, 0, 0, 0], 5)]);
       for (const [e, h] of seen) sights.push({ eyes: [e], aims: [[h[0], h[1] + h[4] + h[3] * 1.2, h[2]]], x: h[0], z: h[2], far: 16 });
     }
-    for (const [a, b] of this.points) for (const u of [0.1, 0.5, 0.9]) { // and while she dances the point of the song
-      const t = lerp(a, b, u);
+    for (const [a, b] of this.points) for (const u of [0.1, 0.5, 0.9]) {
+      const t = lerp(Math.max(a, s.t), Math.min(b, s.end), u);
+      if (t <= s.t || t >= s.end) continue;
       const h = this.read(s, 'she', t, [0, 0, 0, 0, 0], 5);
-      if (t > s.t && t < s.end) sights.push({ eyes: [this.read(s, 'at', t)], aims: [0.6, 2, 3.2].map((k) => [h[0], h[1] + h[4] + h[3] * k, h[2]]), x: h[0], z: h[2], far: 16 });
+      sights.push({ eyes: [this.read(s, 'at', t)], aims: [0.4, 1.4, 2.6].map((k) => [h[0], h[1] + h[4] + h[3] * k, h[2]]), x: h[0], z: h[2], far: 16 });
     }
     sights.push(...singalong.sights(this, s));
     const hosts = s.boards.flatMap((b) => b.stones);

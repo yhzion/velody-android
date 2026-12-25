@@ -98,6 +98,7 @@ class Seen:
     caption: str
     source: str
     picture: Image.Image
+    released: str = ""
 
 
 @dataclass
@@ -116,8 +117,8 @@ class Evidence:
     named: threading.Event = field(default_factory=threading.Event)  # a catalogue has said how artist and album are called
     tried: list[str] = field(default_factory=list)  # words with which the artist was looked for
 
-    def add(self, kind: str, caption: str, source: str, picture: Image.Image) -> None:
-        self.pictures.append(Seen(kind, caption, source, picture))
+    def add(self, kind: str, caption: str, source: str, picture: Image.Image, released: str = "") -> None:
+        self.pictures.append(Seen(kind, caption, source, picture, released))
 
     def report(self) -> str:
         """For song, album and artist: where a picture was found, or that there is none."""
@@ -168,7 +169,7 @@ def _shop(country: str, title: str, artist: str, found: Evidence) -> None:
     for kind, song in (("song", next(iter(alone), None)), ("album", next(iter(album), None))):
         if song:
             found.add(kind, f'cover of the {"single" if kind == "song" else "album"} "{song["collectionName"]}" by {song["artistName"]}, '
-                            f'{song["releaseDate"][:4]}, {song["primaryGenreName"]}', "Apple", _picture(song["artworkUrl100"].replace("100x100", "600x600")))
+                            f'{song["releaseDate"][:4]}, {song["primaryGenreName"]}', "Apple", _picture(song["artworkUrl100"].replace("100x100", "600x600")), song["releaseDate"][:10])
 
 
 def _annotated(title: str, artist: str, found: Evidence) -> None:
@@ -660,6 +661,20 @@ def decent(words: str) -> str:
     return words if re.search(r"[A-Za-z]", words) else ""
 
 
+def sleeve(track: dict, found: Evidence) -> dict:
+    """A small display copy, never an artist photo or a video frame. Do not send it to the painter."""
+    choices = [p for p in found.pictures if p.kind in ("song", "album")]
+    if not choices:
+        return {}
+    p = min(choices, key=lambda p: (not p.released, p.kind != "album"))
+    cover = p.picture.copy()
+    cover.thumbnail((400, 400), Image.Resampling.LANCZOS)
+    KEPT.mkdir(parents=True, exist_ok=True)
+    file = KEPT / f"{_named(track)}-cover.webp"
+    cover.save(file, "WEBP", quality=86)
+    return {"cover": f"/media/heard/{file.name}", "released": p.released}
+
+
 class Concept:
     """The sheet of one song. It grows while the song may be playing already: nobody has to wait for it, and what is made from then on
     follows it."""
@@ -667,6 +682,8 @@ class Concept:
     def __init__(self, track: dict, model: str):
         self.track, self.model = track, model
         self.sheet: dict[str, str] = {}
+        self.sleeve = {}
+        self.covered = asyncio.Event()
         self.found: Evidence | None = None  # what it was read from, when it has just been read
         self.seen = asyncio.Event()  # its colours and its light are settled, or it will have none
         self.known = asyncio.Event()  # all is there that a painter needs, or nothing will come
@@ -680,11 +697,23 @@ class Concept:
         try:
             if file.is_file() and "COLOURS" in (kept := json.loads(file.read_text())):  # else it is from the time before the styles
                 self.sheet = kept
+                self.sleeve = kept.pop("_sleeve", {})
+                if not self.sleeve and self.track.get("artist") and not self.track["id"].startswith("velody-"):
+                    self.seen.set()
+                    self.known.set()
+                    old = Evidence()
+                    await asyncio.to_thread(_shop, "us", music._clean_title(title), self.track["artist"], old)
+                    self.sleeve = await asyncio.to_thread(sleeve, self.track, old)
+                    if self.sleeve:
+                        file.write_text(json.dumps({**kept, "_sleeve": self.sleeve}, ensure_ascii=False))
                 log.info("%s: its concept is known", title)
                 return
             if not self.track.get("artist") or "_sung" in self.track or self.track["id"].startswith("velody-"):
                 return  # a song of her own has no world yet
             found = self.found = await asyncio.to_thread(look_up, self.track)
+            with contextlib.suppress(OSError):
+                self.sleeve = await asyncio.to_thread(sleeve, self.track, found)
+            self.covered.set()
             looked = time.monotonic() - t0
             if not found.pictures and not found.frames:
                 log.info("%s: no picture of the song was found in %.1fs, it is painted from its words alone", title, looked)
@@ -694,13 +723,14 @@ class Concept:
                 log.warning("%s: nobody could read its pictures, it is painted from its words alone", title)
                 return
             file.parent.mkdir(exist_ok=True)
-            file.write_text(json.dumps(self.sheet, ensure_ascii=False))
+            file.write_text(json.dumps({**self.sheet, "_sleeve": self.sleeve}, ensure_ascii=False))
             log.info("%s: concept after %.1fs, sources %.1fs (%s | %s; %d frames of video %s; %s): %s", title, time.monotonic() - t0, looked, found.report(),
                      "; ".join(p.caption for p in _chosen(found.pictures)), len(found.frames), found.video or "-",
                      ", ".join(where for where, _ in found.texts), " | ".join(f"{k} {v}" for k, v in self.sheet.items()))
         except Exception:  # noqa: BLE001  the song goes on without it
             log.exception("%s: no concept", title)
         finally:
+            self.covered.set()
             for limit in limits:
                 limit.cancel()
             self.seen.set()

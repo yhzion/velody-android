@@ -23,12 +23,24 @@ enum class VoiceState(val wire: String) {
 
 enum class Connection { OFFLINE, CONNECTING, ONLINE }
 
-data class Track(val id: String, val durationMs: Long = 0, val url: String? = null)
+data class Track(
+    val id: String,
+    val durationMs: Long = 0,
+    val url: String? = null,
+    val title: String = "",
+    val artist: String = "",
+    val playlist: String? = null,
+    val radio: Boolean = false,
+)
 
 data class MusicState(
     val current: Track? = null,
     val playing: Boolean = false,
     val positionMs: Long = 0,
+    val previous: Boolean = false,
+    val next: Boolean = false,
+    val shuffle: Boolean = false,
+    val repeatOne: Boolean = false,
 )
 
 /** What the boss said. Corrections of a sentence keep its [seq]. */
@@ -144,6 +156,7 @@ data class UiState(
     val needsPermission: Boolean = false,
     /** The question that waits; null when none does. */
     val question: Question? = null,
+    val powered: Boolean = true,
 )
 
 /** The state after [event], for the events that only change what is shown. */
@@ -170,6 +183,7 @@ fun UiState.linked(connection: Connection): UiState = when (connection) {
 /** What the screen may ask of the controller. */
 interface VoiceControllerApi {
     val ui: StateFlow<UiState>
+    fun power(on: Boolean)
 
     /** Short tap on Velody: ends the exchange that is open, or turns to her in a continuous conversation. */
     fun onOrbTap()
@@ -223,6 +237,7 @@ open class PreviewVoiceController(initial: UiState = UiState()) : VoiceControlle
         state.value = value
     }
 
+    override fun power(on: Boolean) { state.value = state.value.copy(powered = on) }
     override fun onOrbTap() {}
     override fun toggleMute() {}
     override fun onHold() {}

@@ -82,6 +82,12 @@ class StageLinkTest(unittest.IsolatedAsyncioTestCase):
             {"type": "prepare", "device": "fold", "track": {"id": "b"}},
             {"type": "clear", "device": "fold", "anew": False, "song": False}])
 
+    async def test_outside_uses_a_neighbourhood_or_forgets_it(self):
+        self.link.outside("fold", {"lat": 37.23451, "lon": 127.01239, "accuracy": 8})
+        self.link.outside("fold", None)
+        await until(lambda: len(self.stage.heard) == 2)
+        self.assertEqual([m["location"] for m in self.stage.heard], [{"lat": 37.23, "lon": 127.01}, None])
+
     async def test_a_wish_comes_back_with_what_cannot_be_done(self):
         asked = asyncio.create_task(self.link.wish("fold", {"letters": "larger"}, 2.0))
         await until(lambda: self.stage.heard)

@@ -103,9 +103,13 @@ class Session:
         self.device = device
         self.pages: list = []
         self.watchers: set[asyncio.Queue] = set()  # the big screens that show what this device shows, each with what is still to be sent
+        self.on_air = False  # he lets those big screens see it
         self.hello: dict = {}
         self.there = asyncio.Event()  # the size of the screen is known
         self.location: dict | None = None
+        self.neighbourhood: dict | None = None
+        self.outside_until = 0.0
+        self.sky_task: asyncio.Task | None = None
         self.answers: list[Answer] = []
         self.play: asyncio.Task | None = None  # the song that is performed, or was last
         self.making: asyncio.Task | None = None  # a song of her own, from the wish on; questions do not end it before it is on the stage
@@ -120,6 +124,7 @@ class Session:
         self.n = START
         self.at = 0.0
         self.resting = True
+        self.rest_region: str | None = None
         self.inherited = False  # the page still shows what the stage before this one had sent
         self.away: dict[str, set[str]] = {}  # a song -> what he wants off its screen: "velody", "letters"
         self.sending = asyncio.Lock()  # what several answers put up reaches the page in order
@@ -186,6 +191,11 @@ class Session:
     # -- a big screen beside the phone
 
     def show_watchers(self, *msgs: dict) -> None:
+        """What happens on the phone, for the big screens: only as long as he sends it there."""
+        if self.on_air:
+            self._tell_watchers(*msgs)
+
+    def _tell_watchers(self, *msgs: dict) -> None:
         """Never waits: a big screen on a bad line must not hold up the phone. Written down at once, because the board changes its messages."""
         for m in msgs if self.watchers else ():
             line = json.dumps(m, ensure_ascii=False)
@@ -193,13 +203,26 @@ class Session:
                 news.put_nowait(line)
 
     def shape(self) -> dict:
-        return {"type": "shape", **{k: self.hello.get(k) for k in ("w", "h", "dpr")}, "here": bool(self.pages)}
+        return {"type": "shape", **{k: self.hello.get(k) for k in ("w", "h", "dpr")}, "here": self.on_air and bool(self.pages)}
+
+    def snapshot(self) -> list[dict]:
+        """What brings a big screen to where the phone is. Off the air it is an empty screen."""
+        shown = list(self.board.values()) if self.on_air else []
+        stands = any(m["type"] == "cue" for m in shown)
+        return [self.shape(), {"type": "moment" if stands else "clear", "id": self.moment}, *shown]
+
+    def air(self, on: bool) -> bool:
+        """He sends this screen to the big screens, or stops. True when that is news."""
+        if on == self.on_air:
+            return False
+        self.on_air = on
+        self._tell_watchers(*self.snapshot())
+        return True
 
     async def watch(self, news: asyncio.Queue, on: bool) -> None:
         """A big screen comes, and gets what stands on the phone, or goes. The phone's page tells what only it knows as long as one is there."""
         if on:
-            stands = any(m["type"] == "cue" for m in self.board.values())
-            for m in (self.shape(), {"type": "moment" if stands else "clear", "id": self.moment}, *self.board.values()):  # what it showed before its line broke is past
+            for m in self.snapshot():  # what it showed before its line broke is past
                 news.put_nowait(json.dumps(m, ensure_ascii=False))
             self.watchers.add(news)
         else:
@@ -276,6 +299,8 @@ class Session:
         again = hello.get("seen") and not self.hello.get("seen", True)
         self.hello = hello
         self.there.set()
+        if hello.get("app"):  # only the phone's page has the switch; it keeps it, and a server that has started anew learns it again from there
+            self.air(bool(hello.get("onair")))
         if self.watchers:
             self.show_watchers(self.shape())
             await self._pass_on(page, {"type": "watched", "on": True})
@@ -296,7 +321,7 @@ class Session:
                     have = {}
                     await self._pass_on(page, {"type": "clear" if cleared else "moment", "id": self.moment})
                 await self._catch_up(page, have)
-        elif self.resting and (world := store().world(hello)):
+        elif self.resting and (world := self.world()):
             await self.rest(world)
 
     async def _catch_up(self, page, have: dict):
@@ -318,6 +343,52 @@ class Session:
     def watched(self) -> bool:
         """Whether somebody can see it: a page lives on in a pocket and through the night."""
         return bool(self.pages) and self.hello.get("seen", True)
+
+    def nearby(self) -> dict | None:
+        return self.neighbourhood if time.monotonic() < self.outside_until else None
+
+    def world(self):
+        import foresight
+        return store().world(self.hello, foresight.region(self.nearby()))
+
+    def outside(self, where: dict | None) -> None:
+        self.location = where
+        if where and where == self.nearby() and self.sky_task and not self.sky_task.done():
+            self.outside_until = time.monotonic() + 15 * 60
+            return
+        self.neighbourhood = where
+        self.outside_until = time.monotonic() + 15 * 60 if where else 0
+        self.refresh_sky()
+
+    def refresh_sky(self) -> None:
+        if self.sky_task:
+            self.sky_task.cancel()
+        if self.watched():
+            self.sky_task = self.spawn(self._sky())
+
+    async def _sky(self) -> None:
+        import foresight
+        while self.watched():
+            here = self.nearby()
+            weather = await foresight.forecast(here, store()) if here else {}
+            if not self.watched() or here is not self.nearby():
+                return
+            sky = {"type": "outside", "effect": foresight.effect(weather) if weather else "", "wind": weather.get("wind_speed_10m", 0),
+                   "rise": weather.get("sunrise"), "set": weather.get("sunset"), "ttl": min(600, max(0, self.outside_until - time.monotonic()))}
+            await self._pass_on(self.pages[-1], sky)
+            if not self.watched() or here is not self.nearby():
+                return
+            if self.resting and self.rest_region != foresight.region(here):
+                if world := self.world():
+                    await self.rest(world)
+                elif self.rest_region is not None:
+                    self.rest_region = None
+                    await self.send({"type": "clear"})
+            store().seen.set()
+            if not here:
+                self.neighbourhood = None
+                return
+            await asyncio.sleep(min(foresight.SKY_INTERVAL, max(0, self.outside_until - time.monotonic())))
 
     def record(self, name: str, model: str):
         old, self.rec = self.rec, None
@@ -368,11 +439,12 @@ class Session:
         self.resting = True
         await self.send({"type": "clear"})
         await self.table.away(kind=cards.REPLY)  # what he asked while a song was on
-        if self.resting and self.hello and (world := store().world(self.hello)):
+        if self.resting and self.hello and (world := self.world()):
             await self.rest(world)
 
     async def rest(self, world):
         """Her own world, when nobody has asked anything."""
+        self.rest_region = world.region
         now = await self.send({"type": "moment"})
         await self.send({"type": "stream", "id": "rest", "state": "start"}, now)
         for cue in world.cues:
@@ -737,7 +809,9 @@ def present() -> list[Session]:
 
 async def produce(ask: str, hello: dict) -> Answer | None:
     from lookup import look_up
-    s = present()[0]
+    s = next((s for s in present() if s.hello is hello and s.watched()), None)
+    if not s:
+        return None
     data = await asyncio.to_thread(look_up, ask, screen_model(), s.data, s.location, s.said)
     if data.get("song") or prompts.the_map(data):  # where he is, is true only at the moment he asks
         return None
@@ -756,10 +830,13 @@ async def inner_life():
 
     async def show(world):
         for s in present():
-            if s.pages and s.resting and store().world(s.hello) is world:
+            if s.watched() and s.resting and s.world() is world:
                 await s.rest(world)
-    await foresight.live(store(), lambda: [s.hello for s in present()], lambda: next((s.location for s in present()), None), produce, show,
-                         lambda: any(s.watched() for s in SESSIONS.values()), screen_model)
+
+    def screens():
+        return ((s.hello, s.nearby()) for s in present() if s.watched())
+
+    await foresight.live(store(), screens, produce, show, lambda: any(s.watched() for s in SESSIONS.values()), screen_model)
 
 
 # ------------------------------------------------------------------ the two sockets
@@ -785,6 +862,8 @@ async def page_link(ws, device: str):
             if kind == "hello" and msg.get("w") and msg.get("h"):  # a page that is not laid out yet has no size
                 await s.table.arrive(ws)  # first of all whether anything may sound
                 await s.arrive(ws, msg)
+                if s.neighbourhood or s.sky_task:
+                    s.refresh_sky()
             elif kind in ("support", "card", "records"):
                 s.spawn(s.table.touched(ws, msg))
             elif kind == "open":  # a page of its own (no app): the key of a predicted follow-up is its question
@@ -794,12 +873,17 @@ async def page_link(ws, device: str):
                     s.signal(msg.get("voice"))
                 elif ws is s.pages[-1]:
                     s.hello = {**s.hello, "seen": msg["seen"]}
+                    if s.neighbourhood or s.sky_task:
+                        s.refresh_sky()
                     if msg["seen"]:
                         store().seen.set()
                         if s.over() and not s.resting:
                             await s.clear()
             elif kind == "show" and ws is s.pages[-1]:  # what the app has told the page: her voice, his words, where the song is
                 s.show_watchers({"type": "phone", "m": msg.get("m")})
+            elif kind == "onair" and ws is s.pages[-1]:  # he has pressed it on the phone
+                if s.air(bool(msg.get("on"))) and s.on_air:
+                    s.show_watchers({"type": "onair"})  # the slides turn to it
             elif kind == "steer" and s.lecture:
                 await s.tell({"type": "steer", "id": s.lecture.req, "do": str(msg.get("do"))})
             elif kind in ("rest", "cleared"):
@@ -811,6 +895,8 @@ async def page_link(ws, device: str):
                 log.info("pace %s: %s", device, how_it_went(msg))
     finally:
         s.pages.remove(ws)
+        if not s.pages and s.sky_task:
+            s.sky_task.cancel()
         s.show_watchers(s.shape())
 
 
@@ -829,7 +915,7 @@ async def watch_link(ws, device: str):
     try:
         async for raw in ws:
             msg = json.loads(raw)
-            if isinstance(msg, dict) and msg.get("type") == "say" and 0 < len(text := str(msg.get("text") or "").strip()) <= TOUCHED_CHARS and s.pages:
+            if isinstance(msg, dict) and msg.get("type") == "say" and 0 < len(text := str(msg.get("text") or "").strip()) <= TOUCHED_CHARS and s.on_air and s.pages:
                 await s._pass_on(s.pages[-1], {"type": "touched", "text": text})
     finally:
         sender.cancel()
@@ -846,6 +932,8 @@ async def control_link(ws):
             if kind == "show":
                 s = session(device)
                 s.spawn(s.ask(msg))
+            elif kind == "outside":
+                session(device).outside(msg.get("location"))
             elif kind == "question":
                 session(device).question(msg)
             elif kind == "support":

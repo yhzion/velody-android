@@ -308,20 +308,16 @@ const TESTS = {
     });
     let at = score.slots[0].from;
     for (const s of score.slots) { assert.equal(s.from, at, 'a gap, or two at once'); at += s.counts; }
-    assert(score.dancers === 5 && score.comes === 6);
-    const steer = score.slots.filter((s) => s.is === 'point' && s.point !== false).map((s) => [s.from, s.counts]);
-    assert.deepEqual(steer, [[6, 16], [22, 16], [72, 8], [230, 8]], 'the camera goes by the places of the point alone');
+    const solo = compose(music, known, { styles: ['kpop'], point: { ...point, dancers: 1 } });
+    assert.deepEqual(score, solo, 'a group recording must give the same solo choreography');
     const busy = compose({ ...music, along: { from: b[2 + 100], till: b[2 + 120] } }, known, { point });
     assert(busy.slots.every((s) => s.is !== 'point' || s.from >= 120 || s.from + s.counts <= 100), 'she dances it while he is to sing');
     const alone = new Dancer(known);
     alone.learn({ ...music, along: { from: b[2 + 100], till: b[2 + 120] } }, { point });
-    assert.deepEqual([90, 100, 110, 124].map((c) => (alone.at(b[2 + c] + 0.01, REST.slice()), alone.many)), [5, 1, 1, 5], 'she asks him alone');
-    assert.deepEqual([0, 70, 110, 124, 220].map((c) => alone.whole(b[2 + c] + 0.01)), [true, true, false, true, false],
-      'before the space from the start and over a short gap, in it while he is to sing and where nothing of the dance comes for long');
+    assert.deepEqual([90, 100, 110, 124].map((c) => (alone.at(b[2 + c] + 0.01, REST.slice()), !!alone.fingers)), [true, false, false, true], 'the dance gives way to the invitation');
 
     const dancer = new Dancer(known), under = REST.slice();
     dancer.learn(music, { styles: ['kpop'], point: { ...point, full: undefined, dancers: undefined } });
-    assert(!dancer.whole(b[2 + 20] + 0.01), 'out of the space without a whole dance');
     let last = null, most = 0, told = false, joined = null;
     for (let t = b[90]; t < b[130]; t += 1 / 60) {
       if (!told && t > b[101]) { dancer.learn(music, { styles: ['kpop'], point }); told = true; }
@@ -332,15 +328,14 @@ const TESTS = {
     }
     assert(joined && joined < b[113], `she waits until ${joined}`);
     assert(most < 1.4, `a jump of ${most}`);
-    assert.equal(dancer.many, 5);
     dancer.ask('disco', b[130]);
     dancer.at(b[142], under);
     assert(dancer.now !== 'all of real' && !dancer.fingers && !dancer.limbs, 'a wish is not heard');
   },
-  'every finger is as it was seen, and without that a hand has the shape it was told': () => {
+  'the mittens follow the recorded grip, or the named hand shape without a recording': () => {
     const music = song(), b = music.beats.beats;
     const point = { name: 'real', kind: 'real', counts: 8, keys: 8, says: '', hands: ['vee', 'soft'], at: [b[2 + 64]], table: invented(8, 8), fingers: bending(8, 8) };
-    const long = (plan, count) => { // of the fingers of both hands, thumb first
+    const pads = (plan, count) => {
       const body = new Body(), d = new Dancer(known), under = REST.slice();
       d.learn(music, plan);
       d.at(b[2 + 64 + count] + 0.01, under);
@@ -348,13 +343,12 @@ const TESTS = {
       body.grow(d.limbs, 1);
       body.solve();
       for (let i = 0; i < 60; i++) body.project([1, 0, 0, 1], 0, 0, null, 0.016, [[1, 1, 1], [1, 1, 1], [1, 1, 1]], d.hands, d.fingers);
-      return ['L', 'R'].map((s) => Array.from({ length: 5 }, (_, n) => body.shapes[s][n * 4 + 2]));
+      return [body.at.tipL.r, body.at.tipR.r];
     };
-    const [open, bent] = [long({ point }, 2), long({ point }, 3)];
-    assert(open[1][1] > 11 && bent[1][1] < 4, `${open[1][1]} and ${bent[1][1]}`);
-    assert(Math.abs(bent[0][1] - open[0][1]) < 0.1 && Math.abs(bent[1][2] - open[1][2]) < 0.1, 'other fingers bend with it');
-    const [left, right] = long({ point: { ...point, fingers: undefined } }, 3);
-    assert(Math.abs(left[0] - 14) < 0.1 && Math.abs(right[0] - 7) < 0.1, `${left} ${right}`);
+    const [open, bent] = [pads({ point }, 2), pads({ point }, 3)];
+    assert(open[1] > bent[1] + 0.5 && Math.abs(bent[0] - open[0]) < 0.1, 'the right mitten closes independently');
+    const [left, right] = pads({ point: { ...point, fingers: undefined } }, 3);
+    assert(left > right && left < open[0], 'vee is more open than soft');
   },
   'a dance that does not fit the metre of the song gives way to one that does': () => {
     const score = compose(song({ metre: 4 }), known, { styles: ['waltz'] });
@@ -371,6 +365,22 @@ const TESTS = {
       for (const s of limbed) assert(s.is === 'hook' || s.is === 'end', `${style}: ${s.name} in ${s.is}`);
     }
   },
+  'a kick lifts a rounded foot without a long ankle or a stroke from her knee': () => {
+    const body = new Body();
+    body.grow({ legs: 1 }, 1);
+    for (const sign of [-1, 1]) {
+      const up = sign > 0 ? 'R' : 'L', down = sign > 0 ? 'L' : 'R';
+      body.pose.set(pose({ [`foot${up}`]: [0.9 * sign, 0.7, 0.2] }));
+      body.solve();
+      body.project([1, 0, 0, 1], 0, 0, null, 0.016, [[1, 1, 1], [1, 1, 1], [1, 1, 1]]);
+      assert.equal(body.count, 2, 'only the two soles are visible');
+      assert(body.at[`toe${up}`].y < body.at[`toe${down}`].y - 5);
+      for (const side of ['L', 'R']) {
+        const a = body.at[`foot${side}`], b = body.at[`toe${side}`];
+        assert(Math.abs(a.x - b.x) > Math.abs(a.y - b.y) && Math.hypot(a.x - b.x, a.y - b.y) < a.r + b.r);
+      }
+    }
+  },
   'without limbs there is nothing to paint of them; with them hands and feet are where they are said to be': () => {
     const body = new Body();
     body.pose.set(pose({ handR: [0.9, -0.3, 0.1] }));
@@ -382,7 +392,7 @@ const TESTS = {
     body.grow({ armR: 1 }, 1);
     body.solve();
     body.project([1, 0, 0, 1], 0, 0, null, 0.016, colors);
-    assert(body.count >= 3 && body.at.tipR.x > 90 && body.at.tipR.y < 0, JSON.stringify(body.at.tipR));
+    assert(body.count >= 3 && body.at.tipR.x > 80 && body.at.tipR.x < 105 && body.at.tipR.y < 0, JSON.stringify(body.at.tipR));
     assert.equal(body.at.tipL.r, 0);
   },
   'at rest she is the round drop she always was': () => {
