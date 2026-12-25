@@ -3,7 +3,7 @@
 // She is a drop of liquid with a face, and dances as that. A pose is written for a dancer with hips, chest, head, arms and
 // legs, because that is what dances are made of; such a dancer is reckoned along, unseen, and the drop takes from her where
 // the weight is: how the spine bends and leans, what the hips and the chest do apart from each other, how deep she sinks, how
-// wide she stands, how far the arms open. An arm or a pair of legs grows out of the drop only for a moment that asks for it.
+// wide she stands, how far the arms open. While a song plays her arms and legs are seen, too; at other times only where a moment asks for them.
 //
 // Space: the units of the cue language (the drop has a radius of 60), x to the right of the screen, y down, z towards the
 // viewer. L and R are the left and right of the screen while she faces us.
@@ -193,6 +193,7 @@ const CURVE = [...[0, 0.25, 0.5, 0.75, 1].map((t) => [BEND * (1 - t) ** 2, BEND 
 export const JOINTS = ['head', 'chest', 'hips', ...SIDES.flatMap((s) => [...s.joints, ...s.leg])];
 const TRUNK = [['head', 0], ['chest', 8], ['hips', 34]]; // where on the drop
 export const LIMBS = 2 * (2 * CURVE.length + 1 + HAND); // arm, leg, sole and hand per side
+export const WHOLE = { armL: 1, armR: 1, legs: 1 };
 export const PARTED = 2 * (2 * 2 + 1 + 1); // the halves of arm and leg, the sole and the hand
 export const SHADOW = 9; // as far as a stroke is felt beyond its edge
 const SOLID = ['head', 'hips', 'tipL', 'tipR', 'toeL', 'toeR'];

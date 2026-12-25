@@ -1892,7 +1892,7 @@ function apply(item, key) {
     if (art) receiveCue('__scene', art.outerHTML);
     return;
   }
-  if (op === 'dance') return base.dancer.ask(el.getAttribute('moves'), now(), el.getAttribute('limbs') ?? '');
+  if (op === 'dance') return base.dancer.ask(el.getAttribute('moves'), now());
   if (op === 'velody') {
     applyVelody(el, stream, xml);
     return;

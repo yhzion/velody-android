@@ -1,6 +1,6 @@
 // How she plays the moment in which she wants him to sing (singalong.js): what she does with her body, her face, her hands and the microphone. All of it is a
 // function of the song's time, so winding and reloading need nothing.
-import { pose, SIZE } from './body.js';
+import { pose, SIZE, WHOLE } from './body.js';
 import { lipsAt } from './face.js';
 import { spoken } from './singalong.js';
 import { drawn } from './wardrobe.js';
@@ -28,8 +28,7 @@ const HANDS = { front: 'open', call: 'open', out: 'open', ear: 'flat', joy: 'ope
 const AXIS = { front: [-0.5, -0.8, 0.3], call: [-0.5, -0.82, 0.2], out: [-0.1, -0.3, 0.95], ear: [-0.06, -0.34, 0.94], joy: [0.4, -0.85, 0.35], back: [-0.5, -0.8, 0.3] };
 const NEAR = { front: 0, call: 0, out: 1, ear: 0.8, joy: 0.1, back: 0 };
 const FEELS = { front: { joy: 0.6, mischief: 0.3 }, call: { joy: 0.9, passion: 0.2 }, out: { joy: 0.7, awe: 0.4 }, ear: { mischief: 0.6, confusion: 0.35 }, joy: { mirth: 0.9, love: 0.35 }, back: { joy: 0.6 } };
-const LIMBS = { armL: 1, armR: 1, legs: 0, bold: 1 };
-const NONE = { armL: 0, armR: 0, legs: 0 };
+const LIMBS = { ...WHOLE, bold: 1 };
 
 /** How she holds herself at second t: {step, k: how much of her it is, pose, axis, near}. A function of the time alone. */
 export function played({ steps }, t, beat = 0, out = new Float32Array(SIZE)) {
@@ -73,7 +72,7 @@ export class Singer {
     this.now = p;
     this.k = p.k;
     const { act } = this;
-    Object.assign(act, { limbs: p.step === 'back' ? NONE : LIMBS, trunk: 0.85 * p.k, head: p.k, armL: p.k, armR: p.k, shapeL: p.hand, shapeR: 'grip', stickR: Math.atan2(p.axis[1], p.axis[0]), scaleL: 1.3, scaleR: 1.3 + 0.6 * p.near });
+    Object.assign(act, { limbs: p.step === 'back' ? WHOLE : LIMBS, trunk: 0.85 * p.k, head: p.k, armL: p.k, armR: p.k, legs: p.k, shapeL: p.hand, shapeR: 'grip', stickR: Math.atan2(p.axis[1], p.axis[0]), scaleL: 1.3, scaleR: 1.3 + 0.6 * p.near });
     v.act = act;
     v.gaze = { yaw: p.step === 'ear' ? -0.42 : 0, pitch: -0.1, until: v.time + 0.3 }; // into the lens, wherever her head is turned
     v.interest = null;
@@ -93,7 +92,7 @@ export class Singer {
   come() {
     const { v } = this;
     this.on = true;
-    this.act = { pose: this.pose, legs: 0 };
+    this.act = { pose: this.pose };
     this.aside = v.wardrobe.worn.filter((w) => w.gone == null && w.piece.slot === 'prop'); // she has one right hand
     v.wardrobe.away(this.aside);
     v.held = this;

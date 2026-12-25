@@ -40,6 +40,12 @@ const onStage = () => page.evaluate(() => {
 });
 
 await later(800);
+/** How much of her left arm, her right arm and her legs is out: the least of `ms`. */
+const limbs = (ms) => page.evaluate(async (ms) => {
+  const { grown } = __stage.velodies.get('velody').body, least = [1, 1, 1];
+  for (const end = performance.now() + ms; performance.now() < end; await new Promise(requestAnimationFrame)) grown.forEach((g, i) => (least[i] = Math.min(least[i], g)));
+  return least;
+}, ms);
 for (const id of ['first', 'second']) {
   await page.evaluate(begin, [rows, id, []]);
   await inside();
@@ -50,9 +56,14 @@ for (const id of ['first', 'second']) {
   assert.ok(least >= LEAST, `the screen is empty in ${seen.filter((q) => Math.max(...q) < LEAST).length} frames of the ${id} song`);
   assert.deepEqual(seen.at(-1), [0, 1], 'she is twice there');
 }
+// Nobody has seen a dance to this song, and she has arms, legs and fingers all the same, also while he has stopped it.
+assert.deepEqual(await limbs(1500), [1, 1, 1], 'she has no limbs in a song');
+await page.evaluate(() => velody.receive({ type: 'music', id: 'second', position: 3000, playing: false }));
+assert.deepEqual(await limbs(2500), [1, 1, 1], 'she loses her limbs while the song rests');
 await over();
 await later(1000);
 assert.deepEqual(await onStage(), { stage: true, seen: 'visible' }, 'she is not back on the stage after the song');
+assert.deepEqual(await limbs(100), [0, 0, 0], 'the limbs stay when the song is over');
 
 // An old group plan with a whole dance used to bring her out of the world, even without a signature in this passage.
 const move = read('8 | 0 B.9,-.3 | 2 side22 hips16,5 r.8,.7 | 4 lift26 B.5,-.8 | 6 side-20 hips-14,4 l.8,.7 | 8 B.9,-.3');

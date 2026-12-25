@@ -101,10 +101,10 @@ async function dances() {
     let n = 0;
     for (const name of names) for (let i = 0; i < 8; i++) {
       await page.evaluate(([name, i, limbs]) => {
-        const m = T.known.move(name), c = i * (m.counts > 4 ? m.counts / 8 : 0.5), L = limbs && m.limbs;
+        const m = T.known.move(name), c = i * (m.counts > 4 ? m.counts / 8 : 0.5);
         const round = Math.floor(c / m.counts), at = c - round * m.counts;
         document.getElementById('say').textContent = `${1 + Math.floor(c)}${c % 1 ? '+' : ''}`;
-        T.hold(m, at, L ? { armL: +/arms|armL/.test(L), armR: +/arms|armR/.test(L), legs: +/legs/.test(L) } : null, !m.even && round % 2 === 1);
+        T.hold(m, at, limbs ? T.body.WHOLE : null, !m.even && round % 2 === 1);
       }, [name, i, limbs]);
       await page.screenshot({ path: `${dir}/${String(n++).padStart(4, '0')}.png` });
     }
@@ -136,7 +136,7 @@ async function film() {
       d.learn({ id: id ?? style, beats, lyrics }, plan);
       if (style) { // its three moves, a third of the time each
         const each = Math.floor(d.score.total / 3), names = T.known.show[style];
-        d.score.slots = names.map((name, i) => ({ from: i * each, counts: i < 2 ? each : d.score.total, name, is: 'hook', mirrored: false, scale: 1, limbs: T.dance.grown(T.known.moves[name].limbs) }));
+        d.score.slots = names.map((name, i) => ({ from: i * each, counts: i < 2 ? each : d.score.total, name, is: 'hook', mirrored: false, scale: 1 }));
       }
       if (colors) T.v.setPalette(colors, true);
       document.getElementById('say').textContent = say;

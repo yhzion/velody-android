@@ -7,7 +7,7 @@
 // painted together by one fragment shader (the Painter below). What a cue draws for her stays
 // real SVG in front of the body; when it covers her, she takes its shape and it shows through
 // her as through glass. All lengths of the body are in the units of the cue language: 60 is her skin.
-import { AT, Body, LIMBS, PARTED, REST } from './body.js';
+import { AT, Body, LIMBS, PARTED, REST, WHOLE } from './body.js';
 import { ready } from './core.js';
 import { FACE_DATA, Feeling, KEY, KEYS, lay, Mask, pull, REST as PLAIN, RIG } from './face.js';
 import { CELL, flow, formOf, GRID, REACH, relax } from './liquid.js';
@@ -889,7 +889,7 @@ export class Velody {
     this.under = REST.slice(); // what she does by herself, under `act`
     this.box = new Float32Array(4); // what is painted of her, with the light around her
     this.act = null; // a pose that lies over whatever else she does: { pose, armL, armR, legs, trunk, head, shapeL, shapeR, scaleL, scaleR }
-    this.limbs = { armL: 0, armR: 0, legs: 0 }; // what has grown out of the drop, 0..1: none, unless a moment needs it
+    this.limbs = { armL: 0, armR: 0, legs: 0 }; // what has grown out of the drop, 0..1: none, except in a song or where a moment needs it
     this.data = new Float32Array(VEC * 4); // as the shader reads her
 
     this.mood = 'calm';
@@ -1100,7 +1100,8 @@ export class Velody {
     const dance = this.dance(poseDt, sig);
     this.perform(poseDt, sig);
     this.body.aim(this.under, this.act);
-    this.body.grow(this.limbs, poseDt, this.act?.limbs ?? (this.dances > 0.5 && this.bond <= 0 && this.leaving == null ? this.dancer.limbs : null));
+    const song = !this.painter.canvas || (this.dances > 0.5 && this.bond <= 0 && this.leaving == null); // in the space of one she has them even while it rests
+    this.body.grow(this.limbs, poseDt, this.act?.limbs ?? (song ? WHOLE : null));
     const steps = Math.max(1, Math.ceil(poseDt * 120));
     for (let i = 0; i < steps; i++) this.body.move(poseDt / steps);
     if (!between) {
