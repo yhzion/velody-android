@@ -207,6 +207,9 @@ interface VoiceControllerApi {
 
     /** In a song she holds the microphone out to him ([on]), or no longer does. */
     fun sing(on: Boolean)
+
+    /** The sound of the phone comes out of a computer in the room ([on]), or out of the phone again. */
+    fun onAir(on: Boolean)
     fun requestModels()
 
     /** [slot] is "mind" or "screen". */
@@ -250,6 +253,7 @@ open class PreviewVoiceController(initial: UiState = UiState()) : VoiceControlle
     override fun music(action: String) {}
     override fun video(playing: Boolean) {}
     override fun sing(on: Boolean) {}
+    override fun onAir(on: Boolean) {}
     override fun requestModels() {}
     override fun chooseModel(slot: String, id: String) {}
     override fun requestConnectors() {}

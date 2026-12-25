@@ -2894,6 +2894,7 @@ function showOnAir() {
   airEl.className = onAir ? (bigScreen ? 'on' : 'on rests') : bigScreen ? 'there' : '';
   airEl.lastElementChild.textContent = onAir ? (bigScreen ? '송출 중' : '송출 대기') : '송출';
   airEl.setAttribute('aria-pressed', onAir);
+  tell({ type: 'onair', on: onAir && bigScreen }); // her voice comes out of the computer then, and the app listens otherwise
 }
 if (WATCH || !APP) airEl.remove();
 else {

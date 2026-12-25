@@ -42,6 +42,17 @@ class FilesTest(StageTest):
         self.assertEqual(self.get("/media/materials/fox.webp").body, self.picture)
         self.assertEqual(self.get("/media/materials/none.webp").status_code, 404)
 
+    def test_who_opens_the_screen_of_a_phone_that_shows_it_looks_on(self) -> None:
+        self.addCleanup(director.SESSIONS.clear)
+        director.session("my fold").apps = 1
+        answer = self.get("/?device=my+fold")
+        self.assertEqual((answer.status_code, answer.headers["Location"]), (302, "/?watch=my+fold"))
+        for path in ("/?app=1&device=my+fold", "/?watch=my+fold", "/?device=other", "/"):
+            with self.subTest(path):
+                self.assertEqual(self.get(path).status_code, 200)
+        director.session("my fold").apps = 0
+        self.assertEqual(self.get("/?device=my+fold").status_code, 200)
+
     def test_a_player_may_ask_for_a_part(self) -> None:
         for wish, first, last in (("bytes=10-19", 10, 19), ("bytes=150-", 150, 199), ("bytes=190-900", 190, 199)):
             with self.subTest(wish):

@@ -272,6 +272,8 @@ class VoiceController(
         if (powered) heSings = on
     }
 
+    override fun onAir(on: Boolean) = audio.soundElsewhere(on)
+
     override fun requestModels() = askModels(WireCodec.models())
 
     override fun chooseModel(slot: String, id: String) = askModels(WireCodec.setModel(slot, id))

@@ -56,6 +56,14 @@ class AudioRouteTest {
     }
 
     @Test
+    fun `sound that a computer takes is a loudspeaker in the room, whatever is connected to the phone`() {
+        val worn = Device.AUDIO_VIDEO_WEARABLE_HEADSET
+        for ((calls, music) in listOf(listOf(speaker) to null, listOf(speaker, calls(worn)) to music(worn))) {
+            assertEquals(RouteChoice(AudioRoute.LOUDSPEAKER, null), chooseRoute(calls, music, elsewhere = true))
+        }
+    }
+
+    @Test
     fun `a hands-free link of something that is no headset is never used, whether or not it plays music`() {
         assertEquals(RouteChoice(AudioRoute.PHONE, speaker), chooseRoute(listOf(calls(Device.COMPUTER_DESKTOP), speaker), null))
     }

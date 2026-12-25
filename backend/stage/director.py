@@ -23,7 +23,7 @@ from collections import deque
 from html import escape
 from http.cookies import SimpleCookie
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from websockets.asyncio.server import serve
 from websockets.datastructures import Headers
@@ -97,11 +97,12 @@ def _large(name: str, text: str, size: float, place: str, shade: float = 1.0) ->
 
 
 class Session:
-    """One device: its screen, and the pages that show it, of which the newest counts."""
+    """One device: its screen, and the pages that show it, of which the last counts: the newest, but the phone's own before any other."""
 
     def __init__(self, device: str):
         self.device = device
         self.pages: list = []
+        self.apps = 0  # so many of them, at the end, are the page inside the phone's app
         self.watchers: set[asyncio.Queue] = set()  # the big screens that show what this device shows, each with what is still to be sent
         self.on_air = False  # he lets those big screens see it
         self.hello: dict = {}
@@ -203,7 +204,7 @@ class Session:
                 news.put_nowait(line)
 
     def shape(self) -> dict:
-        return {"type": "shape", **{k: self.hello.get(k) for k in ("w", "h", "dpr")}, "here": self.on_air and bool(self.pages)}
+        return {"type": "shape", **{k: self.hello.get(k) for k in ("w", "h", "dpr")}, "here": self.on_air and bool(self.pages), "seen": self.hello.get("seen", True)}
 
     def snapshot(self) -> list[dict]:
         """What brings a big screen to where the phone is. Off the air it is an empty screen."""
@@ -851,9 +852,10 @@ def how_it_went(m: dict) -> str:
             f'mostly without {", ".join(map(str, m.get("without", []))) or "nothing"}; slowest: {slow or "none"}')
 
 
-async def page_link(ws, device: str):
+async def page_link(ws, device: str, app: bool = False):
     s = session(device)
-    s.pages.append(ws)
+    s.pages.insert(len(s.pages) if app else len(s.pages) - s.apps, ws)  # whoever opens this screen elsewhere does not take it from the phone
+    s.apps += app
     log.info("page of %s opened, %d now", device, len(s.pages))
     try:
         async for raw in ws:
@@ -873,6 +875,7 @@ async def page_link(ws, device: str):
                     s.signal(msg.get("voice"))
                 elif ws is s.pages[-1]:
                     s.hello = {**s.hello, "seen": msg["seen"]}
+                    s.show_watchers(s.shape())
                     if s.neighbourhood or s.sky_task:
                         s.refresh_sky()
                     if msg["seen"]:
@@ -895,6 +898,7 @@ async def page_link(ws, device: str):
                 log.info("pace %s: %s", device, how_it_went(msg))
     finally:
         s.pages.remove(ws)
+        s.apps -= app
         if not s.pages and s.sky_task:
             s.sky_task.cancel()
         s.show_watchers(s.shape())
@@ -1005,7 +1009,7 @@ async def ws_handler(ws):
     elif "watch" in parse_qs(url.query, keep_blank_values=True):  # an empty name is still no phone's page
         await watch_link(ws, asked.get("watch", [""])[0])
     else:
-        await page_link(ws, asked.get("device", ["browser"])[0])
+        await page_link(ws, asked.get("device", ["browser"])[0], asked.get("app") == ["1"])
 
 
 # ------------------------------------------------------------------ files
@@ -1078,11 +1082,20 @@ async def being_made(f: Path):
             painter.painting.pop(f.name, None)
 
 
+def beside_the_phone(request) -> str | None:
+    """Where a browser goes that opens the screen of a phone which shows it already: there it may look on."""
+    asked = {k: v[0] for k, v in parse_qs(urlsplit(request.path).query).items()}
+    s = SESSIONS.get(asked.pop("device", ""))
+    return f"/?{urlencode({**asked, 'watch': s.device})}" if s and s.apps and "app" not in asked else None
+
+
 async def process_request(connection, request):
     """None lets a WebSocket open; everything else is answered here."""
     if not welcome(connection, request):
         return connection.respond(403, "forbidden\n")
     path = urlsplit(request.path).path
+    if path == "/" and (there := beside_the_phone(request)):
+        return Response(302, "Found", Headers([("Location", there), ("Cache-Control", "no-store"), ("Content-Length", "0")]), b"")
     if path in ("/ws", "/control"):
         return None
     found = locate(path)

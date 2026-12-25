@@ -204,6 +204,26 @@ class Watching(unittest.IsolatedAsyncioTestCase):
         await self.tell(browser, {**OFF, "app": False})
         self.assertTrue(self.s.on_air)
 
+    async def test_a_browser_that_opens_the_same_screen_does_not_take_it_from_the_phone(self) -> None:
+        async def app(ws, device):
+            await director.page_link(ws, device, app=True)
+        self.open(app, phone := Link())
+        await self.tell(phone, HELLO)
+        self.open(director.page_link, browser := Link())
+        await self.tell(browser, {**OFF, "app": False, "w": 1446, "h": 1270})
+        await self.s.send({"type": "moment"})
+        self.assertEqual((phone.got[-1]["type"], self.s.hello["w"]), ("moment", 412))
+        self.assertNotIn("moment", browser.kinds())
+        await self.tell(phone, None)
+        self.assertEqual((self.s.apps, self.s.pages[-1]), (0, browser))
+
+    async def test_a_big_screen_is_told_whether_he_looks_at_the_app(self) -> None:
+        self.open(director.watch_link, self.big)
+        await asyncio.sleep(0.02)
+        self.assertTrue(self.big.got[0]["seen"])
+        await self.tell(self.phone, {"type": "signal", "seen": False})
+        self.assertEqual([self.big.got[-1][k] for k in ("type", "here", "seen")], ["shape", True, False])
+
 
 if __name__ == "__main__":
     unittest.main()
