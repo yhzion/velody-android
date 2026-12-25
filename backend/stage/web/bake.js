@@ -1,10 +1,13 @@
 // The surveyor, the mason and the lamplighter of a song's space, beside the page: lays the way (way.js), puts the things of a scene where they belong,
 // makes triangles of their forms (forms.js), and then works out for every corner how much light comes to it from the sky, from the lamps and from
 // what stands around it.
-// In: {lay: what a Way is made of, keep, anew}, {screen}, {scene, light}, or {drop: scene}. Out: {way}; {scene, lamps}; {scene, id, bytes, n, runs, box, moves, lit} for every piece,
-// first without and then with its light.
+// In: {lay: what a Way is made of, keep, anew, group}, {screen}, {scene, light}, or {drop: scene}. Out: {way}; {scene, lamps, jumps, stage}; {scene, id, bytes, n, runs, box, moves, lit}
+// for every piece, first without and then with its light. `group`: Score.route() of those who dance to the song, null for nobody, left out while they are the same;
+// `stage`: where theirs is in the scene, which has been kept free for them, or null. Only for a rehearsal {scene, light, stones: true}: then {scene, shaped} has `stones`, see hiding().
+import { clearing, Score, settled } from './ensemble.js';
 import { boxes, build, chance, meets, Mesh, placed, STRIDE } from './forms.js';
-import { planned, Way } from './way.js';
+import { steps } from './obstacles.js';
+import { planned, surface, Way } from './way.js';
 
 const PIECE = 9; // things in a piece
 const CORNERS = 125000; // of the triangles of a scene, about, and 80 for every box that may stand in the light; what stands there many times gives way
@@ -23,6 +26,7 @@ const rays = Array.from({ length: RAYS }, (_, k) => { // over a half ball, more 
 });
 
 let way = null;
+let group = null;
 let told = []; // all of which it was made, one after the other: for another screen it is made of the same again
 const queue = [];
 let working = false;
@@ -33,7 +37,8 @@ onmessage = ({ data }) => {
   }
   if (data.lay || data.screen) {
     if (data.anew) told = [];
-    if (data.lay) told.push(data);
+    if (data.group !== undefined) group = data.group && Score.of(data.group);
+    if (data.lay) told.push({ lay: data.lay, keep: data.keep });
     else way = null;
     for (const { lay, keep } of data.lay ? [data] : told) way = new Way(planned({ ...lay, screen: data.screen ?? lay.screen }), data.anew ? null : way, keep);
     postMessage({ way: way.plain(), anew: data.anew, turned: !data.lay });
@@ -46,14 +51,19 @@ onmessage = ({ data }) => {
 };
 
 /** The things of a scene, where they stand, and its lamps. */
-function furnished({ scene, light }) {
+function furnished({ scene, light, stones }) {
   const s = way.scenes.find((q) => q.id === scene);
   if (!s) return null;
   const { own } = s;
   const { matters } = own;
   const ground = { relief: 0, wet: 0, ...own.ground };
-  const behind = backdrop(s, ground);
-  const items = thinned([...s.boards.flatMap((b) => way.host(b).map((it) => ({ ...it, parts: it.parts.map((p) => ({ ...p, matter: own.board })) }))), ...way.things(s, { ...own, ground })], matters, corners(behind, matters));
+  const land = way.relief(s, ground.relief);
+  const stage = group && settled(group, way, s, (x, z) => surface(land, x, z));
+  const clear = stage?.fits ? clearing(group, way, s, stage) : null;
+  const behind = backdrop(s, ground, clear);
+  const hosts = s.boards.flatMap((b) => way.host(b).map((it) => ({ ...it, parts: it.parts.map((p) => ({ ...p, matter: own.board })) })));
+  const items = thinned([...(clear ? hosts.filter(clear) : hosts), ...way.things(s, { ...own, ground }, clear)], matters, corners(behind, matters));
+  const jumps = steps(way, s, items);
   items.push(...behind);
   const [lamps, beams] = [[], []];
   for (const it of items) for (const p of it.parts) {
@@ -76,9 +86,9 @@ function furnished({ scene, light }) {
     const [x, y, z] = from.map((v, c) => v + down[c] * long * u);
     lamps.push({ x, y, z, r: Math.max((long / PEARLS) * 0.95, wide * (0.25 + u) * 1.25), color, glow: -Math.min(0.3, glow * 0.085 * (1.15 - u)) });
   }
-  postMessage({ scene, lamps });
+  postMessage({ scene, lamps, jumps, stage: stage && { x: stage.x, y: stage.y, z: stage.z, a: stage.a, fits: stage.fits } });
   const g = matters[ground.matter];
-  return { scene, items, matters, beams, light: { ...light, floor: [g.r, g.g, g.b].map(linear) }, ground: { ...way.relief(s, ground.relief), matter: ground.matter, sea: ground.sea } };
+  return { scene, stones, items, matters, beams, light: { ...light, floor: [g.r, g.g, g.b].map(linear) }, ground: { ...land, matter: ground.matter, sea: ground.sea } };
 }
 
 async function work() {
@@ -94,7 +104,7 @@ async function work() {
 
 /** What is behind everything, all round the way: the walls of a hall, or the city, the mountains and the wood; between them, wherever one looks, the great thing of
  *  the scene as a giant. It stands behind all lines and never where a link needs the room. A scene that lies on a thing has that thing's scene around it. */
-function backdrop(s, ground) {
+function backdrop(s, ground, clear) {
   const { back, middle: [mx, mz] } = s;
   if (!back || s.small) return [];
   const out = [];
@@ -113,7 +123,7 @@ function backdrop(s, ground) {
       const [x, z] = rim[k % 120].map((v, c) => v + (v - s.middle[c]) * (more + further));
       if (way.stopped(s, x, z, back.close ? 0.5 : 3)) return;
       const item = { name, back: true, parts: form.parts, x, y: way.ground(s, x, z, ground.relief) - (ground.relief ? 0.6 : 0), z, yaw: back.close ? Math.atan2(p[1] - q[1], q[0] - p[0]) : Math.PI / 2 - Math.atan2(mz - z, mx - x), size, seed: way.seed + k * 13 };
-      if (way.hides(s, item, s.own.matters)) continue;
+      if (way.hides(s, item, s.own.matters) || (clear && !clear(item))) continue;
       out.push(item);
       return;
     }
@@ -150,7 +160,7 @@ function corners(items, matters) {
 function thinned(items, matters, spent) {
   const kinds = new Map();
   for (const it of items) {
-    if (it.name === 'host') continue;
+    if (it.name === 'host' || it.crossing) continue;
     if (!kinds.has(it.name)) {
       const one = new Mesh();
       build(one, it, matters);
@@ -164,7 +174,7 @@ function thinned(items, matters, spent) {
   if (!(share < 1)) return items;
   return items.filter((it) => {
     const k = kinds.get(it.name);
-    if (!k || k.all <= 2) return true;
+    if (!k || k.all <= 2 || it.crossing) return true;
     const keep = Math.max(2, Math.round(k.all * share)) / k.all;
     const i = k.seen++;
     return Math.floor((i + 1) * keep + 1e-6) > Math.floor(i * keep + 1e-6);
@@ -191,8 +201,11 @@ async function shape(job) {
   for (const id of job.made.keys()) send(job, id, false);
   const { heights, x0, z0, step, nx, nz } = ground;
   const grid = heights.some((v) => v !== 0) ? { heights, x0, z0, step, nx, nz } : null;
-  postMessage({ scene: job.scene, shaped: true, ground: grid }, grid ? [heights.buffer] : []);
+  postMessage({ scene: job.scene, shaped: true, ground: grid, ...(job.stones && { stones: hiding(job) }) }, grid ? [heights.buffer] : []);
 }
+
+/** What of a scene can stand before somebody, as boxes for meets(), with high grass: of exactly the things that have become triangles. `id`: the piece that each belongs to. */
+const hiding = ({ lists, matters }) => lists.flatMap((list, k) => list.flatMap((it) => boxes(it, matters, true).map(({ x, y, z, ax, ay, az, hx, hy, hz }) => ({ id: k + 1, x, y, z, ax, ay, az, hx, hy, hz }))));
 
 /** And how much light comes to every corner of it. */
 async function enlighten(job) {

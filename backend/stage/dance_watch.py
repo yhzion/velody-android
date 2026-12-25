@@ -13,6 +13,8 @@ hundredths of a second, and of each hand that is seen: <hundredths>-<112 for the
 {"surveys": [{"video", "spans": [[from, to], ...], "sheet": file}, ...]} -> {"surveys": [{"cuts", "shake", "sharp", "people", "seen", "whole", "back", "tall",
 "size"} or null, ...]}: how well somebody can be read from each, by a look every other second, and a sheet of twelve pictures for whoever judges it.
 {"pictures": [file, ...]} -> {"boxes": [[[x0, y0, x1, y1] of everybody, in shares of the picture], ...]}.
+{"group": {"video", "out": file.npz, "span": [from, to] or nothing for all of it}} -> {"group": {"file", "frames", "shots", "tracks", "rows", "camera",
+"crowded", "took"}} or {"group": {"file": null, "error"}}: everybody in a video that lies on this machine, and what its camera did (group_watch.py).
 
 It lives in ~/.local/share/velody/dance, installed (and repaired) by
   uv venv --allow-existing --python 3.12 ~/.local/share/velody/dance/venv
@@ -559,6 +561,14 @@ if __name__ == "__main__":
                         picture_ = cv2.imread(name)
                         out_.append([] if picture_ is None else np.round(boxes_in(picture_, people_) / np.tile(picture_.shape[1::-1], 2), 3).tolist())
                     print(json.dumps({"boxes": out_}), flush=True)
+                    continue
+                if "group" in ask:
+                    import group_watch  # beside this file; the other questions do not need it
+                    try:
+                        told_ = group_watch.watch_group(sys.modules[__name__], ask["group"]["video"], ask["group"]["out"], people_, body_, hand_, threads, ask["group"].get("span"))
+                    except Exception as why:  # noqa: BLE001  another video may do
+                        told_ = {"file": None, "error": repr(why)[:300]}
+                    print(json.dumps({"group": told_}), flush=True)
                     continue
                 if "surveys" in ask:
                     print(json.dumps({"surveys": list(threads.map(lambda one: surveyed(one, people_, body_), ask["surveys"]))}), flush=True)

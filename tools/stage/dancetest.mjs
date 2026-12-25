@@ -7,7 +7,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 const WEB = path.resolve(process.env.WEB || path.join(path.dirname(fileURLToPath(import.meta.url)), '../../backend/stage/web'));
 const wanted = process.argv.slice(2);
-const { AT, Body, LIMBS, pose, REST, SHADOW, SIZE, WHOLE } = await import(`${WEB}/body.js`);
+const { AT, Body, LIMBS, PARTED, pose, REST, SHADOW, SIZE, WHOLE } = await import(`${WEB}/body.js`);
 const { KEYS, read, STEP, table } = await import(`${WEB}/moves.js`);
 const { compose, countsOf, Dancer, Repertoire, sample, TIPS } = await import(`${WEB}/dance.js`);
 const known = new Repertoire(async (file) => (fs.existsSync(`${WEB}/${file}`) ? JSON.parse(fs.readFileSync(`${WEB}/${file}`)) : null));
@@ -92,6 +92,37 @@ export function lateness(music, plan) {
   }
   return out;
 }
+
+const PLAIN = [[1, 1, 1], [1, 1, 1], [1, 1, 1]];
+/** What may be added to a pose, with nothing in it. */
+const detail = () => ({ spine: new Float32Array(4), limbs: new Float32Array(14), bends: new Float32Array(30).fill(-1) });
+/** A detail in which all moves at once. */
+const wild = () => ({ spine: Float32Array.of(1, -0.6, 0.8, -1), limbs: Float32Array.from({ length: 14 }, (_, k) => (k % 2 ? 0.4 : -0.3)), bends: Float32Array.from({ length: 30 }, (_, k) => (k % 4) / 3) });
+/** Holds a pose for as long as it takes her to come to rest in it. */
+function hold(body, fine, { act = null, stand = REST, limbs = WHOLE, frames = 90 } = {}) {
+  body.grow(limbs, 1);
+  for (let i = 0; i < frames; i++) {
+    body.aim(stand, act, fine);
+    body.move(1 / 120);
+    body.move(1 / 120);
+    body.solve();
+    body.project([1, 0, 0, 1], 0, 0, act, 1 / 60, PLAIN);
+  }
+  return body;
+}
+/** The fifteen strokes of a hand: that of the palm, then little finger to index, then the thumb. */
+function strokesOf(body, side) {
+  const palm = body.at[`tip${side}`];
+  for (let k = 0; k < body.parts; k++) {
+    const [x0, y0, x1, y1, , , first, end] = body.part.subarray(k * 8, k * 8 + 8);
+    if (x0 === x1 && y0 === y1 && Math.hypot(x0 - palm.x, y0 - palm.y) < 0.01) return Array.from({ length: end - first }, (_, i) => [...body.strokes.subarray((first + i) * 8, (first + i) * 8 + 8)]);
+  }
+  throw new Error(`no hand ${side}`);
+}
+const farthest = (a, b) => a.reduce((most, v, i) => Math.max(most, Math.abs(v - b[i])), 0);
+/** How far aside the line of her body lies, from the crown to the bottom. */
+const HEIGHTS = Array.from({ length: 23 }, (_, i) => -55 + i * 5);
+const line = (body) => HEIGHTS.map((y) => (body.skin(0, y), body.spot[0]));
 
 const TESTS = {
   'her repertoire: 25 dances and more, 200 moves and more, all of them different': () => {
@@ -443,6 +474,160 @@ const TESTS = {
     const body = new Body();
     assert(Math.abs(body.high - 1) < 0.01 && Math.abs(body.wide - 1) < 0.01 && Math.abs(body.x) + Math.abs(body.y) < 0.5, `${body.high} ${body.wide} ${body.x} ${body.y}`);
     for (let i = 0; i < 4; i++) assert(Math.abs(body.shape[i]) < 0.5 && Math.abs(body.shape[4 + i] - 1) < 0.01, [...body.shape].join());
+  },
+  'chest, back, waist and hips each push out their own height of her, over feet that stay, and she keeps her size': () => {
+    const rest = hold(new Body(), null), plain = line(rest), peaks = [];
+    ['chest', 'back', 'waist', 'hips'].forEach((name, k) => {
+      const fine = detail();
+      fine.spine[k] = 1;
+      const out = hold(new Body(), fine), away = line(out).map((x, i) => x - plain[i]);
+      peaks.push(HEIGHTS[away.indexOf(Math.max(...away))]);
+      assert(Math.max(...away) > 9 && Math.min(...away) > -0.1, `${name}: ${away.map((v) => v.toFixed(1))}`);
+      assert(out.at[name].x - rest.at[name].x > 5, `${name} is not where the outline is`);
+      fine.spine[k] = -1;
+      const back = line(hold(new Body(), fine)).map((x, i) => plain[i] - x);
+      assert(farthest(away, back) < 0.01, `${name} is not the same to both sides`);
+      assert(out.high === rest.high && out.wide === rest.wide && out.at.head.s === rest.at.head.s, `${name} resizes her`);
+      for (const foot of ['footL', 'toeL', 'footR', 'toeR']) assert(Math.hypot(out.at[foot].x - rest.at[foot].x, out.at[foot].y - rest.at[foot].y) < 0.01, `${foot} slides with ${name}`);
+    });
+    assert(peaks.every((y, i) => !i || y > peaks[i - 1] + 10), `heights ${peaks}`);
+    const { chest, back, waist, hips } = rest.at;
+    assert(chest.y < back.y && back.y < waist.y && waist.y < hips.y);
+  },
+  'a wave is seen to run down her outline, and the edge, the skin and the face bend by the same line': () => {
+    const plain = line(hold(new Body(), null, { limbs: {} }));
+    const body = new Body(), fine = detail();
+    let last = -Infinity, first = null;
+    for (let c = 0; c <= 3; c += 0.25) {
+      for (let k = 0; k < 4; k++) fine.spine[k] = Math.max(0, 1 - Math.abs(k - c));
+      hold(body, fine, { limbs: {} });
+      const away = line(body).map((x, i) => x - plain[i]), most = Math.max(...away), crest = HEIGHTS[away.indexOf(most)];
+      assert(most > 8, `the crest is only ${most.toFixed(1)} high at ${c}`);
+      assert(crest >= last, `the crest goes back up at ${c}`);
+      first ??= crest;
+      last = crest;
+      for (let i = 0; i < 4; i++) assert(Math.abs(body.box[i] - (body.edge[i] + (i % 2 ? body.y : body.x))) < 0.01, 'what is covered is not what is bent');
+      const round = [], face = [];
+      body.matrices([1, 0, 0, 1], round, face);
+      body.skin(0, 0.05);
+      const [x, y] = body.spot;
+      body.skin(0, -0.05);
+      assert(Math.hypot((x - body.spot[0]) * 10 - face[2], (y - body.spot[1]) * 10 - face[3]) < 0.01, 'her face does not lie on her skin');
+    }
+    assert(first < -15 && last > 40, `from ${first} to ${last}`);
+  },
+  'every joint of arms and legs turns by itself, the toes as well, and carries only what hangs on it': () => {
+    const chains = ['L', 'R'].flatMap((s) => [[`shoulder${s}`, `elbow${s}`, `hand${s}`, `tip${s}`], [`hip${s}`, `knee${s}`, `foot${s}`, `toe${s}`]]);
+    const from = (body) => chains.map((names) => names.map((n) => [body.at[n].x - body.at[names[0]].x, body.at[n].y - body.at[names[0]].y]));
+    const rest = hold(new Body(), null), plain = from(rest);
+    for (let k = 0; k < 14; k++) {
+      const fine = detail(), joint = k % 7, chain = (k >= 7 ? 2 : 0) + (joint > 2 ? 1 : 0);
+      const moved = joint > 2 ? Math.min(3, joint - 2) : joint + 1; // the first point beyond the joint; ankle and toe both end at the toe
+      fine.limbs[k] = 0.3;
+      const body = hold(new Body(), fine), now = from(body);
+      now.forEach((points, c) => points.forEach((p, i) => {
+        const way = Math.hypot(p[0] - plain[c][i][0], p[1] - plain[c][i][1]);
+        if (c === chain && i >= moved) assert(way > 1, `joint ${k} does not move ${chains[c][i]}`);
+        else assert(way < 0.01, `joint ${k} moves ${chains[c][i]} by ${way.toFixed(2)}`);
+      }));
+      assert(farthest(body.shape, rest.shape) < 1e-6 && body.high === rest.high, `joint ${k} changes the drop`);
+      assert(Math.abs(body.box[3] - 60) < 0.01, `joint ${k}: she does not stand on the floor`);
+    }
+    // from behind it is the same movement, seen in a mirror
+    const fine = detail(), behind = new Body(), before = new Body();
+    fine.limbs[8] = 0.5;
+    fine.spine[1] = 1;
+    const turned = new Body();
+    turned.view = behind.view = Math.PI;
+    hold(turned, null);
+    hold(behind, fine);
+    hold(before, fine);
+    const aside = (body, plain, n) => body.at[n].x - body.at.shoulderR.x - (plain.at[n].x - plain.at.shoulderR.x);
+    assert(aside(before, rest, 'handR') < -3 && Math.abs(aside(before, rest, 'handR') + aside(behind, turned, 'handR')) < 0.01);
+    const front = before.at.back.x - rest.at.back.x;
+    assert(front > 5 && Math.abs(front + behind.at.back.x - turned.at.back.x) < 0.01);
+  },
+  'three joints of every finger bend by themselves, and the thumb comes over the palm': () => {
+    const straight = detail();
+    straight.bends.fill(0);
+    const open = hold(new Body(), straight), plain = ['L', 'R'].map((s) => strokesOf(open, s));
+    for (let k = 0; k < 30; k++) {
+      const side = k < 15 ? 0 : 1, digit = Math.floor((k % 15) / 3), joint = k % 3;
+      const fine = detail();
+      fine.bends.fill(0);
+      fine.bends[k] = 1;
+      const body = hold(new Body(), fine);
+      assert(body.count === LIMBS && body.parts === PARTED);
+      const first = digit ? 1 + 3 * (4 - digit) + joint : joint ? 14 : 13, end = digit ? 4 + 3 * (4 - digit) : 15; // the first stroke whose end it moves
+      ['L', 'R'].forEach((s, i) => {
+        const hand = strokesOf(body, s);
+        assert.equal(hand.length, 15);
+        for (let n = 1; n < 15; n++) { // the palm sinks a little when the middle finger folds
+          const way = Math.hypot(...[4, 5, 6].map((c) => hand[n][c] - plain[i][n][c]));
+          if (i === side && n >= first && n < end) assert(way > 0.5, `bend ${k} does not move stroke ${n}: ${way.toFixed(2)}`);
+          else assert(way < 0.01, `bend ${k} moves stroke ${n} of hand ${s} by ${way.toFixed(2)}`);
+        }
+        if (i === side && k % 15 === 0) assert(hand[14][6] > plain[i][14][6] + 5, 'the thumb stays beside the palm');
+      });
+    }
+  },
+  'without a detail she is as ever: an empty one changes nothing, and one that is over leaves nothing behind': () => {
+    const act = { pose: REST, shapeL: 'vee' };
+    for (const how of [{}, { act }]) {
+      const plain = hold(new Body(), null, how);
+      for (const fine of [detail(), {}]) {
+        const same = hold(new Body(), fine, how);
+        assert(farthest(same.strokes, plain.strokes) < 1e-3 && farthest(same.shape, plain.shape) < 1e-6);
+      }
+      const body = hold(new Body(), wild(), how);
+      assert(farthest(body.strokes, plain.strokes) > 5);
+      hold(body, null, how);
+      assert(!body.tuned, 'it is still being reckoned');
+      assert(farthest(body.strokes, plain.strokes) < 0.01 && farthest(body.shape, plain.shape) < 1e-3, 'something of it is left');
+    }
+  },
+  'a gesture takes from the dance the parts it needs, and gives them back': () => {
+    const act = { pose: REST, armR: 1, shapeR: 'point' };
+    const alone = hold(new Body(), null, { act }), dances = hold(new Body(), wild()), body = hold(new Body(), wild(), { act });
+    const arm = (b, s) => ['elbow', 'hand', 'tip'].flatMap((n) => ['x', 'y'].map((c) => b.at[n + s][c] - b.at[`shoulder${s}`][c]));
+    const bones = (b, s) => strokesOf(b, s).slice(1).flatMap((q) => [q[4] - b.at[`tip${s}`].x, q[5] - b.at[`tip${s}`].y]);
+    assert(farthest(arm(body, 'R'), arm(alone, 'R')) < 0.01 && farthest(bones(body, 'R'), bones(alone, 'R')) < 0.01, 'the dance is still in the arm of the gesture');
+    assert(farthest(arm(body, 'L'), arm(dances, 'L')) < 0.01 && farthest(bones(body, 'L'), bones(dances, 'L')) < 0.01, 'the other arm has lost the dance');
+    hold(body, wild());
+    assert(farthest(body.strokes, dances.strokes) < 0.01, 'the dance does not come back');
+    const own = detail(); // the detail of the gesture itself, with and without a pose of its own
+    own.spine[0] = 1;
+    for (const gesture of [{ detail: { spine: own.spine } }, { pose: REST, trunk: 1, detail: own }]) assert(farthest(hold(new Body(), { spine: Float32Array.of(-1, -1, -1, -1) }, { act: gesture }).shape, hold(new Body(), own).shape) < 1e-3);
+  },
+  'the hand around the microphone keeps its grip and its wrist whatever the dance or a gesture says of them': () => {
+    const act = { pose: pose({ handR: [-0.3, 0.42, 0.45] }), trunk: 1, head: 1, armL: 1, armR: 1, legs: 1, shapeR: 'grip', stickR: -2 };
+    const own = detail();
+    own.limbs[9] = 0.9;
+    own.bends.fill(1, 15);
+    const plain = hold(new Body(), null, { act });
+    for (const [fine, more] of [[wild(), {}], [null, { detail: own }], [wild(), { detail: own }]]) {
+      const body = hold(new Body(), fine, { act: { ...act, ...more } });
+      assert(farthest(strokesOf(body, 'R').flat(), strokesOf(plain, 'R').flat()) < 0.01);
+      for (const c of ['x', 'y', 'z', 'a', 'r']) assert(Math.abs(body.at.tipR[c] - plain.at.tipR[c]) < 0.01, `the microphone moves: ${c}`);
+    }
+  },
+  'a hand before her is in front of its forearm and of her; one behind her is hidden, with all of its fingers': () => {
+    const bent = detail();
+    bent.bends.fill(1);
+    const stand = (z, palm) => pose({ handR: [-0.35, 0.25, z], palmR: [0, -0.3, palm] });
+    for (const fine of [null, bent]) {
+      const { at } = hold(new Body(), fine, { stand: stand(0.5, -0.95) });
+      assert(at.tipR.z > at.handR.z - 0.01, 'it sinks into its own wrist');
+      assert(at.tipR.z > 60, 'she hides it');
+      for (const palm of [-0.95, 0.95]) {
+        const body = hold(new Body(), fine, { stand: stand(-0.5, palm) });
+        assert((body.at.tipR.z - body.at.handR.z) * Math.sign(palm) > 5, 'a hand behind her is put somewhere else');
+        assert(strokesOf(body, 'R').every((q) => q[2] + q[3] < 0 && q[6] + q[7] < 0), 'fingers come through her');
+      }
+    }
+    const act = { pose: stand(0.5, -0.95), armR: 1, shapeR: 'grip', stickR: -2 };
+    const { at } = hold(new Body(), null, { act });
+    assert(at.tipR.z < at.handR.z - 5, 'the hand on the microphone is lifted off it');
   },
 };
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

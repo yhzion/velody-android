@@ -223,6 +223,85 @@ class PointTest(Dances):
         with mock.patch.object(dance_sync, "wave"), mock.patch.object(dance_sync, "bands", return_value=rng.normal(size=(9600, 24)).astype(np.float32)):
             self.assertIsNone(point_dance.move(file, beats(), Path("a"), "zzz"), "a remix is another dance")
 
+    def with_points(self, **about) -> Path:
+        """A dance with its points beside it: the first joint after the root of the left index bends more and more, all else is hidden."""
+        file, body = self.keep(**about), invented()
+        seen, t, start = filmed(body), body["t"], skeleton.P["handL"]
+        seen["score"][:, 91:] = 0.1
+        seen["score"][:, [start, *range(start + 5, start + 9)]] = 0.9
+        way, at = np.full(len(t), -1.5), seen["xy"][:, start]
+        for n, (long, turn) in enumerate(((200, 0), (90, 0), (80, 0.3 + t / 96 * 1.3), (70, 0))):
+            way = way + turn
+            at = at + long * np.column_stack([np.cos(way), np.sin(way)])
+            seen["xy"][:, start + 5 + n] = at
+        skeleton.write_points(file, [(0, 0.0, seen)])
+        return file
+
+    def bent(self, got: dict, one: int, at: np.ndarray, late: float = 0.0) -> None:
+        """That the joints of a payload which begins at count `one` are those of the dancer at that moment."""
+        rows = np.frombuffer(base64.b64decode(got["bends"]), np.uint8).reshape(-1, 2, 5, 3)
+        self.assertEqual(len(rows), got["counts"] * got["keys"] + 1)
+        t = np.interp(one + np.arange(len(rows)) / got["keys"], np.arange(len(at)), at) - late
+        there = (t >= 0) & (t <= 95.9)
+        want = (0.3 + t / 96 * 1.3 - motion.SLACK) / (motion.FOLDED[1, 1] - motion.SLACK) * 254
+        self.assertLessEqual(np.abs(rows[there, 0, 1, 1] - want[there]).max(), 3)
+        self.assertTrue((rows[t < -0.01] == motion.UNSEEN).all())
+        self.assertFalse(rows[there][:, 0, 1, [0, 2]].any(), "the other joints of that finger are straight")
+        rest = np.delete(rows[there].reshape(-1, 30), [3, 4, 5], 1)
+        self.assertTrue((rest == motion.UNSEEN).all())
+
+    def test_every_joint_of_a_finger_comes_with_the_point_and_with_the_whole_dance(self) -> None:
+        at, _ = point_dance.grid(beats())
+        plain = point_dance.move(self.keep(), beats(), track_id="abc_123")
+        got = point_dance.move(self.with_points(), beats(), track_id="abc_123")
+        self.bent(got, 64, at)
+        self.bent(got["full"], got["full"]["from"], at)
+        del got["bends"], got["full"]["bends"]
+        self.assertEqual(got, plain, "all else is as it was")
+
+    def test_the_joints_of_the_fingers_go_with_another_recording_too(self) -> None:
+        song = np.zeros((9600, 24), np.float32)
+        file, at = self.with_points(), point_dance.grid(beats(104))[0]
+        with mock.patch.object(dance_sync, "wave"), mock.patch.object(dance_sync, "bands", return_value=song), mock.patch.object(dance_sync, "later", return_value=4.0):
+            got = point_dance.move(file, beats(104), Path("a"), "zzz")
+        self.bent(got, 72, at, 4.0)
+        self.bent(got["full"], got["full"]["from"], at, 4.0)
+
+    def test_a_dance_without_points_or_with_broken_ones_is_danced_as_before(self) -> None:
+        plain = point_dance.move(self.keep(), beats(), track_id="abc_123")
+        self.assertNotIn("bends", plain)
+        self.assertNotIn("bends", plain["full"])
+        kept = skeleton.keypoints(self.with_points())
+        whole = kept.read_bytes()
+        spoiled = bytearray(whole)
+        spoiled[len(whole) // 2: len(whole) // 2 + 200] = bytes(200)
+        for broken in (b"", b"nonsense", b"PK\x03\x04nonsense", whole[: len(whole) // 2], bytes(spoiled)):
+            kept.write_bytes(broken)
+            self.assertEqual(point_dance.move(point_dance._file("abc_123"), beats(), track_id="abc_123"), plain)
+        with kept.open("wb") as f:
+            np.savez(f, t=np.arange(9), xyz=np.zeros((9, 17, 3)), score=np.zeros((9, 17)))  # no hands, and nobody knows whose they are
+        self.assertEqual(point_dance.move(point_dance._file("abc_123"), beats(), track_id="abc_123"), plain)
+
+    def test_a_library_that_is_broken_costs_no_dance(self) -> None:
+        body, b = invented(), beats()
+        study = point_dance._Study({**TRACK, "members": 1}, self.folder, lambda *_: None, lambda: True)
+        study.at, study.per = point_dance.grid(b)
+        study.song, study.sound = point_dance.Song(Path("x"), b, LINES), np.zeros((9600, 24), np.float32)
+        point = point_dance.phrases(body, study.at, LINES, "", 8, point_dance.hooks(b, LINES)[:2])[0]
+        about = {"name": "Arm Eight", "says": "", "sure": 7, "by": "test", "long": 8, "hands": ["soft", "soft"], "hands_sure": [0, 0]}
+        seen, there = [(point_dance.Video("v", "dance", "", 96, 1.0), filmed(body))], []
+
+        def index(file: Path) -> None:
+            there.append((file, skeleton.points(file) is not None))
+            raise OSError("disk full")
+        with mock.patch.object(point_dance.song_library, "index_dance", index):
+            study.keep(seen, body, point, about, {"says": "unproven"}, False)
+            self.assertEqual(there, [], "it is not done")
+            study.keep(seen, body, point, about, {"says": "in time"}, True)
+        file = point_dance._file("abc_123")
+        self.assertEqual(there, [(file, True)])
+        self.assertEqual(skeleton.head_of(file)["sync"], {"says": "in time"})
+
     def test_a_dance_is_known_by_the_other_names_in_the_title_of_its_video_and_no_other_song_is(self) -> None:
         def kept(title: str, artist: str, video: str) -> None:
             file = self.keep({"id": "k", "title": title, "artist": artist})

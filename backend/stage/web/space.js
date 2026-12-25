@@ -5,6 +5,7 @@
 // wall. Each is drawn with the camera in its own measure, so that no scene is ever too small or too large for the numbers.
 import { noise } from './ink.js';
 import { group, GROUPS, KINDS, STRIDE, SURFACES } from './forms.js';
+import { SCENERY, SHOAL_FRAG, SHOAL_VERT, WORLDS } from './spectacle.js';
 
 const SHADE = 2048; // points on a side of the picture in which the sun sees the place
 const MOTES = 420;
@@ -104,6 +105,7 @@ uniform sampler2D uTile[${SURFACES.length}]; uniform vec4 uPattern;
 flat in int vTile;
 uniform vec4 uCut; uniform float uVeil, uWet, uPulse, uRich, uBeam, uLit; uniform vec4 uLamp[2]; uniform vec3 uLampC[2];
 uniform vec2 uDrift;
+uniform float uReef;
 uniform vec4 uCaster[${CAST.length}]; uniform float uPresence;
 in vec3 vP, vN, vC, vL; in vec2 vU; in vec4 vS; flat in vec4 vM;
 out vec4 o;
@@ -168,7 +170,17 @@ void main() {
   else if (${is('brick')}) { float r = floor(u.y / .085), x = u.x + mod(r, 2.) * .12, j = max(line(u.y, .006, .085), line(x, .006, .24)); c *= .6 + .7 * chance(vec2(floor(x / .24 + .5), r)); c = mix(c, vec3(.32, .3, .28) * (vC.r + .4), j * .7); h = small.r * .004; }
   else if (${is('tile')}) { vec2 q = floor(u / .42 + .5); float j = max(line(u.x, .005, .42), line(u.y, .005, .42)); c *= .8 + .3 * chance(q); c *= 1. - .6 * j; rough = mix(.16, .8, j); wet = .35 * (1. - j); }
   else if (${is('asphalt')}) { c *= .6 + .7 * small.g * fine + .3 * mid.r + .1; h = small.g * .004 * fine; rough = .85; }
-  else if (${is('sand')}) { float r = sin(u.x * 5. + mid.r * 6. + big.r * 9.); c *= .88 + .1 * r * fine + .2 * mid.r; h = r * .008 + small.g * .002; }
+  else if (${is('sand')}) {
+    float r = sin(u.x * 5. + mid.r * 6. + big.r * 9.); c *= .88 + .1 * r * fine + .2 * mid.r; h = r * .008 + small.g * .002;
+    if (uReef > 0.) {
+      vec2 q = vP.xz * .24 + vP.y * vec2(.12,.17);
+      float a = texture(uNoise,q*.34 + uTime*vec2(.017,.009)).r;
+      float b = texture(uNoise,q*.48 - uTime*vec2(.011,.021)).r;
+      float lit = (1.-smoothstep(.0,.084,abs(a-b)))*uReef;
+      c *= vec3(.63,.96,1.) + vec3(.27,.68,.58)*lit;
+      c += vec3(.01,.12,.14)*lit*max(n.y,0.);
+    }
+  }
   else if (${is('leaf')}) { c *= .6 + .8 * own + .3 * chance(floor(u)); through = .8; rough = .6; }
   else if (${is('grass')}) { c *= .5 + .75 * clamp(vU.y, 0., 1.) + .3 * big.r; through = .5; }
   else if (${is('snow')}) { c = mix(c, vec3(1.), .1); h = big.r * .1 + mid.r * .03; rough = .6; if (small.g > .985 && fine > .3) glow += .5 * pow(max(0., dot(n, normalize(V + uSun))), 9.) * 6.; through = .25; }
@@ -400,6 +412,11 @@ void main() {
   if (uKind == 5.) a = (1. - smoothstep(.76, 1., abs(vQ.x) * 1.35 + vQ.y * vQ.y)) * (.65 + .35 * smoothstep(.0, .09, abs(vQ.x)));
   if (uKind > .5 && uKind < 1.5) a = (1. - vQ.x * vQ.x) * (1. - vQ.y * vQ.y) * .5;
   a *= vA;
+  if (uKind == 7.) {
+    float rim = smoothstep(.54,.85,l) * (1. - smoothstep(.86,1.,l));
+    float pearl = 1. - smoothstep(.04,.23,length(vQ - vec2(-.34,.58)));
+    a = vA * (rim * (.45+.25*vQ.y) + pearl*.87);
+  }
   vec3 c = film(uTint * (.7 + .6 * vR));
   o = vec4(c * a, uKind > 5.5 || uKind < .5 ? a * .0 : a);
 }`;
@@ -429,18 +446,39 @@ out vec2 vQ; out vec3 vP;
 void main() { vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1); vQ = mix(uPart.xy, uPart.zw, q); vP = uAt + uX * (q.x - .5) + uY * (q.y - .5); gl_Position = uView * vec4(vP, 1.); }`;
 const CARD_FRAG = `${COMMON}
 uniform sampler2D uPicture; uniform vec4 uLit, uPart; uniform vec2 uSide; uniform float uKind; uniform vec4 uCut;
+uniform float uFlat;
+uniform vec2 uShade; // a shadow of what is in the picture: how dark, and how soft in parts of its size; without softness only a round patch
 in vec2 vQ; in vec3 vP; out vec4 o;
 void main() {
   if (dot(vP, uCut.xyz) < uCut.w) discard;
+  if (uShade.x > 0.) {
+    vec2 q = (vQ - uPart.xy) / (uPart.zw - uPart.xy); float a = 0.;
+    if (uShade.y <= 0.) { q = q * 2. - 1.; a = max(0., 1. - dot(q, q)); a *= a; }
+    else {
+      vec2 e = (uPart.zw - uPart.xy) * uShade.y * (.25 + q.y); // the farther from the feet the softer
+      for (int i = 0; i < 9; i++) a += texture(uPicture, clamp(vQ + e * vec2(float(i % 3 - 1), float(i / 3 - 1)), uPart.xy, uPart.zw)).a;
+      a = smoothstep(.1, .9, a / 9.) * (1. - .45 * q.y);
+    }
+    o = vec4(0., 0., 0., a * uShade.x * (1. - air(vP))); return;
+  }
   vec4 c = texture(uPicture, vQ);
   if (uKind > .5) { // a painted picture in its place
     vec2 q = min(vQ, 1. - vQ); float w = air(vP);
     vec3 l = pow(c.rgb, vec3(2.2)) * uLit.rgb;
     o = vec4(film(mix(l, sky(normalize(vP - uEye)), max(w, 1. - uLit.a))), 1.); return;
   }
+  if (uFlat > 0.) {
+    vec2 stepSize = (uPart.zw - uPart.xy) / 70.;
+    vec2 sampleAt = uPart.xy + (floor((vQ - uPart.xy) / stepSize) + .5) * stepSize;
+    vec4 icon = texture(uPicture, sampleAt);
+    float key = dot(icon.rgb, vec3(.23,.58,.19)) / max(.01,icon.a);
+    vec3 ink = key > .91 ? vec3(1.,.99,.81) : key > .76 ? vec3(1.,.77,.47) : key > .56 ? vec3(.33,.98,.87) : key > .39 ? vec3(.12,.45,.78) : vec3(.08,.045,.21);
+    float alpha = smoothstep(.22,.45,icon.a);
+    c = mix(c, vec4(ink * alpha, alpha), uFlat);
+  }
   float w = air(vP) * .8;
   vec2 q = (vQ - uPart.xy) / (uPart.zw - uPart.xy) * 2. - 1.;
-  c.rgb *= uLit.rgb * (1. + .42 * clamp(dot(q, uSide), -1., 1.)); // the light of the place comes from where it comes from
+  c.rgb *= mix(uLit.rgb * (1. + .42 * clamp(dot(q, uSide), -1., 1.)), vec3(1.), uFlat);
   c.rgb = mix(c.rgb, film(uLow) * c.a, w);
   o = c;
 }`;
@@ -705,7 +743,8 @@ export class Space {
     this.parallel = gl.getExtension('KHR_parallel_shader_compile');
     this.sharp = gl.getExtension('EXT_texture_filter_anisotropic');
     if (this.sharp) this.anisotropy = Math.min(4, gl.getParameter(this.sharp.MAX_TEXTURE_MAX_ANISOTROPY_EXT));
-    this.programs = Object.fromEntries(Object.entries({ world: [WORLD_VERT, WORLD_FRAG()], shadow: [SHADOW_VERT, SHADOW_FRAG], sky: [SKY_VERT, SKY_FRAG], halo: [HALO_VERT, HALO_FRAG], mote: [MOTE_VERT, MOTE_FRAG], card: [CARD_VERT, CARD_FRAG], pane: [PANE_VERT, PANE_FRAG], focus: [FOCUS_VERT, FOCUS_FRAG], ...Object.fromEntries(Array.from({ length: GROUPS }, (_, g) => [`matter${g}`, [WORLD_VERT, WORLD_FRAG(g)]])) }).map(([name, [v, f]]) => {
+    this.programs = Object.fromEntries(Object.entries({ world: [WORLD_VERT, WORLD_FRAG()], shadow: [SHADOW_VERT, SHADOW_FRAG], sky: [SKY_VERT, SKY_FRAG], halo: [HALO_VERT, HALO_FRAG], mote: [MOTE_VERT, MOTE_FRAG], card: [CARD_VERT, CARD_FRAG], pane: [PANE_VERT, PANE_FRAG], focus: [FOCUS_VERT, FOCUS_FRAG],
+      scenery: [FOCUS_VERT, SCENERY], shoal: [SHOAL_VERT, SHOAL_FRAG], ...Object.fromEntries(Array.from({ length: GROUPS }, (_, g) => [`matter${g}`, [WORLD_VERT, WORLD_FRAG(g)]])) }).map(([name, [v, f]]) => {
       const program = gl.createProgram();
       for (const [type, text] of [[gl.VERTEX_SHADER, v], [gl.FRAGMENT_SHADER, f]]) {
         const s = gl.createShader(type);
@@ -944,16 +983,24 @@ export class Space {
     const dt = time - this.rested;
     this.rested = time;
     this.singing = layer;
-    const on = !!layer && lamps[7] > 0.03; // just before an opening is passed only what lies behind it is drawn, and no line of this scene
+    const held = layer?.held; // of a group: the line that goes with the lens, or null when there is none
+    const on = !!layer && (held === undefined ? lamps[7] > 0.03 : !!held?.sung); // just before an opening is passed only what lies behind it is drawn, and no line of this scene
     const anew = !(dt >= 0 && dt < 0.5) || place !== this.restedIn;
     this.restedIn = place;
     if (on) {
       const k = anew || sung[3] < 0.02 ? 1 : 1 - Math.exp(-9 * dt);
-      for (let i = 0; i < 3; i++) sung[i] += (lamps[4 + i] - sung[i]) * k;
-      for (let i = 0; i < 2; i++) sungIs[i] += (words[i] - sungIs[i]) * k;
+      if (!held) {
+        for (let i = 0; i < 3; i++) sung[i] += (lamps[4 + i] - sung[i]) * k;
+        for (let i = 0; i < 2; i++) sungIs[i] += (words[i] - sungIs[i]) * k;
+      }
       sungIs[2] = layer.scene.behind ?? 0.09;
     }
-    sung[3] = anew ? +on : Math.max(0, Math.min(1, sung[3] + (on ? dt / 0.35 : -dt / 1.1)));
+    sungIs[3] = held?.metre ?? 1;
+    if (held) {
+      sung.set(held.at);
+      sungIs.set(held.half);
+    }
+    sung[3] = held === null ? 0 : anew ? +on : Math.max(0, Math.min(1, sung[3] + (on ? dt / 0.35 : -dt / (held ? 0.3 : 1.1))));
   }
 
   /** The line that is sung as a scene behind it has it: in the same direction, as large to the eye, and before everything, for that scene has another measure. */
@@ -1003,6 +1050,7 @@ export class Space {
       gl.uniform1f(at.uWet, w.wet);
       gl.uniform1f(at.uRich, rich);
       gl.uniform1f(at.uWorn, flip ? 0 : this.worn * Math.min(1, rich * 1.5)); // a phone that gets too warm does without
+      if (at.uReef) gl.uniform1f(at.uReef, layer.scene.place === 'reef' ? .35 + .65 * rich : 0);
       gl.uniform1f(at.uLit, place.lit);
       gl.uniform1f(at.uVeil, layer.veil ?? 0);
       gl.uniform1f(at.uBeam, flip ? 0 : layer.beam ?? 0);
@@ -1090,12 +1138,37 @@ export class Space {
     gl.uniform4f(c.uLit, ...lit, 1);
     gl.uniform2fv(c.uSide, side);
     gl.uniform1f(c.uKind, 0);
+    gl.uniform1f(c.uFlat, flip ? 0 : layer.flat ?? 0);
     gl.uniform4fv(c.uCut, flip ? [0, 1, 0, 0] : layer.pane ? layer.cut : NOWHERE);
     gl.uniform1i(c.uPicture, HERS);
     gl.activeTexture(gl.TEXTURE0 + HERS);
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.bindVertexArray(this.empty);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindVertexArray(null);
+  }
+
+  /** What one of a group keeps from the ground, before any of them is drawn: `fall`, patches that lie on it, see Troupe.lay(). */
+  shadow(layer, view, { texture, part, fall }) {
+    const { gl } = this;
+    const c = this.use('card', layer);
+    gl.uniformMatrix4fv(c.uView, false, view);
+    gl.uniform4fv(c.uPart, part);
+    gl.uniform1f(c.uKind, 0);
+    gl.uniform4fv(c.uCut, NOWHERE);
+    gl.uniform1i(c.uPicture, HERS);
+    gl.activeTexture(gl.TEXTURE0 + HERS);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.bindVertexArray(this.empty);
+    for (const { at, x, y, dark, soft } of fall) {
+      if (dark < 0.02) continue;
+      gl.uniform3fv(c.uAt, at);
+      gl.uniform3fv(c.uX, x);
+      gl.uniform3fv(c.uY, y);
+      gl.uniform2f(c.uShade, dark, soft);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+    gl.uniform2f(c.uShade, 0, 0); // every other card is a picture
     gl.bindVertexArray(null);
   }
 
@@ -1110,7 +1183,7 @@ export class Space {
     gl.uniform3fv(c.uUp, layer.cam.up);
     const g = layer.gust;
     const t = this.time % 3600;
-    gl.uniform4f(c.uFlow, g?.wx ?? m[0], m[1], g?.wz ?? m[2], m[3] * (g?.size ?? 1));
+    gl.uniform4f(c.uFlow, g?.wx ?? m[0], m[1], g?.wz ?? m[2], m[3] * (w.air === 'bubbles' ? 2.6 : g?.size ?? 1));
     gl.uniform4f(c.uWeather, g?.dx ?? m[0] * t, g?.dz ?? m[2] * t, g?.streak ?? 13, g ? .24 + .76 * g.strength : 1);
     gl.uniform1f(c.uKind, m[4]);
     gl.uniform1f(c.uPixel, 0.8 / this.dh);
@@ -1206,6 +1279,45 @@ export class Space {
     gl.bindVertexArray(null);
   }
 
+  scenery(layer) {
+    const { scene, mark: p, view } = layer;
+    const cue = scene.encore;
+    if (!p || this.time <= cue.from || this.time >= cue.till) return;
+    const u = (this.time - cue.from) / (cue.till - cue.from);
+    const enter = Math.min(1, Math.min(u, 1 - u) / .17);
+    const strength = enter * enter * (3 - 2 * enter);
+    if (cue.kind === 'pixel') layer.flat = strength * Math.max(0, Math.min(1, (u - .06) / .14, (.72 - u) / .11));
+    const project = (i) => view[i] * p[0] + view[4 + i] * p[1] + view[8 + i] * p[2] + view[12 + i];
+    const depth = project(3);
+    if (depth <= 0) return;
+    const { gl } = this;
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    const at = this.use('scenery', layer);
+    gl.uniform1f(at.uPlane, 0);
+    gl.uniform1f(at.uDetail, this.detail);
+    gl.uniformMatrix4fv(at.uBack, false, layer.back);
+    gl.uniform2f(at.uSize, this.dw, this.dh);
+    gl.uniform3f(at.uHero, .5 + .5 * project(0) / depth, .5 + .5 * project(1) / depth, p[3] / (2 * depth * this.lens.ty));
+    gl.uniform4f(at.uCue, WORLDS[cue.kind], u, strength, cue.seed);
+    gl.bindVertexArray(this.empty);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.enable(gl.DEPTH_TEST);
+    if (cue.kind === 'reef' && !cue.sung) {
+      const fish = this.use('shoal', layer);
+      gl.uniformMatrix4fv(fish.uView, false, view);
+      gl.uniform3f(fish.uAt, p[0], p[1], p[2]);
+      gl.uniform3fv(fish.uRight, layer.right);
+      gl.uniform3fv(fish.uForward, layer.cam.look);
+      gl.uniform1f(fish.uProgress, u);
+      gl.uniform1f(fish.uStrength, strength);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 18);
+    }
+    gl.bindVertexArray(null);
+  }
+
   /** One picture of all `layers`, the farthest first: {place, weather, cam, near, far, start, veil, cut, beam, lamps, sky, heaven, under, over, pane, motes}. `heaven`: another weather above it, seen as from the layer `under` it. `over`: it lies before all
    *  that was drawn; `pane`: it is seen only through this opening in the layer `of`; `bare`: only its sky is there. `among(layer, view, flip)` draws what is not of
    *  the place but in it. */
@@ -1262,8 +1374,9 @@ export class Space {
       }
       for (const l of solid) if (!l.bare) {
         this.glow(l, l.view, false);
+        if (l.lamps && l.card && l.scene.encore) this.scenery(l);
         among(l, l.view, false);
-        if (l.motes) this.motes(l, motes);
+        if (l.motes) this.motes(l, motes * (1 - (l.flat ?? 0)));
       }
     }
     gl.depthMask(true);

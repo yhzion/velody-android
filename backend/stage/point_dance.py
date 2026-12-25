@@ -37,6 +37,7 @@ import lookup
 import motion
 import music
 import skeleton
+import song_library
 from common import DATA
 
 log = logging.getLogger("point_dance")
@@ -555,7 +556,10 @@ class Watcher:
         python = HOME / "venv/bin/python"
         if not python.is_file():
             raise Unlearned(f"the watcher is not installed ({python})", 0)
-        free = subprocess.run(["nvidia-smi", f"--id={CARD}", "--query-gpu=memory.free", "--format=csv,noheader,nounits"], capture_output=True, text=True).stdout.strip()
+        try:
+            free = subprocess.run(["nvidia-smi", f"--id={CARD}", "--query-gpu=memory.free", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=20).stdout.strip()
+        except subprocess.TimeoutExpired as why:
+            raise Unlearned("the graphics card did not answer", 0) from why
         if not free.isdigit() or int(free) < ROOM_MB + 3000:
             raise Unlearned(f"no room on the graphics card ({free or 'no answer'} MB free)", 0)
         self.process = subprocess.Popen(["nice", "-n", "19", str(python), str(WATCHER)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
@@ -960,6 +964,10 @@ class _Study:
         skeleton.write(file, head, dance_sync.print_of(self.sound), body["t"], body["way"], body["turns"], body["hands"], body["sure"])
         if done:
             skeleton.write_points(file, [(videos.index(v), v.offset, w) for v, w in seen])
+            try:
+                song_library.index_dance(file)
+            except Exception as why:  # noqa: BLE001  the dance is kept all the same, and can be indexed later
+                log.warning("%s: its dance is not in the library: %r", self.title, why)
 
 
 def _agreed(proofs: list[dict]) -> int:
@@ -1078,10 +1086,22 @@ def _returning(rows: list[Phrase], at: np.ndarray, lines: list[dict], long: int 
 
 # ------------------------------------------------------------------ her own
 
+def _bends(file: Path, times: np.ndarray) -> np.ndarray:
+    """What the joints of the dancer's fingers do at these seconds of the kept dance. Older dances have no points beside them, and a file of
+    points that cannot be read costs her no more than that: she goes by the fingers of the skeleton."""
+    try:
+        points = skeleton.points(file)
+    except Exception as why:  # noqa: BLE001  a broken archive breaks in many ways
+        log.warning("%s: its points cannot be read: %r", file.stem, why)
+        points = None
+    return motion.bends(points, times)
+
+
 def move(file: Path, beats: dict, audio: Path | None = None, track_id: str | None = None) -> dict | None:
-    """What the page needs to dance it to a recording: {"name", "says", "kind", "counts", "keys", "table", "fingers", "at", "hands",
-    "full"}. `full` is all of the dance that was seen: {"from": count, "counts", "keys", "table", "fingers", "seen": [[from, to), ...] in counts
-    after "from"}. For another recording of the song the two are laid over each other first."""
+    """What the page needs to dance it to a recording: {"name", "says", "kind", "counts", "keys", "table", "fingers", "bends", "at", "hands",
+    "full"}. `full` is all of the dance that was seen: {"from": count, "counts", "keys", "table", "fingers", "bends", "seen": [[from, to), ...] in
+    counts after "from"}. "bends" (motion.bends()) is only there when some joint of a finger was seen. For another recording of the song the two
+    are laid over each other first."""
     kept = skeleton.read(file)
     if not kept or not kept[0]["parts"]:
         return None
@@ -1107,9 +1127,12 @@ def move(file: Path, beats: dict, audio: Path | None = None, track_id: str | Non
     rows = motion.her(body, head.get("lengths"), at, one, counts)
     first, every, spans = motion.whole(body, head.get("lengths"), at)
     long = (len(every) - 1) // motion.FINE
+    bent = _bends(file, np.concatenate([motion.moments(at, one, counts), motion.moments(at, first, long)]) - late)
+    joints = lambda b: {"bends": motion.pack_bends(b)} if (b != motion.UNSEEN).any() else {}  # noqa: E731
     return {"name": re.sub(r"[^a-z0-9]+", "-", part["name"].lower()).strip("-") or "point", "says": part["says"], "kind": "real", "sure": part["sure"], "counts": counts, "keys": motion.FINE,
-            "table": motion.pack(rows), "fingers": motion.pack_fingers(motion.fingers(body, at, one, counts)), "at": [round(float(at[c]), 3) for c in ones], "hands": part["hands"],
-            **({"full": {"from": first, "counts": long, "keys": motion.FINE, "table": motion.pack(every), "fingers": motion.pack_fingers(motion.fingers(body, at, first, long)), "seen": spans}} if spans else {})}
+            "table": motion.pack(rows), "fingers": motion.pack_fingers(motion.fingers(body, at, one, counts)), **joints(bent[:len(rows)]), "at": [round(float(at[c]), 3) for c in ones], "hands": part["hands"],
+            **({"full": {"from": first, "counts": long, "keys": motion.FINE, "table": motion.pack(every), "fingers": motion.pack_fingers(motion.fingers(body, at, first, long)),
+                         **joints(bent[len(rows):]), "seen": spans}} if spans else {})}
 
 
 # ------------------------------------------------------------------ for a song that is being prepared

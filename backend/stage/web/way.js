@@ -8,6 +8,8 @@
 // both sides of a link get the very same camera.
 import { boxes, build, chance, hills, KINDS, meets, Mesh, STRIDE, SURFACES } from './forms.js';
 import * as blocking from './blocking.js';
+import { stageFlight } from './encore.js';
+import { crossing } from './obstacles.js';
 import * as singalong from './singalong.js';
 
 export const RATE = 30; // moments a second in the tables
@@ -241,12 +243,14 @@ export class Way {
     for (const s of this.scenes.slice(from)) this.track(s);
     for (const s of this.scenes.slice(from)) this.known(s);
     for (const s of this.scenes.slice(from)) this.crosses(s);
+    for (const s of this.scenes.slice(from)) stageFlight(this, s, RATE);
   }
 
   /** Her way through the scenes from one on: see blocking.js. */
   goes(from) {
     for (const s of this.scenes.slice(from)) blocking.path(this, s);
     for (const s of this.scenes.slice(from)) s.she = eased(this.reach(s, 'hers', 5), 5, 0.28);
+    for (const s of this.scenes.slice(from)) crossing(this, s);
   }
 
   /** Where she is at a moment, in the measure of a scene: [x, y, z, r, leap]. */
@@ -649,6 +653,7 @@ export class Way {
       const [p0, p1, p2, p3] = [table[Math.max(0, i - 1) * w + c], table[i * w + c], table[(i + 1) * w + c], table[Math.min(most - 1, i + 2) * w + c]];
       out[c] = p1 + 0.5 * u * (p2 - p0 + u * (2 * p0 - 5 * p1 + 4 * p2 - p3 + u * (3 * (p1 - p2) + p3 - p0)));
     }
+    if (key === 'she') out[4] = Math.max(0, out[4]); // no negative leap between landing and the next row
     return out;
   }
 
@@ -768,6 +773,7 @@ export class Way {
     s.boards = [];
     const solid = (s.solid = []); // the great things that stand for certain
     if (s.hero) solid.push(...s.heroStones);
+    if (s.crossing) solid.push(...boxes(s.crossing.item, s.own.matters));
     for (const [at, name] of [[s.stand, s.thing], [s.stand0, s.from?.thing]]) if (at && s.own.forms[name]) solid.push(...boxes({ parts: s.own.forms[name].parts, ...at, y: 0, size: 1 }, s.own.matters));
     if (s.leave?.kind === 'tilt') solid.push(this.wall(s)); // the next ground stands there already
     const small = (stones, point, turn, k) => solid.push(...(stones ?? []).map((q) => {
@@ -1449,8 +1455,8 @@ export class Way {
   }
 
   /** Puts the forms of a description where they belong: [{name, parts, x, y, z, yaw, size, seed, when}]. Whatever would stand in the way, or in the look
-   *  at a line that is sung or at a link, stands elsewhere or not at all. */
-  things(s, plan) {
+   *  at a line that is sung or at a link, stands elsewhere or not at all. `clear(item)`: whether it leaves a group its stage as well, see clearing() in ensemble.js. */
+  things(s, plan, clear = null) {
     const out = [];
     const { at, pad } = s;
     const taken = [];
@@ -1498,7 +1504,7 @@ export class Way {
         if (Math.hypot(x - item.x, z - item.z) > far + r + 8) continue;
         for (const q of hiding) for (const e of eyes) if ((board && inFront(q, e, board)) || list.some((p) => blocks(q, e, p))) return false;
       }
-      return true;
+      return !clear || clear(item);
     };
     const stand = (name, x, z, yaw, when, { size = 1, id = 0, moves = null, sure = false, level = false, ...how } = {}) => { // `level`: at height 0, for a link counts on it
       const form = plan.forms[name];
@@ -1518,6 +1524,11 @@ export class Way {
     let id = 0;
     if (s.stand && s.thing) stand(s.thing, s.stand.x, s.stand.z, s.stand.yaw, s.end, { sure: true, level: true, id: id++ });
     if (s.stand0 && s.from.thing) stand(s.from.thing, s.stand0.x, s.stand0.z, s.stand0.yaw, s.t, { sure: true, level: true, id: id++ });
+    if (s.crossing) {
+      const { item } = s.crossing;
+      out.push(item);
+      taken.push({ x: item.x, z: item.z, r: plan.forms[item.name].r * item.size });
+    }
     const time = (u) => lerp(s.t, s.end, u);
     const along = (m) => { // a point of the line, and the direction there
       const k = clamp(Math.round(m / 0.25), 0, s.points.length - 2);
@@ -1526,6 +1537,7 @@ export class Way {
     };
     const sets = [...(s.set ?? [])].sort((a, b) => ORDER.indexOf(a.how) - ORDER.indexOf(b.how)); // the great things first
     for (const set of sets) {
+      if (set.how === 'cross') continue;
       const form = plan.forms[set.form];
       if (!form) continue;
       const { size, how } = set;
@@ -1586,6 +1598,7 @@ export class Way {
   composed(s, out, plan, stand, sets) {
     const { tx, ty } = this.lens;
     const sure = new Set([s.thing && s.stand ? out[0] : null, ...out.filter((it) => it.name === s.hero?.name || it.name === s.from?.thing)]);
+    if (s.crossing) sure.add(s.crossing.item);
     const stones = new Map(out.map((it) => [it, boxes(it, plan.matters)]));
     const hosts = s.boards.flatMap((b) => b.stones);
     const more = sets.filter((q) => /both|left|right|ring|scatter|far/.test(q.how)).map((q) => q.form).filter((f, k, all) => all.indexOf(f) === k);
@@ -1669,6 +1682,17 @@ export class Way {
     }
     return { heights, near, x0, z0, step, nx, nz };
   }
+}
+
+/** How high the ground is that relief() has laid. Same diagonal as the two triangles of each ground tile in bake.js. */
+export function surface(grid, x, z) {
+  if (!grid) return 0;
+  const { heights, x0, z0, step, nx, nz } = grid;
+  const u = (x - x0) / step, v = (z - z0) / step;
+  const i = Math.floor(u), j = Math.floor(v);
+  if (i < 0 || j < 0 || i >= nx - 1 || j >= nz - 1) return 0;
+  const k = j * nx + i, a = u - i, b = v - j;
+  return heights[k] * (1 - Math.max(a, b)) + heights[k + nx + 1] * Math.min(a, b) + heights[k + (a > b ? 1 : nx)] * Math.abs(a - b);
 }
 
 /** A direction, turned towards another by so much at most. */

@@ -151,6 +151,7 @@ const seen = (tips, a, k) => k < 4 ? tips[a + 1 + k] * (k ? 1 : 1 - 0.3 * tips[a
 const FINGERS = [[5, 7.5, 0.36, 12.4, 3.25], [6, 2.6, 0.1, 14.2, 3.4], [5.3, -2.5, -0.14, 13, 3.25], [3.6, -7.1, -0.42, 10.2, 2.9]];
 // Of its three phalanges: how much of the length each is, how far its joint turns in a fist and how late it begins to, and how thick its end is.
 const PHALANX = [[0.43, 1.3, 1.25, 1.07], [0.32, 1.75, 0.9, 1], [0.25, 1.05, 1.3, 0.93]];
+const THUMB = [7, 2.97, 2.43]; // from its root, which lays it against the other fingers, to its middle joint, to the last one, to its tip
 const SLANT = 0.45; // the hand is seen a little from the side of the thumb, or a bent finger would only look shorter
 const HAND = 1 + 4 * 3 + 2; // strokes: the palm, the phalanges of four fingers, those of the thumb
 
@@ -160,7 +161,7 @@ const SKIN = 60;
 const EDGE = 32; // samples of the outline, evenly spaced around the ring in velody.js
 const COS = Float32Array.from({ length: EDGE }, (_, i) => SKIN * Math.cos((i / EDGE) * 2 * Math.PI));
 const SIN = Float32Array.from({ length: EDGE }, (_, i) => SKIN * Math.sin((i / EDGE) * 2 * Math.PI));
-/** How far down the drop a height is, 0 at the crown to 1 at the bottom, softly at both ends. */
+/** How far up the drop a height is, 0 at the bottom to 1 at the crown, softly at both ends. */
 const along = (v) => 0.5 - (0.5 * v) / (1 + v ** 8) ** 0.125;
 // What each of these points takes from the four places of her line, and from the two tilts.
 const MIX = new Float32Array(EDGE * 6);
@@ -169,6 +170,14 @@ for (let i = 0; i < EDGE; i++) {
   MIX.set([g * g * g, 3 * g * g * t, 3 * g * t * t, t * t * t, g, t], i * 6);
 }
 const soft = (v, most) => most * Math.tanh(v / most);
+
+// What a detail adds to a pose: the four places of the spine, and seven joints a side. A joint turns by itself and carries what hangs on it.
+const SWAY = 13; // units the line of her body goes aside at a place of the spine that is all the way out
+const HIP_AT = along(44 / SKIN); // where her legs begin
+const FINE = 4 + 2 * 7, DIGITS = 2 * 5 * 3;
+const BENT = [2.2, 2.4, 1.1, 1.2, 1.8, 0.7, 0.8]; // radians that shoulder, elbow, wrist, hip, knee, ankle and toe go at most
+/** A number of the detail `a` that lies with weight k over that of `b`; either may be missing. */
+const laid = (a, b, i, k) => (a ? a[i] * k : 0) + (b ? b[i] * (1 - k) : 0);
 
 // The dancer inside, in her own units.
 const GHOST = ['hips', 'waist', 'chest', 'head', 'shoulderL', 'elbowL', 'handL', 'shoulderR', 'elbowR', 'handR', 'hipL', 'kneeL', 'footL', 'hipR', 'kneeR', 'footR'];
@@ -184,14 +193,16 @@ const SIDES = ['L', 'R'].map((name, i) => ({
   joints: [`shoulder${name}`, `elbow${name}`, `hand${name}`, `tip${name}`],
   thigh: AT[`thigh${name}`], shin: AT[`shin${name}`], toe: AT[`foot${name}`],
   leg: [`hip${name}`, `knee${name}`, `foot${name}`, `toe${name}`],
+  bones: ['upper', 'fore', 'hand', 'thigh', 'shin', 'foot'].map((n) => AT[n + name]),
+  shape: `shape${name}`, stick: `stick${name}`, scale: `scale${name}`,
 }));
 const LENGTH = [37, 35], RADIUS = [12, 8.5, 6.6];
 const SHOE = 14, SOLE = 10.6;
 // Straight ends and a quadratic bend around the joint, in weights of the two endpoints.
 const BEND = 0.57;
 const CURVE = [...[0, 0.25, 0.5, 0.75, 1].map((t) => [BEND * (1 - t) ** 2, BEND * t ** 2]), [0, 1]];
-export const JOINTS = ['head', 'chest', 'hips', ...SIDES.flatMap((s) => [...s.joints, ...s.leg])];
-const TRUNK = [['head', 0], ['chest', 8], ['hips', 34]]; // where on the drop
+export const JOINTS = ['head', 'chest', 'back', 'waist', 'hips', ...SIDES.flatMap((s) => [...s.joints, ...s.leg])];
+const TRUNK = [['head', 0], ['chest', 8], ['back', 17], ['waist', 26], ['hips', 34]]; // where on the drop
 export const LIMBS = 2 * (2 * CURVE.length + 1 + HAND); // arm, leg, sole and hand per side
 export const WHOLE = { armL: 1, armR: 1, legs: 1 };
 export const PARTED = 2 * (2 * 2 + 1 + 1); // the halves of arm and leg, the sole and the hand
@@ -232,20 +243,61 @@ export class Body {
   }
   raw = new Float32Array(9); // aside and wide, four each, and high
   round = Float32Array.of(0, 0, 0, 0, 1, 1, 1, 1, 1);
+  weights = new Float32Array(PARTS.length);
+  // The detail over the pose. `tuned`: there is some, or what is left of one still dies away; without it none of this is reckoned.
+  tuned = false;
+  asked = false;
+  fine = new Float32Array(FINE); // chest, back, waist, hips; then shoulder, elbow, wrist, hip, knee, ankle, toe of the left side and of the right
+  fineV = new Float32Array(FINE);
+  fineTo = new Float32Array(FINE);
+  bend = new Float32Array(DIGITS); // how far each joint of the fingers is bent, and how much that counts against the shape of the hand
+  bendTo = new Float32Array(DIGITS);
+  known = new Float32Array(DIGITS);
+  knownTo = new Float32Array(DIGITS);
+  limb = null; // the directions her limbs are drawn from, a pose
+  turned = new Float32Array(SIZE);
+  slip = 0; // how far the detail has moved her hips aside, over feet that stay
 
-  /** The pose she is to have: `under`, over which `act` lies with its own weights. */
-  aim(under, act) {
-    const { goal } = this;
+  /** The pose she is to have: `under`, over which `act` lies with its own weights. `detail` belongs to `under`, `act.detail` to `act`:
+   *  { spine: 4 numbers, chest, back, waist, hips, -1 to 1 to her side (the right of the screen while she faces us);
+   *    limbs: 7 a side, L then R: shoulder, elbow, wrist, hip, knee, ankle, toe, radians in her own plane, clockwise while she faces us;
+   *    bends: 15 a hand, L then R, thumb to little finger, root to tip, 0 straight to 1 bent, -1 where nobody knows }.
+   *  Each of the three may be missing. An act without a pose has all the weight for its detail where it names none. */
+  aim(under, act, detail = null) {
+    const { goal, weights } = this;
+    const own = act?.detail ?? null, over = act?.pose;
     goal.set(under);
-    if (!act?.pose) return;
-    const { weights } = this;
-    for (let i = 0; i < PARTS.length; i++) weights[i] = act[PARTS[i]] ?? 0;
-    for (let i = 0; i < SIZE; i++) {
-      const k = weights[PART[i]];
-      if (k) goal[i] += (act.pose[i] - goal[i]) * k;
+    for (let i = 0; i < PARTS.length; i++) weights[i] = over || own ? act[PARTS[i]] ?? (over ? 0 : 1) : 0;
+    if (over) {
+      for (let i = 0; i < SIZE; i++) {
+        const k = weights[PART[i]];
+        if (k) goal[i] += (over[i] - goal[i]) * k;
+      }
+    }
+    this.asked = !!(own || detail);
+    if (this.asked || this.tuned) this.tune(act, own, detail);
+  }
+
+  /** Where the detail is to go. A hand that is given a shape, or that holds the microphone, forgets the fingers of the dance. */
+  tune(act, own, detail) {
+    this.tuned = true;
+    const { weights, fineTo, bendTo, knownTo } = this;
+    for (let i = 0; i < 4; i++) fineTo[i] = clamp(laid(own?.spine, detail?.spine, i, weights[0]), -1, 1);
+    for (let i = 0; i < 2; i++) {
+      const holds = act?.[SIDES[i].stick] != null, arm = weights[2 + i];
+      for (let j = 0; j < 7; j++) {
+        const k = i * 7 + j;
+        fineTo[4 + k] = holds && j === 2 ? 0 : clamp(laid(own?.limbs, detail?.limbs, k, j < 3 ? arm : weights[4]), -BENT[j], BENT[j]);
+      }
+      const hand = holds || act?.[SIDES[i].shape] ? 1 : arm;
+      const a = holds ? null : own?.bends, b = detail?.bends;
+      for (let k = i * 15; k < i * 15 + 15; k++) {
+        const ka = a && a[k] >= 0 ? hand : 0, kb = b && b[k] >= 0 ? 1 - hand : 0;
+        knownTo[k] = ka + kb;
+        if (ka + kb > 0) bendTo[k] = clamp(((ka ? a[k] * ka : 0) + (kb ? b[k] * kb : 0)) / (ka + kb), 0, 1);
+      }
     }
   }
-  weights = new Float32Array(PARTS.length);
 
   /** Liquid has weight: she follows some 30 ms behind, and what is loose goes on a little further. */
   move(h) {
@@ -257,6 +309,21 @@ export class Body {
       v[i] += (w * w * (goal[i] - p[i]) - 2 * z * w * v[i]) * h;
       p[i] += v[i] * h;
     }
+    if (!this.tuned) return;
+    const { fine: d, fineV: s, fineTo } = this;
+    let most = 0;
+    for (let i = 0; i < FINE; i++) {
+      const j = (i + 3) % 7, loose = i > 3 && (j === 1 || j === 2); // elbow and wrist, as above
+      const w = loose ? 46 : 62;
+      const z = loose ? 0.62 : 0.8;
+      s[i] += (w * w * (fineTo[i] - d[i]) - 2 * z * w * s[i]) * h;
+      d[i] += s[i] * h;
+      most = Math.max(most, Math.abs(d[i]), Math.abs(s[i]));
+    }
+    if (this.asked || most > 1e-3) return;
+    d.fill(0);
+    s.fill(0);
+    this.tuned = false;
   }
 
   /** Limbs come and go within a quarter of a second. */
@@ -292,6 +359,40 @@ export class Body {
       u[b + 1] = u[a + 1] + p[d + 1] * n;
       u[b + 2] = u[a + 2] + p[d + 2] * n;
     }
+    this.limb = this.tuned ? this.articulate() : p;
+  }
+
+  /** The pose for her limbs alone, with every joint of the detail turned in her own plane, and then seen as the pose is. The drop keeps to the pose:
+   *  a wrist must not make her wider. */
+  articulate() {
+    const { pose, turned, fine, front: c, side: s } = this;
+    for (let i = 0; i < 2; i++) {
+      const { bones } = SIDES[i];
+      let angle = 0;
+      for (let j = 0; j < 6; j++) {
+        angle = (j === 3 ? 0 : angle) + fine[4 + i * 7 + j];
+        const d = bones[j], cs = Math.cos(angle), sn = Math.sin(angle);
+        const x = pose[d] * cs - pose[d + 1] * sn, z = pose[d + 2];
+        turned[d] = x * c + z * s;
+        turned[d + 1] = pose[d] * sn + pose[d + 1] * cs;
+        turned[d + 2] = z * c - x * s;
+      }
+    }
+    return turned;
+  }
+
+  /** The spine of the detail bends the line of her body, nothing else: each place pushes out its own height of the outline, and a crest that goes
+   *  from the chest to the hips is seen to run down her. In the four numbers of that line, so that whatever reads them bends as well. */
+  sway() {
+    const { fine: d, shape: s } = this, k = (SWAY * this.front) / this.wide;
+    const a = (1.1 * d[3] + 0.25 * d[2]) * k, b = (0.3 * d[3] + 2 * d[2] + (4 / 3) * d[1]) * k;
+    const c = ((4 / 3) * d[1] + 2 * d[0]) * k, e = 0.25 * d[0] * k;
+    s[0] += a;
+    s[1] += b;
+    s[2] += c;
+    s[3] += e;
+    const t = HIP_AT, g = 1 - t;
+    this.slip = (g * g * g * a + 3 * g * g * t * b + 3 * g * t * t * c + t * t * t * e) * this.wide;
   }
 
   /** The shape of the drop from the dancer inside. */
@@ -364,6 +465,8 @@ export class Body {
     s[7] = w3;
     s[8] = tilt(AT.hips) * 0.8;
     s[9] = tilt(AT.shoulders);
+    this.slip = 0;
+    if (this.tuned) this.sway();
     this.near = 1 + perspective * clamp(p[AT.z], -60, 60) / 230;
 
     // She stands on whatever of her is lowest; with legs these.
@@ -391,8 +494,9 @@ export class Body {
 
   /** The legs follow the same pose as the drop. Lift all of her by the lower sole, never by the mean of the two. */
   step(g) {
-    const { legs: q, seen: p, spot, front, side } = this;
-    const floor = SKIN - p[AT.lift] * 0.85;
+    const { legs: q, limb: p, spot, front, side, fine } = this;
+    const slip = 0.5 * this.slip * g, slipX = slip * Math.cos(this.angle), slipY = slip * Math.sin(this.angle);
+    const floor = SKIN - this.seen[AT.lift] * 0.85;
     let low = floor;
     for (let i = 0; i < 2; i++) {
       const { sign, thigh, shin, toe } = SIDES[i];
@@ -400,14 +504,23 @@ export class Body {
       const j = i * 12;
       q[j] = spot[0]; q[j + 1] = spot[1]; q[j + 2] = front - sign * 21 * side;
       for (let k = 0; k < 3; k++) {
-        q[j + 3 + k] = q[j + k] + g * 35 * p[thigh + k];
-        q[j + 6 + k] = q[j + 3 + k] + g * 33 * p[shin + k];
+        const back = k === 0 ? slipX : k === 1 ? slipY : 0; // the hips go aside, the feet do not
+        q[j + 3 + k] = q[j + k] + g * 35 * p[thigh + k] - back;
+        q[j + 6 + k] = q[j + 3 + k] + g * 33 * p[shin + k] - back;
       }
-      const dx = sign * 0.38 * front + p[toe], dy = p[toe + 1] * 0.78 - 0.27;
+      let dx = sign * 0.38 * front + p[toe], dy = p[toe + 1] * 0.78 - 0.27, dz = p[toe + 2] - sign * 0.38 * side;
       const length = SHOE * g / Math.max(0.25, Math.hypot(dx, dy));
+      const curl = fine[10 + i * 7];
+      if (curl) { // the front half of the foot by itself
+        const x = dx * front - dz * side, cs = Math.cos(curl) - 1, sn = Math.sin(curl);
+        const more = 0.6 * (x * cs - dy * sn);
+        dy += 0.6 * (x * sn + dy * cs);
+        dx += more * front;
+        dz -= more * side;
+      }
       q[j + 9] = q[j + 6] + dx * length;
       q[j + 10] = q[j + 7] + dy * length;
-      q[j + 11] = q[j + 8] + (p[toe + 2] - sign * 0.38 * side) * g * 5;
+      q[j + 11] = q[j + 8] + dz * g * 5;
       low = Math.max(low, q[j + 7] + (SOLE - 1) * g, q[j + 10] + SOLE * g);
     }
     const lift = low - floor;
@@ -446,7 +559,7 @@ export class Body {
 
   /** The solid silhouette in stage pixels, after the liquid ripple, tilt and squash. */
   project(m, x, y, act, dt, colors, hands, tips, rim) {
-    const { at, box, legs, grown, near, spot, seen: p } = this;
+    const { at, box, legs, grown, near, spot, limb: p } = this;
     const size = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) * near;
     this.count = 0;
     this.parts = 0;
@@ -474,7 +587,7 @@ export class Body {
     const ease = 1 - Math.exp(-dt * 26);
     const g = smooth(0, 1, grown[2]);
     for (let i = 0; i < 2; i++) {
-      const { name, sign, arm, joints, leg } = SIDES[i];
+      const { sign, arm, joints, leg } = SIDES[i];
       if (g) {
         const j = i * 12, hip = at[leg[0]], knee = at[leg[1]], foot = at[leg[2]], toe = at[leg[3]];
         put(hip, legs[j], legs[j + 1], legs[j + 2], 13.8 * g);
@@ -510,10 +623,12 @@ export class Body {
       shoulder.a = elbow.a;
       this.curve(shoulder, elbow, wrist, colors[1], colors[0]);
       const d = arm[2], length = reach * 9.5 / Math.max(0.35, Math.hypot(p[d], p[d + 1]));
-      const scale = fat * lerp(1, (act?.[`scale${name}`] ?? 1) * 0.8, this.bold);
-      put(palm, ux + p[d] * length, uy + p[d + 1] * length, wrist.z + p[d + 2] * reach * 9.5, 10.7 * scale);
+      const { shape, stick: around, scale: swell } = SIDES[i], held = act?.[shape], stick = act?.[around];
+      const scale = fat * lerp(1, (act?.[swell] ?? 1) * 0.8, this.bold);
+      // Before her body a hand that bends away from us stays in front of its own forearm. One behind her is hidden, and one around the microphone lies as deep as that.
+      const lead = stick == null && p[d + 2] < 0 ? smooth(2, 16, uz) : 0;
+      put(palm, ux + p[d] * length, uy + p[d + 1] * length, wrist.z + p[d + 2] * (1 - lead) * reach * 9.5, 10.7 * scale);
       palm.a = Math.atan2(palm.y - wrist.y, palm.x - wrist.x);
-      const held = act?.[`shape${name}`], stick = act?.[`stick${name}`];
       let side = sign;
       if (stick != null) { // her fingers close around it, and her thumb is towards its head
         this.held += ((Math.sin(palm.a - stick) < 0 ? -1 : 1) - this.held) * ease;
@@ -537,10 +652,21 @@ export class Body {
     }
   }
 
+  /** How far a joint of a finger is bent: what the detail knows of it, else `named`. */
+  joint(k, named) {
+    return named + (this.bend[k] - named) * this.known[k];
+  }
+
   /** Every joint turns by itself: what bends comes towards us and folds over the palm. */
   hand(i, sign, wrist, palm, color, size, ease, shape, tips) {
     const f = this.fingers[i], named = HANDS[shape] ?? HANDS.soft;
     for (let k = 0; k < f.length; k++) f[k] += ((tips ? seen(tips, i * 6, k) : named[k]) - f[k]) * ease;
+    const { bend, bendTo, known, knownTo } = this, own = i * 15;
+    for (let k = own; k < own + 15; k++) {
+      if (knownTo[k]) bend[k] = known[k] ? lerp(bend[k], bendTo[k], ease) : bendTo[k];
+      known[k] += (knownTo[k] - known[k]) * ease;
+      if (!knownTo[k] && known[k] < 1e-3) known[k] = 0;
+    }
     const z = palm.z * palm.s, cloth = this.dress.hand, first = this.count;
     const dx = Math.cos(palm.a) * size, dy = Math.sin(palm.a) * size;
     let px, py, pz, pr;
@@ -552,14 +678,15 @@ export class Body {
       if (bone) this.stroke(px, py, pz, pr, x, y, depth, r, cloth, color[0], color[1], color[2], true);
       px = x; py = y; pz = depth; pr = r;
     };
-    this.stroke(wrist.x, wrist.y, wrist.z * wrist.s, wrist.r, palm.x, palm.y, z - (4.2 + 2.8 * (1 - f[1])) * size, palm.r, cloth, color[0], color[1], color[2]);
+    this.stroke(wrist.x, wrist.y, wrist.z * wrist.s, wrist.r, palm.x, palm.y, z - (4.2 + 2.8 * this.joint(own + 6, 1 - f[1])) * size, palm.r, cloth, color[0], color[1], color[2]);
     let tipAlong, tipAside, tipUp; // of the index
     for (let j = FINGERS.length - 1; j >= 0; j--) {
-      const [knuckle, lane, fan, length, r] = FINGERS[j], a = fan * f[j] * (0.35 + 1.1 * f[5]);
+      const [knuckle, lane, fan, length, r] = FINGERS[j], root = own + 3 * (j + 1), a = fan * (1 - this.joint(root, 1 - f[j])) * (0.35 + 1.1 * f[5]);
       let along = knuckle, aside = lane, up = 1.5, turn = 0;
       to(along, aside, up, r * 1.12, false);
-      for (const [part, most, late, thick] of PHALANX) {
-        turn += most * (1 - f[j]) ** late;
+      for (let n = 0; n < 3; n++) {
+        const [part, most, late, thick] = PHALANX[n];
+        turn += most * this.joint(root + n, (1 - f[j]) ** late);
         const flat = Math.cos(turn) * length * part;
         along += flat * Math.cos(a);
         aside += flat * Math.sin(a);
@@ -568,13 +695,19 @@ export class Body {
       }
       [tipAlong, tipAside, tipUp] = [along, aside, up];
     }
-    const out = f[4], touch = 0.85 * f[6] * smooth(0.15, 0.45, f[0]);
-    let turn = lerp(0.25, 1.12, out), lift = lerp(1.25, 0.12, out);
-    const along = -4 + 7 * Math.cos(lift) * Math.cos(turn), aside = 6.4 + 7 * Math.cos(lift) * Math.sin(turn), up = 1 + 7 * Math.sin(lift) + 2.5 * (1 - out) * (1 - f[0]);
-    turn = lerp(-0.8, 1.05, out);
-    lift = lerp(0.8, 0, out);
-    const endAlong = lerp(along + 5.4 * Math.cos(lift) * Math.cos(turn), tipAlong + 2.4, touch), endAside = lerp(aside + 5.4 * Math.cos(lift) * Math.sin(turn), tipAside - 0.8, touch);
-    const endUp = lerp(up + 5.4 * Math.sin(lift), tipUp + 4, touch);
+    const index = this.joint(own + 3, 1 - f[0]), touch = 0.85 * f[6] * smooth(0.15, 0.45, 1 - index);
+    // The root of the thumb lays it across the palm, against the other fingers; its two other joints bend from wherever that has brought it.
+    const across = this.joint(own, 1 - f[4]), middle = this.joint(own + 1, 1 - f[4]), last = bend[own + 2] * known[own + 2];
+    let turn = lerp(1.12, 0.25, across), lift = lerp(0.12, 1.25, across);
+    const along = -4 + THUMB[0] * Math.cos(lift) * Math.cos(turn), aside = 6.4 + THUMB[0] * Math.cos(lift) * Math.sin(turn), up = 1 + THUMB[0] * Math.sin(lift) + 2.5 * across * index;
+    turn += lerp(-0.07, -1.05, middle);
+    lift += lerp(-0.12, -0.45, middle);
+    let endAlong = along + THUMB[1] * Math.cos(lift) * Math.cos(turn), endAside = aside + THUMB[1] * Math.cos(lift) * Math.sin(turn), endUp = up + THUMB[1] * Math.sin(lift);
+    turn -= last;
+    lift -= 0.35 * last;
+    endAlong = lerp(endAlong + THUMB[2] * Math.cos(lift) * Math.cos(turn), tipAlong + 2.4, touch);
+    endAside = lerp(endAside + THUMB[2] * Math.cos(lift) * Math.sin(turn), tipAside - 0.8, touch);
+    endUp = lerp(endUp + THUMB[2] * Math.sin(lift), tipUp + 4, touch);
     to(-4, 6.4, 1, 4.5, false);
     to(lerp(along, (endAlong - 4) / 2 - 1, touch), lerp(aside, (endAside + 6.4) / 2 + 4.4, touch), lerp(up, (endUp + 1) / 2, touch), 3.9, true);
     to(endAlong, endAside, endUp, 3.2, true);

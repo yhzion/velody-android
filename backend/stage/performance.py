@@ -5,8 +5,8 @@ rule, and then, while the song is prepared or already playing, by a model. The p
 finds a place for every line; so there is nothing to be sent in time: all lines go to the page as soon as they are known. What is described later
 begins ahead of the camera. The clock is the page's.
 
-Every play is made anew: its words are looked for, its space, dance plan and look are made for it and forgotten with it. Only the skeletons
-of real dances are kept (point_dance.py)."""
+The scenery and the words are reconsidered at each play. Saved words are checked against the recording. Only an approved edition of that recording
+adds a group; the individual choreography is still prepared in case the stage has no room for it."""
 from __future__ import annotations
 
 import asyncio
@@ -21,6 +21,7 @@ from collections import deque
 from pathlib import Path
 
 import choreo
+import editions
 import music
 import point_dance
 import sing_along
@@ -39,9 +40,24 @@ HEARD_S = 12.0  # so long the learning of a dance waits for the words and the st
 CURTAIN_S = 6.0  # a new song that can be played waits so long at most for its first lines
 TITLE_S = 4.0  # so much time before the first line is enough to read the title
 TITLE = -1  # its number among the lines
+PIECE = 1 << 18  # characters of a message with a part of a group's package: each has its own time to get through a slow line
+
+
+def _troupe(track: dict) -> tuple[str, list[dict]]:
+    """The group that was approved for this very recording: its mark, and the messages that bring its package. Nothing for any other song: she dances it alone.
+    What is sent comes from the ledger alone, whatever else the track says."""
+    package = editions.playable(track)
+    if package is None:
+        return "", []
+    text = json.dumps(package, ensure_ascii=False, separators=(",", ":"))
+    mark = hashlib.sha1(text.encode()).hexdigest()[:16]
+    pieces = [text[i:i + PIECE] for i in range(0, len(text), PIECE)]
+    return mark, [{"type": "data", "key": f"troupe {n}", "value": {"mark": mark, "n": n, "of": len(pieces), "text": piece}} for n, piece in enumerate(pieces)]
 
 
 class Performance:
+    troupe = ""  # the mark of the group that dances this play; decided when it goes on stage, and the same until its end
+
     def __init__(self, track: dict, hello: dict, model: str):
         self.track, self.hello, self.model = track, hello, model
         self.song = {k: track[k] for k in ("title", "artist") if track.get(k)}
@@ -415,7 +431,7 @@ class Performance:
             plan = {**plan, "point": self.point or plan.get("point") or choreo.made(self.track, plan)}
         else:
             plan = {**plan, "point": None}
-        if self.session and plan != self.pointed:  # a whole dance is some 300 KB
+        if self.moment and plan != self.pointed:  # a whole dance is some 300 KB; what is sent before it has a screen reaches nobody
             point = plan["point"]
             if not self.pointed or point != self.pointed["point"]:
                 full = f", all of it from count {point['full']['from']} on" if point and point.get("full") else ""
@@ -428,7 +444,7 @@ class Performance:
         await self.concept.known.wait()
         chosen = await sing_along.choose(self.track, self.lines, self.beats, self.concept.sheet)
         moment = sing_along.fit(chosen, self.lines, self.beats)
-        if moment is None or self.away() or self.session and moment["from"] < self.now() + 2 * AHEAD_S:
+        if moment is None or self.troupe or self.away() or self.session and moment["from"] < self.now() + 2 * AHEAD_S:
             return
         self.along = moment
         log.info("%s: he is to sing \"%s\" from %.1f s on, %d times", self.track["title"], moment["words"], moment["turns"][0]["t"], len(moment["turns"]))
@@ -444,7 +460,8 @@ class Performance:
         beats = self.beats or songs.unheard(self.track, [])["beats"]  # its measurements follow in a moment
         await self._tell("music", {"type": "data", "key": "music", "value": {
             "id": self.track["id"], **self.song, **self.concept.sleeve, "radio": bool(self.track.get("radio")), "tempo": beats["tempo"], "duration": beats["duration"],
-            "url": self.track["url"], "beats": beats, "lyrics": self.lines, "along": self.along, **({"taste": self.track["taste"]} if "taste" in self.track else {})}})
+            "url": self.track["url"], "beats": beats, "lyrics": self.lines, "along": self.along, **({"taste": self.track["taste"]} if "taste" in self.track else {}),
+            **({"troupe": self.troupe} if self.troupe else {})}})
 
     async def go_on_stage(self, session) -> None:
         """From here on the page's clock runs."""
@@ -453,9 +470,16 @@ class Performance:
         self.session = session  # the music stands still until the page says that it plays
         if (wanted := wishes.of(session.device)) != self.wishes:
             self.wish(wanted)
-        if self.away():
+        if self.whole:
+            self.troupe, pieces = await asyncio.to_thread(_troupe, self.track)  # a prepared edition may have been withdrawn
+        else:
+            pieces = []
+        if self.troupe or self.away():
             self.along = None
         self.moment = await session.send({"type": "moment"})
+        async with self.telling:  # all of the group is there before the song that names it, and never again
+            for piece in pieces:
+                await self._send(piece)
         await self._tell_dance()
         await self._send({"type": "stream", "id": "song", "state": "start", "model": self.model})
         if not self.scenes:
