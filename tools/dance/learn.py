@@ -11,8 +11,8 @@ names a dance of it; one that has none does not count as tried. The sound fetche
 YouTube is asked as anybody, never as him, and nothing in the two hours before the morning: a night of it got this computer refused on
 2026-12-25, and the song he asked for at breakfast could not be had. Once YouTube refuses, the night is over.
 One line at the end tells what was asked, learned and not learned, and why.
-With --until, what is left of the night after that goes to one premium recording that the operator has handed over (backend/stage/premium_night.py).
-It works on files of this machine and has a line of its own."""
+With --until, what is left of the night after that, at least those two hours, goes to one premium recording that the operator has handed over
+(backend/stage/premium_night.py). It works on files of this machine and has a line of its own."""
 from __future__ import annotations
 
 import argparse
@@ -126,6 +126,11 @@ def deadline(until: str, now: datetime | None = None) -> float:
     return (end if end > now else end + timedelta(days=1)).timestamp()
 
 
+def _cutoff(end: float) -> float:
+    """From then on YouTube is left alone: what it refuses then, it refuses when he asks. The rest of the night belongs to what needs no web."""
+    return end - music.REFUSED_S if end else float("inf")
+
+
 def _wait(quiet: Quiet, end: float) -> bool:
     """Whether he does not need the machine, after waiting for that until `end` (0: not at all)."""
     while not quiet():
@@ -218,7 +223,7 @@ def run(wanted: list[dict], most: int, quiet: Quiet, end: float = 0.0) -> dict:
     """Learns them in their order, `most` at the most. `end`: the time of the morning until which he is waited for."""
     told = {"asked": len(wanted), "known": 0, "later": 0, "learned": [], "failed": {}, "stopped": ""}
     queue, seen, tries, breaks = list(wanted), set(), 0, 0
-    last = end - music.REFUSED_S if end else float("inf")  # from then on YouTube is left alone: what it refuses then, it refuses when he asks
+    last = _cutoff(end)
     for song in queue:
         name = f"{song['artist']} - {song['title']}"
         key = point_dance._name(song["title"], song["artist"])
@@ -322,8 +327,8 @@ def main() -> None:
         # in turns: any one of them alone would fill the nights of weeks
         lists = [played() if given.played else [], catalog.wanted() if given.catalog else [], chart() if given.chart else []]
         wanted += [s for turn in zip_longest(*lists) for s in turn if s]
-        if given.until and time.time() < end - music.REFUSED_S:  # it may ask the web, and that is over when the dances of one are done
-            _premium(premium_night.discover, quiet, end)
+        if given.until and time.time() < _cutoff(end):  # it may ask the web, and that is over when the dances of one are done
+            _premium(premium_night.discover, quiet, _cutoff(end))
         told = run(wanted, given.most, quiet, end)
     else:
         told = {"asked": len(wanted), "known": 0, "later": 0, "learned": [], "failed": {}, "stopped": "he needs the machine"}

@@ -137,6 +137,17 @@ class LedgerTest(StageTest):
                 (self.root / name).write_text(before)
                 self.assertIsNotNone(editions.playable(TRACK))
 
+    def test_the_rehearsal_includes_the_worker_shape_and_overlays(self):
+        self.staged()
+        for name in ('bake.js', 'core.wasm', 'stage.js', 'index.html', 'player.css'):
+            with self.subTest(name):
+                file = self.root / name
+                file.write_bytes(b'\x00\xff' if name.endswith('.wasm') else b'changed')
+                self.assertIsNone(editions.playable(TRACK))
+                self.assertEqual(self.rules(), {'stale_review'})
+                file.unlink()
+                self.assertIsNotNone(editions.playable(TRACK))
+
     def test_a_worse_second_measurement_withdraws_the_package_but_another_candidate_does_not(self):
         (ref, got, package), _ = self.staged()
         other = deepcopy(package)

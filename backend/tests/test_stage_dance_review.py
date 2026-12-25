@@ -140,7 +140,7 @@ class ComparisonTest(StageTest):
                     self.expect('landing_ms', state)
 
     def test_slide_accumulates_across_section_edges(self):
-        self.a['feet'][6:, 0, 2] = np.linspace(0, .095, 84)
+        self.a['feet'][30:, 0, 2] = np.linspace(0, .095, 60)
         self.expect('slide')
 
     def test_hovers_during_contact(self):
@@ -287,7 +287,7 @@ class ComparisonTest(StageTest):
         arm = motion.BONES.index('upperR')
 
         def slide(actor):
-            actor['feet'][6:, 0, 2] = np.linspace(0, .3, 84)
+            actor['feet'][6:, 0, 2] = np.linspace(0, .6, 84)
 
         def leap(actor):
             actor['root'][70:, 0] -= .5
@@ -302,6 +302,63 @@ class ComparisonTest(StageTest):
                 fault(self.ref['actors']['a'])
                 self.got = deepcopy(self.ref)
                 self.expect(rule, state)
+
+    def screens(self):
+        """Four screens that show the same feet, each with numbers of its own."""
+        out = {}
+        for who, actor in self.got['actors'].items():
+            feet, planted = actor.pop('feet'), actor.pop('planted')
+            out[who] = actor['views'] = {view: dict(feet=feet.copy(), planted=planted.copy(), seen=np.ones(len(feet), bool)) for view in review.VIEWS}
+        return out
+
+    def test_every_screen_answers_for_its_own_feet(self):
+        views = self.screens()
+        views['a']['751x475']['feet'][30:60, 0, 2] = .0015 * np.arange(30)
+        views['a']['751x475']['feet'][60:, 0, 2] = .0015 * 29
+        bad = self.expect('slide', 'review')
+        self.assertEqual((bad['member'], bad['view'], bad['frame'], bad['value']), ('a/footL', '751x475', 59, .0435))
+        self.assertEqual(len(review.compare(self.ref, self.got)['issues']), 1)
+        views['b']['821x1088']['planted'][:, 0] = False
+        bad = self.expect('support')
+        self.assertEqual((bad['member'], bad['view'], bad['frame']), ('b/footL', '821x1088', 6))
+
+    def test_all_four_screens_or_none(self):
+        for lose in (lambda views: views['b'].pop('1088x821'), lambda views: self.got['actors']['b'].pop('views'),
+                     lambda views: views['b']['475x751'].pop('seen')):
+            self.got = deepcopy(self.ref)
+            views = self.screens()
+            self.assertEqual(review.compare(self.ref, self.got)['verdict'], 'pass')
+            lose(views)
+            self.expect('missing_or_invalid_measurement', 'incomplete')
+
+    def test_out_of_one_picture_is_no_step_but_out_of_all_is_unknown(self):
+        for k, screen in enumerate(self.screens()['c'].values()):
+            screen['seen'][64:74] = screen['planted'][64:74] = False
+            screen['feet'][64:74] = 0
+            if k == 0:
+                result = review.compare(self.ref, self.got)
+                self.assertEqual(result['verdict'], 'pass', result['issues'])
+        self.assertEqual(self.expect('on_no_screen', 'incomplete')['member'], 'c')
+
+    def test_a_foot_is_put_elsewhere_at_a_cut_only(self):
+        for actor in (self.ref['actors']['a'], self.a):
+            actor['feet'][30:, 0, 0] = .5
+        result = review.compare(self.ref, self.got)
+        self.assertEqual(result['verdict'], 'pass', result['issues'])
+        self.a['feet'][45:, 0, 0] = .7
+        self.assertEqual(self.expect('slide')['frame'], 45)
+
+    def test_a_score_that_contradicts_itself_excuses_only_that_shot(self):
+        self.ref['actors']['a']['feet'][6:30, 0, 2] = np.linspace(0, .3, 24)
+        self.expect('reference_contact', 'incomplete')
+        self.a['feet'][30:, 0, 2] = np.linspace(0, .095, 60)
+        self.assertEqual(self.expect('slide')['section'], 'verse')
+
+    def test_a_pose_from_behind_the_cut_is_not_early(self):
+        hand = motion.BONES.index('handR')
+        self.ref['actors']['b']['bones'][30:, hand] = [1, 0, 0]
+        self.got['actors']['b']['bones'][28:, hand] = [1, 0, 0]
+        self.assertEqual(self.expect('direction_deg')['frame'], 28)
 
     def test_new_places_after_a_cut(self):
         for side in (self.ref, self.got):

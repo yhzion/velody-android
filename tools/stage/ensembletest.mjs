@@ -1,5 +1,6 @@
 // Proves of a group on the stage of a song (web/ensemble.js), without a page, a picture or a sound: a score that is not whole is none; each dances its own dance; two
-// become nine and two again; the camera stands where it was told, in the measure of the stage, and nothing is mixed across a cut, in whatever order one winds.
+// become nine and two again; the camera stands where it was told, in the measure of the stage, and nothing is mixed across a cut, in whatever order one winds; and a
+// rehearsal (rehearsal.mjs) keeps what the feet do on every screen.
 //   node tools/stage/ensembletest.mjs
 import assert from 'node:assert/strict';
 import { AT, Body, pose, SIZE } from '../../backend/stage/web/body.js';
@@ -7,6 +8,7 @@ import { R, TALL, WIDE } from '../../backend/stage/web/blocking.js';
 import { captions, clearing, Entrance, filmed, FPS, HIGH, readEnsemble, Score, settled, spotOn, staged, Troupe, worn } from '../../backend/stage/web/ensemble.js';
 import { STEP } from '../../backend/stage/web/moves.js';
 import { lens, Way } from '../../backend/stage/web/way.js';
+import { contact, Rehearsal } from './rehearsal.mjs';
 
 const FRAMES = 300, CUTS = [90, 180]; // the third shot begins at six seconds
 const text = (bytes) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
@@ -268,4 +270,51 @@ const before = structuredClone(boards), lines = captions(boards);
 assert.deepEqual(boards, before);
 assert.deepEqual(lines.map((b) => b.n), [0, 1, 2]);
 lines.forEach((b, k) => assert.ok(b.shown <= b.t0 && b.till > b.t0 && (!k || b.shown >= lines[k - 1].till), `line ${b.n} stands with another`));
+
+// ---- before a cut nobody has begun the pose or the fingers that come after it
+{
+  const after = (width, v) => text(new Uint8Array(FRAMES * width).fill(v, 90 * width));
+  const [s] = read((e) => {
+    const [m, other] = [e.members[0], e.members[7]].map((q) => new Int8Array(Buffer.from(q.table, 'base64')));
+    m.set(other.subarray(90 * SIZE), 90 * SIZE);
+    Object.assign(e.members[0], { table: text(m), fingers: after(12, 9), bends: after(30, 254) });
+  });
+  for (const [what, size] of [['pose', SIZE], ['tips', 12], ['bends', 30]]) {
+    const [last, late, next] = [89, 89.5, 90].map((f) => [...s[what](0, 0, f, new Float32Array(size))]);
+    assert.deepEqual(late, last, `${what}: mixed across a cut`);
+    assert.notDeepEqual(next, last, what);
+  }
+}
+
+// ---- a rehearsal keeps the feet of every screen, also where another one shows them as far from the floor
+{
+  const still = (x) => [x, 0, 0], put = [...Array(8).fill(still(0)), ...Array(8).fill(still(0.5))];
+  const cutAt = (c) => put.map((_, f) => (f < c ? 0 : 1));
+  assert.deepEqual(contact(put, cutAt(8)), put.map(() => true), 'put elsewhere at a cut it goes on standing');
+  assert.deepEqual(contact(put.slice(5), cutAt(3).slice(0, 11)), Array(11).fill(true), 'it came down just before the cut');
+  assert.deepEqual(contact(put.slice(5)).slice(0, 4), [false, false, false, true], 'without a cut it was moved');
+  assert.ok(contact(put.map((_, f) => still(0.1 * f)), cutAt(8)).every((v) => !v), 'a foot that travels does not stand at a cut');
+
+  const SCREENS = ['475x751', '751x475', '821x1088', '1088x821'], N = 120;
+  const tables = MEMBERS.map((m) => new Int8Array(Buffer.from(m.table, 'base64')));
+  const rehearsal = new Rehearsal(NINE, N, new Set(['m0']));
+  const slid = (view, f) => (f >= 90 ? 0.5 : view === SCREENS[1] ? 0.0015 * Math.min(f, 29) : 0);
+  for (const view of SCREENS) for (let f = 0; f < N; f++) {
+    const cast = MEMBERS.map((m, i) => {
+      if (!m.on.some(([a, b]) => f >= a && f < b)) return null;
+      if (i === 1 && view === SCREENS[2] && f >= 10 && f < 20) return { root: m.root[f] }; // on the stage, but beside this picture
+      return { root: m.root[f], bones: [...tables[i].subarray(f * SIZE + 4, (f + 1) * SIZE)], feet: [still(slid(view, f)), still(0.2)], wave: [0, 0, 0, 0], framing: [0.5, 0.5, 0.5], clear: {}, focus: true };
+    });
+    rehearsal.add(view, f, { camera: [...NINE.camera.rail[f], ...NINE.camera.aim[f]], shot: shotOf(f), cast });
+  }
+  const { actors, gaps } = rehearsal.finish(SCREENS, []);
+  const { m0, m1, m2 } = actors, feet = (view) => m0.views[view].feet.map(([[x]]) => x);
+  assert.deepEqual(Object.keys(m0.views), SCREENS);
+  for (const view of SCREENS) assert.deepEqual(feet(view), Array.from({ length: N }, (_, f) => slid(view, f)), `${view}: the feet of another screen`);
+  assert.ok(SCREENS.every((view) => m0.views[view].planted.every(([l, r]) => l && r)), 'they stand all the time, over the cut as well');
+  assert.deepEqual([9, 10, 19, 20].map((f) => m1.views[SCREENS[2]].seen[f]), [true, false, false, true]);
+  assert.ok(m1.views[SCREENS[0]].seen.every(Boolean) && !gaps.length, 'another screen has shown it');
+  assert.ok(!m2.views[SCREENS[0]].seen[89] && m2.views[SCREENS[0]].seen[90]);
+  assert.ok([m0, m1, m2].every((a) => ['root', 'bones', 'wave'].every((k) => a[k].flat(2).every(Number.isFinite)) && SCREENS.every((v) => a.views[v].feet.flat(2).every(Number.isFinite))), 'numbers also for who is off');
+}
 console.log('the group is staged');

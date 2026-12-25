@@ -2,7 +2,8 @@
 // four screens become one file of measurements for dance_review.compare() and editions.review().
 //
 // Everything comes from Take.rehearsal(), so from what was drawn. The package is only used to tell which of two screens that disagree is farther from it:
-// that one is written, and so no screen hides the fault of another. What no screen has shown is null and named in `gaps`; it is never filled in.
+// that one is written, and so no screen hides the fault of another. The feet are written of every screen, for whether they stand or slide is told by many frames
+// of the same one. What no screen has shown is null and named in `gaps`; it is never filled in.
 import { createHash } from 'crypto';
 
 export const FPS = 30;
@@ -257,13 +258,21 @@ export const WATCHED = [FPS, EPS];
 
 // ---------------------------------------------------------------- what becomes of it
 
-/** When a foot stands: `way` has its [x, height, z] in every frame, or null. */
-export function contact(way) {
+/** When a foot stands: `way` has its [x, height, z] in every frame, or null; `shot` the number of the shot. Low it has to be in all of the frames,
+ *  but where it is, is only compared within a shot: over a cut it may have been put elsewhere and still stands. */
+export function contact(way, shot = []) {
   const out = way.map(() => false);
-  for (let a = 0; a + STILL <= way.length; a++) {
-    const part = way.slice(a, a + STILL);
-    if (part.some((p) => !p || Math.abs(p[1]) > LOW)) continue;
-    if ([0, 2].every((c) => Math.max(...part.map((p) => p[c])) - Math.min(...part.map((p) => p[c])) <= STAYS)) out.fill(true, a, a + STILL);
+  let low = 0; // frames in a row
+  for (let f = 0; f < way.length; f++) {
+    low = way[f] && Math.abs(way[f][1]) <= LOW ? low + 1 : 0;
+    if (low < STILL) continue;
+    const a = f - STILL + 1;
+    let from = a, still = true;
+    for (let k = a + 1; still && k <= f; k++) {
+      if (shot[k] !== shot[k - 1]) from = k;
+      for (let q = from; still && q < k; q++) still = Math.abs(way[k][0] - way[q][0]) <= STAYS && Math.abs(way[k][2] - way[q][2]) <= STAYS;
+    }
+    if (still) out.fill(true, a, f + 1);
   }
   return out;
 }
@@ -286,11 +295,12 @@ export class Rehearsal {
     Object.assign(this, { pack, n, shown, seen: {}, views: {} });
     const none = () => Array(n).fill(null), least = () => new Float64Array(n).fill(-1);
     this.camera = { row: none(), shot: none(), off: least() };
-    this.actors = pack.members.map((m) => ({ id: m.id, table: new Int8Array(Buffer.from(m.table, 'base64')), root: none(), bones: none(), wave: none(), feet: [none(), none()], focus: Array(n).fill(true),
-      off: { root: least(), bones: least(), feet: [least(), least()] } }));
+    // `feet`: of every screen its own, [left, right] or null in every frame: one that slides here cannot be told from where it stands there
+    this.actors = pack.members.map((m) => ({ id: m.id, table: new Int8Array(Buffer.from(m.table, 'base64')), root: none(), bones: none(), wave: none(), feet: {}, focus: Array(n).fill(true),
+      off: { root: least(), bones: least() } }));
   }
 
-  /** One picture of one screen. Of what several screens show the one is kept that is farthest from the package, of the feet the one farthest from the floor. */
+  /** One picture of one screen. Of what several screens show the one is kept that is farthest from the package; the feet are kept of all of them. */
   add(view, f, { camera, shot, cast }) {
     must(f === (this.seen[view] ?? 0) && f < this.n, `${view}: frame ${f} is out of order`);
     this.seen[view] = f + 1;
@@ -309,6 +319,8 @@ export class Rehearsal {
         for (const k of PARTS) to.clearance[k].push(p?.clear?.[k] ?? -1);
       }
       a.focus[f] &&= !!p?.focus;
+      const feet = ((a.feet[view] ??= Array(this.n).fill(null))[f] = p?.feet ?? null);
+      must(!feet || feet.every((foot) => foot.every(Number.isFinite)), `${view}, frame ${f}: a foot is nowhere`);
       if (!p) return;
       const plan = this.pack.members[i].root[f];
       if (worse(a.off.root, Math.hypot(p.root[0] - plan[0], p.root[1] - plan[1]))) a.root[f] = p.root;
@@ -320,7 +332,6 @@ export class Rehearsal {
         least = Math.min(least, (x * u + y * v + z * w) / (Math.hypot(x, y, z) * Math.hypot(u, v, w)));
       }
       if (worse(a.off.bones, Math.max(0, 1 - least))) [a.bones[f], a.wave[f]] = [p.bones, p.wave];
-      p.feet.forEach((foot, k) => worse(a.off.feet[k], Math.abs(foot[1])) && (a.feet[k][f] = foot));
     });
   }
 
@@ -330,6 +341,7 @@ export class Rehearsal {
     for (const v of views) must(this.seen[v] === n, `${v}: ${this.seen[v] ?? 0} of ${n} frames`);
     const cuts = [0]; // the page counts the shots, the package numbers them
     for (let f = 1; f < pack.frames; f++) if (pack.camera.shot[f] !== pack.camera.shot[f - 1]) cuts.push(f);
+    const shot = camera.shot.map((k) => pack.camera.shot[cuts[k]]);
     const gaps = [];
     const actors = Object.fromEntries(this.actors.map((a, i) => {
       const on = a.root.map(Boolean), lost = a.bones.map((b, f) => on[f] && !b);
@@ -338,17 +350,20 @@ export class Rehearsal {
         gaps.push({ member: a.id, from, till, why: 'on stage, but in none of the pictures', gestures });
       }
       const nothing = (size) => Array(size).fill(0); // who is off has no pose, and nobody reads it
-      const stands = a.feet.map(contact);
+      /** Its feet on one screen. Where it was not in that picture, `seen` is false and the numbers mean nothing. */
+      const screen = (v) => {
+        const way = a.feet[v], [left, right] = [0, 1].map((k) => contact(way.map((p) => p && p[k]), shot));
+        return { seen: way.map(Boolean), feet: way.map((p) => p ?? [nothing(3), nothing(3)]), planted: left.map((l, f) => [l, right[f]]) };
+      };
       return [a.id, {
         track: on.map((v) => (v ? i + 1 : 0)), root: a.root.map((v) => v ?? nothing(2)),
         bones: a.bones.map((b, f) => (on[f] ? b && Array.from({ length: b.length / 3 }, (_, k) => b.slice(k * 3, k * 3 + 3)) : Array.from({ length: (a.table.length / pack.frames - 4) / 3 }, () => nothing(3)))),
-        feet: on.map((v, f) => (!v ? [nothing(3), nothing(3)] : lost[f] ? null : [a.feet[0][f], a.feet[1][f]])),
-        planted: on.map((_, f) => stands.map((s) => s[f])), wave: a.wave.map((v, f) => (on[f] ? v : nothing(4))),
+        wave: a.wave.map((v, f) => (on[f] ? v : nothing(4))), views: Object.fromEntries(views.map((v) => [v, screen(v)])),
       }];
     }));
     return {
       recording: pack.recording, edition: pack.edition, frames: n, members: pack.members.map((m) => m.id), actors,
-      camera: { rail: camera.row.map((c) => c.slice(0, 4)), aim: camera.row.map((c) => c.slice(4)), shot: camera.shot.map((k) => pack.camera.shot[cuts[k]]),
+      camera: { rail: camera.row.map((c) => c.slice(0, 4)), aim: camera.row.map((c) => c.slice(4)), shot,
         focus: Object.fromEntries(this.actors.map((a) => [a.id, a.focus])), views: this.views },
       gaps,
     };

@@ -141,16 +141,14 @@ def digest(package: dict) -> str:
 
 def renderer() -> str:
     """The digest of the code that draws, which a rehearsal writes into its measurements as "renderer"."""
-    files, waiting = {}, [PLAYER]
-    # The worker is loaded by URL, not by an import. Its choice of scenery can hide a protected gesture.
-    if (WEB / 'bake.js').is_file():
-        waiting.append('bake.js')
-    while waiting:
-        name = waiting.pop()
-        if name not in files:
-            files[name] = (WEB / name).read_text()
-            waiting += re.findall(r'''(?:\bfrom|\bimport)\s*\(?\s*['"]\./([\w/-]+\.js)['"]''', files[name])
-    return _sha(_json(files))
+    # The worker, WASM, styles and page overlays affect the measured result without being imported by the player.
+    files = {PLAYER, *(p.name for p in WEB.iterdir() if p.suffix in ('.js', '.css', '.html', '.wasm', '.webp'))}
+    files.update(p.relative_to(WEB).as_posix() for p in (WEB / 'dance').glob('*.json'))
+    marks = {}
+    for name in sorted(files):
+        with (WEB / name).open('rb') as source:
+            marks[name] = hashlib.file_digest(source, 'sha256').hexdigest()
+    return _sha(_json(marks))
 
 
 def _rules() -> str:

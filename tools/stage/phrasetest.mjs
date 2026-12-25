@@ -7,7 +7,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 const WEB = path.resolve(process.env.WEB || path.join(path.dirname(fileURLToPath(import.meta.url)), '../../backend/stage/web'));
 const wanted = process.argv.slice(2);
-const { pose, REST, SIZE } = await import(`${WEB}/body.js`);
+const { Body, pose, REST, SIZE } = await import(`${WEB}/body.js`);
 const { STEP } = await import(`${WEB}/moves.js`);
 const { Dancer, FINE, refine, Repertoire } = await import(`${WEB}/dance.js`);
 const known = new Repertoire(async (file) => (file === 'dance/dances.json' ? JSON.parse(fs.readFileSync(`${WEB}/${file}`)) : null));
@@ -151,9 +151,16 @@ const TESTS = {
   },
   'an arm with the microphone, a hand with a shape and a stunt are left alone': () => {
     const d = dancing(slot(0, 8, 'body-wave')), before = at(d, 1.75);
-    const held = d.spare(1, { pose: REST, armR: 1, shapeR: 'grip' });
-    assert([...held.limbs.slice(7, 10)].every((v) => v === 0) && held.bends.slice(15).every((v) => v === -1), 'the wave shakes the microphone');
-    near([...held.spine, ...held.limbs.slice(0, 7), ...held.limbs.slice(10), ...held.bends.slice(0, 15)], [...before.slice(0, 11), ...before.slice(14, 33)], 'the rest of her');
+    const b = new Body(), grip = { pose: REST, armR: 1, shapeR: 'grip' };
+    b.aim(out, grip, d.spare(1, grip));
+    assert(b.fineTo.slice(11, 14).every((v) => v === 0) && b.knownTo.slice(15).every((v) => v === 0), 'the wave shakes the microphone');
+    near([...b.fineTo.slice(0, 11), ...b.fineTo.slice(14)], [...before.slice(0, 11), ...before.slice(14, BEND)], 'the rest of her');
+    const sing = { pose: REST, trunk: 0.85, armL: 0.4 };
+    at(d, 1.75);
+    b.aim(out, sing, d.spare(0.8, sing));
+    assert(before.slice(0, LIMB).some((v) => Math.abs(v) > 0.01), 'no wave in the sample');
+    near([...b.fineTo.slice(0, LIMB)], before.slice(0, LIMB).map((v) => v * 0.8 * 0.15), 'the singer leaves 15% of the wave');
+    near([...b.fineTo.slice(4, 7)], before.slice(4, 7).map((v) => v * 0.8 * 0.6), 'a partially occupied arm');
     at(d, 1.75);
     const aloft = d.spare(0, null);
     quiet([...aloft.spine, ...aloft.limbs, ...aloft.bends], 'in the air');

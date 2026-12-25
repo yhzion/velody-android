@@ -15,8 +15,13 @@ centre y and height in shares of the viewport. Clearance is signed, in any unit:
 depth, lyrics and controls. Samples have to be finite numbers everywhere; those of a dancer who is off or not observed are not read.
 
 Cuts: a cut may be off by the limit of cut_ms. The frames between the two cuts show two different shots, so framing, focus,
-clearance and path are not compared there, and nothing that needs neighbouring frames reaches over a cut. A section border
-that is not a cut hides nothing: contacts, camera movement and jitter are followed across it.
+clearance and path are not compared there, and nothing that needs neighbouring frames reaches over a cut: a foot that stands on
+both sides of one has not landed again, but how far it slid is reckoned anew in every shot. A section border that is not a cut
+hides nothing: contacts, camera movement and jitter are followed across it.
+
+Screens: what the feet do is judged on every screen by itself, for a slide on one of them cannot be told from the feet of
+another. actors[who]["views"][view] has {"feet", "planted", "seen"} for all of VIEWS; `seen` is false where the dancer was not in
+that picture, and its feet are not read there. Measurements made by hand may have one "feet" and "planted" per dancer instead.
 
 Statistics: a key section and every event or contact is judged by its worst sample. An ordinary section is judged by the 95th
 percentile, so that single bad frames are forgiven, with two exceptions: an error that lasts LASTING frames counts in full
@@ -34,7 +39,7 @@ import numpy as np
 import motion
 import skeleton
 
-RULESET = 1
+RULESET = 2
 FPS = skeleton.FPS
 VIEWS = ('475x751', '751x475', '821x1088', '1088x821')
 VOICE = {'vocal', 'rap', 'chorus', 'harmony', 'adlib'}
@@ -194,14 +199,14 @@ class _Report:
         if state != 'pass':
             self.issues.append(entry)
 
-    def times(self, axis, rule, events, lo, hi, who=''):
+    def times(self, axis, rule, events, lo, hi, who='', view=''):
         pairs, lone = events
         lone = lone[(lone >= lo) & (lone < hi)]
         if len(lone):
-            self.issue('redo', axis, rule + '_count', lone[0], who)
+            self.issue('redo', axis, rule + '_count', lone[0], who, view)
         here = pairs[(pairs[:, 0] >= lo) & (pairs[:, 0] < hi)]
         if len(here):
-            self.measure(axis, rule, abs(here[:, 0] - here[:, 1]) * (1000 / FPS), here[:, 0], who, peak=True)
+            self.measure(axis, rule, abs(here[:, 0] - here[:, 1]) * (1000 / FPS), here[:, 0], who, view, peak=True)
 
     def finish(self):
         states = {x['state'] for x in self.issues}
@@ -274,7 +279,13 @@ def _score(report, ref, made):
 
 # ------------------------------------------------------------------ dance and formation
 
-def _actor(raw, n, where, source, waves):
+def _soles(raw, n, where, on, seen):
+    """The feet on one screen, or all that is known of them. Who is off is not missed."""
+    return dict(feet=_array(raw, 'feet', (n, 2, 3), where), seen=seen | ~on,
+                contact=_array(raw, 'planted', (n, 2), where, flags=True) & (on & seen)[:, None])
+
+
+def _actor(raw, n, where, source, waves, screened):
     track = _array(raw, 'track', (n,), where)
     if np.any(track < 0) or np.any(track != np.floor(track)):
         raise Unusable(f'{where}.track')
@@ -284,9 +295,15 @@ def _actor(raw, n, where, source, waves):
     long = np.linalg.norm(bones, axis=2)
     if np.any(long[seen] < 1e-5):
         raise Unusable(f'{where}.bones')
-    out = dict(track=track, on=on, seen=seen, bones=bones / np.maximum(long, 1e-5)[..., None],
-               root=_array(raw, 'root', (n, 2), where), feet=_array(raw, 'feet', (n, 2, 3), where),
-               contact=_array(raw, 'planted', (n, 2), where, flags=True) & on[:, None])
+    out = dict(track=track, on=on, seen=seen, bones=bones / np.maximum(long, 1e-5)[..., None], root=_array(raw, 'root', (n, 2), where))
+    if screened:
+        views, there = _table(raw, 'views', where), f'{where}.views'
+        out['screens'] = {}
+        for view in VIEWS:
+            screen = _table(views, view, there)
+            out['screens'][view] = _soles(screen, n, f'{there}.{view}', on, _array(screen, 'seen', (n,), f'{there}.{view}', flags=True))
+    else:
+        out['screens'] = {'': _soles(raw, n, where, on, np.ones(n, bool))}
     if waves:
         out['wave'] = _array(raw, 'wave', (n, len(WAVE)), where)
     return out
@@ -303,68 +320,82 @@ def _check_cast(report, actors, source):
         wrong = p['on'] & ((p['track'] != own[who]) | np.isin(p['track'], others))
         if wrong.any():
             report.issue('review' if source else 'redo', 'formation', 'identity', wrong.argmax(), who)
-        if not p['contact'].any():
+        if not any(screen['contact'].any() for screen in p['screens'].values()):
             report.issue('incomplete' if source else 'redo', 'dance', 'no_contact', who=who)
 
 
-def _drift(feet, down):
-    """How far each foot has slid since it came down, and how far it is from the floor; it means nothing while the foot is up."""
+def _drift(feet, down, cuts):
+    """How far each foot has slid since it came down or since the last cut, and how far it is from the floor; it means nothing while the foot is up."""
     begun = down & ~np.vstack([[False, False], down[:-1]])
+    begun[cuts] = down[cuts]
     since = np.maximum.accumulate(np.where(begun, np.arange(len(down))[:, None], 0), axis=0)
     flat = feet[:, :, [0, 2]]
     return np.linalg.norm(flat - flat[since, [0, 1]], axis=2), abs(feet[:, :, 1])
 
 
-def _together(a, b, cuts):
-    """What is known about one dancer in both rehearsals over the whole song, reckoned once."""
+def _together(a, b, cuts, shown_cuts):
+    """What is known about one dancer in both rehearsals over the whole song, reckoned once. Each side has its own cuts."""
     n = len(a['on'])
     blind = a['on'] & ~a['seen']
     lost = np.zeros(n, bool)
     for start, stop in _runs(blind):
         lost[start:stop] = stop - start >= LASTING
-    # A landing next to frames that nobody saw can be neither confirmed nor denied.
-    near = np.convolve(np.r_[blind, False], np.ones(5), 'same') > 0
-    landings = [tuple(x[~near[x if x.ndim == 1 else x[:, 0]]] for x in _changes(a['contact'][:, foot], b['contact'][:, foot]))
-                for foot in range(2)]
-    # A foot that is said to stand while it travels: the score contradicts itself, and nobody can dance it right.
-    down = a['contact'] & a['seen'][:, None]
-    slide, height = _drift(a['feet'], down)
+    planned = a['screens']['']
+    # A foot that is said to stand while it travels: the score contradicts itself, and nobody can dance it right in that shot.
+    down = planned['contact'] & a['seen'][:, None]
+    slide, height = _drift(planned['feet'], down, cuts)
     contradiction = down & ((slide > LIMITS['formation']['slide'][3]) | (height > LIMITS['formation']['ground'][3]))
+    shot = np.searchsorted(cuts, np.arange(n), 'right')
     doubt = np.zeros_like(down)
     for foot in range(2):
         for start, stop in _runs(down[:, foot]):
-            doubt[start:stop, foot] = contradiction[start:stop, foot].any()
+            wrong = shot[start:stop][contradiction[start:stop, foot]]
+            doubt[start:stop, foot] = np.isin(shot[start:stop], wrong)
     jump = np.r_[False, (np.linalg.norm(np.diff(a['root'], axis=0), axis=1) > JUMP) & a['seen'][1:] & a['seen'][:-1]]
     jump[cuts] = False  # between two shots everybody may have taken another place
-    return dict(blind=blind, lost=lost, entries=_changes(a['on'], b['on']), landings=landings, contradiction=contradiction.any(1),
-                doubt=doubt, jump=jump, stands=[_runs(a['contact'][:, foot]) for foot in range(2)], drift=_drift(b['feet'], b['contact']))
+    screens = {}
+    for view, screen in b['screens'].items():
+        # A landing next to frames that nobody saw can be neither confirmed nor denied.
+        near = np.convolve(np.r_[blind | ~screen['seen'], False], np.ones(5), 'same') > 0
+        landings = [tuple(x[~near[x if x.ndim == 1 else x[:, 0]]] for x in _changes(planned['contact'][:, foot], screen['contact'][:, foot]))
+                    for foot in range(2)]
+        screens[view] = dict(seen=screen['seen'], contact=screen['contact'], landings=landings,
+                             stands=[_runs(planned['contact'][:, foot] & screen['seen']) for foot in range(2)],
+                             drift=_drift(screen['feet'], screen['contact'], shown_cuts))
+    unshown = ~np.any([screen['seen'] for screen in screens.values()], axis=0)
+    return dict(blind=blind, lost=lost, entries=_changes(a['on'], b['on']), contradiction=contradiction.any(1),
+                doubt=doubt, jump=jump, shot=shot, screens=screens, unshown=unshown)
 
 
 def _feet(report, who, a, b, both, lo, hi, end):
-    slide, height = both['drift']
-    for foot, side in enumerate('LR'):
-        name = f'{who}/foot{side}'
-        report.times('dance', 'landing_ms', both['landings'][foot], lo, end, name)
-        stands = both['stands'][foot]
-        for start, stop in stands[(stands[:, 0] >= lo) & (stands[:, 0] < hi) & (stands[:, 1] - stands[:, 0] >= 3)]:
-            if a['seen'][start:stop].all() and b['on'][start:stop].any() and not b['contact'][start:stop, foot].any():
-                report.issue('redo', 'dance', 'support', start, name)
-        # Anchored where the rendered foot came down, not at the start of each new phrase.
-        keep = np.flatnonzero(b['contact'][lo:hi, foot] & ~both['doubt'][lo:hi, foot]) + lo
-        if len(keep):
-            report.measure('formation', 'ground', height[keep, foot], keep, name, peak=True)
-            report.measure('formation', 'slide', slide[keep, foot], keep, name, peak=True)
+    for view, screen in both['screens'].items():
+        slide, height = screen['drift']
+        seen, contact = screen['seen'], screen['contact']
+        for foot, side in enumerate('LR'):
+            name = f'{who}/foot{side}'
+            report.times('dance', 'landing_ms', screen['landings'][foot], lo, end, name, view)
+            stands = screen['stands'][foot]
+            for start, stop in stands[(stands[:, 0] >= lo) & (stands[:, 0] < hi) & (stands[:, 1] - stands[:, 0] >= 3)]:
+                if stop - start < SAME_EVENT and not seen[max(0, start - 1):stop + 1].all():
+                    continue  # only a glimpse of a longer stand, too short to tell it
+                if a['seen'][start:stop].all() and b['on'][start:stop].any() and not contact[start:stop, foot].any():
+                    report.issue('redo', 'dance', 'support', start, name, view)
+            # Anchored where the rendered foot came down or its shot began, not at the start of each new phrase.
+            keep = np.flatnonzero(contact[lo:hi, foot] & ~both['doubt'][lo:hi, foot]) + lo
+            if len(keep):
+                report.measure('formation', 'ground', height[keep, foot], keep, name, view, peak=True)
+                report.measure('formation', 'slide', slide[keep, foot], keep, name, view, peak=True)
 
 
-def _directions(a, b, indices, slack, good):
-    """Degrees by which every bone is off. A frame that is off is held against the frames around it as well, all bones against the same one:
-    a quick arm two frames late is late, which the timing rules judge, and not wrong."""
+def _directions(a, b, indices, slack, good, shot):
+    """Degrees by which every bone is off. A frame that is off is held against the frames around it in the same shot of the reference as well,
+    all bones against the same one: a quick arm two frames late is late, which the timing rules judge, and not wrong."""
     errors = _angle(a['bones'][indices], b['bones'][indices])
     off = np.flatnonzero(errors.max(1) > good)
     for shift in range(-slack, slack + 1):
         at = indices[off] + shift
         there = (at >= 0) & (at < len(a['seen']))
-        there[there] = a['seen'][at[there]]
+        there[there] = a['seen'][at[there]] & (shot[at[there]] == shot[indices[off[there]]])
         rows = off[there]
         other = _angle(a['bones'][at[there]], b['bones'][indices[rows]])
         better = other.max(1) < errors[rows].max(1)
@@ -437,6 +468,8 @@ def _dancer(report, who, a, b, both, lo, hi, end):
     for rule, axis, flags in (('reference_jump', 'formation', both['jump']), ('reference_contact', 'dance', both['contradiction'])):
         if flags[lo:hi].any():
             report.issue('incomplete', axis, rule, lo + flags[lo:hi].argmax(), who)
+    if both['unshown'][lo:hi].any():
+        report.issue('incomplete', 'dance', 'on_no_screen', lo + both['unshown'][lo:hi].argmax(), who)
     blind = both['blind'][lo:hi]
     if blind.any() and (report.key or blind.sum() > .05 * a['on'][lo:hi].sum() or both['lost'][lo:hi].any()):
         report.issue('incomplete', 'dance', 'not_observed', lo + blind.argmax(), who)
@@ -447,7 +480,7 @@ def _dancer(report, who, a, b, both, lo, hi, end):
             report.issue('redo', 'formation', 'absent', lo + a['seen'][lo:hi].argmax(), who)
         return
     report.measure('formation', 'path', np.linalg.norm(a['root'][indices] - b['root'][indices], axis=1), indices, who)
-    errors = _directions(a, b, indices, report.slack('dance', 'hit_ms'), report.limits('dance', 'direction_deg')[0])
+    errors = _directions(a, b, indices, report.slack('dance', 'hit_ms'), report.limits('dance', 'direction_deg')[0], both['shot'])
     worst = motion.BONES[int(errors.max(0).argmax())]
     report.measure('dance', 'direction_deg', errors.max(1), indices, who + '/' + worst)
 
@@ -478,10 +511,15 @@ def _dance(report, ref, made, n, members, cuts):
         if set(actors) != set(members):
             report.issue(fault[0], 'formation', fault[1])
             return
-        sides.append({who: _actor(actors[who], n, f'{where}.actors.{who}', source, who in waves) for who in members})
+        screened = not source and any(isinstance(actor, dict) and 'views' in actor for actor in actors.values())  # then all of them have it
+        sides.append({who: _actor(actors[who], n, f'{where}.actors.{who}', source, who in waves, screened) for who in members})
         _check_cast(report, sides[-1], source)
     first, second = sides
-    both = {who: _together(first[who], second[who], cuts) for who in members}
+    try:
+        shown_cuts = _cuts(_table(made, 'camera', 'rendered'), n, 'rendered.camera')
+    except Unusable:
+        shown_cuts = cuts  # _camera() says what is missing, so nothing passes by this
+    both = {who: _together(first[who], second[who], cuts, shown_cuts) for who in members}
     for section in ref['sections']:
         report.at(section)
         lo, hi = section['from'], section['till']

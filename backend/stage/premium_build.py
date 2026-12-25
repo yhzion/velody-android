@@ -19,7 +19,7 @@ prepare(folder, request, archives) works in one private folder and opens nothing
   package, reference   digests; the files are package-<digest>.json and reference-<digest>.json beside the report
   gaps, conflicts, sources   what formation.recover() tells; shots: what stage_shots.record() has kept; links: where the sources are published
 
-Nothing here approves anything."""
+Nothing here approves anything. An OSError or sqlite3.Error is about the storage of this machine: there is no report then, and it is worth another try."""
 from __future__ import annotations
 
 import hashlib
@@ -27,7 +27,6 @@ import json
 import math
 import os
 import re
-import sqlite3
 import tempfile
 import zipfile
 import zlib
@@ -234,7 +233,7 @@ def _build(home: Path, m: dict, request: dict, recovered: dict, report: dict, bl
             block("reference", "not_measured", repr(why))
     try:
         report["shots"] = json.loads(_text(stage_shots.record(m, recovered)))
-    except (ValueError, OSError, sqlite3.Error) as why:
+    except ValueError as why:
         block("camera", "not_recorded", repr(why))
 
 
@@ -264,7 +263,7 @@ def prepare(folder: Path, request: dict, archives: dict[str, Path]) -> dict:
         recovered = formation.recover(sources, cast, frames)
         report |= {"gaps": recovered["gaps"], "conflicts": recovered["conflicts"], "sources": [{**s, **files[s["id"]]} for s in recovered["sources"]]}
         for b in recovered["blockers"]:
-            block("recovery", b["why"], f"{b['scope']} {b['id'] or ''}".strip(), b)
+            block("recovery", b["why"], f"{b['scope']} {b['id']}" if b["id"] else b["scope"], b)
         for c in recovered["conflicts"]:
             if c.get("settled") is False:
                 block("recovery", f"conflict_{c['kind']}", f"{c['source']}: {', '.join(c['members'])}", c)

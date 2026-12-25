@@ -46,14 +46,18 @@ def snapshot(file: Path) -> list[tuple[dict, list]]:
             value = msg.get("value") if isinstance(msg, dict) and msg.get("type") == "data" and msg.get("key") == "music" else None
             if not isinstance(value, dict) or not isinstance(value.get("id"), str):
                 continue
-            seconds = value.get("duration") if value.get("tempo") else None  # without a beat nobody has measured it
-            track = {**{k: value.get(k) for k in ("id", "title", "artist")}, "duration_ms": seconds * 1000 if isinstance(seconds, (int, float)) else 0}
+            beats, seconds = value.get("beats"), value.get("duration")
+            beats = beats if isinstance(beats, dict) else {}
+            # the ear samples many times a second; songs.unheard does it once, and may have made the length up
+            known = value.get("tempo") or beats.get("fps", 1) != 1 or beats.get("length_known") is True
+            track = {**{k: value.get(k) for k in ("id", "title", "artist")},
+                     "duration_ms": seconds * 1000 if known and song_library._number(seconds) and seconds > 0 else 0}
             last[value["id"]] = track, value.get("lyrics")
     return list(last.values())
 
 
 def take_snapshots(files: list[Path]) -> dict:
-    """Of several recordings of one song the one with the most lines is kept."""
+    """Of several recordings of one song the one with the most lines is kept, of those whose lines are whole."""
     best: dict[str, tuple[dict, list]] = {}
     told: Counter = Counter()
     for file in files:
@@ -63,8 +67,10 @@ def take_snapshots(files: list[Path]) -> dict:
             told["unreadable"] += 1
             continue
         for track, lines in found:
-            if isinstance(lines, list) and lines and len(lines) > len(best.get(track["id"], ({}, []))[1]):
-                best[track["id"]] = track, lines
+            if isinstance(lines, list) and lines:
+                whole = song_library._whole(lines, track["duration_ms"] / 1000)
+                if track["id"] not in best or len(whole) > len(best[track["id"]][1]):
+                    best[track["id"]] = track, whole
     for track, lines in best.values():
         told["kept" if song_library.remember(track, lines, verified=False, source="stage recording") else "refused"] += 1
     return dict(told)

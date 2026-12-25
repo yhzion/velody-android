@@ -71,7 +71,7 @@ class _Step:
 
     @property
     def name(self) -> str:
-        return f"{self.kind} {self.of}".strip()
+        return f"{self.kind} {self.of}" if self.of else self.kind  # an id is kept as it is: "one" and "one " are two sources
 
 
 @dataclass
@@ -269,7 +269,7 @@ def _guarded(process: subprocess.Popen, kill: Callable[[], None], quiet: Callabl
     over, stopped = threading.Event(), threading.Event()
 
     def look() -> None:
-        while not over.wait(LOOK_S):
+        while not over.wait(max(0.0, min(LOOK_S, limit - time.time()))):  # not a moment after its time
             if not quiet() or time.time() >= limit:
                 stopped.set()
                 kill()
@@ -407,7 +407,8 @@ def night(quiet: Callable[[], bool], end: float) -> dict:
 
 
 def discover(quiet: Callable[[], bool], end: float) -> None:
-    """Looks once for public metadata of one recording whose operator has asked for that. The only thing here that leaves the house."""
+    """Looks once for public metadata of one recording whose operator has asked for that. The only thing here that leaves the house, and nothing
+    of it goes on after `end`."""
     if ROOT.is_symlink() or not ROOT.is_dir():
         return
     with _alone() as alone:
@@ -420,7 +421,7 @@ def discover(quiet: Callable[[], bool], end: float) -> None:
             manifest = r.request["manifest"]
             step = _Step("discover", _digest([manifest["recording"], manifest["edition"]]), {"manifest": manifest}, r.folder / "discovered.json")
             if not r.over(step, tonight):
-                if quiet():
+                if quiet() and time.time() < end:
                     with contextlib.suppress(_Interrupted):
                         _take(r, step, tonight, quiet, end)
                 return

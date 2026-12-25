@@ -31,7 +31,8 @@ The answer:
     uncertainty (n)    of the root, one deviation, infinite where nothing was measured
     source (n)         index in "sources" of the video from which the body was read, -1 for none
     eye, lean          (n, 3), (n) camera centre and roll in radians of that very observation; nan without calibration
-    points             {"t", "xy", "z", "score", "box", "who", "size"} for skeleton.pieces() and then skeleton.body(); who is -1 where nobody was read
+    points             {"t", "xy", "z", "score", "box", "who", "size"} for skeleton.pieces() and then skeleton.body(); who is -1 where nobody was read,
+                       another number for every video, shot and track. Only calibrated pictures supply them, unless none shows this member at all
   }}                   root and feet are nan throughout for somebody who was never placed, so that no reader can take them for a place
   camera None or {"rail" (n, 4) yaw, elevation, roll in degrees and range, "aim" (n, 3), "shot" (n), "observed" (n), "distance" (n), "fov" (n), "source"}
     The camera stands at aim + range * (sin yaw cos elevation, sin elevation, cos yaw cos elevation). Roll is positive when the camera turns
@@ -67,6 +68,7 @@ LIFTED = 0.22  # a still foot that seems so much farther away than it is hangs i
 AIRBORNE = 24  # frames between two contacts over which the depth of a body is known
 WEAK = 0.35  # a place that may be wrong by more is none
 NEAR = 0.18  # two videos mean the same place
+AGREES = 15  # frames without a break for which another video says the same: two who pass each other are at one place for less
 MISFIT = 0.012  # share of the picture's height by which a camera may miss its points
 CONTACTS = 6
 TOUCH, HIDES = 0.3, 0.7  # share of the smaller box that lies in the other
@@ -483,6 +485,7 @@ class _Clip:
     def settle(self) -> None:
         """Points without their shiver, and the feet that stand."""
         for p in self.people.values():
+            p.suspect = p.doubt.copy()  # whom another video has cleared since does not vouch for others
             p.runs = _spans(p.have & ~p.hidden & ~p.dup, self.link, p.track)
             for k, (s, e) in enumerate(p.runs):
                 good = p.conf[s:e] > SEEN
@@ -615,8 +618,8 @@ def _tall(body: np.ndarray, conf: np.ndarray, box: np.ndarray) -> np.ndarray:
 
 def _placed(clip: _Clip, p: SimpleNamespace) -> SimpleNamespace:
     n = clip.n
-    out = SimpleNamespace(ok=np.zeros(n, bool), doubt=p.doubt, weak=np.zeros(n, bool), root=np.full((n, 2), np.nan), u=np.full(n, np.inf),
-                          feet=np.full((n, 2, 3), np.nan), planted=np.zeros((n, 2), bool), top=np.full(n, np.nan))
+    out = SimpleNamespace(ok=np.zeros(n, bool), doubt=p.doubt, suspect=p.suspect, piece=p.piece, weak=np.zeros(n, bool), root=np.full((n, 2), np.nan),
+                          u=np.full(n, np.inf), feet=np.full((n, 2, 3), np.nan), planted=np.zeros((n, 2), bool), top=np.full(n, np.nan))
     for s, e in p.runs:
         if not np.isfinite(clip.f[s]):
             continue
@@ -677,13 +680,12 @@ def _merged(many: list[SimpleNamespace], n: int) -> SimpleNamespace:
         none = np.zeros(n, bool)
         return SimpleNamespace(ok=none, split=none, outvoted=np.zeros((0, n), bool), root=np.full((n, 2), np.nan), u=np.full(n, np.inf),
                                feet=np.full((n, 2, 3), np.nan), planted=np.zeros((n, 2), bool))
-    for p in many:  # after an unclear crossing a name counts again when a video that saw both apart says the same
-        for s, e in _runs(p.doubt):
-            for q in many:
-                both = p.ok[s:e] & q.ok[s:e] & ~q.doubt[s:e]
-                if q is not p and both.sum() >= 5 and np.median(np.linalg.norm((p.root - q.root)[s:e][both], axis=1)) <= NEAR:
+    for p in many:  # after an unclear crossing a name counts again, but only where a video that was never in doubt says the same for long enough
+        for q in many:
+            same = p.suspect & ~q.suspect & p.ok & q.ok & (np.linalg.norm(np.nan_to_num(p.root - q.root), axis=1) <= NEAR)
+            for s, e in _spans(same, p.piece, q.piece):
+                if e - s >= AGREES:
                     p.doubt[s:e] = False
-                    break
     ok = np.stack([p.ok & ~p.doubt for p in many])
     root = np.stack([np.nan_to_num(p.root) for p in many])
     u = np.where(ok, np.stack([p.u for p in many]), 1e6)
@@ -791,18 +793,21 @@ def _filled(v: np.ndarray, known: np.ndarray, on: np.ndarray) -> np.ndarray:
 
 
 def _bodies(clips: list[_Clip], order: dict[str, int], member: str, n: int, bad: dict[str, np.ndarray]) -> tuple[dict, np.ndarray]:
-    """The points of a member from the clearest video of every moment; it changes only for one that is much clearer."""
+    """The points of a member from the clearest video of every moment; it changes only for one that is much clearer. A camera whose place is not known
+    supplies none, however clear it is: nobody could say from where it saw them. Only how somebody moved who is in no calibrated picture is told by it."""
     lines, columns = 1080, round(1080 * max((c.w / c.h for c in clips), default=1))
     out = {"t": np.arange(n) / FPS, "xy": np.zeros((n, 133, 2), np.float32), "z": np.zeros((n, 133), np.float32), "score": np.zeros((n, 133), np.float32),
            "box": np.zeros((n, 4), np.float32), "who": np.full(n, -1), "size": np.array([lines, columns])}
     source, those = np.full(n, -1), [c for c in clips if member in c.people]
     if not those:
         return out, source
-    clear = []
-    for c in those:
+    clear, placed = [], [(c.people[member].piece >= 0) & np.isfinite(c.f) for c in those]
+    if not any(k.any() for k in placed):
+        placed = [c.people[member].piece >= 0 for c in those]
+    for c, there in zip(those, placed):
         p = c.people[member]
         good = np.median(p.conf[:, :17], axis=1)
-        use = (p.piece >= 0) & ~p.doubt & (good > SEEN) & ~bad.get(c.id, np.zeros(n, bool))
+        use = there & ~p.doubt & (good > SEEN) & ~bad.get(c.id, np.zeros(n, bool))
         worth = np.where(use, good * np.sqrt(np.minimum(1, p.tall * c.h / 400)), 0)
         clear.append(np.where(use, np.convolve(np.pad(worth, FPS // 2, mode="edge"), np.ones(2 * (FPS // 2) + 1), "valid") + 1e-6, 0))
     clear = np.stack(clear)

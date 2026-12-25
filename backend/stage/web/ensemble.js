@@ -229,15 +229,20 @@ export class Score {
     return this.members[i].on.findIndex(([a, b]) => f >= a && f < b);
   }
 
-  /** Where on the stage it is. Between two shots it does not run. */
+  /** Keep every interpolated channel inside both this appearance and this shot. */
+  sample(m, table, width, r, f, out) {
+    const [a, b] = m.on[r], k = this.segment(f);
+    return curve(table, width, Math.max(a, this.cuts[k]), Math.min(b, this.cuts[k + 1] ?? this.frames) - 1, f, out);
+  }
+
   root(i, r, f, out) {
-    const m = this.members[i], [a, b] = m.on[r], k = this.segment(f);
-    return curve(m.root, 2, Math.max(a, this.cuts[k]), Math.min(b, this.cuts[k + 1] ?? this.frames) - 1, f, out);
+    const m = this.members[i];
+    return this.sample(m, m.root, 2, r, f, out);
   }
 
   pose(i, r, f, out) {
-    const m = this.members[i], [a, b] = m.on[r];
-    curve(m.table, SIZE, a, b - 1, f, out);
+    const m = this.members[i];
+    this.sample(m, m.table, SIZE, r, f, out);
     for (let k = 0; k < SIZE; k++) out[k] *= STEP[k];
     if (out[AT.lift] < 0) out[AT.lift] = 0;
     return out;
@@ -245,8 +250,8 @@ export class Score {
 
   /** What its fingers do, 0 to 1, as Dancer.fingers. */
   tips(i, r, f, out) {
-    const m = this.members[i], [a, b] = m.on[r];
-    curve(m.tips, 2 * TIPS, a, b - 1, f, out);
+    const m = this.members[i];
+    this.sample(m, m.tips, 2 * TIPS, r, f, out);
     for (let k = 0; k < out.length; k++) out[k] = clamp(out[k] / 9, 0, 1);
     return out;
   }
@@ -254,8 +259,9 @@ export class Score {
   /** How far every joint of its fingers is bent, 0 to 1, -1 where nobody has seen it, as Body.aim() wants it. */
   bends(i, r, f, out) {
     const { bends } = this.members[i], [a, b] = this.members[i].on[r];
-    const x = clamp(f, a, b - 1), k = Math.floor(x), u = x - k;
-    const p = k * JOINTS, q = Math.min(b - 1, k + 1) * JOINTS;
+    const shot = this.segment(f), last = Math.min(b, this.cuts[shot + 1] ?? this.frames) - 1;
+    const x = clamp(f, Math.max(a, this.cuts[shot]), last), k = Math.floor(x), u = x - k;
+    const p = k * JOINTS, q = Math.min(last, k + 1) * JOINTS;
     for (let j = 0; j < JOINTS; j++) {
       const [v, w] = [bends[p + j], bends[q + j]];
       out[j] = v === 255 && w === 255 ? -1 : (v === 255 ? w : w === 255 ? v : lerp(v, w, u)) / 254;
@@ -478,7 +484,7 @@ export function settled(score, way, s, floor) {
   if (!best) return { fits: false };
   // The cheap samples rank possible places. Only the winner needs every frame, including a brief entrance and either side of each cut.
   if (s.small || stones.length) {
-    const lo = Math.max(0, Math.floor(from * FPS)), hi = Math.min(score.frames, Math.ceil(till * FPS));
+    const [lo, hi] = score.during(way, s);
     for (let f = lo; f < hi; f++) {
       const cam = score.camera(f), { eye } = filmed(cam, best, score.back(cam.shot, way.lens));
       for (let i = 0; i < score.members.length; i++) {

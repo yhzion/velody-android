@@ -3,6 +3,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import sqlite3
 import stat
 import tempfile
 from copy import deepcopy
@@ -172,6 +173,24 @@ class PremiumTest(StageTest):
         self.reference["actors"]["a"]["root"][5] = np.nan
         report = self.prepare()
         self.assertEqual((report["state"], report["reference"], self.rules(report, "reference")), ("incomplete", None, {"not_measured"}))
+
+    def test_storage_that_fails_is_no_finding_about_the_camera(self):
+        record = premium_build.stage_shots.record
+        for broken in (OSError("no space left"), sqlite3.OperationalError("database is locked")):
+            with self.subTest(repr(broken)):
+                record.side_effect = broken
+                with self.assertRaises(type(broken)):
+                    self.prepare()
+                self.assertEqual(list((self.folder / "prepared").rglob("report.json")), [])
+        record.side_effect = ValueError("not the clock of the manifest")
+        report = self.prepare()
+        self.assertEqual((report["state"], self.rules(report, "camera")), ("incomplete", {"not_recorded"}))
+        record.side_effect = None
+        self.assertEqual(self.prepare()["state"], "candidate")
+
+    def test_a_blocker_names_its_source_as_the_manifest_does(self):
+        report = self.prepare(blockers=[{"scope": scope, "id": name, "from": 3, "till": 40, "why": "hidden"} for scope, name in (("source", "hall "), ("camera", None))])
+        self.assertEqual([b["what"] for b in report["blockers"] if b["stage"] == "recovery"], ["source hall ", "camera"])
 
     def test_the_clock_and_the_names_are_those_of_the_manifest(self):
         root, points = floor.dancer([(0, -1, .2)], 1)

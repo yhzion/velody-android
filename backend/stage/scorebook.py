@@ -31,6 +31,7 @@ AIR = 3 * 60 / .85  # units of `lift` in a standing height: that is three radii 
 ANSWERED = {'unmarked_cut', 'track_leap', 'track_across_cut', 'duplicate', 'crossing'}  # formation.py does not use what it doubts, and then reports a gap
 CONTRADICTED = {'conflict', 'duplicate', 'crossing'}  # gaps that are no mere blink
 CONTOUR = np.array([1, 2 / 3, 1 / 3, 0])  # dance_review.WAVE, from the hips up to the shoulders
+LIMBS = sorted({skeleton.P[f'{joint}{s}'] for _, *ends, _ in skeleton.BONES for joint in ends for s in 'LR'})
 
 
 # ------------------------------------------------------------------ whether everything is settled
@@ -113,12 +114,19 @@ def _actors(m: dict, actors: dict, n: int, cast: list[str]) -> None:
 
 # ------------------------------------------------------------------ the body, on the stage
 
+def _pieces(points: dict) -> list[dict]:
+    """Every shot of a body by itself, so that nothing runs from one camera into the next. One that is too short to make up for what is hidden
+    counts only when each limb was seen in most of its pictures; less than formation.STILL frames tell nothing."""
+    return [p for p in skeleton.pieces(points, formation.STILL)
+            if len(p['t']) >= skeleton.SHORT or ((p['score'][:, LIMBS] > formation.SEEN).mean(0) > 0.5).all()]
+
+
 def _seen(actor: dict) -> SimpleNamespace:
     """known (n); rows (n, motion.SIZE) as in a table, not rounded; hands (n, 12) and held (n, 2), whether each hand was seen;
     line (n, 4, 3): the middle of the ankles, hips, neck and head around the hips, in standing heights, y up."""
     n, points = len(actor['track']), actor['points']
     out = SimpleNamespace(known=np.zeros(n, bool), rows=np.zeros((n, motion.SIZE)), hands=np.zeros((n, 12)), held=np.zeros((n, 2), bool), line=np.zeros((n, 4, 3)))
-    for piece in skeleton.pieces(points):
+    for piece in _pieces(points):
         i = np.rint(piece['t'] * FPS).astype(int)
         eye, lean = actor['eye'][i], actor['lean'][i]
         good = (actor['track'][i] > 0) & (actor['source'][i] >= 0) & np.isfinite(eye).all(1) & np.isfinite(lean)
@@ -163,14 +171,17 @@ def _bridged(who: str, seen: SimpleNamespace, on: list[tuple[int, int]]) -> np.n
     return rows
 
 
-def _fingers(seen: SimpleNamespace) -> np.ndarray | None:
-    """As motion.fingers(); None when one of the hands was never seen. A hand that is out of sight stays between what it did before and after."""
-    out, every = np.zeros((len(seen.hands), 12)), np.arange(len(seen.hands))
-    for c in range(12):
-        held = np.flatnonzero(seen.held[:, c // 6])
-        if not len(held):
-            return None
-        out[:, c] = np.interp(every, held, seen.hands[held, c])
+def _fingers(seen: SimpleNamespace, spans: list[tuple[int, int]]) -> np.ndarray | None:
+    """A missing hand may borrow a gesture only from the same appearance and shot."""
+    out = np.zeros_like(seen.hands)
+    for lo, hi in spans:
+        every = np.arange(lo, hi)
+        for side in range(2):
+            held = every[seen.held[lo:hi, side]]
+            if not len(held):
+                return None
+            for c in range(side * 6, side * 6 + 6):
+                out[lo:hi, c] = np.interp(every, held, seen.hands[held, c])
     return np.clip(np.round(out * 9), 0, 9).astype(np.uint8)
 
 
@@ -192,9 +203,10 @@ def compose(manifest: dict, recovered: dict) -> dict:
     for p in manifest['roster']['members']:
         actor = recovered['actors'][p['id']]
         on, seen = formation._runs(actor['track'] > 0), _seen(actor)
+        spans = formation._spans(actor['track'] > 0, recovered['camera']['shot'])
         one = {'id': p['id'], 'shoe': p['shoe'], 'accent': p['accent'], 'on': [list(span) for span in on], 'root': np.round(actor['root'], 4).tolist(),
-               'table': motion.pack(_bridged(p['id'], seen, on))}
-        if (fingers := _fingers(seen)) is not None:
+               'table': motion.pack(_bridged(p['id'], seen, spans))}
+        if (fingers := _fingers(seen, spans)) is not None:
             one['fingers'] = motion.pack_fingers(fingers)
         if ((bends := _bends(actor)) != motion.UNSEEN).any():
             one['bends'] = motion.pack_bends(bends)

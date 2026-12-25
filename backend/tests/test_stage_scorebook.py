@@ -14,6 +14,7 @@ import editions
 import formation
 import motion
 import scorebook
+import skeleton
 
 N = filmed.N
 CUT = 70
@@ -34,14 +35,14 @@ def manifest():
     return m
 
 
-def footage(on_air='abc'):
-    """c comes at 30, b jumps from 50 to 66, and the broadcast shows `on_air` alone."""
+def footage(on_air='abc', cut=CUT):
+    """c comes at 30, b jumps from 50 to 66, and the broadcast shows `on_air` alone, from `cut` on in its second shot."""
     cast = {'a': filmed.dancer([(0, -1.3, .2), (40, -1.3, .2), (72, -1.7, -.2)], 1), 'b': filmed.dancer([(0, 1.3, 0)], 2, jump=(50, 66)),
             'c': filmed.dancer([(0, 0, .3), (70, 0, .3), (110, 0, -.3)], 3)}
     first = {'a': 0, 'b': 0, 'c': 30}
     hall = filmed.wide([(i, cast[m][1], first[m], N) for i, m in enumerate('abc', 1)], dict(enumerate('abc', 1)), HALL)
-    people = [(i + 10 * k, cast[m][1], max(lo, first[m]), hi) for k, (lo, hi) in enumerate(((0, CUT), (CUT, N)), 1) for i, m in enumerate('abc', 1) if m in on_air]
-    tv = filmed.film(PAN + [SIDE] * (N - CUT), people, shot=(np.arange(N) >= CUT).astype(int))
+    people = [(i + 10 * k, cast[m][1], max(lo, first[m]), hi) for k, (lo, hi) in enumerate(((0, cut), (cut, N)), 1) for i, m in enumerate('abc', 1) if m in on_air]
+    tv = filmed.film(PAN + PAN[-1:] * (cut - CUT) + [SIDE] * (N - cut), people, shot=(np.arange(N) >= cut).astype(int))
     marks = [{'t': 0, **filmed.calibration(PAN[0])}, {'t': (N - 1) / 30, **filmed.calibration(SIDE)}]
     return formation.recover([hall, filmed.source('tv', 'broadcast', tv, {track: 'abc'[track % 10 - 1] for track, *_ in people}, calibration=marks)], list('abc'), N)
 
@@ -114,6 +115,27 @@ class ScorebookTest(StageTest):
         self.lose('b', 80, 100)
         with self.assertRaisesRegex(ValueError, 'b: no body'):
             scorebook.compose(self.m, self.seen)
+
+    def test_a_short_gap_at_a_cut_is_not_bridged_from_the_other_shot(self):
+        self.lose('b', CUT - 2, CUT + 2)
+        with self.assertRaisesRegex(ValueError, 'b: no body'):
+            scorebook.compose(self.m, self.seen)
+
+    def test_a_short_last_shot_is_measured_and_not_drawn_from_the_one_before(self):
+        cut = N - 18
+        seen = footage(cut=cut)
+        actor = seen['actors']['a']
+        self.assertEqual(set(actor['source'].tolist()), {1})
+        self.assertEqual([len(p['t']) for p in skeleton.pieces(actor['points'])], [cut])  # who learns a solo still asks for longer ones
+        ref = scorebook.reference(self.m, seen, *self.told)['actors']['a']
+        self.assertTrue(ref['observed'][cut:].all())
+        for camera, where in ((PAN[-1], slice(80, cut)), (SIDE, slice(cut, N))):
+            line = (ref['bones'][:, SHOULDERS] * to_the_right(camera, ref['root'])).sum(1)[where]
+            self.assertGreater(line.min(), .9)
+        scorebook.compose(self.m, seen)
+        actor['points']['score'][cut:, skeleton.P['wristL']] = .1  # an arm that nobody has seen
+        with self.assertRaisesRegex(ValueError, f'a: no body from {cut} to {N}'):
+            scorebook.compose(self.m, seen)
 
     def test_nothing_open_gets_through(self):
         def twin(m, s):

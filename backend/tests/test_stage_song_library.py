@@ -16,7 +16,7 @@ from unittest import mock
 
 import numpy as np
 from PIL import Image
-from test_stage_late_lyrics import PLAIN, TIMES, WORDS, WRONG, Ear, checked
+from test_stage_late_lyrics import BEATS, PLAIN, SYNCED, TIMES, WORDS, WRONG, Ear, checked
 from test_stage_sandbox import StageTest
 
 import music
@@ -32,6 +32,7 @@ fill = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fill)
 
 ID = "paperboat_1"
+OTHER_LYRICS = music.other_lyrics
 SECONDS = 60.0
 
 
@@ -177,6 +178,54 @@ class HearTest(LibraryCase):
         parts, _ = self.hear(track(lyrics=checked([{"text": text, "t_ms": t * 1000} for text, t in zip(WORDS, TIMES)])), away)
         self.assertEqual([line["text"] for line in parts[-1]["lines"]], WORDS)
         self.assertIsNone(song_library.offered(track()))
+
+    def sources(self, lines: list[dict], hands: int = 2) -> None:
+        """The real search, for which so many hands have written these lines, the second with one letter more."""
+        second = [*lines[:-1], {**lines[-1], "text": lines[-1]["text"] + "이"}]
+        self.others.side_effect = lambda song, wrong: OTHER_LYRICS(song, wrong, lambda url: None)
+        for name, found in {"_store": [music.Version("LRCLIB", 0.0, lines)], "_video": [music.Version("its subtitles", 0.0, second)] if hands == 2 else []}.items():
+            patch = mock.patch.object(music, name, return_value=found)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_kept_words_that_the_ear_could_not_judge_do_not_stand_in_the_way_of_two_hands(self) -> None:
+        class Leaving(Ear):
+            """Judges so many lyrics, and is away from then on."""
+            def __init__(self, judges: int):
+                super().__init__()
+                self.judges = judges
+
+            async def hear(self, audio, lines, **how):
+                if len(self.asked) >= self.judges:
+                    raise OSError("no room on the card")
+                async for part in super().hear(audio, lines, **how):
+                    yield part
+
+        song_library.remember(track(), timed(), verified=True, source="LRCLIB")
+        for name, judges, lyrics in (("kept words first", 0, []), ("kept words second", 1, checked(WRONG))):
+            with self.subTest(name):
+                self.sources(SYNCED)
+                parts, _ = self.hear(track(lyrics=lyrics), Leaving(judges))
+                self.assertEqual([line["text"] for line in parts[-1]["lines"]][:3], WORDS[:3])
+                self.assertTrue(parts[-1]["lyrics_check"]["confirmed"])
+                self.sources(SYNCED, hands=1)
+                parts, _ = self.hear(track(lyrics=lyrics), Leaving(judges))
+                self.assertEqual(parts[-1]["lines"], [], "what is kept is no second hand")
+        self.assertEqual(song_library.lines(track()), timed(), "and nothing unheard took their place")
+
+    def test_kept_words_that_the_ear_refused_are_not_tried_again(self) -> None:
+        song_library.remember(track(), timed([line["text"] for line in WRONG]), verified=True, source="LRCLIB")
+        self.sources(WRONG)
+        parts, asked = self.hear(track())
+        self.assertEqual((asked, parts[-1]["lines"]), ([[line["text"] for line in WRONG]], []))
+
+    def test_an_ear_that_goes_away_after_measuring_takes_no_measurement_back(self) -> None:
+        class Half:
+            async def hear(self, *_, **__):
+                yield {"beats": BEATS}
+                raise RuntimeError("the listener is gone")
+        parts, _ = self.hear(track(duration_ms=0), Half())
+        self.assertEqual([part["beats"] for part in parts if "beats" in part], [BEATS])
 
     def test_words_that_are_still_to_come_are_waited_for(self) -> None:
         song_library.remember(track(), timed(), verified=True, source="LRCLIB")
@@ -327,6 +376,29 @@ class FillTest(LibraryCase):
         self.assertEqual(song_library.offered(track())["lines"], timed())
         for private in ("private", "secret", "http"):
             self.assertNotIn(private, self.dump())
+
+    def music_row(self, file: str, lines: list[dict], beats: dict) -> str:
+        value = {"id": ID, "title": "Paper Boats", "artist": "Test Choir", "tempo": beats["tempo"], "duration": beats["duration"], "beats": beats, "lyrics": lines}
+        (path := self.folder / file).write_text(json.dumps({"type": "data", "key": "music", "value": value}))
+        return str(path)
+
+    def test_a_length_is_kept_without_a_beat_but_never_one_that_was_made_up(self) -> None:
+        for name, beats, kept in (("told with the track", songs.unheard(track(), [])["beats"], 60_000), ("heard, no pulse", {**BEATS, "tempo": 0, "fps": 30}, 60_000),
+                                  ("made up", songs.unheard(track(duration_ms=0), [])["beats"], 0), ("no number", {**BEATS, "duration": float("nan")}, 0),
+                                  ("a yes", {**BEATS, "duration": True}, 0), ("before the start", {**BEATS, "duration": -60.0}, 0)):
+            with self.subTest(name):
+                self.database.unlink(missing_ok=True)
+                self.assertEqual(self.fill("--snapshot", self.music_row("stage.rows", timed(), beats))["snapshots"], {"kept": 1})
+                self.assertEqual(song_library.recording(ID)["duration_ms"], kept)
+                self.assertEqual(song_library.offered(track())["lines"], timed(), "the recording itself is still known by it")
+
+    def test_broken_lines_do_not_push_out_whole_ones(self) -> None:
+        broken = self.music_row("broken.rows", [*timed(), {"n": 4, "t": 50.0, "end": 52.0, "text": "a", "chars": []}], BEATS)
+        self.assertEqual(self.fill("--snapshot", broken)["snapshots"], {"refused": 1})
+        self.assertIsNone(song_library.offered(track()))
+        whole = self.music_row("whole.rows", timed(), BEATS)
+        self.assertEqual(self.fill("--snapshot", broken, "--snapshot", whole)["snapshots"], {"kept": 1})
+        self.assertEqual(song_library.offered(track())["lines"], timed())
 
     def test_words_that_are_handed_in_wait_for_the_ear(self) -> None:
         write_dance(self.folder)

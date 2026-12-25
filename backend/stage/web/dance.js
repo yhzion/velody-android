@@ -2,7 +2,7 @@
 // one byte per number, from the notation in dance/dances.json and from recordings of dancers (tools/dance). Over them lies the
 // detail: how a wave goes through her spine and out to the tips of her fingers, and every joint of a hand that was seen. While
 // she dances nothing is worked out and nothing is allocated.
-import { AT, PAIR, PARTS, REST, SIGN, SIZE } from './body.js';
+import { AT, PAIR, REST, SIGN, SIZE } from './body.js';
 import { KEYS, read, STEP, table } from './moves.js';
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -47,13 +47,10 @@ const UNKNOWN = -1, NAMED = -2; // nothing is known: a soft hand; or the hand ha
 const NONE = new Float32Array(FINE).fill(UNKNOWN, BEND);
 const SOFT = new Float32Array(FINE); // a relaxed hand, as body.js has it
 const TWIN = new Uint8Array(FINE), TURN = new Int8Array(FINE); // the number on the other side in a mirror, and its sign there
-const WHOSE = new Uint8Array(FINE); // which of PARTS it belongs to
 for (let k = 0; k < FINE; k++) {
   const limb = k - LIMB, bend = k - BEND;
   TWIN[k] = k < LIMB ? k : k < BEND ? LIMB + (limb + JOINT) % (2 * JOINT) : BEND + (bend + HAND) % (2 * HAND);
   TURN[k] = k < BEND ? -1 : 1;
-  WHOSE[k] = k < LIMB ? PARTS.indexOf('trunk') : k < BEND && limb % JOINT > 2 ? PARTS.indexOf('legs')
-    : PARTS.indexOf((k < BEND ? limb < JOINT : bend < HAND) ? 'armL' : 'armR');
   if (k >= BEND) SOFT[k] = [0.2, 0.12, 0.2, 0.28, 0.36][Math.floor((bend % HAND) / 3)];
 }
 
@@ -422,7 +419,6 @@ export class Dancer {
     this.tips = new Float32Array(2 * TIPS);
     this.fine = NONE.slice();
     this.detail = { spine: this.fine.subarray(0, LIMB), limbs: this.fine.subarray(LIMB, BEND), bends: this.fine.subarray(BEND) }; // for Body.aim()
-    this.share = new Float32Array(PARTS.length);
     this.slot = -1;
     this.cursor = 0;
     this.scale = 1;
@@ -583,16 +579,14 @@ export class Dancer {
     return true;
   }
 
-  /** What is left of the detail where something else has hold of her: `free` of all of it, and of each part as much as `act` (velody.js)
-   *  leaves. A hand to which `act` gives a shape has that. Once after each at(). */
+  /** A stunt leaves only `free` of the dance. Body.aim mixes the remaining detail with the pose exactly once. */
   spare(free, act) {
-    const { fine, share } = this;
-    for (let i = 0; i < share.length; i++) share[i] = free * (1 - clamp((act?.pose && act[PARTS[i]]) || 0, 0, 1));
-    for (let c = 0; c < BEND; c++) fine[c] *= share[WHOSE[c]];
+    const { fine } = this;
+    for (let c = 0; c < BEND; c++) fine[c] *= free;
     for (let c = BEND; c < FINE; c++) {
       if (fine[c] < 0) continue;
-      const left = share[WHOSE[c]], shaped = c < BEND + HAND ? act?.shapeL : act?.shapeR;
-      fine[c] = shaped || left <= 0.5 ? UNKNOWN : SOFT[c] + (fine[c] - SOFT[c]) * left;
+      const shaped = c < BEND + HAND ? act?.shapeL : act?.shapeR;
+      fine[c] = shaped || free <= 0.5 ? UNKNOWN : SOFT[c] + (fine[c] - SOFT[c]) * free;
     }
     return this.detail;
   }

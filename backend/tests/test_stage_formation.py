@@ -1,6 +1,7 @@
 """Made-up dancers on a made-up stage, filmed by made-up cameras: the places are known, so what comes back can be held against them."""
 import math
 import unittest
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -255,6 +256,67 @@ class CrossingTest(FormationTest):
             off = np.linalg.norm(actor["root"] - self.cast[m][0], axis=1)
             self.assertLess(off[actor["observed"]].max(), .25)
             self.assertTrue(actor["observed"][105:].all())
+
+    def test_a_video_from_the_side_that_ends_does_not_vouch_for_what_comes_after(self):
+        people = [(track, points, 0, 72) for track, points, *_ in self.people]
+        side = wide(people, {1: "a", 2: "b"}, look((5.5, 2.2, 3.5), (0, .55, -.1), 52), "side")
+        out = formation.recover([self.swapped(), side], ["a", "b"], N)
+        for m in "ab":
+            actor = out["actors"][m]
+            self.assertTrue(actor["observed"][:18].all())
+            self.assertFalse(actor["observed"][72:].any())
+            self.assertLess(np.linalg.norm(actor["root"] - self.cast[m][0], axis=1)[actor["observed"]].max(), .3)
+        self.assertIn("crossing", self.whys(out, "member"))
+
+
+class DoubtTest(StageTest):
+    """What several videos say about one member; the names of some are in doubt from frame 20 on."""
+    def says(self, x, doubtful=True, seen=(0, 60)):
+        steps = np.arange(60)
+        ok, doubt = (steps >= seen[0]) & (steps < seen[1]), (steps >= 20) & doubtful
+        root = np.where(ok[:, None], np.stack([np.broadcast_to(x, 60), np.zeros(60)], 1), np.nan)
+        return SimpleNamespace(ok=ok, doubt=doubt, suspect=doubt.copy(), piece=np.zeros(60, int), root=root, u=np.where(ok, .05, np.inf),
+                               feet=np.full((60, 2, 3), np.nan), planted=np.zeros((60, 2), bool))
+
+    def test_a_name_counts_again_only_where_another_video_says_the_same(self):
+        for seen in ((0, 40), (0, 60)):
+            with self.subTest(seen):
+                one = self.says(np.where(np.arange(60) < 40, 0, 1.0))
+                formation._merged([one, self.says(0, False, seen)], 60)
+                np.testing.assert_array_equal(np.flatnonzero(one.doubt), np.arange(40, 60))
+
+    def test_two_who_pass_each_other_are_no_agreement(self):
+        one = self.says(np.where(np.arange(60) < 30, 0, 1.0))
+        got = formation._merged([one, self.says(0, False, (0, 40))], 60)
+        self.assertTrue(one.doubt[20:].all())
+        np.testing.assert_array_equal(got.ok, np.arange(60) < 40)
+
+    def test_two_in_doubt_do_not_clear_each_other(self):
+        for order in (1, -1):
+            with self.subTest(order):
+                one, two, sure = self.says(.15), self.says(.3), self.says(0, False, (0, 40))
+                for _ in range(2):  # places are merged once more after the cameras were fitted
+                    got = formation._merged([one, two, sure][::order], 60)
+                self.assertFalse(one.doubt[:40].any())
+                self.assertTrue(one.doubt[40:].all())
+                self.assertTrue(two.doubt[20:].all())
+                self.assertFalse(got.ok[40:].any())
+
+
+class BodyTest(FormationTest):
+    def test_a_clear_picture_from_nobody_knows_where_does_not_hide_the_one_of_the_hall(self):
+        root, points = dancer([(0, .4, .3)])
+        close = look((.6, 1.6, 4.2), (.4, .5, .3), 26)
+        for marks, index, camera in ((None, 0, FRONT), (calibration(close), 1, close)):
+            with self.subTest(index):
+                data = film([close] * N, [(1, points, 0, N)])
+                data["score"][:] = .99
+                out = formation.recover([wide([(1, points, 0, N)], {1: "a"}), source("solo", "individual", data, {1: "a"}, calibration=marks)], ["a"], N)
+                actor = out["actors"]["a"]
+                self.assertTrue(actor["observed"].all())
+                self.assertEqual(set(actor["source"].tolist()), {index})
+                np.testing.assert_allclose(actor["eye"], np.tile(camera[2], (N, 1)), atol=.05)
+                self.near(actor, root, .1)
 
 
 class SeveralTest(FormationTest):

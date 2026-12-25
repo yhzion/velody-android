@@ -131,11 +131,14 @@ async function main() {
     process.exit(1);
   }, LIMIT * 60000);
   let card;
-  for (const view of before.views) {
-    card = await play(view, rows, pack, n, rehearsal);
-    console.error(`${view}: ${n} frames, ${Math.round((Date.now() - began) / 1000)} s so far`);
+  try {
+    for (const view of before.views) {
+      card = await play(view, rows, pack, n, rehearsal);
+      console.error(`${view}: ${n} frames, ${Math.round((Date.now() - began) / 1000)} s so far`);
+    }
+  } finally {
+    clearTimeout(alarm);
   }
-  clearTimeout(alarm);
   const after = facts(supplied(folder, values.package));
   must(after.package === before.package && after.renderer === before.renderer, 'the package or the renderer was changed during the rehearsal');
 

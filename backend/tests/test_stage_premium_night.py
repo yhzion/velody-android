@@ -1,6 +1,7 @@
 """One premium recording a night: the recordings, the watcher and the answers here are all invented."""
 import importlib.util
 import json
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -123,6 +124,36 @@ class NightTest(StageTest):
         self.hand_over("a", {"id": "one", "video": "a.mp4", "tracks": {"1": "somebody"}})
         self.assertEqual(self.night(1)["did"][0], "prepare")
         self.assertEqual((self.watched, len(self.prepared)), (["a.mp4"], 2))
+
+    def test_sources_whose_names_differ_only_by_a_space_are_two(self) -> None:
+        names, told = ("one", "one "), manifest("a")
+        for source, name in zip(told["sources"], names):
+            source |= {"id": name, "where": f"file {name!r}"}
+        self.hand_over("a", *({"id": name, "video": f"{n}.mp4"} for n, name in enumerate(names)), manifest=told)
+
+        def group(watcher, video, out):
+            self.assertLessEqual(len(self.watched), 2, "one takes the place of the other, for ever")
+            return self.measured(out)
+        self.group = group
+        self.assertEqual(self.night()["did"], ["measure one", "measure one ", "prepare", "propose"])
+        self.assertEqual((self.watched, self.prepared[0][1]), (["0.mp4", "1.mp4"], list(names)))
+        self.assertEqual(self.night(1)["recording"], "")
+
+    def test_storage_that_fails_is_tried_again_but_not_for_ever(self) -> None:
+        good = {"state": "candidate", "blockers": [], "conflicts": []}
+        for name, broken in (("a", OSError("no space left")), ("b", sqlite3.OperationalError("database is locked"))):
+            folder = self.hand_over(name, {"id": "one", "video": f"{name}.mp4"})
+            with self.subTest(name), mock.patch.object(sys.modules["premium_build"], "prepare", side_effect=[broken, good]):
+                told = self.night()
+                self.assertEqual((told["failed"], told["state"]), (["prepare"], "incomplete"))
+                told = self.night(1)
+                self.assertEqual((told["did"], told["state"]), (["prepare"], "candidate"))
+            (folder / "request.json").unlink()
+            (self.root / "night.json").unlink()
+        self.hand_over("c", {"id": "one", "video": "c.mp4"})
+        with mock.patch.object(sys.modules["premium_build"], "prepare", side_effect=OSError("no space left")) as prepare:
+            told = [self.night(n) for n in range(premium_night.TRIES + 1)]
+        self.assertEqual((prepare.call_count, told[-1]["recording"]), (premium_night.TRIES, ""))
 
     def test_he_comes_first_and_that_is_no_failure(self) -> None:
         folder = self.hand_over("a", {"id": "one", "video": "a.mp4"})
@@ -278,6 +309,22 @@ class NightTest(StageTest):
         self.assertEqual(json.loads((folder / "discovered.json").read_text())["discover"], [{"id": "elsewhere"}])
         self.assertEqual((folder / "request.json").read_bytes(), before)
 
+    def test_the_web_is_not_asked_after_the_time_for_it(self) -> None:
+        folder = self.hand_over("a", {"id": "one", "video": "a.mp4"}, discover=True)
+        premium_night.discover(lambda: True, time.time() - 1)
+        self.scout.discover.assert_not_called()
+        killed = threading.Event()
+
+        def search(_):
+            self.assertTrue(killed.wait(5), "it has to end with its time, not at the next look")
+            raise OSError("killed")
+        self.scout.discover.side_effect = search
+        with mock.patch.object(premium_night, "LOOK_S", 60), mock.patch.object(premium_night.os, "killpg", lambda *_: killed.set()):
+            premium_night.discover(lambda: True, time.time() + .2)
+        self.scout.discover.assert_called_once()
+        self.assertTrue(killed.is_set())
+        self.assertFalse((folder / "state.json").exists(), "that is no failure")
+
     def test_the_dances_of_one_come_first_and_do_not_suffer(self) -> None:
         order = []
 
@@ -296,6 +343,43 @@ class NightTest(StageTest):
                 learn.main()
             self.assertEqual(order, wanted)
             said.assert_called_once()
+
+    def test_only_what_needs_no_web_goes_on_until_the_morning(self) -> None:
+        for left, asked in ((3600, True), (-1, False)):
+            end = time.time() + learn.music.REFUSED_S + left
+            with self.subTest(left), mock.patch.object(sys, "argv", ["learn.py", "--until", "07:00"]), mock.patch.object(learn, "Quiet", lambda: lambda: True), \
+                    mock.patch.object(learn, "deadline", lambda _: end), mock.patch.object(premium_night, "night", return_value={}) as night, \
+                    mock.patch.object(premium_night, "discover") as discover, mock.patch("builtins.print"):
+                learn.main()
+            self.assertEqual([c.args[1] for c in discover.call_args_list], [end - learn.music.REFUSED_S] if asked else [])
+            self.assertEqual(night.call_args.args[1], end)
+
+    def test_a_long_list_of_dances_leaves_the_last_hours_to_premium(self) -> None:
+        clock, tried, left = [time.time()], [], []
+        end, song_s = clock[0] + 7 * 3600, 600
+
+        def recording(song):
+            tried.append(song["title"])
+            clock[0] += song_s
+            raise point_dance.Unlearned("no video of its dance was found", 14 * DAY)
+
+        def pause(seconds):
+            clock[0] += seconds
+
+        def night(quiet, until):
+            left.append(until - clock[0])
+            return {}
+        songs = [f"A - t{n}" for n in range(100)]
+        with mock.patch.object(sys, "argv", ["learn.py", *songs, "--most", "300", "--until", "07:00"]), mock.patch.object(learn, "Quiet", lambda: lambda: True), \
+                mock.patch.object(learn, "deadline", lambda _: end), mock.patch.object(learn.time, "time", lambda: clock[0]), mock.patch.object(learn.time, "sleep", pause), \
+                mock.patch.object(learn, "_recording", recording), mock.patch.object(point_dance, "DANCES", self.root), mock.patch.object(point_dance, "known", lambda _: None), \
+                mock.patch.object(point_dance, "not_yet", lambda _: None), mock.patch.object(point_dance, "failed", lambda *_: None), \
+                mock.patch.object(learn.music, "refused", lambda: False), mock.patch.object(premium_night, "discover"), mock.patch.object(premium_night, "night", night), \
+                mock.patch("builtins.print"):
+            learn.main()
+        self.assertTrue(0 < len(tried) < len(songs), len(tried))
+        self.assertEqual(len(left), 1)
+        self.assertGreater(left[0], learn.music.REFUSED_S - song_s, "only the song that was begun before may reach into them")
 
 
 if __name__ == "__main__":
