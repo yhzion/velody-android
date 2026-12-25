@@ -37,7 +37,7 @@ import vectors
 import cards
 import lesson
 import prompts
-from common import DATA, DEFAULT_MODEL, MATERIALS, PORT, RECORDINGS, SONGS, TOKEN_FILE, WEB
+from common import DATA, DEFAULT_MODEL, MATERIALS, PORT, RECORDINGS, SONGS, TILES, TOKEN_FILE, WEB
 from cues import FULL, TAG, attr, box, into, outline, share, spot, with_attr
 from streams import AHEAD, Answer, is_look
 
@@ -1062,6 +1062,8 @@ def locate(path: str) -> tuple[Path, str] | None:
     for prefix, root, keep in (("/songs/", SONGS, FRESH), ("/media/", DATA, LASTING), ("/fonts/", DATA / "fonts", FRESH), ("/", WEB, FRESH)):
         if path.startswith(prefix):
             f = (root / path[len(prefix):]).resolve()
+            if TILES.resolve() in f.parents and (f.parent != TILES.resolve() or not f.name.startswith('tile-') or f.suffix != '.webp'):
+                return None
             return (f, LASTING if path.startswith("/fonts/files/") else keep) if root.resolve() in f.parents else None
     return None
 
@@ -1075,11 +1077,15 @@ async def being_made(f: Path):
     """A picture, drawing or 3D thing that is still being made is worth waiting for."""
     job = painter.job(f) or vectors.job(f)
     if job:
+        shared = f.parent == TILES.resolve()
         try:
-            await asyncio.wait_for(asyncio.wrap_future(job), 200)
+            work = asyncio.wrap_future(job)
+            # Shared tiles outlive a viewer leaving the scene. Only their own callback retires the job.
+            await asyncio.wait_for(asyncio.shield(work) if shared else work, 200)
         except Exception as exc:  # noqa: BLE001 - the page does without it
             log.warning("%s was not made: %s", f.name, str(exc)[:200])
-            painter.painting.pop(f.name, None)
+            if not shared and painter.painting.get(f.name) is job:
+                painter.painting.pop(f.name, None)
 
 
 def beside_the_phone(request) -> str | None:
@@ -1102,7 +1108,7 @@ async def process_request(connection, request):
     if found is None:
         return connection.respond(403, "forbidden\n")
     f, keep = found
-    if MATERIALS.resolve() in f.parents:
+    if f.parent == TILES.resolve() or MATERIALS.resolve() in f.parents:
         await being_made(f)
     if not f.is_file():
         return connection.respond(404, "not found\n")

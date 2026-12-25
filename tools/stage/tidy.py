@@ -3,7 +3,7 @@
 Everything in these folders is painted, found, fetched or sung again when it is asked for. The recordings of songs, the pictures and the
 spaces leave a day after they were made, however often they are used; the songs that she has written for him leave when nobody has opened
 them for a day. When a folder outgrows its room, the longest unopened leave first. What was opened in the last two hours stays in any
-case: it may be on a screen, or in the list that is playing. The skeletons of dances (DATA/dances) are kept.
+case: it may be on a screen, or in the list that is playing. Dance skeletons and reusable surface tiles are kept.
 """
 from __future__ import annotations
 
@@ -11,7 +11,8 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "backend/stage"))
+BACKEND = Path(__file__).resolve().parents[2] / 'backend'
+sys.path[:0] = [str(BACKEND / 'stage'), str(BACKEND)]
 
 from common import DATA, MATERIALS, RECORDINGS, SONGS
 
@@ -61,6 +62,11 @@ def main() -> None:
             if not any(d.iterdir()):
                 d.rmdir()
         print(f"{folder.name}: {len(files)} files deleted, {size / 1e6:.1f} MB freed")
+
+    if time.localtime().tm_hour == 3:
+        from tile_index import review
+        done, failed = review()
+        print(f'tiles: {done} classified, {failed} to retry')
 
 
 if __name__ == "__main__":

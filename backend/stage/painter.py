@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageOps
 
-from common import DATA, MATERIALS
+from common import DATA, MATERIALS, TILES
 
 log = logging.getLogger("painter")
 PAINTER = "http://127.0.0.1:8188"
@@ -122,7 +122,7 @@ def paint_like(key: str, prompt: str, size: tuple[int, int], artwork: tuple[str,
         paint(key, plain, size)
 
 
-def paint(key: str, prompt: str, size: tuple[int, int] | None, source: str | None = None, cut: bool = False, artwork: tuple[str, ...] = ()) -> None:
+def paint(key: str, prompt: str, size: tuple[int, int] | None, source: str | None = None, cut: bool = False, artwork: tuple[str, ...] = (), *, tile=None) -> None:
     """One picture from the resident NVFP4 model: from words alone, with others as references, or an existing picture changed by them."""
     t0 = time.monotonic()
     shown: list[Path] = []
@@ -162,17 +162,25 @@ def paint(key: str, prompt: str, size: tuple[int, int] | None, source: str | Non
                   "rest": node("InvertMask", mask=["thing", 0]),
                   "alone": node("JoinImageWithAlpha", image=result, alpha=["rest", 0])}
         result = ["alone", 0]
-    graph["out"] = node("SaveImage", images=result, filename_prefix=key)
+    # SaveImage can otherwise return the name of a temporary PNG removed by an earlier order.
+    graph["out"] = node("SaveImage", images=result, filename_prefix=f"{key}-{time.time_ns()}")
     try:
-        raw = PAINTED / develop(order(graph, front=True), 60)["out"]["images"][0]["filename"]
+        raw = PAINTED / develop(order(graph, front=tile is None), 60)["out"]["images"][0]["filename"]
     finally:
         for f in shown:
             f.unlink(missing_ok=True)
-    part = MATERIALS / f"{key}.part"
-    im = Image.open(raw)
-    (lift(im) if cut else im.convert("RGB")).save(part, "WEBP", quality=88)
-    part.rename(MATERIALS / key)
-    raw.unlink()
+    folder = TILES if tile else MATERIALS
+    part = folder / f"{key}.part"
+    try:
+        with Image.open(raw) as im:
+            image = lift(im) if cut else im.convert("RGB")
+            if tile:
+                image = tile(image)
+            image.save(part, "WEBP", quality=92 if tile else 88)
+        part.replace(folder / key)
+    finally:
+        part.unlink(missing_ok=True)
+        raw.unlink(missing_ok=True)
     log.info("painted %s in %.1fs: %s", key, time.monotonic() - t0, prompt[:80])
 
 

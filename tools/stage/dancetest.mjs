@@ -420,6 +420,25 @@ const TESTS = {
     assert(body.box[2] > body.at.tipR.x + body.at.tipR.r, 'fingers extend past the palm');
     assert.equal(body.at.tipL.r, 0);
   },
+  'the camera can pass behind her without changing the dance, the jump or the standing foot': () => {
+    const body = new Body();
+    body.grow({ armL: 1, armR: 1, legs: 1 }, 1);
+    const step = pose({ handR: [0.95, -0.2, 0.2], footL: [-0.4, 0.6, 0.1], lift: 14 });
+    body.pose.set(step);
+    for (const a of [0, Math.PI / 2, Math.PI, -Math.PI / 2, 0]) {
+      body.view = a;
+      body.solve();
+      body.project([1, 0, 0, 1], 0, 0, null, 0.016, [[1, 1, 1], [1, 1, 1], [1, 1, 1]]);
+      assert.deepEqual(body.pose, step);
+      assert(Math.abs(body.box[3] - (60 - 14 * 0.85)) < 0.01);
+      assert(Math.abs(body.seen[AT.face + 2] - Math.cos(a)) < 0.01);
+      const { tipR, toeL, toeR } = body.at;
+      assert(toeL.y < toeR.y - 20);
+      if (Math.abs(Math.sin(a)) > 0.9) assert(tipR.z * -Math.sin(a) > 90);
+      else assert(tipR.x * Math.cos(a) > 90);
+      assert(body.strokes.every(Number.isFinite));
+    }
+  },
   'at rest she is the round drop she always was': () => {
     const body = new Body();
     assert(Math.abs(body.high - 1) < 0.01 && Math.abs(body.wide - 1) < 0.01 && Math.abs(body.x) + Math.abs(body.y) < 0.5, `${body.high} ${body.wide} ${body.x} ${body.y}`);

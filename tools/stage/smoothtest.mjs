@@ -153,7 +153,7 @@ const TESTS = {
     const hot = new Pace(0);
     hot.warm(3);
     run(hot, 0, 100, () => 16.7);
-    check(hot.step === 1, `a hot phone does without the last step: ${hot.step}`);
+    check(hot.step === 2, `a hot phone does without the last two steps: ${hot.step}`);
     hot.warm(5);
     check(hot.step === 5, `a very hot one without nearly all: ${hot.step}`);
   },
@@ -167,6 +167,16 @@ const TESTS = {
       check(late === 0, `${hz} Hz: ${late} late`);
       check(hz === 120 ? Math.abs(frames - 180) < 5 : frames <= hz * 3 + 2, `${hz} Hz: ${frames / 3} frames a second`);
     }
+  },
+  'a phone is spared before it is hot, and has all again when it is cool': async (check) => {
+    const p = new Pace(0);
+    let t = 0;
+    const seen = [0, 1, 2, 3, 4, 2, 0].map((status) => {
+      p.warm(status);
+      ({ t } = run(p, t, 60, () => 16.7)); // it keeps up, so only the warmth holds it back
+      return p.step;
+    });
+    check(`${seen}` === `${[0, 1, 2, 2, MIDDLE, 2, 0]}`, `the step at each warmth: ${seen}`);
   },
   'what goes first': async (check) => {
     const first = (test) => STEPS.findIndex(test);

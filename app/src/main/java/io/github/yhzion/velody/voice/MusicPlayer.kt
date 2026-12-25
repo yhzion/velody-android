@@ -40,14 +40,16 @@ fun musicQueueAdditions(track: Track?, tracks: List<Track>): List<Track> {
 
 /** History is the order actually heard. Turning shuffle off restores the order of the unplayed tracks. */
 internal class PlayOrder(private val random: Random = Random.Default) {
-    private val past = ArrayDeque<Track>()
-    private val forward = ArrayDeque<Track>()
-    private val waiting = mutableListOf<Track>()
-    private var index = 0
+    private val past = ArrayDeque<PlaylistEntry>()
+    private val forward = ArrayDeque<PlaylistEntry>()
+    private val waiting = mutableListOf<PlaylistEntry>()
+    private var serial = 0L
+    private var active: PlaylistEntry? = null
+    private var snapshot: Playlist? = null
     var shuffle = false
         private set
     val previous get() = past.isNotEmpty()
-    val next get() = forward.firstOrNull() ?: waiting.getOrNull(index)
+    val next get() = (forward.firstOrNull() ?: waiting.firstOrNull())?.track
     val remaining get() = waiting.size + forward.size
 
     fun clear() {
@@ -55,50 +57,85 @@ internal class PlayOrder(private val random: Random = Random.Default) {
         forward.clear()
         waiting.clear()
         shuffle = false
-        index = 0
+        active = null
+        snapshot = null
+    }
+
+    fun start(track: Track) {
+        active = PlaylistEntry(++serial, track)
+        snapshot = null
+    }
+
+    fun playlist(): Playlist? {
+        val now = active ?: return null
+        return snapshot ?: Playlist(now.key, buildList(past.size + remaining + 1) {
+            addAll(past)
+            add(now)
+            addAll(forward)
+            addAll(waiting)
+        }).also { snapshot = it }
     }
 
     fun add(tracks: List<Track>) {
         for (track in tracks) {
-            if (waiting.any { it.id == track.id } || forward.any { it.id == track.id }) continue
-            val requested = waiting.indexOfFirst { it.radio }.let { if (it < 0) waiting.size else it }
-            if (!track.radio && requested < waiting.size) {
-                waiting.add(requested, track)
-                choose()
-            } else {
-                waiting.add(track)
-                if (shuffle && (!track.radio || requested == 0) && random.nextInt(waiting.size) == 0) index = waiting.lastIndex
-            }
+            if (waiting.any { it.track.id == track.id } || forward.any { it.track.id == track.id }) continue
+            val split = waiting.indexOfFirst { it.track.radio }.let { if (it < 0) waiting.size else it }
+            val first = if (track.radio) split else 0
+            val last = if (track.radio) waiting.size else split
+            waiting.add(if (shuffle) random.nextInt(first, last + 1) else last, PlaylistEntry(++serial, track))
+            snapshot = null
         }
     }
 
     fun toggle() {
         shuffle = !shuffle
-        choose()
+        if (shuffle) waiting.shuffle(random) else waiting.sortBy { it.key }
+        waiting.sortBy { it.track.radio }
+        snapshot = null
     }
 
-    private fun choose() {
-        val requested = waiting.indexOfFirst { it.radio }.takeIf { it > 0 } ?: waiting.size
-        index = if (shuffle && requested > 1) random.nextInt(requested) else 0
+    private fun remember(current: Track?) {
+        if (current == null) return
+        if (past.size == 100) past.removeFirst()
+        past.addLast(active ?: PlaylistEntry(++serial, current))
+    }
+
+    private fun take(entry: PlaylistEntry): Track {
+        active = entry
+        snapshot = null
+        return entry.track
+    }
+
+    /** Going back retraces history. Picking an unheard song leaves the other requests queued. */
+    fun select(current: Long, key: Long): Track? {
+        val now = active ?: return null
+        if (now.key != current || key == current) return null
+        val before = past.indexOfFirst { it.key == key }
+        if (before >= 0) {
+            forward.addFirst(now)
+            while (past.lastIndex > before) forward.addFirst(past.removeLast())
+            return take(past.removeLast())
+        }
+        val replay = forward.indexOfFirst { it.key == key }
+        val chosen = if (replay >= 0) forward.removeAt(replay) else {
+            val index = waiting.indexOfFirst { it.key == key }
+            if (index < 0) return null
+            waiting.removeAt(index)
+        }
+        remember(now.track)
+        return take(chosen)
     }
 
     fun advance(current: Track?): Track? {
-        val chosen = next ?: return null
-        if (current != null) {
-            if (past.size == 100) past.removeFirst()
-            past.addLast(current)
-        }
-        if (forward.isNotEmpty()) forward.removeFirst() else {
-            waiting.removeAt(index)
-            choose()
-        }
-        return chosen
+        val chosen = forward.removeFirstOrNull() ?: waiting.removeFirstOrNull() ?: return null
+        remember(current)
+        return take(chosen)
     }
 
     fun back(current: Track): Track? {
         val chosen = past.removeLastOrNull() ?: return null
-        forward.addFirst(current)
-        return chosen
+        forward.addFirst(active ?: PlaylistEntry(++serial, current))
+        return take(chosen)
     }
 }
 
@@ -231,6 +268,7 @@ internal class MusicPlayer(
                     val chosen = track ?: tracks.firstOrNull()
                     queue.add(tracks.filter { it.id != chosen?.id })
                     if (chosen != null) {
+                        queue.start(chosen)
                         playTrack(chosen)
                     } else {
                         emit()
@@ -268,6 +306,15 @@ internal class MusicPlayer(
                 "stop" -> stopInternal()
                 else -> Log.w(TAG, "unknown music action $action")
             }
+        }
+    }
+
+    fun select(currentKey: Long, key: Long) {
+        thread.run {
+            val old = current ?: return@run
+            val chosen = queue.select(currentKey, key) ?: return@run
+            sendMessage(WireCodec.playback(old.id, positionMs, false))
+            playTrack(chosen)
         }
     }
 
@@ -634,7 +681,7 @@ internal class MusicPlayer(
     }
 
     private fun emit() {
-        onState(MusicState(current, playing, positionMs, queue.previous, queue.next != null, queue.shuffle, repeatOne))
+        onState(MusicState(current, playing, positionMs, queue.previous, queue.next != null, queue.shuffle, repeatOne, queue.playlist()))
     }
 
     companion object {

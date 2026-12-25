@@ -192,9 +192,20 @@
 <div id="heard"></div>
 <div id="dock"></div>
 <section id="player" hidden aria-label="노래 재생">
-  <div class="release" aria-hidden="true"><b></b><span></span></div>
-  <div class="sleeve"><div class="art"><img hidden alt=""></div><div class="credits"><strong></strong><small></small></div></div>
-  <div class="status" role="status"></div>
+  <button class="curtain" aria-label="재생목록 닫기" tabindex="-1" hidden></button>
+  <div class="deck">
+    <button class="sleeve" aria-controls="playlist" aria-expanded="false" disabled>
+      <span class="art"><img hidden alt="" draggable="false"></span>
+      <span class="credits"><strong></strong><small></small><span class="status" role="status"><span class="meters" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="mode"></span></span></span>
+      <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6"/></svg>
+    </button>
+    <section id="playlist" aria-label="재생목록" inert>
+      <header><b>재생목록</b><span></span></header>
+      <div class="songs"></div>
+      <footer><span>위아래로 밀어 다른 곡 보기</span><button hidden>현재 곡으로</button></footer>
+    </section>
+  </div>
+  <div class="release" hidden><button class="art" aria-label="큰 커버 접기"><img hidden alt="" draggable="false"></button><div><b></b><small></small></div></div>
   <div class="transport" role="group" aria-label="재생 순서와 곡 이동">
     <button data-play="shuffle" aria-label="셔플" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 6h2q3 0 5 3m4 6q2 3 5 3h2M3 18h2C11 18 13 6 19 6h2m-3-3 3 3-3 3m0 6 3 3-3 3"/></svg></button>
     <button data-play="previous" aria-label="이전 곡"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="3" height="16" rx="1.5"/><path d="M20 5Q20 3 18 4L7 11V13L18 20Q20 21 20 19Z"/></svg></button>
@@ -202,7 +213,7 @@
     <button data-play="next" aria-label="다음 곡"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="17" y="4" width="3" height="16" rx="1.5"/><path d="M4 5Q4 3 6 4L17 11V13L6 20Q4 21 4 19Z"/></svg></button>
     <button data-play="repeat_one" aria-label="한 곡 반복" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12V9a4 4 0 0 1 4-4h11m-3-3 3 3-3 3m6 4v3a4 4 0 0 1-4 4H6m3-3-3 3 3 3m1.5-11.7 2-1v5.5"/></svg></button>
   </div>
-  <button data-play="stop" class="stop"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1" y="1" width="14" height="14" rx="3"/></svg>노래 종료</button>
+  <button data-play="stop" class="stop" aria-label="재생 정지"><svg viewBox="0 0 16 16" aria-hidden="true"><rect width="16" height="16" rx="2.5"/></svg></button>
 </section>
 <div id="question" hidden><p></p><div></div></div>
 <div id="cards"></div>

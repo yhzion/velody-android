@@ -665,6 +665,12 @@ export class Painter {
     this.canvas.style.transform = `translate(${box.x}px, ${box.y}px)`;
   }
 
+  /** In a space: how large she stands on the screen, against her size in the picture. She is painted a little larger than that and no more; the picture
+   *  grows at once and shrinks late, so that it does not change with every step she takes. */
+  seen(size) {
+    if (size > this.dpr || size < this.dpr - 0.2) this.dpr = clamp(Math.ceil(size * 8) / 8, 0.25, 1);
+  }
+
   join(v) {
     if (this.canvas && !this.lost) this.canvas.style.visibility = '';
     this.crowd.add(v);
@@ -708,7 +714,7 @@ export class Painter {
     if (this.canvas) this.frame(all);
     else {
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.into);
-      gl.viewport(0, 0, PICTURE, PICTURE);
+      gl.viewport(0, 0, PICTURE * this.dpr, PICTURE * this.dpr);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       gl.clearColor(0, 0, 0, 0);
@@ -958,6 +964,7 @@ export class Velody {
   /** From one stage to another: she takes her place there at once. */
   into(painter, x, y, r) {
     this.painter.leave(this);
+    this.body.view = this.spin = 0;
     this.painter = painter;
     painter.join(this);
     this.formChanged = this.form != null;
@@ -1298,7 +1305,8 @@ export class Velody {
     const playing = sig && sig.beat >= 0 && sig.phase !== this.phase;
     this.phase = sig?.phase;
     if (playing) [this.heardBeat, this.heardAt] = [this.time, sig.t];
-    const free = 1 - this.dances; // what she does without a choreography
+    const inSong = !this.painter.canvas;
+    const free = (1 - this.dances) * (inSong ? 0.32 : 1);
     const music = this.time - (this.heardBeat ?? -9) < 0.3;
     const dancing = this.felt === 'dance';
     const want = !music ? (dancing ? 0.5 : 0) : dancing ? 1 : this.felt === 'sleepy' ? 0.1 : 0.3;
@@ -1315,7 +1323,7 @@ export class Velody {
       energy = bass = 0.4;
     } else if (sig.hit > 0.9 && this.time - (this.hitAt ?? -9) > 1) {
       this.hitAt = this.time;
-      if (dancing) {
+      if (dancing && !inSong) {
         if (free > 0.5) this.spin = 1;
         this.splash(5, 5.2);
         this.kick(-Math.PI / 2, 2);
@@ -1339,8 +1347,8 @@ export class Velody {
       squash: free * A * ((bounce + slide) * (0.2 * Math.exp(-p * 8) - 0.07 * air) + shimmy * (0.13 * Math.exp(-p2 * 6) - 0.04) + roll * 0.05 * Math.cos(TAU * p)),
       shear: free * A * (shimmy * 0.16 * Math.sin(TAU * p) * (n % 2 ? 1 : -1) - side * 0.06 * bounce),
       yaw: free * A * (side * 0.3 * (bounce + slide) + Math.cos(a) * 0.4 * roll),
-      light: A * bass * Math.exp(-p * 5) * 0.5,
-      size: 1 + A * bass * 0.05 * Math.exp(-p * 6),
+      light: A * bass * Math.exp(-p * 5) * (inSong ? 0.14 : 0.5),
+      size: 1 + A * bass * (inSong ? 0.012 : 0.05) * Math.exp(-p * 6),
       joy: dancing ? A * smooth(0.55, 0.95, air) * (n % 4 === 3 || slide > 0.5 ? 1 : 0) : 0,
     };
   }
@@ -1776,7 +1784,7 @@ export class Velody {
     u[41] = body.shape[8];
     u[42] = body.shape[9];
     for (let i = 0; i < 8; i++) u[44 + i] = body.shape[i];
-    const fx = body.pose[AT.face], fy = body.pose[AT.face + 1], fz = body.pose[AT.face + 2];
+    const fx = body.seen[AT.face], fy = body.seen[AT.face + 1], fz = body.seen[AT.face + 2];
     this.facing.yaw = (dance?.yaw ?? 0) + Math.atan2(fx, fz);
     this.facing.pitch = Math.atan2(fy, Math.hypot(fx, fz));
     this.headR = own; // pixels per unit of her head

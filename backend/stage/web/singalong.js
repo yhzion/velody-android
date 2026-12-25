@@ -91,7 +91,7 @@ export function room(way, s, blocks) {
   const { tx, ty } = way.lens;
   const tall = tx < ty;
   const ends = along.hold.map((t) => way.read(s, 'at', t));
-  const far = Math.max(R / LARGE, R * (Math.max(3.4, 1 / (0.6 * Math.min(tx, ty))) + 1.2), (R * 2.4) / tx);
+  const far = Math.max(R / LARGE, R * (Math.max(3.4, 1 / (0.6 * Math.min(tx, ty))) + 1.2), (R * 3.3) / tx);
   const ahead = way.ahead(s, along.hold[0] - 0.5);
   const lay = (a) => {
     const [c, n] = [Math.cos(a), Math.sin(a)];
@@ -99,7 +99,7 @@ export function room(way, s, blocks) {
     const tilt = Math.atan(0.92 * ty) - Math.atan(eye[1] / far); // so high it looks that she stands on the lower edge of the picture
     const height = (y, d) => eye[1] + d * Math.tan(tilt + Math.atan(y * ty)); // of a point that is seen so high in the picture
     const at = (x, d) => [eye[0] + c * d - n * x * tx * d, eye[2] + n * d + c * x * tx * d];
-    const hers = at(tall ? 0 : -0.26, far);
+    const hers = at(tall ? 0 : -Math.min(0.26, Math.max(0, 0.9 - 3.3 * R / (far * tx))), far);
     const line = at(0, DEEP);
     const call = at(tall ? 0.3 : 0.56, far - 0.3); // on the side of the microphone: with the other hand she waves
     return {

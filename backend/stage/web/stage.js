@@ -34,7 +34,7 @@ document.body.classList.toggle('app', APP);
 
 /** To the native app; in a plain browser there is nobody to tell. */
 const tell = (m) => window.velodyNative?.postMessage(JSON.stringify(m));
-const transport = APP && !WATCH ? new Player(byId('player'), (action) => tell({ type: 'music', action })) : null;
+const transport = APP && !WATCH ? new Player(byId('player'), tell) : null;
 const outside = new Outside(byId('outside'), byId('light'));
 
 // What the page did in this frame, for the account of late ones.
@@ -2841,7 +2841,7 @@ const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get(
 // The page lives as long as the app. When the server comes back with other files, the page makes room for its successor as
 // soon as nobody would notice: no song, nobody speaking, no question waiting, nothing on the screen that he may be reading, now or
 // when he comes back.
-const FILES = ['./', 'stage.js', 'lesson.js', 'pace.js', 'velody.js', 'liquid.js', 'body.js', 'face.js', 'score.js', 'tailor.js', 'wardrobe.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js', 'letters.js', 'type.js', 'ink.js', 'field.js', 'signs.js', 'core.js', 'core.wasm', 'tumble.js', 'spell.js', 'take.js', 'way.js', 'singalong.js', 'singer.js', 'verses.js', 'space.js', 'matter.webp', 'forms.js', 'bake.js', 'cards.js', 'cards.css', 'records.js', 'queue.js', 'fit.js'];
+const FILES = ['./', 'stage.js', 'player.js', 'player.css', 'lesson.js', 'pace.js', 'velody.js', 'liquid.js', 'body.js', 'face.js', 'score.js', 'tailor.js', 'wardrobe.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js', 'letters.js', 'type.js', 'ink.js', 'field.js', 'signs.js', 'core.js', 'core.wasm', 'tumble.js', 'spell.js', 'take.js', 'way.js', 'singalong.js', 'singer.js', 'verses.js', 'space.js', 'matter.webp', 'forms.js', 'bake.js', 'cards.js', 'cards.css', 'records.js', 'queue.js', 'fit.js'];
 const versions = () => Promise.all(FILES.map((f) => fetch(f, { cache: 'no-cache' }).then((r) => (r.ok ? r.headers.get('etag') : null)))).then((v) => (v.includes(null) ? null : v.join()), () => null);
 let version = versions();
 let outgrown = 0;
@@ -3077,6 +3077,7 @@ window.velody = {
     } else if (m.type === 'heard') hear(m.text, m.seq);
     else if (m.type === 'question') ask(m);
     else if (m.type === 'music') followSong(m);
+    else if (m.type === 'playlist') transport?.listing(m);
     else if (m.type === 'visible') present(m.on);
     else if (m.type === 'heat') pace.warm(m.status) && tune();
     else if (m.type === 'link') {
@@ -3089,6 +3090,7 @@ window.velody = {
   back() {
     const sheet = byId('sheet');
     if (records.back()) return true;
+    if (transport?.back()) return true;
     if (sheet.classList.contains('open')) sheet.classList.remove('open');
     else if (resting()) return false; // there is nothing behind it
     else if (cues.size || queue.length || base.home) {

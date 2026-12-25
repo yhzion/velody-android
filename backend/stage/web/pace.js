@@ -185,9 +185,10 @@ export class Pace {
     return true;
   }
 
-  /** How warm the phone says it is (Android's thermal status, 3 is severe). It takes the top away; the frames decide the rest. */
+  /** How warm the phone says it is (Android's thermal status; on the Fold 1 is a skin of 40 degrees, 2 of 42, 3 of 45). It takes the top away; the
+   *  frames decide the rest. It begins long before the phone is hot, for a hot chip needs twice the time for the same picture. */
   warm(status) {
-    this.heat = status >= 5 ? 5 : status >= 4 ? MIDDLE : status >= 3 ? 1 : 0;
+    this.heat = status >= 5 ? 5 : status >= 4 ? MIDDLE : status >= 2 ? 2 : status >= 1 ? 1 : 0;
     return this.to(this.step);
   }
 

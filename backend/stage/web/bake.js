@@ -1,7 +1,7 @@
 // The surveyor, the mason and the lamplighter of a song's space, beside the page: lays the way (way.js), puts the things of a scene where they belong,
 // makes triangles of their forms (forms.js), and then works out for every corner how much light comes to it from the sky, from the lamps and from
 // what stands around it.
-// In: {lay: what a Way is made of, keep, anew}, {screen}, {scene, light}, or {drop: scene}. Out: {way}; {scene, lamps}; {scene, id, bytes, n, box, moves, lit} for every piece,
+// In: {lay: what a Way is made of, keep, anew}, {screen}, {scene, light}, or {drop: scene}. Out: {way}; {scene, lamps}; {scene, id, bytes, n, runs, box, moves, lit} for every piece,
 // first without and then with its light.
 import { boxes, build, chance, meets, Mesh, placed, STRIDE } from './forms.js';
 import { planned, Way } from './way.js';
@@ -187,6 +187,7 @@ async function shape(job) {
     job.made.push(mesh);
     if (job.made.length % 4 === 0) await breath();
   }
+  job.runs = job.made.map((mesh) => mesh.part());
   for (const id of job.made.keys()) send(job, id, false);
   const { heights, x0, z0, step, nx, nz } = ground;
   const grid = heights.some((v) => v !== 0) ? { heights, x0, z0, step, nx, nz } : null;
@@ -228,7 +229,7 @@ function send(job, id, lit) {
   const bytes = mesh.bytes.slice(0, mesh.n * STRIDE);
   const one = id ? job.lists[id - 1][0] : null;
   const box = extent(mesh);
-  postMessage({ scene: job.scene, id, n: mesh.n, bytes, lit, box, back: !!one?.back, moves: one?.moves ? { ...one.moves, x: one.x, y: one.moves.kind === 'swinging' ? box[4] : one.y, z: one.z, yaw: one.yaw, high: box[4] - box[1], half: ((box[3] - box[0]) * Math.abs(Math.cos(one.yaw)) + (box[5] - box[2]) * Math.abs(Math.sin(one.yaw))) / 2, seed: one.seed % 7 } : null }, [bytes.buffer]);
+  postMessage({ scene: job.scene, id, n: mesh.n, runs: job.runs[id], bytes, lit, box, back: !!one?.back, moves: one?.moves ? { ...one.moves, x: one.x, y: one.moves.kind === 'swinging' ? box[4] : one.y, z: one.z, yaw: one.yaw, high: box[4] - box[1], half: ((box[3] - box[0]) * Math.abs(Math.cos(one.yaw)) + (box[5] - box[2]) * Math.abs(Math.sin(one.yaw))) / 2, seed: one.seed % 7 } : null }, [bytes.buffer]);
 }
 const breath = () => new Promise((ok) => setTimeout(ok));
 

@@ -4,6 +4,7 @@ import io.github.yhzion.velody.voice.Connection
 import io.github.yhzion.velody.voice.Heard
 import io.github.yhzion.velody.voice.Choice
 import io.github.yhzion.velody.voice.MusicState
+import io.github.yhzion.velody.voice.Playlist
 import io.github.yhzion.velody.voice.Question
 import io.github.yhzion.velody.voice.Settings
 import io.github.yhzion.velody.voice.UiState
@@ -85,6 +86,8 @@ sealed interface PageMessage {
     data object Tap : PageMessage
     data class Say(val text: String) : PageMessage
     data class Music(val action: String) : PageMessage
+    data class SelectTrack(val current: Long, val entry: Long) : PageMessage
+    data class Browsing(val open: Boolean) : PageMessage
     data class Video(val playing: Boolean) : PageMessage
 
     /** She holds the microphone out to him in a song, or no longer does. */
@@ -107,6 +110,8 @@ sealed interface PageMessage {
                 "tap" -> Tap
                 "say" -> obj.optText("text").trim().ifEmpty { null }?.let { Say(it) }
                 "music" -> Music(obj.optText("action"))
+                "selectTrack" -> SelectTrack(obj.getLong("current"), obj.getLong("entry")).takeIf { it.current > 0 && it.entry > 0 }
+                "browsing" -> Browsing(obj.getBoolean("open"))
                 "video" -> Video(obj.getBoolean("playing"))
                 "sing" -> Sing(obj.getBoolean("on"))
                 "onair" -> OnAir(obj.getBoolean("on"))
@@ -129,10 +134,12 @@ internal fun heatScript(status: Int): String = """window.velody.receive({"type":
  */
 class StageFeed {
     private val told = HashMap<String, String>()
+    private var playlist: Playlist? = null
 
     /** A page that has just drawn its first frame knows nothing, but words said before it are no longer news. */
     fun restart(ui: UiState) {
         told.clear()
+        playlist = null
         told["heard"] = heard(ui.heard)
         told["music"] = music(MusicState())
         if (ui.question == null) told["question"] = question(null) // a waiting question, though, is news to it
@@ -146,6 +153,10 @@ class StageFeed {
             news.tell("link", """{"type":"link","online":${ui.connection == Connection.ONLINE}}""")
             news.tell("voice", voice(ui))
             news.tell("music", music(ui.music))
+            if (playlist !== ui.music.playlist) {
+                playlist = ui.music.playlist
+                playlist?.let { news.tell("playlist", listing(it)) } ?: told.remove("playlist")
+            }
             news.tell("heard", heard(ui.heard))
             news.tell("question", question(ui.question))
         }
@@ -180,8 +191,18 @@ class StageFeed {
         append("]}")
     }
 
+    private fun listing(list: Playlist): String {
+        val entries = org.json.JSONArray()
+        for ((key, track) in list.entries) {
+            entries.put(JSONObject().put("key", key).put("id", track.id).put("title", track.title)
+                .put("artist", track.artist).put("duration", track.durationMs))
+        }
+        return JSONObject().put("type", "playlist").put("current", list.current).put("entries", entries).toString()
+    }
+
     private fun music(music: MusicState): String =
         """{"type":"music","id":${JSONObject.quote(music.current?.id.orEmpty())},""" +
+                """"entry":${music.playlist?.current},""" +
                 """"title":${JSONObject.quote(music.current?.title.orEmpty())},"artist":${JSONObject.quote(music.current?.artist.orEmpty())},"radio":${music.current?.radio == true},""" +
                 """"position":${music.positionMs},"playing":${music.playing},"previous":${music.previous},"next":${music.next},"shuffle":${music.shuffle},"repeatOne":${music.repeatOne}}"""
 

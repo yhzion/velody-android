@@ -15,6 +15,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
@@ -66,6 +67,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.StrokeCap
@@ -131,6 +133,7 @@ fun VelodyRoot(
     val update by controller.part { it.update }
     val online by controller.part { it.connection == Connection.ONLINE }
     val muted by controller.part { it.mode != Mode.CONTINUOUS }
+    val withMusic by controller.part { it.music.current != null }
     val question by controller.part { it.question }
     val signIn by controller.part { it.signIn }
     var showPermissionIntro by rememberSaveable { mutableStateOf(startWithPermissionIntro) }
@@ -161,7 +164,7 @@ fun VelodyRoot(
         }
         // While the microphone is muted, all of this is one button to talk, the mute button too: a short tap on it still
         // unmutes. What lies above keeps its touches.
-        val held = if (muted && !showPermissionIntro && !showSettings) Modifier.holdToTalk(controller) else Modifier
+        val held = if (muted && !stage.browsing && !showPermissionIntro && !showSettings) Modifier.holdToTalk(controller) else Modifier
         Box(Modifier.fillMaxSize().then(held)) {
             if (address != null) StageView(controller, address, stage, Modifier.fillMaxSize())
 
@@ -178,6 +181,7 @@ fun VelodyRoot(
                 muted = muted,
                 ink = argbColor(stage.ink),
                 onToggle = controller::toggleMute,
+                inPlayer = withMusic && stage.ready,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp),
             )
         }
@@ -358,7 +362,7 @@ private val MUTE_BUTTON_WIDTH = 88.dp
 
 /** The microphone, on or muted. Screen readers also hear how to talk while it is muted. */
 @Composable
-internal fun MuteButton(muted: Boolean, ink: Color, onToggle: () -> Unit, modifier: Modifier = Modifier) {
+internal fun MuteButton(muted: Boolean, ink: Color, onToggle: () -> Unit, modifier: Modifier = Modifier, inPlayer: Boolean = false) {
     val accent = if (muted) Color.White.copy(alpha = 0.86f) else Color(0xFF9CC2FF)
     val labelColor by inkNow(ink)
     // The page's buttons beside it do not move for larger text, so the label grows only as far as there is room.
@@ -366,20 +370,20 @@ internal fun MuteButton(muted: Boolean, ink: Color, onToggle: () -> Unit, modifi
     Column(
         modifier = modifier
             .widthIn(max = MUTE_BUTTON_WIDTH)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(if (inPlayer) CircleShape else RoundedCornerShape(16.dp))
             .toggleable(value = !muted, role = Role.Switch, onValueChange = { onToggle() })
             .semantics {
                 contentDescription = "마이크"
                 stateDescription = if (muted) "음소거. 화면을 누르고 있는 동안 말할 수 있어요" else "켜짐. 계속 듣고 있어요"
             }
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .then(if (inPlayer) Modifier else Modifier.padding(horizontal = 8.dp, vertical = 4.dp)),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
-            modifier = Modifier
-                .size(46.dp)
-                .clip(CircleShape)
-                .background(Color(0xFF11131A).copy(alpha = 0.66f)),
+            modifier = if (inPlayer) Modifier.size(62.dp).clip(CircleShape)
+                .background(Brush.linearGradient(listOf(Color(0xE1262E45), Color(0xDB0F142B), Color(0xDF1E243C))))
+                .border(1.dp, if (muted) Color(0x42DDECFF) else Color(0xB39DEAFF), CircleShape)
+            else Modifier.size(46.dp).clip(CircleShape).background(Color(0xFF11131A).copy(alpha = 0.66f)),
             contentAlignment = Alignment.Center,
         ) {
             // A layer of its own: the gap beside the slash is cut out of the icon, whatever lies behind.
@@ -404,11 +408,13 @@ internal fun MuteButton(muted: Boolean, ink: Color, onToggle: () -> Unit, modifi
                 }
             }
         }
-        Spacer(Modifier.height(4.dp))
-        Text(
-            if (muted) "음소거" else "마이크 켜짐",
-            color = labelColor.copy(alpha = 0.82f), fontSize = labelSize, fontWeight = FontWeight.Medium, maxLines = 1,
-        )
+        if (!inPlayer) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (muted) "음소거" else "마이크 켜짐",
+                color = labelColor.copy(alpha = 0.82f), fontSize = labelSize, fontWeight = FontWeight.Medium, maxLines = 1,
+            )
+        }
     }
 }
 

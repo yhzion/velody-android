@@ -79,7 +79,7 @@ const dance = await page.evaluate(async () => {
   const draw = take.space.card;
   take.space.card = function (layer, view, card, flip) {
     if (!flip && v.body.at.toeL.r > 0) {
-      const bottom = card.at[1] + card.y[1] * ((1 - v.body.box[3] / 768 - card.part[1]) / (card.part[3] - card.part[1]) - 0.5);
+      const bottom = card.at[1] + card.y[1] * (((1 - v.body.box[3] / 768) * take.painter.dpr - card.part[1]) / (card.part[3] - card.part[1]) - 0.5);
       result.below = Math.max(result.below, -bottom);
       result.rises = Math.max(result.rises, bottom);
       result.poses++;
@@ -117,13 +117,38 @@ await page.evaluate(() => {
   } };
   velody.receive({ type: 'music', id: 'group', position: 3300, playing: true, previous: true, next: true, shuffle: false, repeatOne: false });
 });
+await page.evaluate(() => {
+  window.picks = [];
+  const send = velodyNative.postMessage;
+  velodyNative.postMessage = (raw) => {
+    const m = JSON.parse(raw);
+    if (m.type === 'selectTrack') picks.push([m.current, m.entry]);
+    send(raw);
+  };
+  velody.receive({ type: 'music', id: 'group', entry: 4, position: 3300, playing: true, previous: true, next: true, shuffle: false, repeatOne: false });
+  velody.receive({ type: 'playlist', current: 4, entries: Array.from({ length: 14 }, (_, i) => ({ key: i + 1, id: i === 3 ? 'group' : `track${i}`, title: `Track ${i}`, artist: 'Test', duration: 182000 })) });
+});
+const sleeve = page.locator('#player .sleeve');
+await sleeve.click();
+await page.locator('#playlist [aria-current=true]').waitFor();
+assert.equal(await page.evaluate(() => velody.back()), true);
+assert.equal(await sleeve.getAttribute('aria-expanded'), 'false');
+await sleeve.click();
+await page.mouse.click(710, 600);
+assert.equal(await sleeve.getAttribute('aria-expanded'), 'false');
+await sleeve.click();
+await page.locator('#playlist [aria-current=true]').focus();
+await page.keyboard.press('End');
+await page.keyboard.press('Enter');
+assert.deepEqual(await page.evaluate(() => picks), [[4, 14]]);
+assert.deepEqual(await page.evaluate(() => actions), []);
 for (const name of ['shuffle', 'previous', 'toggle', 'next', 'repeat_one']) await page.locator(`[data-play="${name}"]`).click();
 await page.mouse.click(411, 588); // where the off-screen painter keeps the singer's pose, not a second tap target
 await page.evaluate(() => velody.receive({ type: 'music', id: 'group', position: 3300, playing: false, previous: true, next: true, shuffle: true, repeatOne: true }));
 assert.equal(await page.locator('#player [aria-pressed=true]').count(), 2);
 await page.getByRole('button', { name: '이어듣기' }).click();
 await page.mouse.click(720, 315);
-await page.getByRole('button', { name: '노래 종료' }).click();
+await page.getByRole('button', { name: '재생 정지' }).click();
 assert.deepEqual(await page.evaluate(() => actions), ['shuffle', 'previous', 'pause', 'next', 'repeat_one', 'pause', 'resume', 'resume', 'stop']);
 await page.evaluate(() => velody.receive({ type: 'music', id: '', position: 0, playing: false }));
 assert.ok(await page.locator('#player').isHidden());
