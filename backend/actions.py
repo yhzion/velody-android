@@ -134,6 +134,9 @@ DANCES = {
 }
 NO_PRESS = "보스가 버튼을 누르지 않았다. 하지 않았다"
 APP_NEWS = "벨로디 앱을 고치는 일의 소식"  # on the screen; the words of the request are no subject to draw
+# What the screen is told when work is handed to the agent. "Under way" alone was drawn as "it is being added" before he had agreed to anything (1.2.0).
+HANDED_OVER = "맡아서 준비하는 중. 아직 바꾸거나 보낸 것은 없다"
+
 # "다시 틀어 줘" over a song that may be what was heard: it speaks of playing. "다시 사랑한다 말할까" is a line of one, and "한 번 더" or "또 다시" may be.
 _AGAIN_RE = re.compile(r"(?=.*(?:다시|또|한번더|처음|반복))(?:.*(?:틀어|재생).*|(?=.*(?:들려|들을|듣|해줘|해주세요|처음부터다시|다시처음부터))(?:이|그|방금|노래|음악|곡|거|좀|한번|더|또|다시|처음|부터|으로|반복|들려|들을|듣|고싶어|래|해|줘|주세요|요)+)")
 _NOT_THIS_RE = re.compile(r"다른|말고|아까|전에|저번|지난번|어제")  # ... and here he means another one than the last
@@ -152,6 +155,28 @@ LATER = {"label": "나중에", "answer": "업데이트를 나중에 하기"}
 
 TAB_STATES = {"working": "하는 중", "waiting_user": "보스를 기다리는 중", "waiting_external": "다른 일을 기다리는 중", "blocked": "막힘",
               "idle": "쉬는 중", "done": "끝남", "failed": "실패"}
+
+
+def came_of(state: str, outcomes: list[str]) -> str:
+    """What the screen is told of a job: what became of what it wanted done outside, and never what that was, for his mail and calendar are not drawn.
+    Told only that it was over, the screen wrote "added" after his no."""
+    if state == "working":  # more may be asked of him yet: nothing is said of the whole
+        if "unsure" in outcomes:
+            return "아직 하는 중. 바꾸거나 보내려던 것 가운데 됐는지 확인하지 못한 것이 있다"
+        if {"done", "partly"} & set(outcomes):
+            return "아직 하는 중. 지금까지 한 것이 있다. 남은 것이 있으면 아직 하지 않았다"
+        return "아직 하는 중. 아직 바꾸거나 보낸 것은 없다"
+    if "unsure" in outcomes:
+        what = "바꾸거나 보내려던 것이 됐는지 확인하지 못했다"
+    elif not outcomes:
+        what = "이번에 바꾸거나 보낸 것은 없다"  # "this time": a job that goes on with another one has its screen
+    elif set(outcomes) == {"done"}:
+        what = "하려던 것을 했다"
+    elif set(outcomes) == {"not done"}:
+        what = "하려던 것은 하지 않았다"
+    else:
+        what = "한 것도 있고 하지 못한 것도 있다"  # true of a second try that succeeded, too
+    return f"{'끝났다' if state == 'done' else '끝내지 못했다'}. {what}"
 
 
 def load_state() -> dict:
@@ -1191,7 +1216,7 @@ class Actions:
         after = turn.jobs[number - 1] if isinstance(number, int) and 0 < number <= len(turn.jobs) else None
 
         async def hand_over(phone, order: str, agreed: bool, proof=None, kind: str = "task") -> None:
-            turn.moment = moment = turn.moment or self.show(phone, order, data={"state": "하는 중"})
+            turn.moment = moment = turn.moment or self.show(phone, order, data={"state": HANDED_OVER})
             phone.context["last_order"] = (order, time.time())
             # What she has said may come from a page: it goes along only when the order points at it, or he has agreed to it.
             said = turn.turns if agreed or after or kind == "task" and consent.points(turn.words) else [line for line in turn.turns if line[0] == "user"] if kind == "task" else ()
@@ -1903,21 +1928,22 @@ class Actions:
             for number in [n for n in job.acts if n not in taken]:
                 taken.add(number)
                 self._acted.add(job.id)
-                self.spawn(self._outside(job, number))
+                self.spawn(self._outside(job, number, moment))
             await asyncio.sleep(JOB_LOOK_S)
         if not job.told:
             await self.deliver(job.device, partial(self._job_news, job=job, moment=moment), JOB_NEWS_S)
 
-    async def _outside(self, job, number: int) -> None:
+    async def _outside(self, job, number: int, moment: str = "") -> None:
         """Something a job wants to have done outside its box, frozen when it was proposed. What is new in his own folders is done at once, and so
         is what his order to a tab says itself; for the rest he presses a button under words that come from the frozen act alone."""
         act, folder = await asyncio.to_thread(self.agent.act, job, number)
+        await asyncio.to_thread(self.agent.taken_up, job, number)
         if (folder / "spent").exists():  # it was being done when the gateway went down
-            return await asyncio.to_thread(self.agent.settle, job, number, False, "하던 중에 끊겨서 됐는지 알 수 없다. 다시 하지 않는다")
+            return await asyncio.to_thread(self.agent.settle, job, number, False, "하던 중에 끊겨서 됐는지 알 수 없다. 다시 하지 않는다", note="unsure")
         asks = agent_acts.question(act)
         # One order to a tab is one message there: the same words a second time are another one.
         if asks is None or job.tabs and await asyncio.to_thread(self.ordered, job, act) and self.agent.once(job, f"{act['kind']} {act.get('tab', {}).get('block', '')}"):
-            return await self._do(job, number, act, folder)
+            return await self._do(job, number, act, folder, moment)
         settled = asyncio.Event()
 
         async def settle(text: str) -> None:
@@ -1933,7 +1959,7 @@ class Actions:
                 return
             settled.set()
             job.waits, question.say = "", answer.AGREED
-            self.spawn(self._do(job, number, act, folder))
+            self.spawn(self._do(job, number, act, folder, moment))
 
         async def forbid(phone, *, proof) -> None:
             await settle("보스가 거절했다. 하지 않았다")
@@ -1960,23 +1986,26 @@ class Actions:
             await asyncio.wait_for(settled.wait(), JOB_ASKS_S)
         await settle(NO_PRESS)
 
-    async def _do(self, job, number: int, act: dict, folder: Path) -> None:
+    async def _do(self, job, number: int, act: dict, folder: Path, moment: str = "") -> None:
         """Do a frozen act, once."""
         if not await asyncio.to_thread(self.agent.spend, job, number):
             return
         try:
             good, text = True, await asyncio.to_thread(agent_acts.do, act, folder, folder.parents[3] / "before" / job.id)
+            note = getattr(text, "note", "")  # less was done than was asked (``agent_acts.Short``)
         except (agent_acts.Changed, agent_acts.Refused) as exc:
-            good, text = False, f"하지 않았다. {exc}"
+            good, text, note = False, f"하지 않았다. {exc}", ""
         except agent_acts.Unsure as exc:
-            good, text = False, str(exc)
+            good, text, note = False, str(exc), "unsure"
         except Exception as exc:
             log.warning("job %s: %s failed: %s", job.id, act["kind"], type(exc).__name__)
-            good, text = False, f"하다가 막혔다: {type(exc).__name__}"
+            good, text, note = False, f"하다가 막혔다: {type(exc).__name__}", "unsure"
         log.info("job %s: %s %s", job.id, act["kind"], "done" if good else "not done")
         if act["kind"].startswith("cal_") and self.diary is not None:
             self.diary.forget()  # what she tells him of his day next is what stands there now
-        await asyncio.to_thread(self.agent.settle, job, number, good, text)
+        await asyncio.to_thread(self.agent.settle, job, number, good, text, note=note)
+        if moment and act["kind"] != "web":  # the screen still reads that nothing has been done, and the job may go on long, or be stopped
+            self.stage.facts(moment, {"state": came_of(job.state, self.agent.outcomes(job))}, private=job.private or self.holds_his(job))
 
     @staticmethod
     def ordered(job, act: dict) -> bool:
@@ -2008,7 +2037,9 @@ class Actions:
         if result:
             self.keep(session, Turn(at=time.time()), phrases.spoken(result), job.private)
         if moment:
-            self.stage.facts(moment, {"state": "끝났다"} if job.private else {"result": phrases.spoken(result)} if result else failed, private=job.private or self.holds_his(job))
+            state = came_of(job.state, await asyncio.to_thread(self.agent.outcomes, job))
+            drawn = {} if job.private else {"result": phrases.spoken(result)} if result else failed
+            self.stage.facts(moment, {"state": state, **drawn}, private=job.private or self.holds_his(job))
         told, last = await told_about(self, session, job.order, {"result": result} if result else failed, note=EXACTLY, plain=phrases.brief(phrases.spoken(result)) or NO_MODEL)
         await asyncio.to_thread(self.agent.told, job)
         if told and result and not job.private and _OFFERS_RE.search(last) and not _OPEN_RE.search(last):  # the screen shows nothing of his mail
