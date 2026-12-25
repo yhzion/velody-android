@@ -19,6 +19,7 @@ Phone -> gateway
   release  {"type":"release"}                             he has let go of the screen: silence comes in the place of his voice, so that
            the conversation goes on to its answer. An exchange in which no words were recognised ends about a second later
   location {"type":"location","lat":float,"lon":float,"accuracy":float}
+           {"type":"location","off":true} when location is no longer available
   say      {"type":"say","text":str}                      the boss touched words that speak for him; handled as if he said them
   aecho    {"type":"aecho","aecho":bool,"mic":str?,"output":str?,"car":true?}   whether the phone's conversation audio cancels Velody's own voice right now
            (its echo canceller attached for the session that just started, or not); sent whenever that changes.
@@ -26,8 +27,9 @@ Phone -> gateway
            car: her voice comes out of a car's loudspeakers: the canceller leaves some of it, so words that come and go with her own are dropped
   answer   {"type":"answer","id":str,"answer":str}         the boss touched a button of the question with that id; it is not speech.
            An answer that names a question already ended, or words that are not one of its buttons, is dropped
-  music    {"type":"music","action":"pause"|"resume"|"next"|"stop"}
-  playback {"type":"playback","track_id":str,"position_ms":int,"playing":bool}
+  music    {"type":"music","action":"pause"|"resume"|"previous"|"next"|"shuffle"|"repeat_one"|"stop"}
+  playback {"type":"playback","track_id":str,"position_ms":int,"playing":bool,"remaining":int?,"next_id":str?,"playlist":str?}
+           remaining is absent during repeat-one; only a playing phone with a low queue asks for more.
   video    {"type":"video","playing":bool}                a video with sound started or stopped; the conversation stays open and muted meanwhile
   models   {"type":"models"}
   set_model {"type":"set_model","slot":str,"id":str}      slot: the id of a role; the model is tried in that role before it is accepted
@@ -73,7 +75,8 @@ The screen itself is written by the stage server (``stage_link.py``), never by t
 
 Track:
   {"id":str,"title":str,"artist":str,"duration_ms":int,"url":str?,"thumbnail":str?,
-   "lyrics":[{"t_ms":int,"text":str}]?,"path":str?}
+   "lyrics":[{"t_ms":int,"text":str}]?,"path":str?,"playlist":str?,"radio":bool?}
+  Queued tracks belong to the current playlist only; radio tracks follow the requested ones even in shuffle.
   ``url`` is an HTTP URL on the bridge (``/media/<id>``) once the audio is ready; ``path`` is
   the same file on the workstation, for the stage server.
 """

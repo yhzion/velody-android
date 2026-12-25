@@ -116,6 +116,15 @@ class StageLink:
         """More true data for an answer already on screen."""
         self._send({"type": "facts", "id": moment, "data": data, "private": private})
 
+    def outside(self, device: str, location: dict | None) -> None:
+        """Only the neighbourhood is needed for the resting sky. Never forward the exact fix to the page."""
+        where = None
+        if location:
+            lat, lon = location.get("lat"), location.get("lon")
+            if isinstance(lat, (float, int)) and isinstance(lon, (float, int)) and -90 <= lat <= 90 and -180 <= lon <= 180:
+                where = {"lat": round(lat, 2), "lon": round(lon, 2)}
+        self._send({"type": "outside", "device": device, "location": where})
+
     def perform(self, device: str, track: dict) -> None:
         self._send({"type": "perform", "device": device, "track": track})
 

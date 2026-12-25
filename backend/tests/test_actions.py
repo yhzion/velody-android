@@ -176,6 +176,9 @@ class FakeStage:
         self.cannot = []  # what it says of a wish
         self.sent = []
 
+    def outside(self, device, location):
+        self.sent.append(("outside", device, location))
+
     def show(self, device, ask, **what):
         self.sent.append(("show", device, ask, what))
         return f"m{len(self.sent)}"
@@ -2629,6 +2632,47 @@ class MusicTest(ActionsCase):
         run(twice())
         self.assertEqual(a.music.prepared, ["vid0aaaa", "vid0aaaa"], "a prepared track whose file is gone is fetched again")
 
+
+    def test_location_off_never_reuses_a_saved_fix(self):
+        a = self.make()
+        phone = self.phone(a, location=HOME)
+        self.assertEqual(a.location(phone), HOME)
+        run(a.on_control(phone, {"type": "location", "off": True}))
+        self.assertIsNone(a.location(phone))
+        self.assertNotIn("location", a.state)
+        self.assertEqual(a.stage.of("outside"), [("fold", None)])
+
+    def test_radio_uses_only_local_recordings_after_the_requested_list_and_stops_with_it(self):
+        a, session = self.make(), FakeSession()
+        folder = Path(self.tmp.name)
+        for name in ("other111", "likely22", "first111"):
+            (folder / f"{name}.m4a").write_bytes(b"local fixture")
+        a.state["played"] = [{"id": name, "artist": who, "title": name} for name, who in
+                             [("other111", "나"), ("likely22", "가"), ("missing3", "가")]]
+
+        async def flow():
+            await a.play(session, [{"id": "first111", "artist": "가", "title": "처음"}], "처음")
+            report = {"type": "playback", "track_id": "first111", "remaining": 0, "playing": True}
+            await a.on_control(session, {**report, "playlist": "superseded"})
+            await a.on_control(session, {**report, "playing": False})
+            await a.on_control(session, {"type": "playback", "playing": True, "track_id": "first111"})
+            await asyncio.gather(*a._background)
+            self.assertFalse(any(m["action"] == "queue" for m in session.of("music")))
+            for _ in range(3):
+                await a.on_control(session, report)
+            await asyncio.gather(*a._background)
+            additions = [m["tracks"] for m in session.of("music") if m["action"] == "queue"]
+            self.assertEqual([[t["id"] for t in row] for row in additions], [["likely22", "other111"]])
+            self.assertEqual(additions[0][0]["playlist"], session.of("music")[0]["track"]["playlist"])
+            await a.on_control(session, {**report, "track_id": "likely22"})
+            self.assertEqual(a.stage.of("perform")[-1], ("fold", "likely22"))
+            a.silence(session)
+            await asyncio.gather(*a._background)
+            self.assertEqual(len([m for m in session.of("music") if m["action"] == "queue"]), 1)
+            self.assertEqual(a.music.prepared, ["first111"])
+
+        with mock.patch.object(actions, "MEDIA_DIR", folder):
+            run(flow())
 
     def test_prefetch_of_a_replaced_playlist_does_not_leak_into_the_new_one(self):
         class SlowMusic(FakeMusic):

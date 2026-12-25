@@ -386,6 +386,7 @@ export class Wardrobe {
   build(t) {
     const { v } = this;
     this.n = 0;
+    this.sole = 0;
     this.count[0] = this.count[1] = 0;
     if ((!this.worn.length && !v.held) || !v.headR) return;
     const { headM: m, headR: r } = v;
@@ -411,6 +412,10 @@ export class Wardrobe {
           let [x, y] = o;
           if (w.piece.at === 'ears') [x, y] = [s * 58, 10];
           else if (twice && s > 0) [x, y] = [v.face[54], v.face[55] + 1];
+          if (w.piece.at === 'feet' && w.gone == null) {
+            const [left, , right, bottom] = w.piece.box;
+            this.sole = v.at.y + m[1] * x + m[3] * y + grow * (Math.max(left * m[1], right * m[1]) + (bottom - 3) * m[3]);
+          }
           this.sheet(this.draw(w), w.piece.box, v.at.x + m[0] * x + m[2] * y, v.at.y + m[1] * x + m[3] * y,
             (m[0] * cos + m[2] * sin) * o[3], (m[1] * cos + m[3] * sin) * o[3], (m[2] * cos - m[0] * sin) * o[4], (m[3] * cos - m[1] * sin) * o[4], alpha, z);
         }

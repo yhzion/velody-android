@@ -199,16 +199,15 @@ class PointTest(Dances):
         self.assertLess(arm.min(), -0.5, "the arm goes up")
         self.assertGreater(arm.max(), 0.5, "and down")
         whole, keys = got["full"], got["keys"]
-        self.assertEqual((got["dancers"], len(base64.b64decode(got["fingers"])), len(base64.b64decode(whole["fingers"]))), (5, len(rows) * 12, (whole["counts"] * keys + 1) * 12))
+        self.assertEqual((len(base64.b64decode(got["fingers"])), len(base64.b64decode(whole["fingers"]))), (len(rows) * 12, (whole["counts"] * keys + 1) * 12))
         self.assertLessEqual(whole["from"], 1)
         self.assertGreaterEqual(whole["counts"], 185, "from the first count to the last")
         self.assertEqual(whole["seen"], [[0, whole["counts"]]])
         self.assertEqual(motion.unpack(whole["table"]).shape, (whole["counts"] * keys + 1, motion.SIZE))
 
-    def test_a_group_that_was_kept_as_one_is_danced_by_all_of_it(self) -> None:
+    def test_a_group_recording_still_plays_as_a_solo(self) -> None:
         file = self.keep({**TRACK, "artist": "A2O & A2O LITE"})
-        file.write_text(file.read_text().replace('"dancers": 5', '"dancers": 1', 1))
-        self.assertEqual(point_dance.move(file, beats(), track_id="abc_123")["dancers"], 5)
+        self.assertEqual(point_dance.move(file, beats(), track_id="abc_123").get("dancers", 1), 1)
 
     def test_another_recording_of_the_song_has_the_same_dance_at_its_own_times(self) -> None:
         rng = np.random.default_rng(2)

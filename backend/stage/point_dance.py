@@ -1086,8 +1086,8 @@ def _returning(rows: list[Phrase], at: np.ndarray, lines: list[dict], long: int 
 
 def move(file: Path, beats: dict, audio: Path | None = None, track_id: str | None = None) -> dict | None:
     """What the page needs to dance it to a recording: {"name", "says", "kind", "counts", "keys", "table", "fingers", "at", "hands",
-    "full", "dancers"}. `full` is all of the dance that was seen: {"from": count, "counts", "keys", "table", "fingers", "seen": [[from, to), ...] in counts
-    after "from"}; `dancers` how many dance it. For another recording of the song the two are laid over each other first."""
+    "full"}. `full` is all of the dance that was seen: {"from": count, "counts", "keys", "table", "fingers", "seen": [[from, to), ...] in counts
+    after "from"}. For another recording of the song the two are laid over each other first."""
     kept = skeleton.read(file)
     if not kept or not kept[0]["parts"]:
         return None
@@ -1115,8 +1115,7 @@ def move(file: Path, beats: dict, audio: Path | None = None, track_id: str | Non
     long = (len(every) - 1) // motion.FINE
     return {"name": re.sub(r"[^a-z0-9]+", "-", part["name"].lower()).strip("-") or "point", "says": part["says"], "kind": "real", "sure": part["sure"], "counts": counts, "keys": motion.FINE,
             "table": motion.pack(rows), "fingers": motion.pack_fingers(motion.fingers(body, at, one, counts)), "at": [round(float(at[c]), 3) for c in ones], "hands": part["hands"],
-            **({"full": {"from": first, "counts": long, "keys": motion.FINE, "table": motion.pack(every), "fingers": motion.pack_fingers(motion.fingers(body, at, first, long)), "seen": spans}} if spans else {}),
-            "dancers": max(head.get("dancers") or 1, catalog.members(head["song"]["artist"]))}  # a file may say 1 of a name that was not known then
+            **({"full": {"from": first, "counts": long, "keys": motion.FINE, "table": motion.pack(every), "fingers": motion.pack_fingers(motion.fingers(body, at, first, long)), "seen": spans}} if spans else {})}
 
 
 # ------------------------------------------------------------------ for a song that is being prepared

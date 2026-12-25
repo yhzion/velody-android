@@ -5,8 +5,8 @@
 
 /** What each step has. Of the space of a song: `points`, how much of its surface's width is really drawn; `mirror`: wet floors show what stands on them;
  *  `motes`: what floats in the air. `glow`: fine relief of matter, filters and blending; `drift`: what an answer moves
- *  endlessly goes on moving; `fine`: pixels of Velody's body per CSS pixel; `rate`: of her
- *  frames one in so many. */
+ *  endlessly goes on moving; `fine`: pixels of Velody's body per CSS pixel; `rate`: one full simulation every so many frames.
+ *  In a song she fills the intervening poses from the dance keys. */
 export const STEPS = [
   { points: 1, mirror: true, motes: 1, glow: true, drift: true, fine: 2, rate: 1 },
   { points: 0.9, mirror: true, motes: 1, glow: true, drift: true, fine: 2, rate: 1 },
@@ -203,7 +203,7 @@ export class Pace {
     while (p99 > 0 && (left -= gaps[p99]) > 0) p99--;
     const mostly = at.indexOf(Math.max(...at)); // the step most of the song was shown at
     const [all, least] = [STEPS[0], STEPS[mostly]];
-    const without = [least.points < all.points && `${Math.round((1 - least.points) * 100)} % of the points across`, !least.mirror && 'mirrors', !least.glow && 'relief and glow', least.motes < all.motes && 'motes', least.fine < all.fine && 'fine body', least.rate > 1 && 'half of her frames'].filter(Boolean);
+    const without = [least.points < all.points && `${Math.round((1 - least.points) * 100)} % of the points across`, !least.mirror && 'mirrors', !least.glow && 'relief and glow', least.motes < all.motes && 'motes', least.fine < all.fine && 'fine body', least.rate > 1 && 'half of her simulation ticks'].filter(Boolean);
     return { without, frames, late, own, rises, mostly, at: at.map((n) => Math.round((100 * n) / Math.max(1, frames))), over33: gaps.slice(35).reduce((a, b) => a + b, 0), p99, step: this.step, low, high, drops, heat: this.heat, beat: Math.round(this.beat * 10) / 10, worst: this.worst(6) };
   }
 }
