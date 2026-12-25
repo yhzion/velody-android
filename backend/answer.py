@@ -174,6 +174,7 @@ NO_MODEL = "지금은 제가 생각을 잇지 못하고 있어요. 몇 분 뒤�
 AGAIN = "That say claims or promises something that was not done, differs from what was done, or is empty. Write only say again, as it is."
 # Said only when the mind has twice claimed what is not so.
 NOT_DONE, DONE, HANDED_ON, KEPT = "그건 하지 못했어요.", "네, 말씀하신 대로 해 뒀어요.", "네, 말씀하신 대로 맡겼어요.", "네, 그대로 둘게요."
+WAITS = "네, 맡겼어요. 다른 일이 끝나면 시작할게요."  # said without the mind's words, and after a button he pressed, when what was handed over waits for its turn
 CALLS = 5  # of the mind for one utterance
 EVENT = "This is not said by him: it is news of work he handed over.\nThe work: {ask}\nThe news:\n{facts}\n\nWrite a second object with only say: you tell him first. {note}"
 
@@ -716,7 +717,7 @@ class Answer:
             log.info("%r: said otherwise than done: %s", turn.heard[:60], [step.say[:80] for step, _ in self.reworded])
             handed = any(step.template in DELEGATED for step, _ in self.reworded)
             await self._tell(REWORD.format(done="\n".join(f"- {done}" for _, done in self.reworded)),
-                             lambda sentence: not any(misstates(step, sentence) for step, _ in self.reworded), KEPT if any(step.done for step, _ in self.reworded) else HANDED_ON if handed else DONE)
+                             lambda sentence: not any(misstates(step, sentence) for step, _ in self.reworded), WAITS if any(step.later for step, _ in self.reworded) else KEPT if any(step.done for step, _ in self.reworded) else HANDED_ON if handed else DONE)
         if self.refusals:
             log.info("%r: refused: %s", turn.heard[:60], self.refusals)
             await self._tell(REFUSED.format(why="\n".join(f"- {why}" for why in self.refusals)),

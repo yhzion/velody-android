@@ -332,6 +332,7 @@ class Actions:
         self._background: set[asyncio.Task] = set()
         self._acted: set[str] = set()  # the jobs that have wanted something done outside their box
         self._replaced: set[str] = set()  # the jobs of a request that he has corrected: nobody speaks of them any more
+        self._handed: dict[int, list] = {}  # the jobs handed over while a button he pressed is carried out (``_settled``), by phone: he may have to hear that one waits
         self._shown: dict[str, str] = {}  # the last answer he asked for on each phone's screen
         self._skies: dict[tuple, tuple[float, asyncio.Future]] = {}
         self._line: dict[str, list[tuple[Question | None, Callable]]] = {}  # what is to be settled with him, one after the other
@@ -1239,6 +1240,8 @@ class Actions:
             if not job.launched:  # something runs that it must not run beside: his words are kept, and he is not asked to say them again
                 turn.later = TOLD_IT_WAITS
                 self.stage.facts(moment, {"state": WAITS_FOR_TURN}, private=private)
+                if (handed := self._handed.get(id(phone))) is not None:  # he pressed a button for it (``_settled``): she tells him there
+                    handed.append(job)
 
         before, at = session.context.get("last_order", ("", 0.0))
         adds = turn.at - at < SCRAP_S and consent.about_tabs(before) and not consent.says_all(turn.words)  # "개발 서버에만"
@@ -1856,17 +1859,24 @@ class Actions:
         if run and question.button:
             run = partial(self.by_button, question=question, nth=nth, pressed=reply)
         if run:
-            if offer is None:
-                await run(phone)
-                return True
+            self._handed[id(phone)] = handed = []
             try:
-                done = await self.carry_out(phone, offer, run)
-            except Exception:
-                log.exception("what he agreed to failed")
-                await tell_about(self, phone, question.text, {"failed": "하다가 막혀서 하지 못했다"}, plain=NO_MODEL)
-                return True
-            if done and question.say and question.buttons[nth] is not NO:
-                await self.tell(phone, question.say)
+                if offer is None:
+                    await run(phone)
+                else:
+                    try:
+                        done = await self.carry_out(phone, offer, run)
+                    except Exception:
+                        log.exception("what he agreed to failed")
+                        await tell_about(self, phone, question.text, {"failed": "하다가 막혀서 하지 못했다"}, plain=NO_MODEL)
+                        return True
+                    if done and question.say and question.buttons[nth] is not NO:
+                        await self.tell(phone, question.say)
+                if any(not job.launched for job in handed):  # what he agreed to cannot begin at once: he hears it, as after an order of his own
+                    await self.tell(phone, answer.WAITS)
+            finally:
+                self._handed.pop(id(phone), None)
+            return True
         elif question.buttons[nth] is NO:
             if offer is not None and self.undecided(phone, question, offer):
                 del phone.context["offers"]["action"]
@@ -1949,12 +1959,15 @@ class Actions:
 
     async def follow(self, job, moment: str = "") -> None:
         """Stay with a job until it ends, also with one from before a restart: do outside what it proposes, and tell what came of it."""
-        taken = set()
+        taken, waiting = set(), bool(moment) and not job.launched  # ``waiting``: the screen says it waits for its turn, until it begins
         while (await asyncio.to_thread(self.agent.look, job)).state == "working":
             for number in [n for n in job.acts if n not in taken]:
                 taken.add(number)
                 self._acted.add(job.id)
                 self.spawn(self._outside(job, number, moment))
+            if waiting and job.launched:  # its turn has come
+                waiting = False
+                self.stage.facts(moment, {"state": HANDED_OVER}, private=job.private or self.holds_his(job))
             await asyncio.sleep(JOB_LOOK_S)
         if not job.told:
             await self.deliver(job.device, partial(self._job_news, job=job, moment=moment), JOB_NEWS_S)

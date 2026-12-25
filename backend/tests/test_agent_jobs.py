@@ -200,6 +200,33 @@ class AgentJobsTest(JobsCase):
         self.assertEqual(self.started, [first, research, late])
         self.assertEqual(agent_jobs.look(mail).state, "working")
 
+    def test_nothing_runs_beside_a_box_nobody_knows_any_more(self):
+        """A private box of before a restart whose note cannot be read, and that is still being stopped: no box starts beside it, whatever its kind."""
+        torn = agent_jobs.start("새 메일 알려 줘", "부탁", private=True)
+        (torn.folder / "job.json").write_text("{")
+        self.units, self.alive = (torn.id,), "deactivating"
+        self.assertEqual(self.restarted(), [])
+        self.started.clear()
+        other = agent_jobs.start("사진 정리해 줘", "부탁")
+        self.assertEqual((agent_jobs.look(other).state, self.started), ("working", []), "it may still be reading his mail")
+        self.alive = lambda unit: "inactive" if unit == torn.unit else "active"
+        self.assertEqual((agent_jobs.look(other).state, self.started), ("working", [other]))
+
+    def test_a_later_job_with_his_mail_waits_for_an_earlier_one_that_waits(self):
+        """What ran is over, and the earlier one has not looked yet: the turn is still its own."""
+        first = agent_jobs.start("사진 정리해 줘", "부탁")
+        mail = agent_jobs.start("새 메일 알려 줘", "부탁", private=True)
+        self.left(first)
+        agent_jobs.look(first)
+        again = agent_jobs.start("오늘 일정 알려 줘", "부탁", private=True)
+        self.assertEqual(self.started, [first], "the later one yields to the earlier one")
+        agent_jobs.look(mail)
+        self.assertEqual((self.started, agent_jobs.look(again).state), ([first, mail], "working"))
+        self.left(mail)
+        agent_jobs.look(mail)
+        agent_jobs.look(again)
+        self.assertEqual(self.started, [first, mail, again])
+
     def test_a_box_has_ended_only_when_that_is_known(self):
         """Last review: one missing answer of systemctl, or a start that was only slow, and a job with his mail ran beside another."""
         first = agent_jobs.start("사진 정리해 줘", "부탁")
@@ -309,7 +336,7 @@ class HandOverTest(JobsCase, ActionsCase):
 
         mail = run(flow())
         self.assertEqual((session.reports, self.started, mail.launched), (["맡겼어요. 하던 일이 끝나면 시작할게요."], [first, mail], True))
-        self.assertEqual(a.stage.of("facts"), [("m1", {"state": actions.WAITS_FOR_TURN}, "private")])
+        self.assertEqual(a.stage.of("facts"), [("m1", {"state": actions.WAITS_FOR_TURN}, "private"), ("m1", {"state": actions.HANDED_OVER}, "private")], "the screen says it waits, and that it is at work once its turn has come")
 
 
 class EntrustedTest(ActionsCase):
@@ -695,6 +722,55 @@ class EntrustedTest(ActionsCase):
         run(self.say(a, session, "사진 정리해 줘"))
         self.assertEqual((agent.jobs[0].launched, session.reports), (False, ["맡겼어요. 하던 일이 끝나면 시작할게요."]))
         self.assertEqual(a.stage.of("facts"), [("m1", {"state": actions.WAITS_FOR_TURN})])
+
+    def test_he_hears_that_it_waits_when_he_allows_his_mail_to_be_read(self):
+        """A button he pressed leads to a job that waits: he hears it there too, not only after an order of his own."""
+        words = "오늘 새로운 이메일 브리핑 해줘"
+        means.PATH.unlink(missing_ok=True)
+        a, session, agent = self.entrusted(words)
+        agent.running = True
+        agent.start("사진 정리해 줘", "\n보스의 부탁(음성): 사진 정리해 줘\n")
+        agent.launches = False
+
+        async def flow():
+            await self.say(a, session, words)
+            self.assertEqual(session.question.text, means.switched("mail").allows)
+            for _ in range(100):  # as on the phone: he presses once she has read it to him
+                if session.question.text in session.reports:
+                    break
+                await asyncio.sleep(0.01)
+            await self.press(session, actions.ALLOW["answer"])
+
+        run(flow())
+        self.assertEqual(agent.jobs[-1].launched, False)
+        self.assertEqual(session.reports[session.reports.index(answer.WAITS) - 1], "네, 해 볼게요.", "what she said to his yes, and then that it waits")
+
+    def test_he_hears_that_it_waits_when_he_presses_yes_to_an_order_read_to_him(self):
+        a, session, _ = self.reported({"template": "research", "action": {"order": "은행 이체 한도 알아봐 줘"}, "say": "네."})
+        a.agent.launches = False
+
+        async def flow():
+            await self.say(a, session, "네 알아봐 주세요")
+            self.assertEqual(session.question.text, "'은행 이체 한도 알아봐 줘' 이렇게 할까요?")
+            for _ in range(100):  # as on the phone: he presses once she has read it to him
+                if session.question.text in session.reports:
+                    break
+                await asyncio.sleep(0.01)
+            await self.press(session, actions.YES["answer"])
+
+        run(flow())
+        self.assertEqual(a.agent.jobs[-1].launched, False)
+        self.assertEqual(session.reports[session.reports.index(answer.WAITS) - 1], "네.", "what she said to his yes, and then that it waits")
+
+    def test_it_is_said_to_be_waiting_even_when_the_mind_gives_no_words_for_it(self):
+        means.allow("mail", True)
+        a, session, agent = self.entrusted("새 메일 알려 줘")
+        a.roles.reworded = a.roles.plan["say"] = "네, 다 끝났어요."  # twice what is not so
+        agent.running = True
+        agent.start("사진 정리해 줘", "\n보스의 부탁(음성): 사진 정리해 줘\n")
+        agent.launches = False
+        run(self.say(a, session, "새 메일 알려 줘"))
+        self.assertEqual(session.reports, [answer.WAITS])
 
     def test_a_private_job_ends_without_an_offer_on_the_screen(self):
         means.allow("mail", True)

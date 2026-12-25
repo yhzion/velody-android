@@ -153,9 +153,10 @@ def _find_strays() -> None:
 
 
 def _launch_when_free(job: Job) -> None:
-    """Two boxes that run at the same time are not wholly apart (``agent_box``): what reads his mail or calendar runs beside nothing else. Nor does it
-    wait behind what comes later: for its first ``FIRST_TURN_S`` of waiting nothing else begins, so what he has just said is done once what runs is
-    over. Kept waiting longer than that by a long run, it no longer holds other work back."""
+    """Two boxes that run at the same time are not wholly apart (``agent_box``): what reads his mail or calendar runs beside nothing else, and no box
+    starts while one nobody knows any more may still run. Nor does it wait behind what comes later: for its first ``FIRST_TURN_S`` of waiting nothing
+    else begins, and a later one of its kind yields to it, so what he has just said is done once what runs is over. Kept waiting longer than that by
+    a long run, it no longer holds other work back."""
     with _lock:
         if job.launched:
             return
@@ -163,8 +164,8 @@ def _launch_when_free(job: Job) -> None:
             _find_strays()
         if _strays is None:
             return
-        others = [*_strays.values(), *(other for other in _jobs.values() if other is not job)]
-        if any(_runs(other) for other in others if job.private or other.private) or not job.private and any(time.time() - other.at < FIRST_TURN_S for other in others if other.waiting and other.private):
+        known = [other for other in _jobs.values() if other is not job]
+        if any(_runs(other) for other in _strays.values()) or any(_runs(other) for other in known if job.private or other.private) or any(other.at < job.at and time.time() - other.at < FIRST_TURN_S for other in known if other.waiting and other.private):
             return
         job.launched = True
         _save(job)
