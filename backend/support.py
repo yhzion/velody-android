@@ -83,7 +83,7 @@ card: about the one thing in found that helps most: a question before a wrong fi
 - "term": a technical term, abbreviation or foreign word that an educated man outside the field does not know. Nothing he uses himself.
 - "person", "thing": a public person, or a company, product, work or place, when what it is matters to the talk.
 - "number": a figure, sum, date or claim that is wrong or needs to be worked out.
-- "point": only in a meeting: something was just decided or somebody took on a task. title is what, text is who and until when, as it was said.
+- "point": only in a meeting: something was just decided or somebody took on a task. title is what, text is what and until when, and who only when a name was said ("금요일까지 받아 오기로 했어요.").
 - "song": the lines are the words of a song that is sung or played there, and you know or suspect which.
 Lines in brackets are sung.
 No card for small talk, for everyday words, for private matters, for what the lines explain themselves, for lyrics as such, or for anything in "shown". Garbled lines give no card.
@@ -93,9 +93,9 @@ text: one short Korean sentence in 해요체, at most 60 characters, that alread
 ask: the question to look up, complete by itself, in Korean. search: true when it needs facts from the web, is about today, or you are not certain. For "song" always true, with the heard words in ask. For "point" always false.
 see: the English and the Korean name of a person, product, company, place or thing of which a real picture helps; else null."""
 
-ASKED = """\nThe last line was said to you, or asks what something is. It gets a card whatever the rules above say: kind "answer", also when it is about a figure. \
+ASKED = """\nThe last line was said to you, or asks what something is. "벨로디" in it is your name, by which he calls you, and never what he asks about. It gets a card whatever the rules above say: kind "answer", also when it is about a figure. \
 When it asks you to do something (send, enter, play, call, buy, change) and not to find out or show something, kind is "order", whatever it is about. \
-Only a question can be "unclear": that is its kind when it says "이게", "그거", "저 사람" and neither NEW nor BEFORE names what is meant. Then term is "".
+"이게", "그거", "그 사람" mean the last thing or person named in BEFORE that fits, and the card is about that one. Only when none is named there the kind is "unclear" and term is "".
 "earlier" is what was said on other days. When he asks about that, the answer from it stands whole in text, with the day, and search is false; otherwise leave it aside."""
 
 NOTES = """You write the minutes of what was said around a Korean man, from the lines of a speech recogniser, which mishears words. Write in Korean, in short complete sentences (합니다체).
