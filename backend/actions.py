@@ -1306,7 +1306,6 @@ class Actions:
                 self.stage.facts(moment, {"state": WAITS_FOR_TURN}, private=private)
                 if (handed := self._handed.get(id(phone))) is not None:  # he pressed a button for it (``_settled``): she tells him there
                     handed.append(job)
-            self._queue(phone.device)
 
         before, at = session.context.get("last_order", ("", 0.0))
         adds = turn.at - at < SCRAP_S and consent.about_tabs(before) and not consent.says_all(turn.words)  # "개발 서버에만"
@@ -2033,7 +2032,7 @@ class Actions:
             if waiting and job.launched:  # its turn has come
                 waiting = False
                 self.stage.facts(moment, {"state": HANDED_OVER}, private=job.private or self.holds_his(job))
-            if (now := (job.launched, bool(job.waits))) != shown:  # its pill in the queue: begun, or waiting for his button
+            if (now := (job.launched, bool(job.waits))) != shown:  # its phone's queue is told at once, and again when its pill changes: begun, or waiting for his button
                 shown = now
                 self._queue(job.device)
             await asyncio.sleep(JOB_LOOK_S)

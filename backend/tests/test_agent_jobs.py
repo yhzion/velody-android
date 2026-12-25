@@ -963,18 +963,22 @@ class EntrustedTest(ActionsCase):
             a.roles.plan = {"template": "agent", "action": {"order": "새 메일 알려 줘"}, "say": "네, 해 볼게요."}
             a.roles.reworded = "맡겼어요. 하던 일이 끝나면 시작할게요."
             await self.say(a, session, "새 메일 알려 줘")
+            self.assertEqual(a.stage.of("queue")[-1][1][-1], {"id": "j2", "t": "새 메일", "s": "wait", "p": True}, "told as soon as it is handed over: waiting for its turn")
+            a.stage.sent.clear()
             await asyncio.sleep(0.05)
-            self.assertEqual(a.stage.of("queue")[-1][1][-1], {"id": "j2", "t": "새 메일", "s": "wait", "p": True}, "as soon as it is handed over: waiting for its turn")
+            self.assertEqual([m for m in a.stage.of("queue") if m[0] == session.device], [], "and not again while nothing changes: nothing of another phone is told to this one")
             a.stage.sent.clear()
             a.stage_is_back()
-            self.assertEqual(a.stage.of("queue")[-1], (session.device, [{"id": "j0", "t": "사진", "s": "run", "p": False}, {"id": "j2", "t": "새 메일", "s": "wait", "p": True}]),
-                             "what runs, what waits for its turn, and nothing of another phone")
+            self.assertEqual({m[0]: m[1] for m in a.stage.of("queue")}, {session.device: [{"id": "j0", "t": "사진", "s": "run", "p": False}, {"id": "j2", "t": "새 메일", "s": "wait", "p": True}],
+                                                                "tablet": [{"id": "j1", "t": "다른 폰의 일", "s": "run", "p": False}]},
+                             "each phone is told what runs and what waits for its turn there, and nothing of another phone")
             agent.running = False
             await asyncio.sleep(0.1)
 
         with mock.patch.object(actions, "JOB_LOOK_S", 0.01):
             run(flow())
-        self.assertEqual(a.stage.of("queue")[-1], (session.device, []), "nothing waits or runs any more: the queue is empty")
+        self.assertEqual({m[0]: m[1] for m in a.stage.of("queue")}, {session.device: [], "tablet": [{"id": "j1", "t": "다른 폰의 일", "s": "run", "p": False}]},
+                         "nothing of this phone waits or runs any more: its queue is empty, and the other phone's work is still told")
 
 
 class SystemctlTest(unittest.TestCase):

@@ -95,10 +95,10 @@ body:is(.performing, .answering) :is(#sign:not(.on), #onair:not(.on, .there)) { 
 #queue .q-ask b { font-weight: 800; }
 #queue.q-squeeze .q-wait > b { display: none; } /* a narrow row: first the word of the one that waits. Its lighter ground, broken edge and hollow dot stay and say it */
 #queue.q-plain .q-ask > b { display: none; } /* narrower: the filled green alone says that it waits for him */
-#queue.q-brief .q-ask > b { display: none; } /* narrower still: the word of the one that waits for him is not lost but shortened ("q-short"), and what is counted is a word, not a pill */
+#queue.q-brief .q-ask > b { display: none; } /* narrower still: the word of the one that waits for him is not lost but shortened ("q-short"), and the pills have less air */
 #queue.q-brief .q-ask > .q-short { display: inline; }
-#queue.q-brief.q-tight .q-pill { gap: 3px; }
-#queue.q-brief .q-more:not(.q-ask) { padding: 0 2px; border: 0; background: none; }
+#queue.q-brief.q-tight .q-pill { gap: 3px; padding-right: 6px; }
+#queue.q-brief.q-tight .q-more { padding: 0 4px; } /* and the count is a narrow pill: white words alone would vanish over a bright sky */
 #queue.q-brief .q-pill > svg { display: none; } /* and the lock goes with it: the words of the label say whether it is his mail or his calendar */
 #queue.q-tight .q-pill { flex: 0 1 auto; min-width: 0; padding: 0 7px 0 6px; gap: 4px; } /* narrower still: less air in a pill, and then some of the label; a pill stays 6px from the next */
 #queue.q-tight .q-more { padding: 0 8px; }
