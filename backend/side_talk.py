@@ -307,12 +307,12 @@ class SideTalk:
             return "an order", False
         if self.one_request and SHORT_RE.fullmatch(phrases.normalize(text)):
             return "a word for her", False
-        if (session.question_waits() or session.said.rstrip().endswith("?")) and self.for_her_at < session.said_at \
-                and began - session.assistant_last_voice < ANSWER_S:
+        voice = session.assistant_last_voice if heard_her is None else heard_her  # her voice before these words began
+        if (session.question_waits() or session.said.rstrip().endswith("?")) and self.for_her_at < session.said_at and began - voice < ANSWER_S:
             return "the first words after her question", False
         if self.one_request and YES_RE.fullmatch(phrases.normalize(text)):
             return A_YES, False
-        talked = max(session.assistant_last_voice if heard_her is None else heard_her, self.for_her_at)
+        talked = max(voice, self.for_her_at)
         if self.aside_at is not None and session.said_at < self.aside_at or session.music_playing:
             return "", False
         if began - talked < FOLLOW_S:

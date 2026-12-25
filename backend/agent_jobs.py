@@ -299,6 +299,13 @@ def spend(job: Job, number: int) -> bool:
     return True
 
 
+def taken_up(job: Job, number: int) -> None:
+    """An act that waits, for his button or to be begun, is not done: what is said of the job counts it."""
+    with _lock:
+        if str(number) not in job.came:
+            _came(job, number, "not done")
+
+
 def _came(job: Job, number: int, outcome: str) -> None:
     """Keeps what came of an act with the job. A leave to search changes nothing outside and is not kept."""
     with _lock:
@@ -343,9 +350,10 @@ def stop(job: Job) -> bool:
 
 def told(job: Job) -> None:
     """He has heard about it. The answer of a private one is not kept any longer."""
-    job.told = True
-    shutil.rmtree(job.memory, ignore_errors=True)
-    _save(job)
+    with _lock:  # an act that ends meanwhile saves the job too
+        job.told = True
+        shutil.rmtree(job.memory, ignore_errors=True)
+        _save(job)
 
 
 def ask(prompt: str, limit: float) -> dict:

@@ -390,14 +390,45 @@ class EntrustedTest(ActionsCase):
         def unsure(act, folder, before):
             raise agent_acts.Unsure("답이 오지 않았다")
 
-        def both(what):
-            return (actions.HANDED_OVER, [f"아직 하는 중. {what}", f"끝났다. {what}"])
+        def both(meanwhile, at_the_end):
+            return (actions.HANDED_OVER, [f"아직 하는 중. {meanwhile}", f"끝났다. {at_the_end}"])
 
         self.assertIn("아직 바꾸거나 보낸 것은 없다", actions.HANDED_OVER)
-        self.assertEqual(drawn("네, 메일 보내기"), both("하려던 것을 했다"))
+        done = both("지금까지 한 것이 있다. 남은 것이 있으면 아직 하지 않았다", "하려던 것을 했다")
+        self.assertEqual(drawn("네, 메일 보내기"), done)
         self.assertEqual(drawn(actions.NO["answer"]), (actions.HANDED_OVER, ["끝났다. 하려던 것은 하지 않았다"]))
-        self.assertEqual(drawn("네, 메일 보내기", unsure), both("바꾸거나 보내려던 것이 됐는지 확인하지 못했다"))
-        self.assertEqual(drawn("네, 메일 보내기", lambda act, folder, before: agent_acts.Nothing("못 보냈다")), both("하려던 것은 하지 않았다"))
+        self.assertEqual(drawn("네, 메일 보내기", unsure), both("바꾸거나 보내려던 것 가운데 됐는지 확인하지 못한 것이 있다", "바꾸거나 보내려던 것이 됐는지 확인하지 못했다"))
+        self.assertEqual(drawn("네, 메일 보내기", lambda act, folder, before: agent_acts.Nothing("못 보냈다")), both("아직 바꾸거나 보낸 것은 없다", "하려던 것은 하지 않았다"))
+
+    def test_while_one_of_two_things_still_waits_the_screen_claims_neither_of_all(self):
+        a, session, agent = self.entrusted("김 대리한테 못 간다고 메일 두 통 보내 줘", "끝이에요.")
+        agent.running = True
+        seen = []
+
+        async def flow():
+            await self.say(a, session, "김 대리한테 못 간다고 메일 두 통 보내 줘")
+            agent.propose(agent.jobs[0], self.MAIL)
+            agent.propose(agent.jobs[0], {**self.MAIL, "subject": "모레"})
+            for answer in ("네, 메일 보내기", actions.NO["answer"]):
+                for _ in range(100):
+                    if session.question is not None:
+                        break
+                    await asyncio.sleep(0.01)
+                await self.press(session, answer)
+                seen.append([told[1]["state"] for told in a.stage.of("facts")])
+            agent.running = False
+            for _ in range(200):
+                if agent.jobs[0].told:
+                    break
+                await asyncio.sleep(0.01)
+            for task in list(a._background):
+                task.cancel()
+
+        with mock.patch.object(actions, "JOB_LOOK_S", 0.01), mock.patch.object(agent_acts, "do", lambda act, folder, before: "했다"):
+            run(flow())
+        meanwhile = ["아직 하는 중. 지금까지 한 것이 있다. 남은 것이 있으면 아직 하지 않았다"]
+        self.assertEqual(seen, [meanwhile, meanwhile])
+        self.assertEqual(a.stage.of("facts")[-1][1]["state"], "끝났다. 한 것도 있고 하지 못한 것도 있다")
 
     def test_a_new_document_needs_no_press(self):
         async def nothing(a, session, agent):

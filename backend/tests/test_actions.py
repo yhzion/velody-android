@@ -491,6 +491,10 @@ class FakeAgent:
         done = job.__dict__.setdefault("once", set())
         return what not in done and not done.add(what)
 
+    def taken_up(self, job, number):
+        if number not in job.came:
+            self._came(job, number, "not done")
+
     def settle(self, job, number, good, text, note=""):
         self.settled.append((number, good, text))
         self._came(job, number, note or ("done" if good else "not done"))

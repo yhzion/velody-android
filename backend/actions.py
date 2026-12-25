@@ -160,6 +160,12 @@ TAB_STATES = {"working": "하는 중", "waiting_user": "보스를 기다리는 �
 def came_of(state: str, outcomes: list[str]) -> str:
     """What the screen is told of a job: what became of what it wanted done outside, and never what that was, for his mail and calendar are not drawn.
     Told only that it was over, the screen wrote "added" after his no."""
+    if state == "working":  # more may be asked of him yet: nothing is said of the whole
+        if "unsure" in outcomes:
+            return "아직 하는 중. 바꾸거나 보내려던 것 가운데 됐는지 확인하지 못한 것이 있다"
+        if {"done", "partly"} & set(outcomes):
+            return "아직 하는 중. 지금까지 한 것이 있다. 남은 것이 있으면 아직 하지 않았다"
+        return "아직 하는 중. 아직 바꾸거나 보낸 것은 없다"
     if "unsure" in outcomes:
         what = "바꾸거나 보내려던 것이 됐는지 확인하지 못했다"
     elif not outcomes:
@@ -170,8 +176,7 @@ def came_of(state: str, outcomes: list[str]) -> str:
         what = "하려던 것은 하지 않았다"
     else:
         what = "한 것도 있고 하지 못한 것도 있다"  # true of a second try that succeeded, too
-    head = {"working": "아직 하는 중", "done": "끝났다"}.get(state, "끝내지 못했다")
-    return f"{head}. {what}"
+    return f"{'끝났다' if state == 'done' else '끝내지 못했다'}. {what}"
 
 
 def load_state() -> dict:
@@ -1932,6 +1937,7 @@ class Actions:
         """Something a job wants to have done outside its box, frozen when it was proposed. What is new in his own folders is done at once, and so
         is what his order to a tab says itself; for the rest he presses a button under words that come from the frozen act alone."""
         act, folder = await asyncio.to_thread(self.agent.act, job, number)
+        await asyncio.to_thread(self.agent.taken_up, job, number)
         if (folder / "spent").exists():  # it was being done when the gateway went down
             return await asyncio.to_thread(self.agent.settle, job, number, False, "하던 중에 끊겨서 됐는지 알 수 없다. 다시 하지 않는다", note="unsure")
         asks = agent_acts.question(act)
