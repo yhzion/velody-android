@@ -122,8 +122,9 @@ def paint_like(key: str, prompt: str, size: tuple[int, int], artwork: tuple[str,
         paint(key, plain, size)
 
 
-def paint(key: str, prompt: str, size: tuple[int, int] | None, source: str | None = None, cut: bool = False, artwork: tuple[str, ...] = (), *, tile=None) -> None:
-    """One picture from the resident NVFP4 model: from words alone, with others as references, or an existing picture changed by them."""
+def paint(key: str, prompt: str, size: tuple[int, int] | None, source: str | None = None, cut: bool = False, artwork: tuple[str, ...] = (), *, tile=None, finish=None) -> None:
+    """One picture from the resident NVFP4 model: from words alone, with others as references, or an existing picture changed by them.
+    `finish` has the last hand in it, and may refuse it."""
     t0 = time.monotonic()
     shown: list[Path] = []
     graph = {"text": node("CLIPTextEncode", text=prompt, clip=["reader", 0])}
@@ -174,8 +175,8 @@ def paint(key: str, prompt: str, size: tuple[int, int] | None, source: str | Non
     try:
         with Image.open(raw) as im:
             image = lift(im) if cut else im.convert("RGB")
-            if tile:
-                image = tile(image)
+            if work := tile or finish:
+                image = work(image)
             image.save(part, "WEBP", quality=92 if tile else 88)
         part.replace(folder / key)
     finally:
