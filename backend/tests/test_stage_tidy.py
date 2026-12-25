@@ -25,23 +25,38 @@ class LeavingTest(StageTest):
         f.write_bytes(b"x" * size)
         os.utime(f, (NOW - seen_days_ago * tidy.DAY, NOW - made_days_ago * tidy.DAY))
 
-    def leaving(self, room: float = 1e12, hours: float = 0.0) -> list[str]:
-        return sorted(f.name for f in tidy.leaving(self.folder, room, NOW + hours * tidy.HOUR))
+    def leaving(self, room: float = 1e12, hours: float = 0.0, by_use: bool = False) -> list[str]:
+        return sorted(f.name for f in tidy.leaving(self.folder, room, NOW + hours * tidy.HOUR, by_use))
 
-    def test_what_nobody_has_opened_for_a_day_leaves(self) -> None:
+    def test_what_was_made_a_day_ago_leaves_however_often_it_is_opened(self) -> None:
+        self.put("old.m4a", 1, 3 / 24, made_days_ago=25 / 24)
+        self.put("new.m4a", 1, 3 / 24, made_days_ago=23 / 24)
+        self.assertEqual(self.leaving(), ["old.m4a"])
+        self.assertEqual(self.leaving(hours=2), ["new.m4a", "old.m4a"])
+
+    def test_what_is_playing_or_on_a_screen_now_waits_until_that_is_over(self) -> None:
+        self.put("playing.m4a", 1, 1 / 24, made_days_ago=30 / 24)
+        self.assertEqual(self.leaving(), [])
+        self.assertEqual(self.leaving(hours=1.5), ["playing.m4a"])
+
+    def test_her_own_songs_leave_when_nobody_has_opened_them_for_a_day(self) -> None:
         self.put("old.webp", 1, 25 / 24)
         self.put("loved.webp", 1, 0.5)
         self.put("new.webp", 1, 23 / 24, made_days_ago=23 / 24)  # made and not opened for less than a day
-        self.assertEqual(self.leaving(), ["old.webp"])
+        self.assertEqual(self.leaving(by_use=True), ["old.webp"])
+
+    def test_dances_are_never_touched(self) -> None:
+        for folder, _, _ in tidy.FOLDERS:
+            self.assertFalse((tidy.DATA / "dances").is_relative_to(folder), folder)
 
     def test_time_passes_and_the_rest_leaves(self) -> None:
-        self.put("a.webp", 1, 20 / 24)
+        self.put("a.webp", 1, 20 / 24, made_days_ago=20 / 24)
         self.assertEqual(self.leaving(), [])
         self.assertEqual(self.leaving(hours=5), ["a.webp"])
 
     def test_without_room_the_longest_unopened_leave_first(self) -> None:
         for hours in (5, 6, 7, 8):
-            self.put(f"{hours}.webp", 10, hours / 24)
+            self.put(f"{hours}.webp", 10, hours / 24, made_days_ago=hours / 24)
         self.assertEqual(self.leaving(room=25), ["7.webp", "8.webp"])
 
     def test_what_was_opened_in_the_last_hour_stays_even_without_room(self) -> None:
@@ -50,10 +65,10 @@ class LeavingTest(StageTest):
         self.assertEqual(self.leaving(room=50), [])
 
     def test_the_files_of_one_thing_stay_together(self) -> None:
-        self.put("3d-a.glb", 10, 30 / 24)
-        self.put("3d-a.png", 1, 2 / 24)
-        self.put("3d-b.glb", 10, 30 / 24)
-        self.put("3d-b.png", 1, 25 / 24)
+        self.put("3d-a.glb", 10, 30 / 24, made_days_ago=30 / 24)
+        self.put("3d-a.png", 1, 3 / 24, made_days_ago=3 / 24)
+        self.put("3d-b.glb", 10, 30 / 24, made_days_ago=30 / 24)
+        self.put("3d-b.png", 1, 25 / 24, made_days_ago=25 / 24)
         self.assertEqual(self.leaving(), ["3d-b.glb", "3d-b.png"])
 
     def test_a_songs_folder_leaves_as_a_whole(self) -> None:
@@ -62,7 +77,7 @@ class LeavingTest(StageTest):
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_bytes(b"x")
             os.utime(f, (NOW - 25 * tidy.HOUR,) * 2)
-        self.put("song.beats.json", 1, 2 / 24)
+        self.put("song.beats.json", 1, 3 / 24, made_days_ago=3 / 24)
         self.assertEqual(self.leaving(), ["drums.wav", "song.m4a", "vocals.wav"])
 
     def test_a_missing_folder_has_nothing_to_take(self) -> None:

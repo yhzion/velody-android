@@ -1,14 +1,10 @@
-"""Lyrics come only from trusted text: the ear transcribes only when asked, and songs never reuse overheard lyrics."""
+"""Lyrics come only from trusted text: the ear transcribes only when asked."""
 import asyncio
-import hashlib
 import importlib.util
 import json
-import re
 import sys
-import tempfile
 import types
 import unittest
-from pathlib import Path
 from unittest import mock
 
 from test_stage_sandbox import STAGE, StageTest
@@ -17,7 +13,6 @@ import songs
 
 BEATS = {"tempo": 120, "beats": [0.0], "downbeats": [0.0], "sections": [], "duration": 30.0, "fps": 1,
          **{k: [0.5] * 30 for k in ("rms", "energy", "bass", "mid", "high", "onset", "vocal")}}
-STT_LINES = [{"n": 0, "t": 1.0, "end": 2.0, "text": "들리는 말", "chars": [1.0, 1.2, 1.4, 1.6]}]
 
 
 class FakeEar:
@@ -25,8 +20,8 @@ class FakeEar:
         self.calls: list[dict] = []
         self.parts = parts or ({"beats": BEATS, "took": 1.0}, {"lines": [], "match": 0.0, "took": 1.0})
 
-    async def hear(self, audio, lines, partial=False, transcribe=True):
-        self.calls.append({"audio": audio, "lines": lines, "partial": partial, "transcribe": transcribe})
+    async def hear(self, audio, lines, partial=False, transcribe=True, agreed=False):
+        self.calls.append({"audio": audio, "lines": lines, "partial": partial, "transcribe": transcribe, "agreed": agreed})
         for part in self.parts:
             yield dict(part)
 
@@ -62,13 +57,14 @@ class EarRequestTest(unittest.TestCase):
 
     def test_request_carries_transcribe_flag_and_known_lines(self) -> None:
         lines = [{"text": "첫 줄"}, {"text": "둘째 줄"}]
-        out, received, parts = self.listen("one.wav", lines, partial=True, transcribe=False)
+        out, received, parts = self.listen("one.wav", lines, partial=True, transcribe=False, agreed=True)
         self.assertEqual(out, list(parts))
         request = received[0]
         self.assertEqual(request["audio"], "one.wav")
         self.assertEqual(request["lines"], lines)
         self.assertIs(request["partial"], True)
         self.assertIs(request["transcribe"], False)
+        self.assertIs(request["agreed"], True)
 
     def test_transcribe_defaults_to_true_and_is_still_sent(self) -> None:
         out, received, parts = self.listen("two.wav", None)
@@ -83,16 +79,6 @@ class EarRequestTest(unittest.TestCase):
 class SongsHearTest(StageTest):
     """Which lyrics songs.hear trusts and what it asks the ear."""
 
-    def setUp(self) -> None:
-        super().setUp()
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.heard = Path(temp.name) / "heard"
-        self.heard.mkdir()
-        patch = mock.patch.object(songs, "HEARD", self.heard)
-        patch.start()
-        self.addCleanup(patch.stop)
-
     def test_no_known_lyrics_disables_transcription(self) -> None:
         for lyrics in ([], None):
             with self.subTest(lyrics=lyrics):
@@ -102,18 +88,8 @@ class SongsHearTest(StageTest):
                 fake = FakeEar()
                 with mock.patch.object(songs, "ear", fake):
                     parts = collect(songs.hear(track))
-                self.assertEqual(fake.calls, [{"audio": "/tmp/radio.m4a", "lines": None, "partial": False, "transcribe": False}])
+                self.assertEqual(fake.calls, [{"audio": "/tmp/radio.m4a", "lines": None, "partial": False, "transcribe": False, "agreed": False}])
                 self.assertEqual(parts[-1]["lines"], [])
-
-    def test_cached_heard_without_known_lyrics_keeps_beats_and_drops_lines(self) -> None:
-        track = {"id": "radio-cached", "title": "방송", "path": "/tmp/radio.m4a", "lyrics": []}
-        name = f"{re.sub(r'[^\w-]', '_', track['id'])}-{hashlib.sha1(b'[]').hexdigest()[:8]}.json"
-        (self.heard / name).write_text(json.dumps({"beats": BEATS, "lines": STT_LINES, "match": 0.9}, ensure_ascii=False))
-        fake = FakeEar()
-        with mock.patch.object(songs, "ear", fake):
-            parts = collect(songs.hear(track))
-        self.assertEqual(fake.calls, [])
-        self.assertEqual(parts, [{"beats": BEATS}, {"lines": [], "match": 0.9}])
 
     def test_known_web_lyrics_without_times_are_passed_for_alignment(self) -> None:
         track = {"id": "web-1", "title": "노래", "path": "/tmp/web.m4a",
@@ -124,7 +100,7 @@ class SongsHearTest(StageTest):
         with mock.patch.object(songs, "ear", fake):
             parts = collect(songs.hear(track))
         self.assertEqual(fake.calls, [{"audio": "/tmp/web.m4a", "lines": [{"text": "첫 줄"}, {"text": "둘째 줄"}],
-                                       "partial": False, "transcribe": True}])
+                                       "partial": False, "transcribe": True, "agreed": False}])
         self.assertEqual(parts[-1]["lines"], aligned)
 
 

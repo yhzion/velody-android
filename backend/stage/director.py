@@ -758,7 +758,7 @@ class Session:
 
     def perform(self, track: dict):
         import performance
-        if performance.performs(self, track["id"]):  # her own new song, which began as soon as it was recorded
+        if not track.pop("anew", False) and performance.performs(self, track["id"]):  # her own new song, which began as soon as it was recorded, or one that goes on
             return
         if self.making:
             self.making.cancel()
@@ -988,9 +988,11 @@ async def control_link(ws):
                 s = session(device)
                 if s.making and s.making is not s.play:
                     s.making.cancel()
+                import performance
                 if msg.get("anew"):
-                    import performance
                     performance.start_anew(s)
+                if not msg.get("song"):
+                    performance.forget_prepared(s)
                 await s.clear(song=bool(msg.get("song")))
     finally:
         CONTROLS.discard(ws)

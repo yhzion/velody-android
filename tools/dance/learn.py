@@ -170,7 +170,7 @@ async def _measured(track: dict, quiet: Quiet) -> point_dance.Song:
 
     async def beats() -> dict:
         return found["beats"]
-    async for part in songs._hear(track, words):
+    async for part in songs._hear(track, words, getattr(words, "check", None)):
         found |= part
         if not quiet():
             raise point_dance.Unlearned("he needs the machine", 0)
