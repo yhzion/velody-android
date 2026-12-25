@@ -409,12 +409,16 @@ class EntrustedTest(ActionsCase):
             await self.say(a, session, "김 대리한테 못 간다고 메일 두 통 보내 줘")
             agent.propose(agent.jobs[0], self.MAIL)
             agent.propose(agent.jobs[0], {**self.MAIL, "subject": "모레"})
-            for answer in ("네, 메일 보내기", actions.NO["answer"]):
+            for count, answer in enumerate(("네, 메일 보내기", actions.NO["answer"]), 1):
                 for _ in range(100):
                     if session.question is not None:
                         break
                     await asyncio.sleep(0.01)
                 await self.press(session, answer)
+                for _ in range(300):  # what he pressed for is done beside the talk
+                    if len(agent.settled) >= count and a.stage.of("facts"):
+                        break
+                    await asyncio.sleep(0.01)
                 seen.append([told[1]["state"] for told in a.stage.of("facts")])
             agent.running = False
             for _ in range(200):
