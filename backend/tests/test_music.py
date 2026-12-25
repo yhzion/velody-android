@@ -193,8 +193,12 @@ class PrepareTest(unittest.TestCase):
         def runner(args):
             raise AssertionError("should not download when cached")
 
+        fetched = time.time() - 80_000
+        os.utime(cached, (fetched, fetched))
         path = prepare("cached1", cache_dir=self.cache, runner=runner)
         self.assertEqual(path, cached)
+        self.assertAlmostEqual(cached.stat().st_mtime, fetched, delta=1, msg="a day after it was fetched it goes, however often it is played")
+        self.assertAlmostEqual(cached.stat().st_atime, time.time(), delta=60, msg="but not while it is in the list that is playing")
 
     def test_missing_output_after_download_is_an_error(self) -> None:
         with self.assertRaises(MusicError):

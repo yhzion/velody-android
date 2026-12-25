@@ -374,7 +374,7 @@ class Actions:
         self._dev_announced: set[tuple[str, str]] = set()  # told, or waiting for the phone to be back
         self._dev_applying: set[str] = set()
         self._songs_due: dict[str, asyncio.Event] = {}  # set when the song will not come
-        self._ready: dict[str, asyncio.Future] = {}
+        self._ready: dict[str, asyncio.Future] = {}  # songs with their recording and lyrics, each for the one play that is coming (``_perform``)
         self._sounds: dict[str, asyncio.Future] = {}  # what is being fetched, by track
         self._words: dict[str, asyncio.Task] = {}  # the lyrics that are still looked for, by track
         self._filling: set[asyncio.Task] = set()  # searches for the songs that follow a named one
@@ -2230,6 +2230,7 @@ class Actions:
         session.context.pop("now_playing", None)
         if self.state.pop("playlist", None) is not None:
             save_state(self.state)
+        self._forget_unplayed()
         self.clear_stage(session)
 
     async def curate(self, session, query: str, text: str, declined: list[dict] = (),
@@ -2489,7 +2490,7 @@ class Actions:
         return fetching
 
     def ready(self, track: dict) -> asyncio.Future:
-        """The recording, once per track; concurrent callers share the work. Its lyrics may still be late (``with_words``)."""
+        """The recording, once per track and play; concurrent callers share the work. Its lyrics may still be late (``with_words``)."""
         task = self._ready.get(track["id"])
         if task is not None and task.done() and not task.cancelled() and task.exception() is None \
                 and not Path(task.result()["path"]).is_file():
@@ -2501,13 +2502,20 @@ class Actions:
 
     async def _prepare(self, track: dict) -> dict:
         started = time.monotonic()
-        words = asyncio.create_task(asyncio.to_thread(self.music.lyrics, track["title"], track.get("artist", ""), track.get("duration_ms", 0)))
+        words = self._look_for_words(track)
         try:
             path = await asyncio.shield(self.sound(track["id"]))
         except BaseException:
             words.cancel()
             self._ready.pop(track["id"], None)
             raise
+        return self._with_recording(track, path, words, started)
+
+    def _look_for_words(self, track: dict) -> asyncio.Task:
+        return asyncio.create_task(asyncio.to_thread(self.music.lyrics, track["title"], track.get("artist", ""), track.get("duration_ms", 0)))
+
+    def _with_recording(self, track: dict, path: Path | str, words: asyncio.Task, started: float) -> dict:
+        """The track with its recording, and with its lyrics if they are found; if not, the stage is given them when they are."""
         track["url"] = MEDIA_BASE + Path(path).name
         track["path"] = str(path)
 
@@ -2521,10 +2529,11 @@ class Actions:
             log.info("prepared %s in %.1fs (%d lines)", track["id"], time.monotonic() - started, len(track["lyrics"]))
             return track
 
-        def late(task) -> None:  # the stage takes them up wherever the song is, and the next play has them at once
+        def late(task) -> None:  # the stage takes them up wherever the song is
             take(task)
-            self._words.pop(track["id"], None)
-            del track["lyrics_late"]
+            if self._words.get(track["id"]) is task:
+                del self._words[track["id"]]
+            track.pop("lyrics_late", None)
             log.info("lyrics for %s: %d lines in %.1fs", track["id"], len(track["lyrics"]), time.monotonic() - started)
             self.stage.lyrics(track)
 
@@ -2533,6 +2542,30 @@ class Actions:
         words.add_done_callback(late)
         log.info("prepared %s in %.1fs (lyrics to come)", track["id"], time.monotonic() - started)
         return track
+
+    def _at_hand(self, track_id: str) -> dict | None:
+        """The song as it has been made ready for the play that is coming."""
+        task = self._ready.get(track_id)
+        return task.result() if task is not None and task.done() and not task.cancelled() and task.exception() is None else None
+
+    def _perform(self, device: str, track: dict, anew: bool = False) -> None:
+        """Puts a song on the stage. What was found for this play is used up with it: for the next one its lyrics are looked for anew.
+        Only a song of her own keeps its words, which she has written, and its stage, which has begun while she recorded it. `anew`: he
+        has asked for the song, which may be on the stage already."""
+        if track["id"].startswith("velody-"):
+            return self.stage.perform(device, track)
+        self._ready.pop(track["id"], None)
+        self.stage.perform(device, {**track, "anew": True} if anew else track)
+
+    def _stage_ahead(self, device: str, track: dict) -> None:
+        """The stage begins with a song that is to come; not when it was put there while its lyrics were looked for: a second
+        performance would take the late lyrics away from the one that is seen."""
+        if self._at_hand(track["id"]) is track:
+            self.stage.prepare(device, track)
+
+    def _forget_unplayed(self, but: set[str] = frozenset()) -> None:
+        """What was found for songs that he did not hear after all is not kept for another time."""
+        self._ready = {id_: task for id_, task in self._ready.items() if id_ in but or id_.startswith("velody-")}
 
     async def with_words(self, track: dict) -> dict:
         """The recording and its lyrics, for those that are in no hurry."""
@@ -2548,7 +2581,7 @@ class Actions:
             if "id" not in track:
                 return track
         ready = await self.with_words(track)
-        self.stage.prepare(session.device, ready)
+        self._stage_ahead(session.device, ready)
         return ready
 
     async def play(self, session, tracks: list[dict], query: str) -> bool:
@@ -2576,6 +2609,7 @@ class Actions:
             log.info("play %s skipped: playlist superseded", first.get("id"))
             return True  # another playlist, or silence, was asked for while this song was downloading
         found = [track for track in tracks if "id" in track]
+        self._forget_unplayed(but={track["id"] for track in found})
         token = str(time.time_ns())
         session.context["playlist"] = {"tracks": found, "coming": [track for track in tracks if "id" not in track],
                                        "query": query, "preparing": len(tracks) > 1, "token": token}
@@ -2596,7 +2630,7 @@ class Actions:
             return True
         log.info("play %s sent to phone in %.1fs", first.get("id"), time.monotonic() - started)
         self._songs_due.pop(session.device, None)  # he hears this instead of the one she was making
-        self.stage.perform(session.device, first)
+        self._perform(session.device, first, anew=True)
         self.remember_played(first)
         if hasattr(session, "steer"):
             session.steer(f"노래가 재생되기 시작했다: {first.get('title', '')} - {first.get('artist', '')}")
@@ -2626,7 +2660,7 @@ class Actions:
                     return await phone.send_json(protocol.msg("music", action="queue", track=item, tracks=[item]))
             await self.hand(session, enqueue, keep=QUEUED_S)
             if position == 0 and playlist == self._playlist:
-                self.stage.prepare(session.device, ready)
+                self._stage_ahead(session.device, ready)
         if playlist == self._playlist and (playing := session.context.get("playlist")):
             playing["preparing"] = False
 
@@ -2686,7 +2720,8 @@ class Actions:
     def remember_played(self, track: dict) -> None:
         played = [t for t in self.state.get("played", []) if t.get("id") != track.get("id")]
         played.append({"id": track.get("id"), "title": track.get("title", ""), "artist": track.get("artist", ""),
-                       "duration_ms": track.get("duration_ms", 0), "ts": time.time()})
+                       "duration_ms": track.get("duration_ms", 0), "ts": time.time(),
+                       **({"video": track["video"]} if "video" in track else {})})  # by which the stage looks for its lyrics
         self.state["played"] = played[-100:]
         save_state(self.state)
 
@@ -2702,7 +2737,7 @@ class Actions:
         """Stages a song that plays already; its file and its words have to be found again first."""
         ready = await self.ready(track)
         if session.context.get("now_playing") == track["id"]:
-            self.stage.perform(session.device, ready)
+            self._perform(session.device, ready)
 
     def stage_is_back(self) -> None:
         """It has forgotten what it showed: what still plays is staged again at the phone's next report."""
@@ -2761,8 +2796,8 @@ class Actions:
         if session.device not in self._songs_due:  # her own song is being made, and the next stage is for that
             if tracks[at].get("radio"):
                 self._stage_local(session, tracks[at], True)
-            elif "url" in tracks[at]:
-                self.stage.perform(session.device, tracks[at])
+            elif (ready := self._at_hand(track_id)) is not None:
+                self._perform(session.device, ready)
             else:
                 self.spawn(self.restage(session, tracks[at]))
         self.remember_played(tracks[at])
@@ -2773,11 +2808,21 @@ class Actions:
         if not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", track["id"]):
             return
         file = MEDIA_DIR / f"{track['id']}.m4a"
-        if file.is_file() and not file.is_symlink():
-            show = self.stage.perform if perform else self.stage.prepare
-            cached = self._ready.get(track["id"])
-            item = cached.result() if cached and cached.done() and not cached.cancelled() and cached.exception() is None else track
-            show(session.device, {**item, "radio": bool(track.get("radio")), "path": str(file), "url": MEDIA_BASE + file.name})
+        if not file.is_file() or file.is_symlink():
+            return
+        cached = self._ready.get(track["id"])
+        if cached is not None and not cached.done():  # it is being made ready just now: staged when that is done
+            cached.add_done_callback(lambda _: None if perform and session.context.get("now_playing") != track["id"]
+                                     else self._stage_local(session, track, perform))
+            return
+        if cached is None or cached.cancelled() or cached.exception() is not None:
+            # nobody has asked for its lyrics yet: a song of the radio, or one that was played before the gateway was restarted
+            kept = {key: value for key, value in track.items() if key not in ("radio", "playlist")}
+            kept.setdefault("video", {"title": kept.get("title", ""), "channel": kept.get("artist", "")})
+            cached = self._ready[track["id"]] = asyncio.get_running_loop().create_future()
+            cached.set_result(self._with_recording(kept, file, self._look_for_words(kept), time.monotonic()))
+        show = self._perform if perform else self.stage.prepare
+        show(session.device, {**cached.result(), "radio": bool(track.get("radio")), "path": str(file), "url": MEDIA_BASE + file.name})
 
     # --------------------------------------------------- Velody's own songs
 

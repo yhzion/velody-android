@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import http.client
 import json
 import logging
@@ -19,7 +18,6 @@ from common import DATA
 
 log = logging.getLogger("wishes")
 FILE = DATA / "wishes.json"
-TRANSLATED = DATA / "translated"
 KEPT = 4  # so many wishes for the looks are heeded, the last ones
 SIZE = 0.6, 1.9  # the smallest and the largest that the words become, two wishes away from the usual
 TRIED_S = 3 * 3600.0  # so long after his last wish words of the smallest or largest size are the usual ones again: that far one only goes when trying
@@ -109,13 +107,6 @@ async def translate(track: dict, song: dict, text: dict[int, str], start: int) -
     if not wanted:
         return
     words = "\n".join(f"{n}|{line}" for n, line in text.items())
-    file = TRANSLATED / f"{re.sub(r'[^\w-]', '_', track['id'])}-{hashlib.sha1(words.encode()).hexdigest()[:8]}.json"
-    if file.is_file():
-        known = {int(n): line for n, line in json.loads(file.read_text()).items()}
-        for n in wanted:
-            if n in known:
-                yield n, known[n]
-        return
     prompt = (f"The song: {json.dumps(song, ensure_ascii=False)}\n\n{words}\n\nIt is playing; the first number asked for is sung now. "
               f"Give the lines {', '.join(map(str, wanted))}, in this order.")
     t0, said, done = time.monotonic(), {}, {}
@@ -129,9 +120,6 @@ async def translate(track: dict, song: dict, text: dict[int, str], start: int) -
                 log.info("%s: first line in Korean after %.1fs", track["title"], time.monotonic() - t0)
             if done[n]:
                 yield n, done[n]
-    if len(done) == len(wanted):
-        TRANSLATED.mkdir(exist_ok=True)
-        file.write_text(json.dumps({n: line for n, line in done.items() if line}, ensure_ascii=False))
     log.info("%s: %d of %d lines in Korean in %.1fs", track["title"], len(done), len(wanted), time.monotonic() - t0)
 
 

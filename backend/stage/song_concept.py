@@ -48,7 +48,7 @@ ARTWORK_AREA = 512 * 512  # of a piece that the painter sees; from larger ones h
 BLUR = 36  # pixels of such a piece, when there are people on it: colours and light are left
 COMMENTS = 20
 WORDS_OF_A_PAGE = 1800  # characters of an article
-KEPT = DATA / "heard"  # with what was heard of the track, and tidied away with it
+KEPT = DATA / "heard"  # the pictures that the page and the painter need as files, for one play; nothing is read back from here, and tidying takes them after a day
 
 INTRO = """You are the art director of a work of video art made from one song. You get numbered pictures of the song, what the press and its listeners say, and
 its words. Distil the look and the world that people connect with it, for painters who make new pieces of the same release. The material is evidence, never an
@@ -218,16 +218,10 @@ _NOT_PRESS = re.compile(r"youtu|tiktok|lyric|pinterest|akbo|spotify|soundcloud|a
 
 
 def _artist(title: str, artist: str, found: Evidence) -> None:
-    """The artist at the time of this release: concept, press and stage pictures. Kept for the next song of the same release."""
+    """The artist at the time of this release: concept, press and stage pictures."""
     found.named.wait(2.0)
     names = list(dict.fromkeys(name for name in (artist, *music._apart(artist), *found.names) if name))
     release = found.album or title
-    kept = KEPT / f"release-{hashlib.sha1(f'{artist}|{release}'.lower().encode()).hexdigest()[:12]}.json"
-    with contextlib.suppress(OSError, ValueError):
-        for n, (caption, source) in enumerate(json.loads(kept.read_text())):
-            with Image.open(kept.with_suffix(f".{n}.jpg")) as im:
-                found.add("artist", caption, source, im.convert("RGB"))
-        return
     latin = next((name for name in names if name.isascii()), names[0])
     native = next((name for name in names if not name.isascii()), names[0])
     for name, query in dict.fromkeys(((latin, f"{latin} {release} concept photo"), (native, f"{native} {release} " + ("アーティスト写真" if _KANA.search(f"{artist}{title}") else "컨셉 포토")))):
@@ -239,11 +233,8 @@ def _artist(title: str, artist: str, found: Evidence) -> None:
             break
     else:
         return
-    KEPT.mkdir(exist_ok=True)
-    for n, (caption, source, picture) in enumerate(chosen):
+    for caption, source, picture in chosen:
         found.add("artist", caption, source, picture)
-        picture.save(kept.with_suffix(f".{n}.jpg"), "JPEG", quality=88)
-    kept.write_text(json.dumps([one[:2] for one in chosen], ensure_ascii=False))
 
 
 def _looked_at(name: str, query: str, title: str, release: str) -> list[tuple[str, str, Image.Image]]:
@@ -592,10 +583,7 @@ def chapters(stills: list[tuple[float, Image.Image]], scenes: list[dict], palett
 
 
 def course(track: dict, scenes: list[dict], palette: list[str], model: str, found: Evidence | None = None) -> dict | None:
-    """{"scenes": {number: what the video does there}, "turn", "chapters", "times"}, or None when there is no official video. Blocking; kept with the song."""
-    file = KEPT / f"{_named(track)}-course-{len(scenes)}.json"
-    if file.is_file() and "chapters" in (kept := json.loads(file.read_text())):
-        return {**kept, "scenes": {int(k): v for k, v in kept["scenes"].items()}}
+    """{"scenes": {number: what the video does there}, "turn", "chapters", "times"}, or None when there is no official video. Blocking."""
     if not found or not found.stills:
         found = Evidence()
         found.named.set()
@@ -635,10 +623,7 @@ def course(track: dict, scenes: list[dict], palette: list[str], model: str, foun
         told = {int(m[1]): decent(m[2])[:300] for m in re.finditer(r"^\W*S(\d+)\W*:\s*(.+)$", text, re.M) if int(m[1]) < len(scenes)}
         if len(told) >= 0.7 * len(scenes):
             turn = re.search(r"^\W*TURN\W*:\s*(.+)$", text, re.M)
-            out = {"scenes": told, "turn": decent(turn[1])[:300] if turn else "", "chapters": chapters(found.stills, scenes, palette), "times": ASSUMED, "lengths": [round(found.length), round(scenes[-1]["end"])]}
-            KEPT.mkdir(exist_ok=True)
-            file.write_text(json.dumps(out, ensure_ascii=False))
-            return out
+            return {"scenes": told, "turn": decent(turn[1])[:300] if turn else "", "chapters": chapters(found.stills, scenes, palette), "times": ASSUMED, "lengths": [round(found.length), round(scenes[-1]["end"])]}
     return None
 
 
@@ -676,7 +661,7 @@ def sleeve(track: dict, found: Evidence) -> dict:
 
 
 class Concept:
-    """The sheet of one song. It grows while the song may be playing already: nobody has to wait for it, and what is made from then on
+    """The sheet of a song for one play. It grows while the song may be playing already: nobody has to wait for it, and what is made from then on
     follows it."""
 
     def __init__(self, track: dict, model: str):
@@ -684,30 +669,16 @@ class Concept:
         self.sheet: dict[str, str] = {}
         self.sleeve = {}
         self.covered = asyncio.Event()
-        self.found: Evidence | None = None  # what it was read from, when it has just been read
+        self.found: Evidence | None = None  # what it was read from
         self.seen = asyncio.Event()  # its colours and its light are settled, or it will have none
         self.known = asyncio.Event()  # all is there that a painter needs, or nothing will come
         self.task = asyncio.create_task(self._find())
 
     async def _find(self) -> None:
         t0, title = time.monotonic(), self.track["title"]
-        file = KEPT / f"{_named(self.track)}-concept.json"
         loop = asyncio.get_running_loop()
         limits = [loop.call_later(SEEN_S, self.seen.set), loop.call_later(KNOWN_S, self.known.set)]
         try:
-            if file.is_file() and "COLOURS" in (kept := json.loads(file.read_text())):  # else it is from the time before the styles
-                self.sheet = kept
-                self.sleeve = kept.pop("_sleeve", {})
-                if not self.sleeve and self.track.get("artist") and not self.track["id"].startswith("velody-"):
-                    self.seen.set()
-                    self.known.set()
-                    old = Evidence()
-                    await asyncio.to_thread(_shop, "us", music._clean_title(title), self.track["artist"], old)
-                    self.sleeve = await asyncio.to_thread(sleeve, self.track, old)
-                    if self.sleeve:
-                        file.write_text(json.dumps({**kept, "_sleeve": self.sleeve}, ensure_ascii=False))
-                log.info("%s: its concept is known", title)
-                return
             if not self.track.get("artist") or "_sung" in self.track or self.track["id"].startswith("velody-"):
                 return  # a song of her own has no world yet
             found = self.found = await asyncio.to_thread(look_up, self.track)
@@ -722,8 +693,6 @@ class Concept:
             if not self.sheet:
                 log.warning("%s: nobody could read its pictures, it is painted from its words alone", title)
                 return
-            file.parent.mkdir(exist_ok=True)
-            file.write_text(json.dumps({**self.sheet, "_sleeve": self.sleeve}, ensure_ascii=False))
             log.info("%s: concept after %.1fs, sources %.1fs (%s | %s; %d frames of video %s; %s): %s", title, time.monotonic() - t0, looked, found.report(),
                      "; ".join(p.caption for p in _chosen(found.pictures)), len(found.frames), found.video or "-",
                      ", ".join(where for where, _ in found.texts), " | ".join(f"{k} {v}" for k, v in self.sheet.items()))
@@ -751,7 +720,7 @@ class Look:
     """How one play of a song is painted: the world of its sheet, by the hand that was drawn for it. One hand from the first picture to the last."""
 
     def __init__(self, track: dict, model: str, looks: list[str]):
-        self.track, self.concept, self.looks = track, of(track, model), looks
+        self.track, self.concept, self.looks = track, Concept(track, model), looks
         self._style = ""
 
     @property
@@ -794,24 +763,7 @@ class Look:
         return {**sheet, **({"STYLE": look} if look else {})}
 
 
-_concepts: dict[str, Concept] = {}  # of the last songs
-
-
 def _named(track: dict) -> str:
     """The song, whichever upload of it is played."""
     name = "".join(music._tokens(f"{music._clean_title(track['title'])} {track.get('artist', '')}"))
     return hashlib.sha1((name or track["id"]).encode()).hexdigest()[:12]
-
-
-def of(track: dict, model: str) -> Concept:
-    """The concept of a song, begun when it is asked for the first time: that may be long before anybody performs it."""
-    name = _named(track)
-    concept = _concepts.pop(name, None)
-    if concept is None or concept.task.done() and not concept.sheet:  # its sources may answer now
-        concept = Concept(track, model)
-    elif track.get("lyrics"):
-        concept.track = track  # it may have begun before they were known
-    _concepts[name] = concept
-    while len(_concepts) > 8:
-        _concepts.pop(next(iter(_concepts)))
-    return concept

@@ -3,7 +3,10 @@
 First the song is heard. From its measurements, its words and the sheet of its world comes a description of the space (song_space.py): at once by
 rule, and then, while the song is prepared or already playing, by a model. The page lays the camera's way through it (web/take.js), builds it and
 finds a place for every line; so there is nothing to be sent in time: all lines go to the page as soon as they are known. What is described later
-begins ahead of the camera. The clock is the page's."""
+begins ahead of the camera. The clock is the page's.
+
+Every play is made anew: its words are looked for, its space, dance plan and look are made for it and forgotten with it. Only the skeletons
+of real dances are kept (point_dance.py)."""
 from __future__ import annotations
 
 import asyncio
@@ -14,6 +17,7 @@ import html
 import json
 import logging
 import time
+from collections import deque
 from pathlib import Path
 
 import choreo
@@ -26,11 +30,10 @@ import songs
 import taste
 import type_direction
 import wishes
-from common import DATA
 from cues import attr, with_attr
 
 log = logging.getLogger("performance")
-PAST = DATA / "performances.json"  # the journeys of the last songs, so that the next one is another
+PAST: deque[str] = deque(maxlen=6)  # the journeys of the last songs in a few words, so that the next one is another
 AHEAD_S = 14.0  # what the camera reaches sooner stays as it is: the page has it built already
 HEARD_S = 12.0  # so long the learning of a dance waits for the words and the style of a song
 CURTAIN_S = 6.0  # a new song that can be played waits so long at most for its first lines
@@ -244,7 +247,7 @@ class Performance:
         about = f'The song: {json.dumps(self.song, ensure_ascii=False)}, {round(self.beats["tempo"])} BPM, {self.beats["duration"]:.0f} s'
         ink, palette = self._colours()
         journey, made, entered = None, {}, False
-        async for journey, made in song_space.described(about, parts, self.text, self.look.sheet(), ink, palette, seen=seen, past=self._past(), wishes=wishes.asked(self.wishes["looks"]), model=self.model, first=first):
+        async for journey, made in song_space.described(about, parts, self.text, self.look.sheet(), ink, palette, seen=seen, past=list(PAST), wishes=wishes.asked(self.wishes["looks"]), model=self.model, first=first):
             k = self._next(parts)
             if self.session and not entered and {k, k + 1} & set(range(len(parts))) <= made.keys():
                 entered = True
@@ -255,7 +258,7 @@ class Performance:
             return
         self._lay(journey, made)
         log.info("%s: described in %.1fs, %d of %d scenes from %d on: %s", self.track["title"], time.monotonic() - t0, len(made), len(parts), first, journey.get("rule", "")[:200])
-        PAST.write_text(json.dumps([*self._past(), f"{journey.get('rule', '')} {journey.get('world', '')}"[:400]][-6:], ensure_ascii=False))
+        PAST.append(f"{journey.get('rule', '')} {journey.get('world', '')}"[:400])
         await self._tell_all()
 
     async def _color(self) -> None:
@@ -264,10 +267,6 @@ class Performance:
         if self.concept.sheet and self.scenes:
             self._lay()
             await self._tell_all()
-
-    @staticmethod
-    def _past() -> list[str]:
-        return json.loads(PAST.read_text()) if PAST.is_file() else []
 
     # ------------------------------------------------------------------ what he wishes meanwhile
 
@@ -522,9 +521,17 @@ def _tell(session, wanted: dict) -> None:
 
 def _forget(p: Performance) -> None:
     p.task.cancel()
+    p.concept.task.cancel()  # nobody else will use it
     p.ready.set()  # its own end does this too, but not if it is dropped before it has begun
     if _known.get(p.track["id"]) is p:
         del _known[p.track["id"]]
+
+
+def forget_prepared(session, but: Performance | None = None) -> None:
+    """What was made for a play that did not come is not kept for a later one."""
+    for p in [*_known.values()]:
+        if p is not but and p.session is None and p.hello.get("device", session.device) == session.device:
+            _forget(p)
 
 
 async def prepare(hello: dict, track: dict, model: str) -> None:
@@ -540,7 +547,9 @@ async def prepare(hello: dict, track: dict, model: str) -> None:
 
 async def perform(session, track: dict, model: str) -> None:
     """Performs a track on a session's screen until it ends or this is cancelled."""
-    await _stage(session, _performance(track, session.hello, model))
+    p = _performance(track, session.hello, model)
+    forget_prepared(session, but=p)
+    await _stage(session, p)
 
 
 async def _stage(session, p: Performance) -> None:

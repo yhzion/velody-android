@@ -274,18 +274,21 @@ def learn(songs: list[tuple[str, dict, np.ndarray, dict]]) -> tuple[np.ndarray, 
 
 
 def _kept(folder: Path) -> list[tuple[str, dict, np.ndarray, dict]]:
-    import json
+    import asyncio
 
+    import songs
     from music import DEFAULT_CACHE_DIR
-    from songs import HEARD
-    out = []
-    for file in sorted(folder.glob("*.jsonl")):
-        head, body = skeleton.read(file) or ({}, {})
-        audio = DEFAULT_CACHE_DIR / f"{file.stem}.m4a"
-        beats = next((b for f in HEARD.glob(f"{file.stem}-*.json") if isinstance(d := json.loads(f.read_text()), dict) and (b := d.get("beats") or {}).get("beats")), None)
-        if head and beats and audio.is_file():
-            out.append((head["song"]["title"], {**body, "lengths": head.get("lengths")}, bands(wave(audio)), beats))
-    return out
+
+    async def measured() -> list:
+        out = []
+        for file in sorted(folder.glob("*.jsonl")):
+            head, body = skeleton.read(file) or ({}, {})
+            audio = DEFAULT_CACHE_DIR / f"{file.stem}.m4a"
+            if head and audio.is_file():
+                heard = [part async for part in songs.ear.hear(str(audio), None, transcribe=False)]
+                out.append((head["song"]["title"], {**body, "lengths": head.get("lengths")}, bands(wave(audio)), heard[0]["beats"]))
+        return out
+    return asyncio.run(measured())
 
 
 if __name__ == "__main__":

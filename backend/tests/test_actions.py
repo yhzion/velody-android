@@ -2602,7 +2602,7 @@ class MusicTest(ActionsCase):
             run(self.say(a, session, "그 노래 틀어줘", settle=0.2))
             self.assertEqual([m["track"]["id"] for m in session.of("music") if m["action"] in ("play", "queue")], played)
 
-    def test_lyrics_that_come_after_the_song_has_begun_are_handed_on_and_kept(self):
+    def test_lyrics_that_come_after_the_song_has_begun_are_handed_on(self):
         class SlowLyrics(FakeMusic):
             def lyrics(self, title, artist, duration_ms):
                 time.sleep(0.15)
@@ -2620,8 +2620,56 @@ class MusicTest(ActionsCase):
 
         run(flow())
         self.assertEqual(a.stage.of("lyrics"), [("vid0aaaa", [{"t_ms": 0, "text": "라라"}])])
-        self.assertEqual(track["lyrics"], [{"t_ms": 0, "text": "라라"}], "the next play has them at once")
+        self.assertEqual(track["lyrics"], [{"t_ms": 0, "text": "라라"}])
         self.assertNotIn("lyrics_late", track)
+
+    def test_the_lyrics_are_looked_for_anew_in_every_play(self):
+        """2026-12-25: "가사와 공간, 연출은 만들어두었던 것을 재활용하지 마세요. 무조건 검색." """
+        class Counting(FakeMusic):
+            def lyrics(self, title, artist, duration_ms):
+                self.asked = [*getattr(self, "asked", []), title]
+                return super().lyrics(title, artist, duration_ms)
+
+        a = self.make(music=Counting())
+        session = self.phone(a)
+        songs = [{"id": f"vid{i}aaaa", "title": f"곡{i}", "artist": ""} for i in range(3)]
+
+        async def flow():
+            await a.play(session, songs, "겨울")
+            await asyncio.sleep(0.1)
+            self.assertEqual(sorted(a.music.asked), ["곡0", "곡1", "곡2"], "once for one play")
+            for name in ("vid1aaaa", "vid0aaaa"):  # the next one, and back to the first
+                await a.on_control(session, {"type": "playback", "track_id": name, "playing": True, "next_id": "vid2aaaa"})
+                await asyncio.sleep(0.1)
+            self.assertEqual(sorted(a.music.asked), ["곡0", "곡0", "곡1", "곡2"], "what was found for the second song was still unused")
+            await a.play(session, [dict(songs[0])], "곡0")
+            await asyncio.sleep(0.1)
+            self.assertEqual(a.music.asked.count("곡0"), 3)
+            a.silence(session)
+            self.assertEqual(a._ready, {}, "nor is anything kept of songs that he did not hear")
+
+        run(flow())
+        self.assertEqual(a.stage.of("perform"), [("fold", f"vid{i}aaaa") for i in (0, 1, 0, 0)])
+
+    def test_a_stage_that_plays_already_is_not_prepared_once_more(self):
+        """The late lyrics would go to the second one, which nobody sees."""
+        class SlowLyrics(FakeMusic):
+            def lyrics(self, title, artist, duration_ms):
+                time.sleep(0.15)
+                return super().lyrics(title, artist, duration_ms)
+
+        a = self.make(music=SlowLyrics())
+        session = self.phone(a)
+        track = {"id": "vid0aaaa", "title": "곡0", "artist": "가수0", "duration_ms": 200000}
+
+        async def flow():
+            ahead = asyncio.create_task(a.get_ready(session, track))
+            await asyncio.sleep(0.05)
+            await a.play(session, [track], "곡0")
+            await ahead
+
+        run(flow())
+        self.assertEqual([kind for kind, *_ in a.stage.sent if kind in ("prepare", "perform", "lyrics")], ["perform", "lyrics"])
 
     def test_tracks_evicted_from_the_cache_are_downloaded_again(self):
         a = self.make()
@@ -2676,6 +2724,56 @@ class MusicTest(ActionsCase):
 
         with mock.patch.object(actions, "MEDIA_DIR", folder):
             run(flow())
+
+    def test_a_song_of_the_radio_has_its_lyrics_looked_for_and_handed_to_the_stage(self):
+        """2026-12-25: every song that followed the ones he had asked for stayed without lyrics, however long it played."""
+        a, session = self.make(), FakeSession()
+        folder = Path(self.tmp.name)
+        (folder / "likely22.m4a").write_bytes(b"local fixture")
+        a.state["played"] = [{"id": "likely22", "artist": "가", "title": "옛 노래"}]  # kept before videos were kept with it
+        staged = []
+        a.stage.prepare = a.stage.perform = lambda device, track: staged.append(dict(track))
+        words = [{"t_ms": 0, "text": "라라"}]
+
+        async def flow():
+            await a.play(session, [{"id": "first111", "artist": "가", "title": "처음", "video": {"title": "처음 MV", "channel": "가 채널"}}], "처음")
+            report = {"type": "playback", "track_id": "first111", "remaining": 0, "playing": True}
+            await a.on_control(session, report)
+            await asyncio.gather(*a._background)
+            await asyncio.sleep(0.1)
+            ahead = staged[-1]
+            self.assertEqual((ahead["id"], ahead["lyrics_late"], ahead["radio"]), ("likely22", True, True), "it is staged at once")
+            self.assertEqual(ahead["video"], {"title": "옛 노래", "channel": "가"}, "so that the stage checks the words by ear and looks further")
+            self.assertIn(("likely22", words), a.stage.of("lyrics"))
+            await a.on_control(session, {**report, "track_id": "likely22"})
+            self.assertEqual((staged[-1]["id"], staged[-1]["lyrics"]), ("likely22", words))
+            self.assertNotIn("lyrics_late", staged[-1])
+            self.assertNotIn("radio", await a.ready({"id": "likely22", "title": "옛 노래"}), "asked for by name it is no song of the radio")
+
+        with mock.patch.object(actions, "MEDIA_DIR", folder):
+            run(flow())
+        self.assertEqual(a.state["played"][0]["video"], {"title": "처음 MV", "channel": "가 채널"}, "the radio has it the next time")
+
+    def test_a_song_that_is_still_being_made_ready_is_staged_when_it_is(self):
+        a, session = self.make(), FakeSession()
+        folder = Path(self.tmp.name)
+        (folder / "ahead111.m4a").write_bytes(b"local fixture")
+        staged = []
+        a.stage.prepare = lambda device, track: staged.append(dict(track))
+        track = {"id": "ahead111", "artist": "가", "title": "다음"}
+
+        async def flow():
+            fetching = a.ready(track)
+            a._stage_local(session, track, False)
+            self.assertEqual(staged, [])
+            await fetching
+            await asyncio.sleep(0.1)
+
+        with mock.patch.object(actions, "MEDIA_DIR", folder):
+            run(flow())
+        self.assertEqual([t["id"] for t in staged], ["ahead111"])
+        self.assertTrue(staged[0].get("lyrics_late") and ("ahead111", [{"t_ms": 0, "text": "라라"}]) in a.stage.of("lyrics")
+                        or staged[0]["lyrics"], "its words are there, or follow")
 
     def test_prefetch_of_a_replaced_playlist_does_not_leak_into_the_new_one(self):
         class SlowMusic(FakeMusic):
