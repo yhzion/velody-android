@@ -42,7 +42,8 @@ Forms, each with the fields it uses besides title and source:
 Rules: Korean, in 해요체 for sentences; labels and values are bare words. title at most 18 characters. text at most 70 characters, one or two short sentences that answer the question; the title is not repeated in it. A label at most 8, a value at most 22, an item or point at most 28 characters.
 Only what the facts say, or what is common knowledge and does not change. Never a figure, date or name that does not stand in the facts. Say nothing about the search, and nothing about what is missing.
 A picture only when it shows this very thing. source: the names of at most two sites or works the facts come from, exactly as they stand there, else "".
-If the facts do not answer the question and you do not know it for certain, answer {"form": "none"}."""
+If the facts do not answer the question and you do not know it for certain, answer {"form": "none"}.
+Decide at once and answer without thinking it over: the first character of your answer is {."""
 
 
 @functools.cache
@@ -117,6 +118,26 @@ def formed(raw: dict, photos: list[dict], known: str = "") -> dict | None:
     return card
 
 
+def with_room(form: dict) -> dict:
+    """The card as it stands while its picture is on the way: in the order it will have then, so that no line he reads changes its place. Other forms have no room for one."""
+    if form["form"] not in ("word", "facts"):
+        return form
+    return {**form, "form": "photo", "photos": [], **({"facts": form["facts"][:3]} if form.get("facts") else {})}
+
+
+def with_photo(form: dict, picture: dict) -> dict:
+    sources = dict.fromkeys(filter(None, (*form["source"].split(" · "), picture.get("source"))))
+    return {**form, "photos": [{"key": picture["key"], "of": picture.get("of") or ""}], "source": _words(" · ".join(sources), 60)}
+
+
+def _done(card: dict, job: asyncio.Task, nothing):
+    """What came of it, or ``nothing``."""
+    if job.done() and not job.exception():
+        return job.result()
+    log.info("card %s goes without: %s", card["id"], repr(job.exception())[:120] if job.done() else "too slow")
+    return nothing
+
+
 def plain(card: dict) -> dict:
     """The card as it can lie there at once."""
     kind, title, text = card["kind"], card["title"], card.get("text") or ""
@@ -156,7 +177,7 @@ def drawn(card: dict, facts: dict, photos: list[dict], model: str) -> dict | Non
     known = json.dumps({k: v for k, v in facts.items() if k not in ("materials", "asked", "pending")}, ensure_ascii=False)[:9000]
     about = {"question": card.get("ask"), "kind": card["kind"], "occasion": card.get("situation"), "so far on the card": {"title": card["title"], "text": card.get("text")}, "said": card.get("said")}
     pictures = "\n".join(f"{n}. {p.get('of')} ({p.get('source')})" for n, p in enumerate(photos, 1)) or "none"
-    return formed(_json(models.complete(model, DRAW, f"{json.dumps(about, ensure_ascii=False)}\n\nFacts:\n{known}\n\nPictures:\n{pictures}", 900, effort="none")), photos, known)
+    return formed(_json(models.complete(model, DRAW, f"{json.dumps(about, ensure_ascii=False)}\n\nFacts:\n{known}\n\nPictures:\n{pictures}", 900)), photos, known)
 
 
 def sheet_music(n: int) -> dict | None:
@@ -234,6 +255,8 @@ class Table:
         msg = {"type": "card", "id": card["id"], "kind": card["kind"], "asked": bool(card.get("asked")), "form": form, "pending": pending, "life": life(form, bool(card.get("asked")), card["kind"])}
         if form["form"] in STAYS_S:  # the one before it is done with
             self.live = {id: held for id, held in self.live.items() if held[0]["form"]["form"] not in STAYS_S}
+        if (held := self.live.get(card["id"])) and held[0]["life"] is None:
+            msg["life"] = None  # he has kept it, and something is added to it
         self.live[card["id"]] = (msg, time.monotonic())
         while len(self.live) > 6:
             del self.live[next(iter(self.live))]
@@ -248,54 +271,50 @@ class Table:
     async def put(self, card: dict, model: str) -> None:
         """Lays ``card`` on the screen. What a model only believes is not to be seen: a card nobody has asked for comes when it has been confirmed or not at all, and who has
         asked sees at once that he was heard, and the rest then."""
-        form = plain(card)
-        seeks = card["kind"] == "hymn" or card.get("search") or card.get("see")
-        waits = seeks and not card.get("asked") and (card["kind"] == "song" or card.get("search") or not form["text"])
+        form, see = plain(card), card.get("see") or {}
+        looks = card["kind"] == "hymn" or card.get("search")
+        waits = looks and not card.get("asked")
+        final = form if looks or not see else with_room(form)
         if not waits:
-            await self.lay(card, {**form, "text": ""} if card.get("search") else form, bool(seeks))
-        if not seeks:
-            return
+            await self.lay(card, {**form, "text": ""} if card.get("search") else final, bool(looks))
         began = time.monotonic()
-        try:
-            found = await (self._hymn(card, form) if card["kind"] == "hymn" else self._found(card, model))
-        except Exception as exc:  # noqa: BLE001 - then it could not be confirmed
-            log.warning("card %s was not looked up: %r", card["id"], exc)
-            found = None
-        log.info("card %s %s: %s after %.1f s", card["id"], card["kind"], found["form"] if found else "nothing found", time.monotonic() - began)
-        if waits and (found is None or UNCHECKED in found["source"]):
-            return await asyncio.to_thread(store().withdraw, card["id"])
-        final = found or ({**form, "source": UNCHECKED} if form["text"] and card.get("search") else {**form, "text": form["text"] or "찾아봤지만 확실한 답을 찾지 못했어요."})
-        if waits or card["id"] in self.live:  # else he has put it away meanwhile, and finds it whole in the record
-            await self.lay(card, final, False)
-        await asyncio.to_thread(store().drawn, card["id"], final)
+        photos = asyncio.create_task(asyncio.to_thread(finder.photos, see.get("en") or see.get("ko") or "", see.get("ko") or "", 3)) if see else None
+        if looks:
+            try:
+                found = await (self._hymn(card, form) if card["kind"] == "hymn" else self._found(card, model, photos))
+            except Exception as exc:  # noqa: BLE001 - then it could not be confirmed
+                log.warning("card %s was not looked up: %r", card["id"], exc)
+                found = None
+            log.info("card %s %s: %s after %.1f s", card["id"], card["kind"], found["form"] if found else "nothing found", time.monotonic() - began)
+            if waits and (found is None or UNCHECKED in found["source"]):
+                return await asyncio.to_thread(store().withdraw, card["id"])
+            final = found or ({**form, "source": UNCHECKED} if form["text"] and card.get("search") else {**form, "text": form["text"] or "찾아봤지만 확실한 답을 찾지 못했어요."})
+            if photos and not photos.done():
+                final = with_room(final)
+            await self._lay_final(card, final, waits)
+        if photos and final.get("photos") == []:
+            await asyncio.wait([photos], timeout=max(0.0, began + LOOK_UP_S - time.monotonic()))
+            if pictures := _done(card, photos, []):
+                await self._lay_final(card, with_photo(final, pictures[0]), False)
+
+    async def _lay_final(self, card: dict, form: dict, new: bool) -> None:
+        if new or card["id"] in self.live:  # else he has put it away meanwhile, and finds it whole in the record
+            await self.lay(card, form, False)
+        await asyncio.to_thread(store().drawn, card["id"], form)
 
     async def _hymn(self, card: dict, form: dict) -> dict:
         async with asyncio.timeout(LOOK_UP_S):
             page = await asyncio.to_thread(sheet_music, int(card["hymn"]))
         return {**form, "photos": [page], "source": page["source"]} if page else {**form, "form": "note", "text": "악보를 찾지 못했어요.", "buttons": []}
 
-    async def _found(self, card: dict, model: str) -> dict | None:
-        """Facts and pictures at the same time, then the form."""
-        see = card.get("see") or {}
-        facts = asyncio.create_task(asyncio.to_thread(lookup.look_up, card["ask"], model, None, card.get("location"), "\n".join(card.get("said") or ()), True)) if card.get("search") else None
-        photos = asyncio.create_task(asyncio.to_thread(finder.photos, see.get("en") or see.get("ko") or "", see.get("ko") or "", 3)) if see else None
-        await asyncio.wait([job for job in (facts, photos) if job], timeout=LOOK_UP_S)
-
-        def of(job, nothing):
-            if job is None or not job.done() or job.exception():
-                if job is not None:
-                    log.info("card %s goes without: %s", card["id"], repr(job.exception())[:120] if job.done() else "too slow")
-                return nothing
-            return job.result()
-
-        data = of(facts, {})
-        pictures = of(photos, []) or [m for m in data.get("materials", []) if m.get("kind") == "photo"]
+    async def _found(self, card: dict, model: str, photos: asyncio.Task | None) -> dict | None:
+        """The facts in their form. Pictures take several times as long as facts: they are in it when they are there by then, and nobody waits for them."""
+        facts = asyncio.create_task(asyncio.to_thread(lookup.look_up, card["ask"], model, None, card.get("location"), "\n".join(card.get("said") or ()), True, True))
+        await asyncio.wait([facts], timeout=LOOK_UP_S)
+        data = _done(card, facts, {})
         async with asyncio.timeout(DRAW_S):
-            form = await asyncio.to_thread(drawn, card, data, pictures, model)
-        if form is None and pictures and card.get("text"):
-            form = {**plain(card), "form": "photo", "photos": [{"key": pictures[0]["key"], "of": pictures[0].get("of") or ""}], "source": pictures[0].get("source") or ""}
-            return {**form, "source": " · ".join(filter(None, (UNCHECKED, form["source"])))} if card.get("search") else form
-        return {**form, "source": UNCHECKED} if form and card.get("search") and not any(value for key, value in data.items() if key not in ("asked", "now", "not_found")) else form
+            form = await asyncio.to_thread(drawn, card, data, _done(card, photos, []) if photos and photos.done() else [], model)
+        return {**form, "source": UNCHECKED} if form and not any(value for key, value in data.items() if key not in ("asked", "now", "not_found")) else form
 
     # ------------------------------------------------------- from the page
 

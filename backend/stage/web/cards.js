@@ -19,7 +19,7 @@ const points = (list) => el('ul', 'k-items', list.map((item) => el('li', '', ite
 const BODY = {
   word: (f) => lines(f.text),
   note: (f) => lines(f.text),
-  photo: (f) => el('div', 'k-beside', photo(f.photos[0]), el('div', '', lines(f.text), f.facts ? facts(f.facts) : null)),
+  photo: (f) => (f.photos.length ? el('div', 'k-beside', photo(f.photos[0]), el('div', '', lines(f.text), f.facts ? facts(f.facts) : null)) : [...lines(f.text), f.facts ? facts(f.facts) : null]),
   gallery: (f) => [el('div', 'k-gallery', f.photos.map(photo)), ...lines(f.text)],
   facts: (f) => [facts(f.facts), ...lines(f.text)],
   number: (f) => [el('p', 'k-number', f.number, f.unit ? el('small', '', f.unit) : null), ...lines(f.text)],

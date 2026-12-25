@@ -1400,7 +1400,7 @@ def _still_meant(materials: list[dict], see: dict, in_3d: bool) -> list[dict]:
             or m["kind"] == "video" and any(set(finder.words_of(n)) <= set(finder.words_of(m["of"])) for n in names)]  # "뮤츠" is another one than "뮤"
 
 
-def _look(ask: str, model: str, have: dict | None, location: dict | None, said: str, show: Callable[[dict], None], guests: bool = False) -> dict:
+def _look(ask: str, model: str, have: dict | None, location: dict | None, said: str, show: Callable[[dict], None], guests: bool = False, facts_only: bool = False) -> dict:
     t0 = time.monotonic()
     have = json.loads(json.dumps(have or {}, ensure_ascii=False))  # it is still on a screen, and this one grows
     JOBS.submit(partial(_warm, location))  # the sky over the phone is asked for most; it costs nothing to have it ready
@@ -1421,6 +1421,8 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
         lost.append(ask)
     if guests and plan.pop("work", None):
         lost.append("작업 기록")
+    if facts_only:
+        plan = {**{k: v for k, v in plan.items() if k not in ("video", "map", "song")}, "see": {}}
     planned = time.monotonic() - t0
     if plan.get("song"):
         return {"song": plan["song"]}
@@ -1521,13 +1523,14 @@ def _warm(location: dict | None):
         log.info("no sky yet: %s", str(exc)[:120])
 
 
-def look_up(ask: str, model: str, have: dict | None = None, location: dict | None = None, said: str = "", guests: bool = False) -> dict:
+def look_up(ask: str, model: str, have: dict | None = None, location: dict | None = None, said: str = "", guests: bool = False, facts_only: bool = False) -> dict:
     """The true data behind an answer.
 
     `have` is the data of the moment before, `said` the last words between the boss and Velody: both only serve to
     understand a follow-up. `location` is {"lat", "lon"} of the phone. What could not be found is named in `not_found`.
+    `facts_only`: nothing to look at is fetched, which takes several times as long as the facts.
     """
-    return _look(ask, model, have, location, said, lambda _: None, guests)
+    return _look(ask, model, have, location, said, lambda _: None, guests, facts_only)
 
 
 async def look_up_stream(ask: str, model: str, have: dict | None = None, location: dict | None = None,
