@@ -30,8 +30,7 @@ def readable(name: str) -> bool:
     """Whether this calendar of his is connected now: the company's by either of its ways, his own only through Claude."""
     if name == COMPANY:
         return company.way("calendar") is not None
-    if cr.state(cr.GOOGLE)["state"] == "":  # whether it is there has not been looked at yet
-        cr.look(cr.GOOGLE)
+    cr.look(cr.GOOGLE)  # never looked at, or he may have connected it again since; ``look`` itself lets a failure rest
     return cr.there(cr.GOOGLE)
 
 

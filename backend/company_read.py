@@ -301,7 +301,7 @@ def _follow(lines: queue.Queue, tool: str, inputs: list[dict] | None) -> list[li
         if kind == "system" and event.get("subtype") == "init":
             stands = {server.get("name"): server.get("status") for server in event.get("mcp_servers") or ()}
             if tool not in event["tools"]:
-                log.warning("no connector: %s", stands.get(SERVER))
+                log.warning("no connector: %s", stands.get(next(name for name, prefix in PREFIX.items() if tool.startswith(prefix))))
                 raise Unread(GONE if stands else SIGNED_OUT)
             if more := set(event["tools"]) - {tool}:
                 raise _More(more)
