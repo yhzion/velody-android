@@ -1,11 +1,13 @@
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
 import urllib.error
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -221,6 +223,153 @@ class PrepareTest(unittest.TestCase):
         self.assertTrue(recent.exists())
         total = sum(p.stat().st_size for p in self.cache.iterdir())
         self.assertLessEqual(total, 900)
+
+
+REFUSED = ("yt-dlp failed (1): ERROR: [youtube] vid0aaaa: Sign in to confirm you’re not a bot. This helps protect our community. "
+           "Use --cookies-from-browser or --cookies for the authentication.")
+
+
+class RefusedTest(unittest.TestCase):
+    """YouTube refuses a computer that has asked for too much: "Sign in to confirm you're not a bot". Measured 2026-12-25: at 06:02, five
+    hours into a night of learning dances, until 08:03. "Feliz Navidad" was asked for at 07:45 and could not be had."""
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.cache, self.cookies = Path(folder.name) / "music", Path(folder.name) / "youtube-cookies.txt"
+        patch = mock.patch.multiple(music, COOKIE_FILE=self.cookies, _refused_at=float("-inf"))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def ytdlp(self, serves: Callable[[list[str]], bool], calls: list[list[str]]) -> Callable:
+        """yt-dlp's command line. `serves` tells whether a call with these arguments is answered with the song or with YouTube's refusal."""
+        def runner(args):
+            calls.append(list(args))
+            if not serves(args):
+                raise MusicError(REFUSED)
+            Path(args[args.index("-o") + 1].replace("%(ext)s", "m4a")).write_bytes(b"x" * 400)
+            return ""
+        return runner
+
+    @staticmethod
+    def signed(args: list[str]) -> bool:
+        return "--cookies" in args
+
+    def after(self, seconds: float):
+        """The clock, `seconds` from now."""
+        return mock.patch.object(music.time, "monotonic", return_value=time.monotonic() + seconds)
+
+    def helper(self, signed_in: bool) -> music.Helper:
+        """yt-dlp as a process that stays, played by lines that refuse this computer as anybody and, unless `signed_in`, as him too."""
+        script = ("import sys, json\n"
+                  "for line in sys.stdin:\n"
+                  "    n, do, what, more = json.loads(line)\n"
+                  f"    if do == 'sign in' and {signed_in!r}:\n"
+                  "        open(more.replace('%(ext)s', 'm4a'), 'wb').write(b'x')\n"
+                  "        print(json.dumps([n, True, '']))\n"
+                  "    else:\n"
+                  "        print(json.dumps([n, False, 'yt-dlp failed: ERROR: [youtube] ' + what + ': Sign in to confirm you’re not a bot. This helps protect our community.']))\n")
+        helper = music.Helper((sys.executable, "-uc", script))
+        self.addCleanup(lambda: helper._process and helper._process.kill())
+        return helper
+
+    def test_a_refusal_is_told_apart_and_youtube_is_asked_once(self) -> None:
+        calls: list[list[str]] = []
+        with self.assertRaises(music.SignInRequired) as refused:
+            prepare("vid0aaaa", cache_dir=self.cache, runner=self.ytdlp(lambda args: False, calls))
+        self.assertIsInstance(refused.exception, MusicError)
+        self.assertFalse(refused.exception.signed)
+        self.assertEqual([self.signed(args) for args in calls], [False])
+        self.assertTrue(music.refused())
+
+    def test_with_his_cookies_the_song_is_asked_for_signed_in_and_so_is_the_next(self) -> None:
+        self.cookies.write_text("# Netscape HTTP Cookie File\n")
+        calls: list[list[str]] = []
+        ytdlp = self.ytdlp(self.signed, calls)
+        with self.assertLogs("velody.music", "WARNING") as logged:
+            self.assertTrue(prepare("vid0aaaa", cache_dir=self.cache, runner=ytdlp).exists())
+        self.assertIn("vid0aaaa is asked for signed in", logged.output[0])
+        self.assertEqual([self.signed(args) for args in calls], [False, True])
+        self.assertEqual(calls[1][calls[1].index("--cookies") + 1], str(self.cookies))
+        with self.after(music.REFUSED_S / 2):
+            self.assertTrue(prepare("vid1aaaa", cache_dir=self.cache, runner=ytdlp).exists())
+        self.assertEqual([self.signed(args) for args in calls[2:]], [True], "a computer that has just been refused is not asked as anybody again")
+        with self.after(2 * music.REFUSED_S):
+            self.assertFalse(music.refused())
+            prepare("vid2aaaa", cache_dir=self.cache, runner=self.ytdlp(lambda args: True, calls))
+        self.assertEqual([self.signed(args) for args in calls[3:]], [False], "two hours later anybody is asked first again")
+
+    def test_cookies_that_do_not_sign_in_are_told_of(self) -> None:
+        self.cookies.write_text("# Netscape HTTP Cookie File\n")
+        calls: list[list[str]] = []
+        ytdlp = self.ytdlp(lambda args: False, calls)
+        with self.assertLogs("velody.music", "WARNING"), self.assertRaises(music.SignInRequired) as refused:
+            prepare("vid0aaaa", cache_dir=self.cache, runner=ytdlp)
+        self.assertTrue(refused.exception.signed)
+        with self.assertRaises(music.SignInRequired) as refused:
+            prepare("vid1aaaa", cache_dir=self.cache, runner=ytdlp)
+        self.assertTrue(refused.exception.signed)
+        self.assertEqual([self.signed(args) for args in calls], [False, True, True], "a song after a refusal is not asked as anybody again")
+
+    def test_a_night_of_learning_never_signs_in(self) -> None:
+        self.cookies.write_text("# Netscape HTTP Cookie File\n")
+        calls: list[list[str]] = []
+        with self.assertRaises(music.SignInRequired):
+            prepare("vid0aaaa", cache_dir=self.cache, runner=self.ytdlp(self.signed, calls), sign_in=False)
+        self.assertEqual([self.signed(args) for args in calls], [False])
+
+    def test_what_the_helper_is_refused_the_command_line_is_not_asked(self) -> None:
+        helper = self.helper(signed_in=True)  # cookies would be served; he has given none
+        with mock.patch.object(music, "_helper", helper), mock.patch.object(music, "_run_ytdlp") as command:
+            with self.assertRaises(music.SignInRequired) as refused:
+                prepare("vid0aaaa", self.cache)
+        command.assert_not_called()
+        self.assertFalse(refused.exception.signed)
+        self.assertEqual((helper._count, music.refused()), (1, True), "it is not asked to sign in")
+
+    def test_signed_in_the_helper_is_asked_signed_in_and_then_asked_so_at_once(self) -> None:
+        self.cookies.write_text("# Netscape HTTP Cookie File\n")
+        helper = self.helper(signed_in=True)
+        with mock.patch.object(music, "_helper", helper), mock.patch.object(music, "_run_ytdlp") as command, self.assertLogs("velody.music", "WARNING") as logged:
+            self.assertTrue(prepare("vid0aaaa", self.cache).exists())
+            self.assertTrue(prepare("vid1aaaa", self.cache).exists())
+        command.assert_not_called()
+        self.assertEqual((helper._count, len(logged.records)), (3, 1), "fetch, sign in; then sign in at once")
+        self.assertIn("vid0aaaa is asked for signed in", logged.output[0])
+
+    def test_cookies_that_do_not_sign_in_are_told_of_by_the_helper_too(self) -> None:
+        self.cookies.write_text("# Netscape HTTP Cookie File\n")
+        helper = self.helper(signed_in=False)
+        with mock.patch.object(music, "_helper", helper), mock.patch.object(music, "_run_ytdlp") as command, self.assertLogs("velody.music", "WARNING"):
+            for song in ("vid0aaaa", "vid1aaaa"):
+                with self.assertRaises(music.SignInRequired) as refused:
+                    prepare(song, self.cache)
+                self.assertTrue(refused.exception.signed)
+        command.assert_not_called()
+        self.assertEqual(helper._count, 3)
+
+    def test_youtubes_words_on_the_command_line_are_told_apart(self) -> None:
+        for said, kind in (("ERROR: [youtube] vid0aaaa: Sign in to confirm you’re not a bot. This helps protect our community.", music.SignInRequired),
+                           ("ERROR: [youtube] vid0aaaa: Video unavailable", MusicError)):
+            done = subprocess.CompletedProcess(("yt-dlp", "--version"), 1, "", said)
+            with mock.patch.object(music.subprocess, "run", return_value=done), self.assertRaises(kind) as failed:
+                music._run_ytdlp(["--version"], None)
+            self.assertIs(type(failed.exception), kind)
+
+    def test_a_line_of_his_cookie_file_is_never_repeated_and_a_refusal_far_down_is_still_seen(self) -> None:
+        """yt-dlp prints the whole line of a cookie file that it cannot read (measured with 2026.12.12)."""
+        unread = "WARNING: skipping cookie file entry due to invalid length 1: '.youtube.com TRUE / TRUE 0 SID s3cret'\n"
+        for said, kind in ((unread + "WARNING: [youtube] nothing of note\n" * 20 + "ERROR: [youtube] vid0aaaa: Sign in to confirm you’re not a bot.", music.SignInRequired),
+                           ("ERROR: invalid Netscape format cookies file 'c.txt': '.youtube.com\\tFALSE\\t/\\ts3cret'", MusicError)):
+            done = subprocess.CompletedProcess(("yt-dlp",), 1, "", said)
+            with mock.patch.object(music.subprocess, "run", return_value=done), self.assertRaises(kind) as failed:
+                music._run_ytdlp(["--cookies", str(self.cookies)], None)
+            self.assertNotIn("s3cret", str(failed.exception))
+
+    def test_a_computer_that_has_just_started_has_not_been_refused(self) -> None:
+        """The clock that counts may stand near nothing then."""
+        subprocess.run([sys.executable, "-c", "import time, music; time.monotonic = lambda: 10.0; assert not music.refused()"],
+                       cwd=Path(music.__file__).parent, check=True)
 
 
 LRC = """[ar:아이유]
@@ -573,6 +722,11 @@ class HelperTest(unittest.TestCase):
             with self.assertRaises(music.MusicError):
                 helper.ask("search", "bad", 1, limit)
             self.assertEqual(helper.ask("search", "good", 1, 5), "good")
+
+    def test_a_refusal_that_the_helper_reports_is_told_apart(self) -> None:
+        helper = self.helper('print(json.dumps([n, False, "yt-dlp failed: ERROR: [youtube] x: Sign in to confirm you’re not a bot. This helps protect our community."]))')
+        with self.assertRaises(music.SignInRequired):
+            helper.ask("fetch", "x", "p")
 
     def test_what_the_helper_cannot_do_the_command_line_does(self) -> None:
         broken = music.Helper(("/nonexistent",))

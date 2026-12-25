@@ -361,6 +361,13 @@ class FetchTest(unittest.TestCase):
         with self.assertRaises(point_dance.music.MusicError):
             self.fetched({})
 
+    def test_who_youtube_refuses_is_not_asked_the_long_way(self):
+        """2026-12-25: a night went on asking YouTube for seven minutes after it had said "Sign in to confirm you're not a bot"."""
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(point_dance.music, "_run_ytdlp", side_effect=point_dance.music.SignInRequired("Sign in to confirm you’re not a bot")) as asked, \
+                self.assertRaises(point_dance.music.SignInRequired):
+            point_dance._fetch("vid", Path(folder), True)
+        self.assertEqual(len(asked.call_args_list), 1)
+
 
 class PreparedTest(Dances):
     def prepared(self, track: dict, learned=None) -> list[dict]:

@@ -39,7 +39,7 @@ import roles as role_pool
 import side_talk
 import speech
 from memory import is_secret
-from music import _NOISE_RE, _called, _named_alike
+from music import _NOISE_RE, _called, _named_alike, SignInRequired
 import teaching
 from answer import NO_MODEL, Answer, Question, Ready, Refused, Turn, as_facts, history, merged, tell_about, told_about
 
@@ -289,6 +289,14 @@ def song_name(track: dict) -> str:
     return f"{track['artist']}의 {title}" if track.get("artist") else title
 
 
+def youtube_refusal(refused: SignInRequired) -> str:
+    """Why YouTube gave him no song, as the mind hears it. It is not that she is stuck: told so on 2026-12-25, he answered "YT DLP를 통해서
+    가져와 줘", which is how songs are fetched."""
+    if refused.signed:
+        return "유튜브가 이 컴퓨터에 노래를 주지 않고 있고, 로그인한 쿠키로도 받아 오지 못했다. 쿠키 파일을 새로 내보내야 한다"
+    return "유튜브가 이 컴퓨터에 노래를 주지 않고 있어서 받아 올 수 없다. 전에는 두 시간쯤 지나 풀렸다"
+
+
 class Actions:
     """Facts and actions for one gateway; one instance shared by all phones."""
 
@@ -377,6 +385,11 @@ class Actions:
     def holds_his(job) -> bool:
         """Whether what a job says may hold something of his. The bare names of his tabs are nothing: every order to a tab looks at them."""
         return any(one != agent_acts.agent_reach.TAB_LIST for one in job.read)
+
+    def about_his(self, job) -> bool:
+        """Whether a job that goes on with ``job`` must be one that reads his mail or calendar: the one before was one, or wanted something changed
+        there. Any other sees nothing of what stands there (2026-12-25: it said an event that was never made still stood there)."""
+        return job.private or any(kind in agent_acts.PRIVATE_ACTS for kind in self.agent.wanted(job))
 
     def forget_private(self, session) -> None:
         """When that time is over, what she has said in it goes: from here on her words are again part of what is searched for and handed over."""
@@ -1254,8 +1267,8 @@ class Actions:
             raise Refused("한 문장에 든 두 부탁이 같은 말로 적혀서 하나만 했다. 나머지 하나를 따로 말해 달라고 한다")
         turn.sent.append(told or order)
         needs = means.private(told or order)
-        # What goes on from his mail or calendar stays as shut in as they are.
-        private = needs is not None or after is not None and after.private or session.context.get("private_last", False) and consent.points(turn.words)
+        # What goes on from his mail or calendar, or from a change made to them, stays as shut in as they are.
+        private = needs is not None or after is not None and self.about_his(after) or session.context.get("private_last", False) and consent.points(turn.words)
         if not told and not private and self.confides_mail(session):  # not even to be read on a button
             raise Refused("보스의 메일이나 일정에 있던 것을 인터넷에서 찾거나 화면에 띄우지 않는다. 무엇을 할지 보스가 직접 말해 달라고 한다")
         if private and (busy := [job.order for job in self.agent.recent() if job.state == "working" and not job.private]):
@@ -1411,8 +1424,13 @@ class Actions:
 
             async def again(phone) -> None:
                 await self.phone(phone).let_boss_finish()
-                if self.wanted(phone, turn) and not await self.play(phone, tracks, phone.context["playlist"]["query"]):
-                    raise Refused("그 노래를 다시 받아 오다가 막혔다")
+                if self.wanted(phone, turn):
+                    try:
+                        played = await self.play(phone, tracks, phone.context["playlist"]["query"])
+                    except SignInRequired as refused:
+                        raise Refused(youtube_refusal(refused)) from None
+                    if not played:
+                        raise Refused("그 노래를 다시 받아 오다가 막혔다")
 
             return Ready(again, after_words=True)
         if do == "wish":
@@ -1439,9 +1457,13 @@ class Actions:
                 return True
             if turn.dance and (turn.either or turn.mood) and (dance := await self.stage.dance(tracks[0], DANCE_S)) != "known":  # it is known only now which song it is
                 await tell_about(self, phone, turn.ask, {"song": song_name(tracks[0]), "dance": DANCES[dance]}, asks=False)
-            if await self.play(phone, tracks, turn.ask):
-                return True
-            await tell_about(self, phone, turn.ask, {"failed": f"{song_name(tracks[0])}: 곡을 받아 오다가 막혔다"}, plain=NO_MODEL)
+            try:
+                if await self.play(phone, tracks, turn.ask):
+                    return True
+                why = "곡을 받아 오다가 막혔다"
+            except SignInRequired as refused:
+                why = youtube_refusal(refused)
+            await tell_about(self, phone, turn.ask, {"failed": f"{song_name(tracks[0])}: {why}"}, plain=NO_MODEL)
             return False
 
         propose = None
@@ -2048,7 +2070,8 @@ class Actions:
     async def agent_asks(self, session, asked: str, moment: str, job) -> None:
         """The agent's report has ended with an offer to do something. His yes to it is for the agent and for nothing else that waits."""
         async def go_ahead(phone, *, proof) -> None:
-            await self.entrust(phone, f"네 보고 끝에 물은 \"{asked}\"에 보스가 버튼을 눌러 그렇게 하라고 했다.", "task", merged(phone.transcript), moment, None, job, job.private)
+            await self.entrust(phone, f"네 보고 끝에 물은 \"{asked}\"에 보스가 버튼을 눌러 그렇게 하라고 했다.", "task", merged(phone.transcript), moment, None, job,
+                               self.about_his(job) or means.private(asked) is not None)
 
         question = Question(asked, [YES, NO], [go_ahead, None], kind="order", told=asked, say=answer.AGREED, heard=asked, button=True)
         await self.in_line(session, [(question, partial(self._ask, turn=Turn(template="agent"), question=question))])
@@ -2433,7 +2456,7 @@ class Actions:
         return ready
 
     async def play(self, session, tracks: list[dict], query: str) -> bool:
-        """Start a playlist; False when its first song could not be fetched."""
+        """Start a playlist; False when its first song could not be fetched, and ``SignInRequired`` when YouTube refuses this computer."""
         self._playlist += 1
         playlist = self._playlist
         started = time.monotonic()
@@ -2449,6 +2472,8 @@ class Actions:
             forget = getattr(session, "unsteer", None)
             if forget is not None:
                 forget(str(tracks[0].get("title") or ""))  # the card must not keep promising a song that will not play
+            if isinstance(exc, SignInRequired):
+                raise  # he is told why, in so many words
             return False
         log.info("play %s ready in %.1fs", first.get("id"), time.monotonic() - started)
         if playlist != self._playlist:
