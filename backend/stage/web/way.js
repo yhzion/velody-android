@@ -103,7 +103,7 @@ export function planned({ music, plan, screen }) {
     return { n: l.n, t: l.t, end: l.end, chars: l.chars, text: l.text, on, falls: !!s.lines?.[l.n]?.act, long: l.text.length, large: plan.large ?? 1 };
   });
   const seed = Math.floor(chance([...String(music.id ?? music.title)].reduce((a, c) => (Math.imul(a, 31) + c.codePointAt(0)) | 0, 7)) * 1e6);
-  return { music: { beats: music.beats, duration: music.duration ?? music.beats.duration, points: music.points, along: music.along }, scenes, lines, screen, seed };
+  return { music: { beats: music.beats, duration: music.duration ?? music.beats.duration, along: music.along }, scenes, lines, screen, seed };
 }
 
 /** The matters and forms of a scene as the page needs them, with the opening or the upper side that a form has. */
@@ -198,7 +198,8 @@ export class Way {
     Object.assign(this, { seed, screen });
     this.beats = music.beats;
     this.duration = Math.max(8, music.duration || 240);
-    this.points = music.points?.length ? music.points : music.along ? [[0, music.along.from], [music.along.till, this.duration]] : [[0, this.duration]];
+    // Her limbs stay out before the first beat and after the last, even without a score. The invitation has its own framing.
+    this.points = music.along ? [[0, music.along.from], [music.along.till, this.duration]] : [[0, this.duration]];
     this.lens = lens(screen.w, screen.h);
     const kept = old ? old.scenes.filter((s) => s.t < keep) : [];
     const last = kept.at(-1);
@@ -1524,7 +1525,7 @@ export class Way {
         start = end;
       }
     }
-    if (this.points.length) spots.sort((a, b) => a.t - b.t);
+    spots.sort((a, b) => a.t - b.t);
     singalong.comes(this, s, spots, put, forward);
     const after = s.leave;
     if (after) { // she is the first through it
@@ -1590,7 +1591,8 @@ export class Way {
   /** Leave the whole reach in frame without shrinking a dance to fit a distant lyric board. The feet stay on the ground. */
   solo(s) {
     const { tx, ty } = this.lens;
-    const shift = new Float64Array(s.n * 3);
+    const target = new Float64Array(s.n * 3);
+    const basis = new Float64Array(s.n * 4);
     const before = this.scenes[s.k - 1]?.leave;
     const call = this.along?.place && this.along.hold;
     for (let i = 0; i < s.n; i++) {
@@ -1605,6 +1607,7 @@ export class Way {
       const cam = this.at(t, s);
       const [u, v, d] = this.seen(cam, [h[j], h[j + 1] + h[j + 4], h[j + 2]]);
       if (d < 1 || cam.up[1] < 0.85) continue;
+      weight *= smooth(d - 1) * smooth((cam.up[1] - 0.85) / 0.1);
       const zoom = this.zoom(t), right = cross3(cam.look, cam.up);
       const height = ty * d / zoom, width = tx * d / zoom;
       const wanted = Math.min(height * (s.hook || s.move === 'orbit' ? 0.25 : 0.19), width * 0.24);
@@ -1633,17 +1636,26 @@ export class Way {
       }
       if (radius <= 0) continue;
       const edge = width * 0.96 - WIDE * radius;
-      const aside = clamp(inner ? side * Math.max(u * side, inner) : u, -edge, edge) - u;
-      shift[i * 3] = aside * right[0] * weight;
-      shift[i * 3 + 1] = (radius - h[j + 3]) * weight;
-      shift[i * 3 + 2] = aside * right[2] * weight;
+      const x = clamp(inner ? side * Math.max(u * side, inner) : u, -edge, edge);
+      // A lift changes metres per pixel very quickly. Ease the composition, not the distances in those metres.
+      target[i * 3] = x / width * weight;
+      target[i * 3 + 1] = radius / width * weight;
+      target[i * 3 + 2] = weight;
+      basis[i * 4] = width;
+      basis[i * 4 + 1] = u;
+      basis[i * 4 + 2] = right[0];
+      basis[i * 4 + 3] = right[2];
     }
-    const soft = eased(shift, 3, 0.24);
+    const soft = eased(target, 3, 0.24);
     for (let i = 0; i < s.n; i++) {
+      const k = i * 4, weight = target[i * 3 + 2];
+      if (!weight) continue;
       const j = (i + s.pad) * 5;
-      s.she[j] += soft[i * 3];
-      s.she[j + 3] += soft[i * 3 + 1];
-      s.she[j + 2] += soft[i * 3 + 2];
+      const scale = basis[k] / soft[i * 3 + 2];
+      const aside = (soft[i * 3] * scale - basis[k + 1]) * weight;
+      s.she[j] += aside * basis[k + 2];
+      s.she[j + 3] = lerp(s.she[j + 3], soft[i * 3 + 1] * scale, weight);
+      s.she[j + 2] += aside * basis[k + 3];
     }
   }
 

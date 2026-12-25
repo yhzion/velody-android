@@ -428,13 +428,17 @@ const TESTS = {
       const board = { n: 1, verse: 1, t0: 0, read: 3, on: 'stand', x: 8, z: -1.4 * side, facing: Math.PI, pan: 0.14 * side, fit: 0.8, whole: { y0: 1.6, w: 7.2, h: 2.6 } };
       const repeat = (values) => Float64Array.from({ length: n * values.length }, (_, i) => values[i % values.length]);
       const scene = { k: 0, t: 0, n, pad: 0, boards: [board], at: repeat([0, 2, 0]), looks: repeat([1, 0, 0]), ups: repeat([0, 1, 0]), she: repeat([10, 0, -0.4 * side, 0.8, 0]) };
+      // The lens pulls out of a miniature. The same fraction of the picture now spans twelve times the distance.
+      for (let i = n / 2; i < n; i++) scene.she[i * 5] *= 12;
       const way = Object.assign(Object.create(Way.prototype), { scenes: [scene], points: [[0, 3]], lens: screen, near: repeat([1]) });
       way.solo(scene);
-      const [x, y, z, r] = way.read(scene, 'she', 1.5, [], 5);
       const stand = way.host(board)[0].parts[0];
-      assert((side * z - 1.65 * r) / x > (side * board.z + stand.w / 2) / (board.x - stand.d / 2), 'the stand hides her');
-      assert((Math.abs(z) + r * 2.8) / x < screen.tx, 'her fingertips leave the frame');
-      assert(r / x * 475 / screen.tx > 50 && y === 0, 'she is tiny or floating');
+      for (const t of [1, 1.5 - 1 / RATE, 1.5, 2]) {
+        const [x, y, z, r] = way.read(scene, 'she', t, [], 5);
+        assert((side * z - 1.65 * r) / x > (side * board.z + stand.w / 2) / (board.x - stand.d / 2), 'the stand hides her');
+        assert((Math.abs(z) + r * 2.8) / x < screen.tx, 'her fingertips leave the frame');
+        assert(r / x * 475 / screen.tx > 50 && y === 0, 'she is tiny or floating');
+      }
     }
   },
   'the camera can pass behind her without changing the dance, the jump or the standing foot': () => {

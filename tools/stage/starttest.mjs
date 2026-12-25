@@ -58,6 +58,7 @@ for (const id of ['first', 'second']) {
 }
 // Nobody has seen a dance to this song, and she has arms, legs and fingers all the same, also while he has stopped it.
 assert.deepEqual(await limbs(1500), [1, 1, 1], 'she has no limbs in a song');
+assert.equal(await page.evaluate(() => __stage.take.way.grown(1)), 1, 'no room for her limbs without a dance');
 await page.evaluate(() => velody.receive({ type: 'music', id: 'second', position: 3000, playing: false }));
 assert.deepEqual(await limbs(2500), [1, 1, 1], 'she loses her limbs while the song rests');
 await over();
@@ -105,6 +106,7 @@ const dance = await page.evaluate(async () => {
 });
 assert.equal(dance.many, 1, 'there are doubles in a group song');
 assert.ok(!dance.outside && dance.poses > 4 && dance.floor === 1, `not dancing in the space: ${JSON.stringify(dance)}`);
+assert.equal(await page.evaluate(() => __stage.take.way.grown(__stage.take.way.duration - 0.1)), 1, 'the framing ends on the last beat, before the song ends');
 assert.ok(dance.moving > 2, 'no intermediate poses at half simulation rate');
 assert.ok(dance.below === 0 && dance.rises > 0.04, `lost the floor or the jump: ${JSON.stringify(dance)}`);
 

@@ -67,8 +67,7 @@ export class Take {
   /** Nothing is known of any song. */
   end() {
     this.singer?.play(null);
-    this.music = this.way = this.next = this.score = null;
-    this.points = [];
+    this.music = this.way = this.next = null;
     this.plan = null;
     this.verses.clear();
     for (const set of this.sets.values()) set.dispose();
@@ -96,27 +95,6 @@ export class Take {
     this.changed = true;
   }
 
-  /** Reserve room from the actual stitched score, not just its signature or what was originally planned. */
-  dances(v) {
-    const score = v?.dancer?.score;
-    if (!score || score === this.score || v.dancer.id !== this.music.id) return;
-    this.score = score;
-    const { beats } = this.music.beats;
-    const at = (count) => beats[clamp(Math.round(score.first + count * score.per), 0, beats.length - 1)];
-    const points = [];
-    if (score.slots.length && beats.length) {
-      const from = at(score.slots[0].from), end = at(score.total);
-      const { along } = this.music;
-      if (along) {
-        if (from < along.from) points.push([from, along.from]);
-        if (end > along.till) points.push([along.till, end]);
-      } else points.push([from, end]);
-    }
-    if (`${points}` === `${this.points}`) return;
-    this.points = points;
-    this.changed = true;
-  }
-
   verse(n, cue, korean) {
     this.verses.tell(n, cue, korean);
   }
@@ -139,7 +117,7 @@ export class Take {
     this.changed = false;
     this.turned = false;
     this.worker ??= Object.assign(new Worker(new URL('bake.js', import.meta.url), { type: 'module' }), { onmessage: ({ data }) => this.built(data) });
-    this.worker.postMessage({ lay: { music: { ...this.music, points: this.points }, plan: this.plan, screen: { w: this.w, h: this.room } }, keep: now + SOON, anew: now < 0.5 || !this.way });
+    this.worker.postMessage({ lay: { music: this.music, plan: this.plan, screen: { w: this.w, h: this.room } }, keep: now + SOON, anew: now < 0.5 || !this.way });
   }
 
   /** The phone has been opened or folded: the same way with its lines set for the other screen. */
@@ -441,7 +419,6 @@ export class Take {
   frame(t, dt, sig, has, v, step) {
     if (!this.ready) return false;
     t = Math.max(0, t);
-    this.dances(v);
     if (this.changed) this.lay(t);
     if (!this.way) return false;
     if (this.turned) this.turn();
