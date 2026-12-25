@@ -33,7 +33,7 @@ const BODY = {
 export function draw({ kind, form, pending }) {
   const body = [BODY[form.form]?.(form) ?? lines(form.text)].flat();
   return el('article', `k-card k-is-${form.form}`,
-    el('header', '', el('div', '', KIND[kind] ? el('span', 'k-kind', KIND[kind]) : null, el('h2', '', form.title)), pending ? el('span', 'k-wait', '찾는 중') : null),
+    el('header', '', el('div', '', KIND[kind] ? el('span', 'k-kind', KIND[kind]) : null, el('h2', '', form.title)), pending ? el('span', 'k-wait', form.text ? '확인 중' : '찾는 중') : null),
     el('div', 'k-body', body),
     form.source ? el('p', 'k-source', form.source) : null);
 }

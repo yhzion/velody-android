@@ -50,7 +50,7 @@ VOICES = ("speech", "singing", "hymn", "sermon", "meeting", "chat", "crowd")  # 
 SURE, UNSURE = 0.75, 0.45
 WITHIN_S = 7.0
 LOOK_TOKENS = 500
-LOOKED_UP = ("answer", "person", "thing", "song")  # a model that chooses quickly is sure of false things: these never stand on its word alone
+LOOKED_UP = ("answer", "term", "person", "thing", "song")  # a model that chooses quickly is sure of false things: these never stand on its word alone
 
 _MODE = r"(?:대화|회의|예배|조용히)\s*(?:지원|도우미|기록)\s*(?:모드)?"
 _OFF = re.compile(_MODE + r"\s*(?:를|을|는|은|좀)?\s*(?:이제\s*)?(?:꺼|끄|끝|종료|중지|그만|멈춰|나가|해제)")
@@ -96,7 +96,7 @@ see: the English and the Korean name of a person, product, company, place or thi
 ASKED = """\nThe last line was said to you, or asks what something is. "벨로디" in it is your name, by which he calls you, and never what he asks about. It gets a card whatever the rules above say: kind "answer", also when it is about a figure. \
 When it asks you to do something (send, enter, play, call, buy, change) and not to find out or show something, kind is "order", whatever it is about. \
 "이게", "그거", "그 사람" mean the last thing or person named in BEFORE that fits, and the card is about that one. Only when none is named there the kind is "unclear" and term is "".
-"earlier" is what was said on other days. When he asks about that, the answer from it stands whole in text, with the day, and search is false; otherwise leave it aside."""
+"earlier" is what was said on other days. When he asks about that, the answer from it stands whole in text, with the day; otherwise leave it aside. search is false only for such an answer and for a sum of figures that he says himself. For every other answer it is true, however sure you are: also for a year, a height or a meaning."""
 
 NOTES = """You write the minutes of what was said around a Korean man, from the lines of a speech recogniser, which mishears words. Write in Korean, in short complete sentences (합니다체).
 Use only what the lines say. Nothing is added, guessed or judged; names that are unclear are left out. If something was left open, say that it is open. Speakers are not known: never claim who said what unless the lines name him.

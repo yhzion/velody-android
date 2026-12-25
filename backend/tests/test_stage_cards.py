@@ -132,6 +132,14 @@ class TableTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.put(self.card()), [])
         self.assertEqual(self.kept, [])
 
+    async def test_what_could_not_be_checked_says_so(self):
+        for n, (facts, form) in enumerate(((OSError("away"), {"form": "none"}), ({"summary": "다른 이야기"}, {"form": "none"}), (OSError("away"), {"form": "word", "title": "RAG", "text": "모델이 아는 뜻이에요."}),
+                                             ({"asked": "RAG가 뭐야?", "now": "10:40", "not_found": ["RAG"]}, {"form": "word", "title": "RAG", "text": "모델이 아는 뜻이에요."}))):
+            got = await self.put(self.card(id=f"c{n}", text="찾은 글로 답해요."), facts=facts, form=form)
+            self.assertEqual((got[-1]["pending"], got[-1]["form"]["source"]), (False, cards.UNCHECKED), (facts, form))
+        got = await self.put(self.card(text="찾은 글로 답해요."), facts={"summary": "RAG는 검색증강생성"}, form={"form": "word", "title": "RAG", "text": "검색한 글로 답하는 방법이에요."})
+        self.assertNotIn(cards.UNCHECKED, got[-1]["form"]["source"])
+
     async def test_who_has_asked_hears_that_nothing_was_found(self):
         got = await self.put(self.card(asked=True), facts=OSError("away"))
         self.assertIn("찾지 못했어요", got[-1]["form"]["text"])

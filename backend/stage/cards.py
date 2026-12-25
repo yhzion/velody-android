@@ -25,6 +25,7 @@ FORMS = ("word", "photo", "gallery", "facts", "number", "list", "compare")
 LOOK_UP_S, DRAW_S = 14.0, 12.0
 STAYS_S = {"scripture": 600.0, "sheet": 600.0}  # until the next one: he reads and sings along with it
 WITH_BUTTONS_S, ASKED_S = 40.0, 45.0
+UNCHECKED = "웹에서 확인하지 못했어요"  # stands where the sources stand, under what a model only believes
 REPLY = "reply"  # the card of an answer to what he said while a song was on the stage
 
 DRAW = """You make one small card for the phone of a Korean man who sits in a conversation. He glances at it for two seconds while people talk. It explains one thing.
@@ -266,7 +267,7 @@ class Table:
             if found:
                 await asyncio.to_thread(store().drawn, card["id"], found)  # he has put it away meanwhile, and finds it whole in the record
             return
-        final = found or {**form, "text": form["text"] or "찾아봤지만 확실한 답을 찾지 못했어요."}
+        final = found or ({**form, "source": UNCHECKED} if form["text"] and card.get("search") else {**form, "text": form["text"] or "찾아봤지만 확실한 답을 찾지 못했어요."})
         await self.lay(card, final, False)
         await asyncio.to_thread(store().drawn, card["id"], final)
 
@@ -294,8 +295,9 @@ class Table:
         async with asyncio.timeout(DRAW_S):
             form = await asyncio.to_thread(drawn, card, data, pictures, model)
         if form is None and pictures and card.get("text"):
-            return {**plain(card), "form": "photo", "photos": [{"key": pictures[0]["key"], "of": pictures[0].get("of") or ""}], "source": pictures[0].get("source") or ""}
-        return form
+            form = {**plain(card), "form": "photo", "photos": [{"key": pictures[0]["key"], "of": pictures[0].get("of") or ""}], "source": pictures[0].get("source") or ""}
+            return {**form, "source": " · ".join(filter(None, (UNCHECKED, form["source"])))} if card.get("search") else form
+        return {**form, "source": UNCHECKED} if form and card.get("search") and not any(value for key, value in data.items() if key not in ("asked", "now", "not_found")) else form
 
     # ------------------------------------------------------- from the page
 
