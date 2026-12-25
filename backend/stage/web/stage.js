@@ -2841,7 +2841,7 @@ const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get(
 // The page lives as long as the app. When the server comes back with other files, the page makes room for its successor as
 // soon as nobody would notice: no song, nobody speaking, no question waiting, nothing on the screen that he may be reading, now or
 // when he comes back.
-const FILES = ['./', 'stage.js', 'player.js', 'player.css', 'lesson.js', 'pace.js', 'velody.js', 'liquid.js', 'body.js', 'face.js', 'score.js', 'tailor.js', 'wardrobe.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js', 'letters.js', 'type.js', 'ink.js', 'field.js', 'signs.js', 'core.js', 'core.wasm', 'tumble.js', 'spell.js', 'take.js', 'way.js', 'singalong.js', 'singer.js', 'verses.js', 'space.js', 'matter.webp', 'forms.js', 'bake.js', 'cards.js', 'cards.css', 'records.js', 'queue.js', 'fit.js'];
+const FILES = ['./', 'stage.js', 'player.js', 'player.css', 'lesson.js', 'pace.js', 'velody.js', 'liquid.js', 'body.js', 'face.js', 'score.js', 'tailor.js', 'wardrobe.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js', 'letters.js', 'type.js', 'ink.js', 'field.js', 'signs.js', 'core.js', 'core.wasm', 'tumble.js', 'spell.js', 'take.js', 'way.js', 'blocking.js', 'obstacles.js', 'singalong.js', 'singer.js', 'verses.js', 'space.js', 'matter.webp', 'forms.js', 'bake.js', 'cards.js', 'cards.css', 'records.js', 'queue.js', 'fit.js'];
 const versions = () => Promise.all(FILES.map((f) => fetch(f, { cache: 'no-cache' }).then((r) => (r.ok ? r.headers.get('etag') : null)))).then((v) => (v.includes(null) ? null : v.join()), () => null);
 let version = versions();
 let outgrown = 0;

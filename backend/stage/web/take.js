@@ -276,11 +276,6 @@ export class Take {
     return was && Math.abs(was.t - s.t) < 0.01 ? { way: this.from.way, s: was, k: 1 - smooth(this.from.u) } : null;
   }
 
-  zoom(t, s) {
-    const old = this.past(t, s);
-    return old ? lerp(this.way.zoom(t), old.way.zoom(t), old.k) : this.way.zoom(t);
-  }
-
   /** It turns its head from where it looked on the other screen to where it looks on this one, softly and no quicker than elsewhere. */
   settle(t, dt) {
     const old = this.past(t, this.way.scene(t));
@@ -443,9 +438,8 @@ export class Take {
     this.detail = to(this.detail, step <= MIDDLE ? 1 : 0, 0.8); // keep colour at the starting step, but not relief
     this.many = to(this.many, has.motes, 0.5);
     this.scale = to(this.scale, has.points, 0.12);
-    const open = 1 / this.zoom(t, s);
-    const { tx, ty } = this.lens; // that of this screen, even while the way is still that of another
-    const view = { tx: tx * open, ty: ty * open, shift: this.lens.shift };
+    const { tx, ty, shift } = this.lens; // that of this screen, even while the way is still that of another; it stays as it is: only the camera moves
+    const view = { tx, ty, shift };
     space.lens = view;
     space.time = t;
     for (const l of layers) space.aim(l);
@@ -515,7 +509,7 @@ export class Take {
       const clear = prev && (/lift|out/.test(prev.kind) ? prev.till : /onto|under|tilt/.test(prev.kind) ? s.t + 9.3 : s.t);
       const until = next && (/into|onto/.test(next.kind) ? next.from : s.end - ({ under: 6, lift: 7.6, tilt: 10 }[next.kind] ?? 0));
       const room = smooth((t - (clear ?? s.t)) / 1.2) * smooth(((until ?? s.end) - t) / 1.2);
-      main.focus = hold * room * this.optics * (s.move === 'push' || s.hook ? 1 : 0.65 * way.grown(t));
+      main.focus = hold * room * this.optics * (s.move === 'push' || s.hook ? 1 : 0.65);
     }
     space.lamps[7] = 0;
     if (sung) space.lamps.set([sung.board.x + sung.n[0] * 1.2, sung.board.y0 + sung.board.h * 0.5, sung.board.z + sung.n[1] * 1.2, glow * (verses.kind === 'neon' ? 1.6 : /wall|wrap|shadow/.test(sung.board.on) ? 1.1 : 0.45) * (0.8 + 0.5 * sig.pulse) * own], 4);

@@ -1306,7 +1306,7 @@ export class Velody {
     this.phase = sig?.phase;
     if (playing) [this.heardBeat, this.heardAt] = [this.time, sig.t];
     const inSong = !this.painter.canvas;
-    const free = (1 - this.dances) * (inSong ? 0.32 : 1);
+    const free = (1 - this.dances) * (inSong ? 0.32 * (this.held?.k ?? 0) : 1);
     const music = this.time - (this.heardBeat ?? -9) < 0.3;
     const dancing = this.felt === 'dance';
     const want = !music ? (dancing ? 0.5 : 0) : dancing ? 1 : this.felt === 'sleepy' ? 0.1 : 0.3;
@@ -1694,7 +1694,7 @@ export class Velody {
 
     // ---- the body as a matrix: tilt, lag, stretch along the way, squash
     const breathe = Math.sin((this.air = (this.air ?? this.slot) + dt * g(KEY.pace)));
-    const size = (pos.r / SKIN) * (g(KEY.size_) + this.swell.x + breathe * g(KEY.breath) * 0.6) * (dance?.size ?? 1);
+    const expression = this.painter.canvas ? 1 : this.held?.k ?? 0;
     const speed = Math.hypot(vel.x, vel.y);
     const e = 0.36 * Math.tanh(speed / (Math.max(pos.r, 12) * 16));
     const dx = speed > 1 ? vel.x / speed : 1;
@@ -1713,6 +1713,9 @@ export class Velody {
     const b = v01 * qx;
     const c = (v01 + lag * v11) * qy;
     const d = v11 * qy;
+    // On the song floor the lens alone sets the scale. Keep the bends, without inflating the whole silhouette.
+    const size = (pos.r / SKIN) * lerp(1 / Math.sqrt(a * d - b * c),
+      (g(KEY.size_) + this.swell.x + breathe * g(KEY.breath) * 0.6) * (dance?.size ?? 1), expression);
     const turned = (out, angle, k) => {
       const cs = Math.cos(angle) * k;
       const sn = Math.sin(angle) * k;
@@ -1726,10 +1729,10 @@ export class Velody {
     const tr = a * a + b * b + c * c + d * d;
     const det2 = (a * d - b * c) ** 2;
     const halo = Math.sqrt(Math.max(0.09, (tr - Math.sqrt(Math.max(0, tr * tr - 4 * det2))) / 2));
-    const x = pos.x + ((dance?.x ?? 0) + g(KEY.shake) * 0.022 * Math.sin(t * 74)) * pos.r;
+    const x = pos.x + ((dance?.x ?? 0) + expression * g(KEY.shake) * 0.022 * Math.sin(t * 74)) * pos.r;
     const bounce = this.hop.y + (dance?.y ?? 0);
     const y = pos.y + (bounce + flat * 0.55 + this.nod.x * 0.12) * pos.r;
-    body.solve();
+    body.solve(expression);
     const frame = turned(this.frameM, lean, size);
     const steps = this.dances > 0.5 ? this.dancer : null;
     body.project(frame, x, y, this.act, dt, this.color, steps?.hands, steps?.fingers, this.rim);
