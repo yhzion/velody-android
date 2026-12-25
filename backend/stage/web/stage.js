@@ -1,7 +1,7 @@
 // The stage. Cues arrive over a WebSocket (or from the app, or from a recording), wait on the clock of the scene, and are
 // drawn the moment they are due. Nothing on this stage ever cuts: whatever comes grows out of what is there, by one
 // mechanism (`transform`), and everything that moves is driven by one frame loop that stops when nobody is looking.
-import { Company, COMPANY, Painter, Velody, VELODY_MOODS } from './velody.js';
+import { Painter, Velody, VELODY_MOODS } from './velody.js';
 import { lipsAt } from './face.js';
 import { readFeel, readRows, Score } from './score.js';
 import { PIECES, readLook, tailored } from './wardrobe.js';
@@ -14,6 +14,8 @@ import { Lesson } from './lesson.js';
 import { Take } from './take.js';
 import { Cards } from './cards.js';
 import { Records } from './records.js';
+import { Player } from './player.js';
+import { Outside } from './outside.js';
 
 const Q = new URLSearchParams(location.search);
 const WATCH = Q.has('watch'); // a big screen that shows what the phone shows: everything comes from there, nothing goes back
@@ -31,6 +33,8 @@ document.body.classList.toggle('app', APP);
 
 /** To the native app; in a plain browser there is nobody to tell. */
 const tell = (m) => window.velodyNative?.postMessage(JSON.stringify(m));
+const transport = APP && !WATCH ? new Player(byId('player'), (action) => tell({ type: 'music', action })) : null;
+const outside = new Outside(byId('outside'), byId('light'));
 
 // What the page did in this frame, for the account of late ones.
 let doing = [];
@@ -80,6 +84,10 @@ const wall = () => tick() / 1000;
 
 const media = { audio: null, data: null }; // the song being staged; `audio` only when no app plays it
 const song = { id: null, at: 0, when: 0, playing: false }; // the app's player, as last heard
+let playback = null;
+function controls() {
+  if (transport) transport.update(media.data?.id === playback?.id ? media.data : playback, playback);
+}
 const songTime = () => song.at + (song.playing ? wall() - song.when : 0);
 const staged = () => media.data && (!media.data.id || song.id === media.data.id); // the app plays what is on stage
 const playing = () => (APP ? !!staged() && song.playing : !!media.audio && !media.audio.paused);
@@ -93,10 +101,13 @@ function now() {
 
 /** The app reports its player about four times a second: small differences are eased away, large ones are a seek. */
 function followSong(m) {
+  playback = m.id ? m : null;
+  controls();
   if (!m.id) { // the app has no song
     account();
     Object.assign(song, { id: null, at: 0, playing: false });
     document.body.classList.remove('performing');
+    if (media.data) rest();
     return;
   }
   const target = m.position / 1000;
@@ -629,7 +640,6 @@ const base = new Velody(velodySvg, 'velody', {});
 velodies.set('velody', base);
 base.dancer = new Dancer();
 base.dancer.repertoire.ready.then(() => base.dancer.warm());
-const company = new Company(velodySvg, base, velodies);
 const dances = new Map(); // song id -> what the server has chosen for her to dance; it may come before the song
 const choreograph = () => base.dancer.repertoire.ready.then(() => media.data ? base.dancer.learn(media.data, dances.get(media.data.id)) : base.dancer.forget());
 const middle = () => [V.w / 2, V.h * 0.46, Math.min(V.w, V.h) * 0.13];
@@ -1509,6 +1519,7 @@ function carry() {
   account();
   if (media.audio) fadeOut(media.audio);
   media.audio = media.data = null;
+  controls();
   base.dancer.forget();
   document.body.classList.remove('performing');
   const past = [...cues.values()];
@@ -1536,7 +1547,6 @@ function carry() {
   for (const id of [...pending.keys()]) arrived(id);
   handsUp = false;
   ownPlace = base.moved = null;
-  company.part(wall());
   for (const [id, v] of velodies) if (id !== 'velody') v.leave(wall());
   base.home = false;
   lastBeat = lastSection = -1;
@@ -1688,6 +1698,7 @@ function undress() {
 
 function applyVelody(el, stream, xml) {
   const parentId = el.getAttribute('parent');
+  if (parentId && media.data) return;
   const childId = `${stream}/${el.getAttribute('id')}`;
   const id = parentId || velodies.has(childId) ? childId : 'velody';
   let v = velodies.get(id);
@@ -2127,6 +2138,7 @@ function receiveCue(stream, xml) {
   if (op === 'velody' && !el.id) el.id = el.hasAttribute('parent') ? 'child' : 'velody';
   const { id } = el;
   if (!id) return;
+  if (transport && stream === 'song' && id === 'title') return;
   if (op === 'act' || op === 'acts' || op === 'piece') return cast(el, op, id, stream);
   const at = el.getAttribute('at');
   if (op === 'add' && expired({ el, stream })) return; // drawn too late: nobody needs its pictures any more
@@ -2224,31 +2236,12 @@ let fading = null;
 /** She goes in when the first scene stands and not before: until then the space is empty and unseen. What was last painted of her on the stage fades while it comes up. */
 function goIn(t) {
   const { canvas, crowd, lost } = base.painter;
-  const alone = !lost && [...crowd].every((v) => v === base || v.like === base);
+  const alone = !lost && crowd.size === 1;
   take.seat(base, t, sig);
-  company.follow();
   if (!alone) return;
   canvas.style.visibility = '';
   fading = canvas.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 600, easing: 'ease-in-out' });
   fading.finished.then(() => crowd.size || (canvas.style.visibility = 'hidden'), () => {});
-}
-/** While she dances all of a song she does not stand in its space: she is before it, at its foot and as large as on an empty stage, so that all who
- *  dance with her are seen. */
-function stepOut() {
-  const [x, , r] = middle();
-  const at = [x, V.safe.y + V.safe.h - r * 1.1, r];
-  take.floor = 1 - (2 * (at[1] - 2 * r)) / V.h; // what is sung goes above her, her hat and her raised hands
-  if (base.painter === take.painter) { // she comes out of it
-    take.singer?.play(null);
-    fading?.cancel();
-    base.into(Painter.of(velodySvg), ...at);
-    company.follow();
-    const { canvas } = base.painter;
-    canvas.style.visibility = '';
-    fading = canvas.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 600, easing: 'ease-in-out' });
-  } else if (Math.abs(base.target.x - at[0]) + Math.abs(base.target.y - at[1]) + Math.abs(base.target.r - r) > 1) base.place(...at);
-  base.placeExpr = null;
-  base.home = true;
 }
 /** Its surface comes up over what was there, once, when its first picture is drawn; from then on there is no change of scene until the song is over. */
 function showSpace(on) {
@@ -2266,7 +2259,6 @@ function leaveSpace() {
   fading?.cancel();
   showSpace(false);
   base.into(Painter.of(velodySvg), ...middle());
-  company.follow();
 }
 
 /** The same words as text, for a phone that cannot draw letters, and for letters that a typeface does not have. */
@@ -2666,11 +2658,11 @@ function light(x, y) {
 
 let press = null;
 addEventListener('pointerdown', (e) => {
-  if (e.target.closest('#sheet, #gear, #question, #cards, #sign, #onair, #support')) return; // the card keeps what lies under it out of reach
+  if (e.target.closest('#sheet, #gear, #question, #cards, #sign, #onair, #support, #player')) return;
   const say = e.target.closest('button[data-say]');
   const thing = e.target.closest('#dock button, [data-material]');
   const { x, y, r } = base.pos;
-  const her = !say && !thing && Math.hypot(e.clientX - x, e.clientY - y) < Math.max(r * 1.15, 34);
+  const her = !song.id && !say && !thing && Math.hypot(e.clientX - x, e.clientY - y) < Math.max(r * 1.15, 34);
   press = { id: e.pointerId, x: e.clientX, y: e.clientY, her, free: !say && !thing && !her };
   base.look(e.clientX, e.clientY);
   if (say || e.target.closest('#dock button')) light(e.clientX, e.clientY);
@@ -2696,8 +2688,9 @@ addEventListener('pointerup', (e) => {
   if (press?.id !== e.pointerId) return;
   const { her, free } = press;
   lift();
+  if (e.target.closest('#player')) return;
   if (her) tell({ type: 'tap' });
-  else if (free && media.data) {
+  else if (free && (APP ? song.id : media.data)) {
     if (APP) tell({ type: 'music', action: song.playing ? 'pause' : 'resume' });
     else if (media.audio?.paused) media.audio.play();
     else media.audio?.pause();
@@ -2927,6 +2920,7 @@ function handle(msg) {
   document.body.classList.toggle('answering', streams.size > 0 && !resting()); // something stands there that he reads
 }
 function takeIn(msg) {
+  if (msg.type === 'outside') return outside.update(msg);
   if (msg.type === 'watched') {
     bigScreen = msg.on; // said again for each one that comes: it does not know yet where the song is
     showOnAir();
@@ -2956,8 +2950,10 @@ function takeIn(msg) {
     letters?.learn(msg.value);
     if (media.data) take?.verses?.learn(msg.value);
   } else if (msg.type === 'data' && msg.key === 'music') {
+    if (transport) msg.value.sleeve = true;
     if (media.data?.id && media.data.id === msg.value.id) { // measured better meanwhile; the song goes on
       Object.assign(media.data, msg.value);
+      controls();
       rehearse();
       choreograph();
       for (const c of [...cues.values(), ...queue.map((q) => q.set).filter(Boolean)]) c.time();
@@ -2966,6 +2962,7 @@ function takeIn(msg) {
     }
     account();
     media.data = msg.value;
+    controls();
     yieldAll();
     base.wardrobe.begin(patterns);
     rehearse();
@@ -3153,6 +3150,7 @@ function loop(ts) {
   const dt = clamp((ts - last) / 1000, 0.001, 0.05);
   last = ts;
   frames++;
+  if (outside.until) outside.frame(dt, !media.data && (!streams.size || resting()), !!media.data);
   const t = now();
   // Everything that measures comes first, while the page is still laid out from the last frame.
   let at = performance.now();
@@ -3179,15 +3177,12 @@ function loop(ts) {
   }
   owed += dt;
   const inside = !!media.data && take?.ready; // she and the words are in the space of the song
-  if (take) take.out = inside && base.dancer.id === media.data.id && base.dancer.whole(t);
   if (inside && (inSpace || take.stands(t))) {
-    if (take.out) stepOut();
-    else if (base.painter === take.painter) take.seat(base, t, sig);
+    if (base.painter === take.painter) take.seat(base, t, sig);
     else goIn(t);
   }
   if (asks !== (inside && playing() && take.asks(t))) tell({ type: 'sing', on: (asks = !asks) }); // his voice does not turn the song down then
   if (frames % pace.has.rate === 0) {
-    company.step(wall(), owed, base.dances > 0.05 ? Math.min(base.dancer.many, pace.has.fine < 2 ? 3 : COMPANY) : 1);
     for (const [id, v] of velodies) {
       if (!v.frame(wall(), owed, sig) && id !== 'velody') {
         v.dispose();
@@ -3195,6 +3190,8 @@ function loop(ts) {
       }
     }
     owed = 0;
+  } else if (inside && base.painter === take.painter && base.dances > 0.5 && base.dancer.score && playing()) {
+    base.frame(wall(), owed, sig, true);
   }
   done('Velody');
   if (base.dancer.queue?.length && performance.now() - ts < 6) base.dancer.prepare();

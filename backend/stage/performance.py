@@ -84,7 +84,7 @@ class Performance:
         try:
             async with asyncio.TaskGroup() as self.group:
                 self.listening = self.group.create_task(self._listen())
-                beside = [self.group.create_task(work) for work in (self._taste(), self._choreograph(), self._learn_dance(), self._color())]
+                beside = [self.group.create_task(work) for work in (self._taste(), self._choreograph(), self._learn_dance(), self._color(), self._sleeve())]
                 while not (self.session and self.whole and self.heard.is_set() and self.now() > self.beats["duration"] - 0.5):
                     await asyncio.sleep(0.5)
                 for task in filter(None, (*beside, self.describing, self.inviting, self.translating)):
@@ -420,7 +420,7 @@ class Performance:
             point = plan["point"]
             if not self.pointed or point != self.pointed["point"]:
                 full = f", all of it from count {point['full']['from']} on" if point and point.get("full") else ""
-                log.info("%s: point choreography: %s", self.track["title"], f"{point['kind']}, {point['name']}{full}, {point.get('dancers', 1)} dancing" if point else "none")
+                log.info("%s: point choreography: %s", self.track["title"], f"{point['kind']}, {point['name']}{full}" if point else "none")
             self.pointed = plan
             await self._send({"type": "dance", "id": self.track["id"], "plan": plan})
 
@@ -435,10 +435,16 @@ class Performance:
         log.info("%s: he is to sing \"%s\" from %.1f s on, %d times", self.track["title"], moment["words"], moment["turns"][0]["t"], len(moment["turns"]))
         await self._tell_all()
 
+    async def _sleeve(self) -> None:
+        await self.concept.covered.wait()
+        if self.concept.sleeve and self.session and self.moment:
+            async with self.telling:
+                await self._tell_music()
+
     async def _tell_music(self) -> None:
         beats = self.beats or songs.unheard(self.track, [])["beats"]  # its measurements follow in a moment
         await self._tell("music", {"type": "data", "key": "music", "value": {
-            "id": self.track["id"], **self.song, "tempo": beats["tempo"], "duration": beats["duration"],
+            "id": self.track["id"], **self.song, **self.concept.sleeve, "radio": bool(self.track.get("radio")), "tempo": beats["tempo"], "duration": beats["duration"],
             "url": self.track["url"], "beats": beats, "lyrics": self.lines, "along": self.along, **({"taste": self.track["taste"]} if "taste" in self.track else {})}})
 
     async def go_on_stage(self, session) -> None:

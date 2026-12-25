@@ -371,6 +371,27 @@ class GatewayCase:
 
 
 class LoopbackTest(GatewayCase, unittest.TestCase):
+    def test_location_updates_and_permission_loss_reach_actions(self):
+        holder, locations = {}, []
+
+        async def script(ws):
+            done = asyncio.Event()
+
+            async def control(session, data):
+                if data["type"] == "location":
+                    locations.append(session.location)
+                    if data.get("off"):
+                        done.set()
+
+            holder["deps"].on_control = control
+            await ws.send(json.dumps({"type": "hello", "device": "test", "mode": "idle"}))
+            await ws.send(json.dumps({"type": "location", "lat": 1, "lon": 2, "accuracy": 15}))
+            await ws.send(json.dumps({"type": "location", "off": True}))
+            await asyncio.wait_for(done.wait(), 2)
+
+        self.run_session([], script, holder=holder)
+        self.assertEqual(locations, [{"lat": 1, "lon": 2, "accuracy": 15}, None])
+
     def test_tap_exchange_returns_audio_and_ends(self):
         async def script(ws):
             await ws.send(json.dumps({"type": "hello", "device": "test", "mode": "idle", "wake": False}))

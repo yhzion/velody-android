@@ -188,7 +188,9 @@ async function shape(job) {
     if (job.made.length % 4 === 0) await breath();
   }
   for (const id of job.made.keys()) send(job, id, false);
-  postMessage({ scene: job.scene, shaped: true });
+  const { heights, x0, z0, step, nx, nz } = ground;
+  const grid = heights.some((v) => v !== 0) ? { heights, x0, z0, step, nx, nz } : null;
+  postMessage({ scene: job.scene, shaped: true, ground: grid }, grid ? [heights.buffer] : []);
 }
 
 /** And how much light comes to every corner of it. */

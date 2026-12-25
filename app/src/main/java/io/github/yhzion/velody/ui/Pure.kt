@@ -4,6 +4,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.yhzion.velody.ui.orb.ORB_BODY
 import io.github.yhzion.velody.voice.Settings
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.min
 
@@ -57,11 +59,9 @@ fun stripMargins(left: Int, right: Int, width: Int, reach: Int): Pair<Int, Int> 
     else -> 0 to 0
 }
 
-fun formatClock(hour: Int, minute: Int): String {
-    val h = ((hour % 24) + 24) % 24
-    val m = ((minute % 60) + 60) % 60
-    return String.format(Locale.US, "%02d:%02d", h, m)
-}
+private val clock = DateTimeFormatter.ofPattern("M월 d일 E요일\na h:mm:ss", Locale.KOREAN)
+
+fun formatClock(now: LocalDateTime): String = clock.format(now)
 
 fun formatBattery(percent: Int, charging: Boolean): String {
     val pct = percent.coerceIn(0, 100)

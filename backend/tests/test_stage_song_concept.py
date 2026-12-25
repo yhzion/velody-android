@@ -86,6 +86,16 @@ class ConceptTest(StageTest):
 
 
 class SourcesTest(ConceptTest):
+    def test_player_shows_catalogue_cover_and_date_but_never_a_video_still(self) -> None:
+        evidence = song_concept.Evidence()
+        evidence.add("video", "frame", "test", picture(1))
+        self.assertEqual(song_concept.sleeve(TRACK, evidence), {})
+        evidence.add("album", "cover", "test", picture(2), "2025-02")
+        result = song_concept.sleeve(TRACK, evidence)
+        self.assertEqual(result["released"], "2025-02")
+        with Image.open(self.kept / Path(result["cover"]).name) as image:
+            self.assertEqual(image.size, (400, 400))
+
     def test_only_what_belongs_to_the_song_and_the_artist_is_found(self) -> None:
         def fetch(url, timeout=10, limit=0):
             at = urllib.parse.urlsplit(url)
@@ -317,6 +327,10 @@ class SongTest(ConceptTest, LateCase):
             while "#a3222b" not in page.space()[-1]["palette"]:
                 await asyncio.sleep(0.01)
             self.assertEqual("#f1e9d8", page.space()[-1]["ink"])
+            songs = [m["value"] for m in page.got if m.get("key") == "music"]
+            self.assertNotIn("cover", songs[0])
+            self.assertTrue(songs[-1]["cover"].endswith("-cover.webp"))
+            self.assertEqual(sum(m["type"] == "play" for m in page.got), 1)
         with mock.patch.object(song_concept, "look_up", look), mock.patch.object(song_concept.models, "stream_model", says(SHEET)):
             self.play(story)
 

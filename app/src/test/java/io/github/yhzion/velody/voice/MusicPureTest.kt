@@ -28,6 +28,36 @@ class MusicPureTest {
     }
 
     @Test
+    fun `shuffle never consumes the current song, back retraces the heard order and unshuffle restores the rest`() {
+        val order = PlayOrder(kotlin.random.Random(12))
+        val tracks = (1..8).map { Track("t$it") }
+        order.add(tracks)
+        order.toggle()
+        val first = order.advance(Track("start"))!!
+        val second = order.advance(first)!!
+        assertFalse(first == second)
+        assertEquals(first, order.back(second))
+        assertEquals(second, order.advance(first))
+        order.toggle()
+        val rest = generateSequence { order.advance(null) }.toList()
+        assertEquals(tracks - first - second, rest)
+        order.clear()
+        assertFalse(order.previous)
+        assertNull(order.next)
+    }
+
+    @Test
+    fun `even shuffled recommendations follow the requested songs`() {
+        val order = PlayOrder(kotlin.random.Random(12))
+        order.add(listOf(Track("requested")))
+        order.toggle()
+        order.add((1..6).map { Track("radio$it", radio = true) })
+        order.add(listOf(Track("also")))
+        assertEquals(setOf("requested", "also"), (1..2).map { order.advance(null)?.id }.toSet())
+        assertTrue(order.next!!.radio)
+    }
+
+    @Test
     fun `a song silenced by a call goes on after it unless the boss paused it`() {
         val interruption = Interruption()
         assertFalse("nothing was silenced", interruption.end())

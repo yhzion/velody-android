@@ -370,7 +370,20 @@ class Actions:
                 self.state["location"] = {"lat": loc["lat"], "lon": loc["lon"], "ts": time.time()}
                 save_state(self.state)
             return loc
-        return self.state.get("location")
+        return None if session.context.get("location_off") else self.state.get("location")
+
+    def outside(self, session, off: bool) -> None:
+        if self.phones.get(session.device, session) is not session:
+            return
+        if off:
+            session.location = None
+            session.context.pop("location", None)
+            session.context["location_off"] = True
+            if self.state.pop("location", None) is not None:
+                save_state(self.state)
+        elif session.location:
+            session.context.pop("location_off", None)
+        self.stage.outside(session.device, None if off else session.location)
 
     @staticmethod
     def confides_mail(session) -> bool:
@@ -2497,25 +2510,34 @@ class Actions:
             log.info("play %s skipped: playlist superseded", first.get("id"))
             return True  # another playlist, or silence, was asked for while this song was downloading
         found = [track for track in tracks if "id" in track]
-        session.context["playlist"] = {"tracks": found, "coming": [track for track in tracks if "id" not in track], "query": query}
+        token = str(time.time_ns())
+        session.context["playlist"] = {"tracks": found, "coming": [track for track in tracks if "id" not in track],
+                                       "query": query, "preparing": len(tracks) > 1, "token": token}
         session.context.update(now_playing=first["id"], played_at=time.time())
-        self.keep_playlist(session.device, found, query)
+        self.keep_playlist(session)
 
         async def start(phone) -> bool:
+            if playlist != self._playlist:
+                return True
             await phone.music_requested()
-            return await phone.send_json(protocol.msg("music", action="play", track=first, tracks=[first]))
+            if playlist != self._playlist:
+                return True
+            item = {**first, "playlist": token}
+            return await phone.send_json(protocol.msg("music", action="play", track=item, tracks=[item]))
 
         await self.hand(session, start)
+        if playlist != self._playlist:
+            return True
         log.info("play %s sent to phone in %.1fs", first.get("id"), time.monotonic() - started)
         self._songs_due.pop(session.device, None)  # he hears this instead of the one she was making
         self.stage.perform(session.device, first)
         self.remember_played(first)
         if hasattr(session, "steer"):
             session.steer(f"노래가 재생되기 시작했다: {first.get('title', '')} - {first.get('artist', '')}")
-        self.spawn(self.prefetch(session, tracks[1:], playlist))
+        self.spawn(self.prefetch(session, tracks[1:], playlist, token))
         return True
 
-    async def prefetch(self, session, tracks: list[dict], playlist: int) -> None:
+    async def prefetch(self, session, tracks: list[dict], playlist: int, token: str) -> None:
         if any("id" not in track for track in tracks):
             await self._all_found()
             tracks = [track for track in tracks if "id" in track]
@@ -2523,7 +2545,7 @@ class Actions:
                 return
             playing = session.context["playlist"]
             playing.update(tracks=[playing["tracks"][0], *tracks], coming=[])
-            self.keep_playlist(session.device, playing["tracks"], playing["query"])
+            self.keep_playlist(session)
         for position, track in enumerate(tracks):
             try:
                 ready = await self.with_words(track)
@@ -2532,21 +2554,82 @@ class Actions:
                 continue
             if playlist != self._playlist:
                 return  # another playlist took over while this song was downloading
-            await self.send(session, protocol.msg("music", action="queue", track=ready, tracks=[ready]), keep=QUEUED_S)
-            if position == 0:
+
+            async def enqueue(phone, item={**ready, "playlist": token}):
+                if playlist == self._playlist:
+                    return await phone.send_json(protocol.msg("music", action="queue", track=item, tracks=[item]))
+            await self.hand(session, enqueue, keep=QUEUED_S)
+            if position == 0 and playlist == self._playlist:
                 self.stage.prepare(session.device, ready)
+        if playlist == self._playlist and (playing := session.context.get("playlist")):
+            playing["preparing"] = False
+
+    def continue_local(self, session, report: dict) -> None:
+        """Fill the tail from previously played recordings still in this library. Never search or download for radio."""
+        playing = session.context.get("playlist")
+        now, left = report.get("track_id"), report.get("remaining")
+        if not playing or not now or left not in (0, 1) or playing.get("preparing") or session.device in self._songs_due:
+            return
+        if left and not report.get("next_id"):
+            return
+        if playing.get("filled_at") == now or now != session.context.get("now_playing") or not any(t["id"] == now for t in playing["tracks"]):
+            return
+        playing["filled_at"] = now
+        self.spawn(self._radio(session, playing, now, report.get("next_id"), self._playlist))
+
+    async def _radio(self, session, playing: dict, now: str, following: str | None, generation: int) -> None:
+        history = self.state.get("played", [])
+        seed = next(t for t in playing["tracks"] if t["id"] == now)
+        artist = (seed.get("artist") or "").casefold()
+        words = set(playing["query"].casefold().split())
+
+        def rank():
+            choices = []
+            for age, item in enumerate(reversed(history)):
+                key = item.get("id")
+                if not key or key in (now, following) or not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", key):
+                    continue
+                file = MEDIA_DIR / f"{key}.m4a"
+                if not file.is_file() or file.is_symlink():
+                    continue
+                by = (item.get("artist") or "").casefold()
+                shared = words.intersection(f"{by} {item['title']}".casefold().split())
+                score = 3 * bool(artist and by == artist) + len(shared) + min(age, 20) * 0.2 - 5 * (age < 4)
+                choices.append((score, age, {**item, "url": MEDIA_BASE + file.name, "radio": True, "playlist": playing.get("token")}))
+            choices.sort(reverse=True)
+            return [track for _, _, track in choices[:3]]
+
+        tracks = await asyncio.to_thread(rank)
+        if generation != self._playlist or session.context.get("now_playing") != now or not tracks:
+            return
+        if session.closed or self.phones.get(session.device, session) is not session or session.context.get("playlist") is not playing:
+            playing.pop("filled_at", None)
+            return
+        if playing.get("report") != (now, following):
+            playing.pop("filled_at", None)
+            return
+        existing = {t["id"] for t in playing["tracks"]}
+        playing["tracks"].extend(t for t in tracks if t["id"] not in existing)
+        self.keep_playlist(session)
+        if not following:
+            self._stage_local(session, tracks[0], False)
+            playing["up_next"] = tracks[0]["id"]
+        if await session.send_json(protocol.msg("music", action="queue", track=tracks[0], tracks=tracks)) is False:
+            playing.pop("filled_at", None)
 
     def remember_played(self, track: dict) -> None:
         played = [t for t in self.state.get("played", []) if t.get("id") != track.get("id")]
         played.append({"id": track.get("id"), "title": track.get("title", ""), "artist": track.get("artist", ""),
-                       "ts": time.time()})
+                       "duration_ms": track.get("duration_ms", 0), "ts": time.time()})
         self.state["played"] = played[-100:]
         save_state(self.state)
 
-    def keep_playlist(self, device: str, tracks: list[dict], query: str) -> None:
+    def keep_playlist(self, session) -> None:
         """The phone has its songs and plays them without us; whoever stages them must know them after a restart, too."""
-        self.state["playlist"] = {"device": device, "query": query,
-                                  "tracks": [{key: track[key] for key in ("id", "title", "artist", "duration_ms") if key in track} for track in tracks]}
+        playing = session.context["playlist"]
+        self.state["playlist"] = {"device": session.device, "query": playing["query"], "token": playing.get("token"),
+                                  "tracks": [{key: track[key] for key in ("id", "title", "artist", "duration_ms", "radio") if key in track}
+                                             for track in playing["tracks"]]}
         save_state(self.state)
 
     async def restage(self, session, track: dict) -> None:
@@ -2559,6 +2642,8 @@ class Actions:
         """It has forgotten what it showed: what still plays is staged again at the phone's next report."""
         for session in self.phones.values():
             session.context.pop("now_playing", None)
+            if not session.closed:
+                self.stage.outside(session.device, session.location)
             if getattr(session, "support", None) is not None:
                 session.support.tell_stage()
 
@@ -2588,26 +2673,43 @@ class Actions:
         if session is not None and session.support is not None and not session.closed:
             self.spawn(session.support.touched(str(message.get("do") or ""), str(message.get("value") or "")))
 
-    def on_playback(self, session, track_id: str | None) -> None:
+    def on_playback(self, session, track_id: str | None, next_id: str | None = None) -> None:
         """The phone went on to its next song by itself: stage it, and get the one after it ready."""
         if not track_id or track_id == session.context.get("now_playing"):
             return
-        session.context["now_playing"] = track_id
+        if self.phones.get(session.device, session) is not session:
+            return
         kept = self.state.get("playlist", {})
         if "playlist" not in session.context and kept.get("device") == session.device:  # this gateway was restarted, the phone plays on
-            session.context["playlist"] = {"tracks": [dict(track) for track in kept["tracks"]], "query": kept["query"]}
-        tracks = session.context.get("playlist", {}).get("tracks", [])
+            session.context["playlist"] = {"tracks": [dict(track) for track in kept["tracks"]], "query": kept["query"], "token": kept.get("token")}
+        playing = session.context.get("playlist", {})
+        tracks = playing.get("tracks", [])
         at = next((i for i, track in enumerate(tracks) if track["id"] == track_id), None)
         if at is None:
             return
+        session.context["now_playing"] = track_id
+        playing.pop("filled_at", None)
+        playing.pop("up_next", None)
         if session.device not in self._songs_due:  # her own song is being made, and the next stage is for that
-            if "url" in tracks[at]:
+            if tracks[at].get("radio"):
+                self._stage_local(session, tracks[at], True)
+            elif "url" in tracks[at]:
                 self.stage.perform(session.device, tracks[at])
             else:
                 self.spawn(self.restage(session, tracks[at]))
         self.remember_played(tracks[at])
-        if at + 1 < len(tracks):
+        if next_id is None and at + 1 < len(tracks) and not tracks[at + 1].get("radio"):
             self.spawn(self.get_ready(session, tracks[at + 1]))
+
+    def _stage_local(self, session, track: dict, perform: bool) -> None:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", track["id"]):
+            return
+        file = MEDIA_DIR / f"{track['id']}.m4a"
+        if file.is_file() and not file.is_symlink():
+            show = self.stage.perform if perform else self.stage.prepare
+            cached = self._ready.get(track["id"])
+            item = cached.result() if cached and cached.done() and not cached.cancelled() and cached.exception() is None else track
+            show(session.device, {**item, "radio": bool(track.get("radio")), "path": str(file), "url": MEDIA_BASE + file.name})
 
     # --------------------------------------------------- Velody's own songs
 
@@ -2794,10 +2896,30 @@ class Actions:
         kind = data.get("type")
         if kind == "hello":
             self.phone_arrived(session)
+            self.outside(session, "location" in data and not session.location)
+        elif kind == "location":
+            self.outside(session, bool(data.get("off")))
         elif kind == "playback":
+            if self.phones.get(session.device, session) is not session:
+                return
+            playing = session.context.get("playlist", self.state.get("playlist", {}))
+            if data.get("playlist") and data["playlist"] != playing.get("token"):
+                return
+            if not data.get("playing") or "remaining" not in data:
+                playing.pop("report", None)
             if data.get("playing"):
                 session.context["played_at"] = time.time()
-            self.on_playback(session, data.get("track_id"))
+                next_id = data.get("next_id")
+                self.on_playback(session, data.get("track_id"), next_id)
+                playing = session.context.get("playlist")
+                if playing and "remaining" in data:
+                    playing["report"] = (data.get("track_id"), next_id)
+                    self.continue_local(session, data)
+                if playing and next_id and next_id != playing.get("up_next"):
+                    ahead = next((t for t in playing["tracks"] if t["id"] == next_id), None)
+                    if ahead:
+                        playing["up_next"] = next_id
+                        self._stage_local(session, ahead, False)
         elif kind == "goodbye":
             self.clear_stage(session)
         elif kind == "cancel":

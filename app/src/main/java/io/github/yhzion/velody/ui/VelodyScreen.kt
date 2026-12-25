@@ -44,6 +44,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -99,7 +102,7 @@ import io.github.yhzion.velody.voice.UiState
 import io.github.yhzion.velody.voice.UpdateNotice
 import io.github.yhzion.velody.voice.VoiceController
 import io.github.yhzion.velody.voice.VoiceControllerApi
-import java.time.LocalTime
+import java.time.LocalDateTime
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -115,6 +118,14 @@ fun VelodyRoot(
     onRequestPermissions: () -> Unit,
 ) {
     // The levels in UiState move thirty times a second: only what shows them may collect all of it.
+    val powered by controller.part { it.powered }
+    if (!powered) {
+        Box(Modifier.fillMaxSize().background(NIGHT), contentAlignment = Alignment.Center) {
+            Button(onClick = { controller.power(true) }) { Text("벨로디 켜기") }
+        }
+        return
+    }
+    var confirmOff by remember { mutableStateOf(false) }
     val settings by controller.part { it.settings }
     val needsPermission by controller.part { it.needsPermission }
     val update by controller.part { it.update }
@@ -179,9 +190,17 @@ fun VelodyRoot(
             unreachable = !online && !stage.ready, // the page has its own way to show it
             onRequestPermissions = onRequestPermissions,
             onSettings = { showSettings = true },
+            onPower = { confirmOff = true },
         )
 
         HeldEdge(controller, Modifier.fillMaxSize())
+        if (confirmOff) AlertDialog(
+            onDismissRequest = { confirmOff = false },
+            title = { Text("벨로디를 끌까요?") },
+            text = { Text("마이크와 노래를 끄고 서버 연결과 위치 갱신을 멈춥니다. 직접 켤 때까지 꺼져 있습니다.") },
+            confirmButton = { TextButton(onClick = { controller.power(false) }) { Text("끄기") } },
+            dismissButton = { TextButton(onClick = { confirmOff = false }) { Text("취소") } },
+        )
 
         if (showPermissionIntro) {
             PermissionIntroScreen(
@@ -261,13 +280,14 @@ private fun Hud(
     unreachable: Boolean,
     onRequestPermissions: () -> Unit,
     onSettings: () -> Unit,
+    onPower: () -> Unit,
 ) {
     val lost by produceState(false, unreachable) {
         if (unreachable) delay(4_000) // an ordinary start is quicker
         value = unreachable
     }
     val color by inkNow(ink)
-    val quiet = color.copy(alpha = 0.62f)
+    val quiet = color.copy(alpha = 0.9f)
     val (start, end) = cameraMargins()
     Row(
         modifier = Modifier
@@ -277,12 +297,14 @@ private fun Hud(
             .height(44.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(Modifier.weight(1f).padding(start = 18.dp)) {
+        Row(Modifier.weight(1f).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             if (showClock) {
                 val battery = rememberBattery()
-                HudText(rememberClockText(), quiet, FontWeight.Medium)
-                Spacer(Modifier.width(8.dp))
-                HudText(formatBattery(battery.percent, battery.charging), quiet)
+                val size = with(LocalDensity.current) { minOf(12.sp.toDp(), 13.dp).toSp() }
+                Text(rememberClockText(), color = quiet, fontSize = size, lineHeight = size * 1.3f,
+                    fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f, fill = false))
+                Spacer(Modifier.width(7.dp))
+                BatteryIcon(battery, quiet)
             }
         }
         Spacer(Modifier.width(36.dp))
@@ -300,7 +322,16 @@ private fun Hud(
                     .then(if (onNotice != null) Modifier.clickable(role = Role.Button, onClick = onNotice) else Modifier),
                 contentAlignment = Alignment.CenterEnd,
             ) {
-                if (notice != null) HudText(notice, color.copy(alpha = 0.9f), FontWeight.Medium)
+                if (notice != null) Text(notice, color = quiet, fontWeight = FontWeight.Medium, fontSize = 11.sp,
+                    lineHeight = 14.sp, textAlign = TextAlign.End, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            Box(Modifier.size(44.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onPower)
+                .semantics { contentDescription = "벨로디 끄기" }, contentAlignment = Alignment.Center) {
+                Canvas(Modifier.size(20.dp)) {
+                    val pen = Stroke(2.dp.toPx(), cap = StrokeCap.Round)
+                    drawArc(quiet, -52f, 284f, false, Offset(2.dp.toPx(), 2.dp.toPx()), Size(16.dp.toPx(), 16.dp.toPx()), style = pen)
+                    drawLine(quiet, Offset(center.x, 1.dp.toPx()), Offset(center.x, center.y), pen.width, StrokeCap.Round)
+                }
             }
             Box(
                 modifier = Modifier
@@ -444,11 +475,6 @@ internal fun QuestionCard(question: Question?, controller: VoiceControllerApi, m
         }
 }
 
-@Composable
-private fun HudText(text: String, color: Color, weight: FontWeight? = null) {
-    Text(text, color = color, fontSize = 13.sp, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis)
-}
-
 /** The download drawn as a thin ring closing around the gear. */
 @Composable
 private fun ProgressRing(progress: Float, color: Color) {
@@ -461,6 +487,32 @@ private fun ProgressRing(progress: Float, color: Color) {
 }
 
 private data class BatteryInfo(val percent: Int, val charging: Boolean)
+
+@Composable
+private fun BatteryIcon(battery: BatteryInfo, ink: Color) {
+    val level = battery.percent / 100f
+    val tint = when {
+        battery.charging -> Color(0xff61dcad)
+        level <= 0.15f -> Color(0xffff806f)
+        else -> ink
+    }
+    Canvas(Modifier.size(30.dp, 16.dp).semantics {
+        contentDescription = "배터리 ${formatBattery(battery.percent, battery.charging)}"
+    }) {
+        val u = 1.dp.toPx()
+        drawRoundRect(ink, Offset(u, u), Size(25 * u, 14 * u), CornerRadius(4 * u), style = Stroke(1.4f * u))
+        drawRoundRect(ink, Offset(28 * u, 5 * u), Size(2 * u, 6 * u), CornerRadius(u))
+        drawRoundRect(tint, Offset(3 * u, 3 * u), Size(21 * u * level, 10 * u), CornerRadius(2 * u))
+        if (battery.charging) {
+            val bolt = androidx.compose.ui.graphics.Path().apply {
+                moveTo(15 * u, u); lineTo(9 * u, 9 * u); lineTo(13 * u, 9 * u)
+                lineTo(12 * u, 15 * u); lineTo(18 * u, 7 * u); lineTo(14 * u, 7 * u); close()
+            }
+            drawPath(bolt, Color.White, style = Stroke(1.4f * u))
+            drawPath(bolt, NIGHT)
+        }
+    }
+}
 
 @Composable
 private fun rememberBattery(): BatteryInfo {
@@ -500,14 +552,13 @@ private fun rememberBattery(): BatteryInfo {
 @Composable
 private fun rememberClockText(): String {
     var text by remember {
-        mutableStateOf(formatClock(LocalTime.now().hour, LocalTime.now().minute))
+        mutableStateOf(formatClock(LocalDateTime.now()))
     }
     LaunchedEffect(Unit) {
         while (true) {
-            val now = LocalTime.now()
-            text = formatClock(now.hour, now.minute)
-            val waitMs = ((60 - now.second) * 1000L - now.nano / 1_000_000L + 50L).coerceAtLeast(250L)
-            delay(waitMs)
+            val now = LocalDateTime.now()
+            text = formatClock(now)
+            delay(1_000L - now.nano / 1_000_000L)
         }
     }
     return text

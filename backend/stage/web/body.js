@@ -138,44 +138,13 @@ export const REST = pose();
 
 // ------------------------------------------------------------------ hands
 
-// Up to five fingers besides the palm: [angle from the hand, where it begins along the palm, length, thickness], in units.
-const FINGERS = 5;
-const HANDS = Object.fromEntries(Object.entries({
-  mitt: [[-1.05, 0.1, 4.5, 3.4]],
-  soft: [[-1, 0.15, 7, 3.5], [-0.36, 0.75, 6.5, 3.7], [0, 0.85, 7.5, 3.7], [0.36, 0.75, 6.5, 3.7]], // open and relaxed
-  open: [[-1.25, 0.1, 10, 3.2], [-0.42, 0.8, 11, 3.1], [0, 0.9, 12, 3.1], [0.42, 0.8, 11, 3.1]],
-  fist: [[-0.5, 0.55, 3.5, 4]],
-  point: [[0, 0.8, 15, 3.3], [-0.9, 0.3, 4, 3.4]],
-  gun: [[0, 0.8, 15, 3.3], [-1.45, 0.3, 11, 3.3]],
-  vee: [[-0.3, 0.8, 14, 3.1], [0.3, 0.8, 14, 3.1]],
-  thumb: [[-1.5, 0.4, 12, 3.8]],
-  flat: [[-0.3, 0.2, 8, 3], [-0.1, 0.8, 11, 3.6], [0.12, 0.8, 11, 3.6]],
-  pinch: [[-0.55, 0.7, 9, 3], [0.1, 0.9, 7, 3]],
-  grip: [[-0.9, 0.5, 5, 4], [0.9, 0.5, 5, 4]],
-}).map(([name, f]) => [name, Float32Array.from({ length: FINGERS * 4 }, (_, i) => f[i >> 2]?.[i & 3] ?? [0, 0.3, 0, 2][i & 3])]));
-// The fingers of a dancer, thumb first: stretched, bent, and between which measured straightness they go from one to the other. A bent
-// thumb is still nearly straight, and a little finger hardly ever looks it.
-const STRETCHED = [[-1.2, 0.1, 9.5, 3], [-0.44, 0.8, 12, 2.8], [-0.13, 0.9, 13.5, 2.8], [0.18, 0.87, 12.5, 2.8], [0.5, 0.74, 10, 2.7]];
-const BENT = [[-0.75, 0.35, 4, 3.4], [-0.42, 0.62, 2.5, 3.5], [-0.12, 0.68, 2.5, 3.6], [0.16, 0.66, 2.5, 3.5], [0.42, 0.6, 2, 3.3]];
-const BENDS = [[0.65, 0.95], [0.5, 0.85], [0.45, 0.82], [0.45, 0.8], [0.4, 0.75]];
-const PINCH = [[-0.72, 0.4, 10.5, 3], [-0.5, 0.85, 7.5, 3]]; // thumb and index when they meet
-/** One hand as `tips` tell it from place `a` on (dance.js: fold), into `out`. */
-function folded(tips, a, out) {
-  const meet = smooth(0.6, 0.85, tips[a + 5]) * smooth(0.5, 0.7, tips[a + 1]); // in a fist they are near each other, too
-  for (let n = 0; n < FINGERS; n++) {
-    const k = smooth(BENDS[n][0], BENDS[n][1], tips[a + n]);
-    for (let c = 0; c < 4; c++) {
-      const v = lerp(BENT[n][c], STRETCHED[n][c], k);
-      out[n * 4 + c] = n < 2 ? lerp(v, PINCH[n][c], meet) : v;
-    }
-  }
-  return out;
-}
+// A mitten opens as one pad. Keep the dancer's grip and thumb motion without drawing individual fingers.
+const HANDS = { mitt: 0.45, soft: 0.65, open: 1, fist: 0, point: 0.4, gun: 0.6, vee: 0.85, thumb: 0.3, flat: 0.9, pinch: 0.25, grip: 0.15 };
 
 // ------------------------------------------------------------------ the drop
 
 const SKIN = 60;
-const EDGE = 24; // points of her outline that are looked at for where she touches the ground and what she covers
+const EDGE = 32; // samples of the outline, evenly spaced around the ring in velody.js
 const COS = Float32Array.from({ length: EDGE }, (_, i) => SKIN * Math.cos((i / EDGE) * 2 * Math.PI));
 const SIN = Float32Array.from({ length: EDGE }, (_, i) => SKIN * Math.sin((i / EDGE) * 2 * Math.PI));
 /** How far down the drop a height is, 0 at the crown to 1 at the bottom, softly at both ends. */
@@ -197,20 +166,17 @@ const BONE = [['hips', 'waist', 'pelvis', SPINE], ['waist', 'chest', 'chest', SP
 const LOUD = 1.4; // without limbs the body has to say it all
 const TALL = { spine: 2 * SPINE + 43, legs: LEG * 0.985 + 3 };
 
-// What can grow out of her: where on her skin, how long, how thick.
-const LIMB = [
-  { name: 'L', arm: true, x: -50, y: -4, bones: ['upperL', 'foreL', 'handL'], long: [40, 38, 6], thick: [9, 6.6, 5.6, 8.4], joints: ['shoulderL', 'elbowL', 'handL', 'tipL'], dress: ['upperArm', 'foreArm', 'hand'] },
-  { name: 'R', arm: true, x: 50, y: -4, bones: ['upperR', 'foreR', 'handR'], long: [40, 38, 6], thick: [9, 6.6, 5.6, 8.4], joints: ['shoulderR', 'elbowR', 'handR', 'tipR'], dress: ['upperArm', 'foreArm', 'hand'] },
-  { name: 'L', arm: false, x: -22, y: 46, bones: ['thighL', 'shinL', 'footL'], long: [33, 31, 10], thick: [12, 8.6, 6.8, 8.2], joints: ['hipL', 'kneeL', 'footL', 'toeL'], dress: ['thigh', 'shin', 'foot'] },
-  { name: 'R', arm: false, x: 22, y: 46, bones: ['thighR', 'shinR', 'footR'], long: [33, 31, 10], thick: [12, 8.6, 6.8, 8.2], joints: ['hipR', 'kneeR', 'footR', 'toeR'], dress: ['thigh', 'shin', 'foot'] },
-];
-export const JOINTS = ['head', 'chest', 'hips', ...LIMB.flatMap((l) => l.joints)];
+const SIDES = ['L', 'R'].map((name, i) => ({
+  name, sign: i ? 1 : -1, arm: [AT[`upper${name}`], AT[`fore${name}`], AT[`hand${name}`]],
+  joints: [`shoulder${name}`, `elbow${name}`, `hand${name}`, `tip${name}`],
+  ankle: G[`foot${name}`], toe: AT[`foot${name}`], heel: `foot${name}`, end: `toe${name}`,
+}));
+const LENGTH = [21, 20], RADIUS = [13, 10, 9];
+const DRESS = ['upperArm', 'foreArm', 'hand'];
+export const JOINTS = ['head', 'chest', 'hips', ...SIDES.flatMap((s) => [...s.joints, s.heel, s.end])];
 const TRUNK = [['head', 0], ['chest', 8], ['hips', 34]]; // where on the drop
-export const LIMBS = 2 * (3 + FINGERS) + 2 * 3; // strokes at most
+export const LIMBS = 2 * (3 + 1 + 1); // each arm, its thumb and one rounded sole
 const SOLID = ['head', 'hips', 'tipL', 'tipR', 'toeL', 'toeR'];
-// How far the colour of a limb goes from her second colour towards her first (arms) or third (legs). Left and right are alike.
-const LEGGY = 0.16, ARMY = 0.16, HAND = 0.4; // so much more of them when they are bold
-const TELLING = 0.7; // and of her hands when every finger has something to tell
 const SHADE = { arm: 0.5, leg: 0.42 };
 
 export class Body {
@@ -225,16 +191,16 @@ export class Body {
     this.x = this.y = 0;
     this.edge = new Float32Array(4);
     this.spot = new Float64Array(2);
-    this.grown = new Float32Array(4); // arm, arm, leg, leg: 0 there is none
-    this.bold = 0; // for the point of a dance they are longer, thicker towards the hand, and the hands larger
+    this.grown = new Float32Array(3); // left arm, right arm, feet
+    this.bold = 0; // extra reach to hold out the microphone
     this.at = Object.fromEntries(JOINTS.map((n) => [n, { x: 0, y: 0, z: 0, r: 0, a: 0, s: 1 }]));
     this.count = 0; // strokes to be painted
     this.strokes = new Float32Array(LIMBS * 8); // as the shader reads them: from x y z r, to x y z r
     this.paint = new Float32Array(LIMBS * 4);
     this.dress = {};
-    this.shapes = { L: HANDS.mitt.slice(), R: HANDS.mitt.slice() };
-    this.folded = HANDS.mitt.slice();
-    this.telling = 0; // whether her fingers do what a dancer's did, 0..1
+    this.open = new Float32Array(2);
+    this.thumb = new Float32Array(2);
+    this.feet = new Float32Array(12); // heel and toe of each foot, in the same space as the skin
     this.box = new Float32Array(4); // what she covers, in pixels of the stage
     this.solve(); // at rest she is round, whatever the reckoning says of that pose
     this.round = Float32Array.of(...this.raw);
@@ -272,7 +238,7 @@ export class Body {
   /** Limbs come and go within a quarter of a second. */
   grow(want, dt, also) {
     const { grown } = this;
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < grown.length; i++) {
       const name = i === 0 ? 'armL' : i === 1 ? 'armR' : 'legs';
       const to = Math.max(want[name] ?? 0, also?.[name] ?? 0);
       const step = dt / 0.25;
@@ -385,22 +351,29 @@ export class Body {
     edge[3] = low;
     this.x = soft(p[AT.x], 52) * 0.85 + (hx * cs + mean * cs * 0.75);
     this.y = SKIN - edge[3] - p[AT.lift] * 0.85;
-    if (this.grown[2] > 0) this.y -= Math.max(0, this.leg()) * smooth(0, 1, this.grown[2]);
+    if (grown[2] > 0) this.step(legged);
   }
 
-  /** How far her longest leg reaches below her. */
-  leg() {
-    const { pose: p, spot, edge } = this;
-    let low = 0;
-    for (let i = 2; i < 4; i++) {
-      const { x, y, bones, long, thick } = LIMB[i];
-      this.skin(x, y);
-      const a = AT[bones[0]], b = AT[bones[1]], c = AT[bones[2]];
-      const far = 1 + LEGGY * this.bold;
-      const ankle = spot[1] + (p[a + 1] * long[0] + p[b + 1] * long[1]) * far;
-      low = Math.max(low, ankle + thick[2], ankle + p[c + 1] * long[2] * far + thick[3]);
+  /** Only two little shoes emerge. The knees still set the weight, but never make strokes of their own. */
+  step(g) {
+    const { feet, ghost, pose: p, spot } = this;
+    const floor = SKIN - p[AT.lift] * 0.85;
+    let low = floor;
+    for (let i = 0; i < 2; i++) {
+      const { sign, ankle, toe } = SIDES[i];
+      this.skin(sign * 20, 43);
+      const j = i * 6;
+      feet[j] = spot[0] + g * (ghost[ankle] - sign * HIP) * 0.27;
+      feet[j + 1] = spot[1] + g * ghost[ankle + 1] * 0.25;
+      feet[j + 2] = g * (8 + ghost[ankle + 2] * 0.42);
+      feet[j + 3] = feet[j] + g * (sign * 12 + 4 * p[toe]);
+      feet[j + 4] = feet[j + 1] + g * (p[toe + 1] * 5 - 2);
+      feet[j + 5] = feet[j + 2] + g * p[toe + 2] * 5;
+      low = Math.max(low, feet[j + 1] + 11 * g, feet[j + 4] + 12 * g);
     }
-    return low - edge[3];
+    const lift = low - floor;
+    this.y -= lift;
+    for (let i = 1; i < feet.length; i += 3) feet[i] -= lift;
   }
 
   /** Where a point of the round drop is now, in units, into `spot`. The shader goes the same way back. */
@@ -432,10 +405,9 @@ export class Body {
     face[3] = round[3] + round[1] * bend;
   }
 
-  /** On the stage: `m` is the matrix of her frame, x and y where her middle is when she stands still. `hands`: the names of their shapes; `tips`:
-   *  what every finger of a dancer does. */
-  project(m, x, y, act, dt, colors, hands, tips) {
-    const { at, box, edge, grown, near, spot, pose: p } = this;
+  /** The solid silhouette in stage pixels, after the liquid ripple, tilt and squash. */
+  project(m, x, y, act, dt, colors, hands, tips, rim) {
+    const { at, box, feet, grown, near, spot, pose: p } = this;
     const size = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) * near;
     this.count = 0;
     box[0] = box[1] = 1e9;
@@ -453,63 +425,59 @@ export class Body {
       put(o, spot[0], spot[1], 0, i ? 46 : SKIN);
       o.a = this.angle;
     }
-    const { chest: corner } = at; // borrowed for the four corners, then put back
-    const [cx, cy, cr] = [corner.x, corner.y, corner.r];
-    for (let i = 0; i < 4; i++) {
-      put(corner, this.x + edge[i & 1 ? 2 : 0], this.y + edge[i & 2 ? 3 : 1], 0, 0);
-      this.cover(corner.x, corner.y, 0);
+    for (let i = 0; i < EDGE; i++) {
+      const wave = rim ? rim[i * (rim.length / EDGE)] : 0;
+      const scale = 1 + wave * (1 + 0.5 * wave);
+      this.skin(COS[i] * scale, SIN[i] * scale);
+      this.cover(x + (m[0] * spot[0] + m[2] * spot[1]) * near, y + (m[1] * spot[0] + m[3] * spot[1]) * near, 0);
     }
-    [corner.x, corner.y, corner.r] = [cx, cy, cr];
     const ease = 1 - Math.exp(-dt * 26);
-    this.telling += ((tips ? 1 : 0) - this.telling) * ease;
-    for (let i = 0; i < 4; i++) {
-      const { name, arm, x: qx, y: qy, bones, long, thick, joints, dress } = LIMB[i];
-      const g = grown[i];
-      const l = smooth(0, 1, g) * (1 + (arm ? ARMY : LEGGY) * this.bold), fat = Math.min(1, g * 2.4);
-      this.skin(qx * lerp(0.8, 1, g), qy);
-      let ux = spot[0], uy = spot[1], uz = arm ? 6 : 0;
-      const root = at[joints[0]];
-      put(root, ux, uy, uz, thick[0] * fat);
-      if (!g) { // it is not there: all of it lies in her skin, where it would grow
-        for (let j = 1; j < 4; j++) {
-          const o = at[joints[j]];
-          o.x = root.x;
-          o.y = root.y;
-          o.z = root.z;
-          o.s = size;
-          o.r = o.a = 0;
-        }
-        root.a = 0;
+    const own = colors[1];
+    for (let i = 0; i < 2; i++) {
+      const { name, sign, arm, joints, heel, end } = SIDES[i];
+      const foot = at[heel], toe = at[end], g = smooth(0, 1, grown[2]);
+      if (g) {
+        const j = i * 6, color = colors[2];
+        put(foot, feet[j], feet[j + 1], feet[j + 2], 11 * g);
+        put(toe, feet[j + 3], feet[j + 4], feet[j + 5], 12 * g);
+        foot.a = toe.a = Math.atan2(toe.y - foot.y, toe.x - foot.x);
+        this.stroke(foot.x, foot.y, foot.z * size, foot.r, toe.x, toe.y, toe.z * size, toe.r, this.dress.foot,
+          lerp(own[0], color[0], SHADE.leg), lerp(own[1], color[1], SHADE.leg), lerp(own[2], color[2], SHADE.leg));
+      } else foot.r = toe.r = 0;
+
+      const reach = smooth(0, 1, grown[i]);
+      if (!reach) {
+        for (const joint of joints) at[joint].r = 0;
         continue;
       }
-      const [r, gr, b] = arm ? colors[0] : colors[2];
-      const own = colors[1], k = arm ? SHADE.arm : SHADE.leg;
-      const red = lerp(own[0], r, k), green = lerp(own[1], gr, k), blue = lerp(own[2], b, k);
-      const held = arm && act?.[`shape${name}`];
-      const shape = !arm ? null : tips && !held ? folded(tips, i * (FINGERS + 1), this.folded) : HANDS[held || hands?.[i]] ?? HANDS.mitt;
-      const big = arm ? act?.[`scale${name}`] ?? 1 + (HAND + TELLING * this.telling) * this.bold : 1;
+      const held = act?.[`shape${name}`], grip = HANDS[held || hands?.[i]] ?? HANDS.mitt;
+      const a = i * 6, tracked = tips && !held;
+      const open = tracked ? (tips[a + 1] + tips[a + 2] + tips[a + 3] + tips[a + 4]) / 4 : grip;
+      const thumb = tracked ? tips[a] * (1 - tips[a + 5]) : grip;
+      this.open[i] += (open - this.open[i]) * ease;
+      this.thumb[i] += (thumb - this.thumb[i]) * ease;
+      const [r, gr, b] = colors[0];
+      const red = lerp(own[0], r, SHADE.arm), green = lerp(own[1], gr, SHADE.arm), blue = lerp(own[2], b, SHADE.arm);
+      this.skin(sign * 49, 2);
+      let ux = spot[0], uy = spot[1], uz = 6;
+      const fat = Math.min(1, reach * 1.8);
+      put(at[joints[0]], ux, uy, uz, RADIUS[0] * fat);
+      const palm = (13 + this.open[i] * 3) * lerp(1, (act?.[`scale${name}`] ?? 1) * 0.7, this.bold);
       for (let j = 0; j < 3; j++) {
-        const d = AT[bones[j]];
-        ux += p[d] * long[j] * l;
-        uy += p[d + 1] * long[j] * l;
-        uz += p[d + 2] * long[j] * l;
+        const d = arm[j];
+        const len = reach * (j === 2 ? 6 + 3 * this.open[i] : lerp(LENGTH[j], j ? 44 : 46, this.bold));
+        ux += p[d] * len;
+        uy += p[d + 1] * len;
+        uz += p[d + 2] * len;
         const from = at[joints[j]], to = at[joints[j + 1]];
-        // a hand before her is before all of her
-        put(to, ux, uy, arm && uz > 0 ? uz + 34 * smooth(2, 16, uz) : uz, thick[j + 1] * fat * (j === 2 ? big : 1 + 0.16 * (j + 1) * this.bold));
+        put(to, ux, uy, uz + 34 * smooth(2, 16, uz), fat * (j === 2 ? palm : RADIUS[j + 1]));
         to.a = Math.atan2(to.y - from.y, to.x - from.x);
-        this.stroke(from.x, from.y, from.z * size, from.r, to.x, to.y, to.z * size, to.r, this.dress[dress[j]], red, green, blue);
+        this.stroke(from.x, from.y, from.z * size, from.r, to.x, to.y, to.z * size, to.r, this.dress[DRESS[j]], red, green, blue);
       }
       at[joints[0]].a = at[joints[1]].a;
-      if (!arm) continue;
-      const f = this.shapes[name], from = at[joints[2]], to = at[joints[3]];
-      const out = i ? 1 : -1; // thumbs point to her middle
-      for (let n = 0; n < FINGERS; n++) {
-        for (let c = 0; c < 4; c++) f[n * 4 + c] += (shape[n * 4 + c] - f[n * 4 + c]) * ease;
-        const a = to.a + f[n * 4] * out;
-        const x0 = lerp(from.x, to.x, f[n * 4 + 1]), y0 = lerp(from.y, to.y, f[n * 4 + 1]);
-        const far = (f[n * 4 + 2] + f[n * 4 + 3]) * size * big * l, thin = f[n * 4 + 3] * size * big * fat;
-        this.stroke(x0, y0, to.z * size + thin, thin, x0 + Math.cos(a) * far, y0 + Math.sin(a) * far, to.z * size + thin, thin * 0.92, this.dress.hand, red, green, blue);
-      }
+      const pad = at[joints[3]], angle = pad.a - sign * 1.85;
+      const span = pad.r * (0.55 + 0.34 * this.thumb[i]);
+      this.stroke(pad.x, pad.y, pad.z * size, pad.r * 0.55, pad.x + Math.cos(angle) * span, pad.y + Math.sin(angle) * span, pad.z * size, pad.r * 0.49, this.dress.hand, red, green, blue);
     }
   }
 

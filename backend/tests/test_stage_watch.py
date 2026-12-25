@@ -144,10 +144,11 @@ class Watching(unittest.IsolatedAsyncioTestCase):
         self.s.at = time.monotonic() - director.KEPT_S - 1  # an answer of long ago
         self.big.got.clear()
         again = Link()
-        with mock.patch.object(director, "store", lambda: SimpleNamespace(world=lambda hello: None)):
+        with mock.patch.object(director, "store", lambda: SimpleNamespace(world=lambda hello, area: None)):
             self.open(director.page_link, again)
             await self.tell(again, {**HELLO, "have": {}})
         self.assertEqual(self.big.kinds(), ["shape", "clear"])
+        self.assertEqual(self.s.pages, [again])
 
     async def test_an_empty_name_is_never_the_phones_page(self) -> None:
         nameless = Link()

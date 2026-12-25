@@ -171,7 +171,7 @@ class PerformanceTest(StageTest):
             p.at, p.since, p.moment = 0.0, None, 1
             known = asyncio.Event()
             known.set()
-            p.concept = mock.Mock(known=known, sheet=sheet)
+            p.concept = mock.Mock(known=known, sheet=sheet, sleeve={})
             p.look = mock.Mock(sheet=lambda: sheet)
             p.wishes = {"color": None, "size": 1, "translation": False, "looks": ""}
             p.session = mock.Mock(send=send, tell=tell, device="fold", away={})

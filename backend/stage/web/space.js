@@ -8,6 +8,7 @@ import { KINDS, STRIDE } from './forms.js';
 
 const SHADE = 2048; // points on a side of the picture in which the sun sees the place
 const MOTES = 420;
+export const CAST = ['head', 'toeL', 'toeR', 'footL', 'footR', 'tipL', 'tipR']; // spheres that move with her
 const HALOS = 160;
 // Units 0 to 2 are Velody's, 6 and 7 those of the letters.
 const [SHADOW, MIRROR, HERS, PAINTED] = [8, 9, 10, 11];
@@ -71,6 +72,7 @@ const WORLD_FRAG = `${COMMON}${GRAIN}
 precision highp sampler2DShadow;
 uniform sampler2D uNoise, uMirror; uniform sampler2DShadow uShadow;
 uniform vec4 uCut; uniform float uVeil, uWet, uPulse, uRich, uBeam, uLit; uniform vec4 uLamp[2]; uniform vec3 uLampC[2];
+uniform vec4 uCaster[${CAST.length}]; uniform float uPresence;
 in vec3 vP, vN, vC, vL; in vec2 vU; in vec4 vS; flat in vec4 vM;
 out vec4 o;
 vec3 bump(vec3 n, float h) {
@@ -88,6 +90,29 @@ float shade() {
   s.z -= .0009;
   float l = texture(uShadow, s) * .28 + (texture(uShadow, s + vec3(e.xy, 0.)) + texture(uShadow, s - vec3(e.xy, 0.)) + texture(uShadow, s + vec3(e.yx, 0.)) + texture(uShadow, s - vec3(e.yx, 0.))) * .18;
   return mix(1., l, edge);
+}
+// Trace from the receiving surface toward the sun against the drop, feet and hands. The sun has width:
+// the farther the blocker, the wider its penumbra. The other term is contact shade from the sky.
+vec2 castShade(vec3 p, vec3 n) {
+  vec2 occlusion = vec2(0.);
+  if (uPresence <= 0.) return occlusion;
+  vec3 to = uCaster[0].xyz - p;
+  float r = uCaster[0].w;
+  float alongBody = max(dot(to, uSun), 0.);
+  vec3 miss = to - uSun * alongBody;
+  if (dot(miss, miss) > 9. * r * r || alongBody > 12. * r) return occlusion;
+  for (int i = 0; i < ${CAST.length}; i++) {
+    vec4 ball = uCaster[i];
+    if (ball.w <= 0.) continue;
+    vec3 d = ball.xyz - p;
+    float along = dot(d, uSun), d2 = dot(d, d);
+    float ray = sqrt(max(0., d2 - along * along));
+    float soft = .04 * ball.w + .09 * max(0., along);
+    if (along > 0.) occlusion.x = max(occlusion.x, 1. - smoothstep(ball.w - soft, ball.w + soft, ray));
+    float open = clamp(ball.w * ball.w / max(d2, 1e-6), 0., 1.);
+    occlusion.y = max(occlusion.y, open * open * clamp(dot(n, d) / ball.w, 0., 1.));
+  }
+  return occlusion * uPresence * (1. - smoothstep(8. * r, 12. * r, length(to)));
 }
 void main() {
   if (dot(vP, uCut.xyz) < uCut.w) discard;
@@ -148,6 +173,8 @@ void main() {
   c *= 1. - .45 * pool * (1. - metal); rough = mix(rough, .05, pool);
 
   float s = shade(), nl = dot(N, uSun);
+  vec2 blocked = castShade(vP, n);
+  s *= 1. - .86 * blocked.x;
   vec3 sun = uSunny * s * (max(0., nl) + through * .55 * max(0., -nl));
   vec3 base = mix(sky(vec3(0., .35 + n.y * .5, 0.)) * .6 + uFill, vL, uLit);
   vec3 lit = base * (.72 + .28 * dot(N, n)) + sun;
@@ -168,6 +195,7 @@ void main() {
     float f = .06 + .94 * pow(1. - max(0., dot(n, V)), 3.2);
     col = mix(col, m * mix(vec3(1.), vC * 3., .12), clamp(f * wet * uBeam * 1.15, 0., .92));
   }
+  col *= 1. - .68 * blocked.y;
   col += vC * glow * (1. + uPulse * .3);
   float w = max(air(vP), uVeil);
   vec3 dir = -V;
@@ -295,7 +323,6 @@ in vec2 vQ; in vec3 vP; out vec4 o;
 void main() {
   if (dot(vP, uCut.xyz) < uCut.w) discard;
   vec4 c = texture(uPicture, vQ);
-  if (uKind > 1.5) { o = vec4(0., 0., 0., c.a * uLit.a); return; } // her shadow
   if (uKind > .5) { // a painted picture in its place
     vec2 q = min(vQ, 1. - vQ); float w = air(vP);
     vec3 l = pow(c.rgb, vec3(2.2)) * uLit.rgb;
@@ -588,18 +615,17 @@ export class Space {
   /** The matrices of a layer: the camera {eye, look, up} in the measure of its scene, between `near` and `far`. */
   aim(layer) {
     const { eye, look, up } = layer.cam;
-    const { tx, ty } = this.lens;
-    const lift = this.lift ?? 0; // halves of the picture by which it is moved up
+    const { tx, ty, shift = 0 } = this.lens;
     const r = [look[1] * up[2] - look[2] * up[1], look[2] * up[0] - look[0] * up[2], look[0] * up[1] - look[1] * up[0]];
     layer.right = r;
     const m = (layer.view ??= new Float32Array(16));
     const [n, f] = [layer.near, layer.far];
     const dot = (a) => -(a[0] * eye[0] + a[1] * eye[1] + a[2] * eye[2]);
     const [a, b] = [(f + n) / (f - n), (-2 * f * n) / (f - n)];
-    for (let c = 0; c < 3; c++) m.set([r[c] / tx, up[c] / ty + lift * look[c], look[c] * a, look[c]], c * 4);
-    m.set([dot(r) / tx, dot(up) / ty + lift * dot(look), dot(look) * a + b, dot(look)], 12);
+    for (let c = 0; c < 3; c++) m.set([r[c] / tx, up[c] / ty + shift * look[c], look[c] * a, look[c]], c * 4);
+    m.set([dot(r) / tx, dot(up) / ty + shift * dot(look), dot(look) * a + b, dot(look)], 12);
     const b0 = (layer.back ??= new Float32Array(16)); // from a point of the picture to a point before the lens: exact, however near the nearest and far the farthest thing is
-    for (let c = 0; c < 3; c++) [b0[c], b0[4 + c], b0[12 + c]] = [r[c] * tx, up[c] * ty, eye[c] + look[c] - up[c] * ty * lift];
+    for (let c = 0; c < 3; c++) [b0[c], b0[4 + c], b0[12 + c]] = [r[c] * tx, up[c] * ty, eye[c] + look[c] - up[c] * ty * shift];
     b0[15] = 1;
     layer.flipped ??= new Float32Array(16); // the same seen in a floor at height 0: the place upside down
     layer.flipped.set(m);
@@ -701,6 +727,8 @@ export class Space {
     gl.uniform1f(at.uBeam, flip ? 0 : layer.beam ?? 0);
     gl.uniform4fv(at.uLamp, layer.lamps ? this.lamps : this.none);
     gl.uniform3fv(at.uLampC, this.lampColors);
+    gl.uniform1f(at.uPresence, layer.card && !flip ? 1 - layer.card.clear : 0);
+    if (layer.card && !flip) gl.uniform4fv(at.uCaster, layer.card.shade);
     let still = false;
     place.pieces.forEach((p, id) => {
       if ((flip && id === 0) || !this.inSight(layer, p.box, flip)) return;
@@ -764,8 +792,8 @@ export class Space {
     gl.bindVertexArray(null);
   }
 
-  /** A square with a picture that stands upright in the place: Velody. `shadow`: how dark, then it lies on the ground; `clear`: without the air before it. */
-  card(layer, view, { texture, at, x, y, lit, side = [0, 0], part = [0, 0, 1, 1], shadow = 0, clear = 0, flip = false }) {
+  /** Velody in the light of this place; `clear`: without the air before her. */
+  card(layer, view, { texture, at, x, y, lit, side, part, clear }, flip) {
     const { gl } = this;
     const c = this.use('card', layer, flip);
     gl.uniform1f(c.uAir, layer.weather.haze * (1 - clear));
@@ -774,9 +802,9 @@ export class Space {
     gl.uniform3fv(c.uX, x);
     gl.uniform3fv(c.uY, y);
     gl.uniform4fv(c.uPart, part);
-    gl.uniform4f(c.uLit, ...(lit ?? [1, 1, 1]), shadow);
+    gl.uniform4f(c.uLit, ...lit, 1);
     gl.uniform2fv(c.uSide, side);
-    gl.uniform1f(c.uKind, shadow ? 2 : 0);
+    gl.uniform1f(c.uKind, 0);
     gl.uniform4fv(c.uCut, flip ? [0, 1, 0, 0] : NOWHERE);
     gl.uniform1i(c.uPicture, HERS);
     gl.activeTexture(gl.TEXTURE0 + HERS);

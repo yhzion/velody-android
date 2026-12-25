@@ -268,32 +268,17 @@ export function compose({ beats, lyrics, id, title, along }, repertoire, plan = 
   const busy = along ? [nearest(along.from), nearest(along.till + 1)] : null; // then she has something else to do, and she sets out for a dance 0.7 s before it
   const move = plan.point && repertoire.point(plan.point);
   const danced = plan.point === null ? slots.map((s) => ({ ...s, limbs: null })) : pointed(slots, move, plan.point?.at?.map(nearest) ?? hooks, busy, total);
-  return { ...clock, styles, slots: danced, parts, total, dancers: plan.point?.dancers ?? 1, comes: danced.find((s) => s.is === 'point')?.from ?? Infinity, busy, whole: move?.full ? wholes(danced, busy, total) : [] };
+  return { ...clock, styles, slots: danced, parts, total };
 }
 
 const BAR = 4; // counts: less of a dance is not worth growing arms for
-const PHRASE = 16; // so long she keeps her place in the space of a song while she dances all of it
-/** The stretches, in counts, in which she dances all that was learned of the song's dance. A short gap between two parts of it belongs to it, and so
- *  does what is short before the first and behind the last; what she does instead of dancing does not. */
-function wholes(slots, busy, total) {
-  const apart = (a, z) => busy && busy[0] < z && busy[1] > a;
-  const spans = [];
-  for (const { is, from, counts } of slots) {
-    if (is !== 'point') continue;
-    const last = spans.at(-1);
-    if (last && from - last[1] <= PHRASE && !apart(last[1], from)) last[1] = from + counts;
-    else spans.push([from, from + counts]);
-  }
-  if (spans.length && spans[0][0] <= PHRASE && !apart(0, spans[0][0])) spans[0][0] = -Infinity;
-  if (spans.length && total - spans.at(-1)[1] <= PHRASE && !apart(spans.at(-1)[1], total)) spans.at(-1)[1] = Infinity;
-  return spans;
-}
+const PHRASE = 16; // a whole dance can be joined at each phrase
 
 /** The choreography with the point of the song in its places, or with all that was seen of its dance. There she has arms and legs, and nowhere else. */
 function pointed(slots, move, at, busy, total) {
   if (!move) return slots;
   const long = move.counts < 8 ? 8 : move.counts;
-  const as = { is: 'point', mirrored: false, scale: 1, limbs: { armL: 1, armR: 1, legs: 1, bold: 1 }, hands: move.hands };
+  const as = { is: 'point', mirrored: false, scale: 1, limbs: { armL: 1, armR: 1, legs: 1 }, hands: move.hands };
   const places = [];
   const { full } = move;
   for (const [a, z] of full?.seen ?? []) {
@@ -308,7 +293,6 @@ function pointed(slots, move, at, busy, total) {
     }
   }
   const free = (from, end) => end <= total && !(busy && from < busy[1] && end > busy[0]) && places.every((p) => p.from >= end || p.from + p.counts <= from);
-  for (const p of places) p.point = at.some((c) => c < p.from + p.counts && c + long > p.from); // the rest of a whole dance does not steer the camera
   for (const from of at) if (free(from, from + long)) places.push({ ...as, from, counts: long, name: move.name, move });
   if (!places.length) return slots;
   places.sort((x, y) => x.from - y.from);
@@ -351,7 +335,6 @@ export class Dancer {
     this.cursor = 0;
     this.scale = 1;
     this.now = ''; // the move she is in
-    this.many = 1; // dance now, she among them: a group comes with the first step of its own dance
     this.b = REST.slice();
     this.c = REST.slice();
     this.held = REST.slice(); // where she was when the choreography changed under her
@@ -395,7 +378,6 @@ export class Dancer {
   forget() {
     this.score = this.wish = this.asked = this.limbs = this.hands = this.fingers = null;
     this.id = undefined;
-    this.many = 1;
   }
 
   /** Before any song: all tables, one by one, as there is time. */
@@ -445,13 +427,6 @@ export class Dancer {
     return (i + (t - b[i]) / gap - score.first) / score.per;
   }
 
-  /** Whether at second `t` of the song she is in a stretch of all of its dance. */
-  whole(t) {
-    if (!this.score?.whole.length) return false;
-    const count = this.countAt(t);
-    return this.score.whole.some(([a, z]) => count >= a - 0.5 && count < z);
-  }
-
   /** Writes how she stands at second `t` of the song into `out`; false when she has nothing to dance. */
   at(t, out, k = 1) {
     const { score, wish } = this;
@@ -464,8 +439,6 @@ export class Dancer {
     this.slot = i;
     const slot = slots[i], next = slots[i + 1];
     if (!slot) return false;
-    const { busy } = score; // what she does then she does alone, and they need a bar to go home
-    this.many = count >= score.comes - 2 && !(busy && count > busy[0] - BAR && count < busy[1]) ? score.dancers : 1;
     // half a count before the one she is already on her way into the next move
     const wished = wish && count >= wish.from - 0.5;
     const over = !wished && next ? clamp((count - next.from) * 2 + 1, 0, 1) : 0;

@@ -91,6 +91,7 @@ interface VoiceLink {
     val isOnline: Boolean
 
     fun connect(host: String, token: String)
+    fun disconnect()
 
     fun sendText(text: String): Boolean
 
@@ -155,7 +156,7 @@ class VoiceSocket(
         openNow()
     }
 
-    fun disconnect() {
+    override fun disconnect() {
         synchronized(lock) {
             wanted = false
             generation++

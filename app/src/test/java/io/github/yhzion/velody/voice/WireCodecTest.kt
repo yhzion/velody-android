@@ -111,6 +111,11 @@ class WireCodecTest {
         assertEquals("track-9", playback.getString("track_id"))
         assertEquals(1234L, playback.getLong("position_ms"))
         assertTrue(playback.getBoolean("playing"))
+        val tail = JSONObject(WireCodec.playback("track-9", 1000, true, 1, "track-3", "first"))
+        assertEquals(1, tail.getInt("remaining"))
+        assertEquals("track-3", tail.getString("next_id"))
+        assertEquals("first", tail.getString("playlist"))
+        assertFalse(playback.has("remaining"))
 
         val ping = JSONObject(WireCodec.ping(42L))
         assertEquals("ping", ping.getString("type"))
@@ -201,6 +206,8 @@ class WireCodecTest {
         assertEquals("tr1", track.id)
         assertEquals(185000L, track.durationMs)
         assertEquals("/media/tr1", track.url)
+        assertEquals("겨울 잠", track.title)
+        assertEquals("벨로디", track.artist)
 
         val play = WireCodec.decodeServerEvent(
             """{"type":"music","action":"play","track":{"id":"tr1","title":"겨울 잠","artist":"벨로디","duration_ms":1000,"url":"http://h/media/tr1"},"tracks":[]}""",

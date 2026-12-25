@@ -59,7 +59,9 @@ private class FakeLink(private val hooks: VoiceLinkHooks) : VoiceLink {
     val sent = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
     override var isOnline = false
 
-    override fun connect(host: String, token: String) {}
+    var connections = 0
+    override fun connect(host: String, token: String) { connections++ }
+    override fun disconnect() { isOnline = false }
 
     override fun sendText(text: String): Boolean {
         sent.add(JSONObject(text))
@@ -454,6 +456,76 @@ class VoiceControllerTest {
         android.os.SystemClock.setCurrentTimeMillis(android.os.SystemClock.elapsedRealtime() + 11 * 60_000)
         goOnline()
         assertEquals("a code this old is worth nothing", 2, link.sent("signed_in").size)
+    }
+
+    @Test
+    fun repeatAndShuffleKeepThePlaylistUntilExplicitStop() {
+        goOnline()
+        val first = playSong()
+        hooks.onEvent(ServerEvent.Music("queue", Track("old", playlist = "stale"), emptyList()))
+        idle()
+        assertFalse(controller.ui.value.music.next)
+        val next = Track("t2", 200_000, "http://bridge/media/t2")
+        hooks.onEvent(ServerEvent.Music("queue", next, listOf(next)))
+        pass(100)
+        controller.music("shuffle")
+        controller.music("repeat_one")
+        pass(100)
+        val state = controller.ui.value.music
+        assertFalse(link.sent("playback").last().has("remaining"))
+        assertTrue(state.playing && state.repeatOne && state.shuffle && state.next)
+        assertEquals("t1", state.current?.id)
+        pass(200_000)
+        assertEquals("t1", controller.ui.value.music.current?.id)
+        controller.music("repeat_one")
+        pass(100)
+        assertFalse(controller.ui.value.music.repeatOne)
+        assertEquals("t2", link.sent("playback").last().getString("next_id"))
+        first.invokeCompletionListener()
+        pass(200)
+        assertEquals("t2", controller.ui.value.music.current?.id)
+        controller.music("previous")
+        pass(200)
+        assertEquals("t1", controller.ui.value.music.current?.id)
+        controller.music("next")
+        pass(200)
+        assertEquals("t2", controller.ui.value.music.current?.id)
+        controller.music("stop")
+        hooks.onEvent(ServerEvent.Music("queue", next, emptyList()))
+        pass(100)
+        assertEquals(MusicState(), controller.ui.value.music)
+    }
+
+    @Test
+    fun powerOffSurvivesRestartAndLateCallbacks() {
+        goOnline()
+        controller.toggleMute()
+        playSong()
+        controller.power(false)
+        idle()
+        val afterOff = link.sent.size
+        hooks.onEvent(ServerEvent.Music("play", Track("late", 2000, "http://bridge/media/late"), emptyList()))
+        hooks.onOpen()
+        controller.onHold()
+        controller.onRelease()
+        controller.video(true)
+        controller.requestModels()
+        controller.music("resume")
+        controller.onPermissionsChanged()
+        idle()
+        assertFalse(link.isOnline)
+        assertEquals(afterOff, link.sent.size)
+        assertTrue(link.sent("location").last().getBoolean("off"))
+        assertNull(controller.ui.value.music.current)
+        assertEquals(Mode.IDLE, controller.ui.value.mode)
+        assertFalse(controller.ui.value.powered)
+        val restarted = VoiceController(context) { FakeLink(it).also { fresh -> link = fresh } }
+        assertFalse(restarted.ui.value.powered)
+        assertEquals(0, link.connections)
+        restarted.power(true)
+        assertEquals(1, link.connections)
+        assertTrue(restarted.ui.value.powered)
+        restarted.stopFromService()
     }
 
     /** A song of the gateway, playing. */

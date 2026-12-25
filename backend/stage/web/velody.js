@@ -631,6 +631,7 @@ export class Painter {
     this.crowd.add(v);
     v.slot = Math.max(0, this.slots.indexOf(null));
     this.slots[v.slot] = v;
+    v.rim = this.rings.subarray(v.slot * RING, (v.slot + 1) * RING);
   }
 
   leave(v) {
@@ -683,9 +684,7 @@ export class Painter {
       if (host && !(host.bond > 0) && together.get(host)?.length < CROWD) together.get(host).push(v);
       else together.set(v, [v]);
     }
-    const groups = [...together.values()]; // who dances beside her stands behind her, the last to come farthest back
-    for (let i = groups.length - 1; i >= 0; i--) if (groups[i][0].like) this.draw(groups[i]);
-    for (const group of groups) if (!group[0].like) this.draw(group);
+    for (const group of together.values()) this.draw(group);
   }
 
   /** What some of them cover together, as far as it is on the stage: with all they wear, or their `flesh` alone. */
@@ -829,14 +828,12 @@ function characterOf(id, child) {
 }
 
 export class Velody {
-  /** `like`: whose double she is: the same body, colours and steps (Company). */
-  constructor(root, id, { palette = ['#9fe8ff', '#b8a6ff', '#ff9ec7'], parent = null, like = null } = {}) {
+  constructor(root, id, { palette = ['#9fe8ff', '#b8a6ff', '#ff9ec7'], parent = null } = {}) {
     this.id = id;
     this.parent = parent;
-    this.like = like;
-    this.painter = like?.painter ?? Painter.of(root);
+    this.painter = Painter.of(root);
     this.painter.join(this);
-    this.char = characterOf(id, parent && !like);
+    this.char = characterOf(id, parent);
     this.rand = random(hash(id) ^ 77);
 
     this.pos = { x: 0, y: 0, r: 0 }; // where her middle is, for whoever needs to know
@@ -891,8 +888,8 @@ export class Velody {
     this.delight = { x: 0, until: 0 };
     this.nod = { x: 0, v: 0 };
     this.groove = 0;
-    this.dancer = like?.dancer ?? null; // whoever knows the dances, see dance.js
-    this.share = 1; // of her size: she makes room for those who dance beside her
+    this.dancer = null;
+    this.interim = 0;
     this.dances = 0; // how much of the choreography is in her, 0..1
     this.moves = [1, 0, 0, 0];
     this.time = 0;
@@ -1042,31 +1039,36 @@ export class Velody {
 
   /** A child has come home: its volume and the shock of it stay in her for a while, as its colour does. */
   absorb(child, angle) {
-    const k = child.like ? 1 / BESIDE.length : 1; // her doubles may come all at once
-    this.swell.v += clamp(child.pos.r / this.pos.r, 0.2, 0.8) * 2.6 * k;
-    this.squash.v += 2 * k;
+    this.swell.v += clamp(child.pos.r / this.pos.r, 0.2, 0.8) * 2.6;
+    this.squash.v += 2;
     this.lit = 1;
     this.splash(2, 3.6, angle, 0.8);
     this.enjoy(1.6);
   }
 
-  frame(t, dt, sig) {
+  /** At half rate the stage still paints her texture every frame. Fill the intervening picture from the dance keys at the player clock;
+   *  only her other springs, expression targets and liquid simulation wait for the full tick. */
+  frame(t, dt, sig, between = false) {
     this.time = t;
-    this.mind(t, dt, sig);
-    this.hear(dt, sig);
-    const steps = Math.max(1, Math.ceil(dt * 120));
-    const h = dt / steps;
-    const dance = this.dance(dt, sig);
-    this.perform(dt, sig);
-    this.body.aim(this.under, this.act);
-    this.body.grow(this.limbs, dt, this.act?.limbs ?? (this.dances > 0.5 && this.bond <= 0 && this.leaving == null ? this.dancer.limbs : null)); // an act that has limbs of its own wants no others
-    for (let i = 0; i < steps; i++) {
-      this.move(t - dt + h * (i + 1), h, dance);
-      this.body.move(h);
+    const poseDt = dt - this.interim;
+    this.interim = between ? dt : 0;
+    if (!between) {
+      this.mind(t, dt, sig);
+      this.hear(dt, sig);
     }
-    this.melt(t, dt);
-    this.skin(t);
-    this.show(t, dt, sig, dance);
+    const dance = this.dance(poseDt, sig);
+    this.perform(poseDt, sig);
+    this.body.aim(this.under, this.act);
+    this.body.grow(this.limbs, poseDt, this.act?.limbs ?? (this.dances > 0.5 && this.bond <= 0 && this.leaving == null ? this.dancer.limbs : null));
+    const steps = Math.max(1, Math.ceil(poseDt * 120));
+    for (let i = 0; i < steps; i++) this.body.move(poseDt / steps);
+    if (!between) {
+      const n = Math.max(1, Math.ceil(dt * 120)), h = dt / n;
+      for (let i = 0; i < n; i++) this.move(t - dt + h * (i + 1), h, dance);
+      this.melt(t, dt);
+      this.skin(t);
+    }
+    this.show(t, poseDt, sig, dance);
     this.painter.request(t);
     return this.alive;
   }
@@ -1303,11 +1305,7 @@ export class Velody {
 
   /** Her choreography, if there is a song to dance to: written into `under`. While somebody speaks she keeps still, nearly. */
   perform(dt, sig) {
-    const { under, dancer, body, like } = this;
-    if (like) {
-      this.dances = like.dances;
-      return under.set(like.under);
-    }
+    const { under, dancer, body } = this;
     const on = dancer?.score && this.time - (this.heardBeat ?? -9) < 0.3;
     const calm = this.said && this.said.state !== 'idle' ? 0.35 : this.felt === 'sleepy' ? 0.4 : 1;
     this.dances = approach(this.dances, on ? calm : 0, on ? 6 : 2.5, dt);
@@ -1646,7 +1644,7 @@ export class Velody {
 
     // ---- the body as a matrix: tilt, lag, stretch along the way, squash
     const breathe = Math.sin((this.air = (this.air ?? this.slot) + dt * g(KEY.pace)));
-    const size = (pos.r / SKIN) * this.share * (g(KEY.size_) + this.swell.x + breathe * g(KEY.breath) * 0.6) * (dance?.size ?? 1);
+    const size = (pos.r / SKIN) * (g(KEY.size_) + this.swell.x + breathe * g(KEY.breath) * 0.6) * (dance?.size ?? 1);
     const speed = Math.hypot(vel.x, vel.y);
     const e = 0.36 * Math.tanh(speed / (Math.max(pos.r, 12) * 16));
     const dx = speed > 1 ? vel.x / speed : 1;
@@ -1679,11 +1677,12 @@ export class Velody {
     const det2 = (a * d - b * c) ** 2;
     const halo = Math.sqrt(Math.max(0.09, (tr - Math.sqrt(Math.max(0, tr * tr - 4 * det2))) / 2));
     const x = pos.x + ((dance?.x ?? 0) + g(KEY.shake) * 0.022 * Math.sin(t * 74)) * pos.r;
-    const y = pos.y + (this.hop.y + (dance?.y ?? 0) + flat * 0.55 + this.nod.x * 0.12 + 1 - this.share) * pos.r; // smaller she stands on the same ground
+    const bounce = this.hop.y + (dance?.y ?? 0);
+    const y = pos.y + (bounce + flat * 0.55 + this.nod.x * 0.12) * pos.r;
     body.solve();
     const frame = turned(this.frameM, lean, size);
     const steps = this.dances > 0.5 ? this.dancer : null;
-    body.project(frame, x, y, this.act, dt, this.color, steps?.hands, steps?.fingers);
+    body.project(frame, x, y, this.act, dt, this.color, steps?.hands, steps?.fingers, this.rim);
     body.matrices(frame, this.roundM, this.headM);
     const { head } = body.at;
     const own = head.r / SKIN;
@@ -1705,8 +1704,6 @@ export class Velody {
       if (form) box[i] = o * Math.max(o * box[i], o * at + form);
       for (const q of this.drops) box[i] = o * Math.max(o * box[i], o * (i % 2 ? q.y : q.x) + q.r + reach);
     }
-
-    if (this.like?.painter === this.painter) for (let i = 0; i < 4; i++) this.like.box[i] = i < 2 ? Math.min(this.like.box[i], box[i]) : Math.max(this.like.box[i], box[i]); // they are one picture
 
     // ---- light
     this.lit *= Math.exp(-dt * 5);
@@ -1745,6 +1742,8 @@ export class Velody {
     this.flesh.set(this.box);
     this.wardrobe.step(t, dt, sig);
     this.wardrobe.build(t); // may reach further than she does
+    this.sole = Math.max(body.box[3], this.wardrobe.sole) + 1.5 * own;
+    this.airborne = Math.max(0, body.pose[AT.lift] * 0.85 * own - bounce * pos.r);
     if (this.wardrobe.count[0]) u[11] *= 0.3; // her light would lie like a veil over what is behind her
 
     if (this.worn.length || this.old.length) this.carry(this.headM);
@@ -1811,71 +1810,6 @@ export class Velody {
     this.alive = false;
     for (const s of [...this.worn, ...this.old]) s.remove();
     this.painter.leave(this);
-  }
-}
-
-// How far beside her, how far back and how large each of them is, in her own radii and size: two and two, so that she stays in the middle.
-const BESIDE = [[-1.2, 0.22, 0.6], [1.2, 0.22, 0.6], [-2.15, 0.42, 0.52], [2.15, 0.42, 0.52]];
-/** How far as many dancers reach to each side, in her radii: she alone with stretched arms; in a group the outermost with theirs as they mostly are, so
- *  that the camera need not go far away from all of them for the sake of a hand. */
-export const across = (many) => (many > 1 ? Math.max(...BESIDE.slice(0, many - 1).map(([aside, , size]) => aside + size * 1.8)) : 2.4);
-const ROOM = 0.72; // how large she is herself in the middle of four
-export const COMPANY = BESIDE.length + 1;
-
-/** A group's dance: doubles of her that come out of her one after the other, dance what she dances, and go home into her. `all`: the map of
- *  creatures in which whoever runs the frames finds them. */
-export class Company {
-  constructor(root, lead, all) {
-    Object.assign(this, { root, lead, all, others: [], next: 0, n: 0 });
-  }
-
-  /** Before they move: `many` of them dance now, she among them. */
-  step(t, dt, many) {
-    const { lead, others } = this;
-    this.follow();
-    const want = clamp(many - 1, 0, BESIDE.length);
-    if (others.length !== want && t >= this.next) {
-      this.next = t + 0.22;
-      if (others.length > want) others.pop().leave(t);
-      else {
-        const v = new Velody(this.root, `velody*${++this.n}`, { palette: lead.palette, parent: lead, like: lead });
-        this.all.set(v.id, v);
-        others.push(v);
-        v.bud(t);
-      }
-    }
-    lead.share = approach(lead.share, lerp(1, ROOM, others.length / BESIDE.length), 5, dt);
-    others.forEach((v, i) => {
-      v.target = this.place(i);
-      v.targetColor = lead.targetColor;
-      v.mood = lead.mood;
-    });
-  }
-
-  place(i) {
-    const { target: { x, y, r }, painter } = this.lead;
-    const [aside, back, size] = BESIDE[i];
-    return { x: x + aside * r * Math.min(1, painter.w / 2 / (across(COMPANY) * r)), y: y + r * (1 - back - size), r: r * size };
-  }
-
-  /** She has gone from the stage into the space of a song, or back: they are where she is. */
-  follow() {
-    const { lead, others } = this;
-    for (const v of this.all.values()) {
-      if (v.like !== lead || v.painter === lead.painter) continue;
-      const i = others.indexOf(v);
-      if (i < 0) v.alive = false; // on its way home already
-      else {
-        const { x, y, r } = this.place(i);
-        v.into(lead.painter, x, y, r);
-      }
-    }
-  }
-
-  /** The song is over, or something else comes: all of them go home at once. */
-  part(t) {
-    for (const v of this.others) v.leave(t);
-    this.others.length = 0;
   }
 }
 

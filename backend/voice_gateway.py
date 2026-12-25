@@ -2107,7 +2107,9 @@ class PhoneSession:
                 self.turn.held, self.turn.let_go_at = False, self.deps.clock()
                 self.close_speech()  # he has let go: nothing more of him comes, so no pause has to be waited for
         elif kind == "location":
-            self.location = {k: data.get(k) for k in ("lat", "lon", "accuracy")}
+            self.location = None if data.get("off") else {k: data.get(k) for k in ("lat", "lon", "accuracy")}
+            if self.device and self.deps.on_control is not None:
+                await self.deps.on_control(self, data)
         elif kind == "ping":
             await self.send_json(msg("pong", t=data.get("t")))
         elif kind == "answer":

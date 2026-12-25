@@ -151,13 +151,14 @@ class StageLinkTest {
     @Test
     fun `a moving voice does not repeat the music, and the end of a song is told`() {
         val feed = StageFeed()
-        val song = MusicState(Track("""a"b"""), playing = true, positionMs = 250)
+        val song = MusicState(Track("""a"b"""), playing = true, positionMs = 250, previous = true, next = true, shuffle = true, repeatOne = true)
         val ui = UiState(music = song)
         feed.restart(ui)
         val first = messages(feed.next(ui, true)).single { it.getString("type") == "music" }
         assertEquals("""a"b""", first.getString("id"))
         assertEquals(250, first.getInt("position"))
         assertTrue(first.getBoolean("playing"))
+        for (flag in listOf("previous", "next", "shuffle", "repeatOne")) assertTrue(first.getBoolean(flag))
         assertEquals(listOf("voice"), types(feed.next(ui.copy(voiceLevel = 0.5f), true)))
         assertEquals(listOf("music"), types(feed.next(ui.copy(voiceLevel = 0.5f, music = song.copy(positionMs = 500)), true)))
         val end = messages(feed.next(ui.copy(voiceLevel = 0.5f, music = MusicState()), true)).single()
