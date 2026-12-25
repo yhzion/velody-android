@@ -34,7 +34,8 @@ class Link:
         return [m["type"] for m in self.got]
 
 
-HELLO = {"type": "hello", "w": 412, "h": 915, "dpr": 3, "have": {"rest": 1}, "moment": None, "seen": True}
+HELLO = {"type": "hello", "w": 412, "h": 915, "dpr": 3, "have": {"rest": 1}, "moment": None, "seen": True, "app": True, "onair": True}
+OFF = {**HELLO, "onair": False}
 
 
 class Watching(unittest.IsolatedAsyncioTestCase):
@@ -155,6 +156,52 @@ class Watching(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.02)
         self.assertEqual(director.session("browser").pages, [])
         self.assertEqual(nameless.kinds(), ["shape", "clear"])
+
+    async def test_off_the_air_nothing_of_the_phone_reaches_it(self) -> None:
+        await self.tell(self.phone, OFF)
+        await self.s.send({"type": "moment"})
+        await self.s.send({"type": "cue", "stream": "q", "xml": '<cue id="a">one</cue>'})
+        self.open(director.watch_link, self.big)
+        await asyncio.sleep(0.02)
+        await self.s.send({"type": "cue", "stream": "q", "xml": '<cue id="b">two</cue>'})
+        await self.tell(self.phone, {"type": "show", "m": {"type": "voice", "state": "listening"}})
+        before = len(self.phone.got)
+        await self.tell(self.big, {"type": "say", "text": "오늘 내 일정 알려 줘"})  # nor does a touch there reach the phone
+        self.assertEqual(self.big.kinds(), ["shape", "clear"])
+        self.assertFalse(self.big.got[0]["here"])
+        self.assertEqual(len(self.phone.got), before)
+
+    async def test_his_switch_brings_the_screen_there_and_takes_it_away(self) -> None:
+        await self.tell(self.phone, OFF)
+        await self.s.send({"type": "moment"})
+        await self.s.send({"type": "cue", "stream": "q", "xml": '<cue id="a">one</cue>'})
+        self.open(director.watch_link, self.big)
+        await asyncio.sleep(0.02)
+        self.big.got.clear()
+        await self.tell(self.phone, {"type": "onair", "on": True})
+        self.assertEqual(self.big.kinds(), ["shape", "moment", "cue", "onair"])
+        self.assertTrue(self.big.got[0]["here"])
+        self.big.got.clear()
+        await self.tell(self.phone, {"type": "onair", "on": True})  # said twice is one press
+        await self.tell(self.phone, {"type": "onair", "on": False})
+        await self.s.send({"type": "cue", "stream": "q", "xml": '<cue id="b">two</cue>'})
+        await asyncio.sleep(0.02)
+        self.assertEqual(self.big.kinds(), ["shape", "clear"])
+        self.assertFalse(self.big.got[0]["here"])
+
+    async def test_a_server_started_anew_learns_it_from_the_phone_without_turning_the_slides(self) -> None:
+        director.SESSIONS.clear()
+        self.open(director.watch_link, self.big)
+        await asyncio.sleep(0.02)
+        self.open(director.page_link, phone := Link())
+        await self.tell(phone, HELLO)
+        self.assertTrue([m for m in self.big.got if m["type"] == "shape"][-1]["here"])
+        self.assertNotIn("onair", self.big.kinds())
+
+    async def test_a_page_that_is_not_the_apps_does_not_touch_the_switch(self) -> None:
+        self.open(director.page_link, browser := Link())
+        await self.tell(browser, {**OFF, "app": False})
+        self.assertTrue(self.s.on_air)
 
 
 if __name__ == "__main__":
