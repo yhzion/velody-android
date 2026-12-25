@@ -11,7 +11,7 @@ import models
 
 
 class Who:
-    system, limit, rank, queued, spoken_by = "", 100, 0, 0.0, ""
+    system, limit, rank, queued, spoken_by, hurried = "", 100, 0, 0.0, "", False
 
     def __init__(self, eager: bool):
         self.model, self.eager, self.stop = "fake/one", eager, threading.Event()
@@ -25,7 +25,7 @@ class EagerTest(unittest.TestCase):
         """What is heard from a model that reasons so long at each call, and how often it was called."""
         calls = []
 
-        def stream_model(model, system, user, on_text, stop, limit, on_sock, on_taken):
+        def stream_model(model, system, user, on_text, stop, limit, on_sock, on_taken, hurried):
             n = len(calls)
             calls.append(model)
             on_taken()
@@ -47,8 +47,8 @@ class EagerTest(unittest.TestCase):
 
     def test_a_model_that_is_done_at_once_is_heard_whole(self) -> None:
         """Its thread has ended before the loop looks at it: the end must not overtake the words."""
-        async def done_at_once(work, *args):
-            thread = threading.Thread(target=work, args=args)
+        async def done_at_once(work, *args, **more):
+            thread = threading.Thread(target=work, args=args, kwargs=more)
             thread.start()
             thread.join()
 
