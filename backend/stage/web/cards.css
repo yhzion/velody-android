@@ -2,7 +2,7 @@
    a video, a bright drawing and the night alike. Nothing here is blurred or blended, so that a song under it keeps its frames. */
 :root { --k-ground: #11141d; --k-raised: #1c202c; --k-line: #ffffff24; --k-ink: #f5f7fc; --k-quiet: #b3bacb; --k-mark: #8fd3ff; --k-on: #2f9e6e; }
 
-#cards { position: fixed; z-index: 24; left: 12px; right: 12px; top: 84px; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+#cards { position: fixed; z-index: 24; left: 12px; right: 12px; top: calc(84px + var(--queue-extra, 0px)); display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
 .k-card { position: relative; box-sizing: border-box; width: min(480px, 100%); padding: 13px 16px 14px; border-radius: 20px; overflow: hidden; background: var(--k-ground); color: var(--k-ink); border: 1px solid var(--k-line);
   font: 400 15.5px/1.5 var(--ui); word-break: keep-all; overflow-wrap: anywhere; text-align: left; }
 #cards .k-card { pointer-events: auto; touch-action: pan-y; box-shadow: 0 6px 20px #0008; display: flex; flex-direction: column; max-height: min(46vh, 400px); }
@@ -70,6 +70,42 @@
 :is(#sign, #onair).rests i { background: #e6b35a; }
 /* It lies on what he reads only while she listens; the right one also while a big screen is there, so that he can switch it on at any moment of a talk. */
 body:is(.performing, .answering) :is(#sign:not(.on), #onair:not(.on, .there)) { opacity: 0; pointer-events: none; }
+
+/* The queue: the sub-tasks of his agent that wait for their turn or run, as pills beside the sign (web/queue.js). It lies above whatever the screen shows, a song
+   included: that is when he wonders what became of his words. What waits for him is filled; what runs has a bright dot and a whole edge; what waits for its turn
+   has a broken edge and a hollow dot. The two that wait say so in words: a look alone does not tell them apart. The ground of a pill is nearly solid, so that its
+   words read the same over a bright sky and over a dark video, and what steps back does so a little only (a visual review, 2026-12-25: fainter words were
+   "buried" in a dark scene). */
+#queue { position: fixed; z-index: 24; left: 150px; right: 6px; top: 40px; height: 44px; display: flex; gap: 6px; justify-content: flex-start; align-items: center; overflow: hidden; pointer-events: none; }
+#queue:empty { display: none; }
+#queue .q-pill { flex: none; box-sizing: border-box; height: 30px; padding: 0 10px 0 8px; border-radius: 15px; border: 1px solid #ffffff45; background: #11141df2; color: var(--k-ink);
+  font: 600 13px/1 var(--ui); display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+#queue .q-pill[hidden] { display: none; }
+#queue .q-pill i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--k-mark); }
+#queue .q-pill b { font-weight: 500; }
+#queue .q-short { display: none; }
+#queue .q-pill > span { min-width: 2.6em; overflow: hidden; text-overflow: ellipsis; }
+#queue .q-pill > :is(i, b, svg) { flex: none; }
+#queue .q-more { padding: 0 10px; } /* it takes the look of the kind it counts (web/queue.js) */
+#queue .q-more > span { min-width: 0; }
+#queue .q-wait { color: #ffffff; border: 1px dashed #ffffff8f; background: #3a4050; } /* a lighter ground than the rest, the same over a bright sky and over a dark video: it has not begun */
+#queue .q-wait i { width: 9px; height: 9px; background: none; box-shadow: inset 0 0 0 2px #ffffff; }
+#queue .q-ask { border-color: #5fd6a2; background: #5fd6a2; color: #08281b; }
+#queue .q-ask i { background: #08281b; }
+#queue .q-ask b { font-weight: 800; }
+#queue.q-squeeze .q-wait > b { display: none; } /* a narrow row: first the word of the one that waits. Its lighter ground, broken edge and hollow dot stay and say it */
+#queue.q-plain .q-ask > b { display: none; } /* narrower: the filled green alone says that it waits for him */
+#queue.q-brief .q-ask > b { display: none; } /* narrower still: the word of the one that waits for him is not lost but shortened ("q-short"), and the pills have less air */
+#queue.q-brief .q-ask > .q-short { display: inline; }
+#queue.q-brief.q-tight .q-pill { gap: 3px; padding-right: 6px; }
+#queue.q-brief.q-tight .q-more { padding: 0 4px; } /* and the count is a narrow pill: white words alone would vanish over a bright sky */
+#queue.q-brief .q-pill > svg { display: none; } /* and the lock goes with it: the words of the label say whether it is his mail or his calendar */
+#queue.q-tight .q-pill { flex: 0 1 auto; min-width: 0; padding: 0 7px 0 6px; gap: 4px; } /* narrower still: less air in a pill, and then some of the label; a pill stays 6px from the next */
+#queue.q-tight .q-more { padding: 0 8px; }
+@media (orientation: portrait) and (max-width: 540px) {
+  #queue { top: 84px; }
+  body:has(#queue:not(:empty)) { --queue-extra: 44px; }
+}
 
 #support { position: fixed; inset: 0; z-index: 28; display: flex; justify-content: center; align-items: stretch; padding: 50px 10px 12px; background: #030408c7; }
 #support[hidden] { display: none; }

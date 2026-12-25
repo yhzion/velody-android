@@ -281,6 +281,68 @@ class TableTest(unittest.IsolatedAsyncioTestCase):
         await self.table.touched(self.phone.pages[0], {"type": "support", "do": "off", "value": "메일 보내 줘"})
         self.assertEqual(self.phone.told, [{"type": "support", "device": "p", "do": "off", "value": "메일 보내 줘"}])
 
+    async def test_the_queue_is_told_to_the_page_and_found_again_by_one_that_comes_back(self):
+        """2026-12-25 07:42: five sub-tasks were made within 107 seconds, and nothing on the screen said what became of his words."""
+        pill = {"id": "a", "t": "새 메일", "s": "wait", "p": True}
+        self.table.queue([pill])
+        await asyncio.sleep(0)
+        self.assertEqual(self.phone.pages[-1].got, [{"type": "queue", "jobs": [pill]}])
+        back = Page()
+        await self.table.arrive(back)
+        self.assertEqual([m["type"] for m in back.got], ["queue"])
+        self.table.queue([])
+        later = Page()
+        await self.table.arrive(later)
+        self.assertEqual(later.got, [{"type": "queue", "jobs": []}])
+
+    async def test_a_page_that_was_away_when_the_last_job_ended_is_told_that_nothing_waits(self):
+        pill = {"id": "a", "t": "새 메일", "s": "run", "p": True}
+        self.table.queue([pill])
+        await asyncio.sleep(0)
+        page = self.phone.pages.pop()
+        self.assertEqual(page.got, [{"type": "queue", "jobs": [pill]}])
+        self.table.queue([])
+        await asyncio.sleep(0)
+        self.phone.pages.append(page)
+        await self.table.arrive(page)
+        self.assertEqual(page.got[-1], {"type": "queue", "jobs": []})
+
+    async def test_the_gateways_word_reaches_the_table_and_the_queue_goes_with_its_last_line(self):
+        import director
+
+        class Gateway(Page):
+            def __init__(self, *rows):
+                super().__init__()
+                self.rows = list(rows)
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                if not self.rows:
+                    raise StopAsyncIteration
+                return json.dumps(self.rows.pop(0))
+
+            async def send(self, raw):
+                self.got.append(json.loads(raw))
+
+        phone = director.session("queue")
+        self.addCleanup(director.SESSIONS.pop, "queue", None)
+
+        class Line(Page):
+            async def send(self, raw):
+                self.got.append(json.loads(raw))
+
+        phone.pages.append(Line())
+        pill = {"id": "a", "t": "사진 정리", "s": "run", "p": False}
+        with mock.patch.object(director, "CONTROLS", {Page()}), mock.patch.object(director, "session", lambda device: phone):
+            await director.control_link(Gateway({"type": "queue", "device": "queue", "jobs": [pill]}))
+        await asyncio.sleep(0)
+        self.assertEqual((phone.table.jobs, [m["type"] for m in phone.pages[-1].got]), ([pill], ["queue"]))
+        with mock.patch.object(director, "CONTROLS", set()), mock.patch.object(director, "session", lambda device: phone):
+            await director.control_link(Gateway())
+        self.assertEqual(phone.table.jobs, [], "nobody is left to tell what became of the jobs: the queue goes")
+
 
 if __name__ == "__main__":
     unittest.main()

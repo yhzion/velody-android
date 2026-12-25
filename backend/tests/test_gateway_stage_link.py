@@ -88,6 +88,31 @@ class StageLinkTest(unittest.IsolatedAsyncioTestCase):
         await until(lambda: len(self.stage.heard) == 2)
         self.assertEqual([m["location"] for m in self.stage.heard], [{"lat": 37.23, "lon": 127.01}, None])
 
+    async def test_the_queue_is_the_whole_list_each_time(self):
+        pill = {"id": "a", "t": "새 메일", "s": "wait", "p": True}
+        self.link.queue("fold", [pill])
+        self.link.queue("fold", [])
+        await until(lambda: len(self.stage.heard) == 2)
+        self.assertEqual(self.stage.heard, [{"type": "queue", "device": "fold", "jobs": [pill]}, {"type": "queue", "device": "fold", "jobs": []}])
+
+    async def test_the_first_line_is_told_like_one_that_comes_back(self):
+        """What was asked for before the line opened may have grown stale (``FRESH_S``). On 2026-12-25 a job that ran while the gateway began showed no pill: the stale list never arrived, and nobody asked again."""
+        await self.stage.down()
+        await until(lambda: not self.link.connected)
+        back = mock.Mock()
+        link = StageLink(f"ws://127.0.0.1:{self.stage.port}/control", on_back=back)
+        link.start()
+        link.queue("fold", [{"id": "a", "t": "새 메일", "s": "run", "p": True}])
+        try:
+            with mock.patch.object(stage_link, "FRESH_S", 0.05):
+                await asyncio.sleep(0.2)  # the list grew stale while there was no line
+                await self.stage.up()
+                await until(lambda: back.called)
+            back.assert_called_once_with()  # so what still stands is asked for again
+            self.assertEqual([m["type"] for m in self.stage.heard], [], "the stale list itself is not shown")
+        finally:
+            await link.close()
+
     async def test_a_wish_comes_back_with_what_cannot_be_done(self):
         asked = asyncio.create_task(self.link.wish("fold", {"letters": "larger"}, 2.0))
         await until(lambda: self.stage.heard)
