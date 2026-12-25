@@ -88,6 +88,14 @@ class LookUpTest(Staged):
         self.assertEqual(data["materials"], [{**PHOTO, "kind": "photo"}])
         self.assertNotIn("not_found", data)
 
+    def test_who_wants_facts_only_does_not_wait_for_anything_to_look_at(self) -> None:
+        self.plan = {"wiki": {"ko": "남산서울타워"}, "see": {"ko": "남산서울타워", "en": "N Seoul Tower"}, "video": "N Seoul Tower"}
+        for source in ("photos", "solid", "youtube"):
+            self.patch(source, lambda *names, source=source: self.fail(f"{source} was asked"))
+        data = lookup.look_up("남산타워가 뭐야?", "some/model", facts_only=True)
+        self.assertIn("236.7m", data["encyclopedia"]["text"])
+        self.assertFalse({"materials", "not_found"} & set(data))
+
     def test_the_thing_itself_comes_in_3d_when_there_is_a_true_one_and_silently_not_otherwise(self) -> None:
         self.plan = {"see": {"ko": "뮤", "en": "Mew"}}
         self.assertNotIn("not_found", self.look_up())

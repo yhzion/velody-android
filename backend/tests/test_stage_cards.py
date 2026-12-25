@@ -147,6 +147,30 @@ class TableTest(unittest.IsolatedAsyncioTestCase):
         got = await self.put(self.card(asked=True, text="찾은 글로 답해요."), facts={"web": ["RAG"]}, form={"form": "word", "title": "RAG", "text": "검색한 글로 답해요."})
         self.assertEqual([(m["pending"], m["form"]["text"]) for m in got], [(True, ""), (False, "검색한 글로 답해요.")])
 
+    async def test_nobody_waits_for_a_picture(self):
+        """The words come as soon as they are confirmed. The picture follows, and a card he has kept meanwhile stays kept."""
+        def photos(*args):
+            time.sleep(0.3)
+            return [{"key": "p.jpg", "of": "RAG", "source": "Commons"}]
+
+        async def keeps():
+            while not self.phone.pages[-1].got:
+                await asyncio.sleep(0.01)
+            await self.table.touched(self.phone.pages[-1], {"type": "card", "id": "c", "do": "kept"})
+
+        keeping = asyncio.ensure_future(keeps())
+        with mock.patch.object(cards.finder, "photos", photos):
+            got = await self.put(self.card(see={"en": "RAG", "ko": ""}), facts={"web": ["RAG"]}, form={"form": "facts", "title": "RAG", "text": "검색한 글로 답해요.", "facts": [["뜻", "검색증강생성"]]})
+        await keeping
+        self.assertEqual([(m["form"]["form"], m["form"]["facts"], m["life"] is None) for m in got], [("photo", [["뜻", "검색증강생성"]], False), ("photo", [["뜻", "검색증강생성"]], True)])
+        self.assertEqual([len(m["form"]["photos"]) for m in got], [0, 1])
+        self.assertEqual(self.kept[0]["form"]["photos"], [{"key": "p.jpg", "of": "RAG"}])
+
+    async def test_a_figure_in_its_own_form_has_no_room_for_a_picture(self):
+        with mock.patch.object(cards.finder, "photos", lambda *args: [{"key": "p.jpg"}]):
+            got = await self.put(self.card(see={"en": "RAG", "ko": ""}), facts={"web": ["RAG"]}, form={"form": "number", "title": "RAG", "number": "1988", "unit": "년"})
+        self.assertEqual(got[-1]["form"]["form"], "number")
+
     async def test_what_needs_no_look_up_is_there_at_once(self):
         got = await self.put(self.card(kind="point", text="3월 2일로 정했어요.", search=False))
         self.assertEqual([(m["pending"], m["form"]["text"]) for m in got], [(False, "3월 2일로 정했어요.")])
