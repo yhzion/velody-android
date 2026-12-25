@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import base64
+import functools
 import json
 import os
 import re
+import struct
 import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
@@ -43,9 +47,10 @@ ROLES = {  # in the order in which he sees them
     "screen": Role("화면 만들기", "대답에 맞는 화면을 그려요."),
     "lesson": Role("선생님 설명", "단계별로 가르치는 수업을 쓰고, 틀린 곳이 없는지 확인해요.", OPUS, within=30),
     "speech": Role("사람들 앞에서 하는 말", "앞에 있는 사람들에게 할 이야기를 써요. 바로 인사하는 동안 쓰니까 조금 느려도 돼요.", OPUS, within=30),
-    "eyes": Role("그림과 영상 보기", "사진과 무대 영상을 보고 알맞은 것을 골라요. 그림을 볼 수 있는 모델만 쓸 수 있어요.", stand_ins=(GLIMMER, OPUS, GLM), effort="none", sees=True),
+    "eyes": Role("그림과 영상 보기", "사진과 무대 영상을 보고 알맞은 것을 골라요. 4초 안에 그림을 보고 답하는 모델만 쓸 수 있어요.", stand_ins=(GLIMMER, OPUS, GLM), effort="none", within=4, sees=True),
     # What others say around him: whoever he chooses, nobody outside this workstation stands in.
     "support": Role("대화 지원", "곁에서 오가는 말을 듣고, 지금 도움이 될 카드를 골라요.", GLIMMER, stand_ins=(GLIMMER,), effort="none", within=7),
+    "cards": Role("대화 지원 카드", "찾은 자료를 읽고 카드를 써요. 카드의 질문과 직전에 오간 말 몇 줄을 봐요.", SONNET),
     "notes": Role("대화 요약", "대화 지원으로 적어 둔 말을 회의록처럼 정리해요.", GLIMMER, stand_ins=(GLIMMER,), within=90),
     "song": Role("노래 장면", "노래의 장면을 연출하고, 새 노래를 지어요. 다음에 트는 노래부터 바뀌어요."),
     "dance": Role("안무", "노래에 맞는 춤을 짜요.", stand_ins=(GLIMMER, OPUS, GLM), effort="none"),
@@ -300,9 +305,20 @@ def _resting(cheapest: dict[str, str]) -> set[str]:
 # --- The choice ---
 
 _choice_lock = threading.Lock()
-# A red square, for a model that has to see
-RED = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAT0lEQVR42u3PQQkAAAgEsAtx/ZMZxgi+hcEKLNO+FgEBAQEBAQEBAQEBAQEBAQEB"
-       "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQGBywKqxUDxqh7TUQAAAABJRU5ErkJggg==")
+TILES = "GBYBRYGBBGYRYBRG"  # four rows of coloured tiles, for a model that has to see
+
+
+@functools.cache
+def _sheet() -> str:
+    """As large as the sheets of pictures it will get: with one small picture a model passed that takes twice the time there is for a sheet, and he saw no picture any more (#259)."""
+    colours = {"R": (220, 30, 30), "G": (30, 160, 60), "B": (40, 70, 210), "Y": (235, 200, 40)}
+    side = 256
+    lines = b"".join((b"\0" + b"".join(bytes(colours[tile]) * side for tile in TILES[row * 4:row * 4 + 4])) * side for row in range(4))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 4 * side, 4 * side, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(lines)) + chunk(b"IEND", b"")
+    return "data:image/png;base64," + base64.b64encode(png).decode()
 
 
 def current() -> dict[str, str]:
@@ -347,7 +363,8 @@ def _unfit(id: str, role: Role) -> str | None:
     """Tries the model the way this role will use it."""
     ask_it = "하늘은 무슨 색이야? 한 단어로 답해."
     if role.sees:
-        ask_it = [{"type": "image_url", "image_url": {"url": RED}}, {"type": "text", "text": "이 그림은 무슨 색이야? 한 단어로 답해."}]
+        ask_it = [{"type": "image_url", "image_url": {"url": _sheet()}},
+                  {"type": "text", "text": 'A sheet of 4 by 4 pictures, numbered 1 to 16 from left to right and from the top down. Which of them are red? Answer with JSON only: {"best": [numbers]}'}]
     messages = [{"role": "system", "content": "한국어로 아주 짧게 답한다."}, {"role": "user", "content": ask_it}]
     try:
         said = ask(id, messages, 60, role.effort, role.within)
@@ -355,7 +372,7 @@ def _unfit(id: str, role: Role) -> str | None:
         return _why(exc, role)
     if not said:
         return "빈 대답만 돌아와요."
-    if role.sees and not re.search(r"빨|붉|적색|레드|red", said.lower()):
+    if role.sees and [int(n) for n in re.findall(r"\d+", said)] != [n for n, tile in enumerate(TILES, 1) if tile == "R"]:
         return "그림을 알아보지 못해요."
     return None
 
