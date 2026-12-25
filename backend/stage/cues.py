@@ -74,6 +74,57 @@ def words(cue: str) -> str:
     return re.sub(r"\s+", " ", MARK.sub(" ", re.sub(r"<style\b.*?(?:</style>|$)", " ", cue, flags=re.S | re.I))).strip()
 
 
+INLINE = frozenset("a abbr b cite code data dfn em font i kbd label mark nobr q s samp small span strong sub sup time u var wbr".split())
+DRAWINGS = frozenset(("canvas", "embed", "figure", "iframe", "object", "svg", "video"))  # nothing in them is read
+ENDS = frozenset(("br", "hr"))  # a line ends with them, and nothing is opened
+BARE = frozenset("area base col img input link meta param source track".split())  # open nothing
+
+
+def lines(cue: str) -> list[str]:
+    """What can be read in a cue, a line for each of its blocks: a line to be read from some way off, then what stands under it."""
+    head = TAG.match(cue)
+    inner = re.sub(r"<style\b.*?(?:</style>|$)", " ", cue[head.end():] if head else cue, flags=re.S | re.I)
+    stack: list[list[str]] = [[]]  # the lines of the blocks that are open; the first is the cue itself
+    said: list[str] = []  # the words read since the last line ended
+
+    def whole() -> None:
+        """The words since the last line ended are a line of the block that is open."""
+        nonlocal said
+        if text := " ".join("".join(said).split()):
+            stack[-1].append(text)
+        said = []
+
+    drawing = 0
+    at = 0
+    for mark in MARK.finditer(inner):
+        if not drawing:
+            said.append(inner[at:mark.start()])
+        at = mark.end()
+        tag = mark[0]
+        named = re.match(r"</?([\w-]+)", tag)
+        name = named[1].lower() if named else ""
+        if tag.startswith("</"):
+            if drawing:
+                drawing -= 1
+            elif name not in INLINE:  # a block is closed: its lines are the parent's from here on
+                whole()
+                if len(stack) > 1:
+                    stack[-2].extend(stack.pop())
+        elif re.match(r"<[a-z]", tag, re.I) and not tag.endswith("/>"):
+            if drawing or name in DRAWINGS:
+                drawing += 1
+                whole()
+            elif name in ENDS:
+                whole()
+            elif name not in INLINE and name not in BARE:
+                whole()
+                stack.append([])
+    whole()
+    while len(stack) > 1:  # what was never closed belongs to what holds it
+        stack[-2].extend(stack.pop())
+    return stack[0]
+
+
 def outline(cue: str) -> str:
     """What a cue is, in one line, so the next answer can grow out of it."""
     kind = attr(cue, "op") or attr(cue, "layer") or "info"

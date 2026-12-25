@@ -13,6 +13,7 @@ import logging
 import re
 import time
 
+import cues
 import finder
 import lookup
 import models
@@ -24,6 +25,7 @@ FORMS = ("word", "photo", "gallery", "facts", "number", "list", "compare")
 LOOK_UP_S, DRAW_S = 14.0, 12.0
 STAYS_S = {"scripture": 600.0, "sheet": 600.0}  # until the next one: he reads and sings along with it
 WITH_BUTTONS_S, ASKED_S = 40.0, 45.0
+REPLY = "reply"  # the card of an answer to what he said while a song was on the stage
 
 DRAW = """You make one small card for the phone of a Korean man who sits in a conversation. He glances at it for two seconds while people talk. It explains one thing.
 You get what the card is about, what was said, the facts that were found, and pictures by number. Choose the form that shows it best and fill it in. Answer with JSON only:
@@ -51,6 +53,30 @@ def _words(value, most: int) -> str:
     """A text for a card. One that is too long ends with the last whole word."""
     text = " ".join(str(value if value is not None else "").split())
     return text if len(text) <= most else text[:most - 1].rsplit(" ", 1)[0] + "…"
+
+
+def _kept(parts: list[str], most: int) -> str:
+    """Lines for a card. What is too long ends with the last whole word."""
+    kept = []
+    for part in parts:
+        room = most - sum(len(line) + 1 for line in kept)
+        if len(part) > room:
+            if room > 1:
+                kept.append(part[:room - 1].rsplit(" ", 1)[0] + "…")
+            break
+        kept.append(part)
+    return "\n".join(kept)
+
+
+DRAWN_IN = re.compile(r"<(svg|figure|img|canvas|video|iframe|table)\b|data-(material|day|say|film)\b", re.I)
+NOT_WORDS = ("velody", "world", "main", "aside", "thing", "choices")  # drawn, not read
+
+
+def said_in(now: dict[str, str]) -> list[str]:
+    """What an answer has put in words (``streams.Answer.now``): what it said first, then what was added to it."""
+    return [text for name, cue in now.items()
+            if name.partition("-")[0] not in NOT_WORDS and (cues.attr(cue, "op") or "add") in ("add", "patch") and not DRAWN_IN.search(cue)
+            for text in cues.lines(cue)]
 
 
 def formed(raw: dict, photos: list[dict], known: str = "") -> dict | None:
@@ -148,6 +174,34 @@ def sheet_music(n: int) -> dict | None:
     return None
 
 
+class Popup:
+    """The answer to what he said while a song is on the stage (``director.Session.ask``). Its words lie above the song as one card and go by
+    themselves; the song below goes on untouched."""
+
+    def __init__(self, table: Table, answer):
+        self.table, self.answer = table, answer
+        self.laid: dict | None = None  # the form the page has
+
+    def form(self) -> dict | None:
+        """What of the answer can be read, as a card."""
+        said = said_in(self.answer.now)
+        if not said:
+            return None
+        photo = next((m for m in self.answer.data.get("materials") or () if m.get("kind") == "photo" and m.get("key")), None)
+        form = {"form": "photo" if photo else "word", "title": _words(said[0], 40), "text": _kept(said[1:], 160)}
+        if photo:
+            form["photos"] = [{"key": photo["key"], "of": photo.get("of") or ""}]
+        return form
+
+    async def put(self) -> None:
+        """Lays what can be read so far, when it says something new."""
+        form = self.form()
+        if form is None or form == self.laid:
+            return
+        self.laid = form
+        await self.table.lay({"id": self.answer.req, "kind": REPLY, "asked": True}, form, False)
+
+
 class Table:
     """What lies above the screen of one phone: the state of conversation support and its cards. It outlives every screen under it, and a page that comes back finds it."""
 
@@ -184,9 +238,9 @@ class Table:
             del self.live[next(iter(self.live))]
         await self.send({**msg, "age": 0})
 
-    async def away(self, id: str | None = None) -> None:
-        """Takes a card off, or all of them."""
-        for gone in [id] if id else list(self.live):
+    async def away(self, id: str | None = None, kind: str = "") -> None:
+        """Takes a card off, all of them, or all of one kind."""
+        for gone in [id] if id else [card for card, (msg, _) in self.live.items() if not kind or msg["kind"] == kind]:
             self.live.pop(gone, None)
             await self.send({"type": "card", "id": gone, "gone": True})
 
