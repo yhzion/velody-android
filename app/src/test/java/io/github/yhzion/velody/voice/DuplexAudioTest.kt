@@ -168,6 +168,7 @@ class DuplexAudioTest {
         audio.hear(AudioManager.MODE_IN_COMMUNICATION)
         assertEquals(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, manager.communicationDevice?.type)
         audio.switch(CaptureMode.OFF)
+        settle()
         assertNull("the route is given back with the conversation", manager.communicationDevice)
 
         audio.switch(CaptureMode.FULL)
@@ -176,7 +177,25 @@ class DuplexAudioTest {
         audio.switch(CaptureMode.OFF) // the conversation ends during the call
         manager.mode = AudioManager.MODE_IN_COMMUNICATION
         audio.hear(AudioManager.MODE_IN_COMMUNICATION)
+        settle()
         assertNull("and after a call that outlived the conversation", manager.communicationDevice)
+    }
+
+    /** Without a device in the call audio mode the phone plays everything, a song too, through the earpiece. */
+    @Test
+    fun aConversationThatEndsLeavesTheCallAudioModeBeforeItGivesItsRouteBack() {
+        val audio = audio()
+        shadow.addAvailableCommunicationDevice(speaker(), true)
+        audio.switch(CaptureMode.FULL)
+        audio.switch(CaptureMode.OFF)
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+        assertEquals("not before the mode has changed", AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, manager.communicationDevice?.type)
+        audio.switch(CaptureMode.FULL) // he speaks again at once
+        settle()
+        assertEquals("the new conversation keeps its route", AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, manager.communicationDevice?.type)
+        audio.switch(CaptureMode.OFF)
+        settle()
+        assertNull(manager.communicationDevice)
     }
 
     @Test
@@ -255,6 +274,7 @@ class DuplexAudioTest {
         assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
         assertEquals("its link never stands here", listOf(AudioInUse(true, "builtin_mic", "bt_sco")), inUse)
         audio.switch(CaptureMode.OFF)
+        settle()
         assertNull(manager.communicationDevice)
     }
 

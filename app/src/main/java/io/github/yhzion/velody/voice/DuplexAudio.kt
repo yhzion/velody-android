@@ -929,6 +929,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     /** Asks the system for the [route]'s device. A route without the call audio mode asks for nothing. */
     private fun routeAudio() {
         val target = route?.takeIf { it.route.call } ?: return
+        thread.handler.removeCallbacks(forgetDevice)
         if (Build.VERSION.SDK_INT >= 31) {
             // Already there: a device change that leaves the route as it is asks nothing of the system.
             val device = target.device?.info ?: return
@@ -956,29 +957,32 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         false
     }
 
+    /**
+     * The mode goes first and the device a moment later. A phone in the call audio mode that no longer has a device sends
+     * everything to the earpiece: a song that had just begun went there and back, silent for 1.2 s on the Fold8.
+     */
     private fun restoreAudio() {
         if (!callModeSet) return
         callModeSet = false
         Log.d(TAG, "call audio mode off")
         // Always back to a normal phone: a mode saved while another app (a ringing call) had the audio would be
         // put back over it otherwise.
-        if (Build.VERSION.SDK_INT >= 31) {
-            if (communicationDeviceSet) {
-                try {
-                    audioManager.clearCommunicationDevice()
-                } catch (_: Exception) {
-                }
-            }
-        } else {
-            @Suppress("DEPRECATION")
-            try {
-                audioManager.isSpeakerphoneOn = false
-            } catch (_: Exception) {
-            }
-        }
-        communicationDeviceSet = false
         try {
             audioManager.mode = AudioManager.MODE_NORMAL
+        } catch (_: Exception) {
+        }
+        if (communicationDeviceSet) thread.handler.postDelayed(forgetDevice, MODE_MS)
+    }
+
+    private val forgetDevice = Runnable {
+        communicationDeviceSet = false
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                audioManager.clearCommunicationDevice()
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = false
+            }
         } catch (_: Exception) {
         }
     }
@@ -1209,6 +1213,9 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
 
         /** A Bluetooth device comes and goes in steps (its calls, its music): the route follows once they are over. */
         private const val SETTLE_MS = 500L
+
+        /** The phone changes its audio mode on a thread of its own, in 0.2 s where it was measured (Fold8, Velvet). */
+        private const val MODE_MS = 500L
 
         /** A headset's link stands after two seconds, or something is wrong with it. */
         private const val LINK_NS = 6_000_000_000L
