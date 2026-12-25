@@ -346,6 +346,7 @@ class ConfirmedTest(LateCase):
             self.assertIsNot(second, first)
             self.assertTrue(first.task.done() and second.session is session)
             self.assertIsNot(second.concept, first.concept, "nor does it take over the world of the first")
+            await until(lambda: len(self.ear.asked) > 1)
             self.assertEqual(self.ear.asked, [WORDS, WORDS], "and it is heard again")
         self.play(story)
 
