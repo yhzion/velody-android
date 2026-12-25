@@ -1,5 +1,6 @@
 // The cards of conversation support: what helps him right now, above whatever the stage shows. The server fills in a form (stage/cards.py), this draws it. A card goes by
 // itself when it has been read; a touch keeps it, a swipe or its cross puts it away. What he did with it is told, so that she learns which ones he wants.
+// An answer to what he said while a song plays lies here too, so that the song under it stays (kind `reply`).
 
 /** An element with its class and what is in it; text is only ever text. */
 export function el(tag, cls, ...inside) {
@@ -9,7 +10,7 @@ export function el(tag, cls, ...inside) {
   return e;
 }
 
-const KIND = { answer: '답', term: '용어', person: '사람', thing: '정보', number: '숫자', point: '정한 것', song: '노래', scripture: '말씀', hymn: '찬송', summary: '요약' };
+const KIND = { reply: '대답', answer: '답', term: '용어', person: '사람', thing: '정보', number: '숫자', point: '정한 것', song: '노래', scripture: '말씀', hymn: '찬송', summary: '요약' };
 const photo = (p) => el('figure', 'k-photo', Object.assign(new Image(), { src: `media/materials/${p.key}`, alt: p.of || '', decoding: 'async', draggable: false }));
 const facts = (list) => el('dl', 'k-facts', (list || []).map(([label, value]) => el('div', '', el('dt', '', label), el('dd', '', value))));
 const lines = (text) => String(text || '').split('\n').filter(Boolean).map((line) => el('p', line.startsWith('· ') ? 'k-text k-point' : 'k-text', line.replace(/^· /, '')));

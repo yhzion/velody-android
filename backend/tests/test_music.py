@@ -237,7 +237,7 @@ class RefusedTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.cache, self.cookies = Path(folder.name) / "music", Path(folder.name) / "youtube-cookies.txt"
-        patch = mock.patch.multiple(music, COOKIE_FILE=self.cookies, _refused_at=0.0)
+        patch = mock.patch.multiple(music, COOKIE_FILE=self.cookies, _refused_at=float("-inf"))
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -355,6 +355,21 @@ class RefusedTest(unittest.TestCase):
             with mock.patch.object(music.subprocess, "run", return_value=done), self.assertRaises(kind) as failed:
                 music._run_ytdlp(["--version"], None)
             self.assertIs(type(failed.exception), kind)
+
+    def test_a_line_of_his_cookie_file_is_never_repeated_and_a_refusal_far_down_is_still_seen(self) -> None:
+        """yt-dlp prints the whole line of a cookie file that it cannot read (measured with 2026.12.12)."""
+        unread = "WARNING: skipping cookie file entry due to invalid length 1: '.youtube.com TRUE / TRUE 0 SID s3cret'\n"
+        for said, kind in ((unread + "WARNING: [youtube] nothing of note\n" * 20 + "ERROR: [youtube] vid0aaaa: Sign in to confirm you’re not a bot.", music.SignInRequired),
+                           ("ERROR: invalid Netscape format cookies file 'c.txt': '.youtube.com\\tFALSE\\t/\\ts3cret'", MusicError)):
+            done = subprocess.CompletedProcess(("yt-dlp",), 1, "", said)
+            with mock.patch.object(music.subprocess, "run", return_value=done), self.assertRaises(kind) as failed:
+                music._run_ytdlp(["--cookies", str(self.cookies)], None)
+            self.assertNotIn("s3cret", str(failed.exception))
+
+    def test_a_computer_that_has_just_started_has_not_been_refused(self) -> None:
+        """The clock that counts may stand near nothing then."""
+        subprocess.run([sys.executable, "-c", "import time, music; time.monotonic = lambda: 10.0; assert not music.refused()"],
+                       cwd=Path(music.__file__).parent, check=True)
 
 
 LRC = """[ar:아이유]

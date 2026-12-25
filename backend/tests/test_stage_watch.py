@@ -1,0 +1,161 @@
+"""A big screen that shows what the phone shows, and has no say."""
+import asyncio
+import json
+import sys
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "stage"))
+import director  # noqa: E402
+
+
+class Link:
+    """A socket: what is put into `says` comes from the page, `got` is what it was sent."""
+
+    def __init__(self):
+        self.says, self.got = asyncio.Queue(), []
+
+    async def send(self, line: str) -> None:
+        self.got.append(json.loads(line))
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self) -> str:
+        m = await self.says.get()
+        if m is None:
+            raise StopAsyncIteration
+        return json.dumps(m)
+
+    def kinds(self) -> list[str]:
+        return [m["type"] for m in self.got]
+
+
+HELLO = {"type": "hello", "w": 412, "h": 915, "dpr": 3, "have": {"rest": 1}, "moment": None, "seen": True}
+
+
+class Watching(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        director.SESSIONS.clear()
+        self.phone, self.big, self.links = Link(), Link(), []
+        self.open(director.page_link, self.phone)
+        await self.tell(self.phone, HELLO)
+        self.s = director.session("fold")
+
+    async def asyncTearDown(self) -> None:
+        for t in self.links:
+            t.cancel()
+        director.SESSIONS.clear()
+
+    def open(self, link, ws) -> None:
+        self.links.append(asyncio.create_task(link(ws, "fold")))
+
+    async def tell(self, ws: Link, m) -> None:
+        await ws.says.put(m)
+        await asyncio.sleep(0.02)
+
+    async def test_it_gets_what_stands_there_and_everything_after_it(self) -> None:
+        await self.s.send({"type": "moment"})
+        await self.s.send({"type": "cue", "stream": "q", "xml": '<cue id="a">one</cue>'})
+        self.open(director.watch_link, self.big)
+        await asyncio.sleep(0.02)
+        self.assertEqual(self.big.kinds(), ["shape", "moment", "cue"])
+        self.assertEqual((self.big.got[0]["w"], self.big.got[0]["h"], self.big.got[0]["here"]), (412, 915, True))
+        await self.s.send({"type": "cue", "stream": "q", "xml": '<cue id="b">two</cue>'})
+        await asyncio.sleep(0.02)
+        self.assertEqual(self.big.got[-1], self.phone.got[-1])
+
+    async def test_one_that_comes_back_leaves_what_it_had_shown(self) -> None:
+        self.open(director.watch_link, self.big)
+        await self.s.send({"type": "moment"})
+        await self.s.send({"type": "cue", "stream": "q", "xml": '<cue id="a">one</cue>'})
+        await self.tell(self.big, None)
+        await self.s.send({"type": "clear"})
+        again = Link()
+        self.open(director.watch_link, again)
+        await asyncio.sleep(0.02)
+        self.assertEqual((again.kinds(), again.got[1]["id"]), (["shape", "clear"], self.s.moment))
+
+    async def test_a_song_whose_stage_is_set_up_anew_is_so_there_too(self) -> None:
+        self.open(director.watch_link, self.big)
+        await self.s.send({"type": "moment"})
+        await self.s.send({"type": "cue", "stream": "song", "xml": '<cue id="l1">la</cue>'})
+        self.s.play = asyncio.create_task(asyncio.sleep(9))
+        self.links.append(self.s.play)
+        await asyncio.sleep(0.02)
+        self.phone.got.clear()
+        self.big.got.clear()
+        await self.s.clear(song=True)
+        await asyncio.sleep(0.02)
+        self.assertEqual(self.big.kinds(), ["clear", "moment", "cue"])
+        self.assertEqual(self.big.got, self.phone.got)
+
+    async def test_a_question_chosen_there_is_a_touch_on_the_phone(self) -> None:
+        self.open(director.watch_link, self.big)
+        await self.tell(self.big, {"type": "say", "text": " 오늘 내 일정 알려 줘 "})
+        self.assertEqual(self.phone.got[-1], {"type": "touched", "text": "오늘 내 일정 알려 줘"})
+        before = len(self.phone.got)
+        for m in ({"type": "say", "text": " "}, {"type": "say"}, {"type": "say", "text": "가" * 121}, {"type": "answer", "id": "q1", "answer": "yes"}, ["say"]):
+            await self.tell(self.big, m)
+        self.assertEqual(len(self.phone.got), before)
+        await self.tell(self.phone, None)
+        await self.tell(self.big, {"type": "say", "text": "오늘 내 일정 알려 줘"})  # nobody is there to be touched
+        self.assertFalse(self.big.got[-1]["here"])
+
+    async def test_it_has_no_other_say(self) -> None:
+        self.open(director.watch_link, self.big)
+        await self.tell(self.big, {**HELLO, "w": 1920, "h": 1080})
+        await self.tell(self.big, {"type": "open", "ask": "x"})
+        await self.tell(self.big, {"type": "cleared"})
+        self.assertEqual(self.s.hello["w"], 412)
+        self.assertEqual((self.s.pages, self.s.answers), ([self.phone], []))
+
+    async def test_folding_and_what_the_app_knows_reach_it_only_while_it_watches(self) -> None:
+        self.open(director.watch_link, self.big)
+        await asyncio.sleep(0.02)
+        self.assertEqual(self.phone.got[-1], {"type": "watched", "on": True})
+        await self.tell(self.phone, {**HELLO, "w": 930, "h": 702})
+        self.assertEqual([(m["w"], m["h"]) for m in self.big.got if m["type"] == "shape"][-1], (930, 702))
+        await self.tell(self.phone, {"type": "show", "m": {"type": "voice", "state": "listening"}})
+        self.assertEqual(self.big.got[-1], {"type": "phone", "m": {"type": "voice", "state": "listening"}})
+        await self.tell(self.big, None)
+        self.assertEqual(self.phone.got[-1], {"type": "watched", "on": False})
+        self.assertFalse(self.s.watchers)
+
+    async def test_a_phone_that_comes_back_is_told_and_the_big_screen_sees_it_go(self) -> None:
+        self.open(director.watch_link, self.big)
+        await self.tell(self.phone, None)
+        self.assertFalse(self.big.got[-1]["here"])
+        again = Link()
+        self.open(director.page_link, again)
+        await self.tell(again, HELLO)
+        self.assertIn({"type": "watched", "on": True}, again.got)
+        self.assertTrue(self.big.got[-1]["here"])
+
+    async def test_what_the_phone_has_given_up_leaves_the_big_screen_too(self) -> None:
+        self.open(director.watch_link, self.big)
+        await self.s.send({"type": "moment"})
+        await self.s.send({"type": "cue", "stream": "q", "xml": '<cue id="a">one</cue>'})
+        await self.tell(self.phone, None)
+        self.s.at = time.monotonic() - director.KEPT_S - 1  # an answer of long ago
+        self.big.got.clear()
+        again = Link()
+        with mock.patch.object(director, "store", lambda: SimpleNamespace(world=lambda hello: None)):
+            self.open(director.page_link, again)
+            await self.tell(again, {**HELLO, "have": {}})
+        self.assertEqual(self.big.kinds(), ["shape", "clear"])
+
+    async def test_an_empty_name_is_never_the_phones_page(self) -> None:
+        nameless = Link()
+        nameless.request = SimpleNamespace(path="/ws?watch=")
+        self.links.append(asyncio.create_task(director.ws_handler(nameless)))
+        await asyncio.sleep(0.02)
+        self.assertEqual(director.session("browser").pages, [])
+        self.assertEqual(nameless.kinds(), ["shape", "clear"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,6 +1,7 @@
 """The songs of the groups that are learned at night, and how the night goes through them."""
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 import tempfile
@@ -156,6 +157,7 @@ class NightTest(unittest.TestCase):
         for broke in (learn.music.SignInRequired("yt-dlp failed: Sign in to confirm you’re not a bot"), learn.point_dance.Unlearned("the sound of no video could be fetched", learn.point_dance.BROKEN_S)):
             with self.subTest(broke=str(broke)), tempfile.TemporaryDirectory() as tmp:
                 tried: list[str] = []
+                asked: list[bool] = []
 
                 def recording(song):
                     tried.append(song["title"])
@@ -163,17 +165,57 @@ class NightTest(unittest.TestCase):
 
                 def prepare(track_id, cache_dir=None, sign_in=True):
                     self.assertFalse(sign_in, "what is learned at night is never asked for as him, whatever cookies he has")
+                    asked.append(True)
                     raise broke
 
                 with mock.patch.object(learn.point_dance, "DANCES", Path(tmp) / "dances"), mock.patch.object(learn.point_dance, "known", lambda _: None), \
-                        mock.patch.object(learn.point_dance, "not_yet", lambda _: None), mock.patch.object(learn.point_dance, "scout", lambda *_: (mock.Mock(result=lambda _: []), None)), \
+                        mock.patch.object(learn.point_dance, "not_yet", lambda _: None), mock.patch.object(learn.point_dance, "scout", lambda *_, **__: (mock.Mock(result=lambda _: []), None)), \
                         mock.patch.object(learn.point_dance, "danced", lambda videos: True), mock.patch.object(learn.point_dance, "failed", mock.Mock()) as blamed, \
                         mock.patch.object(learn.music, "prepare", prepare), mock.patch.object(learn.music, "here", lambda _: False), \
-                        mock.patch.object(learn.music, "refused", lambda: True), mock.patch.object(learn, "_recording", recording), \
+                        mock.patch.object(learn.music, "refused", lambda: bool(asked)), mock.patch.object(learn, "_recording", recording), \
                         mock.patch.object(learn.time, "sleep", lambda _: None):
                     told = learn.run([{"artist": "a", "title": f"t{i}"} for i in range(3)], 100, lambda: True, end=learn.time.time() + learn.music.REFUSED_S + 3600)
+                self.assertTrue(asked, "the song was asked for")
                 self.assertEqual((tried, told["failed"], told["stopped"]), (["t0"], {}, "YouTube asks him to sign in"), str(broke))
                 blamed.assert_not_called()
+
+    def learning(self, learned) -> tuple[list[str], dict]:
+        """A night in which the sound of every song can be had, and ``learned`` is what the learning of one does."""
+        tried: list[str] = []
+
+        def recording(song):
+            tried.append(song["title"])
+            return {"id": "abc123", **song}
+
+        async def heard(*_):
+            return None
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(learn.point_dance, "DANCES", Path(tmp)), mock.patch.object(learn.point_dance, "known", lambda _: None), \
+                mock.patch.object(learn.point_dance, "not_yet", lambda _: None), mock.patch.object(learn.point_dance, "scout", lambda *_, **__: (mock.Mock(result=lambda _: []), None)), \
+                mock.patch.object(learn.point_dance, "danced", lambda videos: True), mock.patch.object(learn.point_dance, "learn", learned), \
+                mock.patch.object(learn, "_audio", lambda _: contextlib.nullcontext(Path(tmp) / "a.m4a")), mock.patch.object(learn, "_hear", heard), \
+                mock.patch.object(learn, "_recording", recording), mock.patch.object(learn.time, "sleep", lambda _: None):
+            told = learn.run([{"artist": "a", "title": f"t{i}"} for i in range(3)], 100, lambda: True, end=learn.time.time() + learn.music.REFUSED_S + 60)
+        return tried, told
+
+    def test_a_refusal_in_a_song_that_could_still_be_learned_ends_the_night(self):
+        """What YouTube tells of the parts people watch again is asked for on the side; a refusal there breaks nothing."""
+        refused: list[bool] = []
+        with mock.patch.object(learn.music, "refused", lambda: bool(refused)):
+            tried, told = self.learning(lambda track, hear, wanted: refused.append(True))
+        self.assertEqual((tried, told["learned"], told["stopped"]), (["t0"], ["a - t0"], "YouTube asks him to sign in"))
+
+    def test_a_song_that_is_still_being_learned_when_youtube_is_to_be_left_alone_is_given_up(self):
+        later, now, wanted_then = [0.0], learn.time.time, []
+
+        def learned(track, hear, wanted):
+            later[0] = 120.0  # the two hours before his morning have begun
+            wanted_then.append(wanted())
+            raise learn.point_dance.Unlearned("it was given up", 0)
+
+        with mock.patch.object(learn.time, "time", lambda: now() + later[0]):
+            tried, told = self.learning(learned)
+        self.assertEqual((tried, wanted_then, told["failed"], told["stopped"]), (["t0"], [False], {}, "YouTube is left in peace before his morning"))
 
 
 if __name__ == "__main__":

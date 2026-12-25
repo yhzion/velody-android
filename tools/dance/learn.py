@@ -215,6 +215,7 @@ def run(wanted: list[dict], most: int, quiet: Quiet, end: float = 0.0) -> dict:
     """Learns them in their order, `most` at the most. `end`: the time of the morning until which he is waited for."""
     told = {"asked": len(wanted), "known": 0, "later": 0, "learned": [], "failed": {}, "stopped": ""}
     queue, seen, tries, breaks = list(wanted), set(), 0, 0
+    last = end - music.REFUSED_S if end else float("inf")  # from then on YouTube is left alone: what it refuses then, it refuses when he asks
     for song in queue:
         name = f"{song['artist']} - {song['title']}"
         key = point_dance._name(song["title"], song["artist"])
@@ -233,14 +234,17 @@ def run(wanted: list[dict], most: int, quiet: Quiet, end: float = 0.0) -> dict:
         if not _wait(quiet, end):
             told["stopped"] = "he needs the machine"
             break
-        if end and time.time() >= end - music.REFUSED_S:  # what YouTube refuses then, it refuses when he asks for a song
+        if music.refused():  # also when the song in which it was refused could be learned, or was put back
+            told["stopped"] = "YouTube asks him to sign in"
+            break
+        if time.time() >= last:
             told["stopped"] = "YouTube is left in peace before his morning"
             break
         if sum(f.stat().st_size for f in point_dance.DANCES.glob("*") if f.is_file()) > ROOM:
             told["stopped"] = "no room for more dances"
             break
         tries += 1
-        interrupted, limit = [], min(time.time() + SONG_S, end or float("inf"))
+        interrupted, limit = [], min(time.time() + SONG_S, last)
 
         def going() -> bool:
             if not quiet():
@@ -268,8 +272,8 @@ def run(wanted: list[dict], most: int, quiet: Quiet, end: float = 0.0) -> dict:
                 tries -= 1
                 continue
             if time.time() >= limit:
-                if end and time.time() >= end:
-                    told["stopped"] = "the night is over"
+                if time.time() >= last:
+                    told["stopped"] = "YouTube is left in peace before his morning"
                     break
                 why = point_dance.Unlearned("it took too long", point_dance.BROKEN_S)
             if music.refused():  # it is not about the song: it is tried another night

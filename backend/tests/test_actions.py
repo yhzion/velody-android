@@ -15,6 +15,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import actions
+import agent_jobs
 import answer
 import company_read
 import handover
@@ -451,7 +452,7 @@ class FakeAgent:
 
     def start(self, order, prompt, *, device="", tabs=False, agreed=False, private=False, read=False, after=None):
         self._take(prompt)
-        self.jobs.append(SimpleNamespace(id=f"j{len(self.jobs)}", order=order, device=device, tabs=tabs, agreed=agreed, private=private, read=[], began_read=read, after=after, at=time.time(), ended=0.0, state="working", acts=[], waits="", told=False, launched=True,
+        self.jobs.append(SimpleNamespace(id=f"j{len(self.jobs)}", order=order, device=device, tabs=tabs, agreed=agreed, private=private, read=[], began_read=read, after=after, at=time.time(), ended=0.0, state="working", came={}, acts=[], waits="", told=False, launched=True,
                                          result="", at_=time.monotonic()))
         return self.jobs[-1]
 
@@ -483,14 +484,27 @@ class FakeAgent:
 
     def spend(self, job, number):
         (self._act(job, number) / "spent").touch(exist_ok=False)
+        self._came(job, number, "unsure")
         return True
 
     def once(self, job, what):
         done = job.__dict__.setdefault("once", set())
         return what not in done and not done.add(what)
 
-    def settle(self, job, number, good, text):
+    def taken_up(self, job, number):
+        if number not in job.came:
+            self._came(job, number, "not done")
+
+    def settle(self, job, number, good, text, note=""):
         self.settled.append((number, good, text))
+        self._came(job, number, note or ("done" if good else "not done"))
+
+    def outcomes(self, job):
+        return list(job.came.values())
+
+    def _came(self, job, number, outcome):
+        if self.act(job, number)[0]["kind"] != "web":
+            job.came[number] = outcome
 
     def stop(self, job):
         job.state, job.ended, job.told = "stopped", time.time(), True
@@ -2300,7 +2314,7 @@ class ActionTableTest(ActionsCase):
         self.assertIn("보스의 부탁(음성): 빌드 탭에 테스트 돌리라고 해 줘\n", agent.prompts[-1])
         self.assertEqual(session.reports, ["네, 전할게요.", "요약된 답이에요."])
         self.assertIn("테스트가 다 통과했어요", a.roles.minds[-1])
-        self.assertEqual(a.stage.of("facts"), [("m1", {"result": "테스트가 다 통과했어요"})])
+        self.assertEqual(a.stage.of("facts"), [("m1", {"state": "끝났다. 이번에 바꾸거나 보낸 것은 없다", "result": "테스트가 다 통과했어요"})])
 
     def test_clearing_the_screen(self):
         a = self.make({"template": "clear", "action": {"do": "clear"}})

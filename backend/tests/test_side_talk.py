@@ -476,6 +476,44 @@ class EarTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.03)
         self.assertEqual((asked, ended), (["저 배는", "저 배는 얼마야"], ["저 배는 얼마야"]))
 
+    async def test_a_yes_for_the_first_word_does_not_speak_for_the_whole(self):
+        """1.2.0: "고마워." was taken for thanks to her, and she cut into two people talking about the dishes."""
+        whole, held = "고마워. 나는 설거지하고 좀 누워 있을게.", []
+
+        async def for_her(text, turns, music):
+            return text == "고마워."
+
+        side = SideTalk(SimpleNamespace(
+            id="s", mode="continuous", music_playing=False, transcript=[], question=None, question_waits=lambda: False, said="", said_at=-1e9, assistant_last_voice=-1e9,
+            invited_at=0.0, haru_speaks=lambda now: False, has_guests=lambda: False, withhold_haru=lambda: held.append(True), _spawn=asyncio.ensure_future,
+            turn=SimpleNamespace(user_voice=lambda now: None), deps=SimpleNamespace(clock=lambda: 100.0, for_her=for_her, match_stop=lambda text: False)))
+        side.for_her_at = -1e9
+        side.hears("고마워.", 99.0)
+        await asyncio.sleep(0.01)
+        self.assertTrue(side.turned_to_her(), "alone it may well be said to her")
+        side.session.assistant_last_voice = 99.5  # she has begun to answer the first word, and that does not make the rest follow her
+        side.hears(whole, 99.0)
+        side.handed_over(whole, ("user", whole), lambda: None, lambda: None, typed=False)
+        self.assertFalse(await side.reads(whole, "chat"))
+        self.assertEqual(held, [True], "what she had begun to say to the first word waits")
+
+    async def test_a_no_that_comes_before_the_sentence_is_handed_over_still_holds_right_after_her_answer(self):
+        """The ear answers in 0.1 s, while he is still being recognised: the moment she has just spoken in does not speak for the words again."""
+        async def for_her(text, turns, music):
+            return False
+
+        side = SideTalk(SimpleNamespace(
+            id="s", mode="continuous", music_playing=False, transcript=[], question=None, question_waits=lambda: False, said="", said_at=-1e9,
+            assistant_last_voice=99.0, assistant_text="", invited_at=0.0, haru_speaks=lambda now: False, withhold_haru=lambda: None, _spawn=asyncio.ensure_future,
+            deps=SimpleNamespace(clock=lambda: 100.0, for_her=for_her, match_stop=lambda text: False)))
+        side.for_her_at = -1e9
+        said = "어제 저녁에 먹은 김치찌개 진짜 맛있더라"
+        side.hears(said, 100.0)
+        await side.speaking.asked
+        side.hears(said, 100.0)  # the recognition of the whole sentence, with the same words
+        side.handed_over(said, ("user", said), lambda: None, lambda: None, False)
+        self.assertFalse(side.judged(said, "chat"))
+
 
 class StandInTest(unittest.IsolatedAsyncioTestCase):
     """The model of the ear is away: the next one is asked in the same two seconds."""

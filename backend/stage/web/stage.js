@@ -16,7 +16,8 @@ import { Cards } from './cards.js';
 import { Records } from './records.js';
 
 const Q = new URLSearchParams(location.search);
-const APP = Q.get('app') === '1';
+const WATCH = Q.has('watch'); // a big screen that shows what the phone shows: everything comes from there, nothing goes back
+const APP = WATCH || Q.get('app') === '1';
 const LAYERS = ['back', 'art', 'info', 'text', 'front'];
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -2231,6 +2232,24 @@ function goIn(t) {
   fading = canvas.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 600, easing: 'ease-in-out' });
   fading.finished.then(() => crowd.size || (canvas.style.visibility = 'hidden'), () => {});
 }
+/** While she dances all of a song she does not stand in its space: she is before it, at its foot and as large as on an empty stage, so that all who
+ *  dance with her are seen. */
+function stepOut() {
+  const [x, , r] = middle();
+  const at = [x, V.safe.y + V.safe.h - r * 1.1, r];
+  take.floor = 1 - (2 * (at[1] - 2 * r)) / V.h; // what is sung goes above her, her hat and her raised hands
+  if (base.painter === take.painter) { // she comes out of it
+    take.singer?.play(null);
+    fading?.cancel();
+    base.into(Painter.of(velodySvg), ...at);
+    company.follow();
+    const { canvas } = base.painter;
+    canvas.style.visibility = '';
+    fading = canvas.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 600, easing: 'ease-in-out' });
+  } else if (Math.abs(base.target.x - at[0]) + Math.abs(base.target.y - at[1]) + Math.abs(base.target.r - r) > 1) base.place(...at);
+  base.placeExpr = null;
+  base.home = true;
+}
 /** Its surface comes up over what was there, once, when its first picture is drawn; from then on there is no change of scene until the song is over. */
 function showSpace(on) {
   if (inSpace === on) return;
@@ -2482,7 +2501,7 @@ function syncVideo(dt) {
     frame.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
     frame.allowFullscreen = true;
     frame.referrerPolicy = 'strict-origin-when-cross-origin';
-    const quiet = records.now.on ? '&mute=1' : ''; // this sound does not pass the gateway: in conversation support a video that comes is seen and not heard
+    const quiet = WATCH || records.now.on ? '&mute=1' : ''; // on a big screen the phone makes the sound; in conversation support this sound does not pass the gateway, so a video that comes is seen and not heard
     frame.src = `${YT}/embed/${id}?autoplay=1${quiet}&playsinline=1&enablejsapi=1&rel=0&origin=${encodeURIComponent(location.origin)}`;
     frame.onload = () => frame.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1 }), YT);
     el.append(frame);
@@ -2812,7 +2831,7 @@ stageEl.addEventListener('click', (e) => {
 let ws = null;
 let got = {}; // stream -> the last cue received, so that a lost link continues where it broke
 let screenId = null; // which of the server's screens this is
-const send = (m) => ws?.readyState === 1 && ws.send(JSON.stringify(m));
+const send = (m) => ws?.readyState === 1 && !WATCH && ws.send(JSON.stringify(m));
 const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get('device') || 'browser', app: APP, w: V.w, h: V.h, safe: V.safe, dpr: devicePixelRatio, have: got, moment: screenId, seen: leftAt == null });
 
 // The page lives as long as the app. When the server comes back with other files, the page makes room for its successor as
@@ -2851,6 +2870,7 @@ function connect(anew = false) {
 
 // Conversation support lies above all of it.
 const records = new Records({ send });
+if (WATCH) records.sign.remove(); // a control of the phone's: from a big screen nothing could be done with it, and it would not know the state
 const cards = new Cards({ send, open: (record) => records.open(record) });
 
 let lesson = null;
@@ -2862,12 +2882,33 @@ function follow(msg) {
   else lesson.say(msg);
 }
 
+if (WATCH) addEventListener('message', (e) => { // the page around it, which the server has let in, passes on a question that was touched there
+  if (e.source === parent && e.data?.velody === 'say' && ws?.readyState === 1) ws.send(JSON.stringify({ type: 'say', text: String(e.data.text) }));
+});
+
+// What only the app knows, kept for a big screen that shows this one.
+let bigScreen = false;
+const appSaid = {};
+function tellBigScreen(m) {
+  if (!['voice', 'heard', 'music'].includes(m.type)) return;
+  appSaid[m.type] = m;
+  if (bigScreen) send({ type: 'show', m });
+}
+
 const modelSel = byId('model');
 function handle(msg) {
   takeIn(msg);
   document.body.classList.toggle('answering', streams.size > 0 && !resting()); // something stands there that he reads
 }
 function takeIn(msg) {
+  if (msg.type === 'watched') {
+    bigScreen = msg.on; // said again for each one that comes: it does not know yet where the song is
+    if (msg.on) for (const m of Object.values(appSaid)) if (m.type !== 'heard') send({ type: 'show', m });
+    return;
+  }
+  if (msg.type === 'touched') return void (APP && tell({ type: 'say', text: msg.text })); // on the big screen, for him
+  if (WATCH && msg.type === 'phone') return void window.velody.receive(msg.m);
+  if (WATCH && msg.type === 'shape') return void parent.postMessage({ velody: 'shape', w: msg.w, h: msg.h, here: msg.here }, '*'); // the page around it makes a phone of this size
   if (msg.type === 'cue') {
     if (msg.seq) got[msg.stream] = Math.max(got[msg.stream] ?? 0, msg.seq);
     receiveCue(msg.stream, msg.xml);
@@ -2978,6 +3019,7 @@ document.addEventListener('visibilitychange', () => present(!document.hidden));
 
 window.velody = {
   receive(m) {
+    tellBigScreen(m);
     if (m.type === 'voice') {
       level.mic = m.mic;
       level.voice = m.voice;
@@ -3109,8 +3151,12 @@ function loop(ts) {
   }
   owed += dt;
   const inside = !!media.data && take?.ready; // she and the words are in the space of the song
-  if (inside && inSpace) take.seat(base, t, sig);
-  else if (inside && take.stands(t)) goIn(t);
+  if (take) take.out = inside && base.dancer.id === media.data.id && base.dancer.whole(t);
+  if (inside && (inSpace || take.stands(t))) {
+    if (take.out) stepOut();
+    else if (base.painter === take.painter) take.seat(base, t, sig);
+    else goIn(t);
+  }
   if (asks !== (inside && playing() && take.asks(t))) tell({ type: 'sing', on: (asks = !asks) }); // his voice does not turn the song down then
   if (frames % pace.has.rate === 0) {
     company.step(wall(), owed, base.dances > 0.05 ? Math.min(base.dancer.many, pace.has.fine < 2 ? 3 : COMPANY) : 1);

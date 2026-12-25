@@ -82,8 +82,11 @@ def _run_ytdlp(args: list[str], runner) -> str:
         except Exception as exc:
             raise MusicError(f"yt-dlp could not run: {exc}") from exc
         if proc.returncode != 0:
-            detail = (proc.stderr or proc.stdout or "").strip()[:500]
-            raise _told_apart(MusicError(f"yt-dlp failed ({proc.returncode}): {detail}"))
+            said = (proc.stderr or proc.stdout or "").strip()
+            shown = said
+            if "--cookies" in args:  # yt-dlp quotes a line of a cookie file that it cannot read: only what it says of the video is repeated
+                shown = "\n".join(line for line in said.splitlines() if line.startswith("ERROR: [")) or "its words are not kept, they may quote the cookie file"
+            raise _told_apart(MusicError(f"yt-dlp failed ({proc.returncode}): {shown[:500]}"), said)
         result = proc.stdout
     if hasattr(result, "stdout"):
         result = result.stdout
@@ -94,13 +97,14 @@ def _run_ytdlp(args: list[str], runner) -> str:
     return result
 
 
-_refused_at = 0.0  # when YouTube last refused this one
+_refused_at = float("-inf")  # when YouTube last refused this one
 
 
-def _told_apart(error: MusicError) -> MusicError:
-    """The same error, as ``SignInRequired`` when it is YouTube's refusal of this computer; that is remembered (``refused``)."""
+def _told_apart(error: MusicError, said: str = "") -> MusicError:
+    """The same error, as ``SignInRequired`` when it is YouTube's refusal of this computer (in it, or in all that yt-dlp has `said`);
+    that is remembered (``refused``)."""
     global _refused_at
-    if not _SIGN_IN_RE.search(str(error)):
+    if not _SIGN_IN_RE.search(said or str(error)):
         return error
     _refused_at = time.monotonic()
     return SignInRequired(str(error))
