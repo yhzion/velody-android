@@ -4,7 +4,8 @@ import re
 import unittest
 from unittest import mock
 
-from test_stage_sandbox import lookup
+from PIL import Image
+from test_stage_sandbox import STAGE, lookup
 from test_stage_walls import HELLO, SessionCase
 
 import charts
@@ -142,6 +143,18 @@ class AnswerTest(SessionCase):
         a, _ = self.answer("내일 뭐 입을까?", {"weather": SKY}, speak)
         self.assertIn("data-chart", a.now["main"])
         self.assertNotIn(line, "".join(a.now.values()))
+
+
+class MatterTest(unittest.TestCase):
+    def test_every_surface_has_its_square_in_the_order_the_page_expects(self) -> None:
+        """Without the file, or in another order, the space of a song silently looks as it did before, or wood like snow."""
+        tool = (STAGE.parents[1] / "tools/stage/matter.py").read_text()
+        painted = re.findall(r'^    "(\w+)": "', tool[tool.index("SURFACES"):tool.index("def closed")], re.M)
+        page = (STAGE / "web/space.js").read_text()
+        self.assertEqual(re.findall(r"'(\w+)'", re.search(r"const SKINS = \[(.*?)\]", page)[1]), painted)
+        side = int(re.search(r"const SKIN = (\d+)", page)[1])
+        with Image.open(STAGE / "web/matter.webp") as sheet:
+            self.assertEqual(sheet.size, (side, side * len(painted)))
 
 
 class GroundedSumTest(unittest.TestCase):
