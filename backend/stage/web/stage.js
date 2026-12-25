@@ -3079,8 +3079,10 @@ window.velody = {
     else if (m.type === 'music') followSong(m);
     else if (m.type === 'playlist') transport?.listing(m);
     else if (m.type === 'visible') present(m.on);
-    else if (m.type === 'heat') pace.warm(m.status) && tune();
-    else if (m.type === 'link') {
+    else if (m.type === 'heat') {
+      pace.warm(m.status);
+      tune();
+    } else if (m.type === 'link') {
       mood(m.online ? 'calm' : 'sleepy');
       if (m.online) connect(unlinked);
       unlinked = !m.online;
@@ -3128,6 +3130,7 @@ if (!APP) {
 function tune() {
   const { glow, fine } = pace.has;
   stageEl.classList.toggle('v-plain', !glow);
+  document.body.classList.toggle('v-hot', pace.hot);
   if (base.painter.canvas) base.painter.refine(fine);
 }
 
@@ -3158,7 +3161,7 @@ let frames = 0;
 let owed = 0; // time Velody has not moved yet
 function loop(ts) {
   frame = requestAnimationFrame(loop);
-  if (!pace.due(ts)) return;
+  if (!pace.due(ts, !!media.data)) return;
   const what = doing.join(', ');
   doing = [];
   started = performance.now();
@@ -3201,7 +3204,7 @@ function loop(ts) {
     else goIn(t);
   }
   if (asks !== (inside && playing() && take.asks(t))) tell({ type: 'sing', on: (asks = !asks) }); // his voice does not turn the song down then
-  if (frames % pace.has.rate === 0) {
+  if ((media.data && pace.hot) || frames % pace.has.rate === 0) { // of half as many frames each has its own
     for (const [id, v] of velodies) {
       if (!v.frame(wall(), owed, sig) && id !== 'velody') {
         v.dispose();
