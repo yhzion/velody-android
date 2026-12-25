@@ -124,7 +124,7 @@ class TableTest(unittest.IsolatedAsyncioTestCase):
         return self.store.record(self.record)["cards"]
 
     async def test_what_nobody_has_asked_for_comes_when_it_is_confirmed(self):
-        got = await self.put(self.card(text="찾은 글로 답해요."), facts={"web": ["RAG"]}, form={"form": "facts", "title": "RAG", "facts": [["뜻", "검색증강생성"]]})
+        got = await self.put(self.card(text="찾은 글로 답해요."), facts={"web": ["RAG"]}, form={"source": "RAG", "form": "facts", "title": "RAG", "facts": [["뜻", "검색증강생성"]]})
         self.assertEqual([(m["pending"], m["form"]["form"]) for m in got], [(False, "facts")])
         self.assertEqual(self.kept[0]["form"]["facts"], [["뜻", "검색증강생성"]])
 
@@ -144,8 +144,43 @@ class TableTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(cards.UNCHECKED, got[-1]["form"]["source"])
 
     async def test_who_has_asked_sees_at_once_that_he_was_heard_but_no_guess(self):
-        got = await self.put(self.card(asked=True, text="찾은 글로 답해요."), facts={"web": ["RAG"]}, form={"form": "word", "title": "RAG", "text": "검색한 글로 답해요."})
+        got = await self.put(self.card(asked=True, text="찾은 글로 답해요."), facts={"web": ["RAG"]}, form={"source": "RAG", "form": "word", "title": "RAG", "text": "검색한 글로 답해요."})
         self.assertEqual([(m["pending"], m["form"]["text"]) for m in got], [(True, ""), (False, "검색한 글로 답해요.")])
+
+    async def test_what_is_known_by_its_name_needs_no_plan(self):
+        named = {"now": "2026-12-25", "web": [{"name": "kbs.co.kr", "text": "RAG는 검색증강생성"}]}
+        form = {"form": "word", "title": "RAG", "text": "검색한 글로 답해요.", "source": "kbs.co.kr"}
+        with mock.patch.object(cards.lookup, "named", return_value=named) as asked:
+            got = await self.put(self.card(query="RAG 인공지능", wiki={"en": "RAG"}), facts=AssertionError("planned all the same"), form=form)
+        self.assertEqual(asked.call_args.args, ("RAG 인공지능", {"en": "RAG"}, "RAG가 뭐야?"))
+        self.assertEqual([(m["form"]["text"], m["form"]["source"]) for m in got], [("검색한 글로 답해요.", "kbs.co.kr")])
+
+    async def test_what_stands_in_none_of_the_texts_is_not_confirmed(self):
+        """The model names no source: it has written from memory. It is looked up the long way, and when that finds nothing either the card does not come."""
+        named, form = {"web": [{"name": "aehobak.com", "text": "애호박"}]}, {"form": "word", "title": "RAG", "text": "모델이 아는 뜻이에요.", "source": ""}
+        with mock.patch.object(cards.lookup, "named", return_value=named):
+            self.assertEqual(await self.put(self.card(id="n", query="RAG"), facts={"web": {"facts": []}, "encyclopedia": {"text": "다른 것"}}, form=form), [])
+            got = await self.put(self.card(id="a", query="RAG", asked=True), facts={"encyclopedia": {"text": "다른 것"}}, form=form)
+            self.assertEqual(got[-1]["form"]["source"], cards.UNCHECKED)
+            got = await self.put(self.card(id="w", query="", ask="내일 비 와?"), facts={"weather": {"sky": "비"}}, form=form)
+        self.assertEqual(got[-1]["form"]["source"], "", "the weather is no text in which the answer has to be found")
+
+    async def test_a_sum_is_worked_out_by_the_program_from_what_was_said(self):
+        def card(id, expr, said, unit="원", **more):
+            return self.card(id=id, kind="number", title="식비", search=False, sum={"expr": expr, "unit": unit}, said=[said], **more)
+
+        got = await self.put(card("a", "12000*25", "만 이천 원에 스물다섯 명이면 얼마야?", asked=True))
+        self.assertEqual([(m["form"]["number"], m["form"]["unit"], m["form"]["text"], m["pending"]) for m in got], [("300,000", "원", "12,000 × 25", False)])
+        got = await self.put(card("b", "0.98^5*100", "구십팔 프로씩 다섯 번이면 전체 몇 프로지", "%"))
+        self.assertEqual((got[-1]["form"]["number"], got[-1]["form"]["text"]), ("90.39", "0.98^5 × 100"))
+        before = len(got)
+        await self.put(card("c", "12000*25", "만 이천 원씩 스물다섯 명이니까 삼십만 원이네"))
+        self.assertEqual(len(got), before, "they have worked it out right themselves")
+
+    async def test_a_sum_of_figures_that_nobody_said_is_looked_up(self):
+        card = self.card(kind="number", asked=True, title="식비", search=False, sum={"expr": "20000*25", "unit": "원"}, said=["만 이천 원에 스물다섯 명이면 얼마야?"])
+        got = await self.put(card, facts={"calculated": [{"what": "식비", "value": "300,000원"}]}, form={"form": "number", "title": "식비", "number": "300,000", "unit": "원"})
+        self.assertEqual([(m["pending"], m["form"].get("number")) for m in got], [(True, None), (False, "300,000")])
 
     async def test_nobody_waits_for_a_picture(self):
         """The words come as soon as they are confirmed. The picture follows, and a card he has kept meanwhile stays kept."""
@@ -154,13 +189,14 @@ class TableTest(unittest.IsolatedAsyncioTestCase):
             return [{"key": "p.jpg", "of": "RAG", "source": "Commons"}]
 
         async def keeps():
-            while not self.phone.pages[-1].got:
-                await asyncio.sleep(0.01)
+            async with asyncio.timeout(5):
+                while not self.phone.pages[-1].got:
+                    await asyncio.sleep(0.01)
             await self.table.touched(self.phone.pages[-1], {"type": "card", "id": "c", "do": "kept"})
 
         keeping = asyncio.ensure_future(keeps())
         with mock.patch.object(cards.finder, "photos", photos):
-            got = await self.put(self.card(see={"en": "RAG", "ko": ""}), facts={"web": ["RAG"]}, form={"form": "facts", "title": "RAG", "text": "검색한 글로 답해요.", "facts": [["뜻", "검색증강생성"]]})
+            got = await self.put(self.card(see={"en": "RAG", "ko": ""}), facts={"web": ["RAG"]}, form={"source": "RAG", "form": "facts", "title": "RAG", "text": "검색한 글로 답해요.", "facts": [["뜻", "검색증강생성"]]})
         await keeping
         self.assertEqual([(m["form"]["form"], m["form"]["facts"], m["life"] is None) for m in got], [("photo", [["뜻", "검색증강생성"]], False), ("photo", [["뜻", "검색증강생성"]], True)])
         self.assertEqual([len(m["form"]["photos"]) for m in got], [0, 1])
@@ -168,7 +204,7 @@ class TableTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_figure_in_its_own_form_has_no_room_for_a_picture(self):
         with mock.patch.object(cards.finder, "photos", lambda *args: [{"key": "p.jpg"}]):
-            got = await self.put(self.card(see={"en": "RAG", "ko": ""}), facts={"web": ["RAG"]}, form={"form": "number", "title": "RAG", "number": "1988", "unit": "년"})
+            got = await self.put(self.card(see={"en": "RAG", "ko": ""}), facts={"web": ["RAG"]}, form={"source": "RAG", "form": "number", "title": "RAG", "number": "1988", "unit": "년"})
         self.assertEqual(got[-1]["form"]["form"], "number")
 
     async def test_what_needs_no_look_up_is_there_at_once(self):

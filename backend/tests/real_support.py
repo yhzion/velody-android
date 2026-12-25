@@ -44,7 +44,7 @@ def bare(text: str) -> str:
 
 def about_it(card: dict, case: dict) -> bool:
     """Whether the card is about the thing that was meant, however it is spelled."""
-    told = bare(" ".join(str(card.get(key) or "") for key in ("term", "title", "text", "ask")))
+    told = bare(" ".join(str(card.get(key) or "") for key in ("term", "title", "text", "ask", "query", "wiki")))
     return any(name in told for name in map(bare, (case["about"], *case["also"])) if len(name) > 1)
 
 

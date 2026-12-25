@@ -428,6 +428,32 @@ def sources(queries: list[str], names: list[str], room: int = 1100, most: int = 
     return [{**p, "text": _passages(p["text"], " ".join([*names, *queries]), room)} for p in ranked[:most]]
 
 
+BLOGS = re.compile(r"blog|tistory|brunch|namu\.wiki|^네이버$")  # nobody answers for what stands there
+NAMED_PATIENCE = 2.5  # seconds for all sources of something that is known by its name
+
+
+def named(query: str, wiki: dict, ask: str) -> dict:
+    """The facts about one thing of which it is known already how to search for it and what its articles are called: nothing is planned, and whoever reads them chooses what matters.
+    That takes a second instead of four. {} when nobody knows it."""
+    plan = _discreet({"web": [query], "wiki": wiki, "see": {}}, ask, {})
+    jobs = {JOBS.submit(wikipedia, lang, title, ask): "encyclopedia" if lang == "ko" else "encyclopedia_en" for lang, title in plan["wiki"].items() if title}
+    if plan["web"]:
+        jobs[JOBS.submit(sources, plan["web"], [], 450, 8)] = "web"
+    done, late = wait(jobs, NAMED_PATIENCE)
+    found = {}
+    for job in done:
+        if job.exception():
+            log.warning("%s failed: %s", jobs[job], str(job.exception())[:160])
+        elif job.result():
+            found[jobs[job]] = job.result()
+    for book in found.keys() & {"encyclopedia", "encyclopedia_en"}:
+        found[book]["text"] = _passages(found[book]["text"], ask, 700)
+    if "web" in found:
+        found["web"] = ([p for p in found["web"] if not BLOGS.search(p["name"])] or found["web"])[:5]
+    log.info("%s of something known by its name, %d too late", ", ".join(sorted(found)) or "nothing", len(late))
+    return {**found, "now": f"{datetime.now(SEOUL):%Y-%m-%d (%a)}"} if found else {}
+
+
 def _figures(text: str) -> set[str]:
     """Every number in a text, however it is punctuated."""
     text = text.replace(",", "")
@@ -446,7 +472,7 @@ def web(query: str, plan: dict, ask: str, model: str, report: Callable[[str, dic
     """Facts with time and source; each is reported the moment it is written and found true to its source."""
     pages = [p for p in _pages(query) if p["text"]]
     if plan.get("care"):
-        pages = [p for p in pages if not re.search(r"blog|tistory|brunch|namu\.wiki|^네이버$", p["name"])] or pages
+        pages = [p for p in pages if not BLOGS.search(p["name"])] or pages
     pages = pages[:8]
     if not pages:
         raise RuntimeError("no search answered")
@@ -1003,6 +1029,10 @@ def _amounts(text: str) -> dict[float, set[str]]:
         for words in dict.fromkeys((run[0], re.sub(r"^[일이삼사오육칠팔구] ", "", run[0]))):
             _count(words, coin, said)
     return said
+
+
+def amounts_in(text: str) -> set[float]:
+    return set(_amounts(text))
 
 
 def _count(words: str, coin: str, said: dict[float, set[str]]) -> None:

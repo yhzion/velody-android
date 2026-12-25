@@ -6,6 +6,7 @@ import time
 import unittest
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
@@ -353,10 +354,25 @@ class CardsTest(Room):
 
     def test_what_the_model_only_believes_is_looked_up(self):
         for kind, asked, text, looked_up in (("person", "", "주한 대사예요.", True), ("thing", "", "전통찻집이에요.", True), ("answer", "", "2016년이에요.", True),
-                                             ("number", "", "약 105만 원이에요.", False), ("term", "", "틈을 채우는 재료예요.", True), ("point", "", "", False),
+                                             ("number", "", "약 105만 원이에요.", True), ("term", "", "틈을 채우는 재료예요.", True), ("point", "", "", False),
                                              ("answer", "지난주에 뭐라고 했지?", "화요일에 만나기로 했어요.", False), ("answer", "이게 뭐야?", "", True)):
             card = support.Support._shaped({"kind": kind, "term": "이름", "text": text, "search": False}, asked)
             self.assertEqual(card["search"], looked_up, (kind, asked))
+
+    def test_a_sum_is_left_to_the_program(self):
+        card = support.Support._shaped({"kind": "answer", "term": "식비", "search": True, "sum": {"expr": "12000*25", "unit": "원"}}, "만 이천 원에 스물다섯 명이면 얼마야?")
+        self.assertEqual((card["sum"], card["search"], card["text"]), ({"expr": "12000*25", "unit": "원"}, False, ""))
+        self.assertIsNone(support.Support._shaped({"kind": "answer", "term": "식비", "sum": {"expr": "", "unit": "원"}}, "")["sum"])
+
+    def test_a_short_remark_waits_for_silence_and_not_for_a_fixed_time(self):
+        def due(spoken, voice, fresh="짧은 말"):
+            return support.Support._due(SimpleNamespace(_fresh=[fresh], _looked_at=0.0, _spoken_at=spoken, _voice_at=voice, now=lambda: 100.0))
+
+        self.enterContext(mock.patch.multiple(support, LULL_S=6.0, QUIET_S=2.0, LOOK_S=7.0))
+        self.assertEqual(due(100.0, 99.5), support.QUIET_S)
+        self.assertEqual(due(97.0, 100.0), support.QUIET_S, "somebody goes on: the next line comes when it has been spoken")
+        self.assertLessEqual(due(100.0 - support.LULL_S, 100.0), 0, "where it is never quiet")
+        self.assertLessEqual(due(100.0, 100.0, "이만큼 길게 말했으면 조용해질 때까지 기다리지 않아도 됩니다"), 0)
 
     def test_what_she_is_to_do_is_offered_and_not_done(self):
         self.model.cues = [cue("order", "메일")]
