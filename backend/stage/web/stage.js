@@ -74,6 +74,15 @@ function setPerforming(on) {
 function box(place, layer) {
   const s = V.safe;
   if (!place || place === 'full') return layer === 'back' || layer === 'art' ? { x: 0, y: 0, w: V.w, h: V.h, full: true } : { ...s };
+  if (place.startsWith('perch ')) {
+    const side = Math.min(V.w, V.h), square = Math.max(V.w, V.h);
+    const size = Math.round(side * 0.21);
+    const dx = Math.min(V.w * 0.26, square * 0.155);
+    const dy = Math.min(V.h * 0.22, square * 0.165);
+    const x = V.w / 2 + (place.includes('left') ? -dx : dx);
+    const y = V.h / 2 + (place.endsWith('low') ? dy : -dy);
+    return { x: Math.round(x - size / 2), y: Math.round(y - size / 2), w: size, h: size };
+  }
   const n = place.trim().split(/[\s,]+/).map(Number);
   if (n.length !== 4 || n.some((v) => !Number.isFinite(v))) return { ...s };
   const x = clamp(n[0], 0, 1);
@@ -1764,8 +1773,13 @@ function seat(v) {
 }
 /** Where and how large a place makes a Velody. */
 function given(place) {
+  if (place === 'home') {
+    const [x, y, r] = middle();
+    return { x, y, r };
+  }
   const b = box(place, 'info');
-  return { x: b.x + b.w / 2, y: b.y + b.h / 2, r: (Math.min(b.w, b.h) / 2) * 0.62 };
+  const scale = place.startsWith('perch ') ? 0.15 : 0.31;
+  return { x: b.x + b.w / 2, y: b.y + b.h / 2, r: Math.min(b.w, b.h) * scale };
 }
 
 const area = (r) => r.width * r.height;
@@ -2408,6 +2422,10 @@ function refold() {
   const k = Math.min(1, V.w / was.w, V.h / was.h);
   const [dx, dy] = [(V.w - was.w * k) / 2, (V.h - was.h * k) / 2];
   for (const c of [...cues.values()]) {
+    if (c.stream === 'rest' && (c.box.full || c.place.startsWith('perch '))) {
+      c.layout();
+      continue;
+    }
     if (c.box.full) {
       if (c.leaving == null) reshape(c);
       continue;
@@ -2420,7 +2438,10 @@ function refold() {
   if (!inSpace) for (const v of velodies.values()) {
     Object.assign(v.pos, { x: v.pos.x * k + dx, y: v.pos.y * k + dy, r: v.pos.r * k });
     v.moved = null;
-    if (v.placeExpr) seat(v);
+    if (v === base && resting() && v.placeExpr?.startsWith('perch ')) {
+      const { x, y, r } = given(v.placeExpr);
+      v.place(x, y, r, true);
+    } else if (v.placeExpr) seat(v);
     else if (v !== base) v.place(v.target.x * k + dx, v.target.y * k + dy, v.target.r * k);
     else if (cues.size) giveWay();
     else base.place(...middle());
@@ -2671,9 +2692,10 @@ addEventListener('pointerdown', (e) => {
   if (e.target.closest('#sheet, #gear, #question, #cards, #sign, #onair, #support, #player')) return;
   const say = e.target.closest('button[data-say]');
   const thing = e.target.closest('#dock button, [data-material]');
+  const find = resting() && base.placeExpr?.startsWith('perch ') && !song.id && !question && !say && !e.target.closest('button, a, input, #dock, #records, #queue');
   const { x, y, r } = base.pos;
   const her = !song.id && !say && !thing && Math.hypot(e.clientX - x, e.clientY - y) < Math.max(r * 1.15, 34);
-  press = { id: e.pointerId, x: e.clientX, y: e.clientY, her, free: !say && !thing && !her };
+  press = { id: e.pointerId, x: e.clientX, y: e.clientY, her, free: !say && !thing && !her, find: find ? moment : null };
   base.look(e.clientX, e.clientY);
   if (say || e.target.closest('#dock button')) light(e.clientX, e.clientY);
   if (her) {
@@ -2696,9 +2718,16 @@ function lift() {
 addEventListener('pointercancel', lift);
 addEventListener('pointerup', (e) => {
   if (press?.id !== e.pointerId) return;
-  const { her, free } = press;
+  const { her, free, find } = press;
   lift();
   if (e.target.closest('#player')) return;
+  if (find === moment && resting() && !song.id && base.placeExpr?.startsWith('perch ')) {
+    base.placeExpr = 'home';
+    ownPlace = base.moved = propsListener = null;
+    base.setProps([]);
+    seat(base);
+    return;
+  }
   if (her) tell({ type: 'tap' });
   else if (free && (APP ? song.id : media.data)) {
     if (APP) tell({ type: 'music', action: song.playing ? 'pause' : 'resume' });
@@ -2836,7 +2865,8 @@ let ws = null;
 let got = {}; // stream -> the last cue received, so that a lost link continues where it broke
 let screenId = null; // which of the server's screens this is
 const send = (m) => ws?.readyState === 1 && !WATCH && ws.send(JSON.stringify(m));
-const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get('device') || 'browser', app: APP, w: V.w, h: V.h, safe: V.safe, dpr: devicePixelRatio, have: got, moment: screenId, seen: leftAt == null, onair: onAir });
+let postcardMinutes = 40;
+const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get('device') || 'browser', app: APP, w: V.w, h: V.h, safe: V.safe, dpr: devicePixelRatio, have: got, moment: screenId, seen: leftAt == null, onair: onAir, postcardMinutes });
 
 // The page lives as long as the app. When the server comes back with other files, the page makes room for its successor as
 // soon as nobody would notice: no song, nobody speaking, no question waiting, nothing on the screen that he may be reading, now or
@@ -3079,6 +3109,10 @@ window.velody = {
     else if (m.type === 'music') followSong(m);
     else if (m.type === 'playlist') transport?.listing(m);
     else if (m.type === 'visible') present(m.on);
+    else if (m.type === 'postcard' && m.minutes !== postcardMinutes) {
+      postcardMinutes = m.minutes;
+      greet();
+    }
     else if (m.type === 'heat') {
       pace.warm(m.status);
       tune();
@@ -3108,6 +3142,14 @@ window.velody = {
 if (!APP) {
   const sheet = byId('sheet');
   byId('gear').addEventListener('click', () => sheet.classList.toggle('open'));
+  const interval = byId('postcard-minutes');
+  interval.value = localStorage.getItem('postcardMinutes') || '40';
+  postcardMinutes = Number(interval.value);
+  interval.onchange = () => {
+    localStorage.setItem('postcardMinutes', interval.value);
+    postcardMinutes = Number(interval.value);
+    greet();
+  };
   byId('ask').addEventListener('submit', (e) => {
     e.preventDefault();
     const q = e.target.elements.q;

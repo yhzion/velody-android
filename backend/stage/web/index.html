@@ -228,6 +228,10 @@
 <div id="sheet"><div class="panel">
   <form id="ask"><input name="q" autocomplete="off" enterkeyhint="go" placeholder="무엇이든 물어보세요"></form>
   <select id="model"></select>
+  <label>배경 생성 주기<select id="postcard-minutes">
+    <option value="15">15분</option><option value="30">30분</option><option value="40" selected>40분</option>
+    <option value="60">1시간</option><option value="120">2시간</option>
+  </select></label>
 </div></div>
 <script type="module" src="stage.js"></script>
 </body>
