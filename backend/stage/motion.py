@@ -257,10 +257,15 @@ def whole(body: dict, lengths: dict | None, at: np.ndarray) -> tuple[int, np.nda
     return first, her(clear, lengths, at, first, counts), [s for s in spans if s[1] - s[0] >= LEAST]
 
 
+def moments(at: np.ndarray, one: int, counts: int) -> np.ndarray:
+    """The seconds of the keys of `counts` counts from count `one` on, and of the one they arrive at."""
+    return np.interp(np.arange(counts * FINE + 1) / FINE + one, np.arange(len(at)), at)
+
+
 def fingers(body: dict, at: np.ndarray, one: int, counts: int) -> np.ndarray:
     """What her hands do on the same keys as the rows of her(), her left one first: how straight every finger is, thumb first, and how near
     thumb and index are, 0 to 9."""
-    t = np.interp(np.arange(counts * FINE + 1) / FINE + one, np.arange(len(at)), at)
+    t = moments(at, one, counts)
     good = body["sure"] >= SEEN
     if not good.any():
         good[:] = True
@@ -270,4 +275,77 @@ def fingers(body: dict, at: np.ndarray, one: int, counts: int) -> np.ndarray:
 
 
 def pack_fingers(a: np.ndarray) -> str:
+    return base64.b64encode(a.astype(np.uint8).tobytes()).decode()
+
+
+# ------------------------------------------------------------------ every joint of every finger
+
+UNSEEN = 255  # of a joint: there the page goes by fingers()
+SURE = 0.3  # a point below it was not seen (skeleton.py)
+GAP_S = 0.2  # what lies further apart does not belong together, as in skeleton.pieces()
+EXACT_S = 0.0005  # half of what the times of the points are rounded to
+SLACK = 0.15  # radians; the bones of a stretched finger are never quite in one line, and those of a shaky one even less
+FOLDED = np.array([[0.9, 1.0, 1.4], *[[1.3, 1.75, 1.05]] * 4])  # radians from which on a joint is wholly bent, thumb first; the fingers as PHALANX in web/body.js
+CHAINS = np.array([[0, *range(1 + 4 * f, 5 + 4 * f)] for f in range(5)])  # points of a hand along every finger, from the wrist to the tip
+SHORT_PX, SHORT = 2.0, 0.12  # a bone that is seen shorter, in pixels or of the palm, points at us or is a guess: it has no direction
+
+
+def _joints(xy: np.ndarray, sure: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """How far every joint of the fingers is turned in every picture, 0 to 1, (n, 2, 5, 3), and whether that can be told. A joint needs its own
+    three points only: one finger that is hidden takes nothing from the others."""
+    starts = [skeleton.P[f"hand{s}"] for s in "LR"]
+    points = np.stack([xy[:, a: a + 21] for a in starts], 1)[:, :, CHAINS]
+    told = np.stack([sure[:, a: a + 21] for a in starts], 1)[:, :, CHAINS] >= SURE
+    told &= np.isfinite(points).all(-1)
+    bone = np.diff(np.where(told[..., None], points, 0), axis=3)
+    long, whole_ = np.hypot(bone[..., 0], bone[..., 1]), told[..., :-1] & told[..., 1:]
+    palm = np.where(whole_[:, :, 1:, 0], long[:, :, 1:, 0], 0).max(2)
+    clear = whole_ & (long >= np.maximum(SHORT_PX, SHORT * palm)[..., None, None])
+    a, b = bone[..., :-1, :], bone[..., 1:, :]
+    turn = np.abs(np.arctan2(a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0], (a * b).sum(-1)))
+    return np.clip((turn - SLACK) / (FOLDED - SLACK), 0, 1), clear[..., :-1] & clear[..., 1:]
+
+
+def bends(points: dict | None, times: np.ndarray) -> np.ndarray:
+    """How far every joint of her fingers is bent at `times`: uint8 (times, 2, 5, 3), her left hand first, thumb to little finger, from the root to
+    the tip; 0 is straight, 254 wholly bent, UNSEEN what nobody can tell. `points` are those of one dancer as skeleton.points() gives them ("t",
+    "xyz", "score", "who", "video"), in the same seconds as `times`. Nothing is made up between two dancers, two videos or over a gap; when
+    there are no points, or broken ones, nothing can be told at all."""
+    times = np.asarray(times, float)
+    out = np.full((len(times), 2, 5, 3), UNSEEN, np.uint8)
+    try:
+        t, xyz, score, who, video = (np.asarray(points[k], float) for k in ("t", "xyz", "score", "who", "video"))
+    except (KeyError, TypeError, ValueError):
+        return out
+    n = t.size
+    if not n or t.shape != (n,) or xyz.shape != (n, 133, 3) or score.shape != (n, 133) or who.shape != (n,) or video.shape != (n,):
+        return out
+    if not np.isfinite(t).all() or (np.diff(t) <= 0).any():
+        return out
+    value, good = (v.reshape(n, -1) for v in _joints(xyz[..., :2], score))
+    good &= (who >= 0)[:, None]
+    run = np.cumsum(np.r_[False, (np.diff(who) != 0) | (np.diff(video) != 0)])
+    # without the shiver of a measurement, wherever a picture has neighbours of its own kind; one wrong picture leaves no trace
+    amid = good[:-2] & good[1:-1] & good[2:] & ((run[:-2] == run[2:]) & (t[2:] - t[:-2] <= GAP_S + EXACT_S))[:, None]
+    for calm in (lambda v: np.median(v, 0), lambda v: (v[0] + 2 * v[1] + v[2]) / 4):
+        value[1:-1] = np.where(amid, calm(np.stack([value[:-2], value[1:-1], value[2:]])), value[1:-1])
+    keys = out.reshape(len(times), value.shape[1])
+    for c in range(value.shape[1]):
+        seen = np.flatnonzero(good[:, c])
+        if not len(seen):
+            continue
+        there, v = t[seen], value[seen, c]
+        z = np.minimum(np.searchsorted(there, times), len(seen) - 1)
+        a = np.maximum(z - 1, 0)
+        gap = there[z] - there[a]
+        between = (times >= there[a]) & (times <= there[z]) & (gap <= GAP_S + EXACT_S) & (run[seen[a]] == run[seen[z]])
+        last = np.abs(times - there[z]) <= np.abs(times - there[a])
+        on = np.abs(times - there[np.where(last, z, a)]) <= EXACT_S
+        f = np.where(between, (times - there[a]) / np.maximum(gap, 1e-9), last)
+        told = between | on
+        keys[told, c] = np.round((v[a] * (1 - f) + v[z] * f)[told] * 254)
+    return out
+
+
+def pack_bends(a: np.ndarray) -> str:
     return base64.b64encode(a.astype(np.uint8).tobytes()).decode()

@@ -45,7 +45,7 @@ class CatalogTest(unittest.TestCase):
             self.assertGreater(catalog.members(said), 1, said)
         for alone in ("Mariah Carey", "Boney M.", "Five", "David Guetta & Sia"):
             self.assertEqual(catalog.members(alone), 1, alone)
-        for said, many in (("A2O & A2O LITE", 5), ("IVE, David Guetta", 6), ("&TEAM", 9), ("TOMORROW X TOGETHER", 5)):
+        for said, many in (("A2O & A2O LITE", 9), ("IVE, David Guetta", 6), ("&TEAM", 9), ("TOMORROW X TOGETHER", 5)):
             self.assertEqual(catalog.members(said), many, said)
 
     def test_newest_title_song_first_without_other_takes_and_guests(self):

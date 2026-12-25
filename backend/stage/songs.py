@@ -14,6 +14,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 import music
+import song_library
 from common import SONGS, STAGE_URL, TOKEN_FILE
 from models import complete
 
@@ -90,24 +91,41 @@ ear = Ear()
 async def hear(track: dict) -> AsyncIterator[dict]:
     """{"beats"} and then {"lines"} of a track, heard anew for every play. Lyrics from outside have to be confirmed: the voice
     has to sing them, or where it cannot be asked, two hands have to have written the same. Until then the song goes on without lines;
-    others are looked for, and come as {"lyrics"} with their lines. Lyrics that are not what is sung after all are taken back the same way."""
+    others are looked for, and come as {"lyrics"} with their lines. Lyrics that are not what is sung after all are taken back the same way.
+    Words that the voice was heard to sing are kept (song_library.py). The next time they stand in for lyrics that are missing or wrong, before
+    others are looked for, and are held against the voice like those of any single source. Only what the ear has refused is wrong: words that it
+    could not judge prove nothing, but two hands may still bring the same."""
     t0 = time.monotonic()
     words, check = track.get("lyrics") or [], track.get("lyrics_check") or {}
+    kept = await _kept(track) if track.get("video") and not track.get("lyrics_late") else None
+    if kept and not words:
+        words, check, kept = kept, kept.check, None
     last: dict = {}
     async for part in _hear(track, words, check):
-        last |= part
-        if "beats" in part:
+        if "beats" in part and "beats" not in last:  # an ear that goes away after measuring takes nothing back
             yield {"beats": part["beats"]}
+        last |= part
     if not track.get("video") or track.get("lyrics_late"):  # her own words, or none yet
         yield {k: last[k] for k in ("lines", "match") if k in last}
         return
     if _confirmed(track, words, check, last):
         _tell(track, check, last, t0)
         yield {"lyrics_check": check, "lines": last["lines"], **({} if check.get("confirmed") else {"lyrics": words})}
+        await _keep(track, check, last)
         return
     yield {"lines": [], **({"lyrics": []} if check.get("confirmed") else {})}  # those with two hands were on the screen already
-    tried, end = [words] if words else [], t0 + ((track.get("duration_ms") or 0) / 1000 or 240)
+    tried, end = [words] if words and _refused(last) else [], t0 + ((track.get("duration_ms") or 0) / 1000 or 240)
     said = [_said(check, last)] if words else []
+    if kept and [l["text"] for l in kept] != [l["text"] for l in words]:
+        last = await _listened(track, kept)
+        if _confirmed(track, kept, kept.check, last):
+            _tell(track, kept.check, last, t0)
+            yield {"lyrics": kept, "lyrics_check": kept.check, "lines": last["lines"]}
+            await _keep(track, kept.check, last)
+            return
+        if _refused(last):
+            tried.append(kept)
+        said.append(_said(kept.check, last))
     for pause in (0, *AGAIN_S):
         if time.monotonic() + pause > end:
             break
@@ -118,18 +136,37 @@ async def hear(track: dict) -> AsyncIterator[dict]:
             log.warning("no other lyrics for %s: %s", track["title"], str(why)[:200])
             others, silent = [], ["all of them"]
         for words in others[:OTHER_WORDS]:
-            last = {}
-            async for part in _hear(track, words, words.check):
-                last |= part
+            last = await _listened(track, words)
             if _confirmed(track, words, words.check, last):
                 _tell(track, words.check, last, t0)
                 yield {"lyrics": words, "lyrics_check": words.check, "lines": last["lines"]}
+                await _keep(track, words.check, last)
                 return
-            tried.append(words)
+            if _refused(last):
+                tried.append(words)
             said.append(_said(words.check, last))
         log.info("no lyrics for %s: %s%s", track["title"], "; ".join(said) or "nobody has any", f"; no answer from {', '.join(silent)}" if silent else "")
         if not silent:
             return
+
+
+async def _listened(track: dict, words: music.Lyrics) -> dict:
+    heard: dict = {}
+    async for part in _hear(track, words, words.check):
+        heard |= part
+    return heard
+
+
+async def _kept(track: dict) -> music.Lyrics | None:
+    """The words that are kept for this recording. Never `confirmed`: without the ear they are not shown."""
+    kept = await asyncio.to_thread(song_library.offered, track) if song_library.recognised(track) else None
+    return music.Lyrics([{"text": l["text"], "t_ms": round(l["t"] * 1000)} for l in kept["lines"]], {"by": [kept["source"]], "confirmed": False}) if kept else None
+
+
+async def _keep(track: dict, check: dict, heard: dict) -> None:
+    """Keeps the lines for the next time, if it was the voice that confirmed them, and not only two hands."""
+    if heard.get("fits") and song_library.recognised(track):
+        await asyncio.to_thread(song_library.remember, track, heard["lines"], verified=True, source=" + ".join(check.get("by", ["an unknown source"])))
 
 
 def _confirmed(track: dict, words: list[dict], check: dict, heard: dict) -> bool:
@@ -167,8 +204,14 @@ async def _hear(track: dict, words: list[dict], check: dict | None = None) -> As
     log.info("heard %s in %.1fs: %d lines, match %.2f", track["title"], whole["took"], len(whole["lines"]), whole["match"])
 
 
+def _refused(heard: dict) -> bool:
+    """Whether the ear has heard that these are not the words. It says nothing when it is away, or cannot read their letters."""
+    return heard.get("fits") is not None and not heard["fits"]
+
+
 def unheard(track: dict, known: list[dict]) -> dict:
-    """What is known of a recording without listening: the lines at the times they came with, and no beat."""
+    """What is known of a recording without listening: the lines at the times they came with, and no beat. `length_known` tells whether the
+    duration is that of the recording; otherwise it is made up, and nothing may be kept by it."""
     duration = (track.get("duration_ms") or 0) / 1000 or (known[-1]["t"] + 10 if known and "t" in known[-1] else 240.0)
     lines = []
     for n, l in enumerate(known if known and all("t" in l for l in known) else []):
@@ -177,7 +220,7 @@ def unheard(track: dict, known: list[dict]) -> dict:
         if size and end > l["t"]:
             lines.append({"n": n, "t": l["t"], "end": end, "text": l["text"], "chars": [l["t"] + (end - l["t"]) * 0.85 * i / size for i in range(size)]})
     level = [0.6] * int(duration)
-    beats = {"tempo": 0, "beats": [], "downbeats": [], "downbeatPhase": 0, "fps": 1, "duration": duration,
+    beats = {"tempo": 0, "beats": [], "downbeats": [], "downbeatPhase": 0, "fps": 1, "duration": duration, "length_known": bool(track.get("duration_ms")),
              "sections": [float(t) for t in range(0, max(1, int(duration) - 10), 25)],
              **{k: level for k in ("rms", "energy", "bass", "mid", "high", "onset", "vocal")}}
     return {"beats": beats, "lines": lines}

@@ -1,4 +1,6 @@
 // A path is laid once, before the camera follows it. All times here are rows of the padded [x, floor, z, radius, leap] table.
+import { boxes, meets } from './forms.js';
+
 const smooth = (t) => t < 0 ? 0 : t > 1 ? 1 : t * t * (3 - 2 * t);
 const legs = 0.35;
 const span = (b, x, z) => Math.abs(b.ax[0] * x + b.ax[2] * z) * b.hx + Math.abs(b.ay[0] * x + b.ay[2] * z) * b.hy + Math.abs(b.az[0] * x + b.az[2] * z) * b.hz;
@@ -63,9 +65,13 @@ function jump(p, group, rate, end) {
   const x = p[5 * to] - p[5 * from], z = p[5 * to + 2] - p[5 * from + 2], travel = Math.hypot(x, z);
   const r = p[5 * from + 3];
   if (travel < r * 0.5) return null;
-  let high = 0;
+  let high = 0, first = Infinity, last = -Infinity;
   for (const hit of group.hits) {
-    if (2 * span(hit.b.stone, x / travel, z / travel) > 2.5 * r) return null;
+    const half = span(hit.b.stone, x / travel, z / travel);
+    const centre = (hit.b.x * x + hit.b.z * z) / travel;
+    first = Math.min(first, centre - half);
+    last = Math.max(last, centre + half);
+    if (last - first > 2.5 * r) return null;
     for (let i = hit.from; i <= hit.to; i++) high = Math.max(high, (hit.b.top - p[i * 5 + 1]) / p[i * 5 + 3]);
   }
   if (high > 1.000001) return null;
@@ -173,4 +179,108 @@ export function around(she, stones, { rate, only = null }) {
     for (const hit of group.hits) events.push({ from: step?.a ?? hit.from, to: step?.b ?? hit.to, how: step ? step.arc ? 'over' : 'round' : 'stuck', stone: hit.b.stone });
   }
   return events;
+}
+
+function blocksCamera(at, stone, first = 0, last = at.length / 3 - 1) {
+  const b = { ...stone, hx: stone.hx + .32, hy: stone.hy + .32, hz: stone.hz + .32 };
+  for (let i = first * 3; i < last * 3; i += 3) {
+    if (Math.abs(at[i] - b.x) > b.hx + b.hy + b.hz + Math.abs(at[i + 3] - at[i])) continue;
+    if (meets(b, at[i], at[i + 1], at[i + 2], at[i + 3] - at[i], at[i + 4] - at[i + 1], at[i + 5] - at[i + 2]) <= 1) return true;
+  }
+  return false;
+}
+
+// A prop explicitly called for in the way belongs to one run between marks. Do this before placing the words.
+export function crossing(way, s) {
+  s.crossing = null;
+  const set = s.set.find((q) => q.how === 'cross' && !q.moves);
+  const form = set && s.own.forms[set.form];
+  if (!form || s.marks.length < 2 || form.high * set.size < .13) return;
+  const { rate } = way, { she, at, pad } = s;
+  const call = way.along?.k === s.k && way.along.hold;
+  for (let k = 1; k < s.marks.length; k++) {
+    const t = (s.marks[k - 1].till + s.marks[k].from) / 2;
+    if (t < s.t + (s.k ? 6 : 2) || t > Math.min(s.end - 6, way.duration - 2) || (call && t > call[0] - 4 && t < call[1] + 4)) continue;
+    const mid = pad + Math.round((t - s.t) * rate), j = mid * 5;
+    const dx = she[j + 5] - she[j - 5], dz = she[j + 7] - she[j - 3];
+    const speed = Math.hypot(dx, dz) * rate / 2, r = she[j + 3];
+    if (speed < 1.2 || form.r * set.size > 2 * r || form.high * set.size > 5 * r) continue;
+    if (she[j + 4] > .01 || Math.abs(she[j + 1]) > .01) continue;
+    const angle = Math.atan2(dz, dx), side = form.high * set.size > r ? -s.side * 0.65 * r : 0;
+    const item = { crossing: true, name: set.form, parts: form.parts, x: she[j] - side * Math.sin(angle), y: she[j + 1], z: she[j + 2] + side * Math.cos(angle),
+      yaw: -angle - Math.PI / 2, size: set.size, seed: way.seed, when: t };
+    const stones = boxes(item, s.own.matters);
+    if (!stones.length || way.stopped(s, item.x, item.z, form.r * item.size)) continue;
+    if (stones.some((stone) => blocksCamera(at, stone))) continue;
+    const trial = she.slice();
+    const events = around(trial, stones, { rate });
+    const e = events[0];
+    if (!e || e.how === 'stuck' || events.some((o) => o.from !== e.from || o.to !== e.to)) continue;
+    if (trial.subarray(e.from * 5, (e.to + 1) * 5).some((v, i) => i % 5 === 3 && Math.abs(v - r) > .001)) continue;
+    const from = s.t + (e.from - pad) / rate, till = s.t + (e.to - pad) / rate;
+    if (from < s.marks[k - 1].till - .55 || till > s.marks[k].from + .55) continue;
+    she.set(trial.subarray(e.from * 5, (e.to + 1) * 5), e.from * 5);
+    s.crossing = { item, kind: e.how, from: from - .22, till: till + .26 };
+    return;
+  }
+}
+
+function inFrame(way, s, trial, a, b) {
+  for (let i = a; i <= b; i++) {
+    const j = i * 5;
+    const cam = way.at(s.t + (i - s.pad) / way.rate, s);
+    const [, y, d] = way.seen(cam, [trial[j], trial[j + 1] + trial[j + 4] + 4.3 * trial[j + 3], trial[j + 2]]);
+    if (d <= 0 || y > d * way.lens.ty * .96) return false;
+  }
+  return true;
+}
+
+// Only vertical motion is allowed once the words stand. A painted stripe is not a hurdle.
+export function steps(way, s, items) {
+  const { rate } = way, { she, pad } = s;
+  const from = pad + Math.ceil((s.k ? 5.5 : .5) * rate);
+  const till = pad + Math.floor((Math.min(s.end - (s.leave ? 5 : 0), way.duration) - s.t) * rate);
+  if (till <= from) return [];
+  const solids = [], drop = new Set();
+  const start = s.encore && pad + Math.floor((s.encore.from - s.t) * rate);
+  const end = s.encore && pad + Math.ceil((s.encore.till - s.t) * rate);
+  for (const it of items) {
+    if (it.back || it.name === s.thing || it.name === s.from?.thing) continue;
+    for (const stone of boxes(it, s.own.matters)) {
+      const high = Math.abs(stone.ax[1]) * stone.hx + Math.abs(stone.ay[1]) * stone.hy + Math.abs(stone.az[1]) * stone.hz;
+      if (stone.y + high < 0.13 || stone.thin < .45) continue;
+      stone.from = from;
+      stone.till = till;
+      solids.push(stone);
+      stone.owner = it;
+      if (s.encore && it.name !== s.hero?.name && it.name !== 'host' && !it.crossing && blocksCamera(s.at, stone, start, end)) drop.add(it);
+    }
+  }
+  if (!solids.length) return [];
+  const trial = she.slice(), jumps = [];
+  const call = way.along?.k === s.k && way.along.hold;
+  for (const e of around(trial, solids, { rate, only: 'over' })) {
+    const a = s.t + (e.from - pad) / rate, b = s.t + (e.to - pad) / rate;
+    const item = e.stone.owner;
+    const unsafe = e.how === 'stuck' || e.from <= from || e.to >= till || item.moves || item.name === 'host' || drop.has(item) || (call && a < call[1] + 1.7 && b > call[0] - 1.7)
+      || (s.encore && a < s.encore.till + .3 && b > s.encore.from - .3)
+      || (s.crossing && a < s.crossing.till + .3 && b > s.crossing.from - .3)
+      || s.boards.some((board) => b > (board.shown ?? board.t0) - .4 && a < board.read + .4)
+      || !inFrame(way, s, trial, e.from, e.to);
+    if (unsafe) {
+      if (item.name !== s.hero?.name && !item.crossing) drop.add(item);
+      continue;
+    }
+    if (jumps.at(-1)?.start === e.from) continue;
+    const heights = new Float64Array(e.to - e.from + 1);
+    for (let i = e.from; i <= e.to; i++) heights[i - e.from] = trial[i * 5 + 4];
+    jumps.push({ kind: 'over', from: a - .22, till: b + .26, start: e.from, heights });
+  }
+  if (drop.size) for (let i = items.length - 1; i >= 0; i--) if (drop.has(items[i])) items.splice(i, 1);
+  return jumps;
+}
+
+export function land(s, jumps) {
+  s.jumps = jumps;
+  for (const { start, heights } of jumps) for (let k = 0; k < heights.length; k++) s.she[(start + k) * 5 + 4] = heights[k];
 }

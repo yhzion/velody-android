@@ -8,6 +8,7 @@
 // real SVG in front of the body; when it covers her, she takes its shape and it shows through
 // her as through glass. All lengths of the body are in the units of the cue language: 60 is her skin.
 import { AT, Body, LIMBS, PARTED, REST, WHOLE } from './body.js';
+import { performStunt } from './encore.js';
 import { ready } from './core.js';
 import { FACE_DATA, Feeling, KEY, KEYS, lay, Mask, pull, REST as PLAIN, RIG } from './face.js';
 import { CELL, flow, formOf, GRID, REACH, relax } from './liquid.js';
@@ -938,6 +939,7 @@ export class Velody {
     this.dancer = null;
     this.interim = 0;
     this.dances = 0; // how much of the choreography is in her, 0..1
+    this.stepping = false; // whether `under` is out of it
     this.moves = [1, 0, 0, 0];
     this.time = 0;
 
@@ -965,6 +967,7 @@ export class Velody {
   into(painter, x, y, r) {
     this.painter.leave(this);
     this.body.view = this.spin = 0;
+    this.stunt = null;
     this.painter = painter;
     painter.join(this);
     this.formChanged = this.form != null;
@@ -1106,7 +1109,8 @@ export class Velody {
     }
     const dance = this.dance(poseDt, sig);
     this.perform(poseDt, sig);
-    this.body.aim(this.under, this.act);
+    this.body.aim(this.under, this.act, this.stepping ? this.dancer.spare(this.grounded(), this.act) : null);
+    if (this.stunt && !this.held) performStunt(this.stunt, this.stuntTime, this.body.goal);
     const song = !this.painter.canvas || (this.dances > 0.5 && this.bond <= 0 && this.leaving == null); // in the space of one she has them even while it rests
     this.body.grow(this.limbs, poseDt, this.act?.limbs ?? (song ? WHOLE : null));
     const steps = Math.max(1, Math.ceil(poseDt * 120));
@@ -1359,9 +1363,18 @@ export class Velody {
     const on = dancer?.score && this.time - (this.heardBeat ?? -9) < 0.3;
     const calm = this.said && this.said.state !== 'idle' ? 0.35 : this.felt === 'sleepy' ? 0.4 : 1;
     this.dances = approach(this.dances, on ? calm : 0, on ? 6 : 2.5, dt);
-    if (this.dances > 0.01 && dancer?.at(sig?.t ?? 0, under, this.dances)) return;
+    this.stepping = this.dances > 0.01 && !!dancer?.at(sig?.t ?? this.heardAt ?? 0, under, this.dances); // when the music is gone it fades where it was
+    if (this.stepping) return;
     under.set(REST);
     if (this.dances < 0.01) body.angle *= Math.exp(-dt * 4);
+  }
+
+  /** How far a stunt leaves the small movements of the dance to her, 0..1: in the air there is no wave. */
+  grounded() {
+    const cue = this.held ? null : this.stunt;
+    if (!cue) return 1;
+    const u = (this.stuntTime - cue.from) / (cue.till - cue.from);
+    return 1 - smooth(0, 0.15, u) * (1 - smooth(0.85, 1, u));
   }
 
   /** One move of the repertoire from the next one on, by its name; null: the choreography goes on. */

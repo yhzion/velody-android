@@ -2233,10 +2233,36 @@ function unspell(name) {
 
 // ---- the space of a song
 
+let parcel = null; // the package of a group, which comes in pieces ahead of its song: { mark, pieces }
+/** One piece of it. After a break in the line they all come again: the song on the stage has its group already. */
+function collect(piece) {
+  const { mark, n, of, text } = piece ?? {};
+  if (media.data?.troupe === mark) return;
+  if (typeof mark !== 'string' || !mark || !Number.isInteger(of) || of < 1 || of > 384 || !Number.isInteger(n) || n < 0 || n >= of || typeof text !== 'string' || text.length > 1 << 19) {
+    parcel = null;
+    return;
+  }
+  if (parcel?.mark !== mark) parcel = { mark, pieces: Array(of).fill(null) };
+  if (parcel.pieces.length !== of || (parcel.pieces[n] !== null && parcel.pieces[n] !== text)) parcel = null;
+  else parcel.pieces[n] = text;
+}
+/** The song gets the group that it names, if all of it is there. Otherwise she dances alone, until its end. */
+function gather(music) {
+  const offered = parcel;
+  parcel = null;
+  if (!music.troupe || offered?.mark !== music.troupe || offered.pieces.includes(null)) return;
+  try {
+    music.ensemble = JSON.parse(offered.pieces.join(''));
+  } catch (error) {
+    console.warn('ensemble: unreadable package', error.message);
+  }
+}
+
 /** What is known of the song goes to its take. */
 function enterSpace() {
   if (!take?.able) return;
   take.play(media.data);
+  if (!take.score) delete media.data.ensemble; // it cannot be danced here, and is not read again with every better measurement
   if (!inSpace) { // until its first scene stands she waits for it in the middle
     base.placeExpr = null;
     base.place(...middle());
@@ -2873,7 +2899,7 @@ const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get(
 // The page lives as long as the app. When the server comes back with other files, the page makes room for its successor as
 // soon as nobody would notice: no song, nobody speaking, no question waiting, nothing on the screen that he may be reading, now or
 // when he comes back.
-const FILES = ['./', 'stage.js', 'player.js', 'player.css', 'lesson.js', 'pace.js', 'velody.js', 'liquid.js', 'body.js', 'face.js', 'score.js', 'tailor.js', 'wardrobe.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js', 'letters.js', 'type.js', 'ink.js', 'field.js', 'signs.js', 'core.js', 'core.wasm', 'tumble.js', 'spell.js', 'take.js', 'way.js', 'blocking.js', 'obstacles.js', 'singalong.js', 'singer.js', 'verses.js', 'space.js', 'matter.webp', 'forms.js', 'bake.js', 'cards.js', 'cards.css', 'records.js', 'queue.js', 'fit.js'];
+const FILES = ['./', 'stage.js', 'player.js', 'player.css', 'lesson.js', 'pace.js', 'velody.js', 'liquid.js', 'body.js', 'face.js', 'score.js', 'tailor.js', 'wardrobe.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js', 'letters.js', 'type.js', 'ink.js', 'field.js', 'signs.js', 'core.js', 'core.wasm', 'tumble.js', 'spell.js', 'take.js', 'way.js', 'blocking.js', 'obstacles.js', 'encore.js', 'ensemble.js', 'spectacle.js', 'singalong.js', 'singer.js', 'verses.js', 'space.js', 'matter.webp', 'forms.js', 'bake.js', 'cards.js', 'cards.css', 'records.js', 'queue.js', 'fit.js'];
 const versions = () => Promise.all(FILES.map((f) => fetch(f, { cache: 'no-cache' }).then((r) => (r.ok ? r.headers.get('etag') : null)))).then((v) => (v.includes(null) ? null : v.join()), () => null);
 let version = versions();
 let outgrown = 0;
@@ -2984,6 +3010,7 @@ function takeIn(msg) {
     receiveCue(msg.stream, msg.xml);
   } else if (msg.type === 'moment') {
     screenId = msg.id;
+    parcel = null;
     carry();
     mood('think');
   } else if (msg.type === 'stream') {
@@ -2997,9 +3024,12 @@ function takeIn(msg) {
   } else if (msg.type === 'data' && msg.key?.startsWith('glyphs')) { // for the song, and for an answer that is shown while it plays
     letters?.learn(msg.value);
     if (media.data) take?.verses?.learn(msg.value);
+  } else if (msg.type === 'data' && msg.key?.startsWith('troupe')) {
+    collect(msg.value);
   } else if (msg.type === 'data' && msg.key === 'music') {
+    delete msg.value.ensemble; // only a separate, complete package may supply a group
     if (transport) msg.value.sleeve = true;
-    if (media.data?.id && media.data.id === msg.value.id) { // measured better meanwhile; the song goes on
+    if (media.data?.id && media.data.id === msg.value.id && media.data.troupe === msg.value.troupe) { // measured better meanwhile; the song goes on
       Object.assign(media.data, msg.value);
       controls();
       rehearse();
@@ -3009,6 +3039,7 @@ function takeIn(msg) {
       return;
     }
     account();
+    gather(msg.value);
     media.data = msg.value;
     controls();
     yieldAll();

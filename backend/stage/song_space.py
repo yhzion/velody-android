@@ -30,7 +30,7 @@ PARTS = ("block post cone ball dome arch ring stair sheet rope gable tree rock c
          "heart star moon cloud bolt crown wing hand flame fish bird butterfly gear arrow guitar car wave whale cat sail ridge").split()
 AIRS = "dust rain snow ash petals leaves sparks bubbles none".split()
 MOVES = "walk glide low rise sink high fly push still orbit".split()
-HOWS = "one ring both left right over scatter far".split()
+HOWS = "one ring both left right over scatter far cross".split()
 BOARDS = "stand wall hang wrap float door scatter shadow road".split()  # how a line can stand in the place
 LINKS = "into out onto lift under".split()  # how one scene leads into the next, see web/way.js; while it tilts there is nothing to be seen but the ground
 SHAPES = "round square arch keyhole".split()
@@ -57,6 +57,8 @@ What makes such a take great:
 - One story with one rule: somebody wants something, it gets harder, it turns once, late, and the last scene answers the first. A place may come back changed. Three to six places in a song, never the same in two scenes that follow each other.
 - Verses hold back, hooks burst with light. Two scenes that follow each other never have the same light.
 - Velody causes what happens to the hero, is caught in it, rides it or hides behind it.
+- Block her route and the camera as a single movement. Give her a mark to perform on, then a reason to leave it. Set the words beside her, never make her dodge the words. Keep the same physical size and fixed lens; move the eye for perspective.
+- One impossible turn can pay off a promise made earlier. Use STUNT only when the story earns it. Leave quiet scenes alone. Invent a new setting and action for this performer, never borrow a character, shot or level.
 - The way out of a scene is an idea, too: a thing of this scene is or holds the next world.
 
 PLACES:
@@ -77,7 +79,8 @@ WORLD: where all of this is, under 15 words
 STUFF: wood, brick, velvet       (only an example: exactly three words, what walls, trims and cloth of this song are made of, unlike any other song; out of {STUFF})
 COLOURS: S0-S5 #shade #light #second; S6-S8 #shade #light #second       (two chapters, three at most; when they are settled below, copy them)
 then one line for every scene that is listed:
-S0: PLACE one of the places | LIGHT one of the lights | HERO thing | WITH thing, thing | IDEA what one sees and what it means here, under 22 words, with the number of its line | SHE act L3 | LINK kind thing
+S0: PLACE one of the places | LIGHT one of the lights | HERO thing | WITH thing, thing | IDEA what one sees and what it means here, under 22 words, with the number of its line | SHE act L3 | LINK kind thing | STUNT kind accent
+STUNT is optional. Kind: pixel (trapped inside a two-dimensional city, break free), flight (soar and glide), fall (hang in space, accelerate down and catch the air), reef (an underwater performance), or still. Accent: 25-75 percent into the scene. Put flight and fall in the open, reef on a reef. Do not repeat the same trick.
 HERO: one thing of the store, by its name; add a move when the words tell one: turning, swinging, floating, beating, toppling, rising, growing, shrinking. No hero twice in a song.
 WITH: one or two more things of the store that belong to these words and stand along the way. SHE: on, push, before, behind, above or inside, and the number of the line. The last scene has no link."""
 
@@ -89,7 +92,8 @@ THINGS of the store, take them by name wherever they fit: {THINGS}
 
 Write only lines of this form, in this order, no other text:
 IDEA: the director's idea in your words, under 25 words
-MOVE: one of {MOVES}      choose ONE long motivated move. Push in to isolate a gesture, track across a verse, orbit a discovery, or hold still to build tension. Carry the previous motion through the doorway. No restless changes or beat-by-beat zooms.
+MOVE: one of {MOVES}      choose ONE long motivated move. Approach a gesture on a dolly, track a journey, arc around a discovery, or hold still to build tension. Use a fixed lens. Carry the motion through the doorway. No restless changes or beat-by-beat zooms. The performer has her mark; the words must leave it clear.
+STUNT: kind accent       preserve the director's choice. If none is planned, use still unless this is the moment for one original transformation: pixel (a retro flat world breaks open), flight (a long glide), fall (a suspended breath then free fall), reef (a buoyant underwater dance). Accent is a percentage from 25 to 75. Avoid busy lines or a doorway. Example: STUNT: flight 55
 WEATHER: kind shape direction force intent peak      outdoors only. Direct a physical force that carries the emotional turn of these words, not decoration. A quiet passage may need still. Do not repeat the same effect from scene to scene. Use WEATHER: still if none is needed.
         kind and shape: rain (mist, threads, sheets), snow (powder, flakes, flurry), wind (leaves, petals, dust), sun (honey, shafts, glint; daylight only), cloud (veil, banks, storm).
         destination relative to the opening view, NOT the source: left (right to left), right (left to right), towards (the lens), away (the horizon), cross (diagonally right). For sun, specify where it appears. force: 0-100. intent: build (gather pressure), reveal (clear the view), sweep (a gust) or linger (sustained). peak: percent into the scene, 15-85, when the change matters most. Example: WEATHER: rain threads left 42 reveal 65
@@ -98,6 +102,7 @@ TEXTURE body: name        optional. Only name a distinctive detail central to th
 HERO: thing move L12       a thing of the store or your own FORM; everyday things are made as large as a house by themselves. move is one of turning, swinging, floating, beating, toppling, rising, growing, shrinking; with a line's number it
         begins when that line is sung
 SET: thing how every 12 distance 5; thing how every 9 distance 6 toppling L12       1 to 3 more things, both numbers in metres, the move and its line only when they tell something. how is one of both, left, right (rows along the way), over (across the way: one goes through or under it), ring (around the hero), far (on the horizon)
+        Use cross at most once, only when crossing a prop is part of the story. She steps around a tall narrow object, or jumps a short low one, once between two marks. Example: SET: suitcase cross x0.3. Do not put writing or moving objects on her path.
 FORM name: part; part; part       only when the store has nothing for the idea, 1 at most, of 4 to 12 parts, so that its outline is recognised by everybody
         a part is: kind role x y z width height depth [turn degrees] [tilt degrees]
         x to the right, y up to its foot (every part stands on its foot, also ball and ring), z to the front; the form stands on y 0 and faces z, in metres. kind is one of {PARTS}
@@ -105,7 +110,7 @@ FORM name: part; part; part       only when the store has nothing for the idea, 
         arch, ring, wheel and all outlines (heart, star, hand, car ...) stand upright and face z; disc is a flat round slab, with turn 90 tilt 90 it faces z; tube lies on its side; cone stands on its wide end; figure is a person in a coat
 WORDS: 2 or 3 of {BOARDS}       how the lines stand: stand (free letters on the ground), wall (painted on a wall, for one line of the whole song that is worth it), hang (high in the air), wrap (around a pillar), float (over water), door (in a gate one
         goes through), scatter (letters at all depths that are the line from one single point only), shadow (a tangle of letters throws the line on a wall), road (painted on the ground; only with rise, high, fly)
-SHE: act [L12]; act [L14]       1 to 3 things Velody does with the hero, by line number or, without one, while nobody sings: on (sits on top of it), push (leans against its side), before (tiny in front of it),
+SHE: act [L12]; act [L14]       1 to 3 things Velody does with the hero, by line number or, without one, while nobody sings: on (sits on top of it), push (leans against its side), before (stands in front of it),
         behind (looks out from behind it), above (floats over it), inside (in the middle of it)
 L12: board act       optional, for at most 2 lines, by number: how it stands and what its letters do when sung, one of {ACTS}. Only where the words tell it."""
 SCENERY = {q.split()[0] for place in stock.PLACES.values() for q in (*place["set"].split("; "), *place["extra"], *place["back"].split())}
@@ -201,7 +206,25 @@ def _word_parts(text: str) -> list[str]:
     return re.findall(r"[a-z][a-z-]*", text.lower())
 
 
-FIELDS = "PLACE LIGHT HERO WITH IDEA SHE LINK".split()
+FIELDS = "PLACE LIGHT HERO WITH IDEA SHE LINK STUNT".split()
+STUNTS = {
+    'pixel': r'\b(?:pixels?|arcade|8-bit|side-scroller)\b|픽셀|오락실|도트 게임',
+    'fall': r'\b(?:free ?fall(?:ing)?|plunge|skydiving)\b|자유\s*낙하|추락|뛰어내',
+    'flight': r'\b(?:flying|soar|wings?|glide)\b|날아|날개|활공|비행',
+    'reef': r'\b(?:underwater|coral|deep sea|seabed|jellyfish)\b|물속|바닷속|산호|심해|해저',
+}
+
+
+def _stunt(value: str) -> dict:
+    cue = re.fullmatch(r'(pixel|flight|fall|reef|still)(?:\s+(\d{1,3})%?)?', value.strip().lower())
+    return {'stunt': cue[1], 'accent': max(25, min(75, int(cue[2] or 50))) / 100} if cue else {}
+
+
+def _moment(words: str, place: str, energy: float) -> dict:
+    kind = next((k for k, pattern in STUNTS.items() if re.search(pattern, words, re.I)), None)
+    if not kind:
+        kind = {'reef': 'reef', 'sky': 'flight'}.get(place)
+    return {'stunt': kind, 'accent': 0.42 if energy > 0.65 else 0.61} if kind else {}
 
 
 def read_journey(text: str, scenes: list[dict]) -> dict | None:
@@ -226,6 +249,7 @@ def read_journey(text: str, scenes: list[dict]) -> dict | None:
         out["scenes"][k] = {"told": told, "link": kind.lower() if kind.lower() in LINKS else None, "thing": _word(re.sub(r"(?i)^(the|a|an)\s+", "", thing.strip()))[:30], "place": next((w for w in _word_parts(said.get("PLACE", "")) if w in stock.PLACES), ""), "light": next((w for w in _word_parts(said.get("LIGHT", "")) if w in stock.LIGHTS), ""),
                               "hero": _word(re.sub(rf"\b({'|'.join(LIVELY)}|L\d+|x[\d.]+)\b", "", said.get("HERO", ""))), "moves": moves, "at": lines[0] if lines else None, "with": [_word(w) for w in said.get("WITH", "").split(",") if w.strip()], "idea": said.get("IDEA", "")[:300],
                               "she": [q for q in DEEDS if re.search(rf"\b{q}\b", said.get("SHE", ""))][:1]}
+        out['scenes'][k].update(_stunt(said.get('STUNT', '')))
     for m in re.finditer(r"S(\d+)(?:\s*[-\u2013]\s*S?(\d+))?\W*?(#[0-9a-fA-F]{6})\W+(#[0-9a-fA-F]{6})(?:\W+(#[0-9a-fA-F]{6}))?", out.get("colours", "")):
         for q in out["scenes"][int(m[1]): int(m[2] or m[1]) + 1]:
             q["look"] = {"shade": m[3].lower(), "light": m[4].lower(), "other": (m[5] or m[4]).lower()}
@@ -360,6 +384,8 @@ def read_scene(text: str) -> dict:
         low = value.lower()
         if key == "IDEA":
             plan["idea"] = value[:300]
+        elif key == 'STUNT':
+            plan.update(_stunt(low))
         elif key == 'WEATHER' and (weather := atmosphere.read(low)):
             plan['weather'] = weather
         elif key == "TEXTURE" and name.lower() in surfaces.ROLES and surfaces.NAME.fullmatch(low):
@@ -558,8 +584,22 @@ def _dressed(plan: dict, look: dict, stuff: list[str], hook: bool) -> dict:
 
 def whole(plan: dict, ink: str, palette: list[str], look: dict, stuff: list[str], one: dict, seed: int = 0) -> dict:
     """One scene as the page can use it, from its place, its light, its hero and what stands along the way."""
+    if plan.get('stunt') == 'reef':
+        plan['place'] = 'reef'
+    elif plan.get('stunt') in ('flight', 'fall') and plan['place'] in INDOORS:
+        plan['place'] = 'sky'
     plan = _dressed(plan, look, stuff, one["hook"])
     atmosphere.light(plan, stock.LIGHTS[plan['mood']]['day'], plan['place'] in INDOORS, seed)
+    if plan['place'] == 'reef':
+        plan.pop('atmosphere', None)
+        plan.update(air='bubbles', haze=0.64)
+        plan['sky'].update(top='#4ecbc3', low='#092955', stars=0, clouds=0, disc=False)
+        plan['light'].update(color='#b4ffef', height=72, strong=0.89, fill=0.72)
+        plan['matters']['floor'].update(color='#486f86')
+        plan['matters']['accent'].update(color='#fc7867', glow=0.32)
+        plan['matters']['trim'].update(color='#197e91')
+        plan['matters']['grass'].update(color='#199689')
+        plan['words'] = ['float', 'hang']
     place = stock.PLACES[plan["place"]]
     hero = plan.pop("hero")
     own = [{"every": 0, "off": 0, "size": 1.0, **q} for q in plan.get("set", []) if q["form"] != hero["form"]]
@@ -577,7 +617,7 @@ def whole(plan: dict, ink: str, palette: list[str], look: dict, stuff: list[str]
         plan["set"].insert(1, {"form": hero["form"], "how": "both", "every": round(max(13.0, wide * size), 1), "off": 0, "size": round(max(0.3, size * 0.32), 2), **({"moves": hero["moves"]} if hero.get("moves") == "toppling" else {})})
     for q in own:
         high, wide = _measure(plan["forms"][q["form"]])
-        if high < 1.6 and q["how"] != "over":
+        if high < 1.6 and q["how"] not in ("over", "cross"):
             q["size"] = max(q["size"], round(min(2.2 / high, 2.0 / wide), 2))
     plan |= {"move": plan.get("move", "glide"), "words": plan.get("words") or place["words"].split(), "ink": _ink(ink, plan["sky"]["low"], palette), "palette": palette, "lines": plan.get("lines", {})}
     h, l, sat = _hls(plan["sky"]["low"])
@@ -607,6 +647,9 @@ def chain(kept: list[dict], coming: list[tuple[dict, dict, dict]]) -> list[dict]
     out = list(kept)
     for one, told, plan in coming:
         scene = {**{key: one[key] for key in ("t", "end", "hook", "energy")}, **copy.deepcopy(plan), "link": told["link"], "way": told["thing"], "thing": None, "entry": None, "told": told["told"]}
+        if scene.get('stunt') in (None, 'still') or (out and scene['stunt'] == out[-1].get('stunt')):
+            scene.pop('stunt', None)
+            scene.pop('accent', None)
         if out and out[-1]["link"] in ("out", "lift"):
             scene["entry"] = (_opened if out[-1]["link"] == "out" else _flat)(scene, out[-1]["way"], "entry")
         if scene["link"] in ("into", "onto"):
@@ -744,6 +787,9 @@ def by_rule(track: dict, scenes: list[dict], sheet: dict[str, str], genre: str |
         stands = stock.PLACES[place]["words"].split()
         plan = {"place": place, "mood": mood, "letters": _letters(sheet), "hero": {"form": hero, **({"moves": stock.LIVES[hero]} if hero in stock.LIVES else {})}, "words": [*stands[k % len(stands):], *stands[:k % len(stands)]], "she": [{"act": DEEDS[(seed[8] + k) % len(DEEDS)]}],
                 "move": "rise" if one["hook"] and k > len(scenes) / 2 else ("glide", "walk", "low", "push", "sink")[(seed[9] + k) % 5]}
+        plan.update(_moment(words or track.get('title', ''), place, one['energy']))
+        if not plan.get('stunt') and re.search(r'뛰어넘|\b(?:jump over|leap over|hurdle)\b', words, re.I):
+            plan['set'] = _sets('suitcase cross x0.3' if hero != 'suitcase' else 'books cross x0.4', {})
         plan['weather'] = atmosphere.theme(f"{words} {track.get('title', '')} {sheet.get('LIGHT', '')}", seed[(k + 13) % 20], one['energy'])
         out.append(whole(plan, ink, palette, looks[k], stuff_of("", genre, seed), one, seed[(k + 5) % 20]))
     _turned(journey["scenes"], looks, scenes)
@@ -781,6 +827,10 @@ def _from_journey(journey: dict, scenes: list[dict], text: dict[int, str], looks
                     "set": [{"form": n, "how": ("left", "right")[(i + k) % 2], "every": 12.0 + 3 * i, "off": round(_measure(stock.thing(n))[1] + 3.2, 1), "size": 1.0} for i, n in enumerate(beside)],
                     "she": [{"act": q, **({"at": told["at"]} if told.get("at") is not None else {})} for q in told.get("she", [])] or [{"act": DEEDS[(seed[8] + k) % len(DEEDS)]}],
                     "move": "rise" if one["hook"] and k % 2 else ("glide", "walk", "push", "low", "sink")[(seed[9] + k) % 5]})
+        if 'stunt' in told:
+            out[-1].update(stunt=told['stunt'], accent=told['accent'])
+        else:
+            out[-1].update(_moment(f"{words} {told.get('idea', '')}", place, one['energy']))
         out[-1]['weather'] = atmosphere.theme(f"{words} {told['told']}", seed[(k + 13) % 20], one['energy'])
     return out
 
@@ -859,6 +909,9 @@ async def described(about: str, scenes: list[dict], text: dict[int, str], sheet:
                     others = {q["hero"]["form"] for i, q in enumerate(told) if i != k}
                     if more.get("hero", {}).get("form") in others:
                         del more["hero"]
+                    if journey['scenes'][k].get('stunt'):
+                        more.pop('stunt', None)
+                        more.pop('accent', None)
                     told[k] = {**told[k], **{key: value for key, value in more.items() if value}}
                     made[k] = made_of(k, told[k])
                     yield journey, made

@@ -10,7 +10,9 @@ again before the time that belongs to its reason (dances/unlearned.json). A song
 names a dance of it; one that has none does not count as tried. The sound fetched for learning is deleted with the videos.
 YouTube is asked as anybody, never as him, and nothing in the two hours before the morning: a night of it got this computer refused on
 2026-12-25, and the song he asked for at breakfast could not be had. Once YouTube refuses, the night is over.
-One line at the end tells what was asked, learned and not learned, and why."""
+One line at the end tells what was asked, learned and not learned, and why.
+With --until, what is left of the night after that, at least those two hours, goes to one premium recording that the operator has handed over
+(backend/stage/premium_night.py). It works on files of this machine and has a line of its own."""
 from __future__ import annotations
 
 import argparse
@@ -38,6 +40,7 @@ sys.path[:0] = [str(BACKEND), str(BACKEND / "stage")]
 import catalog
 import music
 import point_dance
+import premium_night
 import skeleton
 import songs
 import taste
@@ -121,6 +124,11 @@ def deadline(until: str, now: datetime | None = None) -> float:
     hour, minute = map(int, until.split(":"))
     end = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
     return (end if end > now else end + timedelta(days=1)).timestamp()
+
+
+def _cutoff(end: float) -> float:
+    """From then on YouTube is left alone: what it refuses then, it refuses when he asks. The rest of the night belongs to what needs no web."""
+    return end - music.REFUSED_S if end else float("inf")
 
 
 def _wait(quiet: Quiet, end: float) -> bool:
@@ -215,7 +223,7 @@ def run(wanted: list[dict], most: int, quiet: Quiet, end: float = 0.0) -> dict:
     """Learns them in their order, `most` at the most. `end`: the time of the morning until which he is waited for."""
     told = {"asked": len(wanted), "known": 0, "later": 0, "learned": [], "failed": {}, "stopped": ""}
     queue, seen, tries, breaks = list(wanted), set(), 0, 0
-    last = end - music.REFUSED_S if end else float("inf")  # from then on YouTube is left alone: what it refuses then, it refuses when he asks
+    last = _cutoff(end)
     for song in queue:
         name = f"{song['artist']} - {song['title']}"
         key = point_dance._name(song["title"], song["artist"])
@@ -291,6 +299,15 @@ def run(wanted: list[dict], most: int, quiet: Quiet, end: float = 0.0) -> dict:
     return told
 
 
+def _premium(work, quiet: Quiet, end: float) -> dict:
+    """Whatever happens to a premium recording, the dances of one do not suffer from it."""
+    try:
+        return work(quiet, end) or {}
+    except Exception as why:  # noqa: BLE001
+        log.warning("premium broke: %r", why)
+        return {}
+
+
 def main() -> None:
     ask = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ask.add_argument("songs", nargs="*", help='"artist - title"')
@@ -310,12 +327,18 @@ def main() -> None:
         # in turns: any one of them alone would fill the nights of weeks
         lists = [played() if given.played else [], catalog.wanted() if given.catalog else [], chart() if given.chart else []]
         wanted += [s for turn in zip_longest(*lists) for s in turn if s]
+        if given.until and time.time() < _cutoff(end):  # it may ask the web, and that is over when the dances of one are done
+            _premium(premium_night.discover, quiet, _cutoff(end))
         told = run(wanted, given.most, quiet, end)
     else:
         told = {"asked": len(wanted), "known": 0, "later": 0, "learned": [], "failed": {}, "stopped": "he needs the machine"}
     print(f"asked {told['asked']}, known {told['known']}, not yet again {told['later']}, learned {len(told['learned'])}"
           + (f" ({'; '.join(told['learned'])})" if told["learned"] else "") + f", failed {len(told['failed'])}"
           + (f" ({'; '.join(f'{n}: {w}' for n, w in told['failed'].items())})" if told["failed"] else "") + (f", stopped: {told['stopped']}" if told["stopped"] else ""), flush=True)
+    if given.until and any((more := _premium(premium_night.night, quiet, end)).values()):
+        print(f"premium {more['recording'] or 'none'}: {more['state'] or 'nothing done'}" + "".join(
+            f", {what} {len(more[what])} ({'; '.join(more[what][:5])})" for what in ("did", "failed", "missing") if more[what])
+            + "".join(f", refused {n}: {why}" for n, why in more["refused"].items()) + (f", stopped: {more['stopped']}" if more["stopped"] else ""), flush=True)
 
 
 if __name__ == "__main__":

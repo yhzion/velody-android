@@ -254,13 +254,13 @@ SHORT = 20  # pictures; a shorter piece of a dance tells nothing
 SEAM_S = 1.5  # the way from where one dancer stood to where the next one stands
 
 
-def pieces(seen: dict) -> list[dict]:
-    """A window of the watcher's, one piece for every dancer who was followed, without the pictures in which nobody was."""
+def pieces(seen: dict, short: int = SHORT) -> list[dict]:
+    """A window of the watcher's, one piece of at least `short` pictures for every dancer who was followed, without the pictures in which nobody was."""
     who, t = np.asarray(seen["who"]), seen["t"]
     ends = np.flatnonzero((np.diff(who) != 0) | (np.diff(t) > 0.2)) + 1
     out = []
     for a, b in zip(np.r_[0, ends], np.r_[ends, len(t)]):
-        if b - a >= SHORT and who[a] >= 0:
+        if b - a >= short and who[a] >= 0:
             out.append({k: v if k == "size" else v[a: b] for k, v in seen.items()})
     return out
 

@@ -17,6 +17,7 @@ import html
 import io
 import json
 import logging
+import os
 import re
 import struct
 import threading
@@ -35,6 +36,7 @@ import model_choice
 import models
 import music
 import painter
+import song_library
 import song_styles
 from common import DATA
 
@@ -101,6 +103,7 @@ class Seen:
     source: str
     picture: Image.Image
     released: str = ""
+    entry: dict = field(default_factory=dict)  # of the shop, song_library.entry(); empty for what comes from elsewhere
 
 
 @dataclass
@@ -119,8 +122,8 @@ class Evidence:
     named: threading.Event = field(default_factory=threading.Event)  # a catalogue has said how artist and album are called
     tried: list[str] = field(default_factory=list)  # words with which the artist was looked for
 
-    def add(self, kind: str, caption: str, source: str, picture: Image.Image, released: str = "") -> None:
-        self.pictures.append(Seen(kind, caption, source, picture, released))
+    def add(self, kind: str, caption: str, source: str, picture: Image.Image, released: str = "", entry: dict | None = None) -> None:
+        self.pictures.append(Seen(kind, caption, source, picture, released, entry or {}))
 
     def report(self) -> str:
         """For song, album and artist: where a picture was found, or that there is none."""
@@ -162,8 +165,9 @@ def _shop(country: str, title: str, artist: str, found: Evidence) -> None:
             break
     by = Counter(song["artistName"] for song, _ in fits)  # a name in other letters is the artist's own when it comes again and again
     songs = [song for wanted in (2, 1) for song, sure in fits if sure == wanted and (sure == 2 or by[song["artistName"]] > 1)]
-    alone = [song for song in songs if song["collectionName"].endswith("- Single") and not _GATHERED.search(song["collectionName"])]
-    album = [song for song in songs if song not in alone and not _GATHERED.search(song["collectionName"])] or [song for song in songs if not song["collectionName"].endswith("- Single")]
+    gathers = song_library.GATHERED.search
+    alone = [song for song in songs if song["collectionName"].endswith("- Single") and not gathers(song["collectionName"])]
+    album = [song for song in songs if song not in alone and not gathers(song["collectionName"])] or [song for song in songs if not song["collectionName"].endswith("- Single")]
     if songs:
         found.names.append(songs[0]["artistName"])
         found.album = found.album or (album[0]["collectionName"].removesuffix(" - EP") if album else "")
@@ -171,7 +175,8 @@ def _shop(country: str, title: str, artist: str, found: Evidence) -> None:
     for kind, song in (("song", next(iter(alone), None)), ("album", next(iter(album), None))):
         if song:
             found.add(kind, f'cover of the {"single" if kind == "song" else "album"} "{song["collectionName"]}" by {song["artistName"]}, '
-                            f'{song["releaseDate"][:4]}, {song["primaryGenreName"]}', "Apple", _picture(song["artworkUrl100"].replace("100x100", "600x600")), song["releaseDate"][:10])
+                            f'{song["releaseDate"][:4]}, {song["primaryGenreName"]}', "Apple", _picture(song["artworkUrl100"].replace("100x100", "600x600")), song["releaseDate"][:10],
+                      song_library.entry(song))
 
 
 def _on_genius(title: str, artist: str) -> dict | None:
@@ -288,7 +293,6 @@ def _wiki(title: str, artist: str, found: Evidence) -> None:
             pages.append(m[1].strip())
 
 
-_GATHERED = re.compile(r"best|hits?\b|collection|greatest|remix|first take|scream|live|베스트|골든|히트|모음|ベスト", re.I)  # an album that only gathers old songs
 _KANA = re.compile(r"[\u3040-\u30ff]")
 _COVERED = re.compile(r"\bcover|tribute|karaoke|커버|노래방|\bmr\b", re.I)
 _OTHER_VIDEO = re.compile(r"가사|lyric|\blive\b|방송|performance|reaction|리액션|teaser|티저|behind|practice|\bai\b|remix|\bver\b|version|버전|orchestra|sped up|slowed|直拍|직캠", re.I)
@@ -659,17 +663,31 @@ def decent(words: str) -> str:
 
 
 def sleeve(track: dict, found: Evidence) -> dict:
-    """A small display copy, never an artist photo or a video frame. Do not send it to the painter."""
+    """A small display copy, never an artist photo or a video frame. Do not send it to the painter. When the shop has strictly this song, it is kept for good."""
     choices = [p for p in found.pictures if p.kind in ("song", "album")]
     if not choices:
         return {}
     p = min(choices, key=lambda p: (not p.released, p.kind != "album"))
-    cover = p.picture.copy()
-    cover.thumbnail((400, 400), Image.Resampling.LANCZOS)
-    KEPT.mkdir(parents=True, exist_ok=True)
+    image = song_library.webp(p.picture)
+    shown = _show_sleeve(track, image, p.released)
+    if p.entry:
+        song_library.keep_release(track, p.entry, image)
+    return shown
+
+
+def kept_sleeve(track: dict) -> dict:
+    """The same from the library, without asking anybody; {} when it is not there."""
+    kept = song_library.release(track)
+    return _show_sleeve(track, kept["image"], kept["released"]) if kept else {}
+
+
+def _show_sleeve(track: dict, image: bytes, released: str) -> dict:
     file = _sleeve_file(track)
-    cover.save(file, "WEBP", quality=86)
-    return {"cover": f"/media/heard/{file.name}", "released": p.released}
+    KEPT.mkdir(parents=True, exist_ok=True)
+    part = file.with_name(f".{file.name}.{os.getpid()}.{threading.get_ident()}")
+    part.write_bytes(image)
+    part.replace(file)
+    return {"cover": f"/media/heard/{file.name}", "released": released}
 
 
 def _sleeve_file(track: dict) -> Path:
@@ -693,7 +711,7 @@ def coming_sleeve(track: dict) -> Future:
 
 
 def _find_sleeve(track: dict, file: Path) -> Path | None:
-    if file.is_file():
+    if file.is_file() or kept_sleeve(track):
         return file
     title, artist = music._clean_title(track["title"]), track["artist"]
     found, failed = Evidence(), None
@@ -730,9 +748,14 @@ class Concept:
         try:
             if not self.track.get("artist") or "_sung" in self.track or self.track["id"].startswith("velody-"):
                 return  # a song of her own has no world yet
-            found = self.found = await asyncio.to_thread(look_up, self.track)
             with contextlib.suppress(OSError):
-                self.sleeve = await asyncio.to_thread(sleeve, self.track, found)
+                self.sleeve = await asyncio.to_thread(kept_sleeve, self.track)
+            if self.sleeve:
+                self.covered.set()
+            found = self.found = await asyncio.to_thread(look_up, self.track)
+            if not self.sleeve:
+                with contextlib.suppress(OSError):
+                    self.sleeve = await asyncio.to_thread(sleeve, self.track, found)
             self.covered.set()
             looked = time.monotonic() - t0
             if not found.pictures and not found.frames:

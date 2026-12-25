@@ -73,6 +73,88 @@ class WholeDanceTest(unittest.TestCase):
         self.assertEqual(base64.b64decode(motion.pack_fingers(got)), got.tobytes())
 
 
+class BendsTest(unittest.TestCase):
+    """Every joint of every finger, from the points of a hand (motion.bends())."""
+
+    def setUp(self) -> None:
+        self.t = np.arange(60) / skeleton.FPS
+
+    def points(self, turns: np.ndarray, **other) -> dict:
+        """Hands whose joints are turned by so many radians: (pictures, 2, 5, 3)."""
+        n, xyz = len(turns), np.zeros((len(turns), 133, 3))
+        for h, s in enumerate("LR"):
+            start = skeleton.P[f"hand{s}"]
+            xyz[:, start] = [200 + 300 * h, 400, 0]
+            for f in range(5):
+                way, at = np.full(n, -2.2 + 0.3 * f), xyz[:, start, :2]
+                for bone, long in enumerate((40, 16, 12, 10)):
+                    way = way + (turns[:, h, f, bone - 1] if bone else 0)
+                    at = at + long * np.column_stack([np.cos(way), np.sin(way)])
+                    xyz[:, start + 1 + 4 * f + bone, :2] = at
+        return {"t": self.t[:n], "xyz": xyz, "score": np.full((n, 133), 0.9), "who": np.zeros(n, np.int16), "video": np.zeros(n, np.uint8), **other}
+
+    def told(self, turn: float, finger: int, joint: int) -> float:
+        return (turn - motion.SLACK) / (motion.FOLDED[finger, joint] - motion.SLACK) * 254
+
+    def test_every_joint_bends_by_itself_between_the_pictures_too(self) -> None:
+        turns = np.zeros((60, 2, 5, 3))
+        turns[:, 0, 1, 1] = np.linspace(0.4, 1.4, 60)
+        turns[:, 1, 3, 0], turns[:, 1, 4, 2] = -0.8, 3
+        times = np.linspace(self.t[0], self.t[-1], 101)
+        got = motion.bends(self.points(turns), times)
+        self.assertEqual((got.shape, got.dtype), ((101, 2, 5, 3), np.uint8))
+        want = [self.told(v, 1, 1) for v in np.interp(times, self.t, turns[:, 0, 1, 1])]
+        self.assertLessEqual(np.abs(got[:, 0, 1, 1] - want).max(), 1)
+        self.assertLessEqual(np.abs(got[:, 1, 3, 0] - self.told(0.8, 3, 0)).max(), 1, "to whichever side")
+        self.assertTrue((got[:, 1, 4, 2] == 254).all())
+        got[:, 0, 1, 1] = got[:, 1, 3, 0] = got[:, 1, 4, 2] = 0
+        self.assertFalse(got.any(), "all others are straight")
+
+    def test_what_is_hidden_takes_nothing_from_what_is_seen(self) -> None:
+        points, left, right = self.points(np.full((60, 2, 5, 3), 0.7)), skeleton.P["handL"], skeleton.P["handR"]
+        points["score"][:, left + 5: left + 9] = 0.1  # the index
+        points["xyz"][:, left + 12] = points["xyz"][:, left + 11]  # the tip of the middle finger lies on the joint before it
+        points["xyz"][:, left + 16] = np.nan  # that of the ring finger is nowhere
+        points["score"][:, right] = 0.1  # a wrist
+        want = np.zeros((2, 5, 3), bool)
+        want[0, 1], want[0, 2:4, 2], want[1, :, 0] = True, True, True
+        got = motion.bends(points, self.t)
+        np.testing.assert_array_equal(got == motion.UNSEEN, np.broadcast_to(want, got.shape))
+        whole = motion.bends(self.points(np.full((60, 2, 5, 3), 0.7)), self.t)
+        np.testing.assert_array_equal(got[:, ~want], whole[:, ~want])
+
+    def test_nothing_is_made_up_over_a_gap_or_between_two_who_dance(self) -> None:
+        turns = np.full((60, 2, 5, 3), 0.3)
+        turns[30:] = 0.8
+        other = np.arange(60) >= 30
+        before, after = (motion.bends(self.points(np.full((60, 2, 5, 3), v)), self.t[:1])[0] for v in (0.3, 0.8))
+        seam = np.array([self.t[29], (self.t[29] + self.t[30]) / 2, self.t[30]])
+        for name, more in (("who", {"who": other * 1}), ("video", {"video": other * 1}), ("gap", {"t": self.t + other * 0.5})):
+            with self.subTest(name):
+                got = motion.bends(self.points(turns, **more), seam + ([0, 0.25, 0.5] if name == "gap" else 0))
+                np.testing.assert_array_equal(got, [before, np.full((2, 5, 3), motion.UNSEEN), after])
+        points = self.points(np.full((60, 2, 5, 3), 0.8))
+        points["score"][10:13] = points["score"][20:40] = 0.1
+        got = motion.bends(points, np.r_[-1, self.t, 9])
+        unseen = np.r_[True, (np.arange(60) >= 20) & (np.arange(60) < 40), True]
+        np.testing.assert_array_equal((got == motion.UNSEEN).all((1, 2, 3)), unseen, "a blink is bridged")
+        self.assertEqual((got == motion.UNSEEN).any((1, 2, 3)).tolist(), unseen.tolist())
+
+    def test_one_wrong_picture_leaves_no_trace(self) -> None:
+        turns = np.full((60, 2, 5, 3), 0.5)
+        turns[30] = 0.9
+        got = motion.bends(self.points(turns), self.t)
+        self.assertLessEqual(np.ptp(got.astype(int), 0).max(), 1)
+
+    def test_points_that_are_broken_tell_nothing(self) -> None:
+        good = self.points(np.zeros((60, 2, 5, 3)))
+        broken = [None, {}, {k: v for k, v in good.items() if k != "who"}, {**good, "t": good["t"][::-1]}, {**good, "t": good["t"][:-1]}, {**good, "xyz": good["xyz"][:, :91]},
+                  {**good, "score": np.array("no")}, {k: v[:0] for k, v in good.items()}]
+        for points in broken:
+            got = motion.bends(points, self.t)
+            self.assertEqual((got.shape, set(got.ravel().tolist())), ((60, 2, 5, 3), {motion.UNSEEN}))
+
+
 class ChoiceTest(StageTest):
     def plan(self, answers: dict, track: dict | None = None) -> tuple[dict, list[str]]:
         asked = []
