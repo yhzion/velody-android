@@ -40,6 +40,12 @@ const onStage = () => page.evaluate(() => {
 });
 
 await later(800);
+/** How much of her left arm, her right arm and her legs is out: the least of `ms`. */
+const limbs = (ms) => page.evaluate(async (ms) => {
+  const { grown } = __stage.velodies.get('velody').body, least = [1, 1, 1];
+  for (const end = performance.now() + ms; performance.now() < end; await new Promise(requestAnimationFrame)) grown.forEach((g, i) => (least[i] = Math.min(least[i], g)));
+  return least;
+}, ms);
 for (const id of ['first', 'second']) {
   await page.evaluate(begin, [rows, id, []]);
   await inside();
@@ -50,9 +56,15 @@ for (const id of ['first', 'second']) {
   assert.ok(least >= LEAST, `the screen is empty in ${seen.filter((q) => Math.max(...q) < LEAST).length} frames of the ${id} song`);
   assert.deepEqual(seen.at(-1), [0, 1], 'she is twice there');
 }
+// Nobody has seen a dance to this song, and she has arms, legs and fingers all the same, also while he has stopped it.
+assert.deepEqual(await limbs(1500), [1, 1, 1], 'she has no limbs in a song');
+assert.equal(await page.evaluate(() => __stage.take.way.grown(1)), 1, 'no room for her limbs without a dance');
+await page.evaluate(() => velody.receive({ type: 'music', id: 'second', position: 3000, playing: false }));
+assert.deepEqual(await limbs(2500), [1, 1, 1], 'she loses her limbs while the song rests');
 await over();
 await later(1000);
 assert.deepEqual(await onStage(), { stage: true, seen: 'visible' }, 'she is not back on the stage after the song');
+assert.deepEqual(await limbs(100), [0, 0, 0], 'the limbs stay when the song is over');
 
 // An old group plan with a whole dance used to bring her out of the world, even without a signature in this passage.
 const move = read('8 | 0 B.9,-.3 | 2 side22 hips16,5 r.8,.7 | 4 lift26 B.5,-.8 | 6 side-20 hips-14,4 l.8,.7 | 8 B.9,-.3');
@@ -68,7 +80,7 @@ const dance = await page.evaluate(async () => {
   const draw = take.space.card;
   take.space.card = function (layer, view, card, flip) {
     if (!flip && v.body.at.toeL.r > 0) {
-      const bottom = card.at[1] + card.y[1] * ((1 - v.body.box[3] / 768 - card.part[1]) / (card.part[3] - card.part[1]) - 0.5);
+      const bottom = card.at[1] + card.y[1] * (((1 - v.body.box[3] / 768) * take.painter.dpr - card.part[1]) / (card.part[3] - card.part[1]) - 0.5);
       result.below = Math.max(result.below, -bottom);
       result.rises = Math.max(result.rises, bottom);
       result.poses++;
@@ -94,6 +106,7 @@ const dance = await page.evaluate(async () => {
 });
 assert.equal(dance.many, 1, 'there are doubles in a group song');
 assert.ok(!dance.outside && dance.poses > 4 && dance.floor === 1, `not dancing in the space: ${JSON.stringify(dance)}`);
+assert.equal(await page.evaluate(() => __stage.take.way.grown(__stage.take.way.duration - 0.1)), 1, 'the framing ends on the last beat, before the song ends');
 assert.ok(dance.moving > 2, 'no intermediate poses at half simulation rate');
 assert.ok(dance.below === 0 && dance.rises > 0.04, `lost the floor or the jump: ${JSON.stringify(dance)}`);
 
@@ -106,13 +119,38 @@ await page.evaluate(() => {
   } };
   velody.receive({ type: 'music', id: 'group', position: 3300, playing: true, previous: true, next: true, shuffle: false, repeatOne: false });
 });
+await page.evaluate(() => {
+  window.picks = [];
+  const send = velodyNative.postMessage;
+  velodyNative.postMessage = (raw) => {
+    const m = JSON.parse(raw);
+    if (m.type === 'selectTrack') picks.push([m.current, m.entry]);
+    send(raw);
+  };
+  velody.receive({ type: 'music', id: 'group', entry: 4, position: 3300, playing: true, previous: true, next: true, shuffle: false, repeatOne: false });
+  velody.receive({ type: 'playlist', current: 4, entries: Array.from({ length: 14 }, (_, i) => ({ key: i + 1, id: i === 3 ? 'group' : `track${i}`, title: `Track ${i}`, artist: 'Test', duration: 182000 })) });
+});
+const sleeve = page.locator('#player .sleeve');
+await sleeve.click();
+await page.locator('#playlist [aria-current=true]').waitFor();
+assert.equal(await page.evaluate(() => velody.back()), true);
+assert.equal(await sleeve.getAttribute('aria-expanded'), 'false');
+await sleeve.click();
+await page.mouse.click(710, 600);
+assert.equal(await sleeve.getAttribute('aria-expanded'), 'false');
+await sleeve.click();
+await page.locator('#playlist [aria-current=true]').focus();
+await page.keyboard.press('End');
+await page.keyboard.press('Enter');
+assert.deepEqual(await page.evaluate(() => picks), [[4, 14]]);
+assert.deepEqual(await page.evaluate(() => actions), []);
 for (const name of ['shuffle', 'previous', 'toggle', 'next', 'repeat_one']) await page.locator(`[data-play="${name}"]`).click();
 await page.mouse.click(411, 588); // where the off-screen painter keeps the singer's pose, not a second tap target
 await page.evaluate(() => velody.receive({ type: 'music', id: 'group', position: 3300, playing: false, previous: true, next: true, shuffle: true, repeatOne: true }));
 assert.equal(await page.locator('#player [aria-pressed=true]').count(), 2);
 await page.getByRole('button', { name: '이어듣기' }).click();
 await page.mouse.click(720, 315);
-await page.getByRole('button', { name: '노래 종료' }).click();
+await page.getByRole('button', { name: '재생 정지' }).click();
 assert.deepEqual(await page.evaluate(() => actions), ['shuffle', 'previous', 'pause', 'next', 'repeat_one', 'pause', 'resume', 'resume', 'stop']);
 await page.evaluate(() => velody.receive({ type: 'music', id: '', position: 0, playing: false }));
 assert.ok(await page.locator('#player').isHidden());

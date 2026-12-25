@@ -33,6 +33,9 @@ data class Track(
     val radio: Boolean = false,
 )
 
+data class PlaylistEntry(val key: Long, val track: Track)
+data class Playlist(val current: Long, val entries: List<PlaylistEntry>)
+
 data class MusicState(
     val current: Track? = null,
     val playing: Boolean = false,
@@ -41,6 +44,7 @@ data class MusicState(
     val next: Boolean = false,
     val shuffle: Boolean = false,
     val repeatOne: Boolean = false,
+    val playlist: Playlist? = null,
 )
 
 /** What the boss said. Corrections of a sentence keep its [seq]. */
@@ -201,6 +205,7 @@ interface VoiceControllerApi {
     /** The boss touched a button of the question [id]. The answer is bound to it and is not speech. */
     fun answer(id: String, answer: String)
     fun music(action: String)
+    fun selectTrack(current: Long, entry: Long)
 
     /** A video with sound started or stopped on the page. */
     fun video(playing: Boolean)
@@ -251,6 +256,7 @@ open class PreviewVoiceController(initial: UiState = UiState()) : VoiceControlle
         answers.add(id to answer)
     }
     override fun music(action: String) {}
+    override fun selectTrack(current: Long, entry: Long) {}
     override fun video(playing: Boolean) {}
     override fun sing(on: Boolean) {}
     override fun onAir(on: Boolean) {}

@@ -335,6 +335,10 @@ class VoiceController(
         }
     }
 
+    override fun selectTrack(current: Long, entry: Long) {
+        if (powered) musicPlayer.select(current, entry)
+    }
+
     override fun updateSettings(settings: Settings) {
         if (settings.serverHost.isNotBlank() &&
             VoiceEndpoint.buildUrl(settings.serverHost, settings.token) == null

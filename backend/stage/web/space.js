@@ -4,7 +4,7 @@
 // One picture may show several scenes of different measure: the next one through an opening, one that lies on a thing of the other, one on its
 // wall. Each is drawn with the camera in its own measure, so that no scene is ever too small or too large for the numbers.
 import { noise } from './ink.js';
-import { KINDS, STRIDE } from './forms.js';
+import { group, GROUPS, KINDS, STRIDE, SURFACES } from './forms.js';
 
 const SHADE = 2048; // points on a side of the picture in which the sun sees the place
 const MOTES = 420;
@@ -19,6 +19,8 @@ const SKIN = 512; // points on a side of a square
 const WORN = { plaster: ['plaster', 1.3, 0.5, 0.005], stone: ['stone', 1.1, 0.75, 0.012], concrete: ['concrete', 1.9, 0.7, 0.004], marble: ['marble', 2.2, 0.45, 0], wood: ['wood', 0.7, 0.8, 0.002], planks: ['wood', 0.7, 0.8, 0.002],
   metal: ['metal', 0.6, 0.3, 0.0004], cloth: ['cloth', 0.35, 0.6, 0.002], stripes: ['cloth', 0.35, 0.5, 0.002], dots: ['cloth', 0.35, 0.5, 0.002], brick: ['brick', 0.45, 0.7, 0.004], asphalt: ['asphalt', 0.8, 0.9, 0.006],
   sand: ['sand', 0.9, 0.55, 0.004], snow: ['snow', 1.2, 0.2, 0.008], rust: ['rust', 1, 0.8, 0.005], velvet: ['velvet', 0.8, 0.55, 0.003], paper: ['paper', 0.7, 0.4, 0.0015] };
+const TILE = 13; // four combined texture units after MATTER; the world uses eight fragment samplers in all
+const FOCUS = 3;
 const NOBODY = [0, 0, 0, 0];
 const TINY = 0.002;
 const NOWHERE = [0, 0, 0, -1]; // a cut that takes nothing away
@@ -30,7 +32,8 @@ vec3 sky(vec3 d) { return mix(uLow, uTop, pow(clamp(dot(d, uZenith), 0., 1.), .5
 vec3 glare(vec3 d) { float k = max(0., dot(d, uSun)); return uSunny * (pow(k, 9.) * .16 + pow(k, 90.) * .5); }
 /** The air between here and there. */
 float air(vec3 p) { float l = max(0., length(p - uEye) - uStart); return 1. - exp(-uAir * l * mix(1., .55, smoothstep(2., 26., p.y)) * smoothstep(0., 9., l)); }
-vec3 film(vec3 c) { c *= uHush; c = c * (2.51 * c + .03) / (c * (2.43 * c + .59) + .14); return pow(clamp(c, 0., 1.), vec3(1. / 2.2)); }
+vec3 toned(vec3 c) { c *= uHush; return clamp(c * (2.51 * c + .03) / (c * (2.43 * c + .59) + .14), 0., 1.); }
+vec3 film(vec3 c) { return pow(toned(c), vec3(1. / 2.2)); }
 float chance(vec2 p) { vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 `;
 const GRAIN = `
@@ -38,44 +41,55 @@ uniform vec2 uSize; uniform vec4 uSung; uniform vec4 uSungIs; // where the line 
 /** What lies behind the line that is sung stands back: behind light letters what is too bright is tamed, behind dark ones what is too dark is lifted, close around the words and only as far as reading needs it. */
 float behind(vec3 p) {
   if (uSung.w <= 0.) return 0.;
-  vec3 a = uSung.xyz - uEye, d = p - uEye; float l = dot(a, a), far = length(d), q = dot(d, a) / far;
-  if (q <= .05 * uSungIs.w) return 0.;
+  vec3 a = uSung.xyz - uEye, d = p - uEye; float l = dot(a, a), far = length(d), q = dot(d, a) / far, beyond = (far - sqrt(l)) / uSungIs.w;
+  if (q <= .05 * uSungIs.w || beyond <= .1) return 0.;
   vec3 off = d / far * (l / q) - a;
   vec2 r = vec2(length(off.xz), abs(off.y)) / (uSungIs.xy + vec2(.3, .25) * uSungIs.w); r *= r; r *= r;
-  float edge = smoothstep(1.5, .9, pow(r.x + r.y, .25));
-  return uSung.w * edge * edge * (3. - 2. * edge) * smoothstep(.1, 1., (far - sqrt(l)) / uSungIs.w);
+  if (r.x + r.y >= 5.0625) return 0.; // 1.5 to the fourth: most of the picture
+  float edge = smoothstep(1.5, .9, sqrt(sqrt(r.x + r.y)));
+  return uSung.w * edge * edge * (3. - 2. * edge) * smoothstep(.1, 1., beyond);
 }
-vec3 back(vec3 c, float m) { // whatever leaves the letters three times as light, or as dark, is not touched
-  float to = abs(uSungIs.z), y = dot(pow(max(c, 0.), vec3(2.2)), vec3(.2126, .7152, .0722)) + 1e-4;
-  if (m <= 0. || (uSungIs.z > 0. ? y <= to * .8 : y >= to)) return c;
-  if (uSungIs.z > 0.) return c * mix(1., pow(to * (1. - .2 * exp((.8 - y / to) * 5.)) / y, 1. / 2.2), m); // it keeps its colour
-  return mix(c, pow(pow(max(c, 0.), vec3(2.2)) + (to - y) * .85, vec3(1. / 2.2)), m);
+/** The light of a point as the screen wants it; behind the line that is sung whatever leaves the letters three times as light, or as dark, is not touched. */
+vec3 back(vec3 c, float m) {
+  vec3 seen = pow(c, vec3(1. / 2.2));
+  if (m <= 0.) return seen;
+  float to = abs(uSungIs.z), y = dot(c, vec3(.2126, .7152, .0722)) + 1e-4;
+  if (uSungIs.z > 0. ? y <= to * .8 : y >= to) return seen;
+  if (uSungIs.z > 0.) return seen * mix(1., pow(to * (1. - .2 * exp((.8 - y / to) * 5.)) / y, 1. / 2.2), m); // it keeps its colour
+  return mix(seen, pow(c + (to - y) * .85, vec3(1. / 2.2)), m);
 }
 vec3 shown(vec3 c, vec3 p) { // the lens is a little darker towards its edge, and film has a grain; without it broad light would show steps
   vec2 q = gl_FragCoord.xy / uSize - .5;
-  c = back(film(c * (1. - .55 * dot(q, q))), behind(p));
+  c = back(toned(c * (1. - .55 * dot(q, q))), behind(p));
   return c + (chance(gl_FragCoord.xy + fract(uTime) * 61.) - .5) * .016;
 }`;
 
 const WORLD_VERT = `${COMMON}
 layout(location=0) in vec3 aP; layout(location=1) in vec4 aN; layout(location=2) in vec4 aC; layout(location=3) in uvec4 aM; layout(location=4) in vec2 aU; layout(location=5) in vec4 aL;
 uniform mat4 uView, uShade, uMove; // uMove: how a thing has moved from where it was built
+uniform vec2 uWind;
 out vec3 vP, vN, vC, vL; out vec2 vU; out vec4 vS; flat out vec4 vM;
+flat out int vTile;
 void main() {
   vec3 p = aP;
   float w = aN.w; // wind
-  p.xz += w * vec2(sin(uTime * 1.3 + p.x * .5 + p.y * .4), cos(uTime * 1.1 + p.z * .6)) * .13;
+  float gust = .75 + .25 * sin(uTime * 1.35 + dot(p.xz, vec2(.6, .38)));
+  p.xz += w * (uWind * gust * .065 + vec2(sin(uTime + p.x * .5 + p.y * .4), cos(uTime * .92 + p.z * .6)) * .085);
   vec3 n = aN.xyz;
   p = (uMove * vec4(p, 1.)).xyz; n = mat3(uMove) * n;
   vP = p; vN = n; vC = pow(aC.rgb, vec3(2.2)); vL = aL.rgb * aL.rgb * 8.; vU = aU;
+  vTile = int(round(aC.a * 255.));
   vM = vec4(float(aM.x), float(aM.y) / 32., float(aM.z) / 255., float(aM.w) / 255.);
   vS = uShade * vec4(p + n * .05, 1.);
   gl_Position = uView * vec4(p, 1.);
 }`;
 
 const kind = (name) => `${KINDS.indexOf(name)}.`;
-const is = (name) => `abs(k - ${kind(name)}) < .5`;
-const WORLD_FRAG = `${COMMON}${GRAIN}
+/** The shader of all matter, or only of a `group` of it, and then for a place of which nothing is cut away: one that may throw points away has to be run for all that lies
+ *  behind something else as well, which was a fifth of the whole picture. */
+const WORLD_FRAG = (only) => {
+  const is = (name) => (only === undefined || group(KINDS.indexOf(name)) === only ? `abs(k - ${kind(name)}) < .5` : 'false');
+  return `${COMMON}${GRAIN}
 precision highp sampler2DShadow;
 uniform sampler2D uNoise, uMirror; uniform sampler2DShadow uShadow; uniform mediump sampler2DArray uMatter; uniform float uWorn;
 const vec4 WORN[${KINDS.length}] = vec4[](${KINDS.map((k) => (WORN[k] ? `vec4(${[SKINS.indexOf(WORN[k][0]), 1 / WORN[k][1], ...WORN[k].slice(2)].map((v) => v.toFixed(5)).join()})` : 'vec4(0.)')).join()});
@@ -86,14 +100,17 @@ float skin(vec2 u, float layer, bool grain) {
   float b = texture(uMatter, vec3(v, layer)).r;
   return ((a - .502) * .72 + (b - .502) * .62) * 2.;
 }
+uniform sampler2D uTile[${SURFACES.length}]; uniform vec4 uPattern;
+flat in int vTile;
 uniform vec4 uCut; uniform float uVeil, uWet, uPulse, uRich, uBeam, uLit; uniform vec4 uLamp[2]; uniform vec3 uLampC[2];
+uniform vec2 uDrift;
 uniform vec4 uCaster[${CAST.length}]; uniform float uPresence;
 in vec3 vP, vN, vC, vL; in vec2 vU; in vec4 vS; flat in vec4 vM;
 out vec4 o;
 vec3 bump(vec3 n, float h) {
   vec3 dx = dFdx(vP), dy = dFdy(vP), a = cross(dy, n), b = cross(n, dx);
   float det = dot(dx, a);
-  return normalize(abs(det) * n - sign(det) * (dFdx(h) * a + dFdy(h) * b));
+  return normalize(max(abs(det), 1e-9) * n - sign(det) * (dFdx(h) * a + dFdy(h) * b));
 }
 float line(float x, float w, float every) { float d = abs(fract(x / every + .5) - .5) * every, f = fwidth(x), W = max(w, f * .75); return (1. - smoothstep(W - f * .5, W + f * .5 + 1e-4, d)) * (w / W) * clamp(1.6 - f / (every * .3), 0., 1.); } // never thinner than a point; fainter instead
 float shade() {
@@ -130,7 +147,7 @@ vec2 castShade(vec3 p, vec3 n) {
   return occlusion * uPresence * (1. - smoothstep(8. * r, 12. * r, length(to)));
 }
 void main() {
-  if (dot(vP, uCut.xyz) < uCut.w) discard;
+  ${only === undefined ? 'if (dot(vP, uCut.xyz) < uCut.w) discard;' : ''}
   float k = vM.x, glow = vM.y, shine = vM.z, own = vM.w;
   vec3 V = normalize(uEye - vP), n = normalize(vN);
   if (!gl_FrontFacing && !(${is('leaf')})) n = dot(n, V) < 0. ? -n : n;
@@ -156,8 +173,14 @@ void main() {
   else if (${is('grass')}) { c *= .5 + .75 * clamp(vU.y, 0., 1.) + .3 * big.r; through = .5; }
   else if (${is('snow')}) { c = mix(c, vec3(1.), .1); h = big.r * .1 + mid.r * .03; rough = .6; if (small.g > .985 && fine > .3) glow += .5 * pow(max(0., dot(n, normalize(V + uSun))), 9.) * 6.; through = .25; }
   else if (${is('lacquer')}) { rough = .1; wet = .8; c *= .95 + .06 * mid.r; }
+  else if (${is('plastic')}) { rough = .26 + .09 * mid.g; h = small.r * .0006; through = .08; }
   else if (${is('paper')}) { c *= .93 + .1 * small.b; h = small.b * .001; through = .4; }
-  else if (${is('water')}) { rough = .05; wet = 1.; h = (texture(uNoise, vP.xz * .11 + uTime * .012).r + texture(uNoise, vP.xz * .19 - uTime * .017).r) * .16 + texture(uNoise, vP.xz * .7 + uTime * .03).r * .025; c *= .55; }
+  else if (${is('water')}) {
+    vec2 wave = vP.xz - uDrift * .14;
+    rough = .055 + .08 * mid.r; wet = 1.;
+    h = (texture(uNoise, wave * .11 + uTime * .012).r + texture(uNoise, wave * .19 - uTime * .017).r) * .125 + texture(uNoise, wave * .7 + uTime * .03).r * .019;
+    c *= .45 + .18 * big.r;
+  }
   else if (${is('windows')}) {
     vec2 q = floor(vec2(u.x / 1.5, vU.y / 3.)), f = vec2(fract(u.x / 1.5), fract(vU.y / 3.));
     vec2 aa = fwidth(vec2(u.x / 1.5, vU.y / 3.)) + .01;
@@ -178,19 +201,33 @@ void main() {
   else if (${is('led')}) { vec2 q = floor(u / .16), f = fract(u / .16) - .5; float n1 = texture(uNoise, q * vec2(.011, .006) + vec2(uTime * .012, -uTime * .045)).r, on = smoothstep(.47, .6, n1 + .07 * uPulse); float dotted = mix(smoothstep(.46, .3, length(f)), .55, smoothstep(12., 30., far)); c *= .1; glow = glow * dotted * (.08 + on); rough = .3; }
   else if (${is('dots')}) { vec2 q = u / .5; q.x += .5 * mod(floor(q.y), 2.); float r = length(fract(q) - .5), w = fwidth(q.y) + .01; c = mix(mix(c, vec3(max(c.r, max(c.g, c.b)) + .12), .85), c, smoothstep(.27 - w, .27 + w, r)); rough = .6; }
   else if (${is('feather')}) { vec2 q = u / vec2(.3, .42); q.x += .5 * mod(floor(q.y), 2.); vec2 f = fract(q) - vec2(.5, 1.); float r = length(f * vec2(1., .9)); c *= .74 + .34 * smoothstep(.95, .3, r) - .16 * smoothstep(.04, .0, abs(f.x)); rough = .85; through = .45; }
+  float pattern = vTile > 0 && vTile <= ${SURFACES.length} ? uPattern[vTile - 1] : 0.;
+  float filled = uWet * (1. - smoothstep(.0, .12, abs(vP.y)));
   vec4 worn = WORN[int(k + .5)];
-  if (uWorn > 0. && worn.z > 0. && far < 34.) {
-    float s = skin(u * worn.y, worn.x, worn.x == ${SKINS.indexOf('wood')}. || worn.x == ${SKINS.indexOf('metal')}.) * uWorn * smoothstep(34., 16., far);
+  if (uWorn > 0. && worn.z > 0. && pattern < 1. && far < 34.) {
+    float s = skin(u * worn.y, worn.x, worn.x == ${SKINS.indexOf('wood')}. || worn.x == ${SKINS.indexOf('metal')}.) * uWorn * (1. - pattern) * (1. - smoothstep(16., 34., far));
     c *= clamp(1. + s * worn.z, .25, 1.8);
-    float filled = uWet * smoothstep(.12, .0, abs(vP.y)); // water stands in the pits of a wet floor, and it mirrors as calmly as before
     h += s * worn.w * (1. - filled); rough = clamp(rough - s * .1 * (1. - filled), .04, 1.); // what is raised is worn smoother
   }
+  if (pattern > 0. && far < 34.) {
+    vec2 uv = u * (vTile == 1 ? .28 : vTile == 4 ? .86 : .55);
+    vec3 weave = vec3(.5), mean = vec3(.5);
+    ${SURFACES.map((_, i) => `if (vTile == ${i + 1}) { weave = texture(uTile[${i}], uv).rgb; mean = textureLod(uTile[${i}], vec2(.5), 10.).rgb; }`).join('\n    ')}
+    float strength = pattern * (1. - smoothstep(16., 34., far));
+    vec3 fibre = weave - mean;
+    float grain = dot(fibre, vec3(.3, .59, .11));
+    vec3 dye = clamp(.62 + .76 * mean + 2.3 * fibre + grain * 1.3, .14, 2.15);
+    c = mix(c, vC * (.82 + .36 * big.r) * dye, strength);
+    float relief = strength * uRich * (1. - filled);
+    h = mix(h, grain * mix(.008, .0012, metal), relief);
+    rough = clamp(rough - grain * .16 * relief, .05, 1.);
+  }
   rough = mix(rough, .08, shine * .85); wet = max(wet, shine * .5);
-  vec3 N = h != 0. ? bump(n, h * (uRich > .3 ? 1. : 0.)) : n;
+  vec3 N = uRich > 0. ? bump(n, h * uRich) : n;
   N = normalize(mix(n, N, clamp(1.4 - far / 40., .15, 1.)));
   // A floor that is wet has dry places.
   float floorish = smoothstep(.12, .0, abs(vP.y)) * smoothstep(.8, .95, n.y);
-  float pool = floorish * uWet * smoothstep(.62 - uWet * .5, .7 - uWet * .45, big.r * .7 + mid.r * .3 + uWet * .15);
+  float pool = floorish * uWet * smoothstep(.66 - uWet * .31, .82 - uWet * .28, big.r * .7 + mid.r * .3 + uWet * .09);
   wet = max(wet * floorish, pool);
   c *= 1. - .45 * pool * (1. - metal); rough = mix(rough, .05, pool);
 
@@ -205,25 +242,37 @@ void main() {
   vec3 R = reflect(-V, N), H = normalize(V + uSun);
   float a = rough * rough + .002, nh = max(0., dot(N, H)), q = nh * nh * (a * a - 1.) + 1.;
   float spec = min(a * a / (q * q + 1e-5) * .25, 14.) * max(0., nl) * s;
-  vec3 f0 = mix(vec3(.04), c, metal), F = f0 + (max(vec3(1. - rough), f0) - f0) * pow(1. - max(0., dot(N, V)), 5.);
+  vec3 f0 = mix(vec3(${is('water')} ? .02 : .04), c, metal), F = f0 + (max(vec3(1. - rough), f0) - f0) * pow(1. - clamp(dot(N, V), 0., 1.), 5.);
   float open = clamp(grey / (dot(mix(uLow, uTop, .4) + uFill, vec3(.33)) + .02), .12, 1.4);
   vec3 env = (sky(R) * mix(1., .75, rough) + glare(R) * (1. - rough) * s) * open + base * .25;
+  if (uRich > 0. && rough < .65) {
+    float band = mix(.025, .38, rough * rough);
+    float light = 1. - smoothstep(0., band, abs(R.y - .17));
+    float edge = smoothstep(.55, .98, abs(R.x * uSun.z - R.z * uSun.x));
+    env += (uLow + .35 * uSunny) * (light + edge * .3) * (.65 - rough) * open * uRich;
+    for (int i = 0; i < 2; i++) {
+      vec3 to = uLamp[i].xyz - vP;
+      float d = dot(to, to), angle = max(0., dot(to, R) * inversesqrt(d + .0001));
+      env += uLampC[i] * (uRich * uLamp[i].w * pow(angle, 3. / band) * 8. / (1. + d));
+    }
+  }
   vec3 col = c * (1. - metal) * lit + F * env * (metal > .5 ? 1.1 : 1.) + F * uSunny * spec * 3.;
   if (clear > 0.) { vec3 T = refract(-V, n, .75); float f = pow(1. - max(0., dot(n, V)), 2.); col = mix((sky(T) * 1.5 + glare(T) * 2. + uFill) * mix(vec3(1.), vC, .75) * 1.2 + base * vC * .25, c * lit + env, .12 + .75 * f) + uSunny * spec * 1.5; }
   if (wet > .01 && uBeam > .01) {
     vec2 at = gl_FragCoord.xy / uSize + (N.xz - n.xz) * vec2(.35, .8) * mix(.5, .12, clamp(far / 30., 0., 1.));
     vec3 m = textureLod(uMirror, at, 1.2 + rough * 4.).rgb;
     m = m * m * (1. + m * .9); // back into light, near enough
-    float f = .06 + .94 * pow(1. - max(0., dot(n, V)), 3.2);
+    float f = mix(${is('water')} ? .09 : .045, .96, pow(1. - clamp(dot(n, V), 0., 1.), 3.2));
     col = mix(col, m * mix(vec3(1.), vC * 3., .12), clamp(f * wet * uBeam * 1.15, 0., .92));
   }
   col *= 1. - .68 * blocked.y;
-  col += vC * glow * (1. + uPulse * .3);
+  col += vC * glow * (1. + uPulse * .15);
   float w = max(air(vP), uVeil);
   vec3 dir = -V;
   float up = dot(dir, uZenith);
   o = vec4(shown(mix(col, sky(dir - uZenith * (up - max(up, 0.) * w)) + glare(dir) * .8, w), vP), 1.);
 }`;
+};
 
 const SHADOW_VERT = `#version 300 es
 layout(location=0) in vec3 aP;
@@ -233,6 +282,29 @@ const SHADOW_FRAG = `#version 300 es
 precision lowp float;
 void main() {}`;
 
+// Draw the out-of-focus image against the world's depth, before the singer and text. The depth buffer is never copied or replaced.
+const FOCUS_VERT = `#version 300 es
+uniform float uPlane;
+void main() {
+  vec2 xy = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4. - 1.;
+  gl_Position = vec4(xy, uPlane, 1.);
+}`;
+const FOCUS_FRAG = `#version 300 es
+precision highp float;
+uniform sampler2D uScene;
+uniform vec2 uSize; uniform float uRadius, uOpacity;
+out vec4 o;
+void main() {
+  vec2 p = gl_FragCoord.xy, stepSize = 1. / vec2(textureSize(uScene, 0));
+  vec3 sum = texture(uScene, p * stepSize).rgb * 2.;
+  vec2 arm = vec2(uRadius, 0.);
+  for (int i = 0; i < 6; i++) {
+    sum += texture(uScene, clamp(p + arm, vec2(.5), uSize - .5) * stepSize).rgb;
+    arm = mat2(.5, .8660254, -.8660254, .5) * arm;
+  }
+  o = vec4(sum * (.125 * uOpacity), uOpacity);
+}`;
+
 const SKY_VERT = `#version 300 es
 uniform mat4 uBack;
 out vec3 vD;
@@ -240,6 +312,7 @@ void main() { vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4. - 1.; vec4 a
 const SKY_FRAG = `${COMMON}${GRAIN}
 uniform sampler2D uNoise; uniform vec4 uHeaven; // stars, clouds, disc, its size
 uniform float uPulse, uLift;
+uniform vec2 uDrift; uniform float uShaft;
 in vec3 vD; out vec4 o;
 void main() {
   vec3 d = normalize(vD - uEye);
@@ -254,11 +327,16 @@ void main() {
   float disc = 0.;
   if (uHeaven.z > 0.) { float a = acos(clamp(dot(d, uSun), -1., 1.)), wide = uHeaven.w * mix(3.2, 1., smoothstep(.12, .6, uSun.y)); disc = smoothstep(wide, wide * .95, a); c += disc * uSunny * uHeaven.z * (.8 + .3 * texture(uNoise, d.xy * 3.).r); c += uSunny * exp(-a * 7.) * .3; }
   if (uHeaven.y > 0. && d.y > .01) {
-    vec2 q = d.xz / (d.y + .12);
+    vec2 q = d.xz / (d.y + .12) - uDrift * .007;
     float n = texture(uNoise, q * .045 + uTime * .0007).r * .62 + texture(uNoise, q * .13 - uTime * .0011).r * .28 + texture(uNoise, q * .41).r * .1;
     float e = smoothstep(.62 - uHeaven.y * .3, .8 - uHeaven.y * .22, n) * smoothstep(.0, .22, d.y);
     vec3 lit = mix(uLow * 1.1, uTop * .6 + uSunny * .25, .45) + uSunny * pow(max(0., dot(d, uSun)), 5.) * .5;
     c = mix(c, lit, e * .75);
+    if (uShaft > 0.) {
+      vec3 beam = normalize(d - uSun + vec3(.0001));
+      float slit = texture(uNoise, beam.xz * .87 + uDrift * .0007).r;
+      c += uSunny * smoothstep(.36, .75, slit) * pow(max(0., dot(d, uSun)), 4.) * uShaft * .24;
+    }
   }
   c += glare(d) * (1. - smoothstep(.0, .6, uAir * 12.) * .3);
   o = vec4(shown(c, uEye + normalize(vD - uEye) * 900.), 1.);
@@ -272,7 +350,7 @@ void main() {
   vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2. - 1.;
   float far = length(aAt.xyz - uEye);
   vec3 to = normalize(uEye - aAt.xyz);
-  float r = aAt.w * (1. + .12 * uPulse);
+  float r = aAt.w * (1. + .05 * uPulse);
   vQ = q; float before = dot(aAt.xyz - uEye, cross(uUp, uRight)); // it goes before it is behind the lens
   vC = vec4(aColor.rgb, aColor.a * (1. - air(aAt.xyz)) * smoothstep(.6, 3., far) * smoothstep(0., 1. + r * .6, before));
   vP = aAt.xyz + (uRight * q.x + uUp * q.y) * r;
@@ -284,13 +362,16 @@ void main() { float l = length(vQ); float a = vC.a < 0. ? -pow(max(0., 1. - l * 
 
 const MOTE_VERT = `${COMMON}
 uniform mat4 uView; uniform vec3 uRight, uUp; uniform vec4 uFlow; uniform float uKind, uPixel; // where they drift, and how large they are
+uniform vec4 uWeather; // horizontal distance travelled, streak length and opacity
+uniform float uCount;
 out vec2 vQ; out float vA; flat out float vR;
 float r(float i, float k) { return fract(sin(i * 12.9898 + k * 78.233) * 43758.5453); }
 void main() {
   float i = float(gl_InstanceID), a = r(i, 1.);
   vec3 room = vec3(26., 13., 26.);
-  vec3 p = vec3(a, r(i, 2.), r(i, 3.)) * room + uFlow.xyz * uTime * (.6 + .8 * r(i, 4.));
-  p += vec3(sin(uTime * .7 + i), sin(uTime * .5 + i * 2.), cos(uTime * .6 + i)) * .35 * step(uKind, 3.5) ;
+  vec3 motion = vec3(uWeather.x, uFlow.y * uTime, uWeather.y);
+  vec3 p = vec3(a, r(i, 2.), r(i, 3.)) * room + motion * (.6 + .8 * r(i, 4.));
+  if (uKind == 2. || uKind == 0.) p += vec3(sin(uTime * .7 + i), sin(uTime * .5 + i * 2.), cos(uTime * .6 + i)) * .35;
   vec3 middle = uEye + cross(uUp, uRight) * 9.;
   p = middle + mod(p - middle + room * .5, room) - room * .5;
   vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2. - 1.;
@@ -298,18 +379,25 @@ void main() {
   float s = sin(uTime * (1. + a * 2.) + i), c = cos(uTime * (1. + a * 2.) + i);
   vec3 x = uRight, y = uUp;
   if (uKind > 3.5 && uKind < 5.5) { x = uRight * c + uUp * s * .7; y = uUp * c - uRight * s * .5 + cross(uRight, uUp) * s * .6; } // leaves turn over
-  if (uKind > .5 && uKind < 1.5) y = normalize(uFlow.xyz) * 13.; // rain is long
+  if (uKind == 1.) {
+    vec3 axis = normalize(uFlow.xyz);
+    x = uRight * dot(axis, uUp) - uUp * dot(axis, uRight);
+    y = axis * uWeather.z * (.72 + .56 * a);
+  }
   float least = uPixel * far; // never thinner than a point of the screen; it gets fainter instead
   float wide = max(size, least);
-  vQ = q; vR = a; vA = (size / wide) * smoothstep(.5, 2., far) * smoothstep(13., 9., far) * step(.03, p.y) * (1. - air(p));
+  vQ = q; vR = a; vA = uWeather.w * (size / wide) * smoothstep(.5, 2., far) * (1. - smoothstep(9., 13., far)) * smoothstep(.03, .3, p.y) * (1. - air(p));
+  vA *= smoothstep(0., 40., uCount - i);
   gl_Position = uView * vec4(p + x * q.x * wide + y * q.y * wide, 1.);
 }`;
 const MOTE_FRAG = `${COMMON}
 uniform vec3 uTint; uniform float uKind;
 in vec2 vQ; in float vA; flat in float vR; out vec4 o;
 void main() {
-  float l = length(vQ), a = smoothstep(1., .1, l);
-  if (uKind > 3.5 && uKind < 5.5) a = smoothstep(1., .85, length(vQ * vec2(1.5 + .4 * vQ.y, 1.)));
+  float l = length(vQ), a = 1. - smoothstep(.1, 1., l);
+  if (uKind == 2.) a *= .74 + .26 * cos(6. * atan(vQ.y, vQ.x + .0001));
+  if (uKind == 4.) a = 1. - smoothstep(.74, 1., length(vec2(vQ.x * 1.28, vQ.y + .32 * abs(vQ.x))));
+  if (uKind == 5.) a = (1. - smoothstep(.76, 1., abs(vQ.x) * 1.35 + vQ.y * vQ.y)) * (.65 + .35 * smoothstep(.0, .09, abs(vQ.x)));
   if (uKind > .5 && uKind < 1.5) a = (1. - vQ.x * vQ.x) * (1. - vQ.y * vQ.y) * .5;
   a *= vA;
   vec3 c = film(uTint * (.7 + .6 * vR));
@@ -405,26 +493,71 @@ export function moved({ kind, from = -20, till = Infinity, x, y, z, yaw, high, h
   } else out[13] = kind === 'floating' ? Math.sin(time * 0.8 + seed) * 0.22 : pulse * 0.16;
   return out;
 }
+const TINT = { snow: [1.15, 1.22, 1.36], rain: [.55, .7, .88], leaves: [.43, .24, .055], petals: [1.35, .44, .62] };
 const MOTE = { // drift in m/s, size in m, number
   dust: [0.05, -0.02, 0.03, 0.012, 0], rain: [0.4, -11, 0, 0.012, 1], snow: [0.25, -0.75, 0.1, 0.026, 2], ash: [0.2, 0.25, 0, 0.018, 3], petals: [0.7, -0.6, 0.2, 0.055, 4], leaves: [0.9, -0.8, 0.3, 0.075, 5], sparks: [0.1, 0.8, 0, 0.016, 6], bubbles: [0, 0.45, 0, 0.03, 7],
 };
 
+// Integral of a smooth ramp. Gusts change velocity, never the position of drops already in flight.
+function ramp(t, span) {
+  if (t <= 0) return 0;
+  if (t >= span) return t - span * .5;
+  const u = t / span;
+  return span * u * u * u * (1 - .5 * u);
+}
+
+export function weatherAt(scene, time, out) {
+  const event = scene.atmosphere;
+  const t = time - scene.t, duration = Math.max(1, scene.end - scene.t);
+  const { heading, force, peak, intent, kind, shape } = event;
+  const angle = heading * Math.PI / 180;
+  const span = Math.min(4, duration * .22), since = t - peak * duration;
+  const rise = (v) => { const u = Math.min(1, Math.max(0, v / span)); return u * u * (3 - 2 * u); };
+  let power = .7, travel = .7 * t;
+  if (intent === 'sweep') {
+    power = rise(since + span) - rise(since);
+    travel = ramp(since + span, span) - ramp(since, span);
+  } else if (intent !== 'linger') {
+    power = rise(since + span * .5);
+    travel = ramp(since + span * .5, span);
+    if (intent === 'reveal') { power = 1 - power; travel = t - travel; }
+  }
+  const scale = force * (kind === 'rain' ? 9 : kind === 'snow' ? 3.6 : 5.4);
+  const speed = scale * (.14 + .86 * power), drift = scale * (.14 * t + .86 * travel);
+  const x = Math.cos(angle), z = Math.sin(angle);
+  out.wx = x * speed; out.wz = z * speed;
+  out.dx = x * drift; out.dz = z * drift;
+  out.strength = force * (.12 + .88 * power);
+  out.streak = shape === 'mist' ? 4 : shape === 'sheets' ? 21 : 12;
+  out.size = shape === 'mist' || shape === 'powder' ? .55 : shape === 'flakes' ? 1.5 : 1;
+  out.shaft = shape === 'shafts' ? out.strength : 0;
+  out.sun = kind === 'sun' ? .68 + out.strength * (shape === 'glint' ? .98 : .65) : kind === 'cloud' || kind === 'rain' ? 1.2 - out.strength * .65 : 1;
+  out.cloud = kind === 'cloud' || kind === 'snow' || kind === 'rain' ? .45 + out.strength * .65 : 1;
+  return out;
+}
+
 /** One scene on the graphics card. */
 class Place {
-  constructor(space) {
+  constructor(space, matters) {
     this.space = space;
     this.pieces = [];
     this.halos = 0;
     this.lit = 0; // how far its real light has come up
     this.done = false;
+    this.pattern = new Float32Array(SURFACES.length);
+    this.tiles = SURFACES.map((role) => {
+      const url = matters?.[role]?.tile;
+      if (!url || !/^\/(?:tiles\/|media\/tiles\/tile-)[a-z]{2,18}(?:-[a-z]{2,18}){0,4}\.webp$/.test(url)) return null;
+      return space.acquire(url);
+    });
   }
 
   /** One piece of it as bake.js made it. A piece that comes again only brings its light. */
-  piece({ id, bytes, n, box, lit, moves, back }) {
+  piece({ id, bytes, n, runs, box, lit, moves, back }) {
     const { gl } = this.space;
     let p = this.pieces[id];
     if (!p) {
-      p = this.pieces[id] = { vao: gl.createVertexArray(), buffer: gl.createBuffer(), n, box, moves, back };
+      p = this.pieces[id] = { vao: gl.createVertexArray(), buffer: gl.createBuffer(), n, runs, box, moves, back };
       gl.bindVertexArray(p.vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, p.buffer);
       gl.bufferData(gl.ARRAY_BUFFER, bytes, gl.STATIC_DRAW);
@@ -512,6 +645,12 @@ class Place {
 
   dispose() {
     const { gl, shadows } = this.space;
+    for (const tile of this.tiles) if (tile && !--tile.users) {
+      this.space.tiles.delete(tile.url);
+      tile.abort.abort();
+      tile.bitmap?.close();
+      if (tile.texture) gl.deleteTexture(tile.texture);
+    }
     for (const p of this.pieces) if (p) {
       gl.deleteVertexArray(p.vao);
       gl.deleteBuffer(p.buffer);
@@ -564,7 +703,9 @@ export class Space {
   build() {
     const { gl } = this;
     this.parallel = gl.getExtension('KHR_parallel_shader_compile');
-    this.programs = Object.fromEntries(Object.entries({ world: [WORLD_VERT, WORLD_FRAG], shadow: [SHADOW_VERT, SHADOW_FRAG], sky: [SKY_VERT, SKY_FRAG], halo: [HALO_VERT, HALO_FRAG], mote: [MOTE_VERT, MOTE_FRAG], card: [CARD_VERT, CARD_FRAG], pane: [PANE_VERT, PANE_FRAG] }).map(([name, [v, f]]) => {
+    this.sharp = gl.getExtension('EXT_texture_filter_anisotropic');
+    if (this.sharp) this.anisotropy = Math.min(4, gl.getParameter(this.sharp.MAX_TEXTURE_MAX_ANISOTROPY_EXT));
+    this.programs = Object.fromEntries(Object.entries({ world: [WORLD_VERT, WORLD_FRAG()], shadow: [SHADOW_VERT, SHADOW_FRAG], sky: [SKY_VERT, SKY_FRAG], halo: [HALO_VERT, HALO_FRAG], mote: [MOTE_VERT, MOTE_FRAG], card: [CARD_VERT, CARD_FRAG], pane: [PANE_VERT, PANE_FRAG], focus: [FOCUS_VERT, FOCUS_FRAG], ...Object.fromEntries(Array.from({ length: GROUPS }, (_, g) => [`matter${g}`, [WORLD_VERT, WORLD_FRAG(g)]])) }).map(([name, [v, f]]) => {
       const program = gl.createProgram();
       for (const [type, text] of [[gl.VERTEX_SHADER, v], [gl.FRAGMENT_SHADER, f]]) {
         const s = gl.createShader(type);
@@ -575,6 +716,7 @@ export class Space {
       gl.linkProgram(program);
       return [name, { program, at: null }];
     }));
+    this.matters = Array.from({ length: GROUPS }, (_, g) => this.programs[`matter${g}`]);
     const texture = (unit, kindOf, params) => {
       const t = gl.createTexture();
       gl.activeTexture(gl.TEXTURE0 + unit);
@@ -601,6 +743,9 @@ export class Space {
     gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
     this.worn = 0; // until they are there every matter looks as it does without them
     skins().then((bytes) => bytes && (this.fresh = bytes));
+    this.tiles = new Map();
+    this.painting = Promise.resolve();
+    this.focusImage = null;
     this.mirrorFrame = gl.createFramebuffer();
     this.mirrorDepth = gl.createRenderbuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -612,7 +757,10 @@ export class Space {
     const { gl } = this;
     for (const p of Object.values(this.programs)) {
       if (p.at) continue;
-      if (this.parallel && !gl.getProgramParameter(p.program, this.parallel.COMPLETION_STATUS_KHR)) return false;
+      if (this.parallel && !gl.getProgramParameter(p.program, this.parallel.COMPLETION_STATUS_KHR)) {
+        if (this.matters.includes(p)) continue; // until they are there the one for all matter does their work
+        return false;
+      }
       if (!gl.getProgramParameter(p.program, gl.LINK_STATUS)) throw new Error(`space: ${gl.getProgramInfoLog(p.program)} ${gl.getAttachedShaders(p.program).map((s) => gl.getShaderInfoLog(s)).join(' ')}`);
       p.at = {};
       for (let k = gl.getProgramParameter(p.program, gl.ACTIVE_UNIFORMS) - 1; k >= 0; k--) {
@@ -621,6 +769,8 @@ export class Space {
       }
       gl.useProgram(p.program);
       for (const [name, unit] of [['uNoise', 7], ['uShadow', SHADOW], ['uMirror', MIRROR], ['uPicture', HERS], ['uMatter', MATTER]]) if (p.at[name]) gl.uniform1i(p.at[name], unit);
+      if (p.at.uScene) gl.uniform1i(p.at.uScene, FOCUS);
+      if (p.at.uTile) gl.uniform1iv(p.at.uTile, SURFACES.map((_, i) => TILE + i));
     }
     return true;
   }
@@ -636,8 +786,7 @@ export class Space {
     gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R8, SKIN, SKIN, SKINS.length, 0, gl.RED, gl.UNSIGNED_BYTE, fresh);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
     gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
-    const sharp = gl.getExtension('EXT_texture_filter_anisotropic'); // a floor is seen at a flat angle
-    if (sharp) gl.texParameteri(gl.TEXTURE_2D_ARRAY, sharp.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(4, gl.getParameter(sharp.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+    if (this.sharp) gl.texParameteri(gl.TEXTURE_2D_ARRAY, this.sharp.TEXTURE_MAX_ANISOTROPY_EXT, this.anisotropy);
     this.worn = 1;
   }
 
@@ -645,8 +794,14 @@ export class Space {
     const { gl, canvas } = this;
     Object.assign(this, { w, h });
     const [W, H] = [Math.round(w * dpr), Math.round(h * dpr)];
-    if (canvas.width === W && canvas.height === H) return;
+    if (this.focusImage && canvas.width === W && canvas.height === H) return;
     Object.assign(canvas, { width: W, height: H });
+    if (this.focusImage) gl.deleteTexture(this.focusImage);
+    this.focusImage = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0 + FOCUS);
+    gl.bindTexture(gl.TEXTURE_2D, this.focusImage);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGB8, W, H); // the stage framebuffer has no alpha channel
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     this.mw = Math.round(w * 0.6);
     this.mh = Math.round(h * 0.6);
     gl.deleteTexture(this.mirror);
@@ -669,8 +824,52 @@ export class Space {
     return { top: linear(top), low: linear(low), sunny: linear(sun).map((v) => v * strong * 2.6), sun: from.map((v) => v / l), fill, haze, heaven: [stars, clouds, disc, 0.045], air, tint: linear(tint ?? sun), wet, bright };
   }
 
-  scene() {
-    return new Place(this);
+  scene(matters) {
+    return new Place(this, matters);
+  }
+
+  /** Neighbouring scenes share one download and one GPU copy. No image holds up a scene. */
+  acquire(url) {
+    let tile = this.tiles.get(url);
+    if (!tile) {
+      tile = { url, users: 0, abort: new AbortController() };
+      this.tiles.set(url, tile);
+      const load = async () => {
+        if (!tile.users) return;
+        try {
+          const response = await fetch(url, { signal: tile.abort.signal, priority: 'low' });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const image = await createImageBitmap(await response.blob());
+          if (tile.users && image.width === image.height && image.width <= 1024) tile.bitmap = image;
+          else image.close();
+        } catch (error) {
+          if (!tile.abort.signal.aborted) console.warn('stage texture', url, error.message);
+        }
+      };
+      // A painting may take a while. Never occupy all the phone's connections waiting for pictures.
+      if (url.startsWith('/media/')) this.painting = this.painting.then(load);
+      else queueMicrotask(load);
+    }
+    tile.users++;
+    return tile;
+  }
+
+  /** At most one decoded image per frame. Keep the original shading until its pattern fades in. */
+  uploadTile() {
+    const { gl } = this;
+    if (this.fresh) return this.dress();
+    for (const tile of this.tiles.values()) if (tile.bitmap) {
+      gl.activeTexture(gl.TEXTURE0 + TILE);
+      gl.bindTexture(gl.TEXTURE_2D, tile.texture = gl.createTexture());
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tile.bitmap);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      if (this.sharp) gl.texParameteri(gl.TEXTURE_2D, this.sharp.TEXTURE_MAX_ANISOTROPY_EXT, this.anisotropy);
+      tile.bitmap.close();
+      tile.bitmap = null;
+      tile.since = performance.now();
+      break;
+    }
   }
 
   // ---------------------------------------------------------------- every frame
@@ -716,7 +915,13 @@ export class Space {
     if (at.uTop) gl.uniform3fv(at.uTop, w.top);
     if (at.uLow) gl.uniform3fv(at.uLow, w.low);
     if (at.uSun) gl.uniform3fv(at.uSun, w.sun);
-    if (at.uSunny) gl.uniform3fv(at.uSunny, w.sunny);
+    const gust = layer.gust;
+    if (at.uWind) gl.uniform2f(at.uWind, gust?.wx ?? 0, gust?.wz ?? 0);
+    if (at.uDrift) gl.uniform2f(at.uDrift, gust?.dx ?? 0, gust?.dz ?? 0);
+    if (at.uSunny) {
+      const gain = gust?.sun ?? 1;
+      gl.uniform3f(at.uSunny, w.sunny[0] * gain, w.sunny[1] * gain, w.sunny[2] * gain);
+    }
     if (at.uFill) gl.uniform3fv(at.uFill, w.fill);
     if (at.uZenith) gl.uniform3fv(at.uZenith, layer.zenith ?? ABOVE);
     if (at.uTime) gl.uniform1f(at.uTime, this.time % 3600);
@@ -776,37 +981,52 @@ export class Space {
     gl.depthFunc(gl.LEQUAL);
     gl.depthMask(true);
     gl.disable(gl.BLEND);
-    const at = this.use('world', layer, flip);
+    const now = performance.now();
+    for (let i = 0; i < place.tiles.length; i++) {
+      const tile = place.tiles[i];
+      gl.activeTexture(gl.TEXTURE0 + TILE + i);
+      gl.bindTexture(gl.TEXTURE_2D, tile?.texture ?? this.grain);
+      const fade = !flip && tile?.texture ? Math.min(1, (now - tile.since) / 650) : 0;
+      place.pattern[i] = this.detail * fade * fade * (3 - 2 * fade);
+    }
     gl.activeTexture(gl.TEXTURE0 + SHADOW);
     gl.bindTexture(gl.TEXTURE_2D, place.shadow);
-    gl.uniformMatrix4fv(at.uView, false, view);
-    gl.uniformMatrix4fv(at.uShade, false, place.sunView);
-    gl.uniform2f(at.uSize, flip ? this.mw : this.dw, flip ? this.mh : this.dh);
-    gl.uniform4fv(at.uCut, flip ? [0, 1, 0, 0.02] : layer.cut ?? NOWHERE);
-    gl.uniform1f(at.uWet, w.wet);
-    gl.uniform1f(at.uRich, rich);
-    gl.uniform1f(at.uWorn, flip ? 0 : this.worn * Math.min(1, rich * 1.5)); // a phone that gets too warm does without
-    gl.uniform1f(at.uLit, place.lit);
-    gl.uniform1f(at.uVeil, layer.veil ?? 0);
-    gl.uniform1f(at.uBeam, flip ? 0 : layer.beam ?? 0);
-    gl.uniform4fv(at.uLamp, layer.lamps ? this.lamps : this.none);
-    gl.uniform3fv(at.uLampC, this.lampColors);
-    gl.uniform1f(at.uPresence, layer.card && !flip ? 1 - layer.card.clear : 0);
-    if (layer.card && !flip) gl.uniform4fv(at.uCaster, layer.card.shade);
-    let still = false;
-    place.pieces.forEach((p, id) => {
-      if ((flip && id === 0) || !this.inSight(layer, p.box, flip)) return;
-      if (p.moves) {
-        gl.uniformMatrix4fv(at.uMove, false, moved(p.moves, time, pulse, this.motion ??= new Float32Array(16)));
-        still = false;
-      } else if (!still) {
-        gl.uniformMatrix4fv(at.uMove, false, STILL);
-        still = true;
+    const parted = !flip && !layer.cut && this.matters.every((p) => p.at);
+    const seen = place.pieces.filter((p, id) => !(flip && id === 0) && this.inSight(layer, p.box, flip));
+    for (let g = 0; g < (parted ? GROUPS : 1); g++) {
+      if (parted && !seen.some((p) => p.runs[g])) continue;
+      const at = this.use(parted ? `matter${g}` : 'world', layer, flip);
+      gl.uniformMatrix4fv(at.uView, false, view);
+      gl.uniformMatrix4fv(at.uShade, false, place.sunView);
+      gl.uniform2f(at.uSize, flip ? this.mw : this.dw, flip ? this.mh : this.dh);
+      if (!parted) gl.uniform4fv(at.uCut, flip ? [0, 1, 0, 0.02] : layer.cut ?? NOWHERE);
+      gl.uniform1f(at.uWet, w.wet);
+      gl.uniform1f(at.uRich, rich);
+      gl.uniform1f(at.uWorn, flip ? 0 : this.worn * Math.min(1, rich * 1.5)); // a phone that gets too warm does without
+      gl.uniform1f(at.uLit, place.lit);
+      gl.uniform1f(at.uVeil, layer.veil ?? 0);
+      gl.uniform1f(at.uBeam, flip ? 0 : layer.beam ?? 0);
+      gl.uniform4fv(at.uPattern, place.pattern);
+      gl.uniform4fv(at.uLamp, layer.lamps ? this.lamps : this.none);
+      gl.uniform3fv(at.uLampC, this.lampColors);
+      gl.uniform1f(at.uPresence, layer.card && !flip ? 1 - layer.card.clear : 0);
+      if (layer.card && !flip) gl.uniform4fv(at.uCaster, layer.card.shade);
+      let still = false;
+      for (const p of seen) {
+        const n = parted ? p.runs[g] : p.n;
+        if (!n) continue;
+        if (p.moves) {
+          gl.uniformMatrix4fv(at.uMove, false, moved(p.moves, time, pulse, this.motion ??= new Float32Array(16)));
+          still = false;
+        } else if (!still) {
+          gl.uniformMatrix4fv(at.uMove, false, STILL);
+          still = true;
+        }
+        gl.bindVertexArray(p.vao);
+        gl.drawArrays(gl.TRIANGLES, parted ? p.runs.slice(0, g).reduce((a, k) => a + k, 0) : 0, n);
+        if (!flip) this.drawn += n;
       }
-      gl.bindVertexArray(p.vao);
-      gl.drawArrays(gl.TRIANGLES, 0, p.n);
-      if (!flip) this.drawn += p.n;
-    });
+    }
     for (const p of place.pictures ?? []) {
       const c = this.use('card', layer, flip);
       gl.uniformMatrix4fv(c.uView, false, view);
@@ -832,7 +1052,8 @@ export class Space {
     const weather = layer.heaven ?? layer.weather;
     const s = this.use('sky', { ...by, weather });
     gl.uniformMatrix4fv(s.uBack, false, by.back);
-    gl.uniform4fv(s.uHeaven, weather.heaven);
+    gl.uniform4f(s.uHeaven, weather.heaven[0], weather.heaven[1] * (by.gust?.cloud ?? 1), weather.heaven[2], weather.heaven[3]);
+    gl.uniform1f(s.uShaft, flip ? 0 : by.gust?.shaft ?? 0);
     gl.uniform2f(s.uSize, flip ? this.mw : this.dw, flip ? this.mh : this.dh);
     gl.uniform1f(s.uLift, flip ? 1 : 0);
     gl.bindVertexArray(this.empty);
@@ -869,7 +1090,7 @@ export class Space {
     gl.uniform4f(c.uLit, ...lit, 1);
     gl.uniform2fv(c.uSide, side);
     gl.uniform1f(c.uKind, 0);
-    gl.uniform4fv(c.uCut, flip ? [0, 1, 0, 0] : NOWHERE);
+    gl.uniform4fv(c.uCut, flip ? [0, 1, 0, 0] : layer.pane ? layer.cut : NOWHERE);
     gl.uniform1i(c.uPicture, HERS);
     gl.activeTexture(gl.TEXTURE0 + HERS);
     gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -887,13 +1108,19 @@ export class Space {
     gl.uniformMatrix4fv(c.uView, false, layer.view);
     gl.uniform3fv(c.uRight, layer.right);
     gl.uniform3fv(c.uUp, layer.cam.up);
-    gl.uniform4f(c.uFlow, m[0], m[1], m[2], m[3]);
+    const g = layer.gust;
+    const t = this.time % 3600;
+    gl.uniform4f(c.uFlow, g?.wx ?? m[0], m[1], g?.wz ?? m[2], m[3] * (g?.size ?? 1));
+    gl.uniform4f(c.uWeather, g?.dx ?? m[0] * t, g?.dz ?? m[2] * t, g?.streak ?? 13, g ? .24 + .76 * g.strength : 1);
     gl.uniform1f(c.uKind, m[4]);
     gl.uniform1f(c.uPixel, 0.8 / this.dh);
     const glow = m[4] === 6 ? 3 : 0;
-    gl.uniform3fv(c.uTint, w.tint.map((v, k) => v * (0.5 + glow) + w.low[k] * 0.5 + 0.02));
+    const tint = TINT[w.air];
+    gl.uniform3fv(c.uTint, w.tint.map((v, k) => tint ? .76 * tint[k] + .24 * w.low[k] : v * (0.5 + glow) + w.low[k] * 0.5 + 0.02));
     gl.bindVertexArray(this.empty);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, Math.round(MOTES * many));
+    const count = MOTES * many * (g ? .65 + g.strength * (g.streak === 21 ? 3 : 1.45) : 1);
+    gl.uniform1f(c.uCount, count);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, Math.ceil(count));
     gl.bindVertexArray(null);
   }
 
@@ -951,17 +1178,45 @@ export class Space {
     gl.disable(gl.STENCIL_TEST);
   }
 
+  focus(layer, strength) {
+    const { gl, dw, dh } = this;
+    const { program, at } = this.programs.focus;
+    const { near, far, card, cam } = layer;
+    const distance = (card.at[0] - cam.eye[0]) * cam.look[0] + (card.at[1] - cam.eye[1]) * cam.look[1] + (card.at[2] - cam.eye[2]) * cam.look[2];
+    strength *= Math.max(0, Math.min(1, distance - 1, (18 - distance) / 3));
+    if (strength < .01) return;
+    gl.activeTexture(gl.TEXTURE0 + FOCUS);
+    gl.bindTexture(gl.TEXTURE_2D, this.focusImage);
+    gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, dw, dh);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(program);
+    gl.bindVertexArray(this.empty);
+    gl.uniform2f(at.uSize, dw, dh);
+    const r = Math.min(3.5, Math.min(dw, dh) / 320);
+    for (let pass = 1; pass <= 2; pass++) {
+      const plane = distance * (pass === 1 ? 1.35 : 2.3) + 1;
+      gl.uniform1f(at.uPlane, (far + near - 2 * near * far / plane) / (far - near));
+      gl.uniform1f(at.uRadius, r * pass * .65);
+      gl.uniform1f(at.uOpacity, strength * (pass === 1 ? .68 : .8));
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    gl.bindVertexArray(null);
+  }
+
   /** One picture of all `layers`, the farthest first: {place, weather, cam, near, far, start, veil, cut, beam, lamps, sky, heaven, under, over, pane, motes}. `heaven`: another weather above it, seen as from the layer `under` it. `over`: it lies before all
    *  that was drawn; `pane`: it is seen only through this opening in the layer `of`; `bare`: only its sky is there. `among(layer, view, flip)` draws what is not of
    *  the place but in it. */
-  draw(layers, { time, pulse, rich, motes, scale, lens }, among) {
+  draw(layers, { time, pulse, rich, detail, motes, scale, lens }, among) {
     const { gl, canvas } = this;
-    this.dress();
-    Object.assign(this, { time, pulse, scale, lens, drawn: 0 });
+    Object.assign(this, { time, pulse, detail, scale, lens, drawn: 0 });
     this.rest(layers.find((l) => l.lamps), time);
     this.dw = Math.round(canvas.width * scale);
     this.dh = Math.round(canvas.height * scale);
     for (const layer of layers) {
+      if (layer.scene.atmosphere) layer.gust = weatherAt(layer.scene, time, layer.place.gust ??= {});
       this.aim(layer);
       layer.place.shade(layer.weather);
     }
@@ -996,6 +1251,7 @@ export class Space {
       }
       for (const l of solid) if (!l.bare) this.world(l, false, rich);
       for (const l of solid) if (l.sky) this.heaven(l, false);
+      if (layers.length === 1 && solid[0]?.card && solid[0].focus * rich > .01) this.focus(solid[0], solid[0].focus * rich);
       for (const l of group) if (l.pane) {
         this.open(l.of, l.pane);
         this.world(l, false, rich);

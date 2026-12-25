@@ -42,6 +42,19 @@ class FilesTest(StageTest):
         self.assertEqual(self.get("/media/materials/fox.webp").body, self.picture)
         self.assertEqual(self.get("/media/materials/none.webp").status_code, 404)
 
+    def test_only_finished_surface_images_can_be_served_from_the_library(self):
+        for key in ('index.db', 'index.db-wal', 'tile-zinc.webp.part', 'tile-zinc.webp'):
+            path = common.TILES / key
+            path.write_bytes(self.picture)
+            self.addCleanup(path.unlink)
+            response = self.get('/media/tiles/' + key)
+            if key.endswith('.webp'):
+                self.assertEqual(response.body, self.picture)
+                self.assertEqual(response.headers['Content-Type'], 'image/webp')
+            else:
+                self.assertEqual(response.status_code, 403)
+                self.assertNotIn(self.picture, response.body)
+
     def test_who_opens_the_screen_of_a_phone_that_shows_it_looks_on(self) -> None:
         self.addCleanup(director.SESSIONS.clear)
         director.session("my fold").apps = 1

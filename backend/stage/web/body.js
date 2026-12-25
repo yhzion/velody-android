@@ -3,7 +3,7 @@
 // She is a drop of liquid with a face, and dances as that. A pose is written for a dancer with hips, chest, head, arms and
 // legs, because that is what dances are made of; such a dancer is reckoned along, unseen, and the drop takes from her where
 // the weight is: how the spine bends and leans, what the hips and the chest do apart from each other, how deep she sinks, how
-// wide she stands, how far the arms open. An arm or a pair of legs grows out of the drop only for a moment that asks for it.
+// wide she stands, how far the arms open. While a song plays her arms and legs are seen, too; at other times only where a moment asks for them.
 //
 // Space: the units of the cue language (the drop has a radius of 60), x to the right of the screen, y down, z towards the
 // viewer. L and R are the left and right of the screen while she faces us.
@@ -193,6 +193,7 @@ const CURVE = [...[0, 0.25, 0.5, 0.75, 1].map((t) => [BEND * (1 - t) ** 2, BEND 
 export const JOINTS = ['head', 'chest', 'hips', ...SIDES.flatMap((s) => [...s.joints, ...s.leg])];
 const TRUNK = [['head', 0], ['chest', 8], ['hips', 34]]; // where on the drop
 export const LIMBS = 2 * (2 * CURVE.length + 1 + HAND); // arm, leg, sole and hand per side
+export const WHOLE = { armL: 1, armR: 1, legs: 1 };
 export const PARTED = 2 * (2 * 2 + 1 + 1); // the halves of arm and leg, the sole and the hand
 export const SHADOW = 9; // as far as a stroke is felt beyond its edge
 const SOLID = ['head', 'hips', 'tipL', 'tipR', 'toeL', 'toeR'];
@@ -200,6 +201,9 @@ const SOLID = ['head', 'hips', 'tipL', 'tipR', 'toeL', 'toeR'];
 export class Body {
   constructor() {
     this.pose = REST.slice(); // as she holds it now
+    this.view = 0;
+    this.seen = this.pose;
+    this.rotated = new Float32Array(SIZE);
     this.speed = new Float32Array(SIZE);
     this.goal = REST.slice();
     this.ghost = new Float32Array(GHOST.length * 3);
@@ -269,7 +273,18 @@ export class Body {
 
   /** Where the dancer inside has her joints, around her hips. */
   dancer() {
-    const { pose: p, ghost: u } = this;
+    const { pose, rotated, ghost: u, view } = this;
+    const c = this.front = Math.cos(view), s = this.side = Math.sin(view);
+    const p = this.seen = view ? rotated : pose;
+    if (view) {
+      // Only the projection turns. Springs and recorded steps stay in the dancer's frame, even after a seek.
+      p[AT.roll] = pose[AT.roll] * c;
+      for (let i = 0; i < SIZE; i += i ? 3 : 4) {
+        p[i] = pose[i] * c + pose[i + 2] * s;
+        p[i + 1] = pose[i + 1];
+        p[i + 2] = pose[i + 2] * c - pose[i] * s;
+      }
+    }
     for (let i = 0; i < BONE.length; i++) {
       const [a, b, d, l] = BONE[i];
       const n = l / (Math.hypot(p[d], p[d + 1], p[d + 2]) || 1);
@@ -282,7 +297,7 @@ export class Body {
   /** The shape of the drop from the dancer inside. */
   solve() {
     this.dancer();
-    const { pose: p, ghost: u, shape: s, edge } = this;
+    const { seen: p, ghost: u, shape: s, edge } = this;
     const hx = u[G.hips], hy = u[G.hips + 1], dx = u[G.head] - hx, dy = u[G.head + 1] - hy;
     // Which way is up for her: the spine as we see it. Bent straight at us it says nothing, and she keeps what she had.
     const long = Math.hypot(dx, dy);
@@ -301,7 +316,7 @@ export class Body {
     const open = (hand, shoulder, o) => clamp((o * (aside(hand) - aside(shoulder))) / ARM, 0, 1);
     const lift = (hand, shoulder) => clamp((down(shoulder) - down(hand)) / ARM, 0, 1);
     const flat = p[AT.shoulders] * cs + p[AT.shoulders + 1] * sn; // of her shoulders seen from the front, 0 from the side
-    const o = flat < 0 ? 1 : -1;
+    const o = -clamp(flat / 0.3, -1, 1);
     const outL = open(G.handL, G.shoulderL, o), outR = open(G.handR, G.shoulderR, -o);
     const upL = lift(G.handL, G.shoulderL), upR = lift(G.handR, G.shoulderR);
 
@@ -376,23 +391,23 @@ export class Body {
 
   /** The legs follow the same pose as the drop. Lift all of her by the lower sole, never by the mean of the two. */
   step(g) {
-    const { legs: q, pose: p, spot } = this;
+    const { legs: q, seen: p, spot, front, side } = this;
     const floor = SKIN - p[AT.lift] * 0.85;
     let low = floor;
     for (let i = 0; i < 2; i++) {
       const { sign, thigh, shin, toe } = SIDES[i];
-      this.skin(sign * 21, 44);
+      this.skin(sign * 21 * front, 44);
       const j = i * 12;
-      q[j] = spot[0]; q[j + 1] = spot[1]; q[j + 2] = 1;
+      q[j] = spot[0]; q[j + 1] = spot[1]; q[j + 2] = front - sign * 21 * side;
       for (let k = 0; k < 3; k++) {
         q[j + 3 + k] = q[j + k] + g * 35 * p[thigh + k];
         q[j + 6 + k] = q[j + 3 + k] + g * 33 * p[shin + k];
       }
-      const dx = sign * 0.38 + p[toe], dy = p[toe + 1] * 0.78 - 0.27;
+      const dx = sign * 0.38 * front + p[toe], dy = p[toe + 1] * 0.78 - 0.27;
       const length = SHOE * g / Math.max(0.25, Math.hypot(dx, dy));
       q[j + 9] = q[j + 6] + dx * length;
       q[j + 10] = q[j + 7] + dy * length;
-      q[j + 11] = q[j + 8] + p[toe + 2] * g * 5;
+      q[j + 11] = q[j + 8] + (p[toe + 2] - sign * 0.38 * side) * g * 5;
       low = Math.max(low, q[j + 7] + (SOLE - 1) * g, q[j + 10] + SOLE * g);
     }
     const lift = low - floor;
@@ -431,7 +446,7 @@ export class Body {
 
   /** The solid silhouette in stage pixels, after the liquid ripple, tilt and squash. */
   project(m, x, y, act, dt, colors, hands, tips, rim) {
-    const { at, box, legs, grown, near, spot, pose: p } = this;
+    const { at, box, legs, grown, near, spot, seen: p } = this;
     const size = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) * near;
     this.count = 0;
     this.parts = 0;
@@ -478,8 +493,8 @@ export class Body {
         for (const joint of joints) at[joint].r = 0;
         continue;
       }
-      this.skin(sign * 49, 2);
-      let ux = spot[0], uy = spot[1], uz = 5;
+      this.skin(sign * 49 * this.front, 2);
+      let ux = spot[0], uy = spot[1], uz = 5 * this.front - sign * 49 * this.side;
       const fat = Math.min(1, reach * 1.8);
       const shoulder = at[joints[0]], elbow = at[joints[1]], wrist = at[joints[2]], palm = at[joints[3]];
       put(shoulder, ux, uy, uz, RADIUS[0] * fat);
@@ -530,8 +545,9 @@ export class Body {
     const dx = Math.cos(palm.a) * size, dy = Math.sin(palm.a) * size;
     let px, py, pz, pr;
     const to = (along, aside, up, r, bone) => {
-      const a = sign * (aside - up * SLANT);
-      const x = palm.x + dx * along + dy * a, y = palm.y + dy * along - dx * a, depth = z + (up * 0.9 + aside * 0.3) * size;
+      const across = sign * (aside - up * SLANT), raised = up * 0.9 + aside * 0.3;
+      const a = across * this.front + raised * this.side;
+      const x = palm.x + dx * along + dy * a, y = palm.y + dy * along - dx * a, depth = z + (raised * this.front - across * this.side) * size;
       r *= size;
       if (bone) this.stroke(px, py, pz, pr, x, y, depth, r, cloth, color[0], color[1], color[2], true);
       px = x; py = y; pz = depth; pr = r;

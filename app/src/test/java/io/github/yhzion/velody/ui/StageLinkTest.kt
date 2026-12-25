@@ -5,6 +5,8 @@ import io.github.yhzion.velody.voice.Connection
 import io.github.yhzion.velody.voice.Heard
 import io.github.yhzion.velody.voice.Mode
 import io.github.yhzion.velody.voice.MusicState
+import io.github.yhzion.velody.voice.Playlist
+import io.github.yhzion.velody.voice.PlaylistEntry
 import io.github.yhzion.velody.voice.Question
 import io.github.yhzion.velody.voice.Settings
 import io.github.yhzion.velody.voice.Track
@@ -114,6 +116,9 @@ class StageLinkTest {
         assertEquals(PageMessage.Tap, PageMessage.parse("""{"type":"tap"}"""))
         assertEquals(PageMessage.Say("내일은 어때?"), PageMessage.parse("""{"type":"say","text":" 내일은 어때? "}"""))
         assertEquals(PageMessage.Music("next"), PageMessage.parse("""{"type":"music","action":"next"}"""))
+        assertEquals(PageMessage.SelectTrack(1, 3), PageMessage.parse("""{"type":"selectTrack","current":1,"entry":3}"""))
+        assertNull(PageMessage.parse("""{"type":"selectTrack","entry":2}"""))
+        assertNull(PageMessage.parse("""{"type":"selectTrack","current":1,"entry":-1}"""))
         assertNull("no page lets her read his mail", PageMessage.parse("""{"type":"set_connector","id":"company","name":"mail","on":true}"""))
         assertEquals(PageMessage.Video(true), PageMessage.parse("""{"type":"video","playing":true}"""))
         assertEquals(PageMessage.Sing(true), PageMessage.parse("""{"type":"sing","on":true}"""))
@@ -165,6 +170,21 @@ class StageLinkTest {
         val end = messages(feed.next(ui.copy(voiceLevel = 0.5f, music = MusicState()), true)).single()
         assertEquals("", end.getString("id"))
         assertFalse(end.getBoolean("playing"))
+    }
+
+    @Test
+    fun `the page gets the list on changes and reload but no media urls or repeated lists on ticks`() {
+        val feed = StageFeed()
+        val song = Track("now", 62000, "private-url", "\"Hello\"", "artist", "private-token")
+        val list = Playlist(1, listOf(PlaylistEntry(1, song), PlaylistEntry(2, Track("later"))))
+        val ui = UiState(music = MusicState(song, true, playlist = list))
+        repeat(2) {
+            feed.restart(ui)
+            val listing = messages(feed.next(ui, true)).single { it.getString("type") == "playlist" }
+            assertFalse(listing.toString().contains("private-"))
+            assertEquals(song.title, listing.getJSONArray("entries").getJSONObject(0).getString("title"))
+            assertEquals(listOf("music"), types(feed.next(ui.copy(music = ui.music.copy(positionMs = 500)), true)))
+        }
     }
 
     @Test

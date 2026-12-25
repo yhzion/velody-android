@@ -3,10 +3,15 @@
 // Metres, y up. A part is {kind, matter, x, y, z, w, h, d, turn, tilt}: its foot stands at x y z of the form, turned and tilted in degrees.
 
 /** Matters by number, as the shader of space.js knows them. */
-export const KINDS = ['plaster', 'stone', 'concrete', 'marble', 'wood', 'metal', 'glass', 'cloth', 'brick', 'tile', 'asphalt', 'sand', 'leaf', 'snow', 'lacquer', 'light', 'paper', 'water', 'windows', 'ice', 'rust', 'glitter', 'grass', 'stripes', 'checker', 'planks', 'velvet', 'squares', 'led', 'dots', 'feather'];
+export const KINDS = ['plaster', 'stone', 'concrete', 'marble', 'wood', 'metal', 'glass', 'cloth', 'brick', 'tile', 'asphalt', 'sand', 'leaf', 'snow', 'lacquer', 'light', 'paper', 'water', 'windows', 'ice', 'rust', 'glitter', 'grass', 'stripes', 'checker', 'planks', 'velvet', 'squares', 'led', 'dots', 'feather', 'plastic'];
+/** They are drawn in three groups, each with a shader that knows only its own. One that knows them all is too long for the chip of a phone: with ten or eleven of
+ *  them it draws the same picture in two thirds of the time, with fourteen it does not (measured on an Adreno 620). */
+export const GROUPS = 3;
+export const group = (k) => (k < 10 ? 0 : k < 21 ? 1 : 2);
 export const PARTS = ['block', 'post', 'cone', 'ball', 'dome', 'arch', 'ring', 'stair', 'sheet', 'rope', 'gable', 'tree', 'rock', 'crystal', 'disc', 'tube', 'tuft', 'leafs', 'bell', 'bottle', 'cup', 'drop', 'wheel', 'figure',
   'umbrella', 'shade', 'horn', 'bulb', 'coil', 'truss', 'row', 'keys', 'dart', 'beam', 'heart', 'star', 'moon', 'cloud', 'bolt', 'crown', 'wing', 'hand', 'flame', 'fish', 'bird', 'butterfly', 'gear', 'arrow', 'guitar', 'car', 'wave', 'whale', 'cat', 'sail', 'ridge'];
-export const STRIDE = 40; // bytes of a corner: place 3f, normal and sway 4b, colour 4B, matter glow shine chance 4B, way over the face 2f, light 4H
+export const STRIDE = 40; // bytes of a corner: place 3f, normal and sway 4b, colour and tile 4B, matter glow shine chance 4B, way over the face 2f, light 4H
+export const SURFACES = ['floor', 'body', 'trim', 'cloth'];
 
 const TAU = Math.PI * 2;
 const FACE = 1.5; // m; larger faces are divided, so that light and shade can lie on them
@@ -61,10 +66,27 @@ export class Mesh {
     const [a, b, c] = [at[0] * nx + at[1] * ny + at[2] * nz, at[3] * nx + at[4] * ny + at[5] * nz, at[6] * nx + at[7] * ny + at[8] * nz];
     const l = 127 / (Math.hypot(a, b, c) || 1);
     this.b[o + 12] = a * l; this.b[o + 13] = b * l; this.b[o + 14] = c * l; this.b[o + 15] = clamp(sway, 0, 1) * 127;
-    this.bytes[o + 16] = m.r * 255; this.bytes[o + 17] = m.g * 255; this.bytes[o + 18] = m.b * 255; this.bytes[o + 19] = 255;
+    this.bytes[o + 16] = m.r * 255; this.bytes[o + 17] = m.g * 255; this.bytes[o + 18] = m.b * 255; this.bytes[o + 19] = m.tile ?? 0;
     this.bytes[o + 20] = m.k; this.bytes[o + 21] = clamp(m.glow * 32, 0, 255); this.bytes[o + 22] = m.shine * 255; this.bytes[o + 23] = this.seed;
     this.f[f + 6] = u; this.f[f + 7] = v;
     return this.n++;
+  }
+
+  /** Puts the triangles of a group beside each other. Returns how many corners each group has. */
+  part() {
+    const size = 3 * STRIDE;
+    const all = this.n * STRIDE;
+    const runs = Array(GROUPS).fill(0);
+    for (let o = 0; o < all; o += size) runs[group(this.bytes[o + 20])] += 3;
+    if (runs.includes(this.n)) return runs;
+    const old = this.bytes.slice(0, all);
+    const to = runs.map((_, g) => runs.slice(0, g).reduce((a, n) => a + n, 0) * STRIDE);
+    for (let o = 0; o < all; o += size) {
+      const g = group(old[o + 20]);
+      this.bytes.set(old.subarray(o, o + size), to[g]);
+      to[g] += size;
+    }
+    return runs;
   }
 
   /** A flat or bent sheet of corners given by a function of (i, j), as triangles. */

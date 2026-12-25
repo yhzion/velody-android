@@ -81,6 +81,8 @@ class StageState {
     /** The page has drawn its first frame and is alive. */
     var ready by mutableStateOf(false)
         private set
+    var browsing by mutableStateOf(false)
+        private set
 
     /** What the page says reads well on its sky. */
     var ink by mutableLongStateOf(DEFAULT_INK)
@@ -142,6 +144,8 @@ class StageState {
                 PageMessage.Tap -> controller.onOrbTap()
                 is PageMessage.Say -> controller.say(message.text)
                 is PageMessage.Music -> controller.music(message.action)
+                is PageMessage.SelectTrack -> controller.selectTrack(message.current, message.entry)
+                is PageMessage.Browsing -> browsing = message.open
                 is PageMessage.Video -> controller.video(message.playing)
                 is PageMessage.Sing -> controller.sing(message.on)
                 is PageMessage.OnAir -> controller.onAir(message.on)
@@ -169,6 +173,7 @@ class StageState {
             telling?.cancel()
             watching.cancel()
             ready = false
+            browsing = false
             page = null
             ink = DEFAULT_INK
             controller.video(false)

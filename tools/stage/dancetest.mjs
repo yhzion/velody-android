@@ -7,7 +7,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 const WEB = path.resolve(process.env.WEB || path.join(path.dirname(fileURLToPath(import.meta.url)), '../../backend/stage/web'));
 const wanted = process.argv.slice(2);
-const { AT, Body, LIMBS, pose, REST, SHADOW, SIZE } = await import(`${WEB}/body.js`);
+const { AT, Body, LIMBS, pose, REST, SHADOW, SIZE, WHOLE } = await import(`${WEB}/body.js`);
 const { KEYS, read, STEP, table } = await import(`${WEB}/moves.js`);
 const { compose, countsOf, Dancer, Repertoire, sample, TIPS } = await import(`${WEB}/dance.js`);
 const known = new Repertoire(async (file) => (fs.existsSync(`${WEB}/${file}`) ? JSON.parse(fs.readFileSync(`${WEB}/${file}`)) : null));
@@ -219,8 +219,8 @@ const TESTS = {
     const now = d.wish;
     d.ask('polonaise', 21);
     assert.equal(d.wish, now);
-    d.ask('disco', 21, 'legs');
-    assert(d.wish.moves.length >= 4 && d.asked.legs === 1 && !d.asked.armL);
+    d.ask('disco', 21);
+    assert(d.wish.moves.length >= 4);
   },
   'the next song, a shorter one, is danced like the first, and so is a place he goes back to': () => {
     const long = { ...song(), id: 'long' }, short = { ...song({ bars: 24, bpm: 100 }), id: 'short' };
@@ -250,29 +250,28 @@ const TESTS = {
       assert(most / total <= 0.25, `${style}: ${name} takes ${(100 * most / total).toFixed(0)} % of the song`);
     }
   },
-  'the point of a song: with arms and legs on its very counts, as a bare drop everywhere else': () => {
+  'the point of a song: on its very counts, with its own hands, and nowhere else': () => {
     const music = song(), b = music.beats.beats;
     const point = { name: 'made up', kind: 'real', counts: 8, keys: 8, says: '', hands: ['vee', 'soft'], at: [b[2 + 65], b[2 + 130]], table: invented(8, 8) }; // 65: not on a one of the bars
     const { slots, total } = compose(music, known, { styles: ['kpop'], point });
     const points = slots.filter((s) => s.is === 'point');
     assert.deepEqual(points.map((s) => [s.from, s.counts]), [[65, 8], [130, 8]]);
-    assert(points.every((s) => s.limbs.armL && s.limbs.armR && s.limbs.legs && s.hands[0] === 'vee'));
-    assert(slots.every((s) => s.is === 'point' || !s.limbs), 'limbs without the point');
+    assert(slots.every((s) => s.is === 'point' ? s.hands[0] === 'vee' : !s.hands), 'the hands of the point without it');
     let at = slots[0].from;
     for (const s of slots) { assert.equal(s.from, at, 'a gap, or two at once'); at += s.counts; }
     assert(at >= total - 1);
     const seen = [];
-    dance(music, { styles: ['kpop'], point }, (t, d) => seen.push([t, !!d.limbs, d.hands?.[0]]), { from: b[60], to: b[80] });
+    dance(music, { styles: ['kpop'], point }, (t, d) => seen.push([t, d.hands?.[0] === 'vee']), { from: b[60], to: b[80] });
     const first = seen.find((s) => s[1])[0], last = seen.findLast((s) => s[1])[0];
     assert(Math.abs(first - (b[67] - 0.25)) < 0.05 && Math.abs(last - b[75]) < 0.05, `${first} to ${last}, wanted ${b[67]} to ${b[75]}`);
   },
-  'a made-up point returns with every hook; a ballad has none, and no limbs': () => {
+  'a made-up point returns with every hook; a ballad has none': () => {
     const music = song();
     const made = compose(music, known, { styles: ['kpop'], point: { name: 'ring', kind: 'made', text: '8 hit | 0 R.2,-.9 | 4 L.9,-.2', hands: ['soft', 'gun'] } });
     const hooks = made.parts.filter((p) => p.is === 'hook').length;
     assert(made.slots.filter((s) => s.is === 'point').length >= hooks && hooks > 0);
     const none = compose(music, known, { styles: ['kpop'], point: null });
-    assert(none.slots.every((s) => !s.limbs));
+    assert(none.slots.length > 10 && none.slots.every((s) => s.is !== 'point'));
   },
   'the real point may come in the middle of a song: no jump, and never the second half of one': () => {
     const music = song(), b = music.beats.beats;
@@ -280,16 +279,16 @@ const TESTS = {
     const made = { name: 'ring', kind: 'made', text: '8 hit | 0 R.2,-.9 | 4 L.9,-.2' };
     const dancer = new Dancer(known), body = new Body(), under = REST.slice();
     dancer.learn(music, { styles: ['kpop'], point: made });
-    let last = null, most = 0, told = false, limbs = 0;
+    let last = null, most = 0, told = false, fell = 0;
     for (let t = b[60]; t < b[82]; t += 1 / 60) {
       if (!told && t > b[69]) { dancer.learn(music, { styles: ['kpop'], point }); told = true; } // three counts into it
       dancer.at(t, under);
       if (last) most = Math.max(most, apart(under, last));
       last = under.slice();
-      if (t > b[70] && dancer.now === 'point real') limbs++;
+      if (t > b[70] && dancer.now === 'point real') fell++;
       body.aim(under, null);
     }
-    assert.equal(limbs, 0, 'she fell into the middle of it');
+    assert.equal(fell, 0, 'she fell into the middle of it');
     assert(most < 1.4, `a jump of ${most}`);
     const later = dancer.score.slots.filter((s) => s.name === 'point real').map((s) => s.from);
     assert.deepEqual(later, [128]);
@@ -303,7 +302,7 @@ const TESTS = {
     danced.forEach((s, c) => {
       const whole = (c >= 6 && c < 66) || (c >= 86 && c < 206), again = (c >= 72 && c < 80) || (c >= 230 && c < 238); // the point stands where the whole dance has a gap
       assert.equal(s.name, whole ? 'all of real' : again ? 'point real' : s.name, `count ${c}`);
-      assert.equal(!!s.limbs, whole || again, `limbs at ${c}`);
+      assert.equal(!!s.move, whole || again, `a move of the song at ${c}`);
       if (whole) assert.equal(c - s.from + s.skip, c - 6);
     });
     let at = score.slots[0].from;
@@ -330,7 +329,7 @@ const TESTS = {
     assert(most < 1.4, `a jump of ${most}`);
     dancer.ask('disco', b[130]);
     dancer.at(b[142], under);
-    assert(dancer.now !== 'all of real' && !dancer.fingers && !dancer.limbs, 'a wish is not heard');
+    assert(dancer.now !== 'all of real' && !dancer.fingers, 'a wish is not heard');
   },
   'five fingers of each hand follow the recording, every joint by itself, or the named shape without one': () => {
     const music = song(), b = music.beats.beats;
@@ -342,7 +341,7 @@ const TESTS = {
       d.learn(music, { point });
       d.at(b[2 + 64 + count] + 0.01, under);
       body.pose.set(under);
-      body.grow(d.limbs, 1);
+      body.grow(WHOLE, 1);
       body.solve();
       for (let i = 0; i < 60; i++) body.project([1, 0, 0, 1], 0, 0, null, 0.016, [[1, 1, 1], [1, 1, 1], [1, 1, 1]], d.hands, d.fingers);
       assert(body.count <= LIMBS);
@@ -387,16 +386,6 @@ const TESTS = {
     assert(score.slots.length > 10 && !score.styles.includes('waltz'), `${score.styles}: ${score.slots.length}`);
     assert(compose(song({ metre: 3 }), known, { styles: ['waltz'] }).styles.includes('waltz'));
   },
-  'she is a drop without limbs for most of every song, and has some only at the start of a hook or at the end': async () => {
-    const music = song();
-    for (const style of Object.keys(known.show)) {
-      const score = compose({ ...music, id: style }, known, { styles: [style] });
-      const limbed = score.slots.filter((s) => s.limbs);
-      const share = limbed.reduce((n, s) => n + s.counts, 0) / score.slots.reduce((n, s) => n + s.counts, 0);
-      assert(share <= 0.3, `${style}: ${share}`);
-      for (const s of limbed) assert(s.is === 'hook' || s.is === 'end', `${style}: ${s.name} in ${s.is}`);
-    }
-  },
   'a kick bends the knee and extends one rounded foot while the other stays planted': () => {
     const body = new Body();
     body.grow({ legs: 1 }, 1);
@@ -430,6 +419,46 @@ const TESTS = {
     assert(body.at.tipR.x > 110 && body.at.tipR.y < 0, 'her palm clears the side of the drop');
     assert(body.box[2] > body.at.tipR.x + body.at.tipR.r, 'fingers extend past the palm');
     assert.equal(body.at.tipL.r, 0);
+  },
+  'a raised lyric stand leaves the soloist room on either side of a folded screen': async () => {
+    const { Way, lens, RATE } = await import(`${WEB}/way.js`);
+    const screen = lens(475, 405);
+    for (const side of [-1, 1]) {
+      const n = RATE * 3;
+      const board = { n: 1, verse: 1, t0: 0, read: 3, on: 'stand', x: 8, z: -1.4 * side, facing: Math.PI, pan: 0.14 * side, fit: 0.8, whole: { y0: 1.6, w: 7.2, h: 2.6 } };
+      const repeat = (values) => Float64Array.from({ length: n * values.length }, (_, i) => values[i % values.length]);
+      const scene = { k: 0, t: 0, n, pad: 0, boards: [board], at: repeat([0, 2, 0]), looks: repeat([1, 0, 0]), ups: repeat([0, 1, 0]), she: repeat([10, 0, -0.4 * side, 0.8, 0]) };
+      // The lens pulls out of a miniature. The same fraction of the picture now spans twelve times the distance.
+      for (let i = n / 2; i < n; i++) scene.she[i * 5] *= 12;
+      const way = Object.assign(Object.create(Way.prototype), { scenes: [scene], points: [[0, 3]], lens: screen, near: repeat([1]) });
+      way.solo(scene);
+      const stand = way.host(board)[0].parts[0];
+      for (const t of [1, 1.5 - 1 / RATE, 1.5, 2]) {
+        const [x, y, z, r] = way.read(scene, 'she', t, [], 5);
+        assert((side * z - 1.65 * r) / x > (side * board.z + stand.w / 2) / (board.x - stand.d / 2), 'the stand hides her');
+        assert((Math.abs(z) + r * 2.8) / x < screen.tx, 'her fingertips leave the frame');
+        assert(r / x * 475 / screen.tx > 50 && y === 0, 'she is tiny or floating');
+      }
+    }
+  },
+  'the camera can pass behind her without changing the dance, the jump or the standing foot': () => {
+    const body = new Body();
+    body.grow({ armL: 1, armR: 1, legs: 1 }, 1);
+    const step = pose({ handR: [0.95, -0.2, 0.2], footL: [-0.4, 0.6, 0.1], lift: 14 });
+    body.pose.set(step);
+    for (const a of [0, Math.PI / 2, Math.PI, -Math.PI / 2, 0]) {
+      body.view = a;
+      body.solve();
+      body.project([1, 0, 0, 1], 0, 0, null, 0.016, [[1, 1, 1], [1, 1, 1], [1, 1, 1]]);
+      assert.deepEqual(body.pose, step);
+      assert(Math.abs(body.box[3] - (60 - 14 * 0.85)) < 0.01);
+      assert(Math.abs(body.seen[AT.face + 2] - Math.cos(a)) < 0.01);
+      const { tipR, toeL, toeR } = body.at;
+      assert(toeL.y < toeR.y - 20);
+      if (Math.abs(Math.sin(a)) > 0.9) assert(tipR.z * -Math.sin(a) > 90);
+      else assert(tipR.x * Math.cos(a) > 90);
+      assert(body.strokes.every(Number.isFinite));
+    }
   },
   'at rest she is the round drop she always was': () => {
     const body = new Body();

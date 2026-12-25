@@ -2,9 +2,10 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
-from test_stage_sandbox import StageTest
+from test_stage_sandbox import StageTest, common
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/stage"))
 
@@ -48,6 +49,17 @@ class LeavingTest(StageTest):
     def test_dances_are_never_touched(self) -> None:
         for folder, _, _ in tidy.FOLDERS:
             self.assertFalse((tidy.DATA / "dances").is_relative_to(folder), folder)
+
+    def test_the_pattern_library_is_not_part_of_any_temporary_folder(self) -> None:
+        for folder, _, _ in tidy.FOLDERS:
+            self.assertFalse(common.TILES.is_relative_to(folder), folder)
+
+    def test_only_the_overnight_round_reclassifies_patterns(self) -> None:
+        with mock.patch.object(tidy, 'FOLDERS', ()), mock.patch('tile_index.review', return_value=(1, 0)) as review:
+            for hour in (2, 3, 4, 15):
+                with mock.patch.object(tidy.time, 'localtime', return_value=mock.Mock(tm_hour=hour)):
+                    tidy.main()
+                self.assertEqual(review.call_count, int(hour >= 3))
 
     def test_time_passes_and_the_rest_leaves(self) -> None:
         self.put("a.webp", 1, 20 / 24, made_days_ago=20 / 24)

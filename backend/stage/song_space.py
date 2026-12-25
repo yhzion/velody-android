@@ -17,16 +17,19 @@ import time
 from collections import Counter
 from collections.abc import AsyncIterator
 
+import atmosphere
 import models
 import song_stock as stock
+import surfaces
+import tile_index
 import type_direction
 
 log = logging.getLogger("song_space")
-KINDS = ("plaster stone concrete marble wood metal glass cloth brick tile asphalt sand leaf snow lacquer light paper water windows ice rust glitter grass stripes checker planks velvet squares led dots feather").split()
+KINDS = ("plaster stone concrete marble wood metal glass cloth brick tile asphalt sand leaf snow lacquer light paper water windows ice rust glitter grass stripes checker planks velvet squares led dots feather plastic").split()
 PARTS = ("block post cone ball dome arch ring stair sheet rope gable tree rock crystal disc tube tuft leafs bell bottle cup drop wheel figure umbrella shade horn bulb coil truss row keys dart beam "
          "heart star moon cloud bolt crown wing hand flame fish bird butterfly gear arrow guitar car wave whale cat sail ridge").split()
 AIRS = "dust rain snow ash petals leaves sparks bubbles none".split()
-MOVES = "walk glide low rise sink high fly push still".split()
+MOVES = "walk glide low rise sink high fly push still orbit".split()
 HOWS = "one ring both left right over scatter far".split()
 BOARDS = "stand wall hang wrap float door scatter shadow road".split()  # how a line can stand in the place
 LINKS = "into out onto lift under".split()  # how one scene leads into the next, see web/way.js; while it tilts there is nothing to be seen but the ground
@@ -86,7 +89,12 @@ THINGS of the store, take them by name wherever they fit: {THINGS}
 
 Write only lines of this form, in this order, no other text:
 IDEA: the director's idea in your words, under 25 words
-MOVE: one of {MOVES}      (push goes straight to the hero, rise and sink change height, orbit goes round it)
+MOVE: one of {MOVES}      choose ONE long motivated move. Push in to isolate a gesture, track across a verse, orbit a discovery, or hold still to build tension. Carry the previous motion through the doorway. No restless changes or beat-by-beat zooms.
+WEATHER: kind shape direction force intent peak      outdoors only. Direct a physical force that carries the emotional turn of these words, not decoration. A quiet passage may need still. Do not repeat the same effect from scene to scene. Use WEATHER: still if none is needed.
+        kind and shape: rain (mist, threads, sheets), snow (powder, flakes, flurry), wind (leaves, petals, dust), sun (honey, shafts, glint; daylight only), cloud (veil, banks, storm).
+        destination relative to the opening view, NOT the source: left (right to left), right (left to right), towards (the lens), away (the horizon), cross (diagonally right). For sun, specify where it appears. force: 0-100. intent: build (gather pressure), reveal (clear the view), sweep (a gust) or linger (sustained). peak: percent into the scene, 15-85, when the change matters most. Example: WEATHER: rain threads left 42 reveal 65
+TEXTURE floor: name       choose the exact material or motif that tells the idea. Use the library name if it fits. If the pattern is missing, do NOT substitute a different one: the painter makes it from your new name (2 to 5 lowercase English words joined by hyphens). Never ask for lettering, people or pictures of objects. Keep terrain natural: no wood or masonry over snow, grass or sand. Use plain to keep the original, always for water, glass or lights.
+TEXTURE body: name        optional. Only name a distinctive detail central to this scene. Likewise for TEXTURE trim or TEXTURE cloth on separate lines. Omit the rest; they already have natural surfaces.
 HERO: thing move L12       a thing of the store or your own FORM; everyday things are made as large as a house by themselves. move is one of turning, swinging, floating, beating, toppling, rising, growing, shrinking; with a line's number it
         begins when that line is sung
 SET: thing how every 12 distance 5; thing how every 9 distance 6 toppling L12       1 to 3 more things, both numbers in metres, the move and its line only when they tell something. how is one of both, left, right (rows along the way), over (across the way: one goes through or under it), ring (around the hero), far (on the horizon)
@@ -101,7 +109,7 @@ SHE: act [L12]; act [L14]       1 to 3 things Velody does with the hero, by line
         behind (looks out from behind it), above (floats over it), inside (in the middle of it)
 L12: board act       optional, for at most 2 lines, by number: how it stands and what its letters do when sung, one of {ACTS}. Only where the words tell it."""
 SCENERY = {q.split()[0] for place in stock.PLACES.values() for q in (*place["set"].split("; "), *place["extra"], *place["back"].split())}
-STUFF = "plaster stone concrete marble wood metal cloth brick tile lacquer paper ice rust glitter stripes checker planks velvet dots feather".split()
+STUFF = "plaster stone concrete marble wood metal cloth brick tile lacquer paper ice rust glitter stripes checker planks velvet dots feather plastic".split()
 _things = ", ".join(n for n, (_, words) in stock.THINGS.items() if words or n not in SCENERY)
 JOURNEY = (JOURNEY.replace("{PLACES}", "\n".join(f"{n}: {q['is']}" for n, q in stock.PLACES.items())).replace("{THINGS}", _things).replace("{HOLES}", ", ".join(stock.HOLES)).replace("{TOPS}", ", ".join(stock.TOPS)).replace("{STUFF}", ", ".join(STUFF))
            .replace("{DAY}", "; ".join(f"{n} ({q['is']})" for n, q in stock.LIGHTS.items() if q["day"])).replace("{NIGHT}", "; ".join(f"{n} ({q['is']})" for n, q in stock.LIGHTS.items() if not q["day"])))
@@ -237,10 +245,15 @@ def read_journey(text: str, scenes: list[dict]) -> dict | None:
     return out
 
 
-def scene_prompt(journey: dict, k: int, one: dict, text: dict[int, str], wishes: str = "") -> str:
+def scene_prompt(journey: dict, k: int, one: dict, text: dict[int, str], wishes: str, library: str, matters: dict) -> str:
     """What the hand gets that dresses scene k: the journey in short, its own part of it and what comes before and after."""
     told = [q["told"] for q in journey["scenes"]]
     rows = [f"{name.upper()}: {journey[name]}" for name in ("rule", "world") if name in journey]
+    rows.append('Surfaces: ' + ', '.join(f"{role} is {matters[role]['kind']}" for role in surfaces.ROLES))
+    rows.append(f"Texture library (use only the names, not the descriptions in parentheses): {library}")
+    place = journey['scenes'][k].get('place')
+    if place in stock.PLACES:
+        rows.append(f"Location: {stock.PLACES[place]['is']} ({'indoors: no weather' if place in INDOORS else 'outdoors'}).")
     if k:
         rows.append(f"The scene before: {told[k - 1]}")
     rows += [f"YOUR SCENE, S{k}, {one['end'] - one['t']:.0f} s, energy {round(one['energy'] * 10)} of 10{', the hook: the largest and brightest of all' if one['hook'] else ''}: {told[k]}",
@@ -347,6 +360,10 @@ def read_scene(text: str) -> dict:
         low = value.lower()
         if key == "IDEA":
             plan["idea"] = value[:300]
+        elif key == 'WEATHER' and (weather := atmosphere.read(low)):
+            plan['weather'] = weather
+        elif key == "TEXTURE" and name.lower() in surfaces.ROLES and surfaces.NAME.fullmatch(low):
+            plan.setdefault("patterns", {})[name.lower()] = low
         elif key == "MOVE":
             plan["move"] = next((w for w in re.findall(r"[a-z]+", low) if w in MOVES), "glide")
         elif key == "HERO":
@@ -542,6 +559,7 @@ def _dressed(plan: dict, look: dict, stuff: list[str], hook: bool) -> dict:
 def whole(plan: dict, ink: str, palette: list[str], look: dict, stuff: list[str], one: dict, seed: int = 0) -> dict:
     """One scene as the page can use it, from its place, its light, its hero and what stands along the way."""
     plan = _dressed(plan, look, stuff, one["hook"])
+    atmosphere.light(plan, stock.LIGHTS[plan['mood']]['day'], plan['place'] in INDOORS, seed)
     place = stock.PLACES[plan["place"]]
     hero = plan.pop("hero")
     own = [{"every": 0, "off": 0, "size": 1.0, **q} for q in plan.get("set", []) if q["form"] != hero["form"]]
@@ -596,6 +614,7 @@ def chain(kept: list[dict], coming: list[tuple[dict, dict, dict]]) -> list[dict]
         if len(out) and out[-1]["link"] == "onto":
             _under_the_sky_of(scene, out[-1])
         _dry(scene, [q["ground"]["wet"] for q in out[-2:]])
+        surfaces.dress(scene)
         out.append(scene)
     return out
 
@@ -605,7 +624,7 @@ def _dry(scene: dict, before: list[float]) -> None:
     in which there was one just `before`."""
     ground = scene["ground"]
     matter = scene["matters"][ground["matter"]]
-    if matter["kind"] == "water" or scene["link"] == "under" or ground["wet"] > 0.6 and max(before, default=0) < 0.3:
+    if matter["kind"] == "water" or scene["link"] == "under" or scene.get('atmosphere', {}).get('kind') == 'rain' or ground["wet"] > 0.6 and max(before, default=0) < 0.3:
         return
     ground["wet"] = 0.0
     if matter["kind"] == "lacquer":  # this one mirrors by itself
@@ -614,7 +633,11 @@ def _dry(scene: dict, before: list[float]) -> None:
 
 def _under_the_sky_of(scene: dict, before: dict) -> None:
     """What lies on a thing of the scene before has that scene's sky above it, so it has its light and its colours, too. It keeps what its own floor is made of."""
-    floor = {**(scene if stock.LIGHTS[scene["mood"]]["day"] == stock.LIGHTS[before["mood"]]["day"] else before)["matters"]["floor"], "kind": scene["matters"]["floor"]["kind"], "glow": scene["matters"]["floor"]["glow"]}
+    floor = dict(scene["matters"]["floor"])
+    if stock.LIGHTS[scene["mood"]]["day"] != stock.LIGHTS[before["mood"]]["day"]:
+        floor["color"] = before["matters"]["floor"]["color"]
+        if not stock.LIGHTS[before['mood']]['day'] and scene.get('atmosphere', {}).get('kind') == 'sun':
+            del scene['atmosphere']
     scene |= copy.deepcopy({key: before[key] for key in ("sky", "light", "haze", "ink", "mood")}) | {"matters": {**copy.deepcopy(before["matters"]), "floor": floor}}
 
 
@@ -721,6 +744,7 @@ def by_rule(track: dict, scenes: list[dict], sheet: dict[str, str], genre: str |
         stands = stock.PLACES[place]["words"].split()
         plan = {"place": place, "mood": mood, "letters": _letters(sheet), "hero": {"form": hero, **({"moves": stock.LIVES[hero]} if hero in stock.LIVES else {})}, "words": [*stands[k % len(stands):], *stands[:k % len(stands)]], "she": [{"act": DEEDS[(seed[8] + k) % len(DEEDS)]}],
                 "move": "rise" if one["hook"] and k > len(scenes) / 2 else ("glide", "walk", "low", "push", "sink")[(seed[9] + k) % 5]}
+        plan['weather'] = atmosphere.theme(f"{words} {track.get('title', '')} {sheet.get('LIGHT', '')}", seed[(k + 13) % 20], one['energy'])
         out.append(whole(plan, ink, palette, looks[k], stuff_of("", genre, seed), one, seed[(k + 5) % 20]))
     _turned(journey["scenes"], looks, scenes)
     return journey, out
@@ -757,6 +781,7 @@ def _from_journey(journey: dict, scenes: list[dict], text: dict[int, str], looks
                     "set": [{"form": n, "how": ("left", "right")[(i + k) % 2], "every": 12.0 + 3 * i, "off": round(_measure(stock.thing(n))[1] + 3.2, 1), "size": 1.0} for i, n in enumerate(beside)],
                     "she": [{"act": q, **({"at": told["at"]} if told.get("at") is not None else {})} for q in told.get("she", [])] or [{"act": DEEDS[(seed[8] + k) % len(DEEDS)]}],
                     "move": "rise" if one["hook"] and k % 2 else ("glide", "walk", "push", "low", "sink")[(seed[9] + k) % 5]})
+        out[-1]['weather'] = atmosphere.theme(f"{words} {told['told']}", seed[(k + 13) % 20], one['energy'])
     return out
 
 
@@ -798,7 +823,8 @@ async def described(about: str, scenes: list[dict], text: dict[int, str], sheet:
     async def one(k: int) -> tuple[int, dict | None]:
         async with places:  # in the order in which they are asked for: the next scene first
             try:
-                return k, read_scene(await asyncio.to_thread(ask, SCENE, scene_prompt(journey, k, scenes[k], text, wishes), model, stop))
+                prompt = scene_prompt(journey, k, scenes[k], text, wishes, library, made[k]['matters'])
+                return k, read_scene(await asyncio.to_thread(ask, SCENE, prompt, model, stop))
             except Exception as why:  # noqa: BLE001  it stays as the director told it
                 log.warning("scene %d was not dressed by %s: %s", k, model, str(why)[:160])
                 return k, None
@@ -824,6 +850,7 @@ async def described(about: str, scenes: list[dict], text: dict[int, str], sheet:
                 return whole({**copy.deepcopy(plan), "letters": _letters(sheet)}, ink, palette, looks[k], stuff, scenes[k], seed[(k + 5) % 20])
             made = {k: made_of(k, told[k]) for k in range(first, len(scenes))}
             yield journey, made
+            library = await asyncio.to_thread(tile_index.catalogue, ' '.join(q['told'] for q in journey['scenes']))
             limit.reschedule(asyncio.get_running_loop().time() + WRITER_S)
             writing += [asyncio.create_task(one(k)) for k in range(first, len(scenes))]
             for work in asyncio.as_completed(writing):

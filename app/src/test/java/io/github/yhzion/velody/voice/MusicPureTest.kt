@@ -58,6 +58,37 @@ class MusicPureTest {
     }
 
     @Test
+    fun `a selection identifies an occurrence, not a song or its position before shuffle`() {
+        val order = PlayOrder(kotlin.random.Random(12))
+        val a = Track("a")
+        val b = Track("b")
+        val c = Track("c")
+        order.start(a)
+        order.add(listOf(b, c))
+        assertEquals(b, order.advance(a))
+        order.add(listOf(a))
+        val list = order.playlist()!!
+        assertEquals(listOf(a, b, c, a), list.entries.map { it.track })
+        val first = list.entries.first().key
+        val last = list.entries.last().key
+        order.toggle()
+        assertEquals(a, order.select(list.current, last))
+        assertEquals(c, order.next)
+        assertNull(order.select(list.current, first))
+        assertEquals(a, order.select(last, first))
+        assertEquals(b, order.next)
+        assertEquals(a, order.select(first, last))
+        assertEquals(b, order.advance(a))
+        assertEquals(c, order.advance(b))
+        assertNull(order.next)
+        order.clear()
+        order.start(a)
+        order.add(listOf(b))
+        assertNull(order.select(first, list.current))
+        assertEquals(b, order.next)
+    }
+
+    @Test
     fun `a song silenced by a call goes on after it unless the boss paused it`() {
         val interruption = Interruption()
         assertFalse("nothing was silenced", interruption.end())

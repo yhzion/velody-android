@@ -50,6 +50,7 @@ import io.github.yhzion.velody.voice.Mode
 import io.github.yhzion.velody.voice.PreviewVoiceController
 import io.github.yhzion.velody.voice.UiState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -516,6 +517,7 @@ class HoldToTalkPictureTest {
         for (scale in scales) for (muted in listOf(true, false)) {
             val bounds = compose.onNodeWithTag("$muted $scale").getUnclippedBoundsInRoot()
             assertTrue("muted $muted at $scale: ${bounds.right - bounds.left}", bounds.right - bounds.left <= 88.dp)
+            assertTrue("microphone leaves room for the player: $bounds", bounds.bottom - bounds.top <= 82.dp)
         }
         for (text in listOf("음소거", "마이크 켜짐")) {
             val shown = labels(text)
@@ -527,6 +529,25 @@ class HoldToTalkPictureTest {
                 assertEquals(ink.copy(alpha = 0.82f), label.layoutInput.style.color)
             }
         }
+    }
+
+    @Test
+    fun thePlayerMicrophoneIsOneCircleAndStillTogglesListening() {
+        var muted by mutableStateOf(true)
+        compose.setContent {
+            MuteButton(muted, Color.White, { muted = !muted }, inPlayer = true)
+        }
+        pass(100)
+        val mic = compose.onNodeWithContentDescription("마이크")
+        val bounds = mic.getUnclippedBoundsInRoot()
+        assertTrue(kotlin.math.abs((bounds.right - bounds.left).value - 62f) < 0.5f)
+        assertEquals(bounds.right - bounds.left, bounds.bottom - bounds.top)
+        compose.onNodeWithText("음소거").assertDoesNotExist()
+        mic.assertIsOff().performTouchInput { down(center); up() }
+        compose.runOnUiThread { Snapshot.sendApplyNotifications() }
+        assertFalse(muted)
+        pass(100)
+        mic.assertIsOn()
     }
 
     @Test

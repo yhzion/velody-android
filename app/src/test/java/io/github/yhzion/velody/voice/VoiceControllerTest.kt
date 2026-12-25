@@ -497,6 +497,28 @@ class VoiceControllerTest {
     }
 
     @Test
+    fun pickingAnotherTrackSkipsNoWaitingRequestAndIgnoresAnOldTap() {
+        goOnline()
+        playSong()
+        val tracks = listOf("t2", "t3").map { Track(it, 200_000, "http://bridge/media/$it") }
+        hooks.onEvent(ServerEvent.Music("queue", null, tracks))
+        pass(100)
+        val list = controller.ui.value.music.playlist!!
+        controller.selectTrack(list.current, list.entries.last().key)
+        pass(200)
+        val selected = controller.ui.value.music
+        assertEquals("t3", selected.current?.id)
+        assertTrue(selected.playing)
+        assertEquals("t2", link.sent("playback").last().getString("next_id"))
+        controller.selectTrack(list.current, list.entries[1].key)
+        pass(100)
+        assertEquals("t3", controller.ui.value.music.current?.id)
+        controller.music("previous")
+        pass(200)
+        assertEquals("t1", controller.ui.value.music.current?.id)
+    }
+
+    @Test
     fun powerOffSurvivesRestartAndLateCallbacks() {
         goOnline()
         controller.toggleMute()
