@@ -151,6 +151,7 @@ class Answer(Stream):
         self.served: set[str] = set()  # the models that really wrote it
         self.enough = False
         self.changes: list[str] = []
+        self.pop = None  # it lies above a song as a card (director.Session.ask): its words only
 
     # -- the course of an answer
 
@@ -190,7 +191,7 @@ class Answer(Stream):
 
     async def _know(self) -> bool:
         """Waits for the facts; meanwhile it is settled in which light and with which pictures they will be shown."""
-        if not self.optional:
+        if not self.optional and self.pop is None:
             self.plan = self.work.create_task(self._plan())
         if self.facts is None:
             return True
@@ -221,7 +222,7 @@ class Answer(Stream):
 
     async def _open(self):
         """The words of the answer, begun with the facts and put up in their light."""
-        settled = None if self.optional else self.work.create_task(self._settle())
+        settled = None if self.optional or self.pop is not None else self.work.create_task(self._settle())
         lead = "" if self.optional or not self._light_here() else spot(self._words_at())
         async for cue in self._read(self._child("open", prompts.opening_prompt(
                 self.ask, self.data, self._space(), light=prompts.unify(self._light_here()), lead=lead,
