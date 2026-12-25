@@ -37,6 +37,7 @@ import vectors
 import cards
 import lesson
 import prompts
+import song_concept
 from common import DATA, DEFAULT_MODEL, MATERIALS, PORT, RECORDINGS, SONGS, TILES, TOKEN_FILE, WEB
 from cues import FULL, TAG, attr, box, into, outline, share, spot, with_attr
 from streams import AHEAD, Answer, is_look
@@ -1088,6 +1089,18 @@ async def being_made(f: Path):
                 painter.painting.pop(f.name, None)
 
 
+async def cover(asked: dict[str, list[str]]) -> Path | None:
+    """The album cover of a song in the playlist that has not been played yet."""
+    title, artist = (asked.get(key, [""])[0].strip()[:200] for key in ("title", "artist"))
+    if not title or not artist:
+        return None
+    try:
+        return await asyncio.wrap_future(song_concept.coming_sleeve({"title": title, "artist": artist}))
+    except Exception as exc:  # noqa: BLE001 - the row has a colour of its own
+        log.info("no cover for %s: %s", title, repr(exc)[:160])
+        return None
+
+
 def beside_the_phone(request) -> str | None:
     """Where a browser goes that opens the screen of a phone which shows it already: there it may look on."""
     asked = {k: v[0] for k, v in parse_qs(urlsplit(request.path).query).items()}
@@ -1104,7 +1117,12 @@ async def process_request(connection, request):
         return Response(302, "Found", Headers([("Location", there), ("Cache-Control", "no-store"), ("Content-Length", "0")]), b"")
     if path in ("/ws", "/control"):
         return None
-    found = locate(path)
+    if path == "/cover":
+        found = await cover(parse_qs(urlsplit(request.path).query)), "private, max-age=3600"
+        if not found[0]:
+            return connection.respond(404, "not found\n")
+    else:
+        found = locate(path)
     if found is None:
         return connection.respond(403, "forbidden\n")
     f, keep = found

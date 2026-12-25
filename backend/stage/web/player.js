@@ -1,6 +1,7 @@
 // Android owns the order and player. Keys identify visits, even when the same track occurs twice.
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const cover = (url) => /^\/media\/heard\/[a-f0-9]{12}-cover\.webp$/.test(url) ? url : '';
+const waiting = ({ id, title, artist }) => title && artist && !id.startsWith('velody-') ? `/cover?${new URLSearchParams({ title, artist })}` : ''; // the stage looks for it when the row comes into view
 const text = (element, value) => { if (element.textContent !== value) element.textContent = value; };
 
 function art(box, url, id) {
@@ -127,7 +128,7 @@ export class Player {
       const b = document.createElement('button');
       b.dataset.entry = track.key;
       b.innerHTML = '<span class="art"><img alt="" loading="lazy" draggable="false"></span><span class="credits"><strong></strong><small></small></span><span class="time"></span>';
-      art(b.firstElementChild, this.covers.get(track.id), track.id);
+      art(b.firstElementChild, this.covers.get(track.id) || waiting(track), track.id);
       const title = track.title || '제목 없음';
       text(b.querySelector('strong'), title);
       text(b.querySelector('small'), track.artist);
