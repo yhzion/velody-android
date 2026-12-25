@@ -136,6 +136,8 @@ NO_PRESS = "보스가 버튼을 누르지 않았다. 하지 않았다"
 APP_NEWS = "벨로디 앱을 고치는 일의 소식"  # on the screen; the words of the request are no subject to draw
 # What the screen is told when work is handed to the agent. "Under way" alone was drawn as "it is being added" before he had agreed to anything (1.2.0).
 HANDED_OVER = "맡아서 준비하는 중. 아직 바꾸거나 보낸 것은 없다"
+WAITS_FOR_TURN = "맡겼다. 다른 일이 끝나야 시작할 수 있어서 차례를 기다리는 중. 아직 바꾸거나 보낸 것은 없다"  # on the screen: what runs now ends first
+TOLD_IT_WAITS = "에이전트에게 맡겼다. 아직 시작하지 못했다. 다른 일이 끝나야 시작할 수 있어서 차례를 기다린다. 보스가 다시 말할 필요는 없다"  # what the mind is told, to tell him
 
 # "다시 틀어 줘" over a song that may be what was heard: it speaks of playing. "다시 사랑한다 말할까" is a line of one, and "한 번 더" or "또 다시" may be.
 _AGAIN_RE = re.compile(r"(?=.*(?:다시|또|한번더|처음|반복))(?:.*(?:틀어|재생).*|(?=.*(?:들려|들을|듣|해줘|해주세요|처음부터다시|다시처음부터))(?:이|그|방금|노래|음악|곡|거|좀|한번|더|또|다시|처음|부터|으로|반복|들려|들을|듣|고싶어|래|해|줘|주세요|요)+)")
@@ -330,6 +332,7 @@ class Actions:
         self._background: set[asyncio.Task] = set()
         self._acted: set[str] = set()  # the jobs that have wanted something done outside their box
         self._replaced: set[str] = set()  # the jobs of a request that he has corrected: nobody speaks of them any more
+        self._handed: dict[int, list] = {}  # the jobs handed over while a button he pressed is carried out (``_settled``), by phone: he may have to hear that one waits
         self._shown: dict[str, str] = {}  # the last answer he asked for on each phone's screen
         self._skies: dict[tuple, tuple[float, asyncio.Future]] = {}
         self._line: dict[str, list[tuple[Question | None, Callable]]] = {}  # what is to be settled with him, one after the other
@@ -798,7 +801,7 @@ class Actions:
         for n, job in enumerate(jobs, 1):
             if job.state == "working":
                 state = f"하는 중, {int((now - job.at) / 60)}분째." if now - job.at >= 60 else "방금 시작했다."
-                state += "" if job.launched else " 메일이나 일정을 읽는 일과는 함께 하지 않아서 차례를 기다린다."
+                state += "" if job.launched else " 다른 일과 함께 돌 수 없어서 하던 일이 끝나야 시작한다. 지금은 차례를 기다린다."
                 state += (" 보스의 버튼을 기다린다" if job.private else f" 보스의 버튼을 기다린다: {job.waits}") if job.waits else f" 지금: {doing}" if (doing := self.agent.doing(job)) else ""
             else:
                 state = {"done": "끝났다", "failed": "끝내지 못했다", "stopped": "보스가 멈췄다"}[job.state] + f", {int((now - job.ended) / 60)}분 전."
@@ -1233,7 +1236,12 @@ class Actions:
             phone.context["last_order"] = (order, time.time())
             # What she has said may come from a page: it goes along only when the order points at it, or he has agreed to it.
             said = turn.turns if agreed or after or kind == "task" and consent.points(turn.words) else [line for line in turn.turns if line[0] == "user"] if kind == "task" else ()
-            await self.entrust(phone, order, kind, said, moment, proof, after, private, turn.given)
+            job = await self.entrust(phone, order, kind, said, moment, proof, after, private, turn.given)
+            if not job.launched:  # something runs that it must not run beside: his words are kept, and he is not asked to say them again
+                turn.later = TOLD_IT_WAITS
+                self.stage.facts(moment, {"state": WAITS_FOR_TURN}, private=private)
+                if (handed := self._handed.get(id(phone))) is not None:  # he pressed a button for it (``_settled``): she tells him there
+                    handed.append(job)
 
         before, at = session.context.get("last_order", ("", 0.0))
         adds = turn.at - at < SCRAP_S and consent.about_tabs(before) and not consent.says_all(turn.words)  # "개발 서버에만"
@@ -1271,8 +1279,6 @@ class Actions:
         private = needs is not None or after is not None and self.about_his(after) or session.context.get("private_last", False) and consent.points(turn.words)
         if not told and not private and self.confides_mail(session):  # not even to be read on a button
             raise Refused("보스의 메일이나 일정에 있던 것을 인터넷에서 찾거나 화면에 띄우지 않는다. 무엇을 할지 보스가 직접 말해 달라고 한다")
-        if private and (busy := [job.order for job in self.agent.recent() if job.state == "working" and not job.private]):
-            raise Refused(f"다른 일을 하는 동안에는 메일이나 일정을 읽지 않는다. 지금 하는 일: {busy[0][:60]}. 그 일이 끝나거나 그 일을 멈추면 읽을 수 있으니 그때 다시 말해 달라고 한다")
         if needs is not None and not means.allowed(needs) and (_GOOGLE_RE.search(told or order) or not company.reads(needs.name)):
             return self.may_read(needs, partial(hand_over, order=told or order, agreed=True))
         if told and not turn.overheard:
@@ -1853,17 +1859,24 @@ class Actions:
         if run and question.button:
             run = partial(self.by_button, question=question, nth=nth, pressed=reply)
         if run:
-            if offer is None:
-                await run(phone)
-                return True
+            self._handed[id(phone)] = handed = []
             try:
-                done = await self.carry_out(phone, offer, run)
-            except Exception:
-                log.exception("what he agreed to failed")
-                await tell_about(self, phone, question.text, {"failed": "하다가 막혀서 하지 못했다"}, plain=NO_MODEL)
-                return True
-            if done and question.say and question.buttons[nth] is not NO:
-                await self.tell(phone, question.say)
+                if offer is None:
+                    await run(phone)
+                else:
+                    try:
+                        done = await self.carry_out(phone, offer, run)
+                    except Exception:
+                        log.exception("what he agreed to failed")
+                        await tell_about(self, phone, question.text, {"failed": "하다가 막혀서 하지 못했다"}, plain=NO_MODEL)
+                        return True
+                    if done and question.say and question.buttons[nth] is not NO:
+                        await self.tell(phone, question.say)
+                if any(not job.launched for job in handed):  # what he agreed to cannot begin at once: he hears it, as after an order of his own
+                    await self.tell(phone, answer.WAITS)
+            finally:
+                self._handed.pop(id(phone), None)
+            return True
         elif question.buttons[nth] is NO:
             if offer is not None and self.undecided(phone, question, offer):
                 del phone.context["offers"]["action"]
@@ -1914,9 +1927,9 @@ class Actions:
 
     # --------------------------------------------------- the boss's agents
 
-    async def entrust(self, session, order: str, kind: str, turns: list, moment: str, proof=None, after=None, private: bool = False, given: list | None = None) -> None:
-        """The one door to a job of the agent. ``kind``: "order", what goes to a tab, passes only when it is known to be harmless or
-        with the button he pressed (``proof``); "task" can do nothing outside its box by itself."""
+    async def entrust(self, session, order: str, kind: str, turns: list, moment: str, proof=None, after=None, private: bool = False, given: list | None = None) -> Any:
+        """The one door to a job of the agent; returns the job, begun or waiting for its turn. ``kind``: "order", what goes to a tab, passes only when it
+        is known to be harmless or with the button he pressed (``proof``); "task" can do nothing outside its box by itself."""
         if kind != "task" and not consent.harmless(kind, order):
             pressed_for(proof)
         self.forget_private(session)
@@ -1942,15 +1955,19 @@ class Actions:
             if given is not None:
                 given.remove(starting)  # there is no job
             raise
+        return starting.result()
 
     async def follow(self, job, moment: str = "") -> None:
         """Stay with a job until it ends, also with one from before a restart: do outside what it proposes, and tell what came of it."""
-        taken = set()
+        taken, waiting = set(), bool(moment) and not job.launched  # ``waiting``: the screen says it waits for its turn, until it begins
         while (await asyncio.to_thread(self.agent.look, job)).state == "working":
             for number in [n for n in job.acts if n not in taken]:
                 taken.add(number)
                 self._acted.add(job.id)
                 self.spawn(self._outside(job, number, moment))
+            if waiting and job.launched:  # its turn has come
+                waiting = False
+                self.stage.facts(moment, {"state": HANDED_OVER}, private=job.private or self.holds_his(job))
             await asyncio.sleep(JOB_LOOK_S)
         if not job.told:
             await self.deliver(job.device, partial(self._job_news, job=job, moment=moment), JOB_NEWS_S)
