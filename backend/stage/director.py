@@ -283,6 +283,7 @@ class Session:
             self.board.clear()
             self.resting = True
             self.keep_question()
+            self.show_watchers({"type": "clear"}, *self.board.values())  # a big screen must not keep what the phone has given up
         cleared = self.resting and have.keys() - {"rest"} and not any(msg["type"] == "cue" for msg in self.board.values())  # while it was away, and nothing has come since that its past could give way to
         if self.board or cleared:
             async with self.line:
@@ -901,8 +902,8 @@ async def ws_handler(ws):
     asked = parse_qs(url.query)
     if url.path == "/control":
         await control_link(ws)
-    elif "watch" in asked:
-        await watch_link(ws, asked["watch"][0])
+    elif "watch" in parse_qs(url.query, keep_blank_values=True):  # an empty name is still no phone's page
+        await watch_link(ws, asked.get("watch", [""])[0])
     else:
         await page_link(ws, asked.get("device", ["browser"])[0])
 

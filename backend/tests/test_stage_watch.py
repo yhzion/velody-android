@@ -2,8 +2,11 @@
 import asyncio
 import json
 import sys
+import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "stage"))
 import director  # noqa: E402
@@ -131,6 +134,27 @@ class Watching(unittest.IsolatedAsyncioTestCase):
         await self.tell(again, HELLO)
         self.assertIn({"type": "watched", "on": True}, again.got)
         self.assertTrue(self.big.got[-1]["here"])
+
+    async def test_what_the_phone_has_given_up_leaves_the_big_screen_too(self) -> None:
+        self.open(director.watch_link, self.big)
+        await self.s.send({"type": "moment"})
+        await self.s.send({"type": "cue", "stream": "q", "xml": '<cue id="a">one</cue>'})
+        await self.tell(self.phone, None)
+        self.s.at = time.monotonic() - director.KEPT_S - 1  # an answer of long ago
+        self.big.got.clear()
+        again = Link()
+        with mock.patch.object(director, "store", lambda: SimpleNamespace(world=lambda hello: None)):
+            self.open(director.page_link, again)
+            await self.tell(again, {**HELLO, "have": {}})
+        self.assertEqual(self.big.kinds(), ["shape", "clear"])
+
+    async def test_an_empty_name_is_never_the_phones_page(self) -> None:
+        nameless = Link()
+        nameless.request = SimpleNamespace(path="/ws?watch=")
+        self.links.append(asyncio.create_task(director.ws_handler(nameless)))
+        await asyncio.sleep(0.02)
+        self.assertEqual(director.session("browser").pages, [])
+        self.assertEqual(nameless.kinds(), ["shape", "clear"])
 
 
 if __name__ == "__main__":
