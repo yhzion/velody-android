@@ -301,6 +301,28 @@ class AgentJobsTest(JobsCase):
         self.assertEqual([spec["means"] for spec in made], [[], ["mail"]])
 
 
+class QueueTest(unittest.TestCase):
+    """The pills of the queue (``actions.queue_of``)."""
+
+    def test_the_words_of_a_pill_are_the_order_without_its_plea(self):
+        for order, words in (("새 메일 알려 줘", "새 메일"), ("사진 정리해 줘", "사진"), ("성탄절 감사예배 일정을 잡아 줘", "성탄절 감사예배 일정"), ("김 대리한테 못 간다고 메일 보내 줘", "김 대리한테 못 간다고 메일"),
+                             ("고양이 그려 줘", "고양이"), ("이거 해 줘", "이거"), ("좀 알려줘", "좀 알려줘"), ("다운로드 폴더에서 계약서 좀 찾아 줘", "다운로드 폴더에서 계약서"), ("회의록 써 줘", "회의록"),
+                             ("에이전트한테 구구단 19단을 계산해서 말하게 해 줘. 파일은 만들지 마.", "구구단 19단"), ("에이전트한테 일정에 쓸 짧은 문장 세 개를 지어서 말하게 해 줘. 파일은 만들지 마.", "일정에 쓸 짧은 문장 세 개")):
+            self.assertEqual(actions._pill(order), words, order)
+        cut = actions._pill("단어 " * 40)
+        self.assertEqual((len(cut) <= actions.QUEUE_CHARS, cut.endswith("…")), (True, True))
+
+    def test_one_of_each_kind_comes_in_turn_and_what_waits_for_him_first(self):
+        def job(order, state="working", launched=True, waits="", private=False):
+            return SimpleNamespace(id=order, order=order, state=state, launched=launched, waits=waits, private=private, device="fold")
+        pills = actions.queue_of([job("사진 정리해 줘"), job("끝난 일", state="done"), job("새 메일 알려 줘", launched=False, private=True), job("홍 대리 메일", waits="보낼까요?")])
+        self.assertEqual([(p["t"], p["s"], p["p"]) for p in pills], [("홍 대리 메일", "ask", False), ("사진", "run", False), ("새 메일", "wait", True)])
+        plain = lambda n, **how: SimpleNamespace(**{"id": str(n), "order": "일", "state": "working", "launched": True, "waits": "", "private": False, "device": "fold", **how})  # noqa: E731
+        # The pills that do not fit are cut from the end: so the second of a kind goes, never a kind itself.
+        self.assertEqual([(p["id"], p["s"]) for p in actions.queue_of([plain(0), plain(1), plain(2, launched=False), plain(3, launched=False), plain(4, launched=False)])],
+                         [("0", "run"), ("2", "wait"), ("1", "run"), ("3", "wait"), ("4", "wait")])
+
+
 class HandOverTest(JobsCase, ActionsCase):
     """The door to a job (``Actions``) with the real scheduler behind it: nothing of ``agent_jobs`` is played but the start of a box."""
 
@@ -323,12 +345,15 @@ class HandOverTest(JobsCase, ActionsCase):
             await self.say(a, session, "새 메일 알려 줘")
             mail = agent_jobs.recent()[-1]
             self.assertEqual((mail.order, mail.private, mail.launched, self.started), ("새 메일 알려 줘", True, False, [first]))
+            self.assertEqual(a.stage.of("queue")[-1][1], [{"id": mail.id, "t": "새 메일", "s": "wait", "p": True}], "the queue of this phone names it: waiting for its turn")
             self.left(first)
             agent_jobs.look(first)
             for _ in range(200):
                 if mail.launched:
                     break
                 await asyncio.sleep(0.01)
+            await asyncio.sleep(0.02)
+            self.assertEqual(a.stage.of("queue")[-1][1], [{"id": mail.id, "t": "새 메일", "s": "run", "p": True}], "and once its turn has come: running")
             for task in list(a._background):
                 task.cancel()
             await asyncio.sleep(0.1)
@@ -923,6 +948,33 @@ class EntrustedTest(ActionsCase):
 
         run(flow())
         self.assertEqual([(job.private, job.after) for job in agent.jobs], [(False, None), (True, first)])
+
+
+    def test_the_screen_is_told_what_waits_or_runs_on_this_phone(self):
+        """2026-12-25 07:42: five sub-tasks were made within 107 seconds, and nothing on the screen said what became of his words."""
+        means.allow("mail", True)
+        a, session, agent = self.entrusted("사진 정리해 줘")
+        agent.running = True
+
+        async def flow():
+            await self.say(a, session, "사진 정리해 줘")
+            agent.start("다른 폰의 일", "\n보스의 부탁(음성): 다른 폰의 일\n", device="tablet")
+            agent.launches = False
+            a.roles.plan = {"template": "agent", "action": {"order": "새 메일 알려 줘"}, "say": "네, 해 볼게요."}
+            a.roles.reworded = "맡겼어요. 하던 일이 끝나면 시작할게요."
+            await self.say(a, session, "새 메일 알려 줘")
+            await asyncio.sleep(0.05)
+            self.assertEqual(a.stage.of("queue")[-1][1][-1], {"id": "j2", "t": "새 메일", "s": "wait", "p": True}, "as soon as it is handed over: waiting for its turn")
+            a.stage.sent.clear()
+            a.stage_is_back()
+            self.assertEqual(a.stage.of("queue")[-1], (session.device, [{"id": "j0", "t": "사진", "s": "run", "p": False}, {"id": "j2", "t": "새 메일", "s": "wait", "p": True}]),
+                             "what runs, what waits for its turn, and nothing of another phone")
+            agent.running = False
+            await asyncio.sleep(0.1)
+
+        with mock.patch.object(actions, "JOB_LOOK_S", 0.01):
+            run(flow())
+        self.assertEqual(a.stage.of("queue")[-1], (session.device, []), "nothing waits or runs any more: the queue is empty")
 
 
 class SystemctlTest(unittest.TestCase):

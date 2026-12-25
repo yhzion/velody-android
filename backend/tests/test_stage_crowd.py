@@ -536,6 +536,7 @@ const HUD_H = 44;
 const dock = { offsetHeight: 78 };
 const velodySvg = { setAttribute() {} };
 const lesson = null; // no board: the card finds its own place
+const subTasks = { place() {} }; // the pills of his sub-tasks have a file of their own (queue.js): here they only ask for room
 """
     CLICK = """
 const press = (label) => { const b = box.buttons.find((x) => x.textContent === label); box.handlers.click({ target: { closest(s) { return s.includes('data-answer') ? b : null; } } }); };

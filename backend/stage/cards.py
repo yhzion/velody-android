@@ -248,20 +248,31 @@ class Table:
     def __init__(self, session):
         self.session = session
         self.state: dict | None = None
+        self.jobs: list[dict] = []  # the sub-tasks of his agent that wait or run, as the page shows them (``queue``)
         self.live: dict[str, tuple[dict, float]] = {}  # id -> what the page was told, and when
 
     async def send(self, msg: dict) -> None:
         if self.session.pages:
             await self.session._pass_on(self.session.pages[-1], msg)
-
     def support(self, state: dict) -> None:
         self.state = state
         self.session.spawn(self.send({"type": "support", "state": state}))
+
+    def queue(self, jobs: list[dict]) -> None:
+        """What the gateway knows now of the sub-tasks of his agent that wait or run (``actions.queue_of``): the page shows them as pills beside the sign.
+        It goes to the phone's page alone, as a private order may stand in it."""
+        fresh = [dict(job) for job in jobs]
+        if fresh == self.jobs:
+            return  # nothing changed: the page has it, and a word about it would stand after what it was told last
+        self.jobs = fresh
+        self.session.spawn(self.send({"type": "queue", "jobs": self.jobs}))
 
     async def arrive(self, page) -> None:
         """Everything for a page that has just opened, or says that it is there again."""
         if self.state is not None:
             await self.session._pass_on(page, {"type": "support", "state": self.state})
+        if self.jobs:
+            await self.session._pass_on(page, {"type": "queue", "jobs": self.jobs})
         now = time.monotonic()
         for card, (msg, at) in list(self.live.items()):
             if msg["life"] is not None and not msg["pending"] and now - at > msg["life"]:

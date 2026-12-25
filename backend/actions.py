@@ -299,6 +299,57 @@ def youtube_refusal(refused: SignInRequired) -> str:
     return "유튜브가 이 컴퓨터에 노래를 주지 않고 있어서 받아 올 수 없다. 전에는 두 시간쯤 지나 풀렸다"
 
 
+QUEUE_CHARS = 16  # the words of a pill on the screen: longer is cut at a word
+QUEUE_STATES = ("ask", "run", "wait")
+_PLEA = re.compile(r"(?:\s+|^)(?:좀|부탁(?:해요?|드려요)?|해\s*(?:보\s*)?(?:줘요?|주세요|봐요?)?|알려\s*(?:줘요?|주세요|드려요)?|줘요?|주세요"
+                  r"|[가-힣]{0,7}(?:아|어|여|해|러|려|겨|내|워|쳐|져|혀|펴|켜|써)\s*(?:줘요?|주세요|드려요|달라))[.!?…]*\s*$")
+_PART = re.compile(r"(?:은|는|을|를|으로|로)$")
+_SENTENCE = re.compile(r"[.!?](?=\s|$)")  # "… 해 줘. 파일은 만들지 마.": the first sentence alone names the deed
+_FRONT = re.compile(r"^(?:에이전트|벨로디)(?:한테|에게)(?:는)?\s+")  # "에이전트한테 …": to whom it is said, not what is to be done
+_CLAUSE = re.compile(r"\s+[가-힣]{1,9}(?:하게|하고|하여|하며|하도록)\s|\s+(?:위해|위해서|말고|한 뒤|한 후)\s")  # a second deed begins ("말하게 해 줘"): the pill names the first
+_LINK = re.compile(r"(?:아서|어서|여서|해서|하여|하고|하며|으러)$")  # a verb that leads on to another
+_STUB = {"말", "해", "한", "할", "보", "봐", "준", "줘", "받", "쓴"}  # what is left of a verb whose deed was cut off
+
+
+def _pill(order: str) -> str:
+    """The words of a job on a pill: its order without what is not the deed itself ("새 메일 알려 줘" -> "새 메일", "일정을 잡아 줘" -> "일정",
+    "에이전트한테 일정에 쓸 짧은 문장 세 개를 지어서 말하게 해 줘. 파일은 만들지 마." -> "일정에 쓸 짧은 문장 세 개"): not to whom it is said,
+    not the plea, not a second deed, not the particle of its last word. What is left is cut at a word; a request that is a plea alone keeps its words."""
+    words = _CLAUSE.split(_FRONT.sub("", _SENTENCE.split(order.strip(), maxsplit=1)[0]), maxsplit=1)[0].strip()
+    for _ in range(3):
+        shorter = _PLEA.sub("", words).strip()
+        if shorter == words:
+            break
+        words = shorter
+    parts = words.split()
+    if len(parts) > 1 and parts[-1] in _STUB:  # "지어서 말": what is left of a verb whose deed was cut off
+        parts.pop()
+    stem = _LINK.sub("", parts[-1]) if parts else ""
+    if parts and len(stem) < len(parts[-1]) and len(stem) <= 3 and len(parts) > 1 and parts[-2][-1:] in "을를":
+        parts.pop()  # "세 개를 지어": a verb after its object; the pill ends with the thing itself
+    elif parts:
+        parts[-1] = stem
+    if parts and len(parts[-1]) > 1:
+        parts[-1] = _PART.sub("", parts[-1])
+    words = " ".join(parts) or " ".join(order.split())
+    if len(words) <= QUEUE_CHARS:
+        return words
+    return (head if (head := words[:QUEUE_CHARS - 1].rsplit(" ", 1)[0]) else words[:QUEUE_CHARS - 2]) + "…"
+
+
+def queue_of(jobs: list) -> list[dict]:
+    """What a phone's screen shows of the sub-tasks of his agent that are not over (2026-12-25: five were made within 107 seconds, and nothing on the
+    screen said what became of his words). One pill each: ``t`` its words; ``s`` "ask" (it waits for his button), "run" or "wait" (for its turn);
+    ``p`` whether it reads his mail or calendar. The one that waits for him comes first."""
+    pills = [{"id": job.id, "t": _pill(job.order), "s": "ask" if job.waits else "run" if job.launched else "wait", "p": bool(job.private)}
+             for job in jobs if job.state == "working"]
+    lines = {state: [pill for pill in pills if pill["s"] == state] for state in QUEUE_STATES}
+    ordered = []
+    while any(lines.values()):  # one of each kind in turn: on a narrow screen, what is cut off is the second of a kind, never a kind itself
+        ordered += [lines[state].pop(0) for state in QUEUE_STATES if lines[state]]
+    return ordered
+
+
 class Actions:
     """Facts and actions for one gateway; one instance shared by all phones."""
 
@@ -1255,6 +1306,7 @@ class Actions:
                 self.stage.facts(moment, {"state": WAITS_FOR_TURN}, private=private)
                 if (handed := self._handed.get(id(phone))) is not None:  # he pressed a button for it (``_settled``): she tells him there
                     handed.append(job)
+            self._queue(phone.device)
 
         before, at = session.context.get("last_order", ("", 0.0))
         adds = turn.at - at < SCRAP_S and consent.about_tabs(before) and not consent.says_all(turn.words)  # "개발 서버에만"
@@ -1972,7 +2024,7 @@ class Actions:
 
     async def follow(self, job, moment: str = "") -> None:
         """Stay with a job until it ends, also with one from before a restart: do outside what it proposes, and tell what came of it."""
-        taken, waiting = set(), bool(moment) and not job.launched  # ``waiting``: the screen says it waits for its turn, until it begins
+        taken, waiting, shown = set(), bool(moment) and not job.launched, None  # ``waiting``: the screen says it waits for its turn, until it begins
         while (await asyncio.to_thread(self.agent.look, job)).state == "working":
             for number in [n for n in job.acts if n not in taken]:
                 taken.add(number)
@@ -1981,9 +2033,21 @@ class Actions:
             if waiting and job.launched:  # its turn has come
                 waiting = False
                 self.stage.facts(moment, {"state": HANDED_OVER}, private=job.private or self.holds_his(job))
+            if (now := (job.launched, bool(job.waits))) != shown:  # its pill in the queue: begun, or waiting for his button
+                shown = now
+                self._queue(job.device)
             await asyncio.sleep(JOB_LOOK_S)
+        self._queue(job.device)
         if not job.told:
             await self.deliver(job.device, partial(self._job_news, job=job, moment=moment), JOB_NEWS_S)
+
+    def _queue(self, *devices: str) -> None:
+        """The screen of each of these phones is told anew what sub-tasks of his agent wait or run on it (``queue_of``): it shows them as pills."""
+        if self.agent is None:
+            return
+        working = [job for job in self.agent.recent() if job.state == "working"]
+        for device in dict.fromkeys(device for device in devices if device):
+            self.stage.queue(device, queue_of([job for job in working if job.device == device]))
 
     async def _outside(self, job, number: int, moment: str = "") -> None:
         """Something a job wants to have done outside its box, frozen when it was proposed. What is new in his own folders is done at once, and so
@@ -2646,6 +2710,8 @@ class Actions:
                 self.stage.outside(session.device, session.location)
             if getattr(session, "support", None) is not None:
                 session.support.tell_stage()
+        if self.agent is not None:
+            self._queue(*{job.device for job in self.agent.recent() if job.state == "working"})  # what waits or runs on each phone is shown again
 
     async def offer_repairs(self, every: float = 300.0) -> None:
         """In a quiet moment of the day he is asked about a mistake of hers that comes again and again (``growth.py``). It is a card and makes no sound."""

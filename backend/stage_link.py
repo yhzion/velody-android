@@ -167,6 +167,10 @@ class StageLink:
         """How conversation support stands on this phone: the screen shows it as long as it is on."""
         self._send({"type": "support", "device": device, "state": state})
 
+    def queue(self, device: str, jobs: list[dict]) -> None:
+        """The sub-tasks of his agent that wait or run on this phone, as pills above whatever the screen shows: the whole list, each time."""
+        self._send({"type": "queue", "device": device, "jobs": jobs})
+
     def card(self, device: str, card: dict) -> None:
         """One card of conversation support. It lies above whatever is on the screen; the stage finds what it still lacks."""
         self._send({"type": "card", "device": device, "card": card})

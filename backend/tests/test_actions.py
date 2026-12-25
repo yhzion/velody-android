@@ -209,6 +209,9 @@ class FakeStage:
     def facts(self, moment, data, private=False):
         self.sent.append(("facts", moment, data, *(["private"] if private else [])))
 
+    def queue(self, device, jobs):
+        self.sent.append(("queue", device, jobs))
+
     def perform(self, device, track):
         self.sent.append(("perform", device, track["id"]))
 

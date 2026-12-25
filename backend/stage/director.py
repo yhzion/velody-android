@@ -938,6 +938,8 @@ async def control_link(ws):
                 session(device).question(msg)
             elif kind == "support":
                 session(device).table.support(msg["state"])
+            elif kind == "queue":
+                session(device).table.queue(msg["jobs"])
             elif kind == "card":
                 s = session(device)
                 s.spawn(s.table.put(msg["card"], cards_model()))
@@ -988,6 +990,9 @@ async def control_link(ws):
                 await s.clear(song=bool(msg.get("song")))
     finally:
         CONTROLS.discard(ws)
+        if not CONTROLS:  # nobody is left to tell of the sub-tasks of his agent: what stood there may be over since long
+            for s in SESSIONS.values():
+                s.table.queue([])
 
 
 async def ws_handler(ws):

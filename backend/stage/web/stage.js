@@ -13,6 +13,7 @@ import { shownAt, spell as readSpelling, sungAt } from './spell.js';
 import { Lesson } from './lesson.js';
 import { Take } from './take.js';
 import { Cards } from './cards.js';
+import { Queue } from './queue.js';
 import { Records } from './records.js';
 import { Player } from './player.js';
 import { Outside } from './outside.js';
@@ -54,7 +55,8 @@ function measure() {
   const h = innerHeight;
   const pad = Math.round(clamp(Math.min(w, h) * 0.04, 14, 32));
   const side = document.body.classList.contains('asked-side') ? Math.min(300, Math.round(w * 0.34)) + 12 : 0;
-  V = { w, h, safe: { x: pad, y: HUD_H + 4, w: w - pad * 2 - side, h: h - HUD_H - 4 - dock.offsetHeight } };
+  const pills = byId('queue').childElementCount && !document.body.classList.contains('performing') ? 44 : 0; // the row of the sign carries the pills of his sub-tasks: what he reads begins under them
+  V = { w, h, safe: { x: pad, y: HUD_H + 4 + pills, w: w - pad * 2 - side, h: h - HUD_H - 4 - pills - dock.offsetHeight } };
   velodySvg.setAttribute('viewBox', `0 0 ${w} ${h}`);
 }
 measure();
@@ -2775,6 +2777,7 @@ function place() {
   } else {
     placedHeight = -1;
   }
+  subTasks.place(); // on a wide screen the column of the question comes first
   refold(); // what stands on the screen takes the safe area that is left
 }
 /** Whether the card has more below than it shows: a fade and a small "더 보기" say so until he has scrolled to the end. */
@@ -2869,6 +2872,7 @@ function connect(anew = false) {
 const records = new Records({ send });
 if (WATCH) records.sign.remove(); // a control of the phone's: from a big screen nothing could be done with it, and it would not know the state
 const cards = new Cards({ send, open: (record) => records.open(record) });
+const subTasks = new Queue({ change: () => measure() }); // the sub-tasks of his agent that wait or run, as pills; what is drawn from now on leaves their row free
 
 // Whether the big screens at a talk may show this page. Only he turns it on; it is kept while the app lives, and said again to a server
 // that has started anew.
@@ -2998,7 +3002,8 @@ function takeIn(msg) {
     heardEl.classList.remove('alone'); // the answer comes in the same breath, and stands where the words of an empty screen would
   } else if (msg.type === 'question') ask(msg);
   else if (msg.type === 'support') records.state(msg.state);
-  else if (msg.type === 'card') cards.take(msg);
+  else if (msg.type === 'queue') subTasks.take(msg.jobs);
+  else if (msg.type === 'card') { cards.take(msg); subTasks.place(); }
   else if (msg.type === 'records') records.take(msg);
   else if (msg.type === 'clear') {
     screenId = msg.id ?? screenId;
