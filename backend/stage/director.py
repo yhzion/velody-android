@@ -849,7 +849,7 @@ def how_it_went(m: dict) -> str:
     steps = ", ".join(f"{k}: {share} %" for k, share in enumerate(m.get("at", [])) if share)
     return (f'"{str(m.get("song"))[:60]}" {m.get("w")}x{m.get("h")}@{m.get("dpr")}: {m.get("frames")} frames of {m.get("beat")} ms, {m.get("late")} late '
             f'({m.get("own")} because the page was busy), {m.get("over33")} over 33 ms, p99 {m.get("p99")} ms; time at each step of 0 (all) to 6 (least): {steps}; '
-            f'{m.get("drops")} times down, {m.get("rises")} times up, step {m.get("step")} at the end, heat {m.get("heat")}; '
+            f'{m.get("slow", 0)} % drawn at half the pace of a hot phone; {m.get("drops")} times down, {m.get("rises")} times up, step {m.get("step")} at the end, heat {m.get("heat")}; '
             f'mostly without {", ".join(map(str, m.get("without", []))) or "nothing"}; slowest: {slow or "none"}')
 
 

@@ -19,6 +19,7 @@ export const STEPS = [
 export const MIDDLE = 3; // where every song begins
 
 const FRAME = 1000 / 60; // no more frames than this bring anything
+const HOT = 1000 / 30; // a song on a hot phone: half of everything, the page's own work and what the screen is sent to as well, and evenly
 const SLOWEST = 1000 / 48;
 const WINDOW = 500; // ms: frames that are late one after another are overload, and something goes at once
 const SETTLING = 300; // what has just been taken away needs this long to be felt
@@ -35,7 +36,9 @@ export class Pace {
   constructor(now = 0) {
     this.step = 0;
     this.heat = 0; // the least step the warmth of the phone allows
+    this.hot = false; // whether songs are drawn at half the pace
     this.raw = []; // the last intervals of the screen itself
+    this.quick = FRAME; // what they are
     this.beat = FRAME;
     this.start(now, 0);
   }
@@ -62,21 +65,22 @@ export class Pace {
 
   /** Starts the account of a song. */
   begin() {
-    this.count = { frames: 0, late: 0, own: 0, gaps: new Uint32Array(251), at: STEPS.map(() => 0), low: this.step, high: this.step, drops: 0, rises: 0, worst: [] };
+    this.count = { frames: 0, late: 0, own: 0, gaps: new Uint32Array(251), at: STEPS.map(() => 0), slow: 0, low: this.step, high: this.step, drops: 0, rises: 0, worst: [] };
   }
 
-  /** Whether the stage draws on this tick of the screen: at 120 a second every other one is let go. */
-  due(ts) {
+  /** Whether the stage draws on this tick of the screen: at 120 a second every other one is let go, and more while a `song` plays on a hot phone. */
+  due(ts, song = false) {
     const gap = ts - (this.tick ?? ts - FRAME);
     this.tick = ts;
     if (gap > 2 && gap < 60) {
       this.raw.push(gap);
       if (this.raw.length === 40) {
-        const quick = this.raw.sort((a, b) => a - b)[8];
-        this.beat = Math.min(SLOWEST, quick * Math.max(1, Math.floor((FRAME + 1) / quick))); // a page that is always late must not take that for the screen's pace
+        this.quick = this.raw.sort((a, b) => a - b)[8];
         this.raw = [];
       }
     }
+    const aim = song && this.hot ? HOT : FRAME;
+    this.beat = Math.min(Math.max(SLOWEST, aim), this.quick * Math.max(1, Math.floor((aim + 1) / this.quick))); // a page that is always late must not take that for the screen's pace
     return this.drawn === undefined || ts - this.drawn > this.beat - 3;
   }
 
@@ -89,6 +93,7 @@ export class Pace {
     const c = this.count;
     c.frames++;
     c.at[this.step]++;
+    if (this.beat > SLOWEST) c.slow++;
     c.gaps[Math.min(250, Math.round(gap))]++;
     this.span.frames++;
     if (missed) {
@@ -186,9 +191,12 @@ export class Pace {
   }
 
   /** How warm the phone says it is (Android's thermal status; on the Fold 1 is a skin of 40 degrees, 2 of 42, 3 of 45). It takes the top away; the
-   *  frames decide the rest. It begins long before the phone is hot, for a hot chip needs twice the time for the same picture. */
+   *  frames decide the rest. It begins long before the phone is hot, for a hot chip needs twice the time for the same picture. From 3 on songs have
+   *  half the frames, until the phone is below 2 again: at the edge the pace would go to and fro. What that saves must not go into a richer picture
+   *  (it did, and the phone stayed as hot), so the top steps stay away as well. */
   warm(status) {
-    this.heat = status >= 5 ? 5 : status >= 4 ? MIDDLE : status >= 2 ? 2 : status >= 1 ? 1 : 0;
+    this.hot = status >= 3 || (this.hot && status === 2);
+    this.heat = status >= 5 ? 5 : status >= 3 ? MIDDLE : status >= 2 ? 2 : status >= 1 ? 1 : 0;
     return this.to(this.step);
   }
 
@@ -198,13 +206,13 @@ export class Pace {
 
   /** The account of a song. */
   report() {
-    const { frames, late, own, gaps, at, low, high, drops, rises } = this.count;
+    const { frames, late, own, gaps, at, slow, low, high, drops, rises } = this.count;
     let left = Math.ceil(frames * 0.01);
     let p99 = 250;
     while (p99 > 0 && (left -= gaps[p99]) > 0) p99--;
     const mostly = at.indexOf(Math.max(...at)); // the step most of the song was shown at
     const [all, least] = [STEPS[0], STEPS[mostly]];
     const without = [least.points < all.points && `${Math.round((1 - least.points) * 100)} % of the points across`, !least.mirror && 'mirrors', !least.glow && 'relief and glow', least.motes < all.motes && 'motes', least.fine < all.fine && 'fine body', least.rate > 1 && 'half of her simulation ticks'].filter(Boolean);
-    return { without, frames, late, own, rises, mostly, at: at.map((n) => Math.round((100 * n) / Math.max(1, frames))), over33: gaps.slice(35).reduce((a, b) => a + b, 0), p99, step: this.step, low, high, drops, heat: this.heat, beat: Math.round(this.beat * 10) / 10, worst: this.worst(6) };
+    return { without, frames, late, own, rises, mostly, at: at.map((n) => Math.round((100 * n) / Math.max(1, frames))), slow: Math.round((100 * slow) / Math.max(1, frames)), over33: gaps.slice(35).reduce((a, b) => a + b, 0), p99, step: this.step, low, high, drops, heat: this.heat, beat: Math.round(this.beat * 10) / 10, worst: this.worst(6) };
   }
 }

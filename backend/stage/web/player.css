@@ -50,6 +50,7 @@
 #player .meters i:nth-child(3) { height: 10px; animation-delay: -.23s; }
 #player .meters i:nth-child(4) { height: 13px; animation-delay: -.07s; }
 #player.paused .meters i, #playlist[inert] .meters i { animation-play-state: paused; }
+.v-hot #player .meters i, .v-hot #playlist .meters i { animation-play-state: paused; } /* while it moves the phone puts the whole screen together 60 times a second */
 @keyframes meter { from { transform: scaleY(.23); } to { transform: scaleY(1); } }
 #player .release { position: absolute; inset: 0; z-index: 3; background: linear-gradient(#0b122789,#11133387 65%,#0c142d54); backdrop-filter: blur(19px) saturate(145%); }
 #player .release .art { position: absolute; transform-origin: top left; pointer-events: auto; border-radius: 6.7%; box-shadow: 0 20px 60px #04082472, 0 0 0 1px #e4f2ff6b; }

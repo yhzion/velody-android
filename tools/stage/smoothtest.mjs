@@ -81,12 +81,12 @@ async function tiles(page, ms) {
 
 const { MIDDLE, Pace, STEPS } = await import(fs.existsSync(`${WEB}/pace.js`) ? `${WEB}/pace.js` : 'data:text/javascript,export const MIDDLE = 0, STEPS = [], Pace = null');
 /** Feeds a pace with ticks of the screen: `gap(t)` ms after each other for `s` seconds. Returns when it changed. */
-function run(pace, from, s, gap, quiet = () => true) {
+function run(pace, from, s, gap, quiet = () => true, song = false) {
   const changes = [];
   let t = from;
   while (t < from + s * 1000) {
     t += gap(t);
-    if (!pace.due(t)) continue;
+    if (!pace.due(t, song)) continue;
     const was = pace.step;
     if (pace.frame(t) || (quiet(t) && pace.rise(t))) changes.push([t - from, was, pace.step]);
   }
@@ -153,7 +153,7 @@ const TESTS = {
     const hot = new Pace(0);
     hot.warm(3);
     run(hot, 0, 100, () => 16.7);
-    check(hot.step === 2, `a hot phone does without the last two steps: ${hot.step}`);
+    check(hot.step === MIDDLE, `a hot phone does without the richest steps: ${hot.step}`);
     hot.warm(5);
     check(hot.step === 5, `a very hot one without nearly all: ${hot.step}`);
   },
@@ -176,7 +176,29 @@ const TESTS = {
       ({ t } = run(p, t, 60, () => 16.7)); // it keeps up, so only the warmth holds it back
       return p.step;
     });
-    check(`${seen}` === `${[0, 1, 2, 2, MIDDLE, 2, 0]}`, `the step at each warmth: ${seen}`);
+    check(`${seen}` === `${[0, 1, 2, MIDDLE, MIDDLE, 2, 0]}`, `the step at each warmth: ${seen}`);
+  },
+  'a song on a hot phone has 30 even frames a second, until it is much cooler': async (check) => {
+    for (const hz of [60, 90, 120]) {
+      const p = new Pace(0);
+      let { t } = run(p, 0, 3, () => 1000 / hz, undefined, true);
+      const seen = [[3, true], [2, true], [3, false], [3, true], [1, true], [4, true], [0, true]].map(([status, song]) => {
+        p.warm(status);
+        ({ t } = run(p, t, 1, () => 1000 / hz, undefined, song)); // it goes over
+        p.begin();
+        ({ t } = run(p, t, 4, () => 1000 / hz, undefined, song));
+        const { frames, late, slow, gaps } = p.count;
+        check(late === 0 && gaps.filter(Boolean).length <= 2, `${hz} Hz, warmth ${status}: ${late} late, uneven gaps of ${[...gaps.keys()].filter((k) => gaps[k])} ms`);
+        check(slow === (frames < 160 ? frames : 0), `${slow} of ${frames} frames counted as slow`);
+        return Math.round(frames / 4);
+      });
+      const full = hz === 90 ? 90 : 60;
+      check(seen.every((n, i) => Math.abs(n - [30, 30, full, 30, full, 30, full][i]) <= 1), `${hz} Hz, frames a second: ${seen}`); // hot, cooling, an answer, a song, cool, very hot, cold
+    }
+    const p = new Pace(0); // a phone that cannot carry even this goes on taking away
+    p.warm(3);
+    run(p, 0, 30, () => 1000 / 60 * (p.step < 5 && Math.floor(p.count.frames / 3) % 2 ? 5 : 1), undefined, true);
+    check(p.step >= 5, `it stays at ${p.step}`);
   },
   'what goes first': async (check) => {
     const first = (test) => STEPS.findIndex(test);
