@@ -78,7 +78,7 @@ body:is(.performing, .answering) :is(#sign:not(.on), #onair:not(.on, .there)) { 
    "buried" in a dark scene). */
 #queue { position: fixed; z-index: 24; left: 150px; right: 6px; top: 40px; height: 44px; display: flex; gap: 6px; justify-content: flex-start; align-items: center; overflow: hidden; pointer-events: none; }
 #queue:empty { display: none; }
-#queue .q-pill { flex: none; box-sizing: border-box; max-width: min(38vw, 240px); height: 30px; padding: 0 10px 0 8px; border-radius: 15px; border: 1px solid #ffffff45; background: #11141df2; color: var(--k-ink);
+#queue .q-pill { flex: none; box-sizing: border-box; height: 30px; padding: 0 10px 0 8px; border-radius: 15px; border: 1px solid #ffffff45; background: #11141df2; color: var(--k-ink);
   font: 600 13px/1 var(--ui); display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 #queue .q-pill[hidden] { display: none; }
 #queue .q-pill i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--k-mark); }

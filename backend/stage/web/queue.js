@@ -4,9 +4,10 @@
 // It tells nothing back: to ask about a job he speaks, as he does about everything on the stage.
 
 import { el } from './cards.js';
+import { GIVES, plans } from './fit.js';
 
 const WORDS = { ask: '누르기', askShort: '눌러', run: '하는 중', wait: '대기' };
-const GIVES = [[], ['q-squeeze'], ['q-squeeze', 'q-tight'], ['q-squeeze', 'q-tight', 'q-brief'], ['q-squeeze', 'q-tight', 'q-plain']]; // what the pills may give when the row is narrow, the least wanted first, as in cards.css
+const GIVEN = [...new Set(GIVES.flat())];
 
 /** A small lock: the job reads his mail or calendar. */
 function lock() {
@@ -70,15 +71,14 @@ export class Queue {
     this.fit();
   }
 
-  /** Everything is laid out in the open and measured; then what does not fit from the first goes, and one pill stands for it: how many, and what they are when
-   *  they are all of one kind ("대기 3개"), dressed as that kind. No kind vanishes while the pills have something to give (``GIVES``): the word of the one that
-   *  waits for its turn goes before their air, which goes before the word of the one that waits for him (shortened, then lost), which goes before some of the label. */
+  /** Everything is laid out as it is tried and measured; the first layout that fits is left (``fit.js`` says which are tried, the most wanted first). What does
+   *  not fit from the first goes, and one pill stands for it: how many, and what they are when they are all of one kind ("대기 3개"), dressed as that kind. */
   fit() {
-    const row = this.row;
     if (!this.pills.length) return;
-    const kinds = [...new Set(this.pills.map((p) => p.dataset.s))].length;
-    const lays = (n, give, whole = true) => { // the first ``n`` pills and one for the rest, giving ``give``: whether they fit in the row, every label whole
-      for (const c of GIVES.flat()) row.classList.toggle(c, give.includes(c));
+    const row = this.row;
+    const kinds = new Set(this.pills.map((p) => p.dataset.s)).size;
+    const lays = (n, give, whole) => { // the first ``n`` pills and one for the rest, giving ``GIVES[give]``: whether they fit in the row, every label whole
+      for (const c of GIVEN) row.classList.toggle(c, GIVES[give].includes(c));
       this.show(n);
       const right = row.getBoundingClientRect().right;
       return [...row.children].every((c) => {
@@ -87,10 +87,7 @@ export class Queue {
         return c.getBoundingClientRect().right <= right + 0.5 && (!whole || label.scrollWidth <= label.clientWidth + 1);
       });
     };
-    let n = this.pills.length;
-    while (n > 1 && !lays(n, GIVES[0])) n -= 1;
-    if (n < kinds) for (const give of GIVES.slice(1)) if (lays(kinds, give)) return; // left that way: one of each kind
-    lays(n, n === 1 ? GIVES.at(-1) : GIVES[0], false); // nothing left to give: what does not fit goes after all; one that is alone gives words too
+    for (const plan of plans(this.pills.length, kinds)) if (lays(...plan)) return; // when even the last one does not fit, it is left all the same
   }
 
   /** ``n`` pills from the first, and one that stands for the rest: how many they are, and their kind when they share one (it is then dressed as that kind). */

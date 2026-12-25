@@ -61,6 +61,13 @@ function measure() {
 }
 measure();
 
+/** Whether a song is performed. The safe area is measured again at each turn: the row of the pills takes its room back when no song runs, and gives it to the song while one does. */
+function setPerforming(on) {
+  if (document.body.classList.contains('performing') === on) return;
+  document.body.classList.toggle('performing', on);
+  measure();
+}
+
 /** `x y w h` in safe-area fractions, or `full`, to a box of whole pixels clipped to the safe area: a drawing in a box with a fraction is painted
  *  anew in every frame in which anything moves. */
 function box(place, layer) {
@@ -108,7 +115,7 @@ function followSong(m) {
   if (!m.id) { // the app has no song
     account();
     Object.assign(song, { id: null, at: 0, playing: false });
-    document.body.classList.remove('performing');
+    setPerforming(false);
     if (media.data) rest();
     return;
   }
@@ -121,7 +128,7 @@ function followSong(m) {
   song.when = wall();
   song.id = m.id;
   song.playing = m.playing;
-  document.body.classList.toggle('performing', playing());
+  setPerforming(playing());
   if (!staged()) return;
   if (jump && same && error < 0) unsing(target);
   if (jump || turned) sendClock();
@@ -1523,7 +1530,7 @@ function carry() {
   media.audio = media.data = null;
   controls();
   base.dancer.forget();
-  document.body.classList.remove('performing');
+  setPerforming(false);
   const past = [...cues.values()];
   cues.clear();
   for (const c of past) {
@@ -2175,7 +2182,7 @@ function receiveCue(stream, xml) {
 }
 // ---- words that are bodies
 
-const roomOfLetters = () => ({ w: V.w, h: V.h, floor: V.h, safe: V.safe, dpr: devicePixelRatio });
+const roomOfLetters = () => ({ w: V.w, h: V.h, floor: V.h, get safe() { return V.safe; }, dpr: devicePixelRatio }); // the safe part is read when a line is placed: it is the one of now, under the pills or not
 let letters = null; // see letters.js; null while there is nothing to draw them with
 let take = null; // the space of a song, see take.js
 
@@ -2989,8 +2996,8 @@ function takeIn(msg) {
     if (media.data?.id === msg.id) choreograph();
   } else if (msg.type === 'play') {
     if (!media.audio) return;
-    media.audio.onplaying = () => document.body.classList.add('performing');
-    media.audio.onended = media.audio.onpause = () => document.body.classList.remove('performing');
+    media.audio.onplaying = () => setPerforming(true);
+    media.audio.onended = media.audio.onpause = () => setPerforming(false);
     media.audio.play().catch(() => {});
   } else if (msg.type === 'lesson') {
     lesson = new Lesson(msg.acts, () => ['board', 'lead'].map((id) => cues.get(`${msg.stream}/${id}`)?.root).filter(Boolean));

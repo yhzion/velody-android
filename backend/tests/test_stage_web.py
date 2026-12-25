@@ -1,4 +1,5 @@
-"""The page of the stage is JavaScript that no test in Python runs: every module is at least parsed as what the page loads it as, an ES module."""
+"""The page of the stage is JavaScript that no test in Python runs: every module is at least parsed as what the page loads it as, an ES module, and what decides
+the layout of the pills is run in node (``fit.js`` touches nothing of the page)."""
 
 import shutil
 import subprocess
@@ -17,6 +18,97 @@ class SyntaxTest(unittest.TestCase):
             with self.subTest(path.name):
                 done = subprocess.run([NODE, "--input-type=module", "--check", "-"], input=path.read_bytes(), capture_output=True, timeout=60)
                 self.assertEqual(done.returncode, 0, done.stderr.decode(errors="replace")[-600:])
+
+
+class LayoutPlansTest(unittest.TestCase):
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_what_is_tried_first_and_what_only_at_the_end(self):
+        """2026-12-25: one waiting pill alone lost its word "대기" on every screen, however wide. The layout that gives everything was left without a try in the open."""
+        script = """
+import assert from 'node:assert/strict';
+import { plans } from './fit.js';
+assert.deepEqual(plans(1, 1), [[1, 0, true], [1, 1, true], [1, 2, true], [1, 3, true], [1, 4, true], [1, 4, false]], 'one pill alone: in the open first, then giving step by step, and only at the very end a cut label');
+assert.deepEqual(plans(3, 3), [[3, 0, true], [3, 1, true], [3, 2, true], [3, 3, true], [3, 4, true], [2, 4, true], [1, 4, true], [1, 4, false]],
+                 'one of each kind is kept while the pills have something to give; only then does a kind go');
+assert.deepEqual(plans(6, 3).slice(0, 7), [[6, 0, true], [5, 0, true], [4, 0, true], [3, 0, true], [3, 1, true], [3, 2, true], [3, 3, true]], 'as many as fit in the open come first');
+assert.deepEqual(plans(2, 1), [[2, 0, true], [1, 0, true], [1, 1, true], [1, 2, true], [1, 3, true], [1, 4, true], [1, 4, false]], 'one kind only: a second of it goes before the first gives anything');
+for (let all = 1; all <= 9; all += 1) for (let kinds = 1; kinds <= all; kinds += 1) {
+  const tried = plans(all, kinds);
+  assert.deepEqual(tried[0], [all, 0, true], 'the open row with everything comes first');
+  assert.ok(tried.every(([n]) => n >= 1 && n <= all));
+  assert.deepEqual(tried.filter(([, , whole]) => !whole), [[1, 4, false]], 'only the very last resort may cut a label');
+}
+"""
+        done = subprocess.run([NODE, "--input-type=module", "-"], input=script, capture_output=True, text=True, cwd=WEB, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr[-600:])
+
+
+class TopRowTest(unittest.TestCase):
+    """How the row of the pills and a song share the top of the screen: the two functions of stage.js that decide it, run in node with the rest of the page faked."""
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def run_page(self, story: str):
+        source = (WEB / "stage.js").read_text()
+        measured = source[source.index("function measure() {"):]
+        measured = measured[:measured.index("\n}\n") + 3]
+        turned = source[source.index("function setPerforming(on) {"):]
+        turned = turned[:turned.index("\n}\n") + 3]
+        room = next(line for line in source.split("\n") if line.startswith("const roomOfLetters = "))
+        fake = """
+import assert from 'node:assert/strict';
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const HUD_H = 44;
+const dock = { offsetHeight: 78 };
+const classes = new Set();
+const document = { body: { classList: { contains: (c) => classes.has(c), toggle(c, on) { if (on) classes.add(c); else classes.delete(c); } } } };
+let pills = 0;
+const byId = (id) => ({ get childElementCount() { return id === 'queue' ? pills : 0; } });
+const velodySvg = { setAttribute() {} };
+let innerWidth = 475, innerHeight = 751;
+let V = {};
+const devicePixelRatio = 2;
+"""
+        done = subprocess.run([NODE, "--input-type=module", "-"], input=fake + measured + turned + room + "\nmeasure();\n" + story, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr[-700:])
+
+    def test_the_row_takes_its_room_back_as_soon_as_no_song_runs(self):
+        """2026-12-25: pills that came during a song were drawn over what came after the song, for the safe area was not measured again when the song stopped."""
+        self.run_page("""
+assert.equal(V.safe.y, HUD_H + 4, 'no pills: nothing is taken');
+pills = 2;
+measure();
+assert.equal(V.safe.y, HUD_H + 4 + 44, 'pills: what is drawn begins under them');
+setPerforming(true);
+assert.equal(V.safe.y, HUD_H + 4, 'a song that runs is laid without their room');
+setPerforming(true);
+pills = 3;
+measure();
+assert.equal(V.safe.y, HUD_H + 4, 'pills that come during the song leave its layout alone');
+setPerforming(false);
+assert.equal(V.safe.y, HUD_H + 4 + 44, 'as soon as the song is over, what is drawn begins under them');
+setPerforming(false);
+assert.equal(V.safe.y, HUD_H + 4 + 44, 'told twice, laid once');
+setPerforming(true);
+assert.equal(V.safe.y, HUD_H + 4, 'and again for the next song');
+pills = 0;
+measure();
+setPerforming(false);
+assert.equal(V.safe.y, HUD_H + 4, 'without pills nothing moves');
+""")
+
+    def test_new_letters_are_placed_by_the_safe_area_of_now(self):
+        """2026-12-25: the letters kept the safe area they began with, so a line placed after the pills came could stand under them."""
+        self.run_page("""
+pills = 1;
+measure();
+const room = roomOfLetters();
+assert.equal(room.safe, V.safe, 'the room of the letters is read when a line is placed');
+assert.equal(room.safe.y, HUD_H + 4 + 44);
+pills = 0;
+measure();
+assert.equal(room.safe, V.safe, 'and again after a change');
+assert.equal(room.safe.y, HUD_H + 4);
+""")
 
 
 if __name__ == "__main__":

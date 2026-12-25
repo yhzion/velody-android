@@ -348,12 +348,12 @@ class HandOverTest(JobsCase, ActionsCase):
             self.assertEqual(a.stage.of("queue")[-1][1], [{"id": mail.id, "t": "새 메일", "s": "wait", "p": True}], "the queue of this phone names it: waiting for its turn")
             self.left(first)
             agent_jobs.look(first)
-            for _ in range(200):
-                if mail.launched:
+            running = [{"id": mail.id, "t": "새 메일", "s": "run", "p": True}]
+            for _ in range(200):  # it is begun in a thread of its own and told a moment later: wait for the word, not for a moment
+                if mail.launched and a.stage.of("queue")[-1][1] == running:
                     break
                 await asyncio.sleep(0.01)
-            await asyncio.sleep(0.02)
-            self.assertEqual(a.stage.of("queue")[-1][1], [{"id": mail.id, "t": "새 메일", "s": "run", "p": True}], "and once its turn has come: running")
+            self.assertEqual(a.stage.of("queue")[-1][1], running, "and once its turn has come: running")
             for task in list(a._background):
                 task.cancel()
             await asyncio.sleep(0.1)

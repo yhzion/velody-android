@@ -32,7 +32,7 @@ class StageLink:
     ``on_song(device, track)`` and ``on_next(device, asks)`` receive what the stage offers by itself, ``on_lesson(message)`` what
     belongs to a lesson: its sentences, news of its making, and what he touches on the board; ``on_sing(device, message)`` when
     he is asked to sing along in a song; ``on_support(device, message)`` what he does with conversation support on the screen; ``on_back()`` tells that it was away and
-    has forgotten everything."""
+    has forgotten everything. The first line is told like one that comes back: what was asked for before it opened may have grown stale."""
 
     def __init__(self, url: str = STAGE_URL, *, on_song: Callable[[str, dict], Awaitable[None]] | None = None,
                  on_next: Callable[[str, list[str]], None] | None = None, on_lesson: Callable[[dict], None] | None = None, on_back: Callable[[], None] | None = None,
@@ -210,15 +210,14 @@ class StageLink:
             self._lookups.pop(moment, None)
 
     async def _run(self) -> None:
-        away = known = False
+        away = False
         while True:
             try:
                 async with self._connect(self.url, max_size=2**24, open_timeout=5) as ws:
                     log.info("stage connected")
                     self.connected, away = True, False
-                    if known and self.on_back is not None:
-                        self.on_back()
-                    known = True
+                    if self.on_back is not None:
+                        self.on_back()  # the first line too: what was asked for before it opened may have grown stale (``FRESH_S``)
                     reader = asyncio.ensure_future(self._read(ws))
                     writer = asyncio.ensure_future(self._write(ws))
                     try:
