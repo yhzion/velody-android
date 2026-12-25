@@ -56,12 +56,12 @@ PERCHES = {
 
 
 def mat(im: Image.Image) -> tuple[int, int, int, int]:
-    """How far bare paper reaches in from the left, top, right and bottom: lines of the one colour that all four corners have."""
+    """How far bare paper reaches in from the left, top, right and bottom: lines of the one colour that the corners have."""
     a = np.asarray(im.convert('RGB'), np.float32)
     k, deepest = len(a) // 64, len(a) // 6  # what reaches farther in is a sky
     corners = np.array([np.median(a[y, x].reshape(-1, 3), axis=0) for y in (np.s_[:k], np.s_[-k:]) for x in (np.s_[:k], np.s_[-k:])])
     tone = np.median(corners, axis=0)
-    if np.abs(corners - tone).max() > 30:
+    if np.sort(np.abs(corners - tone).max(axis=1))[2] > 30:  # one corner may be painted over
         return 0, 0, 0, 0
     bare = np.abs(a - tone).max(axis=2) < 26
     left, top, right, bottom = [int(np.argmin(np.append(lines.mean(axis=1) > 0.8, False))) for lines in (bare.T, bare, bare.T[::-1], bare[::-1])]
@@ -72,10 +72,8 @@ def mat(im: Image.Image) -> tuple[int, int, int, int]:
 def endless(im: Image.Image) -> Image.Image:
     """The painting without its edge, so that the landscape goes on beyond every side of the screen."""
     w, h = im.size
-    left, top, right, bottom = [max(d + w // 50, w // 40) for d in mat(im)]  # the paint is uneven where it ends
-    side = min(w - left - right, h - top - bottom)
-    x, y = left + (w - left - right - side) // 2, top + (h - top - bottom - side) // 2
-    im = im.crop((x, y, x + side, y + side))
+    cut = max(max(mat(im)) + w // 50, w // 40)  # the same all around: paper under a pale sky is not told from it, and paint is uneven where it ends
+    im = im.crop((cut, cut, w - cut, h - cut))
     if max(mat(im)) > 4:
         raise ValueError(f'the landscape has a frame {mat(im)}')
     return im.resize((w, h), Image.Resampling.LANCZOS)
