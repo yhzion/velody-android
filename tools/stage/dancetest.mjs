@@ -7,7 +7,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 const WEB = path.resolve(process.env.WEB || path.join(path.dirname(fileURLToPath(import.meta.url)), '../../backend/stage/web'));
 const wanted = process.argv.slice(2);
-const { AT, Body, HAND, LIMBS, pose, REST, SIZE } = await import(`${WEB}/body.js`);
+const { AT, Body, LIMBS, pose, REST, SHADOW, SIZE } = await import(`${WEB}/body.js`);
 const { KEYS, read, STEP, table } = await import(`${WEB}/moves.js`);
 const { compose, countsOf, Dancer, Repertoire, sample, TIPS } = await import(`${WEB}/dance.js`);
 const known = new Repertoire(async (file) => (fs.existsSync(`${WEB}/${file}`) ? JSON.parse(fs.readFileSync(`${WEB}/${file}`)) : null));
@@ -346,15 +346,18 @@ const TESTS = {
       body.solve();
       for (let i = 0; i < 60; i++) body.project([1, 0, 0, 1], 0, 0, null, 0.016, [[1, 1, 1], [1, 1, 1], [1, 1, 1]], d.hands, d.fingers);
       assert(body.count <= LIMBS);
-      return ['L', 'R'].map((side, i) => {
-        const palm = body.at[`tip${side}`], s = body.strokes, first = body.grips[i * 4 + 3];
+      return ['L', 'R'].map((side) => {
+        const palm = body.at[`tip${side}`], s = body.strokes;
+        const parts = Array.from({ length: body.parts }, (_, k) => body.part.slice(k * 8, k * 8 + 8));
+        assert.equal(parts.reduce((n, q) => (assert.equal(q[6], n), q[7]), 0), body.count, 'a stroke that is never looked at');
+        const [, , , , around, , first, end] = parts.find((q) => q[0] === q[2] && q[1] === q[3] && Math.hypot(q[0] - palm.x, q[1] - palm.y) < 0.01);
+        assert.equal(end - first, 15);
         const read = (from, n) => {
           const bones = Array.from({ length: n }, (_, k) => [0, 1, 2].map((c) => s[(first + from + k) * 8 + 4 + c] - s[(first + from + k) * 8 + c]));
-          const end = (first + from + n - 1) * 8 + 4;
-          assert(Math.hypot(s[end] - palm.x, s[end + 1] - palm.y) < body.grips[i * 4 + 2], 'a finger reaches farther than it is said to');
-          return { tip: Math.hypot(s[end] - palm.x, s[end + 1] - palm.y) / palm.s, turns: bones.slice(1).map((v, k) => Math.acos(Math.min(1, v.reduce((q, x, c) => q + x * bones[k][c], 0) / Math.hypot(...v) / Math.hypot(...bones[k])))) };
+          const at = (first + from + n - 1) * 8 + 4;
+          assert(Math.hypot(s[at] - palm.x, s[at + 1] - palm.y) + s[at + 3] <= around - SHADOW * palm.s + 0.01, 'a finger reaches farther than it is said to');
+          return { tip: Math.hypot(s[at] - palm.x, s[at + 1] - palm.y) / palm.s, turns: bones.slice(1).map((v, k) => Math.acos(Math.min(1, v.reduce((q, x, c) => q + x * bones[k][c], 0) / Math.hypot(...v) / Math.hypot(...bones[k])))) };
         };
-        assert.equal(first + HAND <= body.count, true);
         return [read(13, 2), read(10, 3), read(7, 3), read(4, 3), read(1, 3)];
       });
     };

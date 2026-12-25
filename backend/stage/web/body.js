@@ -152,7 +152,7 @@ const FINGERS = [[5, 7.5, 0.36, 12.4, 3.25], [6, 2.6, 0.1, 14.2, 3.4], [5.3, -2.
 // Of its three phalanges: how much of the length each is, how far its joint turns in a fist and how late it begins to, and how thick its end is.
 const PHALANX = [[0.43, 1.3, 1.25, 1.07], [0.32, 1.75, 0.9, 1], [0.25, 1.05, 1.3, 0.93]];
 const SLANT = 0.45; // the hand is seen a little from the side of the thumb, or a bent finger would only look shorter
-export const HAND = 1 + 4 * 3 + 2; // strokes: the palm, the phalanges of four fingers, those of the thumb
+const HAND = 1 + 4 * 3 + 2; // strokes: the palm, the phalanges of four fingers, those of the thumb
 
 // ------------------------------------------------------------------ the drop
 
@@ -193,6 +193,8 @@ const CURVE = [...[0, 0.25, 0.5, 0.75, 1].map((t) => [BEND * (1 - t) ** 2, BEND 
 export const JOINTS = ['head', 'chest', 'hips', ...SIDES.flatMap((s) => [...s.joints, ...s.leg])];
 const TRUNK = [['head', 0], ['chest', 8], ['hips', 34]]; // where on the drop
 export const LIMBS = 2 * (2 * CURVE.length + 1 + HAND); // arm, leg, sole and hand per side
+export const PARTED = 2 * (2 * 2 + 1 + 1); // the halves of arm and leg, the sole and the hand
+export const SHADOW = 9; // as far as a stroke is felt beyond its edge
 const SOLID = ['head', 'hips', 'tipL', 'tipR', 'toeL', 'toeR'];
 
 export class Body {
@@ -216,7 +218,8 @@ export class Body {
     this.dress = {};
     this.fingers = [new Float32Array(7), new Float32Array(7)];
     this.held = 0; // which side of the microphone her right hand is on, -1 to 1
-    this.grips = new Float32Array(8); // of each hand: x, y and how far from there it reaches, in pixels, and its first stroke, -1 without one
+    this.parts = 0; // strokes that lie together, so that the shader looks only at those that are near
+    this.part = new Float32Array(PARTED * 8); // a line from x y to x y, how far around it they are seen or cast a shadow, how thick it is for the light around her, the first of them and the one after the last
     this.legs = new Float32Array(24); // hip, knee, heel and toe of each leg, before projection
     this.box = new Float32Array(4); // what she covers, in pixels of the stage
     this.solve(); // at rest she is round, whatever the reckoning says of that pose
@@ -431,7 +434,7 @@ export class Body {
     const { at, box, legs, grown, near, spot, pose: p } = this;
     const size = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) * near;
     this.count = 0;
-    this.grips.fill(-1);
+    this.parts = 0;
     box[0] = box[1] = 1e9;
     box[2] = box[3] = -1e9;
     const put = (o, ux, uy, z, r) => {
@@ -467,6 +470,7 @@ export class Body {
         foot.a = toe.a = Math.atan2(toe.y - foot.y, toe.x - foot.x);
         foot.r = (SOLE - 1) * g * size;
         this.stroke(foot.x, foot.y, foot.z * size, foot.r, toe.x, toe.y, toe.z * size, toe.r, this.dress.foot, colors[2][0], colors[2][1], colors[2][2]);
+        this.together(this.count - 1, foot.x, foot.y, toe.x, toe.y, 1);
       } else for (const joint of leg) at[joint].r = 0;
 
       const reach = smooth(0, 1, grown[i]);
@@ -506,7 +510,7 @@ export class Body {
   }
 
   curve(start, joint, end, base, tint) {
-    let x = start.x, y = start.y, z = start.z, r = start.r;
+    let x = start.x, y = start.y, z = start.z, r = start.r, fromX = x, fromY = y;
     for (let j = 0; j < CURVE.length; j++) {
       const [a, b] = CURVE[j], mid = 1 - a - b, t = (j + 0.5) / CURVE.length;
       const nx = start.x * a + joint.x * mid + end.x * b, ny = start.y * a + joint.y * mid + end.y * b;
@@ -514,6 +518,7 @@ export class Body {
       this.stroke(x, y, z * start.s, r, nx, ny, nz * start.s, nr, null,
         lerp(base[0], tint[0], t), lerp(base[1], tint[1], t), lerp(base[2], tint[2], t));
       x = nx; y = ny; z = nz; r = nr;
+      if (j % 3 === 2) this.together(this.count - 3, fromX, fromY, fromX = x, fromY = y, 1);
     }
   }
 
@@ -523,13 +528,12 @@ export class Body {
     for (let k = 0; k < f.length; k++) f[k] += ((tips ? seen(tips, i * 6, k) : named[k]) - f[k]) * ease;
     const z = palm.z * palm.s, cloth = this.dress.hand, first = this.count;
     const dx = Math.cos(palm.a) * size, dy = Math.sin(palm.a) * size;
-    let px, py, pz, pr, reach = Math.max(palm.r, Math.hypot(wrist.x - palm.x, wrist.y - palm.y) + wrist.r);
+    let px, py, pz, pr;
     const to = (along, aside, up, r, bone) => {
       const a = sign * (aside - up * SLANT);
       const x = palm.x + dx * along + dy * a, y = palm.y + dy * along - dx * a, depth = z + (up * 0.9 + aside * 0.3) * size;
       r *= size;
       if (bone) this.stroke(px, py, pz, pr, x, y, depth, r, cloth, color[0], color[1], color[2], true);
-      reach = Math.max(reach, Math.hypot(x - palm.x, y - palm.y) + r);
       px = x; py = y; pz = depth; pr = r;
     };
     this.stroke(wrist.x, wrist.y, wrist.z * wrist.s, wrist.r, palm.x, palm.y, z - (4.2 + 2.8 * (1 - f[1])) * size, palm.r, cloth, color[0], color[1], color[2]);
@@ -558,7 +562,7 @@ export class Body {
     to(-4, 6.4, 1, 4.5, false);
     to(lerp(along, (endAlong - 4) / 2 - 1, touch), lerp(aside, (endAside + 6.4) / 2 + 4.4, touch), lerp(up, (endUp + 1) / 2, touch), 3.9, true);
     to(endAlong, endAside, endUp, 3.2, true);
-    this.grips.set([palm.x, palm.y, reach, first], i * 4);
+    this.together(first, palm.x, palm.y, palm.x, palm.y, 0.6);
   }
 
   /** `bone`: it is slimmer between its ends, as a phalanx is between two joints. */
@@ -575,6 +579,17 @@ export class Body {
     c[k + 3] = bone ? a + 2 : a;
     this.cover(x0, y0, r0);
     this.cover(x1, y1, r1);
+  }
+
+  /** The strokes from `first` on lie together around a line. */
+  together(first, x0, y0, x1, y1, light) {
+    const { strokes: s } = this, dx = x1 - x0, dy = y1 - y0, l = dx * dx + dy * dy || 1;
+    let most = 0;
+    for (let k = first * 8; k < this.count * 8; k += 4) {
+      const t = clamp(((s[k] - x0) * dx + (s[k + 1] - y0) * dy) / l, 0, 1);
+      most = Math.max(most, Math.hypot(s[k] - x0 - dx * t, s[k + 1] - y0 - dy * t) + s[k + 3]);
+    }
+    this.part.set([x0, y0, x1, y1, most + SHADOW * this.at.head.s, most * light, first, this.count], this.parts++ * 8);
   }
 
   cover(x, y, r) {
