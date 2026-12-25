@@ -98,6 +98,7 @@ class Session:
         self.device = device
         self.pages: list = []
         self.watchers: set[asyncio.Queue] = set()  # the big screens that show what this device shows, each with what is still to be sent
+        self.on_air = False  # he lets those big screens see it
         self.hello: dict = {}
         self.there = asyncio.Event()  # the size of the screen is known
         self.location: dict | None = None
@@ -181,6 +182,11 @@ class Session:
     # -- a big screen beside the phone
 
     def show_watchers(self, *msgs: dict) -> None:
+        """What happens on the phone, for the big screens: only as long as he sends it there."""
+        if self.on_air:
+            self._tell_watchers(*msgs)
+
+    def _tell_watchers(self, *msgs: dict) -> None:
         """Never waits: a big screen on a bad line must not hold up the phone. Written down at once, because the board changes its messages."""
         for m in msgs if self.watchers else ():
             line = json.dumps(m, ensure_ascii=False)
@@ -188,13 +194,26 @@ class Session:
                 news.put_nowait(line)
 
     def shape(self) -> dict:
-        return {"type": "shape", **{k: self.hello.get(k) for k in ("w", "h", "dpr")}, "here": bool(self.pages)}
+        return {"type": "shape", **{k: self.hello.get(k) for k in ("w", "h", "dpr")}, "here": self.on_air and bool(self.pages)}
+
+    def snapshot(self) -> list[dict]:
+        """What brings a big screen to where the phone is. Off the air it is an empty screen."""
+        shown = list(self.board.values()) if self.on_air else []
+        stands = any(m["type"] == "cue" for m in shown)
+        return [self.shape(), {"type": "moment" if stands else "clear", "id": self.moment}, *shown]
+
+    def air(self, on: bool) -> bool:
+        """He sends this screen to the big screens, or stops. True when that is news."""
+        if on == self.on_air:
+            return False
+        self.on_air = on
+        self._tell_watchers(*self.snapshot())
+        return True
 
     async def watch(self, news: asyncio.Queue, on: bool) -> None:
         """A big screen comes, and gets what stands on the phone, or goes. The phone's page tells what only it knows as long as one is there."""
         if on:
-            stands = any(m["type"] == "cue" for m in self.board.values())
-            for m in (self.shape(), {"type": "moment" if stands else "clear", "id": self.moment}, *self.board.values()):  # what it showed before its line broke is past
+            for m in self.snapshot():  # what it showed before its line broke is past
                 news.put_nowait(json.dumps(m, ensure_ascii=False))
             self.watchers.add(news)
         else:
@@ -271,6 +290,8 @@ class Session:
         again = hello.get("seen") and not self.hello.get("seen", True)
         self.hello = hello
         self.there.set()
+        if hello.get("app"):  # only the phone's page has the switch; it keeps it, and a server that has started anew learns it again from there
+            self.air(bool(hello.get("onair")))
         if self.watchers:
             self.show_watchers(self.shape())
             await self._pass_on(page, {"type": "watched", "on": True})
@@ -795,6 +816,9 @@ async def page_link(ws, device: str):
                             await s.clear()
             elif kind == "show" and ws is s.pages[-1]:  # what the app has told the page: her voice, his words, where the song is
                 s.show_watchers({"type": "phone", "m": msg.get("m")})
+            elif kind == "onair" and ws is s.pages[-1]:  # he has pressed it on the phone
+                if s.air(bool(msg.get("on"))) and s.on_air:
+                    s.show_watchers({"type": "onair"})  # the slides turn to it
             elif kind == "steer" and s.lecture:
                 await s.tell({"type": "steer", "id": s.lecture.req, "do": str(msg.get("do"))})
             elif kind in ("rest", "cleared"):
@@ -824,7 +848,7 @@ async def watch_link(ws, device: str):
     try:
         async for raw in ws:
             msg = json.loads(raw)
-            if isinstance(msg, dict) and msg.get("type") == "say" and 0 < len(text := str(msg.get("text") or "").strip()) <= TOUCHED_CHARS and s.pages:
+            if isinstance(msg, dict) and msg.get("type") == "say" and 0 < len(text := str(msg.get("text") or "").strip()) <= TOUCHED_CHARS and s.on_air and s.pages:
                 await s._pass_on(s.pages[-1], {"type": "touched", "text": text})
     finally:
         sender.cancel()
