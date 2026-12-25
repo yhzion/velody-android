@@ -102,4 +102,6 @@ def missing() -> str:
 
 def for_agent() -> str:
     lines = [f"- {means.does}: {means.how}" for means in MEANS if means.how]
-    return "\n".join(lines) + f"\n- 보스의 메일과 일정은 이 일에서 읽을 수 없다. 일정을 새로 넣는 것은 cal_add로, 메일 보내기는 mail로 제안할 수 있다. 읽어야 하거나 있던 것을 고치고 지우는 일은 따로 부탁해 달라고 한다.\n- 아무도 할 수 없는 것: {missing()}. 했다고 하지 않는다."
+    return "\n".join(lines) + (f"\n- 보스의 메일과 일정은 이 일에서 읽을 수 없다. 일정을 새로 넣는 것은 cal_add로, 메일 보내기는 mail로 제안할 수 있다. 읽어야 하거나 있던 것을 고치고 지우는 일은 따로 부탁해 달라고 한다."
+                               " 최근 대화만으로 보스의 일정이나 메일에 무엇이 있는지 알지 못한다. 그래서 있다고, 없다고, 해 두었다고 말하지 않고, 보스의 일정이나 메일을 고치자고 제안하지 않는다."
+                               f"\n- 아무도 할 수 없는 것: {missing()}. 했다고 하지 않는다.")

@@ -288,6 +288,16 @@ def act(job: Job, number: int) -> tuple[dict, Path]:
     return json.loads((folder / "act.json").read_text()), folder
 
 
+def wanted(job: Job) -> list[str]:
+    """The kinds of what the job wanted done outside, while it is at it and after it is over: what goes on with a change to his mail or calendar
+    has to be a job that reads them."""
+    found = []
+    for path in sorted(job.acts_dir.glob("*/act.json"), key=lambda path: int(path.parent.name)):
+        with contextlib.suppress(OSError, ValueError):
+            found.append(json.loads(path.read_text())["kind"])
+    return found
+
+
 def spend(job: Job, number: int) -> bool:
     """Whether an act may be done now. It is said once, for good: what broke off in the middle is not done a second time."""
     try:
