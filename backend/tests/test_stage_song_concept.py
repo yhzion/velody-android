@@ -77,9 +77,8 @@ class ConceptTest(StageTest):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.kept = Path(folder.name) / "heard"
-        song_concept._concepts.clear()
         self.style = mock.Mock(return_value=song_styles.ARTWORK)
-        for patch in (mock.patch.object(song_styles, "FILE", Path(folder.name) / "styles.json"), mock.patch.object(song_styles.random, "choice", self.style),
+        for patch in (mock.patch.dict(song_styles._had, clear=True), mock.patch.object(song_styles.random, "choice", self.style),
                       mock.patch.object(song_concept, "KEPT", self.kept), mock.patch.object(painter, "ARTWORK", self.kept)):
             patch.start()
             self.addCleanup(patch.stop)
@@ -142,9 +141,8 @@ class SourcesTest(ConceptTest):
     def test_a_picture_from_the_web_counts_only_when_a_model_has_seen_the_artist_on_it(self) -> None:
         self.assertEqual(["news2.com"], [p.source for p in self.artist([{"fit": [2, 9]}]).pictures])
         self.assertNotIn("youtube.com", self.asked.call_args.args[0])
-        again = self.artist([])  # the next song of the release
-        self.web.assert_not_called()
-        self.assertEqual(["news2.com"], [p.source for p in again.pictures])
+        again = self.artist([{"fit": [1]}])  # the next song of the release: looked for anew
+        self.assertEqual(["news1.com"], [p.source for p in again.pictures])
 
     def test_what_is_not_found_is_looked_for_in_other_words_and_then_said(self) -> None:
         for answers in ([{"fit": []}, {"fit": []}], [TimeoutError(), {"fit": []}]):
@@ -213,23 +211,21 @@ class SheetTest(ConceptTest):
             self.assertTrue(song_concept.draw_up(TRACK, found(), "m"))
         self.assertEqual({"m", model_choice.chosen("eyes")}, set(tried))
 
-    def test_the_second_time_it_is_there_at_once_whichever_upload_is_played(self) -> None:
-        async def run(track):
-            concept = song_concept.of(track, "m")
-            await concept.known.wait()
+    def test_every_play_reads_the_world_of_the_song_anew(self) -> None:
+        async def run():
+            concept = song_concept.Concept(TRACK, "m")
             await concept.task
             return concept.sheet
-        with mock.patch.object(song_concept, "look_up", return_value=found()) as look, mock.patch.object(song_concept.models, "stream_model", says(SHEET)):
-            first = asyncio.run(run(TRACK))
-            song_concept._concepts.clear()  # another day
-            again = asyncio.run(run({**TRACK, "id": "video2"}))
-        self.assertEqual(LOOK, first["PAINT"])
-        self.assertEqual(first, again)
-        look.assert_called_once()
+        with mock.patch.object(song_concept, "look_up", return_value=found()) as look:
+            for look_of_it in (LOOK, "ink on paper"):
+                with mock.patch.object(song_concept.models, "stream_model", says(SHEET.replace(LOOK, look_of_it))):
+                    self.assertEqual(look_of_it, asyncio.run(run())["PAINT"])
+        self.assertEqual(2, look.call_count)
+        self.assertEqual([], [f.name for f in self.kept.iterdir() if f.suffix == ".json"], "nothing is written down for another time")
 
     def test_without_a_picture_one_line_of_the_log_says_so(self) -> None:
         async def run():
-            concept = song_concept.of(TRACK, "m")
+            concept = song_concept.Concept(TRACK, "m")
             await concept.task
             return concept
         logging.disable(logging.NOTSET)

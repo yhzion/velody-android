@@ -4,7 +4,6 @@ import base64
 import json
 import shutil
 import subprocess
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -17,7 +16,6 @@ import models
 import motion
 import numpy as np
 import skeleton
-import songs
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -76,14 +74,6 @@ class WholeDanceTest(unittest.TestCase):
 
 
 class ChoiceTest(StageTest):
-    def setUp(self) -> None:
-        super().setUp()
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        patch = mock.patch.object(songs, "HEARD", Path(folder.name))
-        patch.start()
-        self.addCleanup(patch.stop)
-
     def plan(self, answers: dict, track: dict | None = None) -> tuple[dict, list[str]]:
         asked = []
 
@@ -104,11 +94,10 @@ class ChoiceTest(StageTest):
         self.assertEqual(got["sections"], {"0": ["hip-bump", "two-step"]})
         self.assertEqual(got["final"], "star-catch")
 
-    def test_a_song_keeps_its_choreography(self) -> None:
-        first, asked = self.plan({model_choice.chosen("dance"): GOOD})
-        self.assertEqual(asked, [model_choice.chosen("dance")])
-        again, asked = self.plan({})
-        self.assertEqual((again, asked), (first, []))
+    def test_every_play_gets_a_choreography_of_its_own(self) -> None:
+        for said, hook in ((GOOD, "star-catch"), (GOOD.replace("star-catch", "moon-catch"), "moon-catch")):
+            got, asked = self.plan({model_choice.chosen("dance"): said})
+            self.assertEqual((asked, got["hook"][0]), ([model_choice.chosen("dance")], hook))
 
     def test_without_a_model_the_kind_of_music_decides(self) -> None:
         track = {"id": "y", "title": "Nobody", "taste": {"genre": [["latin", 0.8]], "style": [["deep house", 0.1], ["bachata", 0.7]]}}

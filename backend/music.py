@@ -783,7 +783,7 @@ def prepare(track_id: str, cache_dir: str | Path = DEFAULT_CACHE_DIR, runner=Non
     cache.mkdir(parents=True, exist_ok=True)
     target = cache / f"{track_id}.m4a"
     if target.exists():
-        os.utime(target, None)
+        os.utime(target, (time.time(), target.stat().st_mtime))  # opened now, but as old as it was: a day after it was fetched it goes (tools/stage/tidy.py)
         _trim_cache(cache, keep=target)
         return target
     pattern = str(cache / f"{track_id}.%(ext)s")

@@ -86,27 +86,20 @@ class SongTest(LateCase):
     def told(self, page) -> list[dict]:
         return [m["value"] for m in page.got if m["type"] == "data" and m["key"] == "taste"]
 
-    def test_first_a_part_then_the_whole_then_its_sections_and_the_next_time_at_once(self) -> None:
-        track = self.track("노래")
-
-        async def first(session, page):
+    def test_first_a_part_then_the_whole_then_its_sections_in_every_play(self) -> None:
+        async def story(session, page):
             tongue = Tongue({**HEARD, "genre": {"kpop": 0.9}}, HEARD)
             with mock.patch.object(taste, "palate", tongue):
-                session.perform(track)
+                session.perform(self.track("노래"))
                 await settle()
             self.assertEqual([q["part"] for q in tongue.asked], [[taste.INSIDE * (LENGTH - taste.PART_S), taste.PART_S], None])
             told = self.told(page)
             self.assertEqual([(t["id"], t["genre"][0][0], t["from"], "energy" in t) for t in told],
                              [("노래", "kpop", "part", False), ("노래", "trot", "whole", True)])
             self.assertEqual(taste.genre(performance._known["노래"].track), "trot")
-
-        async def again(session, page):
-            with mock.patch.object(taste, "palate", Tongue()):  # which has no answer
-                session.perform(self.track("노래"))
-                await settle()
-            self.assertEqual(taste.genre(performance._known["노래"].track), "trot")
-        self.play(first)
-        self.play(again)
+        for play in ("first", "again"):
+            with self.subTest(play=play):
+                self.play(story)
 
     def test_the_ear_has_the_machine_first(self) -> None:
         async def story(session, page):

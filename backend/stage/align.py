@@ -26,6 +26,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import itertools
 import random
 import re
 import sys
@@ -46,10 +47,12 @@ from analyze import RATE, Pulse, loudness, measure
 STT = "http://127.0.0.1:8130/transcribe"
 IDLE = 1800  # seconds without a song after which the graphics memory is given back
 SURE = 0.3  # mean certainty of right words in a clear recording is 0.31 to 0.57, of wrong ones 0.17 to 0.27
-# In a loud one right words get 0.18, too. What tells them from others is their order: they fit so much better as they are than with
-# their lines backwards or shuffled, because the sounds are the same and only the song is not. Measured on 18 recordings (Korean,
-# English, Japanese) with the words of all 18: the right ones 1.31 to 2.3 times better, the 306 wrong pairs at most 1.12 times.
+# In a loud one right words get 0.16, too. What tells them from others is their order: they fit so much better as they are than with all
+# their words backwards or shuffled, because the sounds are the same and only the song is not. Whole lines in another order are no
+# measure: a song that repeats its hook is nearly the same then (Billie Jean 1.11). Measured on 25 recordings (Korean, English) and 137
+# wrong pairs: the right ones 1.20 (Billie Jean), 1.22 (Smooth Criminal) and 1.40 to 1.79 times better, a choir 1.07; the wrong ones at most 1.14.
 ORDER = 1.2
+AGREED = 1.15  # is enough for words that two hands have written alike
 NOTE = re.compile(r"[\[<].*[\]>]$|(작사|작곡|편곡|노래|lyrics?|music|composed|written|produced)\s*(by)?\s*:", re.I)  # written beside the words
 FINE = 100  # steps per second of the voice envelope used for word ends
 
@@ -153,7 +156,7 @@ class Ear:
             out.append({"chars": [float(a) for a in at], "sure": float(np.mean([s for c in chars.values() for _, s in c]))})
         return out
 
-    def follow(self, p: torch.Tensor, step: float, lines: list[dict], env: np.ndarray) -> tuple[list[dict], float, float | None]:
+    def follow(self, p: torch.Tensor, step: float, lines: list[dict], env: np.ndarray, bar: float = ORDER) -> tuple[list[dict], float, float | None]:
         """Known words, found in the voice; how certain they are, and how much better they fit than in another order. Times that came
         with them may belong to another recording of the song: they only say where to look, and how far they are off is learnt from the
         lines that are unmistakable."""
@@ -163,11 +166,15 @@ class Ear:
             return [], 0.0, None
         found = self.place(p, step, texts, unsung=True)
         match = certainty(found)
-        others = [texts[::-1], random.Random(1).sample(texts, len(texts))]
+        words = [text.split() for text in texts]
+        mixed = [word for line in words for word in line]
+        random.Random(1).shuffle(mixed)
+        rest = iter(mixed)
+        others = [[" ".join(line[::-1]) for line in words[::-1]], [" ".join(itertools.islice(rest, len(line))) for line in words]]
         order = match / max(0.01, float(np.mean([certainty(self.place(p, step, other, unsung=True)) for other in others])))
         if all(l.get("t") is not None for l in lines) and (near := self.near(p, step, lines, found, env)):
             found = near
-        elif match < SURE and order < ORDER:
+        elif match < SURE and order < bar:
             return [], match, order
         out = []
         for f, l in zip(found, lines):
@@ -251,14 +258,14 @@ class Ear:
         p, step = self.sounds(voice, mix.mean(0))
         lines, match, order, env = [], 0.0, 0.0, loudness(voice, RATE // FINE)
         self.hush(p, step, env)
-        trusted = bool(request.get("lines"))
+        trusted, bar = bool(request.get("lines")), AGREED if request.get("agreed") else ORDER
         if trusted:
             known = [{**l, "n": n} for n, l in enumerate(request["lines"]) if tight(l["text"]) and not NOTE.match(l["text"].strip())]
-            lines, match, order = self.follow(p, step, known, env)
+            lines, match, order = self.follow(p, step, known, env, bar)
         if not lines and not trusted and not request.get("partial") and request.get("transcribe", True) is not False:
             lines, match = self.overhear(p, step, voice, env)
         finish(lines, env, beats["duration"])
-        yield {"lines": lines, "match": round(match, 2), **({"order": order and round(order, 2), "fits": order and order >= ORDER} if trusted else {})}
+        yield {"lines": lines, "match": round(match, 2), **({"order": order and round(order, 2), "fits": order and order >= bar} if trusted else {})}
 
 
 def certainty(found: list[dict | None]) -> float:

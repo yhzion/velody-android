@@ -1,14 +1,10 @@
 """The hand a song is painted with. Every genre has a few styles that suit it; each play takes one of them, for the whole song."""
 from __future__ import annotations
 
-import json
 import random
 import re
 from dataclasses import dataclass
 
-from common import DATA
-
-FILE = DATA / "styles.json"  # which one every song had last, and which one was the last of all
 KEPT = 300  # songs
 ARTWORK = "album artwork"  # the look of the release itself; it belongs to every genre
 OTHER = "other"
@@ -116,15 +112,15 @@ def wished(looks: list[str]) -> tuple[str | None, set[str]]:
     return want, against
 
 
+_had: dict[str, str] = {}  # song -> the style it had last, the newest song at the end; so that the next play is another
+
+
 def choose(genre: str, song: str, looks: list[str]) -> str:
     """The style of this play: what he asked for, else one that suits the genre, neither the song's last one nor that of the song before."""
-    try:
-        past = json.loads(FILE.read_text())
-    except (OSError, ValueError):
-        past = {"last": "", "songs": {}}
     want, against = wished(looks)
     row = [name for name in (ARTWORK, *GENRES.get(genre, GENRES[OTHER])) if name not in against] or [ARTWORK]
-    style = want or random.choice([name for name in row if name not in (past["last"], past["songs"].get(song))] or row)
-    songs = {**{name: had for name, had in past["songs"].items() if name != song}, song: style}
-    FILE.write_text(json.dumps({"last": style, "songs": dict(list(songs.items())[-KEPT:])}, ensure_ascii=False))
+    past = (next(reversed(_had.values()), None), _had.pop(song, None))
+    style = _had[song] = want or random.choice([name for name in row if name not in past] or row)
+    if len(_had) > KEPT:
+        del _had[next(iter(_had))]
     return style

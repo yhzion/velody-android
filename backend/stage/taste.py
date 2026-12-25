@@ -19,7 +19,6 @@ palate.py hears it, in a process of its own; here it becomes one record for ever
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import re
 import time
@@ -98,10 +97,6 @@ def genre(track: dict) -> str | None:
 palate = songs.Resident(Path.home() / ".local/share/velody/palate", "palate.py")
 
 
-def _file(track: dict) -> Path:
-    return songs.HEARD / f"{re.sub(r'[^\w-]', '_', track['id'])}-taste.json"
-
-
 async def _heard(audio: str, part: list[float] | None) -> dict:
     async for answer in palate.ask("styles", PATIENCE_S, audio=audio, part=part):
         return {**answer, "from": "part" if part else "whole"}
@@ -110,24 +105,18 @@ async def _heard(audio: str, part: list[float] | None) -> dict:
 
 async def of(track: dict, beats: Callable[[], Awaitable[dict]], singing: Awaitable | None = None) -> AsyncIterator[dict]:
     """The taste of a track: soon, from a part of it; then from the whole and with its sections, when `beats` has measured them, because the ear
-    needs the machine first. A song that has been heard before has it at once. `singing` ends when the recording of a song of her own is complete.
-    Nothing comes when it cannot be heard."""
-    file, t0 = _file(track), time.monotonic()
+    needs the machine first. `singing` ends when the recording of a song of her own is complete. Nothing comes when it cannot be heard."""
+    t0 = time.monotonic()
     try:
-        heard = json.loads(file.read_text()) if file.is_file() else None
-        if not heard:
-            audio = track.get("path") or track["url"]
-            inside = 0.0 if singing else max(0.0, INSIDE * ((track.get("duration_ms") or 0) / 1000 - PART_S))
-            heard = await _heard(str(Path(audio).with_suffix(".wav")) if singing else audio, [inside, PART_S])
+        audio = track.get("path") or track["url"]
+        inside = 0.0 if singing else max(0.0, INSIDE * ((track.get("duration_ms") or 0) / 1000 - PART_S))
+        heard = await _heard(str(Path(audio).with_suffix(".wav")) if singing else audio, [inside, PART_S])
         yield (told := record(heard, track))
         log.info("%s sounds like %s after %.1fs", track["title"], told["genre"][:3], time.monotonic() - t0)
         if singing:
             await asyncio.wait([singing])
         measured = await beats()
-        if heard["from"] == "part":
-            heard = await _heard(audio, None)
-            file.parent.mkdir(exist_ok=True)
-            file.write_text(json.dumps(heard, ensure_ascii=False))
+        heard = await _heard(audio, None)
         yield (told := record(heard, track, measured))
         log.info("%s is %s, %s voice, dance %.2f, after %.1fs", track["title"], told["genre"][:3], told["voice"], told["dance"], time.monotonic() - t0)
     except Exception as why:  # noqa: BLE001  whatever it was, the song goes on without it

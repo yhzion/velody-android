@@ -1,8 +1,10 @@
 """What he asks for while a song plays. 2026-12-23: "한글 번역된 가사도 추가로 보여달라고 중간에 요청했는데, 들어먹지 않았어." """
 import asyncio
 import json
+import tempfile
 import threading
 import time
+from pathlib import Path
 from unittest import mock
 
 from test_stage_late_lyrics import LENGTH, LateCase, checked, settle, until
@@ -11,7 +13,6 @@ import director
 import model_choice
 import models
 import performance
-import songs
 import wishes
 
 SUNG = {0: ("I'm blinded by the lights", 5), 1: ("No, I can't sleep", 19), 2: ("마지막엔 우리말", 27), 3: ("I'm blinded by the lights!", 40), 4: ("Oh oh oh", 50)}
@@ -24,7 +25,9 @@ class WishCase(LateCase):
         super().setUp()
         self.asked: list[tuple[str, str]] = []
         self.answer = dict(KOREAN)
-        for patch in (mock.patch.object(wishes, "FILE", songs.HEARD.parent / "wishes.json"), mock.patch.object(wishes, "TRANSLATED", songs.HEARD.parent / "ko"),
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for patch in (mock.patch.object(wishes, "FILE", Path(folder.name) / "wishes.json"),
                       mock.patch.object(models, "stream_model", self.translator), mock.patch.dict(models._resting, clear=True)):
             patch.start()
             self.addCleanup(patch.stop)
@@ -47,7 +50,7 @@ class WishCase(LateCase):
         await settle()
         return performance._known[name]
 
-    async def hear(self, audio, lines, partial=False, transcribe=True):
+    async def hear(self, audio, lines, partial=False, transcribe=True, agreed=False):
         yield {"beats": {"tempo": 120, "beats": [0.0], "downbeats": [0], "downbeatPhase": 0, "sections": [0.0], "duration": float(LENGTH), "fps": 1,
                          **{k: [0.5] * LENGTH for k in ("rms", "energy", "bass", "mid", "high", "onset", "vocal")}}}
         yield {"lines": [{"n": n, "t": float(t), "end": t + 3.0, "text": text, "chars": [t + 0.1 * i for i in range(len(text.replace(" ", "")))]}
@@ -100,7 +103,7 @@ class TranslationTest(WishCase):
         for story in (first, later, last):
             self.play(story)
 
-    def test_a_song_is_translated_once(self) -> None:
+    def test_every_play_is_translated_anew_and_only_once(self) -> None:
         wishes.add("fold", {"translation": True})
 
         async def story(session, page):
@@ -110,7 +113,7 @@ class TranslationTest(WishCase):
             self.assertIn("난 잠들 수 없어", self.cues(page, "l1-ko")[-1])
         self.play(story)
         self.play(story)
-        self.assertEqual(len(self.asked), 1)
+        self.assertEqual(len(self.asked), 2)
 
     def test_a_translator_that_keeps_silent_or_fails_gets_a_rival(self) -> None:
         first, second = model_choice.pool("lyrics")[:2]
@@ -129,8 +132,7 @@ class TranslationTest(WishCase):
             return [row async for row in wishes.translate(self.song(), {}, {n: text for n, (text, _) in SUNG.items()}, 1)]
         for speak in (silent, broken):
             self.asked.clear()
-            with mock.patch.object(models, "stream_model", speak), mock.patch.object(wishes, "RIVAL_S", 0.05), \
-                    mock.patch.object(wishes, "TRANSLATED", songs.HEARD.parent / speak.__name__):
+            with mock.patch.object(models, "stream_model", speak), mock.patch.object(wishes, "RIVAL_S", 0.05):
                 began = time.monotonic()
                 self.assertEqual(asyncio.run(collect())[0], (1, "난 잠들 수 없어"))
                 self.assertLess(time.monotonic() - began, 2)

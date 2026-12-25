@@ -5,9 +5,7 @@ sound of every video laid over the recording, so that every picture has its time
 (dance_judge.py), the body read from the best (dance_watch.py, in a process of its own), what that one lacks from the others, and the part that
 comes back at the same place of every chorus. What is kept is the skeleton and the points it was reckoned from (skeleton.py); her own
 movement is reckoned from it (motion.py) whenever it is asked for. The videos and their sound are deleted once they are read, whatever happens.
-All models that see and judge here run in this house.
-
-    python3 backend/stage/point_dance.py <id> <title> <artist>     learns one song that has been heard, and tells the steps"""
+All models that see and judge here run in this house. tools/dance/learn.py learns songs by hand and at night."""
 from __future__ import annotations
 
 import asyncio
@@ -19,7 +17,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -31,9 +28,6 @@ from itertools import zip_longest
 from pathlib import Path
 
 import numpy as np
-
-if __name__ == "__main__":
-    sys.path[:0] = [str(Path(__file__).parents[1]), str(Path(__file__).parent)]
 
 import catalog
 import dance_judge
@@ -1239,25 +1233,3 @@ async def of(track: dict, heard: Callable[[], Awaitable[Song]], playing: Callabl
             learning.leave(tell)
     elif point := await asyncio.to_thread(move, file, song.beats, song.audio, track["id"]):
         yield point
-
-
-# ------------------------------------------------------------------ by hand
-
-def heard_song(track_id: str) -> Song:
-    """A song as the ear has kept it."""
-    from songs import HEARD
-    for f in sorted(HEARD.glob(f"{track_id}-*.json"), key=lambda f: -f.stat().st_mtime):
-        d = json.loads(f.read_text())
-        if isinstance(d, dict) and (d.get("beats") or {}).get("beats") and "lines" in d:
-            return Song(music.prepare(track_id), d["beats"], d["lines"])
-    raise Unlearned("the song has not been heard yet", 0)
-
-
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
-    id_, title_, artist_ = sys.argv[1:4]
-    begun = time.monotonic()
-    try:
-        print(learn({"id": id_, "title": title_, "artist": artist_}, lambda: heard_song(id_), lambda n, s: print(f"  {time.monotonic() - begun:6.1f} s  {n} ({s})", flush=True)))
-    except Unlearned as unlearned:
-        print("not learned:", unlearned)

@@ -2,9 +2,7 @@
 import asyncio
 import json
 import logging
-import tempfile
 import unittest
-from pathlib import Path
 from unittest import mock
 
 from test_stage_sandbox import StageTest
@@ -34,11 +32,13 @@ class Ear:
 
     def __init__(self):
         self.asked: list[list[str]] = []
+        self.agreed: list[bool] = []
         self.free = asyncio.Event()
         self.free.set()
 
-    async def hear(self, audio, lines, partial=False, transcribe=True):
+    async def hear(self, audio, lines, partial=False, transcribe=True, agreed=False):
         self.asked.append([line["text"] for line in lines or []])
+        self.agreed.append(agreed)
         await self.free.wait()
         yield {"beats": BEATS}
         sung = [line["text"] for line in lines or []] == WORDS
@@ -92,11 +92,9 @@ async def until(there, seconds: float = 5) -> None:
 class LateCase(StageTest):
     def setUp(self) -> None:
         super().setUp()
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
         self.others = mock.Mock(return_value=([], []))
         self.writer = mock.Mock(side_effect=silent)
-        for patch in (mock.patch.object(performance.song_space, "write", self.writer), mock.patch.object(songs, "HEARD", Path(temp.name) / "heard"), mock.patch.object(performance, "PAST", Path(temp.name) / "past.json"),
+        for patch in (mock.patch.object(performance.song_space, "write", self.writer), mock.patch.object(performance, "PAST", performance.deque(maxlen=6)),
                       mock.patch.object(music, "other_lyrics", self.others), mock.patch.object(director, "song_model", lambda: "test/model"),
                       mock.patch.object(director.Session, "record", lambda *a: None), mock.patch.dict(performance._known, clear=True)):
             patch.start()
@@ -301,13 +299,20 @@ class ConfirmedTest(LateCase):
 
     def test_when_the_voice_sings_something_else_another_source_is_tried(self) -> None:
         self.others.return_value = [checked([{"text": "auch falsch"}]), checked(PLAIN, False)], []
-        parts, asked, told = self.hear(self.track(lyrics=checked(WRONG)))
-        self.assertEqual(parts[1], {"lyrics": [], "lines": []}, "the wrong ones are taken back before others are looked for")
-        self.assertEqual((parts[-1]["lyrics"], self.words(parts)), (PLAIN, WORDS))
-        self.assertEqual(asked, [[w["text"] for w in WRONG], ["auch falsch"], WORDS])
-        again, asked, _ = self.hear(self.track(lyrics=checked(WRONG)))
-        self.assertEqual((again[-1]["lyrics"], again[-1]["lyrics_check"]["by"], asked, self.others.call_count), (PLAIN, ["LRCLIB"], [], 1),
-                         "the next time they are there at once, with what confirmed them")
+        for play in ("first", "again"):  # nothing of the first play is there for the second
+            with self.subTest(play=play):
+                parts, asked, told = self.hear(self.track(lyrics=checked(WRONG)))
+                self.assertEqual(parts[1], {"lyrics": [], "lines": []}, "the wrong ones are taken back before others are looked for")
+                self.assertEqual((parts[-1]["lyrics"], self.words(parts)), (PLAIN, WORDS))
+                self.assertEqual(asked, [[w["text"] for w in WRONG], ["auch falsch"], WORDS])
+        self.assertEqual(self.others.call_count, 2)
+
+    def test_the_ear_is_told_which_words_two_hands_have_written(self) -> None:
+        """2026-12-25: Billie Jean, which seven people had written down alike, stayed without words: the ear asked too much of it."""
+        self.others.return_value = [checked([{"text": "auch falsch"}]), checked(PLAIN, False)], []
+        ear = Ear()
+        self.hear(self.track(lyrics=checked(WRONG)), ear)
+        self.assertEqual(ear.agreed, [True, True, False])
 
     def test_what_nobody_confirms_is_not_shown_and_the_log_says_why(self) -> None:
         self.others.return_value = [checked([{"text": "auch falsch"}], False)], []
@@ -327,12 +332,38 @@ class ConfirmedTest(LateCase):
         self.hear(self.track("short", duration_ms=20_000))
         self.assertEqual(self.pauses, [0])
 
-    def test_what_was_heard_before_lyrics_were_checked_is_heard_again(self) -> None:
-        track = self.track(lyrics=checked(PLAIN, False))
-        songs.HEARD.mkdir()
-        songs._file(track, track["lyrics"]).write_text(json.dumps({"beats": BEATS, "lines": [{"n": 0, "t": 1.0, "end": 2.0, "text": "x", "chars": [1.0]}], "match": 0.2}))
-        parts, asked, _ = self.hear(track)
-        self.assertEqual((self.words(parts), asked), (WORDS, [WORDS]))
+    def test_a_song_that_he_asks_for_again_is_made_anew_and_one_that_goes_on_is_not(self) -> None:
+        async def story(session, page):
+            session.perform(self.track(lyrics=checked(SYNCED), anew=True))
+            await settle()
+            first = performance._known["song"]
+            session.perform(self.track(lyrics=checked(SYNCED)))  # the gateway has started anew
+            await settle()
+            self.assertIs(performance._known["song"], first)
+            session.perform(self.track(lyrics=checked(SYNCED), anew=True))  # "처음부터 다시 틀어 줘"
+            await settle()
+            second = performance._known["song"]
+            self.assertIsNot(second, first)
+            self.assertTrue(first.task.done() and second.session is session)
+            self.assertIsNot(second.concept, first.concept, "nor does it take over the world of the first")
+            self.assertEqual(self.ear.asked, [WORDS, WORDS], "and it is heard again")
+        self.play(story)
+
+    def test_what_was_prepared_for_a_play_that_did_not_come_is_not_used_later(self) -> None:
+        async def story(session, page):
+            for name in ("next", "song"):
+                session.spawn(performance.prepare(session.hello, self.track(name), "test/model"))
+            await settle()
+            left = performance._known["next"]
+            session.perform(self.track("song", anew=True))
+            await settle()
+            self.assertEqual(list(performance._known), ["song"])
+            self.assertTrue(left.task.done() and left.concept.task.done())
+            session.spawn(performance.prepare(session.hello, self.track("next"), "test/model"))
+            await settle()
+            performance.forget_prepared(session)  # he has stopped the music
+            self.assertEqual(list(performance._known), ["song"])
+        self.play(story)
 
     def test_the_stage_changes_to_the_right_words(self) -> None:
         self.others.return_value = [checked(PLAIN, False)], []

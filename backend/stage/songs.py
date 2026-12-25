@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import itertools
 import json
 import logging
@@ -15,11 +14,10 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 import music
-from common import DATA, SONGS, STAGE_URL, TOKEN_FILE
+from common import SONGS, STAGE_URL, TOKEN_FILE
 from models import complete
 
 log = logging.getLogger("songs")
-HEARD = DATA / "heard"
 SINGER = "http://127.0.0.1:23765/api/sessions"
 RATE = 48000  # of the singer
 OTHER_WORDS = 3  # so many other lyrics are held against the voice at a time
@@ -81,35 +79,34 @@ class Ear(Resident):
     def __init__(self):
         super().__init__(EAR, "align.py", CUDA_VISIBLE_DEVICES="0", TORCH_HOME=str(EAR / "weights"))
 
-    def hear(self, audio: str, lines: list[dict] | None, partial: bool = False, transcribe: bool = True) -> AsyncIterator[dict]:
-        return self.ask("lines", 90, audio=audio, lines=lines, partial=partial, transcribe=transcribe)
+    def hear(self, audio: str, lines: list[dict] | None, partial: bool = False, transcribe: bool = True, agreed: bool = False) -> AsyncIterator[dict]:
+        """`agreed`: two hands have written these lines alike."""
+        return self.ask("lines", 90, audio=audio, lines=lines, partial=partial, transcribe=transcribe, agreed=agreed)
 
 
 ear = Ear()
 
 
 async def hear(track: dict) -> AsyncIterator[dict]:
-    """{"beats"} and then {"lines"} of a track; at once when it has been heard before. Lyrics from outside have to be confirmed: the voice
+    """{"beats"} and then {"lines"} of a track, heard anew for every play. Lyrics from outside have to be confirmed: the voice
     has to sing them, or where it cannot be asked, two hands have to have written the same. Until then the song goes on without lines;
     others are looked for, and come as {"lyrics"} with their lines. Lyrics that are not what is sung after all are taken back the same way."""
     t0 = time.monotonic()
     words, check = track.get("lyrics") or [], track.get("lyrics_check") or {}
     last: dict = {}
-    async for part in _hear(track, words):
+    async for part in _hear(track, words, check):
         last |= part
         if "beats" in part:
             yield {"beats": part["beats"]}
     if not track.get("video") or track.get("lyrics_late"):  # her own words, or none yet
         yield {k: last[k] for k in ("lines", "match") if k in last}
         return
-    check = last.get("check", check)
-    if last["lines"] and "lyrics" in last or _confirmed(track, words, check, last):
+    if _confirmed(track, words, check, last):
         _tell(track, check, last, t0)
-        yield {"lyrics_check": check, "lines": last["lines"],
-               **({} if check.get("confirmed") and "lyrics" not in last else {"lyrics": last.get("lyrics", words)})}
+        yield {"lyrics_check": check, "lines": last["lines"], **({} if check.get("confirmed") else {"lyrics": words})}
         return
     yield {"lines": [], **({"lyrics": []} if check.get("confirmed") else {})}  # those with two hands were on the screen already
-    tried, first, end = [words] if words else [], last, t0 + ((track.get("duration_ms") or 0) / 1000 or 240)
+    tried, end = [words] if words else [], t0 + ((track.get("duration_ms") or 0) / 1000 or 240)
     said = [_said(check, last)] if words else []
     for pause in (0, *AGAIN_S):
         if time.monotonic() + pause > end:
@@ -122,12 +119,10 @@ async def hear(track: dict) -> AsyncIterator[dict]:
             others, silent = [], ["all of them"]
         for words in others[:OTHER_WORDS]:
             last = {}
-            async for part in _hear(track, words):
+            async for part in _hear(track, words, words.check):
                 last |= part
             if _confirmed(track, words, words.check, last):
                 _tell(track, words.check, last, t0)
-                _file(track, track.get("lyrics") or []).write_text(  # the next time they are there at once
-                    json.dumps({**first, **last, "lyrics": words, "check": words.check}, ensure_ascii=False))
                 yield {"lyrics": words, "lyrics_check": words.check, "lines": last["lines"]}
                 return
             tried.append(words)
@@ -159,30 +154,16 @@ def _known(words: list[dict]) -> list[dict]:
     return [{"text": l["text"], **({"t": l["t_ms"] / 1000} if l.get("t_ms") is not None else {})} for l in words]
 
 
-def _file(track: dict, words: list[dict]) -> Path:
-    text = json.dumps(_known(words), ensure_ascii=False)
-    return HEARD / f"{re.sub(r'[^\w-]', '_', track['id'])}-{hashlib.sha1(text.encode()).hexdigest()[:8]}.json"
-
-
-async def _hear(track: dict, words: list[dict]) -> AsyncIterator[dict]:
-    known, file = _known(words), _file(track, words)
-    cached = json.loads(file.read_text()) if file.is_file() else {}
-    if cached and ("fits" in cached or not known or not track.get("video")):  # else it is from the time before they were checked
-        if not known and "lyrics" not in cached:  # from the time when words were written down from the voice
-            cached["lines"] = []
-        yield cached
-        return
-    whole: dict = {}
+async def _hear(track: dict, words: list[dict], check: dict | None = None) -> AsyncIterator[dict]:
+    known, whole = _known(words), {}
     try:
-        async for part in ear.hear(track.get("path") or track["url"], known or None, transcribe=bool(known)):
+        async for part in ear.hear(track.get("path") or track["url"], known or None, transcribe=bool(known), agreed=bool((check or {}).get("confirmed"))):
             whole |= part
             yield part
     except (RuntimeError, TimeoutError, OSError) as why:  # no room on the graphics card, for instance
         log.warning("%s could not be heard: %s", track["title"], str(why)[:200])
         yield unheard(track, known)
         return
-    HEARD.mkdir(exist_ok=True)
-    file.write_text(json.dumps({k: whole[k] for k in ("beats", "lines", "match", "order", "fits") if k in whole}, ensure_ascii=False))
     log.info("heard %s in %.1fs: %d lines, match %.2f", track["title"], whole["took"], len(whole["lines"]), whole["match"])
 
 

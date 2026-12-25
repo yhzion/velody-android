@@ -1,9 +1,7 @@
 """She holds the microphone out to him near the end of a song: what a model chooses is done only where the measurements of the song have room for it."""
 import asyncio
 import json
-import tempfile
 import unittest
-from pathlib import Path
 from unittest import mock
 
 from test_stage_sandbox import StageTest
@@ -12,7 +10,6 @@ import model_choice
 import models
 import performance
 import sing_along
-import songs
 
 BEAT = 0.5
 WORDS = "소리 질러 봐"
@@ -120,11 +117,9 @@ class ReadTest(unittest.TestCase):
 class ChoiceTest(StageTest):
     def setUp(self) -> None:
         super().setUp()
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        for patch in (mock.patch.object(songs, "HEARD", Path(folder.name)), mock.patch.object(model_choice, "pool", lambda role: [f"the one for {role}"])):
-            patch.start()
-            self.addCleanup(patch.stop)
+        patch = mock.patch.object(model_choice, "pool", lambda role: [f"the one for {role}"])
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def choose(self, *answers, given=None):
         asked = []
@@ -136,11 +131,11 @@ class ChoiceTest(StageTest):
         with mock.patch.object(models, "stream_model", stream):
             return asyncio.run(sing_along.choose({"id": "a/b", "title": "노래"}, *(given or song()))), asked
 
-    def test_the_model_for_songs_is_asked_once_and_its_choice_is_kept(self):
-        chosen, asked = self.choose(ANSWER)
-        self.assertEqual((chosen["line"], asked[0][0]), (20, "the one for song"))
-        self.assertIn("20 ROOM", asked[0][1])
-        self.assertEqual(self.choose()[0], chosen, "nobody is asked again")
+    def test_the_model_for_songs_is_asked_once_in_every_play(self):
+        for answer, times in ((ANSWER, 2), (ANSWER.replace("TIMES: 2", "TIMES: 1"), 1)):
+            chosen, asked = self.choose(answer)
+            self.assertEqual((chosen["line"], chosen["times"], [model for model, _ in asked]), (20, times, ["the one for song"]))
+            self.assertIn("20 ROOM", asked[0][1])
 
     def test_a_place_without_room_is_refused_once_and_then_there_is_none(self):
         chosen, asked = self.choose(ANSWER.replace("LINE: 20", "LINE: 99"), ANSWER)
