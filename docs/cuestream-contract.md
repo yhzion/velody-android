@@ -141,9 +141,14 @@ always enough for the thing it was shown for. A finished change (6 h) or a new v
 
 `/?watch=<device>` shows what the phone of that name shows, for a talk: same cues, same moment, drawn by the big screen itself. It is
 never the page that counts, and it makes no sound: voice, songs and videos are the phone's. All it can do is touch a question for him.
+It gets nothing of the phone unless he has switched it on there (송출); off the air it is told an empty screen and a touch there is not passed on.
 
-- stage -> big screen: `{"type":"shape","w":int,"h":int,"dpr":num,"here":bool}` when it comes, and whenever the phone is turned, folded or
-  opened, or its page comes or goes; then `moment` (or `clear`, when no answer stands there) with all that is on the screen, so that nothing is
+- phone page -> stage: `{"type":"onair","on":bool}` when he presses the switch, and `onair` (with `app`) in its `hello`, so that a server that
+  has started anew learns it again. The app's page keeps it while the app lives.
+- stage -> big screen: `{"type":"onair"}` when he has just switched it on: the page passes it to the one around it as
+  `postMessage({velody:"onair"})`, and the talk turns to the phone.
+- stage -> big screen: `{"type":"shape","w":int,"h":int,"dpr":num,"here":bool}` (`here`: on the air, and the phone's page is there) when it
+  comes, and whenever the phone is turned, folded or opened, or its page comes or goes; then `moment` (or `clear`, when no answer stands there) with all that is on the screen, so that nothing is
   left of what it showed before its line broke; from then on everything the phone's page gets. The page passes `shape` to the one around it as
   `postMessage({velody:"shape",w,h,here})`, which gives the frame that size.
 - stage -> phone page: `{"type":"watched","on":bool}`, again for each big screen that comes. While it is on, the page sends

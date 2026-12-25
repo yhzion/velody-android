@@ -88,6 +88,16 @@ class LookUpTest(Staged):
         self.assertEqual(data["materials"], [{**PHOTO, "kind": "photo"}])
         self.assertNotIn("not_found", data)
 
+    def test_what_is_known_by_its_name_is_read_at_once(self) -> None:
+        self.patch("_pages", lambda query: [{"name": name, "title": f"언더필 {name}", "date": "", "text": f"{query}: 칩 아래를 채운다"} for name in ("m.blog.naver.com", "etnews.com", "네이버")])
+        self.patch("wikipedia", lambda lang, title, about="": {"title": title, "text": "underfill", "source": "Wikipedia"} if lang == "en" else None)
+        found = lookup.named("언더필 반도체 010-1234-5678", {"ko": "언더필", "en": "Underfill"}, "언더필이 뭐야?")
+        self.assertEqual([p["name"] for p in found["web"]], ["etnews.com"], "nobody answers for the others")
+        self.assertNotIn("1234", found["web"][0]["text"], "his numbers are for no stranger")
+        self.assertEqual((found["encyclopedia_en"]["title"], "encyclopedia" in found, self.asked), ("Underfill", False, []), "and no model was asked")
+        self.patch("_pages", mock.Mock(side_effect=RuntimeError("no search")))
+        self.assertEqual(lookup.named("언더필", {}, "언더필이 뭐야?"), {})
+
     def test_who_wants_facts_only_does_not_wait_for_anything_to_look_at(self) -> None:
         self.plan = {"wiki": {"ko": "남산서울타워"}, "see": {"ko": "남산서울타워", "en": "N Seoul Tower"}, "video": "N Seoul Tower"}
         for source in ("photos", "solid", "youtube"):

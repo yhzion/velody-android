@@ -2658,7 +2658,7 @@ function light(x, y) {
 
 let press = null;
 addEventListener('pointerdown', (e) => {
-  if (e.target.closest('#sheet, #gear, #question, #cards, #sign, #support, #player')) return;
+  if (e.target.closest('#sheet, #gear, #question, #cards, #sign, #onair, #support, #player')) return;
   const say = e.target.closest('button[data-say]');
   const thing = e.target.closest('#dock button, [data-material]');
   const { x, y, r } = base.pos;
@@ -2825,7 +2825,7 @@ let ws = null;
 let got = {}; // stream -> the last cue received, so that a lost link continues where it broke
 let screenId = null; // which of the server's screens this is
 const send = (m) => ws?.readyState === 1 && !WATCH && ws.send(JSON.stringify(m));
-const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get('device') || 'browser', app: APP, w: V.w, h: V.h, safe: V.safe, dpr: devicePixelRatio, have: got, moment: screenId, seen: leftAt == null });
+const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get('device') || 'browser', app: APP, w: V.w, h: V.h, safe: V.safe, dpr: devicePixelRatio, have: got, moment: screenId, seen: leftAt == null, onair: onAir });
 
 // The page lives as long as the app. When the server comes back with other files, the page makes room for its successor as
 // soon as nobody would notice: no song, nobody speaking, no question waiting, nothing on the screen that he may be reading, now or
@@ -2858,13 +2858,39 @@ function connect(anew = false) {
     if (level.state !== 'idle') send({ type: 'signal', voice: level.state });
   };
   ws.onmessage = (e) => handle(JSON.parse(e.data));
-  ws.onclose = () => setTimeout(connect, 1500);
+  ws.onclose = () => {
+    bigScreen = false; // it is said again when the line is back and one is there
+    showOnAir();
+    setTimeout(connect, 1500);
+  };
 }
 
 // Conversation support lies above all of it.
 const records = new Records({ send });
 if (WATCH) records.sign.remove(); // a control of the phone's: from a big screen nothing could be done with it, and it would not know the state
 const cards = new Cards({ send, open: (record) => records.open(record) });
+
+// Whether the big screens at a talk may show this page. Only he turns it on; it is kept while the app lives, and said again to a server
+// that has started anew.
+const airEl = byId('onair');
+let onAir = sessionStorage.getItem('onair') === '1';
+let bigScreen = false; // whether one is there
+function showOnAir() {
+  airEl.className = onAir ? (bigScreen ? 'on' : 'on rests') : bigScreen ? 'there' : '';
+  airEl.lastElementChild.textContent = onAir ? (bigScreen ? '송출 중' : '송출 대기') : '송출';
+  airEl.setAttribute('aria-pressed', onAir);
+}
+if (WATCH || !APP) airEl.remove();
+else {
+  showOnAir();
+  airEl.addEventListener('click', () => {
+    onAir = !onAir;
+    sessionStorage.setItem('onair', onAir ? '1' : '');
+    showOnAir();
+    send({ type: 'onair', on: onAir });
+    if (onAir) tellAgain(); // the song and her voice are not on the screen the server keeps
+  });
+}
 
 let lesson = null;
 /** Her voice moves the board of a lesson. */
@@ -2880,8 +2906,8 @@ if (WATCH) addEventListener('message', (e) => { // the page around it, which the
 });
 
 // What only the app knows, kept for a big screen that shows this one.
-let bigScreen = false;
 const appSaid = {};
+const tellAgain = () => { for (const m of Object.values(appSaid)) if (m.type !== 'heard') send({ type: 'show', m }); };
 function tellBigScreen(m) {
   if (!['voice', 'heard', 'music'].includes(m.type)) return;
   appSaid[m.type] = m;
@@ -2897,9 +2923,11 @@ function takeIn(msg) {
   if (msg.type === 'outside') return outside.update(msg);
   if (msg.type === 'watched') {
     bigScreen = msg.on; // said again for each one that comes: it does not know yet where the song is
-    if (msg.on) for (const m of Object.values(appSaid)) if (m.type !== 'heard') send({ type: 'show', m });
+    showOnAir();
+    if (msg.on) tellAgain();
     return;
   }
+  if (WATCH && msg.type === 'onair') return void parent.postMessage({ velody: 'onair' }, '*'); // he has just sent his phone here
   if (msg.type === 'touched') return void (APP && tell({ type: 'say', text: msg.text })); // on the big screen, for him
   if (WATCH && msg.type === 'phone') return void window.velody.receive(msg.m);
   if (WATCH && msg.type === 'shape') return void parent.postMessage({ velody: 'shape', w: msg.w, h: msg.h, here: msg.here }, '*'); // the page around it makes a phone of this size
