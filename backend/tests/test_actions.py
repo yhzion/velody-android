@@ -482,6 +482,9 @@ class FakeAgent:
     def act(self, job, number):
         return json.loads((self._act(job, number) / "act.json").read_text()), self._act(job, number)
 
+    def wanted(self, job):
+        return [self.act(job, number)[0]["kind"] for number in job.acts]
+
     def spend(self, job, number):
         (self._act(job, number) / "spent").touch(exist_ok=False)
         self._came(job, number, "unsure")

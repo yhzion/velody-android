@@ -696,6 +696,62 @@ class EntrustedTest(ActionsCase):
         self.assertNotIn("hunter2", str(a.roles.minds) + str(a.stage.sent) + str(session.context.get("research")))
         self.assertIn("포트는", str(a.roles.minds))
 
+    CALENDAR = {"kind": "cal_add", "account": "company", "title": "성탄절 감사예배", "place": "", "start": "2026-12-25T10:30", "end": "2026-12-25T12:30", "whole": False, "busy": []}
+
+    def test_what_goes_on_with_a_change_to_his_calendar_is_a_job_that_reads_it(self):
+        """2026-12-25 07:58: "직접 지워", said of what a job had put in, went to a job that could neither read nor change his calendar. It said an event
+        that was never made still stood there, and that he had to delete it himself."""
+        a, session, agent = self.entrusted("치과 예약 잡아 줘", "넣었어요.")
+        agent.running = True
+
+        async def flow():
+            await self.say(a, session, "치과 예약 잡아 줘")
+            first = agent.jobs[0]
+            agent.propose(first, self.CALENDAR)
+            for _ in range(100):
+                if session.question is not None:
+                    break
+                await asyncio.sleep(0.01)
+            await self.press(session, "네, 일정 넣기")
+            for _ in range(100):
+                if agent.settled:
+                    break
+                await asyncio.sleep(0.01)
+            for task in list(a._background):
+                task.cancel()
+            first.state, first.result, first.ended, first.told = "done", "넣었어요.", time.time(), True
+            a.roles.plan = {"template": "agent", "action": {"order": "직접 지워", "job": 1}, "say": "네, 지울게요."}
+            await self.say(a, session, "그거 직접 지워")
+            if session.question is not None:
+                await self.press(session, actions.YES["answer"])
+
+        with mock.patch.object(actions, "JOB_LOOK_S", 0.01), mock.patch.object(agent_acts, "do", lambda act, folder, before: "넣었다"):
+            run(flow())
+        self.assertEqual([job.private for job in agent.jobs], [False, True])
+        self.assertIs(agent.jobs[1].after, agent.jobs[0])
+
+    def test_his_yes_to_an_offer_about_his_calendar_goes_to_a_job_that_reads_it(self):
+        """2026-12-25 07:56: a job that could not read his calendar offered to move a schedule of his. His yes made it put in a second one and say
+        the first, which was never made, had to be deleted by himself."""
+        report = "성탄절 감사예배는 오전 10시 30분에 드려요. 8시 30분 일정을 10시 30분 시작으로 고칠까요?"
+        a, session, agent = self.entrusted("교회 홈페이지에서 예배 시간 찾아 줘", report)
+        first = agent.start("교회 홈페이지에서 예배 시간 찾아 줘", "\n보스의 부탁(음성): 교회 홈페이지에서 예배 시간 찾아 줘\n")
+        first.state, first.result, first.ended = "done", report, time.time()
+        a.roles.text = report
+
+        async def flow():
+            news = asyncio.ensure_future(a._job_news(session, first, ""))
+            for _ in range(100):
+                if session.question is not None:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertTrue(str(session.question.text).endswith("고칠까요?"), session.question.text)
+            await self.press(session, actions.YES["answer"])
+            await asyncio.wait_for(news, 5)
+
+        run(flow())
+        self.assertEqual([(job.private, job.after) for job in agent.jobs], [(False, None), (True, first)])
+
 
 class SystemctlTest(unittest.TestCase):
     def test_no_answer_is_told_from_an_empty_one(self):
@@ -720,6 +776,13 @@ class MeansTest(unittest.TestCase):
             self.assertFalse(any(means.allowed(entry) for entry in means.MEANS if entry.allows))
             for words, name in (("새 메일 왔어?", "mail"), ("내일 일정 뭐 있어?", "calendar"), ("김 대리한테 메일 보내 줘", None), ("다운로드 폴더 정리해 줘", None)):
                 self.assertEqual((asked := means.private(words)) and asked.name, name, words)
+
+    def test_a_job_that_cannot_read_his_calendar_is_told_not_to_say_what_is_on_it(self):
+        """2026-12-25 07:55: a job without his calendar told him a schedule that was never made was "set for 8:30"."""
+        said = means.for_agent()
+        self.assertIn("보스의 메일과 일정은 이 일에서 읽을 수 없다", said)
+        self.assertIn("최근 대화만으로 보스의 일정이나 메일에 무엇이 있는지 알지 못한다", said)
+        self.assertIn("있다고, 없다고, 해 두었다고 말하지 않고", said)
 
 
 if __name__ == "__main__":

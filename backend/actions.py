@@ -378,6 +378,11 @@ class Actions:
         """Whether what a job says may hold something of his. The bare names of his tabs are nothing: every order to a tab looks at them."""
         return any(one != agent_acts.agent_reach.TAB_LIST for one in job.read)
 
+    def about_his(self, job) -> bool:
+        """Whether a job that goes on with ``job`` must be one that reads his mail or calendar: the one before was one, or wanted something changed
+        there. Any other sees nothing of what stands there (2026-12-25: it said an event that was never made still stood there)."""
+        return job.private or any(kind in agent_acts.PRIVATE_ACTS for kind in self.agent.wanted(job))
+
     def forget_private(self, session) -> None:
         """When that time is over, what she has said in it goes: from here on her words are again part of what is searched for and handed over."""
         if session.context.keys() & {"private_until", "files_until"} and not self.confides(session):
@@ -1254,8 +1259,8 @@ class Actions:
             raise Refused("한 문장에 든 두 부탁이 같은 말로 적혀서 하나만 했다. 나머지 하나를 따로 말해 달라고 한다")
         turn.sent.append(told or order)
         needs = means.private(told or order)
-        # What goes on from his mail or calendar stays as shut in as they are.
-        private = needs is not None or after is not None and after.private or session.context.get("private_last", False) and consent.points(turn.words)
+        # What goes on from his mail or calendar, or from a change made to them, stays as shut in as they are.
+        private = needs is not None or after is not None and self.about_his(after) or session.context.get("private_last", False) and consent.points(turn.words)
         if not told and not private and self.confides_mail(session):  # not even to be read on a button
             raise Refused("보스의 메일이나 일정에 있던 것을 인터넷에서 찾거나 화면에 띄우지 않는다. 무엇을 할지 보스가 직접 말해 달라고 한다")
         if private and (busy := [job.order for job in self.agent.recent() if job.state == "working" and not job.private]):
@@ -2048,7 +2053,8 @@ class Actions:
     async def agent_asks(self, session, asked: str, moment: str, job) -> None:
         """The agent's report has ended with an offer to do something. His yes to it is for the agent and for nothing else that waits."""
         async def go_ahead(phone, *, proof) -> None:
-            await self.entrust(phone, f"네 보고 끝에 물은 \"{asked}\"에 보스가 버튼을 눌러 그렇게 하라고 했다.", "task", merged(phone.transcript), moment, None, job, job.private)
+            await self.entrust(phone, f"네 보고 끝에 물은 \"{asked}\"에 보스가 버튼을 눌러 그렇게 하라고 했다.", "task", merged(phone.transcript), moment, None, job,
+                               self.about_his(job) or means.private(asked) is not None)
 
         question = Question(asked, [YES, NO], [go_ahead, None], kind="order", told=asked, say=answer.AGREED, heard=asked, button=True)
         await self.in_line(session, [(question, partial(self._ask, turn=Turn(template="agent"), question=question))])
