@@ -1307,11 +1307,14 @@ export class Way {
       let tried = 0;
       const round = (x, z) => turned(Math.atan2(z, x) - Math.atan2(v.z - e[2], v.x - e[0]));
       const turns = [round(start.look[0], start.look[2]), ...(next ? [round(next.x - ends[0], next.z - ends[2])] : [])].filter((a) => Math.abs(a) > 0.08); // also where the look comes from, and where it has to go next
+      // On a narrow screen each sidestep can turn the next stanza further back. Keep the approach to the next opening ahead of her.
+      const forward = v.pan && EARLY[leave?.kind] ? this.ahead(s, (v.t0 + v.read) / 2) : null;
       const places = turns.length ? [...PLACES, ...turns.flatMap((a) => PLACES.filter((m) => Math.abs(m.round) < 0.2).map((m) => ({ ...m, round: a + m.round, cost: m.cost + 0.3 * Math.abs(a) })))].sort((a, b) => a.cost - b.cost) : PLACES;
       for (const move of places) {
         if (move.cost >= best.cost) break; // they come in the order of what they cost
         const mates = displaced(v, e, move);
         const [there] = this.stanzas({ boards: mates });
+        if (forward !== null && Math.abs(turned(Math.atan2(there.z - e[2], there.x - e[0]) - forward)) > 1.1) continue;
         const least = move.cost + (next ? 8 * strain(there, next, ends) : 0); // so much it costs in any case; there is time to look at the next one
         if (least >= best.cost) continue;
         const own = this.host(mates[0]).flatMap((it) => boxes(it, HOST));
