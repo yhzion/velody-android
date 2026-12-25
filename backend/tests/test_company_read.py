@@ -511,6 +511,14 @@ class ChangeTest(Played):
         told = agent_acts.do(act, folder, self.folder / "before")
         return told, [(name.removeprefix("mcp__claude_ai_"), given) for name, given in self.noted("calls")[before:]]
 
+    def test_a_calendar_he_has_connected_again_is_looked_at_again(self):
+        cr.GOOGLE_STATE.write_text(json.dumps({"state": cr.GONE, "at": time.time()}))
+        before = len(self.noted("runs"))
+        self.assertFalse(calendars.readable("google"))  # so soon after, nothing is started for it
+        self.assertEqual(len(self.noted("runs")), before)
+        cr.GOOGLE_STATE.write_text(json.dumps({"state": cr.GONE, "at": time.time() - cr.RESTS_S[cr.GONE] - 1}))
+        self.assertTrue(calendars.readable("google"))
+
     def test_an_input_goes_through_the_gate_once_and_nothing_else_does(self):
         asked = self.folder / "asked.jsonl"
         asked.write_text(json.dumps({"to": ["a@b.kr"]}) + "\n")
