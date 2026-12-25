@@ -16,8 +16,9 @@ internal enum class AudioRoute(val call: Boolean) {
     PHONE(true),
 
     /**
-     * A Bluetooth loudspeaker: the phone's microphones, and her voice where the music plays. Never the call audio mode:
-     * it takes the music off the loudspeaker, and the loudspeaker's own microphone hears the music instead of the boss.
+     * A Bluetooth loudspeaker, or a computer that plays the sound of the phone: the phone's microphones, and her voice where
+     * the music plays. Never the call audio mode: it takes the music off the loudspeaker, and the loudspeaker's own
+     * microphone hears the music instead of the boss.
      */
     LOUDSPEAKER(false),
 
@@ -80,8 +81,10 @@ private fun SoundDevice.isHeadset(): Boolean = when (type) {
     else -> type in HEADSET_TYPES
 }
 
-/** [calls]: the devices the phone offers for a conversation; [music]: the Bluetooth output music plays on, if any. */
-internal fun chooseRoute(calls: List<SoundDevice>, music: SoundDevice?): RouteChoice {
+/** [calls]: the devices the phone offers for a conversation; [music]: the Bluetooth output music plays on, if any;
+ * [elsewhere]: a computer takes all sound, whatever is connected to the phone. */
+internal fun chooseRoute(calls: List<SoundDevice>, music: SoundDevice?, elsewhere: Boolean = false): RouteChoice {
+    if (elsewhere) return RouteChoice(AudioRoute.LOUDSPEAKER, null)
     // Where the music plays decides first: a headset that is only connected must not take it off the loudspeaker.
     if (music != null && !music.isHeadset()) return RouteChoice(AudioRoute.LOUDSPEAKER, music)
     val headset = HEADSET_TYPES.firstNotNullOfOrNull { type -> calls.firstOrNull { it.type == type && it.isHeadset() } }

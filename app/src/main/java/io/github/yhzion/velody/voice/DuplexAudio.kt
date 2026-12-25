@@ -442,7 +442,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     private fun decideRoute(): RouteChoice {
         val calls = if (Build.VERSION.SDK_INT >= 31) audioManager.availableCommunicationDevices else outputDevices()
         val music = bluetoothMusic()?.let(::soundDevice)
-        var choice = chooseRoute(calls.map(::soundDevice), music)
+        var choice = chooseRoute(calls.map(::soundDevice), music, elsewhere)
         if (inHand && choice.route == AudioRoute.HEADSET) {
             // The phone is nearer to his mouth than to his pocket, and its microphone is open already; the headset's comes
             // two seconds later and takes the music's sound down to a call's. What he wears is only listened to.
@@ -450,6 +450,17 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         }
         nextRoute = choice.route
         return choice
+    }
+
+    /** A computer in the room takes all sound of the phone and plays it. */
+    @Volatile
+    private var elsewhere = false
+
+    /** The conversation that is open goes on, with the microphone and the voice that suit the place where she is heard. */
+    fun soundElsewhere(on: Boolean) = thread.run {
+        if (elsewhere == on) return@run
+        elsewhere = on
+        if (call.on) call.outputChanged() else decideRoute()
     }
 
     /** He opened this conversation with a touch for one request and has the phone in his hand. */
@@ -781,7 +792,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
             audioTrack = track
-            herVoice = HerVoice(track.bufferSizeInFrames * 1000L / AudioMath.SAMPLE_RATE)
+            herVoice = HerVoice(track.bufferSizeInFrames * 1000L / AudioMath.SAMPLE_RATE, if (elsewhere) HerVoice.ELSEWHERE_TAIL_MS else HerVoice.TAIL_MS)
             track.addOnRoutingChangedListener(routing, thread.handler)
             if (debugMute) track.setVolume(0f)
             track.play()

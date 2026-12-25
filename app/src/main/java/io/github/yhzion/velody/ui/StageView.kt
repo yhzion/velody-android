@@ -144,6 +144,7 @@ class StageState {
                 is PageMessage.Music -> controller.music(message.action)
                 is PageMessage.Video -> controller.video(message.playing)
                 is PageMessage.Sing -> controller.sing(message.on)
+                is PageMessage.OnAir -> controller.onAir(message.on)
                 is PageMessage.Answer -> controller.answer(message.id, message.answer)
                 is PageMessage.Ink -> ink = message.color
             }

@@ -117,6 +117,7 @@ class StageLinkTest {
         assertNull("no page lets her read his mail", PageMessage.parse("""{"type":"set_connector","id":"company","name":"mail","on":true}"""))
         assertEquals(PageMessage.Video(true), PageMessage.parse("""{"type":"video","playing":true}"""))
         assertEquals(PageMessage.Sing(true), PageMessage.parse("""{"type":"sing","on":true}"""))
+        assertEquals(PageMessage.OnAir(true), PageMessage.parse("""{"type":"onair","on":true}"""))
         assertEquals(PageMessage.Ink(0xFF102030L), PageMessage.parse("""{"type":"ink","color":"#102030"}"""))
         assertEquals(PageMessage.Answer("q1", "네 하세요"), PageMessage.parse("""{"type":"answer","id":"q1","answer":" 네 하세요 "}"""))
         for (bad in listOf(
