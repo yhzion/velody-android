@@ -2231,6 +2231,24 @@ function goIn(t) {
   fading = canvas.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 600, easing: 'ease-in-out' });
   fading.finished.then(() => crowd.size || (canvas.style.visibility = 'hidden'), () => {});
 }
+/** While she dances all of a song she does not stand in its space: she is before it, at its foot and as large as on an empty stage, so that all who
+ *  dance with her are seen. */
+function stepOut() {
+  const [x, , r] = middle();
+  const at = [x, V.safe.y + V.safe.h - r * 1.1, r];
+  take.floor = 1 - (2 * (at[1] - 2 * r)) / V.h; // what is sung goes above her, her hat and her raised hands
+  if (base.painter === take.painter) { // she comes out of it
+    take.singer?.play(null);
+    fading?.cancel();
+    base.into(Painter.of(velodySvg), ...at);
+    company.follow();
+    const { canvas } = base.painter;
+    canvas.style.visibility = '';
+    fading = canvas.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 600, easing: 'ease-in-out' });
+  } else if (Math.abs(base.target.x - at[0]) + Math.abs(base.target.y - at[1]) + Math.abs(base.target.r - r) > 1) base.place(...at);
+  base.placeExpr = null;
+  base.home = true;
+}
 /** Its surface comes up over what was there, once, when its first picture is drawn; from then on there is no change of scene until the song is over. */
 function showSpace(on) {
   if (inSpace === on) return;
@@ -3109,8 +3127,12 @@ function loop(ts) {
   }
   owed += dt;
   const inside = !!media.data && take?.ready; // she and the words are in the space of the song
-  if (inside && inSpace) take.seat(base, t, sig);
-  else if (inside && take.stands(t)) goIn(t);
+  if (take) take.out = inside && base.dancer.id === media.data.id && base.dancer.whole(t);
+  if (inside && (inSpace || take.stands(t))) {
+    if (take.out) stepOut();
+    else if (base.painter === take.painter) take.seat(base, t, sig);
+    else goIn(t);
+  }
   if (asks !== (inside && playing() && take.asks(t))) tell({ type: 'sing', on: (asks = !asks) }); // his voice does not turn the song down then
   if (frames % pace.has.rate === 0) {
     company.step(wall(), owed, base.dances > 0.05 ? Math.min(base.dancer.many, pace.has.fine < 2 ? 3 : COMPANY) : 1);

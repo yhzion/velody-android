@@ -589,16 +589,17 @@ export class Space {
   aim(layer) {
     const { eye, look, up } = layer.cam;
     const { tx, ty } = this.lens;
+    const lift = this.lift ?? 0; // halves of the picture by which it is moved up
     const r = [look[1] * up[2] - look[2] * up[1], look[2] * up[0] - look[0] * up[2], look[0] * up[1] - look[1] * up[0]];
     layer.right = r;
     const m = (layer.view ??= new Float32Array(16));
     const [n, f] = [layer.near, layer.far];
     const dot = (a) => -(a[0] * eye[0] + a[1] * eye[1] + a[2] * eye[2]);
     const [a, b] = [(f + n) / (f - n), (-2 * f * n) / (f - n)];
-    for (let c = 0; c < 3; c++) m.set([r[c] / tx, up[c] / ty, look[c] * a, look[c]], c * 4);
-    m.set([dot(r) / tx, dot(up) / ty, dot(look) * a + b, dot(look)], 12);
+    for (let c = 0; c < 3; c++) m.set([r[c] / tx, up[c] / ty + lift * look[c], look[c] * a, look[c]], c * 4);
+    m.set([dot(r) / tx, dot(up) / ty + lift * dot(look), dot(look) * a + b, dot(look)], 12);
     const b0 = (layer.back ??= new Float32Array(16)); // from a point of the picture to a point before the lens: exact, however near the nearest and far the farthest thing is
-    for (let c = 0; c < 3; c++) [b0[c], b0[4 + c], b0[12 + c]] = [r[c] * tx, up[c] * ty, eye[c] + look[c]];
+    for (let c = 0; c < 3; c++) [b0[c], b0[4 + c], b0[12 + c]] = [r[c] * tx, up[c] * ty, eye[c] + look[c] - up[c] * ty * lift];
     b0[15] = 1;
     layer.flipped ??= new Float32Array(16); // the same seen in a floor at height 0: the place upside down
     layer.flipped.set(m);
