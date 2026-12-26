@@ -2,7 +2,8 @@
 
 Everything the boss says and Velody answers is kept on the workstation in a
 private SQLite database and distilled into a profile (facts, speaking style,
-suggestions) that makes Velody more personal over time.
+suggestions) that makes Velody more personal over time. The same database is his
+archive: what was said and what he handed over, by day (``archive``).
 """
 
 from __future__ import annotations
@@ -14,6 +15,8 @@ import sqlite3
 import time
 from collections import Counter
 from contextlib import contextmanager
+from datetime import date, datetime, timedelta
+from datetime import time as day_time
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -24,6 +27,13 @@ FACT_KINDS = ("identity", "preference", "habit", "relationship", "project", "sch
 SUGGESTION_STATUSES = ("new", "offered", "accepted", "dismissed")
 
 ROLE_LABELS = {"user": "보스", "assistant": "벨로디", "system": "시스템"}
+
+TASK_STATES = {"working": "하는 중", "done": "끝났다", "failed": "끝내지 못했다", "stopped": "보스가 멈췄다"}
+ANSWERED_S = 180  # an answer so long after his words belongs to something else
+ARCHIVE_ROWS = 2000  # of the newest turns or tasks of a period so many are looked at
+ARCHIVE_WORDS = {"대화", "얘기", "이야기", "내용", "저장", "보관", "보관함", "팟캐스트", "맡긴", "일들"}  # they name the archive itself, and nothing in it
+PAGE_ROWS = 60  # of each kind so many stand on the page of the archive
+_WEEKDAYS = "월화수목금토일"
 
 FACT_LABELS = {
     "identity": "보스 정보",
@@ -187,6 +197,50 @@ def _fit_lines(lines: list[str], max_chars: int) -> str:
     return "\n".join(out)
 
 
+def period(when: str, today: date) -> tuple[float, float, str]:
+    """(from, up to but not including, what she calls it) of a spoken period; "" is everything. ``ValueError`` for one that is not known."""
+    said = (when or "").replace(" ", "")
+    if said in ("", "전체", "전부"):
+        return 0.0, datetime.combine(today + timedelta(1), day_time()).timestamp(), "전체"
+    monday, first = today - timedelta(today.weekday()), today.replace(day=1)
+    days_ago = {"오늘": 0, "어제": 1, "그제": 2, "그저께": 2}
+    if said in days_ago:
+        start = end = today - timedelta(days_ago[said])
+    elif said == "이번주":
+        start, end = monday, today
+    elif said == "지난주":
+        start, end = monday - timedelta(7), monday - timedelta(1)
+    elif said == "이번달":
+        start, end = first, today
+    elif said == "지난달":
+        start, end = (first - timedelta(1)).replace(day=1), first - timedelta(1)
+    elif len(said) == 3 and said.endswith("요일") and said[0] in _WEEKDAYS:
+        start = end = today - timedelta((today.weekday() - _WEEKDAYS.index(said[0])) % 7)
+    elif found := re.fullmatch(r"(?:(\d{4})[-년.])?(\d{1,2})[-월.](\d{1,2})일?", said):
+        year, month, day = (int(n) if n else 0 for n in found.groups())
+        start = date(year or today.year, month, day)
+        if not year and start > today:
+            start = start.replace(year=start.year - 1)
+        end = start
+    else:
+        raise ValueError(f"unknown period: {when!r}")
+    return datetime.combine(start, day_time()).timestamp(), datetime.combine(end + timedelta(1), day_time()).timestamp(), when.strip()
+
+
+def _day_and_time(ts: float) -> str:
+    return f"{datetime.fromtimestamp(ts):%m-%d %H:%M}"
+
+def _talks(turns: list) -> list[list]:
+    """[id, time, his words, hers] of every exchange in ``turns`` (the newest first), the oldest first."""
+    talks: list[list] = []
+    for row in reversed(turns):
+        if row["role"] == "user":
+            talks.append([row["id"], row["ts"], row["text"], ""])
+        elif talks and row["ts"] - talks[-1][1] < ANSWERED_S:
+            talks[-1][3] = f"{talks[-1][3]} {row['text']}".lstrip()
+    return talks
+
+
 class Memory:
     def __init__(self, db_path: str | os.PathLike[str] | None = None, llm: Callable | None = None) -> None:
         path = Path(db_path).expanduser() if db_path is not None else DEFAULT_DB_PATH
@@ -256,6 +310,16 @@ class Memory:
                     status TEXT NOT NULL CHECK(status IN ('new','offered','accepted','dismissed'))
                 );
                 CREATE INDEX IF NOT EXISTS idx_turns_processed ON turns(processed, id);
+                CREATE INDEX IF NOT EXISTS idx_turns_ts ON turns(ts);
+                CREATE TABLE IF NOT EXISTS tasks (
+                    job TEXT PRIMARY KEY,
+                    ts REAL NOT NULL,
+                    ended REAL NOT NULL,
+                    order_text TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    result TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS looked (device TEXT PRIMARY KEY, ts REAL NOT NULL);
                 """
             )
 
@@ -635,6 +699,78 @@ class Memory:
             )
             return cur.rowcount > 0
 
+    # -- archive ---------------------------------------------------------
+
+    def keep_task(self, job_id: str, order: str, state: str, at: float, ended: float = 0.0, result: str = "") -> None:
+        """A piece of work he handed over, as it stands now. Lines of the result that hold a secret are left out, and an order that holds one is not kept."""
+        if is_secret(order):
+            return
+        result = "\n".join(line for line in result.splitlines() if not is_secret(line))
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO tasks (job, ts, ended, order_text, state, result) VALUES (?,?,?,?,?,?) "
+                "ON CONFLICT(job) DO UPDATE SET ended = excluded.ended, state = excluded.state, result = excluded.result",
+                (job_id, at, ended, order, state, result),
+            )
+
+    def archive(self, since: float, until: float, about: str = "") -> dict:
+        """What he and Velody have said to each other and what he handed over from ``since`` up to ``until``, the oldest first. What others said
+        around him and what he touched on a button ("system") is none of it. ``about``: only what holds one of its words."""
+        words = [word.lower() for word in _extract_terms(about) or about.split() if word not in ARCHIVE_WORDS]
+
+        def meant(*texts: str) -> bool:
+            return not words or any(word in text.lower() for word in words for text in texts)
+
+        with self._connect() as conn:
+            turns = conn.execute(
+                "SELECT id, ts, role, text FROM turns WHERE role != 'system' AND ts >= ? AND ts < ? ORDER BY id DESC LIMIT ?",
+                (since, until, ARCHIVE_ROWS),
+            ).fetchall()
+            tasks = conn.execute(
+                "SELECT ts, order_text, state, result FROM tasks WHERE state != 'replaced' AND ts >= ? AND ts < ? ORDER BY ts DESC LIMIT ?",
+                (since, until, ARCHIVE_ROWS),
+            ).fetchall()
+        return {
+            "talks": [{"at": _day_and_time(ts), "boss": boss, "velody": velody} for _, ts, boss, velody in _talks(turns)
+                      if meant(boss, velody) and not is_secret(boss) and not is_secret(velody)],
+            "tasks": [{"at": _day_and_time(row["ts"]), "order": row["order_text"], "state": TASK_STATES.get(row["state"], row["state"]), "result": row["result"]}
+                      for row in reversed(tasks) if meant(row["order_text"], row["result"])],
+        }
+
+    # -- the archive on the page -----------------------------------------
+
+    def kept(self, words: str = "", limit: int = PAGE_ROWS) -> dict:
+        """His archive for the page, the latest first: the work he has handed over and what was said. With ``words``, what holds all of them, however old."""
+        wanted = words.lower().split()
+
+        def holds(*texts: str) -> bool:
+            text = " ".join(texts).lower()
+            return all(word in text for word in wanted)
+
+        looked_at = -1 if wanted else ARCHIVE_ROWS  # -1: all of them
+        with self._connect() as conn:
+            tasks = conn.execute("SELECT job, MAX(ts, ended) AS at, order_text, state, result FROM tasks WHERE state != 'replaced' ORDER BY at DESC LIMIT ?", (looked_at,)).fetchall()
+            turns = conn.execute("SELECT id, ts, role, text FROM turns WHERE role != 'system' ORDER BY id DESC LIMIT ?", (looked_at,)).fetchall()
+        return {
+            "tasks": [{"id": row["job"], "at": row["at"], "order": row["order_text"], "state": row["state"], "result": row["result"]}
+                      for row in tasks if holds(row["order_text"], row["result"])][:limit],
+            "talks": [{"id": turn, "at": ts, "boss": boss, "velody": velody} for turn, ts, boss, velody in reversed(_talks(turns))
+                      if holds(boss, velody) and not is_secret(boss) and not is_secret(velody)][:limit],
+        }
+
+    def fresh(self, device: str) -> int:
+        """How much work has come to an end since this phone last opened the archive. What he stopped himself is no news to him."""
+        with self._connect() as conn:
+            return conn.execute("SELECT COUNT(*) FROM tasks WHERE state IN ('done', 'failed') AND ended > COALESCE((SELECT ts FROM looked WHERE device = ?), 0)",
+                                (device,)).fetchone()[0]
+
+    def look(self, device: str) -> float:
+        """This phone opens the archive now. Returns when it did before; 0: never."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT ts FROM looked WHERE device = ?", (device,)).fetchone()
+            conn.execute("INSERT INTO looked VALUES (?, ?) ON CONFLICT(device) DO UPDATE SET ts = excluded.ts", (device, time.time()))
+        return row["ts"] if row else 0.0
+
     # -- export / forget -------------------------------------------------
 
     def export(self) -> dict:
@@ -646,6 +782,7 @@ class Memory:
                 "corrections": "SELECT wrong, right, count, updated_ts FROM corrections ORDER BY wrong ASC",
                 "style": "SELECT key, value, updated_ts FROM style ORDER BY key ASC",
                 "suggestions": "SELECT id, ts, text, reason, status FROM suggestions ORDER BY id ASC",
+                "tasks": "SELECT job, ts, ended, order_text, state, result FROM tasks ORDER BY ts ASC",
             }
             return {
                 name: [dict(r) for r in conn.execute(sql).fetchall()]

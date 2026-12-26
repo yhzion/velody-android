@@ -1011,6 +1011,7 @@ class EffectsTest(ActionsCase):
         "approve": [{"action": {"target": "update"}}], "reject": [{"action": {"target": "pending"}}],
         "explain": [{"wait": "에펠탑, 설명을 준비할게요.", "facts": [fact("look_up", question="에펠탑이 왜 서 있는지")]}, {"kept": 1}],
         "speech": [{"speech": {"names": [], "to": "우리 팀원들", "occasion": "회의"}}],
+        "archive": [{"facts": [fact("archive")]}],
         "none": [],
     }
     WORDS = {"chat": "오늘 좀 피곤하네", COMMAND: "빌드 탭에 테스트 돌리라고 해", "dev": "시계 글자를 키워 줘", "memory": "내일 저녁 약속이 있어 기억해 줘",
@@ -1033,7 +1034,8 @@ class EffectsTest(ActionsCase):
         """``acts``: something does happen once the sentence is over."""
         kept, asked = [], []
         memory = SimpleNamespace(record=lambda *a, **k: kept.append(a), detect_correction=lambda text: ("리센스", "리센느"),
-                                 learn_correction=lambda *a: kept.append(a), agent_context=lambda n: "기억", hush=lambda *a: kept.append(a))
+                                 learn_correction=lambda *a: kept.append(a), agent_context=lambda n: "기억", hush=lambda *a: kept.append(a),
+                                 keep_task=lambda *a: None, archive=lambda *a: {"talks": [], "tasks": []})
         roles = FakeRoles(**{"template": template, "say": "네, 그래요.", **plan})
         lane = self.make(roles=roles, stage=FakeStage({"web": "자료"}), devloop=FakeDevLoop(), memory=memory,
                          agent=FakeAgent(heard=asked), diary=Diary())
