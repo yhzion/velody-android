@@ -160,4 +160,53 @@ class EnergyGateTest {
         assertEquals(1, out.size)
         assertTrue(voiced.contentEquals(out[0]))
     }
+
+    @Test
+    fun aGateThatOnlyDecidesOpensAndClosesLikeOneThatKeepsTheSound() {
+        val keeps = EnergyGate(sampleRate = 1000)
+        val decides = EnergyGate(sampleRate = 1000, retainAudio = false)
+        val readSizes = intArrayOf(7, 20, 33, 1, 47)
+        val emitted = ArrayList<Short>()
+        val states = ArrayList<Boolean>()
+        var reads = 0
+
+        fun feed(stream: ShortArray) {
+            var pos = 0
+            while (pos < stream.size) {
+                val n = minOf(readSizes[reads++ % readSizes.size], stream.size - pos)
+                for (f in keeps.process(stream, pos, n)) emitted.addAll(f.asList())
+                assertTrue(decides.process(stream, pos, n).isEmpty())
+                pos += n
+                assertEquals("open after read $reads", keeps.isOpen, decides.isOpen)
+                assertEquals("floor after read $reads", keeps.noiseFloorLevel, decides.noiseFloorLevel, 0f)
+                if (states.lastOrNull() != keeps.isOpen) states.add(keeps.isOpen)
+            }
+        }
+
+        // Frames 30-39 and 100-104 of 165 are loud; no two neighbouring frames hold the same samples.
+        val talk = ShortArray(165 * 20) { i ->
+            val loud = i / 20 in 30..39 || i / 20 in 100..104
+            ((if (loud) 16_000 else 0) + i % 97).toShort()
+        }
+        feed(talk)
+        assertEquals(listOf(false, true, false, true, false), states)
+        // each time 15 frames of pre-roll, the loud frames and 40 frames of hang time
+        assertEquals(talk.slice(15 * 20 until 80 * 20) + talk.slice(85 * 20 until 145 * 20), emitted.toList())
+
+        fun hum(amplitude: Float, frames: Int) = ShortArray(frames * 20) { (amplitude * 32767f).toInt().toShort() }
+        feed(hum(0.003f, 100))
+        keeps.scale(4f)
+        decides.scale(4f)
+        feed(hum(0.012f, 10))
+        assertFalse("the floor followed the louder hum", decides.isOpen)
+        feed(hum(0.5f, 1))
+        assertTrue(decides.isOpen)
+
+        feed(ShortArray(7)) // reset in the middle of a frame
+        keeps.reset()
+        decides.reset()
+        assertFalse(decides.isOpen)
+        feed(hum(0.5f, 1))
+        assertTrue(decides.isOpen)
+    }
 }

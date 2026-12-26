@@ -14,9 +14,11 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import re
 import threading
 import time
+import urllib.request
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -43,8 +45,10 @@ WAIT_S = 1.5  # an answer that needs facts and has not begun by then is bridged 
 PREPARES = "설명을 준비할게요."  # when the mind has written nothing itself
 WAIT_WORD = "잠시만요."  # when the mind has written none that can be said
 QUESTION_TTL_S = 180.0
+READING_S = 60.0  # no order takes her longer to read aloud
 BUTTONS = 4
 STEPS = 4  # requests in one utterance
+RAON_URL = os.environ.get("VELODY_RAON_URL", "")  # set (".../v1/chat/completions"): the local Raon model writes the quick answers
 
 SYSTEM = """You are 벨로디, the boss's warm and witty personal voice assistant. Pick the template that fits his words now and write the whole answer yourself.
 Do not think long. Write JSON at once, without spaces between its parts, and nothing else: for each request two objects in a row.
@@ -90,9 +94,11 @@ template:
   The dance (안무, 춤, 챌린지) of a song he names or has just talked about, to see it, to learn it or how it goes ("안무 쉽게 알려 줘"), is music, never explain, research or job: facts songs with "dance":true. You dance it on the screen while the song plays; say that you play it and what dance in the facts tells ("안무는 아직 몰라서, 노래 나오는 동안 배워서 출게요").
   A question about a song (what its words mean, when it came out, "요즘 유행하는 챌린지가 뭐야?") is research, and nothing is played for it.
   To play, ask for facts songs, then action {"do":"play","songs":[numbers]}; the other songs found follow the ones you pick. Add "only":true only if he wants just that song and nothing after it. If he named a song, singer or list (named), play at once; if he only gave a mood, ask with question whether to play these. Stopping and skipping need no facts: action {"do":"stop"}, pause, resume, next.
+  To hear the song under "Music" below once more ("다시 틀어 줘", "처음부터 다시 틀어 줘", "한 번 더 들려 줘") needs none either: action {"do":"again"}; it begins anew, and what followed it follows again.
+  again is only for that very song: another one ("다른 노래 다시"), one he names or one from earlier in the talk is a search for songs, "계속" is resume. When no song stands under "Music", "다시 틀어 줘" is a search for the song of the talk.
 - song: composing a new song, only when he asks for one to be made ("노래 하나 지어 줘"); otherwise 노래 means music. action {"about":"what the song is about"}. Takes minutes.
 - screen: draw, decorate, maps, 3D, change the mood of the screen. facts look_up. What is found is on the screen already; what not_found names is not.
-- clear: clear the screen. action {"do":"clear"}.
+- clear: clear the screen, also while a song plays ("화면 초기화해 줘", "화면 다 치워"). action {"do":"clear"}.
 - memory: only when he asks you to remember something: action {"remember":"what to remember"}. He corrects a word you misheard ("서울이 아니라 수원이야"): if it stands in what he has just asked for, that request again with the right word, by its own template; else action {"correct":true}.
 - approve, reject: his yes or no to what is under "Waiting for him" below. action {"target":"pending"}, "dev" or "update". Telling you to update the app is approve with "update" even if nothing waits. Asking for other songs is music.
 - unable: what neither you nor the agent has any means for, in whatever words he asks for it: {missing}. So nothing on his phone but your own screen. Say you cannot do it now. What is not in this list goes to agent. To use such a feature is never dev; to have it built is dev.
@@ -104,10 +110,11 @@ tool:
 - look_up {"question":"one full Korean sentence saying what to find"}: web search; it also draws the screen.
 - tabs {"about":"the tab or work he means"}
 - songs {"query":"singer, song, list or mood","dance":true only if he wants its dance,"singer":"...","album":"its title, not its number"; these two only if he wants a whole album}
-- memory {}: everything remembered about him
+- memory {"about"}: what is remembered about him, and the words of earlier talks and meetings that mean the same as "about": for everything he wants to be reminded of ("지난번에 뭐라고 했지?", "그때 회의에서 정한 가격", "내가 전에 찾던 그 안경"). about: what he looks for, complete by itself. "said_then" is what was said then, not true for today
 
 How to write say:
-- Natural spoken Korean in 해요체, one or two sentences, about 60 characters. He is 보스. Short first sentence, conclusion first, clear on its own what it is about. Of many things name the two most important and only count the rest.
+- Natural spoken Korean in 해요체, one or two sentences, about 60 characters. Short first sentence, conclusion first, clear on its own what it is about. Of many things name the two most important and only count the rest.
+- Never address him: no 보스, no name, no title, neither at the beginning nor at the end, also where you have done so in the talk below. 보스 in the facts is he.
 - No lists, brackets, symbols, identifiers, version numbers, names of files, code, models or tools, no English status words. Explain development work in plain words by what changes.
 - Only facts that are below. Never invent: ask for facts, and if nothing was found, say so briefly. Do not ask him what you can find out yourself, nor again what is decided.
 - Without an action never say that you did or will do something.
@@ -140,7 +147,7 @@ Reasoning strength: 1.""".replace("{wit}", ", ".join(row.split(" | ")[0] for row
 
 # What it is told besides when his company calendar can be read (``Actions.reads_diary``). Without one it never hears of this.
 _CALENDAR = (
-    ("- agent: he tells you to do", """- schedule: his own schedule: what he has today or on another day, when something is, when he is free ("오늘 내 일정 알려 줘", "내일 회의 몇 시야?", "이번 주에 비는 날 있어?"). facts calendar, always, also when some of it stands in the talk. It is on the screen whole: say how many there are and the one or two that matter, with their times, and write no screen. When he names Google ("구글 캘린더 일정 알려 줘") it is agent, never schedule, and so is his mail; to enter, move or cancel something is unable.
+    ("- agent: he tells you to do", """- schedule: his own schedule: what he has today or on another day, when something is, when he is free ("오늘 내 일정 알려 줘", "내일 회의 몇 시야?", "이번 주에 비는 날 있어?"). facts calendar, always, also when some of it stands in the talk. It is on the screen whole: say how many there are and the one or two that matter, with their times, and write no screen. When he names Google ("구글 캘린더 일정 알려 줘") it is agent, never schedule, and so is his mail; to enter, move or cancel something is agent, never schedule or unable.
 - agent: he tells you to do"""),
     (', "이번 주에 비는 날 있어?", "용량', ', "용량'),
     ("- memory {}: everything", """- calendar {"when":"오늘|내일|모레|a weekday in Korean|주말|이번 주|다음 주|YYYY-MM-DD"}: his company calendar
@@ -167,6 +174,7 @@ NO_MODEL = "지금은 제가 생각을 잇지 못하고 있어요. 몇 분 뒤�
 AGAIN = "That say claims or promises something that was not done, differs from what was done, or is empty. Write only say again, as it is."
 # Said only when the mind has twice claimed what is not so.
 NOT_DONE, DONE, HANDED_ON, KEPT = "그건 하지 못했어요.", "네, 말씀하신 대로 해 뒀어요.", "네, 말씀하신 대로 맡겼어요.", "네, 그대로 둘게요."
+WAITS = "네, 맡겼어요. 다른 일이 끝나면 시작할게요."  # said without the mind's words, and after a button he pressed, when what was handed over waits for its turn
 CALLS = 5  # of the mind for one utterance
 EVENT = "This is not said by him: it is news of work he handed over.\nThe work: {ask}\nThe news:\n{facts}\n\nWrite a second object with only say: you tell him first. {note}"
 
@@ -208,7 +216,10 @@ class Question:
     hint: str = ""  # spoken in place of ``text``: how to decide it
     repeated: bool = False  # it has been said a second time
     say: str = ""  # spoken once it is agreed
-    until: float = 0.0  # when it expires, however often other words come in between
+    until: float = 0.0  # when it expires, however often other words come in between; counted from when she has read it aloud
+    voice: Any = None  # the ``Voice`` that reads it aloud
+    readings: int = 0  # how often she has begun to
+    read: bool = False  # he has heard it to its end: only then do words agree to it
     heard: str = ""  # how it was put by voice, when that has been done already
     told: str = ""  # the order in it, to the letter
     remake: Callable[[str], Question] | None = None  # the same question about another order
@@ -248,6 +259,7 @@ class Turn:
     choices: str = ""  # what it offered to choose from
     jobs: list = field(default_factory=list)  # the agent's jobs, as the mind was shown them
     reply_to: str = ""  # the question of Velody's that this answers
+    later: str = ""  # what is true of what was carried out, though the mind could not know it when it wrote its say: he hears it now
     follows: Any = None  # the request he goes on with, when she had begun to answer it (``handover.Handed``)
     others: list = field(default_factory=list)  # those requests, as the mind was shown them
     corrected: bool = False  # he said it again, better, or left; an order in it still counts
@@ -257,6 +269,7 @@ class Turn:
     facts: list = field(default_factory=list)
     mood: bool = False  # he named no song, singer or list: what was found is a proposal
     either: list = field(default_factory=list)  # the two songs of which he may mean one or the other
+    clear: str = ""  # the song he has asked for by its name, as she calls it: the first one found is that one without a doubt
     dance: bool = False  # he wants to see the dance of the song
     songs: dict = field(default_factory=dict)  # number -> track, what ``songs`` found
     request: int = 0  # which request for music this was
@@ -350,6 +363,20 @@ class ObjectReader:
             yield key[1], value, True
 
 
+def _raon_stream(messages: list[dict], max_tokens: int) -> Iterator[str]:
+    """The answer of the local Raon server (``RAON_URL``), piece by piece. It serves one request at a time: closing this hangs up."""
+    body = json.dumps({"model": os.path.expanduser("~/llms/models/raon-speech-21b"), "max_tokens": max_tokens, "stream": True,
+                       "temperature": 0.7, "top_k": 20, "top_p": 0.8, "messages": messages}).encode("utf-8")
+    req = urllib.request.Request(RAON_URL, body, {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        for line in resp:
+            payload = line.decode("utf-8").strip().removeprefix("data:").strip()
+            if payload == "[DONE]":
+                return
+            if payload and (delta := json.loads(payload)["choices"][0].get("delta", {}).get("content")):
+                yield delta
+
+
 async def written(roles, messages: list[dict], max_tokens: int = 700, thinks: bool = False,
                   served: Callable[[str, bool], None] | None = None) -> AsyncIterator[str]:
     """The mind's answer piece by piece; ``thinks``: it may take its time. ``served(model, thought)`` tells who writes it. Leaving the loop, or being cancelled, ends the call."""
@@ -363,6 +390,24 @@ async def written(roles, messages: list[dict], max_tokens: int = 700, thinks: bo
 
     def read() -> None:
         try:
+            if RAON_URL and not thinks:  # only a quick answer: what needs thought is the mind's
+                said = False
+                try:
+                    with contextlib.closing(_raon_stream(messages, max_tokens)) as stream:
+                        for piece in stream:
+                            if given_up.is_set():
+                                return
+                            if not said and served:
+                                served("raon", False)  # it does not think: nothing weighty is done without a button
+                            said = True
+                            put(piece)
+                except Exception as exc:
+                    if said:
+                        raise  # half an answer is out: another writer's cannot be glued to it
+                    log.warning("Raon failed, the mind answers instead: %s", exc)
+                if said:
+                    put(None)
+                    return
             with contextlib.closing(roles.stream_role("mind", messages, max_tokens, thinks=thinks, served=served)) as stream:
                 for piece in stream:
                     if given_up.is_set():
@@ -449,7 +494,7 @@ class Voice:
     """Speaks one answer while it is being written. What is ready goes out together, the next words are synthesized
     meanwhile, and nobody else's answer comes in between (``floor``)."""
 
-    def __init__(self, actions, session, passing: bool, keep: bool = True):
+    def __init__(self, actions, session, passing: bool, keep: bool = True, waits: bool = False):
         self.actions = actions
         self.session = session
         self.passing = passing  # no news to a boss who comes back later
@@ -461,6 +506,10 @@ class Voice:
         self._changed = asyncio.Event()
         self._warm: set[asyncio.Task] = set()
         self._task: asyncio.Task | None = None
+        self.at_hand, self.go = asyncio.Event(), asyncio.Event()  # with ``waits``: nobody else speaks and the first sound is there; it may begin
+        if not waits:
+            self.go.set()
+        self._line: tuple[Any, tuple[str, str], int] | None = None  # the phone, what it is given to say as it will stand in the conversation, and how often that stood there before
 
     def add(self, sentence: str) -> None:
         sentence = phrases.spoken(sentence.encode("utf-8", "ignore").decode())[:SAY_CHARS]  # half a surrogate cannot be sent
@@ -472,6 +521,7 @@ class Voice:
         self._changed.set()
         if self._task is None:
             self._task = asyncio.create_task(self._speak())
+            self._task.add_done_callback(lambda _: self.at_hand.set())
         elif (synthesize := getattr(self.actions.deps, "synthesize", None)) is not None:
             warm = asyncio.create_task(synthesize(phrases.breaths(sentence)[0]))  # kept by the synthesizer's cache
             self._warm.add(warm)
@@ -486,6 +536,39 @@ class Voice:
         self._ready.clear()
         self.close()
 
+    def _spoken(self) -> list[str]:
+        """What stands in the conversation of these words since they were given to the phone."""
+        phone, line, before = self._line or (None, None, 0)
+        return [said for said in phone.transcript if said == line][before:] if phone is not None else []
+
+    @property
+    def begun(self) -> bool:
+        """Whether any of it has sounded."""
+        return bool(self._spoken()) or self._task.done() and not self._task.cancelled()
+
+    @property
+    def whole(self) -> bool:
+        """Whether he has heard it, but for its last word at most. What Haru says herself does not stand there, and is not cut by a sound."""
+        if spoken := self._spoken():
+            said = spoken[-1][1]
+            return said.rpartition(" ")[0] in getattr(said, "heard", said)
+        return self._task is not None and self._task.done() and not self._task.cancelled() and self._task.exception() is None and self._task.result()
+
+    def hush(self) -> None:
+        """He needs to hear no more of it: she stops in the middle of a word, or does not begin."""
+        self.drop()
+        if self._task is None or self._task.done():
+            return
+        if self._spoken():
+            self.actions.spawn(self._cut(self._line[0]))
+        else:  # it waits for the voice, or for another answer to end
+            self._task.cancel()
+
+    async def _cut(self, phone) -> None:
+        while not self._task.done() and phone.clip_playing:  # a clip that is just beginning forgets that it was stopped
+            phone.stop_clip()
+            await asyncio.sleep(0.05)
+
     async def done(self) -> bool:
         """False when the phone went away before the end; the rest is told when it is back."""
         self.close()
@@ -498,10 +581,22 @@ class Voice:
         words, self._ready = " ".join(self._ready), []
         return words
 
+    async def _get_ready(self, words: str) -> None:
+        if (synthesize := getattr(self.actions.deps, "synthesize", None)) is not None:
+            with contextlib.suppress(Exception):  # then Haru says it
+                await synthesize(phrases.breaths(phrases.spoken(words))[0])
+        await self.actions.phone(self.session).let_boss_finish()
+
     async def _speak(self) -> bool:
         async with self.actions.floor(self.session):
             while words := await self._more():
+                if not self.go.is_set():
+                    await self._get_ready(words)
+                    self.at_hand.set()
+                    await self.go.wait()
                 phone = self.actions.phone(self.session)
+                line = ("assistant", phrases.spoken(words))
+                self._line = phone, line, phone.transcript.count(line)
                 if phone.closed or not await phone.report(words, again=True):
                     break
                 if len(phrases.normalize(getattr(phone, "said", words))) < len(phrases.normalize(words)):
@@ -571,6 +666,7 @@ class Answer:
         self.rested = False  # the mind has been asked for what it left open
         self._raw = ""
         self._word: asyncio.Task | None = None  # bridges a long wait, once
+        self._bridge = ""  # what it says, from its first sound on
 
     async def run(self) -> None:
         try:
@@ -605,6 +701,9 @@ class Answer:
                 await self._look_up(waiting)
                 if not any(step.found and not step.answered for step in turn.steps):
                     continue  # a newer request took over: what was found is stale
+                if len(turn.steps) == turn.requests == len(waiting[0].facts) == 1 and waiting[0].clear:
+                    await self._play(waiting[0])
+                    continue
             elif (self._left_open() or turn.steps and len(turn.steps) < turn.requests) and not self.rested and not self._ends():
                 self.rested = True
                 count = max(turn.requests, len(turn.steps))
@@ -618,12 +717,24 @@ class Answer:
             log.info("%r: said otherwise than done: %s", turn.heard[:60], [step.say[:80] for step, _ in self.reworded])
             handed = any(step.template in DELEGATED for step, _ in self.reworded)
             await self._tell(REWORD.format(done="\n".join(f"- {done}" for _, done in self.reworded)),
-                             lambda sentence: not any(misstates(step, sentence) for step, _ in self.reworded), KEPT if any(step.done for step, _ in self.reworded) else HANDED_ON if handed else DONE)
+                             lambda sentence: not any(misstates(step, sentence) for step, _ in self.reworded), WAITS if any(step.later for step, _ in self.reworded) else KEPT if any(step.done for step, _ in self.reworded) else HANDED_ON if handed else DONE)
         if self.refusals:
             log.info("%r: refused: %s", turn.heard[:60], self.refusals)
             await self._tell(REFUSED.format(why="\n".join(f"- {why}" for why in self.refusals)),
                              lambda sentence: not promises(sentence) and not deed(sentence), NOT_DONE)
         await self._finish()
+
+    async def _play(self, step: Turn) -> None:
+        """Plays the song he has named. The mind could only say so once more; every guard of an action of its own stands before this one, too."""
+        if self._bridge:
+            await asyncio.wait({self._word})  # the song does not begin under her words
+        else:
+            self._word.cancel()
+        number, track = next(iter(step.songs.items()))
+        step.action = {"do": "play", "songs": [number]}
+        step.say, step.whole = "" if self.actions.names(self._bridge, track) else f"{step.clear} 틀어 드릴게요.", True
+        self._raw = json.dumps({"action": step.action, "say": step.say}, ensure_ascii=False)
+        await self._act(step)
 
     def _left_open(self) -> list[Turn]:
         """The requests whose answer the mind has not written, though it has all it needs."""
@@ -894,6 +1005,9 @@ class Answer:
                 and not self.actions.live_offers(self.session).get("action", {}).get("tracks"):
             step.facts, step.say, step.action, step.question = [{"tool": "songs", "args": {"query": step.ask}}], "", None, None
             return  # it chose among songs that nobody has looked for yet
+        if step.template == "music" and isinstance(step.action, dict) and step.action.get("do") == "again" and not step.found and not self.actions.once_more(self.session, step):
+            step.facts, step.say, step.action, step.question = [{"tool": "songs", "args": {"query": step.ask}}], "", None, None
+            return  # nothing is known to have played: the song he means has to be found
         if step.template == "music" and step.action is None and step.songs and (step.either or read_question(step.question) is not None):
             step.action = {"do": "play"}  # what else could he be asked about them
         if step.action is not None and TEMPLATES[step.template]:
@@ -955,8 +1069,8 @@ class Answer:
             step.told = ready.told
             said = first_sentence(step.say)
             step.done = ready.done
-            if misstates(step, said) or ready.settled and said.endswith("?"):
-                self.reworded.append((step, ready.done or f"{CARRIED.get(step.template, '했다')}: {ready.told or step.ask}"))
+            if misstates(step, said) or ready.settled and said.endswith("?") or step.later:
+                self.reworded.append((step, step.later or ready.done or f"{CARRIED.get(step.template, '했다')}: {ready.told or step.ask}"))
             else:
                 step.voice.add(first_sentence(step.say))
         await self._done(step)
@@ -964,6 +1078,9 @@ class Answer:
     async def _run(self, step: Turn, ready: Ready) -> bool:
         try:
             await ready.run(self.session)
+        except Refused as exc:  # it is known only now
+            self._refuse(step, str(exc))
+            return False
         except Exception:
             log.exception("%s failed", step.template)
             self._refuse(step, "하다가 막혀서 하지 못했다")
@@ -1079,6 +1196,7 @@ class Answer:
         if not word or claims_done(word) or re.search(r"\d", word):
             word = WAIT_WORD
         if self.session.held:
+            self._bridge = word
             await asyncio.shield(self.actions.spawn(self.actions.phone(self.session).ack(word[:40])))
 
     async def _finish(self) -> None:

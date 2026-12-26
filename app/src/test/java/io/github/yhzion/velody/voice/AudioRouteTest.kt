@@ -32,10 +32,35 @@ class AudioRouteTest {
     }
 
     @Test
+    fun `a car is talked through like a headset and known for a car`() {
+        val expected = mapOf(
+            Device.AUDIO_VIDEO_CAR_AUDIO to true,
+            Device.AUDIO_VIDEO_HANDSFREE to true, // what most cars say they are
+            Device.AUDIO_VIDEO_WEARABLE_HEADSET to false,
+            Device.AUDIO_VIDEO_HEADPHONES to false,
+            Device.AUDIO_VIDEO_LOUDSPEAKER to false,
+        )
+        for ((deviceClass, car) in expected) {
+            assertEquals("class $deviceClass", car, chooseRoute(listOf(speaker, calls(deviceClass)), music(deviceClass)).inCar)
+        }
+        assertEquals("the phone alone", false, chooseRoute(listOf(speaker), null).inCar)
+        val le = SoundDevice(AudioDeviceInfo.TYPE_BLE_HEADSET)
+        assertEquals("LE Audio earphones", false, chooseRoute(listOf(speaker, le), le).inCar)
+    }
+
+    @Test
     fun `a loudspeaker with its calls switched off and headphones without a microphone keep the phone's microphone`() {
         assertEquals(AudioRoute.LOUDSPEAKER, chooseRoute(listOf(speaker), music(Device.AUDIO_VIDEO_LOUDSPEAKER)).route)
         assertEquals(AudioRoute.LOUDSPEAKER, chooseRoute(listOf(speaker), music(Device.AUDIO_VIDEO_CAR_AUDIO)).route)
         assertEquals(AudioRoute.HEADPHONES, chooseRoute(listOf(speaker), music(Device.AUDIO_VIDEO_HEADPHONES)).route)
+    }
+
+    @Test
+    fun `sound that a computer takes is a loudspeaker in the room, whatever is connected to the phone`() {
+        val worn = Device.AUDIO_VIDEO_WEARABLE_HEADSET
+        for ((calls, music) in listOf(listOf(speaker) to null, listOf(speaker, calls(worn)) to music(worn))) {
+            assertEquals(RouteChoice(AudioRoute.LOUDSPEAKER, null), chooseRoute(calls, music, elsewhere = true))
+        }
     }
 
     @Test

@@ -23,12 +23,28 @@ enum class VoiceState(val wire: String) {
 
 enum class Connection { OFFLINE, CONNECTING, ONLINE }
 
-data class Track(val id: String, val durationMs: Long = 0, val url: String? = null)
+data class Track(
+    val id: String,
+    val durationMs: Long = 0,
+    val url: String? = null,
+    val title: String = "",
+    val artist: String = "",
+    val playlist: String? = null,
+    val radio: Boolean = false,
+)
+
+data class PlaylistEntry(val key: Long, val track: Track)
+data class Playlist(val current: Long, val entries: List<PlaylistEntry>)
 
 data class MusicState(
     val current: Track? = null,
     val playing: Boolean = false,
     val positionMs: Long = 0,
+    val previous: Boolean = false,
+    val next: Boolean = false,
+    val shuffle: Boolean = false,
+    val repeatOne: Boolean = false,
+    val playlist: Playlist? = null,
 )
 
 /** What the boss said. Corrections of a sentence keep its [seq]. */
@@ -73,13 +89,46 @@ data class ModelCatalog(
         catalog.copy(asked = asked, pending = (pending - 1).coerceAtLeast(0))
 }
 
+/** One thing that is read at a service, and whether he lets it be read. */
+data class ConnectorRead(val id: String, val title: String, val on: Boolean)
+
+/** A service Velody reads for him. All of it is worded by the gateway, which knows what services there are. */
+data class Connector(
+    val id: String,
+    val name: String,
+    val by: String,
+    val about: String,
+    /** "on", "off" (it cannot be read now) or "unknown". */
+    val state: String,
+    val status: String,
+    val note: String,
+    /** When something was last read there. */
+    val read: String,
+    /** What is read by this way now. */
+    val reads: List<ConnectorRead>,
+    val account: String = "",
+    /** Why what he has just done did not work. */
+    val trouble: String = "",
+    /** The labels of the buttons to sign in, to sign out and to look again; without one there is no button. */
+    val connect: String = "",
+    val disconnect: String = "",
+    val again: String = "",
+    /** A text for somebody else, who has to approve. */
+    val share: String = "",
+)
+
+/** As it will be once the gateway has taken the touch of a switch. */
+fun List<Connector>.switched(id: String, name: String, on: Boolean): List<Connector> = map { connector ->
+    if (connector.id != id) connector
+    else connector.copy(reads = connector.reads.map { if (it.id == name) it.copy(on = on) else it })
+}
+
 /** The app updating itself. [progress] is null when there is nothing left to wait for. */
 data class UpdateNotice(val text: String, val progress: Float? = null)
 
 data class Settings(
     val serverHost: String = "",
     val token: String = "",
-    val wakeEnabled: Boolean = true,
     val keepScreenOn: Boolean = true,
     val showClock: Boolean = true,
 )
@@ -97,15 +146,21 @@ data class UiState(
     val micWave: FloatArray = FloatArray(32),
     /** 32 recent magnitude bins 0..1 of the assistant's voice. */
     val voiceWave: FloatArray = FloatArray(32),
+    /** The microphone is muted, he holds the screen, and what he says is really heard. */
+    val hearing: Boolean = false,
     val heard: Heard = Heard(),
     val music: MusicState = MusicState(),
     val models: ModelCatalog = ModelCatalog(),
+    val connectors: List<Connector> = emptyList(),
+    /** The page on which he signs in to a service, until the browser has it. */
+    val signIn: String? = null,
     val update: UpdateNotice? = null,
     val settings: Settings = Settings(),
     val error: String? = null,
     val needsPermission: Boolean = false,
     /** The question that waits; null when none does. */
     val question: Question? = null,
+    val powered: Boolean = true,
 )
 
 /** The state after [event], for the events that only change what is shown. */
@@ -114,6 +169,8 @@ fun UiState.after(event: ServerEvent): UiState = when (event) {
     is ServerEvent.StateChanged -> copy(state = event.state)
     is ServerEvent.UserText -> copy(heard = heard.then(event.text, event.sentence))
     is ServerEvent.Models -> copy(models = models.answer(event.catalog))
+    is ServerEvent.Connectors -> copy(connectors = event.items)
+    is ServerEvent.SignIn -> copy(signIn = event.url)
     is ServerEvent.Error -> copy(error = event.message.ifBlank { "오류 (${event.code})" })
     is ServerEvent.Question ->
         if (event.done) (if (question?.id == event.id) copy(question = null) else this)
@@ -130,12 +187,17 @@ fun UiState.linked(connection: Connection): UiState = when (connection) {
 /** What the screen may ask of the controller. */
 interface VoiceControllerApi {
     val ui: StateFlow<UiState>
+    fun power(on: Boolean)
 
-    /** Short tap on Velody: push-to-talk exchange, or leave continuous mode. */
+    /** Short tap on Velody: ends the exchange that is open, or turns to her in a continuous conversation. */
     fun onOrbTap()
 
-    /** Long press on Velody: enter continuous conversation. */
-    fun onOrbLongPress()
+    /** The microphone is muted or not. Unmuted, the conversation is continuous. */
+    fun toggleMute()
+
+    /** While the microphone is muted he is heard from [onHold] to [onRelease]. */
+    fun onHold()
+    fun onRelease()
 
     /** The boss touched something on the page that speaks for him. */
     fun say(text: String)
@@ -143,16 +205,34 @@ interface VoiceControllerApi {
     /** The boss touched a button of the question [id]. The answer is bound to it and is not speech. */
     fun answer(id: String, answer: String)
     fun music(action: String)
+    fun selectTrack(current: Long, entry: Long)
 
     /** A video with sound started or stopped on the page. */
     fun video(playing: Boolean)
 
     /** In a song she holds the microphone out to him ([on]), or no longer does. */
     fun sing(on: Boolean)
+
+    /** The sound of the phone comes out of a computer in the room ([on]), or out of the phone again. */
+    fun onAir(on: Boolean)
     fun requestModels()
 
     /** [slot] is "mind" or "screen". */
     fun chooseModel(slot: String, id: String)
+    fun requestConnectors()
+
+    /** He touched the switch of [name] at the service [id]. */
+    fun switchConnector(id: String, name: String, on: Boolean)
+
+    /** He wants to sign in to the service [id]: the page comes as [UiState.signIn]. */
+    fun connect(id: String)
+    fun disconnect(id: String)
+
+    /** The browser has the page. */
+    fun signInOpened()
+
+    /** What the page has sent back, as it came. */
+    fun signedIn(answer: Map<String, String>)
     fun updateSettings(settings: Settings)
     fun onPermissionsChanged()
 }
@@ -165,18 +245,32 @@ open class PreviewVoiceController(initial: UiState = UiState()) : VoiceControlle
         state.value = value
     }
 
+    override fun power(on: Boolean) { state.value = state.value.copy(powered = on) }
     override fun onOrbTap() {}
-    override fun onOrbLongPress() {}
+    override fun toggleMute() {}
+    override fun onHold() {}
+    override fun onRelease() {}
     override fun say(text: String) {}
     val answers = mutableListOf<Pair<String, String>>()
     override fun answer(id: String, answer: String) {
         answers.add(id to answer)
     }
     override fun music(action: String) {}
+    override fun selectTrack(current: Long, entry: Long) {}
     override fun video(playing: Boolean) {}
     override fun sing(on: Boolean) {}
+    override fun onAir(on: Boolean) {}
     override fun requestModels() {}
     override fun chooseModel(slot: String, id: String) {}
+    override fun requestConnectors() {}
+    override fun switchConnector(id: String, name: String, on: Boolean) {}
+    override fun connect(id: String) {}
+    override fun disconnect(id: String) {}
+    override fun signInOpened() {
+        state.value = state.value.copy(signIn = null)
+    }
+
+    override fun signedIn(answer: Map<String, String>) {}
     override fun updateSettings(settings: Settings) {
         state.value = state.value.copy(settings = settings)
     }

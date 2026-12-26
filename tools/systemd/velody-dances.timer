@@ -2,9 +2,7 @@
 Description=Velody learns new dances, every night
 
 [Timer]
-OnCalendar=*-*-* 04:40
-RandomizedDelaySec=20min
-Persistent=true
+OnCalendar=*-*-* 00:00
 
 [Install]
 WantedBy=timers.target

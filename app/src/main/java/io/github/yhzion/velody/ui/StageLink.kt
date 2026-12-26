@@ -4,6 +4,7 @@ import io.github.yhzion.velody.voice.Connection
 import io.github.yhzion.velody.voice.Heard
 import io.github.yhzion.velody.voice.Choice
 import io.github.yhzion.velody.voice.MusicState
+import io.github.yhzion.velody.voice.Playlist
 import io.github.yhzion.velody.voice.Question
 import io.github.yhzion.velody.voice.Settings
 import io.github.yhzion.velody.voice.UiState
@@ -35,6 +36,10 @@ data class StageAddress(private val base: HttpUrl, private val device: String, p
         .build()
 
     val url: String = page.toString()
+    val cast: String = base.newBuilder().port(io.github.yhzion.velody.BuildConfig.CAST_PORT).encodedPath("/cast")
+        .addQueryParameter("device", device)
+        .addQueryParameter("token", token)
+        .build().toString()
 
     /** Whether [url] is the page's own address: a page that goes there wants to begin anew, with the files the server has now. */
     fun isPage(url: String): Boolean = url.toHttpUrlOrNull() == page
@@ -77,17 +82,30 @@ data class StageAddress(private val base: HttpUrl, private val device: String, p
     }
 }
 
+/** Whether showing this screen on the web page is switched on, and whether anybody watches there now. */
+internal data class Broadcast(val enabled: Boolean, val watching: Boolean)
+
 /** What the page can tell the app. */
 sealed interface PageMessage {
     data object Ready : PageMessage
     data object Tap : PageMessage
-    data object Hold : PageMessage
     data class Say(val text: String) : PageMessage
     data class Music(val action: String) : PageMessage
+    data class SelectTrack(val current: Long, val entry: Long) : PageMessage
+    data class Browsing(val open: Boolean) : PageMessage
     data class Video(val playing: Boolean) : PageMessage
 
     /** She holds the microphone out to him in a song, or no longer does. */
     data class Sing(val on: Boolean) : PageMessage
+
+    /** This screen and all sound of the phone go to a computer at a talk, or no longer do. */
+    data class OnAir(val on: Boolean) : PageMessage
+
+    /** How the web page that shows this screen stands; only a page that knows of it says so. */
+    data class Casting(val enabled: Boolean, val watching: Boolean) : PageMessage
+
+    /** The page has no content that needs the controls to stay visible. The app owns the idle timer. */
+    data class Standby(val idle: Boolean) : PageMessage
 
     /** He touched a button of the question [id]: the answer is bound to it. */
     data class Answer(val id: String, val answer: String) : PageMessage
@@ -101,11 +119,16 @@ sealed interface PageMessage {
             when (obj.optText("type")) {
                 "ready" -> Ready
                 "tap" -> Tap
-                "hold" -> Hold
                 "say" -> obj.optText("text").trim().ifEmpty { null }?.let { Say(it) }
                 "music" -> Music(obj.optText("action"))
+                "selectTrack" -> SelectTrack(obj.getLong("current"), obj.getLong("entry")).takeIf { it.current > 0 && it.entry > 0 }
+                "browsing" -> Browsing(obj.getBoolean("open"))
                 "video" -> Video(obj.getBoolean("playing"))
                 "sing" -> Sing(obj.getBoolean("on"))
+                "onair" -> OnAir(obj.getBoolean("on"))
+                // Real booleans alone: getBoolean would also take the word "true".
+                "broadcast" -> Casting(obj.get("enabled") as Boolean, obj.get("watching") as Boolean)
+                "standby" -> Standby(obj.get("idle") as Boolean)
                 "answer" -> obj.optText("answer").trim().ifEmpty { null }?.let { Answer(obj.optText("id"), it) }
                 "ink" -> WireCodec.parseColor(obj.optText("color"))?.let { Ink(it) }
                 else -> null
@@ -125,10 +148,12 @@ internal fun heatScript(status: Int): String = """window.velody.receive({"type":
  */
 class StageFeed {
     private val told = HashMap<String, String>()
+    private var playlist: Playlist? = null
 
     /** A page that has just drawn its first frame knows nothing, but words said before it are no longer news. */
     fun restart(ui: UiState) {
         told.clear()
+        playlist = null
         told["heard"] = heard(ui.heard)
         told["music"] = music(MusicState())
         if (ui.question == null) told["question"] = question(null) // a waiting question, though, is news to it
@@ -142,6 +167,10 @@ class StageFeed {
             news.tell("link", """{"type":"link","online":${ui.connection == Connection.ONLINE}}""")
             news.tell("voice", voice(ui))
             news.tell("music", music(ui.music))
+            if (playlist !== ui.music.playlist) {
+                playlist = ui.music.playlist
+                playlist?.let { news.tell("playlist", listing(it)) } ?: told.remove("playlist")
+            }
             news.tell("heard", heard(ui.heard))
             news.tell("question", question(ui.question))
         }
@@ -176,9 +205,20 @@ class StageFeed {
         append("]}")
     }
 
+    private fun listing(list: Playlist): String {
+        val entries = org.json.JSONArray()
+        for ((key, track) in list.entries) {
+            entries.put(JSONObject().put("key", key).put("id", track.id).put("title", track.title)
+                .put("artist", track.artist).put("duration", track.durationMs))
+        }
+        return JSONObject().put("type", "playlist").put("current", list.current).put("entries", entries).toString()
+    }
+
     private fun music(music: MusicState): String =
         """{"type":"music","id":${JSONObject.quote(music.current?.id.orEmpty())},""" +
-                """"position":${music.positionMs},"playing":${music.playing}}"""
+                """"entry":${music.playlist?.current},""" +
+                """"title":${JSONObject.quote(music.current?.title.orEmpty())},"artist":${JSONObject.quote(music.current?.artist.orEmpty())},"radio":${music.current?.radio == true},""" +
+                """"position":${music.positionMs},"playing":${music.playing},"previous":${music.previous},"next":${music.next},"shuffle":${music.shuffle},"repeatOne":${music.repeatOne}}"""
 
     /** The waiting question with its buttons lies above whatever the page shows; "done" takes it off. */
     private fun question(question: Question?): String {

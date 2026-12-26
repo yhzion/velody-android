@@ -36,7 +36,7 @@ Page -> app, by `androidx.webkit` WebMessageListener named `velodyNative`, allow
 each message is a JSON string:
 
 - `{"type":"ready"}` first frame drawn
-- `{"type":"tap"}` Velody was tapped, `{"type":"hold"}` Velody was pressed for 450 ms
+- `{"type":"tap"}` Velody was tapped, `{"type":"hold"}` Velody was pressed for 450 ms (for apps up to 1.1.6; later ones hear a hold themselves, anywhere on the screen, and take the touch from the page while the microphone is muted)
 - `{"type":"say","text":str}` the boss touched something that speaks for him (a follow-up, a choice)
 - `{"type":"answer","id":str,"answer":str}` the boss touched a button of the question with that `id`; the app sends it on as `answer`, never as speech
 - `{"type":"music","action":"pause"|"resume"|"next"|"stop"}`
@@ -68,7 +68,7 @@ Approval by voice is planned for later. When the agent's report ends with an off
 News about a change of the app is shown without the words of the request: they are no subject to draw. An order of which every act is harmless (look, review, report, find out, run tests or a build, go on; `backend/consent.py`, which knows what is
 allowed and not what is dangerous) leaves at once when it is a finished imperative with a tab by a name that exists now. Otherwise it is put to him in his own words, and a plain complete yes
 or the button sends it; with anything added to the yes the question stays. When the fallback model answers, which does not think, only buttons decide. An order to look something up needs no tab. While a song plays, a wish about its
-screen (translation, size, pictures, background) goes to `StageLink.wish(device, translation=True|False|None, text=None|str)` at once and is no change of the app. For remembering and playing the mind's reading is enough. A button is
+screen goes to `StageLink.wish(device, wish, limit)` at once and is no change of the app: the mind chooses among the deeds that the stage has (`wish` below), and what the stage cannot do is said to him. For remembering and playing the mind's reading is enough. A button is
 always enough for the thing it was shown for. A finished change (6 h) or a new version (15 min) that he speaks of after its question has ended is put on the screen again.
 
 ## Phone <-> gateway (additions to `backend/protocol.py`; `card`, `card_patch`, `scene`, `card_action` are removed)
@@ -76,6 +76,16 @@ always enough for the thing it was shown for. A finished change (6 h) or a new v
 - phone -> gateway: `{"type":"say","text"}` is handled as if the boss had said it; `{"type":"video","playing":bool}` is
   treated like music playing (the Haru session stays open and muted meanwhile); `{"type":"models"}`; `{"type":"set_model","slot":role id,"id":str}`
 - gateway -> phone: `{"type":"models","items":[{"id","name","provider"}],"roles":[{"id","title","about"}],"current":{role id: model id},"error":str|null}` as the answer to both; the phone shows the roles as they come, and `error` is the Korean reason why a choice was refused
+- phone -> gateway: `{"type":"connectors"}` asks how the services stand that she reads for him (#182), also when he comes back to the settings; `{"type":"set_connector","id":str,"name":str,"on":bool}`
+  is the switch of one thing read there; `{"type":"connect","id":str}`, `{"type":"disconnect","id":str}`; `{"type":"signed_in","state":str,"code":str?,"error":str?,"error_description":str?}`
+  passes on what a sign-in page has sent back, as it came
+- gateway -> phone: `{"type":"connectors","items":[{"id","name","by","about","account","state","status","note","trouble","read","reads":[{"id","title","on"}],"connect","disconnect","again","share"}]}`,
+  the answer to these, and by itself when he has switched something by voice. The app shows it as it comes and knows no service by its name: `connect`, `disconnect` and `again` are the labels of buttons, `share` a text
+  to pass on to an administrator, `""` is none; `state` (`"on"|"off"|"unknown"`) is only a colour. A connect that begins is answered with `{"type":"sign_in","id":str,"url":str}`: an `https` page the app
+  opens in the real browser, never in a view of its own. The page leads back to `msauth://io.github.yhzion.velody/<any path>`, which `SignedInActivity` takes
+- Only his touch in the settings begins a sign-in or switches something on there: the page cannot send these messages, and the mind has no action for them; his words go through the template `allow`. What proves
+  the sign-in stays in the gateway (`backend/microsoft.py`); its `state` counts once, for 15 min, and only from the phone that began. The code is held in memory by a phone whose line is away, and written nowhere;
+  tokens never leave the workstation
 - `user_text` carries `"seq"`: a correction of the same words keeps its number, and so does the whole sentence that takes the place of its first half
 - `hello` and `set_mode` carry `"aecho": bool`: whether the phone cancels Velody's own voice with its playback reference
   (the call audio mode's echo canceller, fed by her voice track; #90). With it the gateway drops nothing by timing. Without it the gateway drops
@@ -85,6 +95,10 @@ always enough for the thing it was shown for. A finished change (6 h) or a new v
   words; while he is still talking nothing is cut, nor when he barges in over her voice. Known limit: when her echo
   arrives with almost no delay, words that ended 0.13 to 0.2 s before her voice cannot be told from it and are lost. Nothing is ever dropped for sharing words with her
   last sentence
+- `set_mode` with the reason `orb_hold` opens a `tap` exchange for as long as he holds the screen of a muted phone, and `{"type":"release"}` says that he has let go: his words are taken as whole.
+  All he says while he holds is for her. From the release on the phone sends silence, because the Haru session steps with the sound that comes in and has to go on to its answer; the gateway ends
+  the exchange after it, or a second after the release when no words were recognised. The reason `mute` turns a continuous conversation into such an exchange without his voice, so an answer under
+  way is not cut off; what was said before it is judged as in the conversation. Without a playback reference `orb_hold` also stops her clip, because his voice alone could not, and she says nothing until he lets go
 - phone -> gateway `{"type":"aecho","aecho":bool}`: what the phone's conversation audio really has now, sent whenever its audio session starts or ends
   (the echo canceller attached for it, or not). `hello` declares the reference a conversation would have (`aecho` for the FULL capture mode),
   whichever mode the phone is in when it says hello, because the gateway may open the conversation itself (a wake call, a report).
@@ -93,6 +107,11 @@ always enough for the thing it was shown for. A finished change (6 h) or a new v
   loudspeaker, and listens with its own microphones: no canceller, so `aecho` is false. In headphones nobody else hears her, so it is true.
   With a loudspeaker the phone sends silence while her voice can sound in the room (up to half a second and the length of its buffer after her last
   sound), so her clips are not cut by their own echo; the rule above catches what still slips through. He cannot barge in by voice there, only by touch.
+  In a car (`"car":true`: a hands-free device that is not worn on the head) the conversation goes through the car's own microphone and loudspeakers, and an
+  attached canceller does not keep all of her out. There an utterance that begins while she can be heard and is over within a second after her
+  voice was sent is hers and is dropped, unless it is her name, an order, a stop or an answer of one word that she is not saying herself. A sound cuts her
+  clip short, so what goes on after that is his; what he says into her answer in less than a second and is none of these is lost.
+  While he holds the screen in a car she is silent, as on a phone without the playback reference, and all that is heard is his
   While a song plays there, the phone sends silence for everything that does not stand out from the song: his sentence has an end only then
 - gateway -> phone `{"type":"question","id":str,"text":str,"buttons":[{"label":str,"answer":str}]}` and `{"type":"question","id":str,"done":true}`;
   phone -> gateway `{"type":"answer","id":str,"answer":str}` (#86). One question waits at a time; it ends by an answer, by expiry (180 s), by a stop
@@ -119,6 +138,27 @@ always enough for the thing it was shown for. A finished change (6 h) or a new v
   - He taps to cancel or goes idle: the request is cancelled, and what is still being recognised is dropped. The line drops: a sentence he had finished is still carried out, half of one is not
   - A sound of less than 0.67 s counts only as part of a sentence that is open, or as one of the words in `phrases.ALONE`
 
+## A big screen beside the phone
+
+`/?watch=<device>` shows what the phone of that name shows, for a talk: same cues, same moment, drawn by the big screen itself. It is
+never the page that counts, and it makes no sound: voice, songs and videos are the phone's. All it can do is touch a question for him.
+It gets nothing of the phone unless he has switched it on there (송출); off the air it is told an empty screen and a touch there is not passed on.
+
+- phone page -> stage: `{"type":"onair","on":bool}` when he presses the switch, and `onair` (with `app`) in its `hello`, so that a server that
+  has started anew learns it again. The app's page keeps it while the app lives.
+- stage -> big screen: `{"type":"onair"}` when he has just switched it on: the page passes it to the one around it as
+  `postMessage({velody:"onair"})`, and the talk turns to the phone.
+- stage -> big screen: `{"type":"shape","w":int,"h":int,"dpr":num,"here":bool}` (`here`: on the air, and the phone's page is there) when it
+  comes, and whenever the phone is turned, folded or opened, or its page comes or goes; then `moment` (or `clear`, when no answer stands there) with all that is on the screen, so that nothing is
+  left of what it showed before its line broke; from then on everything the phone's page gets. The page passes `shape` to the one around it as
+  `postMessage({velody:"shape",w,h,here})`, which gives the frame that size.
+- stage -> phone page: `{"type":"watched","on":bool}`, again for each big screen that comes. While it is on, the page sends
+  `{"type":"show","m":<voice|heard|music>}`, what the app has told it, and the big screen gets it as `{"type":"phone","m":...}`.
+- The page around it -> big screen `postMessage({velody:"say",text})` -> stage `{"type":"say","text"}` (120 characters at most) -> phone page
+  `{"type":"touched","text"}` -> app `say`. For the gateway that is a button of a page, so it does only what `TOUCHABLE` allows. Nothing else that
+  a big screen sends is read: no answer to a waiting question comes from there.
+- The page forbids every frame around it (`frame-ancestors 'none'`). Whoever puts it into one serves it himself and allows his own page only.
+
 ## Gateway <-> stage server: WebSocket `ws://127.0.0.1:8122/control`, one JSON object per message
 
 gateway -> stage
@@ -131,7 +171,11 @@ gateway -> stage
 - `{"type":"facts","id":str,"data":obj,"private":bool}` more true data for a moment that is already on screen: it transforms, it does not restart
 - `{"type":"perform","device":str,"track":Track}` stage this song (native playback starts by itself; the page follows its clock)
 - `{"type":"prepare","device":str,"track":Track}` get the next song's performance ready
-- `{"type":"clear","device":str}`
+- `{"type":"wish","id":str,"device":str,"wish":obj}` (#184) what he asks of the screen of a song, any of: `translation` true|false|"usual", `letters` "larger"|"smaller"|"usual", `color` "#rrggbb"|"usual",
+  `text` in his words for whoever describes the next scenes, `usual` true for all of it; these hold for the songs that follow. `away` and `back`, lists of "velody" and "letters", hold for this song.
+  The answer is `facts` with this `id` and `{"cannot":[str]}`: what of it was not done, and why
+- `{"type":"clear","device":str,"anew":bool,"song":bool}` nothing of before is left, nor comes any more what was on its way. `anew`: he has asked for it, and his wishes for the looks of songs are taken back, too.
+  `song`: one is playing; its stage is set up anew at the place where it is
 - `{"type":"question","device":str,"id":str,"text":str,"buttons":[{"label","answer"}]}` a question that waits for the boss (#86). The stage server keeps it above every screen and
   gives it to a page that comes back, until `{"type":"question","device":str,"id":str,"done":true}`. Its buttons are drawn by the page itself (`#question`), not by the
   screen's model: the question is a property of the pending question, not of any one screen. A touch on one is sent to the gateway as the answer

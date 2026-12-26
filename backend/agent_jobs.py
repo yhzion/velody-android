@@ -29,7 +29,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-import company_read
+import company
 import means
 import model_choice
 
@@ -45,6 +45,7 @@ AT_ONCE = 6
 LONGEST_S = 4 * 3600  # a run that takes longer hangs
 KEPT_S = 48 * 3600  # so long he can come back to a job
 RECENT_S = 6 * 3600  # so long the mind has it in view
+FIRST_TURN_S = 300  # so long what reads his mail or calendar, waiting for its turn, keeps other work from beginning; a longer wait holds nobody back
 ALIVE_EVERY_S = 5.0
 
 
@@ -64,6 +65,7 @@ class Job:
     launched: bool = False  # it runs; before that it waits until nothing runs that it must not run beside
     result: str = ""
     work: str = ""  # the folder of its files and its conversation, which a later job may go on with
+    came: dict = field(default_factory=dict)  # the number of an act -> what came of it: kept with the job, for the folder of a private one goes when it ends
     acts: list = field(default_factory=list, repr=False)  # the numbers of what waits to be done
     waits: str = field(default="", repr=False)  # the question that waits for his button
     looked: float = field(default=0.0, repr=False)
@@ -87,6 +89,16 @@ class Job:
     @property
     def unit(self) -> str:
         return f"velody-job-{self.id}"
+
+    @property
+    def acts_dir(self) -> Path:
+        """Where its proposals lie: those of a job that reads his mail or calendar hold what stands there, and are kept in memory."""
+        return (self.memory if self.private else self.folder) / "acts"
+
+    @property
+    def waiting(self) -> bool:
+        """Whether it is to run and has not begun: it waits for its turn."""
+        return self.state == "working" and not self.launched
 
 
 _jobs: dict[str, Job] = {}
@@ -141,13 +153,19 @@ def _find_strays() -> None:
 
 
 def _launch_when_free(job: Job) -> None:
-    """Two boxes that run at the same time are not wholly apart (``agent_box``): what reads his mail or calendar runs beside nothing else."""
+    """Two boxes that run at the same time are not wholly apart (``agent_box``): what reads his mail or calendar runs beside nothing else, and no box
+    starts while one nobody knows any more may still run. Nor does it wait behind what comes later: for its first ``FIRST_TURN_S`` of waiting nothing
+    else begins, and a later one of its kind yields to it, so what he has just said is done once what runs is over. Kept waiting longer than that by
+    a long run, it no longer holds other work back."""
     with _lock:
         if job.launched:
             return
         if _strays is None:
             _find_strays()
-        if _strays is None or any(_runs(other) for other in [*_strays.values(), *(other for other in _jobs.values() if other.id != job.id and (job.private or other.private))]):
+        if _strays is None:
+            return
+        known = [other for other in _jobs.values() if other is not job]
+        if any(_runs(other) for other in _strays.values()) or any(_runs(other) for other in known if job.private or other.private) or any(other.at < job.at and time.time() - other.at < FIRST_TURN_S for other in known if other.waiting and other.private):
             return
         job.launched = True
         _save(job)
@@ -161,7 +179,7 @@ def _launch_when_free(job: Job) -> None:
 
 def _launch(job: Job) -> None:
     """Start the run. Tests put something else here."""
-    given = {key: value for key, value in os.environ.items() if key in ("PATH", "SSH_AUTH_SOCK", "VELODY_GOG", "VELODY_MAC", "VELODY_MODEL_PORT", "VELODY_CLAUDE", "VELODY_COMPANY_STATE")}
+    given = {key: value for key, value in os.environ.items() if key in ("PATH", "SSH_AUTH_SOCK", "VELODY_MAC", "VELODY_MODEL_PORT", "VELODY_CLAUDE", "VELODY_COMPANY_STATE", "VELODY_GOOGLE_STATE", "VELODY_GMAIL_STATE", "VELODY_MICROSOFT", "VELODY_MEANS_FILE")}
     subprocess.run(["systemd-run", "--user", "--collect", "--quiet", "--unit", job.unit, "--working-directory", str(HERE), "-p", f"RuntimeMaxSec={LONGEST_S}", "-p", "UMask=0077", "-p", "MemoryMax=12G",
                     "-p", "MemorySwapMax=0", "-p", "TasksMax=1024", "-p", "LimitFSIZE=8G", "-p", "CPUWeight=30", *(f"--setenv={key}={value}" for key, value in given.items()), sys.executable, str(HERE / "agent_box.py"), str(job.folder)],
                    check=True, capture_output=True, text=True, timeout=20)
@@ -220,7 +238,7 @@ def start(order: str, prompt: str, *, device: str = "", tabs: bool = False, agre
     if read and not job.read:
         Path(job.work).mkdir(parents=True, exist_ok=True, mode=0o700)
         _write(Path(job.work) / "read", "앞서 한 일의 결과\n")
-    allowed = [m.name for m in means.MEANS if m.allows and means.allowed(m)] + company_read.consents() if private else []
+    allowed = [m.name for m in means.MEANS if m.allows and means.allowed(m)] + company.consents() if private else []
     system = (HERE / ("agent_private_prompt.md" if private else "agent_system_prompt.md")).read_text().replace("{means}", means.for_agent())
     _write(job.folder / "system.md", system)
     _write(job.folder / "spec.json", json.dumps({"order": order, "private": private, "chore": chore, "means": allowed, "models": model_choice.pool("agent"), "thinking": THINKING, "omp": os.path.realpath(OMP),
@@ -267,7 +285,7 @@ def look(job: Job) -> Job:
         if not alive:
             _end(job, "failed")
             return job
-        job.acts = sorted(int(path.parent.name) for path in (job.folder / "acts").glob("*/act.json") if not (path.parent / "done.json").exists())
+        job.acts = sorted(int(path.parent.name) for path in job.acts_dir.glob("*/act.json") if not (path.parent / "done.json").exists())
         return job
 
 
@@ -278,17 +296,45 @@ def doing(job: Job) -> str:
 
 
 def act(job: Job, number: int) -> tuple[dict, Path]:
-    folder = job.folder / "acts" / str(number)
+    folder = job.acts_dir / str(number)
     return json.loads((folder / "act.json").read_text()), folder
+
+
+def wanted(job: Job) -> list[str]:
+    """The kinds of what the job wanted done outside, while it is at it and after it is over: what goes on with a change to his mail or calendar
+    has to be a job that reads them."""
+    found = []
+    for path in sorted(job.acts_dir.glob("*/act.json"), key=lambda path: int(path.parent.name)):
+        with contextlib.suppress(OSError, ValueError):
+            found.append(json.loads(path.read_text())["kind"])
+    return found
 
 
 def spend(job: Job, number: int) -> bool:
     """Whether an act may be done now. It is said once, for good: what broke off in the middle is not done a second time."""
     try:
-        (job.folder / "acts" / str(number) / "spent").touch(exist_ok=False)
-        return True
-    except FileExistsError:
+        (job.acts_dir / str(number) / "spent").touch(exist_ok=False)
+    except (FileExistsError, FileNotFoundError):  # spent already, or gone with the job that had it in memory
         return False
+    with contextlib.suppress(FileNotFoundError):
+        _came(job, number, "unsure")  # until it is settled nobody knows
+    return True
+
+
+def taken_up(job: Job, number: int) -> None:
+    """An act that waits, for his button or to be begun, is not done: what is said of the job counts it."""
+    with _lock:
+        if str(number) not in job.came:
+            _came(job, number, "not done")
+
+
+def _came(job: Job, number: int, outcome: str) -> None:
+    """Keeps what came of an act with the job. A leave to search changes nothing outside and is not kept."""
+    with _lock:
+        if str(number) not in job.came and act(job, number)[0]["kind"] == "web":
+            return
+        job.came[str(number)] = outcome
+        _save(job)
 
 
 def once(job: Job, what: str) -> bool:
@@ -300,10 +346,17 @@ def once(job: Job, what: str) -> bool:
         return False
 
 
-def settle(job: Job, number: int, good: bool, text: str) -> None:
-    """What came of an act, for the run that waits for it."""
+def settle(job: Job, number: int, good: bool, text: str, note: str = "") -> None:
+    """What came of an act, for the run that waits for it. ``note``: "partly", "not done" or "unsure", where ``good`` does not tell it."""
+    with contextlib.suppress(FileNotFoundError):  # the folder of a private job that has ended
+        _came(job, number, note or ("done" if good else "not done"))
     with contextlib.suppress(FileNotFoundError):  # the job was removed meanwhile
-        _write(job.folder / "acts" / str(number) / "done.json", json.dumps({"ok": good, "text": text}, ensure_ascii=False))
+        _write(job.acts_dir / str(number) / "done.json", json.dumps({"ok": good, "text": text}, ensure_ascii=False))
+
+
+def outcomes(job: Job) -> list[str]:
+    """What came of each thing the job wanted done outside and that was begun or refused: "done", "partly", "not done" or "unsure"."""
+    return list(job.came.values())
 
 
 def stop(job: Job) -> bool:
@@ -319,9 +372,10 @@ def stop(job: Job) -> bool:
 
 def told(job: Job) -> None:
     """He has heard about it. The answer of a private one is not kept any longer."""
-    job.told = True
-    shutil.rmtree(job.memory, ignore_errors=True)
-    _save(job)
+    with _lock:  # an act that ends meanwhile saves the job too
+        job.told = True
+        shutil.rmtree(job.memory, ignore_errors=True)
+        _save(job)
 
 
 def ask(prompt: str, limit: float) -> dict:

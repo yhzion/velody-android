@@ -1,0 +1,27 @@
+[Unit]
+Description=Velody senses: what a place sounds like and what a text means (127.0.0.1:8131, GPU 1)
+After=network.target
+# Without it the words must do: a server that keeps failing is given up after a while.
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+# 1.8 GB of GPU 1, which had 22 GB free on 2026-12-25; GPU 0 had 10. When GPU 1 is full it goes on in the processor.
+[Service]
+Type=simple
+Environment=VELODY_SENSES_DEVICE=cuda:1,cpu
+Environment=HF_HUB_OFFLINE=1
+Environment=PYTHONUNBUFFERED=1
+Environment=OMP_NUM_THREADS=8
+ExecStart=%h/.local/share/velody/senses/venv/bin/python %h/yhzion/velody-android/tools/senses/server.py
+Restart=on-failure
+RestartSec=5
+RestartSteps=4
+RestartMaxDelaySec=60
+CPUWeight=50
+CPUQuota=800%
+MemoryHigh=8G
+MemoryMax=10G
+OOMScoreAdjust=600
+
+[Install]
+WantedBy=default.target

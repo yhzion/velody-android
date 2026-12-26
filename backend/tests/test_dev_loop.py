@@ -140,7 +140,7 @@ class HappyPathTest(unittest.TestCase):
         brief = (wt / ".velody-brief.md").read_text()
         for needle in [
             "issue #42", "test-first", "./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain",
-            "python3 -m unittest discover -s backend/tests", "VELODY_VERSION_NAME",
+            "python3 backend/tests/run.py", "VELODY_VERSION_NAME",
             "VELODY_VERSION_CODE", "CHANGELOG", "gh pr create --fill --base main",
             ".velody-result.json", "No merging", "No tagging",
         ]:
@@ -236,6 +236,9 @@ class HappyPathTest(unittest.TestCase):
         )
         self.assertIn("업데이트할까요", self.loop.speech(task))
         self.assertEqual(self.loop.active(), [])
+        # The server part of what he has agreed to is applied as well, by somebody who outlives the gateway.
+        (roll,) = [argv for argv in self.runner.args() if argv[0] == "systemd-run"]
+        self.assertEqual(roll[-3:], [str(self.checkout / "deploy/roll.py"), "--to", "v0.2.4"])
 
     def test_release_cleans_up_merged_worktree_branch_and_closes_issue(self):
         task = self._ready_task()

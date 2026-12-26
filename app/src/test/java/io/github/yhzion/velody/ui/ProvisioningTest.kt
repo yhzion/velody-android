@@ -8,18 +8,17 @@ class ProvisioningTest {
     @Test
     fun `missing or blank extras leave settings untouched`() {
         val settings =
-            Settings(serverHost = "old", token = "secret", wakeEnabled = false, keepScreenOn = false, showClock = false)
+            Settings(serverHost = "old", token = "secret", keepScreenOn = false, showClock = false)
         assertEquals(settings, mergeProvisioning(settings, null, null))
         assertEquals(settings, mergeProvisioning(settings, "  ", ""))
     }
 
     @Test
     fun `a fresh install takes host and token extras trimmed`() {
-        val settings = Settings(wakeEnabled = false, keepScreenOn = false, showClock = false)
+        val settings = Settings(keepScreenOn = false, showClock = false)
         val both = mergeProvisioning(settings, " 192.168.0.5 ", " tok123 ")
         assertEquals("192.168.0.5", both.serverHost)
         assertEquals("tok123", both.token)
-        assertEquals(false, both.wakeEnabled)
         assertEquals(false, both.keepScreenOn)
         assertEquals(false, both.showClock)
     }

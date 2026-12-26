@@ -44,11 +44,12 @@ await page.evaluate(([from, till]) => {
   const { take } = __stage;
   const v = __stage.velodies.get('velody');
   const seen = (window.seen = []);
-  const { frame, put } = take;
+  const { frame, card: make } = take;
   let card = null;
-  take.put = function (layer, view, flip, c) {
-    if (!flip) card = { layer, c };
-    return put.call(this, layer, view, flip, c);
+  take.card = function (layer, ...args) {
+    const c = make.call(this, layer, ...args);
+    card = { layer, c };
+    return c;
   };
   take.frame = function (t, ...rest) {
     card = null;

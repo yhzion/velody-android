@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import base64
+import functools
 import json
 import os
 import re
+import struct
 import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
@@ -20,6 +24,8 @@ CHAT_URL = f"{BASE_URL}/chat/completions"
 HEADERS = {"Content-Type": "application/json", "Authorization": "Bearer opencodex-loopback"}
 PATH = Path.home() / ".config" / "velody" / "models.json"
 BUNKER, OPUS, SONNET = "datamaker/bunker-flash", "anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6"
+GLIMMER = "local/dmvm-flash"  # Muse Glimmer on this workstation, two instances behind one address
+GLM = "zai/glm-5.4"  # the last to stand in: it answers when all of Anthropic is away
 
 
 @dataclass(frozen=True)
@@ -37,15 +43,19 @@ class Role:
 
 ROLES = {  # in the order in which he sees them
     "mind": Role("대화와 판단", "말씀을 알아듣고, 무엇을 할지 정해서 대답해요."),
-    "fast": Role("빠른 판단", "옆 사람과 나누는 말을 가려내고, 찾은 자료를 간추려요. 2초 안에 답하는 모델만 쓸 수 있어요.", effort="none", within=2),
+    "fast": Role("빠른 판단", "옆 사람과 나누는 말을 가려내고, 찾은 자료를 간추려요. 2초 안에 답하는 모델만 쓸 수 있어요.", stand_ins=(SONNET, GLM), effort="none", within=2),
     "screen": Role("화면 만들기", "대답에 맞는 화면을 그려요."),
     "lesson": Role("선생님 설명", "단계별로 가르치는 수업을 쓰고, 틀린 곳이 없는지 확인해요.", OPUS, within=30),
     "speech": Role("사람들 앞에서 하는 말", "앞에 있는 사람들에게 할 이야기를 써요. 바로 인사하는 동안 쓰니까 조금 느려도 돼요.", OPUS, within=30),
-    "eyes": Role("그림과 영상 보기", "사진과 무대 영상을 보고 알맞은 것을 골라요. 그림을 볼 수 있는 모델만 쓸 수 있어요.", stand_ins=(BUNKER, OPUS), effort="none", sees=True),
+    "eyes": Role("그림과 영상 보기", "사진과 무대 영상을 보고 알맞은 것을 골라요. 4초 안에 그림을 보고 답하는 모델만 쓸 수 있어요.", stand_ins=(GLIMMER, OPUS, GLM), effort="none", within=4, sees=True),
+    # What others say around him: whoever he chooses, nobody outside this workstation stands in.
+    "support": Role("대화 지원", "곁에서 오가는 말을 듣고, 지금 도움이 될 카드를 골라요.", GLIMMER, stand_ins=(GLIMMER,), effort="none", within=7),
+    "cards": Role("대화 지원 카드", "찾은 자료를 읽고 카드를 써요. 카드의 질문과 직전에 오간 말 몇 줄을 봐요.", SONNET),
+    "notes": Role("대화 요약", "대화 지원으로 적어 둔 말을 회의록처럼 정리해요.", GLIMMER, stand_ins=(GLIMMER,), within=90),
     "song": Role("노래 장면", "노래의 장면을 연출하고, 새 노래를 지어요. 다음에 트는 노래부터 바뀌어요."),
-    "dance": Role("안무", "노래에 맞는 춤을 짜요.", stand_ins=(BUNKER, OPUS), effort="none"),
-    "lyrics": Role("가사 번역", "외국어 가사를 한국어로 옮겨요.", stand_ins=(BUNKER, OPUS, SONNET), effort="none"),
-    "agent": Role("맡긴 일", "파일 정리나 조사처럼 맡기신 일을 해요.", stand_ins=(BUNKER, OPUS), within=30),
+    "dance": Role("안무", "노래에 맞는 춤을 짜요.", stand_ins=(GLIMMER, OPUS, GLM), effort="none"),
+    "lyrics": Role("가사 번역", "외국어 가사를 한국어로 옮겨요.", stand_ins=(GLIMMER, OPUS, SONNET, GLM), effort="none"),
+    "agent": Role("맡긴 일", "파일 정리나 조사처럼 맡기신 일을 해요.", stand_ins=(GLIMMER, OPUS, GLM), within=30),
     "app": Role("앱 고치기", "벨로디 앱에 기능을 넣거나 고쳐요.", within=30),
 }
 DEFAULTS = {id: role.default for id, role in ROLES.items()}
@@ -57,8 +67,32 @@ Transport = Callable[[str, dict, dict, float], dict]
 
 # Reasoning models spend completion tokens on thinking first; without headroom a
 # short answer budget (e.g. a 60-token title) comes back as empty content.
-REASONING_HEADROOM = {"low": 1024, "medium": 2048, "high": 4096, "max": 8192}
+REASONING_HEADROOM = {"low": 1024, "medium": 2048, "high": 4096, "xhigh": 8192, "max": 8192}
 _refused_efforts: set[tuple[str, str]] = set()
+
+# The chat template of Muse Glimmer 1.5 draws this as a thought that is finished, so the model writes its answer at once (#94).
+FINISHED_THOUGHT = {"role": "assistant", "content": "", "reasoning_content": "Answer now.", "reasoning": "Answer now."}
+
+
+HEADER_TOKENS = 8  # a turn without a thought still begins with its own header (`` to=user``), paid from the same budget as the answer
+GLIMMER_TEMPERATURE = 0.3  # at its own 1.0 it misreads dates and makes things up while it talks (tests/real_grounded.py)
+
+
+def shaped(payload: dict) -> dict:
+    """The request as its model takes it. Glimmer cannot be told not to think (``none`` is a 400), and left without an effort it thinks at length: it is shown a finished thought instead."""
+    if payload["model"] != GLIMMER:
+        return payload
+    skips = payload.get("reasoning_effort") in (None, "none", "minimal")
+    plain = dict(payload)
+    # one answer taken whole without a thought is a verdict or a pick: sampled, the ear took others' words for his
+    plain.setdefault("temperature", 0 if skips and not plain.get("stream") else GLIMMER_TEMPERATURE)
+    if not skips:
+        return plain
+    plain.pop("reasoning_effort", None)
+    plain["max_tokens"] += HEADER_TOKENS
+    if plain["messages"][-1] != FINISHED_THOUGHT:
+        plain["messages"] = [*plain["messages"], FINISHED_THOUGHT]
+    return plain
 
 
 def post(url: str, payload: dict, headers: dict, timeout: float) -> dict:
@@ -83,7 +117,7 @@ def ask(
         payload["max_tokens"] = max_tokens + REASONING_HEADROOM.get(effort, 0)
         payload["reasoning_effort"] = effort
         try:
-            return _text(send(CHAT_URL, payload, HEADERS, timeout))
+            return _text(send(CHAT_URL, shaped(payload), HEADERS, timeout))
         except urllib.error.HTTPError as exc:
             if exc.code not in (400, 422):
                 raise
@@ -91,10 +125,32 @@ def ask(
         del payload["reasoning_effort"]
     # Left to itself a model may think at length.
     payload["max_tokens"] = max_tokens + (REASONING_HEADROOM["high"] if effort else 0)
-    text = _text(send(CHAT_URL, payload, HEADERS, timeout))
+    text = _text(send(CHAT_URL, shaped(payload), HEADERS, timeout))
     if effort:
         _refused_efforts.add((model, effort))
     return text
+
+
+REST_S = 60  # so long a model that has turned a request away is asked last
+_rests: dict[str, float] = {}  # until when
+
+
+def answer(role: str, messages: list[dict], max_tokens: int, within: float) -> str:
+    """The first answer for ``role`` in ``within`` seconds, of the chosen model or of the next one that stands in for it. A model that has just failed is asked last;
+    one that is only slow has had its time, and nobody else is asked."""
+    until, failed = time.monotonic() + within, None
+    for model in sorted(pool(role), key=lambda model: _rests.get(model, 0) > time.monotonic()):
+        if (left := until - time.monotonic()) <= 0:
+            break
+        try:
+            if said := ask(model, messages, max_tokens, ROLES[role].effort, left):
+                _rests.pop(model, None)
+                return said
+            failed = ValueError(f"an empty answer from {model}")
+        except (OSError, ValueError) as exc:
+            failed = exc
+        _rests[model] = time.monotonic() + REST_S
+    raise failed or TimeoutError(f"nobody has answered for {role}")
 
 
 def _text(response: dict) -> str:
@@ -116,12 +172,12 @@ NOT_FOR_TALK = re.compile(
     r"embed|bge-|rerank|whisper|transcri|tts|voice|speech|kokoro|sonic|realtime"  # vectors, ears, mouths
     r"|image|banana|seedream|flux\b|imagen|video|veo-|sora|minimax-h"  # pictures
     r"|decision|\bjev|\bclef|guard|moderation"  # judges: they grade, they do not talk
-    r"|dmvm-flash"  # the boss does not want this one
 )
 MIN_CONTEXT = 32_000  # Velody's own instructions and memory have to fit
 
 # Best standing first; a provider not named here follows them.
 PROVIDERS = {
+    "local": "이 워크스테이션",
     "anthropic": "Anthropic",
     "openai": "OpenAI",
     "datamaker": "데이터메이커",
@@ -213,6 +269,8 @@ def _standing(id: str) -> tuple:
 
 def readable(id: str) -> str:
     """`anthropic/claude-opus-5-6` is "Claude Opus 5.6"."""
+    if id == GLIMMER:
+        return "글리머"
     tail = re.sub(r"-(\d{8}|value)$", "", id.split("/")[-1])
     tail = re.sub(r"(?<=-\d)-(?=\d\b)", ".", tail)
     name = _spell(tail.split("-"))
@@ -247,9 +305,20 @@ def _resting(cheapest: dict[str, str]) -> set[str]:
 # --- The choice ---
 
 _choice_lock = threading.Lock()
-# A red square, for a model that has to see
-RED = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAT0lEQVR42u3PQQkAAAgEsAtx/ZMZxgi+hcEKLNO+FgEBAQEBAQEBAQEBAQEBAQEB"
-       "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQGBywKqxUDxqh7TUQAAAABJRU5ErkJggg==")
+TILES = "GBYBRYGBBGYRYBRG"  # four rows of coloured tiles, for a model that has to see
+
+
+@functools.cache
+def _sheet() -> str:
+    """As large as the sheets of pictures it will get: with one small picture a model passed that takes twice the time there is for a sheet, and he saw no picture any more (#259)."""
+    colours = {"R": (220, 30, 30), "G": (30, 160, 60), "B": (40, 70, 210), "Y": (235, 200, 40)}
+    side = 256
+    lines = b"".join((b"\0" + b"".join(bytes(colours[tile]) * side for tile in TILES[row * 4:row * 4 + 4])) * side for row in range(4))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 4 * side, 4 * side, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(lines)) + chunk(b"IEND", b"")
+    return "data:image/png;base64," + base64.b64encode(png).decode()
 
 
 def current() -> dict[str, str]:
@@ -294,7 +363,8 @@ def _unfit(id: str, role: Role) -> str | None:
     """Tries the model the way this role will use it."""
     ask_it = "하늘은 무슨 색이야? 한 단어로 답해."
     if role.sees:
-        ask_it = [{"type": "image_url", "image_url": {"url": RED}}, {"type": "text", "text": "이 그림은 무슨 색이야? 한 단어로 답해."}]
+        ask_it = [{"type": "image_url", "image_url": {"url": _sheet()}},
+                  {"type": "text", "text": 'A sheet of 4 by 4 pictures, numbered 1 to 16 from left to right and from the top down. Which of them are red? Answer with JSON only: {"best": [numbers]}'}]
     messages = [{"role": "system", "content": "한국어로 아주 짧게 답한다."}, {"role": "user", "content": ask_it}]
     try:
         said = ask(id, messages, 60, role.effort, role.within)
@@ -302,7 +372,7 @@ def _unfit(id: str, role: Role) -> str | None:
         return _why(exc, role)
     if not said:
         return "빈 대답만 돌아와요."
-    if role.sees and not re.search(r"빨|붉|적색|레드|red", said.lower()):
+    if role.sees and [int(n) for n in re.findall(r"\d+", said)] != [n for n, tile in enumerate(TILES, 1) if tile == "R"]:
         return "그림을 알아보지 못해요."
     return None
 

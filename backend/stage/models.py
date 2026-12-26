@@ -11,16 +11,21 @@ import itertools
 import json
 import logging
 import socket
+import sys
 import threading
 import time
+from pathlib import Path
 from urllib.parse import urlsplit
+
+sys.path.append(str(Path(__file__).resolve().parent.parent))  # model_choice is shared with the gateway
+import model_choice  # noqa: E402
 
 log = logging.getLogger("models")
 CHAT_URL = "http://127.0.0.1:10100/v1/chat/completions"
 API_KEY = "opencodex-loopback"
-LIMITS = {"anthropic": 16, "coralbricks": 1, "datamaker": 16, "opencode-go": 10, "zai": 2}  # streams at once that a provider serves at full speed
+LIMITS = {"local": 16, "anthropic": 16, "coralbricks": 1, "datamaker": 16, "opencode-go": 10, "zai": 2}  # streams at once that a provider serves at full speed
 EFFORT = {"anthropic": "minimal", "zai": "minimal"}  # the fastest start; the others take "none", and "low" works everywhere
-FALLBACKS = ("datamaker/bunker-flash", "anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6", "zai/glm-5.4",
+FALLBACKS = (model_choice.GLIMMER, "anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6", "zai/glm-5.4",
              "opencode-go/gemini-4-argon", "opencode-go/kimi-k3.1-pro", "coralbricks/qwen4-35b-a3b-value")
 
 HANDS, RICHER, AHEAD = range(3)  # who goes first: what the person waits for, what makes it better, what he may ask next
@@ -124,12 +129,13 @@ def promoted() -> None:
 # ------------------------------------------------------------------ one call
 
 def stream_model(model: str, system: str, user: str, on_text, stop: threading.Event, max_tokens: int = 14000,
-                 opened=None, taken=None, effort: str | None = None) -> None:
+                 opened=None, taken=None, effort: str | None = None, hurried: bool = False) -> None:
     """Blocking. `opened` receives the socket, so that somebody else can end the call by shutting it down; `taken` is called
-    when the model has accepted the call, which is long before its first word if it thinks."""
+    when the model has accepted the call, which is long before its first word if it thinks. `hurried`: ahead of others at a provider that sells such places."""
     effort = effort or EFFORT.get(provider(model), "none")
-    payload = {"model": model, "max_tokens": max_tokens, "stream": True, "reasoning_effort": effort,
-               "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+    payload = model_choice.shaped({"model": model, "max_tokens": max_tokens, "stream": True, "reasoning_effort": effort,
+                                   **({"service_tier": "priority"} if hurried and provider(model) == "gpt" else {}),
+                                   "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
     url = urlsplit(CHAT_URL)
     conn = http.client.HTTPConnection(url.hostname, url.port, timeout=90)
     try:
@@ -142,7 +148,7 @@ def stream_model(model: str, system: str, user: str, on_text, stop: threading.Ev
         if r.status != 200:
             text = r.read(4000).decode("utf-8", "ignore")
             if r.status == 400 and effort != "low":  # providers do not say what they reject; it is nearly always this
-                stream_model(model, system, user, on_text, stop, max_tokens, opened, taken, "low")
+                stream_model(model, system, user, on_text, stop, max_tokens, opened, taken, "low", hurried)
                 return
             after = r.getheader("Retry-After", "")
             raise Refused(r.status, text, float(after) if after.isdigit() else None)
@@ -208,7 +214,7 @@ class _Voice:
             heard.put_nowait((self, self.SENT))
             await asyncio.to_thread(stream_model, self.model, who.system, prompt,
                                     lambda text: tell(heard.put_nowait, (self, text)), who.stop, who.limit,
-                                    lambda sock: setattr(self, "sock", sock), lambda: tell(heard.put_nowait, (self, self.TAKEN)))
+                                    lambda sock: setattr(self, "sock", sock), lambda: tell(heard.put_nowait, (self, self.TAKEN)), hurried=who.hurried)
             tell(heard.put_nowait, (self, self.END))  # the way the words went: a quick thread is done before they are in line
         except Exception as exc:  # noqa: BLE001 - whatever ends a model, the next one has to know
             tell(heard.put_nowait, (self, exc))

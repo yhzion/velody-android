@@ -1,6 +1,7 @@
 """Wire contract between the Velody phone app and the voice gateway.
 
 Transport: one WebSocket per phone, ``ws://<host>:8121/v1/voice?token=<token>``.
+The token is the content of ``~/.config/velody/gateway.token`` on the
 workstation; the phone stores it in its settings. A phone of the tailnet may leave it out: the gateway asks
 for no token from the networks in ``VELODY_TRUSTED_NETS`` (``100.64.0.0/10`` unless set).
 
@@ -13,19 +14,32 @@ Phone -> gateway
             "wake":bool,"location":Location|null,"aecho":bool}
            aecho: the phone cancels Velody's own voice with its playback reference (the call
            audio mode's echo canceller fed by her voice track); the gateway then drops nothing by timing
-  set_mode {"type":"set_mode","mode":Mode,"reason":str,"aecho":bool}   aecho: for the mode asked for
+  set_mode {"type":"set_mode","mode":Mode,"reason":str,"aecho":bool}   aecho: for the mode asked for.
+           reason "orb_hold" (tap): the phone is muted and he holds the screen to talk; the exchange stays open until ``release``.
+           reason "mute" (tap): he has muted a continuous conversation; what is under way is finished, then it is idle
+  release  {"type":"release"}                             he has let go of the screen: silence comes in the place of his voice, so that
+           the conversation goes on to its answer. An exchange in which no words were recognised ends about a second later
   location {"type":"location","lat":float,"lon":float,"accuracy":float}
+           {"type":"location","off":true} when location is no longer available
   say      {"type":"say","text":str}                      the boss touched words that speak for him; handled as if he said them
-  aecho    {"type":"aecho","aecho":bool,"mic":str?,"output":str?}   whether the phone's conversation audio cancels Velody's own voice right now
+  aecho    {"type":"aecho","aecho":bool,"mic":str?,"output":str?,"car":true?}   whether the phone's conversation audio cancels Velody's own voice right now
            (its echo canceller attached for the session that just started, or not); sent whenever that changes.
            mic, output: the types of the microphone and the output in use ("builtin_mic", "bt_a2dp"), for the log
+           car: her voice comes out of a car's loudspeakers: the canceller leaves some of it, so words that come and go with her own are dropped
   answer   {"type":"answer","id":str,"answer":str}         the boss touched a button of the question with that id; it is not speech.
            An answer that names a question already ended, or words that are not one of its buttons, is dropped
-  music    {"type":"music","action":"pause"|"resume"|"next"|"stop"}
-  playback {"type":"playback","track_id":str,"position_ms":int,"playing":bool}
+  music    {"type":"music","action":"pause"|"resume"|"previous"|"next"|"shuffle"|"repeat_one"|"stop"}
+  playback {"type":"playback","track_id":str,"position_ms":int,"playing":bool,"remaining":int?,"next_id":str?,"playlist":str?}
+           remaining is absent during repeat-one; only a playing phone with a low queue asks for more.
   video    {"type":"video","playing":bool}                a video with sound started or stopped; the conversation stays open and muted meanwhile
   models   {"type":"models"}
   set_model {"type":"set_model","slot":str,"id":str}      slot: the id of a role; the model is tried in that role before it is accepted
+  connectors {"type":"connectors"}                       the services she reads for him, for the settings; what does not work is looked at again
+  set_connector {"type":"set_connector","id":str,"name":str,"on":bool}   he has touched the switch of one thing that is read there
+  connect  {"type":"connect","id":str}                     he wants to sign in to a service; answered with sign_in
+  disconnect {"type":"disconnect","id":str}
+  signed_in {"type":"signed_in","state":str,"code":str?,"error":str?,"error_description":str?}
+           what the page has sent back to the phone, as it came. The code is a key: it is written nowhere
   ping     {"type":"ping","t":int}
 
 Gateway -> phone
@@ -37,6 +51,13 @@ Gateway -> phone
   user_text {"type":"user_text","text":str,"final":bool,"seq":int}  the same seq again corrects the words in place
   models   {"type":"models","items":[{"id":str,"name":str,"provider":str}],"roles":[{"id":str,"title":str,"about":str}],
             "current":{role id: model id},"error":str|null}  what each model may be chosen for, in this order; error: why the choice was refused
+  connectors {"type":"connectors","items":[{"id":str,"name":str,"by":str,"about":str,"account":str,"state":"on"|"off"|"unknown","status":str,"note":str,
+            "trouble":str,"read":str,"reads":[{"id":str,"title":str,"on":bool}],"connect":str,"disconnect":str,"again":str,"share":str}]}
+            the answer to all of these but a connect that begins, and by itself when he has switched something by voice. It is worded for him: status in a
+            word, note what he can do, trouble why what he has just done did not work, read when something was last read. reads are the switches of
+            what is read by this way now. connect, disconnect and again (which sends connectors) are the labels of buttons, share a text to
+            pass on; "" is none
+  sign_in  {"type":"sign_in","id":str,"url":str}           the page to open in the browser of the phone, never inside the app
   music    {"type":"music","action":"offer"|"play"|"queue"|"stop","track":Track|null,"tracks":[Track]}
   question {"type":"question","id":str,"text":str,"buttons":[{"label":str,"answer":str}]}
                                                            a question waits for the boss (#86); Haru stays open, muted
@@ -45,9 +66,9 @@ Gateway -> phone
   pong     {"type":"pong","t":int}
   app_update {"type":"app_update","version":str}           phone fetches, verifies and installs the release
 
-Mode: "idle" (nothing streams; wake listening when wake is on),
+Mode: "idle" (nothing streams; apps up to 1.1.6 listen for the wake call when wake is on),
       "tap" (one exchange; the gateway returns to idle after the answer and
-             TAP_IDLE_SECONDS of silence),
+             TAP_IDLE_SECONDS of silence, but never while he holds the screen),
       "continuous" (stays open until a stop phrase or set_mode).
 State: "idle" | "listening" | "thinking" | "speaking".
 
@@ -55,7 +76,8 @@ The screen itself is written by the stage server (``stage_link.py``), never by t
 
 Track:
   {"id":str,"title":str,"artist":str,"duration_ms":int,"url":str?,"thumbnail":str?,
-   "lyrics":[{"t_ms":int,"text":str}]?,"path":str?}
+   "lyrics":[{"t_ms":int,"text":str}]?,"path":str?,"playlist":str?,"radio":bool?}
+  Queued tracks belong to the current playlist only; radio tracks follow the requested ones even in shuffle.
   ``url`` is an HTTP URL on the bridge (``/media/<id>``) once the audio is ready; ``path`` is
   the same file on the workstation, for the stage server.
 """
@@ -66,11 +88,12 @@ import json
 
 SAMPLE_RATE = 24_000
 GATEWAY_PORT = 8121
-SERVER_VERSION = "1.1.5"
+SERVER_VERSION = "1.2.30"
 TAP_IDLE_SECONDS = 2.5
 MODES = ("idle", "tap", "continuous")
 STATES = ("idle", "listening", "thinking", "speaking")
-FEATURES = ("haru", "wake", "stop_phrase", "stage", "music", "memory", "models", "question")
+FEATURES = ("haru", "wake", "stop_phrase", "stage", "music", "memory", "models", "question", "connectors")
+CONNECTING = ("connectors", "set_connector", "connect", "disconnect", "signed_in")  # what he does with them
 
 
 class Pressed(str):

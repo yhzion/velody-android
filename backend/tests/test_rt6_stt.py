@@ -169,7 +169,7 @@ class VoiceServiceTest(unittest.TestCase):
     def test_a_confident_korean_pass_is_not_repeated_when_it_heard_nothing(self) -> None:
         calls: list[str | None] = []
 
-        def run(data, language):
+        def run(data, language, words=""):
             calls.append(language)
             return "", "ko", 0.93
 
@@ -181,7 +181,7 @@ class VoiceServiceTest(unittest.TestCase):
     def test_a_doubtful_language_gets_a_second_korean_pass(self) -> None:
         calls: list[str | None] = []
 
-        def run(data, language):
+        def run(data, language, words=""):
             calls.append(language)
             return ("안녕" if language == "ko" else "", "ja", 0.61)
 
@@ -190,9 +190,20 @@ class VoiceServiceTest(unittest.TestCase):
         self.assertEqual((res["passes"], res["fallback_language"], res["text"]), (2, True, "안녕"))
         self.assertEqual(calls, [None, "ko"])
 
+    def test_both_passes_know_the_words_that_may_occur(self) -> None:
+        given: list[str] = []
+
+        def run(data, language, words=""):
+            given.append(words)
+            return "", "ja", 0.4
+
+        with mock.patch.object(voice_service, "_whisper", object()), mock.patch.object(voice_service, "_run", run):
+            voice_service.transcribe_audio(np.zeros(16000, np.float32), "RAG, 노바엣지")
+        self.assertEqual(given, ["RAG, 노바엣지"] * 2)
+
     def test_every_answer_reports_how_long_it_waited_and_ran(self) -> None:
         with mock.patch.object(voice_service, "_whisper", object()), \
-                mock.patch.object(voice_service, "_run", lambda data, language: ("네", "ko", 0.95)):
+                mock.patch.object(voice_service, "_run", lambda data, language, words="": ("네", "ko", 0.95)):
             res = voice_service.transcribe_audio(np.zeros(16000, np.float32))
         self.assertEqual([res[k] for k in ("wait_ms", "infer_ms", "latency_ms", "passes")], [0, 0, 0, 1])
 

@@ -25,11 +25,17 @@ import tomllib
 import unicodedata
 import urllib.request
 import uuid
+from datetime import datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
 
+import agent_explain
 import agent_jobs
 import agent_reach
+import calendars
+import company_read as cr
+import mails
+import means
 from agent_reach import HOME, UNSEEN_RE, Refused, in_home, line, told
 
 FOLDERS = {"Documents": "문서", "Downloads": "다운로드", "Desktop": "바탕화면", "Pictures": "사진", "Music": "음악", "Videos": "동영상"}
@@ -39,6 +45,9 @@ HERSELF = Path(__file__).resolve().parents[1]  # the code she runs from
 PAPERS = {".txt", ".md", ".csv", ".tsv", ".xlsx", ".docx", ".pptx", ".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp3", ".m4a", ".wav", ".mp4", ".srt", ".ics", ".zip"}
 ORDERS_RE = re.compile(r"(?i)^(?:agents?|claude|gemini|qwen|codex|skill|cursor|copilot|conventions|warp|makefile|cmakelists|requirements|constraints|readme\.agents?)\b.*\.(?:md|txt)$")  # what coding agents and builds take for their orders
 FILES, MOVES, TEXT, SCRIPT, COMMAND = 40, 500, 3000, 8000, 400
+# What a job that has read his mail or calendar may propose, and what of that needs what it has read (the marks of ``calendars``, the mails of ``mails``).
+PRIVATE_ACTS = {"cal_add", "cal_change", "cal_delete", "mail", "mail_move"}
+SEEN_ACTS = {"cal_change", "cal_delete", "mail_move"}
 JOB_BYTES = 1 << 30  # what the proposals of one job may hold in all
 MAIL_FILES = 20 << 20
 
@@ -306,7 +315,98 @@ def freeze_mail(given: dict, box: dict, folder: Path) -> dict:
     subject = _clean(given.get("subject"), "제목", 150)
     if "=?" in subject:
         raise Refused("제목: =?는 쓸 수 없다. 받는 쪽에서 다른 글자로 풀린다")
-    return {**people, "subject": subject, "body": _clean(given.get("body"), "내용", TEXT, lines=True), "files": _attached(given.get("files"), box, folder, MAIL_FILES)}
+    account = _account(given, "from", mails.OWN if given.get("files") else mails.COMPANY)  # a connector takes no files: with them, Gmail
+    if account == mails.COMPANY and given.get("files"):
+        raise Refused("회사 메일에는 파일을 붙일 수 없다. 파일 없이 보내거나, 지메일에서 보내도 되는지 보스에게 말한다")
+    return {"from": account, **people, "subject": subject, "body": _clean(given.get("body"), "내용", TEXT, lines=True), "files": _attached(given.get("files"), box, folder, MAIL_FILES)}
+
+
+def _account(given: dict, key: str, unsaid: str = calendars.COMPANY) -> str:
+    """Which of his two accounts; ``unsaid`` when nothing is said."""
+    said = str(given.get(key) or unsaid).strip().lower()
+    if said not in (calendars.COMPANY, calendars.OWN):
+        raise Refused(f"{key}는 company(회사)나 google(구글, 지메일)이다")
+    return said
+
+
+def _within(at: datetime) -> None:
+    if not datetime.now() - calendars.LATER < at < datetime.now() + calendars.LATER:
+        raise Refused("일 년 안의 날짜인지 확인한다")
+
+
+def _busy(account: str, begins: datetime, ends: datetime, keep: str = "") -> list[str] | None:
+    """When something stands there already, for him to see before he presses; None when it was not looked at. Only the times are kept: the act lies on a disk."""
+    allowed = means.reads_company() if account == calendars.COMPANY else means.allowed(means.switched("calendar"))
+    if not allowed or not calendars.readable(account):
+        return None
+    try:
+        return [one["time"] for one in calendars.busy(account, begins, ends, keep)][:5]
+    except cr.Unread:
+        return None
+
+
+def freeze_cal_add(given: dict, box: dict, folder: Path) -> dict:
+    account = _account(given, "calendar")
+    begins, ends, whole = calendars.span(given, "일정")
+    _within(begins)
+    what = {"account": account, "title": _clean(given.get("title"), "일정 제목", 150), "place": _clean(given.get("place"), "장소", 120) if given.get("place") else "",
+            "start": calendars.stamp(begins), "end": calendars.stamp(ends), "whole": whole}
+    return what | {"busy": _busy(account, begins, ends)}
+
+
+def _entry(given: dict) -> tuple[dict, dict, datetime, datetime, bool]:
+    """The entry a mark names, and when it is now, as the job read it."""
+    found = calendars.entry(given.get("id"))
+    event = found["event"]
+    begins, ends = calendars.at_of(event, "start"), calendars.at_of(event, "end")
+    if begins is None or ends is None:
+        raise Refused("그 일정의 시각을 읽을 수 없어서 바꿀 수 없다")
+    return found, event, begins, ends, event.get("isAllDay") is True
+
+
+def freeze_cal_change(given: dict, box: dict, folder: Path) -> dict:
+    found, event, begins, ends, whole = _entry(given)
+    if event.get("isOrganizer") is False:
+        raise Refused("보스가 만든 일정이 아니라서 고칠 수 없다. 초대한 사람이 바꿔야 한다고 말한다")
+    changes = {}
+    if given.get("title"):
+        changes["title"] = _clean(given["title"], "일정 제목", 150)
+    if given.get("place"):
+        changes["place"] = _clean(given["place"], "장소", 120)
+    if given.get("start") or given.get("end"):
+        stamp = (lambda at: f"{at:%Y-%m-%d}") if whole else calendars.stamp
+        start = given.get("start") or stamp(begins)
+        if given.get("end"):
+            end = given["end"]
+        elif whole and "T" in str(start):  # a day that becomes an hour
+            end = calendars.stamp(calendars.when(start, "일정의 시작") + timedelta(hours=1))
+        else:  # it stays as long as it was
+            end = stamp(calendars.when(start, "일정의 시작") + (ends - begins))
+        then, until, day = calendars.span({"start": start, "end": end}, "일정")
+        _within(then)
+        changes |= {"start": calendars.stamp(then), "end": calendars.stamp(until), **({"whole": day} if day != whole else {})}
+    if not changes:
+        raise Refused("바꿀 것이 없다. title, start, end, place 가운데 바꿀 것을 적는다")
+    busy = _busy(found["account"], *(calendars.when(changes[key], "시각") for key in ("start", "end")), keep=found["id"]) if "start" in changes else None
+    return {"account": found["account"], "key": found["id"], "title": calendars.told(event), "at": calendars.told_at(begins, ends, whole), "changes": changes,
+            "people": len(event.get("attendees") or ()), "recurring": bool(event.get("recurring")), "busy": busy}
+
+
+def freeze_cal_delete(given: dict, box: dict, folder: Path) -> dict:
+    found, event, begins, ends, whole = _entry(given)
+    return {"account": found["account"], "key": found["id"], "title": calendars.told(event), "at": calendars.told_at(begins, ends, whole),
+            "people": len(event.get("attendees") or ()), "mine": event.get("isOrganizer") is not False, "recurring": bool(event.get("recurring"))}
+
+
+def freeze_mail_move(given: dict, box: dict, folder: Path) -> dict:
+    ids, to = given.get("ids"), str(given.get("to") or "")
+    if not isinstance(ids, list) or not 0 < len(ids) <= mails.MOST:
+        raise Refused(f"ids에 옮길 메일의 id를 {mails.MOST}개까지 적는다")
+    if to not in mails.FOLDER:
+        raise Refused("to는 trash(휴지통, 지우기), archive(보관함), spam(스팸함) 가운데 하나다")
+    found = [mails.seen(one) for one in dict.fromkeys(str(one) for one in ids)]
+    mails.movable([one["id"] for one in found], to)
+    return {"to": to, "mails": found}
 
 
 def freeze_telegram(given: dict, box: dict, folder: Path) -> dict:
@@ -319,7 +419,7 @@ def freeze_command(given: dict, box: dict, folder: Path) -> dict:
         raise Refused("명령에는 영문자, 한글, 보통 기호만 쓴다")
     # Only words that say what they are: nothing that the shell makes something else of, and no program that has others run something outside.
     if re.search(r"[*?\[\]{}$`\\]", command):
-        raise Refused("명령에는 *, ?, [ ], { }, $, `, \\를 쓸 수 없다. 보스가 읽는 그대로여야 한다")
+        raise Refused("명령에는 *, ?, [ ], { }, $, `, \\를 쓸 수 없다. 적힌 그대로가 하는 일이어야 한다")
     try:
         words = shlex.split(command)
     except ValueError:
@@ -374,6 +474,21 @@ def freeze_web(given: dict, box: dict, folder: Path) -> dict:
 KINDS = {name.removeprefix("freeze_"): make for name, make in list(globals().items()) if name.startswith("freeze_")}
 
 
+def _programs(act: dict) -> list[tuple[str, str]]:
+    """(name, text) of what is a program's in this act. He is not shown it but told what it does (``question``); such files are marked ``code``."""
+    if act["kind"] == "command":
+        return [("command", act["command"])]
+    found = []
+    for item in [*act.get("files", ()), *(move for move in act.get("moves", ()) if move["asks"])]:
+        name = act["to"] if act["kind"] == "mac_place" else item.get("to") or item["name"]  # what it becomes
+        for file in item.get("holds") or [item]:
+            becomes = Path(name if file is item else file["name"]).name
+            if "text" in file and not _paper(becomes):
+                file["code"] = True
+                found.append((becomes, file["text"]))
+    return found
+
+
 def freeze(kind: str, given: dict, box: dict[str, Path], folder: Path, read: list[str] = ()) -> dict:
     """The proposal as it will be shown and done; ``folder`` is a new one that the box never sees, ``read`` what the job has read of his. ``Refused`` tells the job what is wrong with it."""
     if kind not in KINDS or not isinstance(given, dict):
@@ -389,6 +504,8 @@ def _freeze(kind: str, given: dict, box: dict[str, Path], folder: Path, read: li
     folder.mkdir(parents=True, mode=0o700)
     try:
         act = {"id": uuid.uuid4().hex, "kind": kind, "at": time.time(), "read": list(read), **KINDS[kind](given, box, folder)}
+        if code := _programs(act):
+            act["about"] = agent_explain.explain("맥" if act.get("where") == "mac" else "컴퓨터", code)
         (folder / "act.part").write_text(json.dumps(act, ensure_ascii=False))
         (folder / "act.part").rename(folder / "act.json")
         return act
@@ -417,10 +534,13 @@ READS = SCRIPT  # characters of files that he is given to read before he presses
 
 
 def _texts(files: list[tuple[str, dict]], room: float = math.inf) -> str:
-    """What stands in files that are asked about, and of which it cannot be seen here. A text is shown whole or, past ``room`` characters in all, named as too long."""
+    """What stands in files that are asked about, and of which it cannot be seen here. A text is shown whole or, past ``room`` characters in all, named as too long.
+    What a program's is left out: he has been told what it does."""
     files = [(f"{name}/{held['name']}", held) for name, file in files for held in file.get("holds", ())] + [(name, file) for name, file in files if "holds" not in file]
     shown, long, unseen = "", [], []
     for name, file in files:
+        if "code" in file:
+            continue
         if "text" not in file:
             unseen.append(name)
         elif len(file["text"]) > room:
@@ -442,13 +562,30 @@ def _files(files: list[dict]) -> str:
 
 def _read(act: dict) -> str:
     """What of his the job has read: any of it can stand in what goes out, changed as it may be."""
-    names = [line(_named(str(HOME / one[2:])) if one.startswith("~/") else re.sub(r"~/(\w+)", lambda at: FOLDERS.get(at[1], at[0]), one), 120) for one in act.get("read", ())]
+    read = dict.fromkeys("실행한 작업의 결과" if one.startswith("명령의 결과: ") else one for one in act.get("read", ()))  # the line it came from is not for him
+    names = [line(_named(str(HOME / one[2:])) if one.startswith("~/") else re.sub(r"~/(\w+)", lambda at: FOLDERS.get(at[1], at[0]), one), 120) for one in read]
     return f"\n이 일이 읽은 것: {', '.join(names[:12])}" + (f" 외 {len(names) - 12}개" if len(names) > 12 else "") if names else ""
+
+
+def _taken(busy: list[str] | None) -> str:
+    """What he should know of the time of an entry before he presses: what stands there already."""
+    if busy is None:
+        return "\n그 시간에 다른 일정이 있는지는 확인하지 못했어요."
+    return f"\n그 시간에 이미 일정이 {len(busy)}개 있어요: {', '.join(busy)}" if busy else ""
 
 
 def question(act: dict) -> tuple[str, str, str] | None:
     """(what is shown, the button, what is said), all of it from what is frozen; None when it needs no press: a new paper in ``OURS``, or
-    papers that keep their names and only go to another of his folders, where nothing of his has just been."""
+    papers that keep their names and only go to another of his folders, where nothing of his has just been. What is a program's is told in
+    plain words first (``agent_explain``), never shown."""
+    asks = _asks(act)
+    if asks is None or not (about := act.get("about")):
+        return asks
+    text, label, aloud = asks
+    return f"{about}\n{text}", label, f"{about} {aloud}"
+
+
+def _asks(act: dict) -> tuple[str, str, str] | None:
     kind = act["kind"]
     if kind == "place":
         over = [file for file in act["files"] if file["over"] or file["left"]]
@@ -472,7 +609,34 @@ def question(act: dict) -> tuple[str, str, str] | None:
         return f"파일 {count:,}개, {_size(sum(p['size'] for p in act['paths']))}를 휴지통에 버릴까요? {names}{_inside([(_named(p['path']), p) for p in act['paths']])}", "휴지통에 버리기", f"파일 {count:,}개를 휴지통에 버릴까요?"
     if kind == "mail":
         people = ", ".join(act["to"]) + (f", 참조 {', '.join(act['cc'])}" if act["cc"] else "") + (f", 숨은 참조 {', '.join(act['bcc'])}" if act["bcc"] else "")
-        return f"{people}에게 메일을 보낼까요?\n제목: {act['subject']}{_files(act['files'])}{_read(act)}\n내용: {act['body']}", "메일 보내기", f"{len(act['to']) + len(act['cc']) + len(act['bcc'])}명에게 메일을 보낼까요? 받는 사람과 내용은 화면에 있어요."
+        sender = mails.ADDRESS[act["from"]]
+        return (f"{people}에게 메일을 보낼까요?\n보내는 계정: {sender}\n제목: {act['subject']}{_files(act['files'])}{_read(act)}\n내용: {act['body']}", "메일 보내기",
+                f"{sender}로 {len(act['to']) + len(act['cc']) + len(act['bcc'])}명에게 메일을 보낼까요? 받는 사람과 내용은 화면에 있어요.")
+    if kind == "mail_move":
+        word = {"trash": "휴지통에 버릴까요?", "archive": "보관함으로 옮길까요?", "spam": "스팸함으로 옮길까요?"}[act["to"]]
+        count = len(act["mails"])
+        rows = "".join(f"\n{mails.ADDRESS[mails.account_of(one['id'])]} · {line(one['from'], 50)} · {line(one['subject'], 80)} · {one['at']}" for one in act["mails"])
+        return f"메일 {count}통을 {word}{rows}", {"trash": "휴지통에 버리기", "archive": "보관하기", "spam": "스팸으로 옮기기"}[act["to"]], f"메일 {count}통을 {word} 어느 메일인지는 화면에 있어요."
+    if kind == "cal_add":
+        place = f"\n장소: {act['place']}" if act["place"] else ""
+        when = calendars.told_at(calendars.when(act["start"], "시작"), calendars.when(act["end"], "끝"), act["whole"])
+        name = calendars.TITLE[act["account"]]
+        return f"{name}에 넣을까요?\n{act['title']}\n{when}{place}{_taken(act['busy'])}", "일정 넣기", f"{name}에 넣을까요? {when}{'이에요' if (ord(when[-1]) - 0xAC00) % 28 else '예요'}. 내용은 화면에 있어요."
+    if kind == "cal_change":
+        changes, rows = act["changes"], []
+        if "start" in changes:
+            rows.append("시간: " + calendars.told_at(calendars.when(changes["start"], "시작"), calendars.when(changes["end"], "끝"), changes.get("whole", "T" not in changes["start"])))
+        rows += [f"{word}: {changes[key]}" for key, word in (("title", "제목"), ("place", "장소")) if key in changes]
+        note = (f"\n참석자 {act['people']}명에게 변경 알림이 가요." if act["people"] else "") + ("\n반복 일정 가운데 이번 것만 바뀌어요." if act["recurring"] else "")
+        return (f"{calendars.TITLE[act['account']]}을 고칠까요?\n지금: {act['title']}, {act['at']}\n바꿀 것\n" + "\n".join(rows) + note + _taken(act["busy"]), "일정 고치기",
+                "일정을 고칠까요? 무엇이 바뀌는지는 화면에 있어요.")
+    if kind == "cal_delete":
+        note = "\n반복 일정 가운데 이번 것만 지워져요." if act["recurring"] else ""
+        if not act["mine"]:
+            note += "\n보스가 만든 일정이 아니라서 내 일정에서 지워져요."
+        elif act["people"]:
+            note += f"\n참석자 {act['people']}명에게 취소 알림이 가요."
+        return f"{calendars.TITLE[act['account']]}에서 지울까요?\n{act['title']}, {act['at']}{note}", "일정 지우기", "이 일정을 지울까요? 어느 일정인지는 화면에 있어요."
     if kind == "telegram":
         return f"보스의 텔레그램으로 보낼까요?{_files(act['files'])}{_read(act)}\n내용: {act['body']}", "텔레그램 보내기", "보스의 텔레그램으로 보낼까요? 내용은 화면에 있어요."
     if kind == "web":
@@ -480,8 +644,10 @@ def question(act: dict) -> tuple[str, str, str] | None:
         return (f"{asks} 검색 {act['searches']}번, 페이지 {act['pages']}쪽까지예요. 찾는 말에 읽은 내용이 섞일 수 있고, 어느 페이지를 여는지로도 조금은 새어 나갈 수 있어요.{_read(act)}\n첫 {act['what']}: {act['body']}", "찾아보기",
                 "보스의 파일이나 탭을 읽은 일인데 인터넷에서도 찾아볼까요? 읽은 것과 처음 찾을 말은 화면에 있어요.")
     if kind == "command":
-        where = "맥에서" if act["where"] == "mac" else "컴퓨터에서"
-        return f"{where} 이 명령을 그대로 실행할까요? 무엇을 하는 명령인지 모르시면 누르지 마세요.\n{act['command']}", "명령 실행하기", f"{where} 명령 하나를 실행할까요? 명령은 화면에 그대로 있어요."
+        asks = f"{'맥에서' if act['where'] == 'mac' else '컴퓨터에서'} 이 작업을 해도 될까요?"
+        if "about" not in act:  # frozen by a job that began before it was explained
+            asks += " 무엇을 하는 작업인지 설명이 없으니, 모르시면 누르지 마세요."
+        return asks, "실행하기", asks
     if kind == "mac_place":
         return f"맥의 {act['to']}에 파일을 놓을까요?{_files(act['files'])}", "맥에 놓기", "맥에 파일을 놓을까요?"
     if kind == "tab_new":
@@ -496,6 +662,34 @@ def question(act: dict) -> tuple[str, str, str] | None:
 
 class Changed(Exception):
     """What he has agreed to is not what is there any more; nothing was done."""
+
+
+class Short(str):
+    """What is said of an act that did less than it was asked to. ``note`` says how much less (``agent_jobs.settle``)."""
+
+    note = "partly"
+
+
+class Nothing(Short):
+    note = "not done"
+
+
+class Unclear(Short):
+    note = "unsure"
+
+
+class Unsure(Exception):
+    """It was sent off, and no answer says whether it was done."""
+
+
+def _sure(what, *given):
+    """What goes to an account of his through a connector. A refusal that comes before anything is asked is "not done"; else nobody knows."""
+    try:
+        return what(*given)
+    except cr.Unread as exc:
+        if exc.undone or exc.state in (cr.GONE, cr.SIGNED_OUT, cr.SPENT):
+            raise Changed(str(exc)) from None
+        raise Unsure("실패했다는 답이 왔거나 답이 오지 않았다. 됐는지 확인하지 못했다. 다시 하지 말고, 보스에게 직접 확인해 달라고 한다") from None
 
 
 def _frozen(file: dict, folder: Path) -> Path:
@@ -549,7 +743,7 @@ def do_move(act: dict, folder: Path, before: Path) -> str:
             place.parent.mkdir(parents=True, exist_ok=True)
             _rename_new(source, place)
         except OSError as exc:
-            return f"{len(done)}개를 옮기고 멈췄다. {told(source)}: {exc.strerror}"
+            return (Short if done else Nothing)(f"{len(done)}개를 옮기고 멈췄다. {told(source)}: {exc.strerror}")
         done.append(f"{told(source)} -> {told(place)}")
     return f"{len(done)}개를 옮겼다:\n" + "\n".join(done[:100])
 
@@ -569,8 +763,34 @@ def _login_env(*names: str) -> dict[str, str]:
     return dict(zip(names, out.split("\0")))
 
 
+def do_cal_add(act: dict, folder: Path, before: Path) -> str:
+    _sure(calendars.put, act["account"], {key: act[key] for key in ("title", "place", "start", "end", "whole")})
+    when = calendars.told_at(calendars.when(act["start"], "시작"), calendars.when(act["end"], "끝"), act["whole"])
+    return f"{calendars.TITLE[act['account']]}에 넣었다: {act['title']}, {when}"
+
+
+def do_cal_change(act: dict, folder: Path, before: Path) -> str:
+    _sure(calendars.change, act["account"], act["key"], act["changes"])
+    return f"{calendars.TITLE[act['account']]}을 고쳤다: {act['title']}"
+
+
+def do_cal_delete(act: dict, folder: Path, before: Path) -> str:
+    _sure(calendars.rid, act["account"], act["key"])
+    return f"{calendars.TITLE[act['account']]}에서 지웠다: {act['title']}, {act['at']}"
+
+
+def do_mail_move(act: dict, folder: Path, before: Path) -> str:
+    missed = _sure(mails.move, [one["id"] for one in act["mails"]], act["to"])
+    moved = len(act["mails"]) - missed
+    said = f"메일 {moved}통을 {mails.FOLDER[act['to']]}으로 옮겼다"
+    return (Short if moved else Nothing)(f"{said}. {missed}통은 옮기지 못했다") if missed else said
+
+
 def do_mail(act: dict, folder: Path, before: Path) -> str:
-    env = _login_env("CLAUDE_SMTP_USER", "CLAUDE_SMTP_PASSWORD")
+    if not act["files"]:
+        _sure(mails.send, act["from"], act["to"], act["cc"], act["bcc"], act["subject"], act["body"])
+        return "보냈다"
+    env = _login_env("CLAUDE_SMTP_USER", "CLAUDE_SMTP_PASSWORD")  # a connector takes no files: from his Gmail by the line it has sent by so far
     mail = EmailMessage()
     mail["From"], mail["To"], mail["Subject"], mail["Message-ID"] = env["CLAUDE_SMTP_USER"], ", ".join(act["to"]), act["subject"], f"<{act['id']}@velody>"
     if act["cc"]:
@@ -606,7 +826,7 @@ def do_telegram(act: dict, folder: Path, before: Path) -> str:
 
 
 def do_command(act: dict, folder: Path, before: Path) -> str:
-    """The line he has read, as it stood there. What lies in the boxes of the jobs, and in his folders, where they may lay new files without a
+    """The line that was explained to him, as it stood then. What lies in the boxes of the jobs, and in his folders, where they may lay new files without a
     press, is out of its reach: it can run nothing he was not shown."""
     if act["where"] == "mac":
         done = agent_reach.mac(act["command"], 600)
@@ -616,7 +836,8 @@ def do_command(act: dict, folder: Path, before: Path) -> str:
         own = [] if re.fullmatch(r"(?:kill|pkill|killall)(?: [\w.:/=-]+)+", act["command"]) else ["--unshare-pid", "--proc", "/proc"]
         done = subprocess.run(["bwrap", "--dev-bind", "/", "/", *own, *(arg for place in shut for arg in ("--tmpfs", str(place), "--remount-ro", str(place))), "--chdir", str(HOME), "--die-with-parent", "bash", "-lc", act["command"]], capture_output=True, timeout=600, stdin=subprocess.DEVNULL)
     said = (done.stdout + done.stderr).decode("utf-8", "replace").strip()
-    return f"끝났다(코드 {done.returncode}). {said[-6000:]}"
+    ended = f"끝났다(코드 {done.returncode}). {said[-6000:]}"
+    return Unclear(ended) if done.returncode else ended  # a command that failed may have done part of what it does
 
 
 def do_mac_place(act: dict, folder: Path, before: Path) -> str:

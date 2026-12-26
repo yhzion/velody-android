@@ -16,8 +16,9 @@ internal enum class AudioRoute(val call: Boolean) {
     PHONE(true),
 
     /**
-     * A Bluetooth loudspeaker: the phone's microphones, and her voice where the music plays. Never the call audio mode:
-     * it takes the music off the loudspeaker, and the loudspeaker's own microphone hears the music instead of the boss.
+     * A Bluetooth loudspeaker, or a computer that plays the sound of the phone: the phone's microphones, and her voice where
+     * the music plays. Never the call audio mode: it takes the music off the loudspeaker, and the loudspeaker's own
+     * microphone hears the music instead of the boss.
      */
     LOUDSPEAKER(false),
 
@@ -26,7 +27,12 @@ internal enum class AudioRoute(val call: Boolean) {
 }
 
 /** The [device] is the one to talk through, null when the phone has none to name. */
-internal data class RouteChoice(val route: AudioRoute, val device: SoundDevice?)
+internal data class RouteChoice(val route: AudioRoute, val device: SoundDevice?) {
+    /** Whether the conversation goes through a car. Its microphone is made for a voice in that noise and is used like a headset's,
+     * but it hears the car's own loudspeakers: the phone's echo canceller is attached there and does not keep all of her out. */
+    val inCar: Boolean
+        get() = route == AudioRoute.HEADSET && device?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO && device.bluetoothClass !in ON_HEAD_CLASSES
+}
 
 /** Bluetooth devices worn on the head or built into a car: only their microphone is near the boss. */
 private val HEADSET_CLASSES = setOf(
@@ -75,8 +81,10 @@ private fun SoundDevice.isHeadset(): Boolean = when (type) {
     else -> type in HEADSET_TYPES
 }
 
-/** [calls]: the devices the phone offers for a conversation; [music]: the Bluetooth output music plays on, if any. */
-internal fun chooseRoute(calls: List<SoundDevice>, music: SoundDevice?): RouteChoice {
+/** [calls]: the devices the phone offers for a conversation; [music]: the Bluetooth output music plays on, if any;
+ * [elsewhere]: a computer takes all sound, whatever is connected to the phone. */
+internal fun chooseRoute(calls: List<SoundDevice>, music: SoundDevice?, elsewhere: Boolean = false): RouteChoice {
+    if (elsewhere) return RouteChoice(AudioRoute.LOUDSPEAKER, null)
     // Where the music plays decides first: a headset that is only connected must not take it off the loudspeaker.
     if (music != null && !music.isHeadset()) return RouteChoice(AudioRoute.LOUDSPEAKER, music)
     val headset = HEADSET_TYPES.firstNotNullOfOrNull { type -> calls.firstOrNull { it.type == type && it.isHeadset() } }
@@ -112,5 +120,6 @@ internal fun deviceName(type: Int): String = when (type) {
     else -> "type_$type"
 }
 
-/** What a conversation really uses: [mic] and [output] are device types in words, null when nothing is open. */
-data class AudioInUse(val cancelsEcho: Boolean, val mic: String? = null, val output: String? = null)
+/** What a conversation really uses: [mic] and [output] are device types in words, null when nothing is open. [inCar]: she comes out of
+ * a car's loudspeakers, and some of it back in through the microphone whatever [cancelsEcho] says. */
+data class AudioInUse(val cancelsEcho: Boolean, val mic: String? = null, val output: String? = null, val inCar: Boolean = false)

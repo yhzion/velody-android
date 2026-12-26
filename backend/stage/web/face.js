@@ -1,6 +1,7 @@
 // Her face as a rig of muscles. Nothing here is a finished expression: an emotion is a direction in the space of the muscles,
 // a face is a mixture of emotions and single muscles, and every muscle is pulled there by a spring of its own (velody.js).
 // L and R are left and right on the screen.
+import { LIMBS } from './body.js';
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const lerp = (a, b, t) => a + (b - a) * t;
 
@@ -203,9 +204,8 @@ export function lipsAt(line, t, out = { k: 0, jaw: 0, width: 0, round: 0, teeth:
 
 const VEC = 16;
 // What lies on her is hidden where a hand or a leg of hers is nearer than it: `hidden` tells how much, for a point of the stage and a depth.
-const MOST_NEAR = 14;
 export const NEAR = `
-uniform vec4 uN[${MOST_NEAR * 2}];
+uniform vec4 uN[${LIMBS * 2}];
 uniform int uNs;
 uniform vec2 uFine; // the size of a pixel, and of a unit of her figure
 float hidden(vec2 p, float z) {
@@ -219,13 +219,13 @@ float hidden(vec2 p, float z) {
   }
   return k;
 }`;
-const near = new Float32Array(MOST_NEAR * 8);
+const near = new Float32Array(LIMBS * 8);
 /** Tells a shader with NEAR which of her limbs may be before something at x, y with the radius r and the depth z. */
 export function before(gl, u, v, x, y, r, z, dpr) {
   const s = v.body.strokes;
   let n = 0;
   const end = v.body.count * 8;
-  for (let k = 0; k < end && n < MOST_NEAR; k += 8) {
+  for (let k = 0; k < end; k += 8) {
     const w = Math.max(s[k + 3], s[k + 7]);
     if (Math.max(s[k + 2], s[k + 6]) + w < z) continue;
     if (Math.min(s[k], s[k + 4]) - w > x + r || Math.max(s[k], s[k + 4]) + w < x - r || Math.min(s[k + 1], s[k + 5]) - w > y + r || Math.max(s[k + 1], s[k + 5]) + w < y - r) continue;
@@ -233,7 +233,7 @@ export function before(gl, u, v, x, y, r, z, dpr) {
     n++;
   }
   gl.uniform1i(u.uNs, n);
-  if (n) gl.uniform4fv(u.uN, near);
+  if (n) gl.uniform4fv(u.uN, near, 0, n * 8);
   gl.uniform2f(u.uFine, 1 / dpr, v.data[40]);
 }
 

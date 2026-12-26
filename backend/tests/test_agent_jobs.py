@@ -97,6 +97,22 @@ class AgentJobsTest(JobsCase):
         agent_jobs.settle(back, 2, True, "옮겼다")
         self.assertEqual(agent_jobs.look(back).acts, [10])
 
+    def test_what_came_of_an_act_outlives_the_folder_it_lay_in(self):
+        """A job of his mail that fails loses its proposals at once: what it had done would be read as nothing."""
+        job = agent_jobs.start("새 메일 알려 줘", "부탁", private=True)
+        for number, kind in enumerate(("web", "mail", "mail", "mail"), 1):
+            (job.acts_dir / str(number)).mkdir(parents=True)
+            (job.acts_dir / str(number) / "act.json").write_text(json.dumps({"id": "a", "kind": kind}))
+        agent_jobs.settle(job, 1, True, "찾아봐도 된다")  # a leave to search changes nothing
+        agent_jobs.spend(job, 2)  # it broke off while being done
+        agent_jobs.spend(job, 3)
+        agent_jobs.settle(job, 3, True, "보냈다")
+        agent_jobs.settle(job, 4, False, "보스가 거절했다. 하지 않았다")
+        self.left(job, code="1")
+        self.assertEqual((agent_jobs.look(job).state, job.acts_dir.exists()), ("failed", False))
+        (back,) = self.restarted()
+        self.assertEqual(sorted(agent_jobs.outcomes(back)), ["done", "not done", "unsure"])
+
     def private(self):
         job = agent_jobs.start("새 메일 알려 줘", "부탁 " + PRIVATE, private=True)
         self.left(job, out=PRIVATE)
@@ -156,6 +172,60 @@ class AgentJobsTest(JobsCase):
             agent_jobs.look(agent_jobs._jobs[ended.id])
         agent_jobs.look(agent_jobs._jobs[mail.id])
         self.assertEqual(self.started[3].id, mail.id)
+
+    def test_what_reads_his_mail_goes_next_once_it_waits(self):
+        """While it waits for its turn nothing else begins, or work that comes later could keep it waiting for good."""
+        first = agent_jobs.start("사진 정리해 줘", "부탁")
+        mail = agent_jobs.start("새 메일 알려 줘", "부탁", private=True)
+        late = agent_jobs.start("노트북 조사해 줘", "부탁")
+        self.assertEqual((self.started, [agent_jobs.look(job).state for job in (mail, late)]), ([first], ["working"] * 2))
+        self.left(first)
+        agent_jobs.look(first)
+        agent_jobs.look(late)
+        self.assertEqual(self.started, [first], "nothing runs, and what runs beside nothing still goes first")
+        agent_jobs.look(mail)
+        self.assertEqual(self.started, [first, mail])
+        self.left(mail)
+        agent_jobs.look(mail)
+        agent_jobs.look(late)
+        self.assertEqual(self.started, [first, mail, late])
+
+    def test_other_work_is_not_held_back_for_long_by_what_waits_for_its_turn(self):
+        """A long run may keep it waiting for an hour: new work is not made to wait behind it for that long."""
+        first, research = (agent_jobs.start(order, "부탁") for order in ("벨로디 고쳐 줘", "오늘 뉴스 정리해 줘"))
+        mail = agent_jobs.start("새 메일 알려 줘", "부탁", private=True)
+        self.assertEqual((agent_jobs.look(mail).state, self.started), ("working", [first, research]))
+        with mock.patch.object(agent_jobs.time, "time", lambda: mail.at + agent_jobs.FIRST_TURN_S):
+            late = agent_jobs.start("노트북 조사해 줘", "부탁")
+        self.assertEqual(self.started, [first, research, late])
+        self.assertEqual(agent_jobs.look(mail).state, "working")
+
+    def test_nothing_runs_beside_a_box_nobody_knows_any_more(self):
+        """A private box of before a restart whose note cannot be read, and that is still being stopped: no box starts beside it, whatever its kind."""
+        torn = agent_jobs.start("새 메일 알려 줘", "부탁", private=True)
+        (torn.folder / "job.json").write_text("{")
+        self.units, self.alive = (torn.id,), "deactivating"
+        self.assertEqual(self.restarted(), [])
+        self.started.clear()
+        other = agent_jobs.start("사진 정리해 줘", "부탁")
+        self.assertEqual((agent_jobs.look(other).state, self.started), ("working", []), "it may still be reading his mail")
+        self.alive = lambda unit: "inactive" if unit == torn.unit else "active"
+        self.assertEqual((agent_jobs.look(other).state, self.started), ("working", [other]))
+
+    def test_a_later_job_with_his_mail_waits_for_an_earlier_one_that_waits(self):
+        """What ran is over, and the earlier one has not looked yet: the turn is still its own."""
+        first = agent_jobs.start("사진 정리해 줘", "부탁")
+        mail = agent_jobs.start("새 메일 알려 줘", "부탁", private=True)
+        self.left(first)
+        agent_jobs.look(first)
+        again = agent_jobs.start("오늘 일정 알려 줘", "부탁", private=True)
+        self.assertEqual(self.started, [first], "the later one yields to the earlier one")
+        agent_jobs.look(mail)
+        self.assertEqual((self.started, agent_jobs.look(again).state), ([first, mail], "working"))
+        self.left(mail)
+        agent_jobs.look(mail)
+        agent_jobs.look(again)
+        self.assertEqual(self.started, [first, mail, again])
 
     def test_a_box_has_ended_only_when_that_is_known(self):
         """Last review: one missing answer of systemctl, or a start that was only slow, and a job with his mail ran beside another."""
@@ -231,6 +301,69 @@ class AgentJobsTest(JobsCase):
         self.assertEqual([spec["means"] for spec in made], [[], ["mail"]])
 
 
+class QueueTest(unittest.TestCase):
+    """The pills of the queue (``actions.queue_of``)."""
+
+    def test_the_words_of_a_pill_are_the_order_without_its_plea(self):
+        for order, words in (("새 메일 알려 줘", "새 메일"), ("사진 정리해 줘", "사진"), ("성탄절 감사예배 일정을 잡아 줘", "성탄절 감사예배 일정"), ("김 대리한테 못 간다고 메일 보내 줘", "김 대리한테 못 간다고 메일"),
+                             ("고양이 그려 줘", "고양이"), ("이거 해 줘", "이거"), ("좀 알려줘", "좀 알려줘"), ("다운로드 폴더에서 계약서 좀 찾아 줘", "다운로드 폴더에서 계약서"), ("회의록 써 줘", "회의록"),
+                             ("에이전트한테 구구단 19단을 계산해서 말하게 해 줘. 파일은 만들지 마.", "구구단 19단"), ("에이전트한테 일정에 쓸 짧은 문장 세 개를 지어서 말하게 해 줘. 파일은 만들지 마.", "일정에 쓸 짧은 문장 세 개")):
+            self.assertEqual(actions._pill(order), words, order)
+        cut = actions._pill("단어 " * 40)
+        self.assertEqual((len(cut) <= actions.QUEUE_CHARS, cut.endswith("…")), (True, True))
+
+    def test_one_of_each_kind_comes_in_turn_and_what_waits_for_him_first(self):
+        def job(order, state="working", launched=True, waits="", private=False):
+            return SimpleNamespace(id=order, order=order, state=state, launched=launched, waits=waits, private=private, device="fold")
+        pills = actions.queue_of([job("사진 정리해 줘"), job("끝난 일", state="done"), job("새 메일 알려 줘", launched=False, private=True), job("홍 대리 메일", waits="보낼까요?")])
+        self.assertEqual([(p["t"], p["s"], p["p"]) for p in pills], [("홍 대리 메일", "ask", False), ("사진", "run", False), ("새 메일", "wait", True)])
+        plain = lambda n, **how: SimpleNamespace(**{"id": str(n), "order": "일", "state": "working", "launched": True, "waits": "", "private": False, "device": "fold", **how})  # noqa: E731
+        # The pills that do not fit are cut from the end: so the second of a kind goes, never a kind itself.
+        self.assertEqual([(p["id"], p["s"]) for p in actions.queue_of([plain(0), plain(1), plain(2, launched=False), plain(3, launched=False), plain(4, launched=False)])],
+                         [("0", "run"), ("2", "wait"), ("1", "run"), ("3", "wait"), ("4", "wait")])
+
+
+class HandOverTest(JobsCase, ActionsCase):
+    """The door to a job (``Actions``) with the real scheduler behind it: nothing of ``agent_jobs`` is played but the start of a box."""
+
+    def setUp(self):
+        JobsCase.setUp(self)
+        ActionsCase.setUp(self)
+        patch = mock.patch.object(means, "PATH", Path(tempfile.mkdtemp()) / "means.json")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_his_words_are_kept_while_something_runs_and_the_job_goes_next(self):
+        """2026-12-25 07:44: his correction of a schedule was refused while other work was on. It is kept: the job waits, and begins once that is over."""
+        means.allow("mail", True)
+        a = self.make({"template": "agent", "action": {"order": "새 메일 알려 줘"}, "say": "네, 해 볼게요."}, agent=agent_jobs, memory=FakeMemory())
+        a.roles.reworded = "맡겼어요. 하던 일이 끝나면 시작할게요."
+        session = self.phone(a)
+        first = agent_jobs.start("사진 정리해 줘", "부탁")
+
+        async def flow():
+            await self.say(a, session, "새 메일 알려 줘")
+            mail = agent_jobs.recent()[-1]
+            self.assertEqual((mail.order, mail.private, mail.launched, self.started), ("새 메일 알려 줘", True, False, [first]))
+            self.assertEqual(a.stage.of("queue")[-1][1], [{"id": mail.id, "t": "새 메일", "s": "wait", "p": True}], "the queue of this phone names it: waiting for its turn")
+            self.left(first)
+            agent_jobs.look(first)
+            running = [{"id": mail.id, "t": "새 메일", "s": "run", "p": True}]
+            for _ in range(200):  # it is begun in a thread of its own and told a moment later: wait for the word, not for a moment
+                if mail.launched and a.stage.of("queue")[-1][1] == running:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(a.stage.of("queue")[-1][1], running, "and once its turn has come: running")
+            for task in list(a._background):
+                task.cancel()
+            await asyncio.sleep(0.1)
+            return mail
+
+        mail = run(flow())
+        self.assertEqual((session.reports, self.started, mail.launched), (["맡겼어요. 하던 일이 끝나면 시작할게요."], [first, mail], True))
+        self.assertEqual(a.stage.of("facts"), [("m1", {"state": actions.WAITS_FOR_TURN}, "private"), ("m1", {"state": actions.HANDED_OVER}, "private")], "the screen says it waits, and that it is at work once its turn has come")
+
+
 class EntrustedTest(ActionsCase):
     """What he hears and presses."""
 
@@ -289,7 +422,7 @@ class EntrustedTest(ActionsCase):
         with mock.patch.object(actions, "JOB_LOOK_S", 0.01):
             run(flow())
 
-    MAIL = {"kind": "mail", "to": ["kim@partner.example"], "cc": [], "bcc": [], "subject": "내일", "body": "못 갑니다", "files": []}
+    MAIL = {"kind": "mail", "from": "company", "to": ["kim@partner.example"], "cc": [], "bcc": [], "subject": "내일", "body": "못 갑니다", "files": []}
 
     def proposed(self, does, act=MAIL):
         """A job of his that wants something done outside; ``does(a, session, agent)`` is what he does then. Returns what was done and what the run hears."""
@@ -314,7 +447,7 @@ class EntrustedTest(ActionsCase):
 
     def test_what_goes_out_goes_only_after_his_press(self):
         async def presses(a, session, agent):
-            self.assertEqual(session.questions, [("kim@partner.example에게 메일을 보낼까요?\n제목: 내일\n내용: 못 갑니다", ["메일 보내기", "아니요"])])
+            self.assertEqual(session.questions, [("kim@partner.example에게 메일을 보낼까요?\n보내는 계정: 회사 메일\n제목: 내일\n내용: 못 갑니다", ["메일 보내기", "아니요"])])
             await self.press(session, "네, 메일 보내기")
 
         async def refuses(a, session, agent):
@@ -343,6 +476,80 @@ class EntrustedTest(ActionsCase):
 
         self.assertEqual([self.proposed(does) for does in (presses, refuses, says_yes, says_yes_and_presses_no, says_no)], [(["mail"], [True]), ([], [False]), ([], []), ([], [False]), ([], [False])])
         self.assertEqual(self.proposed(presses_too_late)[0], [], "a stopped job does nothing any more")
+
+    def test_the_screen_is_told_what_came_of_it_and_never_what_it_was(self):
+        """1.2.0 told the screen only that the job was over, and after his no it read that the entry had been added."""
+        def drawn(answer, does=lambda act, folder, before: "했다"):
+            a, session, agent = self.entrusted("김 대리한테 못 간다고 메일 보내 줘", "끝이에요.")
+            agent.running = True
+
+            async def flow():
+                await self.say(a, session, "김 대리한테 못 간다고 메일 보내 줘")
+                agent.propose(agent.jobs[0], self.MAIL)
+                for _ in range(100):
+                    if session.question is not None:
+                        break
+                    await asyncio.sleep(0.01)
+                await self.press(session, answer)
+                await asyncio.sleep(0.05)  # what he agreed to is being done
+                agent.running = False
+                for _ in range(200):
+                    if agent.jobs[0].told:
+                        break
+                    await asyncio.sleep(0.01)
+                for task in list(a._background):
+                    task.cancel()
+
+            with mock.patch.object(actions, "JOB_LOOK_S", 0.01), mock.patch.object(agent_acts, "do", does):
+                run(flow())
+            return a.stage.of("show")[0][2]["data"]["state"], [told[1]["state"] for told in a.stage.of("facts")]
+
+        def unsure(act, folder, before):
+            raise agent_acts.Unsure("답이 오지 않았다")
+
+        def both(meanwhile, at_the_end):
+            return (actions.HANDED_OVER, [f"아직 하는 중. {meanwhile}", f"끝났다. {at_the_end}"])
+
+        self.assertIn("아직 바꾸거나 보낸 것은 없다", actions.HANDED_OVER)
+        done = both("지금까지 한 것이 있다. 남은 것이 있으면 아직 하지 않았다", "하려던 것을 했다")
+        self.assertEqual(drawn("네, 메일 보내기"), done)
+        self.assertEqual(drawn(actions.NO["answer"]), (actions.HANDED_OVER, ["끝났다. 하려던 것은 하지 않았다"]))
+        self.assertEqual(drawn("네, 메일 보내기", unsure), both("바꾸거나 보내려던 것 가운데 됐는지 확인하지 못한 것이 있다", "바꾸거나 보내려던 것이 됐는지 확인하지 못했다"))
+        self.assertEqual(drawn("네, 메일 보내기", lambda act, folder, before: agent_acts.Nothing("못 보냈다")), both("아직 바꾸거나 보낸 것은 없다", "하려던 것은 하지 않았다"))
+
+    def test_while_one_of_two_things_still_waits_the_screen_claims_neither_of_all(self):
+        a, session, agent = self.entrusted("김 대리한테 못 간다고 메일 두 통 보내 줘", "끝이에요.")
+        agent.running = True
+        seen = []
+
+        async def flow():
+            await self.say(a, session, "김 대리한테 못 간다고 메일 두 통 보내 줘")
+            agent.propose(agent.jobs[0], self.MAIL)
+            agent.propose(agent.jobs[0], {**self.MAIL, "subject": "모레"})
+            for count, answer in enumerate(("네, 메일 보내기", actions.NO["answer"]), 1):
+                for _ in range(100):
+                    if session.question is not None:
+                        break
+                    await asyncio.sleep(0.01)
+                await self.press(session, answer)
+                for _ in range(300):  # what he pressed for is done beside the talk
+                    if len(agent.settled) >= count and a.stage.of("facts"):
+                        break
+                    await asyncio.sleep(0.01)
+                seen.append([told[1]["state"] for told in a.stage.of("facts")])
+            agent.running = False
+            for _ in range(200):
+                if agent.jobs[0].told:
+                    break
+                await asyncio.sleep(0.01)
+            for task in list(a._background):
+                task.cancel()
+
+        with mock.patch.object(actions, "JOB_LOOK_S", 0.01), mock.patch.object(agent_acts, "do", lambda act, folder, before: "했다"):
+            run(flow())
+        meanwhile = ["아직 하는 중. 지금까지 한 것이 있다. 남은 것이 있으면 아직 하지 않았다"]
+        self.assertEqual(seen, [meanwhile, meanwhile])
+        self.assertEqual(a.stage.of("facts")[-1][1]["state"], "끝났다. 한 것도 있고 하지 못한 것도 있다")
 
     def test_a_new_document_needs_no_press(self):
         async def nothing(a, session, agent):
@@ -413,7 +620,7 @@ class EntrustedTest(ActionsCase):
         session.transcript = [("user", "계약서 읽어 줘")]
         a.roles.text = "계약금은 계좌 110-123-456789로 보내야 해요."
         run(a._job_news(session, job, "m0"))
-        self.assertEqual(a.stage.of("facts"), [("m0", {"result": self.REPORT}, "private")], "drawn, and nothing is looked up from it")
+        self.assertEqual(a.stage.of("facts"), [("m0", {"state": "끝났다. 이번에 바꾸거나 보낸 것은 없다", "result": self.REPORT}, "private")], "drawn, and nothing is looked up from it")
         a.stage.sent.clear()
         session.transcript.append(("assistant", self.REPORT))
         return a, session, job
@@ -501,14 +708,94 @@ class EntrustedTest(ActionsCase):
             run(self.say(a, session, words))
             self.assertEqual(("36.35," in agent.prompts[-1], "36.351" in agent.prompts[-1]), (near, False), words)
 
-    def test_mail_is_not_read_beside_other_work_and_he_is_told_so(self):
+    def test_what_reads_his_mail_waits_for_other_work_and_he_is_told_so(self):
+        """It is refused no longer: his words are kept, the job waits for its turn, and he hears that he need not say them again."""
         means.allow("mail", True)
         a, session, agent = self.entrusted("새 메일 알려 줘")
+        a.roles.reworded = "맡겼어요. 하던 일이 끝나면 시작할게요."
         agent.running = True
         agent.start("사진 정리해 줘", "\n보스의 부탁(음성): 사진 정리해 줘\n")
+        agent.launches = False
         run(self.say(a, session, "새 메일 알려 줘"))
-        self.assertEqual(len(agent.jobs), 1)
-        self.assertIn("사진 정리해 줘", str(a.roles.minds[-1]))
+        self.assertEqual([(job.order, job.private, job.launched) for job in agent.jobs], [("사진 정리해 줘", False, True), ("새 메일 알려 줘", True, False)])
+        self.assertEqual((session.reports, a.stage.of("facts")), (["맡겼어요. 하던 일이 끝나면 시작할게요."], [("m1", {"state": actions.WAITS_FOR_TURN}, "private")]))
+        self.assertIn("차례를 기다린다", str(a.roles.minds[-1]))
+
+    def test_his_correction_is_taken_at_once_when_the_other_work_only_waits(self):
+        """2026-12-25 07:44: "예배는 10시 반인데 나는 칸타타 리허설 때문에 8시 30분까지 가야 돼", said of the schedule a job had just been asked to make, was
+        refused: a job that only waited for its turn counted as work going on. He never said it again."""
+        means.allow("calendar", True)
+        words = "예배는 10시 반인데 나는 칸타타 리허설 때문에 8시 30분까지 가야 돼"
+        a, session, agent = self.entrusted(words, order=words)
+        agent.running = True
+        agent.launches = False
+        agent.start("성탄절 감사예배 일정을 잡아 줘", "\n보스의 부탁(음성): 성탄절 감사예배 일정을 잡아 줘\n", private=True)
+        agent.start("동계는 한글 교회 홈페이지에 들어가서 예배 시간 알려 줘", "\n보스의 부탁(음성): 예배 시간 알려 줘\n")
+        a.roles.plan["action"]["job"] = 1  # it goes on with the schedule, the first in view
+        agent.launches = True
+        run(self.say(a, session, words))
+        self.assertEqual([(job.order, job.private, job.launched) for job in agent.jobs],
+                         [("성탄절 감사예배 일정을 잡아 줘", True, False), ("동계는 한글 교회 홈페이지에 들어가서 예배 시간 알려 줘", False, False), (words, True, True)])
+        self.assertIs(agent.jobs[2].after, agent.jobs[0])
+        self.assertEqual((session.reports, a.stage.of("facts"), len(a.roles.minds)), (["네, 해 볼게요."], [], 1))
+
+    def test_other_work_that_waits_for_a_job_with_his_calendar_is_told_so_too(self):
+        a, session, agent = self.entrusted("사진 정리해 줘")
+        agent.running = True
+        a.roles.reworded = "맡겼어요. 하던 일이 끝나면 시작할게요."
+        agent.launches = False
+        run(self.say(a, session, "사진 정리해 줘"))
+        self.assertEqual((agent.jobs[0].launched, session.reports), (False, ["맡겼어요. 하던 일이 끝나면 시작할게요."]))
+        self.assertEqual(a.stage.of("facts"), [("m1", {"state": actions.WAITS_FOR_TURN})])
+
+    def test_he_hears_that_it_waits_when_he_allows_his_mail_to_be_read(self):
+        """A button he pressed leads to a job that waits: he hears it there too, not only after an order of his own."""
+        words = "오늘 새로운 이메일 브리핑 해줘"
+        means.PATH.unlink(missing_ok=True)
+        a, session, agent = self.entrusted(words)
+        agent.running = True
+        agent.start("사진 정리해 줘", "\n보스의 부탁(음성): 사진 정리해 줘\n")
+        agent.launches = False
+
+        async def flow():
+            await self.say(a, session, words)
+            self.assertEqual(session.question.text, means.switched("mail").allows)
+            for _ in range(100):  # as on the phone: he presses once she has read it to him
+                if session.question.text in session.reports:
+                    break
+                await asyncio.sleep(0.01)
+            await self.press(session, actions.ALLOW["answer"])
+
+        run(flow())
+        self.assertEqual(agent.jobs[-1].launched, False)
+        self.assertEqual(session.reports[session.reports.index(answer.WAITS) - 1], "네, 해 볼게요.", "what she said to his yes, and then that it waits")
+
+    def test_he_hears_that_it_waits_when_he_presses_yes_to_an_order_read_to_him(self):
+        a, session, _ = self.reported({"template": "research", "action": {"order": "은행 이체 한도 알아봐 줘"}, "say": "네."})
+        a.agent.launches = False
+
+        async def flow():
+            await self.say(a, session, "네 알아봐 주세요")
+            self.assertEqual(session.question.text, "'은행 이체 한도 알아봐 줘' 이렇게 할까요?")
+            for _ in range(100):  # as on the phone: he presses once she has read it to him
+                if session.question.text in session.reports:
+                    break
+                await asyncio.sleep(0.01)
+            await self.press(session, actions.YES["answer"])
+
+        run(flow())
+        self.assertEqual(a.agent.jobs[-1].launched, False)
+        self.assertEqual(session.reports[session.reports.index(answer.WAITS) - 1], "네.", "what she said to his yes, and then that it waits")
+
+    def test_it_is_said_to_be_waiting_even_when_the_mind_gives_no_words_for_it(self):
+        means.allow("mail", True)
+        a, session, agent = self.entrusted("새 메일 알려 줘")
+        a.roles.reworded = a.roles.plan["say"] = "네, 다 끝났어요."  # twice what is not so
+        agent.running = True
+        agent.start("사진 정리해 줘", "\n보스의 부탁(음성): 사진 정리해 줘\n")
+        agent.launches = False
+        run(self.say(a, session, "새 메일 알려 줘"))
+        self.assertEqual(session.reports, [answer.WAITS])
 
     def test_a_private_job_ends_without_an_offer_on_the_screen(self):
         means.allow("mail", True)
@@ -606,6 +893,93 @@ class EntrustedTest(ActionsCase):
         self.assertNotIn("hunter2", str(a.roles.minds) + str(a.stage.sent) + str(session.context.get("research")))
         self.assertIn("포트는", str(a.roles.minds))
 
+    CALENDAR = {"kind": "cal_add", "account": "company", "title": "성탄절 감사예배", "place": "", "start": "2026-12-25T10:30", "end": "2026-12-25T12:30", "whole": False, "busy": []}
+
+    def test_what_goes_on_with_a_change_to_his_calendar_is_a_job_that_reads_it(self):
+        """2026-12-25 07:58: "직접 지워", said of what a job had put in, went to a job that could neither read nor change his calendar. It said an event
+        that was never made still stood there, and that he had to delete it himself."""
+        a, session, agent = self.entrusted("치과 예약 잡아 줘", "넣었어요.")
+        agent.running = True
+
+        async def flow():
+            await self.say(a, session, "치과 예약 잡아 줘")
+            first = agent.jobs[0]
+            agent.propose(first, self.CALENDAR)
+            for _ in range(100):
+                if session.question is not None:
+                    break
+                await asyncio.sleep(0.01)
+            await self.press(session, "네, 일정 넣기")
+            for _ in range(100):
+                if agent.settled:
+                    break
+                await asyncio.sleep(0.01)
+            for task in list(a._background):
+                task.cancel()
+            first.state, first.result, first.ended, first.told = "done", "넣었어요.", time.time(), True
+            a.roles.plan = {"template": "agent", "action": {"order": "직접 지워", "job": 1}, "say": "네, 지울게요."}
+            await self.say(a, session, "그거 직접 지워")
+            if session.question is not None:
+                await self.press(session, actions.YES["answer"])
+
+        with mock.patch.object(actions, "JOB_LOOK_S", 0.01), mock.patch.object(agent_acts, "do", lambda act, folder, before: "넣었다"):
+            run(flow())
+        self.assertEqual([job.private for job in agent.jobs], [False, True])
+        self.assertIs(agent.jobs[1].after, agent.jobs[0])
+
+    def test_his_yes_to_an_offer_about_his_calendar_goes_to_a_job_that_reads_it(self):
+        """2026-12-25 07:56: a job that could not read his calendar offered to move a schedule of his. His yes made it put in a second one and say
+        the first, which was never made, had to be deleted by himself."""
+        report = "성탄절 감사예배는 오전 10시 30분에 드려요. 8시 30분 일정을 10시 30분 시작으로 고칠까요?"
+        a, session, agent = self.entrusted("교회 홈페이지에서 예배 시간 찾아 줘", report)
+        first = agent.start("교회 홈페이지에서 예배 시간 찾아 줘", "\n보스의 부탁(음성): 교회 홈페이지에서 예배 시간 찾아 줘\n")
+        first.state, first.result, first.ended = "done", report, time.time()
+        a.roles.text = report
+
+        async def flow():
+            news = asyncio.ensure_future(a._job_news(session, first, ""))
+            for _ in range(100):
+                if session.question is not None:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertTrue(str(session.question.text).endswith("고칠까요?"), session.question.text)
+            await self.press(session, actions.YES["answer"])
+            await asyncio.wait_for(news, 5)
+
+        run(flow())
+        self.assertEqual([(job.private, job.after) for job in agent.jobs], [(False, None), (True, first)])
+
+
+    def test_the_screen_is_told_what_waits_or_runs_on_this_phone(self):
+        """2026-12-25 07:42: five sub-tasks were made within 107 seconds, and nothing on the screen said what became of his words."""
+        means.allow("mail", True)
+        a, session, agent = self.entrusted("사진 정리해 줘")
+        agent.running = True
+
+        async def flow():
+            await self.say(a, session, "사진 정리해 줘")
+            agent.start("다른 폰의 일", "\n보스의 부탁(음성): 다른 폰의 일\n", device="tablet")
+            agent.launches = False
+            a.roles.plan = {"template": "agent", "action": {"order": "새 메일 알려 줘"}, "say": "네, 해 볼게요."}
+            a.roles.reworded = "맡겼어요. 하던 일이 끝나면 시작할게요."
+            await self.say(a, session, "새 메일 알려 줘")
+            self.assertEqual(a.stage.of("queue")[-1][1][-1], {"id": "j2", "t": "새 메일", "s": "wait", "p": True}, "told as soon as it is handed over: waiting for its turn")
+            a.stage.sent.clear()
+            await asyncio.sleep(0.05)
+            self.assertEqual([m for m in a.stage.of("queue") if m[0] == session.device], [], "and not again while nothing changes: nothing of another phone is told to this one")
+            a.stage.sent.clear()
+            a.stage_is_back()
+            self.assertEqual({m[0]: m[1] for m in a.stage.of("queue")}, {session.device: [{"id": "j0", "t": "사진", "s": "run", "p": False}, {"id": "j2", "t": "새 메일", "s": "wait", "p": True}],
+                                                                "tablet": [{"id": "j1", "t": "다른 폰의 일", "s": "run", "p": False}]},
+                             "each phone is told what runs and what waits for its turn there, and nothing of another phone")
+            agent.running = False
+            await asyncio.sleep(0.1)
+
+        with mock.patch.object(actions, "JOB_LOOK_S", 0.01):
+            run(flow())
+        self.assertEqual({m[0]: m[1] for m in a.stage.of("queue")}, {session.device: [], "tablet": [{"id": "j1", "t": "다른 폰의 일", "s": "run", "p": False}]},
+                         "nothing of this phone waits or runs any more: its queue is empty, and the other phone's work is still told")
+
 
 class SystemctlTest(unittest.TestCase):
     def test_no_answer_is_told_from_an_empty_one(self):
@@ -630,6 +1004,13 @@ class MeansTest(unittest.TestCase):
             self.assertFalse(any(means.allowed(entry) for entry in means.MEANS if entry.allows))
             for words, name in (("새 메일 왔어?", "mail"), ("내일 일정 뭐 있어?", "calendar"), ("김 대리한테 메일 보내 줘", None), ("다운로드 폴더 정리해 줘", None)):
                 self.assertEqual((asked := means.private(words)) and asked.name, name, words)
+
+    def test_a_job_that_cannot_read_his_calendar_is_told_not_to_say_what_is_on_it(self):
+        """2026-12-25 07:55: a job without his calendar told him a schedule that was never made was "set for 8:30"."""
+        said = means.for_agent()
+        self.assertIn("보스의 메일과 일정은 이 일에서 읽을 수 없다", said)
+        self.assertIn("최근 대화만으로 보스의 일정이나 메일에 무엇이 있는지 알지 못한다", said)
+        self.assertIn("있다고, 없다고, 해 두었다고 말하지 않고", said)
 
 
 if __name__ == "__main__":

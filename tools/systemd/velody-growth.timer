@@ -1,0 +1,9 @@
+[Unit]
+Description=Velody looks at her own mistakes, every night
+
+[Timer]
+OnCalendar=*-*-* 05:20
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -213,7 +213,8 @@ export class Wardrobe {
   thing(l) {
     const piece = this.own[l.name] ?? PIECES[l.name];
     const colors = (piece.of?.[l.way] ?? piece.c).map((c, i) => l.colors[i] ?? c);
-    return { name: l.name, piece, way: l.way, colors, pattern: l.pattern, text: l.text };
+    const tint = piece.slot === 'hands' || piece.slot === 'feet' ? rgb(colors[0]) : null;
+    return { name: l.name, piece, way: l.way, colors, tint, pattern: l.pattern, text: l.text };
   }
 
   draw(w, soon) {
@@ -264,6 +265,9 @@ export class Wardrobe {
   away(list) {
     for (const w of list) {
       w.gone = this.v.time;
+      w.yaw = this.v.facing.yaw;
+      w.front = this.v.body.front;
+      w.profile = this.v.body.side;
       w.fly = [(this.v.rand() - 0.5) * 240 + w.side * 90, -200 - this.v.rand() * 120, (this.v.rand() - 0.5) * 9];
       if (w.name === 'lips') this.lips = null;
     }
@@ -291,6 +295,7 @@ export class Wardrobe {
   step(t, dt, sig) {
     const { v } = this;
     if (this.tailor) this.tailor.now = t;
+    v.body.dress.hand = v.body.dress.foot = null;
     for (let i = this.due.length - 1; i >= 0; i--) if (t >= this.due[i].at) this.do(...this.due.splice(i, 1)[0].what);
     const beat = v.groove > 0.05 && sig?.beat >= 0 ? Math.sin((sig.beat + sig.phase) * Math.PI) * v.groove : 0;
     const vx = v.vel.x / Math.max(1, v.pos.r);
@@ -302,6 +307,7 @@ export class Wardrobe {
         continue;
       }
       const to = w.gone == null ? 1 : 0;
+      if (w.tint && w.gone == null) v.body.dress[w.piece.slot === 'hands' ? 'hand' : 'foot'] = w.tint;
       if (w.gone == null) {
         if (this.draw(w).ready) {
           const a = 260 * (to - w.k) - 17 * w.kv; // a little over, and back
@@ -386,6 +392,7 @@ export class Wardrobe {
   build(t) {
     const { v } = this;
     this.n = 0;
+    this.sole = 0;
     this.count[0] = this.count[1] = 0;
     if ((!this.worn.length && !v.held) || !v.headR) return;
     const { headM: m, headR: r } = v;
@@ -394,25 +401,37 @@ export class Wardrobe {
       const from = this.n;
       for (const w of this.worn) {
         if (!!w.piece.behind !== behind || w.k < 0.02) continue;
+        // The paired sprites fit only the round drop. On a dancer their colour follows the moving hands or feet.
+        if (w.tint && (w.piece.slot === 'hands' ? v.body.grown[0] || v.body.grown[1] : v.body.grown[2])) continue;
         const z = near + (w.piece.z ?? 1.05) * 60 * r;
         const age = w.gone == null ? 0 : t - w.gone;
         const alpha = clamp(w.k * 1.6, 0, 1) * (1 - ease(clamp(age / 0.6, 0, 1))) * v.how.out;
+        const face = /^(cheeks|mouth|front|belly)$/.test(w.piece.at);
+        const visible = face ? ease(clamp(Math.cos(w.yaw ?? v.facing.yaw) * 3, 0, 1)) : 1;
+        if (!visible) continue;
         const o = PLACE;
         this.place(w, t, o);
-        if (w.gone != null) { // off it goes
-          o[0] += w.fly[0] * age;
-          o[1] += w.fly[1] * age + 420 * age * age;
-          o[2] += w.fly[2] * age;
-        }
+        if (w.gone != null) o[2] += w.fly[2] * age;
         const grow = w.gone == null ? w.k : 1;
         const cos = Math.cos(o[2]) * grow, sin = Math.sin(o[2]) * grow;
         const twice = w.piece.at === 'cheeks' || w.piece.at === 'ears';
+        const front = w.front ?? v.body.front, profile = w.profile ?? v.body.side;
         for (let s = twice ? -1 : 1; s <= 1; s += 2) {
           let [x, y] = o;
-          if (w.piece.at === 'ears') [x, y] = [s * 58, 10];
+          if (w.piece.at === 'ears') [x, y] = [s * 58 * front, 10];
           else if (twice && s > 0) [x, y] = [v.face[54], v.face[55] + 1];
+          if (w.piece.at === 'front' || w.piece.at === 'belly') x = x * front + 40 * profile;
+          const opacity = w.piece.at === 'ears' ? ease(clamp(1 - s * profile * 1.6, 0, 1)) : visible;
+          if (w.gone != null) {
+            x += w.fly[0] * age;
+            y += w.fly[1] * age + 420 * age * age;
+          }
+          if (w.piece.at === 'feet' && w.gone == null) {
+            const [left, , right, bottom] = w.piece.box;
+            this.sole = v.at.y + m[1] * x + m[3] * y + grow * (Math.max(left * m[1], right * m[1]) + (bottom - 3) * m[3]);
+          }
           this.sheet(this.draw(w), w.piece.box, v.at.x + m[0] * x + m[2] * y, v.at.y + m[1] * x + m[3] * y,
-            (m[0] * cos + m[2] * sin) * o[3], (m[1] * cos + m[3] * sin) * o[3], (m[2] * cos - m[0] * sin) * o[4], (m[3] * cos - m[1] * sin) * o[4], alpha, z);
+            (m[0] * cos + m[2] * sin) * o[3], (m[1] * cos + m[3] * sin) * o[3], (m[2] * cos - m[0] * sin) * o[4], (m[3] * cos - m[1] * sin) * o[4], alpha * opacity, z);
         }
       }
       if (!behind) v.held?.draw(this);

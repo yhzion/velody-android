@@ -7,9 +7,9 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 const WEB = path.resolve(process.env.WEB || path.join(path.dirname(fileURLToPath(import.meta.url)), '../../backend/stage/web'));
 const wanted = process.argv.slice(2);
-const { AT, Body, pose, REST, SIZE } = await import(`${WEB}/body.js`);
+const { AT, Body, LIMBS, PARTED, pose, REST, SHADOW, SIZE, WHOLE } = await import(`${WEB}/body.js`);
 const { KEYS, read, STEP, table } = await import(`${WEB}/moves.js`);
-const { compose, countsOf, Dancer, Repertoire, sample } = await import(`${WEB}/dance.js`);
+const { compose, countsOf, Dancer, Repertoire, sample, TIPS } = await import(`${WEB}/dance.js`);
 const known = new Repertoire(async (file) => (fs.existsSync(`${WEB}/${file}`) ? JSON.parse(fs.readFileSync(`${WEB}/${file}`)) : null));
 await known.ready;
 
@@ -33,6 +33,15 @@ const invented = (counts, keys) => {
   for (let i = 0; i <= counts * keys; i++) {
     const c = i / keys, p = pose({ handL: [-0.6, -0.7 * Math.cos(Math.PI * c / 2), 0.2], handR: [0.8, 0.5 * Math.sin(Math.PI * c / 2), 0.1], hips: [12 * Math.cos(Math.PI * c), 10, 0] });
     p.forEach((v, k) => { out[i * SIZE + k] = Math.max(-127, Math.min(127, Math.round(v / STEP[k]))); });
+  }
+  return Buffer.from(out.buffer).toString('base64');
+};
+/** The hands to it: the index of her right hand bends from count to count, all else is stretched. */
+const bending = (counts, keys) => {
+  const out = new Uint8Array((counts * keys + 1) * 2 * TIPS).fill(9);
+  for (let i = 0; i <= counts * keys; i++) {
+    out[i * 2 * TIPS + 5] = out[i * 2 * TIPS + TIPS + 5] = 0;
+    out[i * 2 * TIPS + TIPS + 1] = Math.floor(i / keys) % 2 ? 0 : 9;
   }
   return Buffer.from(out.buffer).toString('base64');
 };
@@ -83,6 +92,37 @@ export function lateness(music, plan) {
   }
   return out;
 }
+
+const PLAIN = [[1, 1, 1], [1, 1, 1], [1, 1, 1]];
+/** What may be added to a pose, with nothing in it. */
+const detail = () => ({ spine: new Float32Array(4), limbs: new Float32Array(14), bends: new Float32Array(30).fill(-1) });
+/** A detail in which all moves at once. */
+const wild = () => ({ spine: Float32Array.of(1, -0.6, 0.8, -1), limbs: Float32Array.from({ length: 14 }, (_, k) => (k % 2 ? 0.4 : -0.3)), bends: Float32Array.from({ length: 30 }, (_, k) => (k % 4) / 3) });
+/** Holds a pose for as long as it takes her to come to rest in it. */
+function hold(body, fine, { act = null, stand = REST, limbs = WHOLE, frames = 90 } = {}) {
+  body.grow(limbs, 1);
+  for (let i = 0; i < frames; i++) {
+    body.aim(stand, act, fine);
+    body.move(1 / 120);
+    body.move(1 / 120);
+    body.solve();
+    body.project([1, 0, 0, 1], 0, 0, act, 1 / 60, PLAIN);
+  }
+  return body;
+}
+/** The fifteen strokes of a hand: that of the palm, then little finger to index, then the thumb. */
+function strokesOf(body, side) {
+  const palm = body.at[`tip${side}`];
+  for (let k = 0; k < body.parts; k++) {
+    const [x0, y0, x1, y1, , , first, end] = body.part.subarray(k * 8, k * 8 + 8);
+    if (x0 === x1 && y0 === y1 && Math.hypot(x0 - palm.x, y0 - palm.y) < 0.01) return Array.from({ length: end - first }, (_, i) => [...body.strokes.subarray((first + i) * 8, (first + i) * 8 + 8)]);
+  }
+  throw new Error(`no hand ${side}`);
+}
+const farthest = (a, b) => a.reduce((most, v, i) => Math.max(most, Math.abs(v - b[i])), 0);
+/** How far aside the line of her body lies, from the crown to the bottom. */
+const HEIGHTS = Array.from({ length: 23 }, (_, i) => -55 + i * 5);
+const line = (body) => HEIGHTS.map((y) => (body.skin(0, y), body.spot[0]));
 
 const TESTS = {
   'her repertoire: 25 dances and more, 200 moves and more, all of them different': () => {
@@ -210,8 +250,8 @@ const TESTS = {
     const now = d.wish;
     d.ask('polonaise', 21);
     assert.equal(d.wish, now);
-    d.ask('disco', 21, 'legs');
-    assert(d.wish.moves.length >= 4 && d.asked.legs === 1 && !d.asked.armL);
+    d.ask('disco', 21);
+    assert(d.wish.moves.length >= 4);
   },
   'the next song, a shorter one, is danced like the first, and so is a place he goes back to': () => {
     const long = { ...song(), id: 'long' }, short = { ...song({ bars: 24, bpm: 100 }), id: 'short' };
@@ -241,29 +281,28 @@ const TESTS = {
       assert(most / total <= 0.25, `${style}: ${name} takes ${(100 * most / total).toFixed(0)} % of the song`);
     }
   },
-  'the point of a song: with arms and legs on its very counts, as a bare drop everywhere else': () => {
+  'the point of a song: on its very counts, with its own hands, and nowhere else': () => {
     const music = song(), b = music.beats.beats;
     const point = { name: 'made up', kind: 'real', counts: 8, keys: 8, says: '', hands: ['vee', 'soft'], at: [b[2 + 65], b[2 + 130]], table: invented(8, 8) }; // 65: not on a one of the bars
     const { slots, total } = compose(music, known, { styles: ['kpop'], point });
     const points = slots.filter((s) => s.is === 'point');
     assert.deepEqual(points.map((s) => [s.from, s.counts]), [[65, 8], [130, 8]]);
-    assert(points.every((s) => s.limbs.armL && s.limbs.armR && s.limbs.legs && s.hands[0] === 'vee'));
-    assert(slots.every((s) => s.is === 'point' || !s.limbs), 'limbs without the point');
+    assert(slots.every((s) => s.is === 'point' ? s.hands[0] === 'vee' : !s.hands), 'the hands of the point without it');
     let at = slots[0].from;
     for (const s of slots) { assert.equal(s.from, at, 'a gap, or two at once'); at += s.counts; }
     assert(at >= total - 1);
     const seen = [];
-    dance(music, { styles: ['kpop'], point }, (t, d) => seen.push([t, !!d.limbs, d.hands?.[0]]), { from: b[60], to: b[80] });
+    dance(music, { styles: ['kpop'], point }, (t, d) => seen.push([t, d.hands?.[0] === 'vee']), { from: b[60], to: b[80] });
     const first = seen.find((s) => s[1])[0], last = seen.findLast((s) => s[1])[0];
     assert(Math.abs(first - (b[67] - 0.25)) < 0.05 && Math.abs(last - b[75]) < 0.05, `${first} to ${last}, wanted ${b[67]} to ${b[75]}`);
   },
-  'a made-up point returns with every hook; a ballad has none, and no limbs': () => {
+  'a made-up point returns with every hook; a ballad has none': () => {
     const music = song();
     const made = compose(music, known, { styles: ['kpop'], point: { name: 'ring', kind: 'made', text: '8 hit | 0 R.2,-.9 | 4 L.9,-.2', hands: ['soft', 'gun'] } });
     const hooks = made.parts.filter((p) => p.is === 'hook').length;
     assert(made.slots.filter((s) => s.is === 'point').length >= hooks && hooks > 0);
     const none = compose(music, known, { styles: ['kpop'], point: null });
-    assert(none.slots.every((s) => !s.limbs));
+    assert(none.slots.length > 10 && none.slots.every((s) => s.is !== 'point'));
   },
   'the real point may come in the middle of a song: no jump, and never the second half of one': () => {
     const music = song(), b = music.beats.beats;
@@ -271,33 +310,130 @@ const TESTS = {
     const made = { name: 'ring', kind: 'made', text: '8 hit | 0 R.2,-.9 | 4 L.9,-.2' };
     const dancer = new Dancer(known), body = new Body(), under = REST.slice();
     dancer.learn(music, { styles: ['kpop'], point: made });
-    let last = null, most = 0, told = false, limbs = 0;
+    let last = null, most = 0, told = false, fell = 0;
     for (let t = b[60]; t < b[82]; t += 1 / 60) {
       if (!told && t > b[69]) { dancer.learn(music, { styles: ['kpop'], point }); told = true; } // three counts into it
       dancer.at(t, under);
       if (last) most = Math.max(most, apart(under, last));
       last = under.slice();
-      if (t > b[70] && dancer.now === 'point real') limbs++;
+      if (t > b[70] && dancer.now === 'point real') fell++;
       body.aim(under, null);
     }
-    assert.equal(limbs, 0, 'she fell into the middle of it');
+    assert.equal(fell, 0, 'she fell into the middle of it');
     assert(most < 1.4, `a jump of ${most}`);
     const later = dancer.score.slots.filter((s) => s.name === 'point real').map((s) => s.from);
     assert.deepEqual(later, [128]);
+  },
+  'a whole dance: on its own counts wherever it was seen, composed moves in the gaps, and joined in the middle without a jump': () => {
+    const music = song(), b = music.beats.beats;
+    const full = { from: 6, counts: 200, keys: 8, table: invented(200, 8), fingers: bending(200, 8), seen: [[0, 60], [70, 72], [80, 200]] };
+    const point = { name: 'real', kind: 'real', counts: 8, keys: 8, says: '', hands: ['soft', 'soft'], at: [b[2 + 20], b[2 + 72], b[2 + 230]], table: invented(8, 8), full, dancers: 5 };
+    const score = compose(music, known, { styles: ['kpop'], point });
+    const danced = Array.from({ length: score.total }, (_, c) => score.slots.find((s) => s.from <= c && c < s.from + s.counts));
+    danced.forEach((s, c) => {
+      const whole = (c >= 6 && c < 66) || (c >= 86 && c < 206), again = (c >= 72 && c < 80) || (c >= 230 && c < 238); // the point stands where the whole dance has a gap
+      assert.equal(s.name, whole ? 'all of real' : again ? 'point real' : s.name, `count ${c}`);
+      assert.equal(!!s.move, whole || again, `a move of the song at ${c}`);
+      if (whole) assert.equal(c - s.from + s.skip, c - 6);
+    });
+    let at = score.slots[0].from;
+    for (const s of score.slots) { assert.equal(s.from, at, 'a gap, or two at once'); at += s.counts; }
+    const solo = compose(music, known, { styles: ['kpop'], point: { ...point, dancers: 1 } });
+    assert.deepEqual(score, solo, 'a group recording must give the same solo choreography');
+    const busy = compose({ ...music, along: { from: b[2 + 100], till: b[2 + 120] } }, known, { point });
+    assert(busy.slots.every((s) => s.is !== 'point' || s.from >= 120 || s.from + s.counts <= 100), 'she dances it while he is to sing');
+    const alone = new Dancer(known);
+    alone.learn({ ...music, along: { from: b[2 + 100], till: b[2 + 120] } }, { point });
+    assert.deepEqual([90, 100, 110, 124].map((c) => (alone.at(b[2 + c] + 0.01, REST.slice()), !!alone.fingers)), [true, false, false, true], 'the dance gives way to the invitation');
+
+    const dancer = new Dancer(known), under = REST.slice();
+    dancer.learn(music, { styles: ['kpop'], point: { ...point, full: undefined, dancers: undefined } });
+    let last = null, most = 0, told = false, joined = null;
+    for (let t = b[90]; t < b[130]; t += 1 / 60) {
+      if (!told && t > b[101]) { dancer.learn(music, { styles: ['kpop'], point }); told = true; }
+      dancer.at(t, under);
+      if (last) most = Math.max(most, apart(under, last));
+      last = under.slice();
+      if (dancer.now === 'all of real') joined ??= t;
+    }
+    assert(joined && joined < b[113], `she waits until ${joined}`);
+    assert(most < 1.4, `a jump of ${most}`);
+    dancer.ask('disco', b[130]);
+    dancer.at(b[142], under);
+    assert(dancer.now !== 'all of real' && !dancer.fingers, 'a wish is not heard');
+  },
+  'five fingers of each hand follow the recording, every joint by itself, or the named shape without one': () => {
+    const music = song(), b = music.beats.beats;
+    const holding = (left, right) => Buffer.from(Uint8Array.from({ length: 65 * 2 * TIPS }, (_, k) => [...left, ...right][k % (2 * TIPS)]).buffer).toString('base64');
+    /** Of thumb to little finger of both hands: how far the tip is from the palm, and how far each joint but the first is turned. */
+    const hands = (fingers, count = 2) => {
+      const point = { name: 'real', kind: 'real', counts: 8, keys: 8, says: '', hands: ['vee', 'soft'], at: [b[2 + 64]], table: invented(8, 8), fingers };
+      const body = new Body(), d = new Dancer(known), under = REST.slice();
+      d.learn(music, { point });
+      d.at(b[2 + 64 + count] + 0.01, under);
+      body.pose.set(under);
+      body.grow(WHOLE, 1);
+      body.solve();
+      for (let i = 0; i < 60; i++) body.project([1, 0, 0, 1], 0, 0, null, 0.016, [[1, 1, 1], [1, 1, 1], [1, 1, 1]], d.hands, d.fingers);
+      assert(body.count <= LIMBS);
+      return ['L', 'R'].map((side) => {
+        const palm = body.at[`tip${side}`], s = body.strokes;
+        const parts = Array.from({ length: body.parts }, (_, k) => body.part.slice(k * 8, k * 8 + 8));
+        assert.equal(parts.reduce((n, q) => (assert.equal(q[6], n), q[7]), 0), body.count, 'a stroke that is never looked at');
+        const [, , , , around, , first, end] = parts.find((q) => q[0] === q[2] && q[1] === q[3] && Math.hypot(q[0] - palm.x, q[1] - palm.y) < 0.01);
+        assert.equal(end - first, 15);
+        const read = (from, n) => {
+          const bones = Array.from({ length: n }, (_, k) => [0, 1, 2].map((c) => s[(first + from + k) * 8 + 4 + c] - s[(first + from + k) * 8 + c]));
+          const at = (first + from + n - 1) * 8 + 4;
+          assert(Math.hypot(s[at] - palm.x, s[at + 1] - palm.y) + s[at + 3] <= around - SHADOW * palm.s + 0.01, 'a finger reaches farther than it is said to');
+          return { tip: Math.hypot(s[at] - palm.x, s[at + 1] - palm.y) / palm.s, turns: bones.slice(1).map((v, k) => Math.acos(Math.min(1, v.reduce((q, x, c) => q + x * bones[k][c], 0) / Math.hypot(...v) / Math.hypot(...bones[k])))) };
+        };
+        return [read(13, 2), read(10, 3), read(7, 3), read(4, 3), read(1, 3)];
+      });
+    };
+    const open = [9, 9, 9, 9, 9, 0], none = hands(holding(open, open));
+    for (let finger = 1; finger < 5; finger++) { // each of the eight long fingers alone
+      const one = open.with(finger, 0);
+      for (const side of [0, 1]) {
+        const is = hands(side ? holding(open, one) : holding(one, open));
+        for (const i of [0, 1]) is[i].forEach((f, k) => {
+          if (i === side && k === finger) assert(f.tip < none[i][k].tip - 5, `finger ${k} of hand ${i} does not bend`);
+          else assert(Math.abs(f.tip - none[i][k].tip) < 1.6, `finger ${k} of hand ${i} goes with finger ${finger} of hand ${side}`);
+        });
+      }
+    }
+    const [half] = hands(holding(open.map((v) => v / 2 | 0), open));
+    for (const k of [1, 2, 3, 4]) {
+      const [middle, last] = half[k].turns;
+      assert(middle > last + 0.1 && last > 0.15, `finger ${k} does not bend in its joints: ${half[k].turns}`);
+      assert(Math.max(...none[0][k].turns) < 0.05, `finger ${k} is not straight: ${none[0][k].turns}`);
+    }
+    assert(half[0].turns[0] > 0.3, 'the thumb bends in its joint');
+    const [vee, soft] = hands(undefined, 3);
+    assert(vee[1].tip > 15 && vee[2].tip > 15 && vee[3].tip < 11 && vee[4].tip < 11 && soft[3].tip > vee[3].tip + 2, 'two fingers make a V');
   },
   'a dance that does not fit the metre of the song gives way to one that does': () => {
     const score = compose(song({ metre: 4 }), known, { styles: ['waltz'] });
     assert(score.slots.length > 10 && !score.styles.includes('waltz'), `${score.styles}: ${score.slots.length}`);
     assert(compose(song({ metre: 3 }), known, { styles: ['waltz'] }).styles.includes('waltz'));
   },
-  'she is a drop without limbs for most of every song, and has some only at the start of a hook or at the end': async () => {
-    const music = song();
-    for (const style of Object.keys(known.show)) {
-      const score = compose({ ...music, id: style }, known, { styles: [style] });
-      const limbed = score.slots.filter((s) => s.limbs);
-      const share = limbed.reduce((n, s) => n + s.counts, 0) / score.slots.reduce((n, s) => n + s.counts, 0);
-      assert(share <= 0.3, `${style}: ${share}`);
-      for (const s of limbed) assert(s.is === 'hook' || s.is === 'end', `${style}: ${s.name} in ${s.is}`);
+  'a kick bends the knee and extends one rounded foot while the other stays planted': () => {
+    const body = new Body();
+    body.grow({ legs: 1 }, 1);
+    for (const sign of [-1, 1]) {
+      const up = sign > 0 ? 'R' : 'L', down = sign > 0 ? 'L' : 'R';
+      body.pose.set(pose({ [`foot${up}`]: [0.9 * sign, 0.7, 0.2] }));
+      body.solve();
+      body.project([1, 0, 0, 1], 0, 0, null, 0.016, [[1, 1, 1], [1, 1, 1], [1, 1, 1]]);
+      assert(body.at[`toe${up}`].y < body.at[`toe${down}`].y - 30);
+      assert(Math.abs(body.box[3] - 60) < 0.01, 'the standing foot holds the floor');
+      const knee = body.at[`knee${down}`];
+      assert(knee.y > body.at.hips.y + 30 && knee.y < body.at[`foot${down}`].y - 20);
+      assert(body.strokes.some((x, k) => k % 8 === 0 && Math.hypot(x - knee.x, body.strokes[k + 1] - knee.y) < knee.r), 'the knee is painted');
+      for (const side of ['L', 'R']) {
+        const a = body.at[`foot${side}`], b = body.at[`toe${side}`];
+        assert(Math.abs(a.x - b.x) > Math.abs(a.y - b.y) && Math.hypot(a.x - b.x, a.y - b.y) < a.r + b.r);
+      }
     }
   },
   'without limbs there is nothing to paint of them; with them hands and feet are where they are said to be': () => {
@@ -311,13 +447,187 @@ const TESTS = {
     body.grow({ armR: 1 }, 1);
     body.solve();
     body.project([1, 0, 0, 1], 0, 0, null, 0.016, colors);
-    assert(body.count >= 3 && body.at.tipR.x > 90 && body.at.tipR.y < 0, JSON.stringify(body.at.tipR));
+    assert(body.at.tipR.x > 110 && body.at.tipR.y < 0, 'her palm clears the side of the drop');
+    assert(body.box[2] > body.at.tipR.x + body.at.tipR.r, 'fingers extend past the palm');
     assert.equal(body.at.tipL.r, 0);
+  },
+  'the camera can pass behind her without changing the dance, the jump or the standing foot': () => {
+    const body = new Body();
+    body.grow({ armL: 1, armR: 1, legs: 1 }, 1);
+    const step = pose({ handR: [0.95, -0.2, 0.2], footL: [-0.4, 0.6, 0.1], lift: 14 });
+    body.pose.set(step);
+    for (const a of [0, Math.PI / 2, Math.PI, -Math.PI / 2, 0]) {
+      body.view = a;
+      body.solve();
+      body.project([1, 0, 0, 1], 0, 0, null, 0.016, [[1, 1, 1], [1, 1, 1], [1, 1, 1]]);
+      assert.deepEqual(body.pose, step);
+      assert(Math.abs(body.box[3] - (60 - 14 * 0.85)) < 0.01);
+      assert(Math.abs(body.seen[AT.face + 2] - Math.cos(a)) < 0.01);
+      const { tipR, toeL, toeR } = body.at;
+      assert(toeL.y < toeR.y - 20);
+      if (Math.abs(Math.sin(a)) > 0.9) assert(tipR.z * -Math.sin(a) > 90);
+      else assert(tipR.x * Math.cos(a) > 90);
+      assert(body.strokes.every(Number.isFinite));
+    }
   },
   'at rest she is the round drop she always was': () => {
     const body = new Body();
     assert(Math.abs(body.high - 1) < 0.01 && Math.abs(body.wide - 1) < 0.01 && Math.abs(body.x) + Math.abs(body.y) < 0.5, `${body.high} ${body.wide} ${body.x} ${body.y}`);
     for (let i = 0; i < 4; i++) assert(Math.abs(body.shape[i]) < 0.5 && Math.abs(body.shape[4 + i] - 1) < 0.01, [...body.shape].join());
+  },
+  'chest, back, waist and hips each push out their own height of her, over feet that stay, and she keeps her size': () => {
+    const rest = hold(new Body(), null), plain = line(rest), peaks = [];
+    ['chest', 'back', 'waist', 'hips'].forEach((name, k) => {
+      const fine = detail();
+      fine.spine[k] = 1;
+      const out = hold(new Body(), fine), away = line(out).map((x, i) => x - plain[i]);
+      peaks.push(HEIGHTS[away.indexOf(Math.max(...away))]);
+      assert(Math.max(...away) > 9 && Math.min(...away) > -0.1, `${name}: ${away.map((v) => v.toFixed(1))}`);
+      assert(out.at[name].x - rest.at[name].x > 5, `${name} is not where the outline is`);
+      fine.spine[k] = -1;
+      const back = line(hold(new Body(), fine)).map((x, i) => plain[i] - x);
+      assert(farthest(away, back) < 0.01, `${name} is not the same to both sides`);
+      assert(out.high === rest.high && out.wide === rest.wide && out.at.head.s === rest.at.head.s, `${name} resizes her`);
+      for (const foot of ['footL', 'toeL', 'footR', 'toeR']) assert(Math.hypot(out.at[foot].x - rest.at[foot].x, out.at[foot].y - rest.at[foot].y) < 0.01, `${foot} slides with ${name}`);
+    });
+    assert(peaks.every((y, i) => !i || y > peaks[i - 1] + 10), `heights ${peaks}`);
+    const { chest, back, waist, hips } = rest.at;
+    assert(chest.y < back.y && back.y < waist.y && waist.y < hips.y);
+  },
+  'a wave is seen to run down her outline, and the edge, the skin and the face bend by the same line': () => {
+    const plain = line(hold(new Body(), null, { limbs: {} }));
+    const body = new Body(), fine = detail();
+    let last = -Infinity, first = null;
+    for (let c = 0; c <= 3; c += 0.25) {
+      for (let k = 0; k < 4; k++) fine.spine[k] = Math.max(0, 1 - Math.abs(k - c));
+      hold(body, fine, { limbs: {} });
+      const away = line(body).map((x, i) => x - plain[i]), most = Math.max(...away), crest = HEIGHTS[away.indexOf(most)];
+      assert(most > 8, `the crest is only ${most.toFixed(1)} high at ${c}`);
+      assert(crest >= last, `the crest goes back up at ${c}`);
+      first ??= crest;
+      last = crest;
+      for (let i = 0; i < 4; i++) assert(Math.abs(body.box[i] - (body.edge[i] + (i % 2 ? body.y : body.x))) < 0.01, 'what is covered is not what is bent');
+      const round = [], face = [];
+      body.matrices([1, 0, 0, 1], round, face);
+      body.skin(0, 0.05);
+      const [x, y] = body.spot;
+      body.skin(0, -0.05);
+      assert(Math.hypot((x - body.spot[0]) * 10 - face[2], (y - body.spot[1]) * 10 - face[3]) < 0.01, 'her face does not lie on her skin');
+    }
+    assert(first < -15 && last > 40, `from ${first} to ${last}`);
+  },
+  'every joint of arms and legs turns by itself, the toes as well, and carries only what hangs on it': () => {
+    const chains = ['L', 'R'].flatMap((s) => [[`shoulder${s}`, `elbow${s}`, `hand${s}`, `tip${s}`], [`hip${s}`, `knee${s}`, `foot${s}`, `toe${s}`]]);
+    const from = (body) => chains.map((names) => names.map((n) => [body.at[n].x - body.at[names[0]].x, body.at[n].y - body.at[names[0]].y]));
+    const rest = hold(new Body(), null), plain = from(rest);
+    for (let k = 0; k < 14; k++) {
+      const fine = detail(), joint = k % 7, chain = (k >= 7 ? 2 : 0) + (joint > 2 ? 1 : 0);
+      const moved = joint > 2 ? Math.min(3, joint - 2) : joint + 1; // the first point beyond the joint; ankle and toe both end at the toe
+      fine.limbs[k] = 0.3;
+      const body = hold(new Body(), fine), now = from(body);
+      now.forEach((points, c) => points.forEach((p, i) => {
+        const way = Math.hypot(p[0] - plain[c][i][0], p[1] - plain[c][i][1]);
+        if (c === chain && i >= moved) assert(way > 1, `joint ${k} does not move ${chains[c][i]}`);
+        else assert(way < 0.01, `joint ${k} moves ${chains[c][i]} by ${way.toFixed(2)}`);
+      }));
+      assert(farthest(body.shape, rest.shape) < 1e-6 && body.high === rest.high, `joint ${k} changes the drop`);
+      assert(Math.abs(body.box[3] - 60) < 0.01, `joint ${k}: she does not stand on the floor`);
+    }
+    // from behind it is the same movement, seen in a mirror
+    const fine = detail(), behind = new Body(), before = new Body();
+    fine.limbs[8] = 0.5;
+    fine.spine[1] = 1;
+    const turned = new Body();
+    turned.view = behind.view = Math.PI;
+    hold(turned, null);
+    hold(behind, fine);
+    hold(before, fine);
+    const aside = (body, plain, n) => body.at[n].x - body.at.shoulderR.x - (plain.at[n].x - plain.at.shoulderR.x);
+    assert(aside(before, rest, 'handR') < -3 && Math.abs(aside(before, rest, 'handR') + aside(behind, turned, 'handR')) < 0.01);
+    const front = before.at.back.x - rest.at.back.x;
+    assert(front > 5 && Math.abs(front + behind.at.back.x - turned.at.back.x) < 0.01);
+  },
+  'three joints of every finger bend by themselves, and the thumb comes over the palm': () => {
+    const straight = detail();
+    straight.bends.fill(0);
+    const open = hold(new Body(), straight), plain = ['L', 'R'].map((s) => strokesOf(open, s));
+    for (let k = 0; k < 30; k++) {
+      const side = k < 15 ? 0 : 1, digit = Math.floor((k % 15) / 3), joint = k % 3;
+      const fine = detail();
+      fine.bends.fill(0);
+      fine.bends[k] = 1;
+      const body = hold(new Body(), fine);
+      assert(body.count === LIMBS && body.parts === PARTED);
+      const first = digit ? 1 + 3 * (4 - digit) + joint : joint ? 14 : 13, end = digit ? 4 + 3 * (4 - digit) : 15; // the first stroke whose end it moves
+      ['L', 'R'].forEach((s, i) => {
+        const hand = strokesOf(body, s);
+        assert.equal(hand.length, 15);
+        for (let n = 1; n < 15; n++) { // the palm sinks a little when the middle finger folds
+          const way = Math.hypot(...[4, 5, 6].map((c) => hand[n][c] - plain[i][n][c]));
+          if (i === side && n >= first && n < end) assert(way > 0.5, `bend ${k} does not move stroke ${n}: ${way.toFixed(2)}`);
+          else assert(way < 0.01, `bend ${k} moves stroke ${n} of hand ${s} by ${way.toFixed(2)}`);
+        }
+        if (i === side && k % 15 === 0) assert(hand[14][6] > plain[i][14][6] + 5, 'the thumb stays beside the palm');
+      });
+    }
+  },
+  'without a detail she is as ever: an empty one changes nothing, and one that is over leaves nothing behind': () => {
+    const act = { pose: REST, shapeL: 'vee' };
+    for (const how of [{}, { act }]) {
+      const plain = hold(new Body(), null, how);
+      for (const fine of [detail(), {}]) {
+        const same = hold(new Body(), fine, how);
+        assert(farthest(same.strokes, plain.strokes) < 1e-3 && farthest(same.shape, plain.shape) < 1e-6);
+      }
+      const body = hold(new Body(), wild(), how);
+      assert(farthest(body.strokes, plain.strokes) > 5);
+      hold(body, null, how);
+      assert(!body.tuned, 'it is still being reckoned');
+      assert(farthest(body.strokes, plain.strokes) < 0.01 && farthest(body.shape, plain.shape) < 1e-3, 'something of it is left');
+    }
+  },
+  'a gesture takes from the dance the parts it needs, and gives them back': () => {
+    const act = { pose: REST, armR: 1, shapeR: 'point' };
+    const alone = hold(new Body(), null, { act }), dances = hold(new Body(), wild()), body = hold(new Body(), wild(), { act });
+    const arm = (b, s) => ['elbow', 'hand', 'tip'].flatMap((n) => ['x', 'y'].map((c) => b.at[n + s][c] - b.at[`shoulder${s}`][c]));
+    const bones = (b, s) => strokesOf(b, s).slice(1).flatMap((q) => [q[4] - b.at[`tip${s}`].x, q[5] - b.at[`tip${s}`].y]);
+    assert(farthest(arm(body, 'R'), arm(alone, 'R')) < 0.01 && farthest(bones(body, 'R'), bones(alone, 'R')) < 0.01, 'the dance is still in the arm of the gesture');
+    assert(farthest(arm(body, 'L'), arm(dances, 'L')) < 0.01 && farthest(bones(body, 'L'), bones(dances, 'L')) < 0.01, 'the other arm has lost the dance');
+    hold(body, wild());
+    assert(farthest(body.strokes, dances.strokes) < 0.01, 'the dance does not come back');
+    const own = detail(); // the detail of the gesture itself, with and without a pose of its own
+    own.spine[0] = 1;
+    for (const gesture of [{ detail: { spine: own.spine } }, { pose: REST, trunk: 1, detail: own }]) assert(farthest(hold(new Body(), { spine: Float32Array.of(-1, -1, -1, -1) }, { act: gesture }).shape, hold(new Body(), own).shape) < 1e-3);
+  },
+  'the hand around the microphone keeps its grip and its wrist whatever the dance or a gesture says of them': () => {
+    const act = { pose: pose({ handR: [-0.3, 0.42, 0.45] }), trunk: 1, head: 1, armL: 1, armR: 1, legs: 1, shapeR: 'grip', stickR: -2 };
+    const own = detail();
+    own.limbs[9] = 0.9;
+    own.bends.fill(1, 15);
+    const plain = hold(new Body(), null, { act });
+    for (const [fine, more] of [[wild(), {}], [null, { detail: own }], [wild(), { detail: own }]]) {
+      const body = hold(new Body(), fine, { act: { ...act, ...more } });
+      assert(farthest(strokesOf(body, 'R').flat(), strokesOf(plain, 'R').flat()) < 0.01);
+      for (const c of ['x', 'y', 'z', 'a', 'r']) assert(Math.abs(body.at.tipR[c] - plain.at.tipR[c]) < 0.01, `the microphone moves: ${c}`);
+    }
+  },
+  'a hand before her is in front of its forearm and of her; one behind her is hidden, with all of its fingers': () => {
+    const bent = detail();
+    bent.bends.fill(1);
+    const stand = (z, palm) => pose({ handR: [-0.35, 0.25, z], palmR: [0, -0.3, palm] });
+    for (const fine of [null, bent]) {
+      const { at } = hold(new Body(), fine, { stand: stand(0.5, -0.95) });
+      assert(at.tipR.z > at.handR.z - 0.01, 'it sinks into its own wrist');
+      assert(at.tipR.z > 60, 'she hides it');
+      for (const palm of [-0.95, 0.95]) {
+        const body = hold(new Body(), fine, { stand: stand(-0.5, palm) });
+        assert((body.at.tipR.z - body.at.handR.z) * Math.sign(palm) > 5, 'a hand behind her is put somewhere else');
+        assert(strokesOf(body, 'R').every((q) => q[2] + q[3] < 0 && q[6] + q[7] < 0), 'fingers come through her');
+      }
+    }
+    const act = { pose: stand(0.5, -0.95), armR: 1, shapeR: 'grip', stickR: -2 };
+    const { at } = hold(new Body(), null, { act });
+    assert(at.tipR.z < at.handR.z - 5, 'the hand on the microphone is lifted off it');
   },
 };
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

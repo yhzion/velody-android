@@ -38,6 +38,7 @@ class PcmJitterBuffer(
     private val lock = ReentrantLock()
     private val dataAvailable = lock.newCondition()
     private val queue = ArrayDeque<ShortArray>()
+    private var headOffset = 0 // samples of the queue's first frame that are already consumed or dropped
     private var queuedSamples = 0
     private var receivedFrames = 0
     private var started = false
@@ -50,12 +51,14 @@ class PcmJitterBuffer(
             receivedFrames++
             if (!started && receivedFrames >= startFrames) started = true
             while (queuedSamples > maxBacklogSamples && queue.isNotEmpty()) {
-                val oldest = queue.removeFirst()
+                val left = queue.first().size - headOffset
                 val excess = queuedSamples - maxBacklogSamples
-                if (oldest.size <= excess) {
-                    queuedSamples -= oldest.size
+                if (left <= excess) {
+                    queue.removeFirst()
+                    headOffset = 0
+                    queuedSamples -= left
                 } else {
-                    queue.addFirst(oldest.copyOfRange(excess, oldest.size))
+                    headOffset += excess
                     queuedSamples -= excess
                 }
             }
@@ -74,15 +77,40 @@ class PcmJitterBuffer(
             if (waitMs > 0) await(waitMs)
             return 0
         }
+        drain(out)
+    }
+
+    /**
+     * Waits without a time limit until playback can start, and takes what fits into [out]. Returns 0, with nothing
+     * consumed, once [active] is false or the thread is interrupted (it stays interrupted). [active] is asked under the
+     * lock: whoever makes it false calls [wake] afterwards.
+     */
+    internal fun take(out: ShortArray, active: () -> Boolean): Int = lock.withLock {
+        while (active()) {
+            if (started) return drain(out)
+            try {
+                dataAvailable.await()
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return 0
+            }
+        }
+        0
+    }
+
+    /** Moves the oldest samples into [out]; the caller holds the lock. */
+    private fun drain(out: ShortArray): Int {
         var copied = 0
         while (copied < out.size && queue.isNotEmpty()) {
             val head = queue.first()
-            val take = minOf(head.size, out.size - copied)
-            System.arraycopy(head, 0, out, copied, take)
-            copied += take
-            // Always drop the consumed head; only an unconsumed suffix goes back to the front.
-            queue.removeFirst()
-            if (take < head.size) queue.addFirst(head.copyOfRange(take, head.size))
+            val count = minOf(head.size - headOffset, out.size - copied)
+            System.arraycopy(head, headOffset, out, copied, count)
+            copied += count
+            headOffset += count
+            if (headOffset == head.size) {
+                queue.removeFirst()
+                headOffset = 0
+            }
         }
         queuedSamples -= copied
         if (queuedSamples <= 0) {
@@ -90,12 +118,13 @@ class PcmJitterBuffer(
             started = false
             receivedFrames = 0
         }
-        copied
+        return copied
     }
 
     fun clear() {
         lock.withLock {
             queue.clear()
+            headOffset = 0
             queuedSamples = 0
             receivedFrames = 0
             started = false
@@ -301,7 +330,6 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     private val voiceSmoother = AudioMath.LevelSmoother()
     private val micWaveform = AudioMath.WaveformHistory()
     private val voiceWaveform = AudioMath.WaveformHistory()
-    private val gate = EnergyGate()
 
     @Volatile
     var listener: Listener? = null
@@ -408,9 +436,9 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
 
     /** The conversation goes on with audio objects of the other kind; what she has not said yet is kept. */
     private fun rebuildForRoute() {
-        if (!sessionActive || !sessionDuplex || !call.on || fits(decideRoute().route)) return
+        if (!sessionActive || !call.on || fits(decideRoute().route)) return
         stopSession(tell = false, keepVoice = true, keepMicrophone = true)
-        startSession(true)
+        startSession()
     }
 
     private fun soundDevice(info: AudioDeviceInfo): SoundDevice {
@@ -443,7 +471,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     private fun decideRoute(): RouteChoice {
         val calls = if (Build.VERSION.SDK_INT >= 31) audioManager.availableCommunicationDevices else outputDevices()
         val music = bluetoothMusic()?.let(::soundDevice)
-        var choice = chooseRoute(calls.map(::soundDevice), music)
+        var choice = chooseRoute(calls.map(::soundDevice), music, elsewhere)
         if (inHand && choice.route == AudioRoute.HEADSET) {
             // The phone is nearer to his mouth than to his pocket, and its microphone is open already; the headset's comes
             // two seconds later and takes the music's sound down to a call's. What he wears is only listened to.
@@ -451,6 +479,18 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         }
         nextRoute = choice.route
         return choice
+    }
+
+    /** A computer in the room takes all sound of the phone and plays it. */
+    @Volatile
+    private var elsewhere = false
+    @Volatile var castDelayMs: Long? = null
+
+    /** The conversation that is open goes on, with the microphone and the voice that suit the place where she is heard. */
+    fun soundElsewhere(on: Boolean) = thread.run {
+        if (elsewhere == on) return@run
+        elsewhere = on
+        if (call.on) call.outputChanged() else decideRoute()
     }
 
     /** He opened this conversation with a touch for one request and has the phone in his hand. */
@@ -474,10 +514,10 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         val heard = microphones.heard
         val mic = heard?.record?.routedDevice?.type ?: heard?.device ?: microphoneOf(planned)
         val output = audioTrack?.routedDevice?.type ?: planned ?: bluetoothMusic()?.type ?: AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-        val now = AudioInUse(cancelsEcho, deviceName(mic), deviceName(output))
+        val now = AudioInUse(cancelsEcho, deviceName(mic), deviceName(output), sessionActive && route?.inCar == true)
         if (now == toldAudio && !always) return
         toldAudio = now
-        Log.i(TAG, "audio in use: microphone ${now.mic}, sound ${now.output}, route ${route?.route}, echo cancelled ${now.cancelsEcho}")
+        Log.i(TAG, "audio in use: microphone ${now.mic}, sound ${now.output}, route ${route?.route}${if (now.inCar) " in a car" else ""}, echo cancelled ${now.cancelsEcho}")
         listener?.onAudioInUse(now)
     }
 
@@ -496,12 +536,12 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
             phoneCall && ours -> {
                 // The call is over: the system returns either to our own mode request or to a normal phone.
                 phoneCall = false
-                if (sessionActive && sessionDuplex && captureMode == CaptureMode.FULL) {
+                if (sessionActive && captureMode != CaptureMode.OFF) {
                     val before = route?.route?.call
                     call.enter()
                     if (before != route?.route?.call) { // a headset came or the loudspeaker went during the call
                         stopSession(tell = false, keepVoice = true, keepMicrophone = true)
-                        startSession(true)
+                        startSession()
                     }
                 } else {
                     restoreAudio()
@@ -528,9 +568,6 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     @Volatile
     private var playbackThread: Thread? = null
     private var communicationDeviceSet = false
-
-    @Volatile
-    private var sessionDuplex = false
 
     /** What the running conversation sends, and when her voice sounds in the room; null outside one. */
     @Volatile
@@ -584,7 +621,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
             micHandedOver = true
             Log.i(TAG, "microphone handed to another app (source ${other.clientAudioSource}, mode $captureMode)")
             stopSession()
-            if (captureMode == CaptureMode.FULL) startSilence()
+            startSilence()
         } else if (micHandedOver) {
             thread.handler.removeCallbacks(takeMicBack)
             thread.handler.postDelayed(takeMicBack, HANDOVER_GRACE_MS)
@@ -597,7 +634,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         micHandedOver = false
         stopSilence()
         Log.i(TAG, "microphone back (mode $captureMode)")
-        if (captureMode != CaptureMode.OFF) startSession(captureMode == CaptureMode.FULL)
+        if (captureMode != CaptureMode.OFF) startSession()
     }
 
     private fun watch() {
@@ -624,7 +661,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         Thread({
             val chunker = AudioMath.Chunker()
             val block = ShortArray(AudioMath.SAMPLE_RATE / 10)
-            while (micHandedOver && captureMode == CaptureMode.FULL && Thread.currentThread() === silenceThread) {
+            while (micHandedOver && captureMode != CaptureMode.OFF && Thread.currentThread() === silenceThread) {
                 val l = listener
                 chunker.push(block, 0, block.size) { chunk -> l?.onCapture(chunk) }
                 try {
@@ -643,11 +680,10 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     }
 
     /**
-     * OFF releases the microphone. GATED (idle, waiting for "헤이 벨로디") records with the
-     * plain recognition source and leaves the phone's audio mode alone, so music and videos
-     * keep playing normally. FULL (a conversation) switches to the voice-communication
-     * session with echo cancellation and Velody's voice track, except with a Bluetooth loudspeaker
-     * (see [AudioRoute]): there the phone's audio mode stays alone as well.
+     * OFF releases the microphone. FULL (he is heard) and MUTED (he is not) are one session: the voice-communication one
+     * with echo cancellation and Velody's voice track, except with a Bluetooth loudspeaker (see [AudioRoute]), where the
+     * phone's audio mode stays alone. MUTED sends silence in the place of what is recorded: the gateway's conversation
+     * clock runs on the sound that comes in, and she could not finish her answer without it.
      *
      * [inHand]: he touched the phone for one request and holds it, so it listens itself even when he wears a headset.
      *
@@ -661,43 +697,29 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     }
 
     private fun switchTo(mode: CaptureMode, inHand: Boolean) {
-        if (mode == captureMode) {
-            // One request became a conversation: the phone may go into his pocket now. The other way round nothing is
-            // gained by a change, the headset's microphone is open.
-            if (this.inHand && !inHand) {
-                this.inHand = false
-                call.outputChanged()
-            }
-            return
-        }
-        this.inHand = inHand
         val previous = captureMode
         captureMode = mode
-        if (micHandedOver && mode != CaptureMode.OFF) {
-            // Another app has the microphone: the new mode starts when Velody takes it back.
-            if (mode == CaptureMode.FULL) startSilence() else stopSilence()
-            Log.d(TAG, "capture mode $previous -> $mode while the microphone is handed over")
-            return
-        }
-        val duplex = mode == CaptureMode.FULL
         when {
             mode == CaptureMode.OFF -> {
+                this.inHand = false
+                if (previous == CaptureMode.OFF) return
                 endHandover()
                 stopSession()
             }
-            !sessionActive -> startSession(duplex)
-            sessionDuplex != duplex -> {
-                // The next session tells what it has; nothing reports "none" in between.
-                stopSession(tell = false, keepMicrophone = true)
-                startSession(duplex)
+            // Another app has the microphone: the session starts when Velody takes it back.
+            sessionActive || micHandedOver -> if (this.inHand && !inHand) {
+                // One request became a conversation: the phone may go into his pocket now. The other way round nothing is
+                // gained by a change, the headset's microphone is open.
+                this.inHand = false
+                call.outputChanged()
+            }
+            else -> {
+                this.inHand = inHand
+                startSession()
             }
         }
-        Log.d(TAG, "capture mode $previous -> $mode (active=$sessionActive, duplex=$sessionDuplex)")
+        if (mode != previous) Log.d(TAG, "capture mode $previous -> $mode (active=$sessionActive, handed over=$micHandedOver)")
     }
-
-    /** Noise floor of the last two seconds (RMS 0..1); null while no capture session is active. */
-    val micNoiseFloor: Float?
-        get() = if (sessionActive) gate.noiseFloorLevel else null
 
     fun micWave(): FloatArray = micWaveform.snapshot()
     fun voiceWave(): FloatArray = voiceWaveform.snapshot()
@@ -709,7 +731,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
 
     private fun feedPlayback(pcm16le: ByteArray) {
         // Accept voice while the conversation's session is still opening.
-        if (wanted.get() != CaptureMode.FULL) return
+        if (wanted.get() == CaptureMode.OFF) return
         if (micHandedOver) return // nothing plays while another app records
         if (pcm16le.size < 2) return
         val samples = AudioMath.bytesToShorts(pcm16le)
@@ -719,14 +741,14 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     /** Whether the conversation ([mode]) keeps Velody's own voice out of the microphone: with the call audio mode's
      * echo canceller, fed by the voice track, or because she is heard in headphones only. A Bluetooth loudspeaker
      * has neither. The gateway is told this in `hello`; what the session really has follows once it is open. */
-    fun echoReference(mode: CaptureMode): Boolean = mode == CaptureMode.FULL && when (nextRoute) {
+    fun echoReference(mode: CaptureMode): Boolean = mode != CaptureMode.OFF && when (nextRoute) {
         null, AudioRoute.LOUDSPEAKER -> false
         AudioRoute.HEADPHONES -> true
         AudioRoute.HEADSET, AudioRoute.PHONE -> !debugNoAec && cancellerAvailable
     }
 
     /** What `hello` declares: the reference a conversation would have, whichever mode the phone is in now. The gateway
-     * may open the conversation itself (a wake call, a report), so the mode of this moment must not decide it. */
+     * may open the conversation itself (a report), so the mode of this moment must not decide it. */
     val declaredEchoReference: Boolean get() = echoReference(CaptureMode.FULL)
 
     /** Whether the phone's audio mode is being watched for a call taking it and giving it back. */
@@ -737,7 +759,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
 
     /** Whether the live session really keeps her voice out: its echo canceller was attached for it, or none is needed. */
     val cancelsEcho: Boolean
-        get() = sessionActive && sessionDuplex && ((microphones.coming ?: microphones.heard)?.canceller != null || route?.route == AudioRoute.HEADPHONES)
+        get() = sessionActive && ((microphones.coming ?: microphones.heard)?.canceller != null || route?.route == AudioRoute.HEADPHONES)
 
     fun flushPlayback() {
         jitter.clear()
@@ -748,24 +770,21 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
                 PackageManager.PERMISSION_GRANTED
 
     @SuppressLint("MissingPermission")
-    private fun startSession(duplex: Boolean) {
+    private fun startSession() {
         if (sessionActive) return
         if (!hasMicPermission()) {
             Log.w(TAG, "RECORD_AUDIO not granted; audio session not started")
             return
         }
         try {
-            sessionDuplex = duplex
-            if (duplex) {
-                // He speaks already: something listens before the call audio mode is set, which takes half a second.
-                if (microphones.heard == null) openMicrophone(call = false, AudioDeviceInfo.TYPE_BUILTIN_MIC)
-                // One call audio mode for the whole conversation (#90), set before the call's audio objects are built so
-                // the voice-communication source and its echo canceller get the route from the first sample.
-                if (!debugNeverCommunication) call.enter()
-            }
+            // He speaks already: something listens before the call audio mode is set, which takes half a second.
+            if (microphones.heard == null) openMicrophone(call = false, AudioDeviceInfo.TYPE_BUILTIN_MIC)
+            // One call audio mode for the whole conversation (#90), set before the call's audio objects are built so
+            // the voice-communication source and its echo canceller get the route from the first sample.
+            if (!debugNeverCommunication) call.enter()
             // Without the call audio mode there is no canceller to feed: the microphone is taken unprocessed, and her
             // voice is music to the phone, so it comes out where the music plays and nothing is routed anew.
-            val callAudio = duplex && route?.route?.call != false
+            val callAudio = route?.route?.call != false
             if (!listenWith(callAudio, if (callAudio) microphoneOf(route?.device?.type) else AudioDeviceInfo.TYPE_BUILTIN_MIC)) {
                 call.leave()
                 givenUp()
@@ -776,10 +795,9 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
             voiceSmoother.reset()
             micWaveform.reset()
             voiceWaveform.reset()
-            uplink = if (duplex) Uplink(open = route?.route == AudioRoute.LOUDSPEAKER) else null
+            uplink = Uplink(open = route?.route == AudioRoute.LOUDSPEAKER)
             sessionActive = true
             tellAudioInUse(always = true)  // what this session's audio really has
-            if (!duplex) return
 
             val minTrack = AudioTrack.getMinBufferSize(
                 AudioMath.SAMPLE_RATE,
@@ -804,7 +822,9 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
             audioTrack = track
-            herVoice = HerVoice(track.bufferSizeInFrames * 1000L / AudioMath.SAMPLE_RATE)
+            herVoice = HerVoice(track.bufferSizeInFrames * 1000L / AudioMath.SAMPLE_RATE) {
+                if (elsewhere) HerVoice.elsewhereTail(castDelayMs) else HerVoice.TAIL_MS
+            }
             track.addOnRoutingChangedListener(routing, thread.handler)
             if (debugMute) track.setVolume(0f)
             track.play()
@@ -941,6 +961,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     /** Asks the system for the [route]'s device. A route without the call audio mode asks for nothing. */
     private fun routeAudio() {
         val target = route?.takeIf { it.route.call } ?: return
+        thread.handler.removeCallbacks(forgetDevice)
         if (Build.VERSION.SDK_INT >= 31) {
             // Already there: a device change that leaves the route as it is asks nothing of the system.
             val device = target.device?.info ?: return
@@ -968,29 +989,32 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         false
     }
 
+    /**
+     * The mode goes first and the device a moment later. A phone in the call audio mode that no longer has a device sends
+     * everything to the earpiece: a song that had just begun went there and back, silent for 1.2 s on the Fold8.
+     */
     private fun restoreAudio() {
         if (!callModeSet) return
         callModeSet = false
         Log.d(TAG, "call audio mode off")
         // Always back to a normal phone: a mode saved while another app (a ringing call) had the audio would be
         // put back over it otherwise.
-        if (Build.VERSION.SDK_INT >= 31) {
-            if (communicationDeviceSet) {
-                try {
-                    audioManager.clearCommunicationDevice()
-                } catch (_: Exception) {
-                }
-            }
-        } else {
-            @Suppress("DEPRECATION")
-            try {
-                audioManager.isSpeakerphoneOn = false
-            } catch (_: Exception) {
-            }
-        }
-        communicationDeviceSet = false
         try {
             audioManager.mode = AudioManager.MODE_NORMAL
+        } catch (_: Exception) {
+        }
+        if (communicationDeviceSet) thread.handler.postDelayed(forgetDevice, MODE_MS)
+    }
+
+    private val forgetDevice = Runnable {
+        communicationDeviceSet = false
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                audioManager.clearCommunicationDevice()
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = false
+            }
         } catch (_: Exception) {
         }
     }
@@ -1005,7 +1029,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
             track?.flush()
         } catch (_: Exception) {
         }
-        if (!keepVoice && (sessionDuplex || captureMode == CaptureMode.OFF)) jitter.clear()
+        if (!keepVoice) jitter.clear()
         jitter.wake()
         if (!keepMicrophone) {
             microphones.coming?.let(::close)
@@ -1025,8 +1049,8 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         call.leave()
         toldAudio = null
         if (tell) listener?.onAudioInUse(AudioInUse(cancelsEcho = false))
-        sessionDuplex = false
 
+        hears = false
         micLevel = 0f
         voiceLevel = 0f
         micSmoother.reset()
@@ -1102,7 +1126,12 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     // What follows belongs to the thread of the microphone that is heard; [microphones] lets in one at a time.
     private var heardAs = CaptureMode.OFF
     private var chunker = AudioMath.Chunker()
-    private val unsent = ArrayDeque<ShortArray>() // the last sound the wake gate kept back
+    private val silence = ShortArray(AudioMath.SAMPLE_RATE / 10) // as long as the longest block
+
+    /** What the microphone records right now is sent, and not silence in its place. */
+    @Volatile
+    var hears = false
+        private set
 
     /** When the present mode was asked for, and how much was heard since. */
     @Volatile
@@ -1113,30 +1142,27 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         val mode = wanted.get() // not the session's: the touch counts at once, the session follows it half a second later
         if (mode != heardAs) hearAs(mode)
         if (mode == CaptureMode.OFF) return
-        val level = micSmoother.next(AudioMath.dbLevel(AudioMath.rms(samples, 0, count)))
-        micLevel = level
-        micWaveform.push(level)
-        emitLevels()
-        if (mode == CaptureMode.GATED) {
-            val frames = gate.process(samples, 0, count)
-            for (frame in frames) send(frame, frame.size)
-            if (frames.isNotEmpty()) {
-                unsent.clear()
-            } else {
-                unsent.addLast(samples.copyOf(count))
-                if (unsent.size > BEFORE_TOUCH_BLOCKS) unsent.removeFirst()
-            }
-            return
-        }
+        if (mode == CaptureMode.MUTED) return send(silence, count)
         val end = System.nanoTime() / 1_000_000
         val hers = herVoice?.sounds(end - count * 1000L / AudioMath.SAMPLE_RATE, end) == true
         val up = uplink
-        when {
+        hears = when {
             // The microphone that only stands in has no canceller.
-            hers && microphones.coming != null -> send(ShortArray(count), count)
+            hers && microphones.coming != null -> {
+                send(silence, count)
+                false
+            }
+
             up != null -> up.push(samples, count, musicLoudness(), hers, ::send)
-            else -> send(samples, count)
+            else -> {
+                send(samples, count)
+                true
+            }
         }
+        val level = micSmoother.next(AudioMath.dbLevel(AudioMath.rms(samples, 0, count)))
+        micLevel = level
+        micWaveform.push(level)
+        emitLevels() // [hears] is shown with them
         val before = heardSince
         heardSince += count
         if (before < HEARD_LOG_SAMPLES && heardSince >= HEARD_LOG_SAMPLES) {
@@ -1147,15 +1173,17 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     }
 
     private fun hearAs(mode: CaptureMode) {
-        val opens = mode == CaptureMode.FULL && heardAs == CaptureMode.GATED
-        // What he was saying when he touched the phone goes on; the rest of an older sound does not.
-        if (!opens || unsent.isNotEmpty()) chunker = AudioMath.Chunker()
-        // Holding the orb takes half a second to count, and he may speak while he does it.
-        if (opens) for (block in unsent) send(block, block.size)
-        unsent.clear()
-        gate.reset()
+        // The rest of an older sound is not part of a new one; when he lets go, the end of his last word is still sent.
+        if (mode != CaptureMode.MUTED) chunker = AudioMath.Chunker()
+        uplink?.restart()
         heardSince = 0
         heardAs = mode
+        if (mode == CaptureMode.FULL) return
+        hears = false
+        micLevel = 0f
+        micSmoother.reset()
+        micWaveform.reset()
+        emitLevels()
     }
 
     private fun send(samples: ShortArray, count: Int) {
@@ -1165,11 +1193,16 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
 
     private fun playbackLoop() {
         val out = ShortArray(AudioMath.SAMPLE_RATE * 2 / 50) // 40 ms writes
+        val self = Thread.currentThread()
+        val active = { sessionActive && playbackThread === self }
         try {
-            while (sessionActive && Thread.currentThread() === playbackThread) {
-                val n = jitter.poll(out, waitMs = 10L)
-                if (!sessionActive) break
+            while (active()) {
+                // Only a level that still falls needs a beat; in silence the thread sleeps until she speaks or it ends.
+                val silent = voiceLevel == 0f
+                val n = if (silent) jitter.take(out, active) else jitter.poll(out, waitMs = 10L)
+                if (!active()) break
                 if (n <= 0) {
+                    if (silent) break // interrupted
                     if (voiceLevel > 0f) {
                         val decayed = voiceSmoother.next(0f)
                         voiceLevel = if (decayed < 0.01f) 0f else decayed
@@ -1218,11 +1251,11 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         /** A Bluetooth device comes and goes in steps (its calls, its music): the route follows once they are over. */
         private const val SETTLE_MS = 500L
 
+        /** The phone changes its audio mode on a thread of its own, in 0.2 s where it was measured (Fold8, Velvet). */
+        private const val MODE_MS = 500L
+
         /** A headset's link stands after two seconds, or something is wrong with it. */
         private const val LINK_NS = 6_000_000_000L
-
-        /** So many blocks of 100 ms before the touch are heard as well. */
-        private const val BEFORE_TOUCH_BLOCKS = 6
 
         /** After so much sound the log says how long it took: a hole in it would show. */
         private const val HEARD_LOG_SAMPLES = AudioMath.SAMPLE_RATE * 3L

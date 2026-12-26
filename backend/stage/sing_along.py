@@ -13,12 +13,10 @@ import logging
 import re
 import threading
 import time
-import zlib
 from bisect import bisect_left
 
 import model_choice
 import models
-import songs
 import type_direction
 
 log = logging.getLogger("sing_along")
@@ -217,14 +215,10 @@ def read(text: str) -> dict | None:
 
 
 async def choose(track: dict, lines: list[dict], beats: dict, sheet: dict | None = None) -> dict | None:
-    """The choice of a model that knows the song. It is kept with the words it was made for, so that a song is sung along in the same way every time."""
+    """The choice of a model that knows the song."""
     ground = Ground(lines, beats)
     if not any(_roomy(ground, k) and a >= LATE * ground.duration for k, (a, _) in enumerate(ground.spans)):
         return None  # nobody need be asked: there is no room for a call
-    words = zlib.crc32("\n".join(f"{l['n']} {l['text']}" for l in ground.lines).encode())
-    file = songs.HEARD / f"{re.sub(r'[^\w-]', '_', track['id'])}-{words:08x}-sing.json"
-    if file.is_file():
-        return json.loads(file.read_text())
     ask = question(track, ground, sheet)
     for model in model_choice.pool("song"):
         chosen = await _asked(track, model, ask)
@@ -233,8 +227,6 @@ async def choose(track: dict, lines: list[dict], beats: dict, sheet: dict | None
             second = await _asked(track, model, again)
             chosen = second if second and (not second["sing"] or fit(second, lines, beats)) else {"sing": False, "why": f"no room at line {chosen['line']}"}
         if chosen:
-            file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_text(json.dumps(chosen, ensure_ascii=False))
             return chosen
     return None
 

@@ -1,8 +1,12 @@
 import asyncio
 import os
 import unittest
+from concurrent.futures import Future
 from types import SimpleNamespace
 from unittest import mock
+
+from websockets.asyncio.client import connect
+from websockets.asyncio.server import serve
 from websockets.datastructures import Headers
 from websockets.http11 import Request
 from websockets.server import ServerProtocol
@@ -43,6 +47,42 @@ class FilesTest(StageTest):
                 self.assertEqual(int(answer.headers["Content-Length"]), len(answer.body))
         self.assertEqual(self.get("/media/materials/fox.webp").body, self.picture)
         self.assertEqual(self.get("/media/materials/none.webp").status_code, 404)
+
+    def test_a_waiting_song_has_its_cover(self) -> None:
+        picture = common.MATERIALS / "fox.webp"
+        for result, status in ((picture, 200), (None, 404), (OSError("away"), 404)):
+            job = Future()
+            job.set_exception(result) if isinstance(result, OSError) else job.set_result(result)
+            with self.subTest(status), mock.patch.object(director.song_concept, "coming_sleeve", return_value=job) as asked:
+                answer = self.get("/cover?title=Super+Shy&artist=NewJeans")
+                self.assertEqual(answer.status_code, status)
+                asked.assert_called_once_with({"title": "Super Shy", "artist": "NewJeans"})
+        self.assertEqual(self.get("/cover?title=Super+Shy").status_code, 404)
+        self.assertEqual(self.get("/cover?title=a&artist=b", OUTSIDE).status_code, 403)
+
+    def test_only_finished_surface_images_can_be_served_from_the_library(self):
+        for key in ('index.db', 'index.db-wal', 'tile-zinc.webp.part', 'tile-zinc.webp'):
+            path = common.TILES / key
+            path.write_bytes(self.picture)
+            self.addCleanup(path.unlink)
+            response = self.get('/media/tiles/' + key)
+            if key.endswith('.webp'):
+                self.assertEqual(response.body, self.picture)
+                self.assertEqual(response.headers['Content-Type'], 'image/webp')
+            else:
+                self.assertEqual(response.status_code, 403)
+                self.assertNotIn(self.picture, response.body)
+
+    def test_who_opens_the_screen_of_a_phone_that_shows_it_looks_on(self) -> None:
+        self.addCleanup(director.SESSIONS.clear)
+        director.session("my fold").apps = 1
+        answer = self.get("/?device=my+fold")
+        self.assertEqual((answer.status_code, answer.headers["Location"]), (302, "/?watch=my+fold"))
+        for path in ("/?app=1&device=my+fold", "/?watch=my+fold", "/?device=other", "/"):
+            with self.subTest(path):
+                self.assertEqual(self.get(path).status_code, 200)
+        director.session("my fold").apps = 0
+        self.assertEqual(self.get("/?device=my+fold").status_code, 200)
 
     def test_a_player_may_ask_for_a_part(self) -> None:
         for wish, first, last in (("bytes=10-19", 10, 19), ("bytes=150-", 150, 199), ("bytes=190-900", 190, 199)):
@@ -136,9 +176,30 @@ class FilesTest(StageTest):
             answer = self.get("/media/materials/fox.webp", Range=wish)
             self.assertEqual((answer.status_code, answer.headers["Content-Length"]), (200, "200"), wish[:20])
 
+    def test_a_cast_is_let_in_like_a_page(self) -> None:
+        for path in ("/cast?device=fold", "/cast?device=fold&tool=1", "/cast?watch=fold"):
+            with self.subTest(path):
+                self.assertIsNone(self.get(path))
+                self.assertIsNone(self.get(path, PHONE))
+                self.assertEqual(self.get(path, OUTSIDE).status_code, 403)
+                self.assertIsNone(self.get(f"{path}&token={TOKEN}", OUTSIDE))
+                self.assertEqual(self.get(path, Host="abc.trycloudflare.com").status_code, 403)
+                self.assertEqual(self.get(path, Origin="https://evil.example").status_code, 403)
+
     def test_this_machine_needs_no_token(self) -> None:
         self.assertIsNone(self.get("/ws?device=fold"))
         self.assertIsNone(self.get("/control"))
+
+
+class CompressionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_the_screen_of_a_phone_is_not_deflated_but_the_pages_are_as_before(self) -> None:
+        self.addCleanup(director.SESSIONS.clear)
+        async with serve(director.ws_handler, "127.0.0.1", 0, process_request=director.process_request) as server:
+            port = server.sockets[0].getsockname()[1]
+            for path, extensions in (("/cast?watch=fold", 0), ("/cast?device=fold", 0), ("/cast?device=fold&tool=1", 0), ("/ws?device=fold", 1)):
+                with self.subTest(path):
+                    async with connect(f"ws://127.0.0.1:{port}{path}") as ws:  # offers permessage-deflate by itself
+                        self.assertEqual(len(ws.protocol.extensions), extensions)
 
 
 if __name__ == "__main__":

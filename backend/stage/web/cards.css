@@ -1,0 +1,165 @@
+/* Conversation support: the band of cards, the sign at the top and the sheet behind it. Its colours are its own, not those of the scene: it has to be read at a glance over
+   a video, a bright drawing and the night alike. Nothing here is blurred or blended, so that a song under it keeps its frames. */
+:root { --k-ground: #11141d; --k-raised: #1c202c; --k-line: #ffffff24; --k-ink: #f5f7fc; --k-quiet: #b3bacb; --k-mark: #8fd3ff; --k-on: #2f9e6e; }
+
+#cards { position: fixed; z-index: 24; left: 12px; right: 12px; top: calc(84px + var(--queue-extra, 0px)); display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+.k-card { position: relative; box-sizing: border-box; width: min(480px, 100%); padding: 13px 16px 14px; border-radius: 20px; overflow: hidden; background: var(--k-ground); color: var(--k-ink); border: 1px solid var(--k-line);
+  font: 400 15.5px/1.5 var(--ui); word-break: keep-all; overflow-wrap: anywhere; text-align: left; }
+#cards .k-card { pointer-events: auto; touch-action: pan-y; box-shadow: 0 6px 20px #0008; display: flex; flex-direction: column; max-height: min(46vh, 400px); }
+#cards .k-card:is(.k-is-scripture, .k-is-sheet) { max-height: min(62vh, 560px); }
+.k-card header { display: flex; align-items: flex-start; gap: 10px; flex: none; }
+#cards .k-card header { padding-right: 34px; }
+.k-card header > div { flex: 1; min-width: 0; }
+.k-card h2 { margin: 0; font: 700 18px/1.34 var(--ui); letter-spacing: -.01em; text-wrap: balance; }
+.k-kind { display: block; font: 600 12px/1.4 var(--ui); color: var(--k-mark); }
+.k-wait { flex: none; font: 500 12px/1.6 var(--ui); color: var(--k-quiet); }
+.k-wait::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--k-mark); vertical-align: 2px; animation: k-wait 1.2s ease-in-out infinite alternate; }
+@keyframes k-wait { to { opacity: .2; } }
+.k-body { min-height: 0; overflow-y: auto; scrollbar-width: none; }
+.k-body > :first-child { margin-top: 6px; }
+.k-text { margin: 4px 0 0; }
+.k-point { padding-left: 12px; text-indent: -12px; }
+.k-point::before { content: '· '; color: var(--k-mark); }
+.k-source { flex: none; margin: 8px 0 0; font: 400 12px/1.4 var(--ui); color: var(--k-quiet); }
+.k-photo { margin: 0; border-radius: 12px; overflow: hidden; background: #fff; }
+.k-photo img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.k-beside { display: grid; grid-template-columns: 116px 1fr; gap: 14px; align-items: start; }
+.k-beside .k-photo { height: 116px; }
+.k-beside .k-text { margin-top: 0; }
+.k-gallery { display: flex; gap: 8px; }
+.k-gallery .k-photo { flex: 1; min-width: 0; height: 104px; }
+.k-gallery + .k-text { margin-top: 8px; }
+.k-facts { margin: 6px 0 0; display: grid; grid-template-columns: fit-content(42%) 1fr; column-gap: 14px; } /* all values begin at one line */
+.k-facts > div { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; padding: 5px 0; border-top: 1px solid var(--k-line); }
+.k-facts > div:first-child { border: 0; }
+.k-facts dt { color: var(--k-quiet); }
+.k-facts dd { margin: 0; font-weight: 600; }
+.k-number { margin: 2px 0 0; font: 800 40px/1.15 var(--ui); letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.k-number small { margin-left: 5px; font-size: 18px; font-weight: 600; letter-spacing: 0; }
+.k-items { margin: 6px 0 0; padding: 0 0 0 20px; }
+.k-items li { margin: 3px 0; }
+.k-items li::marker { color: var(--k-mark); }
+.k-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.k-sides section + section { border-left: 1px solid var(--k-line); padding-left: 14px; }
+.k-sides h3 { margin: 0; font: 700 15px/1.4 var(--ui); color: var(--k-mark); }
+.k-sides .k-items { padding-left: 20px; }
+.k-verses { font-size: 17px; line-height: 1.62; }
+.k-verses p { margin: 0 0 6px; }
+.k-verses b { margin-right: 7px; font: 600 12px/1 var(--ui); color: var(--k-mark); vertical-align: 2px; }
+.k-sheet .k-photo img { height: auto; object-fit: contain; }
+.k-close { position: absolute; right: 2px; top: 2px; width: 44px; height: 44px; border: 0; background: none; color: var(--k-quiet); font: 400 24px/1 var(--ui); cursor: pointer; }
+.k-life { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--k-mark); opacity: .55; transform-origin: 0 50%; will-change: transform; }
+.k-kept { border-color: var(--k-mark) !important; }
+.k-buttons { flex: none; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.k-buttons button { min-height: 46px; padding: 8px 18px; border-radius: 23px; border: 1px solid var(--k-line); background: var(--k-raised); color: var(--k-ink); font: 600 15px/1.2 var(--ui); cursor: pointer; }
+.k-buttons button:active { background: #333a4d; }
+.k-small { padding: 9px 16px !important; }
+.k-small > :is(.k-body, .k-source, .k-life, .k-buttons), .k-small .k-kind { display: none; }
+.k-small h2 { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.k-small .k-close { top: -1px; }
+
+/* The native clock and settings occupy the first 44px. The second row leaves the centre open for the queue. */
+:is(#sign, #onair) { position: fixed; z-index: 24; top: 44px; height: 40px; padding: 0 6px; display: flex; align-items: center; border: 0; background: none; color: var(--k-ink); font: 600 12.5px/1 var(--ui); cursor: pointer; }
+#sign { left: 6px; }
+#onair { right: 6px; }
+#onair[hidden] { display: none; }
+#onair.on { z-index: 27; }
+#sign span { overflow: hidden; text-overflow: ellipsis; }
+body:has(#onair.on) #sign { max-width: calc(100% - 158px); }
+:is(#sign, #onair) span { padding: 6px 11px 7px 25px; border-radius: 15px; border: 1px solid #ffffff30; background: #11141dd9; color: var(--k-quiet); white-space: nowrap; }
+:is(#sign, #onair) i { position: absolute; left: 17px; width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--k-quiet); }
+:is(#sign, #onair).on span { color: var(--k-ink); border-color: #5fd6a266; }
+:is(#sign, #onair).on i { background: #5fd6a2; box-shadow: none; }
+:is(#sign, #onair).rests i { background: #e6b35a; }
+body.scenery :is(#sign:not(.on), #dock) { opacity: 0; pointer-events: none; transition: opacity .8s; }
+body.scenery #dock button { pointer-events: none; }
+body:is(.performing, .answering) :is(#sign:not(.on), #onair:not(.on, .there)) { opacity: 0; pointer-events: none; }
+
+/* The queue: the sub-tasks of his agent that wait for their turn or run, as pills beside the sign (web/queue.js). It lies above whatever the screen shows, a song
+   included: that is when he wonders what became of his words. What waits for him is filled; what runs has a bright dot and a whole edge; what waits for its turn
+   has a broken edge and a hollow dot. The two that wait say so in words: a look alone does not tell them apart. The ground of a pill is nearly solid, so that its
+   words read the same over a bright sky and over a dark video, and what steps back does so a little only (a visual review, 2026-12-25: fainter words were
+   "buried" in a dark scene). */
+#queue { position: fixed; z-index: 24; left: 150px; right: 6px; top: 40px; height: 44px; display: flex; gap: 6px; justify-content: flex-start; align-items: center; overflow: hidden; pointer-events: none; }
+#queue:empty { display: none; }
+#queue .q-pill { flex: none; box-sizing: border-box; height: 30px; padding: 0 10px 0 8px; border-radius: 15px; border: 1px solid #ffffff45; background: #11141df2; color: var(--k-ink);
+  font: 600 13px/1 var(--ui); display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+#queue .q-pill[hidden] { display: none; }
+#queue .q-pill i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--k-mark); }
+#queue .q-pill b { font-weight: 500; }
+#queue .q-short { display: none; }
+#queue .q-pill > span { min-width: 2.6em; overflow: hidden; text-overflow: ellipsis; }
+#queue .q-pill > :is(i, b, svg) { flex: none; }
+#queue .q-more { padding: 0 10px; } /* it takes the look of the kind it counts (web/queue.js) */
+#queue .q-more > span { min-width: 0; }
+#queue .q-wait { color: #ffffff; border: 1px dashed #ffffff8f; background: #3a4050; } /* a lighter ground than the rest, the same over a bright sky and over a dark video: it has not begun */
+#queue .q-wait i { width: 9px; height: 9px; background: none; box-shadow: inset 0 0 0 2px #ffffff; }
+#queue .q-ask { border-color: #5fd6a2; background: #5fd6a2; color: #08281b; }
+#queue .q-ask i { background: #08281b; }
+#queue .q-ask b { font-weight: 800; }
+#queue.q-squeeze .q-wait > b { display: none; } /* a narrow row: first the word of the one that waits. Its lighter ground, broken edge and hollow dot stay and say it */
+#queue.q-plain .q-ask > b { display: none; } /* narrower: the filled green alone says that it waits for him */
+#queue.q-brief .q-ask > b { display: none; } /* narrower still: the word of the one that waits for him is not lost but shortened ("q-short"), and the pills have less air */
+#queue.q-brief .q-ask > .q-short { display: inline; }
+#queue.q-brief.q-tight .q-pill { gap: 3px; padding-right: 6px; }
+#queue.q-brief.q-tight .q-more { padding: 0 4px; } /* and the count is a narrow pill: white words alone would vanish over a bright sky */
+#queue.q-brief .q-pill > svg { display: none; } /* and the lock goes with it: the words of the label say whether it is his mail or his calendar */
+#queue.q-tight .q-pill { flex: 0 1 auto; min-width: 0; padding: 0 7px 0 6px; gap: 4px; } /* narrower still: less air in a pill, and then some of the label; a pill stays 6px from the next */
+#queue.q-tight .q-more { padding: 0 8px; }
+@media (orientation: portrait) and (max-width: 540px) {
+  #queue { top: 84px; }
+  body:has(#queue:not(:empty)) { --queue-extra: 44px; }
+}
+
+#support { position: fixed; inset: 0; z-index: 28; display: flex; justify-content: center; align-items: stretch; padding: 50px 10px 12px; background: #030408c7; }
+#support[hidden] { display: none; }
+body.app #support { padding-bottom: 112px; } /* the app's mute button stays free: the record begins and rests with it */
+.r-panel { box-sizing: border-box; width: min(620px, 100%); overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; padding: 0 18px 22px; border-radius: 24px; border: 1px solid var(--k-line);
+  background: var(--k-ground); color: var(--k-ink); font: 400 15.5px/1.55 var(--ui); word-break: keep-all; overflow-wrap: anywhere; scrollbar-width: none; }
+.r-panel h1 { flex: 1; min-width: 0; margin: 0; font: 700 20px/1.3 var(--ui); letter-spacing: -.01em; }
+.r-panel section > h2 { margin: 22px 0 8px; font: 600 14px/1.4 var(--ui); color: var(--k-quiet); }
+.r-panel :is(section, .r-list) > h3 { margin: 14px 0 4px; font: 600 13.5px/1.4 var(--ui); color: var(--k-mark); }
+.r-panel :is(section, .r-line) > p, .r-panel > p { margin: 0; }
+.r-panel button { cursor: pointer; font-family: var(--ui); color: inherit; }
+.r-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 10px; margin: 0 -18px; padding: 12px 8px 10px 18px; background: var(--k-ground); }
+.r-head:has(.r-back) { padding-left: 4px; }
+.r-x { flex: none; width: 46px; height: 46px; border: 0; background: none; font-size: 26px; line-height: 1; }
+.r-about { color: var(--k-quiet); }
+.r-news:not(:empty) { margin-top: 8px; color: #ffc27a; }
+.r-switch { flex: none; position: relative; width: 60px; height: 46px; border: 0; background: none; }
+.r-switch::before { content: ''; position: absolute; inset: 7px 2px; border-radius: 16px; background: #4a5164; transition: background .2s; }
+.r-switch i { position: absolute; left: 5px; top: 10px; width: 26px; height: 26px; border-radius: 50%; background: #fff; transition: transform .2s; }
+.r-switch.on::before { background: var(--k-on); }
+.r-switch.on i { transform: translateX(24px); }
+.r-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.r-chips button { min-height: 44px; padding: 8px 16px; border-radius: 22px; border: 1px solid var(--k-line); background: var(--k-raised); font-size: 15px; font-weight: 500; }
+.r-chips button.on { background: var(--k-ink); color: var(--k-ground); border-color: var(--k-ink); font-weight: 700; }
+.r-field { box-sizing: border-box; width: 100%; margin-top: 8px; padding: 12px 14px; border-radius: 14px; border: 1px solid #ffffff3d; background: #0b0d14; color: var(--k-ink); font: 400 16px/1.4 var(--ui); user-select: text; -webkit-user-select: text; }
+.r-field::placeholder { color: #98a0b3; }
+.r-records .r-field, .r-panel section > form:first-of-type .r-field { margin-top: 0; }
+.r-chips + form .r-field { margin-top: 8px !important; }
+.r-row { display: block; width: 100%; padding: 11px 14px; margin: 6px 0 0; border: 1px solid transparent; border-radius: 14px; background: var(--k-raised); text-align: left; }
+.r-row b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font: 600 15.5px/1.42 var(--ui); }
+.r-row small { font: 400 13px/1.5 var(--ui); color: var(--k-quiet); }
+.r-row.on { border-color: #5fd6a266; }
+.r-none { padding: 16px 0; color: var(--k-quiet); }
+.r-summary { margin-top: 16px; padding: 2px 16px 14px; border-radius: 16px; background: var(--k-raised); }
+.r-panel .r-summary > h2 { margin-top: 12px; }
+.r-summary ul { margin: 6px 0 0; padding-left: 18px; }
+.r-summary li { margin: 4px 0; }
+.r-summary li::marker { color: var(--k-mark); }
+.r-wide { display: block; width: 100%; min-height: 48px; margin-top: 16px; border-radius: 16px; border: 1px solid var(--k-line); background: var(--k-raised); font-size: 15px; font-weight: 600; }
+.r-wide:disabled { color: var(--k-quiet) !important; }
+.r-forget { margin-top: 28px; color: #ff9d92 !important; }
+.r-forget.sure { background: #6b231d; color: #fff !important; }
+.r-line { position: relative; padding: 3px 0 3px 74px; user-select: text; -webkit-user-select: text; }
+.r-line time { position: absolute; left: 0; top: 6px; font: 400 12px/1.6 var(--ui); color: var(--k-quiet); font-variant-numeric: tabular-nums; }
+.r-asked p { font-weight: 700; color: var(--k-mark); }
+.r-song p { font-style: italic; color: var(--k-quiet); }
+.r-line .k-card { background: var(--k-raised); padding: 10px 14px 12px; border-radius: 16px; width: 100%; }
+
+@media (orientation: landscape) {
+  #cards { left: auto; right: 14px; top: 50px; width: min(344px, 37vw); } /* beside her, not over her */
+  #cards .k-card { max-height: min(44vh, 400px); }
+  body.asked-side #cards { right: auto; left: 14px; } /* a question stands at the right */
+}

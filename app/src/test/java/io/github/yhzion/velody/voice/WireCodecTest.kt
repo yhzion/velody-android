@@ -16,7 +16,6 @@ class WireCodecTest {
                 device = "samsung SM-F971N",
                 appVersion = "1.0.0",
                 mode = Mode.TAP,
-                wake = true,
                 location = LocationPayload(37.5, 127.0, 12.5),
             ),
         )
@@ -24,26 +23,25 @@ class WireCodecTest {
         assertEquals("samsung SM-F971N", json.getString("device"))
         assertEquals("1.0.0", json.getString("app_version"))
         assertEquals("tap", json.getString("mode"))
-        assertTrue(json.getBoolean("wake"))
+        assertFalse("the gateway takes a phone that says nothing of it for one that waits for a call", json.getBoolean("wake"))
         val loc = json.getJSONObject("location")
         assertEquals(37.5, loc.getDouble("lat"), 1e-9)
         assertEquals(127.0, loc.getDouble("lon"), 1e-9)
         assertEquals(12.5, loc.getDouble("accuracy"), 1e-9)
 
-        val noLoc = JSONObject(WireCodec.hello("d", "1", Mode.IDLE, false, null))
+        val noLoc = JSONObject(WireCodec.hello("d", "1", Mode.IDLE, null))
         assertEquals("idle", noLoc.getString("mode"))
-        assertFalse(noLoc.getBoolean("wake"))
         assertTrue(noLoc.isNull("location"))
         assertFalse("no playback reference is not claimed", noLoc.getBoolean("aecho"))
     }
 
     @Test
     fun encodesQuestionsAndAnswers() {
-        val hello = JSONObject(WireCodec.hello("d", "1", Mode.CONTINUOUS, true, null, aecho = true))
+        val hello = JSONObject(WireCodec.hello("d", "1", Mode.CONTINUOUS, null, aecho = true))
         assertTrue(hello.getBoolean("aecho"))
-        val mode = JSONObject(WireCodec.setMode(Mode.TAP, "orb_tap", 0.01f, true))
+        val mode = JSONObject(WireCodec.setMode(Mode.TAP, "orb_hold", true))
         assertTrue(mode.getBoolean("aecho"))
-        assertFalse(JSONObject(WireCodec.setMode(Mode.TAP, "orb_tap")).has("aecho"))
+        assertFalse(JSONObject(WireCodec.setMode(Mode.TAP, "orb_hold")).has("aecho"))
 
         val answer = JSONObject(WireCodec.answer("q7", "네 하세요"))
         assertEquals("answer", answer.getString("type"))
@@ -68,10 +66,11 @@ class WireCodecTest {
 
     @Test
     fun encodesControlMessages() {
-        val setMode = JSONObject(WireCodec.setMode(Mode.CONTINUOUS, "orb_long_press"))
+        val setMode = JSONObject(WireCodec.setMode(Mode.CONTINUOUS, "orb_unmute"))
         assertEquals("set_mode", setMode.getString("type"))
         assertEquals("continuous", setMode.getString("mode"))
-        assertEquals("orb_long_press", setMode.getString("reason"))
+        assertEquals("orb_unmute", setMode.getString("reason"))
+        assertEquals("release", JSONObject(WireCodec.release()).getString("type"))
 
         val location = JSONObject(WireCodec.location(37.1, 127.2, 8.0))
         assertEquals("location", location.getString("type"))
@@ -94,6 +93,15 @@ class WireCodecTest {
         assertEquals("mind", setModel.getString("slot"))
         assertEquals("p/m", setModel.getString("id"))
 
+        assertEquals("connectors", JSONObject(WireCodec.connectors()).getString("type"))
+        val setConnector = JSONObject(WireCodec.setConnector("company", "mail", true))
+        assertEquals("set_connector company mail true", listOf("type", "id", "name", "on").joinToString(" ") { setConnector.get(it).toString() })
+
+        assertEquals("connect microsoft", JSONObject(WireCodec.connect("microsoft")).run { getString("type") + " " + getString("id") })
+        assertEquals("disconnect microsoft", JSONObject(WireCodec.disconnect("microsoft")).run { getString("type") + " " + getString("id") })
+        val signedIn = JSONObject(WireCodec.signedIn(mapOf("state" to "s", "code" to "c")))
+        assertEquals("signed_in s c", listOf("type", "state", "code").joinToString(" ") { signedIn.getString(it) })
+
         val music = JSONObject(WireCodec.music("pause"))
         assertEquals("music", music.getString("type"))
         assertEquals("pause", music.getString("action"))
@@ -103,6 +111,11 @@ class WireCodecTest {
         assertEquals("track-9", playback.getString("track_id"))
         assertEquals(1234L, playback.getLong("position_ms"))
         assertTrue(playback.getBoolean("playing"))
+        val tail = JSONObject(WireCodec.playback("track-9", 1000, true, 1, "track-3", "first"))
+        assertEquals(1, tail.getInt("remaining"))
+        assertEquals("track-3", tail.getString("next_id"))
+        assertEquals("first", tail.getString("playlist"))
+        assertFalse(playback.has("remaining"))
 
         val ping = JSONObject(WireCodec.ping(42L))
         assertEquals("ping", ping.getString("type"))
@@ -152,6 +165,22 @@ class WireCodecTest {
             models.catalog,
         )
 
+        val connectors = WireCodec.decodeServerEvent(
+            """{"type":"connectors","items":[{"id":"company","name":"회사 메일과 일정","by":"Microsoft 365, Claude를 통해","about":"읽기만 해요.","state":"off","status":"로그인 풀림","note":"다시 로그인하면 돼요.","read":"5분 전에 읽었어요","reads":[{"id":"mail","title":"메일","on":true},{"id":"calendar","title":"일정"}],"account":"boss@company.example","trouble":"안 됐어요.","connect":"연결","disconnect":"연결 끊기","again":"다시 확인","share":"승인해 주세요."},{"id":"later","name":"나중에 생길 것","something_new":1}]}""",
+        ) as ServerEvent.Connectors
+        assertEquals(
+            Connector(
+                "company", "회사 메일과 일정", "Microsoft 365, Claude를 통해", "읽기만 해요.", "off", "로그인 풀림", "다시 로그인하면 돼요.", "5분 전에 읽었어요",
+                listOf(ConnectorRead("mail", "메일", true), ConnectorRead("calendar", "일정", false)),
+                "boss@company.example", "안 됐어요.", "연결", "연결 끊기", "다시 확인", "승인해 주세요.",
+            ),
+            connectors.items.first(),
+        )
+        assertEquals("another service needs no new app", "나중에 생길 것", connectors.items.last().name)
+
+        assertEquals(ServerEvent.SignIn("https://login.example/x"), WireCodec.decodeServerEvent("""{"type":"sign_in","id":"microsoft","url":"https://login.example/x"}"""))
+        for (url in listOf("http://login.example", "intent://x", "")) assertNull(WireCodec.decodeServerEvent("""{"type":"sign_in","id":"microsoft","url":"$url"}"""))
+
         val error = WireCodec.decodeServerEvent("""{"type":"error","code":"busy","message":"잠시만요"}""")
                 as ServerEvent.Error
         assertEquals("busy", error.code)
@@ -177,6 +206,8 @@ class WireCodecTest {
         assertEquals("tr1", track.id)
         assertEquals(185000L, track.durationMs)
         assertEquals("/media/tr1", track.url)
+        assertEquals("겨울 잠", track.title)
+        assertEquals("벨로디", track.artist)
 
         val play = WireCodec.decodeServerEvent(
             """{"type":"music","action":"play","track":{"id":"tr1","title":"겨울 잠","artist":"벨로디","duration_ms":1000,"url":"http://h/media/tr1"},"tracks":[]}""",
@@ -222,5 +253,11 @@ class WireCodecTest {
         assertNull(WireCodec.parseColor("#12345"))
         assertNull(WireCodec.parseColor("#gggggg"))
         assertNull(WireCodec.parseColor(null))
+    }
+
+    @Test
+    fun onlyACarIsNamedOne() {
+        assertTrue(JSONObject(WireCodec.aecho(AudioInUse(true, "bt_sco", "bt_sco", inCar = true))).getBoolean("car"))
+        assertFalse(JSONObject(WireCodec.aecho(AudioInUse(true, "bt_sco", "bt_sco"))).has("car"))
     }
 }

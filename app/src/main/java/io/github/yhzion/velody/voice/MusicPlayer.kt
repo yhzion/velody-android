@@ -10,7 +10,7 @@ import android.media.AudioManager
 import android.media.MediaPlayer
 import android.util.Log
 import androidx.core.content.ContextCompat
-import java.util.ArrayDeque
+import kotlin.random.Random
 
 fun resolveMediaUrl(url: String?, baseUrl: String): String? {
     val raw = url?.trim().orEmpty()
@@ -36,6 +36,107 @@ fun musicQueueAdditions(track: Track?, tracks: List<Track>): List<Track> {
     track?.let { additions.add(it) }
     additions.addAll(tracks)
     return additions.distinctBy { it.id }
+}
+
+/** History is the order actually heard. Turning shuffle off restores the order of the unplayed tracks. */
+internal class PlayOrder(private val random: Random = Random.Default) {
+    private val past = ArrayDeque<PlaylistEntry>()
+    private val forward = ArrayDeque<PlaylistEntry>()
+    private val waiting = mutableListOf<PlaylistEntry>()
+    private var serial = 0L
+    private var active: PlaylistEntry? = null
+    private var snapshot: Playlist? = null
+    var shuffle = false
+        private set
+    val previous get() = past.isNotEmpty()
+    val next get() = (forward.firstOrNull() ?: waiting.firstOrNull())?.track
+    val remaining get() = waiting.size + forward.size
+
+    fun clear() {
+        past.clear()
+        forward.clear()
+        waiting.clear()
+        shuffle = false
+        active = null
+        snapshot = null
+    }
+
+    fun start(track: Track) {
+        active = PlaylistEntry(++serial, track)
+        snapshot = null
+    }
+
+    fun playlist(): Playlist? {
+        val now = active ?: return null
+        return snapshot ?: Playlist(now.key, buildList(past.size + remaining + 1) {
+            addAll(past)
+            add(now)
+            addAll(forward)
+            addAll(waiting)
+        }).also { snapshot = it }
+    }
+
+    fun add(tracks: List<Track>) {
+        for (track in tracks) {
+            if (waiting.any { it.track.id == track.id } || forward.any { it.track.id == track.id }) continue
+            val split = waiting.indexOfFirst { it.track.radio }.let { if (it < 0) waiting.size else it }
+            val first = if (track.radio) split else 0
+            val last = if (track.radio) waiting.size else split
+            waiting.add(if (shuffle) random.nextInt(first, last + 1) else last, PlaylistEntry(++serial, track))
+            snapshot = null
+        }
+    }
+
+    fun toggle() {
+        shuffle = !shuffle
+        if (shuffle) waiting.shuffle(random) else waiting.sortBy { it.key }
+        waiting.sortBy { it.track.radio }
+        snapshot = null
+    }
+
+    private fun remember(current: Track?) {
+        if (current == null) return
+        if (past.size == 100) past.removeFirst()
+        past.addLast(active ?: PlaylistEntry(++serial, current))
+    }
+
+    private fun take(entry: PlaylistEntry): Track {
+        active = entry
+        snapshot = null
+        return entry.track
+    }
+
+    /** Going back retraces history. Picking an unheard song leaves the other requests queued. */
+    fun select(current: Long, key: Long): Track? {
+        val now = active ?: return null
+        if (now.key != current || key == current) return null
+        val before = past.indexOfFirst { it.key == key }
+        if (before >= 0) {
+            forward.addFirst(now)
+            while (past.lastIndex > before) forward.addFirst(past.removeLast())
+            return take(past.removeLast())
+        }
+        val replay = forward.indexOfFirst { it.key == key }
+        val chosen = if (replay >= 0) forward.removeAt(replay) else {
+            val index = waiting.indexOfFirst { it.key == key }
+            if (index < 0) return null
+            waiting.removeAt(index)
+        }
+        remember(now.track)
+        return take(chosen)
+    }
+
+    fun advance(current: Track?): Track? {
+        val chosen = forward.removeFirstOrNull() ?: waiting.removeFirstOrNull() ?: return null
+        remember(current)
+        return take(chosen)
+    }
+
+    fun back(current: Track): Track? {
+        val chosen = past.removeLastOrNull() ?: return null
+        forward.addFirst(active ?: PlaylistEntry(++serial, current))
+        return take(chosen)
+    }
 }
 
 /** Remembers that a call or another app silenced a song, so that it goes on afterwards, and only then. */
@@ -80,7 +181,11 @@ internal class MusicPlayer(
     private var pendingPlay = false
     private val interruption = Interruption()
     private var current: Track? = null
-    private val queue = ArrayDeque<Track>()
+    private val queue = PlayOrder()
+    private var repeatOne = false
+    private var standby: MediaPlayer? = null
+    private var waitingFor: Track? = null
+    private var buffered = false
     @Volatile
     private var playing = false
     private var positionMs = 0L
@@ -159,9 +264,11 @@ internal class MusicPlayer(
 
                 "play" -> { // always a new playlist: nothing of the old one may follow it
                     queue.clear()
+                    repeatOne = false
                     val chosen = track ?: tracks.firstOrNull()
-                    if (track == null && tracks.size > 1) queue.addAll(tracks.drop(1))
+                    queue.add(tracks.filter { it.id != chosen?.id })
                     if (chosen != null) {
+                        queue.start(chosen)
                         playTrack(chosen)
                     } else {
                         emit()
@@ -169,13 +276,45 @@ internal class MusicPlayer(
                 }
 
                 "queue" -> {
-                    for (item in musicQueueAdditions(track, tracks)) queue.addLast(item)
+                    val now = current ?: return@run
+                    queue.add(musicQueueAdditions(track, tracks).filter { it.id != now.id && it.playlist == now.playlist })
+                    preheat()
+                    emit()
+                }
+
+                "previous" -> {
+                    val now = current ?: return@run
+                    queue.back(now)?.let { playTrack(it) }
+                }
+
+                "shuffle" -> {
+                    if (current == null) return@run
+                    queue.toggle()
+                    preheat()
+                    emit()
+                }
+
+                "repeat_one" -> {
+                    if (current == null) return@run
+                    repeatOne = !repeatOne
+                    if (prepared) player?.isLooping = repeatOne
+                    sendPlayback()
+                    preheat()
                     emit()
                 }
 
                 "stop" -> stopInternal()
                 else -> Log.w(TAG, "unknown music action $action")
             }
+        }
+    }
+
+    fun select(currentKey: Long, key: Long) {
+        thread.run {
+            val old = current ?: return@run
+            val chosen = queue.select(currentKey, key) ?: return@run
+            sendMessage(WireCodec.playback(old.id, positionMs, false))
+            playTrack(chosen)
         }
     }
 
@@ -192,7 +331,7 @@ internal class MusicPlayer(
     }
 
     fun next() {
-        thread.run { advanceInternal() }
+        thread.run { if (queue.next != null) advanceInternal() }
     }
 
     fun stop() {
@@ -238,7 +377,67 @@ internal class MusicPlayer(
         }
     }
 
+    private val attributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+        .build()
+
+    private fun unchain() {
+        val next = standby ?: return
+        standby = null
+        waitingFor = null
+        if (buffered) runCatching { player?.setNextMediaPlayer(null) }
+        buffered = false
+        next.release()
+    }
+
+    /** Only one decoder ahead; Android starts it at the end of this track without a round trip through the gateway. */
+    private fun preheat() {
+        val active = player ?: return
+        if (!prepared) return
+        val track = queue.next.takeUnless { repeatOne }
+        if (track == waitingFor) return
+        unchain()
+        if (track == null) return
+        val url = resolveMediaUrl(track.url, baseUrl()) ?: return
+        val next = MediaPlayer()
+        standby = next
+        waitingFor = track
+        try {
+            next.setAudioAttributes(attributes)
+            next.setOnPreparedListener {
+                if (player !== active || standby !== next) return@setOnPreparedListener
+                next.setVolume(volume, volume)
+                buffered = true
+                try {
+                    active.setNextMediaPlayer(next)
+                } catch (e: RuntimeException) {
+                    Log.w(TAG, "handoff unavailable; will start the prepared player on completion", e)
+                }
+            }
+            listen(next)
+            next.setDataSource(url)
+            next.prepareAsync()
+        } catch (e: Exception) {
+            Log.w(TAG, "cannot prepare the next track", e)
+            unchain()
+        }
+    }
+
+    private fun listen(mp: MediaPlayer) {
+        mp.setOnCompletionListener { if (player === mp) onCompleted() }
+        mp.setOnErrorListener { _, what, extra ->
+            Log.w(TAG, "player error what=$what extra=$extra")
+            when (mp) {
+                standby -> unchain()
+                player -> advanceInternal(fromError = true)
+            }
+            true
+        }
+    }
+
     private fun playTrack(track: Track) {
+        handler.removeCallbacks(tickRunnable)
         releasePlayer()
         interruption.forget()
         current = track
@@ -249,8 +448,7 @@ internal class MusicPlayer(
         val base = baseUrl()
         val resolved = if (base.isBlank()) null else resolveMediaUrl(track.url, base)
         if (resolved == null) {
-            sendPlayback()
-            emit()
+            advanceInternal(fromError = true)
             return
         }
         val mp = MediaPlayer()
@@ -258,15 +456,11 @@ internal class MusicPlayer(
         volume = 1f // a new player's own
         applyVolume(voiceLevel())
         try {
-            mp.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build(),
-            )
+            mp.setAudioAttributes(attributes)
             mp.setOnPreparedListener {
                 if (player !== mp) return@setOnPreparedListener
                 prepared = true
+                mp.isLooping = repeatOne
                 if (pendingPlay) {
                     pendingPlay = false
                     if (requestFocus()) {
@@ -279,29 +473,17 @@ internal class MusicPlayer(
                         }
                     }
                 }
+                preheat()
                 sendPlayback()
                 emit()
             }
-            mp.setOnCompletionListener {
-                if (player === mp) onCompleted()
-            }
-            mp.setOnErrorListener { _, what, extra ->
-                Log.w(TAG, "player error what=$what extra=$extra")
-                if (player === mp) {
-                    playing = false
-                    handler.removeCallbacks(tickRunnable)
-                    releasePlayer()
-                    sendPlayback()
-                    advanceInternal(fromError = true)
-                }
-                true
-            }
+            listen(mp)
             mp.setDataSource(resolved)
             mp.prepareAsync()
         } catch (e: Exception) {
-            Log.e(TAG, "prepare failed for $resolved", e)
-            releasePlayer()
-            playing = false
+            Log.e(TAG, "prepare failed", e)
+            advanceInternal(fromError = true)
+            return
         }
         emit()
     }
@@ -339,42 +521,60 @@ internal class MusicPlayer(
     }
 
     private fun onCompleted() {
-        val finished = current
-        playing = false
-        handler.removeCallbacks(tickRunnable)
-        if (finished != null) {
-            val endPos = maxOf(positionMs, finished.durationMs)
-            sendMessage(WireCodec.playback(finished.id, endPos, false))
-        }
-        releasePlayer()
-        prepared = false
-        pendingPlay = true
-        if (queue.isNotEmpty()) {
-            playTrack(queue.removeFirst())
-        } else {
-            current = null
+        if (repeatOne) {
+            player?.seekTo(0)
+            if (playing) player?.start()
             positionMs = 0L
-            abandonFocus()
+            sendPlayback()
             emit()
+            return
         }
+        positionMs = maxOf(positionMs, current?.durationMs ?: 0)
+        advanceInternal()
     }
 
     private fun advanceInternal(fromError: Boolean = false) {
         val old = current
-        if (old != null && !fromError) sendMessage(WireCodec.playback(old.id, positionMs, false))
-        releasePlayer()
-        playing = false
-        handler.removeCallbacks(tickRunnable)
-        prepared = false
-        pendingPlay = true
-        if (queue.isNotEmpty()) {
-            playTrack(queue.removeFirst())
-        } else {
+        if (old != null) sendMessage(WireCodec.playback(old.id, positionMs, false))
+        val next = queue.advance(if (fromError) null else old)
+        if (next == null) {
             current = null
-            positionMs = 0L
-            abandonFocus()
-            emit()
+            stopInternal()
+            sendMessage(WireCodec.music("stop"))
+            return
         }
+        val ready = standby
+        if (ready == null || !buffered || waitingFor != next) {
+            playTrack(next)
+            return
+        }
+        standby = null
+        waitingFor = null
+        buffered = false
+        releasePlayer()
+        interruption.forget()
+        current = next
+        positionMs = 0
+        player = ready
+        prepared = true
+        pendingPlay = false
+        playing = false
+        try {
+            if (requestFocus()) {
+                if (!ready.isPlaying) ready.start()
+                playing = true
+                startTick()
+            } else if (ready.isPlaying) {
+                ready.pause()
+            }
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "handoff failed", e)
+            playTrack(next)
+            return
+        }
+        preheat()
+        sendPlayback()
+        emit()
     }
 
     private fun stopInternal() {
@@ -395,12 +595,14 @@ internal class MusicPlayer(
         current = null
         positionMs = 0L
         queue.clear()
+        repeatOne = false
         interruption.forget()
         abandonFocus()
         emit()
     }
 
     private fun releasePlayer() {
+        unchain()
         val mp = player
         player = null
         if (mp != null) {
@@ -462,6 +664,7 @@ internal class MusicPlayer(
         volume = wanted
         try {
             player?.setVolume(wanted, wanted)
+            if (buffered) standby?.setVolume(wanted, wanted)
         } catch (_: Exception) {
         }
     }
@@ -473,11 +676,12 @@ internal class MusicPlayer(
 
     private fun sendPlayback() {
         val track = current ?: return
-        sendMessage(WireCodec.playback(track.id, positionMs, playing))
+        sendMessage(WireCodec.playback(track.id, positionMs, playing, if (repeatOne) null else queue.remaining,
+            if (repeatOne) null else queue.next?.id, track.playlist))
     }
 
     private fun emit() {
-        onState(MusicState(current = current, playing = playing, positionMs = positionMs))
+        onState(MusicState(current, playing, positionMs, queue.previous, queue.next != null, queue.shuffle, repeatOne, queue.playlist()))
     }
 
     companion object {

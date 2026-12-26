@@ -17,7 +17,7 @@ Server-side dependencies (not bundled in the APK):
 - yt-dlp — The Unlicense.
 - MAEST (Music Technology Group, Universitat Pompeu Fabra) music model, CC BY-NC-SA 4.0. `backend/stage/palate_genres.npz` holds
   weights of our own that were trained on its output; they are for non-commercial use only, too.
-- YOLOX-m (HumanArt) and RTMW3D-x of MMPose (OpenMMLab) — Apache License 2.0; ONNX Runtime — MIT License; OpenCV — Apache License 2.0.
+- YOLOX-m (HumanArt), RTMW3D-x and RTMPose-m (hand5) of MMPose (OpenMMLab) — Apache License 2.0; ONNX Runtime — MIT License; OpenCV — Apache License 2.0.
   They read a dancer's joints from a video (backend/stage/dance_watch.py). What is read this way stays on the machine that read it:
   no video, picture or movement of a choreography is part of this repository.
 - Haru (higurashi-ai) model and runtime — see the model card for its license.

@@ -15,6 +15,7 @@ from unittest import mock
 from test_stage_sandbox import StageTest, common, cues, director, painter
 
 import foresight
+import lesson
 import prompts
 import streams
 import vectors
@@ -116,7 +117,7 @@ class SessionCase(StageTest):
             yield "".join(f'<cue op="hand" id="h{n}" place="0 .5 .5 .4">x</cue>' for n in range(40)) if who.id.endswith("-parts") else "".join(DRAWN)
 
         self.store = foresight.Store(common.DATA / "none.json")
-        for patch in (mock.patch.object(streams.models, "speak", speak), mock.patch.object(streams, "system_text", lambda: ""),
+        for patch in (mock.patch.object(streams.models, "speak", speak), mock.patch.object(streams, "system_text", lambda: ""), mock.patch.object(streams, "fonts", lambda: {"Jua": "display"}),
                       mock.patch.object(director, "store", lambda: self.store), mock.patch.object(director, "DEFAULT_MODEL", "fake/one"),
                       mock.patch.object(director, "CONTROLS", set())):
             patch.start()
@@ -130,6 +131,63 @@ class SessionCase(StageTest):
 
 
 class SessionTest(SessionCase):
+    def test_weather_is_per_device_and_never_replaces_a_song(self):
+        async def day():
+            page = Page()
+            s = self.session(page)
+            s.resting = False
+            for code, wind, effect in [(61, 3, "rain"), (80, 1, "shower"), (95, 1, "thunder"), (71, 1, "snow"), (75, 14, "blizzard"), (82, 21, "squall")]:
+                with mock.patch.object(foresight, "_weather", return_value={"weather_code": code, "wind_speed_10m": wind, "sunrise": 10, "sunset": 100}) as fetch:
+                    s.outside({"lat": 37.1 + code / 100, "lon": 127.3})
+                    await asyncio.sleep(0.03)
+                    self.assertEqual(page.got[-1]["effect"], effect)
+                    self.assertNotIn("lat", page.got[-1])
+                    self.assertEqual(page.got[-1]["rise"], 10)
+                    self.assertEqual(fetch.call_count, 1)
+            s.outside(None)
+            await s.sky_task
+            self.assertFalse(page.got[-1]["effect"])
+            self.assertEqual(s.board, {})
+        asyncio.run(day())
+
+    def test_two_screens_share_a_forecast_but_not_another_regions_world(self):
+        async def day():
+            a, b = {"lat": 1, "lon": 2}, {"lat": 3, "lon": 4}
+            with mock.patch.object(foresight, "_weather", side_effect=[{"weather_code": 71}, OSError("offline")]) as fetch:
+                both = await asyncio.gather(*(foresight.forecast(a, self.store) for _ in range(2)))
+                self.assertEqual([foresight.effect(w) for w in both], ["snow", "snow"])
+                self.assertEqual(fetch.call_count, 1)
+                with mock.patch.object(foresight.time, "time", return_value=time.time() + 421):
+                    self.assertFalse(await foresight.forecast(a, self.store))
+                self.assertEqual(fetch.call_count, 2)
+            world = foresight.World("snow", "farm", foresight.shape(HELLO), time.time(), list(DRAWN), foresight.region(a))
+            self.store.worlds = [world]
+            self.assertIs(self.store.world(HELLO, foresight.region(a)), world)
+            self.assertIsNone(self.store.world(HELLO, foresight.region(b)))
+            self.assertIsNone(self.store.world(HELLO))
+        asyncio.run(day())
+
+    def test_idle_light_tracks_the_local_sun_not_the_server_clock(self):
+        weather = {"sunrise": 21600, "sunset": 64800}
+        for hour, light in [(5, "night"), (6, "first light"), (12, "day"), (18, "last light"), (19, "night")]:
+            now = foresight.datetime.fromtimestamp(hour * 3600, foresight.KST)
+            self.assertEqual(foresight.describe(now, 1, 2, "", weather, [])["light"], light)
+
+    def test_losing_permission_while_hidden_removes_the_old_sky_on_return(self):
+        async def day():
+            s = self.session(page := Page())
+            await s.rest(foresight.World("rain", "city", 1, 0, list(DRAWN), "old-region"))
+            s.hello = {**s.hello, "seen": False}
+            s.outside(None)
+            s.hello = HELLO
+            s.refresh_sky()
+            await s.sky_task
+            self.assertEqual(page.got[-1]["type"], "clear")
+            self.assertEqual(page.got[-2]["effect"], "")
+            self.assertFalse(s.board)
+            self.internet.assert_not_called()
+        asyncio.run(day())
+
     def test_a_phone_that_is_gone_does_not_hold_up_the_answer_or_the_gateway(self) -> None:
         async def day() -> float:
             s = self.session(Page(gone=True))
@@ -323,6 +381,53 @@ class SessionTest(SessionCase):
             await s.arrive(page, {**HELLO, "have": {"song": 40, "q1": 14}})  # numbers of the server before this one
             return [m["type"] for m in page.got]
         self.assertEqual(asyncio.run(day()), ["moment", "cue"])
+
+    def test_a_page_that_was_away_when_the_screen_was_cleared_clears_it(self) -> None:
+        async def day() -> list:
+            page = Page()
+            s = self.session(page)
+            await s.send({"type": "moment"})
+            await s.send({"type": "cue", "stream": "q1", "xml": DRAWN[1]})
+            had = {**HELLO, "have": dict(s.seqs), "moment": s.moment}
+            s.pages.clear()
+            await s.clear()
+            s.pages.append(page)
+            page.got.clear()
+            await s.arrive(page, had)
+            return [m["type"] for m in page.got]
+        self.store.worlds = []
+        self.assertEqual(asyncio.run(day())[0], "clear")
+
+    def test_nothing_of_a_screen_that_is_over_reaches_the_next_one(self) -> None:
+        """Her own world, a speech and a lesson are sent piece by piece, and a song may begin in between."""
+        async def day(begin) -> list:
+            page, s = Page(), None
+            s = self.session(page)
+            s.hello = HELLO
+            passed, held = s._pass_on, asyncio.Event()
+
+            async def slow(link, msg):
+                if msg["type"] == "stream" and msg["id"] != "song":
+                    await held.wait()
+                await passed(link, msg)
+            s._pass_on = slow
+            older = asyncio.create_task(begin(s))
+            await asyncio.sleep(0.01)
+            s.leave()
+            newer = asyncio.create_task(s.send({"type": "moment"}))
+            await asyncio.sleep(0.01)
+            held.set()
+            await asyncio.gather(older, newer)
+            last = max(i for i, m in enumerate(page.got) if m["type"] == "moment")
+            self.assertGreater(last, 0)
+            return page.got[last + 1:]
+
+        async def lecture(s) -> None:
+            one = lesson.Lecture(s, "q1", "m1")
+            await one._takes_screen()
+            await one._put(DRAWN[1])
+        for begin in (lambda s: s.rest(foresight.World("k", "a", 0.0, 0.0, list(DRAWN))), lambda s: s.speech({"id": "s1", "to": "우리 팀", "occasion": "회식"}), lecture):
+            self.assertEqual(asyncio.run(day(begin)), [])
 
     def test_a_late_light_leaves_velody_and_the_picture_room(self) -> None:
         async def speak(who):

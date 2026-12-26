@@ -2,13 +2,18 @@
 // lines, its pictures), lays the way through them (way.js), has them built beside the page (bake.js) some time before the camera comes, and draws
 // one picture in every frame (space.js), with the lines (verses.js) and Velody in it. Everything is a function of the song's time, so winding and
 // reloading need nothing.
+import { facing } from './encore.js';
 import { KINDS } from './forms.js';
-import { Space } from './space.js';
+import { land } from './obstacles.js';
+import { R } from './blocking.js';
+import { MIDDLE } from './pace.js';
+import { captions, readEnsemble, staged, Troupe } from './ensemble.js';
+import { CAST, Space } from './space.js';
 import { spoken } from './singalong.js';
 import { Singer } from './singer.js';
-import { Painter, PICTURE } from './velody.js';
+import { Painter, PICTURE, Velody } from './velody.js';
 import { Verses } from './verses.js';
-import { lens, linesOf, toward, Way } from './way.js';
+import { lens, linesOf, surface, toward, Way } from './way.js';
 
 const HER = { x: PICTURE / 2, y: PICTURE * 0.54, r: 92 }; // where and how large she is in the picture of her
 const AHEAD = 2; // scenes that are built before the camera is in them
@@ -22,6 +27,12 @@ const rgb = (hex) => [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16) / 25
 const film = (c) => clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), 0, 1) ** (1 / 2.2);
 
 const MOST_POINTS = 1.6e6; // of the picture: the Fold keeps 60 a second with these, and not with the 3.6 million its open screen would ask for
+/** One more drop for a painter that has no page of its own. */
+const cast = (painter, id, palette) => {
+  const root = {};
+  (Painter.all ??= new WeakMap()).set(root, painter);
+  return new Velody(root, `ensemble ${id}`, { palette });
+};
 export class Take {
   constructor(canvas) {
     this.canvas = canvas;
@@ -31,6 +42,12 @@ export class Take {
     this.equip();
     canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
+      for (const scene of this.sets.keys()) this.worker?.postMessage({ drop: scene.id });
+      for (const set of this.sets.values()) set.dispose();
+      this.sets.clear();
+      this.uploads = [];
+      this.troupe?.dispose();
+      this.troupe = null;
       this.able = false;
     });
     canvas.addEventListener('webglcontextrestored', () => {
@@ -41,13 +58,13 @@ export class Take {
       this.equip();
       Object.assign(this.verses, { shapes, cues, beats: this.music?.beats });
       for (const font of shapes.values()) for (const g of font.values()) g.slot = -1;
-      this.sets.clear();
-      this.spot = null;
       this.able = true;
+      if (this.score) this.troupe = new Troupe(this.score, this.painter, cast, HER, 0);
     });
     this.sets = new Map(); // scene -> its Place on the graphics card
     this.uploads = [];
     this.serial = 0;
+    this.witness = false; // a rehearsal sets it before the first scene is ordered: every Place then keeps as `stones` what the worker has built, as boxes
     this.scale = 0.8;
     this.rich = this.many = 1;
     this.end();
@@ -64,8 +81,9 @@ export class Take {
   /** Nothing is known of any song. */
   end() {
     this.singer?.play(null);
-    this.music = this.way = this.next = this.score = null;
-    this.points = [];
+    this.troupe?.dispose();
+    this.troupe = this.score = this.held = this.filmed = null;
+    this.music = this.way = this.next = null;
     this.plan = null;
     this.verses.clear();
     for (const set of this.sets.values()) set.dispose();
@@ -75,6 +93,7 @@ export class Take {
     this.worker = null;
     this.beam = 0;
     this.from = null;
+    this.detail = 1;
     this.turned = false;
   }
 
@@ -84,24 +103,21 @@ export class Take {
     this.lines = linesOf(music);
     this.verses.beats = music.beats;
     this.changed = true;
+    this.engage(music);
+  }
+
+  /** The group that dances to this recording, when one was sent with it. A song that is measured better brings the same one again. */
+  engage({ ensemble, id }) {
+    if (this.score?.same(ensemble, id)) return;
+    this.troupe?.dispose();
+    this.troupe = this.filmed = null;
+    this.score = ensemble ? readEnsemble(ensemble, id) : null;
+    if (this.score && this.able) this.troupe = new Troupe(this.score, this.painter, cast, HER);
   }
 
   /** The scenes of the song; what is near stays as it is. */
   learn(plan) {
     this.plan = plan;
-    this.changed = true;
-  }
-
-  /** The choreography, when it is another: wherever she dances the point of the song she needs room for arms and legs. */
-  dances(v) {
-    const score = v?.dancer?.score;
-    if (!score || score === this.score || v.dancer.id !== this.music.id) return;
-    this.score = score;
-    const { beats } = this.music.beats;
-    const at = (count) => beats[clamp(Math.round(score.first + count * score.per), 0, beats.length - 1)];
-    const points = score.slots.filter((s) => s.is === 'point').map((s) => [at(s.from), at(s.from + s.counts)]);
-    if (`${points}` === `${this.points}`) return;
-    this.points = points;
     this.changed = true;
   }
 
@@ -111,7 +127,12 @@ export class Take {
 
   size(w, h, dpr) {
     const other = this.w !== w || this.h !== h;
-    Object.assign(this, { w, h, dpr, lens: lens(w, h) });
+    // One full-bleed scene, with the camera composed for the space between the sleeve and the controls.
+    const wide = w > h && w >= 684;
+    const top = Math.min(h <= 630 ? 148 : 164, h * 0.32), bottom = Math.min(wide ? 104 : 182, h * 0.36);
+    const room = h - top - bottom;
+    const { tx, ty } = lens(w, room);
+    Object.assign(this, { w, h, dpr, room, lens: { tx, ty: ty * h / room, shift: (bottom - top) / h } });
     this.space.size(w, h, Math.min(dpr, 2, Math.sqrt(MOST_POINTS / (w * h))));
     if (other && this.worker) this.turned = true;
   }
@@ -122,13 +143,16 @@ export class Take {
     this.changed = false;
     this.turned = false;
     this.worker ??= Object.assign(new Worker(new URL('bake.js', import.meta.url), { type: 'module' }), { onmessage: ({ data }) => this.built(data) });
-    this.worker.postMessage({ lay: { music: { ...this.music, points: this.points }, plan: this.plan, screen: { w: this.w, h: this.h } }, keep: now + SOON, anew: now < 0.5 || !this.way });
+    const { worker, score } = this, { ensemble, ...music } = this.music; // some megabytes that the way has no use for
+    const group = worker.score === score ? undefined : score?.route() ?? null; // told once: the scenes that are laid from now on leave them room
+    worker.score = score;
+    worker.postMessage({ lay: { music, plan: this.plan, screen: { w: this.w, h: this.room } }, keep: now + SOON, anew: now < 0.5 || !this.way, group });
   }
 
   /** The phone has been opened or folded: the same way with its lines set for the other screen. */
   turn() {
     this.turned = false;
-    this.worker.postMessage({ screen: { w: this.w, h: this.h } });
+    this.worker.postMessage({ screen: { w: this.w, h: this.room } });
   }
 
   /** The way has been laid. What of it is as before stays the very same; a wholly new one is taken when its first scene stands, so that nobody looks at nothing. */
@@ -140,6 +164,7 @@ export class Take {
       const was = old.get(s.id);
       if (!was) return s;
       s.boards.forEach((b, k) => Object.assign(was.boards[k], b));
+      if (was.jumps) land(s, was.jumps);
       return Object.assign(was, s, { boards: was.boards });
     });
     for (const s of way.scenes) {
@@ -158,6 +183,7 @@ export class Take {
     this.laid = (this.laid ?? 0) + 1;
     for (const s of this.sets.keys()) if (!way.scenes.includes(s)) this.forget(s);
     this.boards = [...way.scenes.flatMap((s) => s.boards), ...(way.along?.boards ?? [])].sort((a, b) => a.shown - b.shown);
+    this.held = null;
   }
 
   forget(s) {
@@ -171,7 +197,10 @@ export class Take {
   /** Has the scenes built that are near, and lets go of those that lie behind. */
   furnish(t) {
     const { way, next } = this;
-    const { k } = way.scene(t);
+    const here = way.scene(t);
+    const { k } = here;
+    // At a crossing both sides are already built. Retire old meshes and start another scene a little later.
+    if (k && t - here.t < 1.2 && !next && this.sets.get(here)?.shaped && this.sets.has(way.scenes[k - 1])) return;
     for (const s of this.sets.keys()) if ((s.k < k - 1 || s.k > k + AHEAD) && !next?.scenes.includes(s)) this.forget(s);
     if (next) {
       const s = next.scene(t);
@@ -184,17 +213,24 @@ export class Take {
 
   order(s) {
     const w = s.weather;
-    this.sets.set(s, Object.assign(this.space.scene(), { key: s.id }));
-    this.worker.postMessage({ scene: s.id, light: { top: w.top, low: w.low, sun: w.sun, sunny: w.sunny, fill: w.fill } });
+    this.sets.set(s, Object.assign(this.space.scene(s.matters), { key: s.id, scene: s, score: this.worker.score }));
+    this.worker.postMessage({ scene: s.id, stones: this.witness, light: { top: w.top, low: w.low, sun: w.sun, sunny: w.sunny, fill: w.fill } });
   }
 
   built(data) {
     if (data.way) return this.walk(data.way, data.anew, data.turned);
     const set = [...this.sets.values()].find((q) => q.key === data.scene);
     if (!set) return;
-    if (data.lamps) set.shine(data.lamps);
-    else if (data.shaped) this.uploads.push({ set, last: 'shaped' });
-    else if (data.done) this.uploads.push({ set, last: 'done' });
+    if (data.lamps) {
+      land(set.scene, data.jumps);
+      const { stage } = data;
+      set.stage = stage && Object.assign(staged(stage.x, stage.y, stage.z, stage.a), { fits: stage.fits, floor: (x, z) => surface(set.ground, x, z) });
+      set.shine(data.lamps);
+    } else if (data.shaped) {
+      set.ground = data.ground;
+      if (data.stones) set.stones = data.stones;
+      this.uploads.push({ set, last: 'shaped' });
+    } else if (data.done) this.uploads.push({ set, last: 'done' });
     else this.uploads.push({ set, data });
   }
 
@@ -202,9 +238,10 @@ export class Take {
   upload(t) {
     const { way } = this;
     const s = way.scene(t);
-    const near = (s.k && t - s.t < 0.8) || (way.scenes[s.k + 1] && s.end - t < 1.2);
+    const near = (s.k && t - s.t < 1.2) || (way.scenes[s.k + 1] && s.end - t < 1.2);
     const here = this.sets.get(s);
-    if (near && here?.shaped && this.sets.get(way.scenes[s.k + 1])?.shaped !== false) return;
+    if (near && here?.shaped && (!way.scenes[s.k + 1] || this.sets.get(way.scenes[s.k + 1])?.shaped)) return;
+    if (!near && !this.uploads.length && here?.shaped && this.detail > 0) this.space.uploadTile();
     let room = here?.shaped ? 180000 : 4000000; // bytes
     while (this.uploads.length && room > 0) {
       const { set, data, last } = this.uploads.shift();
@@ -248,25 +285,34 @@ export class Take {
     if (v.painter !== this.painter) v.into(this.painter, HER.x, HER.y, HER.r);
     v.placeExpr = null;
     v.home = true;
-    if (Math.abs(v.target.x - HER.x) + Math.abs(v.target.r - HER.r) > 1) v.place(HER.x, HER.y, HER.r, true);
+    if (Math.abs(v.target.x - HER.x) + Math.abs(v.target.y - HER.y) + Math.abs(v.target.r - HER.r) > 1) v.place(HER.x, HER.y, HER.r, true);
     (this.singer ??= new Singer(v)).play(this.way?.along, t, sig);
+    const way = this.way;
+    if (way) {
+      const s = way.scene(t), past = this.past(t, s);
+      const yaw = facing(s.encore, t, way.viewpoint(t, s));
+      v.body.view = past ? lerp(yaw, facing(past.s.encore, t, past.way.viewpoint(t, past.s)), past.k) : yaw;
+      const step = s.crossing;
+      v.stunt = step && t >= step.from && t <= step.till ? step : s.jumps?.find((q) => t >= q.from && t <= q.till) ?? s.encore;
+      v.stuntTime = t;
+    }
+  }
+
+  /** Whether the scene has been built in which the song is now. */
+  stands(t) {
+    return !!this.way && !!this.sets.get(this.way.scene(Math.max(0, t)))?.shaped;
   }
 
   /** Whether he is wanted to sing now, or was a moment ago and may still be at it. */
   asks(t) {
     const along = this.way?.along;
-    return !!along?.place && t > along.from && t < along.till + 5;
+    return !!along?.place && !this.plan?.away?.length && t > along.from && t < along.till + 5;
   }
 
   /** The camera and she for a moment after the phone has been opened or folded: still a little as they were on the other screen. */
   past(t, s) {
     const was = this.from?.way.scenes[s.k];
     return was && Math.abs(was.t - s.t) < 0.01 ? { way: this.from.way, s: was, k: 1 - smooth(this.from.u) } : null;
-  }
-
-  zoom(t, s) {
-    const old = this.past(t, s);
-    return old ? lerp(this.way.zoom(t), old.way.zoom(t), old.k) : this.way.zoom(t);
   }
 
   /** It turns its head from where it looked on the other screen to where it looks on this one, softly and no quicker than elsewhere. */
@@ -295,7 +341,7 @@ export class Take {
       const d = look[0] * up[0] + look[1] * up[1] + look[2] * up[2];
       cam = { eye: mix('eye'), look, up: norm(up.map((v, k) => v - look[k] * d)) };
     }
-    if (!this.still) this.breathe(cam, t, sig);
+    if (!this.still) this.breathe(cam, t);
     const shaped = (q) => q && this.sets.get(q)?.shaped;
     // The camera is in another scene when it is through the surface between them, not when the table of that one begins.
     const passes = (q) => q?.leave && /into|out|under/.test(q.leave.kind);
@@ -392,22 +438,32 @@ export class Take {
     return out.filter((l) => l.place?.shaped);
   }
 
-  /** A hand holds the camera: it breathes, and gives a little on every beat. */
-  breathe(cam, t, sig) {
+  /** A little drift of the lens, independent of the beat. */
+  breathe(cam, t) {
     const wave = (a, b) => Math.sin(t * a + b) * 0.6 + Math.sin(t * a * 1.73 + b * 2) * 0.4;
     const r = [cam.look[1] * cam.up[2] - cam.look[2] * cam.up[1], cam.look[2] * cam.up[0] - cam.look[0] * cam.up[2], cam.look[0] * cam.up[1] - cam.look[1] * cam.up[0]];
-    const [a, b, c] = [0.004 * wave(0.7, 2), 0.004 * wave(0.8, 5) - 0.006 * sig.pulse * sig.bass, 0.006 * wave(0.43, 4)];
+    const [a, b, c] = [0.0016 * wave(0.43, 2), 0.0014 * wave(0.47, 5), 0.001 * wave(0.28, 4)];
     const look = norm(cam.look.map((v, k) => v + r[k] * a + cam.up[k] * b));
     const d = look[0] * cam.up[0] + look[1] * cam.up[1] + look[2] * cam.up[2];
     cam.up = norm(cam.up.map((v, k) => v - look[k] * d + r[k] * c));
     cam.look = look;
   }
 
+  /** What the pace takes away goes slowly, so that nobody sees the step. */
+  temper(dt, has, step, mirror) {
+    const to = (from, want, rate) => from + clamp(want - from, -rate * dt, rate * dt);
+    this.beam = to(this.beam, mirror ? 1 : 0, 0.9);
+    this.rich = to(this.rich, has.glow ? 1 : 0, 0.8);
+    this.optics = to(this.optics ?? 0, step < 2 ? 1 : 0, 1.6);
+    this.detail = to(this.detail, step <= MIDDLE ? 1 : 0, 0.8); // keep colour at the starting step, but not relief
+    this.many = to(this.many, has.motes, 0.5);
+    this.scale = to(this.scale, has.points, 0.12);
+  }
+
   /** One picture at `t` seconds of the song. `sig`: the live signals of the music; `has`: what the pace allows. False until there is one. */
   frame(t, dt, sig, has, v, step) {
     if (!this.ready) return false;
     t = Math.max(0, t);
-    this.dances(v);
     if (this.changed) this.lay(t);
     if (!this.way) return false;
     if (this.turned) this.turn();
@@ -416,28 +472,24 @@ export class Take {
     this.upload(t);
     const { way, space, verses } = this;
     const s = way.scene(t);
-    if (!this.sets.get(s)?.shaped) return false;
+    if (!this.stands(t) || v?.painter !== this.painter) return false; // she comes in before there is a picture
     for (const set of this.sets.values()) if (set.done) set.lit = Math.min(1, set.lit + dt / 1.2);
+    if (this.together(t, dt, sig, has, v, step)) return true;
     const layers = this.layers(t, sig);
     const main = layers.find((l) => l.scene === s);
-    // What the pace takes away goes slowly, so that nobody sees the step.
-    const to = (from, want, rate) => from + clamp(want - from, -rate * dt, rate * dt);
     // What only the scene has in which the camera is, a mirror, motes and the light of her and of the words, is gone when it goes over into another.
     const own = (s.k ? smooth((t - s.t) / 1.2) : 1) * (s.leave ? smooth((s.end - t) / 1.2) : 1);
     const alone = layers.length < 2 || !layers.some((l) => l.pane || l.over);
-    this.beam = to(this.beam, main && has.mirror && alone && s.weather.wetness > 0.02 ? 1 : 0, 0.9);
+    this.temper(dt, has, step, main && has.mirror && alone && s.weather.wetness > 0.02);
     if (main) main.beam = this.beam * own;
-    this.rich = to(this.rich, has.glow ? 1 : 0, 0.8);
-    this.many = to(this.many, has.motes, 0.5);
-    this.scale = to(this.scale, has.points, 0.12);
-    const open = (this.still ? 1 : 1 + 0.02 * (sig.energy - 0.6) - 0.012 * sig.pulse * sig.bass) / this.zoom(t, s);
-    const { tx, ty } = this.lens; // that of this screen, even while the way is still that of another
-    const view = { tx: tx * open, ty: ty * open };
+    const { tx, ty, shift } = this.lens; // that of this screen, even while the way is still that of another; it stays as it is: only the camera moves
+    const view = { tx, ty, shift };
     space.lens = view;
     space.time = t;
     for (const l of layers) space.aim(l);
     // her
-    const alive = v && v.pos.r > 1;
+    const away = this.plan.away ?? []; // what he does not want to see while this song plays
+    const alive = v.pos.r > 1 && !away.includes('velody');
     const places = new Map();
     const hers = (scene) => {
       if (!alive) return null;
@@ -446,50 +498,176 @@ export class Take {
         const old = this.past(t, scene);
         if (old) old.way.read(old.s, 'she', t, [0, 0, 0, 0, 0], 5).forEach((v, k) => (h[k] = lerp(h[k], v, old.k)));
         const up = way.upright(scene, t);
-        const k = h[4] + h[3] * 1.08;
-        places.set(scene, { x: h[0] + up[0] * k, y: h[1] + up[1] * k, z: h[2] + up[2] * k, r: h[3], foot: h[1], leap: h[4], up });
+        const foot = up[1] > 0.99 ? Math.max(h[1], surface(this.sets.get(scene)?.ground, h[0], h[2])) : h[1];
+        if (scene.encore && main?.scene === scene) main.mark = [h[0], foot, h[2], h[3]];
+        places.set(scene, { x: h[0] + up[0] * h[4], y: foot + up[1] * h[4], z: h[2] + up[2] * h[4], r: h[3], up });
       }
       return places.get(scene);
     };
-    if (alive) this.painter.paint();
+    const homes = alive ? this.homes(layers, s, t) : null;
+    if (homes?.length === 2) {
+      const [first, second] = homes[0].scene.k < homes[1].scene.k ? homes : [homes[1], homes[0]];
+      const { fit, she, kind } = first.scene.leave;
+      if (kind !== 'under') {
+        // The two floors may have pushed her to different places. Cross the threshold on one path in both measures.
+        const a = hers(first.scene), b = hers(second.scene);
+        const p = fit.back([a.x, a.y, a.z]);
+        const u = smooth((t - she + 1.1) / 2.2);
+        b.x = lerp(p[0], b.x, u);
+        b.y = lerp(p[1], b.y, u);
+        b.z = lerp(p[2], b.z, u);
+        b.r = lerp(a.r / fit.s, b.r, u);
+        [a.x, a.y, a.z] = fit.point([b.x, b.y, b.z]);
+        a.r = b.r * fit.s;
+      }
+    }
+    if (alive) {
+      const points = (this.canvas.height * this.scale) / (2 * view.ty); // of the screen for a metre that is a metre away
+      this.painter.seen(Math.max(0, ...homes.map((l) => {
+        const at = hers(l.scene);
+        const off = (at.x - l.cam.eye[0]) * l.cam.look[0] + (at.y - l.cam.eye[1]) * l.cam.look[1] + (at.z - l.cam.eye[2]) * l.cam.look[2];
+        return off > 0 ? (1.2 * at.r * points) / off / HER.r : 0;
+      })));
+      this.painter.paint();
+    }
     // At the moment in which she goes over from one scene into another neither the air nor the light of the one or the other is on her.
     const goes = Math.max(...[way.scenes[s.k - 1], s].map((q) => (q?.leave ? smooth(1.15 - Math.abs(t - q.leave.she)) : 0)));
-    const homes = alive ? this.homes(layers, s, t) : [];
+    if (alive) for (const layer of homes) layer.card = this.card(layer, v, hers(layer.scene), goes);
     if (alive) {
       const at = hers(s);
-      space.lamps.set([at.x, at.y, at.z, (0.55 + 0.2 * sig.pulse) * own * (1 - goes)], 0);
+      const head = main?.card?.shade;
+      space.lamps.set([head?.[0] ?? at.x, head?.[1] ?? at.y, head?.[2] ?? at.z, (0.55 + 0.2 * sig.pulse) * own * (1 - goes)], 0);
       const c = v.color?.[0] ?? [0.8, 0.8, 1];
       space.lampColors.set([c[0] ** 2.2, c[1] ** 2.2, c[2] ** 2.2], 0);
-    }
+    } else space.lamps[3] = 0;
     // the words; those that are sung light up what is around them
     const byScene = new Map(layers.map((l) => [l.scene, l]));
     verses.move(t, step, this.boards, [...this.lines, ...spoken(way.along)], (q) => byScene.get(q), hers, space);
-    const sung = verses.sheets.find((q) => q.board.scene === s && t > q.board.t0 && t < q.board.t1);
+    const sheets = away.includes('letters') ? [] : this.troupe ? verses.sheets.filter((q) => !q.board.held) : verses.sheets; // what went with the lens of the group is not laid anew yet
+    const sung = sheets.find((q) => q.board.scene === s && t > q.board.t0 && t < q.board.t1);
     const glow = sung ? smooth((t - sung.board.t0) / 0.35) * smooth((sung.board.t1 - t) / 0.35) : 0;
+    if (main?.card && layers.length === 1) {
+      const duration = Math.min(s.end, way.duration) - s.t;
+      const accent = s.t + duration * (s.hook ? .42 : .62);
+      const hold = smooth(1 - Math.abs(t - accent) / Math.min(4, Math.max(1, duration * .24)));
+      const prev = way.scenes[s.k - 1]?.leave, next = s.leave;
+      const clear = prev && (/lift|out/.test(prev.kind) ? prev.till : /onto|under|tilt/.test(prev.kind) ? s.t + 9.3 : s.t);
+      const until = next && (/into|onto/.test(next.kind) ? next.from : s.end - ({ under: 6, lift: 7.6, tilt: 10 }[next.kind] ?? 0));
+      const room = smooth((t - (clear ?? s.t)) / 1.2) * smooth(((until ?? s.end) - t) / 1.2);
+      main.focus = hold * room * this.optics * (s.move === 'push' || s.hook ? 1 : 0.65);
+    }
     space.lamps[7] = 0;
     if (sung) space.lamps.set([sung.board.x + sung.n[0] * 1.2, sung.board.y0 + sung.board.h * 0.5, sung.board.z + sung.n[1] * 1.2, glow * (verses.kind === 'neon' ? 1.6 : /wall|wrap|shadow/.test(sung.board.on) ? 1.1 : 0.45) * (0.8 + 0.5 * sig.pulse) * own], 4);
     if (sung) space.words.set([(sung.board.w * sung.board.fit) / 2, (sung.board.h * sung.board.fit) / 2]); // half its size: what is behind it steps back
     space.lampColors.set((verses.kind === 'neon' && s.weather.colors.length ? brightest(s.weather.colors) : s.weather.ink).map((c) => c ** 2.2), 3);
-    space.draw(layers, { time: t, pulse: sig.pulse * (0.4 + 0.6 * sig.bass), rich: this.rich, motes: this.many * own, scale: this.scale, lens: view }, (layer, view, flip) => {
-      const { gl } = space;
-      gl.enable(gl.DEPTH_TEST);
-      gl.depthFunc(gl.LEQUAL);
-      gl.depthMask(false);
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      const card = homes.includes(layer) ? this.card(layer, v, hers(layer.scene), goes) : null;
+    space.draw(layers, { time: t, pulse: sig.pulse * (0.4 + 0.6 * sig.bass), rich: this.rich, detail: this.detail, motes: this.many * own, scale: this.scale, lens: view }, (layer, view, flip) => {
+      this.among();
+      const { card } = layer;
       let done = !card;
-      for (const q of verses.sheets) {
+      for (const q of sheets) {
         if (!q.shown || q.board.scene !== layer.scene) continue;
-        if (!done && q.far < card.far) done = this.put(layer, view, flip, card);
+        // At a crossing or a change of screen the line being read still has priority over her.
+        if (!done && (q.far < card.far || (!flip && t >= q.board.t0 - 0.45 && t <= q.board.read))) {
+          space.card(layer, view, card, flip);
+          done = true;
+        }
         verses.draw(q, layer, view, flip);
       }
-      if (!done) this.put(layer, view, flip, card);
+      if (!done) space.card(layer, view, card, flip);
     });
-    // The canvas keeps its size, whatever part of it is drawn: a surface of another size would have to be made anew.
-    const css = `scale(${(this.canvas.width / space.dw).toFixed(4)}, ${(this.canvas.height / space.dh).toFixed(4)})`;
-    if (css !== this.css) this.canvas.style.transform = this.css = css;
+    return this.present();
+  }
+
+  /** Before anything is drawn that is not of the place but in it. */
+  among() {
+    const { gl } = this.space;
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.depthMask(false);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  }
+
+  /** The canvas keeps its size, whatever part of it is drawn: a surface of another size would have to be made anew. */
+  present() {
+    const { canvas, space } = this;
+    const css = `scale(${(canvas.width / space.dw).toFixed(4)}, ${(canvas.height / space.dh).toFixed(4)})`;
+    if (css !== this.css) canvas.style.transform = this.css = css;
     return true;
+  }
+
+  // ---------------------------------------------------------------- a group
+
+  /** Why she has this moment of the song for herself; null when the group has it. */
+  solo(t) {
+    const { troupe, way } = this;
+    if (!troupe) return 'no ensemble';
+    const due = troupe.entrance.due(t); // it wants to be asked in every frame
+    const { along } = way;
+    if (along?.place && t > Math.min(along.from, along.hold[0]) - 1.6 && t < Math.max(along.till, along.hold[1]) + 2.8) return 'she calls him to sing';
+    if (this.plan.away?.includes('velody')) return 'nobody is wanted';
+    return due ?? (troupe.ready() ? null : 'the painter is not ready');
+  }
+
+  /** The same moment as the group dances it: in the scene of the song, but before their own camera, which cuts. There are no links to go through, and no scene shines
+   *  into the other. False when she is alone; then nothing has been drawn. */
+  together(t, dt, sig, has, v, step) {
+    const { way, space, verses, troupe } = this;
+    let why = this.solo(t);
+    const built = (q) => !!this.sets.get(q)?.shaped;
+    const s = why ? null : troupe.scene(way, t, built);
+    const place = s && this.sets.get(s), stage = place?.score === this.score ? place?.stage : null;
+    if (s && !stage?.fits) why = stage ? 'no room in this scene' : 'the scene was laid without them';
+    this.why = why;
+    if (why) {
+      this.filmed = null;
+      if (troupe?.rest()) v.wardrobe.build(v.time); // the drops share one buffer for what they wear
+      return false;
+    }
+    const { weather } = s;
+    const { lens } = this, { tx, ty, shift } = lens;
+    const free = { tx, ty: (ty * this.room) / this.h };
+    const away = this.plan.away ?? [];
+    this.temper(dt, has, step, has.mirror && weather.wetness > 0.02);
+    const layer = (this.filmed = { scene: s, place, weather, cam: troupe.camera(t, stage, free), near: 0.09, far: FAR, start: 0, sky: true, lamps: true, motes: true, beam: this.beam, held: null });
+    space.lens = { tx, ty, shift };
+    space.time = t;
+    space.aim(layer);
+    troupe.move({ t, dt, clock: v.time, sig, step, stage, layer, lens, points: (this.canvas.height * this.scale) / (2 * ty) });
+    troupe.paint();
+    const cards = [];
+    for (const p of troupe.here) if (p.painted) cards.push(troupe.lay(p, this.card(layer, p.v, { x: p.x, y: p.y, z: p.z, r: R, up: UPRIGHT }, 0, { texture: troupe.picture, part: (box) => troupe.part(p, box) }), weather));
+    cards.sort((a, b) => b.far - a.far);
+    const { at, color } = troupe.light();
+    space.lamps.set([...at, 0.55 + 0.2 * sig.pulse], 0);
+    space.lampColors.set(color, 0);
+    // The words go with the lens, one line at a time, and nobody stands before them.
+    this.held ??= captions(this.boards);
+    verses.move(t, step, this.held, this.lines, () => layer, () => null, space);
+    const sheets = away.includes('letters') ? [] : verses.sheets.filter((q) => q.board.held && q.ink && t >= q.board.shown && t < q.board.till);
+    let glow = 0;
+    for (const q of sheets) {
+      q.shown = true;
+      const held = troupe.hold(q, layer, tx, free.ty);
+      const { t0, t1 } = q.board;
+      glow = smooth((t - t0) / 0.35) * smooth((t1 - t) / 0.35);
+      layer.held = { ...held, sung: glow > 0.03 };
+    }
+    space.lamps.set([stage.x, stage.y + 5 * R, stage.z, glow * (verses.kind === 'neon' ? 1.6 : 0.45) * (0.8 + 0.5 * sig.pulse)], 4); // their light falls on the stage
+    space.lampColors.set((verses.kind === 'neon' && weather.colors.length ? brightest(weather.colors) : weather.ink).map((c) => c ** 2.2), 3);
+    space.draw([layer], { time: t, pulse: sig.pulse * (0.4 + 0.6 * sig.bass), rich: this.rich, detail: this.detail, motes: this.many, scale: this.scale, lens: space.lens }, (_, view, flip) => {
+      this.among();
+      if (!flip) for (const card of cards) space.shadow(layer, view, card);
+      for (const card of cards) space.card(layer, view, card, flip);
+      if (!flip) for (const q of sheets) verses.draw(q, layer, view, false);
+    });
+    return this.present();
+  }
+
+  /** For rehearsals: what was drawn last, {why, scene, ...Troupe.state()}. `why`: the reason for which she is alone, or null. */
+  rehearsal() {
+    const { filmed, troupe, why = 'nothing has been drawn' } = this;
+    return { why, ...(filmed && troupe && { scene: filmed.scene.k, ...troupe.state(filmed, this.w, this.h) }) };
   }
 
   /** The layers in which she is drawn: on this side of a link or beyond it, and while she goes through an opening on both, for she is partly here and partly there. */
@@ -502,52 +680,46 @@ export class Take {
     return of.length ? of : [layers.find((l) => l.scene === s) ?? layers.at(-1)];
   }
 
-  /** Her picture as a card that stands in the place and turns to the camera. */
-  card(layer, v, at, goes) {
+  /** Her picture as a card that stands in the place and turns to the camera. `field`: of one of a group, where in which picture it is: {texture, part(box)}. */
+  card(layer, v, at, goes, field = null) {
     const m = at.r / HER.r;
-    const { eye, up, look } = layer.cam;
-    const right = norm([look[1] * up[2] - look[2] * up[1], look[2] * up[0] - look[0] * up[2], look[0] * up[1] - look[1] * up[0]]);
+    const { eye, up } = layer.cam;
+    const { right, weather } = layer;
+    const roll = dot(right, at.up);
+    const X = norm(right.map((v, k) => v - at.up[k] * roll));
     const Y = norm(up.map((v, k) => v * 0.6 + at.up[k] * 0.4));
-    const [x0, y0, x1, y1] = this.painter.around([v]);
-    const [mx, my] = [((x0 + x1) / 2 - HER.x) * m, (HER.y - (y0 + y1) / 2) * m];
-    const c = [at.x, at.y, at.z];
-    return { far: Math.hypot(eye[0] - at.x, eye[2] - at.z), texture: this.painter.picture, at: c.map((q, k) => q + right[k] * mx + Y[k] * my), x: right.map((q) => q * (x1 - x0) * m), y: Y.map((q) => q * (y1 - y0) * m),
-      part: [x0 / PICTURE, 1 - y1 / PICTURE, x1 / PICTURE, 1 - y0 / PICTURE], lit: layer.weather.day.map((q) => lerp(0.98, q, 0.6 * (1 - goes))), clear: goes, side: [0, 1].map((k) => { const d = [right, Y][k]; const { sun } = layer.weather; return d[0] * sun[0] + d[1] * sun[1] + d[2] * sun[2]; }), mine: at, hop: Math.max(0, HER.y - v.pos.y) * m };
-  }
-
-  put(layer, view, flip, card) {
-    const { space } = this;
-    const { mine: at } = card;
-    const w = layer.weather;
-    const low = (Math.max(0, at.up[1]) * (1 - card.clear) * smooth(1.6 - at.foot) * smooth(1 + at.foot * 4)) / (1 + (Math.max(0, at.foot) + at.leap + card.hop) * 1.4);
-    if (!flip && low > 0.01) { // where she stands the ground is a little darker, and what light there is throws her shadow
-      space.card(layer, view, { texture: this.blot(), at: [at.x, 0.02, at.z], x: [at.r * 2.6, 0, 0], y: [0, 0, at.r * 2.6], shadow: 0.8 * low });
-      const { sun } = w;
-      if (sun[1] > 0.2 && w.strong > 0.15) {
-        const k = card.y[1] / sun[1];
-        const foot = card.at[1] / sun[1];
-        space.card(layer, view, { ...card, at: [card.at[0] - sun[0] * foot, 0.02, card.at[2] - sun[2] * foot], y: [-sun[0] * k, 0, -sun[2] * k], shadow: clamp(w.strong * 0.4, 0, 0.45) * low });
+    // The picture includes a large transparent glow. Stand its moving silhouette, not its rectangle, on the ground.
+    const rise = (v.sole + v.airborne - HER.y) * m;
+    if (layer.place.ground && at.up[1] > 0.99) {
+      for (const joint of CAST) {
+        const p = v.body.at[joint];
+        if (!p.r) continue;
+        const dx = (p.x - HER.x) * m, dy = (v.sole - p.y) * m;
+        at.y = Math.max(at.y, surface(layer.place.ground, at.x + X[0] * dx + Y[0] * dy, at.z + X[2] * dx + Y[2] * dy) - Y[1] * (dy - p.r * m));
       }
     }
-    space.card(layer, view, { ...card, flip });
-    return true;
-  }
-
-  /** A soft dark spot. */
-  blot() {
-    if (this.spot) return this.spot;
-    const { gl } = this.space;
-    const n = 64;
-    const px = new Uint8Array(n * n * 4);
-    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) px[(y * n + x) * 4 + 3] = 255 * smooth(1 - Math.hypot(x - 31.5, y - 31.5) / 32) ** 1.4;
-    this.spot = gl.createTexture();
-    gl.activeTexture(gl.TEXTURE10);
-    gl.bindTexture(gl.TEXTURE_2D, this.spot);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, n, n, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    return this.spot;
+    at.x += Y[0] * rise;
+    at.y += Y[1] * rise;
+    at.z += Y[2] * rise;
+    const box = this.painter.around([v]);
+    const [x0, y0, x1, y1] = box;
+    const [mx, my] = [((x0 + x1) / 2 - HER.x) * m, (HER.y - (y0 + y1) / 2) * m];
+    const c = [at.x, at.y, at.z];
+    const shade = field ? null : (layer.place.caster ??= new Float32Array(CAST.length * 4)); // the ground reckons with one body; what lies under a group is Space.shadow()
+    const joints = v.body.at;
+    if (shade) for (let i = 0; i < CAST.length; i++) {
+      const p = joints[CAST[i]];
+      const dx = (p.x - HER.x) * m, dy = (HER.y - p.y) * m;
+      for (let j = 0; j < 3; j++) shade[4 * i + j] = c[j] + X[j] * dx + Y[j] * dy;
+      shade[4 * i + 3] = p.r * m;
+    }
+    return { far: Math.hypot(eye[0] - at.x, eye[2] - at.z), texture: field ? field.texture : this.painter.picture, at: c.map((q, k) => q + X[k] * mx + Y[k] * my), x: X.map((q) => q * (x1 - x0) * m), y: Y.map((q) => q * (y1 - y0) * m),
+      part: field ? field.part(box) : [x0 / PICTURE, 1 - y1 / PICTURE, x1 / PICTURE, 1 - y0 / PICTURE].map((q) => q * this.painter.dpr), lit: weather.day.map((q) => lerp(0.98, q, 0.6 * (1 - goes))), clear: goes, side: [dot(X, weather.sun), dot(Y, weather.sun)], mine: at, axes: [X, Y], shade };
   }
 }
+
+const UPRIGHT = [0, 1, 0];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 const norm = (v) => {
   const l = Math.hypot(...v) || 1;
@@ -575,14 +747,14 @@ function opening({ kind, at, into, w, h, r, shape }, y) {
 }
 
 /** Whether nothing but the opening is to be seen: every corner of the picture looks through it. */
-function covers({ tx, ty }, cam, pane) {
+function covers({ tx, ty, shift }, cam, pane) {
   const n = norm([pane.x[1] * pane.y[2] - pane.x[2] * pane.y[1], pane.x[2] * pane.y[0] - pane.x[0] * pane.y[2], pane.x[0] * pane.y[1] - pane.x[1] * pane.y[0]]);
   const r = [cam.look[1] * cam.up[2] - cam.look[2] * cam.up[1], cam.look[2] * cam.up[0] - cam.look[0] * cam.up[2], cam.look[0] * cam.up[1] - cam.look[1] * cam.up[0]];
   const d = [0, 1, 2].map((c) => pane.at[c] - cam.eye[c]);
   const away = d[0] * n[0] + d[1] * n[1] + d[2] * n[2];
   const inside = pane.shape === 'square' ? 0.98 : pane.shape === 'pool' ? 0.7 : pane.shape === 'keyhole' ? 0.4 : 0.98;
   return [[-1, -1], [1, -1], [-1, 1], [1, 1]].every(([i, j]) => {
-    const v = [0, 1, 2].map((c) => cam.look[c] + r[c] * tx * 1.04 * i + cam.up[c] * ty * 1.04 * j);
+    const v = [0, 1, 2].map((c) => cam.look[c] + r[c] * tx * 1.04 * i + cam.up[c] * ty * (1.04 * j - shift));
     const k = away / (v[0] * n[0] + v[1] * n[1] + v[2] * n[2]);
     if (!(k > 0)) return false;
     const p = [0, 1, 2].map((c) => v[c] * k - d[c]);

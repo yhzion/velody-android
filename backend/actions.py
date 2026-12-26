@@ -26,16 +26,20 @@ from typing import Any, Awaitable, Callable
 
 import agent_acts
 import answer
+import company
 import company_calendar
-import company_read
+import connectors
 import consent
+import growth
 import handover
 import means
 import phrases
 import protocol
 import roles as role_pool
+import side_talk
 import speech
 from memory import is_secret
+from music import _NOISE_RE, _called, _named_alike, SignInRequired
 import teaching
 from answer import NO_MODEL, Answer, Question, Ready, Refused, Turn, as_facts, history, merged, tell_about, told_about
 
@@ -72,7 +76,12 @@ LYRICS_WAIT_S = 6.5  # how long the staging of a song waits for its lyrics; the 
 SHOWN_LESSONS = 20  # so many of those he has had are known by name
 OPEN_LESSONS = 4  # prepared, waiting for him or given
 QUEUED_S = 600.0  # the next songs of a list that is playing
+WISH_S = 2.0  # the stage says at once what of a wish cannot be done
 DANCE_S = 3.0  # the stage tells in no time whether it knows the dance of a song, unless it has only just started; without its word nothing is promised
+READINGS = 2  # so often she begins to read an order, whatever cuts her
+RECOGNISED_S = 0.5  # his words are recognised at least so long after the last of them
+TOUCH_S = 0.7  # a touch so soon after buttons have appeared was meant for what stood there before
+AGAIN_S = 300.0  # so long after its last note "다시 틀어 줘" still means the song that has ended
 ADDS_S = 60.0  # what he says without an order this soon after a search for songs may be more about those
 ALBUM_SEARCHES = 4  # songs of an album that are looked for side by side, the first ones first
 SKY_S = 300.0  # the weather is fetched again after this
@@ -80,8 +89,37 @@ SONG_S = 600.0  # writing and singing a song never takes longer
 
 
 _SWITCH_RE = re.compile(r"(?:음악|노래|소리)\S*\s*(?:좀\s*|다\s*|이제\s*)?(?:꺼|끄|멈|정지|그만|중지)")
-SONG_SCREEN = ('A wish about how the screen of this song looks (show or hide the translation of the lyrics, size of the letters, pictures, background, colours) is music, not dev and not screen. '
-               'Do it at once, without facts or question: action {"do":"wish","translation":true or false,"text":"글자를 더 크게"}; translation only if he spoke of the translation, text only for any other wish. Keep say short: "네, 번역도 보여 드릴게요."')
+SONG_SCREEN = """What he says about how the screen of this song looks is music, not dev, screen or chat. Do it at once, without facts or question: action {"do":"wish",...} with only those of these that he means:
+"translation":true, false or "usual": the Korean under foreign lines. "letters":"larger", "smaller" or "usual". "color":"#rrggbb" or "usual", of the letters. "usual" is as it was at first; for all of it at once ("원래대로 해 줘") "usual":true.
+"away":["velody"], ["letters"] or both: off the screen for this song. velody is you: when you or something stands in the way or covers the screen, you go. letters: when he wants the words gone. "back": the same, to be seen again.
+"text":"...": in his words, what the next scenes are to be like: background, light, colours, things, style.
+A complaint about something is a wish against it, never for more of it: "글자가 너무 커졌어" is "letters":"smaller". Praise is no wish.
+Nothing else can be done with this screen, such as using half of it or moving something to another place. For that "cannot":"what he wants", and say that you cannot do it.
+say is one short sentence about exactly what the action does: "네, 번역도 보여 드릴게요." """
+# What of a wish her sentence speaks of, and the sentence for a wish that has been carried out when hers claims something else.
+_CLAIMS = {"usual": r"원래|처음|되돌|초기", "translation": r"번역|한글|한국어", "letters": r"크기|크게|작게|키[우웠워]|커졌|줄[이였여일]", "color": r"색", "text": r"배경|장면|분위기|조명", "away": r"비[켜킬켰]|가리|가려|물러"}
+_OTHER_WAY = {"larger": r"작게|줄[이였여일]", "smaller": r"키[우웠워]|크게"}
+_CARRIED_OUT = {
+    "usual": {True: "네, 노래 화면을 처음처럼 돌려놨어요."}, "translation": {True: "네, 번역도 보여 드릴게요.", False: "네, 번역은 뺐어요.", "usual": "네, 번역은 처음처럼 돌려놨어요."},
+    "letters": {"larger": "네, 글자를 키웠어요.", "smaller": "네, 글자를 줄였어요.", "usual": "네, 글자 크기를 원래대로 돌려놨어요."},
+    "color": "네, 글자 색을 바꿨어요.", "text": "네, 다음 장면부터 그렇게 그려 볼게요.", "away": "네, 이 노래가 나오는 동안 치워 둘게요.", "back": "네, 다시 보여 드릴게요.",
+}
+
+
+def as_done(wish: dict, say: str) -> str:
+    """Her sentence about the wish that has been carried out, or a plain one when hers claims more or something else."""
+    first = answer.first_sentence(say)
+    claims = {deed for deed, told in _CLAIMS.items() if re.search(told, first)}
+    done = {*_CLAIMS} if wish.get("usual") else {*wish, *(["usual"] if "usual" in wish.values() or "back" in wish else [])}
+    if first and claims <= done and not re.search(_OTHER_WAY.get(wish.get("letters"), r"(?!)"), first) and not ("text" in wish and answer.claims_done(first)):
+        return say
+    if len(wish) > 1 and "usual" not in wish:
+        return "네, 말씀하신 대로 바꿨어요."
+    deed = "usual" if "usual" in wish else next(iter(wish))
+    told = _CARRIED_OUT[deed]
+    return told if isinstance(told, str) else told[wish[deed]]
+
+
 _OFFERS_RE = re.compile(r"[가-힣]까요\?$")
 _OPEN_RE = re.compile(r"어느|무엇|무얼|뭐|뭘|어떤|어떻게|몇|언제|누구|누가|어디|왜|아니면")  # a yes does not answer these
 _OF_A_CHANGE_RE = re.compile(r"적용|승인|머지|돌려보|반려")
@@ -96,6 +134,14 @@ DANCES = {
 }
 NO_PRESS = "보스가 버튼을 누르지 않았다. 하지 않았다"
 APP_NEWS = "벨로디 앱을 고치는 일의 소식"  # on the screen; the words of the request are no subject to draw
+# What the screen is told when work is handed to the agent. "Under way" alone was drawn as "it is being added" before he had agreed to anything (1.2.0).
+HANDED_OVER = "맡아서 준비하는 중. 아직 바꾸거나 보낸 것은 없다"
+WAITS_FOR_TURN = "맡겼다. 다른 일이 끝나야 시작할 수 있어서 차례를 기다리는 중. 아직 바꾸거나 보낸 것은 없다"  # on the screen: what runs now ends first
+TOLD_IT_WAITS = "에이전트에게 맡겼다. 아직 시작하지 못했다. 다른 일이 끝나야 시작할 수 있어서 차례를 기다린다. 보스가 다시 말할 필요는 없다"  # what the mind is told, to tell him
+
+# "다시 틀어 줘" over a song that may be what was heard: it speaks of playing. "다시 사랑한다 말할까" is a line of one, and "한 번 더" or "또 다시" may be.
+_AGAIN_RE = re.compile(r"(?=.*(?:다시|또|한번더|처음|반복))(?:.*(?:틀어|재생).*|(?=.*(?:들려|들을|듣|해줘|해주세요|처음부터다시|다시처음부터))(?:이|그|방금|노래|음악|곡|거|좀|한번|더|또|다시|처음|부터|으로|반복|들려|들을|듣|고싶어|래|해|줘|주세요|요)+)")
+_NOT_THIS_RE = re.compile(r"다른|말고|아까|전에|저번|지난번|어제")  # ... and here he means another one than the last
 _ONLY_RE = re.compile(r"만(?=\s|$|[요.])|한\s*곡|하나만")
 
 # The questions the code itself puts, since what he agrees to has to be shown to the letter.
@@ -111,6 +157,28 @@ LATER = {"label": "나중에", "answer": "업데이트를 나중에 하기"}
 
 TAB_STATES = {"working": "하는 중", "waiting_user": "보스를 기다리는 중", "waiting_external": "다른 일을 기다리는 중", "blocked": "막힘",
               "idle": "쉬는 중", "done": "끝남", "failed": "실패"}
+
+
+def came_of(state: str, outcomes: list[str]) -> str:
+    """What the screen is told of a job: what became of what it wanted done outside, and never what that was, for his mail and calendar are not drawn.
+    Told only that it was over, the screen wrote "added" after his no."""
+    if state == "working":  # more may be asked of him yet: nothing is said of the whole
+        if "unsure" in outcomes:
+            return "아직 하는 중. 바꾸거나 보내려던 것 가운데 됐는지 확인하지 못한 것이 있다"
+        if {"done", "partly"} & set(outcomes):
+            return "아직 하는 중. 지금까지 한 것이 있다. 남은 것이 있으면 아직 하지 않았다"
+        return "아직 하는 중. 아직 바꾸거나 보낸 것은 없다"
+    if "unsure" in outcomes:
+        what = "바꾸거나 보내려던 것이 됐는지 확인하지 못했다"
+    elif not outcomes:
+        what = "이번에 바꾸거나 보낸 것은 없다"  # "this time": a job that goes on with another one has its screen
+    elif set(outcomes) == {"done"}:
+        what = "하려던 것을 했다"
+    elif set(outcomes) == {"not done"}:
+        what = "하려던 것은 하지 않았다"
+    else:
+        what = "한 것도 있고 하지 못한 것도 있다"  # true of a second try that succeeded, too
+    return f"{'끝났다' if state == 'done' else '끝내지 못했다'}. {what}"
 
 
 def load_state() -> dict:
@@ -154,6 +222,46 @@ _WHICH_RE = re.compile(r"추천|골라|고른|뭐|뭘|무슨|어떤|어느|목�
 _ANY_SONG_RE = re.compile(r"(?:음악|노래|곡|아무(?:거나|나)?|내가|제가|좋아하는|좋은|한|하나|좀|거|이?나|[을를로도]|틀어|골라|들려|듣고|싶어|줘|주세요|줄래|봐|\W)+")
 
 
+# What may stand beside the song and its singer in a wish that leaves nothing open; "라이브로", "가사 없이" or another singer do.
+_BESIDE_RE = re.compile(r"(?:음악|노래|곡|좀|한|번|한번|다시|처음부터|처음|부터|지금|바로|이제|그럼|그|이|틀어\S*|들려\S*|들어\S*|재생\S*|줘요?|주세요|줄래요?|해)[을를의에은는이가]?")
+WISH_WORDS = 16  # more than these name no song without a doubt
+
+
+def title_in(words: str, title: str) -> tuple[str, list[str]]:
+    """The words of his that are ``title``, and those beside it that tell something; ("", ...) when he has not said it. What only sounds like it may be another
+    song ("봄밤" is not "봄봄봄"): that is for the mind to tell."""
+    said, wanted = re.sub(r"[.,!?~…]", " ", words).split(), _called(title)
+    for long in range(1, min(len(said), 8) + 1):
+        for start in range(len(said) - long + 1):
+            run = said[start:start + long]
+            name = re.sub(r"(?<=[가-힣]{2})[을를]$", "", " ".join(run))
+            if (found := next((one for one in (" ".join(run), name) if _called(one) & wanted), "")) and not all(map(_BESIDE_RE.fullmatch, run)):
+                return found, [word for word in [*said[:start], *said[start + long:]] if not _BESIDE_RE.fullmatch(word)]
+    return "", [word for word in said if not _BESIDE_RE.fullmatch(word)]
+
+
+def heard_as(word: str, track: dict) -> str:
+    """The name of the singer of ``track`` that recognition may have written as ``word``: 리센느 for 리션르. What the video calls itself has it in Korean, too."""
+    word = re.sub(r"(?<=[가-힣]{2})[의에은는이가]$", "", word)
+    names = [*re.split(r"\s*[()\[\],&]\s*", track.get("artist") or ""), *re.findall(r"\w+", _NOISE_RE.sub(" ", (track.get("video") or {}).get("title", "")))]
+    names.sort(key=lambda name: re.search("[가-힣]", name) is None)  # she says it as he does
+    return next((name for name in names if name and (handover.alike(word.lower(), name.lower()) or _named_alike(name, word))), "")
+
+
+def clear_wish(words: str, track: dict) -> str:
+    """How she calls the song when ``words`` ask for ``track``, by its title and nothing beside it but its singer: then nobody needs to look at it again. Else ""."""
+    if len(words.split()) > WISH_WORDS or _ONLY_RE.search(words) or not phrases.requests(words):
+        return ""
+    said, beside = title_in(words, track["title"])
+    artist = track.get("artist") or ""
+    names = [heard_as(word, track) for word in beside]
+    if not said or not all(names) and not _called(" ".join(beside)) & _called(artist):
+        return ""
+    names = [name for name in [*re.split(r"\s*[()\[\]]\s*", artist), *names] if name]
+    singer = next((name for name in names if re.search("[가-힣]", name)), next(iter(names), ""))
+    return f"{singer}의 {said}" if singer else said
+
+
 def picked(text: str) -> tuple[dict, list[dict]]:
     """What stands before the songs in a pick that is still being written, and the songs that are complete."""
     if (songs := re.search(r'"songs"\s*:\s*\[', text)) is None:
@@ -183,6 +291,65 @@ def song_name(track: dict) -> str:
     return f"{track['artist']}의 {title}" if track.get("artist") else title
 
 
+def youtube_refusal(refused: SignInRequired) -> str:
+    """Why YouTube gave him no song, as the mind hears it. It is not that she is stuck: told so on 2026-12-25, he answered "YT DLP를 통해서
+    가져와 줘", which is how songs are fetched."""
+    if refused.signed:
+        return "유튜브가 이 컴퓨터에 노래를 주지 않고 있고, 로그인한 쿠키로도 받아 오지 못했다. 쿠키 파일을 새로 내보내야 한다"
+    return "유튜브가 이 컴퓨터에 노래를 주지 않고 있어서 받아 올 수 없다. 전에는 두 시간쯤 지나 풀렸다"
+
+
+QUEUE_CHARS = 16  # the words of a pill on the screen: longer is cut at a word
+QUEUE_STATES = ("ask", "run", "wait")
+_PLEA = re.compile(r"(?:\s+|^)(?:좀|부탁(?:해요?|드려요)?|해\s*(?:보\s*)?(?:줘요?|주세요|봐요?)?|알려\s*(?:줘요?|주세요|드려요)?|줘요?|주세요"
+                  r"|[가-힣]{0,7}(?:아|어|여|해|러|려|겨|내|워|쳐|져|혀|펴|켜|써)\s*(?:줘요?|주세요|드려요|달라))[.!?…]*\s*$")
+_PART = re.compile(r"(?:은|는|을|를|으로|로)$")
+_SENTENCE = re.compile(r"[.!?](?=\s|$)")  # "… 해 줘. 파일은 만들지 마.": the first sentence alone names the deed
+_FRONT = re.compile(r"^(?:에이전트|벨로디)(?:한테|에게)(?:는)?\s+")  # "에이전트한테 …": to whom it is said, not what is to be done
+_CLAUSE = re.compile(r"\s+[가-힣]{1,9}(?:하게|하고|하여|하며|하도록)\s|\s+(?:위해|위해서|말고|한 뒤|한 후)\s")  # a second deed begins ("말하게 해 줘"): the pill names the first
+_LINK = re.compile(r"(?:아서|어서|여서|해서|하여|하고|하며|으러)$")  # a verb that leads on to another
+_STUB = {"말", "해", "한", "할", "보", "봐", "준", "줘", "받", "쓴"}  # what is left of a verb whose deed was cut off
+
+
+def _pill(order: str) -> str:
+    """The words of a job on a pill: its order without what is not the deed itself ("새 메일 알려 줘" -> "새 메일", "일정을 잡아 줘" -> "일정",
+    "에이전트한테 일정에 쓸 짧은 문장 세 개를 지어서 말하게 해 줘. 파일은 만들지 마." -> "일정에 쓸 짧은 문장 세 개"): not to whom it is said,
+    not the plea, not a second deed, not the particle of its last word. What is left is cut at a word; a request that is a plea alone keeps its words."""
+    words = _CLAUSE.split(_FRONT.sub("", _SENTENCE.split(order.strip(), maxsplit=1)[0]), maxsplit=1)[0].strip()
+    for _ in range(3):
+        shorter = _PLEA.sub("", words).strip()
+        if shorter == words:
+            break
+        words = shorter
+    parts = words.split()
+    if len(parts) > 1 and parts[-1] in _STUB:  # "지어서 말": what is left of a verb whose deed was cut off
+        parts.pop()
+    stem = _LINK.sub("", parts[-1]) if parts else ""
+    if parts and len(stem) < len(parts[-1]) and len(stem) <= 3 and len(parts) > 1 and parts[-2][-1:] in "을를":
+        parts.pop()  # "세 개를 지어": a verb after its object; the pill ends with the thing itself
+    elif parts:
+        parts[-1] = stem
+    if parts and len(parts[-1]) > 1:
+        parts[-1] = _PART.sub("", parts[-1])
+    words = " ".join(parts) or " ".join(order.split())
+    if len(words) <= QUEUE_CHARS:
+        return words
+    return (head if (head := words[:QUEUE_CHARS - 1].rsplit(" ", 1)[0]) else words[:QUEUE_CHARS - 2]) + "…"
+
+
+def queue_of(jobs: list) -> list[dict]:
+    """What a phone's screen shows of the sub-tasks of his agent that are not over (2026-12-25: five were made within 107 seconds, and nothing on the
+    screen said what became of his words). One pill each: ``t`` its words; ``s`` "ask" (it waits for his button), "run" or "wait" (for its turn);
+    ``p`` whether it reads his mail or calendar. The one that waits for him comes first."""
+    pills = [{"id": job.id, "t": _pill(job.order), "s": "ask" if job.waits else "run" if job.launched else "wait", "p": bool(job.private)}
+             for job in jobs if job.state == "working"]
+    lines = {state: [pill for pill in pills if pill["s"] == state] for state in QUEUE_STATES}
+    ordered = []
+    while any(lines.values()):  # one of each kind in turn: on a narrow screen, what is cut off is the second of a kind, never a kind itself
+        ordered += [lines[state].pop(0) for state in QUEUE_STATES if lines[state]]
+    return ordered
+
+
 class Actions:
     """Facts and actions for one gateway; one instance shared by all phones."""
 
@@ -196,6 +363,7 @@ class Actions:
         self.stage = stage
         self.observer = observer
         self.devloop = devloop
+        self.repairs = growth.Repairs()
         self.agent = agent
         self.models = models
         self.state = load_state()
@@ -206,7 +374,7 @@ class Actions:
         self._dev_announced: set[tuple[str, str]] = set()  # told, or waiting for the phone to be back
         self._dev_applying: set[str] = set()
         self._songs_due: dict[str, asyncio.Event] = {}  # set when the song will not come
-        self._ready: dict[str, asyncio.Future] = {}
+        self._ready: dict[str, asyncio.Future] = {}  # songs with their recording and lyrics, each for the one play that is coming (``_perform``)
         self._sounds: dict[str, asyncio.Future] = {}  # what is being fetched, by track
         self._words: dict[str, asyncio.Task] = {}  # the lyrics that are still looked for, by track
         self._filling: set[asyncio.Task] = set()  # searches for the songs that follow a named one
@@ -215,6 +383,7 @@ class Actions:
         self._background: set[asyncio.Task] = set()
         self._acted: set[str] = set()  # the jobs that have wanted something done outside their box
         self._replaced: set[str] = set()  # the jobs of a request that he has corrected: nobody speaks of them any more
+        self._handed: dict[int, list] = {}  # the jobs handed over while a button he pressed is carried out (``_settled``), by phone: he may have to hear that one waits
         self._shown: dict[str, str] = {}  # the last answer he asked for on each phone's screen
         self._skies: dict[tuple, tuple[float, asyncio.Future]] = {}
         self._line: dict[str, list[tuple[Question | None, Callable]]] = {}  # what is to be settled with him, one after the other
@@ -252,7 +421,20 @@ class Actions:
                 self.state["location"] = {"lat": loc["lat"], "lon": loc["lon"], "ts": time.time()}
                 save_state(self.state)
             return loc
-        return self.state.get("location")
+        return None if session.context.get("location_off") else self.state.get("location")
+
+    def outside(self, session, off: bool) -> None:
+        if self.phones.get(session.device, session) is not session:
+            return
+        if off:
+            session.location = None
+            session.context.pop("location", None)
+            session.context["location_off"] = True
+            if self.state.pop("location", None) is not None:
+                save_state(self.state)
+        elif session.location:
+            session.context.pop("location_off", None)
+        self.stage.outside(session.device, None if off else session.location)
 
     @staticmethod
     def confides_mail(session) -> bool:
@@ -270,6 +452,11 @@ class Actions:
     def holds_his(job) -> bool:
         """Whether what a job says may hold something of his. The bare names of his tabs are nothing: every order to a tab looks at them."""
         return any(one != agent_acts.agent_reach.TAB_LIST for one in job.read)
+
+    def about_his(self, job) -> bool:
+        """Whether a job that goes on with ``job`` must be one that reads his mail or calendar: the one before was one, or wanted something changed
+        there. Any other sees nothing of what stands there (2026-12-25: it said an event that was never made still stood there)."""
+        return job.private or any(kind in agent_acts.PRIVATE_ACTS for kind in self.agent.wanted(job))
 
     def forget_private(self, session) -> None:
         """When that time is over, what she has said in it goes: from here on her words are again part of what is searched for and handed over."""
@@ -328,13 +515,17 @@ class Actions:
         newest = self.phones.get(session.device, session)
         return newest if session.closed or session.last_active < newest.connected_at else session
 
-    async def hand(self, session, act: Callable[[Any], Awaitable[None]], keep: float = HANDED_S) -> None:
-        """Do ``act`` with the phone, now or when it is back."""
+    async def hand(self, session, act: Callable[[Any], Awaitable[bool | None]], keep: float = HANDED_S) -> None:
+        """Do ``act`` with the phone, now or when it is back. ``act`` returns False when it found the line dead: that is often known only by trying."""
         phone = self.phone(session)
         if phone.closed:
             await self.deliver(session.device, lambda back: self.hand(back, act, keep), keep)
-        else:
-            await act(phone)
+        elif await act(phone) is False:
+            newest = self.phones.get(session.device)
+            if newest is not None and newest is not phone and not newest.closed:
+                await self.hand(newest, act, keep)
+            else:
+                self._late.setdefault(session.device, []).append((time.time() + keep, lambda back: self.hand(back, act, keep)))
 
     async def send(self, session, payload: str, keep: float = HANDED_S) -> None:
         await self.hand(session, lambda phone: phone.send_json(payload), keep)
@@ -554,6 +745,8 @@ class Actions:
             await session.hold_haru()
         if turn.template == "chat" and not session.held and not turn.unheard and session.mode == "tap" and not await session.haru_answers():
             await session.hold_haru()  # he has tapped and said something: he is not left without a reply
+        elif turn.template == "chat" and not session.held and not turn.unheard and getattr(session, "haru", None) is None:
+            await session.hold_haru()  # no conversation is running to answer it: the mind answers instead of silence
         elif turn.template == "chat" and not session.held and not turn.unheard:
             await handover.sentence_over()
             self.show(session, turn.ask, optional=True)
@@ -649,8 +842,8 @@ class Actions:
             waiting.append("update: whether to install the new version of the app")
         return {
             "Where he is": self.place(session),
-            "Music": session.music_playing and f"playing {playing}. Its lyrics may be heard among his words. What is no request is none. "
-                                             + SONG_SCREEN,
+            "Music": f"playing {playing}. Its lyrics may be heard among his words. What is no request is none. " + SONG_SCREEN if session.music_playing
+                     else (last := self.last_songs(session)) and f"{song_name(last[0])} was playing until just now.",
             "Handed over": await asyncio.to_thread(self.jobs_in_view, turn),
             "What you know about him": about,
             "Last facts found": turn.read,
@@ -672,8 +865,8 @@ class Actions:
         for n, job in enumerate(jobs, 1):
             if job.state == "working":
                 state = f"하는 중, {int((now - job.at) / 60)}분째." if now - job.at >= 60 else "방금 시작했다."
-                state += "" if job.launched else " 메일이나 일정을 읽는 일과는 함께 하지 않아서 차례를 기다린다."
-                state += f" 보스의 버튼을 기다린다: {job.waits}" if job.waits else f" 지금: {doing}" if (doing := self.agent.doing(job)) else ""
+                state += "" if job.launched else " 다른 일과 함께 돌 수 없어서 하던 일이 끝나야 시작한다. 지금은 차례를 기다린다."
+                state += (" 보스의 버튼을 기다린다" if job.private else f" 보스의 버튼을 기다린다: {job.waits}") if job.waits else f" 지금: {doing}" if (doing := self.agent.doing(job)) else ""
             else:
                 state = {"done": "끝났다", "failed": "끝내지 못했다", "stopped": "보스가 멈췄다"}[job.state] + f", {int((now - job.ended) / 60)}분 전."
                 state += f" 결과: {phrases.spoken(job.result)[:300]}" if job.result and job.id in fresh else ""
@@ -787,8 +980,11 @@ class Actions:
             return await self.find_out(session, turn, {"question": turn.ask})
         asked = [day for day in self.weather.day_offsets(args.get("when"), date.today()) if day < len(facts["days"])] or [0]
         days = [facts["days"][day] for day in asked]
-        turn.draws.append(lambda: self.show(session, turn.ask, data={"weather": {**facts, "asked_days": [day["day"] for day in days]}}))
-        return {**facts, "days": days}
+        dates = {day["date"] for day in days}
+        rows = facts.get("by_hour") or []  # the voice has no use for them
+        hours = rows[:25] if 0 in asked else [hour for hour in rows if hour["time"][:10] in dates]
+        turn.draws.append(lambda: self.show(session, turn.ask, data={"weather": {**facts, "by_hour": hours, "asked_days": [day["day"] for day in days]}}))
+        return {**{k: v for k, v in facts.items() if k != "by_hour"}, "days": days}
 
     def reads_diary(self) -> bool:
         """Whether there is a company calendar of his that she reads herself. Every other calendar is the agent's (``means``)."""
@@ -917,7 +1113,10 @@ class Actions:
     async def find_memories(self, session, turn: Turn, args: dict) -> dict:
         if self.deps.memory is None:
             return {"failed": "기억을 볼 수 없다"}
-        return {"memory": await asyncio.to_thread(self.deps.memory.agent_context, 3000)}
+        known = {"memory": await asyncio.to_thread(self.deps.memory.agent_context, 3000)}
+        if self.deps.recall is not None and (said := await self.deps.recall(str(args.get("about") or turn.ask), 8)):
+            known["said_then"] = said
+        return known
 
     async def find_songs(self, session, turn: Turn, args: dict) -> dict:
         """Songs that exist and can be played. A list he named and nobody has read out yet is looked up first."""
@@ -986,6 +1185,8 @@ class Actions:
         dance = await self.stage.dance(tracks[0], DANCE_S) if turn.dance and named and not either else ""  # before the song is prepared, which asks whether it is danced
         if named and not either:
             self.spawn(self.get_ready(session, tracks[0]))  # he will hear it: it is fetched while the answer is written
+            if not album and not turn.dance and not turn.reply_to:
+                turn.clear = clear_wish(turn.words, tracks[0])
         self.stage.scout([t for t in tracks if "id" in t])
         songs = {n: {"title": t["title"], "artist": t.get("artist", ""), "minutes": round(t.get("duration_ms", 0) / 60000, 1)}
                  for n, t in enumerate(tracks, first) if "id" in t}
@@ -1003,6 +1204,10 @@ class Actions:
             found["then"] = f"그 앨범의 나머지 {len(tracks) - len(songs)}곡이 순서대로 이어서 나온다" if album else f"그 뒤에 어울리는 노래 {len(tracks) - len(songs)}곡이 저절로 이어서 나온다"
         return found
 
+    @staticmethod
+    def names(words: str, track: dict) -> bool:
+        return bool(title_in(words, track["title"])[0])
+
     # -------------------------------------------------------------- actions
     #
     # What an answer may do, template by template. Each checks the payload the model wrote and the guards, and returns
@@ -1012,10 +1217,13 @@ class Actions:
     def meant(session, turn: Turn, raw: Any) -> bool:
         """Whether what the mind is about to do was asked of Velody. Over a song a remark reads like a wish about its screen
         (2026-12-23, "퓨어 타일드가 잘하는 편이네": "네, 글자 크기를 키워 드릴게요.")."""
+        do = raw.get("do") if turn.template == "music" and isinstance(raw, dict) else ""
+        if do == "again" and turn.overheard and _AGAIN_RE.fullmatch(_norm(turn.heard)) is None:
+            session.side.judged(turn.said or turn.heard, "none")
+            return False
         if turn.template != "music" or turn.part:
             return True
-        do = raw.get("do") if isinstance(raw, dict) else ""
-        return session.side.judged(turn.said or turn.heard, do if do in ("wish", "play") else "an order to the player")
+        return session.side.judged(turn.said or turn.heard, do if do in ("wish", "play") else "play" if do == "again" else "an order to the player")
 
     async def check(self, session, turn: Turn, raw: Any) -> Ready | Question:
         checks = {"music": self.check_music, "song": self.check_song, "clear": self.check_clear, "memory": self.check_memory,
@@ -1023,6 +1231,8 @@ class Actions:
                   "approve": self.check_decision, "reject": self.check_decision}
         if not isinstance(raw, dict):
             raise Refused("action의 모양이 틀려서 할 수 없었다")
+        if turn.template in ("research", *side_talk.WORKS) and not turn.touched and not session.side.vouches(turn.said or turn.heard):
+            raise Refused("벨로디에게 한 부탁인지 분명하지 않아서 맡지 않았다. 찾아본 것이 있으면 그것만 짧게 말하고, 더 알아보겠다고 하지 않는다")  # he would be asked for his leave without having asked for anything
         if turn.taking is not None:
             await turn.taking  # else the older one is still at the same work
         return await checks[turn.template](session, turn, raw)
@@ -1076,7 +1286,7 @@ class Actions:
         async def change(phone, order: str, agreed: bool, proof=None) -> None:
             if not consent.harmless("build", order):
                 pressed_for(proof)
-            self.show(phone, APP_NEWS, data={"state": "만들기 시작함"})
+            self.show(phone, APP_NEWS, data={"state": "만들기 시작함"}, optional=phone.music_playing)  # over the stage of a song it would stay
             self.spawn(self._start_dev(phone, order))
 
         return self.own(session, turn, raw.get("order"), change, "build")
@@ -1089,11 +1299,16 @@ class Actions:
         after = turn.jobs[number - 1] if isinstance(number, int) and 0 < number <= len(turn.jobs) else None
 
         async def hand_over(phone, order: str, agreed: bool, proof=None, kind: str = "task") -> None:
-            turn.moment = moment = turn.moment or self.show(phone, order, data={"state": "하는 중"})
+            turn.moment = moment = turn.moment or self.show(phone, order, data={"state": HANDED_OVER})
             phone.context["last_order"] = (order, time.time())
             # What she has said may come from a page: it goes along only when the order points at it, or he has agreed to it.
             said = turn.turns if agreed or after or kind == "task" and consent.points(turn.words) else [line for line in turn.turns if line[0] == "user"] if kind == "task" else ()
-            await self.entrust(phone, order, kind, said, moment, proof, after, private, turn.given)
+            job = await self.entrust(phone, order, kind, said, moment, proof, after, private, turn.given)
+            if not job.launched:  # something runs that it must not run beside: his words are kept, and he is not asked to say them again
+                turn.later = TOLD_IT_WAITS
+                self.stage.facts(moment, {"state": WAITS_FOR_TURN}, private=private)
+                if (handed := self._handed.get(id(phone))) is not None:  # he pressed a button for it (``_settled``): she tells him there
+                    handed.append(job)
 
         before, at = session.context.get("last_order", ("", 0.0))
         adds = turn.at - at < SCRAP_S and consent.about_tabs(before) and not consent.says_all(turn.words)  # "개발 서버에만"
@@ -1127,13 +1342,11 @@ class Actions:
             raise Refused("한 문장에 든 두 부탁이 같은 말로 적혀서 하나만 했다. 나머지 하나를 따로 말해 달라고 한다")
         turn.sent.append(told or order)
         needs = means.private(told or order)
-        # What goes on from his mail or calendar stays as shut in as they are.
-        private = needs is not None or after is not None and after.private or session.context.get("private_last", False) and consent.points(turn.words)
+        # What goes on from his mail or calendar, or from a change made to them, stays as shut in as they are.
+        private = needs is not None or after is not None and self.about_his(after) or session.context.get("private_last", False) and consent.points(turn.words)
         if not told and not private and self.confides_mail(session):  # not even to be read on a button
             raise Refused("보스의 메일이나 일정에 있던 것을 인터넷에서 찾거나 화면에 띄우지 않는다. 무엇을 할지 보스가 직접 말해 달라고 한다")
-        if private and (busy := [job.order for job in self.agent.recent() if job.state == "working" and not job.private]):
-            raise Refused(f"다른 일을 하는 동안에는 메일이나 일정을 읽지 않는다. 지금 하는 일: {busy[0][:60]}. 그 일이 끝나거나 그 일을 멈추면 읽을 수 있으니 그때 다시 말해 달라고 한다")
-        if needs is not None and not means.allowed(needs) and (_GOOGLE_RE.search(told or order) or not company_read.reads(needs.name)):
+        if needs is not None and not means.allowed(needs) and (_GOOGLE_RE.search(told or order) or not company.reads(needs.name)):
             return self.may_read(needs, partial(hand_over, order=told or order, agreed=True))
         if told and not turn.overheard:
             return Ready(partial(hand_over, order=told, agreed=False), told=told, settled=True)
@@ -1167,6 +1380,7 @@ class Actions:
 
         async def switch(phone) -> None:
             means.switch(what.name, raw["on"])
+            await phone.send_json(protocol.msg("connectors", items=await asyncio.to_thread(connectors.cards, phone.device)))  # the settings may be open
 
         if not raw["on"]:
             return Ready(switch)
@@ -1224,7 +1438,7 @@ class Actions:
     async def check_clear(self, session, turn: Turn, raw: dict) -> Ready:
         async def clear(phone) -> None:
             if not turn.sings:  # the song he asked for in the same breath has the screen already, and would be lost with it
-                self.clear_stage(phone)
+                self.clear_stage(phone, anew=True, song=phone.music_playing)
 
         return Ready(clear)
 
@@ -1239,18 +1453,28 @@ class Actions:
 
         return Ready(make)
 
-    def wish(self, session, raw: dict) -> Ready:
-        """How the screen of the song that plays should look. It lasts as long as the song does and changes nothing of the app."""
-        translation, text = raw.get("translation"), raw.get("text")
-        translation = translation if isinstance(translation, bool) else None
-        text = text.strip()[:ORDER_CHARS] if isinstance(text, str) and text.strip() else None
-        if translation is None and text is None:
+    def wish(self, session, turn: Turn, raw: dict) -> Ready:
+        """How the screen of the song that plays should look. The stage has a deed for each of them; it is no change of the app."""
+        fits = {"translation": lambda v: isinstance(v, bool) or v == "usual", "letters": ("larger", "smaller", "usual").__contains__, "usual": lambda v: v is True,
+                "color": lambda v: isinstance(v, str) and re.fullmatch(r"#[0-9a-fA-F]{6}|usual", v), "text": lambda v: isinstance(v, str) and v.strip(),
+                "away": lambda v: isinstance(v, list) and v and all(what in ("velody", "letters") for what in v)}
+        fits["back"] = fits["away"]
+        wish = {key: raw[key].strip()[:ORDER_CHARS] if key == "text" else raw[key] for key, fit in fits.items() if raw.get(key) is not None and fit(raw[key])}
+        cannot = [f"노래 화면에서 할 수 없는 일이다: {raw['cannot'].strip()[:ORDER_CHARS]}. 그것은 할 수 없다고 짧은 한 문장으로만 말한다"] if isinstance(raw.get("cannot"), str) and raw["cannot"].strip() else []
+        if cannot and not wish:
+            raise Refused(cannot[0])
+        if not wish:
             raise Refused("노래 화면을 어떻게 바꿀지 적히지 않아서 할 수 없었다")
         if not session.music_playing:
             raise Refused("지금 나오는 노래가 없어서 바꿀 노래 화면이 없다")
 
         async def tell(phone) -> None:
-            self.stage.wish(phone.device, translation=translation, text=text)
+            told = await self.stage.wish(phone.device, wish, WISH_S)
+            if told is None:
+                raise Refused("노래 화면이 대답하지 않아서 바뀌었는지 알 수 없다")
+            if told or cannot:
+                raise Refused(". ".join([*told, *cannot, *(["나머지는 말한 대로 했다"] if len(wish) > len(told) else [])]))
+            turn.say = as_done(wish, turn.say)
 
         return Ready(tell)
 
@@ -1265,10 +1489,27 @@ class Actions:
                 await self.send(phone, protocol.msg("music", action=do, track=None, tracks=[]))
 
             return Ready(control)
+        if do == "again" and not turn.songs:
+            if not (tracks := self.once_more(session, turn)):
+                raise Refused("지금 나오거나 방금 끝난 노래가 없어서 다시 틀 수 없었다")
+            turn.question, turn.say = None, ""  # the song is the answer
+            self.supersede(session, turn)
+
+            async def again(phone) -> None:
+                await self.phone(phone).let_boss_finish()
+                if self.wanted(phone, turn):
+                    try:
+                        played = await self.play(phone, tracks, phone.context["playlist"]["query"])
+                    except SignInRequired as refused:
+                        raise Refused(youtube_refusal(refused)) from None
+                    if not played:
+                        raise Refused("그 노래를 다시 받아 오다가 막혔다")
+
+            return Ready(again, after_words=True)
         if do == "wish":
             turn.question = None  # nothing to ask about
-            return self.wish(session, {**raw, "text": turn.heard} if raw.get("text") and self.confides(session) else raw)
-        if do != "play":
+            return self.wish(session, turn, {**raw, "text": turn.heard} if raw.get("text") and self.confides(session) else raw)
+        if do not in ("play", "again"):
             raise Refused("노래로 무엇을 할지 틀리게 적혀서 할 수 없었다")
         offer = self.live_offers(session).get("action", {})
         known = turn.songs or dict(enumerate(offer.get("tracks", ()), 1))
@@ -1289,9 +1530,13 @@ class Actions:
                 return True
             if turn.dance and (turn.either or turn.mood) and (dance := await self.stage.dance(tracks[0], DANCE_S)) != "known":  # it is known only now which song it is
                 await tell_about(self, phone, turn.ask, {"song": song_name(tracks[0]), "dance": DANCES[dance]}, asks=False)
-            if await self.play(phone, tracks, turn.ask):
-                return True
-            await tell_about(self, phone, turn.ask, {"failed": f"{song_name(tracks[0])}: 곡을 받아 오다가 막혔다"}, plain=NO_MODEL)
+            try:
+                if await self.play(phone, tracks, turn.ask):
+                    return True
+                why = "곡을 받아 오다가 막혔다"
+            except SignInRequired as refused:
+                why = youtube_refusal(refused)
+            await tell_about(self, phone, turn.ask, {"failed": f"{song_name(tracks[0])}: {why}"}, plain=NO_MODEL)
             return False
 
         propose = None
@@ -1362,7 +1607,8 @@ class Actions:
         heard = not turn.sounded or not question.kind  # a song or a video may have said it
         if not approved and question.kind != "change" and not consent.agrees(turn.words):  # over a song, too: a no that was none changes nothing
             return Ready(partial(self.withdraw, waits=question.waits))
-        if approved and not question.button and heard and (
+        early = bool(question.kind) and not question.read and not on_screen  # her voice had not come to its end
+        if approved and not question.button and heard and not early and (
                 not asked or on_screen and not turn.unsure and (consent.agrees(turn.words, turn.part) or self.repeats(turn.words, question.told))):
             async def run(phone) -> None:
                 await self.carry_out(phone, offer, offer["run"])
@@ -1374,7 +1620,7 @@ class Actions:
             hint, silent = PRESS, question.hint == PRESS
         else:  # said once more, and then it only stays
             hint, silent = "", question.repeated and on_screen
-        again = dataclasses.replace(question, hint=hint, repeated=question.repeated or not hint, heard=question.text if silent else "",
+        again = dataclasses.replace(question, hint=hint, repeated=question.repeated or not hint, heard=question.text if silent else "", voice=None, read=False, readings=0 if hint else question.readings,
                                     until=question.until if silent else 0.0)
         if question.waits != "action":
             offer.update(question=again.text, again=again)
@@ -1386,6 +1632,13 @@ class Actions:
         said = _norm(phrases.without_call(words))
         rest = said.removesuffix(_norm(told))
         return rest != said and (not rest or consent.agrees(rest))
+
+    @staticmethod
+    def echoes(words: str, question: Question) -> bool:
+        """Whether his words are a piece of the question: heard while she reads it, they may be her own voice. A bare no is his all the same."""
+        said, put, of = _norm(words), _norm(question.text), [_norm(word) for word in question.text.split()]
+        run = [_norm(word) for word in words.split() if _norm(word)]
+        return not consent.refuses(words) and bool(said) and (len(said) > 2 and said in put or any(of[at:at + len(run)] == run for at in range(len(of))))
 
     async def withdraw(self, session, waits: str) -> None:
         """He takes back what waits for his yes."""
@@ -1533,37 +1786,127 @@ class Actions:
         return offer is None or offers.get("action") is offer
 
     async def _ask(self, phone, shown: asyncio.Event, turn: Turn | None, question: Question) -> bool:
-        """Put one question and carry its answer out. True when he has stopped it or left."""
-        if question.kind and not question.heard:
-            await self.tell(phone, question.hint or question.text, passing=True)
-            phone = self.phone(phone)
-        offer = self.offer_for(phone, turn, question)
-        question.until = question.until or time.monotonic() + answer.QUESTION_TTL_S
-        while (left := question.until - time.monotonic()) > 0 and self.undecided(phone, question, offer):
-            self._let_go(phone)
-            asking = asyncio.ensure_future(phone.ask(question.text, question.buttons, left))
-            await asyncio.sleep(0)  # now the question waits, and has its id
-            shown.set()
-            question.shown_as = getattr(phone.question, "id", None)
-            reply = await asking
-            newest = self.phones.get(phone.device, phone)
-            if reply is None and (phone.closed or newest is not phone):
-                # The line is down, or was given up for a new one: on the screen again, without a word, when he is back in time.
-                phone = await self.back(phone, max(0.0, question.until - time.monotonic()))
-                if phone is None:
-                    return False  # its time is over; he may be back for the ones behind it
-                continue
-            phone = self.phone(phone)
-            if reply is None:
-                if offer is not None and self.undecided(phone, question, offer):
-                    del phone.context["offers"]["action"]
-                return phone.mode == "idle" or question.until - time.monotonic() > 0.05
-            phone.early_held = False  # as with any request: from here on the answer decides when the conversation resumes
-            self._keep(phone, phone)
-            await phone.hold_haru()
-            if await self._settled(phone, question, offer, reply):
-                break
-        return False
+        """Put one question and carry its answer out. An order is on the screen when she begins to read it aloud, which is when nobody else has her voice;
+        a press silences her, and words count once he has heard it. True when he has stopped it or left."""
+        question.read, reading, appeared, pointed = not question.kind or bool(question.heard), None, 0.0, False
+        try:
+            if self.to_read(question) and (phone := await self._take_the_floor(phone, question)) is None:
+                return False
+            offer = self.offer_for(phone, turn, question)
+            question.until = question.until or time.monotonic() + answer.QUESTION_TTL_S + (0.0 if question.read else answer.READING_S)
+            while (left := question.until - time.monotonic()) > 0 and self.undecided(phone, question, offer):
+                self._let_go(phone)
+                if question.voice is not None and phone.mode == "idle":  # nothing can be asked before her voice has opened the conversation
+                    question.voice.go.set()
+                    await asyncio.sleep(0)
+                    if phone.mode == "idle":
+                        await question.voice.done()
+                        phone = self.phone(phone)
+                asking = asyncio.ensure_future(phone.ask(question.text, question.buttons, left))
+                await asyncio.sleep(0)  # now the question waits, and has its id
+                shown.set()
+                question.shown_as, appeared = getattr(phone.question, "id", None), appeared or time.monotonic()
+                if self.to_read(question) and (reading is None or reading.done()):
+                    reading = self.spawn(self._read_out(phone, question, offer))
+                if reading is not None and not reading.done():
+                    await asyncio.wait({asking, reading}, return_when=asyncio.FIRST_COMPLETED)
+                await asyncio.wait({asking}, timeout=max(0.0, question.until - time.monotonic()))
+                if not asking.done():
+                    await phone.end_question(None)
+                reply = await asking
+                newest = self.phones.get(phone.device, phone)
+                if reply is None and (phone.closed or newest is not phone):
+                    # The line is down, or was given up for a new one: on the screen again, without a word if he has heard it, when he is back in time.
+                    if reading is not None:
+                        reading.cancel()
+                    question.until = min(question.until, time.monotonic() + answer.QUESTION_TTL_S)
+                    phone = await self.back(phone, max(0.0, question.until - time.monotonic()))
+                    if phone is None:
+                        return False  # its time is over; he may be back for the ones behind it
+                    if self.to_read(question) and (phone := await self._take_the_floor(phone, question)) is None:
+                        return False
+                    continue
+                phone = self.phone(phone)
+                if reply is None and phone.question is not None:  # a lesson has asked something of its own: this one is back when that is over
+                    since = time.monotonic()
+                    async with self.floor(phone):
+                        waited = time.monotonic() - since
+                    question.until += waited
+                    if offer is not None:
+                        offer["at"] += waited
+                    continue
+                if reply is None:
+                    if offer is not None and self.undecided(phone, question, offer):
+                        del phone.context["offers"]["action"]
+                    return phone.mode == "idle" or question.until - time.monotonic() > 0.05
+                self._keep(phone, phone)
+                if isinstance(reply, protocol.Pressed):
+                    if time.monotonic() - appeared < TOUCH_S:  # meant for what stood there before
+                        if phone.transcript and phone.transcript[-1] == ("user", reply):
+                            phone.transcript.pop()
+                        continue
+                question.read = question.read or question.voice is not None and question.voice.whole
+                if question.kind and not isinstance(reply, protocol.Pressed):
+                    if self.echoes(reply, question) and (phone.velody_spoke_around(phone.utterance_began) or phone.velody_spoke_around(phone.words_at - RECOGNISED_S)):
+                        continue  # it is her own voice
+                    if not question.read and consent.agrees(reply):  # a yes to something else: she reads on, and his yes after it counts
+                        if question.readings >= READINGS and not phone.clip_playing and not pointed:  # she does not read it a third time, and what he has not heard he can only press
+                            pointed = True
+                            self.spawn(self.tell(phone, PRESS, passing=True))
+                        continue
+                if reading is not None:
+                    reading.cancel()
+                phone.early_held = False  # as with any request: from here on the answer decides when the conversation resumes
+                await phone.hold_haru()
+                if await self._settled(phone, question, offer, reply):
+                    break
+            return False
+        finally:
+            if reading is not None:
+                reading.cancel()
+            if question.voice is not None:
+                question.voice.hush()
+
+    @staticmethod
+    def to_read(question: Question) -> bool:
+        return not question.read and question.readings < READINGS
+
+    async def _take_the_floor(self, phone, question: Question):
+        """Returns the phone when her voice is about to read ``question``: nobody else is speaking now, nor asking. None when he does not come back in time."""
+        while (phone := await self.back(phone, answer.QUESTION_TTL_S)) is not None:
+            question.voice = self.reader(phone, question)
+            await question.voice.at_hand.wait()
+            if not (now := self.phones.get(phone.device, phone)).closed:
+                return now
+            question.voice.hush()
+        return None
+
+    def reader(self, phone, question: Question) -> answer.Voice:
+        voice = answer.Voice(self, phone, passing=True, keep=False, waits=True)
+        for sentence in phrases.sentences(question.hint or question.text):
+            voice.add(sentence)
+        voice.close()
+        return voice
+
+    async def _read_out(self, phone, question: Question, offer: dict | None) -> None:
+        """Reads the question aloud until he has heard it. What cuts her may be talk in the room, and is no answer then: she begins it again, once.
+        After that it only stands on the screen."""
+        try:
+            while question.readings < READINGS and not question.read:
+                voice = question.voice = question.voice or self.reader(phone, question)
+                voice.go.set()
+                try:
+                    await voice.done()
+                    question.read = voice.whole
+                finally:
+                    voice.hush()  # when nobody waits for its end any more
+                    question.readings += voice.begun
+                    question.voice = None
+        finally:
+            if question.read or question.readings >= READINGS:  # from now on he has all the time there is
+                question.until = time.monotonic() + answer.QUESTION_TTL_S
+                if offer is not None:
+                    offer["at"] = time.time()
 
     async def _settled(self, phone, question: Question, offer: dict | None, reply: str) -> bool:
         """Do what he answered. False when the question still waits."""
@@ -1583,17 +1926,24 @@ class Actions:
         if run and question.button:
             run = partial(self.by_button, question=question, nth=nth, pressed=reply)
         if run:
-            if offer is None:
-                await run(phone)
-                return True
+            self._handed[id(phone)] = handed = []
             try:
-                done = await self.carry_out(phone, offer, run)
-            except Exception:
-                log.exception("what he agreed to failed")
-                await tell_about(self, phone, question.text, {"failed": "하다가 막혀서 하지 못했다"}, plain=NO_MODEL)
-                return True
-            if done and question.say and question.buttons[nth] is not NO:
-                await self.tell(phone, question.say)
+                if offer is None:
+                    await run(phone)
+                else:
+                    try:
+                        done = await self.carry_out(phone, offer, run)
+                    except Exception:
+                        log.exception("what he agreed to failed")
+                        await tell_about(self, phone, question.text, {"failed": "하다가 막혀서 하지 못했다"}, plain=NO_MODEL)
+                        return True
+                    if done and question.say and question.buttons[nth] is not NO:
+                        await self.tell(phone, question.say)
+                if any(not job.launched for job in handed):  # what he agreed to cannot begin at once: he hears it, as after an order of his own
+                    await self.tell(phone, answer.WAITS)
+            finally:
+                self._handed.pop(id(phone), None)
+            return True
         elif question.buttons[nth] is NO:
             if offer is not None and self.undecided(phone, question, offer):
                 del phone.context["offers"]["action"]
@@ -1644,9 +1994,9 @@ class Actions:
 
     # --------------------------------------------------- the boss's agents
 
-    async def entrust(self, session, order: str, kind: str, turns: list, moment: str, proof=None, after=None, private: bool = False, given: list | None = None) -> None:
-        """The one door to a job of the agent. ``kind``: "order", what goes to a tab, passes only when it is known to be harmless or
-        with the button he pressed (``proof``); "task" can do nothing outside its box by itself."""
+    async def entrust(self, session, order: str, kind: str, turns: list, moment: str, proof=None, after=None, private: bool = False, given: list | None = None) -> Any:
+        """The one door to a job of the agent; returns the job, begun or waiting for its turn. ``kind``: "order", what goes to a tab, passes only when it
+        is known to be harmless or with the button he pressed (``proof``); "task" can do nothing outside its box by itself."""
         if kind != "task" and not consent.harmless(kind, order):
             pressed_for(proof)
         self.forget_private(session)
@@ -1672,29 +2022,46 @@ class Actions:
             if given is not None:
                 given.remove(starting)  # there is no job
             raise
+        return starting.result()
 
     async def follow(self, job, moment: str = "") -> None:
         """Stay with a job until it ends, also with one from before a restart: do outside what it proposes, and tell what came of it."""
-        taken = set()
+        taken, waiting, shown = set(), bool(moment) and not job.launched, None  # ``waiting``: the screen says it waits for its turn, until it begins
         while (await asyncio.to_thread(self.agent.look, job)).state == "working":
             for number in [n for n in job.acts if n not in taken]:
                 taken.add(number)
                 self._acted.add(job.id)
-                self.spawn(self._outside(job, number))
+                self.spawn(self._outside(job, number, moment))
+            if waiting and job.launched:  # its turn has come
+                waiting = False
+                self.stage.facts(moment, {"state": HANDED_OVER}, private=job.private or self.holds_his(job))
+            if (now := (job.launched, bool(job.waits))) != shown:  # its phone's queue is told at once, and again when its pill changes: begun, or waiting for his button
+                shown = now
+                self._queue(job.device)
             await asyncio.sleep(JOB_LOOK_S)
+        self._queue(job.device)
         if not job.told:
             await self.deliver(job.device, partial(self._job_news, job=job, moment=moment), JOB_NEWS_S)
 
-    async def _outside(self, job, number: int) -> None:
+    def _queue(self, *devices: str) -> None:
+        """The screen of each of these phones is told anew what sub-tasks of his agent wait or run on it (``queue_of``): it shows them as pills."""
+        if self.agent is None:
+            return
+        working = [job for job in self.agent.recent() if job.state == "working"]
+        for device in dict.fromkeys(device for device in devices if device):
+            self.stage.queue(device, queue_of([job for job in working if job.device == device]))
+
+    async def _outside(self, job, number: int, moment: str = "") -> None:
         """Something a job wants to have done outside its box, frozen when it was proposed. What is new in his own folders is done at once, and so
         is what his order to a tab says itself; for the rest he presses a button under words that come from the frozen act alone."""
         act, folder = await asyncio.to_thread(self.agent.act, job, number)
+        await asyncio.to_thread(self.agent.taken_up, job, number)
         if (folder / "spent").exists():  # it was being done when the gateway went down
-            return await asyncio.to_thread(self.agent.settle, job, number, False, "하던 중에 끊겨서 됐는지 알 수 없다. 다시 하지 않는다")
+            return await asyncio.to_thread(self.agent.settle, job, number, False, "하던 중에 끊겨서 됐는지 알 수 없다. 다시 하지 않는다", note="unsure")
         asks = agent_acts.question(act)
         # One order to a tab is one message there: the same words a second time are another one.
         if asks is None or job.tabs and await asyncio.to_thread(self.ordered, job, act) and self.agent.once(job, f"{act['kind']} {act.get('tab', {}).get('block', '')}"):
-            return await self._do(job, number, act, folder)
+            return await self._do(job, number, act, folder, moment)
         settled = asyncio.Event()
 
         async def settle(text: str) -> None:
@@ -1710,7 +2077,7 @@ class Actions:
                 return
             settled.set()
             job.waits, question.say = "", answer.AGREED
-            self.spawn(self._do(job, number, act, folder))
+            self.spawn(self._do(job, number, act, folder, moment))
 
         async def forbid(phone, *, proof) -> None:
             await settle("보스가 거절했다. 하지 않았다")
@@ -1722,6 +2089,10 @@ class Actions:
         async def put(phone, shown: asyncio.Event) -> bool:
             if settled.is_set() or (await asyncio.to_thread(self.agent.look, job)).state != "working":
                 return False
+            if job.private:  # the card holds what stands in his mail or calendar: nothing said over it goes on, or is kept
+                phone.context["private_until"] = time.time() + PRIVATE_S
+                if self.deps.memory is not None:
+                    self.deps.memory.hush(PRIVATE_S)
             job.waits = text
             over = await self._ask(phone, shown, Turn(template="agent"), question)
             if time.monotonic() >= question.until:
@@ -1733,19 +2104,26 @@ class Actions:
             await asyncio.wait_for(settled.wait(), JOB_ASKS_S)
         await settle(NO_PRESS)
 
-    async def _do(self, job, number: int, act: dict, folder: Path) -> None:
+    async def _do(self, job, number: int, act: dict, folder: Path, moment: str = "") -> None:
         """Do a frozen act, once."""
         if not await asyncio.to_thread(self.agent.spend, job, number):
             return
         try:
             good, text = True, await asyncio.to_thread(agent_acts.do, act, folder, folder.parents[3] / "before" / job.id)
+            note = getattr(text, "note", "")  # less was done than was asked (``agent_acts.Short``)
         except (agent_acts.Changed, agent_acts.Refused) as exc:
-            good, text = False, f"하지 않았다. {exc}"
+            good, text, note = False, f"하지 않았다. {exc}", ""
+        except agent_acts.Unsure as exc:
+            good, text, note = False, str(exc), "unsure"
         except Exception as exc:
             log.warning("job %s: %s failed: %s", job.id, act["kind"], type(exc).__name__)
-            good, text = False, f"하다가 막혔다: {type(exc).__name__}"
+            good, text, note = False, f"하다가 막혔다: {type(exc).__name__}", "unsure"
         log.info("job %s: %s %s", job.id, act["kind"], "done" if good else "not done")
-        await asyncio.to_thread(self.agent.settle, job, number, good, text)
+        if act["kind"].startswith("cal_") and self.diary is not None:
+            self.diary.forget()  # what she tells him of his day next is what stands there now
+        await asyncio.to_thread(self.agent.settle, job, number, good, text, note=note)
+        if moment and act["kind"] != "web":  # the screen still reads that nothing has been done, and the job may go on long, or be stopped
+            self.stage.facts(moment, {"state": came_of(job.state, self.agent.outcomes(job))}, private=job.private or self.holds_his(job))
 
     @staticmethod
     def ordered(job, act: dict) -> bool:
@@ -1777,7 +2155,9 @@ class Actions:
         if result:
             self.keep(session, Turn(at=time.time()), phrases.spoken(result), job.private)
         if moment:
-            self.stage.facts(moment, {"state": "끝났다"} if job.private else {"result": phrases.spoken(result)} if result else failed, private=job.private or self.holds_his(job))
+            state = came_of(job.state, await asyncio.to_thread(self.agent.outcomes, job))
+            drawn = {} if job.private else {"result": phrases.spoken(result)} if result else failed
+            self.stage.facts(moment, {"state": state, **drawn}, private=job.private or self.holds_his(job))
         told, last = await told_about(self, session, job.order, {"result": result} if result else failed, note=EXACTLY, plain=phrases.brief(phrases.spoken(result)) or NO_MODEL)
         await asyncio.to_thread(self.agent.told, job)
         if told and result and not job.private and _OFFERS_RE.search(last) and not _OPEN_RE.search(last):  # the screen shows nothing of his mail
@@ -1786,7 +2166,8 @@ class Actions:
     async def agent_asks(self, session, asked: str, moment: str, job) -> None:
         """The agent's report has ended with an offer to do something. His yes to it is for the agent and for nothing else that waits."""
         async def go_ahead(phone, *, proof) -> None:
-            await self.entrust(phone, f"네 보고 끝에 물은 \"{asked}\"에 보스가 버튼을 눌러 그렇게 하라고 했다.", "task", merged(phone.transcript), moment, None, job, job.private)
+            await self.entrust(phone, f"네 보고 끝에 물은 \"{asked}\"에 보스가 버튼을 눌러 그렇게 하라고 했다.", "task", merged(phone.transcript), moment, None, job,
+                               self.about_his(job) or means.private(asked) is not None)
 
         question = Question(asked, [YES, NO], [go_ahead, None], kind="order", told=asked, say=answer.AGREED, heard=asked, button=True)
         await self.in_line(session, [(question, partial(self._ask, turn=Turn(template="agent"), question=question))])
@@ -1823,6 +2204,20 @@ class Actions:
 
     # ------------------------------------------------------------- music
 
+    @staticmethod
+    def last_songs(session) -> list[dict]:
+        """The song that plays or has just ended, and those that follow it; [] when none is known. Some may still be looked for (``_fill``)."""
+        playlist = session.context.get("playlist", {})
+        tracks, now = playlist.get("tracks", []), session.context.get("now_playing")
+        at = next((n for n, track in enumerate(tracks) if track["id"] == now), None)
+        if at is None or time.time() - session.context.get("played_at", 0.0) > AGAIN_S:
+            return []
+        return [*tracks[at:], *playlist.get("coming", ())]
+
+    def once_more(self, session, turn: Turn) -> list[dict]:
+        """What "again" plays: the last song and those that follow it, or [] when his words are about another one."""
+        return [] if _NOT_THIS_RE.search(turn.heard) else self.last_songs(session)
+
     async def stop_music(self, session) -> None:
         await self.send(session, protocol.msg("music", action="stop", track=None, tracks=[]))
         self.silence(session)
@@ -1835,6 +2230,7 @@ class Actions:
         session.context.pop("now_playing", None)
         if self.state.pop("playlist", None) is not None:
             save_state(self.state)
+        self._forget_unplayed()
         self.clear_stage(session)
 
     async def curate(self, session, query: str, text: str, declined: list[dict] = (),
@@ -2094,7 +2490,7 @@ class Actions:
         return fetching
 
     def ready(self, track: dict) -> asyncio.Future:
-        """The recording, once per track; concurrent callers share the work. Its lyrics may still be late (``with_words``)."""
+        """The recording, once per track and play; concurrent callers share the work. Its lyrics may still be late (``with_words``)."""
         task = self._ready.get(track["id"])
         if task is not None and task.done() and not task.cancelled() and task.exception() is None \
                 and not Path(task.result()["path"]).is_file():
@@ -2106,13 +2502,20 @@ class Actions:
 
     async def _prepare(self, track: dict) -> dict:
         started = time.monotonic()
-        words = asyncio.create_task(asyncio.to_thread(self.music.lyrics, track["title"], track.get("artist", ""), track.get("duration_ms", 0)))
+        words = self._look_for_words(track)
         try:
             path = await asyncio.shield(self.sound(track["id"]))
         except BaseException:
             words.cancel()
             self._ready.pop(track["id"], None)
             raise
+        return self._with_recording(track, path, words, started)
+
+    def _look_for_words(self, track: dict) -> asyncio.Task:
+        return asyncio.create_task(asyncio.to_thread(self.music.lyrics, track["title"], track.get("artist", ""), track.get("duration_ms", 0)))
+
+    def _with_recording(self, track: dict, path: Path | str, words: asyncio.Task, started: float) -> dict:
+        """The track with its recording, and with its lyrics if they are found; if not, the stage is given them when they are."""
         track["url"] = MEDIA_BASE + Path(path).name
         track["path"] = str(path)
 
@@ -2126,10 +2529,11 @@ class Actions:
             log.info("prepared %s in %.1fs (%d lines)", track["id"], time.monotonic() - started, len(track["lyrics"]))
             return track
 
-        def late(task) -> None:  # the stage takes them up wherever the song is, and the next play has them at once
+        def late(task) -> None:  # the stage takes them up wherever the song is
             take(task)
-            self._words.pop(track["id"], None)
-            del track["lyrics_late"]
+            if self._words.get(track["id"]) is task:
+                del self._words[track["id"]]
+            track.pop("lyrics_late", None)
             log.info("lyrics for %s: %d lines in %.1fs", track["id"], len(track["lyrics"]), time.monotonic() - started)
             self.stage.lyrics(track)
 
@@ -2138,6 +2542,30 @@ class Actions:
         words.add_done_callback(late)
         log.info("prepared %s in %.1fs (lyrics to come)", track["id"], time.monotonic() - started)
         return track
+
+    def _at_hand(self, track_id: str) -> dict | None:
+        """The song as it has been made ready for the play that is coming."""
+        task = self._ready.get(track_id)
+        return task.result() if task is not None and task.done() and not task.cancelled() and task.exception() is None else None
+
+    def _perform(self, device: str, track: dict, anew: bool = False) -> None:
+        """Puts a song on the stage. What was found for this play is used up with it: for the next one its lyrics are looked for anew.
+        Only a song of her own keeps its words, which she has written, and its stage, which has begun while she recorded it. `anew`: he
+        has asked for the song, which may be on the stage already."""
+        if track["id"].startswith("velody-"):
+            return self.stage.perform(device, track)
+        self._ready.pop(track["id"], None)
+        self.stage.perform(device, {**track, "anew": True} if anew else track)
+
+    def _stage_ahead(self, device: str, track: dict) -> None:
+        """The stage begins with a song that is to come; not when it was put there while its lyrics were looked for: a second
+        performance would take the late lyrics away from the one that is seen."""
+        if self._at_hand(track["id"]) is track:
+            self.stage.prepare(device, track)
+
+    def _forget_unplayed(self, but: set[str] = frozenset()) -> None:
+        """What was found for songs that he did not hear after all is not kept for another time."""
+        self._ready = {id_: task for id_, task in self._ready.items() if id_ in but or id_.startswith("velody-")}
 
     async def with_words(self, track: dict) -> dict:
         """The recording and its lyrics, for those that are in no hurry."""
@@ -2153,11 +2581,11 @@ class Actions:
             if "id" not in track:
                 return track
         ready = await self.with_words(track)
-        self.stage.prepare(session.device, ready)
+        self._stage_ahead(session.device, ready)
         return ready
 
     async def play(self, session, tracks: list[dict], query: str) -> bool:
-        """Start a playlist; False when its first song could not be fetched."""
+        """Start a playlist; False when its first song could not be fetched, and ``SignInRequired`` when YouTube refuses this computer."""
         self._playlist += 1
         playlist = self._playlist
         started = time.monotonic()
@@ -2173,39 +2601,51 @@ class Actions:
             forget = getattr(session, "unsteer", None)
             if forget is not None:
                 forget(str(tracks[0].get("title") or ""))  # the card must not keep promising a song that will not play
+            if isinstance(exc, SignInRequired):
+                raise  # he is told why, in so many words
             return False
         log.info("play %s ready in %.1fs", first.get("id"), time.monotonic() - started)
         if playlist != self._playlist:
             log.info("play %s skipped: playlist superseded", first.get("id"))
             return True  # another playlist, or silence, was asked for while this song was downloading
         found = [track for track in tracks if "id" in track]
-        session.context["playlist"] = {"tracks": found, "query": query}
-        session.context["now_playing"] = first["id"]
-        self.keep_playlist(session.device, found, query)
+        self._forget_unplayed(but={track["id"] for track in found})
+        token = str(time.time_ns())
+        session.context["playlist"] = {"tracks": found, "coming": [track for track in tracks if "id" not in track],
+                                       "query": query, "preparing": len(tracks) > 1, "token": token}
+        session.context.update(now_playing=first["id"], played_at=time.time())
+        self.keep_playlist(session)
 
-        async def start(phone) -> None:
+        async def start(phone) -> bool:
+            if playlist != self._playlist:
+                return True
             await phone.music_requested()
-            await phone.send_json(protocol.msg("music", action="play", track=first, tracks=[first]))
+            if playlist != self._playlist:
+                return True
+            item = {**first, "playlist": token}
+            return await phone.send_json(protocol.msg("music", action="play", track=item, tracks=[item]))
 
         await self.hand(session, start)
+        if playlist != self._playlist:
+            return True
         log.info("play %s sent to phone in %.1fs", first.get("id"), time.monotonic() - started)
         self._songs_due.pop(session.device, None)  # he hears this instead of the one she was making
-        self.stage.perform(session.device, first)
+        self._perform(session.device, first, anew=True)
         self.remember_played(first)
         if hasattr(session, "steer"):
             session.steer(f"노래가 재생되기 시작했다: {first.get('title', '')} - {first.get('artist', '')}")
-        self.spawn(self.prefetch(session, tracks[1:], playlist))
+        self.spawn(self.prefetch(session, tracks[1:], playlist, token))
         return True
 
-    async def prefetch(self, session, tracks: list[dict], playlist: int) -> None:
+    async def prefetch(self, session, tracks: list[dict], playlist: int, token: str) -> None:
         if any("id" not in track for track in tracks):
             await self._all_found()
             tracks = [track for track in tracks if "id" in track]
             if playlist != self._playlist:
                 return
             playing = session.context["playlist"]
-            playing["tracks"] = [playing["tracks"][0], *tracks]
-            self.keep_playlist(session.device, playing["tracks"], playing["query"])
+            playing.update(tracks=[playing["tracks"][0], *tracks], coming=[])
+            self.keep_playlist(session)
         for position, track in enumerate(tracks):
             try:
                 ready = await self.with_words(track)
@@ -2214,54 +2654,175 @@ class Actions:
                 continue
             if playlist != self._playlist:
                 return  # another playlist took over while this song was downloading
-            await self.send(session, protocol.msg("music", action="queue", track=ready, tracks=[ready]), keep=QUEUED_S)
-            if position == 0:
-                self.stage.prepare(session.device, ready)
+
+            async def enqueue(phone, item={**ready, "playlist": token}):
+                if playlist == self._playlist:
+                    return await phone.send_json(protocol.msg("music", action="queue", track=item, tracks=[item]))
+            await self.hand(session, enqueue, keep=QUEUED_S)
+            if position == 0 and playlist == self._playlist:
+                self._stage_ahead(session.device, ready)
+        if playlist == self._playlist and (playing := session.context.get("playlist")):
+            playing["preparing"] = False
+
+    def continue_local(self, session, report: dict) -> None:
+        """Fill the tail from previously played recordings still in this library. Never search or download for radio."""
+        playing = session.context.get("playlist")
+        now, left = report.get("track_id"), report.get("remaining")
+        if not playing or not now or left not in (0, 1) or playing.get("preparing") or session.device in self._songs_due:
+            return
+        if left and not report.get("next_id"):
+            return
+        if playing.get("filled_at") == now or now != session.context.get("now_playing") or not any(t["id"] == now for t in playing["tracks"]):
+            return
+        playing["filled_at"] = now
+        self.spawn(self._radio(session, playing, now, report.get("next_id"), self._playlist))
+
+    async def _radio(self, session, playing: dict, now: str, following: str | None, generation: int) -> None:
+        history = self.state.get("played", [])
+        seed = next(t for t in playing["tracks"] if t["id"] == now)
+        artist = (seed.get("artist") or "").casefold()
+        words = set(playing["query"].casefold().split())
+
+        def rank():
+            choices = []
+            for age, item in enumerate(reversed(history)):
+                key = item.get("id")
+                if not key or key in (now, following) or not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", key):
+                    continue
+                file = MEDIA_DIR / f"{key}.m4a"
+                if not file.is_file() or file.is_symlink():
+                    continue
+                by = (item.get("artist") or "").casefold()
+                shared = words.intersection(f"{by} {item['title']}".casefold().split())
+                score = 3 * bool(artist and by == artist) + len(shared) + min(age, 20) * 0.2 - 5 * (age < 4)
+                choices.append((score, age, {**item, "url": MEDIA_BASE + file.name, "radio": True, "playlist": playing.get("token")}))
+            choices.sort(reverse=True)
+            return [track for _, _, track in choices[:3]]
+
+        tracks = await asyncio.to_thread(rank)
+        if generation != self._playlist or session.context.get("now_playing") != now or not tracks:
+            return
+        if session.closed or self.phones.get(session.device, session) is not session or session.context.get("playlist") is not playing:
+            playing.pop("filled_at", None)
+            return
+        if playing.get("report") != (now, following):
+            playing.pop("filled_at", None)
+            return
+        existing = {t["id"] for t in playing["tracks"]}
+        playing["tracks"].extend(t for t in tracks if t["id"] not in existing)
+        self.keep_playlist(session)
+        if not following:
+            self._stage_local(session, tracks[0], False)
+            playing["up_next"] = tracks[0]["id"]
+        if await session.send_json(protocol.msg("music", action="queue", track=tracks[0], tracks=tracks)) is False:
+            playing.pop("filled_at", None)
 
     def remember_played(self, track: dict) -> None:
         played = [t for t in self.state.get("played", []) if t.get("id") != track.get("id")]
         played.append({"id": track.get("id"), "title": track.get("title", ""), "artist": track.get("artist", ""),
-                       "ts": time.time()})
+                       "duration_ms": track.get("duration_ms", 0), "ts": time.time(),
+                       **({"video": track["video"]} if "video" in track else {})})  # by which the stage looks for its lyrics
         self.state["played"] = played[-100:]
         save_state(self.state)
 
-    def keep_playlist(self, device: str, tracks: list[dict], query: str) -> None:
+    def keep_playlist(self, session) -> None:
         """The phone has its songs and plays them without us; whoever stages them must know them after a restart, too."""
-        self.state["playlist"] = {"device": device, "query": query,
-                                  "tracks": [{key: track[key] for key in ("id", "title", "artist", "duration_ms") if key in track} for track in tracks]}
+        playing = session.context["playlist"]
+        self.state["playlist"] = {"device": session.device, "query": playing["query"], "token": playing.get("token"),
+                                  "tracks": [{key: track[key] for key in ("id", "title", "artist", "duration_ms", "radio") if key in track}
+                                             for track in playing["tracks"]]}
         save_state(self.state)
 
     async def restage(self, session, track: dict) -> None:
         """Stages a song that plays already; its file and its words have to be found again first."""
         ready = await self.ready(track)
         if session.context.get("now_playing") == track["id"]:
-            self.stage.perform(session.device, ready)
+            self._perform(session.device, ready)
 
     def stage_is_back(self) -> None:
         """It has forgotten what it showed: what still plays is staged again at the phone's next report."""
         for session in self.phones.values():
             session.context.pop("now_playing", None)
+            if not session.closed:
+                self.stage.outside(session.device, session.location)
+            if getattr(session, "support", None) is not None:
+                session.support.tell_stage()
+        if self.agent is not None:
+            self._queue(*{job.device for job in self.agent.recent() if job.state == "working"})  # what waits or runs on each phone is shown again
 
-    def on_playback(self, session, track_id: str | None) -> None:
+    async def offer_repairs(self, every: float = 300.0) -> None:
+        """In a quiet moment of the day he is asked about a mistake of hers that comes again and again (``growth.py``). It is a card and makes no sound."""
+        while True:
+            await asyncio.sleep(every)
+            if self.devloop is None or not 8 <= datetime.now().hour < 22:
+                continue
+            session = next((s for s in self.phones.values() if not s.closed and s.mode == "idle" and not s.busy() and not s.silent), None)
+            if session is not None and (one := await asyncio.to_thread(self.repairs.next)):
+                self.stage.card(session.device, {"id": f"repair-{one['key']}", "at": time.time(), "kind": "repair", "title": "고쳐도 될까요?", "text": one["text"], "asked": False,
+                                                 "buttons": [{"label": "고쳐 줘", "do": "repair", "value": one["key"]}, {"label": "괜찮아요", "do": "leave", "value": one["key"]}]})
+
+    async def decide_repair(self, session, do: str, key: str) -> None:
+        """He has pressed one of the two buttons. A repair is made ready like every wish of his, and he is asked again before it is applied."""
+        one = await asyncio.to_thread(self.repairs.decided, key)
+        if one is not None and do == "repair":
+            await self._start_dev(session, one["order"])
+
+    def on_support(self, device: str, message: dict) -> None:
+        """What he has touched on the screen about conversation support, or about a repair."""
+        session = self.phones.get(device)
+        if session is not None and message.get("do") in ("repair", "leave"):
+            self.spawn(self.decide_repair(session, message["do"], str(message.get("value") or "")))
+            return
+        if session is not None and session.support is not None and not session.closed:
+            self.spawn(session.support.touched(str(message.get("do") or ""), str(message.get("value") or "")))
+
+    def on_playback(self, session, track_id: str | None, next_id: str | None = None) -> None:
         """The phone went on to its next song by itself: stage it, and get the one after it ready."""
         if not track_id or track_id == session.context.get("now_playing"):
             return
-        session.context["now_playing"] = track_id
+        if self.phones.get(session.device, session) is not session:
+            return
         kept = self.state.get("playlist", {})
         if "playlist" not in session.context and kept.get("device") == session.device:  # this gateway was restarted, the phone plays on
-            session.context["playlist"] = {"tracks": [dict(track) for track in kept["tracks"]], "query": kept["query"]}
-        tracks = session.context.get("playlist", {}).get("tracks", [])
+            session.context["playlist"] = {"tracks": [dict(track) for track in kept["tracks"]], "query": kept["query"], "token": kept.get("token")}
+        playing = session.context.get("playlist", {})
+        tracks = playing.get("tracks", [])
         at = next((i for i, track in enumerate(tracks) if track["id"] == track_id), None)
         if at is None:
             return
+        session.context["now_playing"] = track_id
+        playing.pop("filled_at", None)
+        playing.pop("up_next", None)
         if session.device not in self._songs_due:  # her own song is being made, and the next stage is for that
-            if "url" in tracks[at]:
-                self.stage.perform(session.device, tracks[at])
+            if tracks[at].get("radio"):
+                self._stage_local(session, tracks[at], True)
+            elif (ready := self._at_hand(track_id)) is not None:
+                self._perform(session.device, ready)
             else:
                 self.spawn(self.restage(session, tracks[at]))
         self.remember_played(tracks[at])
-        if at + 1 < len(tracks):
+        if next_id is None and at + 1 < len(tracks) and not tracks[at + 1].get("radio"):
             self.spawn(self.get_ready(session, tracks[at + 1]))
+
+    def _stage_local(self, session, track: dict, perform: bool) -> None:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", track["id"]):
+            return
+        file = MEDIA_DIR / f"{track['id']}.m4a"
+        if not file.is_file() or file.is_symlink():
+            return
+        cached = self._ready.get(track["id"])
+        if cached is not None and not cached.done():  # it is being made ready just now: staged when that is done
+            cached.add_done_callback(lambda _: None if perform and session.context.get("now_playing") != track["id"]
+                                     else self._stage_local(session, track, perform))
+            return
+        if cached is None or cached.cancelled() or cached.exception() is not None:
+            # nobody has asked for its lyrics yet: a song of the radio, or one that was played before the gateway was restarted
+            kept = {key: value for key, value in track.items() if key not in ("radio", "playlist")}
+            kept.setdefault("video", {"title": kept.get("title", ""), "channel": kept.get("artist", "")})
+            cached = self._ready[track["id"]] = asyncio.get_running_loop().create_future()
+            cached.set_result(self._with_recording(kept, file, self._look_for_words(kept), time.monotonic()))
+        show = self._perform if perform else self.stage.prepare
+        show(session.device, {**cached.result(), "radio": bool(track.get("radio")), "path": str(file), "url": MEDIA_BASE + file.name})
 
     # --------------------------------------------------- Velody's own songs
 
@@ -2278,10 +2839,10 @@ class Actions:
 
         self.spawn(overdue())
 
-    def clear_stage(self, session) -> None:
+    def clear_stage(self, session, **how) -> None:
         """What was on the screen, and a song that was still to come, are not wanted any more."""
         self._songs_due.pop(session.device, None)
-        self.stage.clear(session.device)
+        self.stage.clear(session.device, **how)
 
     async def on_song(self, device: str, track: dict | None) -> None:
         """Her song is recorded: play it like any other. Without a track it has failed."""
@@ -2384,7 +2945,7 @@ class Actions:
             else:
                 question = self.update_question(session, task.version)
                 note = "부탁한 변경이 든 새 버전이 나왔다고만 한 문장으로 말한다. 묻지 않는다. 지금 받을지는 이어서 따로 묻는다."
-            self.show(session, APP_NEWS, data={"state": {"failed": "끝내지 못함", "awaiting_approval": "적용할지 보스의 결정을 기다림"}.get(task.stage, "새 버전이 나옴")})
+            self.show(session, APP_NEWS, data={"state": {"failed": "끝내지 못함", "awaiting_approval": "적용할지 보스의 결정을 기다림"}.get(task.stage, "새 버전이 나옴")}, optional=session.music_playing)
             plain = phrases.brief(facts["problem"] if task.stage == "failed" else facts["done"])
             if not await tell_about(self, session, task.request, facts, note, plain or ("부탁하신 일이 다 됐어요." if question else NO_MODEL),
                                     keep=False, asks=question is None):
@@ -2448,8 +3009,30 @@ class Actions:
         kind = data.get("type")
         if kind == "hello":
             self.phone_arrived(session)
+            self.outside(session, "location" in data and not session.location)
+        elif kind == "location":
+            self.outside(session, bool(data.get("off")))
         elif kind == "playback":
-            self.on_playback(session, data.get("track_id"))
+            if self.phones.get(session.device, session) is not session:
+                return
+            playing = session.context.get("playlist", self.state.get("playlist", {}))
+            if data.get("playlist") and data["playlist"] != playing.get("token"):
+                return
+            if not data.get("playing") or "remaining" not in data:
+                playing.pop("report", None)
+            if data.get("playing"):
+                session.context["played_at"] = time.time()
+                next_id = data.get("next_id")
+                self.on_playback(session, data.get("track_id"), next_id)
+                playing = session.context.get("playlist")
+                if playing and "remaining" in data:
+                    playing["report"] = (data.get("track_id"), next_id)
+                    self.continue_local(session, data)
+                if playing and next_id and next_id != playing.get("up_next"):
+                    ahead = next((t for t in playing["tracks"] if t["id"] == next_id), None)
+                    if ahead:
+                        playing["up_next"] = next_id
+                        self._stage_local(session, ahead, False)
         elif kind == "goodbye":
             self.clear_stage(session)
         elif kind == "cancel":
@@ -2458,6 +3041,8 @@ class Actions:
             self.silence(session)
         elif kind in ("models", "set_model"):
             self.spawn(self.answer_models(session, data))  # takes seconds; the phone link must go on
+        elif kind in protocol.CONNECTING:
+            self.spawn(self.answer_connectors(session, data))
 
     async def answer_models(self, session, data: dict) -> None:
         def answer() -> dict:
@@ -2466,13 +3051,22 @@ class Actions:
 
         await session.send_json(protocol.msg("models", **await asyncio.to_thread(answer)))
 
+    @staticmethod
+    async def answer_connectors(session, data: dict) -> None:
+        kind, what = await asyncio.to_thread(connectors.answer, session.device, data)
+        await session.send_json(protocol.msg(kind, **what))
+
 
 def install(deps) -> Actions:
     import agent_jobs
     import model_choice
     import music
+    import recall
     import roles
+    import senses
     import stage_link
+    import support
+    import support_store
     import weather
 
     observer = None
@@ -2490,7 +3084,25 @@ def install(deps) -> Actions:
     actions = Actions(deps, roles=roles, music=music, weather=weather, stage=stage,
                       observer=observer, devloop=devloop, agent=agent_jobs, models=model_choice, diary=company_calendar.Diary())
     stage.on_song, stage.on_next, stage.on_lesson, stage.on_back = actions.on_song, actions.on_next, actions.on_lesson, actions.stage_is_back
-    stage.on_sing = actions.on_sing
+    stage.on_sing, stage.on_support = actions.on_sing, actions.on_support
+    records = support_store.Store()
+
+    async def look(role: str, system: str, user: str, max_tokens: int, within: float) -> str:
+        return await asyncio.to_thread(model_choice.answer, role, [{"role": "system", "content": system}, {"role": "user", "content": user}], max_tokens, within)
+
+    if deps.memory is not None:
+        earlier = recall.Recall(deps.memory.db_path, records.path)
+
+        async def recalled(question: str, most: int) -> list[dict]:
+            """What was said before; the present talk, which everybody has at hand, is no memory yet."""
+            try:
+                return await asyncio.to_thread(earlier.find, question, most, time.time() - 120)
+            except Exception:
+                log.exception("nothing recalled")
+                return []
+
+        deps.recall = recalled
+    deps.support = lambda session: support.Support(session, records, stage, look, lambda audio: asyncio.to_thread(senses.sound, audio))
 
     def start() -> None:
         stage.start()
@@ -2498,6 +3110,7 @@ def install(deps) -> Actions:
         for job in agent_jobs.load():  # they went on while the gateway was away
             actions.spawn(actions.follow(job))
         actions.spawn(asyncio.to_thread(model_choice.catalog))  # the first look at the list is slow
+        actions.spawn(actions.offer_repairs())
 
     deps.on_start = start
     deps.on_user_text = actions.on_user_text

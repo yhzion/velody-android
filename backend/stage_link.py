@@ -31,17 +31,19 @@ class StageLink:
 
     ``on_song(device, track)`` and ``on_next(device, asks)`` receive what the stage offers by itself, ``on_lesson(message)`` what
     belongs to a lesson: its sentences, news of its making, and what he touches on the board; ``on_sing(device, message)`` when
-    he is asked to sing along in a song; ``on_back()`` tells that it was away and has forgotten everything."""
+    he is asked to sing along in a song; ``on_support(device, message)`` what he does with conversation support on the screen; ``on_back()`` tells that it was away and
+    has forgotten everything. The first line is told like one that comes back: what was asked for before it opened may have grown stale."""
 
     def __init__(self, url: str = STAGE_URL, *, on_song: Callable[[str, dict], Awaitable[None]] | None = None,
                  on_next: Callable[[str, list[str]], None] | None = None, on_lesson: Callable[[dict], None] | None = None, on_back: Callable[[], None] | None = None,
-                 on_sing: Callable[[str, dict], None] | None = None, connect=websockets.connect):
+                 on_sing: Callable[[str, dict], None] | None = None, on_support: Callable[[str, dict], None] | None = None, connect=websockets.connect):
         self.url = url
         self.on_song = on_song
         self.on_next = on_next
         self.on_lesson = on_lesson
         self.on_back = on_back
         self.on_sing = on_sing
+        self.on_support = on_support
         self.connected = False
         self._connect = connect
         self._outbox: deque[tuple[float, dict]] = deque()
@@ -114,6 +116,15 @@ class StageLink:
         """More true data for an answer already on screen."""
         self._send({"type": "facts", "id": moment, "data": data, "private": private})
 
+    def outside(self, device: str, location: dict | None) -> None:
+        """Only the neighbourhood is needed for the resting sky. Never forward the exact fix to the page."""
+        where = None
+        if location:
+            lat, lon = location.get("lat"), location.get("lon")
+            if isinstance(lat, (float, int)) and isinstance(lon, (float, int)) and -90 <= lat <= 90 and -180 <= lon <= 180:
+                where = {"lat": round(lat, 2), "lon": round(lon, 2)}
+        self._send({"type": "outside", "device": device, "location": where})
+
     def perform(self, device: str, track: dict) -> None:
         self._send({"type": "perform", "device": device, "track": track})
 
@@ -140,14 +151,37 @@ class StageLink:
         """The words of a song that was sent without them; whoever performs it, or is about to, takes them up."""
         self._send({"type": "lyrics", "track": track})
 
-    def wish(self, device: str, *, translation: bool | None = None, text: str | None = None) -> None:
-        """What he asks of the songs while they play: a small Korean line under every foreign one, on or off, and in his own words how
-        it is to look ("글자 더 크게"); an empty text takes back all he has said about the looks. It holds for the song that is
-        playing, from the next line on, for those that follow and for the next session."""
-        self._send({"type": "wish", "device": device, "translation": translation, "text": text})
+    async def wish(self, device: str, wish: dict, limit: float) -> list[str] | None:
+        """What he asks of the songs while they play (stage/wishes.py): ``translation``, ``letters``, ``color``, ``text``, ``usual``, which hold for the songs that follow
+        and the next session, and ``away`` and ``back`` for this song. Returns what of it cannot be done, None when the stage does not answer."""
+        if not self.connected:
+            return None
+        moment = uuid.uuid4().hex[:12]
+        self._lookups[moment] = asyncio.get_running_loop().create_future()
+        self._send({"type": "wish", "id": moment, "device": device, "wish": wish})
+        found = await self.looked_up(moment, limit)
+        self._lookups.pop(moment, None)
+        return None if found is None else list(found.get("cannot") or ())
 
-    def clear(self, device: str) -> None:
-        self._send({"type": "clear", "device": device})
+    def support(self, device: str, state: dict) -> None:
+        """How conversation support stands on this phone: the screen shows it as long as it is on."""
+        self._send({"type": "support", "device": device, "state": state})
+
+    def queue(self, device: str, jobs: list[dict]) -> None:
+        """The sub-tasks of his agent that wait or run on this phone, as pills above whatever the screen shows: the whole list, each time."""
+        self._send({"type": "queue", "device": device, "jobs": jobs})
+
+    def card(self, device: str, card: dict) -> None:
+        """One card of conversation support. It lies above whatever is on the screen; the stage finds what it still lacks."""
+        self._send({"type": "card", "device": device, "card": card})
+
+    def card_away(self, device: str) -> None:
+        """He is done with the card that lies there."""
+        self._send({"type": "card_away", "device": device})
+
+    def clear(self, device: str, anew: bool = False, song: bool = False) -> None:
+        """Nothing is left on the screen. ``anew``: he has asked for it, and what he has wished for the looks of songs is taken back with it. ``song``: one goes on, and its stage, too."""
+        self._send({"type": "clear", "device": device, "anew": anew, "song": song})
 
     async def looked_up(self, moment: str, limit: float) -> dict | None:
         """The facts found for ``moment``; {} when there are none to find, None when the stage has
@@ -176,15 +210,14 @@ class StageLink:
             self._lookups.pop(moment, None)
 
     async def _run(self) -> None:
-        away = known = False
+        away = False
         while True:
             try:
                 async with self._connect(self.url, max_size=2**24, open_timeout=5) as ws:
                     log.info("stage connected")
                     self.connected, away = True, False
-                    if known and self.on_back is not None:
-                        self.on_back()
-                    known = True
+                    if self.on_back is not None:
+                        self.on_back()  # the first line too: what was asked for before it opened may have grown stale (``FRESH_S``)
                     reader = asyncio.ensure_future(self._read(ws))
                     writer = asyncio.ensure_future(self._write(ws))
                     try:
@@ -241,5 +274,7 @@ class StageLink:
                 self.on_lesson(message)
             elif kind == "sing" and self.on_sing is not None:
                 self.on_sing(str(message.get("device") or ""), message)
+            elif kind == "support" and self.on_support is not None:
+                self.on_support(str(message.get("device") or ""), message)
             elif kind == "next" and self.on_next is not None:
                 self.on_next(str(message.get("device") or ""), [str(a) for a in message.get("asks") or []])

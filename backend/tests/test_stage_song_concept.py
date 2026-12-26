@@ -77,15 +77,55 @@ class ConceptTest(StageTest):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.kept = Path(folder.name) / "heard"
-        song_concept._concepts.clear()
         self.style = mock.Mock(return_value=song_styles.ARTWORK)
-        for patch in (mock.patch.object(song_styles, "FILE", Path(folder.name) / "styles.json"), mock.patch.object(song_styles.random, "choice", self.style),
+        for patch in (mock.patch.dict(song_styles._had, clear=True), mock.patch.object(song_styles.random, "choice", self.style),
                       mock.patch.object(song_concept, "KEPT", self.kept), mock.patch.object(painter, "ARTWORK", self.kept)):
             patch.start()
             self.addCleanup(patch.stop)
 
 
 class SourcesTest(ConceptTest):
+    def test_player_shows_catalogue_cover_and_date_but_never_a_video_still(self) -> None:
+        evidence = song_concept.Evidence()
+        evidence.add("video", "frame", "test", picture(1))
+        self.assertEqual(song_concept.sleeve(TRACK, evidence), {})
+        evidence.add("album", "cover", "test", picture(2), "2025-02")
+        result = song_concept.sleeve(TRACK, evidence)
+        self.assertEqual(result["released"], "2025-02")
+        with Image.open(self.kept / Path(result["cover"]).name) as image:
+            self.assertEqual(image.size, (400, 400))
+
+    def test_a_song_that_waits_gets_its_cover_from_the_first_catalogue_that_has_it(self) -> None:
+        asked = []
+
+        def fetch(url, timeout=10, limit=0):
+            at = urllib.parse.urlsplit(url)
+            asked.append(at.netloc + (urllib.parse.parse_qs(at.query).get("country", [""])[0]))
+            if at.netloc == "art":
+                return jpeg(3, (600, 600))
+            if at.netloc == "genius.com":
+                raise OSError("away")
+            here = [{"trackName": "Super Shy", "artistName": "NewJeans", "artworkUrl100": "https://art/1/100x100bb.jpg", "releaseDate": "2023-07-07", "collectionName": "Get Up",
+                     "primaryGenreName": "K-Pop"}] if "country=kr" in at.query and "Super" in at.query else []
+            return json.dumps({"results": here}).encode()
+
+        with mock.patch.object(song_concept.finder, "fetch", fetch), mock.patch.dict(song_concept._sleeves, clear=True):
+            song = {"title": "Super Shy", "artist": "NewJeans"}
+            file = song_concept.coming_sleeve(song).result(5)
+            self.assertEqual(file.parent, self.kept)
+            self.assertEqual(asked[-1], "art")
+            self.assertNotIn("itunes.apple.comjp", asked)
+            before = len(asked)
+            self.assertEqual(song_concept.coming_sleeve(song).result(5), file)
+            self.assertEqual(len(asked), before, "a list that is drawn again asks the catalogues again")
+            file.unlink()  # tidied away after a day
+            self.assertTrue(song_concept.coming_sleeve(song).result(5).is_file())
+            other = {"title": "Nobody Knows It", "artist": "Nobody"}
+            for _ in range(2):  # one of the catalogues did not answer: the next time it may
+                before = len(asked)
+                self.assertIsInstance(song_concept.coming_sleeve(other).exception(5), OSError)
+                self.assertGreater(len(asked), before)
+
     def test_only_what_belongs_to_the_song_and_the_artist_is_found(self) -> None:
         def fetch(url, timeout=10, limit=0):
             at = urllib.parse.urlsplit(url)
@@ -132,9 +172,8 @@ class SourcesTest(ConceptTest):
     def test_a_picture_from_the_web_counts_only_when_a_model_has_seen_the_artist_on_it(self) -> None:
         self.assertEqual(["news2.com"], [p.source for p in self.artist([{"fit": [2, 9]}]).pictures])
         self.assertNotIn("youtube.com", self.asked.call_args.args[0])
-        again = self.artist([])  # the next song of the release
-        self.web.assert_not_called()
-        self.assertEqual(["news2.com"], [p.source for p in again.pictures])
+        again = self.artist([{"fit": [1]}])  # the next song of the release: looked for anew
+        self.assertEqual(["news1.com"], [p.source for p in again.pictures])
 
     def test_what_is_not_found_is_looked_for_in_other_words_and_then_said(self) -> None:
         for answers in ([{"fit": []}, {"fit": []}], [TimeoutError(), {"fit": []}]):
@@ -203,23 +242,21 @@ class SheetTest(ConceptTest):
             self.assertTrue(song_concept.draw_up(TRACK, found(), "m"))
         self.assertEqual({"m", model_choice.chosen("eyes")}, set(tried))
 
-    def test_the_second_time_it_is_there_at_once_whichever_upload_is_played(self) -> None:
-        async def run(track):
-            concept = song_concept.of(track, "m")
-            await concept.known.wait()
+    def test_every_play_reads_the_world_of_the_song_anew(self) -> None:
+        async def run():
+            concept = song_concept.Concept(TRACK, "m")
             await concept.task
             return concept.sheet
-        with mock.patch.object(song_concept, "look_up", return_value=found()) as look, mock.patch.object(song_concept.models, "stream_model", says(SHEET)):
-            first = asyncio.run(run(TRACK))
-            song_concept._concepts.clear()  # another day
-            again = asyncio.run(run({**TRACK, "id": "video2"}))
-        self.assertEqual(LOOK, first["PAINT"])
-        self.assertEqual(first, again)
-        look.assert_called_once()
+        with mock.patch.object(song_concept, "look_up", return_value=found()) as look:
+            for look_of_it in (LOOK, "ink on paper"):
+                with mock.patch.object(song_concept.models, "stream_model", says(SHEET.replace(LOOK, look_of_it))):
+                    self.assertEqual(look_of_it, asyncio.run(run())["PAINT"])
+        self.assertEqual(2, look.call_count)
+        self.assertEqual([], [f.name for f in self.kept.iterdir() if f.suffix == ".json"], "nothing is written down for another time")
 
     def test_without_a_picture_one_line_of_the_log_says_so(self) -> None:
         async def run():
-            concept = song_concept.of(TRACK, "m")
+            concept = song_concept.Concept(TRACK, "m")
             await concept.task
             return concept
         logging.disable(logging.NOTSET)
@@ -317,6 +354,10 @@ class SongTest(ConceptTest, LateCase):
             while "#a3222b" not in page.space()[-1]["palette"]:
                 await asyncio.sleep(0.01)
             self.assertEqual("#f1e9d8", page.space()[-1]["ink"])
+            songs = [m["value"] for m in page.got if m.get("key") == "music"]
+            self.assertNotIn("cover", songs[0])
+            self.assertTrue(songs[-1]["cover"].endswith("-cover.webp"))
+            self.assertEqual(sum(m["type"] == "play" for m in page.got), 1)
         with mock.patch.object(song_concept, "look_up", look), mock.patch.object(song_concept.models, "stream_model", says(SHEET)):
             self.play(story)
 

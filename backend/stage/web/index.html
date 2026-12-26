@@ -7,6 +7,8 @@
 <title>Velody</title>
 <script type="importmap">{"imports":{"three":"./vendor/three.module.js","three/addons/":"./vendor/jsm/"}}</script>
 <link rel="modulepreload" href="take.js"><link rel="modulepreload" href="solids.js"><link rel="modulepreload" href="vendor/three.module.js">
+<link rel="stylesheet" href="cards.css">
+<link rel="stylesheet" href="player.css">
 <style>
   :root { --ui: 'Noto Sans KR', system-ui, sans-serif; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: #05060a; color: #f3f5ff; font-family: var(--ui);
@@ -18,6 +20,14 @@
   body.performing { transition-timing-function: steps(8); } /* every step paints whatever wears a colour of it */
   #stage { position: fixed; inset: 0; overflow: hidden; contain: strict; touch-action: none; background: radial-gradient(120% 90% at 50% 40%, #0d1020 0%, #05060a 70%); color: var(--ink); }
   #sky, #sky > div { position: absolute; inset: 0; }
+  #light, #outside { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  #light { opacity: 0; transition: opacity 2s; }
+  #light[data-sun=dawn] { opacity: .35; background: linear-gradient(#798fcf, #fec9c0 65%, transparent); }
+  #light[data-sun=day] { opacity: .26; background: linear-gradient(#77c8f6, #fffce6 70%, transparent); }
+  #light[data-sun=dusk] { opacity: .42; background: linear-gradient(#262259, #ff9952 66%, transparent); }
+  #light[data-sun=night] { opacity: .48; background: linear-gradient(#03071f, #1e2155); }
+  #outside.during-song { opacity: .48; mask-image: linear-gradient(90deg, #000, #0001 22%, transparent 50%, #0001 78%, #000); }
+  @media (prefers-reduced-motion: reduce) { #light { transition: none; } }
   #stage > .layer { position: absolute; inset: 0; pointer-events: none; isolation: isolate; }
   #velody { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
   #space { position: absolute; left: 0; bottom: 0; width: 100%; height: 100%; visibility: hidden; transform-origin: 0 100%; pointer-events: none; } /* a whole song on one surface; it is scaled up when less of it is drawn */
@@ -40,6 +50,7 @@
   .cue.v-song { will-change: opacity; } /* what comes and goes stays a layer in between */
   .cue.v-lasting { will-change: transform, opacity; transform-origin: 0 0; }
   .v-spared { display: none !important; }
+  .v-no-velody :is(#velody, #velody + canvas), .v-no-letters :is(#letters, .cue.v-song) { visibility: hidden !important; } /* the canvas is her body, for as long as she is not in the space */
   /* When the phone cannot carry it: no filters over things that move, and cut-outs that simply lie there. */
   .v-plain .cue :not(svg *) { filter: none !important; backdrop-filter: none !important; }
   .v-plain .cue .u { text-shadow: inherit !important; }
@@ -169,8 +180,10 @@
   <div id="sky"></div>
   <div class="layer" data-layer="back"></div>
   <div class="layer" data-layer="art"></div>
+  <div id="light" aria-hidden="true"></div>
   <div class="layer" data-layer="info"></div>
   <svg id="velody" xmlns="http://www.w3.org/2000/svg"><defs></defs></svg>
+  <canvas id="outside" hidden aria-hidden="true"></canvas>
   <div class="layer" data-layer="text"></div>
   <div class="layer" data-layer="front"></div>
   <canvas id="solids"></canvas>
@@ -178,14 +191,47 @@
 <div id="players"></div>
 <div id="heard"></div>
 <div id="dock"></div>
+<section id="player" hidden aria-label="노래 재생">
+  <button class="curtain" aria-label="재생목록 닫기" tabindex="-1" hidden></button>
+  <div class="deck">
+    <button class="sleeve" aria-controls="playlist" aria-expanded="false" disabled>
+      <span class="art"><img hidden alt="" draggable="false"></span>
+      <span class="credits"><strong></strong><small></small><span class="status" role="status"><span class="meters" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="mode"></span></span></span>
+      <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6"/></svg>
+    </button>
+    <section id="playlist" aria-label="재생목록" inert>
+      <header><b>재생목록</b><span></span></header>
+      <div class="songs"></div>
+      <footer><span>위아래로 밀어 다른 곡 보기</span><button hidden>현재 곡으로</button></footer>
+    </section>
+  </div>
+  <div class="release" hidden><button class="art" aria-label="큰 커버 접기"><img hidden alt="" draggable="false"></button><div><b></b><small></small></div></div>
+  <div class="transport" role="group" aria-label="재생 순서와 곡 이동">
+    <button data-play="shuffle" aria-label="셔플" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 6h2q3 0 5 3m4 6q2 3 5 3h2M3 18h2C11 18 13 6 19 6h2m-3-3 3 3-3 3m0 6 3 3-3 3"/></svg></button>
+    <button data-play="previous" aria-label="이전 곡"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="3" height="16" rx="1.5"/><path d="M20 5Q20 3 18 4L7 11V13L18 20Q20 21 20 19Z"/></svg></button>
+    <button data-play="toggle" aria-label="일시정지"><svg class="pause" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="5" height="18" rx="2"/><rect x="14" y="3" width="5" height="18" rx="2"/></svg><svg class="play" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4Q6 1 9 3L21 11Q22 12 21 13L9 21Q6 23 6 20Z"/></svg></button>
+    <button data-play="next" aria-label="다음 곡"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="17" y="4" width="3" height="16" rx="1.5"/><path d="M4 5Q4 3 6 4L17 11V13L6 20Q4 21 4 19Z"/></svg></button>
+    <button data-play="repeat_one" aria-label="한 곡 반복" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12V9a4 4 0 0 1 4-4h11m-3-3 3 3-3 3m6 4v3a4 4 0 0 1-4 4H6m3-3-3 3 3 3m1.5-11.7 2-1v5.5"/></svg></button>
+  </div>
+  <button data-play="stop" class="stop" aria-label="재생 정지"><svg viewBox="0 0 16 16" aria-hidden="true"><rect width="16" height="16" rx="2.5"/></svg></button>
+</section>
 <div id="question" hidden><p></p><div></div></div>
+<div id="cards"></div>
+<button id="sign" type="button"></button>
+<button id="onair" type="button"><i></i><span></span></button>
+<div id="queue"></div>
 <div id="touch"></div>
+<div id="support" hidden></div>
 <div id="hud"><span id="clock"></span>
   <button id="gear" aria-label="설정"><svg viewBox="0 0 24 24" width="20" height="20"><path fill="none" stroke="currentColor" stroke-width="1.6" d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Zm8 3.5-.1-1.3 2-1.6-2-3.4-2.4.9a8 8 0 0 0-2.2-1.3L15 2.8h-4l-.4 2.5a8 8 0 0 0-2.2 1.3L6 5.7 4 9.1l2 1.6L6 12l.1 1.3-2 1.6 2 3.4 2.4-.9a8 8 0 0 0 2.2 1.3l.4 2.5h4l.4-2.5a8 8 0 0 0 2.2-1.3l2.4.9 2-3.4-2-1.6.1-1.3Z"/></svg></button>
 </div>
 <div id="sheet"><div class="panel">
   <form id="ask"><input name="q" autocomplete="off" enterkeyhint="go" placeholder="무엇이든 물어보세요"></form>
   <select id="model"></select>
+  <label>배경 생성 주기<select id="postcard-minutes">
+    <option value="15">15분</option><option value="30">30분</option><option value="40" selected>40분</option>
+    <option value="60">1시간</option><option value="120">2시간</option>
+  </select></label>
 </div></div>
 <script type="module" src="stage.js"></script>
 </body>

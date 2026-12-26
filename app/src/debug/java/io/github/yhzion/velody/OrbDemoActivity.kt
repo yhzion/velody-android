@@ -44,7 +44,8 @@ class OrbDemoActivity : ComponentActivity() {
             hide(WindowInsetsCompat.Type.systemBars())
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
-        val mode = Mode.of(intent.getStringExtra("mode") ?: Mode.TAP.wire)
+        var mode = Mode.of(intent.getStringExtra("mode") ?: Mode.TAP.wire)
+        var held = false
         val voiceState = VoiceState.of(intent.getStringExtra("state") ?: VoiceState.LISTENING.wire)
         val voice = intent.getStringExtra("voice") ?: "none"
         val withMusic = intent.getBooleanExtra("music", false)
@@ -57,7 +58,21 @@ class OrbDemoActivity : ComponentActivity() {
         val preview = PreviewVoiceController(UiState(settings = settings))
         val controller = object : VoiceControllerApi by preview {
             override fun onOrbTap() = log("tap")
-            override fun onOrbLongPress() = log("hold")
+            override fun toggleMute() {
+                mode = if (mode == Mode.CONTINUOUS) Mode.IDLE else Mode.CONTINUOUS
+                log("mute ${mode != Mode.CONTINUOUS}")
+            }
+
+            override fun onHold() {
+                held = true
+                log("hold")
+            }
+
+            override fun onRelease() {
+                held = false
+                log("release")
+            }
+
             override fun say(text: String) = log("say $text")
             override fun music(action: String) = log("music $action")
             override fun video(playing: Boolean) = log("video $playing")
@@ -89,6 +104,7 @@ class OrbDemoActivity : ComponentActivity() {
                             voiceLevel = voiceLevel,
                             micWave = bins(bossLevel, random),
                             voiceWave = bins(voiceLevel, random),
+                            hearing = held,
                             heard = if (boss) sentence(t) else Heard(),
                             music = if (withMusic) song(t) else MusicState(),
                             update = if (withUpdate) UpdateNotice("새 버전 받는 중", (t / 20f) % 1f) else null,

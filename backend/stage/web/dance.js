@@ -1,6 +1,7 @@
 // The dances she knows, the choreography of a song made of them, and her dancing it. The moves are tables: four poses per count,
-// one byte per number, from the notation in dance/dances.json and from recordings of dancers (tools/dance). While she dances
-// nothing is worked out and nothing is allocated.
+// one byte per number, from the notation in dance/dances.json and from recordings of dancers (tools/dance). Over them lies the
+// detail: how a wave goes through her spine and out to the tips of her fingers, and every joint of a hand that was seen. While
+// she dances nothing is worked out and nothing is allocated.
 import { AT, PAIR, REST, SIGN, SIZE } from './body.js';
 import { KEYS, read, STEP, table } from './moves.js';
 
@@ -25,11 +26,97 @@ export function sample(move, count, mirrored, out) {
   return out;
 }
 
+export const TIPS = 6; // of each hand: how straight thumb to little finger are, and how near thumb and index
+/** What her fingers do at a count of a move, 0..1, the left hand first. */
+export function fold({ fingers, counts, keys }, count, out) {
+  const at = clamp(count * keys, 0, counts * keys);
+  const i = Math.min(counts * keys - 1, Math.floor(at)), f = at - i;
+  for (let k = 0, a = i * 2 * TIPS; k < 2 * TIPS; k++, a++) out[k] = (fingers[a] + (fingers[a + 2 * TIPS] - fingers[a]) * f) / 9;
+  return out;
+}
+
+// ------------------------------------------------------------------ detail
+
+// Of the spine four numbers, -1..1: how far chest, back, waist and hips are pushed aside, to the right of the screen where they are
+// more than 0. Of the limbs seven for each side, the left first: shoulder, elbow, wrist, hip, knee, ankle, toe, in radians on top of
+// the pose, clockwise on the screen; a joint turns all that hangs on it. Of the fingers fifteen for each hand: thumb to little
+// finger, each from the root to the tip, 0 straight and 1 bent as far as it goes, less than 0 where nothing is known.
+const LIMB = 4, JOINT = 7, BEND = LIMB + 2 * JOINT, HAND = 15;
+export const FINE = BEND + 2 * HAND;
+const UNKNOWN = -1, NAMED = -2; // nothing is known: a soft hand; or the hand has a shape of its own, which nothing may be mixed into
+const NONE = new Float32Array(FINE).fill(UNKNOWN, BEND);
+const SOFT = new Float32Array(FINE); // a relaxed hand, as body.js has it
+const TWIN = new Uint8Array(FINE), TURN = new Int8Array(FINE); // the number on the other side in a mirror, and its sign there
+for (let k = 0; k < FINE; k++) {
+  const limb = k - LIMB, bend = k - BEND;
+  TWIN[k] = k < LIMB ? k : k < BEND ? LIMB + (limb + JOINT) % (2 * JOINT) : BEND + (bend + HAND) % (2 * HAND);
+  TURN[k] = k < BEND ? -1 : 1;
+  if (k >= BEND) SOFT[k] = [0.2, 0.12, 0.2, 0.28, 0.36][Math.floor((bend % HAND) / 3)];
+}
+
+const ARM = [[0.2, 1.35], [-0.34, 1], [-0.46, 1]]; // the shoulder lifts and takes its time; elbow and wrist break over the crest
+const CURL = [0.5, 0.6, 0.5], LATE = [0.1, 0, 0.1, 0.2, 0.3]; // of the three joints of a finger; and in steps how long each finger waits for the index
+/** A wave from its line in dances.json: `where start step strength`, the counts at which it is at its first station and how long it
+ *  takes to the next. `spine` runs from the chest to the hips, `legs` bends the knees over feet that stay, `L` and `R` run from the shoulder
+ *  to the finger tips, `inL` and `inR` back. Five numbers for each joint: which, on what count, how long before and after, and how much. */
+function wave(text, counts) {
+  const out = [];
+  // Whatever the line says, each joint is at rest on the first and on the last count: so a wave can follow anything.
+  const put = (k, at, step, much, slow = 1) => out.push(k, at, Math.min(3 * step * slow, at), Math.min(3.75 * step * slow, counts - at), much);
+  for (const part of text.split('|')) {
+    const [where, ...numbers] = part.trim().split(/\s+/);
+    const [start, step, much] = numbers.map(Number);
+    if (where === 'spine') for (let i = 0; i < LIMB; i++) put(i, start + i * step, step, much);
+    else if (where === 'legs') for (const right of [0, 1]) { // the leg she goes to carries more, and later
+      const k = LIMB + right * JOINT, at = start + right * 0.4 * step, bend = much * (right ? 0.16 : 0.1);
+      put(k + 3, at, step, -bend);
+      put(k + 4, at, step, 2 * bend);
+      put(k + 5, at, step, -bend);
+      put(k + 6, at + step, step, (right ? -0.12 : 0.12) * much);
+    } else {
+      const right = where.endsWith('R') ? 1 : 0, back = where.startsWith('in');
+      const on = (i) => start + (back ? 3 - i : i) * step;
+      ARM.forEach(([turn, slow], i) => put(LIMB + right * JOINT + i, on(i), step, (right ? -turn : turn) * much, slow));
+      for (let f = 0; f < 5; f++) for (let j = 0; j < 3; j++)
+        put(BEND + right * HAND + f * 3 + j, on(3) + (LATE[f] + 0.3 * (back ? 2 - j : j)) * step, step, CURL[j] * much * (f ? 1 : 0.45));
+    }
+  }
+  return Float64Array.from(out);
+}
+/** A joint while the wave goes through, -1..1 of the way: it draws back, gives way, swings a little past and settles. */
+const crest = (u) => 0.5 * (1 + Math.cos(Math.PI * u)) * Math.cos(1.5 * Math.PI * u);
+
+/** The detail of a move at a count, into the FINE numbers of `out`. */
+export function refine(move, count, mirrored, out) {
+  const { wave: w, bends, counts, keys = KEYS } = move;
+  out.set(NONE);
+  if (w) {
+    for (let k = BEND; k < FINE; k++) out[k] = SOFT[k];
+    for (let i = 0; i < w.length; i += 5) {
+      const u = count - w[i + 1], wide = u < 0 ? w[i + 2] : w[i + 3];
+      if (Math.abs(u) >= wide) continue;
+      const k = w[i], v = w[i + 4] * crest(u / wide);
+      if (mirrored) out[TWIN[k]] += v * TURN[k];
+      else out[k] += v;
+    }
+    for (let k = BEND; k < FINE; k++) out[k] = clamp(out[k], 0, 1);
+  } else if (move.hands || move.fingers) out.fill(NAMED, BEND);
+  if (!bends) return out;
+  const last = counts * keys, at = clamp(count * keys, 0, last);
+  const i = Math.min(last - 1, Math.floor(at)), f = at - i;
+  for (let k = 0, a = i * 2 * HAND; k < 2 * HAND; k++, a++) {
+    const p = bends[a], q = bends[a + 2 * HAND];
+    const v = p < 255 && q < 255 ? p + (q - p) * f : f < 0.5 ? p : q; // beside a gap the nearer one
+    if (v < 255) out[mirrored ? TWIN[BEND + k] : BEND + k] = v / 254;
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------ what she knows
 
-const bytes = (text) => {
+const bytes = (text, Kind = Int8Array) => {
   const s = atob(text);
-  const out = new Int8Array(s.length);
+  const out = new Kind(s.length);
   for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
   return out;
 };
@@ -41,6 +128,24 @@ function even({ data, counts, keys = KEYS }) {
   let far = 0;
   for (let i = 0; i < half; i++) for (let k = 4; k < SIZE; k++) far += Math.abs(data[i * SIZE + PAIR[k]] * SIGN[PAIR[k]] - data[(i + half) * SIZE + k]);
   return far / (half * (SIZE - 4)) < 6; // of 127
+}
+
+/** Every joint of the fingers, 0..254 and 255 where it was not seen; null when it is broken, for a dance does not depend on it. */
+function joints(text, rows) {
+  if (typeof text !== 'string') return null;
+  try {
+    const out = bytes(text, Uint8Array);
+    return out.length === rows * 2 * HAND ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A table that was learned from a dancer, with those of the fingers if there are any; null when it is broken. */
+function learnt({ table, counts, keys, fingers, bends }) {
+  const data = bytes(table), tips = fingers ? bytes(fingers, Uint8Array) : null;
+  const rows = counts * keys + 1;
+  return data.length === rows * SIZE ? { data, counts, keys, even: true, fingers: tips?.length === rows * 2 * TIPS ? tips : null, bends: joints(bends, rows) } : null;
 }
 
 export class Repertoire {
@@ -69,16 +174,29 @@ export class Repertoire {
     const m = this.moves[name];
     if (m && !m.data) {
       m.data = m.table ? bytes(m.table) : table(read(m.text));
-      m.even = even(m);
+      m.bends = joints(m.bends, m.counts * (m.keys ?? KEYS) + 1);
+      if (m.wave) { // it has one direction, and comes back from the other side: there it ends
+        m.wave = wave(m.wave, m.counts);
+        const end = m.data.length - SIZE;
+        for (let k = 0; k < SIZE; k++) m.data[end + PAIR[k]] = m.data[k] * SIGN[PAIR[k]];
+      }
+      m.even = !m.wave && even(m);
     }
     return m;
   }
 
-  /** The point choreography of a song: learned from a dancer (a table of its own), or written for this song. */
-  point({ name, table: learned, text, counts, keys, says, hands }) {
-    const m = learned ? { data: bytes(learned), counts, keys } : read(text);
-    if (!m || (learned && m.data.length !== (counts * keys + 1) * SIZE)) return null;
-    return { name: `point ${name}`, style: 'own', energy: 5, says, hands, ...(learned ? m : { counts: m.counts, data: table(m) }), even: learned ? true : even(learned ? m : { data: table(m), counts: m.counts }) };
+  /** The point choreography of a song: learned from a dancer (a table of its own), or written for this song. `full`: the whole dance, as far as it was seen. */
+  point({ name, table: learned, text, counts, keys, fingers, bends, full, says, hands }) {
+    const own = { name: `point ${name}`, style: 'own', energy: 5, says, hands };
+    if (learned) {
+      const m = learnt({ table: learned, counts, keys, fingers, bends });
+      const whole = full && learnt(full);
+      return m && { ...own, ...m, full: whole && { ...own, ...whole, name: `all of ${name}`, from: full.from, seen: full.seen } };
+    }
+    const m = read(text);
+    if (!m) return null;
+    const move = { ...own, counts: m.counts, data: table(m) };
+    return { ...move, even: even(move) };
   }
 
   /** A move of somebody's own, written in counts. */
@@ -93,13 +211,6 @@ export class Repertoire {
 }
 
 // ------------------------------------------------------------------ choreography
-
-/** Which limbs a word like "armR legs" lets grow. She is a drop without any; only where a hook begins, for two phrases, may a step have them that needs them, and the last pose. */
-export function grown(limbs, mirrored = false) {
-  if (!limbs) return null;
-  const [l, r] = [+/arms|armL/.test(limbs), +/arms|armR/.test(limbs)];
-  return { armL: mirrored ? r : l, armR: mirrored ? l : r, legs: +/legs/.test(limbs) };
-}
 
 const random = (text) => {
   let seed = [...String(text)].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619), 2166136261);
@@ -195,8 +306,8 @@ export function compose({ beats, lyrics, id, title, along }, repertoire, plan = 
   };
   const bar = clock.metre;
   const slots = [];
-  const put = (from, counts, m, is, mirrored = false, signed = false) => {
-    slots.push({ from, counts, name: m.name, is, mirrored, scale: SCALE[is], limbs: signed ? grown(m.limbs, mirrored) : null });
+  const put = (from, counts, m, is, mirrored = false) => {
+    slots.push({ from, counts, name: m.name, is, mirrored, scale: SCALE[is] });
     uses.set(m.name, (uses.get(m.name) ?? 0) + 1);
     [before, last] = [last, m.name];
   };
@@ -238,31 +349,51 @@ export function compose({ beats, lyrics, id, title, along }, repertoire, plan = 
         put(c, 4, m, is, mirrored);
         const other = pick(want, all.filter((o) => o.counts <= 4)) ?? m;
         put(c + 4, 4, other, is, mirrored);
-      } else put(c, counts, m, is, mirrored, signed || (hook && n % 8 === 2));
+      } else put(c, counts, m, is, mirrored);
       c += counts;
     }
   });
-  return { ...clock, styles, slots: plan.point === null ? slots.map((s) => ({ ...s, limbs: null })) : pointed(slots, plan.point && repertoire.point(plan.point), (plan.point?.at?.map(nearest) ?? hooks).filter((c) => !along || c >= nearest(along.till) || c + 8 <= nearest(along.from)), total), parts, total };
+  const busy = along ? [nearest(along.from), nearest(along.till + 1)] : null; // then she has something else to do, and she sets out for a dance 0.7 s before it
+  const move = plan.point && repertoire.point(plan.point);
+  const danced = pointed(slots, move, plan.point?.at?.map(nearest) ?? hooks, busy, total);
+  return { ...clock, styles, slots: danced, parts, total };
 }
 
-/** The choreography with the point of the song in its places. There she has arms and legs, and nowhere else. */
-function pointed(slots, move, at, total) {
+const BAR = 4; // counts: less of a dance is not worth beginning
+const PHRASE = 16; // a whole dance can be joined at each phrase
+
+/** The choreography with the point of the song in its places, or with all that was seen of its dance. */
+function pointed(slots, move, at, busy, total) {
   if (!move) return slots;
   const long = move.counts < 8 ? 8 : move.counts;
-  const limbs = { armL: 1, armR: 1, legs: 1, bold: 1 };
-  let free = -Infinity;
-  const places = at.filter((from) => from + long <= total && from >= free && (free = from + long));
+  const as = { is: 'point', mirrored: false, scale: 1, hands: move.hands };
+  const places = [];
+  const { full } = move;
+  for (const [a, z] of full?.seen ?? []) {
+    const [from, end] = [Math.max(slots[0]?.from ?? 0, full.from + a), Math.min(total, full.from + z)];
+    for (const [p, q] of busy ? [[from, Math.min(end, busy[0])], [Math.max(from, busy[1]), end]] : [[from, end]]) {
+      if (q - p < BAR) continue;
+      for (let c = p; c < q;) { // `skip`: where in its table such a part begins
+        const counts = q - c < PHRASE + BAR ? q - c : PHRASE;
+        places.push({ ...as, from: c, counts, name: full.name, move: full, skip: c - full.from });
+        c += counts;
+      }
+    }
+  }
+  const free = (from, end) => end <= total && !(busy && from < busy[1] && end > busy[0]) && places.every((p) => p.from >= end || p.from + p.counts <= from);
+  for (const from of at) if (free(from, from + long)) places.push({ ...as, from, counts: long, name: move.name, move });
   if (!places.length) return slots;
-  const out = places.map((from) => ({ from, counts: long, name: move.name, move, is: 'point', mirrored: false, scale: 1, limbs, hands: move.hands }));
+  places.sort((x, y) => x.from - y.from);
+  const out = [...places];
   for (const s of slots) { // whatever else she does gives way
-    let from = s.from;
+    let { from } = s;
     const end = s.from + s.counts;
     for (const p of places) {
-      if (p >= end || p + long <= from) continue;
-      if (p > from) out.push({ ...s, from, counts: p - from, limbs: null });
-      from = p + long;
+      if (p.from >= end || p.from + p.counts <= from) continue;
+      if (p.from > from) out.push({ ...s, from, counts: p.from - from });
+      from = p.from + p.counts;
     }
-    if (from < end) out.push({ ...s, from, counts: end - from, limbs: null });
+    if (from < end) out.push({ ...s, from, counts: end - from });
   }
   return out.sort((x, y) => x.from - y.from);
 }
@@ -282,10 +413,12 @@ export class Dancer {
   constructor(repertoire = new Repertoire()) {
     this.repertoire = repertoire;
     this.score = null; // the choreography
-    this.wish = null; // moves that somebody has asked for: { from, moves, limbs }
-    this.asked = null; // the limbs that a wish wants
-    this.limbs = null; // those that the move she is in wants
-    this.hands = null; // and how it holds its hands
+    this.wish = null; // moves that somebody has asked for: { from, moves }
+    this.hands = null; // how the move she is in holds its hands
+    this.fingers = null; // or what every finger does, if somebody has seen it
+    this.tips = new Float32Array(2 * TIPS);
+    this.fine = NONE.slice();
+    this.detail = { spine: this.fine.subarray(0, LIMB), limbs: this.fine.subarray(LIMB, BEND), bends: this.fine.subarray(BEND) }; // for Body.aim()
     this.slot = -1;
     this.cursor = 0;
     this.scale = 1;
@@ -293,6 +426,9 @@ export class Dancer {
     this.b = REST.slice();
     this.c = REST.slice();
     this.held = REST.slice(); // where she was when the choreography changed under her
+    this.fineB = NONE.slice(); // and the detail of each
+    this.fineC = NONE.slice();
+    this.fineHeld = NONE.slice();
     this.since = -9;
     this.last = 0;
   }
@@ -304,6 +440,7 @@ export class Dancer {
       this.wish = null;
       this.since = -9;
       this.last = 0;
+      this.quiet();
     }
     const now = this.id === song.id && this.score && this.last > 0 ? this.score.slots[this.slot] : null;
     const same = now && song.beats.beats.length === this.beats.length && song.beats.beats.every((t, i) => Math.abs(t - this.beats[i]) < 0.02);
@@ -313,9 +450,9 @@ export class Dancer {
     if (same) { // the phrase she is in is danced to its end, and a point that has begun without her waits for its next place
       const [from, end] = [now.from, now.from + now.counts];
       const { slots } = this.score;
-      const cut = (s, a, z) => ({ ...s, from: a, counts: z - a, limbs: a === s.from && z === s.from + s.counts ? s.limbs : null });
+      const cut = (s, a, z) => ({ ...s, from: a, counts: z - a, ...(s.skip != null && { skip: s.skip + a - s.from }) }); // a whole dance can be joined anywhere
       const before = slots.filter((s) => s.from < from).map((s) => cut(s, s.from, Math.min(from, s.from + s.counts)));
-      const after = slots.filter((s) => s.from + s.counts > end && (s.from >= end || s.is !== 'point')).map((s) => cut(s, Math.max(end, s.from), s.from + s.counts));
+      const after = slots.filter((s) => s.from + s.counts > end && (s.from >= end || s.is !== 'point' || s.skip != null)).map((s) => cut(s, Math.max(end, s.from), s.from + s.counts));
       this.score.slots = [...before, { ...now, counts: (after[0]?.from ?? end) - from }, ...after];
     } else if (now) this.leave();
     this.slot = -1;
@@ -327,12 +464,20 @@ export class Dancer {
   /** Something else follows in the middle of a move: she goes on from where she is. */
   leave() {
     this.held.set(this.b);
+    this.fineHeld.set(this.fineB);
     this.since = this.last;
   }
 
   forget() {
-    this.score = this.wish = this.asked = this.limbs = this.hands = null;
+    this.score = this.wish = this.hands = this.fingers = null;
     this.id = undefined;
+    this.quiet();
+  }
+
+  /** Nothing of the last move stays in her joints. */
+  quiet() {
+    this.fine.set(NONE);
+    this.fineB.set(NONE);
   }
 
   /** Before any song: all tables, one by one, as there is time. */
@@ -347,10 +492,10 @@ export class Dancer {
   }
 
   /** `moves`: names, styles and moves in counts, as a cue has them, from the next one after `t` on; null: the choreography goes on. */
-  ask(moves, t = 0, limbs = '') {
+  ask(moves, t = 0) {
     if (!moves) {
       if (this.wish) this.leave();
-      this.wish = this.asked = this.limbs = null;
+      this.wish = null;
       return;
     }
     const { repertoire } = this;
@@ -368,8 +513,8 @@ export class Dancer {
     const good = list.filter(Boolean);
     if (!good.length && !rest) return;
     const one = this.score ? Math.ceil((this.countAt(t) - 0.3) / this.score.metre) * this.score.metre : 0;
+    if (this.wish && this.wish.from < one) this.leave(); // she is in the one before
     this.wish = { from: one, moves: good, phrase: this.score?.phrase ?? 8 };
-    this.asked = grown(limbs);
   }
 
   countAt(t) {
@@ -385,7 +530,7 @@ export class Dancer {
   /** Writes how she stands at second `t` of the song into `out`; false when she has nothing to dance. */
   at(t, out, k = 1) {
     const { score, wish } = this;
-    if (!score) return false;
+    if (!score) return this.quiet(), false;
     const count = this.countAt(t);
     const { slots } = score;
     let i = this.slot;
@@ -393,55 +538,98 @@ export class Dancer {
     while (i < slots.length - 1 && slots[i + 1].from <= count) i++;
     this.slot = i;
     const slot = slots[i], next = slots[i + 1];
-    if (!slot) return false;
+    if (!slot) return this.quiet(), false;
+    const { fine, fineB } = this;
     // half a count before the one she is already on her way into the next move
     const wished = wish && count >= wish.from - 0.5;
     const over = !wished && next ? clamp((count - next.from) * 2 + 1, 0, 1) : 0;
-    const shown = over > 0 && next.limbs ? next : slot; // they grow on the way there, and are whole on count one
-    this.limbs = wished ? this.asked : shown.limbs;
+    const shown = over > 0 && next.move ? next : slot; // its hands are already those of a point on the way there
     this.hands = wished ? null : shown.hands ?? null;
+    this.fingers = !wished && shown.move?.fingers ? fold(shown.move, count - shown.from + (shown.skip ?? 0), this.tips) : null;
     if (wished) {
-      const n = Math.floor((count - wish.from) / wish.phrase), into = count - wish.from - n * wish.phrase;
-      this.turn(wish.moves[mod(n, wish.moves.length)], into, n & 1, out);
-      const over = clamp((into - wish.phrase) * 2 + 1, 0, 1);
-      if (n < 0) this.blend(out, this.slotPose(slot, count, this.b), 1 - over);
-      else if (over > 0 && wish.moves.length > 1) this.blend(out, this.turn(wish.moves[mod(n + 1, wish.moves.length)], 0, (n + 1) & 1, this.b), over);
+      const { moves, phrase } = wish;
+      const n = Math.floor((count - wish.from) / phrase), into = count - wish.from - n * phrase;
+      const over = clamp((into - phrase) * 2 + 1, 0, 1);
+      if (n < 0) { // on her way to where the first of them begins
+        this.turn(moves[0], 0, false, out, fine);
+        this.blend(out, this.slotPose(slot, count, this.b, fineB), 1 - over, fine, fineB);
+      } else {
+        this.turn(moves[mod(n, moves.length)], into, n & 1, out, fine);
+        if (over > 0) this.blend(out, this.turn(moves[mod(n + 1, moves.length)], 0, (n + 1) & 1, this.b, fineB), over, fine, fineB);
+      }
       this.scale += (1 - this.scale) * 0.06;
     } else {
-      this.slotPose(slot, count, out);
-      if (over > 0) this.blend(out, this.slotPose(next, count, this.b), over);
-      this.scale += (shown.scale - this.scale) * (shown.is === 'point' ? 0.3 : 0.06);
+      this.slotPose(slot, count, out, fine);
+      if (over > 0) this.blend(out, this.slotPose(next, count, this.b, fineB), over, fine, fineB);
+      this.scale += (shown.scale - this.scale) * (shown.move ? 0.3 : 0.06);
     }
     this.last = t;
-    const gone = t < this.since ? 1 : clamp((t - this.since) / 0.5, 0, 1); // before it: he went back in the song
-    if (gone < 1) this.blend(out, this.held, 1 - gone);
+    if (t < this.since - 0.1) this.since = -9; // he went back in the song: when she comes here again, that change is long past
+    const gone = clamp((t - this.since) / 0.5, 0, 1);
+    if (gone < 1) this.blend(out, this.held, 1 - gone, fine, this.fineHeld);
     this.b.set(out);
+    for (let c = BEND; c < FINE; c++) if (fine[c] < 0) fine[c] = UNKNOWN;
+    fineB.set(fine);
     const by = this.scale * k;
     for (let c = 0; c < SIZE; c++) out[c] = REST[c] + (out[c] - REST[c]) * by;
+    for (let c = 0; c < LIMB; c++) fine[c] = clamp(fine[c] * by, -1, 1);
+    for (let c = LIMB; c < BEND; c++) fine[c] *= by;
+    const most = Math.min(1, k);
+    for (let c = BEND; c < FINE; c++) if (fine[c] >= 0) fine[c] = SOFT[c] + (fine[c] - SOFT[c]) * most;
     return true;
   }
 
-  slotPose(slot, count, out) {
-    return this.turn(slot.move ?? this.repertoire.move(slot.name), count - slot.from, slot.mirrored, out);
+  /** A stunt leaves only `free` of the dance. Body.aim mixes the remaining detail with the pose exactly once. */
+  spare(free, act) {
+    const { fine } = this;
+    for (let c = 0; c < BEND; c++) fine[c] *= free;
+    for (let c = BEND; c < FINE; c++) {
+      if (fine[c] < 0) continue;
+      const shaped = c < BEND + HAND ? act?.shapeL : act?.shapeR;
+      fine[c] = shaped || free <= 0.5 ? UNKNOWN : SOFT[c] + (fine[c] - SOFT[c]) * free;
+    }
+    return this.detail;
+  }
+
+  slotPose(slot, count, out, fine) {
+    return this.turn(slot.move ?? this.repertoire.move(slot.name), count - slot.from + (slot.skip ?? 0), slot.mirrored, out, fine);
   }
 
   /** A short move is danced to one side and to the other until its phrase is over; on its last half count she is already on her way
    *  to where the other side begins. */
-  turn(move, into, mirrored, out) {
-    if (!move) return out.set(REST), out;
+  turn(move, into, mirrored, out, fine) {
+    if (!move) {
+      fine?.set(NONE);
+      return out.set(REST), out;
+    }
     this.now = move.name;
     const { counts } = move;
     const round = Math.max(0, Math.floor(into / counts)), at = into - round * counts;
     const side = (n) => (!move.even && ((n >> (counts < 3 ? 1 : 0)) & 1) === 1) !== !!mirrored;
     sample(move, at, side(round), out);
+    if (fine) refine(move, at, side(round), fine);
     const over = (at - counts) * 2 + 1;
-    if (over > 0 && side(round + 1) !== side(round)) this.blend(out, sample(move, 0, side(round + 1), this.c), Math.min(1, over));
+    if (over > 0 && side(round + 1) !== side(round)) {
+      if (fine) refine(move, 0, side(round + 1), this.fineC);
+      this.blend(out, sample(move, 0, side(round + 1), this.c), Math.min(1, over), fine, this.fineC);
+    }
     return out;
   }
 
-  blend(out, other, w) {
+  /** `fine` goes with `out` as `also` goes with `other`. */
+  blend(out, other, w, fine, also) {
     const k = w * w * (3 - 2 * w);
     for (let c = 0; c < SIZE; c++) out[c] += (other[c] - out[c]) * k;
+    if (!fine || !k) return;
+    for (let c = 0; c < BEND; c++) fine[c] += (also[c] - fine[c]) * k;
+    for (let c = BEND; c < FINE; c++) {
+      const a = fine[c], b = also[c];
+      if (a === NAMED || b === NAMED) fine[c] = NAMED;
+      else if (a !== UNKNOWN || b !== UNKNOWN) {
+        const from = a === UNKNOWN ? SOFT[c] : a, to = b === UNKNOWN ? SOFT[c] : b;
+        fine[c] = from + (to - from) * k;
+      }
+    }
   }
 }
 const mod = (n, m) => (m ? ((n % m) + m) % m : 0);

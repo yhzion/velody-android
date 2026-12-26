@@ -11,7 +11,6 @@ const [w, h] = (at < 0 ? '1088x821' : args.splice(at, 2)[1]).split('x').map(Numb
 const STEP = 0.13; // m in a sixtieth of a second, in the measure of the scene: 8 m a second
 const TURN = 1.5; // degrees in the same time: 90 a second
 const ROLL = 2.5; // about its own axis, only where it rolls over through a surface
-const ZOOM = 0.009; // of itself, by which the lens is drawn in or out in a sixtieth of a second
 const HERS = 1.3; // of the shorter side of the picture, that she is high at most: nearer to the lens she would fill it
 const JERK = 0.08; // degrees by which that may differ from one to the next
 const rows = fs.readFileSync(args[0], 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter(Boolean);
@@ -23,7 +22,7 @@ const walk = () => {
   const deg = 180 / Math.PI;
   const angle = (a, b) => Math.acos(Math.min(1, Math.max(-1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]))) * deg;
   const far = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-  const most = { step: [0], turn: [0], roll: [0], jerk: [0], link: [0], zoom: [0] };
+  const most = { step: [0], turn: [0], roll: [0], jerk: [0], link: [0] };
   const note = (key, v, t) => v > most[key][0] && (most[key] = [v, +t.toFixed(2)]);
   const turns = [];
   const links = [];
@@ -41,7 +40,6 @@ const walk = () => {
         before = { ...way.through(old, old.s, true), s };
       }
       const turn = angle(before.look, cam.look);
-      note('zoom', Math.abs(way.zoom(t) / way.zoom(t - 1 / 60) - 1), t);
       note('step', far(before.eye, cam.eye), t);
       note('turn', turn, t);
       note('roll', angle(before.up, cam.up), t);
@@ -65,7 +63,7 @@ const nearest = () => {
     const q = way.seen(way.at(t, s), [x, y + leap + r, z]);
     const far = Math.max(q[2], r * 0.2);
     if (q[2] < -r || Math.abs(q[0]) - r > far * tx || Math.abs(q[1]) - r > far * ty) continue; // out of the picture
-    const high = (r / far / Math.min(tx, ty)) * way.zoom(t);
+    const high = r / far / Math.min(tx, ty);
     if (high > most[0]) most = [high, +t.toFixed(2)];
   }
   return most;
@@ -73,7 +71,7 @@ const nearest = () => {
 const place = (t) => {
   const { way } = __stage.take;
   const c = way.at(t);
-  return [way.scene(t).k, way.zoom(t), ...c.eye, ...c.look, ...c.up];
+  return [way.scene(t).k, ...c.eye, ...c.look, ...c.up];
 };
 const same = (a, b, what) => a.forEach((v, k) => assert.ok(Math.abs(v - b[k]) < 1e-6, `${what}: ${a} is not ${b}`));
 
@@ -107,7 +105,6 @@ assert.ok(uniforms.length > 10 && Math.max(...uniforms) <= UNIFORMS, `a program 
 assert.ok(all.most.step[0] < STEP, `a step of ${all.most.step}`);
 assert.ok(all.most.turn[0] < TURN && all.most.roll[0] < ROLL, `a turn of ${all.most.turn}, a roll of ${all.most.roll}`);
 assert.ok(all.most.jerk[0] < JERK, `a jerk of ${all.most.jerk}`);
-assert.ok(all.most.zoom[0] < ZOOM, `the lens is drawn by ${all.most.zoom}`);
 const hers = await page.evaluate(nearest);
 console.log(`she is ${hers[0].toFixed(2)} of the picture at most, at ${hers[1]} s`);
 assert.ok(hers[0] < HERS, `she runs into the lens at ${hers[1]} s`);
@@ -148,7 +145,7 @@ const folds = await page.evaluate(async ([w, h, t]) => {
     const out = layers.call(this, t, sig);
     const s = take.way.scene(t);
     const main = out.find((l) => l.scene === s);
-    if (main) seen.push({ t: performance.now() / 1000, k: s.k, eye: [...main.cam.eye], look: [...main.cam.look], zoom: take.zoom(t, s), laid: take.laid });
+    if (main) seen.push({ t: performance.now() / 1000, k: s.k, eye: [...main.cam.eye], look: [...main.cam.look], laid: take.laid });
     return out;
   };
   player.to(t);
@@ -160,20 +157,19 @@ const folds = await page.evaluate(async ([w, h, t]) => {
   const took = (performance.now() - asked) / 1000;
   await new Promise((ok) => setTimeout(ok, 4500));
   take.layers = layers;
-  const most = { step: 0, turn: 0, zoom: 0 }; // in a second
+  const most = { step: 0, turn: 0 }; // in a second
   for (let i = 3; i < seen.length; i++) {
     const [a, b] = [seen[i - 1], seen[i]];
     if (a.k !== b.k) continue;
     const dt = Math.max(1 / 60, b.t - a.t);
     most.step = Math.max(most.step, Math.hypot(...a.eye.map((v, c) => v - b.eye[c])) / dt);
     most.turn = Math.max(most.turn, (Math.acos(Math.min(1, a.look.reduce((q, v, c) => q + v * b.look[c], 0))) * 180) / Math.PI / dt);
-    most.zoom = Math.max(most.zoom, Math.abs(a.zoom / b.zoom - 1) / dt);
   }
   return { took, frames: seen.length, over: take.laid > laid, most };
 }, [w, h, song.duration * 0.42]);
 console.log('folded:', JSON.stringify(folds));
 assert.ok(folds.over, 'the way is laid for the other screen');
-assert.ok(folds.most.step < STEP * 60 && folds.most.turn < TURN * 60 * 1.2 && folds.most.zoom < 1.5, 'the camera leaps when the phone is folded');
+assert.ok(folds.most.step < STEP * 60 && folds.most.turn < TURN * 60 * 1.2, 'the camera leaps when the phone is folded');
 await close();
 const second = await open({ w, h });
 await second.feed(rows, song);

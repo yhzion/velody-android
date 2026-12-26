@@ -35,8 +35,12 @@ await page.evaluate(([w, h]) => {
   const her = __stage.velodies.get('velody');
   Object.assign(take, { scale: 1, many: 0 });
   const paint = take.painter.paint.bind(take.painter);
-  let once = false;
-  take.painter.paint = () => once || (paint(), (once = !!take.painter.painted));
+  let paintedAt;
+  take.painter.paint = () => {
+    if (paintedAt === take.painter.dpr) return;
+    paint();
+    if (take.painter.painted) paintedAt = take.painter.dpr;
+  };
   const draw = take.verses.draw;
   const eye = (window.eye = {
     W, H,

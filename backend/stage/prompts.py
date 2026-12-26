@@ -5,7 +5,6 @@ an order of elements, a chart type or a style: those are the model's work, so a 
 """
 from __future__ import annotations
 
-import itertools
 import json
 import math
 import re
@@ -16,10 +15,8 @@ import song_acting
 from cues import FULL, Box, attr, box
 
 ONCE = ("velody", "world", "aside")  # parts that are drawn once, and fully: a second form of them changes nothing he would notice
-SERIES = 8  # so many values in a row are a line, not a few words
-FADE = ' mask="linear-gradient(#000 25%,#0000 95%)"'  # the ground below a curve has no edge at its foot
-BOARD = (400, 200)  # a viewBox for a series whose place is not known yet
-DEGREES = ("temp", "feels", "min", "max")  # what weather is drawn by, on one scale
+SERIES = 8  # so many values in a row are told by where they turn
+BOARD = (400, 200)  # a viewBox for a way whose place is not known yet
 
 SYSTEM = r"""You are VELODY, a living presence. One person speaks to you, and the whole screen of his phone becomes your answer while you
 are still writing it. You are given what he said and what is true. Everything else is yours: what to show and in which form,
@@ -101,7 +98,9 @@ Typefaces on this device (Latin-only ones cannot draw Korean):
 # What always holds
 - True: only the data you are given, no number, name or claim beyond it, numbers just as they stand there; where two sources differ, the
   first one counts, everywhere. What is unknown is left out, or said in a few words
-  when it was the question. A shape that stands for a quantity has the size of that quantity.
+  when it was the question.
+- You never draw a quantity: no chart, graph, curve, bar, scale, gauge or instrument, and nothing that looks like one, not even as an ornament.
+  Whatever can be measured is charted by the stage itself, out of the data. What you draw is the thing, its matter and its mood.
 - Real things (a person, animal, place, product, character) are shown through the materials in the data, with their source in small
   type. If there is none, words do it; you do not draw such a thing from memory.
 - Legible at arm's length and at a glance: letters are never smaller than 15 px and stand on something calm that differs
@@ -155,21 +154,18 @@ def size_of(place: str, hello: dict) -> tuple[int, int]:
 
 
 def _drawable(data, size: tuple[int, int] | None = None, paths: dict[str, str] | None = None):
-    """The facts for somebody who draws them on w x h px. Every long series is a curve that code has already worked out: the hand writes
-    only its name, and `paths` holds what `drawn` puts there. Without a size, for somebody who only speaks of it: where it turns."""
+    """The facts for somebody who writes about them or draws beside them on w x h px. A long series is told by where it turns: its chart is
+    drawn by code (``charts``). A way on a map is a line that code has worked out: the hand writes only its name, and `paths` holds what
+    `drawn` puts there."""
     paths = {} if paths is None else paths
     if isinstance(data, dict):
-        return {k: _drawable(v, size, paths) for k, v in data.items()}
+        return {k: _drawable(v, size, paths) for k, v in data.items() if k != "by_hour"}
     if not isinstance(data, list):
         return data
     if len(data) >= SERIES and all(isinstance(p, list) and len(p) == 2 and isinstance(p[0], (int, float)) for p in data):
         return _road(data, size, paths) if size else "a line on the map"
     if len(data) >= SERIES and all(isinstance(p, list) and len(p) == 2 and isinstance(p[1], (int, float)) for p in data):
-        return _curves([str(p[0]) for p in data], {"curve": [p[1] for p in data]}, size, paths)["curve"]
-    if size and len(data) >= SERIES and all(isinstance(p, dict) for p in data):
-        degrees = {k: [p[k] for p in data] for k in DEGREES if all(isinstance(p.get(k), (int, float)) for p in data)}
-        w = size[0] / (len(data) - 1)
-        return {"each": [{**p, "x": round(i * w)} for i, p in enumerate(data)], "as curves": _curves([str(next(iter(p.values()))) for p in data], degrees, size, paths)} if degrees else data
+        return _turns(data)
     return [_drawable(v, size, paths) for v in data]
 
 
@@ -181,87 +177,31 @@ def _road(points: list[list[float]], size: tuple[int, int], paths: dict[str, str
     scale = min(w * 0.7 / ((max(xs) - min(xs)) or 1e-6), h * 0.7 / ((max(ys) - min(ys)) or 1e-6))
     left, top = (w - (max(xs) - min(xs)) * scale) / 2, (h - (max(ys) - min(ys)) * scale) / 2
     spots = [f"{left + (x - min(xs)) * scale:.0f},{top + (y - min(ys)) * scale:.0f}" for x, y in zip(xs, ys)]
-    n = len(paths) // 2 + 1
-    paths[f"@line{n}"] = paths[f"@area{n}"] = "M" + " ".join(spots)
+    n = len(paths) + 1
+    paths[f"@line{n}"] = "M" + " ".join(spots)
     return {"from": spots[0], "to": spots[-1], f"in viewBox 0 0 {w} {h}": f"<path d='@line{n}'> is the way on the map, north above"}
 
 
-def _curves(names: list[str], rows: dict[str, list[float]], size: tuple[int, int] | None, paths: dict[str, str]) -> dict[str, dict]:
-    """Rows of values as curves over the whole width, all on one scale and with room above and below for words."""
-    low, high = min(map(min, rows.values())), max(map(max, rows.values()))
-    w, h = size or (0, 0)
-    xs = [round(i * w / (len(names) - 1)) for i in range(len(names))]
-    ys = {row: [round(h * (0.75 - 0.55 * (v - low) / ((high - low) or 1))) for v in values] for row, values in rows.items()}
-    top = [min(at) for at in zip(*ys.values())]
-    left, right = max(itertools.combinations(range(len(xs)), 2), key=lambda s: (xs[s[1]] - xs[s[0]]) * min(top[s[0]:s[1] + 1]))
-    out = {}
-    for row, values in rows.items():
-        marks = {"first": 0, "highest": values.index(max(values)), "lowest": values.index(min(values)), "last": len(values) - 1}
-        out[row] = {mark: f"{names[i]}: {values[i]}" + (f" at {xs[i]},{ys[row][i]}" if size else "") for mark, i in marks.items()}
-        if size:
-            n = len(paths) // 2 + 1
-            line = " ".join(f"{x},{y}" for x, y in zip(xs, ys[row]))
-            paths[f"@line{n}"], paths[f"@area{n}"] = f"M{line}", f"M{line} {w},{h} 0,{h}Z"
-            out[row][f"in viewBox 0 0 {w} {h}"] = (f"<path d='@line{n}'> is the curve as a line, <path d='@area{n}'> the ground below it; "
-                                                   f"free for words: x {xs[left]}-{xs[right]}, y 0-{min(top[left:right + 1])}")
-        elif values[0] > 0:
-            out[row]["from first to last"] = f"{(values[-1] / values[0] - 1) * 100:+.0f}%"
-    return out
-
-
-def _series(data):
-    """Every long series in the facts as (names, values, unit)."""
-    if isinstance(data, dict):
-        for v in data.values():
-            yield from _series(v)
-    elif isinstance(data, list) and len(data) >= SERIES and all(isinstance(p, list) and len(p) == 2 and isinstance(p[0], str) for p in data):
-        yield [str(p[0]) for p in data], [p[1] for p in data], ""
-    elif isinstance(data, list) and len(data) >= SERIES and all(isinstance(p, dict) and isinstance(p.get("temp"), (int, float)) for p in data):
-        yield [str(p.get("time", "")) for p in data], [p["temp"] for p in data], "°"
-    elif isinstance(data, list):
-        for v in data:
-            yield from _series(v)
-
-
-def _short(name: str) -> str:
-    if day := re.fullmatch(r"\d{4}-(\d\d)-(\d\d)", name):
-        return f"{int(day[1])}/{int(day[2])}"
-    return f"{int(hour[1])}시" if (hour := re.search(r"(\d\d):00$", name)) else name
-
-
-def _amount(v: float) -> str:
-    """As it is said in Korean."""
-    if v < 10**6:
-        return f"{v:,.10g}"
-    v = round(v / 10**4)
-    return " ".join(f"{part:,}{unit}" for part, unit in ((v // 10**4, "억"), (v % 10**4, "만")) if part)
-
-
-def curve_words(data: dict) -> str:
-    """What is written at the curve of an answer: where it comes from and how far it went, or its coldest and warmest hour."""
-    found = next(reversed(list(_series(data))), None)
-    if not found:
-        return ""
-    names, values, unit = found
-    low, high = values.index(min(values)), values.index(max(values))
-    spots = sorted({low, high} if unit else {0, low if values[-1] < values[0] else high})
-    return ", ".join(f'"{_short(names[i])} {_amount(values[i])}{unit}"' for i in spots)
+def _turns(series: list[list]) -> dict[str, str]:
+    """A row of (name, value) in a few words."""
+    values = [v for _, v in series]
+    marks = {"first": 0, "highest": values.index(max(values)), "lowest": values.index(min(values)), "last": len(values) - 1}
+    return {**{mark: f"{series[i][0]}: {values[i]}" for mark, i in marks.items()},
+            **({"from first to last": f"{(values[-1] / values[0] - 1) * 100:+.0f}%"} if values[0] > 0 else {})}
 
 
 def drawn(cue: str, data, size: tuple[int, int]) -> str:
-    """A cue with the curves that its hand has only named."""
-    if "@line" not in cue and "@area" not in cue:
+    """A cue with the ways on a map that its hand has only named."""
+    if "@line" not in cue:
         return cue
     paths: dict[str, str] = {}
     _drawable(data, size, paths)
-    cue = re.sub(r"""\bd=(["'])@area\d+\1""", rf"\g<0>{FADE}", cue)
-    return re.sub(r"@(?:line|area)\d+", lambda m: paths.get(m[0], "M0 0"), cue)
+    return re.sub(r"@line\d+", lambda m: paths.get(m[0], "M0 0"), cue)
 
 
 def _named(cue: str, paths: dict[str, str]) -> str:
     """The way back, for the hand that goes on with it."""
-    cue = cue.replace(FADE, "")
-    for name, path in reversed(paths.items()):  # an area begins like its line
+    for name, path in paths.items():
         cue = cue.replace(path, name)
     return cue
 
@@ -299,34 +239,37 @@ AT_ONCE = "He is waiting in front of the screen, so begin with the first cue."
 # places things around others, chooses words for a picture, or has to be brief beyond what the thing needs, reasons for five to twenty
 # seconds before its first character, and nothing in the request can switch that off. One that only names pictures, or draws a picture
 # already named, begins after 0.7 s. So while the facts are looked up, the light settles the composition and names the great picture;
-# then one stream writes the words of the answer, one names what is small, hands draw; a series is a curve that code has worked out.
+# then one stream says the words of the answer, one names what is small, hands draw. Every character is time he waits: the first words are named
+# with their typeface alone, and code sets them (charts.typeset). Figures that are known wait for nobody: code says and charts them.
 
 COMPOSITION = """the composition of the answer, bold and made for this subject alone: lead is the
 place of its words, large; main of its one great picture; aside of something small that belongs to it."""
 
 NAMES = """<cue op="hand" id="main">...</cue>: for a painter, in at most 18 English words, the one great picture of this answer: the thing, its matter
-and light, its one movement.
-<cue op="hand" id="velody">...</cue>: in at most 12, what you hold, do or have on your head in it; never clothes, hair or glasses."""
+and light, its one movement; never a chart, a scale or an instrument.
+<cue op="hand" id="velody">...</cue>: in at most 12, what you hold, do or have on your head in it; never clothes, hair, glasses or anything that measures."""
 
 UNNAMED = {"main": "The one great picture of this answer.", "thing": "A calm light around it.", "choices": "His possible answers.",
            "velody": "Yourself, glad to bring this answer."}
 
 LIGHT = f"""He has just said this and you are about to find out what is true. Meanwhile you settle how the screen will answer. No numbers, no claim,
-nothing that depends on the facts. Four cues, nothing else, under 900 characters together:
-<cue id="scene" op="scene" lead="x y w h" main="x y w h" aside="x y w h" palette ink bg world="..."></cue>: the light and colour of this
-subject at this hour, and {COMPOSITION}
-In world="..." at most 14 English words for a painter: the calm place behind all of it, its matter, its depth, its one slow movement.
+nothing that depends on the facts. Five cues, nothing else, under 900 characters together:
+<cue id="scene" op="scene" lead="x y w h" main="x y w h" aside="x y w h" palette ink bg></cue>: the light and colour of this
+subject at this hour, and {COMPOSITION} As short as it can be: his screen is dark until it closes.
 <cue id="velody" op="velody" place mood feel gesture palette shape></cue>: yourself, on to it, in your own place. None of the four places overlap.
-{NAMES}"""
+{NAMES}
+<cue op="hand" id="world">...</cue>: in at most 14, the calm place behind all of it, its matter, its depth, its one slow movement."""
 
 LEAD = """Answer him. {SCENE}
-<cue id="lead" ...>: the answer itself, under 350 characters: one or two elements with inline style, no <style>. Whoever sees nothing else has
-understood, so it carries only what he must know first, in type that belongs to this subject alone."""
+<cue id="lead" font="a typeface that belongs to this subject alone" accent="1 to 5">the answer itself: one to three short lines of plain text, a new line for
+each, the one great word or number of it in <b></b></cue>
+No style and no other tag: the stage sets it large, <b> in the accent colour. As short as it can be, because he waits for every character. Whoever sees nothing
+else has understood, so it carries only what he must know first, in warm, natural Korean."""
 
 SCENE_FIRST = f"""Two cues, nothing else:
 <cue id="scene" op="scene" lead="x y w h" main="x y w h" aside="x y w h" palette ink bg></cue>: the light this answer stands in, and {COMPOSITION}
 Some room stays free for yourself."""
-SCENE_AGAIN = """The light {LIGHT}. Words are var(--ink) or as light against it, colours var(--c1) to var(--c5). One cue, nothing else{LEAD}:"""
+SCENE_AGAIN = """The light {LIGHT}. One cue, nothing else:"""
 
 NAMER = """You help an artist who draws the screen of a voice assistant while it speaks. You never draw and never write HTML or CSS: you only name, in
 plain words, what is asked for, in exactly the cues you are shown and nothing else. Use only facts you are given."""
@@ -340,7 +283,7 @@ ON_DAY = """His whole day, every entry with its time, stands right below your wo
 MORE = """{ASIDE}Then two cues <cue op="next" ask="..."></cue>: what he will probably say to you next, in his own short Korean words."""
 
 ASIDE = """Name what belongs around the answer; another hand of yours draws it. In at most 18 English words, the picture itself, as you would tell it to a
-painter: the thing, its matter and light, its one movement, and the few words it carries. Amounts are words in a picture.
+painter: the thing, its matter and light, its one movement, and the few words it carries. Never a chart, a scale, an instrument or an amount.
 It is something that belongs to the answer, never the thing he asks about once more, and no number or phrase that stands on the screen already.
 <cue op="hand" id="aside" place="{PLACE}">...</cue>
 """
@@ -356,8 +299,7 @@ def names_prompt(ask: str, hello: dict) -> str:
     return "\n\n".join([f"{screen_note(hello)}\nHe said: \"{ask}\"", f"Name how the screen will answer, two cues, nothing else. No numbers, no claim.\n{NAMES}", AT_ONCE])
 
 
-def opening_prompt(ask: str, data, hello: dict, *, light: str = "", lead: str = "", choices: list[dict] = (),
-                   optional: bool = False) -> str:
+def opening_prompt(ask: str, data, hello: dict, *, light: str = "", choices: list[dict] = (), optional: bool = False) -> str:
     """The first two seconds: the answer in its light, which is up already if there was time for it."""
     parts = [screen_note(hello), _said(ask, _drawable(data)) + _choices(choices, "later")]
     if optional:
@@ -367,8 +309,7 @@ def opening_prompt(ask: str, data, hello: dict, *, light: str = "", lead: str = 
         parts.append(ON_MAP)
     if one_day(data):
         parts.append(ON_DAY)
-    parts.append(LEAD.replace("{SCENE}", SCENE_FIRST if optional else SCENE_AGAIN.replace("{LIGHT}", f"is up: {light}" if light else "for it goes up this moment").replace(
-        "{LEAD}", lead and f', at place="{lead}"')))
+    parts.append(LEAD.replace("{SCENE}", SCENE_FIRST if optional else SCENE_AGAIN.replace("{LIGHT}", f"is up: {light}" if light else "goes up this moment")))
     return "\n\n".join([*parts, AT_ONCE])
 
 
@@ -495,8 +436,7 @@ def hand_prompt(ask: str, data, hello: dict, world: list[str], hand_id: str, pla
     if listed:
         brief = "The list, one row each, in the type and colours of this subject."
     elif hand_id == "main":
-        told = curve_words(data)
-        brief += f" The curve in the data is its line. It carries these words, large, at their points: {told}." if told else " It has no words."
+        brief += " It has no words and no figures."
     limit = 1600 if listed else 1000 if hand_id in ONCE else 700
     return "\n\n".join([
         screen_note(hello), _said(ask, _drawable(data, size)) + _whole(hand_id, data, choices),

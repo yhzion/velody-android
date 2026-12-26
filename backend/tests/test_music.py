@@ -1,11 +1,13 @@
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
 import urllib.error
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -191,8 +193,12 @@ class PrepareTest(unittest.TestCase):
         def runner(args):
             raise AssertionError("should not download when cached")
 
+        fetched = time.time() - 80_000
+        os.utime(cached, (fetched, fetched))
         path = prepare("cached1", cache_dir=self.cache, runner=runner)
         self.assertEqual(path, cached)
+        self.assertAlmostEqual(cached.stat().st_mtime, fetched, delta=1, msg="a day after it was fetched it goes, however often it is played")
+        self.assertAlmostEqual(cached.stat().st_atime, time.time(), delta=60, msg="but not while it is in the list that is playing")
 
     def test_missing_output_after_download_is_an_error(self) -> None:
         with self.assertRaises(MusicError):
@@ -221,6 +227,153 @@ class PrepareTest(unittest.TestCase):
         self.assertTrue(recent.exists())
         total = sum(p.stat().st_size for p in self.cache.iterdir())
         self.assertLessEqual(total, 900)
+
+
+REFUSED = ("yt-dlp failed (1): ERROR: [youtube] vid0aaaa: Sign in to confirm you’re not a bot. This helps protect our community. "
+           "Use --cookies-from-browser or --cookies for the authentication.")
+
+
+class RefusedTest(unittest.TestCase):
+    """YouTube refuses a computer that has asked for too much: "Sign in to confirm you're not a bot". Measured 2026-12-25: at 06:02, five
+    hours into a night of learning dances, until 08:03. "Feliz Navidad" was asked for at 07:45 and could not be had."""
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.cache, self.cookies = Path(folder.name) / "music", Path(folder.name) / "youtube-cookies.txt"
+        patch = mock.patch.multiple(music, COOKIE_FILE=self.cookies, _refused_at=float("-inf"))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def ytdlp(self, serves: Callable[[list[str]], bool], calls: list[list[str]]) -> Callable:
+        """yt-dlp's command line. `serves` tells whether a call with these arguments is answered with the song or with YouTube's refusal."""
+        def runner(args):
+            calls.append(list(args))
+            if not serves(args):
+                raise MusicError(REFUSED)
+            Path(args[args.index("-o") + 1].replace("%(ext)s", "m4a")).write_bytes(b"x" * 400)
+            return ""
+        return runner
+
+    @staticmethod
+    def signed(args: list[str]) -> bool:
+        return "--cookies" in args
+
+    def after(self, seconds: float):
+        """The clock, `seconds` from now."""
+        return mock.patch.object(music.time, "monotonic", return_value=time.monotonic() + seconds)
+
+    def helper(self, signed_in: bool) -> music.Helper:
+        """yt-dlp as a process that stays, played by lines that refuse this computer as anybody and, unless `signed_in`, as him too."""
+        script = ("import sys, json\n"
+                  "for line in sys.stdin:\n"
+                  "    n, do, what, more = json.loads(line)\n"
+                  f"    if do == 'sign in' and {signed_in!r}:\n"
+                  "        open(more.replace('%(ext)s', 'm4a'), 'wb').write(b'x')\n"
+                  "        print(json.dumps([n, True, '']))\n"
+                  "    else:\n"
+                  "        print(json.dumps([n, False, 'yt-dlp failed: ERROR: [youtube] ' + what + ': Sign in to confirm you’re not a bot. This helps protect our community.']))\n")
+        helper = music.Helper((sys.executable, "-uc", script))
+        self.addCleanup(lambda: helper._process and helper._process.kill())
+        return helper
+
+    def test_a_refusal_is_told_apart_and_youtube_is_asked_once(self) -> None:
+        calls: list[list[str]] = []
+        with self.assertRaises(music.SignInRequired) as refused:
+            prepare("vid0aaaa", cache_dir=self.cache, runner=self.ytdlp(lambda args: False, calls))
+        self.assertIsInstance(refused.exception, MusicError)
+        self.assertFalse(refused.exception.signed)
+        self.assertEqual([self.signed(args) for args in calls], [False])
+        self.assertTrue(music.refused())
+
+    def test_with_his_cookies_the_song_is_asked_for_signed_in_and_so_is_the_next(self) -> None:
+        self.cookies.write_text("# Netscape HTTP Cookie File\n")
+        calls: list[list[str]] = []
+        ytdlp = self.ytdlp(self.signed, calls)
+        with self.assertLogs("velody.music", "WARNING") as logged:
+            self.assertTrue(prepare("vid0aaaa", cache_dir=self.cache, runner=ytdlp).exists())
+        self.assertIn("vid0aaaa is asked for signed in", logged.output[0])
+        self.assertEqual([self.signed(args) for args in calls], [False, True])
+        self.assertEqual(calls[1][calls[1].index("--cookies") + 1], str(self.cookies))
+        with self.after(music.REFUSED_S / 2):
+            self.assertTrue(prepare("vid1aaaa", cache_dir=self.cache, runner=ytdlp).exists())
+        self.assertEqual([self.signed(args) for args in calls[2:]], [True], "a computer that has just been refused is not asked as anybody again")
+        with self.after(2 * music.REFUSED_S):
+            self.assertFalse(music.refused())
+            prepare("vid2aaaa", cache_dir=self.cache, runner=self.ytdlp(lambda args: True, calls))
+        self.assertEqual([self.signed(args) for args in calls[3:]], [False], "two hours later anybody is asked first again")
+
+    def test_cookies_that_do_not_sign_in_are_told_of(self) -> None:
+        self.cookies.write_text("# Netscape HTTP Cookie File\n")
+        calls: list[list[str]] = []
+        ytdlp = self.ytdlp(lambda args: False, calls)
+        with self.assertLogs("velody.music", "WARNING"), self.assertRaises(music.SignInRequired) as refused:
+            prepare("vid0aaaa", cache_dir=self.cache, runner=ytdlp)
+        self.assertTrue(refused.exception.signed)
+        with self.assertRaises(music.SignInRequired) as refused:
+            prepare("vid1aaaa", cache_dir=self.cache, runner=ytdlp)
+        self.assertTrue(refused.exception.signed)
+        self.assertEqual([self.signed(args) for args in calls], [False, True, True], "a song after a refusal is not asked as anybody again")
+
+    def test_a_night_of_learning_never_signs_in(self) -> None:
+        self.cookies.write_text("# Netscape HTTP Cookie File\n")
+        calls: list[list[str]] = []
+        with self.assertRaises(music.SignInRequired):
+            prepare("vid0aaaa", cache_dir=self.cache, runner=self.ytdlp(self.signed, calls), sign_in=False)
+        self.assertEqual([self.signed(args) for args in calls], [False])
+
+    def test_what_the_helper_is_refused_the_command_line_is_not_asked(self) -> None:
+        helper = self.helper(signed_in=True)  # cookies would be served; he has given none
+        with mock.patch.object(music, "_helper", helper), mock.patch.object(music, "_run_ytdlp") as command:
+            with self.assertRaises(music.SignInRequired) as refused:
+                prepare("vid0aaaa", self.cache)
+        command.assert_not_called()
+        self.assertFalse(refused.exception.signed)
+        self.assertEqual((helper._count, music.refused()), (1, True), "it is not asked to sign in")
+
+    def test_signed_in_the_helper_is_asked_signed_in_and_then_asked_so_at_once(self) -> None:
+        self.cookies.write_text("# Netscape HTTP Cookie File\n")
+        helper = self.helper(signed_in=True)
+        with mock.patch.object(music, "_helper", helper), mock.patch.object(music, "_run_ytdlp") as command, self.assertLogs("velody.music", "WARNING") as logged:
+            self.assertTrue(prepare("vid0aaaa", self.cache).exists())
+            self.assertTrue(prepare("vid1aaaa", self.cache).exists())
+        command.assert_not_called()
+        self.assertEqual((helper._count, len(logged.records)), (3, 1), "fetch, sign in; then sign in at once")
+        self.assertIn("vid0aaaa is asked for signed in", logged.output[0])
+
+    def test_cookies_that_do_not_sign_in_are_told_of_by_the_helper_too(self) -> None:
+        self.cookies.write_text("# Netscape HTTP Cookie File\n")
+        helper = self.helper(signed_in=False)
+        with mock.patch.object(music, "_helper", helper), mock.patch.object(music, "_run_ytdlp") as command, self.assertLogs("velody.music", "WARNING"):
+            for song in ("vid0aaaa", "vid1aaaa"):
+                with self.assertRaises(music.SignInRequired) as refused:
+                    prepare(song, self.cache)
+                self.assertTrue(refused.exception.signed)
+        command.assert_not_called()
+        self.assertEqual(helper._count, 3)
+
+    def test_youtubes_words_on_the_command_line_are_told_apart(self) -> None:
+        for said, kind in (("ERROR: [youtube] vid0aaaa: Sign in to confirm you’re not a bot. This helps protect our community.", music.SignInRequired),
+                           ("ERROR: [youtube] vid0aaaa: Video unavailable", MusicError)):
+            done = subprocess.CompletedProcess(("yt-dlp", "--version"), 1, "", said)
+            with mock.patch.object(music.subprocess, "run", return_value=done), self.assertRaises(kind) as failed:
+                music._run_ytdlp(["--version"], None)
+            self.assertIs(type(failed.exception), kind)
+
+    def test_a_line_of_his_cookie_file_is_never_repeated_and_a_refusal_far_down_is_still_seen(self) -> None:
+        """yt-dlp prints the whole line of a cookie file that it cannot read (measured with 2026.12.12)."""
+        unread = "WARNING: skipping cookie file entry due to invalid length 1: '.youtube.com TRUE / TRUE 0 SID s3cret'\n"
+        for said, kind in ((unread + "WARNING: [youtube] nothing of note\n" * 20 + "ERROR: [youtube] vid0aaaa: Sign in to confirm you’re not a bot.", music.SignInRequired),
+                           ("ERROR: invalid Netscape format cookies file 'c.txt': '.youtube.com\\tFALSE\\t/\\ts3cret'", MusicError)):
+            done = subprocess.CompletedProcess(("yt-dlp",), 1, "", said)
+            with mock.patch.object(music.subprocess, "run", return_value=done), self.assertRaises(kind) as failed:
+                music._run_ytdlp(["--cookies", str(self.cookies)], None)
+            self.assertNotIn("s3cret", str(failed.exception))
+
+    def test_a_computer_that_has_just_started_has_not_been_refused(self) -> None:
+        """The clock that counts may stand near nothing then."""
+        subprocess.run([sys.executable, "-c", "import time, music; time.monotonic = lambda: 10.0; assert not music.refused()"],
+                       cwd=Path(music.__file__).parent, check=True)
 
 
 LRC = """[ar:아이유]
@@ -432,6 +585,70 @@ class SourcesTest(unittest.TestCase):
         page = '## "You\'re Under Arrest (체포하겠어)" 가사\n\n**"You\'re Under Arrest (체포하겠어)"**\n_[Romanized:]_\n' + self.KOREAN
         self.assertEqual([line["text"] for line in lyrics("체포하겠어", "", 60000, fetch=lambda url: [], search=lambda query: page)], self.KOREAN.splitlines())
 
+    def test_a_song_that_the_store_knows_under_another_name_is_asked_under_it(self) -> None:
+        """2026-12-26, 체포하겠어: the store has it only as "You’re Under Arrest" and was never asked under that. All that was found was one hand's
+        28 lines, which the ear refused by 1.16 against the 1.20 one hand needs."""
+        other = "다른 손이 적은 줄 하나\n둘째 줄은 다르다\n셋째 줄도 다르다\n넷째 줄도 다르다"
+        page = (f"ILLIT – 체포하겠어 (You’re Under Arrest) Lyrics | Genius Lyrics\nhttps://genius.com/Illit-youre-under-arrest-lyrics\n### 가사\n{other}\n\n"
+                f"ILLIT (아일릿) - 체포하겠어 [가사/Lyrics]\nhttps://www.youtube.com/watch?v=bSavDIXZPJg\n{other}\n\n"
+                "곡 정보>멜론\nhttps://www.melon.com/song/detail.htm?songId=603709840\n## 곡 정보\n**곡명** 체포하겠어")
+        asked = []
+
+        entries = [found(self.synced(text), duration=length) for text, length in
+                   ((self.KOREAN.replace("맞잖아", "맞잖아요"), 181.5), (self.KOREAN, 181), (self.KOREAN.replace("졌잖아", "줬잖아"), 182))]  # three hands
+
+        def fetch(url):
+            q = parse_qs(urlparse(url).query)
+            asked.append(q.get("track_name", q.get("q"))[0])
+            return entries if q.get("track_name", [""])[0] == "You’re Under Arrest" else []
+
+        got = lyrics("체포하겠어", "ILLIT", 182000, fetch=fetch, search=lambda query: page)
+        self.assertEqual(([line["text"] for line in got], got[0]["t_ms"], got.check["by"]), (self.KOREAN.splitlines(), 10000, ["LRCLIB x3"]))
+        self.assertEqual(sorted(set(asked)), sorted(["체포하겠어", "You’re Under Arrest", "체포하겠어 ILLIT", "You’re Under Arrest ILLIT"]))
+
+    def test_nothing_else_in_brackets_is_taken_for_the_songs_other_name(self) -> None:
+        """Nor the singer's other name, nor a language, nor "lyrics"."""
+        for page, song, by in (("RESCENE (리센느) - LOVE ATTACK(러브어택) [가사 | Lyrics] - YouTube\nhttps://www.youtube.com/watch?v=abc123\n### 가사\n"
+                                "Feeling love attack!\n\nRESCENE - Love Attack (Color Coded Lyrics) (English Translation)\nhttps://a.b/2\n### 가사\nFeeling love attack!",
+                                "LOVE ATTACK(러브어택)", "슬랴+"),
+                               ("ILLIT - \"You're Under Arrest (체포하겠어)\" 가사 | Lyrics at AZLyrics.com\nhttps://a.b/3\n### 가사\n다른 줄", "체포하겠어", "ILLIT"),
+                               ("Red Velvet (레드벨벳) (レッドベルベット) Psycho (사이코)\nhttps://a.b/4\n### 가사\n다른 줄", "Psycho (사이코)", "Red Velvet")):
+            self.assertEqual(music._otherwise(page, music._called(song), by), [])
+        titles = ("ILLIT – 체포하겠어 (You’re Under Arrest) Lyrics | Genius Lyrics", "ILLIT (아일릿) '체포하겠어 (You’re Under Arrest)’ Official MV",
+                  "ILLIT – (체포하겠어) (You’re Under Arrest) Lyrics", "체포하겠어 lyrics (Youre Under Arrest) – ILLIT | Plyric",
+                  "ILLIT (아일릿) - 체포하겠어 (You’re Under Arrest) [Color Coded Lyrics]")
+        self.assertEqual(music._otherwise("\n\n".join(f"{title}\nhttps://a.b/{n}\n### 가사\n첫 줄" for n, title in enumerate(titles)), music._called("체포하겠어"), "ILLIT"),
+                         ["You’re Under Arrest"])
+
+    def test_the_webs_words_are_not_held_back_by_a_store_that_hangs_under_another_name(self) -> None:
+        over = threading.Event()
+        self.addCleanup(over.set)
+        page = f"ILLIT – 체포하겠어 (You’re Under Arrest) Lyrics | Genius Lyrics\nhttps://genius.com/x\n### 가사\n{self.KOREAN}"
+
+        def fetch(url):
+            if parse_qs(urlparse(url).query).get("track_name", [""])[0] == "You’re Under Arrest":
+                over.wait(5)
+            return []
+
+        with mock.patch.object(music, "SOURCES_S", 0.1):
+            began = time.monotonic()
+            got = lyrics("체포하겠어", "ILLIT", 60000, fetch=fetch, search=lambda query: page)
+        self.assertEqual([line["text"] for line in got], self.KOREAN.splitlines())
+        self.assertLess(time.monotonic() - began, 3)
+
+    def test_where_the_web_has_nothing_the_store_is_waited_for(self) -> None:
+        page = "ILLIT – 체포하겠어 (You’re Under Arrest) Lyrics | Genius Lyrics\nhttps://genius.com/x\nnothing is written here"
+
+        def fetch(url):
+            if parse_qs(urlparse(url).query).get("track_name", [""])[0] == "You’re Under Arrest":
+                time.sleep(0.3)  # longer than the wait that holds back words the web already has
+                return [found(self.synced(self.KOREAN))]
+            return []
+
+        with mock.patch.object(music, "SOURCES_S", 0.1):
+            got = lyrics("체포하겠어", "ILLIT", 60000, fetch=fetch, search=lambda query: page)
+        self.assertEqual([line["text"] for line in got], self.KOREAN.splitlines())
+
 
 class OtherLyricsTest(unittest.TestCase):
     TRACK = {"id": "mL_ixGah8Bw", "title": "Alfie", "artist": "ILLIT", "duration_ms": 160000,
@@ -472,6 +689,25 @@ class OtherLyricsTest(unittest.TestCase):
             got, silent = music.other_lyrics(self.TRACK, [], lambda url: found(plain="run\naway") if "/api/get" in url else [],
                                              search=lambda query: "", runner=mock.Mock(side_effect=OSError))
         self.assertEqual((got, silent), ([[{"text": "run"}, {"text": "away"}]], ["the video", "the web"]))
+
+    def test_the_same_words_come_back_only_when_the_ear_doubted_them_and_two_hands_wrote_them(self) -> None:
+        """2026-12-26, 체포하겠어: one hand's words were refused by 1.16 against 1.20, and when the web later had them twice they were thrown away as
+        the refused ones. What the ear refused outright stays away, whoever writes it."""
+        wrong = [{"text": line["text"]} for line in self.WRONG]
+        alike = "\n".join([*(line["text"] for line in self.WRONG[:-1]), self.WRONG[-1]["text"] + "이"])
+
+        def store(hands: int):
+            def fetch(url):
+                q = parse_qs(urlparse(url).query)
+                if (q.get("track_name", [""])[0], q.get("artist_name", [""])[0]) != ("Alfie", "ILLIT"):
+                    return []
+                return [found(plain="\n".join(line["text"] for line in self.WRONG))] + ([found(plain=alike)] if hands == 2 else [])
+            return fetch
+
+        for refused, doubted, hands, welcome in (([wrong], [], 2, False), ([], [wrong], 1, False), ([], [wrong], 2, True), ([wrong], [wrong], 2, False)):
+            with self.subTest(refused=bool(refused), doubted=bool(doubted), hands=hands):
+                got, silent = music.other_lyrics(self.TRACK, refused, store(hands), search=lambda query: "", runner=lambda args: json.dumps({}), doubted=doubted)
+                self.assertEqual(([lines.check["confirmed"] for lines in got], silent), ([True] if welcome else [], []))
 
 
 def video(title: str, channel: str) -> dict:
@@ -573,6 +809,11 @@ class HelperTest(unittest.TestCase):
             with self.assertRaises(music.MusicError):
                 helper.ask("search", "bad", 1, limit)
             self.assertEqual(helper.ask("search", "good", 1, 5), "good")
+
+    def test_a_refusal_that_the_helper_reports_is_told_apart(self) -> None:
+        helper = self.helper('print(json.dumps([n, False, "yt-dlp failed: ERROR: [youtube] x: Sign in to confirm you’re not a bot. This helps protect our community."]))')
+        with self.assertRaises(music.SignInRequired):
+            helper.ask("fetch", "x", "p")
 
     def test_what_the_helper_cannot_do_the_command_line_does(self) -> None:
         broken = music.Helper(("/nonexistent",))

@@ -15,7 +15,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
@@ -43,6 +45,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -61,12 +65,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
@@ -77,10 +86,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -93,13 +105,15 @@ import io.github.yhzion.velody.voice.UiState
 import io.github.yhzion.velody.voice.UpdateNotice
 import io.github.yhzion.velody.voice.VoiceController
 import io.github.yhzion.velody.voice.VoiceControllerApi
-import java.time.LocalTime
+import io.github.yhzion.velody.voice.VoiceState
+import java.time.LocalDateTime
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
 private val NIGHT = Color(0xFF05060A)
 private val NO_WAVE = FloatArray(0)
+private const val STANDBY_FADE_MS = 800
 
 @Composable
 fun VelodyRoot(
@@ -109,15 +123,31 @@ fun VelodyRoot(
     onRequestPermissions: () -> Unit,
 ) {
     // The levels in UiState move thirty times a second: only what shows them may collect all of it.
+    val powered by controller.part { it.powered }
+    if (!powered) {
+        Box(Modifier.fillMaxSize().background(NIGHT), contentAlignment = Alignment.Center) {
+            Button(onClick = { controller.power(true) }) { Text("벨로디 켜기") }
+        }
+        return
+    }
     val settings by controller.part { it.settings }
     val needsPermission by controller.part { it.needsPermission }
     val update by controller.part { it.update }
     val online by controller.part { it.connection == Connection.ONLINE }
-    val mode by controller.part { it.mode }
+    val muted by controller.part { it.mode != Mode.CONTINUOUS }
+    val withMusic by controller.part { it.music.current != null }
     val question by controller.part { it.question }
+    val signIn by controller.part { it.signIn }
     var showPermissionIntro by rememberSaveable { mutableStateOf(startWithPermissionIntro) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     val stage = remember { StageState() }
+
+    val context = LocalContext.current
+    LaunchedEffect(signIn) {
+        val page = signIn ?: return@LaunchedEffect
+        controller.signInOpened() // before it opens: an activity made anew meanwhile does not open it twice
+        context.openInBrowser(page)
+    }
 
     val view = LocalView.current
     DisposableEffect(settings.keepScreenOn) {
@@ -130,37 +160,69 @@ fun VelodyRoot(
         stage.back(unused = { activity?.moveTaskToBack(true) })
     }
 
-    Box(Modifier.fillMaxSize().background(NIGHT)) {
+    // An open microphone is no reason to stay: she rests while it listens. An exchange, or her own voice, is.
+    val busy by controller.part {
+        it.hearing || it.mode == Mode.TAP || it.state == VoiceState.THINKING || it.state == VoiceState.SPEAKING
+    }
+    val standby = rememberStandby(
+        enabled = stage.ready && stage.idle && !stage.browsing && !showPermissionIntro && !showSettings && !withMusic &&
+            question == null && online && !needsPermission && update == null && !busy,
+    )
+    LaunchedEffect(stage.page, stage.ready, standby.hidden) { stage.dimControls(standby.hidden) }
+
+    // What is hidden or fading takes no touch at all: a finger that wakes the screen presses nothing that appears under it.
+    Box(Modifier.fillMaxSize().background(NIGHT).standbyTouches(standby)) {
         val address = remember(settings.serverHost, settings.token) {
             StageAddress.of(settings, VoiceController.DEVICE_NAME)
         }
-        if (address != null) StageView(controller, address, stage, Modifier.fillMaxSize())
+        // While the microphone is muted, all of this is one button to talk, the mute button too: a short tap on it still
+        // unmutes. What lies above keeps its touches.
+        val held = if (muted && !stage.browsing && !showPermissionIntro && !showSettings) Modifier.holdToTalk(controller) else Modifier
+        Box(Modifier.fillMaxSize().then(held)) {
+            if (address != null) StageView(controller, address, stage, Modifier.fillMaxSize())
 
-        // Lies over the page until it can be seen, and returns when the page is lost.
-        AnimatedVisibility(visible = !stage.ready, enter = fadeIn(tween(250)), exit = fadeOut(tween(900))) {
-            Box(Modifier.fillMaxSize()) {
-                NativeVelody(controller)
-                // The page is not there: a question that waits is shown natively, in a place of its own.
-                QuestionCard(question, controller, Modifier.fillMaxSize())
+            // Lies over the page until it can be seen, and returns when the page is lost.
+            AnimatedVisibility(visible = !stage.ready, enter = fadeIn(tween(250)), exit = fadeOut(tween(900))) {
+                Box(Modifier.fillMaxSize()) {
+                    NativeVelody(controller)
+                    // The page is not there: a question that waits is shown natively, in a place of its own.
+                    QuestionCard(question, controller, Modifier.fillMaxSize())
+                }
+            }
+
+            // On, the microphone is always shown and can be muted at once.
+            AnimatedVisibility(
+                visible = !standby.hidden || !muted,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp),
+                enter = fadeIn(tween(0)),
+                exit = fadeOut(tween(STANDBY_FADE_MS)),
+            ) {
+                MuteButton(
+                    muted = muted,
+                    ink = argbColor(stage.ink),
+                    onToggle = controller::toggleMute,
+                    inPlayer = withMusic && stage.ready,
+                    active = !standby.hidden || !muted,
+                )
             }
         }
 
-        Hud(
-            ink = argbColor(stage.ink),
-            showClock = settings.showClock,
-            needsPermission = needsPermission && !showPermissionIntro,
-            update = update,
-            unreachable = !online && !stage.ready, // the page has its own way to show it
-            onRequestPermissions = onRequestPermissions,
-            onSettings = { showSettings = true },
-        )
+        val battery = rememberBattery() // kept while the strip is hidden, or it would come back with a wrong one
+        // The settings window brings Android's own clock and battery back into this strip.
+        if (!showSettings) AnimatedVisibility(visible = !standby.hidden, enter = fadeIn(tween(0)), exit = fadeOut(tween(STANDBY_FADE_MS))) {
+            Hud(
+                showClock = settings.showClock,
+                battery = battery,
+                active = !standby.hidden,
+                needsPermission = needsPermission && !showPermissionIntro,
+                update = update,
+                unreachable = !online && !stage.ready, // the page has its own way to show it
+                onRequestPermissions = onRequestPermissions,
+                onSettings = { showSettings = true },
+            )
+        }
 
-        // Explicit switch between always-listening conversation and push-to-talk.
-        ModeSwitch(
-            continuous = mode == Mode.CONTINUOUS,
-            onClick = { if (mode == Mode.CONTINUOUS) controller.onOrbTap() else controller.onOrbLongPress() },
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp),
-        )
+        HeldEdge(controller, Modifier.fillMaxSize())
 
         if (showPermissionIntro) {
             PermissionIntroScreen(
@@ -181,11 +243,20 @@ fun VelodyRoot(
             val ui by controller.part {
                 it.copy(micLevel = 0f, voiceLevel = 0f, micWave = NO_WAVE, voiceWave = NO_WAVE, music = MusicState())
             }
+            val caster = (LocalActivity.current as? io.github.yhzion.velody.MainActivity)?.caster
             SettingsSheet(
                 ui = ui,
                 controller = controller,
-                onDismiss = { showSettings = false },
                 onRequestPermissions = onRequestPermissions,
+                broadcast = if (android.os.Build.VERSION.SDK_INT >= 37 && caster != null) {
+                    caster.broadcast(address != null && stage.ready)
+                } else stage.broadcast,
+                onBroadcast = { on ->
+                    if (android.os.Build.VERSION.SDK_INT >= 37 && caster != null) {
+                        caster.toggle(on, address)
+                    } else stage.broadcastTo(on)
+                },
+                onDismiss = { showSettings = false },
             )
         }
     }
@@ -209,7 +280,6 @@ private fun NativeVelody(controller: VoiceControllerApi) {
                     .size((layout.radius * 2f).toDp())
             },
             onTap = controller::onOrbTap,
-            onLongPress = controller::onOrbLongPress,
         )
     }
 }
@@ -228,14 +298,25 @@ private fun cameraMargins(): Pair<Dp, Dp> {
     }
 }
 
+/** Behind what the app writes at the top: the same on every sky. */
+private val PILL = Color(0xC711162A)
+private val ON_PILL = Color.White.copy(alpha = 0.92f)
+
+/** Text that grows with the phone's setting up to [limit], and shrinks where there is less room than it needs. */
+@Composable
+private fun fitted(size: TextUnit, limit: Dp): TextAutoSize = with(LocalDensity.current) {
+    TextAutoSize.StepBased(minFontSize = 8.dp.toSp(), maxFontSize = minOf(size.toDp(), limit).toSp())
+}
+
 /**
- * The strip the page leaves free at the top: clock and battery on the left, gear on the right, and
- * beside the gear one short notice when there is one. The middle stays empty for the camera.
+ * The strip the page leaves free at the top: the clock on the left, gear and battery on the right, and beside them one
+ * short notice when there is one. The middle stays empty for the camera. Unless [active] nothing here takes a touch.
  */
 @Composable
 private fun Hud(
-    ink: Color,
     showClock: Boolean,
+    battery: BatteryInfo,
+    active: Boolean,
     needsPermission: Boolean,
     update: UpdateNotice?,
     unreachable: Boolean,
@@ -246,8 +327,6 @@ private fun Hud(
         if (unreachable) delay(4_000) // an ordinary start is quicker
         value = unreachable
     }
-    val color by animateColorAsState(ink, tween(1_400), label = "ink")
-    val quiet = color.copy(alpha = 0.62f)
     val (start, end) = cameraMargins()
     Row(
         modifier = Modifier
@@ -257,19 +336,19 @@ private fun Hud(
             .height(44.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(Modifier.weight(1f).padding(start = 18.dp)) {
-            if (showClock) {
-                val battery = rememberBattery()
-                HudText(rememberClockText(), quiet, FontWeight.Medium)
-                Spacer(Modifier.width(8.dp))
-                HudText(formatBattery(battery.percent, battery.charging), quiet)
-            }
+        Box(Modifier.weight(1f).padding(start = 8.dp)) {
+            if (showClock) Text(
+                rememberClockText(),
+                color = ON_PILL, autoSize = fitted(13.sp, 14.dp), lineHeight = 1.25.em, letterSpacing = 0.sp,
+                fontWeight = FontWeight.SemiBold, softWrap = false, maxLines = 1,
+                modifier = Modifier.testTag("standby-clock").background(PILL, CircleShape).padding(horizontal = 10.dp, vertical = 7.dp),
+            )
         }
         Spacer(Modifier.width(36.dp))
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             val (notice, onNotice) = when {
                 update != null -> update.text to null
-                needsPermission -> "마이크를 켜 주세요" to onRequestPermissions
+                needsPermission -> "마이크 권한이 필요해요" to onRequestPermissions
                 lost -> "연결 안 됨" to onSettings
                 else -> null to null
             }
@@ -277,79 +356,106 @@ private fun Hud(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .then(if (onNotice != null) Modifier.clickable(role = Role.Button, onClick = onNotice) else Modifier),
+                    .then(if (active && onNotice != null) Modifier.clickable(role = Role.Button, onClick = onNotice) else Modifier),
                 contentAlignment = Alignment.CenterEnd,
             ) {
-                if (notice != null) HudText(notice, color.copy(alpha = 0.9f), FontWeight.Medium)
+                if (notice != null) Text(
+                    notice,
+                    color = ON_PILL, autoSize = fitted(11.sp, 12.dp), lineHeight = 1.25.em, letterSpacing = 0.sp,
+                    fontWeight = FontWeight.Medium, textAlign = TextAlign.End, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(end = 4.dp).background(PILL, RoundedCornerShape(12.dp)).padding(horizontal = 6.dp, vertical = 3.dp),
+                )
             }
-            Box(
-                modifier = Modifier
-                    .padding(start = 2.dp, end = 4.dp)
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button, onClick = onSettings)
-                    .semantics { contentDescription = "설정" },
-                contentAlignment = Alignment.Center,
-            ) {
-                GearIcon(Modifier.size(20.dp), quiet)
-                update?.progress?.let { ProgressRing(it, color) }
+            Box {
+                Spacer(Modifier.matchParentSize().padding(vertical = 7.dp).background(PILL, CircleShape))
+                Row(Modifier.padding(end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .then(if (active) Modifier.clickable(role = Role.Button, onClick = onSettings) else Modifier)
+                            .semantics { contentDescription = "설정" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        GearIcon(Modifier.size(18.dp), ON_PILL)
+                        update?.progress?.let { ProgressRing(it, ON_PILL) }
+                    }
+                    BatteryIcon(battery, ON_PILL)
+                }
             }
         }
     }
 }
 
+/** What the app writes over the page follows its ink, as the page goes from one scene to the next. */
 @Composable
-private fun ModeSwitch(continuous: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val label = if (continuous) "상시 대화" else "푸시 투 톡"
-    val accent = if (continuous) Color(0xFF9CC2FF) else Color.White.copy(alpha = 0.86f)
-    val description = if (continuous) "상시 대화 모드, 누르면 푸시 투 톡으로 전환" else "푸시 투 톡 모드, 누르면 상시 대화로 전환"
+private fun inkNow(ink: Color): State<Color> = animateColorAsState(ink, tween(1_400), label = "ink")
+
+/** The page leaves this much free for the button in the middle of its bottom row. */
+private val MUTE_BUTTON_WIDTH = 88.dp
+
+/** The microphone, on or muted. Screen readers also hear how to talk while it is muted. */
+@Composable
+internal fun MuteButton(
+    muted: Boolean,
+    ink: Color,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    inPlayer: Boolean = false,
+    active: Boolean = true,
+) {
+    val accent = if (muted) Color.White.copy(alpha = 0.86f) else Color(0xFF9CC2FF)
+    val labelColor by inkNow(ink)
+    // The page's buttons beside it do not move for larger text, so the label grows only as far as there is room.
+    val labelSize = with(LocalDensity.current) { minOf(11.sp.toDp(), 12.5.dp).toSp() }
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = description }
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .widthIn(max = MUTE_BUTTON_WIDTH)
+            .clip(if (inPlayer) CircleShape else RoundedCornerShape(16.dp))
+            .then(if (active) Modifier.toggleable(value = !muted, role = Role.Switch, onValueChange = { onToggle() }) else Modifier)
+            .semantics {
+                contentDescription = "마이크"
+                stateDescription = if (muted) "음소거. 화면을 누르고 있는 동안 말할 수 있어요" else "켜짐. 계속 듣고 있어요"
+            }
+            .then(if (inPlayer) Modifier else Modifier.padding(horizontal = 8.dp, vertical = 4.dp)),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
-            modifier = Modifier
-                .size(46.dp)
-                .clip(CircleShape)
-                .background(Color(0xFF11131A).copy(alpha = 0.66f)),
+            modifier = if (inPlayer) Modifier.size(62.dp).clip(CircleShape)
+                .background(Brush.linearGradient(listOf(Color(0xE1262E45), Color(0xDB0F142B), Color(0xDF1E243C))))
+                .border(1.dp, if (muted) Color(0x42DDECFF) else Color(0xB39DEAFF), CircleShape)
+            else Modifier.size(46.dp).clip(CircleShape).background(Color(0xFF11131A).copy(alpha = 0.66f)),
             contentAlignment = Alignment.Center,
         ) {
-            Canvas(Modifier.size(24.dp)) {
+            // A layer of its own: the gap beside the slash is cut out of the icon, whatever lies behind.
+            Canvas(Modifier.size(24.dp).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
                 val stroke = 2.2.dp.toPx()
-                if (continuous) {
-                    // Sound waves: always listening.
-                    drawCircle(accent, radius = 2.4.dp.toPx(), center = center)
-                    for (r in listOf(6f, 10f)) {
-                        val radius = r.dp.toPx()
-                        drawArc(accent, -52f, 104f, false,
-                            Offset(center.x - radius, center.y - radius), Size(radius * 2, radius * 2),
-                            style = Stroke(stroke, cap = StrokeCap.Round))
-                        drawArc(accent, 128f, 104f, false,
-                            Offset(center.x - radius, center.y - radius), Size(radius * 2, radius * 2),
-                            style = Stroke(stroke, cap = StrokeCap.Round))
-                    }
-                } else {
-                    // Microphone: push to talk.
-                    val top = center.y - 9.dp.toPx()
-                    drawRoundRect(accent, Offset(center.x - 3.4.dp.toPx(), top),
-                        Size(6.8.dp.toPx(), 11.5.dp.toPx()), CornerRadius(3.4.dp.toPx()),
-                        style = Stroke(stroke))
-                    drawArc(accent, 0f, 180f, false,
-                        Offset(center.x - 6.4.dp.toPx(), center.y - 3.5.dp.toPx()),
-                        Size(12.8.dp.toPx(), 12.dp.toPx()), style = Stroke(stroke, cap = StrokeCap.Round))
-                    drawLine(accent, Offset(center.x, center.y + 8.5.dp.toPx()),
-                        Offset(center.x, center.y + 11.dp.toPx()), stroke, StrokeCap.Round)
-                    drawLine(accent, Offset(center.x - 4.dp.toPx(), center.y + 11.dp.toPx()),
-                        Offset(center.x + 4.dp.toPx(), center.y + 11.dp.toPx()), stroke, StrokeCap.Round)
+                val top = center.y - 10.dp.toPx()
+                val body = Size(6.8.dp.toPx(), 11.5.dp.toPx())
+                drawRoundRect(accent, Offset(center.x - body.width / 2, top), body, CornerRadius(body.width / 2),
+                    style = if (muted) Stroke(stroke) else Fill)
+                drawArc(accent, 0f, 180f, false,
+                    Offset(center.x - 6.4.dp.toPx(), center.y - 4.5.dp.toPx()),
+                    Size(12.8.dp.toPx(), 12.dp.toPx()), style = Stroke(stroke, cap = StrokeCap.Round))
+                drawLine(accent, Offset(center.x, center.y + 7.5.dp.toPx()),
+                    Offset(center.x, center.y + 10.dp.toPx()), stroke, StrokeCap.Round)
+                drawLine(accent, Offset(center.x - 4.dp.toPx(), center.y + 10.dp.toPx()),
+                    Offset(center.x + 4.dp.toPx(), center.y + 10.dp.toPx()), stroke, StrokeCap.Round)
+                if (muted) {
+                    val from = Offset(center.x - 9.dp.toPx(), center.y - 9.dp.toPx())
+                    val to = Offset(center.x + 9.dp.toPx(), center.y + 9.dp.toPx())
+                    drawLine(Color.Black, from, to, stroke * 2.6f, StrokeCap.Round, blendMode = BlendMode.Clear)
+                    drawLine(accent, from, to, stroke, StrokeCap.Round)
                 }
             }
         }
-        Spacer(Modifier.height(4.dp))
-        Text(label, color = Color.White.copy(alpha = 0.82f), fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        if (!inPlayer) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (muted) "음소거" else "마이크 켜짐",
+                color = labelColor.copy(alpha = 0.82f), fontSize = labelSize, fontWeight = FontWeight.Medium, maxLines = 1,
+            )
+        }
     }
 }
 
@@ -416,16 +522,11 @@ internal fun QuestionCard(question: Question?, controller: VoiceControllerApi, m
         }
 }
 
-@Composable
-private fun HudText(text: String, color: Color, weight: FontWeight? = null) {
-    Text(text, color = color, fontSize = 13.sp, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis)
-}
-
 /** The download drawn as a thin ring closing around the gear. */
 @Composable
 private fun ProgressRing(progress: Float, color: Color) {
     val shown by animateFloatAsState(progress, tween(300), label = "update")
-    Canvas(Modifier.size(34.dp)) {
+    Canvas(Modifier.size(26.dp)) {
         val line = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
         drawCircle(color.copy(alpha = 0.18f), style = line)
         drawArc(color, startAngle = -90f, sweepAngle = 360f * shown, useCenter = false, style = line)
@@ -433,6 +534,32 @@ private fun ProgressRing(progress: Float, color: Color) {
 }
 
 private data class BatteryInfo(val percent: Int, val charging: Boolean)
+
+@Composable
+private fun BatteryIcon(battery: BatteryInfo, ink: Color) {
+    val level = battery.percent / 100f
+    val tint = when {
+        battery.charging -> Color(0xff61dcad)
+        level <= 0.15f -> Color(0xffff806f)
+        else -> ink
+    }
+    Canvas(Modifier.size(30.dp, 16.dp).semantics {
+        contentDescription = "배터리 ${formatBattery(battery.percent, battery.charging)}"
+    }) {
+        val u = 1.dp.toPx()
+        drawRoundRect(ink, Offset(u, u), Size(25 * u, 14 * u), CornerRadius(4 * u), style = Stroke(1.4f * u))
+        drawRoundRect(ink, Offset(28 * u, 5 * u), Size(2 * u, 6 * u), CornerRadius(u))
+        drawRoundRect(tint, Offset(3 * u, 3 * u), Size(21 * u * level, 10 * u), CornerRadius(2 * u))
+        if (battery.charging) {
+            val bolt = androidx.compose.ui.graphics.Path().apply {
+                moveTo(15 * u, u); lineTo(9 * u, 9 * u); lineTo(13 * u, 9 * u)
+                lineTo(12 * u, 15 * u); lineTo(18 * u, 7 * u); lineTo(14 * u, 7 * u); close()
+            }
+            drawPath(bolt, Color.White, style = Stroke(1.4f * u))
+            drawPath(bolt, NIGHT)
+        }
+    }
+}
 
 @Composable
 private fun rememberBattery(): BatteryInfo {
@@ -469,18 +596,24 @@ private fun rememberBattery(): BatteryInfo {
     return info
 }
 
+/** Moves when the phone's own clock does: with each minute, and when its time or its zone is set. */
 @Composable
 private fun rememberClockText(): String {
-    var text by remember {
-        mutableStateOf(formatClock(LocalTime.now().hour, LocalTime.now().minute))
-    }
-    LaunchedEffect(Unit) {
-        while (true) {
-            val now = LocalTime.now()
-            text = formatClock(now.hour, now.minute)
-            val waitMs = ((60 - now.second) * 1000L - now.nano / 1_000_000L + 50L).coerceAtLeast(250L)
-            delay(waitMs)
+    val context = LocalContext.current
+    var text by remember { mutableStateOf(formatClock(LocalDateTime.now())) }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                text = formatClock(LocalDateTime.now())
+            }
         }
+        val turns = IntentFilter(Intent.ACTION_TIME_TICK).apply {
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        ContextCompat.registerReceiver(context, receiver, turns, ContextCompat.RECEIVER_NOT_EXPORTED)
+        text = formatClock(LocalDateTime.now()) // the minute may have turned before anything listened
+        onDispose { context.unregisterReceiver(receiver) }
     }
     return text
 }

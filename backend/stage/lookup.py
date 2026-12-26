@@ -428,6 +428,32 @@ def sources(queries: list[str], names: list[str], room: int = 1100, most: int = 
     return [{**p, "text": _passages(p["text"], " ".join([*names, *queries]), room)} for p in ranked[:most]]
 
 
+BLOGS = re.compile(r"blog|tistory|brunch|namu\.wiki|^네이버$")  # nobody answers for what stands there
+NAMED_PATIENCE = 2.5  # seconds for all sources of something that is known by its name
+
+
+def named(query: str, wiki: dict, ask: str) -> dict:
+    """The facts about one thing of which it is known already how to search for it and what its articles are called: nothing is planned, and whoever reads them chooses what matters.
+    That takes a second instead of four. {} when nobody knows it."""
+    plan = _discreet({"web": [query], "wiki": wiki, "see": {}}, ask, {})
+    jobs = {JOBS.submit(wikipedia, lang, title, ask): "encyclopedia" if lang == "ko" else "encyclopedia_en" for lang, title in plan["wiki"].items() if title}
+    if plan["web"]:
+        jobs[JOBS.submit(sources, plan["web"], [], 450, 8)] = "web"
+    done, late = wait(jobs, NAMED_PATIENCE)
+    found = {}
+    for job in done:
+        if job.exception():
+            log.warning("%s failed: %s", jobs[job], str(job.exception())[:160])
+        elif job.result():
+            found[jobs[job]] = job.result()
+    for book in found.keys() & {"encyclopedia", "encyclopedia_en"}:
+        found[book]["text"] = _passages(found[book]["text"], ask, 700)
+    if "web" in found:
+        found["web"] = ([p for p in found["web"] if not BLOGS.search(p["name"])] or found["web"])[:5]
+    log.info("%s of something known by its name, %d too late", ", ".join(sorted(found)) or "nothing", len(late))
+    return {**found, "now": f"{datetime.now(SEOUL):%Y-%m-%d (%a)}"} if found else {}
+
+
 def _figures(text: str) -> set[str]:
     """Every number in a text, however it is punctuated."""
     text = text.replace(",", "")
@@ -446,7 +472,7 @@ def web(query: str, plan: dict, ask: str, model: str, report: Callable[[str, dic
     """Facts with time and source; each is reported the moment it is written and found true to its source."""
     pages = [p for p in _pages(query) if p["text"]]
     if plan.get("care"):
-        pages = [p for p in pages if not re.search(r"blog|tistory|brunch|namu\.wiki|^네이버$", p["name"])] or pages
+        pages = [p for p in pages if not BLOGS.search(p["name"])] or pages
     pages = pages[:8]
     if not pages:
         raise RuntimeError("no search answered")
@@ -1005,6 +1031,10 @@ def _amounts(text: str) -> dict[float, set[str]]:
     return said
 
 
+def amounts_in(text: str) -> set[float]:
+    return set(_amounts(text))
+
+
 def _count(words: str, coin: str, said: dict[float, set[str]]) -> None:
     """Adds what a row of digits and number words comes to."""
     total, section, last = 0.0, 0.0, None
@@ -1108,6 +1138,25 @@ def _adds_up(expr: str, unit: str, coins: dict[str, frozenset], said: dict[float
     return price or (frozenset({(aim, 1)}) if aim else PURE) in found
 
 
+def _grounded(expr: str, said: dict[float, set[str]], today: date) -> bool:
+    """Whether what a sum compares was told. A model that is asked who is taller takes both heights from its memory and has them subtracted, and the result looked
+    like a fact: numbers may only be added, subtracted or compared when they stand in what was said or found. What multiplies converts a unit. A day of another
+    year than these is one that somebody has to have told, too."""
+    def known(n: ast.AST) -> bool:
+        return not (isinstance(n, ast.Constant) and isinstance(n.value, int | float) and not isinstance(n.value, bool)) or n.value in said or abs(n.value) <= 12
+
+    for n in ast.walk(ast.parse(expr, mode="eval")):
+        match n:
+            case ast.BinOp(op=ast.Add() | ast.Sub()):
+                if not (known(n.left) and known(n.right)):
+                    return False
+            case ast.Compare() if not all(map(known, (n.left, *n.comparators))):
+                return False
+            case ast.Call(func=ast.Name(id="date"), args=[ast.Constant(value=int() as year), *_]) if abs(year - today.year) > 1 and year not in said:
+                return False
+    return True
+
+
 def money_and_sums(wanted: list[dict], sums: list[dict], elsewhere: Callable[[str], None], told: str = "", held: list[dict] = ()) -> dict:
     """Live values and what is calculated with them. `told` is all that was said and known, where the amounts must come from;
     `held` are the listed values among it."""
@@ -1128,6 +1177,10 @@ def money_and_sums(wanted: list[dict], sums: list[dict], elsewhere: Callable[[st
     for s in sums:
         what, unit = str(s.get("what") or ""), str(s.get("unit") or "").strip()
         try:
+            if not _grounded(s["expr"], said, datetime.now(SEOUL).date()):
+                log.warning("sum %s: its numbers were told by nobody", s)
+                elsewhere(what)
+                continue
             if not _adds_up(s["expr"], unit, coins, said, rates):
                 raise ValueError("its currencies or amounts do not add up")
             done = {"what": what, "value": calculate(s["expr"], names, unit, _year_named(what))}
@@ -1400,7 +1453,7 @@ def _still_meant(materials: list[dict], see: dict, in_3d: bool) -> list[dict]:
             or m["kind"] == "video" and any(set(finder.words_of(n)) <= set(finder.words_of(m["of"])) for n in names)]  # "뮤츠" is another one than "뮤"
 
 
-def _look(ask: str, model: str, have: dict | None, location: dict | None, said: str, show: Callable[[dict], None], guests: bool = False) -> dict:
+def _look(ask: str, model: str, have: dict | None, location: dict | None, said: str, show: Callable[[dict], None], guests: bool = False, facts_only: bool = False) -> dict:
     t0 = time.monotonic()
     have = json.loads(json.dumps(have or {}, ensure_ascii=False))  # it is still on a screen, and this one grows
     JOBS.submit(partial(_warm, location))  # the sky over the phone is asked for most; it costs nothing to have it ready
@@ -1421,6 +1474,8 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
         lost.append(ask)
     if guests and plan.pop("work", None):
         lost.append("작업 기록")
+    if facts_only:
+        plan = {**{k: v for k, v in plan.items() if k not in ("video", "map", "song")}, "see": {}}
     planned = time.monotonic() - t0
     if plan.get("song"):
         return {"song": plan["song"]}
@@ -1506,8 +1561,11 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
         closed = True
         lost += [waiting[f] for f in left if waiting[f] and waiting[f] not in answered]
         done = snapshot()
-    log.info("%.1fs (plan %.1fs) %r plan=%s at=%s lost=%s", time.monotonic() - t0, planned, ask,
-             json.dumps({k: v for k, v in plan.items() if v not in ([], {})}, ensure_ascii=False), took, lost)
+    if guests:  # what others have said is written nowhere but in his own record
+        log.info("%.1fs (plan %.1fs) among others, at=%s, %d lost", time.monotonic() - t0, planned, took, len(lost))
+    else:
+        log.info("%.1fs (plan %.1fs) %r plan=%s at=%s lost=%s", time.monotonic() - t0, planned, ask,
+                 json.dumps({k: v for k, v in plan.items() if v not in ([], {})}, ensure_ascii=False), took, lost)
     return done
 
 
@@ -1518,13 +1576,14 @@ def _warm(location: dict | None):
         log.info("no sky yet: %s", str(exc)[:120])
 
 
-def look_up(ask: str, model: str, have: dict | None = None, location: dict | None = None, said: str = "", guests: bool = False) -> dict:
+def look_up(ask: str, model: str, have: dict | None = None, location: dict | None = None, said: str = "", guests: bool = False, facts_only: bool = False) -> dict:
     """The true data behind an answer.
 
     `have` is the data of the moment before, `said` the last words between the boss and Velody: both only serve to
     understand a follow-up. `location` is {"lat", "lon"} of the phone. What could not be found is named in `not_found`.
+    `facts_only`: nothing to look at is fetched, which takes several times as long as the facts.
     """
-    return _look(ask, model, have, location, said, lambda _: None, guests)
+    return _look(ask, model, have, location, said, lambda _: None, guests, facts_only)
 
 
 async def look_up_stream(ask: str, model: str, have: dict | None = None, location: dict | None = None,

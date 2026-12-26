@@ -132,7 +132,7 @@ class MapScreenTest(SessionCase):
                         self.assertFalse(cues.touch(place, here), (name, place))
 
     def test_no_painted_world_takes_the_place_of_the_true_map(self) -> None:
-        scene = DRAWN[0].replace("<cue ", '<cue world="mist over hills" main="0 .4 1 .4" ')
+        scene = DRAWN[0].replace("<cue ", '<cue main="0 .4 1 .4" ') + '<cue op="hand" id="world">mist over hills</cue>'
 
         async def speak(who):
             if who.id.endswith("-world"):

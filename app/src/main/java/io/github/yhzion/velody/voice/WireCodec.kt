@@ -12,6 +12,8 @@ sealed interface ServerEvent {
     data class StateChanged(val state: VoiceState) : ServerEvent
     data class UserText(val text: String, val sentence: Long?) : ServerEvent
     data class Models(val catalog: ModelCatalog) : ServerEvent
+    data class Connectors(val items: List<Connector>) : ServerEvent
+    data class SignIn(val url: String) : ServerEvent
     data class Music(val action: String, val track: Track?, val tracks: List<Track>) : ServerEvent
     data class Error(val code: String, val message: String) : ServerEvent
     data class Pong(val t: Long) : ServerEvent
@@ -33,7 +35,6 @@ object WireCodec {
         device: String,
         appVersion: String,
         mode: Mode,
-        wake: Boolean,
         location: LocationPayload?,
         aecho: Boolean = false,
     ): String {
@@ -42,7 +43,7 @@ object WireCodec {
             .put("device", device)
             .put("app_version", appVersion)
             .put("mode", mode.wire)
-            .put("wake", wake)
+            .put("wake", false) // a phone that says nothing of it waits for "헤이 벨로디"; this one is muted or in a conversation
             .put("aecho", aecho)
             .put(
                 "location",
@@ -55,19 +56,19 @@ object WireCodec {
         return obj.toString()
     }
 
-    /** [micNoise] (RMS 0..1) is the noise floor the phone measured while listening for the wake call. */
-    fun setMode(mode: Mode, reason: String, micNoise: Float? = null, aecho: Boolean? = null): String =
-        JSONObject().put("type", "set_mode").put("mode", mode.wire).put("reason", mode.let { reason })
-            .apply {
-                if (micNoise != null) put("mic_noise", micNoise.toDouble())
-                if (aecho != null) put("aecho", aecho)
-            }.toString()
+    fun setMode(mode: Mode, reason: String, aecho: Boolean? = null): String =
+        JSONObject().put("type", "set_mode").put("mode", mode.wire).put("reason", reason)
+            .apply { if (aecho != null) put("aecho", aecho) }.toString()
+
+    /** He has let go of the screen: his words are whole, and until he holds it again only silence comes. */
+    fun release(): String = JSONObject().put("type", "release").toString()
 
     /** Whether the phone's conversation audio cancels Velody's own voice right now (#90), and with which microphone and output. */
     fun aecho(now: AudioInUse): String = JSONObject().put("type", "aecho").put("aecho", now.cancelsEcho)
         .apply {
             if (now.mic != null) put("mic", now.mic)
             if (now.output != null) put("output", now.output)
+            if (now.inCar) put("car", true)
         }.toString()
 
     /** The boss touched a button of the question [id]. */
@@ -86,15 +87,30 @@ object WireCodec {
     fun setModel(slot: String, id: String): String =
         JSONObject().put("type", "set_model").put("slot", slot).put("id", id).toString()
 
+    fun connectors(): String = JSONObject().put("type", "connectors").toString()
+
+    fun setConnector(id: String, name: String, on: Boolean): String =
+        JSONObject().put("type", "set_connector").put("id", id).put("name", name).put("on", on).toString()
+
+    fun connect(id: String): String = JSONObject().put("type", "connect").put("id", id).toString()
+
+    fun disconnect(id: String): String = JSONObject().put("type", "disconnect").put("id", id).toString()
+
+    fun signedIn(answer: Map<String, String>): String = JSONObject(answer).put("type", "signed_in").toString()
+
     fun music(action: String): String =
         JSONObject().put("type", "music").put("action", action).toString()
 
-    fun playback(trackId: String, positionMs: Long, playing: Boolean): String =
+    fun playback(trackId: String, positionMs: Long, playing: Boolean, remaining: Int? = null,
+                 next: String? = null, playlist: String? = null): String =
         JSONObject()
             .put("type", "playback")
             .put("track_id", trackId)
             .put("position_ms", positionMs)
             .put("playing", playing)
+            .putOpt("remaining", remaining)
+            .putOpt("next_id", next)
+            .putOpt("playlist", playlist)
             .toString()
 
     fun ping(t: Long): String = JSONObject().put("type", "ping").put("t", t).toString()
@@ -156,6 +172,11 @@ object WireCodec {
                 )
             }
 
+            "connectors" -> ServerEvent.Connectors(obj.optJSONArray("items").connectorList())
+
+            // Only a page on a line nobody else can read is opened.
+            "sign_in" -> obj.optText("url").takeIf { it.startsWith("https://") }?.let { ServerEvent.SignIn(it) }
+
             else -> null
         }
     } catch (_: Exception) {
@@ -166,7 +187,8 @@ object WireCodec {
         if (obj == null) return null
         val id = obj.optText("id")
         if (id.isEmpty()) return null
-        return Track(id = id, durationMs = obj.optLong("duration_ms", 0L), url = obj.stringOrNull("url"))
+        return Track(id, obj.optLong("duration_ms", 0L), obj.stringOrNull("url"), obj.optText("title"),
+            obj.optText("artist"), obj.stringOrNull("playlist"), obj.optBoolean("radio"))
     }
 
     /** "#rrggbb" (or "#aarrggbb") -> opaque/ARGB Long. Returns null for invalid input. */
@@ -233,9 +255,31 @@ internal fun JSONArray?.modelList(): List<ModelItem> {
     return out.distinctBy { it.id }
 }
 
-internal fun JSONArray?.roleList(): List<ModelRole> {
+internal fun JSONArray?.roleList(): List<ModelRole> =
+    objects().map { ModelRole(it.optText("id"), it.optText("title"), it.optText("about")) }.distinctBy { it.id }
+
+internal fun JSONArray?.connectorList(): List<Connector> = objects().map { item ->
+    Connector(
+        id = item.optText("id"),
+        name = item.optText("name"),
+        by = item.optText("by"),
+        about = item.optText("about"),
+        state = item.optText("state"),
+        status = item.optText("status"),
+        note = item.optText("note"),
+        read = item.optText("read"),
+        reads = item.optJSONArray("reads").objects()
+            .map { ConnectorRead(it.optText("id"), it.optText("title"), it.optBoolean("on", false)) },
+        account = item.optText("account"),
+        trouble = item.optText("trouble"),
+        connect = item.optText("connect"),
+        disconnect = item.optText("disconnect"),
+        again = item.optText("again"),
+        share = item.optText("share"),
+    )
+}.distinctBy { it.id }
+
+private fun JSONArray?.objects(): List<JSONObject> {
     val arr = this ?: return emptyList()
     return (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
-        .map { ModelRole(it.optText("id"), it.optText("title"), it.optText("about")) }
-        .distinctBy { it.id }
 }

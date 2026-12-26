@@ -13,6 +13,10 @@ object AudioMath {
     private const val DB_FLOOR = -60f
     private const val DB_CEIL = -10f
 
+    /** Up to here a sum of squared 16-bit samples (each at most 2^30) stays within 2^53, exact in a Double. */
+    private const val MAX_EXACT_RMS_SAMPLES = 1 shl 23
+    private const val PCM16_SQUARE_SCALE = 32768.0 * 32768.0
+
     fun pcm16ToFloat(sample: Short): Float = sample / 32768f
 
     fun floatToPcm16(value: Float): Short =
@@ -33,6 +37,17 @@ object AudioMath {
 
     fun rms(samples: ShortArray, offset: Int = 0, count: Int = samples.size - offset): Float {
         if (count <= 0) return 0f
+        if (count > MAX_EXACT_RMS_SAMPLES) return rmsOfLongSpan(samples, offset, count)
+        // Same bits as summing the squares of normalized samples: neither sum rounds at this length.
+        var sum = 0L
+        for (i in 0 until count) {
+            val v = samples[offset + i].toInt()
+            sum += (v * v).toLong()
+        }
+        return sqrt(sum.toDouble() / PCM16_SQUARE_SCALE / count).toFloat()
+    }
+
+    private fun rmsOfLongSpan(samples: ShortArray, offset: Int, count: Int): Float {
         var sum = 0.0
         for (i in 0 until count) {
             val v = samples[offset + i] / 32768.0

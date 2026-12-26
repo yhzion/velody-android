@@ -56,7 +56,6 @@ class ModelChoiceTest(unittest.TestCase):
 
     def test_catalog_lists_only_models_that_can_talk(self):
         self.models += [
-            listed("local/dmvm-flash"),
             listed("opencode-console/gemini-3.8-flash-tts"),
             listed("opencode-console/gemini-nano-banana-3"),
             listed("opencode-console/voxtral-small-transcribe-3"),
@@ -115,13 +114,21 @@ class ModelChoiceTest(unittest.TestCase):
             self.assertEqual(model_choice.readable(id), name)
 
     def test_a_choice_is_kept_per_role(self):
-        chosen = {"mind": "zai/glm-5.4", "screen": "zai/glm-5", "song": "anthropic/claude-opus-5-6", "dance": "zai/glm-5"}
+        chosen = {"mind": "zai/glm-5.4", "screen": "zai/glm-5", "song": "anthropic/claude-opus-5-6", "dance": "zai/glm-5", "lyrics": "anthropic/claude-opus-5-6"}
         for role, model in chosen.items():
             self.assertIsNone(model_choice.choose(role, model))
         self.assertEqual(model_choice.current(), {**model_choice.DEFAULTS, **chosen})
-        self.assertEqual(model_choice.pool("dance"), ["zai/glm-5", "datamaker/bunker-flash", "anthropic/claude-opus-5-6"])
-        self.assertEqual(model_choice.pool("lyrics")[0], "datamaker/bunker-flash", "and once only")
-        self.assertEqual(len(model_choice.pool("lyrics")), 3)
+        self.assertEqual(model_choice.pool("dance"), ["zai/glm-5", "local/dmvm-flash", "anthropic/claude-opus-5-6", "zai/glm-5.4"])
+        self.assertEqual(model_choice.pool("lyrics")[0], "anthropic/claude-opus-5-6", "and once only")
+        self.assertEqual(len(model_choice.pool("lyrics")), 4)
+
+    def test_what_others_say_around_him_is_never_handed_on_to_a_model_outside(self):
+        for role in ("support", "notes"):
+            with mock.patch.object(model_choice, "_rests", {}), mock.patch.object(model_choice, "ask", side_effect=OSError("down")) as ask, self.assertRaises(OSError):
+                model_choice.answer(role, [], 10, 5)
+            self.assertEqual([call.args[0] for call in ask.call_args_list], ["local/dmvm-flash"])
+            self.assertIsNone(model_choice.choose(role, "anthropic/claude-opus-5-6"))
+            self.assertEqual(model_choice.pool(role), ["anthropic/claude-opus-5-6", "local/dmvm-flash"], "his own choice counts, and only this workstation stands in for it")
 
     def test_a_file_from_before_a_role_had_its_own_model_is_still_good(self):
         model_choice.PATH.parent.mkdir(parents=True)
@@ -133,7 +140,7 @@ class ModelChoiceTest(unittest.TestCase):
 
         def post(url, payload, headers, timeout):
             tried.append((payload["messages"][-1]["content"], payload.get("reasoning_effort"), timeout))
-            return {"choices": [{"message": {"content": "빨간색"}}]}
+            return {"choices": [{"message": {"content": '{"best": [5, 12, 15]}'}}]}
         with mock.patch.object(model_choice, "post", post):
             self.assertEqual([model_choice.choose(role, "zai/glm-5.4") for role in ("eyes", "fast", "lesson")], [None] * 3)
         looked, quick, lesson = tried[-3:]
@@ -143,6 +150,8 @@ class ModelChoiceTest(unittest.TestCase):
     def test_a_model_that_cannot_do_the_work_of_a_role_is_not_taken_for_it(self):
         for role, answer, reason in (
             ("eyes", "잘 모르겠어요", "알아보지 못해요"),
+            ("eyes", '{"best": [4, 12, 15]}', "알아보지 못해요"),
+            ("eyes", TimeoutError("timed out"), "4초 안에"),
             ("eyes", refusal(415), "그림을 보지 못해요"),
             ("fast", TimeoutError("timed out"), "2초 안에"),
         ):
@@ -171,6 +180,38 @@ class ModelChoiceTest(unittest.TestCase):
     def test_a_model_outside_the_catalog_is_not_accepted(self):
         self.assertIn("목록에 없는", model_choice.choose("mind", "local/dmvm-flash"))
         self.assertEqual(model_choice.current(), model_choice.DEFAULTS)
+
+
+class ShapedTest(unittest.TestCase):
+    """What Glimmer is sent: it cannot be told not to think."""
+
+    def sent(self, max_tokens, effort):
+        asked = []
+
+        def send(url, payload, headers, timeout):
+            asked.append(payload)
+            return {"choices": [{"message": {"content": "1"}}]}
+
+        model_choice.ask(model_choice.GLIMMER, [{"role": "user", "content": "벨로디?"}], max_tokens, effort, 1, send)
+        return asked[0]
+
+    def test_a_verdict_is_answered_at_once_with_room_for_its_header_and_without_chance(self):
+        payload = self.sent(2, "none")
+        self.assertNotIn("reasoning_effort", payload)
+        self.assertEqual(payload["messages"][-1], model_choice.FINISHED_THOUGHT)
+        self.assertGreaterEqual(payload["max_tokens"], 5)  # " to=user" takes two, the digit and the end the rest
+        self.assertEqual(payload["temperature"], 0)
+
+    def test_an_effort_to_think_with_is_left_alone(self):
+        payload = self.sent(60, "low")
+        self.assertEqual(payload["reasoning_effort"], "low")
+        self.assertEqual(payload["messages"], [{"role": "user", "content": "벨로디?"}])
+
+    def test_what_it_writes_is_sampled_coolly_and_other_models_get_what_was_asked(self):
+        payload = model_choice.shaped({"model": model_choice.GLIMMER, "messages": [{"role": "user", "content": "노래"}], "max_tokens": 100, "stream": True, "reasoning_effort": "none"})
+        self.assertEqual(payload["temperature"], model_choice.GLIMMER_TEMPERATURE)
+        asked = {"model": "zai/glm-5.4", "messages": [{"role": "user", "content": "안녕"}], "max_tokens": 2, "reasoning_effort": "none"}
+        self.assertEqual(model_choice.shaped(asked), asked)
 
 
 if __name__ == "__main__":

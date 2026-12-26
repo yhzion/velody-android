@@ -4,6 +4,7 @@ import kotlin.math.PI
 import kotlin.math.sin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -75,6 +76,41 @@ class UplinkTest {
         assertFalse(uplink.speaking)
         uplink.hear(0.5, 1f, voice = 0.1, at = 0.002)
         assertTrue(uplink.speaking)
+    }
+
+    @Test
+    fun `where everything passes he is found speaking just as over a loudspeaker, whatever the read sizes`() {
+        val loudspeaker = Uplink(open = true)
+        val headset = Uplink(open = false)
+        // 4 s of music, then twice 0.6 s of his voice over it and 2.5 s of music alone
+        val stream = ShortArray(AudioMath.SAMPLE_RATE * 102 / 10) { i ->
+            val ms = i * 1000L / AudioMath.SAMPLE_RATE
+            val rms = if (ms in 4_000 until 4_600 || ms in 7_100 until 7_700) 0.12 else 0.02
+            (sin(2 * PI * 440 * i / AudioMath.SAMPLE_RATE) * rms * 1.414 * 32767).toInt().toShort()
+        }
+        val readSizes = intArrayOf(1, 479, 700, block, 37)
+        val read = ShortArray(block)
+        val states = arrayListOf(false)
+        var pos = 0
+        var reads = 0
+        while (pos < stream.size) {
+            val n = minOf(readSizes[reads++ % readSizes.size], stream.size - pos)
+            stream.copyInto(read, 0, pos, pos + n)
+            loudspeaker.push(read, n, 1f, herVoice = false) { _, _ -> }
+            var sends = 0
+            assertTrue(
+                headset.push(read, n, 1f, herVoice = false) { samples, count ->
+                    sends++
+                    assertSame("the recorded sound itself is sent", read, samples)
+                    assertEquals(n, count)
+                },
+            )
+            assertEquals("each read is sent once", 1, sends)
+            pos += n
+            assertEquals("speaking after read $reads", loudspeaker.speaking, headset.speaking)
+            if (states.last() != headset.speaking) states.add(headset.speaking)
+        }
+        assertEquals(listOf(false, true, false, true, false), states)
     }
 
     @Test

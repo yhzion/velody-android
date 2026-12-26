@@ -1,0 +1,9 @@
+[Unit]
+Description=Velody looks at her own mistakes and proposes to repair the frequent ones
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/yhzion/velody-android/backend/growth.py
+Nice=19
+IOSchedulingClass=idle
+CPUWeight=idle

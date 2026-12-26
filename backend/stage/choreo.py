@@ -15,7 +15,6 @@ import zlib
 
 import model_choice
 import models
-import songs
 from common import WEB
 
 log = logging.getLogger("choreo")
@@ -161,11 +160,8 @@ def _song(track: dict, sections: list[dict], text: dict[int, str], sheet: dict, 
 
 
 async def plan(track: dict, sections: list[dict], text: dict[int, str], sheet: dict, beats: dict | None = None) -> dict:
-    """The choice of a model, or that of the rules. It is kept with the song, so that a song keeps its signature move."""
+    """The choice of a model, or that of the rules; made anew for every play."""
     rule = by_rule(track, sheet)
-    file = songs.HEARD / f"{re.sub(r'[^\w-]', '_', track['id'])}-{len(sections)}-dance.json"
-    if file.is_file():
-        return json.loads(file.read_text())
     prompt = _song(track, sections, text, sheet, beats)
     for model in model_choice.pool("dance"):
         t0, said, stop = time.monotonic(), [], threading.Event()
@@ -178,7 +174,5 @@ async def plan(track: dict, sections: list[dict], text: dict[int, str], sheet: d
         chosen = read("".join(said), len(sections))
         if chosen.get("styles") and chosen.get("hook"):
             log.info("%s: choreography by %s after %.1fs: %s", track.get("title"), model, time.monotonic() - t0, json.dumps(chosen, ensure_ascii=False))
-            file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_text(json.dumps(chosen, ensure_ascii=False))
             return chosen
     return rule

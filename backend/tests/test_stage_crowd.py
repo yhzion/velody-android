@@ -55,6 +55,17 @@ class ReturnTest(StageTest):
             return self.told(same), self.told(other)
         self.assertEqual(asyncio.run(day()), ([], ["moment", "lead"]))
 
+    def test_a_page_that_is_opened_anew_in_a_song_gets_what_she_dances(self) -> None:
+        async def day() -> list[str]:
+            await self.s.send({"type": "moment"})
+            await self.s.send({"type": "data", "key": "music", "value": {"id": "abc"}})
+            await self.s.send({"type": "dance", "id": "abc", "plan": {}})
+            page = Page()
+            self.s.pages.append(page)
+            await self.s.arrive(page, {**HELLO, "have": {}})
+            return self.told(page)
+        self.assertEqual(asyncio.run(day()), ["data", "dance"])
+
     def test_a_song_does_not_begin_over_the_lines_of_a_stage_that_is_gone(self) -> None:
         """Live, 2026-12-23: after a restart two lines of the song before stood over the next one."""
         async def night(have: dict) -> list[str]:
@@ -336,7 +347,7 @@ class SilentModelTest(StageTest):
         over = threading.Event()
         self.addCleanup(over.set)
 
-        def call(model, system, user, on_text, stop, max_tokens=0, opened=None, taken=None, effort=None):
+        def call(model, system, user, on_text, stop, max_tokens=0, opened=None, taken=None, effort=None, **_):
             taken()
             over.wait(20 if model == "one/great" else 0.01)
             on_text(model)
@@ -525,6 +536,7 @@ const HUD_H = 44;
 const dock = { offsetHeight: 78 };
 const velodySvg = { setAttribute() {} };
 const lesson = null; // no board: the card finds its own place
+const subTasks = { place() {} }; // the pills of his sub-tasks have a file of their own (queue.js): here they only ask for room
 """
     CLICK = """
 const press = (label) => { const b = box.buttons.find((x) => x.textContent === label); box.handlers.click({ target: { closest(s) { return s.includes('data-answer') ? b : null; } } }); };

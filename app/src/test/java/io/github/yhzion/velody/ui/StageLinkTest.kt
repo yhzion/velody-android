@@ -5,6 +5,8 @@ import io.github.yhzion.velody.voice.Connection
 import io.github.yhzion.velody.voice.Heard
 import io.github.yhzion.velody.voice.Mode
 import io.github.yhzion.velody.voice.MusicState
+import io.github.yhzion.velody.voice.Playlist
+import io.github.yhzion.velody.voice.PlaylistEntry
 import io.github.yhzion.velody.voice.Question
 import io.github.yhzion.velody.voice.Settings
 import io.github.yhzion.velody.voice.Track
@@ -114,15 +116,34 @@ class StageLinkTest {
     fun `page messages are understood and nonsense is dropped`() {
         assertEquals(PageMessage.Ready, PageMessage.parse("""{"type":"ready"}"""))
         assertEquals(PageMessage.Tap, PageMessage.parse("""{"type":"tap"}"""))
-        assertEquals(PageMessage.Hold, PageMessage.parse("""{"type":"hold"}"""))
         assertEquals(PageMessage.Say("내일은 어때?"), PageMessage.parse("""{"type":"say","text":" 내일은 어때? "}"""))
         assertEquals(PageMessage.Music("next"), PageMessage.parse("""{"type":"music","action":"next"}"""))
+        assertEquals(PageMessage.SelectTrack(1, 3), PageMessage.parse("""{"type":"selectTrack","current":1,"entry":3}"""))
+        assertNull(PageMessage.parse("""{"type":"selectTrack","entry":2}"""))
+        assertNull(PageMessage.parse("""{"type":"selectTrack","current":1,"entry":-1}"""))
+        assertNull("no page lets her read his mail", PageMessage.parse("""{"type":"set_connector","id":"company","name":"mail","on":true}"""))
         assertEquals(PageMessage.Video(true), PageMessage.parse("""{"type":"video","playing":true}"""))
         assertEquals(PageMessage.Sing(true), PageMessage.parse("""{"type":"sing","on":true}"""))
+        assertEquals(PageMessage.OnAir(true), PageMessage.parse("""{"type":"onair","on":true}"""))
         assertEquals(PageMessage.Ink(0xFF102030L), PageMessage.parse("""{"type":"ink","color":"#102030"}"""))
         assertEquals(PageMessage.Answer("q1", "네 하세요"), PageMessage.parse("""{"type":"answer","id":"q1","answer":" 네 하세요 "}"""))
         for (bad in listOf(
             "", "null", "{", """{"type":"say","text":"  "}""", """{"type":"video"}""", """{"type":"ink","color":"red"}""", """{"type":"eval"}""",
+            """{"type":"hold"}""", // the page still says it for older apps; this one hears the hold itself
+        )) assertNull(bad, PageMessage.parse(bad))
+    }
+
+    @Test
+    fun `the state of the broadcast and of the rest is taken in real booleans alone`() {
+        assertEquals(PageMessage.Casting(enabled = true, watching = false), PageMessage.parse("""{"type":"broadcast","enabled":true,"watching":false}"""))
+        assertEquals(PageMessage.Casting(enabled = false, watching = true), PageMessage.parse("""{"type":"broadcast","enabled":false,"watching":true}"""))
+        assertEquals(PageMessage.Standby(true), PageMessage.parse("""{"type":"standby","idle":true}"""))
+        assertEquals(PageMessage.Standby(false), PageMessage.parse("""{"type":"standby","idle":false}"""))
+        for (bad in listOf(
+            """{"type":"broadcast"}""", """{"type":"broadcast","enabled":true}""", """{"type":"broadcast","watching":true}""",
+            """{"type":"broadcast","enabled":"true","watching":false}""", """{"type":"broadcast","enabled":true,"watching":1}""",
+            """{"type":"broadcast","enabled":null,"watching":false}""", """{"type":"broadcast","enabled":[true],"watching":false}""",
+            """{"type":"standby"}""", """{"type":"standby","idle":"false"}""", """{"type":"standby","idle":0}""", """{"type":"standby","idle":null}""",
         )) assertNull(bad, PageMessage.parse(bad))
     }
 
@@ -152,18 +173,34 @@ class StageLinkTest {
     @Test
     fun `a moving voice does not repeat the music, and the end of a song is told`() {
         val feed = StageFeed()
-        val song = MusicState(Track("""a"b"""), playing = true, positionMs = 250)
+        val song = MusicState(Track("""a"b"""), playing = true, positionMs = 250, previous = true, next = true, shuffle = true, repeatOne = true)
         val ui = UiState(music = song)
         feed.restart(ui)
         val first = messages(feed.next(ui, true)).single { it.getString("type") == "music" }
         assertEquals("""a"b""", first.getString("id"))
         assertEquals(250, first.getInt("position"))
         assertTrue(first.getBoolean("playing"))
+        for (flag in listOf("previous", "next", "shuffle", "repeatOne")) assertTrue(first.getBoolean(flag))
         assertEquals(listOf("voice"), types(feed.next(ui.copy(voiceLevel = 0.5f), true)))
         assertEquals(listOf("music"), types(feed.next(ui.copy(voiceLevel = 0.5f, music = song.copy(positionMs = 500)), true)))
         val end = messages(feed.next(ui.copy(voiceLevel = 0.5f, music = MusicState()), true)).single()
         assertEquals("", end.getString("id"))
         assertFalse(end.getBoolean("playing"))
+    }
+
+    @Test
+    fun `the page gets the list on changes and reload but no media urls or repeated lists on ticks`() {
+        val feed = StageFeed()
+        val song = Track("now", 62000, "private-url", "\"Hello\"", "artist", "private-token")
+        val list = Playlist(1, listOf(PlaylistEntry(1, song), PlaylistEntry(2, Track("later"))))
+        val ui = UiState(music = MusicState(song, true, playlist = list))
+        repeat(2) {
+            feed.restart(ui)
+            val listing = messages(feed.next(ui, true)).single { it.getString("type") == "playlist" }
+            assertFalse(listing.toString().contains("private-"))
+            assertEquals(song.title, listing.getJSONArray("entries").getJSONObject(0).getString("title"))
+            assertEquals(listOf("music"), types(feed.next(ui.copy(music = ui.music.copy(positionMs = 500)), true)))
+        }
     }
 
     @Test

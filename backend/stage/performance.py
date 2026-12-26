@@ -3,7 +3,10 @@
 First the song is heard. From its measurements, its words and the sheet of its world comes a description of the space (song_space.py): at once by
 rule, and then, while the song is prepared or already playing, by a model. The page lays the camera's way through it (web/take.js), builds it and
 finds a place for every line; so there is nothing to be sent in time: all lines go to the page as soon as they are known. What is described later
-begins ahead of the camera. The clock is the page's."""
+begins ahead of the camera. The clock is the page's.
+
+The scenery and the words are reconsidered at each play. Saved words are checked against the recording. Only an approved edition of that recording
+adds a group; the individual choreography is still prepared in case the stage has no room for it."""
 from __future__ import annotations
 
 import asyncio
@@ -14,9 +17,11 @@ import html
 import json
 import logging
 import time
+from collections import deque
 from pathlib import Path
 
 import choreo
+import editions
 import music
 import point_dance
 import sing_along
@@ -26,24 +31,39 @@ import songs
 import taste
 import type_direction
 import wishes
-from common import DATA
 from cues import attr, with_attr
 
 log = logging.getLogger("performance")
-PAST = DATA / "performances.json"  # the journeys of the last songs, so that the next one is another
+PAST: deque[str] = deque(maxlen=6)  # the journeys of the last songs in a few words, so that the next one is another
 AHEAD_S = 14.0  # what the camera reaches sooner stays as it is: the page has it built already
 HEARD_S = 12.0  # so long the learning of a dance waits for the words and the style of a song
 CURTAIN_S = 6.0  # a new song that can be played waits so long at most for its first lines
 TITLE_S = 4.0  # so much time before the first line is enough to read the title
 TITLE = -1  # its number among the lines
+PIECE = 1 << 18  # characters of a message with a part of a group's package: each has its own time to get through a slow line
+
+
+def _troupe(track: dict) -> tuple[str, list[dict]]:
+    """The group that was approved for this very recording: its mark, and the messages that bring its package. Nothing for any other song: she dances it alone.
+    What is sent comes from the ledger alone, whatever else the track says."""
+    package = editions.playable(track)
+    if package is None:
+        return "", []
+    text = json.dumps(package, ensure_ascii=False, separators=(",", ":"))
+    mark = hashlib.sha1(text.encode()).hexdigest()[:16]
+    pieces = [text[i:i + PIECE] for i in range(0, len(text), PIECE)]
+    return mark, [{"type": "data", "key": f"troupe {n}", "value": {"mark": mark, "n": n, "of": len(pieces), "text": piece}} for n, piece in enumerate(pieces)]
 
 
 class Performance:
+    troupe = ""  # the mark of the group that dances this play; decided when it goes on stage, and the same until its end
+
     def __init__(self, track: dict, hello: dict, model: str):
         self.track, self.hello, self.model = track, hello, model
         self.song = {k: track[k] for k in ("title", "artist") if track.get(k)}
         self.session = None
         self.wishes = wishes.of(hello.get("device", ""))
+        self.moment = 0  # the number of its screen: what is still on its way when that is over reaches nobody
         self.korean: dict[int, str] = {}  # number -> what stands small under that line
         self.translating: asyncio.Task | None = None
         self.beats: dict | None = None
@@ -69,7 +89,7 @@ class Performance:
         self.at, self.since = 0.0, None  # the page's clock: position, and when it was there; None while it stands still
         self.dance = choreo.by_rule(track)  # what she dances until somebody has thought about it
         self.point: dict | None = None  # the real point choreography, once it is known
-        self.pointed: tuple[str, str] | None | bool = False  # what the page was last told of it
+        self.pointed: dict | bool = False  # what the page was last told of all that
         self.along: dict | None = None  # the moment in which she wants him to sing
         self.invited: dict | None = None  # ... as the gateway knows it
         self.tasted = asyncio.Event()
@@ -83,7 +103,7 @@ class Performance:
         try:
             async with asyncio.TaskGroup() as self.group:
                 self.listening = self.group.create_task(self._listen())
-                beside = [self.group.create_task(work) for work in (self._taste(), self._choreograph(), self._learn_dance(), self._color())]
+                beside = [self.group.create_task(work) for work in (self._taste(), self._choreograph(), self._learn_dance(), self._color(), self._sleeve())]
                 while not (self.session and self.whole and self.heard.is_set() and self.now() > self.beats["duration"] - 0.5):
                     await asyncio.sleep(0.5)
                 for task in filter(None, (*beside, self.describing, self.inviting, self.translating)):
@@ -113,7 +133,7 @@ class Performance:
         async for told in taste.of(self.track, self._measured, self.listening if self.sung else None):
             self.track["taste"] = told
             if self.session:
-                await self.session.send({"type": "data", "key": "taste", "value": {"id": self.track["id"], **told}})
+                await self._send({"type": "data", "key": "taste", "value": {"id": self.track["id"], **told}})
             if not self.tasted.is_set():
                 self.tasted.set()
                 await self._tell_dance()
@@ -243,7 +263,7 @@ class Performance:
         about = f'The song: {json.dumps(self.song, ensure_ascii=False)}, {round(self.beats["tempo"])} BPM, {self.beats["duration"]:.0f} s'
         ink, palette = self._colours()
         journey, made, entered = None, {}, False
-        async for journey, made in song_space.described(about, parts, self.text, self.look.sheet(), ink, palette, seen=seen, past=self._past(), wishes=wishes.asked(self.wishes["looks"]), model=self.model, first=first):
+        async for journey, made in song_space.described(about, parts, self.text, self.look.sheet(), ink, palette, seen=seen, past=list(PAST), wishes=wishes.asked(self.wishes["looks"]), model=self.model, first=first):
             k = self._next(parts)
             if self.session and not entered and {k, k + 1} & set(range(len(parts))) <= made.keys():
                 entered = True
@@ -254,7 +274,7 @@ class Performance:
             return
         self._lay(journey, made)
         log.info("%s: described in %.1fs, %d of %d scenes from %d on: %s", self.track["title"], time.monotonic() - t0, len(made), len(parts), first, journey.get("rule", "")[:200])
-        PAST.write_text(json.dumps([*self._past(), f"{journey.get('rule', '')} {journey.get('world', '')}"[:400]][-6:], ensure_ascii=False))
+        PAST.append(f"{journey.get('rule', '')} {journey.get('world', '')}"[:400])
         await self._tell_all()
 
     async def _color(self) -> None:
@@ -263,10 +283,6 @@ class Performance:
         if self.concept.sheet and self.scenes:
             self._lay()
             await self._tell_all()
-
-    @staticmethod
-    def _past() -> list[str]:
-        return json.loads(PAST.read_text()) if PAST.is_file() else []
 
     # ------------------------------------------------------------------ what he wishes meanwhile
 
@@ -282,6 +298,8 @@ class Performance:
             self.korean = {}
             self._translate()
         self.look.restyle(wanted["looks"])
+        if self.away():
+            self.along = None  # nobody is there to ask him to sing, or nothing to sing from
         if wanted["looks"] != old["looks"] and self.describing:
             self.describing.cancel()
             self.describing = self.group.create_task(self._describe())
@@ -333,13 +351,13 @@ class Performance:
 
     async def _tell_all(self) -> None:
         """The song, its space and its lines, as far as the page does not have them yet."""
-        if not self.session:
+        if not self.session or not self.moment:  # without a screen of its own yet; it is told everything when it gets one
             return
         async with self.telling:
             await self._tell_music()
             await self._tell_gateway()
             ink, palette = self._colours()
-            await self._tell("space", {"type": "data", "key": "space", "value": {"id": self.track["id"], "ink": ink, "palette": palette, "large": self.wishes["size"], "scenes": self.scenes}})
+            await self._tell("space", {"type": "data", "key": "space", "value": {"id": self.track["id"], "ink": ink, "palette": palette, "large": self.wishes["size"], "away": self.away(), "scenes": self.scenes}})
             cues = self._cues()
             for name in [*cues, *(self.told.keys() - cues.keys() - {"space", "music"})]:
                 cue = cues.get(name, "")
@@ -347,16 +365,19 @@ class Performance:
                     continue
                 self.told[name] = cue
                 if not cue:
-                    await self.session.send({"type": "cue", "stream": "song", "seq": 0, "xml": f'<cue op="remove" id="{name}"></cue>'})
+                    await self._send({"type": "cue", "stream": "song", "seq": 0, "xml": f'<cue op="remove" id="{name}"></cue>'})
                     continue
                 line = str(TITLE) if name == "title" else attr(cue, "line") or name[1:].removesuffix("-ko")
                 cue, shapes = await asyncio.to_thread(type_direction.ready, with_attr(with_attr(cue, "id", name), "line", line))
                 if shapes:  # they go first
-                    await self.session.send(shapes)
-                await self.session.send({"type": "cue", "stream": "song", "seq": 0, "xml": cue})
+                    await self._send(shapes)
+                await self._send({"type": "cue", "stream": "song", "seq": 0, "xml": cue})
 
     async def _tell_gateway(self) -> None:
         """When he is wanted to sing, and what: then his words are no request."""
+        if self.invited and not self.along:
+            self.invited = None
+            await self.session.tell({"type": "sing", "device": self.session.device, "track_id": ""})
         if self.along and self.invited != self.along:
             self.invited = self.along
             await self.session.tell({"type": "sing", "device": self.session.device, "track_id": self.track["id"], **sing_along.told(self.along, self.text)})
@@ -366,7 +387,14 @@ class Performance:
         said = json.dumps(msg, ensure_ascii=False)
         if self.session and self.told.get(name) != said:
             self.told[name] = said
-            await self.session.send(msg)
+            await self._send(msg)
+
+    async def _send(self, msg: dict) -> None:
+        await self.session.send(msg, self.moment)
+
+    def away(self) -> list[str]:
+        """What he wants off the screen as long as this song plays: her, the words."""
+        return sorted(self.session.away.get(self.track["id"], ())) if self.session else []
 
     async def _choreograph(self) -> None:
         """Which dances suit the song, and its signature move. The page makes the choreography from it, and has one without it."""
@@ -403,29 +431,37 @@ class Performance:
             plan = {**plan, "point": self.point or plan.get("point") or choreo.made(self.track, plan)}
         else:
             plan = {**plan, "point": None}
-        if self.session:
-            told = plan["point"] and (plan["point"]["kind"], plan["point"]["name"])
-            if told != self.pointed:
-                self.pointed = told
-                log.info("%s: point choreography: %s", self.track["title"], f"{told[0]}, {told[1]}" if told else "none")
-            await self.session.send({"type": "dance", "id": self.track["id"], "plan": plan})
+        if self.moment and plan != self.pointed:  # a whole dance is some 300 KB; what is sent before it has a screen reaches nobody
+            point = plan["point"]
+            if not self.pointed or point != self.pointed["point"]:
+                full = f", all of it from count {point['full']['from']} on" if point and point.get("full") else ""
+                log.info("%s: point choreography: %s", self.track["title"], f"{point['kind']}, {point['name']}{full}" if point else "none")
+            self.pointed = plan
+            await self._send({"type": "dance", "id": self.track["id"], "plan": plan})
 
     async def _invite(self) -> None:
         """Whether she wants him to sing along at the climax, and where (sing_along.py). It comes into the song only while the camera is far from it."""
         await self.concept.known.wait()
         chosen = await sing_along.choose(self.track, self.lines, self.beats, self.concept.sheet)
         moment = sing_along.fit(chosen, self.lines, self.beats)
-        if moment is None or self.session and moment["from"] < self.now() + 2 * AHEAD_S:
+        if moment is None or self.troupe or self.away() or self.session and moment["from"] < self.now() + 2 * AHEAD_S:
             return
         self.along = moment
         log.info("%s: he is to sing \"%s\" from %.1f s on, %d times", self.track["title"], moment["words"], moment["turns"][0]["t"], len(moment["turns"]))
         await self._tell_all()
 
+    async def _sleeve(self) -> None:
+        await self.concept.covered.wait()
+        if self.concept.sleeve and self.session and self.moment:
+            async with self.telling:
+                await self._tell_music()
+
     async def _tell_music(self) -> None:
         beats = self.beats or songs.unheard(self.track, [])["beats"]  # its measurements follow in a moment
         await self._tell("music", {"type": "data", "key": "music", "value": {
-            "id": self.track["id"], **self.song, "tempo": beats["tempo"], "duration": beats["duration"],
-            "url": self.track["url"], "beats": beats, "lyrics": self.lines, "along": self.along, **({"taste": self.track["taste"]} if "taste" in self.track else {})}})
+            "id": self.track["id"], **self.song, **self.concept.sleeve, "radio": bool(self.track.get("radio")), "tempo": beats["tempo"], "duration": beats["duration"],
+            "url": self.track["url"], "beats": beats, "lyrics": self.lines, "along": self.along, **({"taste": self.track["taste"]} if "taste" in self.track else {}),
+            **({"troupe": self.troupe} if self.troupe else {})}})
 
     async def go_on_stage(self, session) -> None:
         """From here on the page's clock runs."""
@@ -434,15 +470,24 @@ class Performance:
         self.session = session  # the music stands still until the page says that it plays
         if (wanted := wishes.of(session.device)) != self.wishes:
             self.wish(wanted)
-        await session.send({"type": "moment"})
+        if self.whole:
+            self.troupe, pieces = await asyncio.to_thread(_troupe, self.track)  # a prepared edition may have been withdrawn
+        else:
+            pieces = []
+        if self.troupe or self.away():
+            self.along = None
+        self.moment = await session.send({"type": "moment"})
+        async with self.telling:  # all of the group is there before the song that names it, and never again
+            for piece in pieces:
+                await self._send(piece)
         await self._tell_dance()
-        await session.send({"type": "stream", "id": "song", "state": "start", "model": self.model})
+        await self._send({"type": "stream", "id": "song", "state": "start", "model": self.model})
         if not self.scenes:
             self._lay()
         await self._tell_all()
-        await session.send({"type": "play"})
+        await self._send({"type": "play"})
         await self.task
-        await session.send({"type": "stream", "id": "song", "state": "end"})
+        await self._send({"type": "stream", "id": "song", "state": "end"})
 
 
 # ------------------------------------------------------------------ what others call
@@ -471,10 +516,28 @@ def late_lyrics(track: dict) -> None:
         p.take(track)
 
 
-def wish(session, translation: bool | None, text: str | None) -> None:
-    """What he asks of the songs, by itself or in his own words; it holds until he takes it back."""
-    wanted = wishes.add(session.device, translation, text)
-    log.info("he wishes: %s", json.dumps(wanted, ensure_ascii=False))
+def wish(session, wish: dict) -> list[str]:
+    """What he asks of the songs; it holds until he takes it back, and what is ``away`` (or ``back``) as long as this song does. Returns what cannot be done, for her to say."""
+    wanted, cannot = wishes.add(session.device, wish)
+    log.info("he wishes: %s -> %s%s", json.dumps(wish, ensure_ascii=False), json.dumps(wanted, ensure_ascii=False), f", but {cannot}" if cannot else "")
+    on = next((p for p in _known.values() if p.session is session and not p.task.done()), None)
+    if wish.get("usual"):
+        session.away = {}
+    if on is None:
+        cannot.append("지금 화면에 노래 무대가 없어서 보이는 것은 그대로다")
+    elif wish.get("away") or wish.get("back"):
+        session.away = {on.track["id"]: session.away.get(on.track["id"], set()) - set(wish.get("back", ())) | set(wish.get("away", ()))}
+    _tell(session, wanted)
+    return cannot
+
+
+def start_anew(session) -> None:
+    """He has the screen cleared: nothing of what he has wished for the looks is left either."""
+    session.away = {}
+    _tell(session, wishes.forget_looks(session.device))
+
+
+def _tell(session, wanted: dict) -> None:
     for p in _known.values():
         if not p.task.done() and (p.session is session or p.session is None and p.hello.get("device", session.device) == session.device):
             p.wish(wanted)
@@ -482,9 +545,17 @@ def wish(session, translation: bool | None, text: str | None) -> None:
 
 def _forget(p: Performance) -> None:
     p.task.cancel()
+    p.concept.task.cancel()  # nobody else will use it
     p.ready.set()  # its own end does this too, but not if it is dropped before it has begun
     if _known.get(p.track["id"]) is p:
         del _known[p.track["id"]]
+
+
+def forget_prepared(session, but: Performance | None = None) -> None:
+    """What was made for a play that did not come is not kept for a later one."""
+    for p in [*_known.values()]:
+        if p is not but and p.session is None and p.hello.get("device", session.device) == session.device:
+            _forget(p)
 
 
 async def prepare(hello: dict, track: dict, model: str) -> None:
@@ -500,7 +571,9 @@ async def prepare(hello: dict, track: dict, model: str) -> None:
 
 async def perform(session, track: dict, model: str) -> None:
     """Performs a track on a session's screen until it ends or this is cancelled."""
-    await _stage(session, _performance(track, session.hello, model))
+    p = _performance(track, session.hello, model)
+    forget_prepared(session, but=p)
+    await _stage(session, p)
 
 
 async def _stage(session, p: Performance) -> None:

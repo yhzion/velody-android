@@ -146,6 +146,22 @@ class AskTest(FinderTest):
         self.assertEqual(finder.ask("?"), {"n": 2})
         self.assertLess(time.monotonic() - t0, 2.5)
 
+    def test_every_model_is_asked_in_a_way_it_accepts(self) -> None:
+        """Claude Sonnet refuses to be told not to think, and thinks for longer than there is when nobody tells it to answer at once."""
+        asked = []
+
+        def opened(request, timeout):
+            asked.append(json.loads(request.data))
+            return io.BytesIO(b'{"choices": [{"message": {"content": "{\\"best\\": [1]}"}}]}')
+
+        self.enterContext(mock.patch.object(finder.urllib.request, "urlopen", opened))
+        for model in ("anthropic/claude-sonnet-5-6", "gpt-6-luna"):
+            self.enterContext(mock.patch.object(finder.model_choice, "chosen", lambda role, model=model: model))
+            self.assertEqual(finder._ask("Which?", b"jpeg", 4), {"best": [1]})
+        thinks, quick = asked
+        self.assertEqual([(body["reasoning_effort"], "temperature" in body, "at once" in body["messages"][0]["content"][-1]["text"]) for body in asked], [("minimal", False, True), ("none", True, False)])
+        self.assertEqual([part["type"] for part in thinks["messages"][0]["content"]], ["image_url", "text"])
+
     def test_no_answer_is_an_error_in_time(self) -> None:
         self.put("_ask", mock.Mock(side_effect=ConnectionError("down")))
         with self.assertRaises(ConnectionError):

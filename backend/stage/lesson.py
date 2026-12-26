@@ -471,6 +471,7 @@ class Lecture:
         self.ask = self.model = ""
         self.begun = False  # it has the screen for its board
         self.over = False  # nothing more of it is said
+        self.moment: int | None = None  # the number of its screen: nothing of it comes on a later one
         self.tried: set[int] = set()  # what she has said to his answers
 
     async def prepare(self, ask: str, req: dict, look: Callable) -> None:
@@ -519,9 +520,9 @@ class Lecture:
     async def _takes_screen(self) -> None:
         s = self.session
         s.resting = False
-        await s.send({"type": "moment"})
-        await s.send({"type": "say", "text": self.ask})
-        await s.send({"type": "stream", "id": self.sid, "state": "start", "model": self.model})
+        self.moment = await s.send({"type": "moment"})
+        await s.send({"type": "say", "text": self.ask}, self.moment)
+        await s.send({"type": "stream", "id": self.sid, "state": "start", "model": self.model}, self.moment)
 
     async def begin(self) -> None:
         """The board goes up; from here on it follows her voice."""
@@ -536,7 +537,7 @@ class Lecture:
             await self._takes_screen()
             for cue in [SCENE, *cues(self.script, s.hello)]:
                 await self._put(cue)
-            await s.send({"type": "lesson", "stream": self.sid, "acts": self.script.acts})
+            await s.send({"type": "lesson", "stream": self.sid, "acts": self.script.acts}, self.moment)
         await self._tell(began=True)
 
     @staticmethod
@@ -545,7 +546,7 @@ class Lecture:
         return {"ask": [str(c)[:24] for c in ask["choices"]]} if isinstance(ask, dict) else {}
 
     async def _put(self, cue: str) -> None:
-        await self.session.send({"type": "cue", "stream": self.sid, "xml": cue})
+        await self.session.send({"type": "cue", "stream": self.sid, "xml": cue}, self.moment)
 
     async def _tell(self, **what) -> None:
         await self.session.tell({"type": "lesson", "id": self.req, **what})
@@ -556,7 +557,7 @@ class Lecture:
             return
         self.over = bool(msg.get("done"))
         if self.over:
-            await self.session.send({"type": "saying", "stream": self.sid, "done": True})
+            await self.session.send({"type": "saying", "stream": self.sid, "done": True}, self.moment)
             return
         said = self.script.lines.get(msg["n"])
         if said is None:
@@ -567,7 +568,7 @@ class Lecture:
         if start == 0 and msg["n"] % BRANCHES == 0:
             await self._put('<cue op="remove" id="aside"></cue>')
         await self.session.send({"type": "saying", "stream": self.sid, "n": msg["n"], "from": start, "to": end, "wait": msg["wait"], "lasts": lasts,
-                                 "whole": round(each * len(said.say), 3), "marks": marks, "names": [[round(at * each, 3), name] for at, name in said.marks]})
+                                 "whole": round(each * len(said.say), 3), "marks": marks, "names": [[round(at * each, 3), name] for at, name in said.marks]}, self.moment)
 
     async def answered(self, n: int, words: str) -> None:
         """What she says to his answer. A wrong one is drawn beside the true one."""

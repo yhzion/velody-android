@@ -2,11 +2,12 @@
 import asyncio
 import importlib.util
 import json
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_stage_late_lyrics import LENGTH, LateCase, settle
+from test_stage_late_lyrics import LENGTH, LateCase, settle, until
 from test_stage_sandbox import STAGE, StageTest
 
 import performance
@@ -86,27 +87,43 @@ class SongTest(LateCase):
     def told(self, page) -> list[dict]:
         return [m["value"] for m in page.got if m["type"] == "data" and m["key"] == "taste"]
 
-    def test_first_a_part_then_the_whole_then_its_sections_and_the_next_time_at_once(self) -> None:
-        track = self.track("노래")
-
-        async def first(session, page):
+    def test_first_a_part_then_the_whole_then_its_sections_in_every_play(self) -> None:
+        async def story(session, page):
             tongue = Tongue({**HEARD, "genre": {"kpop": 0.9}}, HEARD)
+            tongue.free.clear()  # only a song that has its screen is told of it by itself (what is known before: the next test)
             with mock.patch.object(taste, "palate", tongue):
-                session.perform(track)
-                await settle()
+                session.perform(self.track("노래"))
+                await until(lambda: "play" in [m["type"] for m in page.got])
+                tongue.free.set()
+                await until(lambda: len(self.told(page)) == 2)
             self.assertEqual([q["part"] for q in tongue.asked], [[taste.INSIDE * (LENGTH - taste.PART_S), taste.PART_S], None])
             told = self.told(page)
             self.assertEqual([(t["id"], t["genre"][0][0], t["from"], "energy" in t) for t in told],
                              [("노래", "kpop", "part", False), ("노래", "trot", "whole", True)])
             self.assertEqual(taste.genre(performance._known["노래"].track), "trot")
+        for play in ("first", "again"):
+            with self.subTest(play=play):
+                self.play(story)
 
-        async def again(session, page):
-            with mock.patch.object(taste, "palate", Tongue()):  # which has no answer
+    def test_what_is_known_before_the_song_has_its_screen_comes_with_the_music(self) -> None:
+        """2026-12-26: the release of 1.2.29 failed twice because the test above left it to chance which of the two came first."""
+        up = threading.Event()
+        self.addCleanup(up.set)
+
+        def troupe(track):
+            up.wait(5)
+            return "", []
+
+        async def story(session, page):
+            with mock.patch.object(taste, "palate", Tongue({**HEARD, "genre": {"kpop": 0.9}}, HEARD)), mock.patch.object(performance, "_troupe", troupe):
                 session.perform(self.track("노래"))
-                await settle()
-            self.assertEqual(taste.genre(performance._known["노래"].track), "trot")
-        self.play(first)
-        self.play(again)
+                await until(lambda: "노래" in performance._known and "energy" in performance._known["노래"].track.get("taste", {}))
+                self.assertNotIn("play", [m["type"] for m in page.got])
+                up.set()
+                await until(lambda: "play" in [m["type"] for m in page.got])
+            music = [m["value"] for m in page.got if m["type"] == "data" and m["key"] == "music"]
+            self.assertEqual([(m["taste"]["genre"][0][0], m["taste"]["from"]) for m in music[:1]], [("trot", "whole")])
+        self.play(story)
 
     def test_the_ear_has_the_machine_first(self) -> None:
         async def story(session, page):
