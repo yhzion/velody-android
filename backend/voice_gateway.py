@@ -2097,9 +2097,12 @@ class PhoneSession:
                 self.ear.set_floor(data.get("mic_noise"))
                 if "aecho" in data and self._aecho_declared:  # only until the phone has reported what it really has
                     self.aecho = bool(data["aecho"])
+                if self.deps.on_control is not None:
+                    if mode == "idle":
+                        await self.deps.on_control(self, {"type": "cancel"})
+                    elif mode != self.mode and data.get("reason") != "mute":
+                        await self.deps.on_control(self, data)
                 await self.set_mode(mode, str(data.get("reason") or "phone"))
-                if mode == "idle" and self.deps.on_control is not None:
-                    await self.deps.on_control(self, {"type": "cancel"})
         elif kind == "release":
             if self.turn.held and self.silent:
                 self.support.flush(held=True)
