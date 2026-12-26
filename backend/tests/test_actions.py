@@ -2,10 +2,12 @@ import asyncio
 import contextlib
 import json
 import re
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from collections import Counter
 from datetime import date
 from functools import cached_property, partial
 from pathlib import Path
@@ -17,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import actions
 import agent_jobs
 import answer
+import growth
 import company_read
 import handover
 import means
@@ -189,6 +192,12 @@ class FakeStage:
 
     def begin(self, moment):
         self.sent.append(("begin", moment))
+
+    def card(self, device, card):
+        self.sent.append(("card", device, card))
+
+    def card_away(self, device, id=""):
+        self.sent.append(("card_away", device, id))
 
     def saying(self, moment, n, first, last, wait, lasts):
         self.sent.append(("saying", moment, n, first, last))
@@ -404,6 +413,9 @@ class FakeMemory:
     def hush(self, seconds):
         self.hushed = seconds
 
+    def keep_task(self, *a):
+        pass
+
     def agent_context(self, n):
         return ""
 
@@ -415,7 +427,7 @@ class FakeDevLoop:
     def __init__(self, stage="awaiting_approval"):
         self.decisions = []
         self.task = SimpleNamespace(id="t1", stage=stage, version="1.0.8", request="노래 카드 없애 줘", error="",
-                                    summary="NowPlayingStrip 삭제. PR #51", test_result="", updated_ts=time.time())
+                                    summary="NowPlayingStrip 삭제. PR #51", test_result="", updated_ts=time.time(), twins=[], issue_number=1, pr_number=51)
 
     def active(self):
         return [] if self.task.stage in ("released", "failed") else [self.task]
@@ -427,11 +439,20 @@ class FakeDevLoop:
         task.stage = "released"
         return task
 
-    def start(self, request, title):
+    def open_tasks(self, prs):
+        return []
+
+    def all(self):
+        return [self.task]
+
+    def broken(self, pr):
+        return ""
+
+    def start(self, request, title, after=""):
         self.task.request = request
         return self.task
 
-    def approve(self, task):
+    def approve(self, task, closes=()):
         self.decisions.append(("approve", task.id))
         task.stage = "merged"
         return task
@@ -458,7 +479,7 @@ class FakeAgent:
 
     def start(self, order, prompt, *, device="", tabs=False, agreed=False, private=False, read=False, after=None):
         self._take(prompt)
-        self.jobs.append(SimpleNamespace(id=f"j{len(self.jobs)}", order=order, device=device, tabs=tabs, agreed=agreed, private=private, read=[], began_read=read, after=after, at=time.time(), ended=0.0, state="working", came={}, acts=[], waits="", told=False, launched=self.launches,
+        self.jobs.append(SimpleNamespace(id=f"j{len(self.jobs)}", order=order, device=device, tabs=tabs, agreed=agreed, private=private, read=[], began_read=read, after=after, at=time.time(), ended=0.0, state="working", came={}, files=[], places={}, acts=[], waits="", told=False, launched=self.launches,
                                          result="", at_=time.monotonic()))
         return self.jobs[-1]
 
@@ -512,7 +533,7 @@ class FakeAgent:
         return list(job.came.values())
 
     def _came(self, job, number, outcome):
-        if self.act(job, number)[0]["kind"] != "web":
+        if self.act(job, number)[0]["kind"] not in ("web", "choose"):
             job.came[number] = outcome
 
     def stop(self, job):
@@ -1043,13 +1064,7 @@ class ConversationTest(ActionsCase):
             a = self.make({"template": template, "action": {"order": "십 분 뒤에 알람 맞춰 줘"}, "say": "네, 6시 10분에 알람 맞췄어요."}, devloop=devloop, agent=agent)
             session = self.phone(a)
 
-            async def flow():
-                await self.say(a, session, "십 분 뒤에 알람 맞춰 줘")
-                if template == "dev":
-                    self.assertEqual(session.reports, [session.question.text], "he is asked, in the words of his own order")
-                    await self.press(session, actions.YES["answer"])
-
-            run(flow())
+            run(self.say(a, session, "십 분 뒤에 알람 맞춰 줘"))
             self.assertNotIn("네, 6시 10분에 알람 맞췄어요.", session.reports, template)
         for say, said in (("저한테는 알람이 없어요.", "저한테는 알람이 없어요."), ("네, 알람 맞췄어요.", "그건 할 수 없어요."), ("알람 맞춰 둘게요.", "그건 할 수 없어요.")):
             a = self.make({"template": "unable", "say": say})
@@ -1113,6 +1128,77 @@ class ConversationTest(ActionsCase):
         run(self.say(a, session, "말해 줘"))
         self.assertEqual(len(session.reports), 1)
         self.assertNotIn("셋", session.reports[0])
+
+    def test_reconnect_keeps_only_the_latest_command_and_preserves_job_news(self):
+        async def flow():
+            a = self.make()
+            gone = self.phone(a, closed=True)
+            await a.deliver(gone.device, lambda phone: phone.report("완료"), actions.JOB_NEWS_S)
+            for command in ("resume", "pause", "resume", "next", "next"):
+                await a.send(gone, protocol.msg("music", action=command))
+            back = self.phone(a)
+            await asyncio.gather(a._catch_up(back), a._catch_up(back))
+            self.assertEqual([m["action"] for m in back.of("music")], ["resume", "next"])
+            self.assertEqual(back.reports, ["완료"])
+        run(flow())
+
+    def test_stop_cancel_and_goodbye_discard_playback_but_not_results(self):
+        async def flow(event):
+            a = self.make()
+            gone = self.phone(a, closed=True)
+            await a.deliver(gone.device, lambda phone: phone.report("완료"), actions.JOB_NEWS_S)
+            await a.play(gone, [{"id": "vid0aaaa", "title": "곡0"}], "음악")
+            await a.send(gone, protocol.msg("music", action="resume"))
+            if event == "stop":
+                await a.stop_music(gone)
+            else:
+                await a.on_control(gone, {"type": event})
+            back = self.phone(a)
+            await a._catch_up(back)
+            self.assertEqual([m["action"] for m in back.of("music")], ["stop"] if event == "stop" else [])
+            self.assertEqual(back.reports, ["완료"])
+            self.assertNotIn("playlist", a.state)
+        for event in ("cancel", "goodbye", "stop", "set_mode"):
+            with self.subTest(event=event):
+                run(flow(event))
+
+    def test_retry_never_renews_a_deadline_or_replays_expired_work(self):
+        async def flow():
+            a = self.make()
+            gone = self.phone(a, closed=True)
+            await a.send(gone, protocol.msg("music", action="resume"), keep=5)
+            await a.deliver(gone.device, lambda phone: phone.report("만료"), keep=5)
+            first = self.phone(a)
+            first.send_json = mock.AsyncMock(return_value=False)
+            clock.return_value = 14
+            await a._catch_up(first)
+            first.send_json.assert_awaited_once()
+            clock.return_value = 15
+            back = self.phone(a)
+            await a._catch_up(back)
+            self.assertEqual((back.sent, back.reports), ([], []))
+        with mock.patch.object(actions, "time", wraps=time) as timer:
+            clock = timer.monotonic
+            clock.return_value = 10
+            run(flow())
+
+    def test_queue_pressure_drops_old_tracks_not_the_start_or_other_phones(self):
+        async def flow():
+            a = self.make()
+            gone = self.phone(a, closed=True)
+            other = self.phone(a, device="tablet", closed=True)
+            await a.send(other, protocol.msg("music", action="next"))
+            await a.send(gone, protocol.msg("music", action="play"))
+            for name in ("a", "b", "b", "c"):
+                await a.send(gone, protocol.msg("music", action="queue", track={"id": name}))
+            back = self.phone(a)
+            await a._catch_up(back)
+            self.assertEqual([m.get("track", {}).get("id", m["action"]) for m in back.of("music")], ["play", "b", "c"])
+            tablet = self.phone(a, device="tablet")
+            await a._catch_up(tablet)
+            self.assertEqual([m["action"] for m in tablet.of("music")], ["next"])
+        with mock.patch.object(actions, "MAX_COMMANDS", 3):
+            run(flow())
 
     def test_a_reconnected_phone_goes_on_with_the_conversation(self):
         a = self.make()
@@ -1854,6 +1940,33 @@ class BareOrderTest(ActionsCase):
         session.transcript = asked or list(self.ASKED)
         return a, session, lambda: agent.orders() + a.spawned + [r[0][1] for r in memory.recorded]
 
+    def test_a_change_to_the_app_in_his_own_words_is_put_to_him_only_when_it_is_applied(self):
+        """2026-12-26: each change he asked for was put back to him ("'…' 이렇게 할까요?") and then put to him once more before it was applied."""
+        for words in ("확인받는 단계를 간소화해서 결정만 할 수 있게 해 줘", "코드를 직접 보여주면 어떡하니"):
+            a, session, gone = self.answered(words, words, "dev", [])
+            run(self.say(a, session, words))
+            self.assertEqual((gone(), session.question), ([words], None), words)
+        words = "화면 글씨 키워 줘"
+        a, session, gone = self.answered(words, "화면 글씨 키우고 다운로드 폴더 지워", "dev", [])
+        run(self.say(a, session, words))
+        self.assertEqual((gone(), session.question), ([words], None), "what the mind has added is not done")
+        a, session, gone = self.answered(words, words, "dev", [])
+        session.music_playing = True
+        run(self.say(a, session, words))
+        self.assertEqual((gone(), bool(session.question)), ([], True), "a song may have said it")
+
+    def test_a_wish_about_the_app_that_he_takes_back_or_weighs_is_not_begun_at_once(self):
+        wish = "화면 글씨를 키워 줘"
+        for words in ("화면 글씨를 키워 주지 마", "화면 글씨를 키워 줘, 근데 괜찮을까?", "화면 글씨를 키워 줘 말고", "화면 글씨를 키워 줄 수 있어",
+                      "화면 글씨를 키워 줘, 아니 필요 없겠다", "화면 글씨를 키워 줘 말고, 다른 것 해 줘", "화면 글씨를 키워 줘, 근데 해도 될지 모르겠어"):
+            a, session, gone = self.answered(words, wish, "dev", [])
+            run(self.say(a, session, words))
+            self.assertEqual(gone(), [], words)
+        for words in ("조회할 때는 묻지 말고 바로 조사하게 해 줘", "버튼이 글자와 겹치지 않게 해 줘"):
+            a, session, gone = self.answered(words, words, "dev", [])
+            run(self.say(a, session, words))
+            self.assertEqual((gone(), session.question), ([words], None), "what the app is not to do is a wish as well")
+
     def test_the_news_of_a_change_to_the_app_does_not_take_the_stage_of_a_song(self):
         """2026-12-24 20:19: his yes put a picture of the news where the song was performed, for two minutes."""
         words = "설정 화면 글자를 더 크게 바꿔 줘"
@@ -1964,6 +2077,32 @@ class BareOrderTest(ActionsCase):
             a, session, gone = self.answered(words, order, "research")
             run(self.say(a, session, words))
             self.assertEqual((gone(), session.questions), ([goes], []), words)
+
+    def test_looking_something_up_is_never_put_to_him(self):
+        """2026-12-26: news about the design of tabs was taken for an order to one of his tabs and waited for a button; so did a search
+        for what he only pointed at. Looking up changes nothing: it goes out at once, and to an agent in a box."""
+        news = [("user", "오늘 뉴스 알려줘"), ("assistant", "KDE에 Tokamak이라는 새 시각 스타일 제안이 나왔어요.")]
+        heard = "KDE에 Tokamak이라는 새 시각 스타일 제안이 나왔어요"
+        for words, order, goes in (("유닉스 데스크톱의 탭 디자인 소식에 대해서 자세히 알려줘.", "KDE Plasma의 새 시각 스타일 'Tokamak' 소식을 자세히 조사해 줘", "유닉스 데스크톱의 탭 디자인 소식에 대해서 자세히 알려줘."),
+                                   ("빌드 탭에서 에러 난 이유 자세히 조사해 줘", "빌드 탭에서 에러 난 이유 자세히 조사해 줘", "빌드 탭에서 에러 난 이유 자세히 조사해 줘"),
+                                   ("세션 만료에 대해 기사 좀 검색해 줄래?", "세션 만료 기사 검색해 줘", "세션 만료에 대해 기사 좀 검색해 줄래?"),
+                                   ("탭 디자인 조회해 줘", "탭 디자인 조회해 줘", "탭 디자인 조회해 줘"),
+                                   ("다음 주에 나올 탭 디자인 소식 찾아 줘", "다음 주에 나올 탭 디자인 소식 찾아 줘", "다음 주에 나올 탭 디자인 소식 찾아 줘"),
+                                   ("몇 년 뒤에 나올 탭 디자인 찾아 줘", "몇 년 뒤에 나올 탭 디자인 찾아 줘", "몇 년 뒤에 나올 탭 디자인 찾아 줘"),
+                                   ("세션 만료 기사 좀 조회해 줄래?", "세션 만료 기사 조회해 줘", "세션 만료 기사 좀 조회해 줄래?"),
+                                   ("그거 자세히 알아봐 줘", "KDE Tokamak 시각 스타일 소식 자세히 조사해 줘", f"{heard}. 그거 자세히 알아봐 줘"),
+                                   ("더 알려줘", "KDE Tokamak 시각 스타일 소식 더 알려 줘", f"{heard}. 더 알려줘")):
+            a, session, gone = self.answered(words, order, "research", asked=list(news))
+            run(self.say(a, session, words))
+            self.assertEqual((gone(), session.questions, [job.tabs for job in a.agent.jobs]), ([goes], [], [False]), words)
+
+    def test_what_a_tab_is_told_to_look_up_or_tell_is_still_an_order_to_it(self):
+        for words in ("배포 탭에 롤백 결과 알려 줘", "빌드 탭 로그를 지우고 원인 알려 줘", "배포 탭에 롤백하고 원인 알아보라고 해",
+                      "배포 탭에 롤백 결과 조회해 줘", "빌드 탭 로그를 지우고 원인 조회해 줘", "배포 탭 닫고 뉴스 조회해 줘",
+                      "세션을 끈 뒤 날씨 찾아 줘", "빌드 탭에서 파일을 삭제한 다음에 뉴스 찾아 줘", "세션 종료 후 뉴스 검색해 줘", "세션 종료후 뉴스 검색해 줘"):
+            a, session, gone = self.answered(words, words)
+            run(self.say(a, session, words))
+            self.assertEqual((gone(), len(session.questions)), ([], 1), words)
 
     def test_what_he_has_not_said_reaches_no_agent_without_a_button(self):
         """Security review, 2026-12-23: a mind turned by a page it had read could hang its own orders on his. The comparison of the words
@@ -2690,6 +2829,36 @@ class MusicTest(ActionsCase):
         run(twice())
         self.assertEqual(a.music.prepared, ["vid0aaaa", "vid0aaaa"], "a prepared track whose file is gone is fetched again")
 
+    def test_a_song_that_cannot_be_fetched_ahead_of_its_play_is_no_fault_of_hers(self):
+        """#282, 2026-12-25: YouTube refused this computer, and every song that was fetched ahead of its play, or staged while it played,
+        ended in a traceback. Three of them made "MusicError in backend/music.py, _run_ytdlp" a mistake of hers that she wanted to repair."""
+        folder = Path(self.tmp.name)
+
+        class Unfetchable(FakeMusic):
+            def prepare(self, track_id):
+                return real_music.prepare(track_id, folder)
+
+        track = {"id": "vid0aaaa", "title": "곡0", "artist": "가수0", "duration_ms": 200000}
+        for said in ("ERROR: [youtube] vid0aaaa: Video unavailable", "ERROR: [youtube] vid0aaaa: Sign in to confirm you’re not a bot."):
+            a = self.make(music=Unfetchable())
+            session = self.phone(a)
+            session.context["now_playing"] = track["id"]
+
+            async def flow():
+                await a.spawn(a.get_ready(session, dict(track)))
+                await a.spawn(a.restage(session, dict(track)))
+
+            with mock.patch.object(real_music, "_helper") as helper, mock.patch.object(real_music, "COOKIE_FILE", folder / "no-cookies"), \
+                    mock.patch.object(real_music, "_refused_at", float("-inf")), \
+                    mock.patch.object(real_music.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", said)), \
+                    self.assertLogs("velody", "WARNING") as logged:
+                helper.ask.side_effect = real_music.MusicError("the yt-dlp helper is gone")
+                run(flow())
+            log = "\n".join(logged.output)
+            self.assertEqual(growth.errors("velody-gateway", log.splitlines()), Counter(), log)
+            self.assertNotIn("Traceback", log)
+            self.assertEqual(log.count("fetch of vid0aaaa failed"), 2, "why it could not be had is still written down")
+            self.assertEqual(a.stage.of("prepare") + a.stage.of("perform"), [])
 
     def test_location_off_never_reuses_a_saved_fix(self):
         a = self.make()
@@ -4136,7 +4305,7 @@ class DecisionTest(ActionsCase):
     def test_an_approval_that_is_being_carried_out_is_not_offered_again(self):
         """Applying waits minutes for the checks; a second "승인해" would fail on the merged change and be told as a failure."""
         class Slow(FakeDevLoop):
-            def approve(self, task):
+            def approve(self, task, closes=()):
                 self.decisions.append(("approve", task.id))
                 time.sleep(0.3)
                 task.stage = "failed"  # ends the watch

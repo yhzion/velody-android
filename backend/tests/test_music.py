@@ -240,8 +240,9 @@ class RefusedTest(unittest.TestCase):
     def setUp(self) -> None:
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.cache, self.cookies = Path(folder.name) / "music", Path(folder.name) / "youtube-cookies.txt"
-        patch = mock.patch.multiple(music, COOKIE_FILE=self.cookies, _refused_at=float("-inf"))
+        self.cache, self.cookies, self.macs = (Path(folder.name) / name for name in ("music", "youtube-cookies.txt", "youtube-cookies-mac.txt"))
+        patch = mock.patch.multiple(music, COOKIE_FILE=self.cookies, MAC_COOKIES=self.macs, EGO_BROWSER="no-browser-on-a-mac", _refused_at=float("-inf"),
+                                    _mac_asked_at=float("-inf"), _mac_brought=0)
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -263,13 +264,26 @@ class RefusedTest(unittest.TestCase):
         """The clock, `seconds` from now."""
         return mock.patch.object(music.time, "monotonic", return_value=time.monotonic() + seconds)
 
+    def mac(self, brings: bool = True, takes: float = 0.0):
+        """His Mac, whose browser is signed in to YouTube or not."""
+        def refresh() -> bool:
+            time.sleep(takes)
+            if brings:
+                self.macs.write_text("# Netscape HTTP Cookie File\n# new\n")
+            return brings
+        return mock.patch.object(music, "refresh_cookies_from_mac", side_effect=refresh)
+
+    def of(self, calls: list[list[str]]) -> list[str]:
+        """As whom yt-dlp was asked each time."""
+        return [{str(self.cookies): "his file", str(self.macs): "the Mac"}[args[args.index("--cookies") + 1]] if self.signed(args) else "anybody" for args in calls]
+
     def helper(self, signed_in: bool) -> music.Helper:
         """yt-dlp as a process that stays, played by lines that refuse this computer as anybody and, unless `signed_in`, as him too."""
         script = ("import sys, json\n"
                   "for line in sys.stdin:\n"
                   "    n, do, what, more = json.loads(line)\n"
                   f"    if do == 'sign in' and {signed_in!r}:\n"
-                  "        open(more.replace('%(ext)s', 'm4a'), 'wb').write(b'x')\n"
+                  "        open(more[0].replace('%(ext)s', 'm4a'), 'wb').write(b'x')\n"
                   "        print(json.dumps([n, True, '']))\n"
                   "    else:\n"
                   "        print(json.dumps([n, False, 'yt-dlp failed: ERROR: [youtube] ' + what + ': Sign in to confirm you’re not a bot. This helps protect our community.']))\n")
@@ -318,9 +332,10 @@ class RefusedTest(unittest.TestCase):
     def test_a_night_of_learning_never_signs_in(self) -> None:
         self.cookies.write_text("# Netscape HTTP Cookie File\n")
         calls: list[list[str]] = []
-        with self.assertRaises(music.SignInRequired):
+        with self.mac() as mac, self.assertRaises(music.SignInRequired):
             prepare("vid0aaaa", cache_dir=self.cache, runner=self.ytdlp(self.signed, calls), sign_in=False)
         self.assertEqual([self.signed(args) for args in calls], [False])
+        mac.assert_not_called()
 
     def test_what_the_helper_is_refused_the_command_line_is_not_asked(self) -> None:
         helper = self.helper(signed_in=True)  # cookies would be served; he has given none
@@ -374,6 +389,99 @@ class RefusedTest(unittest.TestCase):
         """The clock that counts may stand near nothing then."""
         subprocess.run([sys.executable, "-c", "import time, music; time.monotonic = lambda: 10.0; assert not music.refused()"],
                        cwd=Path(music.__file__).parent, check=True)
+
+    def test_without_a_file_of_his_the_cookies_come_from_the_mac(self) -> None:
+        """2026-12-26: "맥에 있는것으로 해줘"."""
+        calls: list[list[str]] = []
+        with self.mac() as mac:
+            self.assertTrue(prepare("vid0aaaa", cache_dir=self.cache, runner=self.ytdlp(self.signed, calls)).exists())
+            self.assertTrue(prepare("vid1aaaa", cache_dir=self.cache, runner=self.ytdlp(self.signed, calls)).exists())
+        self.assertEqual(self.of(calls), ["anybody", "the Mac", "the Mac"])
+        mac.assert_called_once()
+        self.assertFalse(self.cookies.exists())
+
+    def test_a_file_of_his_that_is_let_in_no_more_stays_as_it_is_and_the_mac_is_asked(self) -> None:
+        self.cookies.write_text("# Netscape HTTP Cookie File\n# his own\n")
+        os.utime(self.cookies, (1, 1))
+        calls: list[list[str]] = []
+        ytdlp = self.ytdlp(lambda args: str(self.macs) in args, calls)
+        with self.mac():
+            prepare("vid0aaaa", cache_dir=self.cache, runner=ytdlp)
+            prepare("vid1aaaa", cache_dir=self.cache, runner=ytdlp)
+        self.assertEqual(self.of(calls), ["anybody", "his file", "the Mac", "the Mac"], "what was written last goes first")
+        self.assertIn("# his own", self.cookies.read_text())
+
+    def test_a_file_he_has_exported_since_goes_before_the_macs(self) -> None:
+        self.macs.write_text("# Netscape HTTP Cookie File\n")
+        os.utime(self.macs, (1, 1))
+        self.cookies.write_text("# Netscape HTTP Cookie File\n")
+        calls: list[list[str]] = []
+        with self.mac() as mac:
+            prepare("vid0aaaa", cache_dir=self.cache, runner=self.ytdlp(self.signed, calls))
+        self.assertEqual(self.of(calls), ["anybody", "his file"])
+        mac.assert_not_called()
+
+    def test_a_mac_that_brings_nothing_is_not_asked_for_every_song(self) -> None:
+        calls: list[list[str]] = []
+        ytdlp = self.ytdlp(self.signed, calls)
+        with self.mac(brings=False) as mac:
+            for seconds, asked in ((0, 1), (music.REFRESH_S / 2, 1), (2 * music.REFRESH_S, 2)):
+                with self.after(seconds), self.assertRaises(music.SignInRequired) as refused:
+                    prepare("vid0aaaa", cache_dir=self.cache, runner=ytdlp)
+                self.assertEqual((mac.call_count, refused.exception.signed), (asked, False))
+        self.assertEqual(self.of(calls), ["anybody"] * 3)
+
+    def test_two_songs_refused_at_once_both_have_the_cookies_the_mac_brings_once(self) -> None:
+        calls: list[list[str]] = []
+        both, served = threading.Barrier(2, timeout=5), self.ytdlp(self.signed, calls)
+
+        def ytdlp(args):
+            if not self.signed(args):
+                both.wait()
+            return served(args)
+        with self.mac(takes=0.3) as mac, ThreadPoolExecutor(2) as pool:
+            songs = list(pool.map(lambda song: prepare(song, cache_dir=self.cache, runner=ytdlp), ("vid0aaaa", "vid1aaaa")))
+        self.assertTrue(all(song.exists() for song in songs))
+        mac.assert_called_once()
+
+
+class MacCookiesTest(unittest.TestCase):
+    """What the browser on his Mac tells, played by a script that prints it as ego-browser does over ssh: on the error output."""
+    SID = {"name": "SID", "value": "s3cret", "domain": ".youtube.com", "path": "/", "secure": True, "expires": 2000000000.5}
+    HERE = {"name": "YSC", "value": "y", "domain": "www.youtube.com", "path": "/x", "secure": False, "expires": -1}
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.browser, self.his, self.macs = (Path(folder.name) / name for name in ("ego-browser", "velody/youtube-cookies.txt", "velody/youtube-cookies-mac.txt"))
+        patch = mock.patch.multiple(music, COOKIE_FILE=self.his, MAC_COOKIES=self.macs, EGO_BROWSER=str(self.browser))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def tells(self, script: str) -> None:
+        self.browser.write_text(f"#!/bin/sh\ncat >/dev/null\n{script}\n")
+        self.browser.chmod(0o755)
+
+    def test_they_are_put_into_a_file_of_their_own_that_only_he_can_read(self) -> None:
+        self.tells(f"echo 'VELODY_COOKIES:{json.dumps([self.HERE, self.SID])}' >&2")
+        with self.assertLogs("velody.music", "INFO") as logged:
+            self.assertTrue(music.refresh_cookies_from_mac())
+        self.assertEqual(self.macs.read_text().splitlines(), ["# Netscape HTTP Cookie File", ".youtube.com\tTRUE\t/\tTRUE\t2000000000\tSID\ts3cret",
+                                                              "www.youtube.com\tFALSE\t/x\tFALSE\t0\tYSC\ty"])
+        self.assertEqual((self.macs.stat().st_mode & 0o777, sorted(self.macs.parent.iterdir())), (0o600, [self.macs]))
+        self.assertNotIn("s3cret", " ".join(logged.output))
+        self.assertFalse(music.refresh_cookies_from_mac(), "the same ones have just been refused")
+
+    def test_a_mac_that_has_none_leaves_what_is_here(self) -> None:
+        for script in (f"echo 'VELODY_COOKIES:{json.dumps([self.HERE])}'", "echo 'VELODY_COOKIES:[{\"name\": \"SID\", \"value\": \"s3cr' >&2",
+                       "echo 'ssh: connect to host localhost port 2222: Connection refused' >&2; exit 255", "exec sleep 5"):
+            self.tells(script)
+            with self.subTest(script=script), mock.patch.object(music, "REFRESH_TIMEOUT_S", 0.5), self.assertLogs("velody.music", "WARNING") as logged:
+                self.assertFalse(music.refresh_cookies_from_mac())
+                self.assertNotIn("s3cr", " ".join(logged.output))
+                self.assertFalse(self.macs.exists())
+        self.browser.unlink()
+        self.assertFalse(music.refresh_cookies_from_mac(), "a computer without that command")
 
 
 LRC = """[ar:아이유]

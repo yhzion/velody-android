@@ -42,7 +42,7 @@ class DevLoop(FakeDevLoop):
         super().__init__(stage="released")
         self.requests = []
 
-    def start(self, request, title):
+    def start(self, request, title, after=""):
         self.requests.append(request)
         return self.task
 

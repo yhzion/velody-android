@@ -592,8 +592,8 @@ const press = (label) => { const b = box.buttons.find((x) => x.textContent === l
         self.assertTrue(tall["more"], "what does not fit says so")
         self.assertFalse(state["scrolled"], "and stops saying it once he is at the end")
         self.assertEqual(tall["lifted"], [], "nothing of the caption or the follow-ups is moved for it: no CSS variable is set")
-        self.assertEqual(float(wide["maxHeight"][:-2]), 411 - 60)
-        self.assertGreaterEqual(float(wide["top"][:-2]), 52, "under the clock and the gear")
+        self.assertEqual(float(wide["maxHeight"][:-2]), 411 - 92)
+        self.assertGreaterEqual(float(wide["top"][:-2]), 84, "under the clock, the gear and the signs")
         self.assertEqual(float(state["after"][:-2]), 146, "placed again, centred, when its own height changes")
 
     def test_the_caption_does_not_change_for_a_question(self):

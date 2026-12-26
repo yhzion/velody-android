@@ -1,6 +1,7 @@
-# Where velody-solids, a ComfyUI of its own, finds what backend/stage/solids.py has fetched. BiRefNet it takes from ComfyUI's own folder, as the painter does.
+# Where velody-solids, a ComfyUI of its own, finds what backend/stage/solids.py has fetched.
 velody_solids:
   base_path: ~/.local/share/velody/solids/models
+  background_removal: background_removal
   diffusion_models: diffusion_models
   clip_vision: clip_vision
   vae: vae

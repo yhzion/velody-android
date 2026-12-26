@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from PIL import Image
 
-from test_stage_sandbox import StageTest, common, director, lookup
+from test_stage_sandbox import StageTest, common, director, lookup, painter
 from test_stage_walls import Page, SessionCase
 
 import finder
@@ -113,6 +113,19 @@ class MakingTest(Making):
         self.made(key)
         self.assertEqual([any(n["class_type"] == "SaveGLB" for n in g.values()) for g in self.maker.graphs], [True])
         self.assertTrue((common.MATERIALS / key).is_file())
+
+    def test_the_thing_is_cut_free_with_the_scissors_that_keep_a_printed_package_whole(self) -> None:
+        self.made(solids.order(self.photo("ffffffffffff.jpg")))
+        used = [n["inputs"]["bg_removal_name"] for g in self.maker.graphs for n in g.values() if n["class_type"] == "LoadBackgroundRemovalModel"]
+        self.assertEqual(used, [painter.CUTTER])
+
+    def test_the_soft_edges_of_a_picture_that_was_cut_out_before_stay_as_he_sees_them(self) -> None:
+        picture = square_cut_out()
+        picture.paste((200, 30, 30, 128), (50, 50, 54, 150))
+        key = solids.order(self.photo("cut-real-bbbbbbbbbbbb.webp", picture, "PNG"))
+        self.made(key)
+        with Image.open(common.MATERIALS / key.replace(".glb", ".png")) as poster:
+            self.assertEqual(poster.getpixel((1, 50)), (200, 30, 30, 128))
 
     def test_a_real_person_is_never_made_nor_anyone_who_cannot_be_looked_at(self) -> None:
         self.photo("cccccccccccc.jpg")
@@ -220,6 +233,14 @@ class AskedTest(StageTest):
             data = self.look("에어 조던 1을 3D로 보여줘")
         self.assertIn("3d-made.glb", self.keys(data))
 
+    def test_a_product_is_made_from_the_true_photo_without_its_background(self) -> None:
+        cut = {"key": "cut-real-0123456789ab.webp", "kind": "photo", "of": "에어 조던 1", "source": "nike.com"}
+        self.plan = {**self.see, "goods": True}
+        with mock.patch.object(lookup, "product_photos", lambda ko, en: [cut]):
+            data = self.look("에어 조던 1을 3D로 보여줘")
+        self.assertEqual(self.ordered, [cut["key"]])
+        self.assertEqual(self.keys(data), {cut["key"], "3d-made.glb"})
+
     def test_the_name_of_the_thing_may_be_spaced_otherwise_than_the_one_on_its_photo(self) -> None:
         self.plan = {"follows": True, "see": {"ko": "에어조던1", "en": "Air Jordan 1"}}
         self.look("에어 조던 1을 3D로 보여줘", {"materials": [self.PHOTO], "on_screen": [self.PHOTO["key"]]})
@@ -262,13 +283,13 @@ class OnScreenTest(SessionCase):
         async def day() -> None:
             s = self.session(Page())
             s.resting = False
-            for cid, key in (("thing", "cut-333333333333.webp"), ("aside", "111111111111.jpg"), ("back", "pic-444444444444.webp")):
+            for cid, key in (("thing", "cut-real-333333333333.webp"), ("aside", "111111111111.jpg"), ("main", "cut-555555555555.webp"), ("back", "pic-444444444444.webp")):
                 await s.send({"type": "cue", "stream": "q1", "xml": f'<cue id="{cid}" layer="art"><figure data-material="{key}"></figure></cue>'})
             with mock.patch.object(lookup, "look_up_stream", look):
                 await asyncio.create_task(s.ask({"ask": "이거 3D로 보여줘", "look_up": True}))  # a task of its own: the next question ends it
                 await asyncio.create_task(s.ask({"ask": "그거 뭐야", "look_up": True}))
         asyncio.run(day())
-        self.assertEqual(heard[0]["on_screen"], ["cut-333333333333.webp", "111111111111.jpg"])
+        self.assertEqual(heard[0]["on_screen"], ["cut-real-333333333333.webp", "cut-555555555555.webp", "111111111111.jpg"])
         self.assertNotIn("on_screen", heard[1])
 
 

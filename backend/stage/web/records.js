@@ -2,22 +2,22 @@
 // and the records of what was said, while it is said and afterwards.
 import { draw, el } from './cards.js';
 
-const day = new Intl.DateTimeFormat('ko-KR', { month: 'long', day: 'numeric', weekday: 'short' });
+export const day = new Intl.DateTimeFormat('ko-KR', { month: 'long', day: 'numeric', weekday: 'short' });
 const hour = new Intl.DateTimeFormat('ko-KR', { hour: 'numeric', minute: '2-digit' });
-const at = (s) => hour.format(new Date(s * 1000));
+export const at = (s) => hour.format(new Date(s * 1000));
 const lasted = (r) => {
   const minutes = Math.round((r.last - r.began) / 60);
   return minutes < 1 ? '1분 미만' : minutes < 60 ? `${minutes}분` : `${Math.floor(minutes / 60)}시간${minutes % 60 ? ` ${minutes % 60}분` : ''}`;
 };
 
-const button = (cls, label, press) => {
+export const button = (cls, label, press) => {
   const b = Object.assign(el('button', cls, label), { type: 'button' });
   b.addEventListener('click', press);
   return b;
 };
 
 /** A line to write in. What stands in it goes to `done` when he presses enter. */
-const field = (hint, done, search = false) => {
+export const field = (hint, done, search = false) => {
   const input = Object.assign(el('input', 'r-field'), { placeholder: hint, autocomplete: 'off', enterKeyHint: search ? 'search' : 'send', maxLength: 200 });
   input.setAttribute('aria-label', hint);
   const form = el('form', '', input);

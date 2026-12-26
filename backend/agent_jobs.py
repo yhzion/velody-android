@@ -44,6 +44,8 @@ HERE = Path(__file__).resolve().parent
 AT_ONCE = 6
 LONGEST_S = 4 * 3600  # a run that takes longer hangs
 KEPT_S = 48 * 3600  # so long he can come back to a job
+NO_PRESS = "보스가 버튼을 누르지 않았다. 하지 않았다"
+DECLINED = "보스가 거절했다. 하지 않았다"
 RECENT_S = 6 * 3600  # so long the mind has it in view
 FIRST_TURN_S = 300  # so long what reads his mail or calendar, waiting for its turn, keeps other work from beginning; a longer wait holds nobody back
 ALIVE_EVERY_S = 5.0
@@ -66,6 +68,8 @@ class Job:
     result: str = ""
     work: str = ""  # the folder of its files and its conversation, which a later job may go on with
     came: dict = field(default_factory=dict)  # the number of an act -> what came of it: kept with the job, for the folder of a private one goes when it ends
+    files: list = field(default_factory=list)  # where the documents it has placed for him are; none of those of a job that reads his mail or calendar
+    places: dict[str, str] = field(default_factory=dict)
     acts: list = field(default_factory=list, repr=False)  # the numbers of what waits to be done
     waits: str = field(default="", repr=False)  # the question that waits for his button
     looked: float = field(default=0.0, repr=False)
@@ -252,7 +256,18 @@ def start(order: str, prompt: str, *, device: str = "", tabs: bool = False, agre
     return job
 
 
+def placement_problem(job) -> str:
+    outcomes = job.places.values()
+    if "unsure" in outcomes:
+        return "문서가 모두 저장됐는지 확인하지 못했어요." if job.files else "문서가 저장됐는지 확인하지 못했어요."
+    if "not done" in outcomes or "partly" in outcomes:
+        return "일부 문서를 저장하지 못했어요." if job.files or "partly" in outcomes else "문서를 저장하지 못했어요."
+    return ""
+
+
 def _end(job: Job, state: str, result: str = "") -> None:
+    if state in ("done", "failed") and (problem := placement_problem(job)):
+        state, result = "failed", problem
     job.state, job.result, job.ended, job.acts, job.waits = state, result, time.time(), [], ""
     _save(job)
     if not job.private or state != "done":
@@ -328,11 +343,29 @@ def taken_up(job: Job, number: int) -> None:
             _came(job, number, "not done")
 
 
-def _came(job: Job, number: int, outcome: str) -> None:
-    """Keeps what came of an act with the job. A leave to search changes nothing outside and is not kept."""
+def _came(job: Job, number: int, outcome: str, declined: bool = False) -> None:
+    """Keeps what came of an act with the job. A leave to search and a choice of his change nothing outside and are not kept."""
     with _lock:
-        if str(number) not in job.came and act(job, number)[0]["kind"] == "web":
+        key = str(number)
+        try:
+            asked = act(job, number)[0]
+        except FileNotFoundError:
+            if key not in job.came:
+                raise
+            asked = {}
+        if asked.get("kind") in ("web", "choose"):
             return
+        if asked.get("kind") == "place" or job.private and key in job.places:
+            status = "declined" if declined else outcome
+            if job.private:
+                job.places[key] = status
+            else:
+                for file in asked["files"]:
+                    path = file["to"]
+                    receipt = file.get("sha") or path
+                    job.places[receipt] = status
+                    if outcome == "done" and path not in job.files:
+                        job.files.append(path)
         job.came[str(number)] = outcome
         _save(job)
 
@@ -349,7 +382,7 @@ def once(job: Job, what: str) -> bool:
 def settle(job: Job, number: int, good: bool, text: str, note: str = "") -> None:
     """What came of an act, for the run that waits for it. ``note``: "partly", "not done" or "unsure", where ``good`` does not tell it."""
     with contextlib.suppress(FileNotFoundError):  # the folder of a private job that has ended
-        _came(job, number, note or ("done" if good else "not done"))
+        _came(job, number, note or ("done" if good else "not done"), declined=not good and text in (DECLINED, NO_PRESS))
     with contextlib.suppress(FileNotFoundError):  # the job was removed meanwhile
         _write(job.acts_dir / str(number) / "done.json", json.dumps({"ok": good, "text": text}, ensure_ascii=False))
 

@@ -37,8 +37,9 @@ TAKES_S = 400
 WIDEST = 1024
 
 PIXAL, TRELLIS = ("Comfy-Org/Pixal3D", "18e1dedea2294d98e81a74897e6e760fb268ac07"), ("Comfy-Org/TRELLIS.2", "430a9d09b2416687018c8fe8edced2ad4858a439")
-# What the service needs beyond the painter's own BiRefNet: folder of ComfyUI -> (repository, revision, file)
+# What the service needs: folder of ComfyUI -> (repository, revision, file)
 MODELS = {
+    f"background_removal/{painter.CUTTER}": ("Comfy-Org/BiRefNet", "884af709e9b795d89dafbf97f29c8d6a2386f5c6", f"background_removal/{painter.CUTTER}"),
     "diffusion_models/pixal3d_int8_convrot.safetensors": (*PIXAL, "diffusion_models/pixal3d_int8_convrot.safetensors"),
     "clip_vision/dino_v3_L_naf_fp32.safetensors": (*PIXAL, "clip_vision/dino_v3_L_naf_fp32.safetensors"),
     "vae/trellis_2_shape_vae_bf16.safetensors": (*TRELLIS, "vae/trellis_2_shape_vae_bf16.safetensors"),
@@ -67,7 +68,7 @@ def node(kind: str, **inputs) -> dict:
 
 def cutting(picture: str, name: str) -> dict:
     return {"photo": node("LoadImage", image=picture),
-            "scissors": node("LoadBackgroundRemovalModel", bg_removal_name="birefnet_v2_dis5k_bf16.safetensors"),
+            "scissors": node("LoadBackgroundRemovalModel", bg_removal_name=painter.CUTTER),
             "thing": node("RemoveBackground", bg_removal_model=["scissors", 0], image=["photo", 0], resolution=1024),
             "rest": node("InvertMask", mask=["thing", 0]),
             "alone": node("JoinImageWithAlpha", image=["photo", 0], alpha=["rest", 0]),
@@ -210,10 +211,13 @@ def cut_out(photo: Path, given: Path, name: str) -> Image.Image:
                 picture = im.convert("RGBA")
         finally:
             raw.unlink(missing_ok=True)
+        clean = painter.lift  # the soft edges of our own cut still carry the background's colour
+    else:
+        clean = lambda im: im.crop(im.getchannel("A").point(lambda a: 255 * (a > 12)).getbbox())  # noqa: E731  as he sees it
     alpha = picture.getchannel("A")
     if sum(alpha.histogram()[128:]) < 0.005 * picture.width * picture.height:
         raise ValueError("there is no thing to cut out")
-    picture = painter.lift(picture)
+    picture = clean(picture)
     picture.thumbnail((WIDEST, WIDEST))
     return picture
 

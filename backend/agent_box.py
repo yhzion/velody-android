@@ -177,7 +177,7 @@ class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             kind = str(given.get("kind"))
             if kind == "web":
                 raise agent_reach.Refused("그런 일은 없다: web")
-            if self.spec["private"] and kind not in agent_acts.PRIVATE_ACTS:
+            if self.spec["private"] and kind not in agent_acts.PRIVATE_ACTS and kind != "choose":
                 raise agent_reach.Refused("메일이나 일정을 읽는 일에서는 메일과 일정 말고는 바꿀 수 없다")
             if not self.spec["private"] and kind in agent_acts.SEEN_ACTS:
                 raise agent_reach.Refused("그 일은 메일이나 일정을 읽은 일에서만 할 수 있다")

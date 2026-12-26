@@ -300,6 +300,29 @@ class PhotoTest(FinderTest):
         self.put("fetch", lambda url, *_: encoded(self.shots[url]))
         self.answers = {"Wanted": {"best": [1, 2, 3, 4]}, "watermark over": {"marked": []}}
         self.asked = self.put("ask", mock.Mock(side_effect=lambda q, *_: next(a for k, a in self.answers.items() if k in q)))
+        patch = mock.patch.object(finder.painter, "cut", side_effect=lambda photo, patience: f"cut-real-{photo.split('.')[0]}.webp")
+        self.cut = patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_pictures_come_without_their_background_unless_it_belongs_to_them(self) -> None:
+        self.answers["Wanted"] = {"best": [1, 2], "whole": [2]}
+        free, whole = (p["key"] for p in finder.photos("Cheetah", "치타"))
+        self.assertRegex(free, r"^cut-real-\w+\.webp$")
+        self.assertRegex(whole, r"^\w+\.jpg$")
+
+    def test_only_what_is_shown_is_cut(self) -> None:
+        self.answers["watermark over"] = {"marked": [1]}
+        self.assertEqual(len(finder.photos("Cheetah", "치타", 2)), 2)
+        self.assertEqual(self.cut.call_count, 2)
+
+    def test_no_photo_is_lost_for_its_background(self) -> None:
+        """Nobody has said which of them belong to their surroundings, or there is no time left to cut them out."""
+        self.answers["Wanted"] = {"best": [1, 2, 3], "whole": 2}
+        self.assertEqual(len(finder.photos("Cheetah", "치타")), 3)
+        self.cut.reset_mock()
+        self.put("FREED_BY", 0.0)
+        self.assertTrue(all(p["key"].endswith(".jpg") for p in finder.photos("Cheetah", "치타")))
+        self.cut.assert_not_called()
 
     def test_every_picture_shown_once(self) -> None:
         self.shots["https://photos.example/1.jpg"] = self.shots["https://photos.example/0.jpg"].resize((900, 700))

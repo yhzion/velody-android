@@ -80,6 +80,8 @@ GLIMMER_TEMPERATURE = 0.3  # at its own 1.0 it misreads dates and makes things u
 
 def shaped(payload: dict) -> dict:
     """The request as its model takes it. Glimmer cannot be told not to think (``none`` is a 400), and left without an effort it thinks at length: it is shown a finished thought instead."""
+    if payload.get("reasoning_effort") == "none" and payload["model"].startswith("anthropic/"):
+        return {**payload, "reasoning_effort": "minimal", "max_tokens": payload["max_tokens"] + REASONING_HEADROOM["low"]}
     if payload["model"] != GLIMMER:
         return payload
     skips = payload.get("reasoning_effort") in (None, "none", "minimal")

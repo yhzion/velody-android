@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# What turns the picture of a thing into the thing in 3D, once per machine: Pixal3D and its parts (9 GB) for a second ComfyUI of its own. Safe to run again.
+# What turns the picture of a thing into the thing in 3D, once per machine: Pixal3D and its parts (10 GB) for a second ComfyUI of its own. Safe to run again.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 units="$HOME/.config/systemd/user"
