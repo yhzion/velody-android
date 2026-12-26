@@ -171,7 +171,7 @@ class EnteringTest(LateCase):
             self.assertEqual(before, page.space()[-1]["scenes"][0], "where the camera is nothing changes")
             self.assertEqual(page.lines(), lines, "and no line is sent again")
 
-        async def hear(audio, lines, partial=False, transcribe=True, agreed=False):
+        async def hear(audio, lines, partial=False, transcribe=True, agreed=False, settle=False):
             yield {"beats": beats}
             yield {"lines": [{"n": n, "t": l["t_ms"] / 1000, "end": l["t_ms"] / 1000 + 3, "text": l["text"], "chars": [l["t_ms"] / 1000]} for n, l in enumerate(SYNCED)], "match": 0.5, "order": 1.6, "fits": True, "took": 1.0}
         with mock.patch.object(performance.song_space, "described", described), mock.patch("test_stage_late_lyrics.Ear.hear", lambda self, *a, **k: hear(*a, **k)):
