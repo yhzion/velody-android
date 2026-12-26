@@ -115,7 +115,7 @@ def sources(facts: dict) -> list[str]:
         else:
             rows.append(f"{found.get('source', key)}, {found.get('title', '')}: {found.get('text', '')}")
     for key, found in facts.items():
-        if found and key not in ("web", "encyclopedia", "encyclopedia_en", "now", "asked", "not_found", "pending", "materials"):
+        if found and key not in ("web", "encyclopedia", "encyclopedia_en", "now", "asked", "not_found", "pending", "materials", "goods"):
             rows.append(f"{key}: {found}")
     return [f"S{n}. {row}" for n, row in enumerate(rows, 1)]
 

@@ -217,6 +217,7 @@ class Question:
     does: Callable[[Any], Awaitable[Any]] | None = None  # what a yes to it does, by button or voice
     waits: str = "action"  # which offer it is about
     button: bool = False  # only its button does it (``Actions.by_button``); then ``does`` is None: no words lead there
+    counted: bool = False  # ... but for these the number or the words of a button said aloud press it, too: that changes nothing by itself
     shown_as: str | None = None  # the id under which it is on the screen
     kind: str = ""  # what is at stake (``consent.button_only``), when the code itself asks; "" for the mind's own questions
     hint: str = ""  # spoken in place of ``text``: how to decide it

@@ -23,6 +23,9 @@
 .k-source { flex: none; margin: 8px 0 0; font: 400 12px/1.4 var(--ui); color: var(--k-quiet); }
 .k-photo { margin: 0; border-radius: 12px; overflow: hidden; background: #fff; }
 .k-photo img { display: block; width: 100%; height: 100%; object-fit: cover; }
+/* one without its background (painter.cut): all of it, on the card itself */
+.k-photo:has(img[src*="/cut-real-"]) { background: none; }
+.k-photo img[src*="/cut-real-"] { object-fit: contain; }
 .k-beside { display: grid; grid-template-columns: 116px 1fr; gap: 14px; align-items: start; }
 .k-beside .k-photo { height: 116px; }
 .k-beside .k-text { margin-top: 0; }
@@ -53,8 +56,16 @@
 .k-buttons { flex: none; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .k-buttons button { min-height: 46px; padding: 8px 18px; border-radius: 23px; border: 1px solid var(--k-line); background: var(--k-raised); color: var(--k-ink); font: 600 15px/1.2 var(--ui); cursor: pointer; }
 .k-buttons button:active { background: #333a4d; }
+/* a list of what he can go on to: each line is touched as a whole */
+#cards .k-card:has(.k-rows) { max-height: min(68vh, 600px); }
+.k-rows { flex: 0 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: none; margin: 8px -16px -14px; }
+.k-rows button { position: relative; display: block; width: 100%; min-height: 52px; margin: 0; padding: 11px 40px 11px 16px; border: 0; border-top: 1px solid var(--k-line); background: none; color: var(--k-ink);
+  font: 500 15px/1.42 var(--ui); text-align: left; word-break: keep-all; overflow-wrap: anywhere; cursor: pointer; }
+.k-rows button::after { content: ''; position: absolute; right: 19px; top: 50%; width: 8px; height: 8px; margin-top: -5px; border: solid var(--k-quiet); border-width: 2px 2px 0 0; transform: rotate(45deg); }
+.k-rows span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.k-rows button:active { background: var(--k-raised); }
 .k-small { padding: 9px 16px !important; }
-.k-small > :is(.k-body, .k-source, .k-life, .k-buttons), .k-small .k-kind { display: none; }
+.k-small > :is(.k-body, .k-source, .k-life, .k-buttons, .k-rows), .k-small .k-kind { display: none; }
 .k-small h2 { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .k-small .k-close { top: -1px; }
 
@@ -96,6 +107,9 @@ body:is(.performing, .answering) :is(#sign:not(.on), #kept:not(.new), #onair:not
 #queue .q-pill { flex: none; box-sizing: border-box; height: 30px; padding: 0 10px 0 8px; border-radius: 15px; border: 1px solid #ffffff45; background: #11141df2; color: var(--k-ink);
   font: 600 13px/1 var(--ui); display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 #queue .q-pill[hidden] { display: none; }
+#queue button.q-pill { position: relative; margin: 0; pointer-events: auto; cursor: pointer; }
+#queue button.q-pill::before { content: ''; position: absolute; inset: -8px -4px; } /* a finger needs the height of the row */
+#queue button.q-pill:active { background: #3fae80; }
 #queue .q-pill i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--k-mark); }
 #queue .q-pill b { font-weight: 500; }
 #queue .q-short { display: none; }

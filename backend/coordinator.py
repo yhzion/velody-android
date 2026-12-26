@@ -6,7 +6,10 @@ made, or he is asked. A model reads the list of tasks, and what it says is taken
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+
+import phrases
 
 STATES = {"queued": "waiting for another task", "implementing": "being built now", "awaiting_approval": "built, waits for the boss's decision",
           "failed": "gave up, its pull request is still open"}
@@ -56,6 +59,13 @@ async def twins(tasks: list, think_json) -> dict[str, list[str]]:
         for one in ids:
             result[one] = [other for other in ids if other != one]
     return result
+
+
+def line(task) -> str:
+    """What is to be decided, in one line: what the change does as its implementer has put it (the first sentence, without the version), else his own words."""
+    told = "" if task.stage == "asked" else re.sub(r"\s*\(\d+(?:\.\d+)+\)", "", task.summary or "").strip()
+    said = next(iter(phrases.sentences(told)), "") or task.request
+    return said if len(said) <= 90 else said[:89].rstrip() + "…"
 
 
 def card_text(task, tasks: list, why: str) -> str:

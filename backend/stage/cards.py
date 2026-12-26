@@ -173,7 +173,7 @@ def plain(card: dict) -> dict:
     if kind == "hymn":
         return {**shape, "form": "sheet", "photos": []}
     if card.get("buttons") or kind in ("situation", "note", "order", "summary", "repair"):
-        return {**shape, "form": "note", "buttons": card.get("buttons") or []}
+        return {**shape, "form": "note", "buttons": card.get("buttons") or [], **({"rows": True} if card.get("rows") else {})}
     return {**shape, "form": "word"}
 
 
