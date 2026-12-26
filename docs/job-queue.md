@@ -130,7 +130,7 @@ A slot is freed only by the settle commit that ends the attempt holding it (4.5)
 | `replaced` | a later order took its place; unspoken | hidden |
 | `unknown` | `uncertain`, and he dismissed it or 7 days passed | hidden |
 
-**The twenty-seven events, by who raises them.** The gateway raises, for him: `enqueue`, `merge`, `replace`, `user_retry`, `cancel`, `approve`, `decline`, `resolve_applied`, `resolve_not_applied`, `resolve_dismiss`, `told`. The scheduler raises: `start`, `retry_due`, `launch_ok`, `launch_unconfirmed`, `approval_deadline`, `age_deadline`, `uncertain_deadline`, `stop_overdue`. Recovery raises, from what the unit left: `never_ran`, `exit_ok`, `exit_proposal`, `exit_retryable`, `exit_fatal`, `attempt_lost`, `effect_unknown`, `stop_confirmed`. Workers raise nothing.
+**The twenty-eight events, by who raises them.** The gateway raises, for him: `enqueue`, `merge`, `replace`, `user_retry`, `cancel`, `approve`, `decline`, `resolve_applied`, `resolve_not_applied`, `resolve_dismiss`, `told`. The scheduler raises: `start`, `retry_due`, `launch_ok`, `launch_unconfirmed`, `approval_deadline`, `age_deadline`, `uncertain_deadline`, `stop_overdue`, `stop_sent`. Recovery raises, from what the unit left: `never_ran`, `exit_ok`, `exit_proposal`, `exit_retryable`, `exit_fatal`, `attempt_lost`, `effect_unknown`, `stop_confirmed`. Workers raise nothing.
 
 | Event | What happened |
 |---|---|
@@ -151,6 +151,7 @@ A slot is freed only by the settle commit that ends the attempt holding it (4.5)
 | `age_deadline` | an hour since admission, merge or approval, while `queued` or `retry_wait` |
 | `uncertain_deadline` | 7 days in `uncertain` |
 | `stop_overdue` | committed cancellation still unconfirmed at the escalation time (6.1) |
+| `stop_sent` | `systemctl --user stop` accepted for the owned unit of a `cancelling` job (4.5 step 5) |
 | `never_ran` | the attempt's `claim` says `revoked` (4.2) and the unit is stopped: nothing ran |
 | `exit_ok` | exit record `success`, `exited`, 0 and a valid result; for an effect attempt: receipt `applied` |
 | `exit_proposal` | a work attempt of a kind with an effect exited 0 with a valid `proposal.json` |
@@ -357,22 +358,25 @@ For `merge` and `replace`, the cell describes this job only: regardless of this 
 | `queued` | `age_deadline` | `expired` or `uncertain` (7) | scheduler | Age deadline reached. | J ending rule (7), N. | Sweep. |
 | `queued` | `uncertain_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `queued` | `stop_overdue` | no change | scheduler | Event not applicable. | none | none |
+| `queued` | `stop_sent` | no change | scheduler | Event not applicable. | none | none |
 | `starting` | `start` | no change | scheduler | Event not applicable. | none | none |
 | `starting` | `retry_due` | no change | scheduler | Event not applicable. | none | none |
-| `starting` | `launch_ok` | `running` | scheduler | Current unsettled attempt; accepted launch reply or observed run claim (4.5). | J running, A launched_at (on reply) or A claim (on observation), N. | none |
-| `starting` | `launch_unconfirmed` | no change | scheduler | Current unsettled attempt. | none | Wake settlement (4.5). |
+| `starting` | `launch_ok` | `running` | scheduler | Current unsettled attempt; accepted launch reply or observed run claim (4.5); otherwise section 2 evidence only. | J running, A launched_at (on reply) or A claim (on observation), N. | none |
+| `starting` | `launch_unconfirmed` | no change | scheduler | Current unsettled attempt; otherwise no change. | none | Wake settlement (4.5). |
 | `starting` | `approval_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `starting` | `age_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `starting` | `uncertain_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `starting` | `stop_overdue` | no change | scheduler | Event not applicable. | none | none |
+| `starting` | `stop_sent` | no change | scheduler | Event not applicable. | none | none |
 | `running` | `start` | no change | scheduler | Event not applicable. | none | none |
 | `running` | `retry_due` | no change | scheduler | Event not applicable. | none | none |
-| `running` | `launch_ok` | no change | scheduler | Current unsettled attempt; accepted launch reply. | A launched_at if missing. | none |
-| `running` | `launch_unconfirmed` | no change | scheduler | Current unsettled attempt. | none | Wake settlement (4.5). |
+| `running` | `launch_ok` | no change | scheduler | Current unsettled attempt; accepted launch reply; otherwise section 2 evidence only. | A launched_at if missing. | none |
+| `running` | `launch_unconfirmed` | no change | scheduler | Current unsettled attempt; otherwise no change. | none | Wake settlement (4.5). |
 | `running` | `approval_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `running` | `age_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `running` | `uncertain_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `running` | `stop_overdue` | no change | scheduler | Event not applicable. | none | none |
+| `running` | `stop_sent` | no change | scheduler | Event not applicable. | none | none |
 | `awaiting_user` | `start` | no change | scheduler | Event not applicable. | none | none |
 | `awaiting_user` | `retry_due` | no change | scheduler | Event not applicable. | none | none |
 | `awaiting_user` | `launch_ok` | no change | scheduler | Late answer. | Section 2 evidence only. | none |
@@ -381,6 +385,7 @@ For `merge` and `replace`, the cell describes this job only: regardless of this 
 | `awaiting_user` | `age_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `awaiting_user` | `uncertain_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `awaiting_user` | `stop_overdue` | no change | scheduler | Event not applicable. | none | none |
+| `awaiting_user` | `stop_sent` | no change | scheduler | Event not applicable. | none | none |
 | `retry_wait` | `start` | no change | scheduler | Event not applicable. | none | none |
 | `retry_wait` | `retry_due` | `queued` | scheduler | Retry due and age has not elapsed. | J queued, clear retry_at, N. | Wake scheduler. |
 | `retry_wait` | `launch_ok` | no change | scheduler | Late answer. | Section 2 evidence only. | none |
@@ -389,6 +394,7 @@ For `merge` and `replace`, the cell describes this job only: regardless of this 
 | `retry_wait` | `age_deadline` | `expired` or `uncertain` (7) | scheduler | Age deadline reached. | J ending rule (7), N. | Sweep. |
 | `retry_wait` | `uncertain_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `retry_wait` | `stop_overdue` | no change | scheduler | Event not applicable. | none | none |
+| `retry_wait` | `stop_sent` | no change | scheduler | Event not applicable. | none | none |
 
 **M2, part 2: raised by the scheduler**
 
@@ -396,12 +402,13 @@ For `merge` and `replace`, the cell describes this job only: regardless of this 
 |---|---|---|---|---|---|---|
 | `cancelling` | `start` | no change | scheduler | Event not applicable. | none | none |
 | `cancelling` | `retry_due` | no change | scheduler | Event not applicable. | none | none |
-| `cancelling` | `launch_ok` | no change | scheduler | Current unsettled attempt; accepted launch reply. | A launched_at if missing. | none |
-| `cancelling` | `launch_unconfirmed` | no change | scheduler | Current unsettled attempt. | none | Wake settlement (4.5). |
+| `cancelling` | `launch_ok` | no change | scheduler | Current unsettled attempt; accepted launch reply; otherwise section 2 evidence only. | A launched_at if missing. | none |
+| `cancelling` | `launch_unconfirmed` | no change | scheduler | Current unsettled attempt; otherwise no change. | none | Wake settlement (4.5). |
 | `cancelling` | `approval_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `cancelling` | `age_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `cancelling` | `uncertain_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `cancelling` | `stop_overdue` | no change | scheduler | Escalation due (6.1); owned unit still unconfirmed. | J stop_escalated_at. | Escalate by 6.1 and 4.5. |
+| `cancelling` | `stop_sent` | no change | scheduler | A stop was accepted for the owned unit (4.5 step 5). | J stop_sent_at if missing; a repeat writes nothing. | none |
 | `uncertain` | `start` | no change | scheduler | Event not applicable. | none | none |
 | `uncertain` | `retry_due` | no change | scheduler | Event not applicable. | none | none |
 | `uncertain` | `launch_ok` | no change | scheduler | Late answer. | Section 2 evidence only. | none |
@@ -410,6 +417,7 @@ For `merge` and `replace`, the cell describes this job only: regardless of this 
 | `uncertain` | `age_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `uncertain` | `uncertain_deadline` | `unknown` | scheduler | Uncertainty deadline reached. | J unknown, N. | Sweep. |
 | `uncertain` | `stop_overdue` | no change | scheduler | Event not applicable. | none | none |
+| `uncertain` | `stop_sent` | no change | scheduler | Event not applicable. | none | none |
 | `succeeded` | `start` | no change | scheduler | Event not applicable. | none | none |
 | `succeeded` | `retry_due` | no change | scheduler | Event not applicable. | none | none |
 | `succeeded` | `launch_ok` | no change | scheduler | Late answer. | Section 2 evidence only. | none |
@@ -418,6 +426,7 @@ For `merge` and `replace`, the cell describes this job only: regardless of this 
 | `succeeded` | `age_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `succeeded` | `uncertain_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `succeeded` | `stop_overdue` | no change | scheduler | Event not applicable. | none | none |
+| `succeeded` | `stop_sent` | no change | scheduler | Event not applicable. | none | none |
 | `failed` | `start` | no change | scheduler | Event not applicable. | none | none |
 | `failed` | `retry_due` | no change | scheduler | Event not applicable. | none | none |
 | `failed` | `launch_ok` | no change | scheduler | Late answer. | Section 2 evidence only. | none |
@@ -426,6 +435,7 @@ For `merge` and `replace`, the cell describes this job only: regardless of this 
 | `failed` | `age_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `failed` | `uncertain_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `failed` | `stop_overdue` | no change | scheduler | Event not applicable. | none | none |
+| `failed` | `stop_sent` | no change | scheduler | Event not applicable. | none | none |
 | `cancelled` | `start` | no change | scheduler | Event not applicable. | none | none |
 | `cancelled` | `retry_due` | no change | scheduler | Event not applicable. | none | none |
 | `cancelled` | `launch_ok` | no change | scheduler | Late answer. | Section 2 evidence only. | none |
@@ -434,6 +444,7 @@ For `merge` and `replace`, the cell describes this job only: regardless of this 
 | `cancelled` | `age_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `cancelled` | `uncertain_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `cancelled` | `stop_overdue` | no change | scheduler | Event not applicable. | none | none |
+| `cancelled` | `stop_sent` | no change | scheduler | Event not applicable. | none | none |
 
 **M2, part 3: raised by the scheduler**
 
@@ -447,6 +458,7 @@ For `merge` and `replace`, the cell describes this job only: regardless of this 
 | `declined` | `age_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `declined` | `uncertain_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `declined` | `stop_overdue` | no change | scheduler | Event not applicable. | none | none |
+| `declined` | `stop_sent` | no change | scheduler | Event not applicable. | none | none |
 | `unanswered` | `start` | no change | scheduler | Event not applicable. | none | none |
 | `unanswered` | `retry_due` | no change | scheduler | Event not applicable. | none | none |
 | `unanswered` | `launch_ok` | no change | scheduler | Late answer. | Section 2 evidence only. | none |
@@ -455,6 +467,7 @@ For `merge` and `replace`, the cell describes this job only: regardless of this 
 | `unanswered` | `age_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `unanswered` | `uncertain_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `unanswered` | `stop_overdue` | no change | scheduler | Event not applicable. | none | none |
+| `unanswered` | `stop_sent` | no change | scheduler | Event not applicable. | none | none |
 | `expired` | `start` | no change | scheduler | Event not applicable. | none | none |
 | `expired` | `retry_due` | no change | scheduler | Event not applicable. | none | none |
 | `expired` | `launch_ok` | no change | scheduler | Late answer. | Section 2 evidence only. | none |
@@ -463,6 +476,7 @@ For `merge` and `replace`, the cell describes this job only: regardless of this 
 | `expired` | `age_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `expired` | `uncertain_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `expired` | `stop_overdue` | no change | scheduler | Event not applicable. | none | none |
+| `expired` | `stop_sent` | no change | scheduler | Event not applicable. | none | none |
 | `replaced` | `start` | no change | scheduler | Event not applicable. | none | none |
 | `replaced` | `retry_due` | no change | scheduler | Event not applicable. | none | none |
 | `replaced` | `launch_ok` | no change | scheduler | Late answer. | Section 2 evidence only. | none |
@@ -471,6 +485,7 @@ For `merge` and `replace`, the cell describes this job only: regardless of this 
 | `replaced` | `age_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `replaced` | `uncertain_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `replaced` | `stop_overdue` | no change | scheduler | Event not applicable. | none | none |
+| `replaced` | `stop_sent` | no change | scheduler | Event not applicable. | none | none |
 | `unknown` | `start` | no change | scheduler | Event not applicable. | none | none |
 | `unknown` | `retry_due` | no change | scheduler | Event not applicable. | none | none |
 | `unknown` | `launch_ok` | no change | scheduler | Late answer. | Section 2 evidence only. | none |
@@ -479,6 +494,7 @@ For `merge` and `replace`, the cell describes this job only: regardless of this 
 | `unknown` | `age_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `unknown` | `uncertain_deadline` | no change | scheduler | Event not applicable. | none | none |
 | `unknown` | `stop_overdue` | no change | scheduler | Event not applicable. | none | none |
+| `unknown` | `stop_sent` | no change | scheduler | Event not applicable. | none | none |
 
 **M3: raised by recovery from the unit's records**
 
@@ -492,21 +508,21 @@ For `merge` and `replace`, the cell describes this job only: regardless of this 
 | `queued` | `attempt_lost` | no change | recovery | Not a current unsettled attempt. | Section 2 evidence only. | none |
 | `queued` | `effect_unknown` | no change | recovery | Not a current unsettled attempt. | Section 2 evidence only. | none |
 | `queued` | `stop_confirmed` | no change | recovery | Not a current unsettled attempt. | Section 2 evidence only. | none |
-| `starting` | `never_ran` | `retry_wait`, `failed` or `uncertain` (6.4, 7) | recovery | Settlement guard (4.5). | Settle commit; update never_ran and E by 6.1 and 7. | Sweep and wake scheduler. |
-| `starting` | `exit_ok` | `succeeded` for work; effect: `awaiting_user` or `succeeded` (7) | recovery | Settlement guard (4.5). | Settle commit; ordinary work result on A (also J if succeeded); effect by applied rule (7). | Sweep and wake scheduler. |
-| `starting` | `exit_proposal` | `awaiting_user` | recovery | Settlement guard (4.5). | Settle commit; proposed E rows (7), new approval deadline. | Sweep and wake scheduler. |
-| `starting` | `exit_retryable` | `retry_wait` or `failed` (6.4, 7) | recovery | Settlement guard (4.5); effects retry only by 7. | Settle commit; code and any retry_at by 6.1, 6.4 and 7. | Sweep and wake scheduler. |
-| `starting` | `exit_fatal` | `failed` or `uncertain` (7) | recovery | Settlement guard (4.5). | Settle commit; code and receipt by 4.3 and 7. | Sweep and wake scheduler. |
-| `starting` | `attempt_lost` | `retry_wait` or `failed` (6.4, 7) | recovery | Settlement guard (4.5); effects retry only by 7. | Settle commit; code and any retry_at by 6.1, 6.4 and 7. | Sweep and wake scheduler. |
-| `starting` | `effect_unknown` | `uncertain` | recovery | Settlement guard (4.5). | Settle commit; question and deadline (7). | Sweep and wake scheduler. |
+| `starting` | `never_ran` | `retry_wait`, `failed` or `uncertain` (6.4, 7) | recovery | Settlement guard (4.5); otherwise section 2 evidence only. | Settle commit; update never_ran and E by 6.1 and 7. | Sweep and wake scheduler. |
+| `starting` | `exit_ok` | `succeeded` for work; effect: `awaiting_user` or `succeeded` (7) | recovery | Settlement guard (4.5); otherwise section 2 evidence only. | Settle commit; ordinary work result on A (also J if succeeded); effect by applied rule (7). | Sweep and wake scheduler. |
+| `starting` | `exit_proposal` | `awaiting_user` | recovery | Settlement guard (4.5); otherwise section 2 evidence only. | Settle commit; proposed E rows (7), new approval deadline. | Sweep and wake scheduler. |
+| `starting` | `exit_retryable` | `retry_wait`, `failed` or `uncertain` (6.4, 7) | recovery | Settlement guard (4.5); effects retry only by 7; otherwise section 2 evidence only. | Settle commit; code and any retry_at by 6.1, 6.4 and 7. | Sweep and wake scheduler. |
+| `starting` | `exit_fatal` | `failed` or `uncertain` (7) | recovery | Settlement guard (4.5); otherwise section 2 evidence only. | Settle commit; code and receipt by 4.3 and 7. | Sweep and wake scheduler. |
+| `starting` | `attempt_lost` | `retry_wait`, `failed` or `uncertain` (6.4, 7) | recovery | Settlement guard (4.5); effects retry only by 7; otherwise section 2 evidence only. | Settle commit; code and any retry_at by 6.1, 6.4 and 7. | Sweep and wake scheduler. |
+| `starting` | `effect_unknown` | `uncertain` | recovery | Settlement guard (4.5); otherwise section 2 evidence only. | Settle commit; question and deadline (7). | Sweep and wake scheduler. |
 | `starting` | `stop_confirmed` | no change | recovery | Event not applicable. | none | none |
-| `running` | `never_ran` | `retry_wait`, `failed` or `uncertain` (6.4, 7) | recovery | Settlement guard (4.5). | Settle commit; update never_ran and E by 6.1 and 7. | Sweep and wake scheduler. |
-| `running` | `exit_ok` | `succeeded` for work; effect: `awaiting_user` or `succeeded` (7) | recovery | Settlement guard (4.5). | Settle commit; ordinary work result on A (also J if succeeded); effect by applied rule (7). | Sweep and wake scheduler. |
-| `running` | `exit_proposal` | `awaiting_user` | recovery | Settlement guard (4.5). | Settle commit; proposed E rows (7), new approval deadline. | Sweep and wake scheduler. |
-| `running` | `exit_retryable` | `retry_wait` or `failed` (6.4, 7) | recovery | Settlement guard (4.5); effects retry only by 7. | Settle commit; code and any retry_at by 6.1, 6.4 and 7. | Sweep and wake scheduler. |
-| `running` | `exit_fatal` | `failed` or `uncertain` (7) | recovery | Settlement guard (4.5). | Settle commit; code and receipt by 4.3 and 7. | Sweep and wake scheduler. |
-| `running` | `attempt_lost` | `retry_wait` or `failed` (6.4, 7) | recovery | Settlement guard (4.5); effects retry only by 7. | Settle commit; code and any retry_at by 6.1, 6.4 and 7. | Sweep and wake scheduler. |
-| `running` | `effect_unknown` | `uncertain` | recovery | Settlement guard (4.5). | Settle commit; question and deadline (7). | Sweep and wake scheduler. |
+| `running` | `never_ran` | `retry_wait`, `failed` or `uncertain` (6.4, 7) | recovery | Settlement guard (4.5); otherwise section 2 evidence only. | Settle commit; update never_ran and E by 6.1 and 7. | Sweep and wake scheduler. |
+| `running` | `exit_ok` | `succeeded` for work; effect: `awaiting_user` or `succeeded` (7) | recovery | Settlement guard (4.5); otherwise section 2 evidence only. | Settle commit; ordinary work result on A (also J if succeeded); effect by applied rule (7). | Sweep and wake scheduler. |
+| `running` | `exit_proposal` | `awaiting_user` | recovery | Settlement guard (4.5); otherwise section 2 evidence only. | Settle commit; proposed E rows (7), new approval deadline. | Sweep and wake scheduler. |
+| `running` | `exit_retryable` | `retry_wait`, `failed` or `uncertain` (6.4, 7) | recovery | Settlement guard (4.5); effects retry only by 7; otherwise section 2 evidence only. | Settle commit; code and any retry_at by 6.1, 6.4 and 7. | Sweep and wake scheduler. |
+| `running` | `exit_fatal` | `failed` or `uncertain` (7) | recovery | Settlement guard (4.5); otherwise section 2 evidence only. | Settle commit; code and receipt by 4.3 and 7. | Sweep and wake scheduler. |
+| `running` | `attempt_lost` | `retry_wait`, `failed` or `uncertain` (6.4, 7) | recovery | Settlement guard (4.5); effects retry only by 7; otherwise section 2 evidence only. | Settle commit; code and any retry_at by 6.1, 6.4 and 7. | Sweep and wake scheduler. |
+| `running` | `effect_unknown` | `uncertain` | recovery | Settlement guard (4.5); otherwise section 2 evidence only. | Settle commit; question and deadline (7). | Sweep and wake scheduler. |
 | `running` | `stop_confirmed` | no change | recovery | Event not applicable. | none | none |
 | `awaiting_user` | `never_ran` | no change | recovery | Not a current unsettled attempt. | Section 2 evidence only. | none |
 | `awaiting_user` | `exit_ok` | no change | recovery | Not a current unsettled attempt. | Section 2 evidence only. | none |
@@ -529,14 +545,14 @@ For `merge` and `replace`, the cell describes this job only: regardless of this 
 | `retry_wait` | `attempt_lost` | no change | recovery | Not a current unsettled attempt. | Section 2 evidence only. | none |
 | `retry_wait` | `effect_unknown` | no change | recovery | Not a current unsettled attempt. | Section 2 evidence only. | none |
 | `retry_wait` | `stop_confirmed` | no change | recovery | Not a current unsettled attempt. | Section 2 evidence only. | none |
-| `cancelling` | `never_ran` | `cancelled` or `uncertain` (7) | recovery | Settlement guard (4.5). | Settle commit; update never_ran and E by 6.1 and 7. | Sweep and wake scheduler. |
-| `cancelling` | `exit_ok` | `cancelled` for work; effect: `cancelled` or `succeeded` (7) | recovery | Settlement guard (4.5). | Settle commit; ordinary work result on A (also J if succeeded); effect by applied rule (7). | Sweep and wake scheduler. |
-| `cancelling` | `exit_proposal` | `cancelled` (7) | recovery | Settlement guard (4.5). | Settle commit; do not open proposals. | Sweep and wake scheduler. |
-| `cancelling` | `exit_retryable` | `cancelled` or `uncertain` (7) | recovery | Settlement guard (4.5). | Settle commit; code and ending rule (7). | Sweep and wake scheduler. |
-| `cancelling` | `exit_fatal` | `cancelled` or `uncertain` (7) | recovery | Settlement guard (4.5). | Settle commit; code and receipt by 4.3 and 7. | Sweep and wake scheduler. |
+| `cancelling` | `never_ran` | `cancelled` or `uncertain` (7) | recovery | Settlement guard (4.5); otherwise section 2 evidence only. | Settle commit; update never_ran and E by 6.1 and 7. | Sweep and wake scheduler. |
+| `cancelling` | `exit_ok` | `cancelled` for work; effect: `cancelled` or `succeeded` (7) | recovery | Settlement guard (4.5); otherwise section 2 evidence only. | Settle commit; ordinary work result on A (also J if succeeded); effect by applied rule (7). | Sweep and wake scheduler. |
+| `cancelling` | `exit_proposal` | `cancelled` (7) | recovery | Settlement guard (4.5); otherwise section 2 evidence only. | Settle commit; do not open proposals. | Sweep and wake scheduler. |
+| `cancelling` | `exit_retryable` | `cancelled` or `uncertain` (7) | recovery | Settlement guard (4.5); otherwise section 2 evidence only. | Settle commit; code and ending rule (7). | Sweep and wake scheduler. |
+| `cancelling` | `exit_fatal` | `cancelled` or `uncertain` (7) | recovery | Settlement guard (4.5); otherwise section 2 evidence only. | Settle commit; code and receipt by 4.3 and 7. | Sweep and wake scheduler. |
 | `cancelling` | `attempt_lost` | no change | recovery | Event not applicable; 4.5 uses stop_confirmed. | none | none |
-| `cancelling` | `effect_unknown` | `uncertain` | recovery | Settlement guard (4.5). | Settle commit; question and deadline (7). | Sweep and wake scheduler. |
-| `cancelling` | `stop_confirmed` | `cancelled` or `uncertain` (7) | recovery | Settlement guard (4.5). | Settle commit; outcome lost. | Sweep and wake scheduler. |
+| `cancelling` | `effect_unknown` | `uncertain` | recovery | Settlement guard (4.5); otherwise section 2 evidence only. | Settle commit; question and deadline (7). | Sweep and wake scheduler. |
+| `cancelling` | `stop_confirmed` | `cancelled` or `uncertain` (7) | recovery | Settlement guard (4.5); otherwise section 2 evidence only. | Settle commit; outcome lost. | Sweep and wake scheduler. |
 | `uncertain` | `never_ran` | no change | recovery | Not a current unsettled attempt. | Section 2 evidence only. | none |
 | `uncertain` | `exit_ok` | no change | recovery | Not a current unsettled attempt. | Section 2 evidence only. | none |
 | `uncertain` | `exit_proposal` | no change | recovery | Not a current unsettled attempt. | Section 2 evidence only. | none |
@@ -1063,7 +1079,7 @@ Before the first strict kind: `confides` in `backend/actions.py` has to cover re
 | Criterion | Section |
 |---|---|
 | Q01 | Status line at the top; this leaf adds only this file |
-| Q03a | 3: fifteen states, 27 events, M1–M3, decline and silence |
+| Q03a | 3: fifteen states, 28 events, M1–M3, decline and silence |
 | Q03b | 2 (fences; commit, then action; the fence link comes first and only prevents); 3 (column "First durable write" of every accepting cell; "Workers raise nothing"); 4.1, 4.5 (the one settle procedure) |
 | Q04 | 2 (fences, the trigger, late results, the races); 3 (the `cancelling` rows of M3 keep a late success); 4.5 (every attempt row without an outcome) |
 | Q05a | 5: entries 1–73 |
