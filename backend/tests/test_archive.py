@@ -182,6 +182,19 @@ class ArchiveActionsTest(ActionsCase):
         self.assertEqual(self.music(back), [("play", EPISODE)])
         self.assertNotIn(back.of("music")[0]["track"]["url"], (first, again))
 
+    def test_stop_keeps_the_episode_news_but_cancels_autoplay(self):
+        async def flow():
+            a = self.make(memory=self.memory)
+            phone = self.phone(a, closed=True)
+            await a._make_episode(phone.device, "부탁", "오늘", FOUND)
+            await a.stop_music(phone)
+            back = self.phone(a)
+            await a._catch_up(back)
+            self.assertEqual(back.reports, ["팟캐스트를 만들었어요."])
+            self.assertEqual([m["action"] for m in back.of("music")], ["stop"])
+        with mock.patch.object(podcast, "make", self.episode):
+            run(flow())
+
     def test_failed_episode_persistence_does_not_announce_success(self):
         a = self.make(memory=self.memory)
         session = self.phone(a)

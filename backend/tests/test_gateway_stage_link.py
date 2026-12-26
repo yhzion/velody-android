@@ -66,6 +66,25 @@ class StageLinkTest(unittest.IsolatedAsyncioTestCase):
         await self.link.close()
         await self.stage.down()
 
+    async def test_disconnected_stage_drops_old_playback_and_settles_evicted_lookups(self):
+        link = StageLink("")
+        with mock.patch.object(stage_link, "MAX_OUTBOX", 2):
+            first = link.show("fold", "old", look_up=True)
+            link.perform("fold", {"id": "old"})
+            link.queue("fold", [])
+            self.assertIsNone(await asyncio.wait_for(link.looked_up(first, 2), 0.5))
+            link.clear("fold")
+            sent = []
+            async def send(raw):
+                sent.append(json.loads(raw)["type"])
+            writer = asyncio.create_task(link._write(mock.Mock(send=send)))
+            try:
+                await until(lambda: "clear" in sent)
+                self.assertEqual(sent, ["queue", "clear"])
+            finally:
+                writer.cancel()
+                await asyncio.gather(writer, return_exceptions=True)
+
     async def test_messages_have_the_shape_of_the_contract(self):
         moment = self.link.show("fold", "날씨 어때?", data={"temp": 3}, choices=[{"label": "가", "say": "나"}],
                                 location={"lat": 1.0, "lon": 2.0, "accuracy": 30})
