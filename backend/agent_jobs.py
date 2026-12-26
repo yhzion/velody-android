@@ -341,18 +341,29 @@ def taken_up(job: Job, number: int) -> None:
             _came(job, number, "not done")
 
 
-def _came(job: Job, number: int, outcome: str) -> None:
+def _came(job: Job, number: int, outcome: str, declined: bool = False) -> None:
     """Keeps what came of an act with the job. A leave to search changes nothing outside and is not kept."""
     with _lock:
-        asked = act(job, number)[0]
-        if asked["kind"] == "web":
+        key = str(number)
+        try:
+            asked = act(job, number)[0]
+        except FileNotFoundError:
+            if key not in job.came:
+                raise
+            asked = {}
+        if asked.get("kind") == "web":
             return
-        if asked["kind"] == "place" and not job.private:
-            for file in asked["files"]:
-                path = file["to"]
-                job.places[path] = outcome
-                if outcome == "done" and path not in job.files:
-                    job.files.append(path)
+        if asked.get("kind") == "place" or job.private and key in job.places:
+            status = "declined" if declined else outcome
+            if job.private:
+                job.places[key] = status
+            else:
+                for file in asked["files"]:
+                    path = file["to"]
+                    receipt = file.get("sha") or path
+                    job.places[receipt] = status
+                    if outcome == "done" and path not in job.files:
+                        job.files.append(path)
         job.came[str(number)] = outcome
         _save(job)
 
@@ -369,7 +380,7 @@ def once(job: Job, what: str) -> bool:
 def settle(job: Job, number: int, good: bool, text: str, note: str = "") -> None:
     """What came of an act, for the run that waits for it. ``note``: "partly", "not done" or "unsure", where ``good`` does not tell it."""
     with contextlib.suppress(FileNotFoundError):  # the folder of a private job that has ended
-        _came(job, number, note or ("done" if good else "not done"))
+        _came(job, number, note or ("done" if good else "not done"), declined=not good and text == "보스가 거절했다. 하지 않았다")
     with contextlib.suppress(FileNotFoundError):  # the job was removed meanwhile
         _write(job.acts_dir / str(number) / "done.json", json.dumps({"ok": good, "text": text}, ensure_ascii=False))
 

@@ -125,7 +125,33 @@ class AgentJobsTest(JobsCase):
         agent_jobs.settle(job, 3, True, "옮겼다")
         (back,) = self.restarted()
         self.assertEqual(back.files, ["/home/him/Documents/a.md"])
-        self.assertEqual(back.places, {"/home/him/Documents/a.md": "done", "/home/him/Documents/b.md": "not done"})
+        self.assertEqual(back.places, {"/home/him/Documents/a.md": "done", "/home/him/Documents/b.md": "declined"})
+        self.assertFalse(agent_jobs.placement_problem(back))
+
+    def test_private_save_failure_and_late_outcome_keep_no_paths(self):
+        job = agent_jobs.start("초안", "부탁", private=True)
+        for n, kind in ((1, "place"), (2, "mail")):
+            folder = job.acts_dir / str(n)
+            folder.mkdir(parents=True)
+            (folder / "act.json").write_text(json.dumps({"kind": kind, "files": [{"to": "/private/draft.md"}]}))
+        agent_jobs.settle(job, 1, False, "저장 실패")
+        agent_jobs.spend(job, 2)
+        self.left(job, "저장했어요.")
+        self.assertEqual(agent_jobs.look(job).state, "failed")
+        self.assertFalse(job.acts_dir.exists())
+        agent_jobs.settle(job, 2, True, "보냈다")
+        self.assertEqual(job.came["2"], "done")
+        self.assertNotIn("draft.md", (job.folder / "job.json").read_text())
+
+    def test_retrying_the_same_document_under_another_name(self):
+        job = agent_jobs.start("저장", "부탁")
+        for n, name in ((1, "a"), (2, "b")):
+            folder = job.acts_dir / str(n)
+            folder.mkdir(parents=True)
+            (folder / "act.json").write_text(json.dumps({"kind": "place", "files": [{"to": name, "sha": "same"}]}))
+            agent_jobs.settle(job, n, n == 2, "이름 경합" if n == 1 else "놓았다")
+        self.left(job, "다른 이름으로 저장했어요.")
+        self.assertEqual((agent_jobs.look(job).state, job.files), ("done", ["b"]))
 
     def private(self):
         job = agent_jobs.start("새 메일 알려 줘", "부탁 " + PRIVATE, private=True)

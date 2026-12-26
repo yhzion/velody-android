@@ -1318,8 +1318,12 @@ class Actions:
             if track is None:
                 await self.tell(session, "팟캐스트를 만들거나 저장하지 못했어요. 다시 요청해 주세요.")
                 return
-            await self.tell(session, "팟캐스트를 만들었어요.")
-            await self.air(session, track)
+            voice = answer.Voice(self, session, passing=False, keep=False)
+            voice.add("팟캐스트를 만들었어요.")
+            if await voice.done():
+                await self.air(session, track)
+            else:
+                await self.deliver(device, tell)
 
         await self.deliver(device, tell)
 
