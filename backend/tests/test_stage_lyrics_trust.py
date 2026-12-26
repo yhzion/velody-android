@@ -180,6 +180,13 @@ class AlignHearTest(unittest.TestCase):
         ear.overhear.assert_not_called()
         self.assertEqual(parts[-1], {"lines": aligned, "match": 0.55, "order": 1.6, "fits": True})
 
+    def test_what_the_ear_takes_from_two_hands_is_what_the_stage_doubts_of_one(self) -> None:
+        """2026-12-26, 체포하겠어: 1.16 was refused from one hand, and is what the ear takes from two."""
+        self.assertEqual(songs.AGREED, self.align.AGREED)
+        request = {"audio": "a.wav", "lines": [{"text": "첫 줄"}], "transcribe": False}
+        self.assertFalse(self.listen(request, follow=([], 0.19, 1.16))[0][-1]["fits"])
+        self.assertTrue(self.listen({**request, "agreed": True}, follow=([], 0.19, 1.16))[0][-1]["fits"])
+
     def test_known_lines_never_fall_back_to_heard_text(self) -> None:
         request = {"audio": "a.wav", "lines": [{"text": "첫 줄"}], "transcribe": True}
         parts, ear = self.listen(request, follow=([], 0.18, 1.1))

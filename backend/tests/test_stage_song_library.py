@@ -16,7 +16,7 @@ from unittest import mock
 
 import numpy as np
 from PIL import Image
-from test_stage_late_lyrics import BEATS, PLAIN, SYNCED, TIMES, WORDS, WRONG, Ear, checked
+from test_stage_late_lyrics import BEATS, PLAIN, SYNCED, TIMES, WORDS, WRONG, Doubt, Ear, checked
 from test_stage_sandbox import StageTest
 
 import music
@@ -182,7 +182,7 @@ class HearTest(LibraryCase):
     def sources(self, lines: list[dict], hands: int = 2) -> None:
         """The real search, for which so many hands have written these lines, the second with one letter more."""
         second = [*lines[:-1], {**lines[-1], "text": lines[-1]["text"] + "이"}]
-        self.others.side_effect = lambda song, wrong: OTHER_LYRICS(song, wrong, lambda url: None)
+        self.others.side_effect = lambda song, wrong, **how: OTHER_LYRICS(song, wrong, lambda url: None, **how)
         for name, found in {"_store": [music.Version("LRCLIB", 0.0, lines)], "_video": [music.Version("its subtitles", 0.0, second)] if hands == 2 else []}.items():
             patch = mock.patch.object(music, name, return_value=found)
             patch.start()
@@ -218,6 +218,14 @@ class HearTest(LibraryCase):
         self.sources(WRONG)
         parts, asked = self.hear(track())
         self.assertEqual((asked, parts[-1]["lines"]), ([[line["text"] for line in WRONG]], []))
+
+    def test_two_hands_bring_back_kept_words_that_the_ear_doubted(self) -> None:
+        """2026-12-26, 체포하겠어, through the real search: what one hand wrote and the ear refused by 1.16 against 1.20 is heard again once two hands have it."""
+        song_library.remember(track(), timed(), verified=True, source="LRCLIB")
+        self.sources(SYNCED)
+        parts, asked = self.hear(track(), Doubt())
+        self.assertEqual((asked, [line["text"] for line in parts[-1]["lines"]], parts[-1]["lyrics_check"]["confirmed"]),
+                         ([WORDS, [*WORDS[:-1], "마지막 줄이"]], WORDS, True))  # the second hand has one letter more
 
     def test_an_ear_that_goes_away_after_measuring_takes_no_measurement_back(self) -> None:
         class Half:
