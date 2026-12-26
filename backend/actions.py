@@ -166,7 +166,7 @@ LATER = {"label": "나중에", "answer": "업데이트를 나중에 하기"}
 JOIN = {"label": "더하기", "answer": "하던 작업에 더하기"}
 APART = {"label": "따로 하기", "answer": "따로 새로 하기"}
 DROP = {"label": "하지 않기", "answer": "이 일은 하지 않기"}
-CHANGE_STATES = {"asked": "어디에 넣을지 물어 둔 말", "queued": "앞 작업을 기다리는 중", "implementing": "만드는 중", "applying": "적용하는 중", "awaiting_approval": "보스의 결정을 기다림", "failed": "막혔고 보스가 정할 일"}
+CHANGE_STATES = {"asked": "어디에 넣을지 물어 둔 말", "queued": "앞 작업을 기다리는 중", "implementing": "만드는 중", "reviewing": "검토하는 중", "applying": "적용하는 중", "awaiting_approval": "보스의 결정을 기다림", "failed": "막혔고 보스가 정할 일"}
 
 TAB_STATES = {"working": "하는 중", "waiting_user": "보스를 기다리는 중", "waiting_external": "다른 일을 기다리는 중", "blocked": "막힘",
               "idle": "쉬는 중", "done": "끝남", "failed": "실패"}
@@ -3286,7 +3286,7 @@ class Actions:
 
     def change_pills(self) -> list[dict]:
         """How many changes of the app wait for his decision and how many are worked on. Not their words: somebody may look at the screen with him."""
-        heads, work = self.decisions(), [t for t in self._changes if t.stage in ("implementing", "queued", "applying")]
+        heads, work = self.decisions(), [t for t in self._changes if t.stage in ("implementing", "reviewing", "queued", "applying")]
         return [{"id": "dev-inbox", "t": f"결정해야 할 것 {len(heads)}건", "s": "ask", "p": False, "do": "dev_list"}] * bool(heads) + [{"id": "dev-work", "t": f"앱 작업 {len(work)}건", "s": "run", "p": False}] * bool(work)
 
     def show_decisions(self, device: str) -> None:
@@ -3390,7 +3390,7 @@ class Actions:
                 log.exception("the changes that wait were not compared")  # the next round tries again; the rest goes on
             await self.refresh_changes()
         device = next(iter(self.phones), "")
-        busy = any(t.stage in ("implementing", "queued", "applying") for t in self._changes)
+        busy = any(t.stage in ("implementing", "reviewing", "queued", "applying") for t in self._changes)
         for task in self.decisions() if prs is not None else ():  # only the first one is made ready: every other is stale again once it is applied
             if task.stage == "asked":
                 continue
@@ -3452,7 +3452,8 @@ class Actions:
         same = [t for t in self._changes if t.id in task.twins and t.stage in ("awaiting_approval", "failed")]
         does = "적용하고, 같은 일을 한 " + ", ".join(f"'{phrases.spoken(t.request)[:30]}'" for t in same) + " 변경은 닫을까요?" if same else "적용할까요?"
         settle = partial(self.settle_dev, task=task, closes=tuple(t.id for t in same))
-        return Question(f"'{phrases.spoken(task.request)[:40]}' 바꾼 것을 {does}", [APPLY, SEND_BACK], [partial(settle, approved=True), partial(settle, approved=False)],
+        said = "검토하지 못한 변경이에요. " if getattr(task, "unchecked", False) else ""
+        return Question(f"{said}'{phrases.spoken(task.request)[:40]}' 바꾼 것을 {does}", [APPLY, SEND_BACK], [partial(settle, approved=True), partial(settle, approved=False)],
                         waits="dev", kind="change", told=phrases.spoken(task.request)[:40], button=True)
 
     def unfit_question(self, task) -> Question:

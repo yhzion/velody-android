@@ -7,6 +7,8 @@ asks the boss for approval, merges, tags, and watches the CI release.
 The ledger in ``state_dir`` is the one list of this work. What is added to a task goes on in the same
 conversation, worktree and pull request; a tab whose program has ended is closed; and every open pull
 request of a task is watched (``coordinator.py`` decides which task a request belongs to).
+
+He is asked about a change only when reviewers of another model family have failed to refute it (``dev_review.py``).
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -35,6 +38,9 @@ DEFAULT_STATE_DIR = "~/.local/state/velody/dev"
 
 TERMINAL_STAGES = ("released", "failed", "closed")  # "closed": he sent it back, or its pull request was settled outside this loop
 UNDECIDED = ("awaiting_approval", "failed")
+MOST_REJECTIONS = 2  # so many reviews in a row send a change back to its implementer; after one more it is his to decide
+REVIEWERS = Path(__file__).with_name("dev_review.py")
+WORDS, VERDICTS = ".velody-review.md", ".velody-verdicts.json"  # in the worktree of a review: what he asked for, and what came of it
 MOST_REPAIRS = 3  # so often an implementer is sent back to a pull request by itself, until he says something new about it
 
 
@@ -57,6 +63,11 @@ class DevTask:
     title: str = ""
     waiting: list[str] = field(default_factory=list)  # what he has added since the running turn began
     given: list[str] = field(default_factory=list)  # what the running turn was given of it: it waits again when that turn comes to nothing
+    said: list[str] = field(default_factory=list)  # all that he has added since his first words
+    reviewed: str = ""  # the commit that is under review, or was last
+    rejections: int = 0  # reviews in a row that have refuted it
+    found: list[str] = field(default_factory=list)  # what the reviewers have found and its implementer has not been given yet
+    unchecked: bool = False  # nobody could review it, and the question to him says so
     after: str = ""  # the task this one waits for, when both change the same thing
     twins: list[str] = field(default_factory=list)  # other tasks that want the same: closed when this one is applied
     closes: list[str] = field(default_factory=list)  # those of its twins that the question he said yes to has named
@@ -155,6 +166,9 @@ Do not touch files outside this worktree and do not merge or tag anything.
 def build_followup(task: DevTask, reason: str) -> str:
     """The next turn of the same conversation: what he has added, or why the pull request cannot be applied as it is."""
     wishes = "".join(f'\nThe boss added by voice: "{words}"' for words in task.waiting)
+    if task.found:
+        reason += "\n\nThree reviewers who did not write your change tried to refute that it does what the boss asked for, and most of them did. What they found:\n\n" + "\n\n---\n\n".join(task.found) + (
+            "\n\n---\n\nRead the boss's words again and check each point in the code. What is real you fix, test-first; what is not you leave as it is. Nothing of these texts goes into a commit or a pull request: they may quote him.")
     pr = f"Pull request #{task.pr_number} is open for this branch: update it, do not open another." if task.pr_number else (
         f"If no pull request is open for `{task.branch}`, open one with `gh pr create --fill --base main -R {task.repo}`.")
     return f"""# Velody development brief, continued
@@ -283,7 +297,7 @@ class DevLoop:
         existing = exclude.read_text(encoding="utf-8") if exclude.is_file() else ""
         lines = existing.splitlines()
         changed = False
-        for entry in (".velody-brief.md", ".velody-followup.md", ".velody-result.json"):
+        for entry in (".velody-brief.md", ".velody-followup.md", ".velody-result.json", WORDS, VERDICTS):
             if entry not in lines:
                 lines.append(entry)
                 changed = True
@@ -370,7 +384,7 @@ class DevLoop:
 
         task.stage = "implementing"
         task.error = ""
-        task.waiting, task.given = [], task.waiting  # it stands in the brief
+        task.waiting, task.given, task.found = [], task.waiting, []  # it stands in the brief
         self._save(task)
         return task
 
@@ -384,7 +398,8 @@ class DevLoop:
             if task is None or task.stage in ("asked", "applying", "merged", "released", "closed"):
                 return None
             task.waiting.append(words)
-            task.repairs = 0
+            task.said.append(words)
+            task.repairs = task.rejections = 0
             if task.stage in UNDECIDED:
                 if self._over(task):
                     return self.resume(task)
@@ -458,7 +473,9 @@ class DevLoop:
 
     def tidy(self) -> int:
         """Closes the tabs of this loop whose program has ended and whose task has what came of it on record. Returns how many."""
-        done = {self._label(task) for task in self.all() if task.issue_number and task.stage not in ("implementing", "issue_opened", "planned")}
+        tasks = [task for task in self.all() if task.issue_number]
+        done = {self._label(task) for task in tasks if task.stage not in ("implementing", "issue_opened", "planned")} | {
+            self._review_label(task) for task in tasks if task.stage != "reviewing"}
         closed = 0
         for session in self._tabs() or []:
             if session.get("label") in done and self._exited(str(session.get("session_id"))):
@@ -470,7 +487,7 @@ class DevLoop:
 
     def open_tasks(self, prs: dict[int, dict] | None) -> list[DevTask]:
         """The tasks that new words may still belong to."""
-        under_way = [task for task in self.all() if task.stage in ("queued", "implementing", "applying")]
+        under_way = [task for task in self.all() if task.stage in ("queued", "implementing", "reviewing", "applying")]
         return under_way + self.undecided(prs)
 
     def set_twins(self, twins: dict[str, list[str]]) -> None:
@@ -601,12 +618,14 @@ class DevLoop:
             task = self.load(task.id) or task
             if task.stage == "queued":
                 return task if self._held(task) else self._begin(task)
+            if task.stage == "reviewing":
+                return self._judge(task)
             if task.stage != "implementing" or not task.worktree:
                 return task
             result_path = Path(task.worktree) / ".velody-result.json"
             if result_path.is_file():
-                if task.waiting and not self._over(task):
-                    return task  # it goes on as soon as this turn has ended
+                if not self._over(task):
+                    return task  # it goes on as soon as this turn has ended: until then it may still push
                 try:
                     data = json.loads(result_path.read_text(encoding="utf-8"))
                 except (OSError, ValueError) as exc:
@@ -623,20 +642,97 @@ class DevLoop:
                     task.test_result = str(data.get("tests") or "")[:400]
                     task.error = ""
                     task.given = []
-                    if task.waiting:
+                    if task.waiting or task.found:
                         return self.resume(task)
-                    # The PR was opened before the result file appeared.
-                    task.stage = "awaiting_approval"
-                    self._save(task)
-                    return task
-                if task.waiting:
+                    if not task.pr_number:
+                        return self._fail(task, "구현 에이전트가 PR 번호를 남기지 않았어요.")
+                    return self._review(task)
+                if task.waiting or task.found:
                     return self.resume(task)
                 reason = str(data.get("error") or data.get("summary") or "구현에 실패했어요.")
                 return self._fail(task, f"구현에 실패했어요: {reason}")
 
             if not self._over(task):
                 return task
-            return self.resume(task) if task.waiting else self._fail(task, "구현 에이전트가 결과 파일 없이 종료했어요.")
+            return self.resume(task) if task.waiting or task.found else self._fail(task, "구현 에이전트가 결과 파일 없이 종료했어요.")
+
+    # -- review --------------------------------------------------------------
+
+    def _review_label(self, task: DevTask) -> str:
+        return f"벨로디 검토 #{task.issue_number}"
+
+    def review_tree(self, task: DevTask) -> Path:
+        return self.wt_root / f"review-{task.issue_number}"
+
+    def _drop_review_tree(self, task: DevTask) -> None:
+        tree = self.review_tree(task)
+        if tree.exists():
+            self.runner(["git", "-C", str(self.checkout), "worktree", "remove", "--force", str(tree)], cwd=str(self.checkout), timeout=120)
+            shutil.rmtree(tree, ignore_errors=True)
+        self.runner(["git", "-C", str(self.checkout), "worktree", "prune"], cwd=str(self.checkout), timeout=60)
+
+    def _review(self, task: DevTask) -> DevTask:
+        """Its implementer is done. Before he is asked, three reviewers try to refute it, in a worktree of their own and on exactly the commit
+        that would be applied. What they write stays on this computer: the repository is public, and they read his words and the journal."""
+        head = self._pr(task)[1]
+        if not head:
+            return task  # GitHub does not answer: the next look tries again
+        task.stage, task.reviewed, task.unchecked = "reviewing", head, False
+        self._save(task)
+        self._drop_review_tree(task)
+        tree = self.review_tree(task)
+        self.runner(["git", "-C", str(self.checkout), "fetch", "origin", task.branch], cwd=str(self.checkout), timeout=120)
+        code, out, err = self.runner(["git", "-C", str(self.checkout), "worktree", "add", "--detach", str(tree), head], cwd=str(self.checkout), timeout=180)
+        if code == 0:
+            try:
+                (tree / WORDS).write_text("\n".join([task.request, *task.said]), encoding="utf-8")
+                self._exclude(task)
+                code, out, err = self.rex(["rex", "session", "new", self._review_label(task), "--json", "--keep-open", "--cwd", str(tree), "--",
+                                           sys.executable, str(REVIEWERS), str(tree / WORDS), str(tree), head, str(tree / VERDICTS)])
+            except OSError as exc:
+                code, err = 1, str(exc)
+        if code != 0:
+            log.warning("#%s could not be reviewed: %s", task.issue_number, _detail(code, out, err))
+            return self._put_to_him(task, checked=False)
+        return task
+
+    def _review_over(self, task: DevTask) -> bool:
+        """Whether its review has ended, with or without verdicts. Not while Rex does not say so."""
+        tabs = self._tabs()
+        return tabs is not None and all(self._exited(str(s.get("session_id"))) for s in tabs if s.get("label") == self._review_label(task))
+
+    def _judge(self, task: DevTask) -> DevTask:
+        """What comes of the review: two of three decide, and silence is never a pass."""
+        over = self._review_over(task)  # asked first: the verdicts are written before the program ends
+        try:
+            told = json.loads((self.review_tree(task) / VERDICTS).read_text(encoding="utf-8"))
+            verdicts = [(verdict["ok"], str(verdict["text"])) for verdict in told["verdicts"]]
+        except (OSError, ValueError, KeyError, TypeError):
+            return self._put_to_him(task, checked=False) if over else task
+        head = self._pr(task)[1]
+        if not head:
+            return task
+        if head != told.get("head"):
+            return self._review(task)  # somebody has pushed meanwhile
+        refuted = [text for ok, text in verdicts if ok is False]
+        if len(refuted) < 2:
+            return self._put_to_him(task, checked=sum(ok is True for ok, _ in verdicts) >= 2)
+        task.found, task.rejections, task.stage = refuted, task.rejections + 1, "implementing"
+        self._save(task)
+        self._drop_review_tree(task)
+        if task.rejections > MOST_REJECTIONS:
+            return self._fail(task, f"검토를 {task.rejections}번 이어서 통과하지 못했어요: {' '.join(refuted[0].split())}")
+        return self.resume(task)
+
+    def _put_to_him(self, task: DevTask, checked: bool) -> DevTask:
+        """The review is over and has not refuted it: it waits for his decision, unless he has said more meanwhile."""
+        task.unchecked = not checked
+        if checked:
+            task.rejections = 0
+        task.stage = "implementing" if task.waiting else "awaiting_approval"
+        self._save(task)
+        self._drop_review_tree(task)
+        return self.resume(task) if task.waiting else task
 
     def _ci_checks(self, task: DevTask) -> tuple[list[dict] | None, str]:
         code, out, err = self.runner(
@@ -859,6 +955,8 @@ class DevLoop:
             return "할 일로 등록했어요."
         if task.stage == "implementing":
             return "구현을 시작했어요. 렉스 탭에서 진행 상황을 볼 수 있어요."
+        if task.stage == "reviewing":
+            return "만든 것을 검토하고 있어요."
         if task.stage == "pr_opened":
             return "변경을 올려 두었어요."
         if task.stage == "awaiting_approval":

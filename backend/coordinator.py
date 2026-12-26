@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import phrases
 
-STATES = {"queued": "waiting for another task", "implementing": "being built now", "awaiting_approval": "built, waits for the boss's decision",
+STATES = {"queued": "waiting for another task", "implementing": "being built now", "reviewing": "built, being reviewed", "awaiting_approval": "built, waits for the boss's decision",
           "failed": "gave up, its pull request is still open"}
 
 

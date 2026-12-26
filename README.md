@@ -216,6 +216,7 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 | `backend/connectors.py` | 앱 설정에 보이는 연결의 목록(하나 더하려면 여기에 적기)과 그 상태 |
 | `backend/company_calendar.py` | 회사 일정에서 제목, 장소, 시간만 가져와 하루씩 말하기. 연결된 계정이 없으면 Outlook이 게시한 일정(ICS)을 읽는다 |
 | `backend/rex_observer.py`, `context_monitor.py`, `dev_loop.py` | 작업 세션 관찰, 음성 개발 루프 |
+| `backend/dev_review.py` | 만든 변경을 보스께 여쭙기 전에 온프레미스 모델 검토자 3명이 반박해 보기. 검토 내용은 이 컴퓨터에만 남습니다 |
 | `backend/coordinator.py` | 코디네이터: 새 요청을 하던 작업에 더할지 새로 만들지 정하고, 미결정 작업을 모으기 |
 | `backend/pr_refresh.py` | 열린 PR이 버전 번호와 변경 기록에서만 충돌하면 모델 없이 main을 합치기. 코드가 충돌하면 손대지 않는다 |
 | `backend/stage/director.py`, `streams.py`, `prompts.py`, `cues.py` | 화면을 쓰는 스트림, 프롬프트, 조각 해석, 서버 |
