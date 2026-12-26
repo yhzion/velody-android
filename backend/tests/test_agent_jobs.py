@@ -113,6 +113,18 @@ class AgentJobsTest(JobsCase):
         (back,) = self.restarted()
         self.assertEqual(sorted(agent_jobs.outcomes(back)), ["done", "not done", "unsure"])
 
+    def test_the_documents_it_has_placed_are_known_after_it_ends(self):
+        job = agent_jobs.start("비교표 만들어 줘", "부탁")
+        for number, kind in ((1, "place"), (2, "place"), (3, "move")):
+            (job.acts_dir / str(number)).mkdir(parents=True)
+            (job.acts_dir / str(number) / "act.json").write_text(json.dumps({"id": "a", "kind": kind, "files": [{"to": f"/home/him/Documents/{number}.md"}]}))
+        agent_jobs.settle(job, 1, True, "놓았다")
+        agent_jobs.settle(job, 1, True, "놓았다")
+        agent_jobs.settle(job, 2, False, "보스가 거절했다. 하지 않았다")
+        agent_jobs.settle(job, 3, True, "옮겼다")
+        (back,) = self.restarted()
+        self.assertEqual(back.files, ["/home/him/Documents/1.md"])
+
     def private(self):
         job = agent_jobs.start("새 메일 알려 줘", "부탁 " + PRIVATE, private=True)
         self.left(job, out=PRIVATE)

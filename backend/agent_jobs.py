@@ -66,6 +66,7 @@ class Job:
     result: str = ""
     work: str = ""  # the folder of its files and its conversation, which a later job may go on with
     came: dict = field(default_factory=dict)  # the number of an act -> what came of it: kept with the job, for the folder of a private one goes when it ends
+    files: list = field(default_factory=list)  # where the documents it has placed for him are; none of those of a job that reads his mail or calendar
     acts: list = field(default_factory=list, repr=False)  # the numbers of what waits to be done
     waits: str = field(default="", repr=False)  # the question that waits for his button
     looked: float = field(default=0.0, repr=False)
@@ -331,8 +332,12 @@ def taken_up(job: Job, number: int) -> None:
 def _came(job: Job, number: int, outcome: str) -> None:
     """Keeps what came of an act with the job. A leave to search changes nothing outside and is not kept."""
     with _lock:
-        if str(number) not in job.came and act(job, number)[0]["kind"] == "web":
-            return
+        if str(number) not in job.came or outcome == "done":
+            asked = act(job, number)[0]
+            if asked["kind"] == "web" and str(number) not in job.came:
+                return
+            if asked["kind"] == "place" and outcome == "done" and not job.private:
+                job.files += [file["to"] for file in asked["files"] if file["to"] not in job.files]
         job.came[str(number)] = outcome
         _save(job)
 
