@@ -1,0 +1,23 @@
+{
+  "type": "card",
+  "age": 1.5,
+  "asked": true,
+  "form": {
+    "buttons": [
+      {
+        "do": "made-up",
+        "label": "Made up",
+        "value": "made-up-value"
+      }
+    ],
+    "form": "note",
+    "rows": true,
+    "source": "made-up-source",
+    "text": "Made up text.",
+    "title": "Made Up Title"
+  },
+  "id": "s-1",
+  "kind": "note",
+  "life": 1.5,
+  "pending": true
+}

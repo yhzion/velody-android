@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Bridge exchange",
+  "title": "bridge: exchange",
   "$defs": {
-    "health": {
+    "get-404": {
       "type": "object",
       "required": [
         "request",
@@ -12,22 +12,30 @@
         "request": {
           "type": "object",
           "required": [
+            "headers",
             "method",
             "path"
           ],
           "properties": {
+            "headers": {
+              "type": "object"
+            },
             "method": {
+              "type": "string",
               "const": "GET"
             },
             "path": {
-              "const": "/health"
-            },
-            "headers": {
-              "type": "object",
-              "description": "Absent when the request carries no headers; the bridge ignores them for this route."
-            },
-            "body": {
-              "description": "Absent when the request carries no body; the bridge reads no body for this route."
+              "type": "string",
+              "not": {
+                "anyOf": [
+                  {
+                    "pattern": "^/health$"
+                  },
+                  {
+                    "pattern": "^/media/.*$"
+                  }
+                ]
+              }
             }
           },
           "additionalProperties": false
@@ -35,34 +43,101 @@
         "response": {
           "type": "object",
           "required": [
-            "status",
-            "body"
+            "body",
+            "headers",
+            "status"
           ],
           "properties": {
-            "status": {
-              "const": 200
-            },
-            "headers": {
-              "type": "object",
-              "description": "Absent when the response carries no headers; the caller ignores them."
-            },
             "body": {
               "type": "object",
               "required": [
-                "ok",
-                "rex",
-                "llm",
-                "llm_model",
-                "voice",
-                "tts",
-                "haru",
-                "gateway"
+                "error",
+                "ok"
               ],
               "properties": {
-                "ok": {
-                  "const": true
+                "error": {
+                  "type": "string",
+                  "const": "not found"
                 },
-                "rex": {
+                "ok": {
+                  "type": "boolean",
+                  "const": false
+                }
+              },
+              "additionalProperties": false
+            },
+            "headers": {
+              "type": "object",
+              "required": [
+                "Connection",
+                "Content-Length",
+                "Content-Type"
+              ]
+            },
+            "status": {
+              "type": "integer",
+              "const": 404
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "get-health-200": {
+      "type": "object",
+      "required": [
+        "request",
+        "response"
+      ],
+      "properties": {
+        "request": {
+          "type": "object",
+          "required": [
+            "headers",
+            "method",
+            "path"
+          ],
+          "properties": {
+            "headers": {
+              "type": "object"
+            },
+            "method": {
+              "type": "string",
+              "const": "GET"
+            },
+            "path": {
+              "type": "string",
+              "const": "/health"
+            }
+          },
+          "additionalProperties": false
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "body",
+            "headers",
+            "status"
+          ],
+          "properties": {
+            "body": {
+              "type": "object",
+              "required": [
+                "gateway",
+                "haru",
+                "llm",
+                "llm_model",
+                "ok",
+                "rex",
+                "tts",
+                "voice"
+              ],
+              "properties": {
+                "gateway": {
+                  "type": "boolean"
+                },
+                "haru": {
                   "type": "boolean"
                 },
                 "llm": {
@@ -71,20 +146,33 @@
                 "llm_model": {
                   "type": "string"
                 },
-                "voice": {
+                "ok": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "rex": {
                   "type": "boolean"
                 },
                 "tts": {
                   "type": "boolean"
                 },
-                "haru": {
-                  "type": "boolean"
-                },
-                "gateway": {
+                "voice": {
                   "type": "boolean"
                 }
               },
               "additionalProperties": false
+            },
+            "headers": {
+              "type": "object",
+              "required": [
+                "Connection",
+                "Content-Length",
+                "Content-Type"
+              ]
+            },
+            "status": {
+              "type": "integer",
+              "const": 200
             }
           },
           "additionalProperties": false
@@ -92,7 +180,7 @@
       },
       "additionalProperties": false
     },
-    "not_found": {
+    "get-media-id-200": {
       "type": "object",
       "required": [
         "request",
@@ -102,29 +190,21 @@
         "request": {
           "type": "object",
           "required": [
+            "headers",
             "method",
             "path"
           ],
           "properties": {
+            "headers": {
+              "type": "object"
+            },
             "method": {
-              "enum": [
-                "GET",
-                "POST"
-              ]
+              "type": "string",
+              "const": "GET"
             },
             "path": {
-              "type": "string"
-            },
-            "query": {
-              "type": "object",
-              "description": "Absent when the request carries no query; the bridge ignores it for this route."
-            },
-            "headers": {
-              "type": "object",
-              "description": "Absent when the request carries no headers; the bridge ignores them for this route."
-            },
-            "body": {
-              "description": "Absent when the request carries no body; the bridge ignores it for this route."
+              "type": "string",
+              "pattern": "^/media/[^/]+$"
             }
           },
           "additionalProperties": false
@@ -132,32 +212,236 @@
         "response": {
           "type": "object",
           "required": [
-            "status",
-            "body"
+            "body",
+            "headers",
+            "status"
           ],
           "properties": {
-            "status": {
-              "const": 404
+            "body": {
+              "type": "string"
             },
             "headers": {
               "type": "object",
-              "description": "Absent when the response carries no headers; the caller ignores them."
+              "required": [
+                "Accept-Ranges",
+                "Connection",
+                "Content-Length",
+                "Content-Type"
+              ]
             },
+            "status": {
+              "type": "integer",
+              "const": 200
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "get-media-id-206": {
+      "type": "object",
+      "required": [
+        "request",
+        "response"
+      ],
+      "properties": {
+        "request": {
+          "type": "object",
+          "required": [
+            "headers",
+            "method",
+            "path"
+          ],
+          "properties": {
+            "headers": {
+              "type": "object",
+              "required": [
+                "Range"
+              ]
+            },
+            "method": {
+              "type": "string",
+              "const": "GET"
+            },
+            "path": {
+              "type": "string",
+              "pattern": "^/media/[^/]+$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "body",
+            "headers",
+            "status"
+          ],
+          "properties": {
+            "body": {
+              "type": "string"
+            },
+            "headers": {
+              "type": "object",
+              "required": [
+                "Accept-Ranges",
+                "Connection",
+                "Content-Length",
+                "Content-Range",
+                "Content-Type"
+              ]
+            },
+            "status": {
+              "type": "integer",
+              "const": 206
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "get-media-id-404": {
+      "type": "object",
+      "required": [
+        "request",
+        "response"
+      ],
+      "properties": {
+        "request": {
+          "type": "object",
+          "required": [
+            "headers",
+            "method",
+            "path"
+          ],
+          "properties": {
+            "headers": {
+              "type": "object"
+            },
+            "method": {
+              "type": "string",
+              "const": "GET"
+            },
+            "path": {
+              "type": "string",
+              "pattern": "^/media/.*$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "body",
+            "headers",
+            "status"
+          ],
+          "properties": {
             "body": {
               "type": "object",
               "required": [
-                "ok",
-                "error"
+                "error",
+                "ok"
               ],
               "properties": {
-                "ok": {
-                  "const": false
-                },
                 "error": {
+                  "type": "string",
                   "const": "not found"
+                },
+                "ok": {
+                  "type": "boolean",
+                  "const": false
                 }
               },
               "additionalProperties": false
+            },
+            "headers": {
+              "type": "object",
+              "required": [
+                "Content-Type"
+              ]
+            },
+            "status": {
+              "type": "integer",
+              "const": 404
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "post-404": {
+      "type": "object",
+      "required": [
+        "request",
+        "response"
+      ],
+      "properties": {
+        "request": {
+          "type": "object",
+          "required": [
+            "headers",
+            "method",
+            "path"
+          ],
+          "properties": {
+            "body": {
+              "type": "string",
+              "description": "Absent when the request carries no body; the bridge responds 404 whether or not it reads one."
+            },
+            "headers": {
+              "type": "object"
+            },
+            "method": {
+              "type": "string",
+              "const": "POST"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "body",
+            "headers",
+            "status"
+          ],
+          "properties": {
+            "body": {
+              "type": "object",
+              "required": [
+                "error",
+                "ok"
+              ],
+              "properties": {
+                "error": {
+                  "type": "string",
+                  "const": "not found"
+                },
+                "ok": {
+                  "type": "boolean",
+                  "const": false
+                }
+              },
+              "additionalProperties": false
+            },
+            "headers": {
+              "type": "object",
+              "required": [
+                "Connection",
+                "Content-Length",
+                "Content-Type"
+              ]
+            },
+            "status": {
+              "type": "integer",
+              "const": 404
             }
           },
           "additionalProperties": false
@@ -168,10 +452,22 @@
   },
   "oneOf": [
     {
-      "$ref": "#/$defs/health"
+      "$ref": "#/$defs/get-404"
     },
     {
-      "$ref": "#/$defs/not_found"
+      "$ref": "#/$defs/get-health-200"
+    },
+    {
+      "$ref": "#/$defs/get-media-id-200"
+    },
+    {
+      "$ref": "#/$defs/get-media-id-206"
+    },
+    {
+      "$ref": "#/$defs/get-media-id-404"
+    },
+    {
+      "$ref": "#/$defs/post-404"
     }
   ],
   "unevaluatedProperties": false

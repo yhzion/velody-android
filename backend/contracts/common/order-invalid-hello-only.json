@@ -1,0 +1,1 @@
+[{"type":"hello","app":true,"device":"test-device","dpr":1.5,"h":1,"have":{"answer-1":1},"moment":1,"onair":true,"postcardMinutes":1.5,"safe":{"h":1,"w":1,"x":1,"y":1},"seen":true,"version":"cuestream/1","w":1}]

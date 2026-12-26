@@ -1,0 +1,12 @@
+{
+  "type": "queue",
+  "jobs": [
+    {
+      "do": "dev_list",
+      "id": "s-1",
+      "p": true,
+      "s": "ask",
+      "t": "made-up"
+    }
+  ]
+}

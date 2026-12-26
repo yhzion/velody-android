@@ -1,1 +1,1845 @@
-{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"Gateway to stage","$defs":{"card_away":{"type":"object","required":["type","device"],"properties":{"type":{"const":"card_away"},"device":{"type":"string"}},"additionalProperties":false},"clear":{"type":"object","required":["type","device","anew","song"],"properties":{"type":{"const":"clear"},"device":{"type":"string"},"anew":{"type":"boolean"},"song":{"type":"boolean"}},"additionalProperties":false}},"oneOf":[{"$ref":"#/$defs/card_away"},{"$ref":"#/$defs/clear"}],"unevaluatedProperties":false}
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "stage-control: gateway-to-stage",
+  "$defs": {
+    "answered": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "n",
+        "said"
+      ],
+      "properties": {
+        "type": {
+          "const": "answered"
+        },
+        "id": {
+          "type": "string"
+        },
+        "n": {
+          "type": "integer"
+        },
+        "said": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "begin": {
+      "type": "object",
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "const": "begin"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "card": {
+      "type": "object",
+      "required": [
+        "type",
+        "card",
+        "device"
+      ],
+      "properties": {
+        "type": {
+          "const": "card"
+        },
+        "card": {
+          "type": "object",
+          "required": [
+            "asked",
+            "at",
+            "id",
+            "kind",
+            "text",
+            "title"
+          ],
+          "properties": {
+            "ask": {
+              "type": "string",
+              "description": "Absent on cards that are not a model's answer, a scripture or a hymn among them; the stage then has no question of his to draw from."
+            },
+            "asked": {
+              "type": "boolean"
+            },
+            "at": {
+              "type": "number"
+            },
+            "buttons": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "do",
+                  "label",
+                  "value"
+                ],
+                "properties": {
+                  "do": {
+                    "type": "string",
+                    "enum": [
+                      "dev_apart",
+                      "dev_ask",
+                      "dev_drop",
+                      "dev_join",
+                      "dev_list",
+                      "dev_next",
+                      "leave",
+                      "off",
+                      "open",
+                      "repair",
+                      "situation"
+                    ]
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "description": "Absent when the card offers no choice; the stage lays it without buttons."
+            },
+            "hymn": {
+              "type": "integer",
+              "description": "Absent except on a hymn card; the stage looks for no sheet music."
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "location": {
+              "type": [
+                "null",
+                "object"
+              ],
+              "required": [
+                "accuracy",
+                "lat",
+                "lon"
+              ],
+              "properties": {
+                "accuracy": {
+                  "type": [
+                    "null",
+                    "number"
+                  ]
+                },
+                "lat": {
+                  "type": [
+                    "null",
+                    "number"
+                  ]
+                },
+                "lon": {
+                  "type": [
+                    "null",
+                    "number"
+                  ]
+                }
+              },
+              "additionalProperties": false,
+              "description": "Absent on the cards of the dev loop; the stage looks up without a place."
+            },
+            "query": {
+              "type": "string",
+              "description": "Absent when the card is not a model's answer; the stage looks nothing up by name."
+            },
+            "record": {
+              "type": "string",
+              "description": "Absent except on the summary of a conversation; the stage does not read it."
+            },
+            "rows": {
+              "type": "boolean",
+              "const": true,
+              "description": "Absent unless the card is the list of decisions; the stage lays it without rows."
+            },
+            "said": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Absent on the cards of the dev loop; the stage takes it that nothing was said around them."
+            },
+            "search": {
+              "type": "boolean",
+              "description": "Absent when the card is not a model's answer; the stage looks up no facts for it."
+            },
+            "see": {
+              "type": [
+                "null",
+                "object"
+              ],
+              "required": [
+                "en",
+                "ko"
+              ],
+              "properties": {
+                "en": {
+                  "type": "string"
+                },
+                "ko": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "description": "Absent when the card is not a model's answer; the stage fetches no pictures, as it does for null."
+            },
+            "situation": {
+              "type": "string",
+              "enum": [
+                "",
+                "driving",
+                "lecture",
+                "meeting",
+                "singing",
+                "talk",
+                "worship"
+              ],
+              "description": "Absent on the cards of the dev loop; the model that forms the card is told no occasion."
+            },
+            "source": {
+              "type": "string",
+              "description": "Absent except on a scripture card; the stage shows no source of the sender's."
+            },
+            "sum": {
+              "type": [
+                "null",
+                "object"
+              ],
+              "required": [
+                "expr",
+                "unit"
+              ],
+              "properties": {
+                "expr": {
+                  "type": "string"
+                },
+                "unit": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "description": "Absent when the card is not a model's answer; the stage works out no sum, as it does for null."
+            },
+            "term": {
+              "type": "string",
+              "description": "Absent on cards that are about no named thing; the stage does not read it."
+            },
+            "text": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "wiki": {
+              "type": "object",
+              "properties": {
+                "en": {
+                  "type": "string",
+                  "description": "Absent when no English article name is known; the stage looks up only the names that are there."
+                },
+                "ko": {
+                  "type": "string",
+                  "description": "Absent when no Korean article name is known; the stage looks up only the names that are there."
+                }
+              },
+              "additionalProperties": false,
+              "description": "Absent when the card is not a model's answer; the stage then has no article name."
+            }
+          },
+          "additionalProperties": false
+        },
+        "device": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "card_away": {
+      "type": "object",
+      "required": [
+        "type",
+        "device",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "const": "card_away"
+        },
+        "device": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "clear": {
+      "type": "object",
+      "required": [
+        "type",
+        "anew",
+        "device",
+        "song"
+      ],
+      "properties": {
+        "type": {
+          "const": "clear"
+        },
+        "anew": {
+          "type": "boolean"
+        },
+        "device": {
+          "type": "string"
+        },
+        "song": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "dance": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "track"
+      ],
+      "properties": {
+        "type": {
+          "const": "dance"
+        },
+        "id": {
+          "type": "string"
+        },
+        "track": {
+          "type": "object",
+          "required": [
+            "artist",
+            "duration_ms",
+            "id",
+            "title"
+          ],
+          "properties": {
+            "artist": {
+              "type": "string"
+            },
+            "duration_ms": {
+              "type": "integer"
+            },
+            "id": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "facts": {
+      "type": "object",
+      "required": [
+        "type",
+        "data",
+        "id",
+        "private"
+      ],
+      "properties": {
+        "type": {
+          "const": "facts"
+        },
+        "data": {
+          "type": "object"
+        },
+        "id": {
+          "type": "string"
+        },
+        "private": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "lyrics": {
+      "type": "object",
+      "required": [
+        "type",
+        "track"
+      ],
+      "properties": {
+        "type": {
+          "const": "lyrics"
+        },
+        "track": {
+          "type": "object",
+          "required": [
+            "artist",
+            "duration_ms",
+            "id",
+            "lyrics",
+            "lyrics_check",
+            "path",
+            "title",
+            "url"
+          ],
+          "properties": {
+            "artist": {
+              "type": "string"
+            },
+            "duration_ms": {
+              "type": "integer"
+            },
+            "id": {
+              "type": "string"
+            },
+            "lyrics": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "text"
+                ],
+                "properties": {
+                  "t_ms": {
+                    "type": "integer",
+                    "description": "Absent for a line whose time is not known; the stage does not place it by time."
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "lyrics_check": {
+              "type": [
+                "null",
+                "object"
+              ],
+              "required": [
+                "agreement",
+                "by",
+                "confirmed",
+                "script"
+              ],
+              "properties": {
+                "agreement": {
+                  "type": "number"
+                },
+                "by": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "confirmed": {
+                  "type": "boolean"
+                },
+                "script": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            "path": {
+              "type": "string"
+            },
+            "playlist": {
+              "type": "string",
+              "description": "Absent unless the dict was taken from the radio's playlist; the stage does not read it."
+            },
+            "radio": {
+              "type": "boolean",
+              "description": "Absent unless the song was taken from the radio or staged from the local library; the stage takes it as no radio."
+            },
+            "thumbnail": {
+              "type": "string",
+              "description": "Absent for a song of her own and for one known only from the saved playlist or history; the stage does not read it."
+            },
+            "title": {
+              "type": "string"
+            },
+            "ts": {
+              "type": "number",
+              "description": "Absent unless the song was taken from the history of what was played; the stage does not read it."
+            },
+            "url": {
+              "type": "string"
+            },
+            "video": {
+              "type": "object",
+              "required": [
+                "channel",
+                "title"
+              ],
+              "properties": {
+                "channel": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "description": "Absent for a song of her own and for one restored from the saved playlist and staged again; the receiver then has no video to go by."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "outside": {
+      "type": "object",
+      "required": [
+        "type",
+        "device",
+        "location"
+      ],
+      "properties": {
+        "type": {
+          "const": "outside"
+        },
+        "device": {
+          "type": "string"
+        },
+        "location": {
+          "type": [
+            "null",
+            "object"
+          ],
+          "required": [
+            "lat",
+            "lon"
+          ],
+          "properties": {
+            "lat": {
+              "type": "number"
+            },
+            "lon": {
+              "type": "number"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "perform": {
+      "type": "object",
+      "required": [
+        "type",
+        "device",
+        "track"
+      ],
+      "properties": {
+        "type": {
+          "const": "perform"
+        },
+        "device": {
+          "type": "string"
+        },
+        "track": {
+          "type": "object",
+          "required": [
+            "artist",
+            "duration_ms",
+            "id",
+            "lyrics",
+            "path",
+            "title",
+            "url"
+          ],
+          "properties": {
+            "anew": {
+              "type": "boolean",
+              "const": true,
+              "description": "Absent unless he has asked for the song; the stage then leaves one that is on already as it is."
+            },
+            "artist": {
+              "type": "string"
+            },
+            "duration_ms": {
+              "type": "integer"
+            },
+            "edition": {
+              "type": "string",
+              "description": "No sender in the tree sends it; the receiver reads it when it is there."
+            },
+            "id": {
+              "type": "string"
+            },
+            "lyrics": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "text"
+                ],
+                "properties": {
+                  "t_ms": {
+                    "type": "integer",
+                    "description": "Absent for a line whose time is not known; the stage does not place it by time."
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "lyrics_check": {
+              "type": [
+                "null",
+                "object"
+              ],
+              "required": [
+                "agreement",
+                "by",
+                "confirmed",
+                "script"
+              ],
+              "properties": {
+                "agreement": {
+                  "type": "number"
+                },
+                "by": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "confirmed": {
+                  "type": "boolean"
+                },
+                "script": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "description": "Absent for a song of her own; the stage takes it that nothing has confirmed the words, which without a video are used as they are."
+            },
+            "lyrics_late": {
+              "type": "boolean",
+              "const": true,
+              "description": "Absent when the words came with the song; the stage then waits for none."
+            },
+            "path": {
+              "type": "string"
+            },
+            "playlist": {
+              "type": "string",
+              "description": "Absent unless the dict was taken from the radio's playlist; the stage does not read it."
+            },
+            "radio": {
+              "type": "boolean",
+              "description": "Absent unless the song was taken from the radio or staged from the local library; the stage takes it as no radio."
+            },
+            "thumbnail": {
+              "type": "string",
+              "description": "Absent for a song of her own and for one known only from the saved playlist or history; the stage does not read it."
+            },
+            "title": {
+              "type": "string"
+            },
+            "ts": {
+              "type": "number",
+              "description": "Absent unless the song was taken from the history of what was played; the stage does not read it."
+            },
+            "url": {
+              "type": "string"
+            },
+            "video": {
+              "type": "object",
+              "required": [
+                "channel",
+                "title"
+              ],
+              "properties": {
+                "channel": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "description": "Absent for a song of her own and for one restored from the saved playlist and staged again; the receiver then has no video to go by."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "prepare": {
+      "type": "object",
+      "required": [
+        "type",
+        "device",
+        "track"
+      ],
+      "properties": {
+        "type": {
+          "const": "prepare"
+        },
+        "device": {
+          "type": "string"
+        },
+        "track": {
+          "type": "object",
+          "required": [
+            "artist",
+            "duration_ms",
+            "id",
+            "lyrics",
+            "path",
+            "title",
+            "url"
+          ],
+          "properties": {
+            "artist": {
+              "type": "string"
+            },
+            "duration_ms": {
+              "type": "integer"
+            },
+            "edition": {
+              "type": "string",
+              "description": "No sender in the tree sends it; the receiver reads it when it is there."
+            },
+            "id": {
+              "type": "string"
+            },
+            "lyrics": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "text"
+                ],
+                "properties": {
+                  "t_ms": {
+                    "type": "integer",
+                    "description": "Absent for a line whose time is not known; the stage does not place it by time."
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "lyrics_check": {
+              "type": [
+                "null",
+                "object"
+              ],
+              "required": [
+                "agreement",
+                "by",
+                "confirmed",
+                "script"
+              ],
+              "properties": {
+                "agreement": {
+                  "type": "number"
+                },
+                "by": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "confirmed": {
+                  "type": "boolean"
+                },
+                "script": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "description": "Absent for a song of her own; the stage takes it that nothing has confirmed the words, which without a video are used as they are."
+            },
+            "lyrics_late": {
+              "type": "boolean",
+              "const": true,
+              "description": "Absent when the words came with the song; the stage then waits for none."
+            },
+            "path": {
+              "type": "string"
+            },
+            "playlist": {
+              "type": "string",
+              "description": "Absent unless the dict was taken from the radio's playlist; the stage does not read it."
+            },
+            "radio": {
+              "type": "boolean",
+              "description": "Absent unless the song was taken from the radio or staged from the local library; the stage takes it as no radio."
+            },
+            "thumbnail": {
+              "type": "string",
+              "description": "Absent for a song of her own and for one known only from the saved playlist or history; the stage does not read it."
+            },
+            "title": {
+              "type": "string"
+            },
+            "ts": {
+              "type": "number",
+              "description": "Absent unless the song was taken from the history of what was played; the stage does not read it."
+            },
+            "url": {
+              "type": "string"
+            },
+            "video": {
+              "type": "object",
+              "required": [
+                "channel",
+                "title"
+              ],
+              "properties": {
+                "channel": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "description": "Absent for a song of her own and for one restored from the saved playlist and staged again; the receiver then has no video to go by."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "question": {
+      "type": "object",
+      "required": [
+        "type",
+        "device",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "const": "question"
+        },
+        "buttons": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "answer",
+              "label"
+            ],
+            "properties": {
+              "answer": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "description": "Absent in this shape: the answer is taken off the screen."
+        },
+        "device": {
+          "type": "string"
+        },
+        "done": {
+          "type": "boolean",
+          "const": true,
+          "description": "Absent in this shape: a question is put to him."
+        },
+        "id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string",
+          "description": "Absent in this shape: the answer is taken off the screen."
+        },
+        "ttl_s": {
+          "type": "number",
+          "description": "Absent in this shape: the answer is taken off the screen."
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "type",
+            "buttons",
+            "device",
+            "id",
+            "text",
+            "ttl_s"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "device",
+            "done",
+            "id"
+          ]
+        }
+      ],
+      "if": {
+        "required": [
+          "type",
+          "buttons",
+          "device",
+          "id",
+          "text",
+          "ttl_s"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "required": [
+          "type",
+          "buttons",
+          "device",
+          "id",
+          "text",
+          "ttl_s"
+        ],
+        "properties": {
+          "type": {
+            "const": "question"
+          },
+          "buttons": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "answer",
+                "label"
+              ],
+              "properties": {
+                "answer": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "device": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "ttl_s": {
+            "type": "number"
+          }
+        },
+        "additionalProperties": false
+      },
+      "else": {
+        "type": "object",
+        "required": [
+          "type",
+          "device",
+          "done",
+          "id"
+        ],
+        "properties": {
+          "type": {
+            "const": "question"
+          },
+          "device": {
+            "type": "string"
+          },
+          "done": {
+            "type": "boolean",
+            "const": true
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "queue": {
+      "type": "object",
+      "required": [
+        "type",
+        "device",
+        "jobs"
+      ],
+      "properties": {
+        "type": {
+          "const": "queue"
+        },
+        "device": {
+          "type": "string"
+        },
+        "jobs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "p",
+              "s",
+              "t"
+            ],
+            "properties": {
+              "do": {
+                "type": "string",
+                "const": "dev_list",
+                "description": "Absent when the pill comes from a working job rather than from the list of decisions to be made; the stage keeps the whole list as sent."
+              },
+              "id": {
+                "type": "string"
+              },
+              "p": {
+                "type": "boolean"
+              },
+              "s": {
+                "type": "string",
+                "enum": [
+                  "ask",
+                  "run",
+                  "wait"
+                ]
+              },
+              "t": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "saying": {
+      "type": "object",
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "const": "saying"
+        },
+        "done": {
+          "type": "boolean",
+          "const": true,
+          "description": "Absent in this shape: a piece of a lesson sentence sounds."
+        },
+        "from": {
+          "type": "integer",
+          "description": "Absent in this shape: she does not go on."
+        },
+        "id": {
+          "type": "string"
+        },
+        "lasts": {
+          "type": "number",
+          "description": "Absent in this shape: she does not go on."
+        },
+        "n": {
+          "type": "integer",
+          "description": "Absent in this shape: she does not go on."
+        },
+        "to": {
+          "type": "integer",
+          "description": "Absent in this shape: she does not go on."
+        },
+        "wait": {
+          "type": "number",
+          "description": "Absent in this shape: she does not go on."
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "type",
+            "done",
+            "id"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "from",
+            "id",
+            "lasts",
+            "n",
+            "to",
+            "wait"
+          ]
+        }
+      ],
+      "if": {
+        "required": [
+          "type",
+          "done",
+          "id"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "required": [
+          "type",
+          "done",
+          "id"
+        ],
+        "properties": {
+          "type": {
+            "const": "saying"
+          },
+          "done": {
+            "type": "boolean",
+            "const": true
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "else": {
+        "type": "object",
+        "required": [
+          "type",
+          "from",
+          "id",
+          "lasts",
+          "n",
+          "to",
+          "wait"
+        ],
+        "properties": {
+          "type": {
+            "const": "saying"
+          },
+          "from": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "lasts": {
+            "type": "number"
+          },
+          "n": {
+            "type": "integer"
+          },
+          "to": {
+            "type": "integer"
+          },
+          "wait": {
+            "type": "number"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "scout": {
+      "type": "object",
+      "required": [
+        "type",
+        "tracks"
+      ],
+      "properties": {
+        "type": {
+          "const": "scout"
+        },
+        "tracks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "artist",
+              "duration_ms",
+              "id",
+              "title"
+            ],
+            "properties": {
+              "artist": {
+                "type": "string"
+              },
+              "duration_ms": {
+                "type": "integer"
+              },
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "show": {
+      "type": "object",
+      "required": [
+        "type",
+        "ask",
+        "device",
+        "id",
+        "location"
+      ],
+      "properties": {
+        "type": {
+          "const": "show"
+        },
+        "ask": {
+          "type": "string"
+        },
+        "before": {
+          "type": "string",
+          "description": "Absent in this shape: an answer is put on the screen."
+        },
+        "choices": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Absent in this shape: a lesson is prepared."
+        },
+        "data": {
+          "type": [
+            "null",
+            "object"
+          ],
+          "description": "Absent in this shape: a lesson is prepared."
+        },
+        "device": {
+          "type": "string"
+        },
+        "guests": {
+          "type": "boolean",
+          "description": "Absent in this shape: a lesson is prepared."
+        },
+        "id": {
+          "type": "string"
+        },
+        "kept": {
+          "type": "string",
+          "description": "Absent in this shape: an answer is put on the screen."
+        },
+        "key": {
+          "type": "string",
+          "description": "No sender in the tree sends it; the receiver reads it when it is there."
+        },
+        "lesson": {
+          "type": "boolean",
+          "const": true,
+          "description": "Absent in this shape: an answer is put on the screen."
+        },
+        "location": {
+          "type": [
+            "null",
+            "object"
+          ],
+          "required": [
+            "lat",
+            "lon"
+          ],
+          "properties": {
+            "lat": {
+              "type": "number"
+            },
+            "lon": {
+              "type": "number"
+            }
+          },
+          "additionalProperties": false
+        },
+        "look_up": {
+          "type": "boolean",
+          "description": "Absent in this shape: a lesson is prepared."
+        },
+        "model": {
+          "type": "string",
+          "description": "No sender in the tree sends it; the receiver reads it when it is there."
+        },
+        "optional": {
+          "type": "boolean",
+          "description": "Absent in this shape: a lesson is prepared."
+        },
+        "private": {
+          "type": "boolean",
+          "description": "Absent in this shape: a lesson is prepared."
+        },
+        "wait": {
+          "type": "string",
+          "description": "Absent in this shape: an answer is put on the screen."
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "type",
+            "ask",
+            "before",
+            "device",
+            "id",
+            "kept",
+            "lesson",
+            "location",
+            "wait"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "ask",
+            "choices",
+            "data",
+            "device",
+            "guests",
+            "id",
+            "location",
+            "look_up",
+            "optional",
+            "private"
+          ]
+        }
+      ],
+      "if": {
+        "required": [
+          "type",
+          "ask",
+          "before",
+          "device",
+          "id",
+          "kept",
+          "lesson",
+          "location",
+          "wait"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "required": [
+          "type",
+          "ask",
+          "before",
+          "device",
+          "id",
+          "kept",
+          "lesson",
+          "location",
+          "wait"
+        ],
+        "properties": {
+          "type": {
+            "const": "show"
+          },
+          "ask": {
+            "type": "string"
+          },
+          "before": {
+            "type": "string"
+          },
+          "device": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kept": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string",
+            "description": "No sender in the tree sends it; the receiver reads it when it is there."
+          },
+          "lesson": {
+            "type": "boolean",
+            "const": true
+          },
+          "location": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "required": [
+              "lat",
+              "lon"
+            ],
+            "properties": {
+              "lat": {
+                "type": "number"
+              },
+              "lon": {
+                "type": "number"
+              }
+            },
+            "additionalProperties": false
+          },
+          "model": {
+            "type": "string",
+            "description": "No sender in the tree sends it; the receiver reads it when it is there."
+          },
+          "wait": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "else": {
+        "type": "object",
+        "required": [
+          "type",
+          "ask",
+          "choices",
+          "data",
+          "device",
+          "guests",
+          "id",
+          "location",
+          "look_up",
+          "optional",
+          "private"
+        ],
+        "properties": {
+          "type": {
+            "const": "show"
+          },
+          "ask": {
+            "type": "string"
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "data": {
+            "type": [
+              "null",
+              "object"
+            ]
+          },
+          "device": {
+            "type": "string"
+          },
+          "guests": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string",
+            "description": "No sender in the tree sends it; the receiver reads it when it is there."
+          },
+          "location": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "required": [
+              "lat",
+              "lon"
+            ],
+            "properties": {
+              "lat": {
+                "type": "number"
+              },
+              "lon": {
+                "type": "number"
+              }
+            },
+            "additionalProperties": false
+          },
+          "look_up": {
+            "type": "boolean"
+          },
+          "model": {
+            "type": "string",
+            "description": "No sender in the tree sends it; the receiver reads it when it is there."
+          },
+          "optional": {
+            "type": "boolean"
+          },
+          "private": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "speech": {
+      "type": "object",
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "const": "speech"
+        },
+        "device": {
+          "type": "string",
+          "description": "Absent in this shape: the one thought to remember follows."
+        },
+        "id": {
+          "type": "string"
+        },
+        "occasion": {
+          "type": "string",
+          "description": "Absent in this shape: the one thought to remember follows."
+        },
+        "thought": {
+          "type": "string",
+          "description": "Absent in this shape: she speaks to people who are there."
+        },
+        "to": {
+          "type": "string",
+          "description": "Absent in this shape: the one thought to remember follows."
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "type",
+            "device",
+            "id",
+            "occasion",
+            "to"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "id",
+            "thought"
+          ]
+        }
+      ],
+      "if": {
+        "required": [
+          "type",
+          "device",
+          "id",
+          "occasion",
+          "to"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "required": [
+          "type",
+          "device",
+          "id",
+          "occasion",
+          "to"
+        ],
+        "properties": {
+          "type": {
+            "const": "speech"
+          },
+          "device": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "occasion": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "else": {
+        "type": "object",
+        "required": [
+          "type",
+          "id",
+          "thought"
+        ],
+        "properties": {
+          "type": {
+            "const": "speech"
+          },
+          "id": {
+            "type": "string"
+          },
+          "thought": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "support": {
+      "type": "object",
+      "required": [
+        "type",
+        "device",
+        "state"
+      ],
+      "properties": {
+        "type": {
+          "const": "support"
+        },
+        "device": {
+          "type": "string"
+        },
+        "state": {
+          "type": "object",
+          "required": [
+            "hint",
+            "label",
+            "listening",
+            "on",
+            "record",
+            "situation",
+            "situations"
+          ],
+          "properties": {
+            "hint": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "listening": {
+              "type": "boolean"
+            },
+            "on": {
+              "type": "boolean"
+            },
+            "record": {
+              "type": "string"
+            },
+            "situation": {
+              "type": "string",
+              "enum": [
+                "",
+                "driving",
+                "lecture",
+                "meeting",
+                "singing",
+                "talk",
+                "worship"
+              ]
+            },
+            "situations": {
+              "type": "object",
+              "required": [
+                "driving",
+                "lecture",
+                "meeting",
+                "singing",
+                "talk",
+                "worship"
+              ],
+              "properties": {
+                "driving": {
+                  "type": "string"
+                },
+                "lecture": {
+                  "type": "string"
+                },
+                "meeting": {
+                  "type": "string"
+                },
+                "singing": {
+                  "type": "string"
+                },
+                "talk": {
+                  "type": "string"
+                },
+                "worship": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "wish": {
+      "type": "object",
+      "required": [
+        "type",
+        "device",
+        "id",
+        "wish"
+      ],
+      "properties": {
+        "type": {
+          "const": "wish"
+        },
+        "device": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "wish": {
+          "type": "object",
+          "properties": {
+            "away": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "letters",
+                  "velody"
+                ]
+              },
+              "description": "Absent when the wish takes nothing off this song; the stage leaves what stands on this song alone."
+            },
+            "back": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "letters",
+                  "velody"
+                ]
+              },
+              "description": "Absent when the wish brings nothing back on this song; the stage leaves what stands on this song alone."
+            },
+            "color": {
+              "type": "string",
+              "description": "Absent when the wish does not mention a colour; the stage leaves the current colour alone."
+            },
+            "letters": {
+              "type": "string",
+              "enum": [
+                "larger",
+                "smaller",
+                "usual"
+              ],
+              "description": "Absent when the wish does not mention the size of the letters; the stage leaves the current letter size alone."
+            },
+            "text": {
+              "type": "string",
+              "description": "Absent when the wish does not add words of his own; the stage adds no look from words."
+            },
+            "translation": {
+              "type": [
+                "boolean",
+                "string"
+              ],
+              "enum": [
+                "usual",
+                false,
+                true
+              ],
+              "description": "Absent when the wish does not mention translation; the stage leaves the current translation setting alone."
+            },
+            "usual": {
+              "type": "boolean",
+              "const": true,
+              "description": "Absent when the wish does not ask for everything as at first; the stage keeps the wishes that hold."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/answered"
+    },
+    {
+      "$ref": "#/$defs/begin"
+    },
+    {
+      "$ref": "#/$defs/card"
+    },
+    {
+      "$ref": "#/$defs/card_away"
+    },
+    {
+      "$ref": "#/$defs/clear"
+    },
+    {
+      "$ref": "#/$defs/dance"
+    },
+    {
+      "$ref": "#/$defs/facts"
+    },
+    {
+      "$ref": "#/$defs/lyrics"
+    },
+    {
+      "$ref": "#/$defs/outside"
+    },
+    {
+      "$ref": "#/$defs/perform"
+    },
+    {
+      "$ref": "#/$defs/prepare"
+    },
+    {
+      "$ref": "#/$defs/question"
+    },
+    {
+      "$ref": "#/$defs/queue"
+    },
+    {
+      "$ref": "#/$defs/saying"
+    },
+    {
+      "$ref": "#/$defs/scout"
+    },
+    {
+      "$ref": "#/$defs/show"
+    },
+    {
+      "$ref": "#/$defs/speech"
+    },
+    {
+      "$ref": "#/$defs/support"
+    },
+    {
+      "$ref": "#/$defs/wish"
+    }
+  ],
+  "unevaluatedProperties": false
+}

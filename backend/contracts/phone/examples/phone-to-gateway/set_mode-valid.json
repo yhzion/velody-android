@@ -1,0 +1,6 @@
+{
+  "type": "set_mode",
+  "mode": "tap",
+  "reason": "orb_hold",
+  "aecho": true
+}

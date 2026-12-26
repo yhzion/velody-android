@@ -1,0 +1,47 @@
+{
+  "type": "dance",
+  "id": "s-1",
+  "plan": {
+    "final": "made-up-move",
+    "hook": [
+      "made-up"
+    ],
+    "own": {},
+    "point": {
+      "at": [
+        1.5
+      ],
+      "bends": "made-up-bends",
+      "counts": 1,
+      "fingers": "made-up-fingers",
+      "full": {
+        "bends": "made-up-bends",
+        "counts": 1,
+        "fingers": "made-up-fingers",
+        "from": 1,
+        "keys": 1,
+        "seen": [
+          [
+            1,
+            2
+          ]
+        ],
+        "table": "made-up-table"
+      },
+      "hands": [
+        "made-up"
+      ],
+      "keys": 1,
+      "kind": "fancy",
+      "name": "Made up name",
+      "says": "made-up",
+      "sure": 1,
+      "table": "made-up-table",
+      "text": "Made up text."
+    },
+    "sections": {},
+    "styles": [
+      "made-up"
+    ]
+  }
+}

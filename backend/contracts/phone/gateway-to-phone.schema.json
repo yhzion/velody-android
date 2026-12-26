@@ -1,1 +1,873 @@
-{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"Gateway to phone","$defs":{"welcome":{"type":"object","required":["type","session","server_version","features"],"properties":{"type":{"const":"welcome"},"session":{"type":"string"},"server_version":{"type":"string"},"features":{"type":"array","items":{"type":"string"}}},"additionalProperties":false},"state":{"type":"object","required":["type","state"],"properties":{"type":{"const":"state"},"state":{"enum":["idle","listening","thinking","speaking"]}},"additionalProperties":false}},"oneOf":[{"$ref":"#/$defs/welcome"},{"$ref":"#/$defs/state"}],"unevaluatedProperties":false,"binary":{"encoding":"pcm_s16le","sample_rate":24000,"channels":1}}
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "phone: gateway-to-phone",
+  "$defs": {
+    "app_update": {
+      "type": "object",
+      "required": [
+        "type",
+        "version"
+      ],
+      "properties": {
+        "type": {
+          "const": "app_update"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "assistant_text": {
+      "type": "object",
+      "required": [
+        "type",
+        "delta"
+      ],
+      "properties": {
+        "type": {
+          "const": "assistant_text"
+        },
+        "delta": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "connectors": {
+      "type": "object",
+      "required": [
+        "type",
+        "items"
+      ],
+      "properties": {
+        "type": {
+          "const": "connectors"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "about",
+              "account",
+              "again",
+              "by",
+              "connect",
+              "disconnect",
+              "id",
+              "name",
+              "note",
+              "read",
+              "reads",
+              "share",
+              "state",
+              "status",
+              "trouble"
+            ],
+            "properties": {
+              "about": {
+                "type": "string"
+              },
+              "account": {
+                "type": "string"
+              },
+              "again": {
+                "type": "string"
+              },
+              "by": {
+                "type": "string"
+              },
+              "connect": {
+                "type": "string"
+              },
+              "disconnect": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string",
+                "enum": [
+                  "company",
+                  "microsoft"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "note": {
+                "type": "string"
+              },
+              "read": {
+                "type": "string"
+              },
+              "reads": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "on",
+                    "title"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "enum": [
+                        "calendar",
+                        "mail"
+                      ]
+                    },
+                    "on": {
+                      "type": "boolean"
+                    },
+                    "title": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "share": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "off",
+                  "on",
+                  "unknown"
+                ]
+              },
+              "status": {
+                "type": "string"
+              },
+              "trouble": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "error": {
+      "type": "object",
+      "required": [
+        "type",
+        "code",
+        "message"
+      ],
+      "properties": {
+        "type": {
+          "const": "error"
+        },
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "mode": {
+      "type": "object",
+      "required": [
+        "type",
+        "mode",
+        "reason"
+      ],
+      "properties": {
+        "type": {
+          "const": "mode"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "continuous",
+            "idle",
+            "tap"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "models": {
+      "type": "object",
+      "required": [
+        "type",
+        "current",
+        "error",
+        "items",
+        "roles"
+      ],
+      "properties": {
+        "type": {
+          "const": "models"
+        },
+        "current": {
+          "type": "object",
+          "required": [
+            "agent",
+            "app",
+            "cards",
+            "dance",
+            "eyes",
+            "fast",
+            "lesson",
+            "lyrics",
+            "mind",
+            "notes",
+            "screen",
+            "song",
+            "speech",
+            "support"
+          ]
+        },
+        "error": {
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "provider"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "about",
+              "id",
+              "title"
+            ],
+            "properties": {
+              "about": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "music": {
+      "type": "object",
+      "required": [
+        "type",
+        "action",
+        "track",
+        "tracks"
+      ],
+      "properties": {
+        "type": {
+          "const": "music"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "next",
+            "offer",
+            "pause",
+            "play",
+            "queue",
+            "resume",
+            "stop"
+          ]
+        },
+        "track": {
+          "type": [
+            "null",
+            "object"
+          ],
+          "required": [
+            "artist",
+            "duration_ms",
+            "id",
+            "title",
+            "url"
+          ],
+          "properties": {
+            "artist": {
+              "type": "string"
+            },
+            "duration_ms": {
+              "type": "integer"
+            },
+            "id": {
+              "type": "string"
+            },
+            "lyrics": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "text"
+                ],
+                "properties": {
+                  "t_ms": {
+                    "type": "integer",
+                    "description": "Absent on lines whose words came from the web without times; the phone reads no lyrics."
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "description": "Absent on the podcast episode, on radio tracks and on offered tracks; an empty list while the words are still looked for. The phone reads no lyrics."
+            },
+            "lyrics_check": {
+              "type": [
+                "null",
+                "object"
+              ],
+              "required": [
+                "agreement",
+                "by",
+                "confirmed",
+                "script"
+              ],
+              "properties": {
+                "agreement": {
+                  "type": "number"
+                },
+                "by": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "confirmed": {
+                  "type": "boolean"
+                },
+                "script": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "description": "Absent on the podcast episode, on radio tracks and on offered tracks; null when no version of the words was confirmed. The phone reads none of it."
+            },
+            "lyrics_late": {
+              "type": "boolean",
+              "const": true,
+              "description": "True only while the words of the song are still looked for; gone once they arrive. The phone reads no flag."
+            },
+            "path": {
+              "type": "string",
+              "description": "Absent on the podcast episode, on radio tracks and on offered tracks; the phone reads no path."
+            },
+            "playlist": {
+              "type": [
+                "null",
+                "string"
+              ],
+              "description": "Absent on the podcast episode, which belongs to no playlist; the phone then takes null."
+            },
+            "radio": {
+              "type": "boolean",
+              "const": true,
+              "description": "Absent unless the workstation filled the track in from its own library; the phone then takes false."
+            },
+            "thumbnail": {
+              "type": "string",
+              "description": "Absent on the podcast episode and on radio tracks; the phone reads no thumbnail."
+            },
+            "title": {
+              "type": "string"
+            },
+            "ts": {
+              "type": "number",
+              "description": "Present only on radio tracks, which carry when the song was last played; the phone reads no ts."
+            },
+            "url": {
+              "type": "string"
+            },
+            "video": {
+              "type": "object",
+              "required": [
+                "channel",
+                "title"
+              ],
+              "properties": {
+                "channel": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "description": "Absent on the podcast episode; the phone reads no video."
+            }
+          },
+          "additionalProperties": false
+        },
+        "tracks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "artist",
+              "duration_ms",
+              "id",
+              "title"
+            ],
+            "properties": {
+              "artist": {
+                "type": "string"
+              },
+              "duration_ms": {
+                "type": "integer"
+              },
+              "id": {
+                "type": "string"
+              },
+              "lyrics": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "text"
+                  ],
+                  "properties": {
+                    "t_ms": {
+                      "type": "integer",
+                      "description": "Absent on lines whose words came from the web without times; the phone reads no lyrics."
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "description": "Absent on offered tracks, on the podcast episode and on radio tracks; an empty list while the words are still looked for. The phone reads no lyrics."
+              },
+              "lyrics_check": {
+                "type": [
+                  "null",
+                  "object"
+                ],
+                "required": [
+                  "agreement",
+                  "by",
+                  "confirmed",
+                  "script"
+                ],
+                "properties": {
+                  "agreement": {
+                    "type": "number"
+                  },
+                  "by": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "confirmed": {
+                    "type": "boolean"
+                  },
+                  "script": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false,
+                "description": "Absent on offered tracks, on the podcast episode and on radio tracks; null when no version of the words was confirmed. The phone reads none of it."
+              },
+              "lyrics_late": {
+                "type": "boolean",
+                "const": true,
+                "description": "True only while the words of the song are still looked for; gone once they arrive. The phone reads no flag."
+              },
+              "path": {
+                "type": "string",
+                "description": "Absent on offered tracks, on the podcast episode and on radio tracks; the phone reads no path."
+              },
+              "playlist": {
+                "type": [
+                  "null",
+                  "string"
+                ],
+                "description": "Absent on the podcast episode and on offered tracks; the phone then takes null."
+              },
+              "radio": {
+                "type": "boolean",
+                "const": true,
+                "description": "Absent unless the workstation filled the track in from its own library; the phone then takes false."
+              },
+              "thumbnail": {
+                "type": "string",
+                "description": "Absent on the podcast episode and on radio tracks; the phone reads no thumbnail."
+              },
+              "title": {
+                "type": "string"
+              },
+              "ts": {
+                "type": "number",
+                "description": "Present only on radio tracks, which carry when the song was last played; the phone reads no ts."
+              },
+              "url": {
+                "type": "string",
+                "description": "Absent on offered tracks whose recording has not been fetched yet; the phone then keeps the track with no link to play."
+              },
+              "video": {
+                "type": "object",
+                "required": [
+                  "channel",
+                  "title"
+                ],
+                "properties": {
+                  "channel": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false,
+                "description": "Absent on the podcast episode; the phone reads no video."
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "pong": {
+      "type": "object",
+      "required": [
+        "type",
+        "t"
+      ],
+      "properties": {
+        "type": {
+          "const": "pong"
+        },
+        "t": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "question": {
+      "type": "object",
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "const": "question"
+        },
+        "buttons": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "answer",
+              "label"
+            ],
+            "properties": {
+              "answer": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "description": "Absent in this shape: it is over."
+        },
+        "done": {
+          "type": "boolean",
+          "const": true,
+          "description": "Absent in this shape: a question is put."
+        },
+        "id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string",
+          "description": "Absent in this shape: it is over."
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "type",
+            "buttons",
+            "id",
+            "text"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "done",
+            "id"
+          ]
+        }
+      ],
+      "if": {
+        "required": [
+          "type",
+          "buttons",
+          "id",
+          "text"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "required": [
+          "type",
+          "buttons",
+          "id",
+          "text"
+        ],
+        "properties": {
+          "type": {
+            "const": "question"
+          },
+          "buttons": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "answer",
+                "label"
+              ],
+              "properties": {
+                "answer": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "else": {
+        "type": "object",
+        "required": [
+          "type",
+          "done",
+          "id"
+        ],
+        "properties": {
+          "type": {
+            "const": "question"
+          },
+          "done": {
+            "type": "boolean",
+            "const": true
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "sign_in": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "url"
+      ],
+      "properties": {
+        "type": {
+          "const": "sign_in"
+        },
+        "id": {
+          "type": "string",
+          "const": "microsoft"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "state": {
+      "type": "object",
+      "required": [
+        "type",
+        "state"
+      ],
+      "properties": {
+        "type": {
+          "const": "state"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "idle",
+            "listening",
+            "speaking",
+            "thinking"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "user_text": {
+      "type": "object",
+      "required": [
+        "type",
+        "final",
+        "seq",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "const": "user_text"
+        },
+        "final": {
+          "type": "boolean",
+          "const": true
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "welcome": {
+      "type": "object",
+      "required": [
+        "type",
+        "features",
+        "server_version",
+        "session"
+      ],
+      "properties": {
+        "type": {
+          "const": "welcome"
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "connectors",
+              "haru",
+              "memory",
+              "models",
+              "music",
+              "question",
+              "stage",
+              "stop_phrase",
+              "wake"
+            ]
+          }
+        },
+        "server_version": {
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/app_update"
+    },
+    {
+      "$ref": "#/$defs/assistant_text"
+    },
+    {
+      "$ref": "#/$defs/connectors"
+    },
+    {
+      "$ref": "#/$defs/error"
+    },
+    {
+      "$ref": "#/$defs/mode"
+    },
+    {
+      "$ref": "#/$defs/models"
+    },
+    {
+      "$ref": "#/$defs/music"
+    },
+    {
+      "$ref": "#/$defs/pong"
+    },
+    {
+      "$ref": "#/$defs/question"
+    },
+    {
+      "$ref": "#/$defs/sign_in"
+    },
+    {
+      "$ref": "#/$defs/state"
+    },
+    {
+      "$ref": "#/$defs/user_text"
+    },
+    {
+      "$ref": "#/$defs/welcome"
+    }
+  ],
+  "unevaluatedProperties": false,
+  "binary": {
+    "encoding": "pcm_s16le",
+    "sample_rate": 24000,
+    "channels": 1
+  }
+}

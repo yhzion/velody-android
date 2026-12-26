@@ -1,10 +1,17 @@
 {
   "type": "welcome",
-  "session": "s-1",
-  "server_version": "1.2.33",
+  "session": "test-session",
+  "server_version": "1.2.35",
   "features": [
     "haru",
-    "wake"
+    "wake",
+    "stop_phrase",
+    "stage",
+    "music",
+    "memory",
+    "models",
+    "question",
+    "connectors"
   ],
   "extra": 1
 }

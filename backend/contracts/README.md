@@ -10,6 +10,9 @@ The schemas in this directory decide what each side may send. When prose differs
 | stage-control | 8122, `/control` | `stage-control/gateway-to-stage.schema.json`, `stage-control/stage-to-gateway.schema.json` | Gateway: `backend/stage_link.py`; stage: `backend/stage/director.py` | gateway |
 | stage-page | 8122, `/ws` | `stage-page/page-to-stage.schema.json`, `stage-page/stage-to-page.schema.json` | Page: `backend/stage/web/stage.js`; stage: `backend/stage/director.py` | page |
 | bridge | 8120, HTTP | `bridge/exchange.schema.json` | Bridge: `backend/server.py`; caller: the client | client |
+| page-app | inside the app, `window.velody` and `velodyNative` | `page-app/page-to-app.schema.json`, `page-app/app-to-page.schema.json` | Page: `backend/stage/web/stage.js`; app: `app/src/main/java/io/github/yhzion/velody/ui/StageLink.kt` | app |
+
+The README of each line says who may open it, in what order messages come, who sends and reads each one, what happens when it breaks, and where the two ends differ today.
 
 ## Form
 
@@ -37,28 +40,9 @@ The largest message of each line: 8121 is 4 MiB (`backend/voice_gateway.py:2242-
 
 ## Examples
 
-Every valid example is a message or exchange the code sends or answers today. All texts are made up.
+Every valid example is a message or exchange the code sends or answers today, or, where nobody sends one, the shape its reader takes. All texts are made up. Where each message is built stands in the README of its line.
 
 `examples` asks of names and edits: each example file is named, in ASCII, `NAME-valid.json`, `NAME-valid-*.json`, `NAME-invalid-*.json` or `NAME-valid.pcm` / `NAME-valid-*.pcm` / `NAME-invalid-*.pcm`, with `NAME` a `$def` of its direction (a frame takes any `NAME`); each `$def` has a valid and a refused example, and a direction with `binary` has a valid and a refused frame. A refused JSON example differs from a `-valid` example of the same `NAME` in exactly one JSON path, counted key by key and index by index, and the refused line names that path.
-
-| Example | Sent or answered at |
-|---|---|
-| `welcome-valid.json` | `backend/voice_gateway.py:2158` (`PhoneSession.run`) |
-| `state-valid.json` | `backend/voice_gateway.py:628` (`PhoneSession.set_state`) |
-| `audio-valid.pcm` (gateway to phone) | `backend/voice_gateway.py:572-578` (`PhoneSession.send_audio`) |
-| `hello-valid.json` | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:34-56` (`WireCodec.hello`) |
-| `ping-valid.json` | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:116` (`WireCodec.ping`) |
-| `audio-valid.pcm` (phone to gateway) | `app/src/main/java/io/github/yhzion/velody/voice/VoiceSocket.kt:176-179` (`VoiceSocket.sendBinary`) |
-| `card_away-valid.json` | `backend/stage_link.py:179-181` (`StageLink.card_away`) |
-| `clear-valid.json` | `backend/stage_link.py:183-185` (`StageLink.clear`) |
-| `facts-valid.json` | `backend/stage/director.py:491` (`Session.ask`) |
-| `next-valid.json` | `backend/stage/director.py:844` (`produce.announce`) |
-| `onair-valid.json` | `backend/stage/web/stage.js:2982-2991` (`setOnAir`) |
-| `steer-valid.json` | `backend/stage/web/stage.js:2867-2869` (`stageEl`) |
-| `moment-valid.json` | `backend/stage/director.py:165-171` (`Session.send`) |
-| `watched-valid.json` | `backend/stage/director.py:247` (`Session.tell_page_who_looks`) |
-| `health-valid.json` | `backend/server.py:97-114` (`Handler.do_GET`) |
-| `not_found-valid.json` | `backend/server.py:122-129` (`Handler.do_POST`) |
 
 ## How to check
 

@@ -1,0 +1,9 @@
+{
+  "type": "playback",
+  "track_id": "track-1",
+  "position_ms": 1000,
+  "playing": true,
+  "remaining": 9000,
+  "next_id": "track-2",
+  "playlist": "list-1"
+}

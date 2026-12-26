@@ -1,0 +1,84 @@
+{
+  "type": "records",
+  "do": "open",
+  "record": {
+    "began": 1.5,
+    "cards": [
+      {
+        "at": 1.5,
+        "form": {
+          "buttons": [
+            {
+              "do": "made-up",
+              "label": "Made up",
+              "value": "made-up-value"
+            }
+          ],
+          "form": "note",
+          "source": "made-up-source",
+          "text": "Made up text.",
+          "title": "Made Up Title"
+        },
+        "id": "s-1",
+        "kind": "note",
+        "outcome": "made-up",
+        "text": "Made up text.",
+        "title": "Made Up Title"
+      },
+      {
+        "at": 2.5,
+        "form": {
+          "form": "sheet",
+          "photos": [
+            {
+              "key": "made-up.jpg",
+              "of": "찬송가 1장",
+              "source": "Made up hymnal"
+            }
+          ],
+          "source": "Made up hymnal",
+          "text": "",
+          "title": "Made Up Title"
+        },
+        "id": "s-2",
+        "kind": "hymn",
+        "outcome": "kept",
+        "text": "",
+        "title": "Made Up Title"
+      }
+    ],
+    "device": "test-device",
+    "ended": 1.5,
+    "hint": "Made up hint",
+    "id": "s-1",
+    "last": 1.5,
+    "lines": [
+      {
+        "at": 1.5,
+        "id": 1,
+        "kind": "asked",
+        "text": "Made up text."
+      }
+    ],
+    "situation": "talk",
+    "summary": {
+      "details": [
+        {
+          "text": "Made up text.",
+          "topic": "Made up topic"
+        }
+      ],
+      "next": [
+        "made-up"
+      ],
+      "overview": "made-up",
+      "points": [
+        "made-up"
+      ],
+      "title": "Made Up Title"
+    },
+    "summed": 1,
+    "title": "Made Up Title"
+  },
+  "value": "made-up-value"
+}

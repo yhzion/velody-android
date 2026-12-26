@@ -1,1 +1,4621 @@
-{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"Stage to page","$defs":{"moment":{"type":"object","required":["type","id"],"properties":{"type":{"const":"moment"},"id":{"type":"integer"}},"additionalProperties":false},"watched":{"type":"object","required":["type","on"],"properties":{"type":{"const":"watched"},"on":{"type":"boolean"}},"additionalProperties":false}},"oneOf":[{"$ref":"#/$defs/moment"},{"$ref":"#/$defs/watched"}],"unevaluatedProperties":false}
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "stage-page: stage-to-page",
+  "$defs": {
+    "archive": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "archive"
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "h": {
+                "type": "string",
+                "description": "Absent unless the block is a heading."
+              },
+              "li": {
+                "type": "string",
+                "description": "Absent unless the block is one item of a list."
+              },
+              "p": {
+                "type": "string",
+                "description": "Absent unless the block is a paragraph."
+              },
+              "table": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "description": "Absent unless the block is a table."
+              }
+            },
+            "additionalProperties": false
+          },
+          "description": "Absent in this shape: a locked archive is asked. Absent unless the document is read as words."
+        },
+        "do": {
+          "type": "string",
+          "enum": [
+            "count",
+            "list",
+            "open",
+            "show"
+          ],
+          "description": "Absent in this shape: a locked archive is asked."
+        },
+        "fresh": {
+          "type": "integer",
+          "description": "Absent in this shape: a locked archive is asked."
+        },
+        "html": {
+          "type": "string",
+          "description": "Absent in this shape: a locked archive is asked. Absent unless the document is an HTML page."
+        },
+        "image": {
+          "type": "string",
+          "description": "Absent in this shape: a locked archive is asked. Absent unless the document is a picture."
+        },
+        "locked": {
+          "type": "boolean",
+          "const": true,
+          "description": "Absent in this shape: the page asked something of his archive."
+        },
+        "more": {
+          "type": "boolean",
+          "description": "Absent in this shape: a locked archive is asked. Absent when the whole of it is in what was sent."
+        },
+        "n": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Absent in this shape: a locked archive is asked. Absent unless the archive is opening a document (do open); then it is null when the page named no number, and Table.touched passes msg.get('n') through."
+        },
+        "name": {
+          "type": "string",
+          "description": "Absent in this shape: a locked archive is asked. Absent unless a document is opened."
+        },
+        "note": {
+          "type": "string",
+          "description": "Absent in this shape: a locked archive is asked. Absent while the document shows; it stands where nothing of it can be shown."
+        },
+        "pages": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Absent in this shape: a locked archive is asked. Absent unless the document is a PDF: one address for every page that was drawn."
+        },
+        "since": {
+          "type": "number",
+          "description": "Absent in this shape: a locked archive is asked. Absent unless the archive is being opened (do show): when it was looked at before."
+        },
+        "talks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "at",
+              "boss",
+              "id",
+              "velody"
+            ],
+            "properties": {
+              "at": {
+                "type": "number"
+              },
+              "boss": {
+                "type": "string"
+              },
+              "id": {
+                "type": "integer"
+              },
+              "velody": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "description": "Absent in this shape: a locked archive is asked. Absent when only the count was asked (do count)."
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "at",
+              "files",
+              "id",
+              "order",
+              "result",
+              "state"
+            ],
+            "properties": {
+              "at": {
+                "type": "number"
+              },
+              "files": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "id": {
+                "type": "string"
+              },
+              "order": {
+                "type": "string"
+              },
+              "result": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "done",
+                  "failed",
+                  "stopped",
+                  "working"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "description": "Absent in this shape: a locked archive is asked. Absent when only the count was asked (do count)."
+        },
+        "value": {
+          "type": "string",
+          "description": "Absent in this shape: a locked archive is asked."
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "do": {
+                "not": {
+                  "enum": [
+                    "count",
+                    "open"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "do"
+            ]
+          },
+          "then": {
+            "required": [
+              "tasks",
+              "talks"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "do": {
+                "const": "show"
+              }
+            },
+            "required": [
+              "do"
+            ]
+          },
+          "then": {
+            "required": [
+              "since"
+            ]
+          }
+        }
+      ],
+      "required": [
+        "type"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "type",
+            "do",
+            "fresh",
+            "value"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "locked"
+          ]
+        }
+      ],
+      "if": {
+        "required": [
+          "type",
+          "do",
+          "fresh",
+          "value"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "required": [
+          "type",
+          "do",
+          "fresh",
+          "value"
+        ],
+        "properties": {
+          "type": {
+            "const": "archive"
+          },
+          "blocks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "h": {
+                  "type": "string",
+                  "description": "Absent unless the block is a heading."
+                },
+                "li": {
+                  "type": "string",
+                  "description": "Absent unless the block is one item of a list."
+                },
+                "p": {
+                  "type": "string",
+                  "description": "Absent unless the block is a paragraph."
+                },
+                "table": {
+                  "type": "array",
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "description": "Absent unless the block is a table."
+                }
+              },
+              "additionalProperties": false
+            },
+            "description": "Absent unless the document is read as words."
+          },
+          "do": {
+            "type": "string",
+            "enum": [
+              "count",
+              "list",
+              "open",
+              "show"
+            ]
+          },
+          "fresh": {
+            "type": "integer"
+          },
+          "html": {
+            "type": "string",
+            "description": "Absent unless the document is an HTML page."
+          },
+          "image": {
+            "type": "string",
+            "description": "Absent unless the document is a picture."
+          },
+          "more": {
+            "type": "boolean",
+            "description": "Absent when the whole of it is in what was sent."
+          },
+          "n": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Absent unless the archive is opening a document (do open); then it is null when the page named no number, and Table.touched passes msg.get('n') through."
+          },
+          "name": {
+            "type": "string",
+            "description": "Absent unless a document is opened."
+          },
+          "note": {
+            "type": "string",
+            "description": "Absent while the document shows; it stands where nothing of it can be shown."
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Absent unless the document is a PDF: one address for every page that was drawn."
+          },
+          "since": {
+            "type": "number",
+            "description": "Absent unless the archive is being opened (do show): when it was looked at before."
+          },
+          "talks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "at",
+                "boss",
+                "id",
+                "velody"
+              ],
+              "properties": {
+                "at": {
+                  "type": "number"
+                },
+                "boss": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "integer"
+                },
+                "velody": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            "description": "Absent when only the count was asked (do count)."
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "at",
+                "files",
+                "id",
+                "order",
+                "result",
+                "state"
+              ],
+              "properties": {
+                "at": {
+                  "type": "number"
+                },
+                "files": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "id": {
+                  "type": "string"
+                },
+                "order": {
+                  "type": "string"
+                },
+                "result": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "done",
+                    "failed",
+                    "stopped",
+                    "working"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            },
+            "description": "Absent when only the count was asked (do count)."
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "do": {
+                  "not": {
+                    "enum": [
+                      "count",
+                      "open"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "do"
+              ]
+            },
+            "then": {
+              "required": [
+                "tasks",
+                "talks"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "do": {
+                  "const": "show"
+                }
+              },
+              "required": [
+                "do"
+              ]
+            },
+            "then": {
+              "required": [
+                "since"
+              ]
+            }
+          }
+        ]
+      },
+      "else": {
+        "type": "object",
+        "required": [
+          "type",
+          "locked"
+        ],
+        "properties": {
+          "type": {
+            "const": "archive"
+          },
+          "locked": {
+            "type": "boolean",
+            "const": true
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "card": {
+      "type": "object",
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "const": "card"
+        },
+        "age": {
+          "type": "number",
+          "description": "Absent in this shape: a card goes."
+        },
+        "asked": {
+          "type": "boolean",
+          "description": "Absent in this shape: a card goes."
+        },
+        "form": {
+          "type": "object",
+          "required": [
+            "form",
+            "text",
+            "title"
+          ],
+          "properties": {
+            "buttons": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "do",
+                  "label",
+                  "value"
+                ],
+                "properties": {
+                  "do": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "description": "Absent unless the form is note; it may be empty."
+            },
+            "facts": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "description": "Absent on the forms that show no pairs of label and value, and when none were found for a photo."
+            },
+            "form": {
+              "type": "string",
+              "enum": [
+                "compare",
+                "facts",
+                "gallery",
+                "list",
+                "note",
+                "number",
+                "photo",
+                "scripture",
+                "sheet",
+                "word"
+              ]
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Absent unless the form is list."
+            },
+            "number": {
+              "type": "string",
+              "description": "Absent unless the form is number."
+            },
+            "photos": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "key",
+                  "of"
+                ],
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "of": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string",
+                    "description": "Absent except on the page of a hymn's sheet, which carries the source of its picture; the other pictures name none."
+                  }
+                },
+                "additionalProperties": false
+              },
+              "description": "Absent on the forms that show no picture (word, facts, number, list, compare, note, scripture); where it stands it may be empty until the page of a hymn is found."
+            },
+            "rows": {
+              "type": "boolean",
+              "description": "Absent unless the note's buttons are a list, each line of it a button of its own."
+            },
+            "sides": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "points"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "points": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              "description": "Absent unless the form is compare."
+            },
+            "source": {
+              "type": "string",
+              "description": "Absent when the form has no source, as the form of an answer laid over a song has none."
+            },
+            "text": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "unit": {
+              "type": "string",
+              "description": "Absent unless the form is number; it may be empty."
+            },
+            "verses": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "description": "Absent unless the form is scripture."
+            }
+          },
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "form": {
+                    "enum": [
+                      "photo",
+                      "gallery",
+                      "sheet"
+                    ]
+                  }
+                },
+                "required": [
+                  "form"
+                ]
+              },
+              "then": {
+                "required": [
+                  "photos"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "form": {
+                    "const": "facts"
+                  }
+                },
+                "required": [
+                  "form"
+                ]
+              },
+              "then": {
+                "required": [
+                  "facts"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "form": {
+                    "const": "number"
+                  }
+                },
+                "required": [
+                  "form"
+                ]
+              },
+              "then": {
+                "required": [
+                  "number",
+                  "unit"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "form": {
+                    "const": "list"
+                  }
+                },
+                "required": [
+                  "form"
+                ]
+              },
+              "then": {
+                "required": [
+                  "items"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "form": {
+                    "const": "compare"
+                  }
+                },
+                "required": [
+                  "form"
+                ]
+              },
+              "then": {
+                "required": [
+                  "sides"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "form": {
+                    "const": "scripture"
+                  }
+                },
+                "required": [
+                  "form"
+                ]
+              },
+              "then": {
+                "required": [
+                  "verses"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "form": {
+                    "const": "note"
+                  }
+                },
+                "required": [
+                  "form"
+                ]
+              },
+              "then": {
+                "required": [
+                  "buttons"
+                ]
+              }
+            }
+          ],
+          "description": "Absent in this shape: a card goes."
+        },
+        "gone": {
+          "type": "boolean",
+          "const": true,
+          "description": "Absent in this shape: a card comes, or gets its form."
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "description": "Absent in this shape: a card goes."
+        },
+        "life": {
+          "type": [
+            "null",
+            "number"
+          ],
+          "description": "Absent in this shape: a card goes."
+        },
+        "pending": {
+          "type": "boolean",
+          "description": "Absent in this shape: a card goes."
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "type",
+            "age",
+            "asked",
+            "form",
+            "id",
+            "kind",
+            "life",
+            "pending"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "gone",
+            "id"
+          ]
+        }
+      ],
+      "if": {
+        "required": [
+          "type",
+          "age",
+          "asked",
+          "form",
+          "id",
+          "kind",
+          "life",
+          "pending"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "required": [
+          "type",
+          "age",
+          "asked",
+          "form",
+          "id",
+          "kind",
+          "life",
+          "pending"
+        ],
+        "properties": {
+          "type": {
+            "const": "card"
+          },
+          "age": {
+            "type": "number"
+          },
+          "asked": {
+            "type": "boolean"
+          },
+          "form": {
+            "type": "object",
+            "required": [
+              "form",
+              "text",
+              "title"
+            ],
+            "properties": {
+              "buttons": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "do",
+                    "label",
+                    "value"
+                  ],
+                  "properties": {
+                    "do": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "description": "Absent unless the form is note; it may be empty."
+              },
+              "facts": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "prefixItems": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ],
+                  "minItems": 2,
+                  "maxItems": 2
+                },
+                "description": "Absent on the forms that show no pairs of label and value, and when none were found for a photo."
+              },
+              "form": {
+                "type": "string",
+                "enum": [
+                  "compare",
+                  "facts",
+                  "gallery",
+                  "list",
+                  "note",
+                  "number",
+                  "photo",
+                  "scripture",
+                  "sheet",
+                  "word"
+                ]
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Absent unless the form is list."
+              },
+              "number": {
+                "type": "string",
+                "description": "Absent unless the form is number."
+              },
+              "photos": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "key",
+                    "of"
+                  ],
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "of": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string",
+                      "description": "Absent except on the page of a hymn's sheet, which carries the source of its picture; the other pictures name none."
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "description": "Absent on the forms that show no picture (word, facts, number, list, compare, note, scripture); where it stands it may be empty until the page of a hymn is found."
+              },
+              "rows": {
+                "type": "boolean",
+                "description": "Absent unless the note's buttons are a list, each line of it a button of its own."
+              },
+              "sides": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "name",
+                    "points"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "points": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "description": "Absent unless the form is compare."
+              },
+              "source": {
+                "type": "string",
+                "description": "Absent when the form has no source, as the form of an answer laid over a song has none."
+              },
+              "text": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "unit": {
+                "type": "string",
+                "description": "Absent unless the form is number; it may be empty."
+              },
+              "verses": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "prefixItems": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ],
+                  "minItems": 2,
+                  "maxItems": 2
+                },
+                "description": "Absent unless the form is scripture."
+              }
+            },
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "form": {
+                      "enum": [
+                        "photo",
+                        "gallery",
+                        "sheet"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "form"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "photos"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "form": {
+                      "const": "facts"
+                    }
+                  },
+                  "required": [
+                    "form"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "facts"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "form": {
+                      "const": "number"
+                    }
+                  },
+                  "required": [
+                    "form"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "number",
+                    "unit"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "form": {
+                      "const": "list"
+                    }
+                  },
+                  "required": [
+                    "form"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "items"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "form": {
+                      "const": "compare"
+                    }
+                  },
+                  "required": [
+                    "form"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "sides"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "form": {
+                      "const": "scripture"
+                    }
+                  },
+                  "required": [
+                    "form"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "verses"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "form": {
+                      "const": "note"
+                    }
+                  },
+                  "required": [
+                    "form"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "buttons"
+                  ]
+                }
+              }
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "life": {
+            "type": [
+              "null",
+              "number"
+            ]
+          },
+          "pending": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "else": {
+        "type": "object",
+        "required": [
+          "type",
+          "gone",
+          "id"
+        ],
+        "properties": {
+          "type": {
+            "const": "card"
+          },
+          "gone": {
+            "type": "boolean",
+            "const": true
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "clear": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "clear"
+        },
+        "id": {
+          "type": "integer",
+          "description": "Absent when a big screen is emptied because the phone gave its screen up (director.py:337) and while a song goes on and its stage is emptied around it (director.py:452,455); the page then keeps the number of the screen it had."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ]
+    },
+    "cue": {
+      "type": "object",
+      "required": [
+        "type",
+        "seq",
+        "stream",
+        "xml"
+      ],
+      "properties": {
+        "type": {
+          "const": "cue"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "stream": {
+          "type": "string"
+        },
+        "xml": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "dance": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "plan"
+      ],
+      "properties": {
+        "type": {
+          "const": "dance"
+        },
+        "id": {
+          "type": "string"
+        },
+        "plan": {
+          "type": "object",
+          "required": [
+            "point"
+          ],
+          "properties": {
+            "final": {
+              "type": "string",
+              "description": "Absent when no move was chosen for the end."
+            },
+            "hook": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Absent when nothing was chosen for the song's hook."
+            },
+            "own": {
+              "type": "object",
+              "description": "Absent when the model wrote no move of its own."
+            },
+            "point": {
+              "type": [
+                "null",
+                "object"
+              ],
+              "required": [
+                "hands",
+                "kind",
+                "name"
+              ],
+              "properties": {
+                "at": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "description": "Absent for a move that was made for this song."
+                },
+                "bends": {
+                  "type": "string",
+                  "description": "Absent when no joint of a finger was seen, and for a move that was made for this song."
+                },
+                "counts": {
+                  "type": "integer",
+                  "description": "Absent for a move that was made for this song."
+                },
+                "fingers": {
+                  "type": "string",
+                  "description": "Absent for a move that was made for this song."
+                },
+                "full": {
+                  "type": "object",
+                  "required": [
+                    "counts",
+                    "fingers",
+                    "from",
+                    "keys",
+                    "seen",
+                    "table"
+                  ],
+                  "properties": {
+                    "bends": {
+                      "type": "string",
+                      "description": "Absent when no joint of a finger was seen in it."
+                    },
+                    "counts": {
+                      "type": "integer"
+                    },
+                    "fingers": {
+                      "type": "string"
+                    },
+                    "from": {
+                      "type": "integer"
+                    },
+                    "keys": {
+                      "type": "integer"
+                    },
+                    "seen": {
+                      "type": "array",
+                      "items": {
+                        "type": "array",
+                        "prefixItems": [
+                          {
+                            "type": "integer"
+                          },
+                          {
+                            "type": "integer"
+                          }
+                        ],
+                        "minItems": 2,
+                        "maxItems": 2
+                      }
+                    },
+                    "table": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "description": "Absent when only the signature of the dance was seen."
+                },
+                "hands": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "keys": {
+                  "type": "integer",
+                  "description": "Absent for a move that was made for this song."
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "made",
+                    "real"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "says": {
+                  "type": "string",
+                  "description": "Absent for a move that was made for this song."
+                },
+                "sure": {
+                  "type": "integer",
+                  "description": "Absent for a move that was made for this song."
+                },
+                "table": {
+                  "type": "string",
+                  "description": "Absent for a move that was made for this song."
+                },
+                "text": {
+                  "type": "string",
+                  "description": "Absent for a move that was learned from a video."
+                }
+              },
+              "additionalProperties": false
+            },
+            "sections": {
+              "type": "object",
+              "description": "Absent when no section got moves of its own."
+            },
+            "styles": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Absent when neither the model nor the rules name a dance that suits: then its tempo decides on the page."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "type",
+        "key",
+        "value"
+      ],
+      "properties": {
+        "type": {
+          "const": "data"
+        },
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "object",
+          "properties": {
+            "acoustic": {
+              "type": "number",
+              "description": "Absent unless the key is taste."
+            },
+            "along": {
+              "type": [
+                "null",
+                "object"
+              ],
+              "required": [
+                "calls",
+                "from",
+                "steps",
+                "till",
+                "turns",
+                "words"
+              ],
+              "properties": {
+                "calls": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "end",
+                      "n",
+                      "t",
+                      "text"
+                    ],
+                    "properties": {
+                      "end": {
+                        "type": "number"
+                      },
+                      "n": {
+                        "type": "integer"
+                      },
+                      "t": {
+                        "type": "number"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "from": {
+                  "type": "number"
+                },
+                "steps": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "do",
+                      "t"
+                    ],
+                    "properties": {
+                      "do": {
+                        "type": "string",
+                        "enum": [
+                          "back",
+                          "call",
+                          "ear",
+                          "front",
+                          "joy",
+                          "out"
+                        ]
+                      },
+                      "t": {
+                        "type": "number"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "till": {
+                  "type": "number"
+                },
+                "turns": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "chars",
+                      "end",
+                      "k",
+                      "n",
+                      "t"
+                    ],
+                    "properties": {
+                      "chars": {
+                        "type": "array",
+                        "items": {
+                          "type": "integer"
+                        }
+                      },
+                      "end": {
+                        "type": "number"
+                      },
+                      "k": {
+                        "type": "integer"
+                      },
+                      "n": {
+                        "type": "integer"
+                      },
+                      "t": {
+                        "type": "number"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "words": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "description": "Absent unless the key is music; null while she wants nobody to sing along."
+            },
+            "artist": {
+              "type": "string",
+              "description": "Absent unless the key is music, and when the track names no artist."
+            },
+            "away": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "letters",
+                  "velody"
+                ]
+              },
+              "description": "Absent unless the key is space."
+            },
+            "beats": {
+              "type": "object",
+              "required": [
+                "bass",
+                "beats",
+                "downbeatPhase",
+                "downbeats",
+                "duration",
+                "energy",
+                "fps",
+                "high",
+                "mid",
+                "onset",
+                "rms",
+                "sections",
+                "tempo",
+                "vocal"
+              ],
+              "properties": {
+                "bass": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  }
+                },
+                "beats": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  }
+                },
+                "downbeatPhase": {
+                  "type": "integer"
+                },
+                "downbeats": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                "duration": {
+                  "type": "number"
+                },
+                "energy": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  }
+                },
+                "fps": {
+                  "type": "integer"
+                },
+                "high": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  }
+                },
+                "length_known": {
+                  "type": "boolean",
+                  "description": "Absent once the ear has measured the recording: only the placeholder that goes out before has it."
+                },
+                "mid": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  }
+                },
+                "onset": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  }
+                },
+                "rms": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  }
+                },
+                "sections": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  }
+                },
+                "tempo": {
+                  "type": "number"
+                },
+                "vocal": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  }
+                }
+              },
+              "additionalProperties": false,
+              "description": "Absent unless the key is music."
+            },
+            "cover": {
+              "type": "string",
+              "description": "Absent unless the key is music, and until the sleeve of the recording has been found; the song plays without it."
+            },
+            "dance": {
+              "type": "number",
+              "description": "Absent unless the key is taste."
+            },
+            "duration": {
+              "type": "number",
+              "description": "Absent unless the key is music."
+            },
+            "electronic": {
+              "type": "number",
+              "description": "Absent unless the key is taste."
+            },
+            "energy": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "description": "Absent unless the key is taste, and while only a part of the song has been heard."
+            },
+            "font": {
+              "type": "string",
+              "description": "Absent unless the key names the shapes of a cue's letters (key glyphs …)."
+            },
+            "from": {
+              "type": "string",
+              "enum": [
+                "part",
+                "whole"
+              ],
+              "description": "Absent unless the key is taste."
+            },
+            "genre": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "description": "Absent unless the key is taste."
+            },
+            "glyphs": {
+              "type": "object",
+              "description": "Absent unless the key names the shapes of a cue's letters (key glyphs …): the letter is the key, the shape is the value."
+            },
+            "id": {
+              "type": "string",
+              "description": "Absent when the key names the shapes of letters or a piece of the group's package; the music, the space and the taste name their song."
+            },
+            "ink": {
+              "type": "string",
+              "description": "Absent unless the key is space."
+            },
+            "large": {
+              "type": "number",
+              "description": "Absent unless the key is space."
+            },
+            "lyrics": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "chars",
+                  "n",
+                  "t",
+                  "text"
+                ],
+                "properties": {
+                  "chars": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    }
+                  },
+                  "end": {
+                    "type": "number",
+                    "description": "Absent when the voice was not heard to the end of the line."
+                  },
+                  "n": {
+                    "type": "integer"
+                  },
+                  "t": {
+                    "type": "number"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "description": "Absent unless the key is music."
+            },
+            "mark": {
+              "type": "string",
+              "description": "Absent unless the key names a piece of the group's package (key troupe …)."
+            },
+            "mood": {
+              "type": "object",
+              "required": [
+                "arousal",
+                "valence",
+                "words"
+              ],
+              "properties": {
+                "arousal": {
+                  "type": "number"
+                },
+                "valence": {
+                  "type": "number"
+                },
+                "words": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": false,
+              "description": "Absent unless the key is taste."
+            },
+            "n": {
+              "type": "integer",
+              "description": "Absent unless the key names a piece of the group's package (key troupe …)."
+            },
+            "of": {
+              "type": "integer",
+              "description": "Absent unless the key names a piece of the group's package (key troupe …)."
+            },
+            "palette": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Absent unless the key is space."
+            },
+            "radio": {
+              "type": "boolean",
+              "description": "Absent unless the key is music."
+            },
+            "rap": {
+              "type": "number",
+              "description": "Absent unless the key is taste."
+            },
+            "released": {
+              "type": "string",
+              "description": "Absent unless the key is music, and until the sleeve of the recording has been found."
+            },
+            "scenes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "air",
+                  "back",
+                  "behind",
+                  "board",
+                  "end",
+                  "energy",
+                  "entry",
+                  "forms",
+                  "ground",
+                  "haze",
+                  "hook",
+                  "ink",
+                  "light",
+                  "lines",
+                  "link",
+                  "matters",
+                  "mood",
+                  "move",
+                  "palette",
+                  "place",
+                  "set",
+                  "she",
+                  "sky",
+                  "t",
+                  "thing",
+                  "told",
+                  "way",
+                  "words"
+                ],
+                "properties": {
+                  "accent": {
+                    "type": "number",
+                    "description": "Absent together with stunt: it is what she does beside it."
+                  },
+                  "air": {
+                    "type": "string"
+                  },
+                  "atmosphere": {
+                    "type": "object",
+                    "required": [
+                      "force",
+                      "heading",
+                      "intent",
+                      "kind",
+                      "peak",
+                      "shape"
+                    ],
+                    "properties": {
+                      "force": {
+                        "type": "number"
+                      },
+                      "heading": {
+                        "type": "integer"
+                      },
+                      "intent": {
+                        "type": "string",
+                        "enum": [
+                          "build",
+                          "linger",
+                          "reveal",
+                          "sweep"
+                        ]
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "cloud",
+                          "rain",
+                          "snow",
+                          "sun",
+                          "wind"
+                        ]
+                      },
+                      "peak": {
+                        "type": "number"
+                      },
+                      "shape": {
+                        "type": "string",
+                        "enum": [
+                          "banks",
+                          "dust",
+                          "flakes",
+                          "flurry",
+                          "glint",
+                          "honey",
+                          "leaves",
+                          "mist",
+                          "petals",
+                          "powder",
+                          "shafts",
+                          "sheets",
+                          "storm",
+                          "threads",
+                          "veil"
+                        ]
+                      }
+                    },
+                    "additionalProperties": false,
+                    "description": "Absent indoors and where no weather was written for the scene."
+                  },
+                  "back": {
+                    "type": "object",
+                    "required": [
+                      "close",
+                      "forms",
+                      "off"
+                    ],
+                    "properties": {
+                      "close": {
+                        "type": "boolean"
+                      },
+                      "forms": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "form",
+                            "size"
+                          ],
+                          "properties": {
+                            "form": {
+                              "type": "string"
+                            },
+                            "size": {
+                              "type": "number"
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      },
+                      "giant": {
+                        "type": "object",
+                        "required": [
+                          "form",
+                          "size"
+                        ],
+                        "properties": {
+                          "form": {
+                            "type": "string"
+                          },
+                          "size": {
+                            "type": "number"
+                          }
+                        },
+                        "additionalProperties": false,
+                        "description": "Absent unless what the scene is about stands on its horizon."
+                      },
+                      "off": {
+                        "type": "integer"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "behind": {
+                    "type": "number"
+                  },
+                  "board": {
+                    "type": "string"
+                  },
+                  "end": {
+                    "type": "number"
+                  },
+                  "energy": {
+                    "type": "number"
+                  },
+                  "entry": {
+                    "type": [
+                      "null",
+                      "string"
+                    ]
+                  },
+                  "forms": {
+                    "type": "object"
+                  },
+                  "ground": {
+                    "type": "object",
+                    "required": [
+                      "matter",
+                      "relief",
+                      "wet"
+                    ],
+                    "properties": {
+                      "matter": {
+                        "type": "string"
+                      },
+                      "relief": {
+                        "type": "number"
+                      },
+                      "sea": {
+                        "type": "string",
+                        "const": "water",
+                        "description": "Absent unless the scene is set at the sea."
+                      },
+                      "wet": {
+                        "type": "number"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "haze": {
+                    "type": "number"
+                  },
+                  "hook": {
+                    "type": "boolean"
+                  },
+                  "idea": {
+                    "type": "string",
+                    "description": "Absent when the stage is made by rule alone; only a description names it."
+                  },
+                  "ink": {
+                    "type": "string"
+                  },
+                  "light": {
+                    "type": "object",
+                    "required": [
+                      "color",
+                      "fill",
+                      "from",
+                      "height",
+                      "strong"
+                    ],
+                    "properties": {
+                      "color": {
+                        "type": "string"
+                      },
+                      "fill": {
+                        "type": "number"
+                      },
+                      "from": {
+                        "type": "integer"
+                      },
+                      "height": {
+                        "type": "integer"
+                      },
+                      "strong": {
+                        "type": "number"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "lines": {
+                    "type": "object"
+                  },
+                  "link": {
+                    "type": [
+                      "null",
+                      "string"
+                    ],
+                    "enum": [
+                      "into",
+                      "lift",
+                      "onto",
+                      "out",
+                      "under",
+                      null
+                    ]
+                  },
+                  "matters": {
+                    "type": "object"
+                  },
+                  "mood": {
+                    "type": "string"
+                  },
+                  "move": {
+                    "type": "string",
+                    "enum": [
+                      "fly",
+                      "glide",
+                      "high",
+                      "low",
+                      "orbit",
+                      "push",
+                      "rise",
+                      "sink",
+                      "still",
+                      "walk"
+                    ]
+                  },
+                  "palette": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "place": {
+                    "type": "string"
+                  },
+                  "set": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "every",
+                        "form",
+                        "how",
+                        "off",
+                        "size"
+                      ],
+                      "properties": {
+                        "at": {
+                          "type": "integer",
+                          "description": "Absent unless the description names the line at which it stands."
+                        },
+                        "every": {
+                          "type": "number"
+                        },
+                        "form": {
+                          "type": "string"
+                        },
+                        "how": {
+                          "type": "string",
+                          "enum": [
+                            "both",
+                            "cross",
+                            "far",
+                            "left",
+                            "one",
+                            "over",
+                            "right",
+                            "ring",
+                            "scatter"
+                          ]
+                        },
+                        "moves": {
+                          "type": "string",
+                          "enum": [
+                            "beating",
+                            "floating",
+                            "growing",
+                            "rising",
+                            "shrinking",
+                            "swinging",
+                            "toppling",
+                            "turning"
+                          ],
+                          "description": "Absent unless the things of the set stand still or move in one of the lively ways."
+                        },
+                        "off": {
+                          "type": "number"
+                        },
+                        "size": {
+                          "type": "number"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "she": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "act"
+                      ],
+                      "properties": {
+                        "act": {
+                          "type": "string",
+                          "enum": [
+                            "above",
+                            "before",
+                            "behind",
+                            "inside",
+                            "on",
+                            "push"
+                          ]
+                        },
+                        "at": {
+                          "type": "integer",
+                          "description": "Absent unless the description names a line for it."
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "sky": {
+                    "type": "object",
+                    "required": [
+                      "clouds",
+                      "disc",
+                      "low",
+                      "stars",
+                      "top"
+                    ],
+                    "properties": {
+                      "clouds": {
+                        "type": "number"
+                      },
+                      "disc": {
+                        "type": "boolean"
+                      },
+                      "low": {
+                        "type": "string"
+                      },
+                      "stars": {
+                        "type": "number"
+                      },
+                      "top": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "stunt": {
+                    "type": "string",
+                    "description": "Absent when the scene has no stunt of its own or repeats the one before it."
+                  },
+                  "t": {
+                    "type": "number"
+                  },
+                  "thing": {
+                    "type": [
+                      "null",
+                      "string"
+                    ]
+                  },
+                  "told": {
+                    "type": "string"
+                  },
+                  "way": {
+                    "type": "string"
+                  },
+                  "words": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "door",
+                        "float",
+                        "hang",
+                        "road",
+                        "scatter",
+                        "shadow",
+                        "stand",
+                        "wall",
+                        "wrap"
+                      ]
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              "description": "Absent unless the key is space."
+            },
+            "sections": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "arousal",
+                  "dance",
+                  "end",
+                  "energy",
+                  "start",
+                  "valence",
+                  "voice"
+                ],
+                "properties": {
+                  "arousal": {
+                    "type": "number"
+                  },
+                  "dance": {
+                    "type": "number"
+                  },
+                  "end": {
+                    "type": "number"
+                  },
+                  "energy": {
+                    "type": "number"
+                  },
+                  "start": {
+                    "type": "number"
+                  },
+                  "valence": {
+                    "type": "number"
+                  },
+                  "voice": {
+                    "type": "string",
+                    "enum": [
+                      "female",
+                      "male",
+                      "mixed",
+                      "none"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              },
+              "description": "Absent unless the key is taste, and while only a part of the song has been heard."
+            },
+            "style": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "description": "Absent unless the key is taste."
+            },
+            "taste": {
+              "type": "object",
+              "required": [
+                "acoustic",
+                "dance",
+                "electronic",
+                "from",
+                "genre",
+                "mood",
+                "rap",
+                "style",
+                "voice"
+              ],
+              "properties": {
+                "acoustic": {
+                  "type": "number"
+                },
+                "dance": {
+                  "type": "number"
+                },
+                "electronic": {
+                  "type": "number"
+                },
+                "energy": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "description": "Absent while only a part of the song has been heard; it comes with the measurement of the whole."
+                },
+                "from": {
+                  "type": "string",
+                  "enum": [
+                    "part",
+                    "whole"
+                  ]
+                },
+                "genre": {
+                  "type": "array",
+                  "items": {
+                    "type": "array",
+                    "prefixItems": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ],
+                    "minItems": 2,
+                    "maxItems": 2
+                  }
+                },
+                "mood": {
+                  "type": "object",
+                  "required": [
+                    "arousal",
+                    "valence",
+                    "words"
+                  ],
+                  "properties": {
+                    "arousal": {
+                      "type": "number"
+                    },
+                    "valence": {
+                      "type": "number"
+                    },
+                    "words": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "rap": {
+                  "type": "number"
+                },
+                "sections": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "arousal",
+                      "dance",
+                      "end",
+                      "energy",
+                      "start",
+                      "valence",
+                      "voice"
+                    ],
+                    "properties": {
+                      "arousal": {
+                        "type": "number"
+                      },
+                      "dance": {
+                        "type": "number"
+                      },
+                      "end": {
+                        "type": "number"
+                      },
+                      "energy": {
+                        "type": "number"
+                      },
+                      "start": {
+                        "type": "number"
+                      },
+                      "valence": {
+                        "type": "number"
+                      },
+                      "voice": {
+                        "type": "string",
+                        "enum": [
+                          "female",
+                          "male",
+                          "mixed",
+                          "none"
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "description": "Absent while only a part of the song has been heard; they come with the measurement of the whole."
+                },
+                "style": {
+                  "type": "array",
+                  "items": {
+                    "type": "array",
+                    "prefixItems": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ],
+                    "minItems": 2,
+                    "maxItems": 2
+                  }
+                },
+                "voice": {
+                  "type": "string",
+                  "enum": [
+                    "female",
+                    "male",
+                    "mixed",
+                    "none"
+                  ]
+                }
+              },
+              "additionalProperties": false,
+              "description": "Absent unless the key is music, and until the palate has heard what kind of music it is."
+            },
+            "tempo": {
+              "type": "number",
+              "description": "Absent unless the key is music."
+            },
+            "text": {
+              "type": "string",
+              "description": "Absent unless the key names a piece of the group's package (key troupe …)."
+            },
+            "title": {
+              "type": "string",
+              "description": "Absent unless the key is music, and when the track names no title."
+            },
+            "troupe": {
+              "type": "string",
+              "description": "Absent unless the key is music, and when no approved edition of this recording dances; then she dances alone."
+            },
+            "url": {
+              "type": "string",
+              "description": "Absent unless the key is music."
+            },
+            "voice": {
+              "type": "string",
+              "enum": [
+                "female",
+                "male",
+                "mixed",
+                "none"
+              ],
+              "description": "Absent unless the key is taste."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "lesson": {
+      "type": "object",
+      "required": [
+        "type",
+        "acts",
+        "stream"
+      ],
+      "properties": {
+        "type": {
+          "const": "lesson"
+        },
+        "acts": {
+          "type": "object"
+        },
+        "stream": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "models": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "models"
+        },
+        "default": {
+          "type": "string",
+          "description": "No sender in the tree sends it; the receiver reads it when it is there."
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "No sender in the tree sends it; the receiver reads it when it is there."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ]
+    },
+    "moment": {
+      "type": "object",
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "const": "moment"
+        },
+        "id": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    "onair": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "onair"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ]
+    },
+    "outside": {
+      "type": "object",
+      "required": [
+        "type",
+        "effect",
+        "rise",
+        "set",
+        "ttl",
+        "wind"
+      ],
+      "properties": {
+        "type": {
+          "const": "outside"
+        },
+        "effect": {
+          "type": "string",
+          "enum": [
+            "",
+            "blizzard",
+            "clear",
+            "fog",
+            "overcast",
+            "rain",
+            "shower",
+            "snow",
+            "squall",
+            "thunder"
+          ]
+        },
+        "rise": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "set": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ttl": {
+          "type": "number"
+        },
+        "wind": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false
+    },
+    "phone": {
+      "type": "object",
+      "required": [
+        "type",
+        "m"
+      ],
+      "properties": {
+        "type": {
+          "const": "phone"
+        },
+        "m": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "play": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "play"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ]
+    },
+    "question": {
+      "type": "object",
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "const": "question"
+        },
+        "buttons": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "answer",
+              "label"
+            ],
+            "properties": {
+              "answer": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "description": "Absent in this shape: it is over."
+        },
+        "done": {
+          "type": "boolean",
+          "const": true,
+          "description": "Absent in this shape: a question with buttons is put to him."
+        },
+        "id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string",
+          "description": "Absent in this shape: it is over."
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "type",
+            "buttons",
+            "id",
+            "text"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "done",
+            "id"
+          ]
+        }
+      ],
+      "if": {
+        "required": [
+          "type",
+          "buttons",
+          "id",
+          "text"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "required": [
+          "type",
+          "buttons",
+          "id",
+          "text"
+        ],
+        "properties": {
+          "type": {
+            "const": "question"
+          },
+          "buttons": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "answer",
+                "label"
+              ],
+              "properties": {
+                "answer": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "else": {
+        "type": "object",
+        "required": [
+          "type",
+          "done",
+          "id"
+        ],
+        "properties": {
+          "type": {
+            "const": "question"
+          },
+          "done": {
+            "type": "boolean",
+            "const": true
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "queue": {
+      "type": "object",
+      "required": [
+        "type",
+        "jobs"
+      ],
+      "properties": {
+        "type": {
+          "const": "queue"
+        },
+        "jobs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "p",
+              "s",
+              "t"
+            ],
+            "properties": {
+              "do": {
+                "type": "string",
+                "const": "dev_list",
+                "description": "Absent on the pills of his sub-tasks; only the pill for what waits for his decision has it, and its value names what the button does."
+              },
+              "id": {
+                "type": "string"
+              },
+              "p": {
+                "type": "boolean"
+              },
+              "s": {
+                "type": "string",
+                "enum": [
+                  "ask",
+                  "run",
+                  "wait"
+                ]
+              },
+              "t": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "records": {
+      "type": "object",
+      "required": [
+        "type",
+        "do",
+        "value"
+      ],
+      "properties": {
+        "type": {
+          "const": "records"
+        },
+        "do": {
+          "type": "string",
+          "enum": [
+            "forget",
+            "list",
+            "open"
+          ]
+        },
+        "forgotten": {
+          "type": "boolean",
+          "description": "Absent in this shape: a record is opened, or a forget names none. Absent in this shape: the list of his records."
+        },
+        "record": {
+          "type": [
+            "null",
+            "object"
+          ],
+          "required": [
+            "began",
+            "cards",
+            "device",
+            "ended",
+            "hint",
+            "id",
+            "last",
+            "lines",
+            "situation",
+            "summary",
+            "summed",
+            "title"
+          ],
+          "properties": {
+            "began": {
+              "type": "number"
+            },
+            "cards": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "at",
+                  "form",
+                  "id",
+                  "kind",
+                  "outcome",
+                  "text",
+                  "title"
+                ],
+                "properties": {
+                  "at": {
+                    "type": "number"
+                  },
+                  "form": {
+                    "type": [
+                      "null",
+                      "object"
+                    ],
+                    "required": [
+                      "form",
+                      "source",
+                      "text",
+                      "title"
+                    ],
+                    "properties": {
+                      "buttons": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "do",
+                            "label",
+                            "value"
+                          ],
+                          "properties": {
+                            "do": {
+                              "type": "string"
+                            },
+                            "label": {
+                              "type": "string"
+                            },
+                            "value": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "description": "Absent unless the form is a note with buttons."
+                      },
+                      "facts": {
+                        "type": "array",
+                        "items": {
+                          "type": "array",
+                          "prefixItems": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "string"
+                            }
+                          ],
+                          "minItems": 2,
+                          "maxItems": 2
+                        },
+                        "description": "Absent on the forms that show no pairs of label and value, and when none were found for a photo."
+                      },
+                      "form": {
+                        "type": "string",
+                        "enum": [
+                          "compare",
+                          "facts",
+                          "gallery",
+                          "list",
+                          "note",
+                          "number",
+                          "photo",
+                          "scripture",
+                          "sheet",
+                          "word"
+                        ]
+                      },
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Absent unless the form is list."
+                      },
+                      "number": {
+                        "type": "string",
+                        "description": "Absent unless the form is number."
+                      },
+                      "photos": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "key",
+                            "of"
+                          ],
+                          "properties": {
+                            "key": {
+                              "type": "string"
+                            },
+                            "of": {
+                              "type": "string"
+                            },
+                            "source": {
+                              "type": "string",
+                              "description": "Absent except on the page of a hymn's sheet, which carries the source of its picture; the other pictures name none."
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "description": "Absent on the forms that show no picture (word, facts, number, list, compare, note); where it stands it may be empty until the page of a hymn is found."
+                      },
+                      "rows": {
+                        "type": "boolean",
+                        "description": "Absent unless the note's buttons are a list, each line of it a button of its own."
+                      },
+                      "sides": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "name",
+                            "points"
+                          ],
+                          "properties": {
+                            "name": {
+                              "type": "string"
+                            },
+                            "points": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "description": "Absent unless the form is compare."
+                      },
+                      "source": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "unit": {
+                        "type": "string",
+                        "description": "Absent unless the form is number; it may be empty."
+                      },
+                      "verses": {
+                        "type": "array",
+                        "items": {
+                          "type": "array",
+                          "prefixItems": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "string"
+                            }
+                          ],
+                          "minItems": 2,
+                          "maxItems": 2
+                        },
+                        "description": "Absent unless the form is scripture."
+                      }
+                    },
+                    "additionalProperties": false,
+                    "allOf": [
+                      {
+                        "if": {
+                          "properties": {
+                            "form": {
+                              "enum": [
+                                "photo",
+                                "gallery",
+                                "sheet"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "form"
+                          ]
+                        },
+                        "then": {
+                          "required": [
+                            "photos"
+                          ]
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "form": {
+                              "const": "facts"
+                            }
+                          },
+                          "required": [
+                            "form"
+                          ]
+                        },
+                        "then": {
+                          "required": [
+                            "facts"
+                          ]
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "form": {
+                              "const": "number"
+                            }
+                          },
+                          "required": [
+                            "form"
+                          ]
+                        },
+                        "then": {
+                          "required": [
+                            "number",
+                            "unit"
+                          ]
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "form": {
+                              "const": "list"
+                            }
+                          },
+                          "required": [
+                            "form"
+                          ]
+                        },
+                        "then": {
+                          "required": [
+                            "items"
+                          ]
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "form": {
+                              "const": "compare"
+                            }
+                          },
+                          "required": [
+                            "form"
+                          ]
+                        },
+                        "then": {
+                          "required": [
+                            "sides"
+                          ]
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "form": {
+                              "const": "scripture"
+                            }
+                          },
+                          "required": [
+                            "form"
+                          ]
+                        },
+                        "then": {
+                          "required": [
+                            "verses"
+                          ]
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "form": {
+                              "const": "note"
+                            }
+                          },
+                          "required": [
+                            "form"
+                          ]
+                        },
+                        "then": {
+                          "required": [
+                            "buttons"
+                          ]
+                        }
+                      }
+                    ]
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "outcome": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "device": {
+              "type": "string"
+            },
+            "ended": {
+              "type": [
+                "null",
+                "number"
+              ]
+            },
+            "hint": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "last": {
+              "type": "number"
+            },
+            "lines": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "at",
+                  "id",
+                  "kind",
+                  "text"
+                ],
+                "properties": {
+                  "at": {
+                    "type": "number"
+                  },
+                  "id": {
+                    "type": "integer"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "asked",
+                      "said",
+                      "song"
+                    ]
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "situation": {
+              "type": "string"
+            },
+            "summary": {
+              "type": [
+                "null",
+                "object"
+              ],
+              "required": [
+                "details",
+                "next",
+                "overview",
+                "points",
+                "title"
+              ],
+              "properties": {
+                "details": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "text",
+                      "topic"
+                    ],
+                    "properties": {
+                      "text": {
+                        "type": "string"
+                      },
+                      "topic": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "next": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "overview": {
+                  "type": "string"
+                },
+                "points": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            "summed": {
+              "type": "integer"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Absent in this shape: a record is forgotten. Absent in this shape: the list of his records."
+        },
+        "records": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "began",
+              "device",
+              "ended",
+              "first",
+              "hint",
+              "id",
+              "last",
+              "said",
+              "situation",
+              "summary",
+              "summed",
+              "title"
+            ],
+            "properties": {
+              "began": {
+                "type": "number"
+              },
+              "device": {
+                "type": "string"
+              },
+              "ended": {
+                "type": [
+                  "null",
+                  "number"
+                ]
+              },
+              "first": {
+                "type": "string"
+              },
+              "hint": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "last": {
+                "type": "number"
+              },
+              "said": {
+                "type": "integer"
+              },
+              "situation": {
+                "type": "string"
+              },
+              "summary": {
+                "type": [
+                  "null",
+                  "object"
+                ],
+                "required": [
+                  "details",
+                  "next",
+                  "overview",
+                  "points",
+                  "title"
+                ],
+                "properties": {
+                  "details": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "text",
+                        "topic"
+                      ],
+                      "properties": {
+                        "text": {
+                          "type": "string"
+                        },
+                        "topic": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "next": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "overview": {
+                    "type": "string"
+                  },
+                  "points": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "summed": {
+                "type": "integer"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "description": "Absent in this shape: a record is forgotten. Absent in this shape: a record is opened, or a forget names none."
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "type",
+            "do",
+            "forgotten",
+            "value"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "do",
+            "record",
+            "value"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "do",
+            "records",
+            "value"
+          ]
+        }
+      ],
+      "if": {
+        "required": [
+          "type",
+          "do",
+          "forgotten",
+          "value"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "required": [
+          "type",
+          "do",
+          "forgotten",
+          "value"
+        ],
+        "properties": {
+          "type": {
+            "const": "records"
+          },
+          "do": {
+            "type": "string",
+            "const": "forget"
+          },
+          "forgotten": {
+            "type": "boolean"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "else": {
+        "if": {
+          "required": [
+            "type",
+            "do",
+            "record",
+            "value"
+          ]
+        },
+        "then": {
+          "type": "object",
+          "required": [
+            "type",
+            "do",
+            "record",
+            "value"
+          ],
+          "properties": {
+            "type": {
+              "const": "records"
+            },
+            "do": {
+              "type": "string",
+              "enum": [
+                "forget",
+                "open"
+              ]
+            },
+            "record": {
+              "type": [
+                "null",
+                "object"
+              ],
+              "required": [
+                "began",
+                "cards",
+                "device",
+                "ended",
+                "hint",
+                "id",
+                "last",
+                "lines",
+                "situation",
+                "summary",
+                "summed",
+                "title"
+              ],
+              "properties": {
+                "began": {
+                  "type": "number"
+                },
+                "cards": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "at",
+                      "form",
+                      "id",
+                      "kind",
+                      "outcome",
+                      "text",
+                      "title"
+                    ],
+                    "properties": {
+                      "at": {
+                        "type": "number"
+                      },
+                      "form": {
+                        "type": [
+                          "null",
+                          "object"
+                        ],
+                        "required": [
+                          "form",
+                          "source",
+                          "text",
+                          "title"
+                        ],
+                        "properties": {
+                          "buttons": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "do",
+                                "label",
+                                "value"
+                              ],
+                              "properties": {
+                                "do": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "value": {
+                                  "type": "string"
+                                }
+                              },
+                              "additionalProperties": false
+                            },
+                            "description": "Absent unless the form is a note with buttons."
+                          },
+                          "facts": {
+                            "type": "array",
+                            "items": {
+                              "type": "array",
+                              "prefixItems": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "minItems": 2,
+                              "maxItems": 2
+                            },
+                            "description": "Absent on the forms that show no pairs of label and value, and when none were found for a photo."
+                          },
+                          "form": {
+                            "type": "string",
+                            "enum": [
+                              "compare",
+                              "facts",
+                              "gallery",
+                              "list",
+                              "note",
+                              "number",
+                              "photo",
+                              "scripture",
+                              "sheet",
+                              "word"
+                            ]
+                          },
+                          "items": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "Absent unless the form is list."
+                          },
+                          "number": {
+                            "type": "string",
+                            "description": "Absent unless the form is number."
+                          },
+                          "photos": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "key",
+                                "of"
+                              ],
+                              "properties": {
+                                "key": {
+                                  "type": "string"
+                                },
+                                "of": {
+                                  "type": "string"
+                                },
+                                "source": {
+                                  "type": "string",
+                                  "description": "Absent except on the page of a hymn's sheet, which carries the source of its picture; the other pictures name none."
+                                }
+                              },
+                              "additionalProperties": false
+                            },
+                            "description": "Absent on the forms that show no picture (word, facts, number, list, compare, note); where it stands it may be empty until the page of a hymn is found."
+                          },
+                          "rows": {
+                            "type": "boolean",
+                            "description": "Absent unless the note's buttons are a list, each line of it a button of its own."
+                          },
+                          "sides": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "name",
+                                "points"
+                              ],
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "points": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                }
+                              },
+                              "additionalProperties": false
+                            },
+                            "description": "Absent unless the form is compare."
+                          },
+                          "source": {
+                            "type": "string"
+                          },
+                          "text": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "unit": {
+                            "type": "string",
+                            "description": "Absent unless the form is number; it may be empty."
+                          },
+                          "verses": {
+                            "type": "array",
+                            "items": {
+                              "type": "array",
+                              "prefixItems": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "minItems": 2,
+                              "maxItems": 2
+                            },
+                            "description": "Absent unless the form is scripture."
+                          }
+                        },
+                        "additionalProperties": false,
+                        "allOf": [
+                          {
+                            "if": {
+                              "properties": {
+                                "form": {
+                                  "enum": [
+                                    "photo",
+                                    "gallery",
+                                    "sheet"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "form"
+                              ]
+                            },
+                            "then": {
+                              "required": [
+                                "photos"
+                              ]
+                            }
+                          },
+                          {
+                            "if": {
+                              "properties": {
+                                "form": {
+                                  "const": "facts"
+                                }
+                              },
+                              "required": [
+                                "form"
+                              ]
+                            },
+                            "then": {
+                              "required": [
+                                "facts"
+                              ]
+                            }
+                          },
+                          {
+                            "if": {
+                              "properties": {
+                                "form": {
+                                  "const": "number"
+                                }
+                              },
+                              "required": [
+                                "form"
+                              ]
+                            },
+                            "then": {
+                              "required": [
+                                "number",
+                                "unit"
+                              ]
+                            }
+                          },
+                          {
+                            "if": {
+                              "properties": {
+                                "form": {
+                                  "const": "list"
+                                }
+                              },
+                              "required": [
+                                "form"
+                              ]
+                            },
+                            "then": {
+                              "required": [
+                                "items"
+                              ]
+                            }
+                          },
+                          {
+                            "if": {
+                              "properties": {
+                                "form": {
+                                  "const": "compare"
+                                }
+                              },
+                              "required": [
+                                "form"
+                              ]
+                            },
+                            "then": {
+                              "required": [
+                                "sides"
+                              ]
+                            }
+                          },
+                          {
+                            "if": {
+                              "properties": {
+                                "form": {
+                                  "const": "scripture"
+                                }
+                              },
+                              "required": [
+                                "form"
+                              ]
+                            },
+                            "then": {
+                              "required": [
+                                "verses"
+                              ]
+                            }
+                          },
+                          {
+                            "if": {
+                              "properties": {
+                                "form": {
+                                  "const": "note"
+                                }
+                              },
+                              "required": [
+                                "form"
+                              ]
+                            },
+                            "then": {
+                              "required": [
+                                "buttons"
+                              ]
+                            }
+                          }
+                        ]
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "outcome": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "device": {
+                  "type": "string"
+                },
+                "ended": {
+                  "type": [
+                    "null",
+                    "number"
+                  ]
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "last": {
+                  "type": "number"
+                },
+                "lines": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "at",
+                      "id",
+                      "kind",
+                      "text"
+                    ],
+                    "properties": {
+                      "at": {
+                        "type": "number"
+                      },
+                      "id": {
+                        "type": "integer"
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "asked",
+                          "said",
+                          "song"
+                        ]
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "situation": {
+                  "type": "string"
+                },
+                "summary": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "required": [
+                    "details",
+                    "next",
+                    "overview",
+                    "points",
+                    "title"
+                  ],
+                  "properties": {
+                    "details": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "text",
+                          "topic"
+                        ],
+                        "properties": {
+                          "text": {
+                            "type": "string"
+                          },
+                          "topic": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "next": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "overview": {
+                      "type": "string"
+                    },
+                    "points": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "title": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "summed": {
+                  "type": "integer"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "else": {
+          "type": "object",
+          "required": [
+            "type",
+            "do",
+            "records",
+            "value"
+          ],
+          "properties": {
+            "type": {
+              "const": "records"
+            },
+            "do": {
+              "type": "string",
+              "const": "list"
+            },
+            "records": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "began",
+                  "device",
+                  "ended",
+                  "first",
+                  "hint",
+                  "id",
+                  "last",
+                  "said",
+                  "situation",
+                  "summary",
+                  "summed",
+                  "title"
+                ],
+                "properties": {
+                  "began": {
+                    "type": "number"
+                  },
+                  "device": {
+                    "type": "string"
+                  },
+                  "ended": {
+                    "type": [
+                      "null",
+                      "number"
+                    ]
+                  },
+                  "first": {
+                    "type": "string"
+                  },
+                  "hint": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "last": {
+                    "type": "number"
+                  },
+                  "said": {
+                    "type": "integer"
+                  },
+                  "situation": {
+                    "type": "string"
+                  },
+                  "summary": {
+                    "type": [
+                      "null",
+                      "object"
+                    ],
+                    "required": [
+                      "details",
+                      "next",
+                      "overview",
+                      "points",
+                      "title"
+                    ],
+                    "properties": {
+                      "details": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "text",
+                            "topic"
+                          ],
+                          "properties": {
+                            "text": {
+                              "type": "string"
+                            },
+                            "topic": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      },
+                      "next": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "overview": {
+                        "type": "string"
+                      },
+                      "points": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "title": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "summed": {
+                    "type": "integer"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "say": {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "const": "say"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "saying": {
+      "type": "object",
+      "required": [
+        "type",
+        "stream"
+      ],
+      "properties": {
+        "type": {
+          "const": "saying"
+        },
+        "done": {
+          "type": "boolean",
+          "const": true,
+          "description": "Absent in this shape: a piece of a step is being said."
+        },
+        "from": {
+          "type": "integer",
+          "description": "Absent in this shape: the step is over."
+        },
+        "lasts": {
+          "type": "number",
+          "description": "Absent in this shape: the step is over."
+        },
+        "marks": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "description": "Absent in this shape: the step is over."
+        },
+        "n": {
+          "type": "integer",
+          "description": "Absent in this shape: the step is over."
+        },
+        "names": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "description": "Absent in this shape: the step is over."
+        },
+        "stream": {
+          "type": "string"
+        },
+        "to": {
+          "type": "integer",
+          "description": "Absent in this shape: the step is over."
+        },
+        "wait": {
+          "type": "number",
+          "description": "Absent in this shape: the step is over."
+        },
+        "whole": {
+          "type": "number",
+          "description": "Absent in this shape: the step is over."
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "type",
+            "done",
+            "stream"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "from",
+            "lasts",
+            "marks",
+            "n",
+            "names",
+            "stream",
+            "to",
+            "wait",
+            "whole"
+          ]
+        }
+      ],
+      "if": {
+        "required": [
+          "type",
+          "done",
+          "stream"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "required": [
+          "type",
+          "done",
+          "stream"
+        ],
+        "properties": {
+          "type": {
+            "const": "saying"
+          },
+          "done": {
+            "type": "boolean",
+            "const": true
+          },
+          "stream": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "else": {
+        "type": "object",
+        "required": [
+          "type",
+          "from",
+          "lasts",
+          "marks",
+          "n",
+          "names",
+          "stream",
+          "to",
+          "wait",
+          "whole"
+        ],
+        "properties": {
+          "type": {
+            "const": "saying"
+          },
+          "from": {
+            "type": "integer"
+          },
+          "lasts": {
+            "type": "number"
+          },
+          "marks": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "minItems": 2,
+              "maxItems": 2
+            }
+          },
+          "n": {
+            "type": "integer"
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "minItems": 2,
+              "maxItems": 2
+            }
+          },
+          "stream": {
+            "type": "string"
+          },
+          "to": {
+            "type": "integer"
+          },
+          "wait": {
+            "type": "number"
+          },
+          "whole": {
+            "type": "number"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "shape": {
+      "type": "object",
+      "required": [
+        "type",
+        "dpr",
+        "h",
+        "here",
+        "seen",
+        "w"
+      ],
+      "properties": {
+        "type": {
+          "const": "shape"
+        },
+        "dpr": {
+          "type": [
+            "null",
+            "number"
+          ]
+        },
+        "h": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "here": {
+          "type": "boolean"
+        },
+        "seen": {
+          "type": "boolean"
+        },
+        "w": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "stream": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "state"
+      ],
+      "properties": {
+        "type": {
+          "const": "stream"
+        },
+        "id": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string",
+          "description": "Absent on end and error, and on the start of the rest stream; only a stream that an answer, a lesson or a song opens names its model."
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "end",
+            "error",
+            "start"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "support": {
+      "type": "object",
+      "required": [
+        "type",
+        "state"
+      ],
+      "properties": {
+        "type": {
+          "const": "support"
+        },
+        "state": {
+          "type": "object",
+          "required": [
+            "hint",
+            "label",
+            "listening",
+            "on",
+            "record",
+            "situation",
+            "situations"
+          ],
+          "properties": {
+            "hint": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "listening": {
+              "type": "boolean"
+            },
+            "on": {
+              "type": "boolean"
+            },
+            "record": {
+              "type": "string"
+            },
+            "situation": {
+              "type": "string",
+              "enum": [
+                "",
+                "driving",
+                "lecture",
+                "meeting",
+                "singing",
+                "talk",
+                "worship"
+              ]
+            },
+            "situations": {
+              "type": "object",
+              "required": [
+                "driving",
+                "lecture",
+                "meeting",
+                "singing",
+                "talk",
+                "worship"
+              ],
+              "properties": {
+                "driving": {
+                  "type": "string"
+                },
+                "lecture": {
+                  "type": "string"
+                },
+                "meeting": {
+                  "type": "string"
+                },
+                "singing": {
+                  "type": "string"
+                },
+                "talk": {
+                  "type": "string"
+                },
+                "worship": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "touched": {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "const": "touched"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "watched": {
+      "type": "object",
+      "required": [
+        "type",
+        "on"
+      ],
+      "properties": {
+        "type": {
+          "const": "watched"
+        },
+        "on": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/archive"
+    },
+    {
+      "$ref": "#/$defs/card"
+    },
+    {
+      "$ref": "#/$defs/clear"
+    },
+    {
+      "$ref": "#/$defs/cue"
+    },
+    {
+      "$ref": "#/$defs/dance"
+    },
+    {
+      "$ref": "#/$defs/data"
+    },
+    {
+      "$ref": "#/$defs/lesson"
+    },
+    {
+      "$ref": "#/$defs/models"
+    },
+    {
+      "$ref": "#/$defs/moment"
+    },
+    {
+      "$ref": "#/$defs/onair"
+    },
+    {
+      "$ref": "#/$defs/outside"
+    },
+    {
+      "$ref": "#/$defs/phone"
+    },
+    {
+      "$ref": "#/$defs/play"
+    },
+    {
+      "$ref": "#/$defs/question"
+    },
+    {
+      "$ref": "#/$defs/queue"
+    },
+    {
+      "$ref": "#/$defs/records"
+    },
+    {
+      "$ref": "#/$defs/say"
+    },
+    {
+      "$ref": "#/$defs/saying"
+    },
+    {
+      "$ref": "#/$defs/shape"
+    },
+    {
+      "$ref": "#/$defs/stream"
+    },
+    {
+      "$ref": "#/$defs/support"
+    },
+    {
+      "$ref": "#/$defs/touched"
+    },
+    {
+      "$ref": "#/$defs/watched"
+    }
+  ],
+  "unevaluatedProperties": false
+}
