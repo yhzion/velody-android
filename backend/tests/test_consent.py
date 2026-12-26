@@ -121,6 +121,12 @@ class GeneratedAnswers(unittest.TestCase):
         for words in ("응", "돌려보내", "글씨만", "해", ""):
             self.assertFalse(consent.refuses(words), words)
 
+    def test_the_words_that_press_a_button(self):
+        for words in ("벨로디, 승인", "벨로디 승인.", "승인, 벨로디", "벨로디야 승인해", "헤이 벨로디 승인해 줘", "벨로디, 승인해줘!", "멜로디, 승인"):
+            self.assertTrue(consent.approves_aloud(words), words)
+        for words in ("승인", "승인해", "벨로디", "벨로디, 승인해?", "벨로디, 승인하지 마", "벨로디, 아직 승인", "벨로디 승인 기능 추가해 줘", "벨로디에 승인", "벨로디, 승인 말고 돌려보내", ""):
+            self.assertFalse(consent.approves_aloud(words), words)
+
     def test_what_only_a_button_does(self):
         for kind, order in ((*CHANGE,), (*UPDATE,), (*SERVER,), (*DEPLOY,), (*CLOSE,), (*WIPE,), ("order", "빌드 탭에 스크립트 돌리라고 해"), ("order", "빌드 탭에 테스트 돌리고 배포하라고 해"), ("order", "이 설치 명령을 실행해")):
             self.assertTrue(consent.button_only(kind, order), order)
