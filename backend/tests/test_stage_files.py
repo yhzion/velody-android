@@ -181,6 +181,7 @@ class NamedPhoneTest(StageTest):
         named.write_text(self.OWN)
         named.chmod(0o600)
         self.addCleanup(named.unlink)
+        (common.MATERIALS / "seen.webp").write_bytes(b"picture")
         for patch in (mock.patch.object(access, "_networks", ()), mock.patch.dict(os.environ)):
             patch.start()
             self.addCleanup(patch.stop)
@@ -196,13 +197,32 @@ class NamedPhoneTest(StageTest):
         self.assertNotIn(TOKEN, str(answer.headers) + answer.body.decode(errors="replace"), "the token was handed out")
         return answer.status_code
 
+    def cookie(self) -> str:
+        """What its browser keeps of the page and shows for everything the page fetches."""
+        request = Request("/?app=1&device=fold", Headers({"Host": self.STAGE}))
+        answer = asyncio.run(director.process_request(SimpleNamespace(remote_address=(self.OWN, 50000), respond=ServerProtocol().reject), request))
+        said = answer.headers["Set-Cookie"]
+        self.assertIn("; HttpOnly; SameSite=Strict", said)
+        return said.split(";")[0]
+
     def test_it_needs_no_token(self) -> None:
-        for path in self.PATHS:
+        cookie = self.cookie()
+        for path in (*self.PATHS, "/media/materials/seen.webp"):
             with self.subTest(path):
                 there = 101 if path.startswith(("/ws", "/cast")) else 200
-                self.assertEqual(self.status(path, self.OWN), there)
-                self.assertEqual(self.status(path, self.OWN, Origin=f"http://{self.STAGE}"), there)
+                self.assertEqual(self.status(path, self.OWN, Cookie=cookie), there)
+                self.assertEqual(self.status(path, self.OWN, Cookie=cookie, Origin=f"http://{self.STAGE}"), there)
                 self.assertEqual(self.status(path, PHONE), 403)
+                self.assertEqual(self.status(path, PHONE, Cookie=cookie), 403, "it opens nothing from anywhere else")
+        self.assertEqual(self.status("/cast?device=fold", self.OWN), 101, "the app sends its screen without a browser")
+
+    def test_no_picture_is_shown_to_a_foreign_page_that_is_open_on_it(self) -> None:
+        """A picture or script in a page is asked for without an Origin. The browser keeps the cookie from it, for the page is another site's."""
+        with mock.patch.object(director, "cover", side_effect=AssertionError("a model was set to work")):
+            for path in ("/stage.js", "/media/materials/seen.webp", "/cover?title=a&artist=b"):
+                for headers in ({}, {"Cookie": "velody-named=x"}, {"Cookie": "velody-named="}):
+                    with self.subTest(path, **headers):
+                        self.assertEqual(self.status(path, self.OWN, **headers), 403)
 
     def test_no_foreign_page_gets_in_by_it(self) -> None:
         for path in self.PATHS:

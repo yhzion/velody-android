@@ -1080,6 +1080,20 @@ def token_of(request) -> str:
     return right if hmac.compare_digest(given.encode(), right.encode()) else ""
 
 
+def named_pass() -> str:
+    """What the phone he has named shows for the files of a page, once it has opened the page itself. It is worth nothing at any other
+    address, and gives nothing away of the token."""
+    try:
+        return hmac.new(TOKEN_FILE.read_bytes().strip(), b"the phone he has named", "sha256").hexdigest()
+    except FileNotFoundError:
+        return ""
+
+
+def has_pass(request) -> bool:
+    shown = SimpleCookie(request.headers.get("Cookie", "")).get("velody-named")
+    return shown is not None and bool(right := named_pass()) and hmac.compare_digest(shown.value.encode(), right.encode())
+
+
 def by_address(host: str) -> bool:
     """Whether the server was called by an address. A name may be anybody's, who lets it lead here once his page is open
     (DNS rebinding): to the browser that page and this server are then one."""
@@ -1092,12 +1106,13 @@ def by_address(host: str) -> bool:
 def welcome(connection, request) -> bool:
     """This machine itself needs no token, and neither does the phone he has named (``access``) when it calls the server by its
     address. A tunnel or proxy that ends here gives itself away by the name it was called by, a foreign page in a browser by
-    its Origin. The gateway's line is for this machine alone, and for no page at all."""
-    host, origin = request.headers.get("Host", ""), request.headers.get("Origin")
+    its Origin. Of a picture it wants to show the browser does not say whose page that is, but keeps back the cookie of this one
+    (SameSite). The gateway's line is for this machine alone, and for no page at all."""
+    host, origin, path = request.headers.get("Host", ""), request.headers.get("Origin"), urlsplit(request.path).path
     here = connection.remote_address[0] in LOOPBACK and urlsplit(f"//{host}").hostname in (*LOOPBACK, "localhost")
-    if urlsplit(request.path).path == "/control":
+    if path == "/control":
         return here and origin is None
-    named = access.trusted(connection.remote_address[0]) and by_address(host)
+    named = access.trusted(connection.remote_address[0]) and by_address(host) and (path in ("/", "/ws", "/cast") or has_pass(request))
     return (origin is None or urlsplit(origin).netloc == host) and (here or named or bool(token_of(request)))
 
 
@@ -1199,8 +1214,10 @@ async def process_request(connection, request):
         headers["Referrer-Policy"] = "no-referrer"
     elif f.suffix == ".html":
         headers["Content-Security-Policy"] = policy(f, stat.st_mtime_ns)
-    if path == "/" and (token := token_of(request)):  # the page's own files, pictures and sockets come without it in their address
-        headers["Set-Cookie"] = f"velody={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000"
+    if path == "/":  # the page's own files, pictures and sockets come without it in their address
+        kept = f"velody={token}" if (token := token_of(request)) else f"velody-named={named_pass()}" if access.trusted(connection.remote_address[0]) else ""
+        if kept:
+            headers["Set-Cookie"] = f"{kept}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000"
     if request.headers.get("If-None-Match") == tag and f.suffix != ".m3u8":
         return Response(304, "Not Modified", headers, b"")
     if f.suffix in (".js", ".css", ".html", ".json", ".svg") and "gzip" in request.headers.get("Accept-Encoding", ""):
