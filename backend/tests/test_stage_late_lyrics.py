@@ -33,11 +33,13 @@ class Ear:
     def __init__(self):
         self.asked: list[list[str]] = []
         self.agreed: list[bool] = []
+        self.settled: list[bool] = []  # of every ask: whether it was to place the words all the same
         self.free = asyncio.Event()
         self.free.set()
 
-    async def hear(self, audio, lines, partial=False, transcribe=True, agreed=False):
+    async def hear(self, audio, lines, partial=False, transcribe=True, agreed=False, settle=False):
         self.asked.append([line["text"] for line in lines or []])
+        self.settled.append(settle)
         self.agreed.append(agreed)
         await self.free.wait()
         yield {"beats": BEATS}
@@ -50,14 +52,15 @@ class Doubt(Ear):
     """What the ear said of 체포하겠어 on 2026-12-26: WORDS fit 1.16 times better in their order than shuffled, whoever wrote them, which is short of
     the 1.20 one hand needs and over the 1.15 two hands need. Other words it refuses outright."""
 
-    async def hear(self, audio, lines, partial=False, transcribe=True, agreed=False):
+    async def hear(self, audio, lines, partial=False, transcribe=True, agreed=False, settle=False):
         self.asked.append([line["text"] for line in lines or []])
         self.agreed.append(agreed)
+        self.settled.append(settle)
         await self.free.wait()
         yield {"beats": BEATS}
         sung, mine = len(lines or []) == len(WORDS) and all(text.startswith(word) for text, word in zip((line["text"] for line in lines), WORDS)), bool(lines) and agreed
         yield {"lines": [{"n": n, "t": float(t), "end": t + 3.0, "text": text, "chars": [t + 0.1 * i for i in range(len(text.replace(" ", "")))]}
-                         for n, (t, text) in enumerate(zip(TIMES, WORDS))] if sung and mine else [],
+                         for n, (t, text) in enumerate(zip(TIMES, WORDS))] if sung and (mine or settle) else [],
                "match": 0.19 if sung else 0.15, "took": 1.0, **({"order": 1.16 if sung else 1.05, "fits": sung and mine} if lines else {})}
 
 
@@ -119,9 +122,9 @@ class LateCase(StageTest):
         return {"id": name, "title": name, "artist": "가수", "duration_ms": LENGTH * 1000, "path": f"/tmp/{name}.m4a", "url": f"/{name}.m4a", "lyrics": [],
                 "video": {"title": name, "channel": "가수"}, "lyrics_check": getattr(more.get("lyrics"), "check", None), **more}
 
-    def play(self, story) -> None:
+    def play(self, story, ear: Ear | None = None) -> None:
         async def run():
-            self.ear = Ear()
+            self.ear = ear or Ear()
             with mock.patch.object(songs, "ear", self.ear):
                 session, page = director.Session("fold"), Page()
                 session.pages, session.hello = [page], {"w": 475, "h": 751}
@@ -307,10 +310,12 @@ class ConfirmedTest(LateCase):
     def test_without_the_ear_two_hands_are_enough_and_one_is_not(self) -> None:
         broken = mock.Mock(hear=mock.Mock(side_effect=OSError("no room on the card")))
         self.assertEqual(self.words(self.hear(self.track(lyrics=checked(SYNCED)), broken)[0]), WORDS)
-        for lyrics in (checked(SYNCED, False), checked(PLAIN)):  # one hand; and two, but nobody knows when they are sung
-            parts, _, told = self.hear(self.track(lyrics=lyrics), broken)
-            self.assertEqual(parts[-1]["lines"], [])
-            self.assertIn("ear cannot tell", told[-1])
+        parts, _, told = self.hear(self.track(lyrics=checked(SYNCED, False)), broken)
+        self.assertEqual((self.words(parts), parts[-1]["lyrics_check"]["confirmed"]), (WORDS, False), "one hand's words with times glide at them, unconfirmed")
+        self.assertIn("nobody confirms them, they glide over the voice", told[0])
+        parts, _, told = self.hear(self.track(lyrics=checked(PLAIN)), broken)  # two hands, but nobody knows when they are sung
+        self.assertEqual(parts[-1]["lines"], [])
+        self.assertIn("ear cannot tell", told[-1])
 
     def test_when_the_voice_sings_something_else_another_source_is_tried(self) -> None:
         self.others.return_value = [checked([{"text": "auch falsch"}]), checked(PLAIN, False)], []
@@ -319,7 +324,7 @@ class ConfirmedTest(LateCase):
                 parts, asked, told = self.hear(self.track(lyrics=checked(WRONG)))
                 self.assertEqual(parts[1], {"lyrics": [], "lines": []}, "the wrong ones are taken back before others are looked for")
                 self.assertEqual((parts[-1]["lyrics"], self.words(parts)), (PLAIN, WORDS))
-                self.assertEqual(asked, [[w["text"] for w in WRONG], ["auch falsch"], WORDS])
+                self.assertEqual(asked, [[w["text"] for w in WRONG], [w["text"] for w in WRONG], ["auch falsch"], WORDS])  # the second: placed all the same
         self.assertEqual(self.others.call_count, 2)
 
     def test_the_ear_is_told_which_words_two_hands_have_written(self) -> None:
@@ -327,7 +332,7 @@ class ConfirmedTest(LateCase):
         self.others.return_value = [checked([{"text": "auch falsch"}]), checked(PLAIN, False)], []
         ear = Ear()
         self.hear(self.track(lyrics=checked(WRONG)), ear)
-        self.assertEqual(ear.agreed, [True, True, False])
+        self.assertEqual(ear.agreed, [True, False, True, False])  # the second ask only places the wrong ones: it is no judgement
 
     def test_what_nobody_confirms_is_not_shown_and_the_log_says_why(self) -> None:
         self.others.return_value = [checked([{"text": "auch falsch"}], False)], []
@@ -344,15 +349,72 @@ class ConfirmedTest(LateCase):
         ear = Doubt()
         self.others.return_value = [checked(PLAIN)], []
         parts, asked, told = self.hear(self.track(lyrics=checked(PLAIN, False)), ear)
-        self.assertEqual([part.get("lines") for part in parts[1:2]], [[]], "nothing of one hand is on the screen while the ear doubts it")
-        self.assertEqual((asked, ear.agreed, self.others.call_args.kwargs["doubted"]), ([WORDS, WORDS], [False, True], [PLAIN]))
+        self.assertEqual([part.get("lines") for part in parts[1:2]], [[]], "nothing of one hand is confirmed while the ear doubts it")
+        self.assertEqual((asked, ear.agreed, ear.settled, self.others.call_args.kwargs["doubted"]), ([WORDS, WORDS, WORDS], [False, False, True], [False, True, False], [PLAIN]))
+        self.assertEqual((parts[2]["lyrics"], parts[2]["lyrics_check"]["confirmed"]), (PLAIN, False), "the same words glide meanwhile")
         self.assertEqual((parts[-1]["lyrics"], self.words(parts)), (PLAIN, WORDS))
-        self.assertIn("lyrics song: confirmed by LRCLIB x2 (agreement 0.90) + ear 1.16, Hangul, 4 lines", told[0])
+        self.assertTrue(any("lyrics song: confirmed by LRCLIB x2 (agreement 0.90) + ear 1.16, Hangul, 4 lines" in line for line in told))
 
     def test_what_the_ear_refused_outright_is_not_doubted(self) -> None:
         self.others.return_value = [], []
         parts, asked, _ = self.hear(self.track(lyrics=checked(WRONG, False)), Doubt())
-        self.assertEqual((asked, self.others.call_args.kwargs["doubted"], [part.get("lines") for part in parts[1:]]), ([[w["text"] for w in WRONG]], [], [[]]))
+        self.assertEqual((asked, self.others.call_args.kwargs["doubted"], [part.get("lines") for part in parts[1:]]),
+                         ([[w["text"] for w in WRONG]] * 2, [], [[]]))  # asked to glide, and there is nothing it can place
+
+    def test_what_nobody_confirms_is_shown_all_the_same_and_gives_way_to_what_does(self) -> None:
+        """2026-12-26: "확인 안 되는 가사도 늦게라도 보여 줘", "gracefully 가사를 맞춰. 파형 분석을 통해서." Tick-Tack played three minutes without a line."""
+        ear = Doubt()
+        self.others.side_effect = [([], ["the web"]), ([checked(SYNCED)], [])]
+        parts, asked, told = self.hear(self.track(lyrics=checked(PLAIN, False), duration_ms=300_000), ear)
+        self.assertEqual([part.get("lines") for part in parts[1:2]], [[]], "nothing of one hand is confirmed")
+        glided = parts[2]
+        self.assertEqual((glided["lyrics"], glided["lyrics_check"]["confirmed"], [l["text"] for l in glided["lines"]]), (PLAIN, False, WORDS), "shown all the same")
+        self.assertEqual((asked, ear.agreed, ear.settled), ([WORDS, WORDS, WORDS], [False, False, True], [False, True, False]))
+        self.assertEqual((self.pauses, self.words(parts)), ([30], WORDS), "and the look-out goes on: its first round began while they glided")
+        self.assertEqual((parts[-1]["lyrics"], parts[-1]["lyrics_check"]["confirmed"]), (SYNCED, True), "words that are confirmed take their place")
+        self.assertIn("lyrics song: nobody confirms them, they glide over the voice: LRCLIB + ear 1.16, Hangul, 4 lines", told[0])
+        self.assertTrue(any("lyrics song: confirmed by LRCLIB x2 (agreement 0.90) + ear 1.16" in line for line in told))
+
+    def test_the_look_out_for_other_words_is_not_held_back_by_the_gliding(self) -> None:
+        """CodeRabbit on #299: an ear that takes long over the settled ask must not keep the look-out for confirmed words from starting."""
+        events: list[str] = []
+
+        class Waiting(Doubt):
+            async def hear(self, audio, lines, partial=False, transcribe=True, agreed=False, settle=False):
+                if settle:
+                    for _ in range(500):  # until the look-out is under way
+                        if events:
+                            break
+                        await asyncio.to_thread(int)
+                    events.append("glide went on")
+                async for part in super().hear(audio, lines, partial, transcribe, agreed, settle):
+                    yield part
+
+        self.others.side_effect = lambda *_, **__: (events.append("looked") or ([], []))
+        self.hear(self.track(lyrics=checked(PLAIN, False)), Waiting())
+        self.assertEqual(events[:2], ["looked", "glide went on"])
+
+    def test_of_what_nobody_confirms_the_nearest_to_being_sung_is_shown(self) -> None:
+        wrong, near, far = [{"text": "auch falsch"}], [{"text": "가까운 줄"}], [{"text": "먼 줄"}]
+        check, refused = {"by": ["the web"], "confirmed": False}, {"order": 1.05, "fits": False}
+        self.assertIsNone(songs._likeliest([]))
+        self.assertIs(songs._likeliest([(wrong, check, refused), (near, check, {"order": 1.16, "fits": False})])[0], near, "what it only doubted")
+        kept = [{"text": "지난번에 들은 줄"}]
+        self.assertIs(songs._likeliest([(wrong, check, refused), (kept, check, {"order": None, "fits": None})])[0], kept, "what it could not judge, over what it refused outright")
+        self.assertIs(songs._likeliest([(wrong, check, refused), (far, {**check, "confirmed": True}, refused)])[0], far, "then by the hands")
+        self.assertIs(songs._likeliest([(wrong, check, refused), (far, check, refused)])[0], wrong, "of equals the song's own words")
+
+    def test_the_page_shows_what_nobody_confirms_from_where_the_song_is(self) -> None:
+        self.others.return_value = [], []
+
+        async def story(session, page):
+            session.perform(self.track(lyrics=checked(PLAIN, False)))
+            await until(lambda: page.known() == WORDS)
+            performance.clock(session, {"id": "song", "t": 19.5, "playing": True})
+            await settle()
+            self.assertIn("지금 줄", page.lines())
+            self.assertFalse(performance._known["song"].task.done())
+        self.play(story, Doubt())
 
     def test_a_source_that_did_not_answer_is_asked_again_while_the_song_goes_on(self) -> None:
         self.others.side_effect = [([], ["the web"]), ([], ["the web"]), ([checked(PLAIN, False)], [])]
