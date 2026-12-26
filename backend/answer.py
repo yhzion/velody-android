@@ -225,6 +225,11 @@ class Question:
     remake: Callable[[str], Question] | None = None  # the same question about another order
     refused: Callable[[], Awaitable[Any]] | None = None  # who has to hear of a no in his words
 
+    @property
+    def by_word(self) -> bool:
+        """Whether ``consent.APPROVAL`` presses its first button: the code's own questions of what is at stake, where that is the yes."""
+        return self.button or bool(self.kind)
+
 
 @dataclass
 class Turn:

@@ -40,6 +40,7 @@ from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 
 from haru_realtime import FRAME_SAMPLES, FRAME_SECONDS, SAMPLE_RATE, FrameAssembler, HaruError, HaruSession, f32_to_pcm16, pcm16_to_f32
+import consent
 import handover
 import phrases
 import speech
@@ -131,6 +132,7 @@ class Question:
     buttons: list[dict]  # [{"label": str, "answer": str}]
     future: asyncio.Future
     posted_at: float  # only speech that begins after this may answer
+    by_word: bool = False  # ``consent.APPROVAL`` presses its first button
 
 
 QUESTION_TTL_S = 180.0  # a question nobody answers expires quietly
@@ -894,19 +896,20 @@ class PhoneSession:
 
     # --------------------------------------------------------- questions
 
-    async def ask(self, text: str, buttons: list[dict], ttl_s: float = QUESTION_TTL_S) -> str | None:
+    async def ask(self, text: str, buttons: list[dict], ttl_s: float = QUESTION_TTL_S, by_word: bool = False) -> str | None:
         """Put a question with buttons to the boss and wait for his answer (#86).
 
         The question is shown on the phone and on the stage; Haru stays open on this session and is muted
         meanwhile, so nothing is asked again by voice. Resolves with the ``answer`` of the button he
         touched, as ``Pressed``, or with what he said in reply, or None when the question expires, is stopped, the
-        conversation goes idle, the phone drops or a newer question replaces it."""
+        conversation goes idle, the phone drops or a newer question replaces it. ``by_word``: saying
+        ``consent.APPROVAL`` is a touch of the first button, and the screens say so."""
         if self.closed or self.mode == "idle":
             return None
         buttons = [{"label": str(b.get("label") or b.get("answer") or "").strip(),
                     "answer": str(b.get("answer") or "").strip()} for b in buttons if str(b.get("answer") or "").strip()]
         question = Question(uuid.uuid4().hex[:12], text, buttons, asyncio.get_running_loop().create_future(),
-                            self.deps.clock())
+                            self.deps.clock(), by_word and bool(buttons))
         # The new question takes the place of the old one before anything is awaited: nothing may end up waiting
         # that nobody holds (an older ``end_question`` still sending its ``done`` would otherwise overwrite it).
         older, self.question = self.question, question
@@ -917,8 +920,11 @@ class PhoneSession:
                 await self.end_question(None, older)
             if self.question is not question:
                 return question.future.result()  # ended while an older one was put down: nothing of it is shown
-            await self.send_json(msg("question", id=question.id, text=text, buttons=buttons))
-            self._to_stage({"type": "question", "device": self.device, "id": question.id, "text": text,
+            shown = text
+            if question.by_word and not (self.music_playing or self.has_guests()):  # else the word does not count
+                shown += f"\n“{consent.APPROVAL}”이라고 말해도 ‘{buttons[0]['label']}’ 버튼이 눌려요."
+            await self.send_json(msg("question", id=question.id, text=shown, buttons=buttons))
+            self._to_stage({"type": "question", "device": self.device, "id": question.id, "text": shown,
                             "buttons": buttons, "ttl_s": ttl_s})
             if self.closed or self.mode == "idle":  # the phone or the conversation went meanwhile
                 await self.end_question(None)
@@ -1961,14 +1967,22 @@ class PhoneSession:
         try:
             if touched or self.mode != "continuous":
                 await self.hold_haru()
-            await self.on_user_text(text, touched, began=self.deps.clock(), over_sound=bool(self.sounds))
+            await self.on_user_text(text, touched, began=self.deps.clock(), over_sound=bool(self.sounds), typed=True)
         finally:
             await self.work_ends()
 
+    def approved_aloud(self, text: str, began: float | None) -> bool:
+        """Whether ``text``, heard after the waiting question was asked and over no other sound, presses its first button:
+        it is ``consent.APPROVAL``, nobody else is there to have said it, and it is not her reading it out."""
+        question = self.question
+        return (question.by_word and began is not None and consent.approves_aloud(text) and not self.has_guests()
+                and not (consent.quotes_approval(question.text) and self.velody_spoke_around(began)))
+
     async def on_user_text(self, text: str, touched: bool = False, began: float | None = None,
-                           over_sound: bool = False) -> None:
+                           over_sound: bool = False, typed: bool = False) -> None:
         """``began``: when he started to say ``text`` (None: unknown, counted as now). ``over_sound``: music or a
-        video played on the phone while it was heard, so the microphone may carry that and not him."""
+        video played on the phone while it was heard, so the microphone may carry that and not him. ``typed``: it did
+        not come through the microphone."""
         if self.deps.memory is not None:
             with contextlib.suppress(Exception):
                 text = self.deps.memory.apply_corrections(text)
@@ -2026,6 +2040,10 @@ class PhoneSession:
                     await self.end_question(None)  # "그만" to a question is not its answer: the question is dropped
                     if self.mode == "tap" and phrases.normalize(text) in BARE_STOPS:
                         return
+                elif not typed and self.approved_aloud(text, began):
+                    log.info("session %s question %s approved by voice", self.id, self.question.id)
+                    await self.end_question(Pressed(self.question.buttons[0]["answer"], self.question.id))
+                    return
                 else:
                     await self.end_question(text)
                     return

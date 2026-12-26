@@ -87,7 +87,7 @@ import json
 
 SAMPLE_RATE = 24_000
 GATEWAY_PORT = 8121
-SERVER_VERSION = "1.2.28"
+SERVER_VERSION = "1.2.29"
 TAP_IDLE_SECONDS = 2.5
 MODES = ("idle", "tap", "continuous")
 STATES = ("idle", "listening", "thinking", "speaking")
@@ -96,8 +96,9 @@ CONNECTING = ("connectors", "set_connector", "connect", "disconnect", "signed_in
 
 
 class Pressed(str):
-    """The answer of the button the boss touched, with the question it belongs to. ``PhoneSession.on_answer`` alone makes one: it is
-    the proof that he pressed, which words with the same text are not."""
+    """The answer of the button the boss touched, with the question it belongs to. It is the proof that he pressed, which words
+    with the same text are not. ``PhoneSession`` alone makes one: in ``on_answer`` for a touch, and in ``on_user_text`` for
+    ``consent.APPROVAL`` said aloud."""
 
     def __new__(cls, answer: str, question_id: str):
         pressed = super().__new__(cls, answer)

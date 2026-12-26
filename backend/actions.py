@@ -200,7 +200,8 @@ def first_asks(say: str) -> bool:
     return any(sentence.endswith("?") for sentence in phrases.sentences(say))
 
 
-PRESS = "화면의 버튼을 눌러 주세요."
+PRESS = "화면의 버튼을 누르거나, 제 이름을 부르고 승인이라고 해 주세요."
+TOUCH_ONLY = "화면의 버튼을 눌러 주세요."  # where the word does not count: over a song, or for buttons that are no yes and no
 
 
 def pressed_for(proof: Any) -> None:
@@ -1617,7 +1618,8 @@ class Actions:
         if question.waits == "action":
             del session.context["offers"]["action"]
         if on_screen and (question.button or turn.unsure):  # how to decide it, once
-            hint, silent = PRESS, question.hint == PRESS
+            hint = PRESS if question.by_word and not turn.sounded else TOUCH_ONLY
+            silent = question.hint in (PRESS, TOUCH_ONLY)
         else:  # said once more, and then it only stays
             hint, silent = "", question.repeated and on_screen
         again = dataclasses.replace(question, hint=hint, repeated=question.repeated or not hint, heard=question.text if silent else "", voice=None, read=False, readings=0 if hint else question.readings,
@@ -1802,7 +1804,7 @@ class Actions:
                     if phone.mode == "idle":
                         await question.voice.done()
                         phone = self.phone(phone)
-                asking = asyncio.ensure_future(phone.ask(question.text, question.buttons, left))
+                asking = asyncio.ensure_future(phone.ask(question.text, question.buttons, left, by_word=question.by_word))
                 await asyncio.sleep(0)  # now the question waits, and has its id
                 shown.set()
                 question.shown_as, appeared = getattr(phone.question, "id", None), appeared or time.monotonic()

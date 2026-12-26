@@ -28,6 +28,7 @@ from websockets.exceptions import ConnectionClosedError
 
 import actions
 import answer
+import consent
 import phrases
 import protocol
 import roles as role_pool
@@ -142,7 +143,8 @@ class Phone:
         return [e["delta"].strip() for e in self.events if e["type"] == "assistant_text"]
 
     def questions(self):
-        return [e for e in self.events if e["type"] == "question"]
+        """What the screen showed, each without its line that tells him the spoken word."""
+        return [{**e, "text": e["text"].partition("\n“" + consent.APPROVAL)[0]} if "text" in e else e for e in self.events if e["type"] == "question"]
 
     def music(self, action):
         return [e["track"]["id"] for e in self.events if e["type"] == "music" and e["action"] == action]
@@ -2138,6 +2140,63 @@ class DecisionTest(FaultCase):
         await self.press(phone, actions.APPLY["answer"])
         await self.until(lambda: self.devloop.decisions)
         self.assertEqual(self.devloop.decisions, [("approve", "t1")])
+
+    async def test_her_name_and_the_word_press_the_button(self):
+        phone, session = await self.announced()
+        await self.read_out(session)
+        asked = [e["text"] for e in phone.events if e["type"] == "question" and "text" in e][-1]
+        self.assertIn("“벨로디, 승인”", asked)
+        self.assertIn(actions.APPLY["label"], asked)
+        await self.says(session, "벨로디, 승인")
+        await self.until(lambda: self.devloop.decisions)
+        self.assertEqual(self.devloop.decisions, [("approve", "t1")])
+
+    async def test_the_word_presses_nothing_when_it_may_not_be_his(self):
+        phone, session = await self.announced()
+        word = "벨로디, 승인"
+
+        async def over_music():
+            await session.on_user_text(word, began=session.deps.clock(), over_sound=True)
+
+        async def typed():
+            await session.unheard(word)
+
+        async def begun_before_the_question():
+            await session.on_user_text(word, began=session.question.posted_at - 1.0)
+
+        async def among_guests():
+            session.context["guests"] = SimpleNamespace(here=lambda: True, stay=lambda: None, heard=lambda lines: lines, for_mind=lambda: "손님")
+            try:
+                await self.says(session, word)
+            finally:
+                del session.context["guests"]
+
+        async def without_her_name():
+            await self.says(session, "승인")
+
+        for may_be in (over_music, typed, begun_before_the_question, among_guests, without_her_name):
+            await self.until(lambda: session.question is not None)
+            await self.read_out(session)
+            await may_be()
+            await self.until(lambda: session.busy_actions == 0)
+            await asyncio.sleep(0.1)
+            self.assertEqual(self.devloop.decisions, [], may_be.__name__)
+        await self.until(lambda: session.question is not None)
+        await self.press(phone, actions.APPLY["answer"])
+        await self.until(lambda: self.devloop.decisions)
+        self.assertEqual(self.devloop.decisions, [("approve", "t1")])
+
+    async def test_her_own_voice_reading_the_words_presses_nothing(self):
+        phone = await self.phone()
+        session = self.session()
+        asking = asyncio.create_task(session.ask("“벨로디, 승인”이라고 적힌 글을 보낼까요?", [actions.YES, actions.NO], by_word=True))
+        await self.until(lambda: session.question is not None)
+        now = session.deps.clock()
+        session._voice_marks.append(now)
+        await session.on_user_text("벨로디, 승인", began=now)
+        answered = await asyncio.wait_for(asking, 2.0)
+        self.assertNotIsInstance(answered, protocol.Pressed)
+        await phone.drop()
 
     async def test_an_answer_to_another_question_never_applies_or_sends_back_a_change(self):
         """A change waits for hours. Meanwhile Velody asks other things, with numbered choices or about other approvals."""

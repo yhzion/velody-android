@@ -1,7 +1,9 @@
 """Whether something may be done that the boss has to want.
 
 What cannot be undone is done by a button only (``button_only``): applying or sending back a change of the app, a new version, and an
-order to a tab that is not known to be harmless. No words carry it out; there is no path from here to it (``Actions.by_button``).
+order to a tab that is not known to be harmless. No yes in words carries it out (``Actions.by_button``). The one exception is her name
+with "승인" (``approves_aloud``), which the boss asked for on 2026-12-26: the gateway takes it for a press of the first button of the
+question on the screen.
 
 An order whose every act is harmless leaves on his own words when every part of it is known (``known``): a finished form of telling or
 doing, a tab by a name that exists now, harmless acts, and no word besides that is not known either. Otherwise it is put to him, and a
@@ -295,6 +297,22 @@ def refuses(words: str) -> bool:
     """Whether all he says is a no."""
     rest = _all_of_it(words)
     return bool(rest) and set(rest) <= _NOS and rest != ["해"]
+
+
+# Her name has to be in it: "승인" alone is said by people who are there, in films, and by her when she asks.
+APPROVAL = "벨로디, 승인"
+_APPROVES = {"승인", "승인해", "승인해줘"}
+
+
+def approves_aloud(words: str) -> bool:
+    """Whether all he says is ``APPROVAL``: her name and "승인", and no question."""
+    said = unicodedata.normalize("NFC", words)
+    return phrases.called(said) and not said.rstrip().endswith("?") and phrases.normalize(phrases.without_call(said)) in _APPROVES
+
+
+def quotes_approval(text: str) -> bool:
+    """Whether ``text``, read aloud, could be heard as ``APPROVAL``."""
+    return phrases.normalize(APPROVAL) in phrases.normalize(text)
 
 
 # ------------------------------------------------------------ whose order it is
