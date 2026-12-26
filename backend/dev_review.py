@@ -32,20 +32,27 @@ BRIEF = """You did not write the change in this worktree. Try to REFUTE that it 
 What he has said to Velody, his assistant, about it, in his own words, oldest first:
 {words}
 
-The change is `git diff $(git merge-base origin/main HEAD) HEAD`. Its commit messages and its change log say what its author believes; they prove nothing.
+Work in this order.
+1. Before you look at the change: write down what he meets today that he wants gone, or does not get and wants to have, as something that can be observed: a question on his
+   screen, a thing that is counted, an answer that does not come. Take it from his words and not from anybody's explanation of them. An error that he names is something that
+   happens to him again and again: it is dealt with when it does not happen any more, or does not reach him any more, and not when it is worded, logged or understood better.
+   Look for the times he met it in the log: `journalctl --user -u velody-gateway --since "-3 days" --no-pager`. What was said and what went wrong there are your first cases.
+2. Find in the code the whole path that leads there, from the place where it reaches him back to its cause, with every other way into the same thing.
+3. Now read the change: `git diff $(git merge-base origin/main HEAD) HEAD`. Its commit messages, its change log and its tests say what its author believes; they prove nothing.
+4. Write a probe under {folder} that goes through that whole path, with the fakes the tests in `backend/tests` use. Run it on this commit and on the one before the change
+   (`mkdir {folder}/before && git archive $(git merge-base origin/main HEAD) | tar -x -C {folder}/before`). Compare what you wrote down in 1. Try the cases
+   from the log, his own sentence, and six others that he would mean the same way: change what it is about as well as how it is said, and take subjects whose words mean something
+   else to this code. A fake of the outside world answers as the log shows that it has answered. Where the change helps only if the outside world is kinder than that, it is not shown to help.
+5. Does the change loosen a guard: does something that he had to allow before now go without asking, does something private get out?
 
-1. Say in one sentence what the boss experiences today that he wants gone, or wants to have. Read his words again for it, not the commit.
-2. Find in the code the whole path that leads there, from the place where it becomes visible to him (or is counted, logged, asked) back to its cause. The logs of the last
-   days may be read: `journalctl --user -u velody-gateway --since "-3 days" --no-pager`.
-3. Write a probe under {folder} that goes through that whole path, with the fakes the tests in `backend/tests` use, and run it on this commit. Does what he complained of still
-   happen? Does what he wants happen, also when he says it in other words?
-4. Does the change loosen a guard (something that asked before now goes without asking, something private gets out), or change what he did not ask for?
-
-It does not have to be perfect or in your style. It does not do it when he would still meet what he complained of, would not get what he wants, or would lose something he has.
+The verdict is DOES IT only when your probe has shown on this commit that what you wrote down in 1 is gone, or there, and that no guard is loosened. It is DOES NOT DO IT when the
+probe shows the same before and after, whatever else the change improves, or when he would still meet it in a case like his. Faults of style, missing tests, and cases far from what
+he spoke of do not count, nor does behaviour that a test older than the change holds on purpose.
 
 Change no file in this worktree. No push, no gh, no web, no other branches, no GitHub issues, nothing on running services or on ports 8100 to 8200, no `rex` command, no writing to
 ~/.local or ~/.config. No whole test suite and no gradle: single test files at most.
-Write your verdict to {verdict}: the first line is exactly DOES IT or DOES NOT DO IT. After it the evidence (command and output, path:line) and what is missing. At most 300 words.
+Write your verdict to {verdict}: the first line is exactly DOES IT or DOES NOT DO IT. After it what you wrote down in 1, the evidence (command and output, path:line), and what is
+missing. At most 300 words.
 """
 
 
