@@ -1331,18 +1331,19 @@ def _otherwise(page: str, names: set[str], artist: str) -> list[str]:
         theirs = singer | (_called(band) if band != title and not _run_of(_tokens(band), names) else set())
         groups = list(_BRACKET_RE.finditer(title))
         for k, m in enumerate(groups):
-            before = title[groups[k - 1].end() if k else 0: m.start()]
+            first = k
+            while first and not _tokens(title[groups[first - 1].end(): groups[first].start()]):  # brackets that follow one another
+                first -= 1
+            before = title[groups[first - 1].end() if first else 0: m.start()]  # with the brackets the song's own name may stand in
             after = title[m.end(): groups[k + 1].start() if k + 1 < len(groups) else len(title)]
             if not any(_run_of(_tokens(part), names) for part in (before, after)):  # only right beside the song's own name
                 continue
             other = _NOISE_RE.sub(" ", m[1]).strip(" -–—|:,.!?#'\"“”‘’")
             if not _tokens(other) or _BESIDE_RE.search(other) or any(_run_of(_tokens(other), known) for known in (names, theirs)):
                 continue
-            first = k
-            while first and not _tokens(title[groups[first - 1].end(): groups[first].start()]):  # brackets that follow one another
-                first -= 1
             head = _tokens(title[: groups[first].start()])
-            if any((run := _run_of(head[-j:], singer)) and run.stop == j for j in range(1, min(len(head), 4) + 1)):
+            named = any(_run_of(_tokens(g[1]), names) for g in groups[first: k + 1])  # brackets that hold the song's own name are its names
+            if not named and any((run := _run_of(head[-j:], singer)) and run.stop == j for j in range(1, min(len(head), 4) + 1)):
                 continue  # the singer's other name: it stands right after the singer
             out.setdefault("".join(_tokens(other)), other)
     return list(out.values())[:OTHER_NAMES]
@@ -1361,7 +1362,7 @@ def _web(title: str, artist: str, search, read, fetch=None, duration_ms: int = 0
     if others := _otherwise(page, names, by) if fetch else []:
         pool = ThreadPoolExecutor(len(others), "lyrics")
         waiting = {pool.submit(_store, other, by, duration_ms, fetch) for other in others}
-        wait(waiting, SOURCES_S)  # what the web has is not held back for long by a store that does not answer
+        wait(waiting, SOURCES_S if found else None)  # what the web has is not held back for long by a store that does not answer
         pool.shutdown(wait=False, cancel_futures=True)
         found += [version for one in waiting if one.done() and one.exception() is None for version in one.result()]
     return found

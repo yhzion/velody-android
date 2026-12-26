@@ -230,14 +230,32 @@ class AlignHearTest(unittest.TestCase):
     def test_a_line_is_kept_graceful_by_the_wave(self) -> None:
         env, place = self.wave((5, 10), (12, 20)), lambda t: {"chars": [t], "sure": 0.02}
         self.assertEqual(self.glided(env, [place(5.2), place(10.6), place(13.0)], texts=("a", "b", "c")),
-                         [(5.2, 10.01), (11.99, 13.0), (13.0, 20.01)])  # in silence a line waits for the voice
+                         [(5.2, 10.01), (11.99, 13.0), (13.0, 19.0)])  # in silence a line waits for the voice
         self.assertEqual(self.glided(env, [place(5.2), place(11.7), place(15.0)], texts=("a", "b", "c")),
-                         [(5.2, 10.01), (11.7, 12.0), (15.0, 20.01)])  # just before the voice comes back it stays where the path put it
+                         [(5.2, 10.01), (11.7, 15.0), (15.0, 20.01)])  # just before the voice comes back it stays where the path put it
         self.assertEqual(self.glided(env, [place(5.2), None, place(13.0)], texts=("첫 줄", "둘째 줄", "셋째 줄")),
-                         [(5.2, 8.32), (8.32, 10.01), (13.0, 20.01)])  # left out by the path: its share of the way between its neighbours
+                         [(5.2, 8.32), (8.32, 10.01), (13.0, 19.0)])  # left out by the path: its share of the way between its neighbours
         self.assertEqual(self.glided(env, [place(5.2), place(25.0)], texts=("a", "b")), [(5.2, 10.01)])  # beyond the singing: not sung here
         self.assertEqual(self.glided(env, [place(5.0), place(5.05)], texts=("a", "b")), [(5.0, 10.01)])  # never two at once: the second is left out
         self.assertEqual(self.glided(self.wave(), [place(5.0)], texts=("a",)), [])  # nobody sings
+        lets = self.wave((5, 5.3), (9, 20))
+        self.assertEqual(self.glided(lets, [place(5.0), place(9.0)], texts=("가나" * 20, "파하")), [(9.0, 15.0)])  # the voice lets go first: left out
+        self.assertEqual(self.glided(lets, [place(5.0), place(9.0)], texts=("파하", "가나")), [(5.0, 5.31), (9.0, 15.0)])  # a short line is sung in that time
+        lines = self.align.Ear.glide(self.align.Ear.__new__(self.align.Ear), [None, place(5.2), place(7.0)],
+                                     [{"n": n, "text": text} for n, text in enumerate(("♪", "둘째 줄", "셋째 줄"))], env, 30.0)
+        self.assertEqual([(l["n"], l["t"], round(l["end"], 2)) for l in lines], [(1, 5.2, 7.0), (2, 7.0, 10.01)])  # what the path leaves out at the start costs only itself
+
+    def test_a_lines_letters_are_where_the_aligner_placed_them_never_spread_over_an_instrumental(self) -> None:
+        """CodeRabbit on #299: spread evenly over all the time till the next line, a line before a long instrumental lingered there (its end 27 s
+        past what the ear confirmed of it)."""
+        ear, env = self.align.Ear.__new__(self.align.Ear), self.wave((5, 40), seconds=60.0)
+        lines = [{"n": n, "text": text} for n, text in enumerate(("가나다라", "마바사아"))]
+        after, slow = {"chars": [30.0], "sure": 0.01}, {"chars": [5.0, 9.0, 13.0, 20.0], "sure": 0.01}
+        out = ear.glide([slow, after], lines, env, 60.0)
+        self.assertEqual(([(l["t"], round(l["end"], 2)) for l in out], [round(c, 2) for c in out[0]["chars"]]),
+                         ([(5.0, 14.9), (30.0, 36.0)], [5.0, 6.04, 7.08, 8.9]))  # never spread slower than a line is sung
+        out = ear.glide([{**slow, "chars": [5.0, 5.6, 6.3, 7.0]}, after], lines, env, 60.0)
+        self.assertEqual(([round(c, 2) for c in out[0]["chars"]], round(out[0]["end"], 2)), ([5.0, 5.6, 6.3, 7.0], 13.0))  # letter by letter, then held at most six seconds
 
     def test_what_would_flash_by_faster_than_anybody_sings_is_left_out(self) -> None:
         """2026-12-26: "gracefully 가사를 맞춰". Lines the path squeezes into less time than anybody sings them in are no lines of what is sung
@@ -245,16 +263,23 @@ class AlignHearTest(unittest.TestCase):
         env, place = self.wave((5, 20)), lambda t: {"chars": [t], "sure": 0.02}
         forty = "가나다라마바사아자차카타파하" * 2 + "가나다라마바사아자차카타"
         self.assertEqual(self.glided(env, [place(5.0), place(5.1), place(5.2), place(9.0)], texts=(forty, forty, forty, "파하")),
-                         [(5.0, 9.0), (9.0, 20.01)])
+                         [(5.0, 9.0), (9.0, 15.0)])
         self.assertEqual(self.glided(env, [place(5.0), place(5.7), place(6.4), place(9.0)], texts=(forty, forty, forty, "파하")),
-                         [(5.0, 5.7), (5.7, 6.4), (6.4, 9.0), (9.0, 20.01)])  # sung at 57 letters a second: kept
+                         [(5.0, 5.7), (5.7, 6.4), (6.4, 9.0), (9.0, 15.0)])  # sung at 57 letters a second: kept
 
     def test_where_no_letter_can_be_told_from_the_voice(self) -> None:
-        env, nothing = self.wave((5, 10), (12, 20)), [None, None, None]
-        self.assertEqual(self.glided(env, nothing, times=[5.5, 12.5, 18.0]), [(5.5, 10.01), (12.5, 18.0), (18.0, 20.01)])  # the times they came with
-        self.assertEqual(self.glided(env, nothing, times=[5.5, 10.5, 18.0]), [(5.5, 10.01), (11.99, 18.0), (18.0, 20.01)])
-        self.assertEqual(self.glided(env, nothing), [(4.99, 7.36), (7.36, 10.01), (12.89, 16.45), (16.45, 20.01)])  # each after its share of the singing
+        env, nothing = self.wave((5, 10), (12, 20)), [None] * 4
+        self.assertEqual(self.glided(env, nothing, times=[5.5, 12.5, 18.0]), [(5.5, 8.19), (12.5, 15.8), (18.0, 20.01)])  # the times they came with
+        self.assertEqual(self.glided(env, nothing, times=[5.5, 10.5, 18.0]), [(5.5, 8.19), (11.99, 15.29), (18.0, 20.01)])
+        self.assertEqual(self.glided(env, nothing), [(4.99, 7.36), (7.36, 10.01), (12.89, 16.19), (16.45, 19.75)])  # each after its share of the singing
         self.assertEqual(self.glided(self.wave(), nothing), [])
+        self.assertEqual(self.glided(env, nothing, times=[5.5, 35.0, 40.0]), [(5.5, 8.19)])  # beyond the recording: not sung here
+
+    def test_finishing_never_puts_a_line_back_before_the_one_before_is_done(self) -> None:
+        """CodeRabbit on #299: a line is moved back to the breath it is sung on, but never into the line before."""
+        lines = [{"n": 0, "t": 5.0, "end": 5.25, "text": "a", "chars": [5.0]}, {"n": 1, "t": 5.25, "end": 9.0, "text": "b", "chars": [5.25]}]
+        self.align.finish(lines, self.wave((5, 20)), 30.0)
+        self.assertEqual((lines[0]["t"], lines[0]["end"], lines[1]["t"]), (5.0, 5.25, 5.25))
 
     def test_known_lines_never_fall_back_to_heard_text(self) -> None:
         request = {"audio": "a.wav", "lines": [{"text": "첫 줄"}], "transcribe": True}

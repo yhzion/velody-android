@@ -370,10 +370,29 @@ class ConfirmedTest(LateCase):
         glided = parts[2]
         self.assertEqual((glided["lyrics"], glided["lyrics_check"]["confirmed"], [l["text"] for l in glided["lines"]]), (PLAIN, False, WORDS), "shown all the same")
         self.assertEqual((asked, ear.agreed, ear.settled), ([WORDS, WORDS, WORDS], [False, False, True], [False, True, False]))
-        self.assertEqual((self.pauses, self.words(parts)), ([0, 30], WORDS), "and the look-up goes on")
+        self.assertEqual((self.pauses, self.words(parts)), ([30], WORDS), "and the look-out goes on: its first round began while they glided")
         self.assertEqual((parts[-1]["lyrics"], parts[-1]["lyrics_check"]["confirmed"]), (SYNCED, True), "words that are confirmed take their place")
         self.assertIn("lyrics song: nobody confirms them, they glide over the voice: LRCLIB + ear 1.16, Hangul, 4 lines", told[0])
         self.assertTrue(any("lyrics song: confirmed by LRCLIB x2 (agreement 0.90) + ear 1.16" in line for line in told))
+
+    def test_the_look_out_for_other_words_is_not_held_back_by_the_gliding(self) -> None:
+        """CodeRabbit on #299: an ear that takes long over the settled ask must not keep the look-out for confirmed words from starting."""
+        events: list[str] = []
+
+        class Waiting(Doubt):
+            async def hear(self, audio, lines, partial=False, transcribe=True, agreed=False, settle=False):
+                if settle:
+                    for _ in range(500):  # until the look-out is under way
+                        if events:
+                            break
+                        await asyncio.to_thread(int)
+                    events.append("glide went on")
+                async for part in super().hear(audio, lines, partial, transcribe, agreed, settle):
+                    yield part
+
+        self.others.side_effect = lambda *_, **__: (events.append("looked") or ([], []))
+        self.hear(self.track(lyrics=checked(PLAIN, False)), Waiting())
+        self.assertEqual(events[:2], ["looked", "glide went on"])
 
     def test_of_what_nobody_confirms_the_nearest_to_being_sung_is_shown(self) -> None:
         wrong, near, far = [{"text": "auch falsch"}], [{"text": "가까운 줄"}], [{"text": "먼 줄"}]

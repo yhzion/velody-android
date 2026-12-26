@@ -62,6 +62,9 @@ STINT = 0.2  # shorter than this is no word
 GLIDE_S = 0.2  # the least time between the beginnings of two lines nobody could confirm, as `follow` keeps them apart
 GLIDE_LETTER = 0.015  # the least time such a line takes by its letters: nobody sings faster than 65 in a second (of 682 lines on the path, the fastest, a stutter of "eh", 64)
 GLIDE_REST = 0.5  # a line that lands less than this before the voice comes back stays where the path put it (it may be sung softly there)
+GLIDE_GAP = 1.5  # a rest longer than this ends a line on the stage: the voice is done with it (shorter ones are its own)
+GLIDE_PACE = 0.6  # the longest time such a line is spread over, for each of its letters: of 647 confirmed lines 6 take longer, all but one of them held over an instrumental
+GLIDE_HOLD = 6.0  # after its last letter a line stays while the voice holds, at most this long
 
 # Hangul letters as the aligner's alphabet writes them
 FIRST = "g gg n d dd r m b bb s ss  j jj c k t p h".split(" ")
@@ -210,18 +213,21 @@ class Ear:
 
     def glide(self, found: list[dict | None], lines: list[dict], env: np.ndarray, duration: float) -> list[dict]:
         """Lines nobody could confirm, placed all the same (2026-12-26: they are to be shown late, by the analysis of the wave): each
-        where its letters fit the voice best in order, however unsure the aligner was of them. A line the path leaves out between two
-        others lies where its share of the letters of the way from the one to the other is. Kept graceful by the wave of the voice: none
-        where nobody sings (a line that lands in silence waits for the voice), never two at once nor gone faster than anybody sings (what
-        would be is left out: no line of what is sung here, and it would only flash by), each as long as the voice holds it.
+        where its letters fit the voice best in order, however unsure the aligner was of them, letter by letter as it placed them. A line
+        the path leaves out between two others lies where its share of the letters of the way from the one to the other is, its letters
+        spread evenly. Kept graceful by the wave of the voice: none where nobody sings (a line that lands in silence waits for the voice)
+        nor where it hardly sings once a line has begun, never two at once nor gone faster than anybody sings (what would be is left out:
+        no line of what is sung here, and it would only flash by), none spread over more time than a slow line of its letters takes, and
+        each over at the next line, at a rest too long to be its own, or six seconds after its last letter.
         Where no letter of the lines can be told from the voice, the times they came with stand in, else each begins after its share of
-        the singing. Measured on 15 recordings against what the ear confirmed of them (2026-12-26): the path has 88 % of the lines
-        within 0.5 s of that and 95 % within 2 s, spread over the singing by their letters alone 9 % and 25 %. A syllable's dip in the
-        envelope is no better a place to begin than the first letter, and lines held to a share of the song's own pace moved a fourth of
-        a ballad's: neither is used."""
+        the singing. Measured on 14 recordings against what the ear confirmed of them (2026-12-26): a line begins within 0.5 s of that
+        for 88 % and within 2 s for 95 % (median 0.02 s), spread over the singing by their letters alone 9 % and 25 %; their ends lie as
+        close for 87 % and 94 %. A syllable's dip in the envelope is no better a place to begin than the first letter, and lines held to
+        a share of the song's own pace moved a fourth of a ballad's: neither is used."""
         on = self.singing(env)
         size = [max(2, len(tight(l["text"]))) for l in lines]
         at: list[float | None] = [float(f["chars"][0]) if f else None for f in found]
+        order = list(range(len(lines)))  # the lines `at` still speaks of: some are left out on the way
         known = [n for n, t in enumerate(at) if t is not None]
         if not known:
             where = np.flatnonzero(on)
@@ -232,18 +238,24 @@ class Ear:
             else:
                 at = [float(where[min(int(sum(size[:n]) / sum(size) * len(where)), len(where) - 1)] / FINE) for n in range(len(lines))]
         else:
+            first, known = known[0], [k - known[0] for k in known]
+            order, at = order[first:], at[first:]  # before anything the path has nothing is sung here
             for n, t in enumerate(at):
                 if t is None:
                     before = max((k for k in known if k < n), default=None)
                     after = min((k for k in known if k > n), default=None)
                     if before is not None and after is not None:  # beyond what the path has it is not sung here
-                        at[n] = at[before] + sum(size[before:n]) / sum(size[before:after]) * (at[after] - at[before])
-        at = at[: next((n for n, t in enumerate(at) if t is None), len(at))]  # beyond what the path has it is not sung here
+                        at[n] = at[before] + sum(size[order[before]:order[n]]) / sum(size[order[before]:order[after]]) * (at[after] - at[before])
+        cut = next((n for n, t in enumerate(at) if t is None), len(at))  # beyond what the path has it is not sung here
+        at, order = at[:cut], order[:cut]
         if not at:
             return []
 
-        def waiting(t: float) -> float | None:  # a line that lands in a real silence waits for the voice; None when nobody sings from there on
-            i = min(int(t * FINE), len(on) - 1)
+        def waiting(t: float) -> float | None:
+            """A line that lands in a real silence waits for the voice. None when it lies beyond the recording, or when nobody sings from there on."""
+            i = max(int(t * FINE), 0)
+            if i >= len(on):
+                return None
             if on[i]:
                 return t
             after = np.flatnonzero(on[i:])
@@ -252,22 +264,52 @@ class Ear:
             return (i + int(after[0])) / FINE if after[0] > GLIDE_REST * FINE else t
 
         waited = [waiting(t) for t in at]
-        at = waited[: next((n for n, t in enumerate(waited) if t is None), len(waited))]  # from the first that nobody sings, nothing is sung here
+        cut = next((n for n, t in enumerate(waited) if t is None), len(waited))  # from the first that nobody sings, nothing is sung here
+        at, order = waited[:cut], order[:cut]
         if not at:
             return []
-        kept: list[tuple[int, float]] = []
+        kept: list[int] = []  # the lines kept, by their place in `at`
         for n, begin in enumerate(at):  # graceful: never two at once, nor gone faster than anybody sings
-            if kept and begin < kept[-1][1] + max(GLIDE_S, GLIDE_LETTER * size[kept[-1][0]]):
+            if kept and begin < at[kept[-1]] + max(GLIDE_S, GLIDE_LETTER * size[order[kept[-1]]]):
                 continue  # no line of what is sung here: it would only flash by
-            kept.append((n, begin))
-        out = []
-        for k, (n, begin) in enumerate(kept):
-            i, till = int(begin * FINE), kept[k + 1][1] if k + 1 < len(kept) else duration
-            stop = np.flatnonzero(~on[i:])
-            end = min((i + int(stop[0])) / FINE if len(stop) else duration, till)  # where the voice lets go, or the next line
-            end = max(end, begin + min(0.3, till - begin))
-            out.append({"n": lines[n]["n"], "t": begin, "end": end, "text": lines[n]["text"],
-                        "chars": [begin + (end - begin) * 0.85 * j / size[n] for j in range(size[n])]})
+            kept.append(n)
+
+        def held(begin: float, till: float) -> tuple[float, float]:
+            """Till when the voice keeps coming back for a line that begins here and is done by `till`, and how long it sings in between."""
+            piece = on[int(begin * FINE): int(till * FINE)]
+            edges = np.flatnonzero(np.diff(np.r_[False, piece, False].astype(int)))  # every stint begins and ends at every other edge
+            rests = [(int(b), int(a) - int(b), GLIDE_GAP if k + 1 < len(edges[1::2]) else GLIDE_REST) for k, (a, b) in enumerate(zip([*edges[2::2], len(piece)], edges[1::2]))]
+            cut = next((b for b, rest, limit in rests if rest > limit * FINE), len(piece))  # a rest too long in between, or silence at the end
+            return begin + cut / FINE, piece[:cut].sum() / FINE
+
+        def window(k: int, after: int | None) -> tuple[float, float]:
+            """Till when the voice keeps coming back for the line at `kept[k]`, to be followed by `kept[after]`, and how long it sings in between."""
+            n = kept[k]
+            till = at[kept[after]] if after is not None else duration
+            return held(at[n], till if found[order[n]] else min(till, at[n] + GLIDE_PACE * size[order[n]] + GLIDE_GAP))
+
+        def letters(n: int) -> list[float] | None:
+            """The line's letters one by one as the aligner placed them, moved with the line and never spread slower than a line is sung; None in between."""
+            f = found[order[n]]
+            if not f:
+                return None
+            chars = [at[n] + c - f["chars"][0] for c in (list(f["chars"]) + [f["chars"][-1]] * size[order[n]])[: size[order[n]]]]
+            if (long := chars[-1] - chars[0]) > (spare := GLIDE_PACE * size[order[n]] + GLIDE_GAP):
+                chars = [at[n] + (c - at[n]) * spare / long for c in chars]
+            return chars
+
+        stays = [k for k in range(len(kept)) if window(k, k + 1 if k + 1 < len(kept) else None)[1] >= GLIDE_LETTER * size[order[kept[k]]]]
+        out = []  # where the voice hardly sings once a line has begun, no line of what is sung here is: left out
+        for s, k in enumerate(stays):
+            n, after = kept[k], stays[s + 1] if s + 1 < len(stays) else None
+            begin, till = at[n], at[kept[after]] if after is not None else duration
+            end, chars = window(k, after)[0], letters(n)
+            if chars:
+                end = max(min(end, chars[-1] + GLIDE_HOLD), begin + min(0.3, till - begin))
+            else:  # in between two others: evenly over its own time
+                end = max(end, begin + min(0.3, till - begin))
+                chars = [begin + (end - begin) * 0.85 * j / size[order[n]] for j in range(size[order[n]])]
+            out.append({"n": lines[order[n]]["n"], "t": begin, "end": end, "text": lines[order[n]]["text"], "chars": chars})
         return out
 
     def near(self, p: torch.Tensor, step: float, lines: list[dict], found: list[dict | None], env: np.ndarray) -> list[dict | None] | None:
@@ -398,11 +440,12 @@ def finish(lines: list[dict], env: np.ndarray, duration: float) -> None:
             l["chars"] = [l["t"] + (c - l["t"]) * room / long for c in l["chars"]]
     for i, l in enumerate(lines):
         k = int(l["t"] * FINE)
-        for j in range(max(12, k - 30), k + 10):
+        floor = int(lines[i - 1]["end"] * FINE) + 1 if i else 0  # never back before the line before is done
+        for j in range(max(12, k - 30, floor), k + 10):
             if env[j: j + 4].min(initial=1) > 0.15 and env[j - 12: j].max() < 0.15 and j / FINE < l["chars"][min(1, len(l["chars"]) - 1)]:
                 l["t"] = l["chars"][0] = j / FINE
                 break
-        stop = min(lines[i + 1]["t"] if i + 1 < len(lines) else duration, l["chars"][-1] + 6)
+        stop = min(lines[i + 1]["t"] if i + 1 < len(lines) else duration, l["chars"][-1] + GLIDE_HOLD)
         k = int((l["chars"][-1] + 0.15) * FINE)
         while k < stop * FINE and k < len(env) and env[k: k + 12].max() > 0.1:
             k += 1

@@ -615,7 +615,8 @@ class SourcesTest(unittest.TestCase):
                                ("Red Velvet (레드벨벳) (レッドベルベット) Psycho (사이코)\nhttps://a.b/4\n### 가사\n다른 줄", "Psycho (사이코)", "Red Velvet")):
             self.assertEqual(music._otherwise(page, music._called(song), by), [])
         titles = ("ILLIT – 체포하겠어 (You’re Under Arrest) Lyrics | Genius Lyrics", "ILLIT (아일릿) '체포하겠어 (You’re Under Arrest)’ Official MV",
-                  "체포하겠어 lyrics (Youre Under Arrest) – ILLIT | Plyric", "ILLIT (아일릿) - 체포하겠어 (You’re Under Arrest) [Color Coded Lyrics]")
+                  "ILLIT – (체포하겠어) (You’re Under Arrest) Lyrics", "체포하겠어 lyrics (Youre Under Arrest) – ILLIT | Plyric",
+                  "ILLIT (아일릿) - 체포하겠어 (You’re Under Arrest) [Color Coded Lyrics]")
         self.assertEqual(music._otherwise("\n\n".join(f"{title}\nhttps://a.b/{n}\n### 가사\n첫 줄" for n, title in enumerate(titles)), music._called("체포하겠어"), "ILLIT"),
                          ["You’re Under Arrest"])
 
@@ -634,6 +635,19 @@ class SourcesTest(unittest.TestCase):
             got = lyrics("체포하겠어", "ILLIT", 60000, fetch=fetch, search=lambda query: page)
         self.assertEqual([line["text"] for line in got], self.KOREAN.splitlines())
         self.assertLess(time.monotonic() - began, 3)
+
+    def test_where_the_web_has_nothing_the_store_is_waited_for(self) -> None:
+        page = "ILLIT – 체포하겠어 (You’re Under Arrest) Lyrics | Genius Lyrics\nhttps://genius.com/x\nnothing is written here"
+
+        def fetch(url):
+            if parse_qs(urlparse(url).query).get("track_name", [""])[0] == "You’re Under Arrest":
+                time.sleep(0.3)  # longer than the wait that holds back words the web already has
+                return [found(self.synced(self.KOREAN))]
+            return []
+
+        with mock.patch.object(music, "SOURCES_S", 0.1):
+            got = lyrics("체포하겠어", "ILLIT", 60000, fetch=fetch, search=lambda query: page)
+        self.assertEqual([line["text"] for line in got], self.KOREAN.splitlines())
 
 
 class OtherLyricsTest(unittest.TestCase):

@@ -136,36 +136,45 @@ async def hear(track: dict) -> AsyncIterator[dict]:
             doubted.append(kept)
         said.append(_said(kept.check, last))
         unsure.append((kept, kept.check, last))
-    if best := _likeliest(unsure):  # what has been seen does not move, so this is never taken back, only gone beyond
-        glided = await _glided(track, best[0])
-        if glided.get("lines"):
-            log.info("lyrics %s: nobody confirms them, they glide over the voice: %s, %s, %d lines in %.1fs", track["title"], _said(best[1], best[2]),
-                     best[1].get("script", "?"), len(glided["lines"]), time.monotonic() - t0)
-            yield {"lyrics": best[0], "lyrics_check": {**best[1], "confirmed": False}, "lines": glided["lines"]}
-    for pause in (0, *AGAIN_S):
-        if time.monotonic() + pause > end:
-            break
-        await asyncio.sleep(pause)
-        try:
-            others, silent = await asyncio.to_thread(music.other_lyrics, track, tried, doubted=doubted)
-        except Exception as why:  # noqa: BLE001 - the song goes on without words
-            log.warning("no other lyrics for %s: %s", track["title"], str(why)[:200])
-            others, silent = [], ["all of them"]
-        for words in others[:OTHER_WORDS]:
-            last = await _listened(track, words)
-            if _confirmed(track, words, words.check, last):
-                _tell(track, words.check, last, t0)
-                yield {"lyrics": words, "lyrics_check": words.check, "lines": last["lines"]}
-                await _keep(track, words.check, last)
+    looking: asyncio.Task | None = None  # the look-out for other words, set going while the likeliest ones glide
+    try:
+        if best := _likeliest(unsure):  # what has been seen does not move, so this is never taken back, only gone beyond
+            looking = asyncio.create_task(asyncio.to_thread(music.other_lyrics, track, tried, doubted=doubted))
+            glided = await _glided(track, best[0])
+            if glided.get("lines"):
+                log.info("lyrics %s: nobody confirms them, they glide over the voice: %s, %s, %d lines in %.1fs", track["title"], _said(best[1], best[2]),
+                         best[1].get("script", "?"), len(glided["lines"]), time.monotonic() - t0)
+                yield {"lyrics": best[0], "lyrics_check": {**best[1], "confirmed": False}, "lines": glided["lines"]}
+        for pause in (0, *AGAIN_S):
+            if time.monotonic() + pause > end:
+                break
+            if looking is None:
+                await asyncio.sleep(pause)
+                looking = asyncio.create_task(asyncio.to_thread(music.other_lyrics, track, tried, doubted=doubted))
+            try:
+                others, silent = await looking
+            except Exception as why:  # noqa: BLE001 - the song goes on without words
+                log.warning("no other lyrics for %s: %s", track["title"], str(why)[:200])
+                others, silent = [], ["all of them"]
+            looking = None
+            for words in others[:OTHER_WORDS]:
+                last = await _listened(track, words)
+                if _confirmed(track, words, words.check, last):
+                    _tell(track, words.check, last, t0)
+                    yield {"lyrics": words, "lyrics_check": words.check, "lines": last["lines"]}
+                    await _keep(track, words.check, last)
+                    return
+                if _refused(words.check, last):
+                    tried.append(words)
+                if _doubted(words.check, last):
+                    doubted.append(words)
+                said.append(_said(words.check, last))
+            log.info("no lyrics for %s: %s%s", track["title"], "; ".join(said) or "nobody has any", f"; no answer from {', '.join(silent)}" if silent else "")
+            if not silent:
                 return
-            if _refused(words.check, last):
-                tried.append(words)
-            if _doubted(words.check, last):
-                doubted.append(words)
-            said.append(_said(words.check, last))
-        log.info("no lyrics for %s: %s%s", track["title"], "; ".join(said) or "nobody has any", f"; no answer from {', '.join(silent)}" if silent else "")
-        if not silent:
-            return
+    finally:
+        if looking is not None:
+            looking.cancel()  # the song is over, or nobody listens any more
 
 
 async def _listened(track: dict, words: music.Lyrics) -> dict:
