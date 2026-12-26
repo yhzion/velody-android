@@ -217,6 +217,43 @@ class Watching(unittest.IsolatedAsyncioTestCase):
         await self.tell(phone, None)
         self.assertEqual((self.s.apps, self.s.pages[-1]), (0, browser))
 
+    async def receive(self, link: Link, path: str = "/cast?watch=fold") -> None:
+        link.request = SimpleNamespace(path=path)
+        self.links.append(asyncio.create_task(director.ws_handler(link)))
+        await asyncio.sleep(0.02)
+
+    async def test_the_switch_reads_on_air_while_the_slides_receive(self) -> None:
+        await self.receive(self.big)
+        self.assertEqual(self.phone.got[-1], {"type": "watched", "on": True})
+        await self.tell(self.big, None)
+        self.assertEqual(self.phone.got[-1], {"type": "watched", "on": False})
+
+    async def test_a_page_that_comes_while_the_slides_receive_is_told_so(self) -> None:
+        await self.receive(self.big)
+        await self.tell(self.phone, None)
+        again = Link()
+        self.open(director.page_link, again)
+        await self.tell(again, HELLO)
+        self.assertIn({"type": "watched", "on": True}, again.got)
+        await self.tell(self.big, None)
+        self.assertEqual(again.got[-1], {"type": "watched", "on": False})
+
+    async def test_slides_that_look_on_and_slides_that_receive_keep_the_switch_on_until_both_are_gone(self) -> None:
+        await self.receive(self.big)
+        self.open(director.watch_link, looking := Link())
+        await asyncio.sleep(0.02)
+        await self.tell(self.big, None)
+        self.assertEqual(self.phone.got[-1], {"type": "watched", "on": True})
+        await self.tell(looking, None)
+        self.assertEqual(self.phone.got[-1], {"type": "watched", "on": False})
+
+    async def test_a_cast_without_a_name_is_nobodys(self) -> None:
+        for path in ("/cast", "/cast?device=", "/cast?watch="):
+            nameless = Link()
+            await self.receive(nameless, path)
+            self.assertEqual(nameless.got, [], path)
+        self.assertEqual(set(director.SESSIONS), {"fold"})
+
     async def test_a_big_screen_is_told_whether_he_looks_at_the_app(self) -> None:
         self.open(director.watch_link, self.big)
         await asyncio.sleep(0.02)
