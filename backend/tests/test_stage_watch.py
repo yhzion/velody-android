@@ -38,6 +38,22 @@ HELLO = {"type": "hello", "w": 412, "h": 915, "dpr": 3, "have": {"rest": 1}, "mo
 OFF = {**HELLO, "onair": False}
 
 
+class CastLink(Link):
+    """What a cast socket sends is binary or text, and so is what comes."""
+
+    async def send(self, line) -> None:
+        self.got.append(line if isinstance(line, bytes) else json.loads(line))
+
+    async def __anext__(self):
+        m = await self.says.get()
+        if m is None:
+            raise StopAsyncIteration
+        return m if isinstance(m, bytes) else json.dumps(m)
+
+    def kinds(self) -> list[str]:
+        return [m["type"] for m in self.got if isinstance(m, dict)]
+
+
 class Watching(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         director.SESSIONS.clear()
@@ -216,6 +232,57 @@ class Watching(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("moment", browser.kinds())
         await self.tell(phone, None)
         self.assertEqual((self.s.apps, self.s.pages[-1]), (0, browser))
+
+    async def receive(self, link: Link, path: str = "/cast?watch=fold") -> None:
+        link.request = SimpleNamespace(path=path)
+        self.links.append(asyncio.create_task(director.ws_handler(link)))
+        await asyncio.sleep(0.02)
+
+    async def test_the_switch_reads_on_air_while_the_slides_receive(self) -> None:
+        await self.receive(self.big)
+        self.assertEqual(self.phone.got[-1], {"type": "watched", "on": True})
+        self.assertEqual((self.s.cast.wanted, self.s.watchers, self.big.got), (True, set(), []))  # it is the cast that receives, no page that looks on
+        await self.tell(self.big, None)
+        self.assertEqual(self.phone.got[-1], {"type": "watched", "on": False})
+        self.assertFalse(self.s.cast.wanted)
+
+    async def test_the_three_addresses_of_a_cast_lead_to_the_app_the_tool_and_the_slides(self) -> None:
+        app, tool, slides = CastLink(), CastLink(), CastLink()
+        await self.receive(app, "/cast?device=fold")
+        await self.receive(tool, "/cast?device=fold&tool=1")
+        await self.receive(slides, "/cast?watch=fold")
+        self.assertEqual([m["on"] for m in app.got if isinstance(m, dict) and m["type"] == "wanted"][-1], False)
+        self.assertEqual([m["on"] for m in tool.got if isinstance(m, dict) and m["type"] == "wanted"][-1], True)
+        await self.tell(app, b"\x02" + bytes(8) + b"app")
+        await self.tell(tool, b"\x02" + bytes(8) + b"tool")
+        self.assertEqual(slides.got, [b"\x02" + bytes(8) + b"tool"])
+        self.assertEqual((self.s.cast.app is not None, self.s.cast.tool is not None), (True, True))
+
+    async def test_a_page_that_comes_while_the_slides_receive_is_told_so(self) -> None:
+        await self.receive(self.big)
+        await self.tell(self.phone, None)
+        again = Link()
+        self.open(director.page_link, again)
+        await self.tell(again, HELLO)
+        self.assertIn({"type": "watched", "on": True}, again.got)
+        await self.tell(self.big, None)
+        self.assertEqual(again.got[-1], {"type": "watched", "on": False})
+
+    async def test_slides_that_look_on_and_slides_that_receive_keep_the_switch_on_until_both_are_gone(self) -> None:
+        await self.receive(self.big)
+        self.open(director.watch_link, looking := Link())
+        await asyncio.sleep(0.02)
+        await self.tell(self.big, None)
+        self.assertEqual(self.phone.got[-1], {"type": "watched", "on": True})
+        await self.tell(looking, None)
+        self.assertEqual(self.phone.got[-1], {"type": "watched", "on": False})
+
+    async def test_a_cast_without_a_name_is_nobodys(self) -> None:
+        for path in ("/cast", "/cast?device=", "/cast?watch="):
+            nameless = Link()
+            await self.receive(nameless, path)
+            self.assertEqual(nameless.got, [], path)
+        self.assertEqual(set(director.SESSIONS), {"fold"})
 
     async def test_a_big_screen_is_told_whether_he_looks_at_the_app(self) -> None:
         self.open(director.watch_link, self.big)

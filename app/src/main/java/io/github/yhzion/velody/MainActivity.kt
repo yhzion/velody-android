@@ -14,13 +14,23 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import io.github.yhzion.velody.cast.Caster
+import io.github.yhzion.velody.voice.VoiceController
 import io.github.yhzion.velody.ui.VelodyRoot
 import io.github.yhzion.velody.ui.VelodyTheme
 import io.github.yhzion.velody.ui.mergeProvisioning
 import io.github.yhzion.velody.voice.VoiceControllerApi
 
 class MainActivity : ComponentActivity() {
+    internal var caster: Caster? = null
+        private set
     private lateinit var controller: VoiceControllerApi
+
+    private val shareLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (Build.VERSION.SDK_INT >= 37) caster?.granted(this, it)
+    }
+
+    internal fun requestShare(intent: Intent) = shareLauncher.launch(intent)
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -40,6 +50,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         controller = VelodyRuntime.controller(applicationContext)
+        if (Build.VERSION.SDK_INT >= 37) {
+            (controller as? VoiceController)?.let { caster = Caster.attach(this, it) }
+        }
         applyIntentExtras(intent)
         enterImmersive()
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
@@ -67,12 +80,24 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (Build.VERSION.SDK_INT >= 37) caster?.front(this, true)
         if (::controller.isInitialized) controller.onPermissionsChanged()
+    }
+
+    override fun onPause() {
+        if (Build.VERSION.SDK_INT >= 37) caster?.front(this, false)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= 37) caster?.detach(this)
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) enterImmersive()
+        if (Build.VERSION.SDK_INT >= 37) caster?.focusChanged()
     }
 
     private fun applyIntentExtras(intent: Intent?) {

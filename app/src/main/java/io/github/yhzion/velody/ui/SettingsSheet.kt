@@ -59,10 +59,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * [broadcast] is how the web page that shows this screen stands, as the page itself says it: a touch of the switch only
- * asks. Null while the page cannot do it. A controller that is not the real one looks for no update by itself.
- */
+/** Native projection owns the switch when available. Null means a new share cannot start yet. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SettingsSheet(

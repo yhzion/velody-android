@@ -24,6 +24,7 @@ RATE = 48000  # of the singer
 OTHER_WORDS = 3  # so many other lyrics are held against the voice at a time
 AGAIN_S = (30, 60, 120)  # when a source did not answer it is asked again, as long as the song goes on
 FIRST_HEARING_S = 18  # so much of a new song is enough to begin with
+AGREED = 1.15  # align.py: the order that is enough for words that two hands have written alike
 EAR = Path.home() / ".local/share/velody/ear"  # the listener's own interpreter and models; align.py says how they get there
 
 
@@ -80,9 +81,10 @@ class Ear(Resident):
     def __init__(self):
         super().__init__(EAR, "align.py", CUDA_VISIBLE_DEVICES="0", TORCH_HOME=str(EAR / "weights"))
 
-    def hear(self, audio: str, lines: list[dict] | None, partial: bool = False, transcribe: bool = True, agreed: bool = False) -> AsyncIterator[dict]:
-        """`agreed`: two hands have written these lines alike."""
-        return self.ask("lines", 90, audio=audio, lines=lines, partial=partial, transcribe=transcribe, agreed=agreed)
+    def hear(self, audio: str, lines: list[dict] | None, partial: bool = False, transcribe: bool = True, agreed: bool = False,
+             settle: bool = False) -> AsyncIterator[dict]:
+        """`agreed`: two hands have written these lines alike. `settle`: place them all the same, whatever the ear thinks of them (align.py glide)."""
+        return self.ask("lines", 90, audio=audio, lines=lines, partial=partial, transcribe=transcribe, agreed=agreed, settle=settle)
 
 
 ear = Ear()
@@ -94,7 +96,10 @@ async def hear(track: dict) -> AsyncIterator[dict]:
     others are looked for, and come as {"lyrics"} with their lines. Lyrics that are not what is sung after all are taken back the same way.
     Words that the voice was heard to sing are kept (song_library.py). The next time they stand in for lyrics that are missing or wrong, before
     others are looked for, and are held against the voice like those of any single source. Only what the ear has refused is wrong: words that it
-    could not judge prove nothing, but two hands may still bring the same."""
+    could not judge prove nothing, but two hands may still bring the same; so may they bring what it refused only by the stricter bar of one
+    hand, which is heard again by theirs (2026-12-26: 체포하겠어). What nobody confirms is shown all the same, late if need be but at once
+    when nothing better is known (2026-12-26: "확인 안 되는 가사도 늦게라도 보여 줘"): of those words the one that came nearest to being sung
+    is placed by the wave of the voice (align.py glide), and gives way to words that are confirmed."""
     t0 = time.monotonic()
     words, check = track.get("lyrics") or [], track.get("lyrics_check") or {}
     kept = await _kept(track) if track.get("video") and not track.get("lyrics_late") else None
@@ -114,7 +119,9 @@ async def hear(track: dict) -> AsyncIterator[dict]:
         await _keep(track, check, last)
         return
     yield {"lines": [], **({"lyrics": []} if check.get("confirmed") else {})}  # those with two hands were on the screen already
-    tried, end = [words] if words and _refused(last) else [], t0 + ((track.get("duration_ms") or 0) / 1000 or 240)
+    tried, end = [words] if words and _refused(check, last) else [], t0 + ((track.get("duration_ms") or 0) / 1000 or 240)
+    doubted = [words] if words and _doubted(check, last) else []
+    unsure = [(words, check, last)] if words else []  # what nobody confirmed: shown all the same if nothing better comes
     said = [_said(check, last)] if words else []
     if kept and [l["text"] for l in kept] != [l["text"] for l in words]:
         last = await _listened(track, kept)
@@ -123,36 +130,64 @@ async def hear(track: dict) -> AsyncIterator[dict]:
             yield {"lyrics": kept, "lyrics_check": kept.check, "lines": last["lines"]}
             await _keep(track, kept.check, last)
             return
-        if _refused(last):
+        if _refused(kept.check, last):
             tried.append(kept)
+        if _doubted(kept.check, last):
+            doubted.append(kept)
         said.append(_said(kept.check, last))
-    for pause in (0, *AGAIN_S):
-        if time.monotonic() + pause > end:
-            break
-        await asyncio.sleep(pause)
-        try:
-            others, silent = await asyncio.to_thread(music.other_lyrics, track, tried)
-        except Exception as why:  # noqa: BLE001 - the song goes on without words
-            log.warning("no other lyrics for %s: %s", track["title"], str(why)[:200])
-            others, silent = [], ["all of them"]
-        for words in others[:OTHER_WORDS]:
-            last = await _listened(track, words)
-            if _confirmed(track, words, words.check, last):
-                _tell(track, words.check, last, t0)
-                yield {"lyrics": words, "lyrics_check": words.check, "lines": last["lines"]}
-                await _keep(track, words.check, last)
+        unsure.append((kept, kept.check, last))
+    looking: asyncio.Task | None = None  # the look-out for other words, set going while the likeliest ones glide
+    try:
+        if best := _likeliest(unsure):  # what has been seen does not move, so this is never taken back, only gone beyond
+            looking = asyncio.create_task(asyncio.to_thread(music.other_lyrics, track, tried, doubted=doubted))
+            glided = await _glided(track, best[0])
+            if glided.get("lines"):
+                log.info("lyrics %s: nobody confirms them, they glide over the voice: %s, %s, %d lines in %.1fs", track["title"], _said(best[1], best[2]),
+                         best[1].get("script", "?"), len(glided["lines"]), time.monotonic() - t0)
+                yield {"lyrics": best[0], "lyrics_check": {**best[1], "confirmed": False}, "lines": glided["lines"]}
+        for pause in (0, *AGAIN_S):
+            if time.monotonic() + pause > end:
+                break
+            if looking is None:
+                await asyncio.sleep(pause)
+                looking = asyncio.create_task(asyncio.to_thread(music.other_lyrics, track, tried, doubted=doubted))
+            try:
+                others, silent = await looking
+            except Exception as why:  # noqa: BLE001 - the song goes on without words
+                log.warning("no other lyrics for %s: %s", track["title"], str(why)[:200])
+                others, silent = [], ["all of them"]
+            looking = None
+            for words in others[:OTHER_WORDS]:
+                last = await _listened(track, words)
+                if _confirmed(track, words, words.check, last):
+                    _tell(track, words.check, last, t0)
+                    yield {"lyrics": words, "lyrics_check": words.check, "lines": last["lines"]}
+                    await _keep(track, words.check, last)
+                    return
+                if _refused(words.check, last):
+                    tried.append(words)
+                if _doubted(words.check, last):
+                    doubted.append(words)
+                said.append(_said(words.check, last))
+            log.info("no lyrics for %s: %s%s", track["title"], "; ".join(said) or "nobody has any", f"; no answer from {', '.join(silent)}" if silent else "")
+            if not silent:
                 return
-            if _refused(last):
-                tried.append(words)
-            said.append(_said(words.check, last))
-        log.info("no lyrics for %s: %s%s", track["title"], "; ".join(said) or "nobody has any", f"; no answer from {', '.join(silent)}" if silent else "")
-        if not silent:
-            return
+    finally:
+        if looking is not None:
+            looking.cancel()  # the song is over, or nobody listens any more
 
 
 async def _listened(track: dict, words: music.Lyrics) -> dict:
     heard: dict = {}
     async for part in _hear(track, words, words.check):
+        heard |= part
+    return heard
+
+
+async def _glided(track: dict, words: list[dict]) -> dict:
+    """What the ear makes of words nobody confirms when it is to place them all the same (align.py glide)."""
+    heard: dict = {}
+    async for part in _hear(track, words, None, settle=True):
         heard |= part
     return heard
 
@@ -191,10 +226,11 @@ def _known(words: list[dict]) -> list[dict]:
     return [{"text": l["text"], **({"t": l["t_ms"] / 1000} if l.get("t_ms") is not None else {})} for l in words]
 
 
-async def _hear(track: dict, words: list[dict], check: dict | None = None) -> AsyncIterator[dict]:
+async def _hear(track: dict, words: list[dict], check: dict | None = None, settle: bool = False) -> AsyncIterator[dict]:
     known, whole = _known(words), {}
     try:
-        async for part in ear.hear(track.get("path") or track["url"], known or None, transcribe=bool(known), agreed=bool((check or {}).get("confirmed"))):
+        async for part in ear.hear(track.get("path") or track["url"], known or None, transcribe=bool(known), agreed=bool((check or {}).get("confirmed")),
+                                   settle=settle):
             whole |= part
             yield part
     except (RuntimeError, TimeoutError, OSError) as why:  # no room on the graphics card, for instance
@@ -204,9 +240,28 @@ async def _hear(track: dict, words: list[dict], check: dict | None = None) -> As
     log.info("heard %s in %.1fs: %d lines, match %.2f", track["title"], whole["took"], len(whole["lines"]), whole["match"])
 
 
-def _refused(heard: dict) -> bool:
-    """Whether the ear has heard that these are not the words. It says nothing when it is away, or cannot read their letters."""
-    return heard.get("fits") is not None and not heard["fits"]
+def _refused(check: dict, heard: dict) -> bool:
+    """Whether the ear has heard that these are not the words, whoever wrote them. It says nothing when it is away, or cannot read their
+    letters; words of one hand it may only have doubted (``_doubted``)."""
+    return heard.get("fits") is not None and not heard["fits"] and not _doubted(check, heard)
+
+
+def _doubted(check: dict, heard: dict) -> bool:
+    """Whether the ear has refused words of one hand only by its stricter bar: by what is enough for two hands (align.py AGREED) they pass.
+    So two hands may still bring the same (music.other_lyrics)."""
+    return bool(heard.get("fits") is not None and not heard["fits"] and heard["order"] >= AGREED and not check.get("confirmed"))
+
+
+def _likeliest(unsure: list[tuple[list[dict], dict, dict]]) -> tuple[list[dict], dict, dict] | None:
+    """Of the words nobody confirms, those that came nearest to being what is sung: what the ear only doubted over what it could not judge
+    over what it refused outright, then by the hands that wrote them. Of equals the first, which are the song's own words."""
+
+    def rank(pair: tuple[list[dict], dict, dict]) -> tuple:
+        heard = pair[2]
+        near = (2, heard.get("order") or 0.0) if _doubted(pair[1], heard) else (1, 0.0) if heard.get("fits") is None else (0, 0.0)
+        return near, bool(pair[1].get("confirmed"))
+
+    return max(unsure, key=rank) if unsure else None
 
 
 def unheard(track: dict, known: list[dict]) -> dict:
