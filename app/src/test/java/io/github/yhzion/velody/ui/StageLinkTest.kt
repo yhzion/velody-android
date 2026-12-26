@@ -131,6 +131,20 @@ class StageLinkTest {
         )) assertNull(bad, PageMessage.parse(bad))
     }
 
+    @Test
+    fun `the state of the broadcast and of the rest is taken in real booleans alone`() {
+        assertEquals(PageMessage.Casting(enabled = true, watching = false), PageMessage.parse("""{"type":"broadcast","enabled":true,"watching":false}"""))
+        assertEquals(PageMessage.Casting(enabled = false, watching = true), PageMessage.parse("""{"type":"broadcast","enabled":false,"watching":true}"""))
+        assertEquals(PageMessage.Standby(true), PageMessage.parse("""{"type":"standby","idle":true}"""))
+        assertEquals(PageMessage.Standby(false), PageMessage.parse("""{"type":"standby","idle":false}"""))
+        for (bad in listOf(
+            """{"type":"broadcast"}""", """{"type":"broadcast","enabled":true}""", """{"type":"broadcast","watching":true}""",
+            """{"type":"broadcast","enabled":"true","watching":false}""", """{"type":"broadcast","enabled":true,"watching":1}""",
+            """{"type":"broadcast","enabled":null,"watching":false}""", """{"type":"broadcast","enabled":[true],"watching":false}""",
+            """{"type":"standby"}""", """{"type":"standby","idle":"false"}""", """{"type":"standby","idle":0}""", """{"type":"standby","idle":null}""",
+        )) assertNull(bad, PageMessage.parse(bad))
+    }
+
     // ---- app -> page ----
 
     @Test

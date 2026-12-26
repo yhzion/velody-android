@@ -35,6 +35,10 @@ def song_with_its_space(title: str = TITLE) -> list[dict]:
 
 @unittest.skipUnless(shutil.which("node") and Path(BROWSER).exists(), "needs the workstation's browser")
 class StartTest(unittest.TestCase):
+    def test_standby_keeps_active_controls_reachable_without_starting_a_broadcast(self) -> None:
+        run = subprocess.run(["node", "--no-warnings", str(TOOLS / "standbytest.mjs")], capture_output=True, text=True, timeout=90)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
     def test_the_screen_is_never_empty_when_a_song_begins(self) -> None:
         with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8") as rows:
             json.dump(song_with_its_space(), rows)

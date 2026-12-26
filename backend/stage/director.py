@@ -32,6 +32,7 @@ from websockets.http11 import Response
 
 sys.path.append(str(Path(__file__).resolve().parent.parent))  # model_choice is shared with the gateway
 
+import cast
 import painter
 import vectors
 import cards
@@ -106,6 +107,8 @@ class Session:
         self.apps = 0  # so many of them, at the end, are the page inside the phone's app
         self.watchers: set[asyncio.Queue] = set()  # the big screens that show what this device shows, each with what is still to be sent
         self.on_air = False  # he lets those big screens see it
+        self.cast = cast.CASTS[device] = cast.Cast(self.receiving)  # what the phone sends to the slides, which are there when one receives
+        self.cast_there = False
         self.hello: dict = {}
         self.there = asyncio.Event()  # the size of the screen is known
         self.location: dict | None = None
@@ -229,8 +232,19 @@ class Session:
             self.watchers.add(news)
         else:
             self.watchers.discard(news)
+        await self.tell_page_who_looks()
+
+    def looked_at(self) -> bool:
+        """Slides look on, or receive the phone's screen."""
+        return bool(self.watchers) or self.cast_there
+
+    async def tell_page_who_looks(self) -> None:
         if self.pages:
-            await self._pass_on(self.pages[-1], {"type": "watched", "on": bool(self.watchers)})
+            await self._pass_on(self.pages[-1], {"type": "watched", "on": self.looked_at()})
+
+    async def receiving(self, there: bool) -> None:
+        self.cast_there = there
+        await self.tell_page_who_looks()
 
     def _pin(self, sid: str, msg: dict):
         """The board holds the last form of every cue."""
@@ -305,6 +319,7 @@ class Session:
             self.air(bool(hello.get("onair")))
         if self.watchers:
             self.show_watchers(self.shape())
+        if self.looked_at():
             await self._pass_on(page, {"type": "watched", "on": True})
         have = hello.get("have") or {}
         if again and self.over() and not self.resting:
@@ -927,6 +942,15 @@ async def watch_link(ws, device: str):
         await s.watch(news, False)
 
 
+async def cast_link(ws, asked: dict):
+    """The phone's screen and sound on their way to the slides (see cast.py). A phone that has not been named has no screen."""
+    if name := (asked.get("watch") or asked.get("device") or [""])[0]:
+        session(name)  # its page learns that the slides receive
+        await cast.link(ws)
+    else:
+        await ws.close(1008, "whose?")
+
+
 async def control_link(ws):
     CONTROLS.add(ws)
     try:
@@ -1007,6 +1031,8 @@ async def ws_handler(ws):
     asked = parse_qs(url.query)
     if url.path == "/control":
         await control_link(ws)
+    elif url.path == "/cast":
+        await cast_link(ws, asked)
     elif "watch" in parse_qs(url.query, keep_blank_values=True):  # an empty name is still no phone's page
         await watch_link(ws, asked.get("watch", [""])[0])
     else:
@@ -1115,6 +1141,10 @@ async def process_request(connection, request):
     path = urlsplit(request.path).path
     if path == "/" and (there := beside_the_phone(request)):
         return Response(302, "Found", Headers([("Location", there), ("Cache-Control", "no-store"), ("Content-Length", "0")]), b"")
+    if path == "/cast":  # pictures and sound are packed already, and the loop is shared with every page
+        with contextlib.suppress(KeyError):
+            del request.headers["Sec-WebSocket-Extensions"]
+        return None
     if path in ("/ws", "/control"):
         return None
     if path == "/cover":

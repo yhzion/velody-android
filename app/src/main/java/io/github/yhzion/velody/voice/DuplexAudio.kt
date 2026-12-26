@@ -484,6 +484,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     /** A computer in the room takes all sound of the phone and plays it. */
     @Volatile
     private var elsewhere = false
+    @Volatile var castDelayMs: Long? = null
 
     /** The conversation that is open goes on, with the microphone and the voice that suit the place where she is heard. */
     fun soundElsewhere(on: Boolean) = thread.run {
@@ -821,7 +822,9 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
             audioTrack = track
-            herVoice = HerVoice(track.bufferSizeInFrames * 1000L / AudioMath.SAMPLE_RATE, if (elsewhere) HerVoice.ELSEWHERE_TAIL_MS else HerVoice.TAIL_MS)
+            herVoice = HerVoice(track.bufferSizeInFrames * 1000L / AudioMath.SAMPLE_RATE) {
+                if (elsewhere) HerVoice.elsewhereTail(castDelayMs) else HerVoice.TAIL_MS
+            }
             track.addOnRoutingChangedListener(routing, thread.handler)
             if (debugMute) track.setVolume(0f)
             track.play()

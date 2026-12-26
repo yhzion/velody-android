@@ -2948,22 +2948,45 @@ const subTasks = new Queue({ change: () => measure() }); // the sub-tasks of his
 const airEl = byId('onair');
 let onAir = sessionStorage.getItem('onair') === '1';
 let bigScreen = false; // whether one is there
+let nativeControls = false; // only an app with a switch in its settings hands the page this responsibility
+let atRest = null;
+function dimControls(hidden) {
+  const dim = hidden && atRest;
+  document.body.classList.toggle('scenery', dim);
+  records.sign.inert = dim && !records.now.on;
+  dock.inert = dim;
+}
+function reportStandby() {
+  const free = !song.id && !media.data && !video && !question && !records.isOpen && !pending.size && !cards.cards.size &&
+    !subTasks.pills.length && !heard.letters.length && !lesson && (level.state === 'idle' || (records.now.on && level.state === 'listening')) &&
+    (streams.size ? streams.size === 1 && streams.has('rest') : !cues.size && !queue.length);
+  if (free === atRest) return;
+  atRest = free;
+  if (!free) dimControls(false);
+  tell({ type: 'standby', idle: free });
+}
+
 function showOnAir() {
   airEl.className = onAir ? (bigScreen ? 'on' : 'on rests') : bigScreen ? 'there' : '';
-  airEl.lastElementChild.textContent = onAir ? (bigScreen ? '송출 중' : '송출 대기') : '송출';
+  const label = onAir ? (bigScreen ? '송출 중' : '송출 대기') : '송출';
+  airEl.hidden = nativeControls && !onAir;
+  airEl.lastElementChild.textContent = nativeControls && onAir ? `${label} · 종료` : label;
   airEl.setAttribute('aria-pressed', onAir);
   tell({ type: 'onair', on: onAir && bigScreen }); // her voice comes out of the computer then, and the app listens otherwise
+  if (nativeControls) tell({ type: 'broadcast', enabled: onAir, watching: bigScreen });
+}
+function setOnAir(on) {
+  if (on === onAir) return;
+  onAir = on;
+  sessionStorage.setItem('onair', on ? '1' : '');
+  showOnAir();
+  send({ type: 'onair', on });
+  if (on) tellAgain(); // the song and her voice are not on the screen the server keeps
 }
 if (WATCH || !APP) airEl.remove();
 else {
   showOnAir();
-  airEl.addEventListener('click', () => {
-    onAir = !onAir;
-    sessionStorage.setItem('onair', onAir ? '1' : '');
-    showOnAir();
-    send({ type: 'onair', on: onAir });
-    if (onAir) tellAgain(); // the song and her voice are not on the screen the server keeps
-  });
+  airEl.addEventListener('click', () => setOnAir(!nativeControls && !onAir));
 }
 
 let lesson = null;
@@ -3076,7 +3099,10 @@ function takeIn(msg) {
     hear(msg.text, `said ${++serial}`);
     heardEl.classList.remove('alone'); // the answer comes in the same breath, and stands where the words of an empty screen would
   } else if (msg.type === 'question') ask(msg);
-  else if (msg.type === 'support') records.state(msg.state);
+  else if (msg.type === 'support') {
+    records.state(msg.state);
+    records.sign.inert = document.body.classList.contains('scenery') && !records.now.on;
+  }
   else if (msg.type === 'queue') subTasks.take(msg.jobs);
   else if (msg.type === 'card') { cards.take(msg); subTasks.place(); }
   else if (msg.type === 'records') records.take(msg);
@@ -3123,6 +3149,20 @@ function present(on) {
 document.addEventListener('visibilitychange', () => present(!document.hidden));
 
 window.velody = {
+  standby() {
+    if (!APP || WATCH || !window.velodyNative) return;
+    atRest = null;
+    dimControls(false);
+    nativeControls = true;
+    showOnAir();
+    reportStandby();
+  },
+  broadcast(on) {
+    if (nativeControls && typeof on === 'boolean') setOnAir(on);
+  },
+  dimControls(hidden) {
+    if (nativeControls) dimControls(hidden === true);
+  },
   receive(m) {
     tellBigScreen(m);
     if (m.type === 'voice') {
@@ -3304,6 +3344,7 @@ function loop(ts) {
     done('letters');
   }
   pump();
+  if (nativeControls) reportStandby();
   done('pump');
   syncSolids(dt); // last: whatever goes wrong in there, the screen goes on
   done('solids');

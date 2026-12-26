@@ -58,17 +58,21 @@
 .k-small h2 { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .k-small .k-close { top: -1px; }
 
-/* The signs: in a row of their own. The one above it is the app's, whose clock and battery reach as far as the camera while it is charged.
-   On the left conversation support, on the right whether the big screen at a talk shows the phone. */
-:is(#sign, #onair) { position: fixed; z-index: 24; top: 40px; height: 44px; padding: 0 6px; display: flex; align-items: center; border: 0; background: none; color: var(--k-ink); font: 600 12.5px/1 var(--ui); cursor: pointer; }
+/* The native clock and settings occupy the first 44px. The second row leaves the centre open for the queue. */
+:is(#sign, #onair) { position: fixed; z-index: 24; top: 44px; height: 40px; padding: 0 6px; display: flex; align-items: center; border: 0; background: none; color: var(--k-ink); font: 600 12.5px/1 var(--ui); cursor: pointer; }
 #sign { left: 6px; }
 #onair { right: 6px; }
+#onair[hidden] { display: none; }
+#onair.on { z-index: 27; }
+#sign span { overflow: hidden; text-overflow: ellipsis; }
+body:has(#onair.on) #sign { max-width: calc(100% - 158px); }
 :is(#sign, #onair) span { padding: 6px 11px 7px 25px; border-radius: 15px; border: 1px solid #ffffff30; background: #11141dd9; color: var(--k-quiet); white-space: nowrap; }
 :is(#sign, #onair) i { position: absolute; left: 17px; width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--k-quiet); }
 :is(#sign, #onair).on span { color: var(--k-ink); border-color: #5fd6a266; }
 :is(#sign, #onair).on i { background: #5fd6a2; box-shadow: none; }
 :is(#sign, #onair).rests i { background: #e6b35a; }
-/* It lies on what he reads only while she listens; the right one also while a big screen is there, so that he can switch it on at any moment of a talk. */
+body.scenery :is(#sign:not(.on), #dock) { opacity: 0; pointer-events: none; transition: opacity .8s; }
+body.scenery #dock button { pointer-events: none; }
 body:is(.performing, .answering) :is(#sign:not(.on), #onair:not(.on, .there)) { opacity: 0; pointer-events: none; }
 
 /* The queue: the sub-tasks of his agent that wait for their turn or run, as pills beside the sign (web/queue.js). It lies above whatever the screen shows, a song

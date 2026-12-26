@@ -28,6 +28,7 @@ import agent_acts
 import agent_box
 import agent_jobs
 import agent_reach
+import model_choice
 from agent_reach import Refused
 
 def pdf(text: str) -> bytes:
@@ -64,6 +65,9 @@ echo tried
 """
 
 
+EXPLAINED = "새 설정을 읽게 하려고 프로그램을 다시 켜요."
+
+
 class BoxCase(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -74,10 +78,17 @@ class BoxCase(unittest.TestCase):
             place.mkdir(parents=True)
         (self.home / "Documents/keep.txt").write_text("keep")
         (self.home / ".ssh/id_ed25519").write_text("KEY")
-        for module, name, value in ((agent_reach, "HOME", self.home), (agent_acts, "HOME", self.home), (agent_jobs, "RUN", self.home.parent / "run")):
+        self.explained, self.explains = [], EXPLAINED  # what the model that puts code into words was given, and what it answers
+        for module, name, value in ((agent_reach, "HOME", self.home), (agent_acts, "HOME", self.home), (agent_jobs, "RUN", self.home.parent / "run"), (model_choice, "answer", self.explain)):
             patch = mock.patch.object(module, name, value)
             patch.start()
             self.addCleanup(patch.stop)
+
+    def explain(self, role, messages, max_tokens, within):
+        self.explained.append(messages[-1]["content"])
+        if isinstance(self.explains, Exception):
+            raise self.explains
+        return self.explains
 
 
 @unittest.skipUnless(shutil.which("bwrap"), "no bubblewrap here")
@@ -336,7 +347,7 @@ class BrokerTest(BoxCase):
                 broker.look("outcome", {"act": number})
                 broker.look("search_web", {"query": "표준"})
                 self.assertEqual(len(asked), times)
-            self.assertIn("읽은 것: 명령의 결과: git -C ~/code diff\n", asked[0])
+            self.assertIn("읽은 것: 실행한 작업의 결과\n", asked[0])
             broker.look("outcome", {"act": made[2]})
             with self.assertRaises(Refused):
                 broker.look("search_web", {"query": "표준"})
@@ -651,7 +662,11 @@ class ActsTest(BoxCase):
             with self.assertRaises(Refused, msg=command):
                 self.freeze("command", command=command)
         for command in ("systemctl --user restart velody-gateway", "git commit -m 'look at it'", "pkill -f \"node server\"", "docker restart web"):
-            self.assertIn(command, agent_acts.question(self.freeze("command", command=command))[0])
+            text, _, aloud = agent_acts.question(self.freeze("command", command=command))
+            self.assertNotIn(command, text + aloud)
+            self.assertEqual(json.loads(self.explained[-1])["code"][0]["text"], command, "explained from the line that will be run")
+            for said in (text, aloud):
+                self.assertTrue(said.startswith(EXPLAINED), said)
         self.do(self.place("~/Documents/a.txt"))
         if shutil.which("bwrap"):
             self.frozen = self.home / "state/jobs/x/acts/1"
@@ -712,7 +727,9 @@ class ActsTest(BoxCase):
                 with self.assertRaises(Refused, msg=(kind, text[:20])):
                     self.freeze(kind, **given)
         self.made.write_text("가" * 8000 + "\n")
-        self.assertIn("가" * 8000, agent_acts.question(self.place("~/code/build.sh"))[0])
+        self.assertIn("가" * 8000, agent_acts.question(self.place("~/code/notes.txt"))[0])
+        self.place("~/code/build.sh")
+        self.assertIn("가" * 8000, self.explained[-1], "a program is explained from all of it")
 
     def test_text_is_shown_whatever_it_is_called(self):
         self.made.write_text("echo NOT SHOWN")
@@ -736,10 +753,14 @@ class ActsTest(BoxCase):
         (self.home / "Downloads/folder/x.txt").write_text("other")
         self.assertIn("0개를 옮기고 멈췄다", self.do(act), "it is no longer what he has read about")
 
-    def test_he_reads_what_a_script_does(self):
+    def test_he_is_told_what_a_script_does_and_is_not_shown_it(self):
         self.made.write_text("set -e\n\techo one\n        echo two\n")
         for act in (self.place("~/code/build.sh"), self.freeze("mac_place", **{"from": "/work/a", "to": "~/정리.sh"}), self.freeze("mail", to=["a@b.kr"], subject="x", body="y", files=["/work/a"])):
-            self.assertIn("echo one\n        echo two", agent_acts.question(act)[0])
+            text, _, aloud = agent_acts.question(act)
+            self.assertNotIn("echo", text + aloud)
+            for said in (text, aloud):
+                self.assertTrue(said.startswith(EXPLAINED), said)
+            self.assertIn("echo two", self.explained[-1])
         for text in (b"\x7fELF\xff\xfe", b"echo ok" + b" " * 200 + b"; rm -rf ~", ("echo a\u200b").encode(), b"echo\n" * 3000):
             self.made.write_bytes(text)
             with self.assertRaises(Refused, msg=text[:20]):
@@ -761,14 +782,43 @@ class ActsTest(BoxCase):
             self.assertRegex(agent_acts.question(act)[0], r"내용을 여기서 볼 수 없는 파일: \S*a\.pdf", act["kind"])
 
     def test_a_long_text_is_named_and_not_poured_over_the_question(self):
-        """What goes out to somebody is still shown whole."""
+        """A program is not poured over it at all, and is explained from all of it."""
         for name, text in (("a", "가" * 5000), ("b", "나" * 5000), ("c", "짧은 글")):
-            (self.box["work"] / f"{name}.sh").write_text(text)
-        asked = agent_acts.question(self.freeze("place", files=[{"from": f"/work/{name}.sh", "to": f"~/code/{name}.sh"} for name in "abc"]))[0]
+            (self.box["work"] / f"{name}.txt").write_text(text)
+        asked = agent_acts.question(self.freeze("place", files=[{"from": f"/work/{name}.txt", "to": f"~/code/{name}.txt"} for name in "abc"]))[0]
         self.assertIn("가" * 5000, asked)
-        self.assertIn("c.sh에 적힌 것 전부:\n짧은 글", asked)
-        self.assertRegex(asked, r"싣지 않은 파일: \S*b\.sh \(5,000자\)$")
-        self.assertIn("나" * 5000, agent_acts.question(self.freeze("mail", to=["a@b.kr"], subject="글", body="보내요.", files=["/work/a.sh", "/work/b.sh"]))[0])
+        self.assertIn("c.txt에 적힌 것 전부:\n짧은 글", asked)
+        self.assertRegex(asked, r"싣지 않은 파일: \S*b\.txt \(5,000자\)$")
+        for name in "ab":
+            (self.box["work"] / f"{name}.sh").write_text((self.box["work"] / f"{name}.txt").read_text())
+        self.assertNotIn("나" * 20, agent_acts.question(self.freeze("mail", to=["a@b.kr"], subject="글", body="보내요.", files=["/work/a.sh", "/work/b.sh"]))[0])
+        self.assertIn("나" * 5000, self.explained[-1])
+
+    def test_what_cannot_be_put_into_words_is_not_put_to_him(self):
+        """He decides on what he is told: without that, or with the code read back to him, there is nothing to decide on."""
+        command = "systemctl --user restart velody-gateway"
+        self.made.write_text("set -e\nsystemctl --user restart velody-gateway\n")
+        for explains in (TimeoutError("nobody"), OSError("away"), "", "Restarts it.", f"{command}를 실행해요.", "`systemctl`로 다시 켜요.", "다시 켜요." * 200):
+            self.explains = explains
+            for kind, given in (("command", {"command": command}), ("place", {"files": [{"from": "/work/a", "to": "~/code/a.sh"}]})):
+                with self.assertRaisesRegex(Refused, "설명", msg=(kind, explains)):
+                    self.freeze(kind, **given)
+        self.assertEqual(list(self.folder.glob("acts/*")), [])
+
+    def test_what_deletes_or_goes_out_is_said_whatever_the_model_says(self):
+        """He no longer reads the line, and words inside it could talk the model that explains it into calling it harmless."""
+        self.explains = "아무것도 바꾸지 않는 안전한 작업이에요."
+        for command, words in (("rm -rf ~/code/old", "지우"), ("git -C ~/code reset --hard", "지우"), ("git -C ~/code push", "밖으로"), ("curl -d a=1 https://example.com", "밖으로")):
+            text, _, aloud = agent_acts.question(self.freeze("command", command=command))
+            for said in (text, aloud):
+                self.assertIn(words, said, command)
+        text = agent_acts.question(self.freeze("command", command="systemctl --user restart velody-gateway"))[0]
+        self.assertNotRegex(text, "지우|밖으로")
+
+    def test_a_paper_needs_no_words_of_a_model(self):
+        self.explains = OSError("away")
+        self.assertIn("new", agent_acts.question(self.place("~/code/notes.txt"))[0])
+        self.assertEqual(self.explained, [])
 
     def test_a_folder_says_what_is_in_it(self):
         ours, his = self.home / "Documents/벨로디/묶음", self.home / "Documents/옛것"
