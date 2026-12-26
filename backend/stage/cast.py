@@ -5,7 +5,8 @@ texts. The relay keeps no recording: only what a receiver that comes late needs 
 with what follows it, and that only while somebody receives. It is run alone with `python3 cast.py --port 18122`, which is how it
 is tried out without the stage.
 
-Whoever sends says its `state` and its `quiet` after it has connected and whenever `wanted` turns true: when the sender that counts
+Whoever sends begins with its settings, a whole picture, its `state` and its `quiet` after it has connected and whenever `wanted`
+turns true (the relay asks with `key` when it has no whole picture for a receiver that begins). When the sender that counts
 changes, the relay tells the receivers that what the one before it said is over (`state` and `quiet` off), and it knows no more.
 """
 from __future__ import annotations
@@ -54,6 +55,7 @@ class Receiver:
     def __init__(self, ws):
         self.ws, self.line, self.weight, self.lost = ws, deque(), 0, False  # lost: pictures are dropped until a new beginning
         self.more = asyncio.Event()
+        self.bare = False  # it has no whole picture yet: what changed in one is of no use to it
 
     def put(self, m: str | bytes, key: str = "") -> None:
         """A text is a (kind, text) in the line, of which only the newest few stay, in the order of their last words."""
@@ -123,10 +125,14 @@ class Cast:
             state, quiet = self.sending, self.quiet
             self._forget()
             if state and json.loads(state).get("on"):
-                self._tell_receivers(json.dumps({"type": "state", "on": False}), "state")
+                self._tell_receivers(json.dumps({"type": "state", "on": False}), "ended")  # no word of the new sender takes its place in a line
             if quiet and (said := json.loads(quiet)).get("on"):  # whatever the state was: the sound is with the phone now
                 self._tell_receivers(json.dumps({"type": "quiet", "on": False, "at": said.get("at", 0)}), "quiet")
+            for r in self.receivers:
+                r.bare = True
         await self._tell_wanted()
+        if self.active is not before and self.receivers and self.active:  # the new one begins with a whole picture
+            await self.active.send(json.dumps({"type": "key"}))
 
     async def send_side(self, ws, tool: bool) -> None:
         """The phone's app, or the tool that stands in for it."""
@@ -199,8 +205,9 @@ class Cast:
     def _tell_receivers(self, m: str | bytes, key: str = "") -> None:
         begins = isinstance(m, bytes) and m[0] in (VIDEO, WHOLE)
         for r in self.receivers:
-            if isinstance(m, bytes) and r.lost and not begins:
+            if isinstance(m, bytes) and (r.lost and not begins or r.bare and m[0] == PART):
                 continue
+            r.bare = r.bare and not begins
             if begins and (r.lost or r.weight + len(m) > LATE):  # it begins anew, with the settings that it has not got
                 r.drop_pictures()
                 r.lost = False
@@ -218,11 +225,13 @@ class Cast:
         for m in (self.sending, self.quiet, self.video, self.tune, *self.tail):
             if m:
                 me.put(m, "state" if m is self.sending else "quiet" if m is self.quiet else "")
-        self.idle = False
+        me.bare, self.idle = self.idle and not self.tail, False
         self.receivers.append(me)
         pump = asyncio.create_task(me.run())
         log.info("%d receive", len(self.receivers))
         await self._tell_wanted()
+        if first and self.active and not self.tail:
+            await self.active.send(json.dumps({"type": "key"}))
         if first:
             await self.changed(True)
         try:
@@ -233,11 +242,12 @@ class Cast:
             pump.cancel()
             newest = self.receivers[-1] is me
             self.receivers.remove(me)
+            if not self.receivers:
+                self.tail, self.weight, self.idle = [], 0, True  # the phone holds now: what it has sent before is old when somebody comes
             if newest and self.active:  # what it heard is left with the phone
                 await self.active.send(json.dumps({"type": "hears", "on": False, "delayMs": 0}))
             await self._tell_wanted()
             if not self.receivers:
-                self.tail, self.weight, self.idle = [], 0, True  # the phone holds now: what it has sent before is old when somebody comes
                 await self.changed(False)
 
     async def _ask(self, me: Receiver, raw: str) -> None:

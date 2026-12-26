@@ -185,7 +185,7 @@ class Casting(unittest.IsolatedAsyncioTestCase):
         app, big = await self.sender(), await self.receiver()
         for m in ({"type": "key"}, {"type": "clock", "id": 7}):
             await self.say(big, m)
-        self.assertEqual([m for m in app.got if m["type"] in ("key", "clock")], [{"type": "key"}, {"type": "clock", "id": 7}])
+        self.assertEqual([m for m in app.got if m["type"] in ("key", "clock")], [{"type": "key"}, {"type": "key"}, {"type": "clock", "id": 7}])  # the first is its own
         await self.say(app, {"type": "clock", "id": 7, "at": 123})
         self.assertEqual(big.news("clock"), [{"type": "clock", "id": 7, "at": 123}])
 
@@ -309,6 +309,63 @@ class Casting(unittest.IsolatedAsyncioTestCase):
         slow.free()
         await asyncio.sleep(0.05)
         self.assertEqual([m["id"] for m in slow.news("clock")], list(range(100 - cast.CLOCKS, 100)))
+
+
+    async def test_a_receiver_that_comes_while_the_phone_is_not_taking_texts_is_given_no_old_pictures(self):
+        app, big = await self.sender(), await self.receiver()
+        for p in (packet(1, 0), packet(2, 1), packet(5, 1)):
+            await self.say(app, p)
+        app.gate.clear()  # its write buffer is full: what is told it waits
+        await self.close(big)
+        back = await self.receiver()
+        self.assertEqual([m for m in back.got if isinstance(m, bytes) and m[0] != 1], [])
+
+    async def test_the_phone_is_asked_for_a_whole_picture_when_a_first_receiver_has_none(self):
+        app = await self.sender()
+        big = await self.receiver()
+        self.assertEqual([m["type"] for m in app.got], ["wanted", "wanted", "key"])
+        await self.say(app, packet(2, 1))
+        await self.close(big)
+        again = await self.receiver()
+        self.assertEqual([m["type"] for m in app.got][-3:], ["wanted", "wanted", "key"])  # after a pause nothing is kept
+        before = len(app.got)
+        await self.receiver()
+        await self.say(app, packet(2, 2))
+        await self.receiver()
+        self.assertEqual(len(app.got), before)  # not for a second one, nor for one that is given a picture
+        self.assertTrue(again.got)
+
+    async def test_a_receiver_that_begins_after_a_pause_gets_no_part_before_a_whole_picture(self):
+        app, big = await self.sender(), await self.receiver()
+        await self.say(app, packet(2, 1))
+        await self.close(big)
+        back = await self.receiver()
+        await self.say(app, packet(3, 2))
+        await self.say(app, packet(5, 2))
+        await self.say(app, packet(2, 3))
+        await self.say(app, packet(3, 4))
+        self.assertEqual([m for m in back.got if isinstance(m, bytes)], [packet(5, 2), packet(2, 3), packet(3, 4)])
+
+    async def test_a_sender_that_takes_over_while_somebody_receives_is_asked_for_a_whole_picture_first(self):
+        old, big = await self.sender(), await self.receiver()
+        await self.say(old, packet(2, 1))
+        tool = await self.sender(tool=True)
+        self.assertEqual([m["type"] for m in tool.got], ["wanted", "key"])
+        await self.say(tool, packet(3, 5))
+        await self.say(tool, packet(2, 6))
+        await self.say(tool, packet(3, 7))
+        self.assertEqual([m for m in big.got if isinstance(m, bytes)], [packet(2, 1), packet(2, 6), packet(3, 7)])
+
+    async def test_a_slow_receiver_learns_that_the_sender_changed(self):
+        app, slow = await self.sender(), await self.receiver(stuck=True)
+        await self.say(app, packet(3, 0))
+        await self.say(app, {"type": "state", "on": True})
+        await self.close(app)
+        new = await self.sender()
+        await self.say(new, {"type": "state", "on": True})
+        slow.free()
+        await asyncio.sleep(0.05)
+        self.assertEqual([m["on"] for m in slow.news("state")], [False, True])
 
 
 class Compression(unittest.IsolatedAsyncioTestCase):
