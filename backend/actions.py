@@ -3202,7 +3202,7 @@ class Actions:
             if (task := await asyncio.to_thread(self.devloop.reopen, task.id)) is None:
                 return
             self._forget_dev(task.id)
-            self._dev_announced.add((task.id, task.stage))  # the question below tells him
+        self._dev_announced.add((task.id, task.stage))  # the question below tells him
         question = self.unfit_question(task) if why else self.dev_question(task)
 
         async def ask(phone, shown: asyncio.Event) -> bool:
@@ -3307,8 +3307,11 @@ class Actions:
             await self.decide_dev(session, task, False, proof=proof)
             await tell_about(self, session, task.request, {"state": "보스가 돌려보내서 적용하지 않는다"}, "한 문장만.")
 
+        async def keep(session, *, proof) -> None:
+            await tell_about(self, session, task.request, {"state": "그대로 두었다. 결정할 것에 남아 있다"}, "한 문장만.")
+
         name = phrases.spoken(task.request)[:40]
-        return Question(f"'{name}' 바꾼 것은 지금은 적용할 수 없어요. 돌려보낼까요?", [SEND_BACK, KEEP], [send_back, None], kind="change", told=name, button=True)
+        return Question(f"'{name}' 바꾼 것은 지금은 적용할 수 없어요. 돌려보낼까요?", [SEND_BACK, KEEP], [send_back, keep], kind="change", told=name, button=True)
 
     async def announce_dev(self, device: str, task) -> None:
         """What the boss sees and hears when his request reaches a stage that matters to him."""

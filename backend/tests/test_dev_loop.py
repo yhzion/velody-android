@@ -586,6 +586,13 @@ class CoordinatedTaskTest(unittest.TestCase):
         self.rex.on(["rex", "ls"], (0, '{"sessions": []}', ""))
         self.assertEqual((self.loop.poll(task).waiting, len(self.launches())), ([], 2))
 
+    def test_an_implementer_whose_tab_is_gone_is_not_waited_for(self):
+        task = self.loop.start("보관함 만들어 줘", title="Add archive")
+        self.rex.on(["rex", "ls"], (3, "", "no answer"))
+        self.assertEqual(self.loop.poll(task).stage, "implementing")
+        self.rex.on(["rex", "ls"], (0, '{"sessions": []}', ""))
+        self.assertEqual(self.loop.poll(task).stage, "failed")
+
     def test_words_added_to_a_change_that_waits_take_it_back_to_the_implementer(self):
         task = self.finish(self.loop.start("보관함 만들어 줘", title="Add archive"))
         task = self.loop.follow_up(task.id, "날짜별로 보여 줘")

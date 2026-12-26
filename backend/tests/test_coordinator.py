@@ -236,22 +236,30 @@ class PlaceTest(ActionsCase):
 
     def test_what_cannot_be_applied_nor_repaired_is_not_offered_to_be_applied(self):
         for stage in ("awaiting_approval", "failed"):
-            loop = Loop(stage=stage, why="main과 충돌해요")
-            loop.repair = lambda task, why: None
-            a, session = self.placed({}, loop)
+            for button, decided in ((actions.SEND_BACK, [("reject", "t1")]), (actions.KEEP, [])):
+                loop = Loop(stage=stage, why="main과 충돌해요")
+                loop.repair = lambda task, why: None
+                a, session = self.placed({}, loop)
+                read = []
+                a.go_on = lambda *a, **k: read.append(a) or asyncio.sleep(0)
 
-            async def flow():
-                await a.refresh_changes()
-                a.spawn(a.decide_waiting(session, "dev_ask", "t1"))
-                await asyncio.sleep(0.1)
-                self.assertNotIn(actions.APPLY, session.question.buttons)
-                self.assertEqual(loop.task.stage, stage)
-                await self.press(session, actions.SEND_BACK["answer"])
-                await asyncio.sleep(0.05)
+                async def flow():
+                    await a.refresh_changes()
+                    a.spawn(a.decide_waiting(session, "dev_ask", "t1"))
+                    await asyncio.sleep(0.1)
+                    self.assertNotIn(actions.APPLY, session.question.buttons)
+                    self.assertEqual(loop.task.stage, stage)
+                    told, deliver = [], a.deliver
+                    a.deliver = lambda device, news: told.append(news) or asyncio.sleep(0)
+                    await a.announce_dev(session.device, loop.task)
+                    a.deliver = deliver
+                    self.assertEqual(told, [], "nor is it offered beside that question")
+                    await self.press(session, button["answer"])
+                    await asyncio.sleep(0.05)
 
-            with self.subTest(stage):
-                run(flow())
-                self.assertEqual(loop.decisions, [("reject", "t1")])
+                with self.subTest(stage, button=button["label"]):
+                    run(flow())
+                    self.assertEqual((loop.decisions, read), (decided, []), "no button of it is read as his words")
 
     def test_a_change_taken_up_again_is_asked_about_once(self):
         loop = Loop(stage="failed")

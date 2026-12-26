@@ -634,11 +634,9 @@ class DevLoop:
                 reason = str(data.get("error") or data.get("summary") or "구현에 실패했어요.")
                 return self._fail(task, f"구현에 실패했어요: {reason}")
 
-            if task.waiting:
-                return self.resume(task) if self._over(task) else task
-            if self._implementer_state(task) is False:
-                return self._fail(task, "구현 에이전트가 결과 파일 없이 종료했어요.")
-            return task
+            if not self._over(task):
+                return task
+            return self.resume(task) if task.waiting else self._fail(task, "구현 에이전트가 결과 파일 없이 종료했어요.")
 
     def _ci_checks(self, task: DevTask) -> tuple[list[dict] | None, str]:
         code, out, err = self.runner(
