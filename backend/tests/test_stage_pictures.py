@@ -69,6 +69,16 @@ class OrderPicturesTest(StageTest):
         self.assertIn('<figure data-material="yt-abc"></figure>', cue)
         self.assertTrue(all(not k.endswith(".webm") for k in painter.painting))
 
+    def test_beside_what_was_looked_up_nothing_is_painted_but_a_photo_may_be_changed(self) -> None:
+        cue = '<cue id="a"><figure class="big" data-picture="a fox" data-world="ink" data-cut data-as="vector" data-parts="fox"></figure><figure data-material="fox.jpg" {}></figure></cue>'
+        with mock.patch.object(painter, "picture") as painted, mock.patch.object(painter, "edit", return_value="pic-1.webp") as edited:
+            self.assertEqual(painter.order_pictures(cue.format('data-edit="at night"'), paint=False),
+                             '<cue id="a"><figure class="big"></figure><figure data-material="pic-1.webp"></figure></cue>')
+            drawn = 'data-as="vector" data-parts="fox"'
+            self.assertIn(f'<figure data-material="fox.jpg" {drawn}>', painter.order_pictures(cue.format(drawn), paint=False))
+        painted.assert_not_called()
+        edited.assert_called_once_with("fox.jpg", "at night")
+
     def test_cleaning_a_cue_orders_its_pictures(self) -> None:
         with mock.patch.object(painter, "order_pictures", return_value="ordered") as order:
             self.assertEqual(cues.clean('<cue id="a"><figure data-picture="a fox"></figure></cue>'), "ordered")
