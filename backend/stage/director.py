@@ -82,7 +82,7 @@ def song_model() -> str:
 
 def known(data: dict) -> bool:
     """Whether a look-up has found anything at all."""
-    return bool(data.keys() - {"now", "asked", "not_found", "pending"})
+    return bool(data.keys() - {"now", "asked", "not_found", "pending", "goods"})
 
 
 @functools.cache
@@ -710,7 +710,7 @@ class Session:
             await self._learn(a, {**a.data, **told})
 
     async def _learn(self, a: Answer, data: dict, take_up=None):
-        news = {k for k, v in data.items() if k != "pending" and a.data.get(k) != v}
+        news = {k for k, v in data.items() if k not in ("pending", "goods") and a.data.get(k) != v}  # the names of goods tell nothing new
         if "materials" in news:  # a picture finds its place by itself
             a.see(data["materials"])
             news.discard("materials")
@@ -720,7 +720,7 @@ class Session:
                 take_up()
             else:
                 a.change("More has become known since; what is true above includes it.")
-        elif a.up == a.thing:
+        elif a.up == prompts.shown(a.data, a.thing):
             return
         if a.done.is_set():
             a.task = asyncio.current_task()
@@ -980,7 +980,7 @@ async def control_link(ws):
                 s.spawn(s.table.put(msg["card"], cards_model()))
             elif kind == "card_away":
                 s = session(device)
-                s.spawn(s.table.away())
+                s.spawn(s.table.away(msg.get("id")))
             elif kind == "speech":
                 for s in [session(device)] if device else SESSIONS.values():
                     s.spawn(s.speech(msg))

@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import actions
 import coordinator
-from test_actions import ActionsCase, FakeDevLoop, run
+from test_actions import ActionsCase, FakeAgent, FakeDevLoop, run
 
 
 def task(id, request="보관함 만들어 줘", stage="implementing", number=1):
@@ -179,6 +179,49 @@ class PlaceTest(ActionsCase):
         run(flow())
         self.assertEqual(closed, ["t2"])
 
+    def test_all_that_he_has_to_decide_stands_there_at_once(self):
+        """2026-12-27: six waited and the card showed one of them."""
+        loop = Loop(stage="awaiting_approval")
+        loop.task.summary = "보관함을 만들었습니다 (1.2.28). 병합 뒤 install.sh를 실행해야 합니다."
+        others = [SimpleNamespace(**{**vars(loop.task), "id": id, "request": words, "issue_number": number, "summary": "", "stage": stage, "after": "t1"}) for id, words, number, stage in
+                  (("t2", "음성으로도 승인하게 해 줘", 10, "failed"), ("q1", "아이콘도 옮겨 줘", None, "asked"))]
+        loop.open_tasks = lambda prs: [loop.task, *others]
+        a, session = self.placed({}, loop)
+
+        async def flow():
+            await a.refresh_changes()
+            a.on_support(session.device, {"do": a.change_pills()[0]["do"], "value": "0"})
+            await asyncio.sleep(0.05)
+            card = a.stage.of("card")[-1][-1]
+            self.assertEqual((card["title"], card["rows"]), ("결정해야 할 것 3건", True))
+            self.assertEqual([(b["label"], b["do"], b["value"]) for b in card["buttons"]],
+                             [("보관함을 만들었습니다.", "dev_ask", "t1"), ("음성으로도 승인하게 해 줘", "dev_ask", "t2"), ("아이콘도 옮겨 줘", "dev_next", "q1")])
+            a.on_support(session.device, {"do": "dev_next", "value": "gone"})
+            await asyncio.sleep(0.05)
+            self.assertTrue(a.stage.of("card")[-1][-1].get("rows"), "one that has been settled meanwhile brings the list, and no other")
+            a.on_support(session.device, {"do": "dev_next", "value": "q1"})
+            await asyncio.sleep(0.05)
+            self.assertEqual([b["do"] for b in a.stage.of("card")[-1][-1]["buttons"]], ["dev_join", "dev_apart", "dev_drop", "dev_list"], "where it belongs is a choice of its own")
+            a.on_support(session.device, {"do": "dev_ask", "value": "t1"})
+            await asyncio.sleep(0)
+            for _ in range(20):
+                await asyncio.sleep(0.01)
+                if session.question:
+                    break
+            self.assertEqual([c[-1]["id"] for c in a.stage.of("card")][-1], "dev-asking", "he sees that his press has been taken, before the question is there")
+            self.assertEqual(a.stage.of("card_away")[-1][-1], "dev-asking")
+            self.assertEqual(loop.decisions, [], "nothing is applied by looking")
+
+        run(flow())
+
+    def test_the_count_is_there_again_as_soon_as_the_screen_is(self):
+        a, session = self.placed({}, Loop(stage="awaiting_approval"))
+        a.agent = FakeAgent()
+        run(a.refresh_changes())
+        a.stage.sent.clear()
+        a.stage_is_back()
+        self.assertEqual([[pill["id"] for pill in jobs] for _, device, jobs in a.stage.sent if _ == "queue"], [["dev-inbox"]], "without any job at work")
+
     def test_what_agreement_was_given_to_goes_on_after_a_restart(self):
         loop = Loop(stage="applying")
         loop.task.closes = ["t2"]
@@ -212,7 +255,11 @@ class PlaceTest(ActionsCase):
 
         async def flow():
             await a.refresh_changes()
-            self.assertEqual(a.change_pills()[0]["t"], "결정 1건")
+            pill = a.change_pills()[0]
+            self.assertEqual(pill["t"], "결정해야 할 것 1건")
+            a.on_support(session.device, {"do": pill["do"], "value": "0"})  # as the page tells his press on it
+            await asyncio.sleep(0.05)
+            self.assertEqual(a.stage.of("card")[-1][-1]["id"], "dev-inbox")
             a.on_support(session.device, {"do": "dev_ask", "value": "t1"})
             await asyncio.sleep(0.1)
             self.assertEqual(loop.decisions, [], "the card's button only brings the question")
@@ -233,6 +280,7 @@ class PlaceTest(ActionsCase):
         run(flow())
         self.assertEqual(loop.added, [("t1", "main과 충돌해요")])
         self.assertIsNone(session.question)
+        self.assertEqual(a.stage.of("card_away")[-1][-1], "dev-asking", "no question is announced that does not come")
 
     def test_what_cannot_be_applied_nor_repaired_is_not_offered_to_be_applied(self):
         for stage in ("awaiting_approval", "failed"):

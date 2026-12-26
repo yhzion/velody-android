@@ -62,8 +62,8 @@ export class Cards {
     cross.addEventListener('click', () => this.close(card, 'away'));
     card.el.append(cross);
     if (m.form.buttons?.length) {
-      card.el.append(el('div', 'k-buttons', m.form.buttons.map((b) => {
-        const button = Object.assign(el('button', '', b.label), { type: 'button' });
+      card.el.append(el('div', m.form.rows ? 'k-rows' : 'k-buttons', m.form.buttons.map((b) => { // `rows`: a list, each line of it goes on to its own
+        const button = Object.assign(el('button', '', m.form.rows ? el('span', '', b.label) : b.label), { type: 'button' });
         button.addEventListener('click', () => this.answer(card, b));
         return button;
       })));

@@ -39,7 +39,7 @@ export default function tools(pi) {
 
   // What changes something outside goes to the gateway as a proposal. It is frozen when it is made, and the gateway itself words the question.
   // A job that reads his mail or calendar may only propose what is about those (agent_acts.PRIVATE_ACTS): the broker refuses the rest.
-  const PRIVATE = REACH.has("mail_search") || REACH.has("calendar_events"), ABOUT = new Set(["cal_add", "cal_change", "cal_delete", "mail", "mail_move"]);
+  const PRIVATE = REACH.has("mail_search") || REACH.has("calendar_events"), ABOUT = new Set(["cal_add", "cal_change", "cal_delete", "mail", "mail_move", "choose"]);
   const propose = (kind, description, parameters) => REACH.has("propose") && (!PRIVATE || ABOUT.has(kind)) && pi.registerTool({
     name: kind, label: kind, approval: "read", description, parameters: z.object(parameters).strict(),
     execute: async (_id, given, signal) => {
@@ -56,6 +56,8 @@ export default function tools(pi) {
   const BUTTON = " The boss is asked with a button, in the gateway's own words; this waits for him.";
   const account = about => z.enum(["company", "google"]).optional().describe(about + " company (his work account, Microsoft 365) or google (his Gmail and Google Calendar); company when he has not said, google for a mail with files.");
   const at = about => z.string().describe(about + ", as Korean local time 2026-12-25T15:00; a whole day is a bare date, and then end is the day after the last one");
+  propose("choose", "Ask the boss to decide between 2 to 4 options. Only for a decision that matters, that only he can make and that no proposal asks him anyway; for yes or no give the two. Shows a button per option, waits for him and answers with the one he pressed. It changes nothing by itself.",
+    { question: s("one plain Korean question that can be decided without reading anything else"), options: z.array(z.string()).describe("2 to 4 short Korean choices, at most 40 characters each") });
   propose("cal_add", "Put one entry into his calendar, without guests." + BUTTON,
     { calendar: account("Which calendar:"), title: s("the title"), start: at("when it begins"), end: at("when it ends; an hour after the start when he has not said"), place: o("where") });
   if (PRIVATE) {
