@@ -1958,6 +1958,26 @@ class BareOrderTest(ActionsCase):
             run(self.say(a, session, words))
             self.assertEqual((gone(), session.questions), ([goes], []), words)
 
+    def test_looking_something_up_is_never_put_to_him(self):
+        """2026-12-26: news about the design of tabs was taken for an order to one of his tabs and waited for a button; so did a search
+        for what he only pointed at. Looking up changes nothing: it goes out at once, and to an agent in a box."""
+        news = [("user", "오늘 뉴스 알려줘"), ("assistant", "KDE에 Tokamak이라는 새 시각 스타일 제안이 나왔어요.")]
+        heard = "KDE에 Tokamak이라는 새 시각 스타일 제안이 나왔어요"
+        for words, order, goes in (("유닉스 데스크톱의 탭 디자인 소식에 대해서 자세히 알려줘.", "KDE Plasma의 새 시각 스타일 'Tokamak' 소식을 자세히 조사해 줘", "유닉스 데스크톱의 탭 디자인 소식에 대해서 자세히 알려줘."),
+                                   ("빌드 탭에서 에러 난 이유 자세히 조사해 줘", "빌드 탭에서 에러 난 이유 자세히 조사해 줘", "빌드 탭에서 에러 난 이유 자세히 조사해 줘"),
+                                   ("세션 만료에 대해 기사 좀 검색해 줄래?", "세션 만료 기사 검색해 줘", "세션 만료에 대해 기사 좀 검색해 줄래?"),
+                                   ("그거 자세히 알아봐 줘", "KDE Tokamak 시각 스타일 소식 자세히 조사해 줘", f"{heard}. 그거 자세히 알아봐 줘"),
+                                   ("더 알려줘", "KDE Tokamak 시각 스타일 소식 더 알려 줘", f"{heard}. 더 알려줘")):
+            a, session, gone = self.answered(words, order, "research", asked=list(news))
+            run(self.say(a, session, words))
+            self.assertEqual((gone(), session.questions, [job.tabs for job in a.agent.jobs]), ([goes], [], [False]), words)
+
+    def test_what_a_tab_is_told_to_look_up_or_tell_is_still_an_order_to_it(self):
+        for words in ("배포 탭에 롤백 결과 알려 줘", "빌드 탭 로그를 지우고 원인 알려 줘", "배포 탭에 롤백하고 원인 알아보라고 해"):
+            a, session, gone = self.answered(words, words)
+            run(self.say(a, session, words))
+            self.assertEqual((gone(), len(session.questions)), ([], 1), words)
+
     def test_what_he_has_not_said_reaches_no_agent_without_a_button(self):
         """Security review, 2026-12-23: a mind turned by a page it had read could hang its own orders on his. The comparison of the words
         read Korean and Latin letters only, and of each word the first two syllables."""

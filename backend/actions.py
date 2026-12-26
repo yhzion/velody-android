@@ -1312,7 +1312,8 @@ class Actions:
 
         before, at = session.context.get("last_order", ("", 0.0))
         adds = turn.at - at < SCRAP_S and consent.about_tabs(before) and not consent.says_all(turn.words)  # "개발 서버에만"
-        if isinstance(order, str) and (adds or consent.about_tabs(f"{order} {turn.words}")):
+        # To look something up is no order to a tab, though a tab or "탭" is spoken of.
+        if isinstance(order, str) and (adds or consent.about_tabs(f"{order} {turn.words}")) and not consent.looks_up(turn.words, order):
             try:
                 tabs = await asyncio.to_thread(self.tab_names)
             except Exception:
