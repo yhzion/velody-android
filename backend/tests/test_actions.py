@@ -2,10 +2,12 @@ import asyncio
 import contextlib
 import json
 import re
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from collections import Counter
 from datetime import date
 from functools import cached_property, partial
 from pathlib import Path
@@ -17,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import actions
 import agent_jobs
 import answer
+import growth
 import company_read
 import handover
 import means
@@ -2683,6 +2686,36 @@ class MusicTest(ActionsCase):
         run(twice())
         self.assertEqual(a.music.prepared, ["vid0aaaa", "vid0aaaa"], "a prepared track whose file is gone is fetched again")
 
+    def test_a_song_that_cannot_be_fetched_ahead_of_its_play_is_no_fault_of_hers(self):
+        """#282, 2026-12-25: YouTube refused this computer, and every song that was fetched ahead of its play, or staged while it played,
+        ended in a traceback. Three of them made "MusicError in backend/music.py, _run_ytdlp" a mistake of hers that she wanted to repair."""
+        folder = Path(self.tmp.name)
+
+        class Unfetchable(FakeMusic):
+            def prepare(self, track_id):
+                return real_music.prepare(track_id, folder)
+
+        track = {"id": "vid0aaaa", "title": "곡0", "artist": "가수0", "duration_ms": 200000}
+        for said in ("ERROR: [youtube] vid0aaaa: Video unavailable", "ERROR: [youtube] vid0aaaa: Sign in to confirm you’re not a bot."):
+            a = self.make(music=Unfetchable())
+            session = self.phone(a)
+            session.context["now_playing"] = track["id"]
+
+            async def flow():
+                await a.spawn(a.get_ready(session, dict(track)))
+                await a.spawn(a.restage(session, dict(track)))
+
+            with mock.patch.object(real_music, "_helper") as helper, mock.patch.object(real_music, "COOKIE_FILE", folder / "no-cookies"), \
+                    mock.patch.object(real_music, "_refused_at", float("-inf")), \
+                    mock.patch.object(real_music.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", said)), \
+                    self.assertLogs("velody", "WARNING") as logged:
+                helper.ask.side_effect = real_music.MusicError("the yt-dlp helper is gone")
+                run(flow())
+            log = "\n".join(logged.output)
+            self.assertEqual(growth.errors("velody-gateway", log.splitlines()), Counter(), log)
+            self.assertNotIn("Traceback", log)
+            self.assertEqual(log.count("fetch of vid0aaaa failed"), 2, "why it could not be had is still written down")
+            self.assertEqual(a.stage.of("prepare") + a.stage.of("perform"), [])
 
     def test_location_off_never_reuses_a_saved_fix(self):
         a = self.make()

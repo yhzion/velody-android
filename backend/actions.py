@@ -39,7 +39,7 @@ import roles as role_pool
 import side_talk
 import speech
 from memory import is_secret
-from music import _NOISE_RE, _called, _named_alike, SignInRequired
+from music import _NOISE_RE, _called, _named_alike, MusicError, SignInRequired
 import teaching
 from answer import NO_MODEL, Answer, Question, Ready, Refused, Turn, as_facts, history, merged, tell_about, told_about
 
@@ -2575,12 +2575,16 @@ class Actions:
         return ready
 
     async def get_ready(self, session, track: dict) -> dict:
-        """The song and, on the stage, its performance."""
+        """The song and, on the stage, its performance. One that cannot be fetched is left as it is: ``sound`` has written down why, and
+        ``play`` tells him. It is no fault of hers, so no traceback (``growth.errors`` would count it)."""
         if "id" not in track:
             await self._all_found()
             if "id" not in track:
                 return track
-        ready = await self.with_words(track)
+        try:
+            ready = await self.with_words(track)
+        except MusicError:
+            return track
         self._stage_ahead(session.device, ready)
         return ready
 
@@ -2735,7 +2739,10 @@ class Actions:
 
     async def restage(self, session, track: dict) -> None:
         """Stages a song that plays already; its file and its words have to be found again first."""
-        ready = await self.ready(track)
+        try:
+            ready = await self.ready(track)
+        except MusicError:
+            return  # as in ``get_ready``
         if session.context.get("now_playing") == track["id"]:
             self._perform(session.device, ready)
 
