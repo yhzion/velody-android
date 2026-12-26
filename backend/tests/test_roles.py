@@ -358,6 +358,7 @@ class StreamTest(unittest.TestCase):
         with mock.patch.object(roles, "load_roles", return_value={"mind": [entry]}):
             self.assertIn("안녕", self.stream(self.lines({"content": "안녕"})))
         self.assertEqual([p["reasoning_effort"] for p in self.asked], ["minimal"])
+        self.assertGreater(self.asked[0]["max_tokens"], 180)
 
     def test_the_answer_comes_piece_by_piece_and_thinking_as_nothing(self):
         out = self.stream(self.lines({"reasoning_content": "음"}, {"content": "안"}, {"content": "녕"}))

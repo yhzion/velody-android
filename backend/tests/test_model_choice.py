@@ -202,6 +202,8 @@ class ShapedTest(unittest.TestCase):
             efforts.append(payload.get("reasoning_effort"))
             if efforts[-1] == "none":
                 raise refusal(400)
+            if payload.get("reasoning_effort") == "minimal" and payload["max_tokens"] <= 180:
+                return {"choices": [{"message": {"content": ""}, "finish_reason": "length"}]}
             return {"choices": [{"message": {"content": "ok"}}]}
 
         with mock.patch.object(model_choice, "_refused_efforts", set()):
