@@ -1,6 +1,10 @@
 import asyncio
+import json
+import os
+import tempfile
 import unittest
 from concurrent.futures import Future
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -11,6 +15,8 @@ from websockets.http11 import Request
 from websockets.server import ServerProtocol
 
 from test_stage_sandbox import HOME, TOKEN, StageTest, common, director
+
+import access  # after the sandbox, whose empty home it is to know
 
 PHONE = "100.64.7.7"
 
@@ -160,6 +166,130 @@ class FilesTest(StageTest):
     def test_this_machine_needs_no_token(self) -> None:
         self.assertIsNone(self.get("/ws?device=fold"))
         self.assertIsNone(self.get("/control"))
+
+
+class NamedPhoneTest(StageTest):
+    """The phone he has named in trusted-nets gets in by its address; PHONE is any other device of his tailnet."""
+
+    OWN = "100.64.1.2"
+    STAGE = "100.64.0.1:8122"
+    PATHS = ("/", "/?app=1&device=fold", "/stage.js", "/ws?app=1&device=fold", "/ws?device=fold&token=", "/cast?device=fold")
+
+    def setUp(self) -> None:
+        super().setUp()
+        named = HOME / "trusted-nets"
+        named.write_text(self.OWN)
+        named.chmod(0o600)
+        self.addCleanup(named.unlink)
+        (common.MATERIALS / "seen.webp").write_bytes(b"picture")
+        for patch in (mock.patch.object(access, "_networks", ()), mock.patch.dict(os.environ)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        os.environ.pop("VELODY_TRUSTED_NETS", None)
+        access.load(named)
+
+    def status(self, path: str, address: str, **headers: str) -> int:
+        """101 when a WebSocket may open."""
+        connection = SimpleNamespace(remote_address=(address, 50000), respond=ServerProtocol().reject)
+        answer = asyncio.run(director.process_request(connection, Request(path, Headers({"Host": self.STAGE} | headers))))
+        if answer is None:
+            return 101
+        self.assertNotIn(TOKEN, str(answer.headers) + answer.body.decode(errors="replace"), "the token was handed out")
+        return answer.status_code
+
+    def cookie(self) -> str:
+        """What its browser keeps of the page and shows for everything the page fetches."""
+        request = Request("/?app=1&device=fold", Headers({"Host": self.STAGE}))
+        answer = asyncio.run(director.process_request(SimpleNamespace(remote_address=(self.OWN, 50000), respond=ServerProtocol().reject), request))
+        said = answer.headers["Set-Cookie"]
+        self.assertIn("; HttpOnly; SameSite=Strict", said)
+        return said.split(";")[0]
+
+    def test_it_needs_no_token(self) -> None:
+        cookie = self.cookie()
+        for path in (*self.PATHS, "/media/materials/seen.webp"):
+            with self.subTest(path):
+                there = 101 if path.startswith(("/ws", "/cast")) else 200
+                self.assertEqual(self.status(path, self.OWN, Cookie=cookie), there)
+                self.assertEqual(self.status(path, self.OWN, Cookie=cookie, Origin=f"http://{self.STAGE}"), there)
+                self.assertEqual(self.status(path, PHONE), 403)
+                self.assertEqual(self.status(path, PHONE, Cookie=cookie), 403, "it opens nothing from anywhere else")
+        self.assertEqual(self.status("/cast?device=fold", self.OWN), 101, "the app sends its screen without a browser")
+
+    def test_no_picture_is_shown_to_a_foreign_page_that_is_open_on_it(self) -> None:
+        """A picture or script in a page is asked for without an Origin. The browser keeps the cookie from it, for the page is another site's."""
+        with mock.patch.object(director, "cover", side_effect=AssertionError("a model was set to work")):
+            for path in ("/stage.js", "/media/materials/seen.webp", "/cover?title=a&artist=b"):
+                for headers in ({}, {"Cookie": "velody-named=x"}, {"Cookie": "velody-named="}):
+                    with self.subTest(path, **headers):
+                        self.assertEqual(self.status(path, self.OWN, **headers), 403)
+
+    def test_no_foreign_page_gets_in_by_it(self) -> None:
+        for path in self.PATHS:
+            for headers in ({"Origin": "https://evil.example"}, {"Origin": "null"}, {"Host": "evil.example:8122"}, {"Host": ""}, {"Host": "[evil"},
+                            {"Host": "evil.example:8122", "Origin": "http://evil.example:8122"},  # its name leads here by now (DNS rebinding)
+                            {"Host": "localhost:8122", "Origin": "http://localhost:8122"}):
+                with self.subTest(path, **headers):
+                    self.assertEqual(self.status(path, self.OWN, **headers), 403)
+
+    def test_his_archive_asks_it_for_the_token_all_the_same(self) -> None:
+        """What was said and written for him alone is not opened by an address."""
+        director.paper.SHOWN.mkdir(parents=True, exist_ok=True)
+        document = director.paper.SHOWN / "kept.html"
+        document.write_text("<p>그의 문서</p>")
+        self.addCleanup(document.unlink)
+        self.assertEqual(self.status("/media/papers/kept.html", self.OWN), 403)
+        self.assertEqual(self.status(f"/media/papers/kept.html?token={TOKEN}", self.OWN), 200)
+
+        episode = "velody-pod-" + "a" * 32
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / f"{episode}.m4a").write_bytes(b"m4a")
+        self.enterContext(mock.patch.object(director.podcast_media, "FOLDER", folder))
+        self.enterContext(mock.patch.object(director.podcast_media, "signing_key", lambda: b"key"))
+        self.assertEqual(self.status(f"/podcasts/{episode}.m4a", self.OWN), 403)
+        self.assertEqual(self.status(f"/podcasts/{episode}.m4a?token={TOKEN}", self.OWN), 403)
+        self.assertEqual(self.status(director.podcast_media.playback_url("", episode, b"key"), PHONE), 200, "its signature alone opens it, for whoever plays it")
+
+    def test_the_page_of_a_phone_without_the_token_finds_the_archive_locked(self) -> None:
+        self.addCleanup(director.SESSIONS.clear)
+
+        async def told(target: str) -> list[dict]:
+            class Page:
+                request = Request(target, Headers({"Host": self.STAGE}))
+
+                async def __aiter__(self):
+                    yield json.dumps({"type": "archive", "do": "show"})
+
+            said, touched = [], []
+
+            async def pass_on(self, ws, msg):
+                said.append(msg)
+
+            async def touch(self, ws, msg):
+                touched.append(msg["type"])
+
+            with mock.patch.object(director.Session, "_pass_on", pass_on), mock.patch.object(director.cards.Table, "touched", touch):
+                await director.page_link(Page(), "fold")
+                await asyncio.sleep(0)
+            return [*said, *touched]
+
+        self.assertEqual(asyncio.run(told("/ws?device=fold")), [{"type": "archive", "locked": True}])
+        self.assertEqual(asyncio.run(told(f"/ws?device=fold&token={TOKEN}")), ["archive"])
+
+    def test_the_gateways_line_stays_closed_to_it(self) -> None:
+        self.assertEqual(self.status("/control", self.OWN), 403)
+        self.assertEqual(self.status(f"/control?token={TOKEN}", self.OWN), 403)
+
+    def test_a_network_that_holds_this_machine_opens_no_tunnel(self) -> None:
+        with mock.patch.dict(os.environ, {"VELODY_TRUSTED_NETS": "0.0.0.0/0"}):
+            access.load()
+        self.assertEqual(self.status("/ws?device=fold", "127.0.0.1"), 403)
+        self.assertEqual(self.status("/ws?device=fold", "127.0.0.1", Host="127.0.0.1:8122"), 101)
+
+    def test_the_stage_does_not_start_on_a_setting_it_cannot_read(self) -> None:
+        with mock.patch.dict(os.environ, {"VELODY_TRUSTED_NETS": "nope"}), mock.patch.object(director, "serve", side_effect=AssertionError("it opened")):
+            with self.assertRaises(ValueError):
+                asyncio.run(director.main())
 
 
 class CompressionTest(unittest.IsolatedAsyncioTestCase):
