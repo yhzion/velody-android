@@ -107,7 +107,11 @@ python3 tools/stage/health.py           # 모든 부분이 답하는지 한눈�
 
 노래는 `yt-dlp`가 유튜브에서 받아 옵니다. 유튜브가 이 컴퓨터를 로봇으로 의심하면 노래를 주지 않습니다("Sign in to confirm you're not a bot"). 2026-12-25에는 밤새 안무를 배운 뒤 두 시간 동안 그랬고, 아침에 부른 노래가 나오지 않았습니다. 지금은 유튜브가 거절하면 그날 밤의 학습이 멈추고, 학습이 끝나는 시각(7시) 두 시간 전부터는 유튜브에 아무것도 묻지 않습니다.
 
-거절하는 동안에도 노래를 받아 오려면 유튜브에 로그인한 쿠키 파일을 `~/.config/velody/youtube-cookies.txt`에 둡니다. `VELODY_YOUTUBE_COOKIES`로 다른 곳을 정할 수 있습니다. 파일은 Netscape 형식이어야 하고, [yt-dlp 안내](https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp)대로 내보냅니다. 벨로디는 유튜브가 거절할 때만 이 계정으로 받아 오고, 밤의 안무 학습은 쓰지 않습니다. yt-dlp는 이렇게 쓴 계정이 막힐 수 있다고 밝히고 있으니, 노래를 받는 데만 쓸 계정을 따로 만들어 두는 것이 안전합니다.
+거절하는 동안에도 노래를 받아 오려면 이 컴퓨터의 브라우저에서 유튜브에 로그인해 둡니다. 벨로디가 그 브라우저의 유튜브 쿠키를 읽어 씁니다. Chrome, Chromium, Brave, Edge, Firefox의 프로필 가운데 유튜브에 로그인된 것을 찾고, 여럿이면 쿠키를 가장 최근에 쓴 것을 고릅니다. Firefox가 아니면 GNOME 키링이 열려 있고 `python3-secretstorage`가 설치되어 있어야 합니다(`sudo apt install python3-secretstorage`).
+
+`VELODY_YOUTUBE_BROWSER`로 브라우저를 직접 정할 수 있습니다. 값은 yt-dlp의 `--cookies-from-browser` 형식입니다(예: `chrome+gnomekeyring:Profile 1`). 빈 값이면 브라우저를 읽지 않습니다. 브라우저 대신 쿠키 파일을 쓰려면 `~/.config/velody/youtube-cookies.txt`에 둡니다. 이 파일이 있으면 브라우저보다 먼저 씁니다. `VELODY_YOUTUBE_COOKIES`로 다른 곳을 정할 수 있습니다. 파일은 Netscape 형식이어야 하고, [yt-dlp 안내](https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp)대로 내보냅니다.
+
+벨로디는 유튜브가 거절할 때만 이 계정으로 받아 오고, 밤의 안무 학습은 쓰지 않습니다. yt-dlp는 이렇게 쓴 계정이 막힐 수 있다고 밝히고 있으니, 노래를 받는 데만 쓸 계정을 따로 만들어 두는 것이 안전합니다.
 
 게이트웨이의 선택 설정(서비스 환경변수):
 

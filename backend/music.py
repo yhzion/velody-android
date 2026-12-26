@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -27,6 +28,17 @@ from urllib.parse import urlencode
 
 DEFAULT_CACHE_DIR = Path.home() / ".local/share/velody/music"
 COOKIE_FILE = Path(os.environ.get("VELODY_YOUTUBE_COOKIES", Path.home() / ".config" / "velody" / "youtube-cookies.txt"))  # his YouTube sign-in, when he has exported it (README)
+BROWSER = os.environ.get("VELODY_YOUTUBE_BROWSER")  # else that of this browser, as yt-dlp names it; "": of none; unset: one of BROWSERS that is signed in
+BROWSERS = (  # where the browsers of this computer keep their profiles
+    ("chrome", Path.home() / ".config/google-chrome"),
+    ("chromium", Path.home() / ".config/chromium"),
+    ("chromium", Path.home() / "snap/chromium/common/chromium"),
+    ("brave", Path.home() / ".config/BraveSoftware/Brave-Browser"),
+    ("edge", Path.home() / ".config/microsoft-edge"),
+    ("firefox", Path.home() / ".mozilla/firefox"),
+    ("firefox", Path.home() / ".config/mozilla/firefox"),
+    ("firefox", Path.home() / "snap/firefox/common/.mozilla/firefox"),
+)
 CACHE_CAP_BYTES = 2 * 1024**3
 USER_AGENT = "velody/1.0"
 TIMEOUT_S = 120
@@ -47,7 +59,7 @@ class MusicError(RuntimeError):
 
 class SignInRequired(MusicError):
     """YouTube would not give this computer the song as anybody: it asks him to sign in ("Sign in to confirm you're not a bot"). `signed`:
-    it would not as him either, with the cookies in ``COOKIE_FILE``."""
+    it would not as him either, with the cookies of ``cookie_args``."""
 
     def __init__(self, why: str, signed: bool = False):
         super().__init__(why)
@@ -254,9 +266,10 @@ def _help() -> None:
             download(ytdlp, track_id, pattern)
 
     def signed(track_id: str, pattern: str) -> None:
-        """The long way, as the account whose cookies are in ``COOKIE_FILE``: for a computer that YouTube refuses as anybody. A new yt-dlp
-        for every song, so that cookies he has renewed are his from the next song on."""
-        download(solved(cookiefile=str(COOKIE_FILE)), track_id, pattern)
+        """The long way, as the account of ``cookie_args``: for a computer that YouTube refuses as anybody. A new yt-dlp for every song,
+        so that cookies that have been renewed are used from the next song on."""
+        how = yt_dlp.parse_options(cookie_args()).ydl_opts
+        download(solved(cookiefile=how.get("cookiefile"), cookiesfrombrowser=how.get("cookiesfrombrowser")), track_id, pattern)
 
     def download(ytdlp: yt_dlp.YoutubeDL, track_id: str, pattern: str) -> None:
         ytdlp.params["outtmpl"] = {**ytdlp.params["outtmpl"], "default": pattern}
@@ -757,13 +770,40 @@ def here(track_id: str, cache_dir: str | Path = DEFAULT_CACHE_DIR) -> bool:
     return (Path(cache_dir) / f"{track_id}.m4a").exists()
 
 
-def _fetch_recording(track_id: str, pattern: str, runner, signed: bool) -> None:
-    """One try with yt-dlp: by the helper, and by its command line when it cannot. `signed`: as the account whose cookies are in
-    ``COOKIE_FILE``. What YouTube has refused is not asked for a second way."""
-    cookies = ["--cookies", str(COOKIE_FILE)] if signed else []
+def _signed_in_browser() -> str:
+    """The browser of this computer that is signed in to YouTube, as yt-dlp names it; of several, the one written to last. Empty when none
+    is. Only the names of its cookies are looked at."""
+    found = []
+    for browser, profiles in BROWSERS:
+        file, table, host = ("cookies.sqlite", "moz_cookies", "host") if browser == "firefox" else ("Cookies", "cookies", "host_key")
+        for database in profiles.glob(f"*/{file}"):
+            try:
+                with contextlib.closing(sqlite3.connect(f"{database.as_uri()}?immutable=1", uri=True)) as cookies:  # an open browser locks it
+                    if cookies.execute(f"SELECT 1 FROM {table} WHERE {host} = '.youtube.com' AND name = 'LOGIN_INFO'").fetchone():
+                        found.append((database.stat().st_mtime, browser, str(database.parent)))
+            except (OSError, sqlite3.Error):
+                continue
+    if not found:
+        return ""
+    _, browser, profile = max(found)
+    # Chrome's cookies are locked with a key in the keyring; in a service yt-dlp cannot tell which keyring that is, and takes none.
+    return f"{browser}:{profile}" if browser == "firefox" else f"{browser}+gnomekeyring:{profile}"
+
+
+def cookie_args() -> list[str]:
+    """What tells yt-dlp who he is on YouTube: the cookie file he has exported, else the cookies of a browser. Empty when there is neither."""
+    if COOKIE_FILE.exists():
+        return ["--cookies", str(COOKIE_FILE)]
+    browser = _signed_in_browser() if BROWSER is None else BROWSER
+    return ["--cookies-from-browser", browser] if browser else []
+
+
+def _fetch_recording(track_id: str, pattern: str, runner, cookies: list[str]) -> None:
+    """One try with yt-dlp: by the helper, and by its command line when it cannot. `cookies`: those of ``cookie_args`` to ask signed in,
+    none to ask as anybody. What YouTube has refused is not asked for a second way."""
     if runner is None:
         try:
-            if why := _helper.ask("sign in" if signed else "fetch", track_id, pattern):
+            if why := _helper.ask("sign in" if cookies else "fetch", track_id, pattern):
                 log.info("fetch of %s took the long way: %s", track_id, why)
             return
         except SignInRequired:
@@ -775,7 +815,7 @@ def _fetch_recording(track_id: str, pattern: str, runner, signed: bool) -> None:
 
 def prepare(track_id: str, cache_dir: str | Path = DEFAULT_CACHE_DIR, runner=None, sign_in: bool = True) -> Path:
     """The recording, fetched with yt-dlp when it is not in the cache. Where YouTube refuses this computer as anybody (``SignInRequired``)
-    and he has put his YouTube cookies in ``COOKIE_FILE``, the song is asked for signed in, and for ``REFUSED_S`` so are the next ones.
+    and there are YouTube cookies (``cookie_args``), the song is asked for signed in, and for ``REFUSED_S`` so are the next ones.
     ``sign_in`` False: as anybody only, as for a night of learning, which asks for so much that it must not be as him."""
     if not isinstance(track_id, str) or not _TRACK_ID_RE.fullmatch(track_id):
         raise ValueError(f"invalid track id: {track_id!r}")
@@ -787,17 +827,17 @@ def prepare(track_id: str, cache_dir: str | Path = DEFAULT_CACHE_DIR, runner=Non
         _trim_cache(cache, keep=target)
         return target
     pattern = str(cache / f"{track_id}.%(ext)s")
-    cookies = sign_in and COOKIE_FILE.exists()
-    ways = [cookies and refused()]  # as anybody, unless YouTube has just refused this computer; then as him
+    cookies = cookie_args() if sign_in else []
+    ways = [bool(cookies) and refused()]  # as anybody, unless YouTube has just refused this computer; then as him
     if cookies and not ways[0]:
         ways.append(True)
     for signed in ways:
         try:
-            _fetch_recording(track_id, pattern, runner, signed)
+            _fetch_recording(track_id, pattern, runner, cookies if signed else [])
             break
         except SignInRequired as why:
             if signed:
-                raise SignInRequired(f"{why} (signed in with {COOKIE_FILE.name})", signed=True) from None
+                raise SignInRequired(f"{why} (signed in with {cookies[1]})", signed=True) from None
             if not cookies:
                 raise
             log.warning("YouTube refuses this computer as anybody: %s is asked for signed in", track_id)

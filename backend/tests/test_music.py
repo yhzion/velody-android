@@ -1,5 +1,7 @@
+import contextlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -241,7 +243,8 @@ class RefusedTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.cache, self.cookies = Path(folder.name) / "music", Path(folder.name) / "youtube-cookies.txt"
-        patch = mock.patch.multiple(music, COOKIE_FILE=self.cookies, _refused_at=float("-inf"))
+        self.chrome, self.firefox = Path(folder.name) / "google-chrome", Path(folder.name) / "firefox"  # no browser of this computer is looked into
+        patch = mock.patch.multiple(music, COOKIE_FILE=self.cookies, BROWSER=None, BROWSERS=(("chrome", self.chrome), ("firefox", self.firefox)), _refused_at=float("-inf"))
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -257,7 +260,18 @@ class RefusedTest(unittest.TestCase):
 
     @staticmethod
     def signed(args: list[str]) -> bool:
-        return "--cookies" in args
+        return "--cookies" in args or "--cookies-from-browser" in args
+
+    @staticmethod
+    def browser(profile: Path, *names: str, used: float = 1000.0) -> Path:
+        """A browser's profile that holds YouTube's cookies of these `names`, as Chrome or (a folder under ``firefox``) Firefox writes them."""
+        table, host, file = ("moz_cookies", "host", "cookies.sqlite") if profile.parent.name == "firefox" else ("cookies", "host_key", "Cookies")
+        profile.mkdir(parents=True)
+        with contextlib.closing(sqlite3.connect(profile / file)) as database, database:
+            database.execute(f"CREATE TABLE {table} ({host} TEXT, name TEXT)")
+            database.executemany(f"INSERT INTO {table} VALUES ('.youtube.com', ?)", [(name,) for name in names])
+        os.utime(profile / file, (used, used))
+        return profile
 
     def after(self, seconds: float):
         """The clock, `seconds` from now."""
@@ -314,6 +328,32 @@ class RefusedTest(unittest.TestCase):
             prepare("vid1aaaa", cache_dir=self.cache, runner=ytdlp)
         self.assertTrue(refused.exception.signed)
         self.assertEqual([self.signed(args) for args in calls], [False, True, True], "a song after a refusal is not asked as anybody again")
+
+    def test_the_browser_that_is_signed_in_to_youtube_gives_its_cookies(self) -> None:
+        profile = self.browser(self.chrome / "Default", "SID", "LOGIN_INFO")
+        calls: list[list[str]] = []
+        with self.assertLogs("velody.music", "WARNING"):
+            self.assertTrue(prepare("vid0aaaa", cache_dir=self.cache, runner=self.ytdlp(self.signed, calls)).exists())
+        self.assertEqual([self.signed(args) for args in calls], [False, True])
+        # A service has no desktop to tell yt-dlp which keyring opens Chrome's cookies, so it is named.
+        self.assertEqual(calls[1][calls[1].index("--cookies-from-browser") + 1], f"chrome+gnomekeyring:{profile}")
+
+    def test_of_the_browsers_signed_in_the_one_used_last_is_taken_and_one_signed_out_never(self) -> None:
+        self.browser(self.chrome / "Default", "SID", "SAPISID", used=3000.0)  # signed in to Google, not to YouTube
+        self.assertEqual(music.cookie_args(), [])
+        self.browser(self.chrome / "Profile 1", "LOGIN_INFO", used=1000.0)
+        profile = self.browser(self.firefox / "a1b2.default", "LOGIN_INFO", used=2000.0)
+        self.assertEqual(music.cookie_args(), ["--cookies-from-browser", f"firefox:{profile}"])
+
+    def test_the_cookie_file_and_the_named_browser_go_before_the_one_found(self) -> None:
+        self.browser(self.chrome / "Default", "LOGIN_INFO")
+        with mock.patch.object(music, "BROWSER", "brave+kwallet"):
+            self.assertEqual(music.cookie_args(), ["--cookies-from-browser", "brave+kwallet"])
+            self.cookies.write_text("# Netscape HTTP Cookie File\n")
+            self.assertEqual(music.cookie_args(), ["--cookies", str(self.cookies)])
+        self.cookies.unlink()
+        with mock.patch.object(music, "BROWSER", ""):
+            self.assertEqual(music.cookie_args(), [], "no browser is to be read")
 
     def test_a_night_of_learning_never_signs_in(self) -> None:
         self.cookies.write_text("# Netscape HTTP Cookie File\n")
