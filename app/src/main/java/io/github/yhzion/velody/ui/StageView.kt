@@ -84,6 +84,14 @@ class StageState {
     var browsing by mutableStateOf(false)
         private set
 
+    /** How the web page that shows this screen stands; null until a page that knows of it has said so. */
+    internal var broadcast by mutableStateOf<Broadcast?>(null)
+        private set
+
+    /** The page can give way to the scenery once the app has waited for the last touch. */
+    var idle by mutableStateOf(false)
+        private set
+
     /** What the page says reads well on its sky. */
     var ink by mutableLongStateOf(DEFAULT_INK)
         private set
@@ -91,6 +99,16 @@ class StageState {
     /** Offers the back gesture to the page; [unused] runs when it had nothing to go back to. */
     fun back(unused: () -> Unit) {
         page?.view?.evaluateJavascript("window.velody.back()") { if (it != "true") unused() }
+    }
+
+    /** Switches the web page that shows this screen on or off. A page that cannot do it is not asked, now or later. */
+    internal fun broadcastTo(on: Boolean) {
+        if (ready && broadcast != null) page?.tell("window.velody?.broadcast?.($on)")
+    }
+
+    /** Hides or shows the page's own controls. A page not yet ready is not told: call again once [ready]. */
+    internal fun dimControls(hidden: Boolean) {
+        if (ready) page?.tell("window.velody?.dimControls?.($hidden)")
     }
 
     /** Keeps a page on screen for as long as this runs, replacing every page that is lost. */
@@ -128,6 +146,7 @@ class StageState {
         var telling: Job? = null
         lateinit var current: StagePage
         current = StagePage(context, address) { message ->
+            if (page !== current || current.lost.isCompleted) return@StagePage // a page that is over has no say
             when (message) {
                 PageMessage.Ready -> {
                     telling?.cancel()
@@ -137,7 +156,10 @@ class StageState {
                         feed.follow(controller.ui, visible, current::tell)
                     }
                     controller.sing(false) // a page that has just been opened has not asked him
+                    broadcast = null
+                    idle = false
                     ready = true
+                    current.tell("window.velody?.standby?.()") // this app has its own controls; the page answers with how things stand
                     arrived.complete(true)
                 }
 
@@ -149,6 +171,8 @@ class StageState {
                 is PageMessage.Video -> controller.video(message.playing)
                 is PageMessage.Sing -> controller.sing(message.on)
                 is PageMessage.OnAir -> controller.onAir(message.on)
+                is PageMessage.Casting -> if (ready) broadcast = Broadcast(message.enabled, message.watching)
+                is PageMessage.Standby -> if (ready) idle = message.idle
                 is PageMessage.Answer -> controller.answer(message.id, message.answer)
                 is PageMessage.Ink -> ink = message.color
             }
@@ -174,9 +198,12 @@ class StageState {
             watching.cancel()
             ready = false
             browsing = false
+            broadcast = null
+            idle = false
             page = null
             ink = DEFAULT_INK
             controller.video(false)
+            controller.onAir(false) // the sound went out through the page that is gone
             current.close()
         }
     }

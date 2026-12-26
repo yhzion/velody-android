@@ -45,9 +45,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Button
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -92,6 +91,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -104,6 +105,7 @@ import io.github.yhzion.velody.voice.UiState
 import io.github.yhzion.velody.voice.UpdateNotice
 import io.github.yhzion.velody.voice.VoiceController
 import io.github.yhzion.velody.voice.VoiceControllerApi
+import io.github.yhzion.velody.voice.VoiceState
 import java.time.LocalDateTime
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -111,6 +113,7 @@ import kotlinx.coroutines.flow.map
 
 private val NIGHT = Color(0xFF05060A)
 private val NO_WAVE = FloatArray(0)
+private const val STANDBY_FADE_MS = 800
 
 @Composable
 fun VelodyRoot(
@@ -127,7 +130,6 @@ fun VelodyRoot(
         }
         return
     }
-    var confirmOff by remember { mutableStateOf(false) }
     val settings by controller.part { it.settings }
     val needsPermission by controller.part { it.needsPermission }
     val update by controller.part { it.update }
@@ -158,7 +160,18 @@ fun VelodyRoot(
         stage.back(unused = { activity?.moveTaskToBack(true) })
     }
 
-    Box(Modifier.fillMaxSize().background(NIGHT)) {
+    // An open microphone is no reason to stay: she rests while it listens. An exchange, or her own voice, is.
+    val busy by controller.part {
+        it.hearing || it.mode == Mode.TAP || it.state == VoiceState.THINKING || it.state == VoiceState.SPEAKING
+    }
+    val standby = rememberStandby(
+        enabled = stage.ready && stage.idle && !stage.browsing && !showPermissionIntro && !showSettings && !withMusic &&
+            question == null && online && !needsPermission && update == null && !busy,
+    )
+    LaunchedEffect(stage.page, stage.ready, standby.hidden) { stage.dimControls(standby.hidden) }
+
+    // What is hidden or fading takes no touch at all: a finger that wakes the screen presses nothing that appears under it.
+    Box(Modifier.fillMaxSize().background(NIGHT).standbyTouches(standby)) {
         val address = remember(settings.serverHost, settings.token) {
             StageAddress.of(settings, VoiceController.DEVICE_NAME)
         }
@@ -177,34 +190,39 @@ fun VelodyRoot(
                 }
             }
 
-            MuteButton(
-                muted = muted,
-                ink = argbColor(stage.ink),
-                onToggle = controller::toggleMute,
-                inPlayer = withMusic && stage.ready,
+            // On, the microphone is always shown and can be muted at once.
+            AnimatedVisibility(
+                visible = !standby.hidden || !muted,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp),
+                enter = fadeIn(tween(0)),
+                exit = fadeOut(tween(STANDBY_FADE_MS)),
+            ) {
+                MuteButton(
+                    muted = muted,
+                    ink = argbColor(stage.ink),
+                    onToggle = controller::toggleMute,
+                    inPlayer = withMusic && stage.ready,
+                    active = !standby.hidden || !muted,
+                )
+            }
+        }
+
+        val battery = rememberBattery() // kept while the strip is hidden, or it would come back with a wrong one
+        // The settings window brings Android's own clock and battery back into this strip.
+        if (!showSettings) AnimatedVisibility(visible = !standby.hidden, enter = fadeIn(tween(0)), exit = fadeOut(tween(STANDBY_FADE_MS))) {
+            Hud(
+                showClock = settings.showClock,
+                battery = battery,
+                active = !standby.hidden,
+                needsPermission = needsPermission && !showPermissionIntro,
+                update = update,
+                unreachable = !online && !stage.ready, // the page has its own way to show it
+                onRequestPermissions = onRequestPermissions,
+                onSettings = { showSettings = true },
             )
         }
 
-        Hud(
-            ink = argbColor(stage.ink),
-            showClock = settings.showClock,
-            needsPermission = needsPermission && !showPermissionIntro,
-            update = update,
-            unreachable = !online && !stage.ready, // the page has its own way to show it
-            onRequestPermissions = onRequestPermissions,
-            onSettings = { showSettings = true },
-            onPower = { confirmOff = true },
-        )
-
         HeldEdge(controller, Modifier.fillMaxSize())
-        if (confirmOff) AlertDialog(
-            onDismissRequest = { confirmOff = false },
-            title = { Text("벨로디를 끌까요?") },
-            text = { Text("마이크와 노래를 끄고 서버 연결과 위치 갱신을 멈춥니다. 직접 켤 때까지 꺼져 있습니다.") },
-            confirmButton = { TextButton(onClick = { controller.power(false) }) { Text("끄기") } },
-            dismissButton = { TextButton(onClick = { confirmOff = false }) { Text("취소") } },
-        )
 
         if (showPermissionIntro) {
             PermissionIntroScreen(
@@ -228,8 +246,10 @@ fun VelodyRoot(
             SettingsSheet(
                 ui = ui,
                 controller = controller,
-                onDismiss = { showSettings = false },
                 onRequestPermissions = onRequestPermissions,
+                broadcast = stage.broadcast,
+                onBroadcast = stage::broadcastTo,
+                onDismiss = { showSettings = false },
             )
         }
     }
@@ -271,27 +291,35 @@ private fun cameraMargins(): Pair<Dp, Dp> {
     }
 }
 
+/** Behind what the app writes at the top: the same on every sky. */
+private val PILL = Color(0xC711162A)
+private val ON_PILL = Color.White.copy(alpha = 0.92f)
+
+/** Text that grows with the phone's setting up to [limit], and shrinks where there is less room than it needs. */
+@Composable
+private fun fitted(size: TextUnit, limit: Dp): TextAutoSize = with(LocalDensity.current) {
+    TextAutoSize.StepBased(minFontSize = 8.dp.toSp(), maxFontSize = minOf(size.toDp(), limit).toSp())
+}
+
 /**
- * The strip the page leaves free at the top: clock and battery on the left, gear on the right, and
- * beside the gear one short notice when there is one. The middle stays empty for the camera.
+ * The strip the page leaves free at the top: the clock on the left, gear and battery on the right, and beside them one
+ * short notice when there is one. The middle stays empty for the camera. Unless [active] nothing here takes a touch.
  */
 @Composable
 private fun Hud(
-    ink: Color,
     showClock: Boolean,
+    battery: BatteryInfo,
+    active: Boolean,
     needsPermission: Boolean,
     update: UpdateNotice?,
     unreachable: Boolean,
     onRequestPermissions: () -> Unit,
     onSettings: () -> Unit,
-    onPower: () -> Unit,
 ) {
     val lost by produceState(false, unreachable) {
         if (unreachable) delay(4_000) // an ordinary start is quicker
         value = unreachable
     }
-    val color by inkNow(ink)
-    val quiet = color.copy(alpha = 0.9f)
     val (start, end) = cameraMargins()
     Row(
         modifier = Modifier
@@ -301,18 +329,16 @@ private fun Hud(
             .height(44.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(Modifier.weight(1f).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (showClock) {
-                val battery = rememberBattery()
-                val size = with(LocalDensity.current) { minOf(12.sp.toDp(), 13.dp).toSp() }
-                Text(rememberClockText(), color = quiet, fontSize = size, lineHeight = size * 1.3f,
-                    fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f, fill = false))
-                Spacer(Modifier.width(7.dp))
-                BatteryIcon(battery, quiet)
-            }
+        Box(Modifier.weight(1f).padding(start = 8.dp)) {
+            if (showClock) Text(
+                rememberClockText(),
+                color = ON_PILL, autoSize = fitted(13.sp, 14.dp), lineHeight = 1.25.em, letterSpacing = 0.sp,
+                fontWeight = FontWeight.SemiBold, softWrap = false, maxLines = 1,
+                modifier = Modifier.testTag("standby-clock").background(PILL, CircleShape).padding(horizontal = 10.dp, vertical = 7.dp),
+            )
         }
         Spacer(Modifier.width(36.dp))
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             val (notice, onNotice) = when {
                 update != null -> update.text to null
                 needsPermission -> "마이크 권한이 필요해요" to onRequestPermissions
@@ -323,31 +349,32 @@ private fun Hud(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .then(if (onNotice != null) Modifier.clickable(role = Role.Button, onClick = onNotice) else Modifier),
+                    .then(if (active && onNotice != null) Modifier.clickable(role = Role.Button, onClick = onNotice) else Modifier),
                 contentAlignment = Alignment.CenterEnd,
             ) {
-                if (notice != null) Text(notice, color = quiet, fontWeight = FontWeight.Medium, fontSize = 11.sp,
-                    lineHeight = 14.sp, textAlign = TextAlign.End, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (notice != null) Text(
+                    notice,
+                    color = ON_PILL, autoSize = fitted(11.sp, 12.dp), lineHeight = 1.25.em, letterSpacing = 0.sp,
+                    fontWeight = FontWeight.Medium, textAlign = TextAlign.End, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(end = 4.dp).background(PILL, RoundedCornerShape(12.dp)).padding(horizontal = 6.dp, vertical = 3.dp),
+                )
             }
-            Box(Modifier.size(44.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onPower)
-                .semantics { contentDescription = "벨로디 끄기" }, contentAlignment = Alignment.Center) {
-                Canvas(Modifier.size(20.dp)) {
-                    val pen = Stroke(2.dp.toPx(), cap = StrokeCap.Round)
-                    drawArc(quiet, -52f, 284f, false, Offset(2.dp.toPx(), 2.dp.toPx()), Size(16.dp.toPx(), 16.dp.toPx()), style = pen)
-                    drawLine(quiet, Offset(center.x, 1.dp.toPx()), Offset(center.x, center.y), pen.width, StrokeCap.Round)
+            Box {
+                Spacer(Modifier.matchParentSize().padding(vertical = 7.dp).background(PILL, CircleShape))
+                Row(Modifier.padding(end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .then(if (active) Modifier.clickable(role = Role.Button, onClick = onSettings) else Modifier)
+                            .semantics { contentDescription = "설정" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        GearIcon(Modifier.size(18.dp), ON_PILL)
+                        update?.progress?.let { ProgressRing(it, ON_PILL) }
+                    }
+                    BatteryIcon(battery, ON_PILL)
                 }
-            }
-            Box(
-                modifier = Modifier
-                    .padding(start = 2.dp, end = 4.dp)
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button, onClick = onSettings)
-                    .semantics { contentDescription = "설정" },
-                contentAlignment = Alignment.Center,
-            ) {
-                GearIcon(Modifier.size(20.dp), quiet)
-                update?.progress?.let { ProgressRing(it, color) }
             }
         }
     }
@@ -362,7 +389,14 @@ private val MUTE_BUTTON_WIDTH = 88.dp
 
 /** The microphone, on or muted. Screen readers also hear how to talk while it is muted. */
 @Composable
-internal fun MuteButton(muted: Boolean, ink: Color, onToggle: () -> Unit, modifier: Modifier = Modifier, inPlayer: Boolean = false) {
+internal fun MuteButton(
+    muted: Boolean,
+    ink: Color,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    inPlayer: Boolean = false,
+    active: Boolean = true,
+) {
     val accent = if (muted) Color.White.copy(alpha = 0.86f) else Color(0xFF9CC2FF)
     val labelColor by inkNow(ink)
     // The page's buttons beside it do not move for larger text, so the label grows only as far as there is room.
@@ -371,7 +405,7 @@ internal fun MuteButton(muted: Boolean, ink: Color, onToggle: () -> Unit, modifi
         modifier = modifier
             .widthIn(max = MUTE_BUTTON_WIDTH)
             .clip(if (inPlayer) CircleShape else RoundedCornerShape(16.dp))
-            .toggleable(value = !muted, role = Role.Switch, onValueChange = { onToggle() })
+            .then(if (active) Modifier.toggleable(value = !muted, role = Role.Switch, onValueChange = { onToggle() }) else Modifier)
             .semantics {
                 contentDescription = "마이크"
                 stateDescription = if (muted) "음소거. 화면을 누르고 있는 동안 말할 수 있어요" else "켜짐. 계속 듣고 있어요"
@@ -485,7 +519,7 @@ internal fun QuestionCard(question: Question?, controller: VoiceControllerApi, m
 @Composable
 private fun ProgressRing(progress: Float, color: Color) {
     val shown by animateFloatAsState(progress, tween(300), label = "update")
-    Canvas(Modifier.size(34.dp)) {
+    Canvas(Modifier.size(26.dp)) {
         val line = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
         drawCircle(color.copy(alpha = 0.18f), style = line)
         drawArc(color, startAngle = -90f, sweepAngle = 360f * shown, useCenter = false, style = line)
@@ -555,17 +589,24 @@ private fun rememberBattery(): BatteryInfo {
     return info
 }
 
+/** Moves when the phone's own clock does: with each minute, and when its time or its zone is set. */
 @Composable
 private fun rememberClockText(): String {
-    var text by remember {
-        mutableStateOf(formatClock(LocalDateTime.now()))
-    }
-    LaunchedEffect(Unit) {
-        while (true) {
-            val now = LocalDateTime.now()
-            text = formatClock(now)
-            delay(1_000L - now.nano / 1_000_000L)
+    val context = LocalContext.current
+    var text by remember { mutableStateOf(formatClock(LocalDateTime.now())) }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                text = formatClock(LocalDateTime.now())
+            }
         }
+        val turns = IntentFilter(Intent.ACTION_TIME_TICK).apply {
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        ContextCompat.registerReceiver(context, receiver, turns, ContextCompat.RECEIVER_NOT_EXPORTED)
+        text = formatClock(LocalDateTime.now()) // the minute may have turned before anything listened
+        onDispose { context.unregisterReceiver(receiver) }
     }
     return text
 }

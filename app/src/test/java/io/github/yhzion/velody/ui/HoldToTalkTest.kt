@@ -32,6 +32,9 @@ import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -40,6 +43,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
@@ -270,23 +274,39 @@ class HoldToTalkTest {
         pass(500)
     }
 
-    @Test
-    fun turningOffIsSeparateFromMutingAndLeavesOnlyTheOnButton() {
-        wholeScreen()
-        compose.onNodeWithContentDescription("벨로디 끄기").performClick()
+    /** Down to the last button of the settings and onto it. The sheet is half open, so a finger would not reach it yet. */
+    private fun askToTurnOff() {
+        compose.onNode(hasScrollAction() and hasAnyDescendant(hasContentDescription("벨로디 끄기")))
+            .performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 10_000f) }
+        pass(1_000)
+        compose.onNodeWithContentDescription("벨로디 끄기").performSemanticsAction(SemanticsActions.OnClick)
         pass(300)
+    }
+
+    @Test
+    fun turningOffIsInTheSettingsAndLeavesOnlyTheOnButton() {
+        wholeScreen()
+        compose.onNodeWithContentDescription("벨로디 끄기").assertDoesNotExist()
+        compose.onNodeWithContentDescription("설정").performClick()
+        pass(500)
+        compose.onNodeWithTag("standby-clock").assertDoesNotExist()
+        compose.onNodeWithContentDescription("설정").assertDoesNotExist()
+        askToTurnOff()
+        assertTrue("not before he has confirmed it", controller.ui.value.powered)
         compose.onNodeWithText("취소").performClick()
         pass(300)
-        compose.onNodeWithContentDescription("마이크").assertExists()
-        compose.onNodeWithContentDescription("벨로디 끄기").performClick()
-        pass(300)
+        assertTrue(controller.ui.value.powered)
+        compose.onNodeWithText("벨로디를 끌까요?").assertDoesNotExist()
+        askToTurnOff() // he is still in the settings
         compose.onNodeWithText("끄기").performClick()
         pass(300)
+        assertFalse(controller.ui.value.powered)
         compose.onNodeWithContentDescription("마이크").assertDoesNotExist()
         compose.onNodeWithText("벨로디 켜기").performClick()
         pass(300)
         compose.onNodeWithContentDescription("마이크").assertExists()
-        assertTrue(done.isEmpty())
+        compose.onNodeWithContentDescription("벨로디 끄기").assertDoesNotExist()
+        assertTrue("and the microphone was not touched", done.isEmpty())
     }
 
     @Test
