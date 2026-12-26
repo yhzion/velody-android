@@ -65,7 +65,7 @@ export class Pace {
 
   /** Starts the account of a song. */
   begin() {
-    this.count = { frames: 0, late: 0, own: 0, gaps: new Uint32Array(251), at: STEPS.map(() => 0), slow: 0, low: this.step, high: this.step, drops: 0, rises: 0, worst: [] };
+    this.count = { frames: 0, late: 0, own: 0, over33: 0, gaps: new Uint32Array(251), at: STEPS.map(() => 0), slow: 0, low: this.step, high: this.step, drops: 0, rises: 0, worst: [] };
   }
 
   /** Whether the stage draws on this tick of the screen: at 120 a second every other one is let go, and more while a `song` plays on a hot phone. */
@@ -94,6 +94,7 @@ export class Pace {
     c.frames++;
     c.at[this.step]++;
     if (this.beat > SLOWEST) c.slow++;
+    if (gap > 33) c.over33++;
     c.gaps[Math.min(250, Math.round(gap))]++;
     this.span.frames++;
     if (missed) {
@@ -213,6 +214,6 @@ export class Pace {
     const mostly = at.indexOf(Math.max(...at)); // the step most of the song was shown at
     const [all, least] = [STEPS[0], STEPS[mostly]];
     const without = [least.points < all.points && `${Math.round((1 - least.points) * 100)} % of the points across`, !least.mirror && 'mirrors', !least.glow && 'relief and glow', least.motes < all.motes && 'motes', least.fine < all.fine && 'fine body', least.rate > 1 && 'half of her simulation ticks'].filter(Boolean);
-    return { without, frames, late, own, rises, mostly, at: at.map((n) => Math.round((100 * n) / Math.max(1, frames))), slow: Math.round((100 * slow) / Math.max(1, frames)), over33: gaps.slice(35).reduce((a, b) => a + b, 0), p99, step: this.step, low, high, drops, heat: this.heat, beat: Math.round(this.beat * 10) / 10, worst: this.worst(6) };
+    return { without, frames, late, own, rises, mostly, at: at.map((n) => Math.round((100 * n) / Math.max(1, frames))), slow: Math.round((100 * slow) / Math.max(1, frames)), over33: this.count.over33, p99, step: this.step, low, high, drops, heat: this.heat, beat: Math.round(this.beat * 10) / 10, worst: this.worst(6) };
   }
 }
