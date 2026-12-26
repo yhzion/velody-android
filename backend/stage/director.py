@@ -13,6 +13,7 @@ import functools
 import gzip
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import mimetypes
@@ -31,11 +32,14 @@ from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Response
 
 sys.path.append(str(Path(__file__).resolve().parent.parent))  # model_choice is shared with the gateway
+import access
 
 import cast
 import painter
 import vectors
 import cards
+import paper
+import podcast_media
 import lesson
 import prompts
 import song_concept
@@ -882,7 +886,9 @@ async def page_link(ws, device: str, app: bool = False):
                 await s.arrive(ws, msg)
                 if s.neighbourhood or s.sky_task:
                     s.refresh_sky()
-            elif kind in ("support", "card", "records"):
+            elif kind == "archive" and (s.on_air or not token_of(ws.request)):
+                await s._pass_on(ws, {"type": "archive", "locked": True})
+            elif kind in ("support", "card", "records", "archive"):
                 s.spawn(s.table.touched(ws, msg))
             elif kind == "open":  # a page of its own (no app): the key of a predicted follow-up is its question
                 s.spawn(s.ask({"look_up": True, **msg}))
@@ -1049,6 +1055,8 @@ mimetypes.add_type("application/vnd.apple.mpegurl", ".m3u8")
 mimetypes.add_type("video/mp2t", ".ts")
 LASTING = "public, max-age=31536000, immutable"  # the name says what is in it
 FRESH = "no-cache"  # may be kept, but is asked for every time
+SHUT_IN = ("sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; "
+           "font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
 
 
 @functools.lru_cache(4)
@@ -1057,7 +1065,7 @@ def policy(page: Path, changed: int) -> str:
     own = re.search(r'<script type="importmap">(.*?)</script>', page.read_text(), re.S)
     known = f"'sha256-{base64.b64encode(hashlib.sha256(own[1].encode()).digest()).decode()}' " if own else ""
     return (f"default-src 'none'; script-src 'self' {known}'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
-            "media-src 'self'; font-src 'self'; connect-src 'self' data: blob:; worker-src 'self' blob:; frame-src https://www.youtube.com; "
+            "media-src 'self'; font-src 'self'; connect-src 'self' data: blob:; worker-src 'self' blob:; frame-src 'self' https://www.youtube.com; "
             "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
@@ -1072,14 +1080,40 @@ def token_of(request) -> str:
     return right if hmac.compare_digest(given.encode(), right.encode()) else ""
 
 
+def named_pass() -> str:
+    """What the phone he has named shows for the files of a page, once it has opened the page itself. It is worth nothing at any other
+    address, and gives nothing away of the token."""
+    try:
+        return hmac.new(TOKEN_FILE.read_bytes().strip(), b"the phone he has named", "sha256").hexdigest()
+    except FileNotFoundError:
+        return ""
+
+
+def has_pass(request) -> bool:
+    shown = SimpleCookie(request.headers.get("Cookie", "")).get("velody-named")
+    return shown is not None and bool(right := named_pass()) and hmac.compare_digest(shown.value.encode(), right.encode())
+
+
+def by_address(host: str) -> bool:
+    """Whether the server was called by an address. A name may be anybody's, who lets it lead here once his page is open
+    (DNS rebinding): to the browser that page and this server are then one."""
+    try:
+        return bool(ipaddress.ip_address(urlsplit(f"//{host}").hostname or ""))
+    except ValueError:
+        return False
+
+
 def welcome(connection, request) -> bool:
-    """This machine itself needs no token. A tunnel or proxy that ends here gives itself away by the name it was called by, a
-    foreign page in a browser here by its Origin. The gateway's line is for this machine alone, and for no page at all."""
-    host, origin = request.headers.get("Host", ""), request.headers.get("Origin")
+    """This machine itself needs no token, and neither does the phone he has named (``access``) when it calls the server by its
+    address. A tunnel or proxy that ends here gives itself away by the name it was called by, a foreign page in a browser by
+    its Origin. Of a picture it wants to show the browser does not say whose page that is, but keeps back the cookie of this one
+    (SameSite). The gateway's line is for this machine alone, and for no page at all."""
+    host, origin, path = request.headers.get("Host", ""), request.headers.get("Origin"), urlsplit(request.path).path
     here = connection.remote_address[0] in LOOPBACK and urlsplit(f"//{host}").hostname in (*LOOPBACK, "localhost")
-    if urlsplit(request.path).path == "/control":
+    if path == "/control":
         return here and origin is None
-    return (origin is None or urlsplit(origin).netloc == host) and (here or bool(token_of(request)))
+    named = access.trusted(connection.remote_address[0]) and by_address(host) and (path in ("/", "/ws", "/cast") or has_pass(request))
+    return (origin is None or urlsplit(origin).netloc == host) and (here or named or bool(token_of(request)))
 
 
 def locate(path: str) -> tuple[Path, str] | None:
@@ -1136,9 +1170,15 @@ def beside_the_phone(request) -> str | None:
 
 async def process_request(connection, request):
     """None lets a WebSocket open; everything else is answered here."""
-    if not welcome(connection, request):
-        return connection.respond(403, "forbidden\n")
     path = urlsplit(request.path).path
+    episode = path.startswith(podcast_media.PREFIX)
+    if episode:
+        file = podcast_media.authorized_file(request.path)
+        if not file or file.is_symlink() or "Upgrade" in request.headers:
+            return connection.respond(403, "forbidden\n")
+        found = file, "no-store"
+    elif not welcome(connection, request):
+        return connection.respond(403, "forbidden\n")
     if path == "/" and (there := beside_the_phone(request)):
         return Response(302, "Found", Headers([("Location", there), ("Cache-Control", "no-store"), ("Content-Length", "0")]), b"")
     if path == "/cast":  # pictures and sound are packed already, and the loop is shared with every page
@@ -1151,7 +1191,7 @@ async def process_request(connection, request):
         found = await cover(parse_qs(urlsplit(request.path).query)), "private, max-age=3600"
         if not found[0]:
             return connection.respond(404, "not found\n")
-    else:
+    elif not episode:
         found = locate(path)
     if found is None:
         return connection.respond(403, "forbidden\n")
@@ -1162,12 +1202,22 @@ async def process_request(connection, request):
         return connection.respond(404, "not found\n")
     stat = f.stat()
     tag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
-    headers = Headers([("Content-Type", mimetypes.guess_type(f.name)[0] or "application/octet-stream"), ("Cache-Control", keep),
+    private_paper = paper.SHOWN.resolve() in f.parents
+    if private_paper and not token_of(request):
+        return connection.respond(403, "forbidden\n")
+    headers = Headers([("Content-Type", mimetypes.guess_type(f.name)[0] or "application/octet-stream"), ("Cache-Control", "no-store" if private_paper else keep),
                        ("ETag", tag), ("Accept-Ranges", "bytes")])
-    if f.suffix == ".html":
+    if private_paper:
+        headers["Content-Security-Policy"] = SHUT_IN
+        headers["Referrer-Policy"] = "no-referrer"
+    elif episode:
+        headers["Referrer-Policy"] = "no-referrer"
+    elif f.suffix == ".html":
         headers["Content-Security-Policy"] = policy(f, stat.st_mtime_ns)
-    if path == "/" and (token := token_of(request)):  # the page's own files, pictures and sockets come without it in their address
-        headers["Set-Cookie"] = f"velody={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000"
+    if path == "/":  # the page's own files, pictures and sockets come without it in their address
+        kept = f"velody={token}" if (token := token_of(request)) else f"velody-named={named_pass()}" if access.trusted(connection.remote_address[0]) else ""
+        if kept:
+            headers["Set-Cookie"] = f"{kept}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000"
     if request.headers.get("If-None-Match") == tag and f.suffix != ".m3u8":
         return Response(304, "Not Modified", headers, b"")
     if f.suffix in (".js", ".css", ".html", ".json", ".svg") and "gzip" in request.headers.get("Accept-Encoding", ""):
@@ -1175,7 +1225,7 @@ async def process_request(connection, request):
         headers["Content-Encoding"] = "gzip"
         headers["Vary"] = "Accept-Encoding"
     else:
-        body = f.read_bytes()
+        body = await asyncio.to_thread(f.read_bytes) if episode else f.read_bytes()
     if f.suffix == ".m3u8" and (token := token_of(request)):  # a player asks for the parts without the token of the list
         body = re.sub(rb"(?m)^([^#\s]+)$", rb"\1?token=" + token.encode(), body)
     m = re.fullmatch(r"bytes=(\d{1,15})-(\d{0,15})", request.headers.get("Range", ""))
@@ -1190,10 +1240,14 @@ async def process_request(connection, request):
 async def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     logging.getLogger("websockets").setLevel(logging.CRITICAL)  # every file served counts as a failed socket there
+    access.load()
     async with serve(ws_handler, "0.0.0.0", PORT, process_request=process_request, max_size=2**22, open_timeout=240):
         log.info("stage on :%d", PORT)
         painter.warm()
-        await inner_life()
+        async with asyncio.TaskGroup() as tasks:
+            cleanup = tasks.create_task(paper.cleanup())
+            await inner_life()
+            cleanup.cancel()
 
 
 if __name__ == "__main__":

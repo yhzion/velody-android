@@ -52,6 +52,13 @@ class MediaRouteTest(unittest.TestCase):
         self.assertEqual(r.status, 206)
         self.assertEqual(r.read(), bytes([60, 61, 62, 63]))
 
+    def test_the_music_bridge_never_serves_an_old_archive_episode(self):
+        name = "velody-pod-01234567.m4a"
+        (self.root / name).write_bytes(b"private")
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self.get("/media/" + name, {"Range": "bytes=0-2"})
+        self.assertEqual(ctx.exception.code, 404)
+
     def test_unknown_track_is_404(self) -> None:
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             self.get("/media/nope-nope")
