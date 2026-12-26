@@ -477,6 +477,30 @@ class EntrustedTest(ActionsCase):
         self.assertEqual([self.proposed(does) for does in (presses, refuses, says_yes, says_yes_and_presses_no, says_no)], [(["mail"], [True]), ([], [False]), ([], []), ([], [False]), ([], [False])])
         self.assertEqual(self.proposed(presses_too_late)[0], [], "a stopped job does nothing any more")
 
+    def test_code_is_on_the_screen_only_after_he_asks_to_see_it(self):
+        act = {"kind": "mac_place", "to": "~/yt.mjs", "files": [{"name": "yt.mjs", "size": 20, "text": "await page.goto(url);"}]}
+
+        async def looks_and_presses(a, session, agent):
+            first, buttons = session.questions[0]
+            self.assertNotIn("page.goto", first)
+            self.assertEqual(buttons, ["맥에 놓기", "코드 보기", "아니요"])
+            await self.press(session, "코드 보기")
+            await asyncio.sleep(0.05)
+            shown, buttons = session.questions[-1]
+            self.assertIn("await page.goto(url);", shown)
+            self.assertEqual((len(session.questions), buttons, agent.settled), (2, ["맥에 놓기", "아니요"], []), "looking decides nothing")
+            await self.press(session, "네, 맥에 놓기")
+
+        async def looks_and_refuses(a, session, agent):
+            await self.press(session, "코드 보기")
+            await asyncio.sleep(0.05)
+            await self.press(session, actions.NO["answer"])
+
+        async def presses_without_looking(a, session, agent):
+            await self.press(session, "네, 맥에 놓기")
+
+        self.assertEqual([self.proposed(does, act) for does in (looks_and_presses, looks_and_refuses, presses_without_looking)], [(["mac_place"], [True]), ([], [False]), (["mac_place"], [True])])
+
     def test_the_screen_is_told_what_came_of_it_and_never_what_it_was(self):
         """1.2.0 told the screen only that the job was over, and after his no it read that the entry had been added."""
         def drawn(answer, does=lambda act, folder, before: "했다"):

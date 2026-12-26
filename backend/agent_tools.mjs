@@ -65,7 +65,7 @@ export default function tools(pi) {
     propose("mail_move", "Move mails that mail_search or mail_read has shown: to the trash (that is how a mail is deleted), the archive or the spam folder. The company's mail cannot be moved to spam, only his Gmail." + BUTTON,
       { ids: z.array(z.string()).describe("the ids exactly as they were given, at most 20"), to: z.enum(["trash", "archive", "spam"]) });
   }
-  propose("place", "Put finished files from /work or /in where the boss wants them. New documents below ~/Documents/벨로디/ need no question; the boss is asked with a button about any other place, about replacing a file, and about scripts and settings, which he reads whole (text of at most 8000 characters).",
+  propose("place", "Put finished files from /work or /in where the boss wants them. New documents below ~/Documents/벨로디/ need no question; the boss is asked with a button about any other place, about replacing a file, and about scripts and settings, which he can read whole (text of at most 8000 characters).",
     { files: z.array(z.object({ from: z.string().describe("/work/..."), to: z.string().describe("whole path, ~/Documents/벨로디/표.xlsx") })) });
   propose("move", "Move or rename the boss's own files within ~/Documents, ~/Downloads, ~/Desktop, ~/Pictures, ~/Music and ~/Videos. Never replaces anything; folders are made as needed. Documents and pictures that keep their names need no question; the boss is asked with a button about new names, folders and programs.",
     { moves: z.array(z.object({ from: z.string(), to: z.string() })) });
