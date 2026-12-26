@@ -34,6 +34,7 @@ sys.path.append(str(Path(__file__).resolve().parent.parent))  # model_choice is 
 
 import cast
 import painter
+import solids
 import vectors
 import cards
 import lesson
@@ -42,6 +43,7 @@ import song_concept
 from common import DATA, DEFAULT_MODEL, MATERIALS, PORT, RECORDINGS, SONGS, TILES, TOKEN_FILE, WEB
 from cues import FULL, TAG, attr, box, into, outline, share, spot, with_attr
 from streams import AHEAD, Answer, is_look
+from phrases import IN_3D
 
 log = logging.getLogger("director")
 TOGETHER_S = 8  # requests this close together are answered side by side
@@ -53,6 +55,7 @@ PAGE_S = 8  # a phone that is just opening its page has a screen by then
 TOUCHED_CHARS = 120  # a question that a big screen passes on is no longer than this
 LINE_S = 3  # a socket that takes nothing for so long belongs to nobody any more
 START = int(time.time())  # numbers begin here, so that a page never takes what a new server says for what it already has
+PICTURED = re.compile(r'data-material="(cut-[0-9a-f]{12}\.webp|[0-9a-f]{12}\.(?:jpg|png|webp)|3d-[0-9a-f]{12}\.glb)"')  # a cut-out, a photograph or a thing in 3D; painted scenes and maps are no things
 
 
 def _chosen(slot: str) -> str:
@@ -96,6 +99,13 @@ def _large(name: str, text: str, size: float, place: str, shade: float = 1.0) ->
     """A few words to be read from some way off."""
     return (f'<cue id="{name}" layer="text" place="{place}" align="center middle"><p style="margin:0;text-align:center;text-wrap:balance;word-break:keep-all;opacity:{shade};'
             f'font:700 {size}em/1.25 \'Gowun Dodum\',\'Noto Sans KR\'">{escape(text[:40])}</p></cue>')
+
+
+def on_screen(board: dict[tuple, dict]) -> list[str]:
+    """The pictures of things that stand on the screen, the great one first and then the newest: what he means by "this"."""
+    cues = [msg["xml"] for msg in reversed(board.values()) if msg["type"] == "cue"]
+    cues.sort(key=lambda cue: attr(cue, "id") != "thing")
+    return list(dict.fromkeys(key for cue in cues for key in PICTURED.findall(cue)))
 
 
 class Session:
@@ -492,6 +502,7 @@ class Session:
             return await self.teach(ask, req)
         if req.get("optional") and (self.lecture and self.lecture.begun and not self.lecture.over or self.singing() or any(not (x.done.is_set() or x.optional) for x in self.answers)):
             return  # the voice says it; he is looking at what he asked for
+        shown = on_screen(self.board)  # before anything of it leaves
         model = req.get("model") or screen_model()
         self.n += 1
         a = Answer(f"q{self.n}", model, ask, req.get("data"), self.hello, choices=req.get("choices"), optional=bool(req.get("optional")),
@@ -516,11 +527,11 @@ class Session:
             a.sure = asyncio.Event()  # that this answer is needed, and nothing prepared takes its place; or that nobody waits for it now
             a.task.add_done_callback(lambda _, sure=a.sure: sure.set())
             a.facts = asyncio.get_running_loop().create_future()
-            a.looking = self.spawn(self._look(a, a.facts))  # beside the search for a prepared answer, which takes a second
+            a.looking = self.spawn(self._look(a, a.facts, shown))  # beside the search for a prepared answer, which takes a second
         else:
             await asyncio.sleep(0.12)  # what was said in one breath arrives together, and then shares the screen from the start
         store().tidy(self.location)  # what was prepared elsewhere is not true here
-        async with store().answering(ask if req.get("look_up") and a.room == FULL else "", self.hello) as ready:
+        async with store().answering(ask if req.get("look_up") and a.room == FULL and not a.in_3d else "", self.hello) as ready:
             if ready:
                 a = await self._instead(a, ready)
             elif req.get("look_up"):
@@ -545,7 +556,7 @@ class Session:
             return self.data
         await lecture.prepare(ask, req, look)
 
-    async def _look(self, a: Answer, first: asyncio.Future):
+    async def _look(self, a: Answer, first: asyncio.Future, shown: list[str]):
         """Looks up what is true. The drawing begins with the first facts that are there. The voice gets all of them at once, but
         waits for no picture: that appears on the screen by itself."""
         from lookup import look_up_stream
@@ -553,7 +564,8 @@ class Session:
         told = False
         found: dict = {}
         try:
-            async for found in look_up_stream(a.ask, a.model, self.data, self.location, self.said, a.guests):
+            have = {**self.data, "on_screen": shown} if a.in_3d else self.data
+            async for found in look_up_stream(a.ask, a.model, have, self.location, self.said, a.guests):
                 if first.done() and (materials := found.get("materials")):
                     a.see(materials)
                 pending = found.get("pending") or ()
@@ -825,6 +837,8 @@ def present() -> list[Session]:
 
 
 async def produce(ask: str, hello: dict) -> Answer | None:
+    if IN_3D.search(ask):  # making a thing takes a good part of a card: only when he asks for it
+        return None
     from lookup import look_up
     s = next((s for s in present() if s.hello is hello and s.watched()), None)
     if not s:
@@ -1102,7 +1116,7 @@ def squeezed(f: Path, changed: int) -> bytes:
 
 async def being_made(f: Path):
     """A picture, drawing or 3D thing that is still being made is worth waiting for."""
-    job = painter.job(f) or vectors.job(f)
+    job = painter.job(f) or vectors.job(f) or solids.job(f)
     if job:
         shared = f.parent == TILES.resolve()
         try:

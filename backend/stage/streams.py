@@ -13,7 +13,8 @@ import charts
 import model_choice
 import models
 import prompts
-from common import DATA, IN_3D
+from common import DATA
+from phrases import IN_3D
 from cues import FULL, Box, CueParser, attr, box, clean, free_room, outline, spot, with_attr, within, words, yield_room
 from models import AHEAD, HANDS, RICHER  # noqa: F401 - the ranks belong to a stream's interface
 

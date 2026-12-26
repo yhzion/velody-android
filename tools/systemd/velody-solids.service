@@ -1,0 +1,29 @@
+[Unit]
+Description=Velody 3D maker: the picture of a thing becomes the thing (ComfyUI with Pixal3D, GPU 1, 127.0.0.1:8189)
+After=network.target
+# Without it pictures stay flat: a server that keeps failing is given up after a while.
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+# 12 GB of GPU 1 while a thing is made, given back after each. GPU 1 had 14 GB free on 2026-12-26; on GPU 0 it would
+# queue behind the painter or crowd it.
+[Service]
+Type=simple
+Environment=CUDA_VISIBLE_DEVICES=1
+Environment=PYTHONUNBUFFERED=1
+Environment=OMP_NUM_THREADS=8
+WorkingDirectory=%h/llms/comfyui
+ExecStartPre=/usr/bin/mkdir -p %h/.local/share/velody/solids/in %h/.local/share/velody/solids/out %h/.local/share/velody/solids/user
+ExecStart=%h/llms/comfyui/.venv/bin/python main.py --listen 127.0.0.1 --port 8189 --reserve-vram 1 --preview-method none --disable-all-custom-nodes --extra-model-paths-config %h/yhzion/velody-android/tools/solids/models.yaml --input-directory %h/.local/share/velody/solids/in --output-directory %h/.local/share/velody/solids/out --temp-directory %h/.local/share/velody/solids --user-directory %h/.local/share/velody/solids/user --database-url sqlite:///%h/.local/share/velody/solids/user/comfyui.db
+Restart=on-failure
+RestartSec=5
+RestartSteps=4
+RestartMaxDelaySec=60
+CPUWeight=30
+CPUQuota=1200%
+MemoryHigh=28G
+MemoryMax=36G
+OOMScoreAdjust=600
+
+[Install]
+WantedBy=default.target

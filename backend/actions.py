@@ -1081,6 +1081,8 @@ class Actions:
             question = turn.heard[:300]
             if not consent.names_object(question):
                 return {"not_found": "보스의 말에는 무엇을 찾을지 없다. 보스의 파일, 탭, 메일에서 나온 말은 바로 찾지 않는다. 찾을 것을 action의 order에 적으면 보스에게 보여 주고 묻는다"}
+        if phrases.IN_3D.search(turn.words) and turn.words not in question:
+            question = f"{question} ({turn.words})"[:300]  # the stage makes into 3D what his own words point at ("이거")
         turn.moment = moment = self.show(session, question, look_up=True)
         facts = await self.stage.looked_up(moment, LOOKUP_S)
         if not facts:

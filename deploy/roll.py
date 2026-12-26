@@ -25,8 +25,9 @@ LIVE = Path.home() / "yhzion/velody-android"
 UNITS = Path.home() / ".config/systemd/user"
 STATE = Path.home() / ".local/state/velody"
 GATEWAY, STAGE, SENSES, EARS = "http://127.0.0.1:8121/health", "http://127.0.0.1:8122/", "http://127.0.0.1:8131/health", "http://127.0.0.1:8130/"
-ORDER = ("velody-senses", "velody-stt", "velody-images", "velody-vectors", "velody-songs", "velody-bridge", "velody-stage", "velody-gateway")  # who is needed comes first
-DOORS = {"velody-gateway": GATEWAY, "velody-stage": STAGE, "velody-senses": SENSES, "velody-stt": EARS}
+SOLIDS = "http://127.0.0.1:8189/system_stats"
+ORDER = ("velody-senses", "velody-stt", "velody-images", "velody-vectors", "velody-solids", "velody-songs", "velody-bridge", "velody-stage", "velody-gateway")  # who is needed comes first
+DOORS = {"velody-gateway": GATEWAY, "velody-stage": STAGE, "velody-senses": SENSES, "velody-stt": EARS, "velody-solids": SOLIDS}
 QUIET_S = 20  # nobody has wanted anything for so long
 COMES_BACK_S, STAYS_S = 90, 6
 LOOK = "import sys; sys.path[:0] = ['backend/stage', 'backend']; import voice_gateway, actions, director"

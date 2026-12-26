@@ -19,6 +19,7 @@ mention ids, file names, issue numbers or tool names.
 | Stage server (screens) | `backend/stage/director.py` | `:8122` |
 | Pictures (ComfyUI, NVFP4 FLUX.2-klein-4B) | `backend/stage/painter.py` is its client | `127.0.0.1:8188` |
 | Pictures to living vectors (SAM 3.1) | `tools/stage/vectors/server.py`, `backend/stage/vectors.py` client | `127.0.0.1:8192` |
+| A thing in a picture to 3D (a second ComfyUI, Pixal3D, GPU 1) | `backend/stage/solids.py` is its client, `tools/solids/` | `127.0.0.1:8189` |
 | Song model (`acemusic` CLI), speech `:18765`, transcription `:8130`, language models `127.0.0.1:10100/v1` | | |
 
 Both servers require the token in `~/.config/velody/gateway.token` (`?token=`). The stage server asks this machine itself for none, as long as it is called
