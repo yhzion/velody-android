@@ -322,13 +322,26 @@ async def _say(system: str, user: str, limit: float = math.inf) -> dict:
 async def _read(ask: str, rows: list[str], script: Script) -> tuple[list[tuple[int, str]], bool]:
     """What a second reader finds wrong, who sees only the sources, the sentences and the measured board."""
     user = prompts.read_prompt(ask, rows, script.told())
-    try:
+
+    async def verdict():
         found = await _say(prompts.READER, user, READ_S)
+        if not isinstance(found.get("heart"), bool) or not isinstance(found.get("faults"), list):
+            raise ValueError("incomplete lesson review")
+        faults = []
+        for fault in found["faults"]:
+            step = fault.get("step") if isinstance(fault, dict) else None
+            if type(step) is not int or not 1 <= step <= len(script.steps):
+                raise ValueError("unknown lesson step in review")
+            if not all(isinstance(fault.get(k), str) and fault[k].strip() for k in ("what", "why")):
+                raise ValueError("incomplete lesson fault")
+            faults.append((step, f'"{fault["what"]}": {fault["why"]}'))
+        return faults, found["heart"]
+
+    try:
+        return await verdict()
     except (TimeoutError, ValueError, OSError, RuntimeError) as exc:
         log.warning("nobody has read the lesson, once more: %s", str(exc)[:160])
-        found = await _say(prompts.READER, user, READ_S)  # what nobody has read is not said
-    faults = [(int(f["step"]) if str(f.get("step")).isdigit() else 0, f'"{f.get("what")}": {f.get("why")}') for f in found.get("faults") or () if isinstance(f, dict)]
-    return faults, found.get("heart") is not False
+        return await verdict()
 
 
 def keep(ask: str, script: Script, model: str) -> str:

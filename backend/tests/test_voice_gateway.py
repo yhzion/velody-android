@@ -2120,7 +2120,14 @@ class EchoRuleTest(GatewayCase, unittest.TestCase):
             session.enqueue_segment(tone(1.0))
             await asyncio.sleep(1.5)  # words are handed over once he has stopped
 
-        self.run_gateway_with_holder(script, None, holder, scripted=["보스, 세션은 세 개예요"], on_user_text=lambda session, text: handled.append(text))
+        self.run_with_recorder(script, holder, handled)
+
+    def run_with_recorder(self, script, holder, handled):
+        async def record(session, text):
+            handled.append(text)
+
+        with self.assertNoLogs("velody.gateway", level="ERROR"):
+            self.run_gateway_with_holder(script, None, holder, scripted=["보스, 세션은 세 개예요"], on_user_text=record)
 
     def test_with_a_playback_reference_words_that_sound_like_velody_are_handled_while_she_speaks(self):
         handled = []
@@ -2155,8 +2162,7 @@ class EchoRuleTest(GatewayCase, unittest.TestCase):
             await asyncio.sleep(1.5)
 
         holder = {}
-        self.run_gateway_with_holder(script, None, holder, scripted=["보스, 세션은 세 개예요"],
-                                     on_user_text=lambda session, text: handled.append(text))
+        self.run_with_recorder(script, holder, handled)
         self.assertEqual(handled, ["보스, 세션은 세 개예요"], "nothing is dropped by timing on a phone with the reference")
 
     def test_a_report_haru_speaks_itself_mutes_the_conversation_again_under_a_question(self):

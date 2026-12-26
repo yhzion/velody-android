@@ -76,6 +76,9 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(said.marks, [(3, "a"), (9, "b")])
 
 
+APPROVED = {"faults": [], "heart": True}
+
+
 class PrepareTest(unittest.IsolatedAsyncioTestCase):
     async def prepare(self, *answers) -> Script:
         answers = list(answers)
@@ -90,7 +93,7 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_what_stays_wrong_is_left_out(self) -> None:
         bad = changed(3, say="{t|이 넓이}는 1897년에 6으로 밝혀졌어요.")
-        script = await self.prepare(bad, *[{"faults": []}, bad] * lesson.MENDS, {"faults": []})
+        script = await self.prepare(bad, *[APPROVED, bad] * lesson.MENDS, APPROVED)
         self.assertEqual(len(script.steps), 4)
         self.assertNotIn("1897", " ".join(l.say for l in script.lines.values()))
         self.assertIn(">6</text>", script.svg, "what the board needs later is still put there")
@@ -103,10 +106,21 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await lesson._say("", "", 5), {"faults": [], "heart": True})
 
     async def test_what_nobody_has_read_is_not_said(self) -> None:
-        script = await self.prepare(GOOD, TimeoutError(), {"faults": []})
+        script = await self.prepare(GOOD, TimeoutError(), APPROVED)
         self.assertEqual(len(script.steps), 5, "the second reader is asked twice")
         with self.assertRaises(TimeoutError):
             await self.prepare(GOOD, TimeoutError(), TimeoutError())
+
+    async def test_a_broken_review_never_approves_a_lesson(self):
+        fault = {"step": 1, "what": "claim", "why": "unsupported"}
+        invalid = [{}, {"heart": True}, {"faults": []}, {**APPROVED, "heart": 1}, {**APPROVED, "faults": {}}]
+        for change in ({"step": True}, {"step": 0}, {"step": 6}, {"step": 1.5}, {"what": " "}, {"why": ""}):
+            invalid.append({**APPROVED, "faults": [{**fault, **change}]})
+        for review in invalid:
+            with self.subTest(review=review), self.assertRaises(ValueError):
+                await self.prepare(GOOD, review, review)
+        script = await self.prepare(GOOD, {}, APPROVED)
+        self.assertEqual(script.raw, GOOD)
 
     async def test_when_the_line_is_lost_the_same_one_is_asked_once_more(self) -> None:
         asked = []
@@ -137,17 +151,17 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_it_goes_back_to_its_author_until_it_is_right(self) -> None:
         bad = changed(3, board=["label(t, '7')"])
-        script = await self.prepare(bad, {"faults": []}, bad, {"faults": []}, GOOD, {"faults": []})
+        script = await self.prepare(bad, APPROVED, bad, APPROVED, GOOD, APPROVED)
         self.assertEqual((len(script.steps), script.faults), (5, []))
 
     async def test_she_blames_her_sources_only_when_they_are_the_reason(self) -> None:
         bad = {**GOOD, "steps": [{**step, "board": ["segment(A, Z)"]} for step in GOOD["steps"]]}
         with self.assertRaisesRegex(lesson.Unknown, lesson.NOT_NOW):
-            await self.prepare(bad, *[{"faults": []}, bad] * lesson.MENDS, {"faults": []})
+            await self.prepare(bad, *[APPROVED, bad] * lesson.MENDS, APPROVED)
 
     async def test_without_its_heart_there_is_no_lesson(self) -> None:
         with self.assertRaises(lesson.Unknown):
-            await self.prepare(GOOD, {"faults": [{"step": 2, "what": "x", "why": "y"}]}, GOOD, {"faults": [], "heart": False})
+            await self.prepare(GOOD, {"faults": [{"step": 2, "what": "x", "why": "y"}], "heart": True}, GOOD, {"faults": [], "heart": False})
 
     async def test_she_says_what_she_does_not_know(self) -> None:
         with self.assertRaisesRegex(lesson.Unknown, "모르겠어요"):

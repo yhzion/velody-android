@@ -94,6 +94,18 @@ function run(pace, from, s, gap, quiet = () => true, song = false) {
 }
 
 const TESTS = {
+  'the frame report counts gaps strictly over 33 ms before rounding': async (check) => {
+    const pace = new Pace();
+    pace.frame(0);
+    const counts = [33, 66.2, 100.2, 135.2].map((ts) => {
+      pace.frame(ts);
+      return pace.report().over33;
+    });
+    check(counts.join() === '0,1,2,3', `cumulative counts: ${counts}`);
+    check(pace.report().p99 === 35, 'the percentile still uses rounded gaps');
+    pace.begin();
+    check(pace.report().over33 === 0, 'each song starts at zero');
+  },
   'overload takes something away within half a second, a few good seconds give it back': async (check) => {
     const p = new Pace(0);
     let { t, changes } = run(p, 0, 5, () => 16.7);
