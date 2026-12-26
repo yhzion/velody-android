@@ -477,6 +477,28 @@ class EntrustedTest(ActionsCase):
         self.assertEqual([self.proposed(does) for does in (presses, refuses, says_yes, says_yes_and_presses_no, says_no)], [(["mail"], [True]), ([], [False]), ([], []), ([], [False]), ([], [False])])
         self.assertEqual(self.proposed(presses_too_late)[0], [], "a stopped job does nothing any more")
 
+    CHOICE = {"kind": "choose", "question": "어느 계약서를 보낼까요?", "options": ["2025년 계약서", "2026년 계약서"]}
+
+    def test_what_only_he_can_decide_is_chosen_by_a_button_and_told_to_the_job(self):
+        async def picks(a, session, agent):
+            self.assertEqual(session.questions, [("맡긴 일에서 여쭤요. 어느 계약서를 보낼까요?", ["2025년 계약서", "2026년 계약서"])])
+            a.roles.plan = {"template": "approve", "action": {"target": "pending"}, "say": "네."}
+            await self.say(a, session, "응")
+            self.assertEqual(agent.settled, [], "which one is not said by a yes")
+            await self.press(session, "2번 고르기")
+            self.assertEqual(agent.settled, [(1, True, "보스가 고른 것: 2026년 계약서")])
+            self.assertEqual(agent.jobs[0].came, {}, "a choice changes nothing by itself")
+
+        async def says_no(a, session, agent):
+            a.roles.plan = {"template": "reject", "action": {"target": "pending"}, "say": "네."}
+            await self.say(a, session, "아니 하지 마")
+            session.finish(None)
+            await asyncio.sleep(0.05)
+            self.assertEqual(agent.settled, [(1, False, "보스가 고르지 않았다. 하지 않았다")])
+
+        for does in (picks, says_no):
+            self.assertEqual(self.proposed(does, self.CHOICE)[0], [], "nothing is done outside")
+
     def test_the_screen_is_told_what_came_of_it_and_never_what_it_was(self):
         """1.2.0 told the screen only that the job was over, and after his no it read that the entry had been added."""
         def drawn(answer, does=lambda act, folder, before: "했다"):

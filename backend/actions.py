@@ -1263,6 +1263,10 @@ class Actions:
         verdict = consent.weigh(turn.words, raw.strip(), kind, turns=turn.turns, read=turn.read, part=turn.part, tabs=tabs)
         if verdict.does == consent.REFUSE:
             raise Refused("보스는 물었을 뿐 시키지 않았다. 그 물음에 답한다")
+        # A change of the app is decided when it is applied, by its button (``dev_question``): when he says himself what it is, pointing at
+        # nothing that was seen or said before, his words begin it without a question before that.
+        if kind == "build" and verdict.does == consent.ASK and not turn.sounded and (his := consent.own_words(turn.words, raw.strip())) and not consent.points(his):
+            verdict = consent.Verdict(consent.RUN, his)
         told = verdict.order if verdict.does == consent.RUN else phrases.spoken(verdict.order).rstrip(" .!")
         if verdict.does != consent.RUN and kind == "order" and not turn.touched and (not consent.says_all(told) or consent.points(told)):
             before, at = session.context.get("last_order", ("", 0.0))
@@ -1284,8 +1288,6 @@ class Actions:
             raise Refused("지금은 고치는 일을 맡을 수 없다")
 
         async def change(phone, order: str, agreed: bool, proof=None) -> None:
-            if not consent.harmless("build", order):
-                pressed_for(proof)
             self.show(phone, APP_NEWS, data={"state": "만들기 시작함"}, optional=phone.music_playing)  # over the stage of a song it would stay
             self.spawn(self._start_dev(phone, order))
 
@@ -2053,14 +2055,16 @@ class Actions:
 
     async def _outside(self, job, number: int, moment: str = "") -> None:
         """Something a job wants to have done outside its box, frozen when it was proposed. What is new in his own folders is done at once, and so
-        is what his order to a tab says itself; for the rest he presses a button under words that come from the frozen act alone."""
+        is what his order to a tab says itself; for the rest he presses a button under words that come from the frozen act alone. A job that needs
+        a decision of his (``choose``) gets it the same way, with a button for each choice."""
         act, folder = await asyncio.to_thread(self.agent.act, job, number)
         await asyncio.to_thread(self.agent.taken_up, job, number)
         if (folder / "spent").exists():  # it was being done when the gateway went down
             return await asyncio.to_thread(self.agent.settle, job, number, False, "하던 중에 끊겨서 됐는지 알 수 없다. 다시 하지 않는다", note="unsure")
-        asks = agent_acts.question(act)
+        chooses = act["kind"] == "choose"
+        asks = None if chooses else agent_acts.question(act)
         # One order to a tab is one message there: the same words a second time are another one.
-        if asks is None or job.tabs and await asyncio.to_thread(self.ordered, job, act) and self.agent.once(job, f"{act['kind']} {act.get('tab', {}).get('block', '')}"):
+        if not chooses and (asks is None or job.tabs and await asyncio.to_thread(self.ordered, job, act) and self.agent.once(job, f"{act['kind']} {act.get('tab', {}).get('block', '')}")):
             return await self._do(job, number, act, folder, moment)
         settled = asyncio.Event()
 
@@ -2070,21 +2074,37 @@ class Actions:
                 job.waits = ""
                 await asyncio.to_thread(self.agent.settle, job, number, False, text)
 
-        async def allow(phone, *, proof) -> None:
+        async def decided(proof) -> bool:
+            """His press counts once, and only while the job that asked is at work."""
             pressed_for(proof)
             if settled.is_set() or (await asyncio.to_thread(self.agent.look, job)).state != "working":
                 question.say = "그 일은 이미 끝나서 하지 않았어요."
-                return
+                return False
             settled.set()
             job.waits, question.say = "", answer.AGREED
-            self.spawn(self._do(job, number, act, folder, moment))
+            return True
+
+        async def allow(phone, *, proof) -> None:
+            if await decided(proof):
+                self.spawn(self._do(job, number, act, folder, moment))
+
+        async def choose(phone, *, proof, option: str) -> None:
+            if await decided(proof):
+                await asyncio.to_thread(self.agent.settle, job, number, True, f"보스가 고른 것: {option}")
 
         async def forbid(phone, *, proof) -> None:
-            await settle("보스가 거절했다. 하지 않았다")
+            await settle(refusal)
 
-        text, label, aloud = asks
-        question = Question(text, [{"label": label, "answer": f"네, {label}"}, NO], [allow, forbid], kind="order", told=text, button=True, hint=f"{aloud} {PRESS}",
-                            refused=partial(settle, "보스가 거절했다. 하지 않았다"))
+        if chooses:
+            text, options = f"맡긴 일에서 여쭤요. {act['question']}", act["options"]
+            # The answer is what the conversation keeps as his words: the choice's own words are the job's, so only its number goes there.
+            buttons = [{"label": option, "answer": f"{n}번 고르기"} for n, option in enumerate(options, 1)]
+            pressed = [partial(choose, option=option) for option in options]
+            aloud, refusal = " ".join([text, *(f"{n}번, {option}." for n, option in enumerate(options, 1))]), "보스가 고르지 않았다. 하지 않았다"
+        else:
+            text, label, aloud = asks
+            buttons, pressed, refusal = [{"label": label, "answer": f"네, {label}"}, NO], [allow, forbid], "보스가 거절했다. 하지 않았다"
+        question = Question(text, buttons, pressed, kind="order", told=text, button=True, hint=f"{aloud} {PRESS}", refused=partial(settle, refusal))
 
         async def put(phone, shown: asyncio.Event) -> bool:
             if settled.is_set() or (await asyncio.to_thread(self.agent.look, job)).state != "working":

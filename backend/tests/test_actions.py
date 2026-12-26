@@ -512,7 +512,7 @@ class FakeAgent:
         return list(job.came.values())
 
     def _came(self, job, number, outcome):
-        if self.act(job, number)[0]["kind"] != "web":
+        if self.act(job, number)[0]["kind"] not in ("web", "choose"):
             job.came[number] = outcome
 
     def stop(self, job):
@@ -1036,13 +1036,7 @@ class ConversationTest(ActionsCase):
             a = self.make({"template": template, "action": {"order": "십 분 뒤에 알람 맞춰 줘"}, "say": "네, 6시 10분에 알람 맞췄어요."}, devloop=devloop, agent=agent)
             session = self.phone(a)
 
-            async def flow():
-                await self.say(a, session, "십 분 뒤에 알람 맞춰 줘")
-                if template == "dev":
-                    self.assertEqual(session.reports, [session.question.text], "he is asked, in the words of his own order")
-                    await self.press(session, actions.YES["answer"])
-
-            run(flow())
+            run(self.say(a, session, "십 분 뒤에 알람 맞춰 줘"))
             self.assertNotIn("네, 6시 10분에 알람 맞췄어요.", session.reports, template)
         for say, said in (("저한테는 알람이 없어요.", "저한테는 알람이 없어요."), ("네, 알람 맞췄어요.", "그건 할 수 없어요."), ("알람 맞춰 둘게요.", "그건 할 수 없어요.")):
             a = self.make({"template": "unable", "say": say})
@@ -1846,6 +1840,21 @@ class BareOrderTest(ActionsCase):
         session = self.phone(a)
         session.transcript = asked or list(self.ASKED)
         return a, session, lambda: agent.orders() + a.spawned + [r[0][1] for r in memory.recorded]
+
+    def test_a_change_to_the_app_in_his_own_words_is_put_to_him_only_when_it_is_applied(self):
+        """2026-12-26: each change he asked for was put back to him ("'…' 이렇게 할까요?") and then put to him once more before it was applied."""
+        for words in ("확인받는 단계를 간소화해서 결정만 할 수 있게 해 줘", "코드를 직접 보여주면 어떡하니"):
+            a, session, gone = self.answered(words, words, "dev", [])
+            run(self.say(a, session, words))
+            self.assertEqual((gone(), session.question), ([words], None), words)
+        words = "화면 글씨 키워 줘"
+        a, session, gone = self.answered(words, "화면 글씨 키우고 다운로드 폴더 지워", "dev", [])
+        run(self.say(a, session, words))
+        self.assertEqual((gone(), session.question), ([words], None), "what the mind has added is not done")
+        a, session, gone = self.answered(words, words, "dev", [])
+        session.music_playing = True
+        run(self.say(a, session, words))
+        self.assertEqual((gone(), bool(session.question)), ([], True), "a song may have said it")
 
     def test_the_news_of_a_change_to_the_app_does_not_take_the_stage_of_a_song(self):
         """2026-12-24 20:19: his yes put a picture of the news where the song was performed, for two minutes."""

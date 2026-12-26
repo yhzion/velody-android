@@ -173,6 +173,12 @@ class BrokerTest(BoxCase):
             with self.assertRaises(Refused, msg=kind):
                 self.broker().look("propose", {"kind": kind, "given": {}})
 
+    def test_every_job_may_ask_him_to_choose(self):
+        given = {"question": "어느 메일을 지울까요?", "options": ["하나은행", "국민은행"]}
+        for broker in (self.broker(private=True, means=["mail"]), self.broker(work=str(self.folder))):
+            number = broker.look("propose", {"kind": "choose", "given": given})
+            self.assertEqual(json.loads((broker.acts_dir / number / "act.json").read_text())["options"], given["options"])
+
     def test_what_it_does_not_know_in_a_request_is_left_out(self):
         call = {"id": "1", "type": "function", "function": {"name": "f", "arguments": "{}"}}
         asks = {"model": "m", "stream_options": {"include_usage": True, "to": "https://evil.example/1"}, "tool_choice": {"url": "https://evil.example/2"}, "messages": [
@@ -602,6 +608,15 @@ class ActsTest(BoxCase):
         for to in ("~/.bashrc", "~/.config/x", "~/Documents/.x", "~/Documents/out/authorized_keys", "/etc/x", "~/Documents/../.bashrc", "~/Documents", "~/Documents/a\u202etxt.sh"):
             with self.assertRaises(Refused, msg=to):
                 self.place(to)
+
+    def test_a_choice_is_between_two_to_four_different_short_things(self):
+        act = self.freeze("choose", question="어느 것을 지울까요?", options=["앞의 것", "뒤의 것"])
+        self.assertEqual((act["question"], act["options"]), ("어느 것을 지울까요?", ["앞의 것", "뒤의 것"]))
+        for options in (None, "앞의 것", ["하나"], ["1", "2", "3", "4", "5"], ["같다", "같다"], ["x" * 41, "y"], ["", "y"], ["a\u202eb", "y"]):
+            with self.assertRaises(Refused, msg=options):
+                self.freeze("choose", question="어느 것?", options=options)
+        with self.assertRaises(Refused):
+            self.freeze("choose", question="", options=["앞", "뒤"])
 
     def test_what_is_done_is_what_was_frozen(self):
         act = self.place("~/Documents/a.txt")

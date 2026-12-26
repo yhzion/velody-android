@@ -470,6 +470,17 @@ def freeze_web(given: dict, box: dict, folder: Path) -> dict:
     return {"what": "페이지" if given.get("what") == "open_page" else "검색", "body": _clean(given.get("text"), "찾을 말", 500), **{key: given[key] for key in ("searches", "pages", "more")}}
 
 
+def freeze_choose(given: dict, box: dict, folder: Path) -> dict:
+    """A decision that is his, put to him as choices (``Actions._outside``). It changes nothing: the job is told which one he pressed."""
+    options = given.get("options")
+    if not isinstance(options, list) or not 2 <= len(options) <= 4:
+        raise Refused("options에는 고를 것을 두 개에서 네 개까지 적는다")
+    options = [_clean(option, "고를 것", 40) for option in options]
+    if len(set(options)) < len(options):
+        raise Refused("options에 같은 것이 두 번 있다")
+    return {"question": _clean(given.get("question"), "물음", 200), "options": options}
+
+
 KINDS = {name.removeprefix("freeze_"): make for name, make in list(globals().items()) if name.startswith("freeze_")}
 
 

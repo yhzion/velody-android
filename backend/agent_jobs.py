@@ -329,9 +329,9 @@ def taken_up(job: Job, number: int) -> None:
 
 
 def _came(job: Job, number: int, outcome: str) -> None:
-    """Keeps what came of an act with the job. A leave to search changes nothing outside and is not kept."""
+    """Keeps what came of an act with the job. A leave to search and a choice of his change nothing outside and are not kept."""
     with _lock:
-        if str(number) not in job.came and act(job, number)[0]["kind"] == "web":
+        if str(number) not in job.came and act(job, number)[0]["kind"] in ("web", "choose"):
             return
         job.came[str(number)] = outcome
         _save(job)
