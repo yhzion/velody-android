@@ -41,7 +41,8 @@ function sheets(m) {
   if (m.image) return [picture(m.image, m.name)];
   if (m.html) {
     const frame = el('iframe', 'r-frame');
-    frame.setAttribute('sandbox', 'allow-scripts'); // it has no way to the stage, nor out
+    frame.setAttribute('sandbox', '');
+    frame.referrerPolicy = 'no-referrer';
     Object.assign(frame, { src: m.html, title: m.name });
     return [frame];
   }
@@ -64,6 +65,7 @@ export class Archive {
   }
 
   open() {
+    if (this.sign.hidden) return;
     this.sheet.hidden = false;
     Object.assign(this, { kind: 'tasks', words: '', found: null, since: Infinity });
     this.home();
@@ -71,6 +73,7 @@ export class Archive {
   }
 
   close() {
+    clearTimeout(this.waiting);
     this.sheet.hidden = true;
     this.reading = this.opened = null;
     this.panel.replaceChildren();
@@ -101,6 +104,8 @@ export class Archive {
 
   /** What the server has found. */
   take(m) {
+    this.sign.hidden = m.locked === true;
+    if (m.locked) return this.close();
     this.badge(m.fresh);
     if (m.do === 'open') {
       if (this.opened !== m.n || this.reading?.id !== m.value) return;

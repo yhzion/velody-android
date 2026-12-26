@@ -25,6 +25,7 @@ from types import SimpleNamespace
 from typing import Any, Awaitable, Callable
 
 import agent_acts
+from agent_jobs import placement_problem
 import answer
 import company
 import company_calendar
@@ -35,6 +36,7 @@ import handover
 import means
 import phrases
 import podcast
+import podcast_media
 import protocol
 import roles as role_pool
 import side_talk
@@ -49,6 +51,7 @@ log = logging.getLogger("velody.actions")
 PUBLIC_HOST = os.environ.get("VELODY_PUBLIC_HOST", "100.97.34.29")
 MEDIA_BASE = f"http://{PUBLIC_HOST}:8120/media/"
 MEDIA_DIR = Path.home() / ".local/share/velody/music"  # what the bridge serves under /media/
+PODCAST_ORIGIN = (os.environ.get("CUE_URL") or f"http://{PUBLIC_HOST}:8122").rstrip("/")
 STATE_FILE = Path.home() / ".local/share/velody/state.json"
 
 OFFER_TTL_S = {"action": 180, "update": 900, "dev": 6 * 3600}
@@ -1270,7 +1273,8 @@ class Actions:
             raise Refused("노래에서 나온 말일 수 있어서 팟캐스트를 만들거나 틀지 않았다")
         if do == "again":
             episode = self.state.get("episode")
-            if not episode or not (MEDIA_DIR / f"{episode['id']}.m4a").is_file():
+            file = podcast_media.episode_file(episode["id"]) if episode else None
+            if file is None or not file.is_file():
                 raise Refused("다시 틀 수 있는 팟캐스트가 없다. 새로 만들 수 있다고 알려 준다")
             return Ready(partial(self.air, track=episode), after_words=True)
         if self.deps.memory is None:
@@ -1285,6 +1289,8 @@ class Actions:
             raise Refused(f"{label} 보관함에는 팟캐스트로 만들 것이 없다")
 
         async def make(phone) -> None:
+            if phone.device in self._making:
+                raise Refused("팟캐스트를 이미 만들고 있다. 다 되면 재생된다고 알려 준다")
             self._making.add(phone.device)
             self.spawn(self._make_episode(phone.device, turn.ask, label, found))
 
@@ -1292,41 +1298,54 @@ class Actions:
 
     async def _make_episode(self, device: str, ask: str, label: str, found: dict) -> None:
         """Writes and speaks an episode, which takes a minute or two, and plays it when it is there."""
+        track = made = None
         try:
-            track = await asyncio.to_thread(podcast.make, self.roles, label, found, MEDIA_DIR)
-        except Exception:
-            log.exception("no podcast could be made")
-            track = None
+            podcast_media.signing_key()
+            made = await asyncio.to_thread(podcast.make, self.roles, label, found, podcast_media.FOLDER)
+            save_state({**self.state, "episode": made})
+            self.state["episode"] = track = made
+        except Exception as exc:
+            log.warning("no podcast could be saved: %s", type(exc).__name__)
+            if made and (file := podcast_media.episode_file(made["id"])):
+                with contextlib.suppress(OSError):
+                    file.unlink(missing_ok=True)
         finally:
             self._making.discard(device)
-        if track is not None:
-            self.state["episode"] = track
-            save_state(self.state)
 
         async def tell(session) -> None:
             await self.alone(session)
             session = self.phone(session)
             if track is None:
-                await tell_about(self, session, ask, {"failed": "팟캐스트를 만들다가 막혔다. 다시 말하면 한 번 더 해 본다"}, plain=NO_MODEL)
-            elif await tell_about(self, session, ask, {"state": f"팟캐스트 '{track['title']}'이 다 됐고 이 말이 끝나면 바로 재생된다"}, keep=False):
-                await self.air(session, track)
-            else:
-                await self.deliver(device, tell)
+                await self.tell(session, "팟캐스트를 만들거나 저장하지 못했어요. 다시 요청해 주세요.")
+                return
+            await self.tell(session, "팟캐스트를 만들었어요.")
+            await self.air(session, track)
 
         await self.deliver(device, tell)
 
     async def air(self, session, track: dict) -> None:
         """Plays an episode of his podcast. It is no song: nothing performs it, and nothing follows it."""
-        self.silence(session)
-        item = {**{key: track[key] for key in ("id", "title", "artist", "duration_ms")}, "url": f"{MEDIA_BASE}{track['id']}.m4a"}
+        item = {key: track[key] for key in ("id", "title", "artist", "duration_ms")}
 
         async def start(phone):
+            await self.alone(phone)
+            phone = self.phone(phone)
+            if phone.closed:
+                return False
+            try:
+                url = podcast_media.playback_url(PODCAST_ORIGIN, item["id"], podcast_media.signing_key())
+            except (OSError, ValueError):
+                await self.tell(phone, "팟캐스트를 재생할 수 없어요.")
+                return True
+            self.silence(phone)
+            playing = {**item, "url": url}
             await phone.music_requested()
-            return await phone.send_json(protocol.msg("music", action="play", track=item, tracks=[item]))
+            sent = await phone.send_json(protocol.msg("music", action="play", track=playing, tracks=[playing]))
+            if sent is not False:
+                phone.context["now_playing"] = item["id"]
+            return sent
 
         await self.hand(session, start)
-        session.context["now_playing"] = item["id"]
-        self.show(session, track["title"], data={"podcast": {"title": track["title"], "topics": track["topics"]}}, private=True)
 
     def tab_names(self) -> list[str]:
         """The tabs there are now, each as "label / title"."""
@@ -2142,7 +2161,9 @@ class Actions:
         if self.deps.memory is None:
             return
         state = "replaced" if job.id in self._replaced else job.state
-        result = job.result if state == "done" and not job.private and not self.holds_his(job) else ""
+        result = ""
+        if not job.private and not self.holds_his(job):
+            result = job.result if state == "done" else placement_problem(job) if state == "failed" else ""
         try:
             await asyncio.to_thread(self.deps.memory.keep_task, job.id, job.order, state, job.at, job.ended, result, [] if job.private else job.files)
         except Exception:
@@ -2249,8 +2270,9 @@ class Actions:
             return
         await self.alone(session)
         session = self.phone(session)
-        result = "\n".join(line for line in job.result.splitlines() if not is_secret(line)) if job.state == "done" else ""
-        failed = {"failed": "결과에 비밀번호나 키가 들어 있어서 말하지 않는다" if job.state == "done" else "끝내지 못했다. 다시 말하면 한 번 더 해 본다"}
+        problem = placement_problem(job)
+        result = "\n".join(line for line in job.result.splitlines() if not is_secret(line)) if job.state == "done" and not problem else ""
+        failed = {"failed": problem or ("결과에 비밀번호나 키가 들어 있어서 말하지 않는다" if job.state == "done" else "끝내지 못했다. 다시 말하면 한 번 더 해 본다")}
         if job.private:  # his mail or calendar: spoken, and neither kept nor drawn
             session.context["private_until"] = time.time() + PRIVATE_S
         elif self.holds_his(job):
@@ -2263,6 +2285,10 @@ class Actions:
             state = came_of(job.state, await asyncio.to_thread(self.agent.outcomes, job))
             drawn = {} if job.private else {"result": phrases.spoken(result)} if result else failed
             self.stage.facts(moment, {"state": state, **drawn}, private=job.private or self.holds_his(job))
+        if problem:
+            await self.tell(session, problem)
+            await asyncio.to_thread(self.agent.told, job)
+            return
         told, last = await told_about(self, session, job.order, {"result": result} if result else failed, note=EXACTLY, plain=phrases.brief(phrases.spoken(result)) or NO_MODEL)
         await asyncio.to_thread(self.agent.told, job)
         if told and result and not job.private and _OFFERS_RE.search(last) and not _OPEN_RE.search(last):  # the screen shows nothing of his mail

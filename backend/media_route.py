@@ -14,7 +14,7 @@ ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 def resolve(track_ref: str) -> Path | None:
     """Cached file for ``<id>`` or ``<id>.<ext>``; never leaves MUSIC_DIR."""
     track_id = (track_ref or "").split(".", 1)[0]
-    if not ID_RE.match(track_id):
+    if track_id.startswith("velody-pod-") or not ID_RE.match(track_id):
         return None
     for candidate in MUSIC_DIR.glob(f"{track_id}.*"):
         if candidate.is_file():

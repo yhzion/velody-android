@@ -4,14 +4,17 @@ file was when it was read."""
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import hashlib
+import os
 import io
 import logging
 import re
 import shutil
 import subprocess
 import tempfile
+import time
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -29,6 +32,22 @@ CHARS = 200_000  # of words so many are sent
 GONE = "파일이 그 자리에 없어요. 옮기거나 지운 것 같아요."
 UNSHOWN = "이 화면에서는 열 수 없는 파일이에요. 컴퓨터에는 그대로 있어요."
 PICTURES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+
+
+def prune() -> None:
+    cutoff = time.time() - 86400
+    for folder in SHOWN.glob("*"):
+        if re.fullmatch(r"[0-9a-f]{32}|\.making-.*", folder.name) and folder.is_dir() and folder.stat().st_mtime < cutoff:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+async def cleanup() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(prune)
+        except OSError as exc:
+            log.warning("preview cleanup: %s", type(exc).__name__)
+        await asyncio.sleep(3600)
 
 
 def shown(path: Path) -> dict:
@@ -72,6 +91,7 @@ def _drawn(path: Path, kind: str, what: str) -> dict:
                     raise
         finally:
             shutil.rmtree(making, ignore_errors=True)
+    os.utime(folder, None)
     urls = [f"media/papers/{folder.name}/{file.name}" for file in sorted(folder.iterdir())]
     if not urls:
         raise ValueError("no page")
@@ -169,7 +189,8 @@ def _paragraphs(body: ElementTree.Element) -> Iterator[dict]:
 
 def _word(path: Path) -> Iterator[dict]:
     with zipfile.ZipFile(path) as packed:
-        yield from _paragraphs(_part(packed, "word/document.xml").find(f"{W}body"))
+        if (body := _part(packed, "word/document.xml").find(f"{W}body")) is not None:
+            yield from _paragraphs(body)
 
 
 def _sheets(path: Path) -> Iterator[dict]:

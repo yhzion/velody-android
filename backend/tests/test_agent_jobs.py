@@ -115,15 +115,17 @@ class AgentJobsTest(JobsCase):
 
     def test_the_documents_it_has_placed_are_known_after_it_ends(self):
         job = agent_jobs.start("비교표 만들어 줘", "부탁")
-        for number, kind in ((1, "place"), (2, "place"), (3, "move")):
+        for number, kind, name in ((1, "place", "a"), (2, "place", "b"), (3, "move", "c"), (4, "place", "a")):
             (job.acts_dir / str(number)).mkdir(parents=True)
-            (job.acts_dir / str(number) / "act.json").write_text(json.dumps({"id": "a", "kind": kind, "files": [{"to": f"/home/him/Documents/{number}.md"}]}))
-        agent_jobs.settle(job, 1, True, "놓았다")
-        agent_jobs.settle(job, 1, True, "놓았다")
+            (job.acts_dir / str(number) / "act.json").write_text(json.dumps({"id": "a", "kind": kind, "files": [{"to": f"/home/him/Documents/{name}.md"}]}))
+        agent_jobs.settle(job, 1, False, "저장하지 못했다")
+        agent_jobs.settle(job, 4, True, "놓았다")
+        agent_jobs.settle(job, 4, True, "놓았다")
         agent_jobs.settle(job, 2, False, "보스가 거절했다. 하지 않았다")
         agent_jobs.settle(job, 3, True, "옮겼다")
         (back,) = self.restarted()
-        self.assertEqual(back.files, ["/home/him/Documents/1.md"])
+        self.assertEqual(back.files, ["/home/him/Documents/a.md"])
+        self.assertEqual(back.places, {"/home/him/Documents/a.md": "done", "/home/him/Documents/b.md": "not done"})
 
     def private(self):
         job = agent_jobs.start("새 메일 알려 줘", "부탁 " + PRIVATE, private=True)
@@ -344,6 +346,41 @@ class HandOverTest(JobsCase, ActionsCase):
         patch = mock.patch.object(means, "PATH", Path(tempfile.mkdtemp()) / "means.json")
         patch.start()
         self.addCleanup(patch.stop)
+
+    def test_document_save_and_report_agree_after_the_phone_reconnects(self):
+        home = Path(self.tmp.name)
+        source = home / "draft.md"
+        source.write_text("# 보고서\n\n완성본")
+        db = home / "memory.db"
+        store = memory.Memory(db)
+        a = self.make(memory=store, agent=agent_jobs)
+        a.roles.text = "문서에 저장했어요."
+
+        async def story(name, conflicted):
+            path = home / "Documents/벨로디" / name
+            job = agent_jobs.start("보고서 저장해 줘", "부탁", device="fold")
+            folder = job.acts_dir / "1"
+            act = agent_acts.freeze("place", {"files": [{"from": "/work/draft.md", "to": str(path)}]}, {"work": home}, folder)
+            if conflicted:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("다른 작업이 만든 파일")
+            await a._do(job, 1, act, folder)
+            self.left(job, out="문서에 저장했어요.")
+            a.phones.clear()
+            await a.follow(job, "m0")
+            self.assertFalse(job.told)
+            phone = self.phone(a)
+            await a._catch_up(phone, [tell for _, tell in a._late.pop(job.device)])
+            restored = memory.Memory(db)
+            task = next(row for row in restored.kept()["tasks"] if row["id"] == job.id)
+            return path, task, restored.kept_file(job.id, 0), phone.reports
+
+        with mock.patch.object(agent_acts, "HOME", home), mock.patch.object(agent_acts.agent_reach, "HOME", home):
+            path, task, link, reports = run(story("완성.md", False))
+            self.assertEqual((path.read_text(), task["state"], link, reports), (source.read_text(), "done", str(path), ["문서에 저장했어요."]))
+            path, task, link, reports = run(story("경합.md", True))
+            self.assertEqual((path.read_text(), task["state"], task["result"], link, reports),
+                             ("다른 작업이 만든 파일", "failed", "문서를 저장하지 못했어요.", "", ["문서를 저장하지 못했어요."]))
 
     def test_his_words_are_kept_while_something_runs_and_the_job_goes_next(self):
         """2026-12-25 07:44: his correction of a schedule was refused while other work was on. It is kept: the job waits, and begins once that is over."""

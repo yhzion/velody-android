@@ -714,6 +714,7 @@ class Memory:
                 "ON CONFLICT(job) DO UPDATE SET ended = excluded.ended, state = excluded.state, result = excluded.result",
                 (job_id, at, ended, order, state, result),
             )
+            conn.execute("DELETE FROM task_files WHERE job = ? AND n >= ?", (job_id, len(files)))
             conn.executemany("INSERT OR REPLACE INTO task_files (job, n, path) VALUES (?,?,?)", [(job_id, n, path) for n, path in enumerate(files)])
 
     def archive(self, since: float, until: float, about: str = "") -> dict:
@@ -767,7 +768,7 @@ class Memory:
     def kept_file(self, job_id: str, n: int) -> str:
         """Where the ``n``th document of a piece of work is; "": there is none."""
         with self._connect() as conn:
-            row = conn.execute("SELECT path FROM task_files WHERE job = ? AND n = ?", (job_id, n)).fetchone()
+            row = conn.execute("SELECT path FROM task_files JOIN tasks USING (job) WHERE job = ? AND n = ? AND tasks.state != 'replaced'", (job_id, n)).fetchone()
         return row["path"] if row else ""
 
     def fresh(self, device: str) -> int:

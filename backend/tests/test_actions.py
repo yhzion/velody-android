@@ -461,7 +461,7 @@ class FakeAgent:
 
     def start(self, order, prompt, *, device="", tabs=False, agreed=False, private=False, read=False, after=None):
         self._take(prompt)
-        self.jobs.append(SimpleNamespace(id=f"j{len(self.jobs)}", order=order, device=device, tabs=tabs, agreed=agreed, private=private, read=[], began_read=read, after=after, at=time.time(), ended=0.0, state="working", came={}, files=[], acts=[], waits="", told=False, launched=self.launches,
+        self.jobs.append(SimpleNamespace(id=f"j{len(self.jobs)}", order=order, device=device, tabs=tabs, agreed=agreed, private=private, read=[], began_read=read, after=after, at=time.time(), ended=0.0, state="working", came={}, files=[], places={}, acts=[], waits="", told=False, launched=self.launches,
                                          result="", at_=time.monotonic()))
         return self.jobs[-1]
 

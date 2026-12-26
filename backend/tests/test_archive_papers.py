@@ -12,7 +12,7 @@ from websockets.datastructures import Headers
 from websockets.http11 import Request
 from websockets.server import ServerProtocol
 
-from test_stage_sandbox import HOME, StageTest, common, director
+from test_stage_sandbox import HOME, TOKEN, StageTest, common, director
 
 import cards
 import paper
@@ -51,9 +51,11 @@ def packed(name: str, parts: dict[str, str]) -> Path:
     return path
 
 
-def served(url: str):
+def served(url: str, owner=True, **headers):
     connection = SimpleNamespace(remote_address=("127.0.0.1", 50000), respond=ServerProtocol().reject)
-    return asyncio.run(director.process_request(connection, Request("/" + url, Headers({"Host": "127.0.0.1:8122"}))))
+    if owner:
+        headers["Cookie"] = f"velody={TOKEN}"
+    return asyncio.run(director.process_request(connection, Request("/" + url, Headers({"Host": "127.0.0.1:8122", **headers}))))
 
 
 class ShownTest(StageTest):
@@ -78,6 +80,7 @@ class ShownTest(StageTest):
         self.program.side_effect = pdftoppm
         got = paper.shown(document("조사.pdf", b"%PDF-1.4"))
         self.assertEqual([served(url).body for url in got["pages"]], [b"jpg1", b"jpg2"])
+        self.assertEqual(served(got["pages"][0], False).status_code, 403)
         self.assertFalse(got.get("more"))
 
     def test_a_page_of_html_is_given_out_shut_in_with_no_way_out(self) -> None:
@@ -85,15 +88,41 @@ class ShownTest(StageTest):
         answer = served(got["html"])
         rules = answer.headers["Content-Security-Policy"]
         self.assertEqual(answer.status_code, 200)
-        self.assertIn("sandbox allow-scripts", rules)
+        self.assertIn("sandbox;", rules)
         self.assertIn("default-src 'none'", rules)
+        self.assertNotIn("allow-scripts", rules)
         self.assertNotIn("allow-same-origin", rules)
+        self.assertEqual(answer.headers["Cache-Control"], "no-store")
         self.assertIn("frame-src 'self'", served("index.html").headers["Content-Security-Policy"])
+
+    def test_old_previews_expire_without_removing_the_original(self):
+        original = document("과거.html", "<p>과거</p>")
+        url = paper.shown(original)["html"]
+        with mock.patch.object(paper.time, "time", return_value=paper.time.time() + 90000):
+            paper.prune()
+        self.assertEqual(served(url).status_code, 404)
+        self.assertEqual(original.read_text(), "<p>과거</p>")
+
+    def test_only_a_current_playback_link_serves_the_episode_and_its_ranges(self):
+        media = director.podcast_media
+        episode = "velody-pod-" + "ae" * 16
+        with mock.patch.object(media, "TOKEN_FILE", common.TOKEN_FILE), mock.patch.object(media, "FOLDER", HOME):
+            media.episode_file(episode).write_bytes(b"episode")
+            url = media.playback_url("", episode, media.signing_key())[1:]
+            self.assertEqual(served(url, False).body, b"episode")
+            for span, expected in [("bytes=0-2", b"epi"), ("bytes=3-", b"sode")]:
+                response = served(url, False, Range=span)
+                self.assertEqual((response.status_code, response.body, response.headers["Cache-Control"]), (206, expected, "no-store"))
+            for wrong in (url.split("?")[0], url.replace(episode, "velody-pod-" + "bc" * 16), url[:-1] + ("0" if url[-1] != "0" else "1")):
+                self.assertEqual(served(wrong, False).status_code, 403)
+            with mock.patch.object(media.time, "time", return_value=media.time.time() + media.LIFETIME_S + 1):
+                self.assertEqual(served(url, False).status_code, 403)
 
     def test_what_cannot_be_shown_is_said_and_a_link_is_not_followed(self) -> None:
         self.assertIn("note", paper.shown(document("모음.zip", b"PK")))
         self.assertIn("note", paper.shown(DOCS / "없는.md"))
         self.assertIn("note", paper.shown(document("깨진.docx", b"not a zip")))
+        self.assertIn("note", paper.shown(packed("본문없음.docx", {"word/document.xml": "<document/>"})))
         (HOME / "secret.txt").write_text("secret")
         link = DOCS / "link.txt"
         link.symlink_to(HOME / "secret.txt")
@@ -130,6 +159,12 @@ class OpenTest(StageTest):
         for wrong in ({"value": "a", "n": 1}, {"value": "a", "n": -1}, {"value": str(DOCS / "비교.md"), "n": 0}, {"value": "a"}):
             with self.subTest(wrong):
                 self.assertIn("note", self.ask(do="open", **wrong))
+
+    def test_a_removed_or_replaced_reference_is_not_opened(self) -> None:
+        self.memory.keep_task("a", "안경 비교해 줘", "done", 1.0, 2.0)
+        self.assertIn("note", self.ask(do="open", value="a", n=0))
+        self.memory.keep_task("a", "안경 비교해 줘", "replaced", 1.0, 2.0, "", [str(DOCS / "비교.md")])
+        self.assertIn("note", self.ask(do="open", value="a", n=0))
 
 
 if __name__ == "__main__":

@@ -67,6 +67,7 @@ class Job:
     work: str = ""  # the folder of its files and its conversation, which a later job may go on with
     came: dict = field(default_factory=dict)  # the number of an act -> what came of it: kept with the job, for the folder of a private one goes when it ends
     files: list = field(default_factory=list)  # where the documents it has placed for him are; none of those of a job that reads his mail or calendar
+    places: dict[str, str] = field(default_factory=dict)
     acts: list = field(default_factory=list, repr=False)  # the numbers of what waits to be done
     waits: str = field(default="", repr=False)  # the question that waits for his button
     looked: float = field(default=0.0, repr=False)
@@ -253,7 +254,18 @@ def start(order: str, prompt: str, *, device: str = "", tabs: bool = False, agre
     return job
 
 
+def placement_problem(job) -> str:
+    outcomes = job.places.values()
+    if "unsure" in outcomes:
+        return "문서가 모두 저장됐는지 확인하지 못했어요." if job.files else "문서가 저장됐는지 확인하지 못했어요."
+    if "not done" in outcomes or "partly" in outcomes:
+        return "일부 문서를 저장하지 못했어요." if job.files or "partly" in outcomes else "문서를 저장하지 못했어요."
+    return ""
+
+
 def _end(job: Job, state: str, result: str = "") -> None:
+    if state in ("done", "failed") and (problem := placement_problem(job)):
+        state, result = "failed", problem
     job.state, job.result, job.ended, job.acts, job.waits = state, result, time.time(), [], ""
     _save(job)
     if not job.private or state != "done":
@@ -332,12 +344,15 @@ def taken_up(job: Job, number: int) -> None:
 def _came(job: Job, number: int, outcome: str) -> None:
     """Keeps what came of an act with the job. A leave to search changes nothing outside and is not kept."""
     with _lock:
-        if str(number) not in job.came or outcome == "done":
-            asked = act(job, number)[0]
-            if asked["kind"] == "web" and str(number) not in job.came:
-                return
-            if asked["kind"] == "place" and outcome == "done" and not job.private:
-                job.files += [file["to"] for file in asked["files"] if file["to"] not in job.files]
+        asked = act(job, number)[0]
+        if asked["kind"] == "web":
+            return
+        if asked["kind"] == "place" and not job.private:
+            for file in asked["files"]:
+                path = file["to"]
+                job.places[path] = outcome
+                if outcome == "done" and path not in job.files:
+                    job.files.append(path)
         job.came[str(number)] = outcome
         _save(job)
 

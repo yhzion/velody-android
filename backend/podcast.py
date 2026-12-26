@@ -3,7 +3,6 @@ Velody and Sofie, and ``tools/podcast/voices.py`` speaks it in two voices of the
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
@@ -11,6 +10,7 @@ import subprocess
 import tempfile
 import wave
 from pathlib import Path
+from uuid import uuid4
 
 import roles as role_pool
 
@@ -79,8 +79,8 @@ def make(roles, label: str, found: dict, folder: Path) -> dict:
              if isinstance(line, dict) and line.get("who") in HOSTS and str(line.get("text") or "").strip()][:LINES]
     if not lines:
         raise ValueError("the writer wrote no lines")
-    episode = f"velody-pod-{hashlib.sha1(json.dumps(lines, ensure_ascii=False).encode()).hexdigest()[:8]}"
-    folder.mkdir(parents=True, exist_ok=True)
+    episode = f"velody-pod-{uuid4().hex}"
+    folder.mkdir(parents=True, mode=0o700, exist_ok=True)
     duration = voice(lines, folder / f"{episode}.m4a")
     log.info("episode %s: %d lines, %.0f s", episode, len(lines), duration / 1000)
     topics = [str(topic)[:40] for topic in script.get("topics") or () if str(topic).strip()][:5]

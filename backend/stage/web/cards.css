@@ -74,6 +74,7 @@ body:has(#onair.on) #sign { max-width: calc(100% - 202px); }
 
 /* The archive: a box in the corner, and on it the count of the work that has come to an end since he last looked. */
 #kept { position: fixed; z-index: 24; right: 6px; top: 44px; width: 44px; height: 40px; padding: 0; display: grid; place-items: center; border: 0; background: none; color: var(--k-quiet); cursor: pointer; }
+#kept[hidden] { display: none; }
 #kept::before { content: ''; position: absolute; inset: 6px 7px; border-radius: 14px; border: 1px solid #ffffff30; background: #11141dd9; }
 #kept svg { position: relative; width: 17px; height: 17px; }
 #kept b { position: absolute; right: 0; top: 1px; box-sizing: border-box; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: #ff6b5e; color: #1d0503; font: 800 11px/18px var(--ui); font-variant-numeric: tabular-nums; }

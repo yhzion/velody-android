@@ -2985,6 +2985,8 @@ function setOnAir(on) {
   sessionStorage.setItem('onair', on ? '1' : '');
   showOnAir();
   send({ type: 'onair', on });
+  if (on) archive.close();
+  send({ type: 'archive', do: 'count' });
   if (on) tellAgain(); // the song and her voice are not on the screen the server keeps
 }
 if (WATCH || !APP) airEl.remove();
