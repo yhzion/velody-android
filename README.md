@@ -37,6 +37,9 @@
 | 노래 후반에 벨로디가 마이크를 건네면 | 화면의 가사를 함께 부르면 됩니다. 어울리는 노래에서만 나오고, 부르는 소리는 부탁으로 듣지 않습니다 |
 | "직원들이 신년이라 모였는데 자기소개랑 힘이 되는 말 좀 해 줘" | 앞에 있는 사람들에게 바로 인사와 농담을 건네고, 그사이 회사를 찾아보고 그 사람들에게 맞는 이야기로 이어 갑니다 |
 | "대화 지원 켜 줘" | 소리를 내지 않고 곁에서 오가는 말을 적으면서, 모르는 말과 필요한 정보를 [카드로 보여 줍니다](docs/conversation-support.md). 예배의 말씀과 찬송, 회의에서 정한 것도 나옵니다 |
+| "보관함 보여 줘", "지난주에 맡긴 일 보여 줘" | 저절로 남은 대화와 맡긴 일을 화면에 보여 주고 간추려 말합니다 |
+| 화면 오른쪽 위의 보관함 아이콘을 누르면 | 맡긴 일과 대화를 읽고 낱말로 찾습니다. 맡긴 일이 저장한 문서는 눌러서 바로 읽습니다. 새로 끝난 일의 개수가 아이콘에 붙습니다 |
+| "어제 얘기한 거 팟캐스트로 만들어 줘" | 보관함의 내용을 두 목소리가 이야기하는 팟캐스트로 만들어 틀어 줍니다 |
 | "지난번 회의에서 가격을 얼마로 정했지?" | 전에 나눈 말과 회의 기록에서 뜻이 같은 것을 찾아 답합니다 |
 | "지금 내가 결정해야 하는 거 있어?" | 작업 세션을 살펴 결정이 필요한 일을 쉬운 말로 알려 줍니다 |
 | "벨로디 설정에 이런 기능 추가해 줘" | 구현을 맡기고, 병합 전에 물어서 화면의 버튼을 눌러야만 적용하고, 새 버전이 나오면 폰 업데이트까지 이어 갑니다 |
@@ -103,11 +106,16 @@ python3 tools/stage/health.py           # 모든 부분이 답하는지 한눈�
 | `velody-vectors` | `127.0.0.1:8192` | 그림을 부분마다 움직이는 삽화로 (SAM 3.1) |
 | `velody-songs` | `127.0.0.1:23765` | 노래 모델 |
 
-보고용 TTS(`tts-serve`, `127.0.0.1:18765`)와 언어 모델 연결(OpenCodeX, `127.0.0.1:10100`)은 저장소 밖에서 관리합니다. 화면 쪽에는 `ffmpeg`, `yt-dlp`, `uv`, `omp`, `acemusic` 명령도 필요합니다. 기록은 `journalctl --user -u velody-stage -f`처럼 봅니다.
+보고용 TTS(`tts-serve`, `127.0.0.1:18765`)와 언어 모델 연결(OpenCodeX, `127.0.0.1:10100`)은 저장소 밖에서 관리합니다. 화면 쪽에는 `ffmpeg`, `yt-dlp`, `uv`, `omp`, `acemusic`, `pdftoppm`(poppler-utils) 명령도 필요합니다. 기록은 `journalctl --user -u velody-stage -f`처럼 봅니다.
 
 노래는 `yt-dlp`가 유튜브에서 받아 옵니다. 유튜브가 이 컴퓨터를 로봇으로 의심하면 노래를 주지 않습니다("Sign in to confirm you're not a bot"). 2026-12-25에는 밤새 안무를 배운 뒤 두 시간 동안 그랬고, 아침에 부른 노래가 나오지 않았습니다. 지금은 유튜브가 거절하면 그날 밤의 학습이 멈추고, 학습이 끝나는 시각(7시) 두 시간 전부터는 유튜브에 아무것도 묻지 않습니다.
 
-거절하는 동안에도 노래를 받아 오려면 유튜브에 로그인한 쿠키 파일을 `~/.config/velody/youtube-cookies.txt`에 둡니다. `VELODY_YOUTUBE_COOKIES`로 다른 곳을 정할 수 있습니다. 파일은 Netscape 형식이어야 하고, [yt-dlp 안내](https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp)대로 내보냅니다. 벨로디는 유튜브가 거절할 때만 이 계정으로 받아 오고, 밤의 안무 학습은 쓰지 않습니다. yt-dlp는 이렇게 쓴 계정이 막힐 수 있다고 밝히고 있으니, 노래를 받는 데만 쓸 계정을 따로 만들어 두는 것이 안전합니다.
+거절하는 동안에는 유튜브에 로그인한 쿠키로 노래를 받아 옵니다. 쿠키는 두 곳에서 오고, 최근에 쓰인 파일을 먼저 씁니다.
+
+- **맥의 브라우저**: 가지고 있는 쿠키로도 거절되면 맥의 ego lite 브라우저에서 유튜브 쿠키를 새로 가져와 `~/.config/velody/youtube-cookies-mac.txt`에 둡니다. 맥이 켜져 있고, 그 브라우저가 유튜브에 로그인되어 있고, `ego://flags/#allow-ego-node-cdp-cookie-reads`가 켜져 있어야 합니다. 맥에는 5분에 한 번까지만 묻습니다. 스크립트를 맥에서 실행하는 명령은 `ego-browser`이고, `VELODY_EGO_BROWSER`로 바꿀 수 있습니다.
+- **직접 내보낸 파일**: `~/.config/velody/youtube-cookies.txt`에 둡니다. `VELODY_YOUTUBE_COOKIES`로 다른 곳을 정할 수 있습니다. 파일은 Netscape 형식이어야 하고, [yt-dlp 안내](https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp)대로 내보냅니다. 맥에서 가져온 쿠키는 이 파일을 덮어쓰지 않습니다.
+
+벨로디는 유튜브가 거절할 때만 이 계정으로 받아 오고, 밤의 안무 학습은 쓰지 않습니다. yt-dlp는 이렇게 쓴 계정이 막힐 수 있다고 밝히고 있으니, 노래를 받는 데만 쓸 계정을 따로 만들어 두는 것이 안전합니다.
 
 게이트웨이의 선택 설정(서비스 환경변수):
 
@@ -191,6 +199,8 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 | `backend/connectors.py` | 앱 설정에 보이는 연결의 목록(하나 더하려면 여기에 적기)과 그 상태 |
 | `backend/company_calendar.py` | 회사 일정에서 제목, 장소, 시간만 가져와 하루씩 말하기. 연결된 계정이 없으면 Outlook이 게시한 일정(ICS)을 읽는다 |
 | `backend/rex_observer.py`, `context_monitor.py`, `dev_loop.py` | 작업 세션 관찰, 음성 개발 루프 |
+| `backend/coordinator.py` | 코디네이터: 새 요청을 하던 작업에 더할지 새로 만들지 정하고, 미결정 작업을 모으기 |
+| `backend/pr_refresh.py` | 열린 PR이 버전 번호와 변경 기록에서만 충돌하면 모델 없이 main을 합치기. 코드가 충돌하면 손대지 않는다 |
 | `backend/stage/director.py`, `streams.py`, `prompts.py`, `cues.py` | 화면을 쓰는 스트림, 프롬프트, 조각 해석, 서버 |
 | `backend/stage/lookup.py`, `finder.py` | 사실, 사진, 영상, 3D 자료 찾기 |
 | `backend/stage/maps.py` | 위치를 표시한 실제 지도 |

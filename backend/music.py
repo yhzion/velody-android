@@ -27,6 +27,8 @@ from urllib.parse import urlencode
 
 DEFAULT_CACHE_DIR = Path.home() / ".local/share/velody/music"
 COOKIE_FILE = Path(os.environ.get("VELODY_YOUTUBE_COOKIES", Path.home() / ".config" / "velody" / "youtube-cookies.txt"))  # his YouTube sign-in, when he has exported it (README)
+MAC_COOKIES = COOKIE_FILE.with_name("youtube-cookies-mac.txt")  # that of the browser on his Mac, taken from there (``refresh_cookies_from_mac``)
+EGO_BROWSER = os.environ.get("VELODY_EGO_BROWSER", "ego-browser")  # the command that runs a script in that browser (README)
 CACHE_CAP_BYTES = 2 * 1024**3
 USER_AGENT = "velody/1.0"
 TIMEOUT_S = 120
@@ -47,7 +49,7 @@ class MusicError(RuntimeError):
 
 class SignInRequired(MusicError):
     """YouTube would not give this computer the song as anybody: it asks him to sign in ("Sign in to confirm you're not a bot"). `signed`:
-    it would not as him either, with the cookies in ``COOKIE_FILE``."""
+    it would not as him either, with any of the cookies there are."""
 
     def __init__(self, why: str, signed: bool = False):
         super().__init__(why)
@@ -123,6 +125,8 @@ FORMAT_UNSOLVED = "bestaudio[ext=m4a][abr>100]"
 HELPER_IDLE_S = 3600.0
 SEARCH_S = 10.0  # a search takes about 1 s
 REFUSED_S = 2 * 3600.0  # so long YouTube went on refusing this computer (2026-12-25: from 06:02 to 08:03)
+REFRESH_S = 300.0  # so long his Mac is not asked for cookies again, whatever it has answered
+REFRESH_TIMEOUT_S = 30.0  # it answers in 1 to 2 s; one that sleeps does not answer at all
 
 
 class Helper:
@@ -253,10 +257,11 @@ def _help() -> None:
         with one(kind) as ytdlp:
             download(ytdlp, track_id, pattern)
 
-    def signed(track_id: str, pattern: str) -> None:
-        """The long way, as the account whose cookies are in ``COOKIE_FILE``: for a computer that YouTube refuses as anybody. A new yt-dlp
-        for every song, so that cookies he has renewed are his from the next song on."""
-        download(solved(cookiefile=str(COOKIE_FILE)), track_id, pattern)
+    def signed(track_id: str, how: list[str]) -> None:
+        """The long way, as the account whose cookies are in a file, `how` being the pattern and that file: for a computer that YouTube
+        refuses as anybody. A new yt-dlp for every song, so that cookies that have been renewed are used from the next song on."""
+        pattern, cookies = how
+        download(solved(cookiefile=cookies), track_id, pattern)
 
     def download(ytdlp: yt_dlp.YoutubeDL, track_id: str, pattern: str) -> None:
         ytdlp.params["outtmpl"] = {**ytdlp.params["outtmpl"], "default": pattern}
@@ -757,25 +762,99 @@ def here(track_id: str, cache_dir: str | Path = DEFAULT_CACHE_DIR) -> bool:
     return (Path(cache_dir) / f"{track_id}.m4a").exists()
 
 
-def _fetch_recording(track_id: str, pattern: str, runner, signed: bool) -> None:
-    """One try with yt-dlp: by the helper, and by its command line when it cannot. `signed`: as the account whose cookies are in
-    ``COOKIE_FILE``. What YouTube has refused is not asked for a second way."""
-    cookies = ["--cookies", str(COOKIE_FILE)] if signed else []
+def _fetch_recording(track_id: str, pattern: str, runner, cookies: Path | None) -> None:
+    """One try with yt-dlp: by the helper, and by its command line when it cannot. `cookies`: as the account whose cookies are in this file,
+    else as anybody. What YouTube has refused is not asked for a second way."""
     if runner is None:
         try:
-            if why := _helper.ask("sign in" if signed else "fetch", track_id, pattern):
+            if why := _helper.ask("sign in", track_id, [pattern, str(cookies)]) if cookies else _helper.ask("fetch", track_id, pattern):
                 log.info("fetch of %s took the long way: %s", track_id, why)
             return
         except SignInRequired:
             raise
         except MusicError as exc:
             log.warning("fetch of %s without the helper: %s", track_id, exc)
-    _run_ytdlp(["-f", FORMAT, "-x", "--audio-format", "m4a", *cookies, "-o", pattern, f"https://www.youtube.com/watch?v={track_id}"], runner)
+    signed = ["--cookies", str(cookies)] if cookies else []
+    _run_ytdlp(["-f", FORMAT, "-x", "--audio-format", "m4a", *signed, "-o", pattern, f"https://www.youtube.com/watch?v={track_id}"], runner)
+
+
+# The browser is asked for what it would send to YouTube, and for no cookie of Google's other sites.
+_COOKIES_JS = """const task = await createTaskSpace("velody-youtube-cookies-" + Date.now());
+try {
+  const got = await task.page("p1").cdp("Network.getCookies", {urls: ["https://www.youtube.com"]});
+  console.log("VELODY_COOKIES:" + JSON.stringify(got.cookies));
+} finally {
+  await task.finish({keep: []});
+}
+"""
+_SIGN_IN_COOKIES = {"SID", "__Secure-1PSID", "__Secure-3PSID"}
+
+
+def _netscape(cookies: list[dict]) -> str:
+    """The cookies of a browser, as its developer tools tell them, as the file that yt-dlp reads. One that goes with the browser ends at 0."""
+    rows = [(c["domain"], str(c["domain"].startswith(".")).upper(), c["path"], str(c["secure"]).upper(), str(max(0, int(c["expires"]))), c["name"], c["value"]) for c in cookies]
+    return "\n".join(["# Netscape HTTP Cookie File", *sorted("\t".join(row) for row in rows)]) + "\n"
+
+
+def refresh_cookies_from_mac() -> bool:
+    """Puts the YouTube cookies of the browser on his Mac into ``MAC_COOKIES``. False when there are none to be had, or only those that are
+    in it already. No cookie is ever logged."""
+    if not (browser := shutil.which(EGO_BROWSER)):
+        return False
+    try:
+        done = subprocess.run([browser, "nodejs"], input=_COOKIES_JS, capture_output=True, text=True, timeout=REFRESH_TIMEOUT_S)
+        told = re.search(r"^VELODY_COOKIES:(.*)$", f"{done.stdout}\n{done.stderr}", re.MULTILINE)  # what a script prints comes by either
+        if not told:
+            log.warning("no cookies from the Mac (%d): %s", done.returncode, done.stderr.strip()[-200:])
+            return False
+        cookies = json.loads(told[1])
+        if not _SIGN_IN_COOKIES & {c["name"] for c in cookies}:
+            log.warning("no cookies from the Mac: its browser is not signed in to YouTube")
+            return False
+        text = _netscape(cookies)
+        if MAC_COOKIES.exists() and MAC_COOKIES.read_text() == text:
+            return False
+        MAC_COOKIES.parent.mkdir(parents=True, exist_ok=True)
+        half = MAC_COOKIES.with_suffix(f".{os.getpid()}")
+        half.touch(0o600)
+        half.write_text(text)
+        half.replace(MAC_COOKIES)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        log.warning("no cookies from the Mac: %s", exc)
+        return False
+    log.info("%d cookies taken from the Mac", len(cookies))
+    return True
+
+
+_mac_asking = threading.Lock()
+_mac_asked_at = float("-inf")
+_mac_brought = 0  # how often new cookies have come from there
+
+
+def _sign_ins() -> Iterator[Path]:
+    """The cookies to ask YouTube with, for as long as it refuses: those that are here, the last written first; then new ones from his Mac."""
+    global _mac_asked_at, _mac_brought
+    before = _mac_brought
+    yield from sorted((f for f in (COOKIE_FILE, MAC_COOKIES) if f.exists()), key=lambda f: f.stat().st_mtime, reverse=True)
+    with _mac_asking:  # of two songs that are refused at once, the second waits for what the first one gets
+        if _mac_brought == before and time.monotonic() - _mac_asked_at >= REFRESH_S:
+            _mac_asked_at = time.monotonic()
+            _mac_brought += refresh_cookies_from_mac()
+    if _mac_brought != before:
+        yield MAC_COOKIES
+
+
+def _ways(sign_in: bool) -> Iterator[Path | None]:
+    """As anybody (None), unless YouTube has just refused this computer and there are cookies; then as him."""
+    if not (sign_in and refused() and (COOKIE_FILE.exists() or MAC_COOKIES.exists())):
+        yield None
+    if sign_in:
+        yield from _sign_ins()
 
 
 def prepare(track_id: str, cache_dir: str | Path = DEFAULT_CACHE_DIR, runner=None, sign_in: bool = True) -> Path:
     """The recording, fetched with yt-dlp when it is not in the cache. Where YouTube refuses this computer as anybody (``SignInRequired``)
-    and he has put his YouTube cookies in ``COOKIE_FILE``, the song is asked for signed in, and for ``REFUSED_S`` so are the next ones.
+    the song is asked for with his YouTube cookies, those he has exported or those of his Mac, and for ``REFUSED_S`` so are the next ones.
     ``sign_in`` False: as anybody only, as for a night of learning, which asks for so much that it must not be as him."""
     if not isinstance(track_id, str) or not _TRACK_ID_RE.fullmatch(track_id):
         raise ValueError(f"invalid track id: {track_id!r}")
@@ -787,20 +866,17 @@ def prepare(track_id: str, cache_dir: str | Path = DEFAULT_CACHE_DIR, runner=Non
         _trim_cache(cache, keep=target)
         return target
     pattern = str(cache / f"{track_id}.%(ext)s")
-    cookies = sign_in and COOKIE_FILE.exists()
-    ways = [cookies and refused()]  # as anybody, unless YouTube has just refused this computer; then as him
-    if cookies and not ways[0]:
-        ways.append(True)
-    for signed in ways:
+    refusal: SignInRequired | None = None
+    for cookies in _ways(sign_in):
+        if cookies and refusal and not refusal.signed:
+            log.warning("YouTube refuses this computer as anybody: %s is asked for signed in", track_id)
         try:
-            _fetch_recording(track_id, pattern, runner, signed)
+            _fetch_recording(track_id, pattern, runner, cookies)
             break
         except SignInRequired as why:
-            if signed:
-                raise SignInRequired(f"{why} (signed in with {COOKIE_FILE.name})", signed=True) from None
-            if not cookies:
-                raise
-            log.warning("YouTube refuses this computer as anybody: %s is asked for signed in", track_id)
+            refusal = SignInRequired(f"{why} (signed in with {cookies.name})", signed=True) if cookies else why
+    else:
+        raise refusal
     if not target.exists():
         raise MusicError(f"yt-dlp did not produce {target.name}")
     os.utime(target, None)
