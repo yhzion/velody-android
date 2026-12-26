@@ -11,15 +11,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,29 +37,44 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.SecureFlagPolicy
 import io.github.yhzion.velody.AppUpdater
 import io.github.yhzion.velody.UpdateInfo
 import io.github.yhzion.velody.UpdateState
 import io.github.yhzion.velody.voice.Connection
 import io.github.yhzion.velody.voice.UpdateLock
 import io.github.yhzion.velody.voice.UiState
+import io.github.yhzion.velody.voice.VoiceController
 import io.github.yhzion.velody.voice.VoiceControllerApi
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/**
+ * [broadcast] is how the web page that shows this screen stands, as the page itself says it: a touch of the switch only
+ * asks. Null while the page cannot do it. A controller that is not the real one looks for no update by itself.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsSheet(
+internal fun SettingsSheet(
     ui: UiState,
     controller: VoiceControllerApi,
+    broadcast: Broadcast?,
+    onBroadcast: (Boolean) -> Unit,
     onDismiss: () -> Unit,
     onRequestPermissions: () -> Unit,
+    checkAtOnce: Boolean = controller is VoiceController,
 ) {
+    var confirmOff by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var hostText by remember(ui.settings.serverHost) { mutableStateOf(ui.settings.serverHost) }
@@ -152,10 +171,13 @@ fun SettingsSheet(
         }
     }
 
-    LaunchedEffect(Unit) { checkUpdate() }
+    LaunchedEffect(Unit) { if (checkAtOnce) checkUpdate() }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        properties = ModalBottomSheetProperties(
+            securePolicy = if (broadcast?.enabled == true) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit,
+        ),
         containerColor = Color(0xFF0E121C),
         contentColor = Color(0xFFF2F4FF),
     ) {
@@ -168,6 +190,32 @@ fun SettingsSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("설정", fontSize = 28.sp, fontWeight = FontWeight.Bold)
+
+            SettingsToggle(
+                title = "날짜와 시간 표시",
+                subtitle = "왼쪽 위에 보여 줘요",
+                checked = ui.settings.showClock,
+                onCheckedChange = { controller.updateSettings(ui.settings.copy(showClock = it)) },
+                modifier = Modifier.semantics { contentDescription = "날짜와 시간 표시" },
+            )
+
+            Text("발표", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
+            SettingsToggle(
+                title = "화면 송출",
+                subtitle = when {
+                    broadcast == null -> "화면이 준비되면 켤 수 있어요"
+                    !broadcast.enabled -> "발표 화면에 휴대전화 화면과 소리를 공유해요"
+                    broadcast.watching -> "발표 화면에 송출하고 있어요"
+                    else -> "발표 화면 연결을 기다리고 있어요"
+                },
+                checked = broadcast?.enabled == true,
+                onCheckedChange = { on ->
+                    if (on) onDismiss() // first, so that nothing of the settings is on the screen when it is shown
+                    onBroadcast(on)
+                },
+                modifier = Modifier.semantics { contentDescription = "화면 송출" },
+                enabled = broadcast != null,
+            )
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("연결 상태", fontSize = 20.sp, modifier = Modifier.weight(1f))
@@ -212,6 +260,9 @@ fun SettingsSheet(
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("토큰") },
                 singleLine = true,
+                // Always hidden: somebody may be watching this screen. As a password it is not learnt by the keyboard either.
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
             )
             Button(
                 onClick = {
@@ -229,12 +280,6 @@ fun SettingsSheet(
                 subtitle = "대화 중에 화면이 꺼지지 않아요",
                 checked = ui.settings.keepScreenOn,
                 onCheckedChange = { controller.updateSettings(ui.settings.copy(keepScreenOn = it)) },
-            )
-            SettingsToggle(
-                title = "시계 표시",
-                subtitle = "왼쪽 위에 시간과 배터리를 보여 줘요",
-                checked = ui.settings.showClock,
-                onCheckedChange = { controller.updateSettings(ui.settings.copy(showClock = it)) },
             )
 
             OutlinedButton(onClick = onRequestPermissions, modifier = Modifier.fillMaxWidth()) {
@@ -312,9 +357,29 @@ fun SettingsSheet(
                     }
                 }
             }
+
+            OutlinedButton(
+                onClick = { confirmOff = true },
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "벨로디 끄기" },
+            ) {
+                Text("벨로디 끄기", fontSize = 20.sp, color = Color(0xFFFF9B9B))
+            }
             Spacer(Modifier.height(4.dp))
         }
     }
+
+    if (confirmOff) AlertDialog(
+        onDismissRequest = { confirmOff = false },
+        title = { Text("벨로디를 끌까요?") },
+        text = { Text("마이크와 노래를 끄고 서버 연결과 위치 갱신을 멈춥니다. 직접 켤 때까지 꺼져 있습니다.") },
+        confirmButton = {
+            TextButton(onClick = {
+                controller.power(false)
+                onDismiss() // turned on again, she does not come back with the settings open
+            }) { Text("끄기") }
+        },
+        dismissButton = { TextButton(onClick = { confirmOff = false }) { Text("취소") } },
+    )
 }
 
 /** How something stands, in a word. */
