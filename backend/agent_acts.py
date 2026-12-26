@@ -515,10 +515,11 @@ def _is(file: dict) -> str:
 READS = SCRIPT  # characters of files that he is given to read before he presses, when they stay with him: one whole file
 
 
-def _texts(files: list[tuple[str, dict]], room: float = math.inf) -> str:
-    """What stands in files that are asked about, and of which it cannot be seen here. A text is shown whole or, past ``room`` characters in all, named as too long."""
+def _texts(files: list[tuple[str, dict]], room: float = math.inf, code: bool = False) -> str:
+    """What stands in files that are asked about, and of which it cannot be seen here. A text is shown whole or, past ``room`` characters in all, named as too long.
+    What is no paper is a program or a setting: it is only named, and shown whole when he asks for it (``code``)."""
     files = [(f"{name}/{held['name']}", held) for name, file in files for held in file.get("holds", ())] + [(name, file) for name, file in files if "holds" not in file]
-    shown, long, unseen = "", [], []
+    shown, long, unseen, folded = "", [], [], []
     for name, file in files:
         if "text" not in file:
             unseen.append(name)
@@ -526,7 +527,12 @@ def _texts(files: list[tuple[str, dict]], room: float = math.inf) -> str:
             long.append(f"{name} ({len(file['text']):,}자)")
         else:
             room -= len(file["text"])
-            shown += f"\n{name}에 적힌 것 전부:\n{file['text']}"
+            if code or Path(name).suffix.lower() in PAPERS:
+                shown += f"\n{name}에 적힌 것 전부:\n{file['text']}"
+            else:
+                folded.append(f"{name} ({len(file['text'].splitlines()):,}줄)")
+    if folded:
+        shown += f"\n코드는 바로 싣지 않았어요. ‘코드 보기’를 누르면 모두 보여요: {', '.join(folded)}"
     return shown + (f"\n길어서 여기에 싣지 않은 파일: {', '.join(long)}" if long else "") + (f"\n내용을 여기서 볼 수 없는 파일: {', '.join(unseen)}" if unseen else "")
 
 
@@ -535,8 +541,8 @@ def _inside(items: list[tuple[str, dict]]) -> str:
     return "".join(f"\n{name} 폴더에 든 파일: {', '.join(held['name'] for held in item['holds']) or '없음'}" + (f" 외 {item['more']:,}개" if item["more"] else "") for name, item in items if "holds" in item)
 
 
-def _files(files: list[dict]) -> str:
-    return (f"\n붙이는 파일 {len(files)}개: " + ", ".join(f"{file['name']} ({_size(file['size'])}{_is(file)})" for file in files) + _texts([(file["name"], file) for file in files])) if files else ""
+def _files(files: list[dict], code: bool) -> str:
+    return (f"\n붙이는 파일 {len(files)}개: " + ", ".join(f"{file['name']} ({_size(file['size'])}{_is(file)})" for file in files) + _texts([(file["name"], file) for file in files], code=code)) if files else ""
 
 
 def _read(act: dict) -> str:
@@ -552,9 +558,10 @@ def _taken(busy: list[str] | None) -> str:
     return f"\n그 시간에 이미 일정이 {len(busy)}개 있어요: {', '.join(busy)}" if busy else ""
 
 
-def question(act: dict) -> tuple[str, str, str] | None:
+def question(act: dict, code: bool = False) -> tuple[str, str, str] | None:
     """(what is shown, the button, what is said), all of it from what is frozen; None when it needs no press: a new paper in ``OURS``, or
-    papers that keep their names and only go to another of his folders, where nothing of his has just been."""
+    papers that keep their names and only go to another of his folders, where nothing of his has just been. ``code``: the programs and settings
+    among the files are shown whole too; where that changes nothing, there is none."""
     kind = act["kind"]
     if kind == "place":
         over = [file for file in act["files"] if file["over"] or file["left"]]
@@ -562,7 +569,7 @@ def question(act: dict) -> tuple[str, str, str] | None:
         if not over and not strange:
             return None
         text = f"파일 {len(over)}개를 새 내용으로 바꿀까요? 전 것은 따로 남아 있어요: " + ", ".join(_named(file["to"]) + _is(file) for file in over) if over else ""
-        text += ("\n" if over and strange else "") + (f"새 파일 {len(strange)}개를 여기에 놓을까요? " + ", ".join(_named(file["to"]) + _is(file) for file in strange) if strange else "") + _texts([(_named(file["to"]), file) for file in over + strange], READS)
+        text += ("\n" if over and strange else "") + (f"새 파일 {len(strange)}개를 여기에 놓을까요? " + ", ".join(_named(file["to"]) + _is(file) for file in strange) if strange else "") + _texts([(_named(file["to"]), file) for file in over + strange], READS, code)
         return text, "바꾸기" if over else "놓기", f"파일 {len(over) + len(strange)}개를 {'바꿀까요' if over else '놓을까요'}?"
     if kind == "move":
         asked = [move for move in act["moves"] if move["asks"]]
@@ -570,7 +577,7 @@ def question(act: dict) -> tuple[str, str, str] | None:
             return None
         named = [(_named(move["from"]), move) for move in asked]
         rest = f"\n그 밖에 {len(act['moves']) - len(asked)}개는 이름 그대로 옮겨요." if len(asked) < len(act["moves"]) else ""
-        return (f"{len(asked)}개를 옮기거나 이름을 바꿀까요?" + "".join(f"\n{_named(move['from'])} → {_named(move['to'])}" for move in asked) + rest + _inside(named) + _texts(named, READS),
+        return (f"{len(asked)}개를 옮기거나 이름을 바꿀까요?" + "".join(f"\n{_named(move['from'])} → {_named(move['to'])}" for move in asked) + rest + _inside(named) + _texts(named, READS, code),
                 "옮기기", f"{len(asked)}개를 옮기거나 이름을 바꿀까요?")
     if kind == "delete":
         names = ", ".join(f"{_named(p['path'])}{' 폴더 전체' if p['folder'] else ''} (파일 {p['files']:,}개, {_size(p['size'])})" if p["folder"] else f"{_named(p['path'])} ({_size(p['size'])})" for p in act["paths"])
@@ -579,7 +586,7 @@ def question(act: dict) -> tuple[str, str, str] | None:
     if kind == "mail":
         people = ", ".join(act["to"]) + (f", 참조 {', '.join(act['cc'])}" if act["cc"] else "") + (f", 숨은 참조 {', '.join(act['bcc'])}" if act["bcc"] else "")
         sender = mails.ADDRESS[act["from"]]
-        return (f"{people}에게 메일을 보낼까요?\n보내는 계정: {sender}\n제목: {act['subject']}{_files(act['files'])}{_read(act)}\n내용: {act['body']}", "메일 보내기",
+        return (f"{people}에게 메일을 보낼까요?\n보내는 계정: {sender}\n제목: {act['subject']}{_files(act['files'], code)}{_read(act)}\n내용: {act['body']}", "메일 보내기",
                 f"{sender}로 {len(act['to']) + len(act['cc']) + len(act['bcc'])}명에게 메일을 보낼까요? 받는 사람과 내용은 화면에 있어요.")
     if kind == "mail_move":
         word = {"trash": "휴지통에 버릴까요?", "archive": "보관함으로 옮길까요?", "spam": "스팸함으로 옮길까요?"}[act["to"]]
@@ -607,7 +614,7 @@ def question(act: dict) -> tuple[str, str, str] | None:
             note += f"\n참석자 {act['people']}명에게 취소 알림이 가요."
         return f"{calendars.TITLE[act['account']]}에서 지울까요?\n{act['title']}, {act['at']}{note}", "일정 지우기", "이 일정을 지울까요? 어느 일정인지는 화면에 있어요."
     if kind == "telegram":
-        return f"보스의 텔레그램으로 보낼까요?{_files(act['files'])}{_read(act)}\n내용: {act['body']}", "텔레그램 보내기", "보스의 텔레그램으로 보낼까요? 내용은 화면에 있어요."
+        return f"보스의 텔레그램으로 보낼까요?{_files(act['files'], code)}{_read(act)}\n내용: {act['body']}", "텔레그램 보내기", "보스의 텔레그램으로 보낼까요? 내용은 화면에 있어요."
     if kind == "web":
         asks = "그 사이 보스의 것을 더 읽었어요. 인터넷에서 계속 찾아볼까요?" if act["more"] else "보스의 파일이나 탭을 읽은 일이에요. 이제 인터넷에서도 찾아볼까요?"
         return (f"{asks} 검색 {act['searches']}번, 페이지 {act['pages']}쪽까지예요. 찾는 말에 읽은 내용이 섞일 수 있고, 어느 페이지를 여는지로도 조금은 새어 나갈 수 있어요.{_read(act)}\n첫 {act['what']}: {act['body']}", "찾아보기",
@@ -616,7 +623,7 @@ def question(act: dict) -> tuple[str, str, str] | None:
         where = "맥에서" if act["where"] == "mac" else "컴퓨터에서"
         return f"{where} 이 명령을 그대로 실행할까요? 무엇을 하는 명령인지 모르시면 누르지 마세요.\n{act['command']}", "명령 실행하기", f"{where} 명령 하나를 실행할까요? 명령은 화면에 그대로 있어요."
     if kind == "mac_place":
-        return f"맥의 {act['to']}에 파일을 놓을까요?{_files(act['files'])}", "맥에 놓기", "맥에 파일을 놓을까요?"
+        return f"맥의 {act['to']}에 파일을 놓을까요?{_files(act['files'], code)}", "맥에 놓기", "맥에 파일을 놓을까요?"
     if kind == "tab_new":
         return f"'{act['name']}' 탭을 새로 만들까요?" + (f"\n시킬 일: {act['body']}" if act["body"] else ""), "탭 만들기", f"'{act['name']}' 탭을 새로 만들까요?"
     tab = "'" + " / ".join(filter(None, (act["tab"]["session"], act["tab"]["tab"]))) + "' 탭" + (f"({act['tab']['title']})" if act["tab"]["title"] else "")

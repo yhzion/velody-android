@@ -2082,9 +2082,18 @@ class Actions:
         async def forbid(phone, *, proof) -> None:
             await settle("보스가 거절했다. 하지 않았다")
 
+        async def see(phone, *, proof) -> None:
+            """A program is on the screen only when he asks to see it (#291): then the same question again, with all of it, and not read aloud."""
+            nonlocal question
+            pressed_for(proof)
+            question = dataclasses.replace(question, text=whole, told=whole, heard=question.hint, buttons=[question.buttons[0], NO], pressed=[allow, forbid], shown_as=None, until=0.0)
+            await self.in_line(phone, [(question, put)], first=True)
+
         text, label, aloud = asks
-        question = Question(text, [{"label": label, "answer": f"네, {label}"}, NO], [allow, forbid], kind="order", told=text, button=True, hint=f"{aloud} {PRESS}",
-                            refused=partial(settle, "보스가 거절했다. 하지 않았다"))
+        whole = agent_acts.question(act, code=True)[0]
+        more = [({"label": "코드 보기", "answer": "코드 보기"}, see)] if whole != text else []
+        question = Question(text, [{"label": label, "answer": f"네, {label}"}, *(button for button, _ in more), NO], [allow, *(does for _, does in more), forbid],
+                            kind="order", told=text, button=True, hint=f"{aloud} {PRESS}", refused=partial(settle, "보스가 거절했다. 하지 않았다"))
 
         async def put(phone, shown: asyncio.Event) -> bool:
             if settled.is_set() or (await asyncio.to_thread(self.agent.look, job)).state != "working":
@@ -2093,9 +2102,10 @@ class Actions:
                 phone.context["private_until"] = time.time() + PRIVATE_S
                 if self.deps.memory is not None:
                     self.deps.memory.hush(PRIVATE_S)
-            job.waits = text
-            over = await self._ask(phone, shown, Turn(template="agent"), question)
-            if time.monotonic() >= question.until:
+            asked = question  # ``see`` puts another in its place while this one is being answered
+            job.waits = asked.told
+            over = await self._ask(phone, shown, Turn(template="agent"), asked)
+            if time.monotonic() >= asked.until:
                 await settle(NO_PRESS)
             return over
 

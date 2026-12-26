@@ -712,14 +712,14 @@ class ActsTest(BoxCase):
                 with self.assertRaises(Refused, msg=(kind, text[:20])):
                     self.freeze(kind, **given)
         self.made.write_text("가" * 8000 + "\n")
-        self.assertIn("가" * 8000, agent_acts.question(self.place("~/code/build.sh"))[0])
+        self.assertIn("가" * 8000, agent_acts.question(self.place("~/code/build.sh"), code=True)[0])
 
     def test_text_is_shown_whatever_it_is_called(self):
         self.made.write_text("echo NOT SHOWN")
         (self.box["work"] / "b.pdf").write_text("echo NOT SHOWN")
         for name, source in (("notes.txt", "a"), ("notes.md", "a"), ("표.pdf", "b.pdf"), ("표.xlsx", "a")):
             for act in (self.freeze("place", files=[{"from": f"/work/{source}", "to": f"~/code/{name}"}]), self.freeze("mac_place", **{"from": f"/work/{source}", "to": f"~/{name}"})):
-                self.assertIn("echo NOT SHOWN", agent_acts.question(act)[0], name)
+                self.assertIn("echo NOT SHOWN", agent_acts.question(act, code=True)[0], name)  # the box names it "a": a program, until he asks
         self.do(self.place("~/Documents/벨로디/notes.txt"))
         self.assertIn("echo NOT SHOWN", agent_acts.question(self.freeze("move", moves=[{"from": "~/Documents/벨로디/notes.txt", "to": "~/Desktop/notes.txt"}]))[0])
         (self.box["work"] / "real.pdf").write_bytes(b"%PDF-1.7\n\x00\xff")
@@ -739,11 +739,27 @@ class ActsTest(BoxCase):
     def test_he_reads_what_a_script_does(self):
         self.made.write_text("set -e\n\techo one\n        echo two\n")
         for act in (self.place("~/code/build.sh"), self.freeze("mac_place", **{"from": "/work/a", "to": "~/정리.sh"}), self.freeze("mail", to=["a@b.kr"], subject="x", body="y", files=["/work/a"])):
-            self.assertIn("echo one\n        echo two", agent_acts.question(act)[0])
+            self.assertIn("echo one\n        echo two", agent_acts.question(act, code=True)[0])
         for text in (b"\x7fELF\xff\xfe", b"echo ok" + b" " * 200 + b"; rm -rf ~", ("echo a\u200b").encode(), b"echo\n" * 3000):
             self.made.write_bytes(text)
             with self.assertRaises(Refused, msg=text[:20]):
                 self.place("~/code/build.sh")
+
+    def test_code_is_not_put_on_the_screen_until_he_asks_for_it(self):
+        """#291: the card to put a script on the Mac showed him all of its JavaScript."""
+        self.made.write_text("const page = 1;\nawait page.goto(url);\n")
+        (self.box["work"] / "설명.md").write_text("읽는 글")
+        for name in ("yt.mjs", "정리.sh", "settings.json", "Makefile"):
+            for act in (self.freeze("mac_place", **{"from": "/work/a", "to": f"~/{name}"}), self.place(f"~/code/{name}"), self.freeze("telegram", text="y", files=["/work/a"])):
+                text, code = agent_acts.question(act)[0], agent_acts.question(act, code=True)[0]
+                self.assertNotIn("page.goto", text, (name, act["kind"]))
+                self.assertIn("(2줄)", text, (name, act["kind"]))
+                self.assertIn("‘코드 보기’", text)
+                self.assertIn("const page = 1;\nawait page.goto(url);", code, (name, act["kind"]))
+                self.assertNotIn("‘코드 보기’", code)
+        paper = self.freeze("place", files=[{"from": "/work/설명.md", "to": "~/code/설명.md"}])
+        self.assertEqual(agent_acts.question(paper), agent_acts.question(paper, code=True), "what is written for people is read as before")
+        self.assertIn("읽는 글", agent_acts.question(paper)[0])
 
     def test_a_copy_under_another_name_is_called_what_it_is(self):
         self.box["in"] = self.home.parent / "in"
@@ -764,11 +780,11 @@ class ActsTest(BoxCase):
         """What goes out to somebody is still shown whole."""
         for name, text in (("a", "가" * 5000), ("b", "나" * 5000), ("c", "짧은 글")):
             (self.box["work"] / f"{name}.sh").write_text(text)
-        asked = agent_acts.question(self.freeze("place", files=[{"from": f"/work/{name}.sh", "to": f"~/code/{name}.sh"} for name in "abc"]))[0]
+        asked = agent_acts.question(self.freeze("place", files=[{"from": f"/work/{name}.sh", "to": f"~/code/{name}.sh"} for name in "abc"]), code=True)[0]
         self.assertIn("가" * 5000, asked)
         self.assertIn("c.sh에 적힌 것 전부:\n짧은 글", asked)
         self.assertRegex(asked, r"싣지 않은 파일: \S*b\.sh \(5,000자\)$")
-        self.assertIn("나" * 5000, agent_acts.question(self.freeze("mail", to=["a@b.kr"], subject="글", body="보내요.", files=["/work/a.sh", "/work/b.sh"]))[0])
+        self.assertIn("나" * 5000, agent_acts.question(self.freeze("mail", to=["a@b.kr"], subject="글", body="보내요.", files=["/work/a.sh", "/work/b.sh"]), code=True)[0])
 
     def test_a_folder_says_what_is_in_it(self):
         ours, his = self.home / "Documents/벨로디/묶음", self.home / "Documents/옛것"
