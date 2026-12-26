@@ -202,7 +202,7 @@ def known_chart(words: str) -> bool:
         word.isdigit() or word in _HOW or word in _OF_CHARTS or _PARTICLE_RE.sub("", word) in _OF_CHARTS for word in found[:-1])
 
 
-_SEARCHES = r"(?:조사|검색|알아[보봐내볼]|찾아)"
+_SEARCHES = r"(?:조사|검색|조회(?!\s?수)|알아[보봐내볼]|찾아)"  # how often a film was seen ("조회수") is a thing, and no request
 _ASKS_FOR = rf"(?:{_SEARCHES}|알려)"  # to be told is to have it looked up, too
 _SEARCH_TAIL_RE = re.compile(rf"(?:(?:^|\s)(?:깊이|자세히|꼼꼼히|한번|한\s번|좀|더))*(?:^|\s){_ASKS_FOR}[가-힣]*(?:\s(?:{_ASKS_FOR}|봐|보고|정리|요약)[가-힣]*)*"
                              r"(?:\s(?:줘|줄래|주세요|달라고))?[\s.!]*$")
