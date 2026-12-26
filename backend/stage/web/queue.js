@@ -25,9 +25,9 @@ function lock() {
 /** A pill: its words, and by its look whether it runs, waits for its turn or waits for him. A look alone is not enough to tell them apart, so the two that
  *  wait say so. */
 function pill(j, send) {
-  const p = el(j.do && send ? 'button' : 'span', `q-pill q-${j.s}`, el('i'), j.s === 'wait' || j.s === 'ask' ? el('b', '', WORDS[j.s]) : null, j.s === 'ask' ? el('b', 'q-short', WORDS.askShort) : null,
+  const p = el(j.do && send ? 'button' : 'span', `q-pill q-${j.s}`, el('i'), !j.do && (j.s === 'wait' || j.s === 'ask') ? el('b', '', WORDS[j.s]) : null, !j.do && j.s === 'ask' ? el('b', 'q-short', WORDS.askShort) : null,
     j.p ? lock() : null, el('span', '', j.t || WORDS[j.s]));
-  p.title = `${WORDS[j.s]}: ${j.t}`;
+  p.title = j.do ? j.t : `${WORDS[j.s]}: ${j.t}`;
   p.dataset.s = j.s;
   if (j.do && send) {
     p.type = 'button';

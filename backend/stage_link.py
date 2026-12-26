@@ -176,9 +176,9 @@ class StageLink:
         """One card of conversation support. It lies above whatever is on the screen; the stage finds what it still lacks."""
         self._send({"type": "card", "device": device, "card": card})
 
-    def card_away(self, device: str) -> None:
-        """He is done with the card that lies there."""
-        self._send({"type": "card_away", "device": device})
+    def card_away(self, device: str, id: str = "") -> None:
+        """He is done with the cards that lie there, or with the one that is named."""
+        self._send({"type": "card_away", "device": device, "id": id})
 
     def clear(self, device: str, anew: bool = False, song: bool = False) -> None:
         """Nothing is left on the screen. ``anew``: he has asked for it, and what he has wished for the looks of songs is taken back with it. ``song``: one goes on, and its stage, too."""

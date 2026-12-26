@@ -64,6 +64,9 @@ class CutTest(StageTest):
         with mock.patch.object(painter.urllib.request, "urlopen", side_effect=TimeoutError) as asked:
             self.assertEqual(painter.cut("thing.jpg", 1.5), "thing.jpg")
         self.assertEqual(asked.call_args.kwargs["timeout"], 1.5)
+        with mock.patch.object(painter.urllib.request, "urlopen", side_effect=TimeoutError) as asked, self.assertRaises(TimeoutError):
+            painter.develop("1", 1.5)
+        self.assertLessEqual(asked.call_args.kwargs["timeout"], 1.5, "nor one that does not say how far it is")
 
     def test_a_photo_that_is_cut_out_already_is_left_alone(self) -> None:
         Image.new("RGBA", (40, 30), (255, 0, 0, 0)).save(common.MATERIALS / "clear.png")

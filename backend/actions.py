@@ -1209,7 +1209,7 @@ class Actions:
                 facts["open_pull_requests_from_elsewhere"] = others
             if heads := self.decisions():
                 facts["app_changes_waiting_for_decision"] = {"count": len(heads), "first": phrases.spoken(heads[0].request)[:80]}
-                turn.draws.append(lambda: self.show_decision(session.device))
+                turn.draws.append(lambda: self.show_decisions(session.device))
         turn.draws.append(lambda: self.show(session, turn.ask, data=facts, optional=not lines))
         if not lines:
             return facts
@@ -1863,7 +1863,8 @@ class Actions:
     @staticmethod
     def echoes(words: str, question: Question) -> bool:
         """Whether his words are a piece of the question: heard while she reads it, they may be her own voice. A bare no is his all the same."""
-        said, put, of = _norm(words), _norm(question.text), [_norm(word) for word in question.text.split()]
+        read = f"{question.text} {question.hint}"  # of a choice, what she reads of it stands in the hint
+        said, put, of = _norm(words), _norm(read), [_norm(word) for word in read.split()]
         run = [_norm(word) for word in words.split() if _norm(word)]
         return not consent.refuses(words) and bool(said) and (len(said) > 2 and said in put or any(of[at:at + len(run)] == run for at in range(len(of))))
 
@@ -3032,7 +3033,7 @@ class Actions:
             if getattr(session, "support", None) is not None:
                 session.support.tell_stage()
         if self.agent is not None:
-            self._queue(*{job.device for job in self.agent.recent() if job.state == "working"})  # what waits or runs on each phone is shown again
+            self._queue(*self.phones, *{job.device for job in self.agent.recent() if job.state == "working"})  # what waits or runs on each phone is shown again
 
     async def offer_repairs(self, every: float = 300.0) -> None:
         """In a quiet moment of the day he is asked about a mistake of hers that comes again and again (``growth.py``). It is a card and makes no sound."""
@@ -3054,7 +3055,7 @@ class Actions:
     def on_support(self, device: str, message: dict) -> None:
         """What he has touched on the screen about conversation support, or about a repair."""
         session = self.phones.get(device)
-        if session is not None and self.devloop is not None and message.get("do") in ("dev_ask", "dev_next", "dev_join", "dev_apart", "dev_drop"):
+        if session is not None and self.devloop is not None and message.get("do") in ("dev_list", "dev_ask", "dev_next", "dev_join", "dev_apart", "dev_drop"):
             self.spawn(self.decide_waiting(session, message["do"], str(message.get("value") or "")))
             return
         if session is not None and message.get("do") in ("repair", "leave"):
@@ -3279,7 +3280,17 @@ class Actions:
     def change_pills(self) -> list[dict]:
         """How many changes of the app wait for his decision and how many are worked on. Not their words: somebody may look at the screen with him."""
         heads, work = self.decisions(), [t for t in self._changes if t.stage in ("implementing", "queued", "applying")]
-        return [{"id": "dev-inbox", "t": f"결정 {len(heads)}건", "s": "ask", "p": False, "do": "dev_next"}] * bool(heads) + [{"id": "dev-work", "t": f"앱 작업 {len(work)}건", "s": "run", "p": False}] * bool(work)
+        return [{"id": "dev-inbox", "t": f"결정해야 할 것 {len(heads)}건", "s": "ask", "p": False, "do": "dev_list"}] * bool(heads) + [{"id": "dev-work", "t": f"앱 작업 {len(work)}건", "s": "run", "p": False}] * bool(work)
+
+    def show_decisions(self, device: str) -> None:
+        """All that he has to decide, a line each: a touch goes on to that one. What is the only one stands there whole at once."""
+        heads = self.decisions()
+        if len(heads) < 2:
+            self.show_decision(device)
+            return
+        rows = [{"label": coordinator.line(task), "do": "dev_next", "value": str(n)} if task.stage == "asked" else {"label": coordinator.line(task), "do": "dev_ask", "value": task.id}
+                for n, task in enumerate(heads)]
+        self.stage.card(device, {"id": "dev-inbox", "at": time.time(), "kind": "repair", "title": f"결정해야 할 것 {len(heads)}건", "text": "", "asked": True, "rows": True, "buttons": rows})
 
     def show_decision(self, device: str, at: int = 0) -> None:
         heads = self.decisions()
@@ -3293,8 +3304,8 @@ class Actions:
         else:
             buttons = [{"label": "결정하기", "do": "dev_ask", "value": task.id}]
         if len(heads) > 1:
-            buttons.append({"label": "다음 것", "do": "dev_next", "value": str(at + 1)})
-        self.stage.card(device, {"id": "dev-inbox", "at": time.time(), "kind": "repair", "title": f"결정할 것 {len(heads)}건",
+            buttons.append({"label": "전체 보기", "do": "dev_list", "value": "0"})
+        self.stage.card(device, {"id": "dev-inbox", "at": time.time(), "kind": "repair", "title": "결정해야 할 것",
                                  "text": coordinator.card_text(task, self._changes, why), "asked": True, "buttons": buttons})
 
     async def _unfit(self, task) -> str:
@@ -3316,14 +3327,18 @@ class Actions:
             await self.place_dev(session, value, do.removeprefix("dev_"))
             return
         await self.refresh_changes()
-        if do == "dev_next":
-            self.show_decision(session.device, int(value) if value.isdigit() else 0)
-            self._queue(session.device)  # there may be none left
+        device = session.device
+        if do in ("dev_list", "dev_next"):
+            self.show_decisions(device) if do == "dev_list" else self.show_decision(device, int(value) if value.isdigit() else 0)
+            self._queue(device)  # there may be none left
             return
         task = next((t for t in self.decisions() if t.id == value), None)
         if task is None:
+            self.show_decisions(device)
+            self._queue(device)
             return
-        device = session.device
+        # Bringing main into it takes seconds, and so does waiting for her turn to speak: he sees meanwhile that his press has been taken.
+        self.stage.card(device, {"id": "dev-asking", "at": time.time(), "kind": "note", "title": "적용할지 여쭐 준비를 하고 있어요", "text": coordinator.line(task), "asked": True})
         if why := await self._unfit(task):
             if (sent := await asyncio.to_thread(self.devloop.repair, task, why)) is not None:
                 self._forget_dev(task.id)
@@ -3341,6 +3356,7 @@ class Actions:
         question = self.unfit_question(task) if why else self.dev_question(task)
 
         async def ask(phone, shown: asyncio.Event) -> bool:
+            self.stage.card_away(phone.device, "dev-asking")
             await self.refresh_changes()
             if all(t.id != task.id for t in self.decisions()):
                 return False  # he has decided it in the meantime

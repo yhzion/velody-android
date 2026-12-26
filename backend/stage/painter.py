@@ -71,9 +71,9 @@ def order(graph: dict, front: bool, patience: float = 15) -> str:
     return painter("/prompt", {"front": front, "prompt": {**MODELS, **graph}}, patience)["prompt_id"]
 
 
-def result(pid: str) -> dict | None:
+def result(pid: str, patience: float = 15) -> dict | None:
     """The outputs of a job of the painter, or None while it is not finished."""
-    if not (done := painter(f"/history/{pid}").get(pid)):
+    if not (done := painter(f"/history/{pid}", patience=patience).get(pid)):
         return None
     if done["status"]["status_str"] != "success":
         raise RuntimeError(str(done["status"]["messages"][-1])[:300])
@@ -81,9 +81,9 @@ def result(pid: str) -> dict | None:
 
 
 def develop(pid: str, limit: float) -> dict:
-    t0 = time.monotonic()
-    while (outputs := result(pid)) is None:
-        if time.monotonic() - t0 > limit:
+    end = time.monotonic() + limit
+    while (outputs := result(pid, min(15.0, max(0.1, end - time.monotonic())))) is None:
+        if time.monotonic() > end:
             raise TimeoutError("painter")
         time.sleep(0.04)
     return outputs

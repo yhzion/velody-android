@@ -95,14 +95,16 @@ globalThis.document = { getElementById: (id) => (elements[id] ??= new Element(id
 globalThis.ResizeObserver = class { observe() {} };
 globalThis.addEventListener = () => {};
 const { Queue } = await import('./queue.js');
-const jobs = [{ id: 'dev-inbox', t: '결정 6건', s: 'ask', p: false, do: 'dev_next' }, { id: 'j1', t: '항공권', s: 'run', p: false }];
+const jobs = [{ id: 'dev-inbox', t: '결정해야 할 것 6건', s: 'ask', p: false, do: 'dev_list' }, { id: 'j1', t: '항공권', s: 'run', p: false }];
 const sent = [];
 const queue = Object.assign(new Queue({ send: (m) => sent.push(m) }), { place() {} });
 queue.take(jobs);
 const [inbox, job] = queue.pills;
 assert.deepEqual([inbox.tag, job.tag], ['button', 'span']);
 inbox.heard.click();
-assert.deepEqual(sent, [{ type: 'support', do: 'dev_next', value: '0' }]);
+assert.deepEqual(sent, [{ type: 'support', do: 'dev_list', value: '0' }]);
+const words = (e) => (typeof e === 'string' ? e : (e.textContent ?? '') + e.children.map(words).join(''));
+assert.equal(words(inbox), '결정해야 할 것 6건', 'its own words say what it is for');
 queue.take(structuredClone(jobs));
 assert.equal(queue.row.drawn, 1, 'told the same again it draws nothing anew: a finger may lie on it');
 const watched = Object.assign(new Queue(), { place() {} });

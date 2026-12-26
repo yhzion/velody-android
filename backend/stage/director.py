@@ -980,7 +980,7 @@ async def control_link(ws):
                 s.spawn(s.table.put(msg["card"], cards_model()))
             elif kind == "card_away":
                 s = session(device)
-                s.spawn(s.table.away())
+                s.spawn(s.table.away(msg.get("id")))
             elif kind == "speech":
                 for s in [session(device)] if device else SESSIONS.values():
                     s.spawn(s.speech(msg))

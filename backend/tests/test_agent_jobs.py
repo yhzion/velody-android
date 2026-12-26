@@ -596,6 +596,17 @@ class EntrustedTest(ActionsCase):
             with self.subTest(words):
                 self.assertEqual(self.proposed(says, self.CHOICE)[0], [], "nothing is done outside")
 
+        async def hears_herself(a, session, agent):
+            """She reads "2번, 2026년 계약서" aloud, and the microphone gives it back."""
+            a.roles.plan = {"template": "chat", "say": "네."}
+            with mock.patch.object(type(session), "velody_spoke_around", lambda self, at: True):
+                for words in ("2번", "2026년 계약서", "2번 2026년 계약서"):
+                    await self.say(a, session, words)
+                    await asyncio.sleep(0.02)
+                    self.assertEqual((agent.settled, len(agent.jobs)), ([], 1), words)
+
+        self.proposed(hears_herself, self.CHOICE)
+
         async def says_another_number(a, session, agent):
             a.roles.plan = {"template": "chat", "say": "네."}
             await self.say(a, session, "3번")

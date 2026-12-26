@@ -219,7 +219,7 @@ def searched(words: str, order: str) -> str:
 
 # A tab that is told something, not one that is only spoken of ("탭 디자인", "탭에서", "탭에 대해").
 _TELLS_TAB_RE = re.compile(r"(?:탭|세션)(?:에게|한테|에다|에(?![가-힣])(?!\s*(?:대해|관해)))|(?:라|다|자|냐)고\s*(?:좀\s*)?(?:해|하|전|말해|시켜|부탁)")
-_FIRST_RE = re.compile(f"[{''.join(map(chr, range(0xAC04, 0xD7A4, 28)))}]\\s?(?:뒤|다음|후)에?(?=\\s|$)|\\s(?:뒤|후)에?(?=\\s|$)")  # "끈 뒤", "종료 후": something is done first (the syllables end in ㄴ)
+_FIRST_RE = re.compile(f"(?![년간분])[{''.join(map(chr, range(0xAC04, 0xD7A4, 28)))}]\\s?(?:뒤|다음|후)에?(?=\\s|$)|(?<![년일달주칠간분])\\s(?:뒤|후)에?(?=\\s|$)|[가-힣]{{2}}후(?=\\s|$)")  # "끈 뒤", "종료 후": something is done first (the syllables end in ㄴ)
 _ABOUT_RE = re.compile(r"에\s?(?:대|관)해서?(?=\s|$)")  # "세션 만료에 대해": no "해" that bids anything
 
 
@@ -287,7 +287,7 @@ def wonders(words: str) -> bool:
     return asks(words) or _WONDERS_RE.search(words) is not None
 
 
-_HELD_BACK_RE = re.compile(r"(?:지\s?마(?:라|세요|요)?|필요\s?없어요?|수\s?있(?:어|나|니|어요|나요))[\s.,!?]*$")
+_HELD_BACK_RE = re.compile(r"(?:지\s?마(?:라|세요|요)?|필요\s?없(?:어요?|는데|겠다)|[줘래]\s*말고|수\s?있(?:어|나|니|어요|나요)|모르겠(?:어요?|네|다))[\s.,!?]*$")
 
 
 def held_back(words: str) -> bool:

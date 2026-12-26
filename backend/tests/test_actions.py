@@ -196,6 +196,9 @@ class FakeStage:
     def card(self, device, card):
         self.sent.append(("card", device, card))
 
+    def card_away(self, device, id=""):
+        self.sent.append(("card_away", device, id))
+
     def saying(self, moment, n, first, last, wait, lasts):
         self.sent.append(("saying", moment, n, first, last))
 
@@ -1947,7 +1950,8 @@ class BareOrderTest(ActionsCase):
 
     def test_a_wish_about_the_app_that_he_takes_back_or_weighs_is_not_begun_at_once(self):
         wish = "화면 글씨를 키워 줘"
-        for words in ("화면 글씨를 키워 주지 마", "화면 글씨를 키워 줘, 근데 괜찮을까?", "화면 글씨를 키워 줘 말고", "화면 글씨를 키워 줄 수 있어"):
+        for words in ("화면 글씨를 키워 주지 마", "화면 글씨를 키워 줘, 근데 괜찮을까?", "화면 글씨를 키워 줘 말고", "화면 글씨를 키워 줄 수 있어",
+                      "화면 글씨를 키워 줘, 아니 필요 없겠다", "화면 글씨를 키워 줘 말고, 다른 것 해 줘", "화면 글씨를 키워 줘, 근데 해도 될지 모르겠어"):
             a, session, gone = self.answered(words, wish, "dev", [])
             run(self.say(a, session, words))
             self.assertEqual(gone(), [], words)
@@ -2077,6 +2081,7 @@ class BareOrderTest(ActionsCase):
                                    ("세션 만료에 대해 기사 좀 검색해 줄래?", "세션 만료 기사 검색해 줘", "세션 만료에 대해 기사 좀 검색해 줄래?"),
                                    ("탭 디자인 조회해 줘", "탭 디자인 조회해 줘", "탭 디자인 조회해 줘"),
                                    ("다음 주에 나올 탭 디자인 소식 찾아 줘", "다음 주에 나올 탭 디자인 소식 찾아 줘", "다음 주에 나올 탭 디자인 소식 찾아 줘"),
+                                   ("몇 년 뒤에 나올 탭 디자인 찾아 줘", "몇 년 뒤에 나올 탭 디자인 찾아 줘", "몇 년 뒤에 나올 탭 디자인 찾아 줘"),
                                    ("세션 만료 기사 좀 조회해 줄래?", "세션 만료 기사 조회해 줘", "세션 만료 기사 좀 조회해 줄래?"),
                                    ("그거 자세히 알아봐 줘", "KDE Tokamak 시각 스타일 소식 자세히 조사해 줘", f"{heard}. 그거 자세히 알아봐 줘"),
                                    ("더 알려줘", "KDE Tokamak 시각 스타일 소식 더 알려 줘", f"{heard}. 더 알려줘")):
@@ -2087,7 +2092,7 @@ class BareOrderTest(ActionsCase):
     def test_what_a_tab_is_told_to_look_up_or_tell_is_still_an_order_to_it(self):
         for words in ("배포 탭에 롤백 결과 알려 줘", "빌드 탭 로그를 지우고 원인 알려 줘", "배포 탭에 롤백하고 원인 알아보라고 해",
                       "배포 탭에 롤백 결과 조회해 줘", "빌드 탭 로그를 지우고 원인 조회해 줘", "배포 탭 닫고 뉴스 조회해 줘",
-                      "세션을 끈 뒤 날씨 찾아 줘", "빌드 탭에서 파일을 삭제한 다음에 뉴스 찾아 줘", "세션 종료 후 뉴스 검색해 줘"):
+                      "세션을 끈 뒤 날씨 찾아 줘", "빌드 탭에서 파일을 삭제한 다음에 뉴스 찾아 줘", "세션 종료 후 뉴스 검색해 줘", "세션 종료후 뉴스 검색해 줘"):
             a, session, gone = self.answered(words, words)
             run(self.say(a, session, words))
             self.assertEqual((gone(), len(session.questions)), ([], 1), words)

@@ -25,7 +25,7 @@ class OrderPicturesTest(StageTest):
         """The other tests have no painter, and there any mistake looks like his absence."""
         with mock.patch.object(painter, "painter", return_value={"prompt_id": "7"}) as sent:
             self.assertEqual(painter.order({"out": painter.node("SaveImage")}, front=True), "7")
-        path, body = sent.call_args.args
+        path, body, _ = sent.call_args.args
         self.assertEqual(path, "/prompt")
         self.assertTrue(body["front"])
         self.assertEqual(set(body["prompt"]), {*painter.MODELS, "out"})
