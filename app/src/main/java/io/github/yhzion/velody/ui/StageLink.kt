@@ -72,7 +72,7 @@ data class StageAddress(private val base: HttpUrl, private val device: String, p
     fun redact(text: String): String = text.replace(TOKEN, "token=…")
 
     companion object {
-        /** Null until the phone knows a usable server. The token may be empty: the servers let a phone of his tailnet in without it. */
+        /** Null until the phone knows a usable server. The token may be empty: the servers let a phone he has named to them in without it. */
         fun of(settings: Settings, device: String): StageAddress? =
             VoiceEndpoint.stageBase(settings.serverHost.ifBlank { VoiceController.DEFAULT_HOST })
                 ?.let { StageAddress(it, device, settings.token) }

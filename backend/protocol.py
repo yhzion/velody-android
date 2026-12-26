@@ -2,8 +2,8 @@
 
 Transport: one WebSocket per phone, ``ws://<host>:8121/v1/voice?token=<token>``.
 The token is the content of ``~/.config/velody/gateway.token`` on the
-workstation; the phone stores it in its settings. A phone of the tailnet may leave it out: the gateway asks
-for no token from the networks in ``VELODY_TRUSTED_NETS`` (``100.64.0.0/10`` unless set).
+workstation; the phone stores it in its settings. A phone whose address is in ``~/.config/velody/trusted-nets``
+may leave it out (``access.py``); a request with an Origin, that is a web page, may not.
 
 Binary messages carry audio, text messages carry one JSON object each.
 

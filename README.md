@@ -123,7 +123,20 @@ adb shell am start -n io.github.yhzion.velody/.MainActivity \
   --es host 100.97.34.29 --es token "$(cat ~/.config/velody/gateway.token)"
 ```
 
-폰과 워크스테이션이 같은 테일스케일넷에 있으면 토큰은 비워 둬도 됩니다. 게이트웨이와 스테이지 서버는 `100.64.0.0/10` 안의 주소에서 온 연결을 토큰 없이 받습니다. 바꾸려면 두 서비스의 `VELODY_TRUSTED_NETS`에 믿을 망을 쉼표로 적습니다. 비워 두면 이 워크스테이션 자신만 토큰 없이 들어옵니다.
+토큰은 모든 기기에 필요합니다. 같은 테일스케일넷에 있어도 마찬가지입니다. 다만 폰의 주소를 워크스테이션에 적어 두면 그 폰만은 토큰을 비워 둬도 됩니다. `tailscale status`에서 폰의 주소(`100.`으로 시작)를 찾아 `~/.config/velody/trusted-nets`에 적고, 두 서비스를 다시 시작합니다.
+
+```bash
+tailscale status
+echo "<폰의 주소>" > ~/.config/velody/trusted-nets
+chmod 600 ~/.config/velody/trusted-nets
+systemctl --user restart velody-gateway velody-stage
+```
+
+- 한 줄에 주소나 망을 하나씩 적습니다. 주소 하나는 기기 하나를 뜻합니다. 빈 줄과 `#` 뒤의 설명은 읽지 않습니다.
+- 읽을 수 없는 줄이 있거나 다른 사용자가 고칠 수 있는 파일이면 두 서비스가 시작하지 않습니다. 이유는 `journalctl --user -u velody-gateway`에 나옵니다.
+- 앱의 서버 주소도 이름이 아니라 IP 주소여야 합니다. 이름으로 부르면 화면은 토큰을 요구합니다.
+- 폰을 바꾸거나 테일스케일에 다시 등록하면 주소가 바뀌고, 토큰을 비워 둔 폰은 접속하지 못합니다. 파일의 주소를 고치고 두 서비스를 다시 시작하거나, 앱 설정에 토큰을 넣습니다. 옛 주소는 지웁니다.
+- 적어 둔 폰에서 연 다른 웹 페이지는 토큰 없이 들어오지 못합니다.
 
 ### 3. 폰 없이 화면만
 
@@ -140,7 +153,7 @@ CUE_PORT=8222 python3 backend/stage/director.py
 | `CUE_MODEL` | 화면과 노래 장면을 만드는 모델. 정해 두면 앱에서 고른 모델보다 먼저 씁니다 | 없음(앱에서 고른 모델) |
 | `CUE_URL` | 폰이 쓰는 서버 주소. 유튜브 재생 허용 여부를 이 주소로 확인합니다 | 이 워크스테이션의 Tailscale 주소 |
 | `CUE_DATA` | 글꼴, 재료, 녹화를 두는 폴더 | `~/.local/share/velody/stage` |
-| `VELODY_TRUSTED_NETS` | 토큰 없이 받아 들이는 망. 게이트웨이도 같은 값을 씁니다 | `100.64.0.0/10` (테일스케일넷) |
+| `VELODY_TRUSTED_NETS` | 토큰 없이 들어오는 기기의 주소나 망을 쉼표로 적습니다. 정해 두면 `trusted-nets` 파일을 읽지 않고, 비워 두면 아무도 믿지 않습니다. 게이트웨이도 같은 이름을 씁니다 | 없음(`~/.config/velody/trusted-nets`) |
 
 모든 답은 `~/.local/share/velody/stage/recordings`에 녹화됩니다. 녹화를 다시 틀면 모델을 부르지 않고 화면을 시험할 수 있습니다. 이때 조각은 원래 간격 없이 한꺼번에 도착합니다.
 

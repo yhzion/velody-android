@@ -13,6 +13,7 @@ import functools
 import gzip
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import mimetypes
@@ -31,7 +32,7 @@ from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Response
 
 sys.path.append(str(Path(__file__).resolve().parent.parent))  # model_choice is shared with the gateway
-from access import trusted
+import access
 
 import cast
 import painter
@@ -1073,15 +1074,25 @@ def token_of(request) -> str:
     return right if hmac.compare_digest(given.encode(), right.encode()) else ""
 
 
+def by_address(host: str) -> bool:
+    """Whether the server was called by an address. A name may be anybody's, who lets it lead here once his page is open
+    (DNS rebinding): to the browser that page and this server are then one."""
+    try:
+        return bool(ipaddress.ip_address(urlsplit(f"//{host}").hostname or ""))
+    except ValueError:
+        return False
+
+
 def welcome(connection, request) -> bool:
-    """This machine itself needs no token, and neither does a device of his tailnet: he decided that being on it is enough. A
-    tunnel or proxy that ends here gives itself away by the name it was called by, a foreign page in a browser here by its
-    Origin. The gateway's line is for this machine alone, and for no page at all."""
+    """This machine itself needs no token, and neither does the phone he has named (``access``) when it calls the server by its
+    address. A tunnel or proxy that ends here gives itself away by the name it was called by, a foreign page in a browser by
+    its Origin. The gateway's line is for this machine alone, and for no page at all."""
     host, origin = request.headers.get("Host", ""), request.headers.get("Origin")
     here = connection.remote_address[0] in LOOPBACK and urlsplit(f"//{host}").hostname in (*LOOPBACK, "localhost")
     if urlsplit(request.path).path == "/control":
         return here and origin is None
-    return (origin is None or urlsplit(origin).netloc == host) and (here or trusted(connection.remote_address[0]) or bool(token_of(request)))
+    named = access.trusted(connection.remote_address[0]) and by_address(host)
+    return (origin is None or urlsplit(origin).netloc == host) and (here or named or bool(token_of(request)))
 
 
 def locate(path: str) -> tuple[Path, str] | None:
@@ -1192,6 +1203,7 @@ async def process_request(connection, request):
 async def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     logging.getLogger("websockets").setLevel(logging.CRITICAL)  # every file served counts as a failed socket there
+    access.load()
     async with serve(ws_handler, "0.0.0.0", PORT, process_request=process_request, max_size=2**22, open_timeout=240):
         log.info("stage on :%d", PORT)
         painter.warm()

@@ -13,8 +13,9 @@ from websockets.server import ServerProtocol
 
 from test_stage_sandbox import HOME, TOKEN, StageTest, common, director
 
+import access  # after the sandbox, whose empty home it is to know
+
 PHONE = "100.64.7.7"
-OUTSIDE = "203.0.113.9"  # a public address: neither his tailnet nor this machine
 
 
 class FilesTest(StageTest):
@@ -58,7 +59,7 @@ class FilesTest(StageTest):
                 self.assertEqual(answer.status_code, status)
                 asked.assert_called_once_with({"title": "Super Shy", "artist": "NewJeans"})
         self.assertEqual(self.get("/cover?title=Super+Shy").status_code, 404)
-        self.assertEqual(self.get("/cover?title=a&artist=b", OUTSIDE).status_code, 403)
+        self.assertEqual(self.get("/cover?title=a&artist=b", "100.64.7.7").status_code, 403)
 
     def test_only_finished_surface_images_can_be_served_from_the_library(self):
         for key in ('index.db', 'index.db-wal', 'tile-zinc.webp.part', 'tile-zinc.webp'):
@@ -107,48 +108,22 @@ class FilesTest(StageTest):
                 self.assertNotIn(b"secret", answer.body)
                 self.assertNotIn(TOKEN.encode(), answer.body)
 
-    def test_a_phone_of_the_tailnet_needs_no_token(self) -> None:
-        for path in ("/", "/?app=1&device=fold", "/stage.js", "/media/materials/fox.webp"):
-            with self.subTest(path):
-                answer = self.get(path, PHONE)
-                self.assertEqual(answer.status_code, 200)
-                self.assertIsNone(answer.headers.get("Set-Cookie"), "the token was handed out")
-                self.assertNotIn(TOKEN.encode(), answer.body)
-        self.assertEqual(self.get("/media/materials/fox.webp", PHONE).body, self.picture)
-        self.assertIsNone(self.get("/ws?device=fold", PHONE))
-        self.assertIsNone(self.get("/ws?device=fold&token=", PHONE))
-
-    def test_the_tailnet_does_not_open_the_gateway_line(self) -> None:
-        for address in (PHONE, OUTSIDE):
-            answer = self.get("/control", address)
-            self.assertIsNotNone(answer, address)
-            self.assertEqual(answer.status_code, 403, address)
-
     def test_only_the_boss_gets_in_from_outside(self) -> None:
         for path in ("/", "/ws", "/control", "/media/materials/fox.webp"):
             for wrong in ("", "?token=", "?token=wrong", f"?token={TOKEN}x", f"?token={TOKEN[:-1]}", f"?other={TOKEN}"):
                 with self.subTest(path + wrong):
-                    answer = self.get(path + wrong, OUTSIDE)
+                    answer = self.get(path + wrong, PHONE)
                     self.assertIsNotNone(answer, "the WebSocket opened")
                     self.assertIn(answer.status_code, (401, 403))
-        self.assertEqual(self.get(f"/?app=1&token={TOKEN}", OUTSIDE).status_code, 200)
-        self.assertEqual(self.get(f"/media/materials/fox.webp?token={TOKEN}", OUTSIDE).body, self.picture)
-        self.assertIsNone(self.get(f"/ws?device=fold&token={TOKEN}", OUTSIDE))
+        self.assertEqual(self.get(f"/?app=1&token={TOKEN}", PHONE).status_code, 200)
+        self.assertEqual(self.get(f"/media/materials/fox.webp?token={TOKEN}", PHONE).body, self.picture)
+        self.assertIsNone(self.get(f"/ws?device=fold&token={TOKEN}", PHONE))
 
     def test_a_page_that_was_let_in_gets_its_own_files(self) -> None:
-        cookie = self.get(f"/?app=1&token={TOKEN}", OUTSIDE).headers["Set-Cookie"].split(";")[0]
-        self.assertEqual(self.get("/stage.js", OUTSIDE, Cookie=cookie).status_code, 200)
-        self.assertIsNone(self.get("/ws?device=fold", OUTSIDE, Cookie=cookie))
-        self.assertIn(self.get("/stage.js", OUTSIDE, Cookie=cookie + "x").status_code, (401, 403))
-
-    def test_whom_to_trust_without_a_token_is_a_setting(self) -> None:
-        with mock.patch.dict(os.environ, {"VELODY_TRUSTED_NETS": "192.0.2.0/24"}):
-            self.assertEqual(self.get("/", "192.0.2.9").status_code, 200)
-            self.assertEqual(self.get("/", PHONE).status_code, 403)
-            self.assertEqual(self.get(f"/?token={TOKEN}", PHONE).status_code, 200)
-        with mock.patch.dict(os.environ, {"VELODY_TRUSTED_NETS": ""}):
-            self.assertEqual(self.get("/", PHONE).status_code, 403)
-            self.assertEqual(self.get(f"/?token={TOKEN}", PHONE).status_code, 200)
+        cookie = self.get(f"/?app=1&token={TOKEN}", PHONE).headers["Set-Cookie"].split(";")[0]
+        self.assertEqual(self.get("/stage.js", PHONE, Cookie=cookie).status_code, 200)
+        self.assertIsNone(self.get("/ws?device=fold", PHONE, Cookie=cookie))
+        self.assertIn(self.get("/stage.js", PHONE, Cookie=cookie + "x").status_code, (401, 403))
 
     def test_what_comes_through_a_tunnel_is_not_this_machine(self) -> None:
         for path in ("/", "/ws", "/songs/one/song.m4a"):
@@ -180,15 +155,74 @@ class FilesTest(StageTest):
         for path in ("/cast?device=fold", "/cast?device=fold&tool=1", "/cast?watch=fold"):
             with self.subTest(path):
                 self.assertIsNone(self.get(path))
-                self.assertIsNone(self.get(path, PHONE))
-                self.assertEqual(self.get(path, OUTSIDE).status_code, 403)
-                self.assertIsNone(self.get(f"{path}&token={TOKEN}", OUTSIDE))
+                self.assertEqual(self.get(path, PHONE).status_code, 403)
+                self.assertIsNone(self.get(f"{path}&token={TOKEN}", PHONE))
                 self.assertEqual(self.get(path, Host="abc.trycloudflare.com").status_code, 403)
                 self.assertEqual(self.get(path, Origin="https://evil.example").status_code, 403)
 
     def test_this_machine_needs_no_token(self) -> None:
         self.assertIsNone(self.get("/ws?device=fold"))
         self.assertIsNone(self.get("/control"))
+
+
+class NamedPhoneTest(StageTest):
+    """The phone he has named in trusted-nets gets in by its address; PHONE is any other device of his tailnet."""
+
+    OWN = "100.64.1.2"
+    STAGE = "100.64.0.1:8122"
+    PATHS = ("/", "/?app=1&device=fold", "/stage.js", "/ws?app=1&device=fold", "/ws?device=fold&token=", "/cast?device=fold")
+
+    def setUp(self) -> None:
+        super().setUp()
+        named = HOME / "trusted-nets"
+        named.write_text(self.OWN)
+        named.chmod(0o600)
+        self.addCleanup(named.unlink)
+        for patch in (mock.patch.object(access, "_networks", ()), mock.patch.dict(os.environ)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        os.environ.pop("VELODY_TRUSTED_NETS", None)
+        access.load(named)
+
+    def status(self, path: str, address: str, **headers: str) -> int:
+        """101 when a WebSocket may open."""
+        connection = SimpleNamespace(remote_address=(address, 50000), respond=ServerProtocol().reject)
+        answer = asyncio.run(director.process_request(connection, Request(path, Headers({"Host": self.STAGE} | headers))))
+        if answer is None:
+            return 101
+        self.assertNotIn(TOKEN, str(answer.headers) + answer.body.decode(errors="replace"), "the token was handed out")
+        return answer.status_code
+
+    def test_it_needs_no_token(self) -> None:
+        for path in self.PATHS:
+            with self.subTest(path):
+                there = 101 if path.startswith(("/ws", "/cast")) else 200
+                self.assertEqual(self.status(path, self.OWN), there)
+                self.assertEqual(self.status(path, self.OWN, Origin=f"http://{self.STAGE}"), there)
+                self.assertEqual(self.status(path, PHONE), 403)
+
+    def test_no_foreign_page_gets_in_by_it(self) -> None:
+        for path in self.PATHS:
+            for headers in ({"Origin": "https://evil.example"}, {"Origin": "null"}, {"Host": "evil.example:8122"}, {"Host": ""}, {"Host": "[evil"},
+                            {"Host": "evil.example:8122", "Origin": "http://evil.example:8122"},  # its name leads here by now (DNS rebinding)
+                            {"Host": "localhost:8122", "Origin": "http://localhost:8122"}):
+                with self.subTest(path, **headers):
+                    self.assertEqual(self.status(path, self.OWN, **headers), 403)
+
+    def test_the_gateways_line_stays_closed_to_it(self) -> None:
+        self.assertEqual(self.status("/control", self.OWN), 403)
+        self.assertEqual(self.status(f"/control?token={TOKEN}", self.OWN), 403)
+
+    def test_a_network_that_holds_this_machine_opens_no_tunnel(self) -> None:
+        with mock.patch.dict(os.environ, {"VELODY_TRUSTED_NETS": "0.0.0.0/0"}):
+            access.load()
+        self.assertEqual(self.status("/ws?device=fold", "127.0.0.1"), 403)
+        self.assertEqual(self.status("/ws?device=fold", "127.0.0.1", Host="127.0.0.1:8122"), 101)
+
+    def test_the_stage_does_not_start_on_a_setting_it_cannot_read(self) -> None:
+        with mock.patch.dict(os.environ, {"VELODY_TRUSTED_NETS": "nope"}), mock.patch.object(director, "serve", side_effect=AssertionError("it opened")):
+            with self.assertRaises(ValueError):
+                asyncio.run(director.main())
 
 
 class CompressionTest(unittest.IsolatedAsyncioTestCase):
