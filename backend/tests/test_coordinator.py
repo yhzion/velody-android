@@ -212,7 +212,11 @@ class PlaceTest(ActionsCase):
 
         async def flow():
             await a.refresh_changes()
-            self.assertEqual(a.change_pills()[0]["t"], "결정 1건")
+            pill = a.change_pills()[0]
+            self.assertEqual(pill["t"], "결정 1건")
+            a.on_support(session.device, {"do": pill["do"], "value": "0"})  # as the page tells his press on it
+            await asyncio.sleep(0.05)
+            self.assertEqual(a.stage.of("card")[-1][-1]["id"], "dev-inbox")
             a.on_support(session.device, {"do": "dev_ask", "value": "t1"})
             await asyncio.sleep(0.1)
             self.assertEqual(loop.decisions, [], "the card's button only brings the question")

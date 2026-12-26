@@ -212,6 +212,7 @@ def first_asks(say: str) -> bool:
 
 
 PRESS = "화면의 버튼을 눌러 주세요."
+PICK = "번호로 말씀하시거나 화면의 버튼을 눌러 주세요."
 
 
 def pressed_for(proof: Any) -> None:
@@ -1396,7 +1397,7 @@ class Actions:
             raise Refused("보스는 물었을 뿐 시키지 않았다. 그 물음에 답한다")
         # A change of the app is decided when it is applied, by its button (``dev_question``): when he says himself what it is, pointing at
         # nothing that was seen or said before, his words begin it without a question before that.
-        if kind == "build" and verdict.does == consent.ASK and not turn.sounded and (his := consent.own_words(turn.words, raw.strip())) and not consent.points(his):
+        if kind == "build" and verdict.does == consent.ASK and not turn.sounded and not consent.held_back(turn.words) and (his := consent.own_words(turn.words, raw.strip())) and not consent.points(his):
             verdict = consent.Verdict(consent.RUN, his)
         told = verdict.order if verdict.does == consent.RUN else phrases.spoken(verdict.order).rstrip(" .!")
         if verdict.does != consent.RUN and kind == "order" and not turn.touched and (not consent.says_all(told) or consent.points(told)):
@@ -2049,7 +2050,9 @@ class Actions:
         if pressed:
             nth = answers.index(reply)
         else:  # a number in his reply to an order belongs to the order
-            nth = None if question.kind else phrases.nth_choice(reply, numbered=True)
+            nth = None if question.kind and not question.counted else phrases.nth_choice(reply, numbered=True)
+            if nth is None and question.counted:
+                nth = next((n for n, button in enumerate(question.buttons) if phrases.normalize(button["label"]) == phrases.normalize(reply)), None)
         if nth is None or nth >= len(answers):
             behind = len(self._line.get(phone.device, ()))
             if not await self.go_on(phone, reply, question):
@@ -2057,7 +2060,7 @@ class Actions:
             # He has said something else and not decided: it stays, unless that has brought up another question.
             return not (question.kind and self.undecided(phone, question, offer) and len(self._line.get(phone.device, ())) <= behind)
         run = question.pressed[nth]
-        if run and question.button:
+        if run and question.button and pressed:
             run = partial(self.by_button, question=question, nth=nth, pressed=reply)
         if run:
             self._handed[id(phone)] = handed = []
@@ -2223,9 +2226,8 @@ class Actions:
                 job.waits = ""
                 await asyncio.to_thread(self.agent.settle, job, number, False, text)
 
-        async def decided(proof) -> bool:
-            """His press counts once, and only while the job that asked is at work."""
-            pressed_for(proof)
+        async def decided() -> bool:
+            """His answer counts once, and only while the job that asked is at work."""
             if settled.is_set() or (await asyncio.to_thread(self.agent.look, job)).state != "working":
                 question.say = "그 일은 이미 끝나서 하지 않았어요."
                 return False
@@ -2234,11 +2236,12 @@ class Actions:
             return True
 
         async def allow(phone, *, proof) -> None:
-            if await decided(proof):
+            pressed_for(proof)
+            if await decided():
                 self.spawn(self._do(job, number, act, folder, moment))
 
-        async def choose(phone, *, proof, option: str) -> None:
-            if await decided(proof):
+        async def choose(phone, *, option: str, proof=None) -> None:
+            if await decided():
                 await asyncio.to_thread(self.agent.settle, job, number, True, f"보스가 고른 것: {option}")
 
         async def forbid(phone, *, proof) -> None:
@@ -2253,7 +2256,7 @@ class Actions:
         else:
             text, label, aloud = asks
             buttons, pressed, refusal = [{"label": label, "answer": f"네, {label}"}, NO], [allow, forbid], DECLINED
-        question = Question(text, buttons, pressed, kind="order", told=text, button=True, hint=f"{aloud} {PRESS}", refused=partial(settle, refusal))
+        question = Question(text, buttons, pressed, kind="order", told=text, button=True, counted=chooses, hint=f"{aloud} {PICK if chooses else PRESS}", refused=partial(settle, refusal))
 
         async def put(phone, shown: asyncio.Event) -> bool:
             if settled.is_set() or (await asyncio.to_thread(self.agent.look, job)).state != "working":
@@ -3173,7 +3176,7 @@ class Actions:
     def change_pills(self) -> list[dict]:
         """How many changes of the app wait for his decision and how many are worked on. Not their words: somebody may look at the screen with him."""
         heads, work = self.decisions(), [t for t in self._changes if t.stage in ("implementing", "queued", "applying")]
-        return [{"id": "dev-inbox", "t": f"결정 {len(heads)}건", "s": "ask", "p": False}] * bool(heads) + [{"id": "dev-work", "t": f"앱 작업 {len(work)}건", "s": "run", "p": False}] * bool(work)
+        return [{"id": "dev-inbox", "t": f"결정 {len(heads)}건", "s": "ask", "p": False, "do": "dev_next"}] * bool(heads) + [{"id": "dev-work", "t": f"앱 작업 {len(work)}건", "s": "run", "p": False}] * bool(work)
 
     def show_decision(self, device: str, at: int = 0) -> None:
         heads = self.decisions()
@@ -3212,6 +3215,7 @@ class Actions:
         await self.refresh_changes()
         if do == "dev_next":
             self.show_decision(session.device, int(value) if value.isdigit() else 0)
+            self._queue(session.device)  # there may be none left
             return
         task = next((t for t in self.decisions() if t.id == value), None)
         if task is None:

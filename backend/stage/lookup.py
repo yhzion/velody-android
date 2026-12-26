@@ -505,7 +505,7 @@ def web(query: str, plan: dict, ask: str, model: str, report: Callable[[str, dic
         nonlocal silent, first
         if fields[0] == "P" and len(fields) > 1:  # its true photo is fetched, so it has to be one that a source names
             name = fields[1]
-            if plan.get("goods") and len(products) < 3 and name not in products and bare(name) and any(bare(name) in bare(f"{p['title']} {p['text']}") for p in pages):
+            if plan.get("goods") and len(products) < 3 and bare(name) not in map(bare, products) and bare(name) and any(bare(name) in bare(f"{p['title']} {p['text']}") for p in pages):
                 products.append(name)
                 report("products", name)
             return
@@ -559,7 +559,7 @@ def web(query: str, plan: dict, ask: str, model: str, report: Callable[[str, dic
 
     sources = "\n\n".join(f"[{i}] {p['name']} | {p['title']} | {p['date']}\n{p['text']}" for i, p in enumerate(pages, 1))
     _said((model_choice.chosen("fast"), model), DIGEST, f"Now: {today:%Y-%m-%d %H:%M}\n\n{sources}\n\nThe person asked: {ask}\nYour part of it, and nothing else: {query}\nAt most {most} lines{', and the P lines before them' if plan.get('goods') else ''}.", 600, line)
-    if silent and not said:
+    if silent and not said and not products:
         report("not_found", query)
 
 

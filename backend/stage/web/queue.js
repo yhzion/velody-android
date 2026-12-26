@@ -1,7 +1,7 @@
 // The queue: the sub-tasks of his agent that wait for their turn or run, as pills beside the sign, above whatever the screen shows, a song included (that is when he
 // wonders what became of his words: 2026-12-25, five were made within 107 seconds and nothing on the screen said so). The gateway names them (backend/actions.py,
 // queue_of) and sends the whole list each time; nothing here is written by a model. The one that waits for him comes first. What does not fit is counted.
-// It tells nothing back: to ask about a job he speaks, as he does about everything on the stage.
+// A pill that has something to do (`do`: the changes of the app that he has to decide) is a button; the rest tell nothing back: to ask about a job he speaks.
 
 import { el } from './cards.js';
 import { GIVES, plans } from './fit.js';
@@ -24,17 +24,21 @@ function lock() {
 
 /** A pill: its words, and by its look whether it runs, waits for its turn or waits for him. A look alone is not enough to tell them apart, so the two that
  *  wait say so. */
-function pill(j) {
-  const p = el('span', `q-pill q-${j.s}`, el('i'), j.s === 'wait' || j.s === 'ask' ? el('b', '', WORDS[j.s]) : null, j.s === 'ask' ? el('b', 'q-short', WORDS.askShort) : null,
+function pill(j, send) {
+  const p = el(j.do && send ? 'button' : 'span', `q-pill q-${j.s}`, el('i'), j.s === 'wait' || j.s === 'ask' ? el('b', '', WORDS[j.s]) : null, j.s === 'ask' ? el('b', 'q-short', WORDS.askShort) : null,
     j.p ? lock() : null, el('span', '', j.t || WORDS[j.s]));
   p.title = `${WORDS[j.s]}: ${j.t}`;
   p.dataset.s = j.s;
+  if (j.do && send) {
+    p.type = 'button';
+    p.addEventListener('click', () => send({ type: 'support', do: j.do, value: '0' }));
+  }
   return p;
 }
 
 export class Queue {
-  constructor({ change } = {}) {
-    this.change = change; // the row has pills or none any more: what is drawn from now on is measured again
+  constructor({ change, send } = {}) {
+    Object.assign(this, { change, send, told: '' }); // `change`: the row has pills or none any more: what is drawn from now on is measured again
     this.row = document.getElementById('queue');
     this.pills = [];
     this.moreText = el('span');
@@ -49,8 +53,10 @@ export class Queue {
 
   /** The whole list, as the gateway knows it now. */
   take(jobs) {
+    if (this.told === JSON.stringify(jobs)) return; // told again: a finger may lie on one of them
+    this.told = JSON.stringify(jobs);
     const had = this.pills.length > 0;
-    this.pills = (Array.isArray(jobs) ? jobs : []).map(pill);
+    this.pills = (Array.isArray(jobs) ? jobs : []).map((j) => pill(j, this.send));
     this.row.replaceChildren(...(this.pills.length ? [...this.pills, this.more] : []));
     if (had !== this.pills.length > 0) this.change?.();
     this.place();

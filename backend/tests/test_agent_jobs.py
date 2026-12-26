@@ -584,6 +584,32 @@ class EntrustedTest(ActionsCase):
         for does in (picks, says_no):
             self.assertEqual(self.proposed(does, self.CHOICE)[0], [], "nothing is done outside")
 
+    def test_a_choice_may_be_said_as_it_was_read_to_him(self):
+        for words in ("2번", "두 번째 걸로 해 줘", "2026년 계약서"):
+            async def says(a, session, agent):
+                a.roles.plan = {"template": "agent", "action": {"order": "2026년 계약서 보내 줘"}, "say": "네, 볼게요."}
+                await self.say(a, session, words)
+                await asyncio.sleep(0.05)
+                self.assertEqual(agent.settled, [(1, True, "보스가 고른 것: 2026년 계약서")], words)
+                self.assertEqual(len(agent.jobs), 1, "it begins no other job")
+
+            with self.subTest(words):
+                self.assertEqual(self.proposed(says, self.CHOICE)[0], [], "nothing is done outside")
+
+        async def says_another_number(a, session, agent):
+            a.roles.plan = {"template": "chat", "say": "네."}
+            await self.say(a, session, "3번")
+            self.assertEqual(agent.settled, [], "there is no third")
+
+        self.proposed(says_another_number, self.CHOICE)
+
+        async def says_a_number(a, session, agent):
+            a.roles.plan = {"template": "chat", "say": "네."}
+            await self.say(a, session, "1번")
+            self.assertEqual(agent.settled, [], "what changes something outside has its button alone")
+
+        self.assertEqual(self.proposed(says_a_number)[0], [])
+
     def test_the_screen_is_told_what_came_of_it_and_never_what_it_was(self):
         """1.2.0 told the screen only that the job was over, and after his no it read that the entry had been added."""
         def drawn(answer, does=lambda act, folder, before: "했다"):

@@ -193,6 +193,9 @@ class FakeStage:
     def begin(self, moment):
         self.sent.append(("begin", moment))
 
+    def card(self, device, card):
+        self.sent.append(("card", device, card))
+
     def saying(self, moment, n, first, last, wait, lasts):
         self.sent.append(("saying", moment, n, first, last))
 
@@ -1871,6 +1874,17 @@ class BareOrderTest(ActionsCase):
         run(self.say(a, session, words))
         self.assertEqual((gone(), bool(session.question)), ([], True), "a song may have said it")
 
+    def test_a_wish_about_the_app_that_he_takes_back_or_weighs_is_not_begun_at_once(self):
+        wish = "화면 글씨를 키워 줘"
+        for words in ("화면 글씨를 키워 주지 마", "화면 글씨를 키워 줘, 근데 괜찮을까?", "화면 글씨를 키워 줘 말고", "화면 글씨를 키워 줄 수 있어"):
+            a, session, gone = self.answered(words, wish, "dev", [])
+            run(self.say(a, session, words))
+            self.assertEqual(gone(), [], words)
+        for words in ("조회할 때는 묻지 말고 바로 조사하게 해 줘", "버튼이 글자와 겹치지 않게 해 줘"):
+            a, session, gone = self.answered(words, words, "dev", [])
+            run(self.say(a, session, words))
+            self.assertEqual((gone(), session.question), ([words], None), "what the app is not to do is a wish as well")
+
     def test_the_news_of_a_change_to_the_app_does_not_take_the_stage_of_a_song(self):
         """2026-12-24 20:19: his yes put a picture of the news where the song was performed, for two minutes."""
         words = "설정 화면 글자를 더 크게 바꿔 줘"
@@ -1991,6 +2005,7 @@ class BareOrderTest(ActionsCase):
                                    ("빌드 탭에서 에러 난 이유 자세히 조사해 줘", "빌드 탭에서 에러 난 이유 자세히 조사해 줘", "빌드 탭에서 에러 난 이유 자세히 조사해 줘"),
                                    ("세션 만료에 대해 기사 좀 검색해 줄래?", "세션 만료 기사 검색해 줘", "세션 만료에 대해 기사 좀 검색해 줄래?"),
                                    ("탭 디자인 조회해 줘", "탭 디자인 조회해 줘", "탭 디자인 조회해 줘"),
+                                   ("다음 주에 나올 탭 디자인 소식 찾아 줘", "다음 주에 나올 탭 디자인 소식 찾아 줘", "다음 주에 나올 탭 디자인 소식 찾아 줘"),
                                    ("세션 만료 기사 좀 조회해 줄래?", "세션 만료 기사 조회해 줘", "세션 만료 기사 좀 조회해 줄래?"),
                                    ("그거 자세히 알아봐 줘", "KDE Tokamak 시각 스타일 소식 자세히 조사해 줘", f"{heard}. 그거 자세히 알아봐 줘"),
                                    ("더 알려줘", "KDE Tokamak 시각 스타일 소식 더 알려 줘", f"{heard}. 더 알려줘")):
@@ -2000,7 +2015,8 @@ class BareOrderTest(ActionsCase):
 
     def test_what_a_tab_is_told_to_look_up_or_tell_is_still_an_order_to_it(self):
         for words in ("배포 탭에 롤백 결과 알려 줘", "빌드 탭 로그를 지우고 원인 알려 줘", "배포 탭에 롤백하고 원인 알아보라고 해",
-                      "배포 탭에 롤백 결과 조회해 줘", "빌드 탭 로그를 지우고 원인 조회해 줘", "배포 탭 닫고 뉴스 조회해 줘"):
+                      "배포 탭에 롤백 결과 조회해 줘", "빌드 탭 로그를 지우고 원인 조회해 줘", "배포 탭 닫고 뉴스 조회해 줘",
+                      "세션을 끈 뒤 날씨 찾아 줘", "빌드 탭에서 파일을 삭제한 다음에 뉴스 찾아 줘", "세션 종료 후 뉴스 검색해 줘"):
             a, session, gone = self.answered(words, words)
             run(self.say(a, session, words))
             self.assertEqual((gone(), len(session.questions)), ([], 1), words)

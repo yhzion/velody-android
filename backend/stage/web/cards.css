@@ -99,6 +99,9 @@ body:is(.performing, .answering) :is(#sign:not(.on), #kept:not(.new), #onair:not
 #queue .q-pill { flex: none; box-sizing: border-box; height: 30px; padding: 0 10px 0 8px; border-radius: 15px; border: 1px solid #ffffff45; background: #11141df2; color: var(--k-ink);
   font: 600 13px/1 var(--ui); display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 #queue .q-pill[hidden] { display: none; }
+#queue button.q-pill { position: relative; margin: 0; pointer-events: auto; cursor: pointer; }
+#queue button.q-pill::before { content: ''; position: absolute; inset: -8px -4px; } /* a finger needs the height of the row */
+#queue button.q-pill:active { background: #3fae80; }
 #queue .q-pill i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--k-mark); }
 #queue .q-pill b { font-weight: 500; }
 #queue .q-short { display: none; }

@@ -219,6 +219,7 @@ def searched(words: str, order: str) -> str:
 
 # A tab that is told something, not one that is only spoken of ("탭 디자인", "탭에서", "탭에 대해").
 _TELLS_TAB_RE = re.compile(r"(?:탭|세션)(?:에게|한테|에다|에(?![가-힣])(?!\s*(?:대해|관해)))|(?:라|다|자|냐)고\s*(?:좀\s*)?(?:해|하|전|말해|시켜|부탁)")
+_FIRST_RE = re.compile(f"[{''.join(map(chr, range(0xAC04, 0xD7A4, 28)))}]\\s?(?:뒤|다음|후)에?(?=\\s|$)|\\s(?:뒤|후)에?(?=\\s|$)")  # "끈 뒤", "종료 후": something is done first (the syllables end in ㄴ)
 _ABOUT_RE = re.compile(r"에\s?(?:대|관)해서?(?=\s|$)")  # "세션 만료에 대해": no "해" that bids anything
 
 
@@ -228,7 +229,7 @@ def looks_up(words: str, order: str) -> bool:
     for said in (words, order):
         said = said.rstrip(" .!?")
         tail = _SEARCH_TAIL_RE.search(said)
-        if tail is None or _TELLS_TAB_RE.search(said) or not only_a_thing(_ABOUT_RE.sub("", said[:tail.start()]).strip(" ,.")):
+        if tail is None or _TELLS_TAB_RE.search(said) or _FIRST_RE.search(said[:tail.start()]) or not only_a_thing(_ABOUT_RE.sub("", said[:tail.start()]).strip(" ,.")):
             return False
     return True
 
@@ -284,6 +285,14 @@ def asks(words: str) -> bool:
 def wonders(words: str) -> bool:
     """Whether he asks something, or whether he may do it, with or without a question mark."""
     return asks(words) or _WONDERS_RE.search(words) is not None
+
+
+_HELD_BACK_RE = re.compile(r"(?:지\s?마(?:라|세요|요)?|필요\s?없어요?|수\s?있(?:어|나|니|어요|나요))[\s.,!?]*$")
+
+
+def held_back(words: str) -> bool:
+    """Whether he takes a wish back or weighs it, in any part of what he says: "하지 마", "근데 괜찮을까", "할 수 있어"."""
+    return words.rstrip(" .,!?").endswith("말고") or any(wonders(part) or _HELD_BACK_RE.search(part) for part in [words, *parts(words)])
 
 
 _MORE_RE = re.compile(r"[\s,.]+(?:그리고|또)\s")

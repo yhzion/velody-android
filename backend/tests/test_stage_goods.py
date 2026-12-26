@@ -60,6 +60,11 @@ class CutTest(StageTest):
         self.assertEqual(painter.cut("thing.jpg"), "thing.jpg")  # nobody answers
         self.assertEqual(list(common.MATERIALS.glob("cut-real-*")), [])
 
+    def test_a_painter_that_does_not_take_the_work_costs_no_more_than_the_photo_may(self) -> None:
+        with mock.patch.object(painter.urllib.request, "urlopen", side_effect=TimeoutError) as asked:
+            self.assertEqual(painter.cut("thing.jpg", 1.5), "thing.jpg")
+        self.assertEqual(asked.call_args.kwargs["timeout"], 1.5)
+
     def test_a_photo_that_is_cut_out_already_is_left_alone(self) -> None:
         Image.new("RGBA", (40, 30), (255, 0, 0, 0)).save(common.MATERIALS / "clear.png")
         with mock.patch.object(painter, "order") as order:
@@ -90,6 +95,13 @@ class LookUpTest(Staged):
         self.assertEqual(data["goods"], ["에어팟 프로 3", "갤럭시 버즈4"])
         self.assertEqual({m["key"] for m in data["materials"]}, {"cut-에어팟 프로 3.jpg", "cut-갤럭시 버즈4.jpg"})
         self.assertNotIn("not_found", data)
+
+    def test_products_alone_are_an_answer_and_each_is_shown_once(self) -> None:
+        self.plan = {"web": ["무선 이어폰 추천"], "goods": True}
+        self.digest = "P|에어팟 프로 3|1\nP|에어팟프로3|1"
+        data = self.look_up()
+        self.assertEqual(data["goods"], ["에어팟 프로 3"])
+        self.assertNotIn("not_found", data, "its photo is on the screen")
 
     def test_other_matters_are_as_before(self) -> None:
         self.plan = {"see": {"ko": "남산서울타워"}, "web": ["남산타워 입장료"]}

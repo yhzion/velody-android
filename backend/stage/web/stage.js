@@ -2718,7 +2718,7 @@ function light(x, y) {
 
 let press = null;
 addEventListener('pointerdown', (e) => {
-  if (e.target.closest('#sheet, #gear, #question, #cards, #sign, #onair, #support, #player, #kept, #archive')) return;
+  if (e.target.closest('#sheet, #gear, #question, #cards, #sign, #onair, #support, #player, #kept, #archive, #queue button')) return;
   const say = e.target.closest('button[data-say]');
   const thing = e.target.closest('#dock button, [data-material]');
   const find = resting() && base.placeExpr?.startsWith('perch ') && !song.id && !question && !say && !e.target.closest('button, a, input, #dock, #records, #queue, #archive');
@@ -2944,7 +2944,7 @@ if (WATCH) records.sign.remove(); // a control of the phone's: from a big screen
 const archive = new Archive({ send });
 if (WATCH) archive.sign.remove();
 const cards = new Cards({ send, open: (record) => records.open(record) });
-const subTasks = new Queue({ change: () => measure() }); // the sub-tasks of his agent that wait or run, as pills; what is drawn from now on leaves their row free
+const subTasks = new Queue({ change: () => measure(), send: WATCH ? null : send }); // the sub-tasks of his agent that wait or run, as pills; what is drawn from now on leaves their row free
 
 // Whether the big screens at a talk may show this page. Only he turns it on; it is kept while the app lives, and said again to a server
 // that has started anew.

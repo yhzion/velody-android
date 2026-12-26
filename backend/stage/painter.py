@@ -59,16 +59,16 @@ MODELS = {
 }
 
 
-def painter(path: str, body: dict | None = None) -> dict | None:
+def painter(path: str, body: dict | None = None, patience: float = 15) -> dict | None:
     req = urllib.request.Request(PAINTER + path, data=json.dumps(body).encode() if body else None,
                                  headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=15) as r:
+    with urllib.request.urlopen(req, timeout=patience) as r:
         answer = r.read()
     return json.loads(answer) if answer else None
 
 
-def order(graph: dict, front: bool) -> str:
-    return painter("/prompt", {"front": front, "prompt": {**MODELS, **graph}})["prompt_id"]
+def order(graph: dict, front: bool, patience: float = 15) -> str:
+    return painter("/prompt", {"front": front, "prompt": {**MODELS, **graph}}, patience)["prompt_id"]
 
 
 def result(pid: str) -> dict | None:
@@ -219,7 +219,7 @@ def cut(photo: str, patience: float = CUT_S) -> str:
                  "rest": node("InvertMask", mask=["thing", 0]),
                  "alone": node("JoinImageWithAlpha", image=["source", 0], alpha=["rest", 0]),
                  "out": node("SaveImage", images=["alone", 0], filename_prefix=f"{key}-{time.time_ns()}")}
-        raw = PAINTED / develop(order(graph, front=True), patience)["out"]["images"][0]["filename"]
+        raw = PAINTED / develop(order(graph, front=True, patience=patience), patience)["out"]["images"][0]["filename"]
         with Image.open(raw) as im:
             alpha = im.getchannel("A")
             share = alpha.point(lambda a: 255 * (a > 128)).histogram()[255] / (im.width * im.height)
