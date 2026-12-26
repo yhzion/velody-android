@@ -66,9 +66,11 @@ def card_text(task, tasks: list, why: str) -> str:
     lines = [f"'{task.request[:80]}'"]
     if task.summary:
         lines.append(task.summary)
-    if why:
-        lines.append(f"아직 적용할 수 없어요: {why}. 다시 손보고 있어요." if task.stage == "implementing" else f"아직 적용할 수 없어요: {why}.")
-    same = [t for t in tasks if t.id in task.twins]
+    if why or task.stage == "failed" and task.error:
+        lines.append(f"아직 적용하지 못했어요: {why or task.error}")
+    if task.waiting:
+        lines.append("아직 담기지 않은 말: " + ", ".join(f"'{words[:60]}'" for words in task.waiting))
+    same = [t for t in tasks if t.id in task.twins and t.stage in ("awaiting_approval", "failed")]
     if same:
         lines.append("같은 일: " + ", ".join(f"'{t.request[:40]}'" for t in same) + " (이것을 적용하면 닫아요)")
     return "\n".join(lines)

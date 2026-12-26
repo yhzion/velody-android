@@ -33,7 +33,9 @@ DEFAULT_CHECKOUT = "/home/feel_so_good/yhzion/velody-android"
 DEFAULT_WT_ROOT = "/home/feel_so_good/yhzion/velody-wt"
 DEFAULT_STATE_DIR = "~/.local/state/velody/dev"
 
-TERMINAL_STAGES = ("released", "failed", "closed")  # "closed": its pull request was merged or closed outside this loop
+TERMINAL_STAGES = ("released", "failed", "closed")  # "closed": he sent it back, or its pull request was settled outside this loop
+UNDECIDED = ("awaiting_approval", "failed")
+MOST_REPAIRS = 3  # so often an implementer is sent back to a pull request by itself, until he says something new about it
 
 
 @dataclass
@@ -54,9 +56,13 @@ class DevTask:
     updated_ts: float = 0.0
     title: str = ""
     waiting: list[str] = field(default_factory=list)  # what he has added since the running turn began
+    given: list[str] = field(default_factory=list)  # what the running turn was given of it: it waits again when that turn comes to nothing
     after: str = ""  # the task this one waits for, when both change the same thing
     twins: list[str] = field(default_factory=list)  # other tasks that want the same: closed when this one is applied
+    closes: list[str] = field(default_factory=list)  # those of its twins that the question he said yes to has named
+    fresh: str = ""  # the head of its pull request after main was brought in: its checks have only just begun
     repaired_on: str = ""  # the main commit its pull request was last repaired against
+    repairs: int = 0
     round: int = 0  # turns begun after the first
 
 
@@ -188,7 +194,7 @@ def _default_rex(argv):
 class DevLoop:
     def __init__(self, runner=None, rex=None, now=time.time, state_dir=DEFAULT_STATE_DIR,
                  checkout=DEFAULT_CHECKOUT, wt_root=DEFAULT_WT_ROOT, repo=DEFAULT_REPO,
-                 sleep=time.sleep, ci_timeout: float = 600.0, ci_poll_interval: float = 10.0):
+                 sleep=time.sleep, ci_timeout: float = 600.0, ci_poll_interval: float = 10.0, merge_main=pr_refresh.refresh):
         self.runner = runner or _subprocess_runner
         self.rex = rex or _default_rex
         self.now = now
@@ -196,7 +202,10 @@ class DevLoop:
         self.sleep = sleep
         self.ci_timeout = ci_timeout
         self.ci_poll_interval = ci_poll_interval
-        self._lock = threading.RLock()  # a task is read and written by the watcher and by his new words at once
+        self.merge_main = merge_main
+        # The watcher, his new words and his buttons change the same tasks. Who changes one reads it again under this lock first; a task in the
+        # stage "applying" belongs to ``approve`` alone, which takes minutes and does not hold the lock meanwhile.
+        self._lock = threading.RLock()
         self.checkout = Path(os.path.expanduser(str(checkout)))
         self.wt_root = Path(os.path.expanduser(str(wt_root)))
         self.repo = repo
@@ -208,8 +217,9 @@ class DevLoop:
     def _task_path(self, task_id: str) -> Path:
         return self.state_dir / f"{task_id}.json"
 
-    def _save(self, task: DevTask) -> None:
-        task.updated_ts = float(self.now())
+    def _save(self, task: DevTask, news: bool = True) -> None:
+        if news:
+            task.updated_ts = float(self.now())
         path = self._task_path(task.id)
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(asdict(task), ensure_ascii=False, indent=2), encoding="utf-8")
@@ -254,6 +264,7 @@ class DevLoop:
     def _fail(self, task: DevTask, message: str) -> DevTask:
         task.stage = "failed"
         task.error = message[:400]
+        task.waiting, task.given = [*task.given, *task.waiting], []
         self._save(task)
         return task
 
@@ -342,7 +353,6 @@ class DevLoop:
         except OSError as exc:
             return self._fail(task, f"작업 브리프를 쓰지 못했어요: {exc}")
 
-        task.waiting = []  # it stands in the brief
         return self._launch(task, ".velody-brief.md")
 
     def _label(self, task: DevTask) -> str:
@@ -360,25 +370,30 @@ class DevLoop:
 
         task.stage = "implementing"
         task.error = ""
+        task.waiting, task.given = [], task.waiting  # it stands in the brief
         self._save(task)
         return task
 
     # -- what is added later ------------------------------------------------
 
     def follow_up(self, task_id: str, words: str) -> DevTask | None:
-        """Gives a task more to do. While its implementer works the words wait; else the same conversation goes on at once."""
+        """Gives a task more to do. While its implementer works the words wait; else the same conversation goes on at once.
+        None when nothing can be added to it any more, which is so from the moment he has agreed to it."""
         with self._lock:
             task = self.load(task_id)
-            if task is None or task.stage in ("merged", "released", "closed"):
+            if task is None or task.stage in ("asked", "applying", "merged", "released", "closed"):
                 return None
             task.waiting.append(words)
+            task.repairs = 0
+            if task.stage in UNDECIDED:
+                if not self._implementer_state(task):
+                    return self.resume(task)
+                task.stage = "implementing"  # its result is there and its program is about to end: ``poll`` goes on then
             self._save(task)
-            if task.stage in ("awaiting_approval", "failed"):
-                return self.resume(task)
             return task
 
     def resume(self, task: DevTask, reason: str = "") -> DevTask:
-        """The next turn, in the same conversation (``omp --continue``), worktree and pull request."""
+        """The next turn, in the same conversation (``omp --continue``), worktree and pull request. ``task`` was read under the lock."""
         with self._lock:
             if not task.branch:
                 return self._begin(task)
@@ -396,7 +411,6 @@ class DevLoop:
                 self._exclude(task)
             except OSError as exc:
                 return self._fail(task, f"작업 브리프를 쓰지 못했어요: {exc}")
-            task.waiting = []
             task.round += 1
             return self._launch(task, ".velody-followup.md", "--continue")
 
@@ -411,32 +425,35 @@ class DevLoop:
         except ValueError:
             return None
 
-    def _exited(self, session_id: str) -> bool | None:
-        """Whether no program runs in any block of the tab; None when that cannot be told."""
+    def _processes(self, session_id: str) -> list[dict] | None:
+        """What Rex says of the process of every block of a tab; None when that cannot be told."""
         code, out, err = self.rex(["rex", "block", "ls", "-s", session_id, "--json"])
         if code != 0:
             return None
+        found = []
         try:
-            blocks = json.loads(out).get("blocks") or []
+            for block in json.loads(out).get("blocks") or []:
+                code, out, err = self.rex(["rex", "block", "call", "-s", session_id, "-b", str(block.get("block_id")), "process"])
+                if code != 0:
+                    return None
+                found.append(json.loads(out))
         except ValueError:
             return None
-        for block in blocks:
-            code, out, err = self.rex(["rex", "block", "call", "-s", session_id, "-b", str(block.get("block_id")), "process"])
-            if code != 0:
-                return None
-            try:
-                process = json.loads(out)
-            except ValueError:
-                return None
-            if process.get("child"):
-                return False
-            if not process.get("last_exit"):
-                return None
-        return True
+        return found
+
+    def _exited(self, session_id: str) -> bool | None:
+        """Whether no program at all runs in the tab, his own included; None when that cannot be told."""
+        processes = self._processes(session_id)
+        if processes is None:
+            return None
+        if any(process.get("child") for process in processes):
+            return False
+        return True if all(process.get("last_exit") for process in processes) else None
 
     def close_tabs(self, task: DevTask) -> None:
+        """Closes what an earlier turn has left. A tab in which anything still runs stays: he may have opened it there."""
         for session in self._tabs() or []:
-            if session.get("label") == self._label(task) and session.get("session_id"):
+            if session.get("label") == self._label(task) and self._exited(str(session.get("session_id"))):
                 self.rex(["rex", "session", "kill", session["session_id"]])
 
     def tidy(self) -> int:
@@ -453,15 +470,15 @@ class DevLoop:
 
     def open_tasks(self, prs: dict[int, dict] | None) -> list[DevTask]:
         """The tasks that new words may still belong to."""
-        under_way = [task for task in self.all() if task.stage in ("queued", "implementing")]
+        under_way = [task for task in self.all() if task.stage in ("queued", "implementing", "applying")]
         return under_way + self.undecided(prs)
 
     def set_twins(self, twins: dict[str, list[str]]) -> None:
         with self._lock:
             for task in self.all():
-                if task.stage in ("awaiting_approval", "failed") and task.twins != twins.get(task.id, []):
+                if task.stage in UNDECIDED and task.twins != twins.get(task.id, []):
                     task.twins = twins.get(task.id, [])
-                    self._save(task)
+                    self._save(task, news=False)
 
     def reopen(self, task_id: str) -> DevTask | None:
         """A change whose pull request is sound after all waits for his decision again."""
@@ -510,52 +527,68 @@ class DevLoop:
                  if task.stage in ("asked", "awaiting_approval") or task.stage == "failed" and task.pr_number in (prs or {})]
         return sorted(found, key=lambda t: t.issue_number or 0)
 
+    def _pr(self, task: DevTask) -> tuple[str, str]:
+        """(state, head) of its pull request; empty when GitHub cannot be asked."""
+        code, out, err = self.runner(["gh", "pr", "view", str(task.pr_number), "-R", self.repo, "--json", "state,headRefOid"],
+                                     cwd=str(self.checkout), timeout=60)
+        try:
+            found = json.loads(out) if code == 0 else {}
+        except ValueError:
+            found = {}
+        return str(found.get("state") or ""), str(found.get("headRefOid") or "")
+
     def reconcile(self, prs: dict[int, dict] | None) -> None:
         """A pull request that somebody else has merged or closed leaves the list."""
         if prs is None:
             return
         with self._lock:
             for task in self.all():
-                if task.stage not in ("awaiting_approval", "failed") or not task.pr_number or task.pr_number in prs:
-                    continue
-                code, out, err = self.runner(["gh", "pr", "view", str(task.pr_number), "-R", self.repo, "--json", "state"],
-                                             cwd=str(self.checkout), timeout=60)
-                try:
-                    state = json.loads(out)["state"] if code == 0 else ""
-                except (ValueError, KeyError, TypeError):
-                    state = ""
-                if state in ("MERGED", "CLOSED"):
+                if task.stage in UNDECIDED and task.pr_number and task.pr_number not in prs and self._pr(task)[0] in ("MERGED", "CLOSED"):
                     task.stage = "closed"
                     self._save(task)
 
-    def refresh(self, task: DevTask) -> str | None:
-        """Brings main into its pull request without a model (``pr_refresh.py``); the new head, or None when that did not help."""
+    def refresh(self, task: DevTask) -> tuple[str, str]:
+        """Brings main into its pull request without a model (``pr_refresh.py``): ("done", the new head), ("current", "") when main is in it
+        already, or ("unfit", why) when that takes an implementer."""
         try:
-            return pr_refresh.refresh(self.checkout, task.branch) if task.branch else None
+            head = self.merge_main(self.checkout, task.branch) if task.branch else ""
         except (pr_refresh.Unfit, OSError, subprocess.SubprocessError) as why:
             log.info("#%s needs its implementer: %s", task.issue_number, why)
-            return None
+            return "unfit", str(why)
+        if not head:
+            return "current", ""
+        task.fresh = head
+        with self._lock:
+            if (kept := self.load(task.id)) is not None:
+                kept.fresh = head
+                self._save(kept, news=False)
+        return "done", head
 
     def repair(self, task: DevTask, why: str) -> DevTask | None:
-        """Sends the implementer back to a pull request that cannot be applied, once for each state of main; None when that has been tried."""
+        """Sends the implementer back to a pull request that cannot be applied: once for each state of main, and ``MOST_REPAIRS`` times in all.
+        None when that has been tried, or when something has happened to the task since ``task`` was read."""
         self.runner(["git", "-C", str(self.checkout), "fetch", "origin", "main"], cwd=str(self.checkout), timeout=120)
         code, out, err = self.runner(["git", "-C", str(self.checkout), "rev-parse", "origin/main"], cwd=str(self.checkout), timeout=60)
         head = (out or "").strip()
-        if code != 0 or not head or task.repaired_on == head:
-            return None
-        task.repaired_on = head
-        return self.resume(task, f"The pull request cannot be applied: {why}. Repair it.")
+        with self._lock:
+            now = self.load(task.id)
+            if (code != 0 or not head or now is None or now.stage != task.stage or now.stage not in (*UNDECIDED, "applying")
+                    or now.repaired_on == head or now.repairs >= MOST_REPAIRS or self._implementer_state(now)):
+                return None
+            now.repaired_on = head
+            now.repairs += 1
+            return self.resume(now, f"The pull request cannot be applied: {why}. Repair it.")
 
     # -- poll --------------------------------------------------------------
 
     def _implementer_state(self, task: DevTask) -> bool | None:
-        """True if the implementer block is still running, False if exited, None unknown."""
-        sessions = self._tabs()
-        session_id = next((s.get("session_id") for s in sessions or [] if s.get("label") == self._label(task)), None)
-        if not session_id:
-            return None
-        exited = self._exited(session_id)
-        return None if exited is None else not exited
+        """True if the implementer is still running, False if it has ended, None unknown."""
+        tabs = [self._processes(str(s.get("session_id"))) for s in self._tabs() or [] if s.get("label") == self._label(task)]
+        for process in (process for tab in tabs for process in tab or []):
+            if "omp" in ((process.get("child") or {}).get("name"), (process.get("foreground") or {}).get("name")):
+                return True
+        settled = tabs and all(tab is not None and all(process.get("child") or process.get("last_exit") for process in tab) for tab in tabs)
+        return False if settled else None
 
     def poll(self, task: DevTask) -> DevTask:
         with self._lock:
@@ -583,6 +616,7 @@ class DevLoop:
                     task.summary = _clamp_summary(str(data.get("summary") or ""))
                     task.test_result = str(data.get("tests") or "")[:400]
                     task.error = ""
+                    task.given = []
                     if task.waiting:
                         return self.resume(task)
                     # The PR was opened before the result file appeared.
@@ -615,20 +649,15 @@ class DevLoop:
         actions = [c for c in checks if isinstance(c, dict) and str(c.get("workflow") or "").strip()]
         return actions, ""
 
-    def _head(self, task: DevTask) -> str:
-        code, out, err = self.runner(["gh", "pr", "view", str(task.pr_number), "-R", self.repo, "--json", "headRefOid", "--jq", ".headRefOid"],
-                                     cwd=str(self.checkout), timeout=60)
-        return (out or "").strip() if code == 0 else ""
-
-    def _wait_for_ci(self, task: DevTask, head: str = "") -> str | None:
-        """Wait for every GitHub Actions PR check to pass; return a Korean failure reason or None. ``head``: a commit pushed just now. Its checks
-        take a moment to appear, and until then those of the commit before it, or none at all, must not count for it."""
-        patience = self.ci_timeout * 6 if head else self.ci_timeout  # one runner: it may stand behind others
+    def _wait_for_ci(self, task: DevTask, head: str) -> str | None:
+        """Wait for every GitHub Actions check of the commit ``head`` to pass; return a Korean failure reason or None. They take a moment to appear
+        after a push: until then neither those of the commit before it nor none at all count."""
+        patience = self.ci_timeout * 6 if head == task.fresh else self.ci_timeout  # just begun, and one runner: it may stand behind others
         deadline = self.now() + patience
         while True:
-            checks, detail = self._ci_checks(task) if not head or self._head(task) == head else (None, "")
+            checks, detail = self._ci_checks(task) if self._pr(task)[1] == head else (None, "")
             pending_names: list[str] = []
-            if checks is not None and (checks or not head):
+            if checks:
                 failed = [c for c in checks if str(c.get("bucket") or "").lower() in ("fail", "cancel")]
                 if failed:
                     names = ", ".join(str(c.get("name") or "?") for c in failed)
@@ -649,29 +678,48 @@ class DevLoop:
 
     # -- approve / release -------------------------------------------------
 
-    def approve(self, task: DevTask) -> DevTask:
-        if task.stage != "awaiting_approval":
-            return task
-        if not task.pr_number:
-            return self._fail(task, "병합할 PR 번호가 없어요.")
-        head = ""
-        while True:
+    def _send_back(self, task: DevTask, why: str) -> DevTask:
+        return self.repair(task, why) or self._fail(task, why)
+
+    def approve(self, task: DevTask, closes: tuple[str, ...] | list[str] = ()) -> DevTask:
+        """He has agreed to it. ``closes``: the twins that his question named, which are closed with it. A task that is found in the stage
+        "applying" was agreed to before this gateway was restarted, and goes on."""
+        with self._lock:
+            task = self.load(task.id) or task
+            if task.stage == "awaiting_approval":
+                if not task.pr_number:
+                    return self._fail(task, "병합할 PR 번호가 없어요.")
+                task.stage, task.closes = "applying", list(closes)
+                self._save(task)
+            elif task.stage != "applying":
+                return task
+        merged = self._pr(task)[0] == "MERGED"
+        # What he has agreed to stays the same when another change was applied before it: it gets main and the next version.
+        outcome, said = ("current", "") if merged else self.refresh(task)
+        why = ""
+        for _ in range(4):
+            if merged:
+                break
+            if outcome == "unfit":
+                return self._send_back(task, f"main과 충돌해요: {said}")
+            head = said or self._pr(task)[1]
+            if not head:
+                return self._fail(task, "GitHub에서 PR의 상태를 읽지 못했어요.")
             ci_error = self._wait_for_ci(task, head)
             if ci_error:
-                failed_checks = ci_error.startswith("CI 검사가 실패했어요")
-                return (failed_checks and self.repair(task, ci_error)) or self._fail(task, ci_error)
+                return self._send_back(task, ci_error) if ci_error.startswith("CI 검사가 실패했어요") else self._fail(task, ci_error)
             code, out, err = self.runner(
-                ["gh", "pr", "merge", str(task.pr_number), "--squash", "--delete-branch", "-R", self.repo,
-                 *(["--match-head-commit", head] if head else [])],
+                ["gh", "pr", "merge", str(task.pr_number), "--squash", "--delete-branch", "-R", self.repo, "--match-head-commit", head],
                 cwd=str(self.checkout), timeout=180,
             )
-            if code == 0:
+            if merged := code == 0:
                 break
-            why = _detail(code, out, err)
-            # Another change was applied since: what he has agreed to stays the same, it only gets the next version.
-            head = self.refresh(task) if not head else None
-            if not head:
-                return self.repair(task, why) or self._fail(task, f"PR을 병합하지 못했어요: {why}")
+            why = f"PR을 병합하지 못했어요: {_detail(code, out, err)}"
+            outcome, said = self.refresh(task)
+            if outcome == "current":
+                return self._send_back(task, why)
+        if not merged:
+            return self._fail(task, why)
 
         code, out, err = self.runner(
             ["git", "-C", str(self.checkout), "fetch", "origin", "main", "--tags"],
@@ -717,9 +765,9 @@ class DevLoop:
         task.stage = "merged"
         task.error = ""
         self._save(task)
-        for twin_id in task.twins:
+        for twin_id in task.closes:
             twin = self.load(twin_id)
-            if twin is not None and twin.stage in ("awaiting_approval", "failed"):
+            if twin is not None and twin.stage in UNDECIDED:
                 self.reject(twin, f"같은 일을 한 #{task.issue_number} 를 적용했어요")
         return task
 
@@ -777,18 +825,22 @@ class DevLoop:
             )
 
     def reject(self, task: DevTask, reason: str) -> DevTask:
-        if task.pr_number:
-            comment = f"보스가 반려했어요: {reason}"
-            code, out, err = self.runner(
-                ["gh", "pr", "close", str(task.pr_number), "-R", self.repo, "--comment", comment],
-                cwd=str(self.checkout), timeout=60,
-            )
-            if code != 0:
-                return self._fail(task, f"PR을 닫지 못했어요: {_detail(code, out, err)}")
-        task.stage = "closed"
-        task.error = f"보스가 반려했어요: {reason}"[:400]
-        self._save(task)
-        return task
+        with self._lock:
+            task = self.load(task.id) or task
+            if task.stage == "applying":
+                return task
+            if task.pr_number:
+                comment = f"보스가 반려했어요: {reason}"
+                code, out, err = self.runner(
+                    ["gh", "pr", "close", str(task.pr_number), "-R", self.repo, "--comment", comment],
+                    cwd=str(self.checkout), timeout=60,
+                )
+                if code != 0:
+                    return self._fail(task, f"PR을 닫지 못했어요: {_detail(code, out, err)}")
+            task.stage = "closed"
+            task.error = f"보스가 반려했어요: {reason}"[:400]
+            self._save(task)
+            return task
 
     # -- speech ------------------------------------------------------------
 
@@ -806,6 +858,8 @@ class DevLoop:
         if task.stage == "awaiting_approval":
             summary = task.summary or task.request
             return f"PR이 준비됐어요: {summary} 병합하고 릴리즈할까요?"
+        if task.stage == "applying":
+            return "적용하고 있어요. 검사가 끝나면 새 버전이 나와요."
         if task.stage == "merged":
             return f"v{task.version} 병합하고 태그를 푸시했어요. 릴리즈를 기다리고 있어요."
         if task.stage == "released":

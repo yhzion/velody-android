@@ -440,7 +440,7 @@ class FakeDevLoop:
         self.task.request = request
         return self.task
 
-    def approve(self, task):
+    def approve(self, task, closes=()):
         self.decisions.append(("approve", task.id))
         task.stage = "merged"
         return task
@@ -4138,7 +4138,7 @@ class DecisionTest(ActionsCase):
     def test_an_approval_that_is_being_carried_out_is_not_offered_again(self):
         """Applying waits minutes for the checks; a second "승인해" would fail on the merged change and be told as a failure."""
         class Slow(FakeDevLoop):
-            def approve(self, task):
+            def approve(self, task, closes=()):
                 self.decisions.append(("approve", task.id))
                 time.sleep(0.3)
                 task.stage = "failed"  # ends the watch

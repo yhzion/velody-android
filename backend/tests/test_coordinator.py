@@ -1,5 +1,6 @@
 import asyncio
 import sys
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -48,7 +49,7 @@ class Loop(FakeDevLoop):
 
     def __init__(self, stage="implementing", why=""):
         super().__init__(stage)
-        self.why, self.task.issue_number, self.task.pr_number, self.task.waiting = why, 9, 79, []
+        self.why, self.task.issue_number, self.task.pr_number, self.task.waiting, self.task.closes = why, 9, 79, [], []
         self.task.request = "보관함 만들어 줘"
         self.started, self.added = [], []
 
@@ -73,12 +74,15 @@ class Loop(FakeDevLoop):
         asked, self.asked = self.asked, None
         return asked
 
+    def active(self):
+        return [t for t in self.open_tasks({}) if t.stage in ("awaiting_approval", "implementing")]
+
     def follow_up(self, task_id, words):
         self.added.append((task_id, words))
         return self.task
 
     def refresh(self, task):
-        return None
+        return "unfit", "code collides"
 
     def repair(self, task, why):
         self.added.append((task.id, why))
@@ -110,7 +114,7 @@ class PlaceTest(ActionsCase):
         self.assertEqual((loop.added, loop.started), ([], [("노래 화면을 고쳐 줘", "")]))
 
     def test_when_it_cannot_be_told_he_is_asked_and_his_button_decides(self):
-        for answer, added, started in ((actions.JOIN, 1, 0), (actions.APART, 0, 1)):
+        for answer, added, started in ((actions.JOIN, 1, 0), (actions.APART, 0, 1), (actions.DROP, 0, 0)):
             loop = Loop()
             a, session = self.placed({"do": "ask", "task": 1}, loop)
 
@@ -123,7 +127,7 @@ class PlaceTest(ActionsCase):
             run(flow())
             self.assertEqual((len(loop.added), len(loop.started)), (added, started), answer["label"])
 
-    def test_a_spoken_no_to_joining_still_does_what_he_asked_as_its_own_change(self):
+    def test_a_no_in_words_to_joining_begins_nothing_and_loses_nothing(self):
         loop = Loop()
         a, session = self.placed({"do": "ask", "task": 1}, loop)
 
@@ -134,7 +138,73 @@ class PlaceTest(ActionsCase):
             await asyncio.sleep(0.05)
 
         run(flow())
-        self.assertEqual((loop.added, loop.started), ([], [("아이콘도 옮겨 줘", "")]))
+        self.assertEqual((loop.added, loop.started, loop.asked.request), ([], [], "아이콘도 옮겨 줘"))
+
+    def test_words_for_a_change_he_has_just_agreed_to_become_a_change_after_it(self):
+        loop = Loop(stage="awaiting_approval")
+        a, session = self.placed({}, loop)
+        a._dev_applying["t1"] = ()
+        run(a._join_dev(session, "t1", "배지도 달아 줘"))
+        self.assertEqual((loop.added, loop.started), ([], [("배지도 달아 줘", "t1")]))
+
+    def test_a_conflict_that_is_over_sends_no_implementer(self):
+        loop = Loop(stage="awaiting_approval")
+        loop.broken = lambda pr: "main과 충돌해요" if pr.get("mergeable") else ""
+        loop.refresh = lambda task: ("current", "")
+        a, session = self.placed({}, loop)
+        a._prs = {79: {"mergeable": "CONFLICTING"}}
+        self.assertEqual((run(a._unfit(loop.task)), loop.added), ("", []))
+
+    def test_the_question_names_what_it_closes_and_closes_nothing_else(self):
+        loop, closed = Loop(stage="awaiting_approval"), []
+        twin, later = (SimpleNamespace(**{**vars(loop.task), "id": id, "request": words, "issue_number": number, "twins": []}) for id, words, number in
+                       (("t2", "맡긴 일 모아 두기", 3), ("t3", "기록 남기기", 4)))
+        loop.open_tasks = lambda prs: [loop.task, twin, later]
+        loop.task.twins = ["t2"]
+        a, session = self.placed({}, loop)
+
+        async def flow():
+            await a.refresh_changes()
+            await a.decide_waiting(session, "dev_ask", "t1")
+            await asyncio.sleep(0.05)
+            self.assertIn("맡긴 일 모아 두기", session.question.text)
+            loop.task.twins = ["t2", "t3"]  # found while the question stands
+            go = threading.Event()
+            loop.approve = lambda task, closes=(): (go.wait(5), closed.extend(closes), setattr(task, "stage", "merged"), task)[3]
+            await self.press(session, actions.APPLY["answer"])
+            self.assertEqual([t.id for t in a.decisions()], ["t3"], "what is closed with it is no decision any more")
+            go.set()
+            await asyncio.sleep(0.1)
+
+        run(flow())
+        self.assertEqual(closed, ["t2"])
+
+    def test_what_agreement_was_given_to_goes_on_after_a_restart(self):
+        loop = Loop(stage="applying")
+        loop.task.closes = ["t2"]
+        went = []
+
+        def approve(task, closes=()):
+            went.append((task.id, list(closes)))
+            loop.task.stage = "released"
+            return loop.task
+
+        loop.approve, loop.active = approve, lambda: [loop.task] if loop.task.stage == "applying" else []
+        a, session = self.placed({}, loop)
+
+        async def flow():
+            watch = asyncio.ensure_future(a._dev_loop(session.device))
+            await asyncio.sleep(0.1)
+            watch.cancel()
+
+        run(flow())
+        self.assertEqual(went, [("t1", ["t2"])])
+
+    def test_the_pills_do_not_say_what_he_has_asked_for(self):
+        loop = Loop()
+        a, session = self.placed({}, loop)
+        run(a.refresh_changes())
+        self.assertEqual([pill["t"] for pill in a.change_pills()], ["앱 작업 1건"])
 
     def test_what_waits_is_counted_beside_the_sign_and_applied_only_by_the_question_s_own_button(self):
         loop = Loop(stage="awaiting_approval")
@@ -166,7 +236,7 @@ class PlaceTest(ActionsCase):
 
     def test_a_conflict_that_needs_no_model_is_settled_and_he_is_asked_at_once(self):
         loop = Loop(stage="awaiting_approval", why="main과 충돌해요")
-        loop.refresh = lambda task: "head"
+        loop.refresh = lambda task: ("done", "head")
         a, session = self.placed({}, loop)
 
         async def flow():

@@ -28,7 +28,7 @@ class FakeRunner:
         self.default = (0, "", "")
 
     def on(self, prefix: list[str], result):
-        self.routes.append((tuple(prefix), result))
+        self.routes = [route for route in self.routes if route[0] != tuple(prefix)] + [(tuple(prefix), result)]
 
     def __call__(self, argv, cwd=None, timeout=None):
         self.calls.append((list(argv), cwd))
@@ -63,7 +63,9 @@ def make_loop(tmp: Path, runner: FakeRunner, rex: FakeRunner, now=lambda: 1000.0
     state_dir = tmp / "state"
     wt_root = tmp / "wt"
     wt_root.mkdir(exist_ok=True)
+    runner.on(["gh", "pr", "view"], (0, '{"state": "OPEN", "headRefOid": "seen"}', ""))
     loop = DevLoop(
+        merge_main=lambda checkout, branch: None,  # main is in every branch already
         runner=runner,
         rex=rex,
         now=now,
@@ -155,7 +157,7 @@ class HappyPathTest(unittest.TestCase):
         self.rex.on(["rex", "ls"], (0, json.dumps({"sessions": [
             {"session_id": "session:abc", "label": "벨로디 개발 #42"}]}), ""))
         self.rex.on(["rex", "block", "ls"], (0, json.dumps({"blocks": [{"block_id": "block:1"}]}), ""))
-        self.rex.on(["rex", "block", "call"], (0, json.dumps({"child": {"pid": 7}}), ""))
+        self.rex.on(["rex", "block", "call"], (0, json.dumps({"child": {"name": "omp"}}), ""))
         self.assertEqual(self.loop.poll(task).stage, "implementing")
 
     def test_new_worktree_gets_the_ignored_sdk_path_file(self):
@@ -194,7 +196,7 @@ class HappyPathTest(unittest.TestCase):
 
     def test_approve_merges_reads_version_tags_and_release_status(self):
         task = self._ready_task()
-        merge_call = ["gh", "pr", "merge", "77", "--squash", "--delete-branch", "-R", "yhzion/velody-android"]
+        merge_call = ["gh", "pr", "merge", "77", "--squash", "--delete-branch", "-R", "yhzion/velody-android", "--match-head-commit", "seen"]
         self.runner.on(["gh", "pr", "checks"], (0, json.dumps([
             {"name": "Backend unit tests", "bucket": "pass", "workflow": "CI"},
             {"name": "Android unit tests and debug build", "bucket": "pass", "workflow": "CI"},
@@ -306,6 +308,7 @@ class HappyPathTest(unittest.TestCase):
             state_dir=self.state_dir,
             checkout=self.checkout,
             wt_root=self.wt_root,
+            merge_main=lambda checkout, branch: None,
         )
         self.runner.on(["gh", "pr", "merge"], (0, "", ""))
         self.runner.on(["git", "-C", str(self.checkout), "fetch", "origin", "main", "--tags"], (0, "", ""))
@@ -464,7 +467,7 @@ class FailureAndPersistenceTest(unittest.TestCase):
         runner2, rex2 = FakeRunner(), FakeRunner()
         loop2 = DevLoop(
             runner=runner2, rex=rex2, now=lambda: 2000.0, state_dir=self.state_dir,
-            checkout=self.checkout, wt_root=self.wt_root,
+            checkout=self.checkout, wt_root=self.wt_root, merge_main=lambda checkout, branch: None,
         )
         active = loop2.active()
         self.assertEqual([t.id for t in active], [task.id])
@@ -512,7 +515,8 @@ class CoordinatedTaskTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.runner, self.rex = FakeRunner(), FakeRunner()
-        self.loop, self.checkout, self.state_dir, self.wt_root = make_loop(self.tmp, self.runner, self.rex)
+        self.clock = Clock()
+        self.loop, self.checkout, self.state_dir, self.wt_root = make_loop(self.tmp, self.runner, self.rex, now=self.clock, sleep=self.clock.sleep)
         self.numbers = iter(range(9, 99))
         self.runner.on(["gh", "issue", "create"], lambda argv: (0, f"https://github.com/yhzion/velody-android/issues/{next(self.numbers)}\n", ""))
 
@@ -541,7 +545,7 @@ class CoordinatedTaskTest(unittest.TestCase):
 
     def test_words_added_while_it_is_built_go_on_in_the_same_conversation(self):
         task = self.loop.start("보관함 만들어 줘", title="Add archive")
-        self.tab(task, {"child": {"pid": 7}})
+        self.tab(task, {"child": {"name": "omp"}})
         self.loop.follow_up(task.id, "아이콘은 왼쪽에")
         self.assertEqual(len(self.launches()), 1, "nothing is started beside the running implementer")
         self.assertEqual(self.finish(task).stage, "implementing", "it waits until the turn has ended")
@@ -579,7 +583,7 @@ class CoordinatedTaskTest(unittest.TestCase):
         self.tab(task, {"last_exit": {"exit_code": 0}})
         self.assertEqual((self.loop.tidy(), self.killed()), (0, []), "its result is not on record yet")
         task = self.finish(task)
-        self.tab(task, {"child": {"pid": 7}})
+        self.tab(task, {"child": {"name": "omp"}})
         self.assertEqual((self.loop.tidy(), self.killed()), (0, []), "something still runs in it")
         self.tab(task, {})
         self.assertEqual((self.loop.tidy(), self.killed()), (0, []), "what cannot be told is left alone")
@@ -606,6 +610,7 @@ class CoordinatedTaskTest(unittest.TestCase):
     def test_a_conflicting_change_is_repaired_once_for_each_state_of_main(self):
         task = self.finish(self.loop.start("보관함 만들어 줘", title="Add archive"))
         self.runner.on(["git", "-C", str(self.checkout), "rev-parse", "origin/main"], (0, "abc\n", ""))
+        self.runner.on(["gh", "pr", "checks"], (0, '[{"name": "test", "bucket": "pass", "workflow": "CI"}]', ""))
         self.runner.on(["gh", "pr", "merge"], (1, "", "not mergeable: merge conflict"))
         task = self.loop.approve(task)
         self.assertEqual((task.stage, task.repaired_on), ("implementing", "abc"))
@@ -614,24 +619,107 @@ class CoordinatedTaskTest(unittest.TestCase):
         self.assertEqual(task.stage, "failed", "the same main was tried already")
         self.assertIn("병합", task.error)
 
-    def test_a_change_he_agreed_to_is_applied_though_another_was_applied_first(self):
-        task = self.finish(self.loop.start("보관함 만들어 줘", title="Add archive"))
-        merges = iter([(1, "", "merge conflict"), (0, "", "")])
-        self.runner.on(["gh", "pr", "merge"], lambda argv: next(merges))
-        heads, checks = iter(["old", "new", "new"]), iter(["old", "none", "green"])
-        said = {"old": '[{"name": "test", "bucket": "pass", "workflow": "CI"}]', "none": "[]", "green": '[{"name": "test", "bucket": "pass", "workflow": "CI"}]'}
-        self.runner.on(["gh", "pr", "view"], lambda argv: (0, next(heads), ""))
-        self.runner.on(["gh", "pr", "checks"], lambda argv: (0, said[next(checks)], ""))
+    def merging(self, *results, checks='[{"name": "test", "bucket": "pass", "workflow": "CI"}]'):
+        """GitHub merges with these results, one after the other."""
+        results = iter(results)
+        self.runner.on(["gh", "pr", "merge"], lambda argv: next(results))
+        self.runner.on(["gh", "pr", "checks"], (0, checks, ""))
         self.runner.on(["git", "-C", str(self.checkout), "show", "origin/main:gradle.properties"], (0, GRADLE, ""))
         self.runner.on(["git", "-C", str(self.checkout), "rev-parse", "origin/main"], (0, "abc\n", ""))
-        self.loop.sleep = lambda seconds: None
-        with mock.patch.object(self.loop, "refresh", lambda task: "new"):
-            task = self.loop.approve(task)
-        self.assertEqual(task.stage, "merged")
-        merged = [argv for argv in self.runner.args() if argv[:3] == ["gh", "pr", "merge"]]
-        self.assertEqual(merged[1][-2:], ["--match-head-commit", "new"], "only the commit whose checks were seen")
-        self.assertEqual((next(heads, "all asked"), next(checks, "all asked")), ("all asked", "all asked"),
-                         "neither the checks of the commit before nor an empty list counted")
+
+    def merged(self):
+        return [argv for argv in self.runner.args() if argv[:3] == ["gh", "pr", "merge"]]
+
+    def ready(self, words="보관함 만들어 줘"):
+        return self.finish(self.loop.start(words, title="Add archive"))
+
+    def test_a_change_he_agreed_to_is_applied_though_another_was_applied_first(self):
+        task = self.ready()
+        self.merging((1, "", "merge conflict"), (0, "", ""))
+        heads = iter([None, "new"])
+        self.loop.merge_main = lambda checkout, branch: next(heads)
+        views = iter(["seen", "seen", "seen", "seen", "new", "new"])  # GitHub shows the old commit for a moment
+        self.runner.on(["gh", "pr", "view"], lambda argv: (0, json.dumps({"state": "OPEN", "headRefOid": next(views, "new")}), ""))
+        self.assertEqual(self.loop.approve(task).stage, "merged")
+        self.assertEqual([argv[-1] for argv in self.merged()], ["seen", "new"], "only a commit whose checks were seen")
+        self.assertEqual(len(self.clock.sleeps), 1, "the checks of the commit before did not count for the new one")
+
+    def test_a_commit_without_any_check_yet_is_never_merged(self):
+        task = self.ready()
+        self.merging((0, "", ""), checks="[]")
+        self.assertEqual((self.loop.approve(task).stage, self.merged()), ("failed", []))
+
+    def test_only_the_twins_his_question_named_are_closed(self):
+        task, named, found_later = self.ready(), self.ready("같은 일"), self.ready("또 같은 일")
+        self.merging((0, "", ""))
+        self.loop.set_twins({task.id: [named.id, found_later.id]})
+        self.loop.approve(task, [named.id])
+        self.assertEqual([self.loop.load(t.id).stage for t in (task, named, found_later)], ["merged", "closed", "awaiting_approval"])
+
+    def test_what_he_agreed_to_goes_on_after_a_restart_and_is_not_merged_twice(self):
+        task = self.ready()
+        task.stage, task.closes = "applying", []
+        self.loop._save(task)
+        self.assertIn(task.id, [t.id for t in self.loop.active()])
+        self.merging()
+        self.runner.on(["gh", "pr", "view"], (0, '{"state": "MERGED", "headRefOid": "seen"}', ""))
+        self.assertEqual((self.loop.approve(task).stage, self.merged()), ("merged", []))
+
+    def test_nothing_is_added_to_a_change_he_has_agreed_to(self):
+        task = self.ready()
+        seen = []
+
+        def merge(argv):
+            seen.append(self.loop.follow_up(task.id, "배지도 달아 줘"))
+            return 0, "", ""
+
+        self.merging()
+        self.runner.on(["gh", "pr", "merge", "79"], merge)
+        self.assertEqual((self.loop.approve(task).stage, seen, len(self.launches())), ("merged", [None], 1))
+
+    def test_a_repair_gives_way_to_what_he_has_said_meanwhile(self):
+        for meanwhile, stage in ((lambda task: self.loop.follow_up(task.id, "배지도 달아 줘"), "implementing"), (lambda task: self.loop.reject(task, "됐어"), "closed")):
+            task = self.ready()
+            began = len(self.launches())
+            self.merging()
+            pending = [meanwhile]
+            self.runner.on(["git", "-C", str(self.checkout), "fetch", "origin", "main"], lambda argv: (pending and pending.pop()(task), (0, "", ""))[1])
+            self.assertIsNone(self.loop.repair(task, "main과 충돌해요"))
+            now = self.loop.load(task.id)
+            self.assertEqual((now.stage, len(self.launches()) - began), (stage, int(stage == "implementing")))
+            if stage == "implementing":
+                self.assertIn("배지도 달아 줘", (Path(task.worktree) / ".velody-followup.md").read_text())
+
+    def test_an_implementer_is_sent_back_by_itself_three_times_at_most_until_he_says_more(self):
+        task = self.ready()
+        mains = iter("abcdefgh")
+        self.runner.on(["git", "-C", str(self.checkout), "rev-parse", "origin/main"], lambda argv: (0, next(mains), ""))
+        sent = []
+        for _ in range(5):
+            sent.append(self.loop.repair(self.loop.load(task.id), "검사 실패") is not None)
+            if sent[-1]:
+                self.finish(task)
+        self.assertEqual(sent, [True, True, True, False, False])
+        self.finish(self.loop.follow_up(task.id, "이렇게 해 봐"))
+        self.assertIsNotNone(self.loop.repair(self.loop.load(task.id), "검사 실패"))
+
+    def test_his_words_outlive_a_turn_that_came_to_nothing(self):
+        task = self.ready()
+        self.rex.on(["rex", "session", "new"], (1, "", "no server"))
+        self.assertEqual((self.loop.follow_up(task.id, "배지도 달아 줘").stage, self.loop.load(task.id).waiting), ("failed", ["배지도 달아 줘"]))
+        self.rex.on(["rex", "session", "new", "벨로디 개발 #9"], (0, "{}", ""))
+        self.loop.resume(self.loop.load(task.id))
+        self.assertEqual(self.loop.load(task.id).waiting, [], "the turn has them")
+        (Path(task.worktree) / ".velody-result.json").write_text('{"ok": false, "error": "안 돼요"}')
+        self.assertEqual((self.loop.poll(task).stage, self.loop.load(task.id).waiting), ("failed", ["배지도 달아 줘"]))
+
+    def test_a_tab_in_which_he_has_opened_something_stays_when_the_work_goes_on(self):
+        task = self.ready()
+        self.rex.on(["rex", "ls"], (0, json.dumps({"sessions": [{"session_id": "session:t", "label": "벨로디 개발 #9"}]}), ""))
+        self.rex.on(["rex", "block", "ls"], (0, json.dumps({"blocks": [{"block_id": "block:1"}, {"block_id": "block:his"}]}), ""))
+        self.rex.on(["rex", "block", "call"], lambda argv: (0, json.dumps({"child": {"name": "zsh"}} if "block:his" in argv else {"last_exit": {"exit_code": 0}}), ""))
+        self.assertEqual(self.loop.follow_up(task.id, "배지도 달아 줘").stage, "implementing")
+        self.assertEqual((self.killed(), len(self.launches())), ([], 2))
 
     def test_an_unanswered_question_waits_for_his_decision_until_it_is_taken(self):
         task = self.loop.start("보관함 만들어 줘", title="Add archive")
