@@ -163,14 +163,17 @@ class HearTest(LibraryCase):
         self.assertEqual([line["text"] for line in parts[-1]["lines"]], WORDS)
         self.others.assert_not_called()
 
-    def test_kept_words_are_not_shown_unless_the_voice_sings_them(self) -> None:
+    def test_kept_words_are_never_confirmed_unless_the_voice_sings_them(self) -> None:
+        """Since 2026-12-26 they glide all the same where nothing else is known, unconfirmed: "확인 안 되는 가사도 늦게라도 보여 줘"."""
         away = mock.Mock(hear=mock.Mock(side_effect=OSError("no room on the card")))
         song_library.remember(track(), timed(), verified=True, source="LRCLIB")
-        self.assertEqual(self.hear(track(), away)[0][-1], {"lines": []})
+        parts, _ = self.hear(track(), away)
+        self.assertEqual(([l["text"] for l in parts[-1]["lines"]], parts[-1]["lyrics_check"]["confirmed"]), (WORDS, False))  # at the times they came with
+        self.assertEqual(song_library.lines(track()), timed(), "and nothing unheard took their place")
         song_library.remember(track(), timed(["w", "x", "y", "z"]), verified=True, source="LRCLIB")
         self.others.return_value = [checked(PLAIN, False)], []
         parts, asked = self.hear(track())
-        self.assertEqual((asked, [line["text"] for line in parts[-1]["lines"]]), ([["w", "x", "y", "z"], WORDS], WORDS))
+        self.assertEqual((asked, [line["text"] for line in parts[-1]["lines"]]), ([["w", "x", "y", "z"]] * 2 + [WORDS], WORDS))  # the second ask only glides
         self.assertEqual([line["text"] for line in song_library.lines(track())], WORDS, "and what is sung takes the place of the old")
 
     def test_what_only_two_hands_confirm_is_shown_but_not_kept(self) -> None:
@@ -210,14 +213,15 @@ class HearTest(LibraryCase):
                 self.assertTrue(parts[-1]["lyrics_check"]["confirmed"])
                 self.sources(SYNCED, hands=1)
                 parts, _ = self.hear(track(lyrics=lyrics), Leaving(judges))
-                self.assertEqual(parts[-1]["lines"], [], "what is kept is no second hand")
+                self.assertEqual(([l["text"] for l in parts[-1]["lines"]], parts[-1]["lyrics_check"]["confirmed"]), (WORDS, False),
+                                 "what is kept is no second hand: one hand's words are not confirmed by it, and what is kept only glides")
         self.assertEqual(song_library.lines(track()), timed(), "and nothing unheard took their place")
 
     def test_kept_words_that_the_ear_refused_are_not_tried_again(self) -> None:
         song_library.remember(track(), timed([line["text"] for line in WRONG]), verified=True, source="LRCLIB")
         self.sources(WRONG)
         parts, asked = self.hear(track())
-        self.assertEqual((asked, parts[-1]["lines"]), ([[line["text"] for line in WRONG]], []))
+        self.assertEqual((asked, parts[-1]["lines"]), ([[line["text"] for line in WRONG]] * 2, []))  # asked to glide too, and there is nothing it can place
 
     def test_two_hands_bring_back_kept_words_that_the_ear_doubted(self) -> None:
         """2026-12-26, 체포하겠어, through the real search: what one hand wrote and the ear refused by 1.16 against 1.20 is heard again once two hands have it."""
@@ -225,7 +229,7 @@ class HearTest(LibraryCase):
         self.sources(SYNCED)
         parts, asked = self.hear(track(), Doubt())
         self.assertEqual((asked, [line["text"] for line in parts[-1]["lines"]], parts[-1]["lyrics_check"]["confirmed"]),
-                         ([WORDS, [*WORDS[:-1], "마지막 줄이"]], WORDS, True))  # the second hand has one letter more
+                         ([WORDS, WORDS, [*WORDS[:-1], "마지막 줄이"]], WORDS, True))  # asked to glide in between; the second hand has one letter more
 
     def test_an_ear_that_goes_away_after_measuring_takes_no_measurement_back(self) -> None:
         class Half:

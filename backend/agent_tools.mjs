@@ -65,7 +65,7 @@ export default function tools(pi) {
     propose("mail_move", "Move mails that mail_search or mail_read has shown: to the trash (that is how a mail is deleted), the archive or the spam folder. The company's mail cannot be moved to spam, only his Gmail." + BUTTON,
       { ids: z.array(z.string()).describe("the ids exactly as they were given, at most 20"), to: z.enum(["trash", "archive", "spam"]) });
   }
-  propose("place", "Put finished files from /work or /in where the boss wants them. New documents below ~/Documents/벨로디/ need no question; the boss is asked with a button about any other place, about replacing a file, and about scripts and settings, which he reads whole (text of at most 8000 characters).",
+  propose("place", "Put finished files from /work or /in where the boss wants them. New documents below ~/Documents/벨로디/ need no question; the boss is asked with a button about any other place, about replacing a file, and about scripts and settings, which he is told about in plain words instead of being shown (text of at most 8000 characters).",
     { files: z.array(z.object({ from: z.string().describe("/work/..."), to: z.string().describe("whole path, ~/Documents/벨로디/표.xlsx") })) });
   propose("move", "Move or rename the boss's own files within ~/Documents, ~/Downloads, ~/Desktop, ~/Pictures, ~/Music and ~/Videos. Never replaces anything; folders are made as needed. Documents and pictures that keep their names need no question; the boss is asked with a button about new names, folders and programs.",
     { moves: z.array(z.object({ from: z.string(), to: z.string() })) });
@@ -73,7 +73,7 @@ export default function tools(pi) {
   propose("mail", "Send a mail from one of his accounts." + BUTTON, { from: account("From which account:"), to: z.array(z.string()).describe("addresses; never guessed"), cc: z.array(z.string()).optional(), bcc: z.array(z.string()).optional(),
     subject: z.string(), body: z.string().describe("whole text"), files: z.array(z.string()).optional().describe("/work/... to attach; only when it goes from google") });
   propose("telegram", "Send text and files to the boss's own Telegram." + BUTTON, { text: z.string(), files: z.array(z.string()).optional() });
-  propose("command", "Run one short line of shell on the workstation or the Mac, for what no other tool does: restarting a service, pushing a branch. He reads the line itself, so keep it short and plain: no wildcards, variables, braces or backslashes, and nothing in ~/Documents and its like." + BUTTON,
+  propose("command", "Run one short line of shell on the workstation or the Mac, for what no other tool does: restarting a service, pushing a branch. He is told in plain words what it does, so keep it one short, plain step: no wildcards, variables, braces or backslashes, and nothing in ~/Documents and its like." + BUTTON,
     { command: z.string(), where: z.string().optional().describe("here or mac") });
   propose("mac_place", "Put a file on the Mac." + BUTTON, { from: z.string().describe("/work/..."), to: z.string().describe("~/Desktop/a.pdf") });
   propose("tab_say", "Pass words to the agent in a Rex tab: exactly what the boss has ordered. Other words are put to him first.", { block: z.string().describe("block id from rex_tabs"), text: z.string() });

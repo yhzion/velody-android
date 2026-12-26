@@ -29,6 +29,7 @@ from datetime import datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
 
+import agent_explain
 import agent_jobs
 import agent_reach
 import calendars
@@ -418,7 +419,7 @@ def freeze_command(given: dict, box: dict, folder: Path) -> dict:
         raise Refused("명령에는 영문자, 한글, 보통 기호만 쓴다")
     # Only words that say what they are: nothing that the shell makes something else of, and no program that has others run something outside.
     if re.search(r"[*?\[\]{}$`\\]", command):
-        raise Refused("명령에는 *, ?, [ ], { }, $, `, \\를 쓸 수 없다. 보스가 읽는 그대로여야 한다")
+        raise Refused("명령에는 *, ?, [ ], { }, $, `, \\를 쓸 수 없다. 적힌 그대로가 하는 일이어야 한다")
     try:
         words = shlex.split(command)
     except ValueError:
@@ -473,6 +474,21 @@ def freeze_web(given: dict, box: dict, folder: Path) -> dict:
 KINDS = {name.removeprefix("freeze_"): make for name, make in list(globals().items()) if name.startswith("freeze_")}
 
 
+def _programs(act: dict) -> list[tuple[str, str]]:
+    """(name, text) of what is a program's in this act. He is not shown it but told what it does (``question``); such files are marked ``code``."""
+    if act["kind"] == "command":
+        return [("command", act["command"])]
+    found = []
+    for item in [*act.get("files", ()), *(move for move in act.get("moves", ()) if move["asks"])]:
+        name = act["to"] if act["kind"] == "mac_place" else item.get("to") or item["name"]  # what it becomes
+        for file in item.get("holds") or [item]:
+            becomes = Path(name if file is item else file["name"]).name
+            if "text" in file and not _paper(becomes):
+                file["code"] = True
+                found.append((becomes, file["text"]))
+    return found
+
+
 def freeze(kind: str, given: dict, box: dict[str, Path], folder: Path, read: list[str] = ()) -> dict:
     """The proposal as it will be shown and done; ``folder`` is a new one that the box never sees, ``read`` what the job has read of his. ``Refused`` tells the job what is wrong with it."""
     if kind not in KINDS or not isinstance(given, dict):
@@ -488,6 +504,8 @@ def _freeze(kind: str, given: dict, box: dict[str, Path], folder: Path, read: li
     folder.mkdir(parents=True, mode=0o700)
     try:
         act = {"id": uuid.uuid4().hex, "kind": kind, "at": time.time(), "read": list(read), **KINDS[kind](given, box, folder)}
+        if code := _programs(act):
+            act["about"] = agent_explain.explain("맥" if act.get("where") == "mac" else "컴퓨터", code)
         (folder / "act.part").write_text(json.dumps(act, ensure_ascii=False))
         (folder / "act.part").rename(folder / "act.json")
         return act
@@ -516,10 +534,13 @@ READS = SCRIPT  # characters of files that he is given to read before he presses
 
 
 def _texts(files: list[tuple[str, dict]], room: float = math.inf) -> str:
-    """What stands in files that are asked about, and of which it cannot be seen here. A text is shown whole or, past ``room`` characters in all, named as too long."""
+    """What stands in files that are asked about, and of which it cannot be seen here. A text is shown whole or, past ``room`` characters in all, named as too long.
+    What a program's is left out: he has been told what it does."""
     files = [(f"{name}/{held['name']}", held) for name, file in files for held in file.get("holds", ())] + [(name, file) for name, file in files if "holds" not in file]
     shown, long, unseen = "", [], []
     for name, file in files:
+        if "code" in file:
+            continue
         if "text" not in file:
             unseen.append(name)
         elif len(file["text"]) > room:
@@ -541,7 +562,8 @@ def _files(files: list[dict]) -> str:
 
 def _read(act: dict) -> str:
     """What of his the job has read: any of it can stand in what goes out, changed as it may be."""
-    names = [line(_named(str(HOME / one[2:])) if one.startswith("~/") else re.sub(r"~/(\w+)", lambda at: FOLDERS.get(at[1], at[0]), one), 120) for one in act.get("read", ())]
+    read = dict.fromkeys("실행한 작업의 결과" if one.startswith("명령의 결과: ") else one for one in act.get("read", ()))  # the line it came from is not for him
+    names = [line(_named(str(HOME / one[2:])) if one.startswith("~/") else re.sub(r"~/(\w+)", lambda at: FOLDERS.get(at[1], at[0]), one), 120) for one in read]
     return f"\n이 일이 읽은 것: {', '.join(names[:12])}" + (f" 외 {len(names) - 12}개" if len(names) > 12 else "") if names else ""
 
 
@@ -554,7 +576,16 @@ def _taken(busy: list[str] | None) -> str:
 
 def question(act: dict) -> tuple[str, str, str] | None:
     """(what is shown, the button, what is said), all of it from what is frozen; None when it needs no press: a new paper in ``OURS``, or
-    papers that keep their names and only go to another of his folders, where nothing of his has just been."""
+    papers that keep their names and only go to another of his folders, where nothing of his has just been. What is a program's is told in
+    plain words first (``agent_explain``), never shown."""
+    asks = _asks(act)
+    if asks is None or not (about := act.get("about")):
+        return asks
+    text, label, aloud = asks
+    return f"{about}\n{text}", label, f"{about} {aloud}"
+
+
+def _asks(act: dict) -> tuple[str, str, str] | None:
     kind = act["kind"]
     if kind == "place":
         over = [file for file in act["files"] if file["over"] or file["left"]]
@@ -613,8 +644,10 @@ def question(act: dict) -> tuple[str, str, str] | None:
         return (f"{asks} 검색 {act['searches']}번, 페이지 {act['pages']}쪽까지예요. 찾는 말에 읽은 내용이 섞일 수 있고, 어느 페이지를 여는지로도 조금은 새어 나갈 수 있어요.{_read(act)}\n첫 {act['what']}: {act['body']}", "찾아보기",
                 "보스의 파일이나 탭을 읽은 일인데 인터넷에서도 찾아볼까요? 읽은 것과 처음 찾을 말은 화면에 있어요.")
     if kind == "command":
-        where = "맥에서" if act["where"] == "mac" else "컴퓨터에서"
-        return f"{where} 이 명령을 그대로 실행할까요? 무엇을 하는 명령인지 모르시면 누르지 마세요.\n{act['command']}", "명령 실행하기", f"{where} 명령 하나를 실행할까요? 명령은 화면에 그대로 있어요."
+        asks = f"{'맥에서' if act['where'] == 'mac' else '컴퓨터에서'} 이 작업을 해도 될까요?"
+        if "about" not in act:  # frozen by a job that began before it was explained
+            asks += " 무엇을 하는 작업인지 설명이 없으니, 모르시면 누르지 마세요."
+        return asks, "실행하기", asks
     if kind == "mac_place":
         return f"맥의 {act['to']}에 파일을 놓을까요?{_files(act['files'])}", "맥에 놓기", "맥에 파일을 놓을까요?"
     if kind == "tab_new":
@@ -793,7 +826,7 @@ def do_telegram(act: dict, folder: Path, before: Path) -> str:
 
 
 def do_command(act: dict, folder: Path, before: Path) -> str:
-    """The line he has read, as it stood there. What lies in the boxes of the jobs, and in his folders, where they may lay new files without a
+    """The line that was explained to him, as it stood then. What lies in the boxes of the jobs, and in his folders, where they may lay new files without a
     press, is out of its reach: it can run nothing he was not shown."""
     if act["where"] == "mac":
         done = agent_reach.mac(act["command"], 600)
