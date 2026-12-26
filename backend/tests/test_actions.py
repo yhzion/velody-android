@@ -404,6 +404,9 @@ class FakeMemory:
     def hush(self, seconds):
         self.hushed = seconds
 
+    def keep_task(self, *a):
+        pass
+
     def agent_context(self, n):
         return ""
 

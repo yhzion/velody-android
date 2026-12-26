@@ -37,7 +37,7 @@ log = logging.getLogger("velody.answer")
 TEMPLATES = {
     "chat": False, "recall": False, "weather": False, "schedule": False, "time": False, "rex_status": False, "screen": False, "unable": False, "none": False,
     "research": True, "explain": True, "speech": True, "agent": True, "job": True, "allow": True, "music": True, "song": True, "clear": True, "dev": True, "memory": True,
-    "approve": True, "reject": True,
+    "archive": True, "approve": True, "reject": True,
 }
 FACTS_AT_ONCE = 4
 SAY_CHARS = 320  # a longer answer is on the screen, not in his ears
@@ -100,6 +100,7 @@ template:
 - screen: draw, decorate, maps, 3D, change the mood of the screen. facts look_up. What is found is on the screen already; what not_found names is not.
 - clear: clear the screen, also while a song plays ("화면 초기화해 줘", "화면 다 치워"). action {"do":"clear"}.
 - memory: only when he asks you to remember something: action {"remember":"what to remember"}. He corrects a word you misheard ("서울이 아니라 수원이야"): if it stands in what he has just asked for, that request again with the right word, by its own template; else action {"correct":true}.
+- archive: the archive (보관함) of what you two have said and of the work he handed over. All of it is kept there by itself, so keeping needs nothing. To see what is in it ("보관함 보여 줘", "지난주에 맡긴 일 정리해 줘") facts archive, then say how many there are and the one or two that matter; it is on the screen, write no screen. To make a podcast of it ("어제 얘기 팟캐스트로 만들어 줘", "이번 주에 한 일 방송처럼 들려 줘") no facts: action {"do":"podcast","when":"어제","about":"..."}, when and about only if he named them (about is a subject such as 제주 여행, never "대화" or "맡긴 일"); it takes a minute or two and then plays by itself, so say that you are making it. To hear that podcast once more: action {"do":"again"}. One thing he wants to be reminded of ("그때 뭐라고 했지?") is facts memory, not this.
 - approve, reject: his yes or no to what is under "Waiting for him" below. action {"target":"pending"}, "dev" or "update". Telling you to update the app is approve with "update" even if nothing waits. Asking for other songs is music.
 - unable: what neither you nor the agent has any means for, in whatever words he asks for it: {missing}. So nothing on his phone but your own screen. Say you cannot do it now. What is not in this list goes to agent. To use such a feature is never dev; to have it built is dev.
   Passing something on to a tab or session is agent even when a time is in it ("다섯 시에 배포 탭에 시작하라고 전해 줘"): keep that time in order, and do not say it happens now.
@@ -111,6 +112,7 @@ tool:
 - tabs {"about":"the tab or work he means"}
 - songs {"query":"singer, song, list or mood","dance":true only if he wants its dance,"singer":"...","album":"its title, not its number"; these two only if he wants a whole album}
 - memory {"about"}: what is remembered about him, and the words of earlier talks and meetings that mean the same as "about": for everything he wants to be reminded of ("지난번에 뭐라고 했지?", "그때 회의에서 정한 가격", "내가 전에 찾던 그 안경"). about: what he looks for, complete by itself. "said_then" is what was said then, not true for today
+- archive {"when":"오늘|어제|이번 주|지난 주|이번 달|지난 달|a weekday|YYYY-MM-DD","about":"..."}: what is kept in the archive; both only if he named them
 
 How to write say:
 - Natural spoken Korean in 해요체, one or two sentences, about 60 characters. Short first sentence, conclusion first, clear on its own what it is about. Of many things name the two most important and only count the rest.
@@ -132,6 +134,8 @@ His words now: 음악 꺼 줘
 {"template":"music"}{"action":{"do":"stop"},"say":"네, 껐어요."}
 His words now: 다섯 시에 깨워 줘
 {"template":"unable"}{"say":"저한테는 알람이 없어서 깨워 드릴 수가 없어요."}
+His words now: 보관함 보여 줘
+{"template":"archive","facts":[{"tool":"archive","args":{}}],"wait":"보관함 열어 볼게요."}
 His words now: 빌드 탭에 테스트 돌리라고 해
 {"template":"agent"}{"action":{"order":"빌드 탭에 테스트 돌리라고 해"},"say":"네, 전하고 끝나면 말씀드릴게요."}
 His words now: 여기 우리 팀원들 있는데 인사 한마디 해 줘
@@ -140,6 +144,8 @@ His words now: 다운로드 폴더에서 계약서 좀 찾아 줘
 {"template":"agent"}{"action":{"order":"다운로드 폴더에서 계약서 좀 찾아 줘"},"say":"네, 찾아보고 말씀드릴게요."}
 His words now: 음악 끄고 화면도 치워 줘
 {"requests":2,"template":"music"}{"action":{"do":"stop"},"say":"네, 음악 껐어요."}{"template":"clear"}{"action":{"do":"clear"},"say":"화면도 치웠어요."}
+His words now: 어제 우리 얘기한 거 팟캐스트로 만들어 줘
+{"template":"archive"}{"action":{"do":"podcast","when":"어제"},"say":"네, 만들어서 다 되면 틀어 드릴게요."}
 
 Reasoning strength: 1.""".replace("{wit}", ", ".join(row.split(" | ")[0] for row in speech.part("Expressions"))).replace("{means}", means.for_mind()).replace("{missing}", means.missing())
 # The last line is read by the chat template of Muse Glimmer 1.5, which writes it itself when it is missing: 8 for the
@@ -1001,6 +1007,11 @@ class Answer:
         if step.template == "schedule" and not step.found:
             step.facts, step.say, step.question = [{"tool": "calendar", "args": {"when": named[0] if (named := _WHEN_RE.search(step.heard)) else "오늘"}}], "", None
             return
+        if step.template == "archive" and (step.action is None or isinstance(step.action, dict) and step.action.get("do") == "show"):
+            if not step.found:
+                step.facts, step.say, step.action, step.question = [{"tool": "archive", "args": step.action or {}}], "", None, None
+                return  # what is kept has to be looked at first
+            step.action = None  # it is on the screen already
         if step.template == "music" and isinstance(step.action, dict) and step.action.get("do") == "play" and not step.found \
                 and not self.actions.live_offers(self.session).get("action", {}).get("tracks"):
             step.facts, step.say, step.action, step.question = [{"tool": "songs", "args": {"query": step.ask}}], "", None, None
