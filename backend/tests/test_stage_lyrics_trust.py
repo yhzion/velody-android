@@ -246,8 +246,8 @@ class AlignHearTest(unittest.TestCase):
         self.assertEqual([(l["n"], l["t"], round(l["end"], 2)) for l in lines], [(1, 5.2, 7.0), (2, 7.0, 10.01)])  # what the path leaves out at the start costs only itself
 
     def test_a_lines_letters_are_where_the_aligner_placed_them_never_spread_over_an_instrumental(self) -> None:
-        """CodeRabbit on #299: spread evenly over all the time till the next line, a line before a long instrumental lingered there (its end 27 s
-        past what the ear confirmed of it)."""
+        """Spread evenly over all the time till the next line, a line before a long instrumental would linger there: in a trial before 1.2.29 one
+        ended 57 s past what the ear confirmed of it."""
         ear, env = self.align.Ear.__new__(self.align.Ear), self.wave((5, 40), seconds=60.0)
         lines = [{"n": n, "text": text} for n, text in enumerate(("가나다라", "마바사아"))]
         after, slow = {"chars": [30.0], "sure": 0.01}, {"chars": [5.0, 9.0, 13.0, 20.0], "sure": 0.01}
