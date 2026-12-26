@@ -2075,7 +2075,7 @@ class Actions:
                         continue
                 question.read = question.read or question.voice is not None and question.voice.whole
                 if question.kind and not isinstance(reply, protocol.Pressed):
-                    if self.echoes(reply, question) and (phone.velody_spoke_around(phone.utterance_began) or phone.velody_spoke_around(phone.words_at - RECOGNISED_S)):
+                    if self.echoes(reply, question) and not (question.read and self.picked(question, reply) is not None) and (phone.velody_spoke_around(phone.utterance_began) or phone.velody_spoke_around(phone.words_at - RECOGNISED_S)):
                         continue  # it is her own voice
                     if not question.read and consent.agrees(reply):  # a yes to something else: she reads on, and his yes after it counts
                         if question.readings >= READINGS and not phone.clip_playing and not pointed:  # she does not read it a third time, and what he has not heard he can only press
@@ -2136,6 +2136,15 @@ class Actions:
                 if offer is not None:
                     offer["at"] = time.time()
 
+    @staticmethod
+    def picked(question: Question, words: str) -> int | None:
+        """Which of its buttons his words name, where words may: by its number, and of a choice that was read to him by its own words, too."""
+        if question.kind and not question.counted:
+            return None
+        if (nth := phrases.nth_choice(words, numbered=True)) is None and question.counted:
+            nth = next((n for n, button in enumerate(question.buttons) if phrases.normalize(button["label"]) == phrases.normalize(words)), None)
+        return nth
+
     async def _settled(self, phone, question: Question, offer: dict | None, reply: str) -> bool:
         """Do what he answered. False when the question still waits."""
         answers = [button["answer"] for button in question.buttons]
@@ -2143,9 +2152,7 @@ class Actions:
         if pressed:
             nth = answers.index(reply)
         else:  # a number in his reply to an order belongs to the order
-            nth = None if question.kind and not question.counted else phrases.nth_choice(reply, numbered=True)
-            if nth is None and question.counted:
-                nth = next((n for n, button in enumerate(question.buttons) if phrases.normalize(button["label"]) == phrases.normalize(reply)), None)
+            nth = self.picked(question, reply)
         if nth is None or nth >= len(answers):
             behind = len(self._line.get(phone.device, ()))
             if not await self.go_on(phone, reply, question):
@@ -3286,17 +3293,15 @@ class Actions:
         """All that he has to decide, a line each: a touch goes on to that one. What is the only one stands there whole at once."""
         heads = self.decisions()
         if len(heads) < 2:
-            self.show_decision(device)
+            for task in heads:
+                self.show_decision(device, task)
             return
-        rows = [{"label": coordinator.line(task), "do": "dev_next", "value": str(n)} if task.stage == "asked" else {"label": coordinator.line(task), "do": "dev_ask", "value": task.id}
-                for n, task in enumerate(heads)]
+        rows = [{"label": coordinator.line(task), "do": "dev_next" if task.stage == "asked" else "dev_ask", "value": task.id} for task in heads]
         self.stage.card(device, {"id": "dev-inbox", "at": time.time(), "kind": "repair", "title": f"결정해야 할 것 {len(heads)}건", "text": "", "asked": True, "rows": True, "buttons": rows})
 
-    def show_decision(self, device: str, at: int = 0) -> None:
+    def show_decision(self, device: str, task) -> None:
+        """One of them, whole."""
         heads = self.decisions()
-        if not heads:
-            return
-        task = heads[at % len(heads)]
         why = self.devloop.broken(self._prs.get(task.pr_number, {}))
         if task.stage == "asked":
             buttons = [{"label": JOIN["label"], "do": "dev_join", "value": task.id}, {"label": APART["label"], "do": "dev_apart", "value": task.id},
@@ -3328,13 +3333,9 @@ class Actions:
             return
         await self.refresh_changes()
         device = session.device
-        if do in ("dev_list", "dev_next"):
-            self.show_decisions(device) if do == "dev_list" else self.show_decision(device, int(value) if value.isdigit() else 0)
-            self._queue(device)  # there may be none left
-            return
         task = next((t for t in self.decisions() if t.id == value), None)
-        if task is None:
-            self.show_decisions(device)
+        if task is None or do in ("dev_list", "dev_next"):  # what has been settled meanwhile brings what is left
+            self.show_decision(device, task) if task is not None and do == "dev_next" else self.show_decisions(device)
             self._queue(device)
             return
         # Bringing main into it takes seconds, and so does waiting for her turn to speak: he sees meanwhile that his press has been taken.
@@ -3347,9 +3348,11 @@ class Actions:
                     await self.announce_dev(device, sent)
                 else:
                     self._tell_change(device, task.request, {"state": f"{why}. 다시 손보고 있고 끝나면 적용할지 묻는다"}, "다시 손보고 나서 여쭐게요.")
+                self.stage.card_away(device, "dev-asking")
                 return
         elif task.stage == "failed":
             if (task := await asyncio.to_thread(self.devloop.reopen, task.id)) is None:
+                self.stage.card_away(device, "dev-asking")
                 return
             self._forget_dev(task.id)
         self._dev_announced.add((task.id, task.stage))  # the question below tells him

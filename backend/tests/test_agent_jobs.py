@@ -601,11 +601,21 @@ class EntrustedTest(ActionsCase):
             a.roles.plan = {"template": "chat", "say": "네."}
             with mock.patch.object(type(session), "velody_spoke_around", lambda self, at: True):
                 for words in ("2번", "2026년 계약서", "2번 2026년 계약서"):
+                    a.live_offers(session)["action"]["again"].read = False  # she is at it
                     await self.say(a, session, words)
                     await asyncio.sleep(0.02)
                     self.assertEqual((agent.settled, len(agent.jobs)), ([], 1), words)
 
         self.proposed(hears_herself, self.CHOICE)
+
+        async def answers_at_once(a, session, agent):
+            a.live_offers(session)["action"]["again"].read = True
+            with mock.patch.object(type(session), "velody_spoke_around", lambda self, at: True):  # within a second of her last word
+                await self.say(a, session, "2번")
+                await asyncio.sleep(0.02)
+            self.assertEqual(agent.settled, [(1, True, "보스가 고른 것: 2026년 계약서")])
+
+        self.proposed(answers_at_once, self.CHOICE)
 
         async def says_another_number(a, session, agent):
             a.roles.plan = {"template": "chat", "say": "네."}

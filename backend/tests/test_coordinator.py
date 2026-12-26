@@ -195,8 +195,11 @@ class PlaceTest(ActionsCase):
             card = a.stage.of("card")[-1][-1]
             self.assertEqual((card["title"], card["rows"]), ("결정해야 할 것 3건", True))
             self.assertEqual([(b["label"], b["do"], b["value"]) for b in card["buttons"]],
-                             [("보관함을 만들었습니다.", "dev_ask", "t1"), ("음성으로도 승인하게 해 줘", "dev_ask", "t2"), ("아이콘도 옮겨 줘", "dev_next", "2")])
-            a.on_support(session.device, {"do": "dev_next", "value": "2"})
+                             [("보관함을 만들었습니다.", "dev_ask", "t1"), ("음성으로도 승인하게 해 줘", "dev_ask", "t2"), ("아이콘도 옮겨 줘", "dev_next", "q1")])
+            a.on_support(session.device, {"do": "dev_next", "value": "gone"})
+            await asyncio.sleep(0.05)
+            self.assertTrue(a.stage.of("card")[-1][-1].get("rows"), "one that has been settled meanwhile brings the list, and no other")
+            a.on_support(session.device, {"do": "dev_next", "value": "q1"})
             await asyncio.sleep(0.05)
             self.assertEqual([b["do"] for b in a.stage.of("card")[-1][-1]["buttons"]], ["dev_join", "dev_apart", "dev_drop", "dev_list"], "where it belongs is a choice of its own")
             a.on_support(session.device, {"do": "dev_ask", "value": "t1"})
@@ -277,6 +280,7 @@ class PlaceTest(ActionsCase):
         run(flow())
         self.assertEqual(loop.added, [("t1", "main과 충돌해요")])
         self.assertIsNone(session.question)
+        self.assertEqual(a.stage.of("card_away")[-1][-1], "dev-asking", "no question is announced that does not come")
 
     def test_what_cannot_be_applied_nor_repaired_is_not_offered_to_be_applied(self):
         for stage in ("awaiting_approval", "failed"):
