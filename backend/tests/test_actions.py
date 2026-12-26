@@ -1119,6 +1119,77 @@ class ConversationTest(ActionsCase):
         self.assertEqual(len(session.reports), 1)
         self.assertNotIn("셋", session.reports[0])
 
+    def test_reconnect_keeps_only_the_latest_command_and_preserves_job_news(self):
+        async def flow():
+            a = self.make()
+            gone = self.phone(a, closed=True)
+            await a.deliver(gone.device, lambda phone: phone.report("완료"), actions.JOB_NEWS_S)
+            for command in ("resume", "pause", "resume", "next", "next"):
+                await a.send(gone, protocol.msg("music", action=command))
+            back = self.phone(a)
+            await asyncio.gather(a._catch_up(back), a._catch_up(back))
+            self.assertEqual([m["action"] for m in back.of("music")], ["resume", "next"])
+            self.assertEqual(back.reports, ["완료"])
+        run(flow())
+
+    def test_stop_cancel_and_goodbye_discard_playback_but_not_results(self):
+        async def flow(event):
+            a = self.make()
+            gone = self.phone(a, closed=True)
+            await a.deliver(gone.device, lambda phone: phone.report("완료"), actions.JOB_NEWS_S)
+            await a.play(gone, [{"id": "vid0aaaa", "title": "곡0"}], "음악")
+            await a.send(gone, protocol.msg("music", action="resume"))
+            if event == "stop":
+                await a.stop_music(gone)
+            else:
+                await a.on_control(gone, {"type": event})
+            back = self.phone(a)
+            await a._catch_up(back)
+            self.assertEqual([m["action"] for m in back.of("music")], ["stop"] if event == "stop" else [])
+            self.assertEqual(back.reports, ["완료"])
+            self.assertNotIn("playlist", a.state)
+        for event in ("cancel", "goodbye", "stop", "set_mode"):
+            with self.subTest(event=event):
+                run(flow(event))
+
+    def test_retry_never_renews_a_deadline_or_replays_expired_work(self):
+        async def flow():
+            a = self.make()
+            gone = self.phone(a, closed=True)
+            await a.send(gone, protocol.msg("music", action="resume"), keep=5)
+            await a.deliver(gone.device, lambda phone: phone.report("만료"), keep=5)
+            first = self.phone(a)
+            first.send_json = mock.AsyncMock(return_value=False)
+            clock.return_value = 14
+            await a._catch_up(first)
+            first.send_json.assert_awaited_once()
+            clock.return_value = 15
+            back = self.phone(a)
+            await a._catch_up(back)
+            self.assertEqual((back.sent, back.reports), ([], []))
+        with mock.patch.object(actions, "time", wraps=time) as timer:
+            clock = timer.monotonic
+            clock.return_value = 10
+            run(flow())
+
+    def test_queue_pressure_drops_old_tracks_not_the_start_or_other_phones(self):
+        async def flow():
+            a = self.make()
+            gone = self.phone(a, closed=True)
+            other = self.phone(a, device="tablet", closed=True)
+            await a.send(other, protocol.msg("music", action="next"))
+            await a.send(gone, protocol.msg("music", action="play"))
+            for name in ("a", "b", "b", "c"):
+                await a.send(gone, protocol.msg("music", action="queue", track={"id": name}))
+            back = self.phone(a)
+            await a._catch_up(back)
+            self.assertEqual([m.get("track", {}).get("id", m["action"]) for m in back.of("music")], ["play", "b", "c"])
+            tablet = self.phone(a, device="tablet")
+            await a._catch_up(tablet)
+            self.assertEqual([m["action"] for m in tablet.of("music")], ["next"])
+        with mock.patch.object(actions, "MAX_COMMANDS", 3):
+            run(flow())
+
     def test_a_reconnected_phone_goes_on_with_the_conversation(self):
         a = self.make()
         old, new = FakeSession(), FakeSession()

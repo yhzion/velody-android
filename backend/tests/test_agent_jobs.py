@@ -406,7 +406,7 @@ class HandOverTest(JobsCase, ActionsCase):
             await a.follow(job, "m0")
             self.assertFalse(job.told)
             phone = self.phone(a)
-            await a._catch_up(phone, [tell for _, tell in a._late.pop(job.device)])
+            await a._catch_up(phone)
             restored = memory.Memory(db)
             task = next(row for row in restored.kept()["tasks"] if row["id"] == job.id)
             return path, task, restored.kept_file(job.id, 0), phone.reports

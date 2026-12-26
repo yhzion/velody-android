@@ -229,6 +229,20 @@ class FaultCase(FaultSetting, unittest.IsolatedAsyncioTestCase):
 
 
 class DroppedPhoneTest(FaultCase):
+    async def test_changing_mode_drops_a_failed_transport_command(self):
+        phone = await self.phone()
+        session = self.session()
+        with mock.patch.object(session, "send_json", mock.AsyncMock(return_value=False)):
+            await self.actions.send(session, protocol.msg("music", action="resume"))
+        await phone.send(type="set_mode", mode="tap", reason="orb_hold")
+        await self.until(lambda: session.mode == "tap")
+        self.assertEqual(session.mode, "tap")
+        await phone.drop()
+        back = await self.phone()
+        await self.actions.send(self.session(), protocol.msg("music", action="pause"))
+        await self.until(lambda: any(m.get("action") == "pause" for m in back.events))
+        self.assertEqual([m["action"] for m in back.events if m["type"] == "music"], ["pause"])
+
     async def test_an_answer_still_being_found_reaches_the_phone_when_it_is_back(self):
         self.mind(**LOOK_UP)
         self.actions.stage = FakeStage({"web": "330미터"}, delay=0.4)

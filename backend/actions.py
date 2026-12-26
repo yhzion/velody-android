@@ -79,6 +79,8 @@ _GOOGLE_RE = re.compile(r"구글|google|지메일|gmail", re.I)  # the account t
 TURNS_BEFORE = 6  # a company he has named in these may be looked up when she is to speak to its people
 LATE_S = 1800.0  # a result that finds no phone is still told when the phone comes back within this time
 HANDED_S = 60.0  # a command for the phone, a song to start for instance, is stale after this
+MAX_COMMANDS = 64
+MAX_RESULTS = 256
 LYRICS_WAIT_S = 6.5  # how long the staging of a song waits for its lyrics; the sound never does
 SHOWN_LESSONS = 20  # so many of those he has had are known by name
 OPEN_LESSONS = 4  # prepared, waiting for him or given
@@ -382,6 +384,9 @@ class Actions:
         self.phones: dict[str, Any] = {}  # the newest session of each phone
         self.prepared: dict[str, list[str]] = {}  # questions the stage can answer at once
         self._late: dict[str, list[tuple[float, Callable[[Any], Awaitable[None]]]]] = {}  # until when it is worth telling
+        self._commands: dict[str, dict[str, tuple[float, Callable]]] = {}
+        self._generation: dict[str, int] = {}
+        self._drains: dict[str, asyncio.Lock] = {}
         self._dev_watch: asyncio.Task | None = None
         self._dev_announced: set[tuple[str, str]] = set()  # told, or waiting for the phone to be back
         self._dev_applying: dict[str, tuple[str, ...]] = {}  # what he has agreed to, and the changes that are closed with it
@@ -506,24 +511,79 @@ class Actions:
             session.transcript[:0] = before.transcript[-12:]
         if before is not None and before is not session and before.question is not None:
             self.spawn(before.end_question(None))  # the old line may not be known to be dead yet: the question goes on on this one
-        late = [tell for until, tell in self._late.pop(session.device, []) if time.time() < until]
-        if late:
-            self.spawn(self._catch_up(session, late))
+        if session.device in self._commands or session.device in self._late:
+            self.spawn(self._catch_up(session))
         if self.devloop is not None:
             self.watch_dev(session.device)
 
-    async def _catch_up(self, session, late: list[Callable[[Any], Awaitable[None]]]) -> None:
-        for tell in late:  # in order: a song before the ones that follow it
-            try:
-                await tell(session)
-            except Exception:
-                log.exception("late result failed")
+    async def _catch_up(self, session) -> None:
+        device = session.device
+        async with self._drains.setdefault(device, asyncio.Lock()):
+            await self._drain(session, device)
+
+    async def _drain(self, session, device: str) -> None:
+        while self.phones.get(device) is session and not session.closed:
+            commands = self._commands.get(device)
+            if commands:
+                key = next(iter(commands))
+                until, act = commands[key]
+                if time.monotonic() >= until:
+                    del commands[key]
+                    continue
+                entry = commands[key]
+                try:
+                    if await act(session) is False:
+                        if commands.get(key) is entry:
+                            return
+                        continue
+                except Exception:
+                    log.exception("late command failed")
+                if commands.get(key) is entry:
+                    del commands[key]
+                continue
+            self._commands.pop(device, None)
+            results = self._late.get(device)
+            if not results:
+                return
+            until, tell = results.pop(0)
+            if not results:
+                del self._late[device]
+            if time.monotonic() < until:
+                try:
+                    await tell(session)
+                except Exception:
+                    log.exception("late result failed")
+
+    def _queue_command(self, device, key, until, act):
+        now = time.monotonic()
+        if until <= now:
+            return
+        pending = self._commands.setdefault(device, {})
+        for expired in [k for k, (deadline, _) in pending.items() if deadline <= now]:
+            del pending[expired]
+        pending.pop(key, None)
+        if len(pending) >= MAX_COMMANDS:
+            oldest = next((k for k in pending if k.startswith("queue:")), next(iter(pending)))
+            del pending[oldest]
+        pending[key] = (until, act)
+
+    def _invalidate(self, device, *, conversation=False):
+        self._generation[device] = self._generation.get(device, 0) + 1
+        if pending := self._commands.get(device):
+            for key in list(pending):
+                if key != "app_update" and (conversation or key != "speech"):
+                    del pending[key]
 
     async def deliver(self, device: str, tell: Callable[[Any], Awaitable[None]], keep: float = LATE_S) -> None:
         """Hand a late result to whatever session the phone has now, or keep it until it is back."""
         session = self.phones.get(device)
         if session is None or session.closed:
-            self._late.setdefault(device, []).append((time.time() + keep, tell))
+            now = time.monotonic()
+            results = self._late.setdefault(device, [])
+            results[:] = [(until, old) for until, old in results if until > now and old is not tell]
+            if len(results) >= MAX_RESULTS:
+                results.pop(0)
+            results.append((now + keep, tell))
         else:
             await tell(session)
 
@@ -532,20 +592,36 @@ class Actions:
         newest = self.phones.get(session.device, session)
         return newest if session.closed or session.last_active < newest.connected_at else session
 
-    async def hand(self, session, act: Callable[[Any], Awaitable[bool | None]], keep: float = HANDED_S) -> None:
-        """Do ``act`` with the phone, now or when it is back. ``act`` returns False when it found the line dead: that is often known only by trying."""
+    async def hand(self, session, act: Callable[[Any], Awaitable[bool | None]], keep: float = HANDED_S, *, key: str = "play") -> None:
+        device = session.device
+        generation = self._generation.get(device, 0)
+        until = time.monotonic() + keep
+        if pending := self._commands.get(device):
+            pending.pop(key, None)
         phone = self.phone(session)
-        if phone.closed:
-            await self.deliver(session.device, lambda back: self.hand(back, act, keep), keep)
-        elif await act(phone) is False:
-            newest = self.phones.get(session.device)
-            if newest is not None and newest is not phone and not newest.closed:
-                await self.hand(newest, act, keep)
-            else:
-                self._late.setdefault(session.device, []).append((time.time() + keep, lambda back: self.hand(back, act, keep)))
+        while not phone.closed:
+            if await act(phone) is not False or generation != self._generation.get(device, 0):
+                return
+            newest = self.phones.get(device)
+            if newest is None or newest is phone:
+                break
+            if time.monotonic() >= until:
+                return
+            phone = newest
+        self._queue_command(device, key, until, act)
 
     async def send(self, session, payload: str, keep: float = HANDED_S) -> None:
-        await self.hand(session, lambda phone: phone.send_json(payload), keep)
+        data = json.loads(payload)
+        if data.get("type") != "music":
+            await self.hand(session, lambda phone: phone.send_json(payload), keep, key=data["type"])
+            return
+        action = data["action"]
+        if action in ("play", "stop"):
+            self._invalidate(session.device)
+        key = "transport" if action in ("pause", "resume") else action
+        if action == "queue":
+            key = f"queue:{data['track']['id']}"
+        await self.hand(session, lambda phone: phone.send_json(payload), keep, key=key)
 
     # ------------------------------------------------------- the boss speaks
 
@@ -926,7 +1002,10 @@ class Actions:
     async def missed(self, session, words: str, passing: bool) -> None:
         """The phone went away before these words were said. Small talk, the time or the weather of a while ago is no
         news to a boss who comes back later."""
-        await self.deliver(session.device, lambda back: self.tell(back, words, passing), HANDED_S if passing else LATE_S)
+        if passing:
+            await self.hand(session, lambda back: self.tell(back, words, passing), HANDED_S, key="speech")
+        else:
+            await self.deliver(session.device, lambda back: self.tell(back, words, passing))
 
     def present(self, session, turn: Turn, screen: Any, said: str) -> None:
         """The screen beside the words. What was looked up has drawn it already; the answer adds to that."""
@@ -1316,6 +1395,7 @@ class Actions:
 
     async def _make_episode(self, device: str, ask: str, label: str, found: dict) -> None:
         """Writes and speaks an episode, which takes a minute or two, and plays it when it is there."""
+        generation = self._generation.get(device, 0)
         track = made = None
         try:
             podcast_media.signing_key()
@@ -1339,7 +1419,8 @@ class Actions:
             voice = answer.Voice(self, session, passing=False, keep=False)
             voice.add("팟캐스트를 만들었어요.")
             if await voice.done():
-                await self.air(session, track)
+                if generation == self._generation.get(device, 0):
+                    await self.air(session, track)
             else:
                 await self.deliver(device, tell)
 
@@ -1349,9 +1430,12 @@ class Actions:
         """Plays an episode of his podcast. It is no song: nothing performs it, and nothing follows it."""
         item = {key: track[key] for key in ("id", "title", "artist", "duration_ms")}
 
+        generation = self._generation.get(session.device, 0)
         async def start(phone):
             await self.alone(phone)
             phone = self.phone(phone)
+            if generation != self._generation.get(phone.device, 0):
+                return True
             if phone.closed:
                 return False
             try:
@@ -1359,9 +1443,11 @@ class Actions:
             except (OSError, ValueError):
                 await self.tell(phone, "팟캐스트를 재생할 수 없어요.")
                 return True
-            self.silence(phone)
+            self.silence(phone, invalidate=False)
             playing = {**item, "url": url}
             await phone.music_requested()
+            if generation != self._generation.get(phone.device, 0):
+                return True
             sent = await phone.send_json(protocol.msg("music", action="play", track=playing, tracks=[playing]))
             if sent is not False:
                 phone.context["now_playing"] = item["id"]
@@ -1618,9 +1704,12 @@ class Actions:
         if do == "stop":
             return Ready(self.stop_music)
         if do in ("pause", "resume", "next"):
+            generation = self._generation.get(session.device, 0)
             async def control(phone) -> None:
                 if do in ("resume", "next"):
                     await self.phone(phone).music_requested()
+                if generation != self._generation.get(phone.device, 0):
+                    return
                 await self.send(phone, protocol.msg("music", action=do, track=None, tracks=[]))
 
             return Ready(control)
@@ -1659,12 +1748,15 @@ class Actions:
         self.spawn(self.get_ready(session, chosen[0]))  # downloads while the answer is spoken
 
         async def play(phone, tracks: list[dict] = chosen) -> bool:
+            generation = self._generation.get(phone.device, 0)
             await self.phone(phone).let_boss_finish()  # what he is saying may take the song back
             if not self.wanted(phone, turn):
                 log.info("music request %d superseded by %d", turn.request, phone.context["music_request"])
                 return True
             if turn.dance and (turn.either or turn.mood) and (dance := await self.stage.dance(tracks[0], DANCE_S)) != "known":  # it is known only now which song it is
                 await tell_about(self, phone, turn.ask, {"song": song_name(tracks[0]), "dance": DANCES[dance]}, asks=False)
+            if generation != self._generation.get(phone.device, 0) or not self.wanted(phone, turn):
+                return True
             try:
                 if await self.play(phone, tracks, turn.ask):
                     return True
@@ -2396,11 +2488,14 @@ class Actions:
         return [] if _NOT_THIS_RE.search(turn.heard) else self.last_songs(session)
 
     async def stop_music(self, session) -> None:
-        await self.send(session, protocol.msg("music", action="stop", track=None, tracks=[]))
         self.silence(session)
+        await self.hand(session, lambda phone: phone.send_json(protocol.msg("music", action="stop", track=None, tracks=[])), key="stop")
 
-    def silence(self, session) -> None:
+    def silence(self, session, *, invalidate=True) -> None:
         """The boss is done with this playlist: nothing of it may start or be staged any more."""
+        if invalidate:
+            self._invalidate(session.device)
+        session.context["music_request"] = session.context.get("music_request", 0) + 1
         self._playlist += 1
         session.context.pop("playlist", None)
         session.context.pop("songs_found", None)
@@ -2767,6 +2862,8 @@ class Actions:
 
     async def play(self, session, tracks: list[dict], query: str) -> bool:
         """Start a playlist; False when its first song could not be fetched, and ``SignInRequired`` when YouTube refuses this computer."""
+        self._invalidate(session.device)
+        generation = self._generation[session.device]
         self._playlist += 1
         playlist = self._playlist
         started = time.monotonic()
@@ -2786,36 +2883,39 @@ class Actions:
                 raise  # he is told why, in so many words
             return False
         log.info("play %s ready in %.1fs", first.get("id"), time.monotonic() - started)
-        if playlist != self._playlist:
+        if playlist != self._playlist or generation != self._generation.get(session.device):
             log.info("play %s skipped: playlist superseded", first.get("id"))
             return True  # another playlist, or silence, was asked for while this song was downloading
         found = [track for track in tracks if "id" in track]
         self._forget_unplayed(but={track["id"] for track in found})
         token = str(time.time_ns())
-        session.context["playlist"] = {"tracks": found, "coming": [track for track in tracks if "id" not in track],
-                                       "query": query, "preparing": len(tracks) > 1, "token": token}
-        session.context.update(now_playing=first["id"], played_at=time.time())
-        self.keep_playlist(session)
 
         async def start(phone) -> bool:
-            if playlist != self._playlist:
+            if playlist != self._playlist or generation != self._generation.get(phone.device):
                 return True
             await phone.music_requested()
-            if playlist != self._playlist:
+            if playlist != self._playlist or generation != self._generation.get(phone.device):
                 return True
             item = {**first, "playlist": token}
-            return await phone.send_json(protocol.msg("music", action="play", track=item, tracks=[item]))
+            sent = await phone.send_json(protocol.msg("music", action="play", track=item, tracks=[item]))
+            if sent is False:
+                return False
+            if playlist != self._playlist or generation != self._generation.get(phone.device):
+                return True
+            phone.context["playlist"] = {"tracks": found, "coming": [track for track in tracks if "id" not in track],
+                                         "query": query, "preparing": len(tracks) > 1, "token": token}
+            phone.context.update(now_playing=first["id"], played_at=time.time())
+            self.keep_playlist(phone)
+            log.info("play %s sent to phone in %.1fs", first.get("id"), time.monotonic() - started)
+            self._songs_due.pop(phone.device, None)
+            self._perform(phone.device, first, anew=True)
+            self.remember_played(first)
+            if hasattr(phone, "steer"):
+                phone.steer(f"노래가 재생되기 시작했다: {first.get('title', '')} - {first.get('artist', '')}")
+            self.spawn(self.prefetch(phone, tracks[1:], playlist, token))
+            return True
 
         await self.hand(session, start)
-        if playlist != self._playlist:
-            return True
-        log.info("play %s sent to phone in %.1fs", first.get("id"), time.monotonic() - started)
-        self._songs_due.pop(session.device, None)  # he hears this instead of the one she was making
-        self._perform(session.device, first, anew=True)
-        self.remember_played(first)
-        if hasattr(session, "steer"):
-            session.steer(f"노래가 재생되기 시작했다: {first.get('title', '')} - {first.get('artist', '')}")
-        self.spawn(self.prefetch(session, tracks[1:], playlist, token))
         return True
 
     async def prefetch(self, session, tracks: list[dict], playlist: int, token: str) -> None:
@@ -2839,7 +2939,7 @@ class Actions:
             async def enqueue(phone, item={**ready, "playlist": token}):
                 if playlist == self._playlist:
                     return await phone.send_json(protocol.msg("music", action="queue", track=item, tracks=[item]))
-            await self.hand(session, enqueue, keep=QUEUED_S)
+            await self.hand(session, enqueue, keep=QUEUED_S, key=f"queue:{ready['id']}")
             if position == 0 and playlist == self._playlist:
                 self._stage_ahead(session.device, ready)
         if playlist == self._playlist and (playing := session.context.get("playlist")):
@@ -3045,9 +3145,12 @@ class Actions:
             media.symlink_to(source)
             track["url"] = MEDIA_BASE + media.name
 
+        generation = self._generation.get(device, 0)
         async def sing(session) -> None:
             if not await tell_about(self, session, track["title"], {"state": "벨로디가 지은 노래가 다 됐고 이 말이 끝나면 바로 재생된다"}, keep=False):
                 await self.deliver(device, sing)
+                return
+            if generation != self._generation.get(device, 0):
                 return
             done = asyncio.get_running_loop().create_future()
             done.set_result(track)
@@ -3464,12 +3567,18 @@ class Actions:
                     if ahead:
                         playing["up_next"] = next_id
                         self._stage_local(session, ahead, False)
-        elif kind == "goodbye":
-            self.clear_stage(session)
-        elif kind == "cancel":
-            self.drop_unfinished(session)
+        elif kind in ("goodbye", "cancel", "set_mode"):
+            if self.phones.get(session.device, session) is not session:
+                return
+            self._invalidate(session.device, conversation=True)
+            session.context["music_request"] = session.context.get("music_request", 0) + 1
+            if kind == "goodbye":
+                self.clear_stage(session)
+            elif kind == "cancel":
+                self.drop_unfinished(session)
         elif kind == "music" and data.get("action") == "stop":
-            self.silence(session)
+            if self.phones.get(session.device, session) is session:
+                self.silence(session)
         elif kind in ("models", "set_model"):
             self.spawn(self.answer_models(session, data))  # takes seconds; the phone link must go on
         elif kind in protocol.CONNECTING:
