@@ -216,6 +216,8 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 | `backend/connectors.py` | 앱 설정에 보이는 연결의 목록(하나 더하려면 여기에 적기)과 그 상태 |
 | `backend/company_calendar.py` | 회사 일정에서 제목, 장소, 시간만 가져와 하루씩 말하기. 연결된 계정이 없으면 Outlook이 게시한 일정(ICS)을 읽는다 |
 | `backend/rex_observer.py`, `context_monitor.py`, `dev_loop.py` | 작업 세션 관찰, 음성 개발 루프 |
+| `backend/coordinator.py` | 코디네이터: 새 요청을 하던 작업에 더할지 새로 만들지 정하고, 미결정 작업을 모으기 |
+| `backend/pr_refresh.py` | 열린 PR이 버전 번호와 변경 기록에서만 충돌하면 모델 없이 main을 합치기. 코드가 충돌하면 손대지 않는다 |
 | `backend/stage/director.py`, `streams.py`, `prompts.py`, `cues.py` | 화면을 쓰는 스트림, 프롬프트, 조각 해석, 서버 |
 | `backend/stage/lookup.py`, `finder.py` | 사실, 사진, 영상, 3D 자료 찾기 |
 | `backend/stage/maps.py` | 위치를 표시한 실제 지도 |
