@@ -128,6 +128,16 @@ class AgentJobsTest(JobsCase):
         self.assertEqual(back.places, {"/home/him/Documents/a.md": "done", "/home/him/Documents/b.md": "declined"})
         self.assertFalse(agent_jobs.placement_problem(back))
 
+    def test_unanswered_save_preserves_the_summary(self):
+        job = agent_jobs.start("보고서 요약", "부탁")
+        folder = job.acts_dir / "1"
+        folder.mkdir(parents=True)
+        (folder / "act.json").write_text(json.dumps({"kind": "place", "files": [{"to": "report.md"}]}))
+        agent_jobs.taken_up(job, 1)
+        agent_jobs.settle(job, 1, False, actions.NO_PRESS)
+        self.left(job, "저장하지 않았어요. 매출이 늘었어요.")
+        self.assertEqual((agent_jobs.look(job).state, job.files, job.result), ("done", [], "저장하지 않았어요. 매출이 늘었어요."))
+
     def test_private_save_failure_and_late_outcome_keep_no_paths(self):
         job = agent_jobs.start("초안", "부탁", private=True)
         for n, kind in ((1, "place"), (2, "mail")):

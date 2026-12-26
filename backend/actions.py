@@ -25,7 +25,7 @@ from types import SimpleNamespace
 from typing import Any, Awaitable, Callable
 
 import agent_acts
-from agent_jobs import placement_problem
+from agent_jobs import DECLINED, NO_PRESS, placement_problem
 import answer
 import company
 import company_calendar
@@ -138,7 +138,6 @@ DANCES = {
     "failed": "이 노래의 실제 안무는 전에 영상을 찾아봤지만 배우지 못했다. 노래가 나오는 동안 다시 배워 보고, 배우면 춘다. 아직 모른다고 말한다",
     "": "지금은 춤을 보여 줄 수 있는지 알 수 없다. 노래만 튼다고 말하고 춤은 약속하지 않는다",
 }
-NO_PRESS = "보스가 버튼을 누르지 않았다. 하지 않았다"
 APP_NEWS = "벨로디 앱을 고치는 일의 소식"  # on the screen; the words of the request are no subject to draw
 # What the screen is told when work is handed to the agent. "Under way" alone was drawn as "it is being added" before he had agreed to anything (1.2.0).
 HANDED_OVER = "맡아서 준비하는 중. 아직 바꾸거나 보낸 것은 없다"
@@ -2210,11 +2209,11 @@ class Actions:
             self.spawn(self._do(job, number, act, folder, moment))
 
         async def forbid(phone, *, proof) -> None:
-            await settle("보스가 거절했다. 하지 않았다")
+            await settle(DECLINED)
 
         text, label, aloud = asks
         question = Question(text, [{"label": label, "answer": f"네, {label}"}, NO], [allow, forbid], kind="order", told=text, button=True, hint=f"{aloud} {PRESS}",
-                            refused=partial(settle, "보스가 거절했다. 하지 않았다"))
+                            refused=partial(settle, DECLINED))
 
         async def put(phone, shown: asyncio.Event) -> bool:
             if settled.is_set() or (await asyncio.to_thread(self.agent.look, job)).state != "working":

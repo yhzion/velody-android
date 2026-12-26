@@ -44,6 +44,8 @@ HERE = Path(__file__).resolve().parent
 AT_ONCE = 6
 LONGEST_S = 4 * 3600  # a run that takes longer hangs
 KEPT_S = 48 * 3600  # so long he can come back to a job
+NO_PRESS = "보스가 버튼을 누르지 않았다. 하지 않았다"
+DECLINED = "보스가 거절했다. 하지 않았다"
 RECENT_S = 6 * 3600  # so long the mind has it in view
 FIRST_TURN_S = 300  # so long what reads his mail or calendar, waiting for its turn, keeps other work from beginning; a longer wait holds nobody back
 ALIVE_EVERY_S = 5.0
@@ -380,7 +382,7 @@ def once(job: Job, what: str) -> bool:
 def settle(job: Job, number: int, good: bool, text: str, note: str = "") -> None:
     """What came of an act, for the run that waits for it. ``note``: "partly", "not done" or "unsure", where ``good`` does not tell it."""
     with contextlib.suppress(FileNotFoundError):  # the folder of a private job that has ended
-        _came(job, number, note or ("done" if good else "not done"), declined=not good and text == "보스가 거절했다. 하지 않았다")
+        _came(job, number, note or ("done" if good else "not done"), declined=not good and text in (DECLINED, NO_PRESS))
     with contextlib.suppress(FileNotFoundError):  # the job was removed meanwhile
         _write(job.acts_dir / str(number) / "done.json", json.dumps({"ok": good, "text": text}, ensure_ascii=False))
 
