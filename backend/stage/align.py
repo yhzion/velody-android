@@ -15,7 +15,8 @@ A resident process, because its models take longer to load than to work. One JSO
 ({"id", "audio", "lines": [{"text", "t"?}] | null, "partial": the recording is still growing}), answered on stdout by {"id", "beats"} and then
 {"id", "lines", "match", "order", "fits"}: known words are placed by forced alignment against the isolated voice, and `fits` tells
 whether they are what is sung (None: they are in letters whose sound cannot be told); unknown words are taken
-from the transcription service and kept only where the voice agrees with them.
+from the transcription service and kept only where the voice agrees with them. With "settle": true, words that are not confirmed are
+placed all the same, by the wave of the voice (``glide``), `fits` still saying what the ear thinks of them.
 
 It lives in ~/.local/share/velody/ear, installed (and repaired) by
   uv venv --allow-existing --python 3.12 ~/.local/share/velody/ear/venv
@@ -55,6 +56,12 @@ ORDER = 1.2
 AGREED = 1.15  # is enough for words that two hands have written alike
 NOTE = re.compile(r"[\[<].*[\]>]$|(작사|작곡|편곡|노래|lyrics?|music|composed|written|produced)\s*(by)?\s*:", re.I)  # written beside the words
 FINE = 100  # steps per second of the voice envelope used for word ends
+SUNG = 0.06  # so loud, of this recording's loudest voice, somebody sings (`hush` trusts 0.05, `overhear` 0.07)
+REST = 0.3  # a rest in the singing shorter than this belongs to a line, in seconds
+STINT = 0.2  # shorter than this is no word
+GLIDE_S = 0.2  # the least time between the beginnings of two lines nobody could confirm, as `follow` keeps them apart
+GLIDE_LETTER = 0.015  # the least time such a line takes by its letters: nobody sings faster than 65 in a second (of 682 lines on the path, the fastest, a stutter of "eh", 64)
+GLIDE_REST = 0.5  # a line that lands less than this before the voice comes back stays where the path put it (it may be sung softly there)
 
 # Hangul letters as the aligner's alphabet writes them
 FIRST = "g gg n d dd r m b bb s ss  j jj c k t p h".split(" ")
@@ -183,6 +190,86 @@ class Ear:
             out.append({"n": l["n"], "t": f["chars"][0], "text": l["text"], "chars": f["chars"]})
         return out, match, order
 
+    @staticmethod
+    def singing(env: np.ndarray) -> np.ndarray:
+        """Where the voice sings, in steps of 10 ms: loud, with rests shorter than `REST` closed and stints shorter than `STINT` dropped."""
+        on = np.convolve(env, np.ones(3) / 3, "same") > SUNG
+        edges = np.flatnonzero(np.diff(np.r_[False, on, False].astype(int)))
+        on[:] = False
+        held: list[list[int]] = []
+        for a, b in zip(edges[::2], edges[1::2]):
+            if held and (a - held[-1][1]) / FINE < REST:
+                held[-1][1] = b
+            else:
+                held.append([a, b])
+        for a, b in held:
+            if (b - a) / FINE >= STINT:
+                on[a:b] = True
+        return on
+
+
+    def glide(self, found: list[dict | None], lines: list[dict], env: np.ndarray, duration: float) -> list[dict]:
+        """Lines nobody could confirm, placed all the same (2026-12-26: they are to be shown late, by the analysis of the wave): each
+        where its letters fit the voice best in order, however unsure the aligner was of them. A line the path leaves out between two
+        others lies where its share of the letters of the way from the one to the other is. Kept graceful by the wave of the voice: none
+        where nobody sings (a line that lands in silence waits for the voice), never two at once nor gone faster than anybody sings (what
+        would be is left out: no line of what is sung here, and it would only flash by), each as long as the voice holds it.
+        Where no letter of the lines can be told from the voice, the times they came with stand in, else each begins after its share of
+        the singing. Measured on 15 recordings against what the ear confirmed of them (2026-12-26): the path has 88 % of the lines
+        within 0.5 s of that and 95 % within 2 s, spread over the singing by their letters alone 9 % and 25 %. A syllable's dip in the
+        envelope is no better a place to begin than the first letter, and lines held to a share of the song's own pace moved a fourth of
+        a ballad's: neither is used."""
+        on = self.singing(env)
+        size = [max(2, len(tight(l["text"]))) for l in lines]
+        at: list[float | None] = [float(f["chars"][0]) if f else None for f in found]
+        known = [n for n, t in enumerate(at) if t is not None]
+        if not known:
+            where = np.flatnonzero(on)
+            if all(l.get("t") is not None for l in lines):
+                at = [float(l["t"]) for l in lines]
+            elif not len(where):
+                return []
+            else:
+                at = [float(where[min(int(sum(size[:n]) / sum(size) * len(where)), len(where) - 1)] / FINE) for n in range(len(lines))]
+        else:
+            for n, t in enumerate(at):
+                if t is None:
+                    before = max((k for k in known if k < n), default=None)
+                    after = min((k for k in known if k > n), default=None)
+                    if before is not None and after is not None:  # beyond what the path has it is not sung here
+                        at[n] = at[before] + sum(size[before:n]) / sum(size[before:after]) * (at[after] - at[before])
+        at = at[: next((n for n, t in enumerate(at) if t is None), len(at))]  # beyond what the path has it is not sung here
+        if not at:
+            return []
+
+        def waiting(t: float) -> float | None:  # a line that lands in a real silence waits for the voice; None when nobody sings from there on
+            i = min(int(t * FINE), len(on) - 1)
+            if on[i]:
+                return t
+            after = np.flatnonzero(on[i:])
+            if not len(after):
+                return None
+            return (i + int(after[0])) / FINE if after[0] > GLIDE_REST * FINE else t
+
+        waited = [waiting(t) for t in at]
+        at = waited[: next((n for n, t in enumerate(waited) if t is None), len(waited))]  # from the first that nobody sings, nothing is sung here
+        if not at:
+            return []
+        kept: list[tuple[int, float]] = []
+        for n, begin in enumerate(at):  # graceful: never two at once, nor gone faster than anybody sings
+            if kept and begin < kept[-1][1] + max(GLIDE_S, GLIDE_LETTER * size[kept[-1][0]]):
+                continue  # no line of what is sung here: it would only flash by
+            kept.append((n, begin))
+        out = []
+        for k, (n, begin) in enumerate(kept):
+            i, till = int(begin * FINE), kept[k + 1][1] if k + 1 < len(kept) else duration
+            stop = np.flatnonzero(~on[i:])
+            end = min((i + int(stop[0])) / FINE if len(stop) else duration, till)  # where the voice lets go, or the next line
+            end = max(end, begin + min(0.3, till - begin))
+            out.append({"n": lines[n]["n"], "t": begin, "end": end, "text": lines[n]["text"],
+                        "chars": [begin + (end - begin) * 0.85 * j / size[n] for j in range(size[n])]})
+        return out
+
     def near(self, p: torch.Tensor, step: float, lines: list[dict], found: list[dict | None], env: np.ndarray) -> list[dict | None] | None:
         """The same lines looked for again around the times they came with; None when those times are wrong for this recording."""
         clear = [(i, f["chars"][0] - lines[i]["t"]) for i, f in enumerate(found) if f and f["sure"] > 0.2]
@@ -262,6 +349,8 @@ class Ear:
         if trusted:
             known = [{**l, "n": n} for n, l in enumerate(request["lines"]) if tight(l["text"]) and not NOTE.match(l["text"].strip())]
             lines, match, order = self.follow(p, step, known, env, bar)
+            if not lines and request.get("settle"):  # to be shown all the same, late: where their letters fit the voice, by its wave
+                lines = self.glide(self.place(p, step, [l["text"] for l in known], unsung=True), known, env, beats["duration"])
         if not lines and not trusted and not request.get("partial") and request.get("transcribe", True) is not False:
             lines, match = self.overhear(p, step, voice, env)
         finish(lines, env, beats["duration"])

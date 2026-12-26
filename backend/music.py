@@ -1318,8 +1318,9 @@ def _store(title: str, artist: str, duration_ms: int, fetch) -> list[Version]:
 
 
 def _otherwise(page: str, names: set[str], artist: str) -> list[str]:
-    """What else the song is called, as the titles of the web's pages write it: "체포하겠어 (You’re Under Arrest)" has it beside the song's own name.
-    Nothing else that stands in brackets there (a language, "lyrics"), nor the singer's other name: "ILLIT (아일릿) - 체포하겠어"."""
+    """What else the song is called, as the titles of the web's pages write it: "체포하겠어 (You’re Under Arrest)" has it in brackets right
+    beside the song's own name. Nothing else in brackets: not a language or "lyrics", nor the singer's other name, which stands right
+    after the singer: "ILLIT (아일릿) '체포하겠어 (You’re Under Arrest)’", "Red Velvet (레드벨벳) (レッドベルベット) Psycho (사이코)"."""
     singer = _called(artist)
     rows = [row.strip() for row in page.splitlines() if row.strip()]
     out: dict[str, str] = {}
@@ -1328,15 +1329,21 @@ def _otherwise(page: str, names: set[str], artist: str) -> list[str]:
             continue
         band = re.split(r"\s+[-–—]\s+", title, maxsplit=1)[0]
         theirs = singer | (_called(band) if band != title and not _run_of(_tokens(band), names) else set())
-        for m in _BRACKET_RE.finditer(title):
-            if not _run_of(_tokens(title[:m.start()] + title[m.end():]), names):
+        groups = list(_BRACKET_RE.finditer(title))
+        for k, m in enumerate(groups):
+            before = title[groups[k - 1].end() if k else 0: m.start()]
+            after = title[m.end(): groups[k + 1].start() if k + 1 < len(groups) else len(title)]
+            if not any(_run_of(_tokens(part), names) for part in (before, after)):  # only right beside the song's own name
                 continue
             other = _NOISE_RE.sub(" ", m[1]).strip(" -–—|:,.!?#'\"“”‘’")
             if not _tokens(other) or _BESIDE_RE.search(other) or any(_run_of(_tokens(other), known) for known in (names, theirs)):
                 continue
-            word = re.search(r"\S+$", title[:m.start()].rstrip())
-            if word and _run_of(_tokens(word[0]), singer):  # "ILLIT (아일릿)": the singer's other name, right after the singer
-                continue
+            first = k
+            while first and not _tokens(title[groups[first - 1].end(): groups[first].start()]):  # brackets that follow one another
+                first -= 1
+            head = _tokens(title[: groups[first].start()])
+            if any((run := _run_of(head[-j:], singer)) and run.stop == j for j in range(1, min(len(head), 4) + 1)):
+                continue  # the singer's other name: it stands right after the singer
             out.setdefault("".join(_tokens(other)), other)
     return list(out.values())[:OTHER_NAMES]
 
@@ -1352,8 +1359,11 @@ def _web(title: str, artist: str, search, read, fetch=None, duration_ms: int = 0
         texts = [lines]
     found = [Version("the web", 0.0, [{"text": line} for line in lines]) for lines in texts]
     if others := _otherwise(page, names, by) if fetch else []:
-        with ThreadPoolExecutor(len(others), "lyrics") as pool:
-            found += [version for some in pool.map(lambda other: _store(other, by, duration_ms, fetch), others) for version in some]
+        pool = ThreadPoolExecutor(len(others), "lyrics")
+        waiting = {pool.submit(_store, other, by, duration_ms, fetch) for other in others}
+        wait(waiting, SOURCES_S)  # what the web has is not held back for long by a store that does not answer
+        pool.shutdown(wait=False, cancel_futures=True)
+        found += [version for one in waiting if one.done() and one.exception() is None for version in one.result()]
     return found
 
 
