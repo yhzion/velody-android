@@ -195,6 +195,20 @@ class ShapedTest(unittest.TestCase):
         model_choice.ask(model_choice.GLIMMER, [{"role": "user", "content": "벨로디?"}], max_tokens, effort, 1, send)
         return asked[0]
 
+    def test_anthropic_accepts_the_first_request_without_downgrading_other_efforts(self):
+        efforts = []
+
+        def send(url, payload, headers, timeout):
+            efforts.append(payload.get("reasoning_effort"))
+            if efforts[-1] == "none":
+                raise refusal(400)
+            return {"choices": [{"message": {"content": "ok"}}]}
+
+        with mock.patch.object(model_choice, "_refused_efforts", set()):
+            for effort in ("none", "low", "high", None):
+                self.assertEqual(model_choice.ask(model_choice.SONNET, [{"role": "user", "content": "test"}], 100, effort, send=send), "ok")
+        self.assertEqual(efforts, ["minimal", "low", "high", None])
+
     def test_a_verdict_is_answered_at_once_with_room_for_its_header_and_without_chance(self):
         payload = self.sent(2, "none")
         self.assertNotIn("reasoning_effort", payload)

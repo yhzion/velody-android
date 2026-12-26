@@ -353,6 +353,12 @@ class StreamTest(unittest.TestCase):
         return [b": ping\n", b"\n", *(f"data: {json.dumps({'choices': [{'delta': delta}]})}\n".encode() for delta in deltas),
                 b'data: {"choices": [], "usage": {}}\n', b"data: [DONE]\n"]
 
+    def test_anthropic_mind_accepts_a_quick_turn_in_one_request(self):
+        entry = {"model": model_choice.OPUS, "reasoning_effort": "none", "timeout": 1}
+        with mock.patch.object(roles, "load_roles", return_value={"mind": [entry]}):
+            self.assertIn("안녕", self.stream(self.lines({"content": "안녕"})))
+        self.assertEqual([p["reasoning_effort"] for p in self.asked], ["minimal"])
+
     def test_the_answer_comes_piece_by_piece_and_thinking_as_nothing(self):
         out = self.stream(self.lines({"reasoning_content": "음"}, {"content": "안"}, {"content": "녕"}))
         self.assertEqual(out, ["", "", "안", "녕", "", "END"])
