@@ -50,7 +50,7 @@ class WishCase(LateCase):
         await settle()
         return performance._known[name]
 
-    async def hear(self, audio, lines, partial=False, transcribe=True, agreed=False):
+    async def hear(self, audio, lines, partial=False, transcribe=True, agreed=False, settle=False):
         yield {"beats": {"tempo": 120, "beats": [0.0], "downbeats": [0], "downbeatPhase": 0, "sections": [0.0], "duration": float(LENGTH), "fps": 1,
                          **{k: [0.5] * LENGTH for k in ("rms", "energy", "bass", "mid", "high", "onset", "vocal")}}}
         yield {"lines": [{"n": n, "t": float(t), "end": t + 3.0, "text": text, "chars": [t + 0.1 * i for i in range(len(text.replace(" ", "")))]}
