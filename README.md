@@ -26,7 +26,8 @@
 | "저녁에 나가는데 뭐 입을까?" | 예보를 확인해 옷차림으로 답하고, 그 옷을 그림으로 보여 줍니다 |
 | "해파리는 왜 빛나?" | 자료를 찾아 한 문장으로 답하고, 원리를 그림으로 보여 줍니다 |
 | "배경화면을 지도로 띄우고 내 위치를 보여 줘" | 실제 지도를 화면 전체에 깔고 지금 있는 곳을 가운데에 표시합니다 |
-| "뮤를 3D로 만들어서 보여 줘" | 공개된 3D 모델을 찾아 보여 줍니다. 손가락으로 돌려 볼 수 있고, 모델이 없으면 없다고 말합니다 |
+| "뮤를 3D로 만들어서 보여 줘" | 공개된 3D 모델을 찾아 보여 줍니다. 없으면 찾은 사진의 배경을 지우고 워크스테이션에서 3D로 만듭니다. 손가락으로 돌려 볼 수 있습니다 |
+| 화면의 사진이나 오려낸 그림을 보고 "이거 3D로 보여 줘" | 그 그림의 물건을 3D로 만듭니다. 30~70초 동안은 오려낸 그림이 먼저 보입니다. 실제 사람의 사진은 만들지 않습니다 |
 | "유튜브에서 한옥 짓는 영상 틀어 줘" | 재생이 허용된 영상을 찾아 화면 안에서 틉니다 |
 | "비 오는 날 퇴근길에 힘이 나는 노래를 만들어서 불러 줘" | 가사를 쓰고 노래를 녹음한 뒤, 가사와 배경을 박자에 맞춰 공연합니다 |
 | "신나는 겨울 노래 틀어줘" | 곡을 골라 보여 주고, 승인하면 재생합니다 |
@@ -72,6 +73,7 @@ flowchart LR
   stage --> llm[언어 모델\nOpenCodeX 10100]
   gw --> llm
   stage --> paint[그림\nComfyUI 8188]
+  stage --> solids[3D 만들기\nComfyUI 8189]
   stage --> song[노래 모델\nacemusic]
 ```
 
@@ -88,7 +90,8 @@ flowchart LR
 deploy/install-services.sh              # 음성 쪽: 게이트웨이, 브리지, 전사 (설치하고 다시 시작)
 tools/senses/install.sh                 # 소리와 기억 쪽: 모델 두 개와 성경 본문 (시작하지는 않음)
 tools/stage/install.sh                  # 화면 쪽: 폴더, 글꼴, 서비스 파일 (시작하지는 않음)
-systemctl --user enable --now velody-images velody-vectors velody-songs velody-stage velody-senses velody-tidy.timer velody-growth.timer
+tools/solids/install.sh                 # 그림을 3D로: 모델(9GB)과 서비스 파일 (시작하지는 않음)
+systemctl --user enable --now velody-images velody-vectors velody-songs velody-stage velody-senses velody-solids velody-tidy.timer velody-growth.timer
 python3 tools/stage/health.py           # 모든 부분이 답하는지 한눈에 확인
 ```
 
@@ -101,6 +104,7 @@ python3 tools/stage/health.py           # 모든 부분이 답하는지 한눈�
 | `velody-senses` | `127.0.0.1:8131` | 어떤 소리인지 가려내기(PE-A-Frame), 글의 뜻 비교(EmbeddingGemma 2) |
 | `velody-images` | `127.0.0.1:8188` | 그림(FLUX.2-klein-4B)과 오려낸 그림. ComfyUI |
 | `velody-vectors` | `127.0.0.1:8192` | 그림을 부분마다 움직이는 삽화로 (SAM 3.1) |
+| `velody-solids` | `127.0.0.1:8189` | 그림 속 물건을 3D로 (Pixal3D, 두 번째 ComfyUI) |
 | `velody-songs` | `127.0.0.1:23765` | 노래 모델 |
 
 보고용 TTS(`tts-serve`, `127.0.0.1:18765`)와 언어 모델 연결(OpenCodeX, `127.0.0.1:10100`)은 저장소 밖에서 관리합니다. 화면 쪽에는 `ffmpeg`, `yt-dlp`, `uv`, `omp`, `acemusic` 명령도 필요합니다. 기록은 `journalctl --user -u velody-stage -f`처럼 봅니다.
@@ -196,6 +200,7 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 | `backend/stage/maps.py` | 위치를 표시한 실제 지도 |
 | `backend/stage/charts.py` | 찾은 수치로만 그리는 차트. 모델이 그린 가짜 차트는 걸러 낸다 |
 | `backend/stage/painter.py`, `vectors.py` | 그림, 벡터 그림 만들기 |
+| `backend/stage/solids.py` | 사진이나 오려낸 그림 속 물건을 3D로 만들기 |
 | `backend/stage/songs.py`, `performance.py`, `analyze.py`, `align.py` | 노래 쓰기와 녹음, 박자 분석, 공연 |
 | `backend/stage/taste.py`, `palate.py` | 노래의 소리로 장르, 분위기, 춤추기 좋은 정도, 목소리 알아내기 |
 | `backend/stage/foresight.py` | 물어보기 전에 준비하기 |
@@ -272,6 +277,7 @@ systemctl --user status actions-runner-velody.service
 - 화면을 매번 새로 만들기 때문에 같은 질문도 매번 다르게 보입니다. 가끔 글자가 배경에 묻히거나 배치가 어색할 수 있습니다.
 - 조회한 자료만 쓰도록 지시하지만, 모델이 틀릴 가능성은 남습니다. 중요한 숫자는 함께 표시되는 출처를 확인하세요.
 - 그림은 상상으로 만든 것입니다. 실제 모습은 사진, 영상, 3D 자료로만 보여 줍니다.
+- 사진 한 장으로 만든 3D는 보이지 않는 뒷면을 AI가 추정합니다. 화면의 출처 줄에 그렇게 적습니다.
 - 더 작은 모델을 고르면 빠르거나 저렴할 수 있지만 화면의 완성도가 떨어질 수 있습니다.
 
 **필요한 환경**

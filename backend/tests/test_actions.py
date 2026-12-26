@@ -742,6 +742,13 @@ class AnswerTest(ActionsCase):
             self.assertEqual((len(agent.prompts), memory.recorded, a.devloop.decisions, session.of("music")), (0, [], [], []), words)
             self.assertEqual(a.roles.thought, [False, True], words)
 
+    def test_a_wish_for_3d_stays_in_the_words_the_stage_looks_up(self):
+        for words, question, kept in (("이거 3D로 변환해서 보여줘", "에어 조던의 3D 모델을 찾아 줘", True), ("그 신발 입체로 만들어 줘", "에어 조던의 생김새를 알려 줘", True),
+                                      ("에펠탑 높이가 얼마야?", "에펠탑 높이", False)):
+            a = self.make({"template": "research", "facts": [fact("look_up", question=question)], "say": "네."}, stage=FakeStage({"web": "자료"}))
+            run(self.say(a, self.phone(a), words))
+            self.assertEqual(a.stage.of("show")[0][1], f"{question} ({words})" if kept else question, words)
+
     def test_talk_music_weather_and_look_ups_need_no_second_look(self):
         for words, plan in (("오늘 좀 피곤하네", {"template": "chat", "say": "쉬세요."}), ("음악 꺼 줘", {"template": "music", "action": {"do": "stop"}, "say": "껐어요."}), ("지금 몇 시야", {"template": "time", "say": "세 시예요."}),
                             ("에펠탑 높이가 얼마야?", {**LOOK_UP, "say": "330미터예요."}), ("빌드 탭 뭐 해?", {"template": "rex_status", "facts": [fact("tabs")], "say": "쉬고 있어요."})):
