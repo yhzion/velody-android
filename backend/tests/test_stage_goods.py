@@ -38,6 +38,23 @@ class CutTest(StageTest):
             self.assertEqual(image.size, (20, 20), "only the thing is left")
         self.assertEqual(list(painter.PAINTER_INPUT.iterdir()), [], "nothing is left behind")
 
+    def test_a_photo_can_still_be_changed_with_all_that_was_on_it(self) -> None:
+        """The image model sees no transparency: under it lies the photo, not a grid of flat blocks."""
+        def develop(pid: str, limit: float) -> dict:
+            out = Image.new("RGBA", (400, 300), (0, 250, 0, 0))
+            for y in range(0, 300, 8):
+                out.paste((0, 50, 0, 0), (0, y, 400, y + 4))
+            for box in ((0, 0, 100, 100), (300, 200, 400, 300)):
+                out.paste((200, 0, 0, 255), box)
+            out.save(painter.PAINTED / "out.png")
+            return {"out": {"images": [{"filename": "out.png"}]}}
+        with mock.patch.object(painter, "order", return_value="1"), mock.patch.object(painter, "develop", develop):
+            key = painter.cut("thing.jpg")
+        with Image.open(common.MATERIALS / key) as image:
+            self.assertEqual(image.getpixel((200, 150))[3], 0)
+            low, high = image.convert("RGB").crop((150, 120, 250, 180)).getchannel("G").getextrema()
+            self.assertGreater(high - low, 100)
+
     def test_the_photo_itself_when_no_thing_is_found_or_the_painter_is_away(self) -> None:
         self.assertEqual(self.cut_by((0, 0, 1, 1)), "thing.jpg")
         self.assertEqual(painter.cut("thing.jpg"), "thing.jpg")  # nobody answers
@@ -54,7 +71,7 @@ class LookUpTest(Staged):
     def setUp(self) -> None:
         super().setUp()
         self.patch("_pages", lambda query: [{"title": "", "date": "", **PAGE}])
-        self.patch("photos", lambda ko, en: [{"key": f"{ko}.jpg", "kind": "photo", "of": ko or en, "source": "etnews.com"}])
+        self.patch("photos", lambda ko, en, free=True: [{"key": f"{'cut-real-' * free}{ko}.jpg", "kind": "photo", "of": ko or en, "source": "etnews.com"}])
         cutting = mock.patch.object(painter, "cut", lambda photo: f"cut-{photo}")
         cutting.start()
         self.addCleanup(cutting.stop)
@@ -78,11 +95,11 @@ class LookUpTest(Staged):
         self.plan = {"see": {"ko": "남산서울타워"}, "web": ["남산타워 입장료"]}
         self.digest = "P|에어팟 프로 3|1\nF|가격|369,000원|||1"
         data = self.look_up({"goods": ["에어팟 프로 3"], "asked": ["에어팟"]})
-        self.assertEqual([m["key"] for m in data["materials"]], ["남산서울타워.jpg"])
+        self.assertEqual([m["key"] for m in data["materials"]], ["cut-real-남산서울타워.jpg"])
         self.assertNotIn("goods", data)
 
     def test_a_product_without_a_photo_is_not_reported_as_missing(self) -> None:
-        self.patch("photos", lambda ko, en: [])
+        self.patch("photos", lambda ko, en, free=True: [])
         self.plan = {"web": ["무선 이어폰 추천"], "goods": True}
         self.digest = "P|에어팟 프로 3|1\nF|가격|369,000원|||1"
         data = self.look_up()
@@ -102,13 +119,13 @@ class LookUpTest(Staged):
 class AnswerTest(SessionCase):
     PAINTED = '<figure data-picture="a sleek wireless earbud" data-shape="square"></figure>'
 
-    def answer(self, data: dict) -> streams.Answer:
+    def answer(self, data: dict, drawn: str = PAINTED) -> streams.Answer:
         """An answer whose every hand tries to paint."""
         async def speak(who):
             part = who.id.split("-")[-1]
             yield {"light": '<cue id="scene" op="scene" lead="0 0 1 .3" main="0 .4 1 .4"></cue><cue op="hand" id="main">the earbud</cue>'
                             '<cue op="hand" id="world">a calm room</cue>',
-                   "open": '<cue id="lead">이거예요</cue>', "more": ""}.get(part, f'<cue id="{part.rstrip("+")}">{self.PAINTED}</cue>')
+                   "open": '<cue id="lead">이거예요</cue>', "more": ""}.get(part, f'<cue id="{part.rstrip("+")}">{drawn}</cue>')
 
         async def day() -> streams.Answer:
             a = streams.Answer("q1", "fake/one", "이어폰 추천해 줘", data, HELLO)
@@ -130,10 +147,33 @@ class AnswerTest(SessionCase):
         self.assertNotIn("main", a.now)
 
     def test_the_true_photo_of_what_the_web_tells_of_is_the_great_picture(self) -> None:
-        with mock.patch.object(painter, "picture", return_value="pic-0.webp"):
-            a = self.answer({"web": {"facts": []}, "materials": [{**PHOTO, "kind": "photo"}]})
-        self.assertIn(PHOTO["key"], a.now["thing"])
-        self.assertNotIn("main", a.now)
+        """Whatever else is known: the great part never tells facts, unless it is a chart or a list."""
+        for beside in ({"web": {"facts": []}}, {"news": [{"title": "새 전망대"}]}, {"nearby": [{"name": "찻집"}], "web": {"facts": []}}, {"route": {"minutes": 20}}):
+            with self.subTest(beside), mock.patch.object(painter, "picture") as picture:
+                a = self.answer({**beside, "materials": [{**PHOTO, "kind": "photo"}]})
+                self.assertIn(PHOTO["key"], a.now["thing"])
+                self.assertNotIn("main", a.now)
+                picture.assert_not_called()
+
+    def test_a_chart_and_a_list_keep_the_great_place(self) -> None:
+        row = {"source": "위키", "at": ""}
+        for facts in ([{**row, "what": "가 키", "value": "183cm"}, {**row, "what": "나 키", "value": "173cm"}], [{**row, "what": f"{n}위", "value": name} for n, name in enumerate("가나다라", 1)]):
+            with self.subTest(facts):
+                a = self.answer({"web": {"facts": facts}, "materials": [{**PHOTO, "kind": "photo"}]}, "<p>목록</p>")
+                self.assertIn("main", a.now)
+                self.assertNotIn("thing", a.now)
+
+    def test_nothing_is_painted_while_a_true_photo_is_on_its_way(self) -> None:
+        with mock.patch.object(painter, "picture") as picture:
+            self.answer({"web": {"facts": []}, "pending": ["남산서울타워 사진"]})
+        picture.assert_not_called()
+
+    def test_a_photo_may_be_changed_unless_it_shows_what_is_sold(self) -> None:
+        changed = f'<figure data-material="{PHOTO["key"]}" data-edit="at night"></figure>'
+        for goods, times in (({}, True), ({"goods": [PHOTO["of"]]}, False)):
+            with self.subTest(goods), mock.patch.object(painter, "edit", return_value="pic-1.webp") as edit:
+                self.answer({"web": {"facts": []}, "materials": [{**PHOTO, "kind": "photo"}], **goods}, changed)
+                self.assertEqual(edit.called, times)
 
     def test_an_idea_is_painted(self) -> None:
         with mock.patch.object(painter, "picture", return_value="pic-0.webp") as picture:

@@ -17,6 +17,7 @@ from cues import FULL, Box, attr, box
 ONCE = ("velody", "world", "aside")  # parts that are drawn once, and fully: a second form of them changes nothing he would notice
 SERIES = 8  # so many values in a row are told by where they turn
 BOARD = (400, 200)  # a viewBox for a way whose place is not known yet
+LOOKS = ("영상", "사진")  # what the looks of a thing are called while they are still being searched for
 
 SYSTEM = r"""You are VELODY, a living presence. One person speaks to you, and the whole screen of his phone becomes your answer while you
 are still writing it. You are given what he said and what is true. Everything else is yours: what to show and in which form,
@@ -217,12 +218,23 @@ def _standing(parts: dict[str, str], hello: dict) -> str:
     return "; ".join(rows)
 
 
+def is_look(label: str) -> bool:
+    return label.endswith(LOOKS)
+
+
+def looked_up(data: dict) -> bool:
+    """Whether what he asks about is there to be seen as it is, or on its way."""
+    return bool(data.get("materials")) or any(map(is_look, data.get("pending") or ()))
+
+
 def _said(ask: str, data: dict) -> str:
     waiting = data.get("pending")
     coming = f"\nStill being looked up and with you in a moment, so claim nothing about it: {_json(waiting)}" if waiting else ""
     true = {k: v for k, v in data.items() if k not in ("pending", "goods")}
     real = ("\nWhat this is about is sold in shops: it is seen only in its true photos among the materials, as they are. Paint no picture (no data-picture) "
-            "and change no photo. Where there is no photo, words do it.") if "goods" in data else ""
+            "and change no photo. Where there is no photo, words do it.") if "goods" in data else (
+        "\nWhat was looked up is seen as it was found, among the materials: paint no picture (no data-picture), draw what else belongs to it yourself, and "
+        "change a photo only if he asks for that.") if looked_up(data) else ""
     return f'He said: "{ask}"\nIt is {time.strftime("%A %d %B %Y, %H:%M")}.\nTrue: {_json(true)}{coming}{real}'
 
 

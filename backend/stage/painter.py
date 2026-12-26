@@ -201,7 +201,7 @@ CUT_S = 4.0  # seconds a true photo may take to lose its background; after that 
 CUTTER = "birefnet.safetensors"
 
 
-def cut(photo: str) -> str:
+def cut(photo: str, patience: float = CUT_S) -> str:
     """The key of a true photo with its background taken away and nothing else changed: no pixel of the thing is painted anew. The photo's
     own key when there is nothing to take away or the painter cannot do it, for the photo as it is beats none."""
     key = named("cut-real", photo)
@@ -219,13 +219,13 @@ def cut(photo: str) -> str:
                  "rest": node("InvertMask", mask=["thing", 0]),
                  "alone": node("JoinImageWithAlpha", image=["source", 0], alpha=["rest", 0]),
                  "out": node("SaveImage", images=["alone", 0], filename_prefix=f"{key}-{time.time_ns()}")}
-        raw = PAINTED / develop(order(graph, front=True), CUT_S)["out"]["images"][0]["filename"]
+        raw = PAINTED / develop(order(graph, front=True), patience)["out"]["images"][0]["filename"]
         with Image.open(raw) as im:
             alpha = im.getchannel("A")
             share = alpha.point(lambda a: 255 * (a > 128)).histogram()[255] / (im.width * im.height)
             if not 0.03 < share < 0.97:  # no thing was found, or nothing around it
                 return photo
-            im.crop(alpha.point(lambda a: 255 * (a > 12)).getbbox()).save(part, "WEBP", quality=90)
+            im.crop(alpha.point(lambda a: 255 * (a > 12)).getbbox()).save(part, "WEBP", quality=90, exact=True)  # with the photo under it, for whoever has it changed (edit)
         part.replace(MATERIALS / key)
         return key
     except Exception as why:  # noqa: BLE001  the painter is away or busy
@@ -267,14 +267,14 @@ def edit(key: str, instruction: str) -> str:
 # ------------------------------------------------------------------ cues
 
 
-def order_pictures(cue: str, paint: bool = True) -> str:
+def order_pictures(cue: str, paint: bool = True, change: bool = True) -> str:
     """Starts the work behind every described or changed picture and leaves its key in the cue; the stage waits for the file.
-    Without `paint` nothing is painted, changed or redrawn: what is there stays as it is."""
+    Without `paint` a described picture is left out; without `change` nothing is changed or redrawn either: what is there stays as it is."""
     def one(m: re.Match) -> str:
         tag = m[0]
-        if not paint:
-            return re.sub(r'\sdata-(?:picture|edit|world|artwork|motion|cut|as|parts)\b(?!-)(?:="[^"]*")?', "", tag)
         said = {k.lower(): html.unescape(v).strip() for k, v in re.findall(r'\sdata-([\w-]+)="([^"]*)"', tag)}
+        if not change or not paint and said.get("picture"):
+            return re.sub(r'\sdata-(?:picture|edit|world|artwork|motion|cut|as|parts)\b(?!-)(?:="[^"]*")?', "", tag)
         cut = bool(re.search(r'\sdata-cut\b(?!-)', tag))
         if said.get("picture"):
             shape = said.get("shape")

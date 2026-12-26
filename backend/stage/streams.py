@@ -16,11 +16,11 @@ import prompts
 from common import DATA, IN_3D
 from cues import FULL, Box, CueParser, attr, box, clean, free_room, outline, spot, with_attr, within, words, yield_room
 from models import AHEAD, HANDS, RICHER  # noqa: F401 - the ranks belong to a stream's interface
+from prompts import is_look
 
 log = logging.getLogger("streams")
 KINDS = ("video", "solid", "photo")  # what shows a thing best, first: he gets a video only if he wants to watch one
 ABOUT_IT = {"now", "asked", "not_found", "pending", "materials", "goods", "encyclopedia", "encyclopedia_en"}  # what is known of a thing in itself
-LOOKS = ("영상", "사진")  # what the looks of a thing are called while they are still being searched for
 LIGHT_S = 5  # how long an answer waits for its light, if its words are not there before
 NAMES_S = 8  # how long the great parts wait for what they are to show
 WORDS_S = 4  # how long what is small waits for the words, so as not to say them again
@@ -48,10 +48,6 @@ def fonts() -> dict[str, str]:
     return {f["family"]: f["category"] for f in json.loads((DATA / "fonts/catalog.json").read_text())}
 
 
-def is_look(label: str) -> bool:
-    return label.endswith(LOOKS)
-
-
 class Stream:
     """One model stream: buffers its cues so late subscribers (predictions) can replay them."""
 
@@ -62,7 +58,7 @@ class Stream:
         self.rank, self.limit = rank, limit
         self.eager = False  # he waits for its first word
         self.hurried = False  # and it is short: worth a place before others at the provider
-        self.paint = True  # its pictures may be painted
+        self.may = lambda: (True, True)  # asked cue by cue: whether it may have pictures painted, and photos changed
         self.cues: list[str] = []
         self.nexts: list[dict] = []
         self.subs: list[asyncio.Queue] = []
@@ -111,7 +107,7 @@ class Stream:
                     self.first_word = time.monotonic() - self.started
                 self.chars += len(text)
                 for raw in parser.feed(text):
-                    cue = clean(raw, self.paint)
+                    cue = clean(raw, *self.may())
                     if cue is None:
                         continue
                     if attr(cue, "op") == "next":
@@ -293,17 +289,15 @@ class Answer(Stream):
             self._name("world", "full", world + (" Soft light and matter alone: no lines, waves or bands, because a chart stands in front of it." if self.chart else ""))
 
     def _main(self) -> str:
-        """What the greatest part is: what he has to choose from, the thing itself if he asked about nothing else, or a picture."""
+        """What the greatest part is: what he has to choose from, the thing itself as it was found, or a picture."""
         self._choose()
         if self.choices:
             return "choices"
         if prompts.the_map(self.data):
             return "world"
-        goods = self.data.get("goods")
-        listed = prompts.entries(self.data) and len(goods or ()) < 2  # of several products their photos and names say more than rows
-        about = ABOUT_IT if listed or self.chart else ABOUT_IT | {"web"}  # what the web tells of a thing does not take its true photo from the screen
-        only = (self.in_3d or self.thing and self.thing["kind"] == "video" or goods is not None and not listed
-                or self.data.keys() <= about)  # with a price of the market or a sky, it is only one of the parts
+        listed = prompts.entries(self.data) and len(self.data.get("goods") or ()) < 2  # of several products their photos and names say more than rows
+        # A chart and a list tell what he asked. A drawing tells nothing, so whatever else is known, it does not take the place of the true photo.
+        only = self.in_3d or self.thing and self.thing["kind"] == "video" or not (listed or self.chart)
         return "thing" if only and (self.thing or any(self.in_3d or is_look(p) for p in self.data.get("pending") or ())) else "main"
 
     async def _settle(self):
@@ -369,7 +363,7 @@ class Answer(Stream):
         return (self.host or self).scene
 
     def _choose(self):
-        real = "web" in self.data or "goods" in self.data  # of what the web tells the true photo comes before a model of it
+        real = "goods" in self.data or not self.data.keys() <= ABOUT_IT  # beside other facts the true photo comes before a model of it
         self.thing = min((m for m in self.data.get("materials") or () if m["kind"] in KINDS),
                          key=lambda m: (self.in_3d and m["kind"] != "solid", real and m["kind"] == "solid", KINDS.index(m["kind"])), default=None)
 
@@ -544,7 +538,8 @@ class Answer(Stream):
         s.stop = self.stop
         s.eager = name in ("light", "open") and s.rank != AHEAD
         s.hurried = s.eager
-        s.paint = "goods" not in self.data  # what is sold is shown by its true photos alone
+        # What was looked up is shown as it was found, and what is sold by its true photos alone: those are not even changed when he asks for it.
+        s.may = lambda: ("goods" not in self.data and not prompts.looked_up(self.data), "goods" not in self.data)
         return s
 
     async def _read(self, child: Stream):

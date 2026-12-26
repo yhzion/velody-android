@@ -45,6 +45,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
 from websockets.sync.client import connect
 
 import model_choice
+import painter
 from common import DATA, MATERIALS, WEB
 from models import API_KEY, CHAT_URL, EFFORT, provider
 
@@ -68,6 +69,7 @@ CLEAN = {*ENCYCLOPEDIA.values(), "Wikimedia Commons", "포켓몬 공식 일러�
 POSE = (-0.5, 0.12)  # how a thing first stands on the stage (web/solids.js)
 CALLER = {"User-Agent": "velody/1.1 (https://github.com/yhzion/velody-android; personal assistant)"}  # Wikimedia turns away callers without an address
 PATIENCE = 6.0  # seconds
+FREED_BY = 7.5  # seconds after which photos keep their background: whoever looks them up waits little longer (lookup.PHOTO_PATIENCE), and one that comes too late is not seen at all
 STOCK = re.compile(r"alamy|shutterstock|istock|gettyimages|dreamstime|freepik|depositphotos|123rf|png|adobe|vecteezy")  # they print their name across the picture
 UNTRUE = {"https://sketchfab.com/3d-models/a8e7e10f005f4baab0a2f5079d759fcd"}  # an elephant with the curled tusks of a mammoth; the fast model does not see it
 searches = ThreadPoolExecutor(4)
@@ -941,8 +943,9 @@ def overprinted(pictures: list[Image.Image]) -> set[int]:
     return {i for i in said["marked"] if isinstance(i, int)}
 
 
-def photos(name_en: str, name_ko: str = "", n: int = 3) -> list[dict]:
-    """True pictures of exactly this thing, the one that shows it best first. Empty rather than a guess."""
+def photos(name_en: str, name_ko: str = "", n: int = 3, free: bool = True) -> list[dict]:
+    """True pictures of exactly this thing, the one that shows it best first. Empty rather than a guess.
+    `free`: without their background, unless that is part of what is shown."""
     t0 = time.monotonic()
     asked = [helpers.submit(pokemon, name_en, name_ko)]
     for lang, name in (("en", name_en), ("ko", name_ko)):
@@ -978,14 +981,16 @@ def photos(name_en: str, name_ko: str = "", n: int = 3) -> list[dict]:
                    "Choose only pictures in which this very thing, in the usual meaning of its name, is whole, uncropped, alone, large and clear, as it really looks. "
                    "Captions tell who a person is and what a product is called. Leave out everything else, even if that leaves one picture: other things or brands "
                    "of the same name, other versions, parts and inside views, maps, plans, collages, screenshots, watermarks or lettering over the picture, "
-                   f'souvenirs, sketches and outlines, fan drawings when a real or official picture is there. Answer with JSON only: {{"best": [up to {n + 2} numbers, best first]}}, '
-                   'or {"best": []} if none is right.', sheet([s for _, s in shown], 4, 256), 4)
+                   f'souvenirs, sketches and outlines, fan drawings when a real or official picture is there. Under "whole" name those of them whose surroundings are part of what is '
+                   'wanted: a painting or other flat artwork, a landscape, view or room, a screen, poster or logo. '
+                   f'Answer with JSON only: {{"best": [up to {n + 2} numbers, best first], "whole": [numbers]}}, or {{"best": []}} if none is right.', sheet([s for _, s in shown], 4, 256), 4)
         best: list[tuple[dict, Image.Image]] = []
         for i in said["best"][:n + 2]:
             if isinstance(i, int) and 0 < i <= len(shown) and not any(twins(shown[i - 1][1], other) for _, other in best):
                 best.append(shown[i - 1])
         if not best:
             return []
+        whole = [shown[i - 1][0] for i in said["whole"] if isinstance(i, int) and 0 < i <= len(shown)] if isinstance(said.get("whole"), list) else []
         t3 = time.monotonic()
         coming = [helpers.submit(keep_photo, p) for p, _ in best]
     except Exception as exc:  # noqa: BLE001  unseen pictures are not shown
@@ -998,12 +1003,19 @@ def photos(name_en: str, name_ko: str = "", n: int = 3) -> list[dict]:
         log.warning("nobody could look for marks on the photos of %s: %s", name_en, repr(exc)[:160])
         marked = set(doubtful)
     out: list[dict] = []
+    loose: list[dict] = []
     for i, ((p, _), bringing) in enumerate(zip(best, coming), 1):
         with contextlib.suppress(TimeoutError):  # one good picture now is worth more than three later
             if i not in marked and len(out) < n and (key := bringing.result(max(0.0, t3 + 1.5 - time.monotonic()) if out else None)):
                 out.append({"key": key, "of": name_ko or name_en, "source": p["source"]})
-    log.info("photos %s: sources %.1fs, thumbnails %.1fs, look %.1fs, full %.1fs; %d found, %d chosen, %s marked, %d kept",
-             name_en, t1 - t0, t2 - t1, t3 - t2, time.monotonic() - t3, len(shown), len(best), sorted(marked), len(out))
+                if free and p not in whole:
+                    loose.append(out[-1])
+    t4 = time.monotonic()
+    if (left := t0 + FREED_BY - t4) > 0:
+        for photo, key in zip(loose, helpers.map(lambda photo: painter.cut(photo["key"], left), loose)):
+            photo["key"] = key
+    log.info("photos %s: sources %.1fs, thumbnails %.1fs, look %.1fs, full %.1fs, cut %.1fs; %d found, %d chosen, %s marked, %d kept, %d to be cut",
+             name_en, t1 - t0, t2 - t1, t3 - t2, t4 - t3, time.monotonic() - t4, len(shown), len(best), sorted(marked), len(out), len(loose))
     return out
 
 

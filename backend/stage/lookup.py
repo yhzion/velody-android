@@ -46,7 +46,7 @@ QUICK_PATIENCE = 2.0  # seconds until the caller's own model is asked as well; w
 PLAN_PATIENCE = 10.0  # seconds after which nobody has understood the question
 DEADLINE = 7.0  # seconds after which an answer goes out with what is there
 LEAST = 4.0  # seconds the sources get in any case, however long the plan took
-GOODS_PATIENCE = 8.0  # seconds the photo of a product has from when it is asked for
+PHOTO_PATIENCE = 8.0  # seconds a true photo has from when it is asked for
 SEOUL = ZoneInfo("Asia/Seoul")
 WHO = {"User-Agent": "velody/1.1 (https://github.com/yhzion/velody-android; personal voice assistant)"}  # Wikimedia and Photon want to know who calls
 PHONE_STATE = Path.home() / ".local/share/velody/state.json"
@@ -1299,15 +1299,15 @@ def youtube(query: str) -> list[dict]:
     return out
 
 
-def photos(ko: str, en: str) -> list[dict]:
+def photos(ko: str, en: str, free: bool = True) -> list[dict]:
     import finder
-    return [{**p, "kind": "photo"} for p in finder.photos(en, ko, 3)]
+    return [{**p, "kind": "photo"} for p in finder.photos(en, ko, 3, free)]
 
 
 def product_photos(ko: str, en: str) -> list[dict]:
     """The best true photo of something that is sold, as it is but without its background. One: the screen shows one of each product."""
     import painter
-    return [{**photo, "key": painter.cut(photo["key"])} for photo in photos(ko, en)[:1]]
+    return [{**photo, "key": painter.cut(photo["key"])} for photo in photos(ko, en, free=False)[:1]]
 
 
 def _credit(by: str, terms: str, source: str) -> dict:
@@ -1521,8 +1521,8 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
     answered: set[str] = set()
     lock = threading.Lock()
     closed = False
-    # the latest that the photo of a product may come: its background goes after it has been found, and that takes a moment more
-    until = time.monotonic() + GOODS_PATIENCE if plan["see"] and plan.get("goods") else 0.0
+    # the latest that a true photo may come: its background goes after it has been found, and that takes a moment more
+    until = time.monotonic() + PHOTO_PATIENCE if plan["see"] else 0.0
     waiting: dict[Future, str] = {}
     took: dict[str, float] = {}
 
@@ -1564,7 +1564,7 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
                 return
             data["goods"] = [*data["goods"], name]
             answered.add(label)  # nobody has asked for it: one that has no photo is not missed
-            until = time.monotonic() + GOODS_PATIENCE
+            until = time.monotonic() + PHOTO_PATIENCE
             waiting[JOBS.submit(run, label, lambda: {"materials": found} if (found := product_photos(name, "")) else None)] = label
 
     def report(kind: str, found):
