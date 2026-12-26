@@ -1,7 +1,10 @@
 import asyncio
+import json
 import os
+import tempfile
 import unittest
 from concurrent.futures import Future
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -208,6 +211,50 @@ class NamedPhoneTest(StageTest):
                             {"Host": "localhost:8122", "Origin": "http://localhost:8122"}):
                 with self.subTest(path, **headers):
                     self.assertEqual(self.status(path, self.OWN, **headers), 403)
+
+    def test_his_archive_asks_it_for_the_token_all_the_same(self) -> None:
+        """What was said and written for him alone is not opened by an address."""
+        director.paper.SHOWN.mkdir(parents=True, exist_ok=True)
+        document = director.paper.SHOWN / "kept.html"
+        document.write_text("<p>그의 문서</p>")
+        self.addCleanup(document.unlink)
+        self.assertEqual(self.status("/media/papers/kept.html", self.OWN), 403)
+        self.assertEqual(self.status(f"/media/papers/kept.html?token={TOKEN}", self.OWN), 200)
+
+        episode = "velody-pod-" + "a" * 32
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / f"{episode}.m4a").write_bytes(b"m4a")
+        self.enterContext(mock.patch.object(director.podcast_media, "FOLDER", folder))
+        self.enterContext(mock.patch.object(director.podcast_media, "signing_key", lambda: b"key"))
+        self.assertEqual(self.status(f"/podcasts/{episode}.m4a", self.OWN), 403)
+        self.assertEqual(self.status(f"/podcasts/{episode}.m4a?token={TOKEN}", self.OWN), 403)
+        self.assertEqual(self.status(director.podcast_media.playback_url("", episode, b"key"), PHONE), 200, "its signature alone opens it, for whoever plays it")
+
+    def test_the_page_of_a_phone_without_the_token_finds_the_archive_locked(self) -> None:
+        self.addCleanup(director.SESSIONS.clear)
+
+        async def told(target: str) -> list[dict]:
+            class Page:
+                request = Request(target, Headers({"Host": self.STAGE}))
+
+                async def __aiter__(self):
+                    yield json.dumps({"type": "archive", "do": "show"})
+
+            said, touched = [], []
+
+            async def pass_on(self, ws, msg):
+                said.append(msg)
+
+            async def touch(self, ws, msg):
+                touched.append(msg["type"])
+
+            with mock.patch.object(director.Session, "_pass_on", pass_on), mock.patch.object(director.cards.Table, "touched", touch):
+                await director.page_link(Page(), "fold")
+                await asyncio.sleep(0)
+            return [*said, *touched]
+
+        self.assertEqual(asyncio.run(told("/ws?device=fold")), [{"type": "archive", "locked": True}])
+        self.assertEqual(asyncio.run(told(f"/ws?device=fold&token={TOKEN}")), ["archive"])
 
     def test_the_gateways_line_stays_closed_to_it(self) -> None:
         self.assertEqual(self.status("/control", self.OWN), 403)
