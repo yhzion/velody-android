@@ -78,7 +78,9 @@ A "solid" is the thing itself in three dimensions. He turns it with his finger a
 the heart of the screen; no photo or video takes its place. Its poster stands there at once. Inside its figure <span data-at="x y z">word</span> points at a
 part of it (x right, y up, z towards him; the thing fills a ball of radius 1) and stays on that part while it turns.
 A picture painted for you in a second: <figure data-picture="subject, style, light, viewpoint, in English" data-shape="tall|wide|square"></figure>,
-for worlds, matter and moods that vectors cannot carry; no subjects made of writing, words belong in HTML above it. With data-cut it is
+only to explain an idea or something abstract, and for the worlds, matter and moods around it that vectors cannot carry. A real thing,
+above all one that a web search has told of, is never painted: its true photo shows it, or words. No subjects made of writing, words
+belong in HTML above the picture. With data-cut it is
 one single thing without ground or shadow, to be layered and moved. Pictures that belong together carry the same
 data-world="technique, palette, light", word for word. <figure data-material="key on the screen" data-edit="what changes"></figure> is
 the same picture, changed, lying exactly over the old one. With data-as="vector" data-parts="fox, pine tree", asked for as a flat
@@ -218,8 +220,10 @@ def _standing(parts: dict[str, str], hello: dict) -> str:
 def _said(ask: str, data: dict) -> str:
     waiting = data.get("pending")
     coming = f"\nStill being looked up and with you in a moment, so claim nothing about it: {_json(waiting)}" if waiting else ""
-    true = {k: v for k, v in data.items() if k != "pending"}
-    return f'He said: "{ask}"\nIt is {time.strftime("%A %d %B %Y, %H:%M")}.\nTrue: {_json(true)}{coming}'
+    true = {k: v for k, v in data.items() if k not in ("pending", "goods")}
+    real = ("\nWhat this is about is sold in shops: it is seen only in its true photos among the materials, as they are. Paint no picture (no data-picture) "
+            "and change no photo. Where there is no photo, words do it.") if "goods" in data else ""
+    return f'He said: "{ask}"\nIt is {time.strftime("%A %d %B %Y, %H:%M")}.\nTrue: {_json(true)}{coming}{real}'
 
 
 def _choices(choices: list[dict], where: str = "") -> str:
@@ -385,12 +389,32 @@ def thing_figure(material: dict, place: str, hello: dict) -> str:
     return figure(material, f"width:{w}px;height:{h - 26}px;margin:0")
 
 
-def thing_cue(material: dict, place: str, hello: dict) -> str:
-    """The thing itself, as it is, until a hand has given it a setting."""
-    if material["kind"] == "video":  # it brings its own controls and stands alone
-        return f'<cue id="thing" layer="art" place="{place}">{figure(material)}</cue>'
-    return (f'<cue id="thing" layer="art" place="{place}"><div style="width:{size_of(place, hello)[0]}px;text-align:center">{thing_figure(material, place, hello)}'
-            f'<div style="font-size:15px;line-height:26px">{escape(credit(material))}</div></div></cue>')
+def shown(data: dict, thing: dict | None) -> list[dict]:
+    """What stands in the place of the thing itself: of several products that were named, one photo of each, in the order of their names."""
+    if not thing:
+        return []
+    photos = {}
+    for material in data.get("materials") or ():
+        if thing["kind"] == "photo" and material["kind"] == "photo":
+            photos.setdefault(material.get("of"), material)
+    return [photos[name] for name in data.get("goods") or () if name in photos][:3] or [thing]
+
+
+def thing_cue(things: list[dict], place: str, hello: dict) -> str:
+    """The thing itself, as it is, until a hand has given it a setting. Several products stand beside each other, each under its name."""
+    if things[0]["kind"] == "video":  # it brings its own controls and stands alone
+        return f'<cue id="thing" layer="art" place="{place}">{figure(things[0])}</cue>'
+    w, h = size_of(place, hello)
+    under = '<div style="font-size:15px;line-height:22px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">'
+    if len(things) == 1:
+        inside = f'{thing_figure(things[0], place, hello)}<div style="font-size:15px;line-height:26px">{escape(credit(things[0]))}</div>'
+        return f'<cue id="thing" layer="art" place="{place}"><div style="width:{w}px;text-align:center">{inside}</div></cue>'
+    across = w >= h
+    wide, high = (w // len(things) - 8, h) if across else (w, h // len(things) - 6)
+    cells = "".join(f'<div style="width:{wide}px">{figure(m, f"width:{wide}px;height:{high - 44}px;margin:0")}{under}<b>{escape(m.get("of") or "")}</b></div>'
+                    f'{under}{escape(credit(m))}</div></div>' for m in things)
+    return (f'<cue id="thing" layer="art" place="{place}"><div style="width:{w}px;display:flex;flex-direction:{"row" if across else "column"};'
+            f'justify-content:space-between;gap:6px;text-align:center">{cells}</div></cue>')
 
 
 def the_map(data: dict) -> dict | None:
@@ -416,7 +440,9 @@ def thing_brief(material: dict, brief: str, place: str, hello: dict) -> str:
 def _whole(hand_id: str, data: dict, choices: list[dict]) -> str:
     """What a part has to show without leaving anything out."""
     if hand_id == "main" and (rows := entries(data)):
-        return f"\nHe asked for this list, so every entry stands in your part: {_json(rows)}"
+        photo = "goods" in data and next((m for m in data.get("materials") or () if m["kind"] == "photo"), None)
+        true = f"\nAbove the list, large, the true photo of it: {figure(photo)}." if photo else ""
+        return f"\nHe asked for this list, so every entry stands in your part: {_json(rows)}{true}"
     return _choices(choices) if hand_id == "choices" else ""
 
 

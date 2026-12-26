@@ -46,6 +46,7 @@ QUICK_PATIENCE = 2.0  # seconds until the caller's own model is asked as well; w
 PLAN_PATIENCE = 10.0  # seconds after which nobody has understood the question
 DEADLINE = 7.0  # seconds after which an answer goes out with what is there
 LEAST = 4.0  # seconds the sources get in any case, however long the plan took
+GOODS_PATIENCE = 8.0  # seconds the photo of a product has from when it is asked for
 SEOUL = ZoneInfo("Asia/Seoul")
 WHO = {"User-Agent": "velody/1.1 (https://github.com/yhzion/velody-android; personal voice assistant)"}  # Wikimedia and Photon want to know who calls
 PHONE_STATE = Path.home() / ".local/share/velody/state.json"
@@ -72,6 +73,9 @@ Whatever you write for "wiki", "see", "web", "news", "near" and "video" is read 
   building, dish, product, artwork, planet. Whoever asks about it is shown its true photo, so it goes along with nearly every
   "wiki"; not for ideas, laws, sums or firms. It also brings the thing itself in three dimensions, to be turned by hand: whoever
   wants to see something in 3D, from all sides or turning ("3D로 보여 줘", "돌려 보고 싶어") gets it by "see" and "wiki", never by "web" or "video".
+"goods": true  beside "see" or "web" when it is about things that are made and sold: a product by its name, what to buy, a new one that
+  has come out, its price or its reviews. A product asked about by its name is named in "see" as well. Only true photos are shown of
+  such things, cut from their background, and no picture of them is painted.
 "web": ["search query", ...]  whatever changes, is recent, or is too special for an encyclopedia: prices of goods, results,
   schedules, rankings, office holders, releases, opening hours, health, law. One full query, and a second or third only for a
   separate matter, never the same in other words; in Korean, or in English when the good sources are English. Write it the way people type it:
@@ -119,6 +123,9 @@ S|one step with its amounts, in short Korean|source number     only for how some
 D|what, in two or three Korean words|what one says|its publisher|what the other says|its publisher|both source numbers     only if two sources
 contradict each other about the very thing asked, for the same day, model and condition
 M|the part of the question that no source answers, in a few Korean words
+P|a product: maker and model only, no amount, size, colour or pack|source numbers     an extra line that answers nothing, only if the
+question is about things to buy (which to buy, what is new, prices, reviews): the products that your lines are about, at most 3, each
+once. Write these first, then the F, S, D or M lines as always.
 Example, if source 3 is yna.co.kr: F|서울 인구|933만 명|2026-11|연합뉴스|3. The publisher is whoever runs the site, not whom it writes about;
 leave it empty when you do not know it.
 Rules: only what is written in the sources, never from memory; every number copied digit for digit as it stands there, never
@@ -486,12 +493,22 @@ def web(query: str, plan: dict, ask: str, model: str, report: Callable[[str, dic
     first = ("", "")
     silent = True
     most = 7 if plan.get("many") else 4
+    products: list[str] = []
+
+    def bare(text: str) -> str:
+        return re.sub(r"\W", "", text).lower()
 
     def backing(value: str) -> int:
         return sum(value in p["text"] for p in pages)
 
     def line(fields: list[str]) -> bool | None:
         nonlocal silent, first
+        if fields[0] == "P" and len(fields) > 1:  # its true photo is fetched, so it has to be one that a source names
+            name = fields[1]
+            if plan.get("goods") and len(products) < 3 and name not in products and bare(name) and any(bare(name) in bare(f"{p['title']} {p['text']}") for p in pages):
+                products.append(name)
+                report("products", name)
+            return
         if fields[0] == "M" and len(fields) > 1:
             if not said:
                 silent = False
@@ -541,7 +558,7 @@ def web(query: str, plan: dict, ask: str, model: str, report: Callable[[str, dic
                          **({"site": page["name"]} if by and page["name"] != "네이버" else {})})
 
     sources = "\n\n".join(f"[{i}] {p['name']} | {p['title']} | {p['date']}\n{p['text']}" for i, p in enumerate(pages, 1))
-    _said((model_choice.chosen("fast"), model), DIGEST, f"Now: {today:%Y-%m-%d %H:%M}\n\n{sources}\n\nThe person asked: {ask}\nYour part of it, and nothing else: {query}\nAt most {most} lines.", 600, line)
+    _said((model_choice.chosen("fast"), model), DIGEST, f"Now: {today:%Y-%m-%d %H:%M}\n\n{sources}\n\nThe person asked: {ask}\nYour part of it, and nothing else: {query}\nAt most {most} lines{', and the P lines before them' if plan.get('goods') else ''}.", 600, line)
     if silent and not said:
         report("not_found", query)
 
@@ -1287,6 +1304,12 @@ def photos(ko: str, en: str) -> list[dict]:
     return [{**p, "kind": "photo"} for p in finder.photos(en, ko, 3)]
 
 
+def product_photos(ko: str, en: str) -> list[dict]:
+    """The best true photo of something that is sold, as it is but without its background. One: the screen shows one of each product."""
+    import painter
+    return [{**photo, "key": painter.cut(photo["key"])} for photo in photos(ko, en)[:1]]
+
+
 def _credit(by: str, terms: str, source: str) -> dict:
     """Where a 3D model comes from, in words for a screen: its library and licence, and its author wherever the licence asks
     for him, by the name he gave, even if that is a login."""
@@ -1362,7 +1385,7 @@ def _plan(ask: str, model: str, have: dict, said: str, here: str) -> dict:
 
 
 PUBLIC = {"now", "asked", "not_found", "web", "news", "encyclopedia", "encyclopedia_en", "weather", "money", "calculated", "route", "nearby", "map",
-          "materials"}  # what came from the world; everything else at hand is the boss's own
+          "materials", "goods"}  # what came from the world; everything else at hand is the boss's own
 
 
 def _discreet(plan: dict, ask: str, have: dict) -> dict:
@@ -1435,7 +1458,7 @@ def _jobs(plan: dict, here: str, ask: str, model: str, location: dict | None, ha
         add("영상", "materials", youtube, plan["video"])
     if see := plan.get("see"):
         names = see.get("ko") or "", see.get("en") or ""
-        add(f"{names[0]} 사진", "materials", photos, *names)
+        add(f"{names[0]} 사진", "materials", product_photos if plan.get("goods") else photos, *names)
         # Always: whether there is a true one is seen by the finder, not guessed by the plan. Only who asked for it is told
         # when there is none.
         add(f"{names[0] or names[1]} 3D 모델" if IN_3D.search(ask) else "", "materials", solid, *names)
@@ -1475,14 +1498,17 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
     if guests and plan.pop("work", None):
         lost.append("작업 기록")
     if facts_only:
-        plan = {**{k: v for k, v in plan.items() if k not in ("video", "map", "song")}, "see": {}}
+        plan = {**{k: v for k, v in plan.items() if k not in ("video", "map", "song", "goods")}, "see": {}}
     planned = time.monotonic() - t0
     if plan.get("song"):
         return {"song": plan["song"]}
     jobs = _jobs(plan, here, ask, model, location, have, said, lambda part: merge(part, ""), lambda kind, found: report(kind, found))
     queries = plan["web"]
     keep = plan.get("follows")
-    data = {k: v for k, v in have.items() if keep and k not in ("not_found", "web" if queries else "")}
+    data = {k: v for k, v in have.items() if keep and k not in ("not_found", "web" if queries else "", "goods" if queries or plan["see"] else "")}
+    if plan.get("goods"):  # its names: the screen shows their true photos in this order, and paints no picture
+        named = plan["see"].get("ko") or plan["see"].get("en")
+        data["goods"] = [named] if named else data.get("goods", [])
     if "map" in plan and data.pop("map", None):  # another one is on its way
         data["materials"] = [m for m in data.get("materials", []) if m["kind"] != "map"]
     if plan["see"]:
@@ -1495,6 +1521,8 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
     answered: set[str] = set()
     lock = threading.Lock()
     closed = False
+    # the latest that the photo of a product may come: its background goes after it has been found, and that takes a moment more
+    until = time.monotonic() + GOODS_PATIENCE if plan["see"] and plan.get("goods") else 0.0
     waiting: dict[Future, str] = {}
     took: dict[str, float] = {}
 
@@ -1527,7 +1555,23 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
                 took.setdefault(key, round(time.monotonic() - t0, 1))
             show({**snapshot(), "pending": [l for f, l in waiting.items() if l and not f.done()]})
 
+    def seek(name: str):
+        """The true photo of a product that the search has just named."""
+        nonlocal until
+        label = f"{name} 사진"
+        with lock:
+            if closed or name in data["goods"] or len(data["goods"]) >= 3:
+                return
+            data["goods"] = [*data["goods"], name]
+            answered.add(label)  # nobody has asked for it: one that has no photo is not missed
+            until = time.monotonic() + GOODS_PATIENCE
+            waiting[JOBS.submit(run, label, lambda: {"materials": found} if (found := product_photos(name, "")) else None)] = label
+
     def report(kind: str, found):
+        if kind == "products":
+            if not plan["see"]:  # the one thing that was asked about has its photos already
+                seek(found)
+            return
         if kind == "not_found":
             merge({kind: [found]}, "")
             return
@@ -1547,20 +1591,25 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
 
     def look(q: str):
         def told(kind: str, found):
-            answered.add(q)
+            if kind != "products":  # a name alone does not answer it
+                answered.add(q)
             report(kind, found)
         web(q, plan, ask, model, told)
 
     with lock:  # nobody reports before it is known who all is on the way
         for label, work in [*jobs, *((q, partial(look, q)) for q in queries)]:
             waiting[JOBS.submit(run, label, work)] = label
-    left, end = set(waiting), max(t0 + DEADLINE, time.monotonic() + LEAST)
-    while left and (patience := end - time.monotonic()) > 0:
-        _, left = wait(left, patience, FIRST_COMPLETED)
-    with lock:
-        closed = True
-        lost += [waiting[f] for f in left if waiting[f] and waiting[f] not in answered]
-        done = snapshot()
+    end = max(t0 + DEADLINE, time.monotonic() + LEAST)
+    while True:
+        with lock:  # work may have been added since the last look
+            left = {f for f in waiting if not f.done()}
+            patience = max(end, until) - time.monotonic()
+            if not left or patience <= 0:
+                closed = True
+                lost += [waiting[f] for f in left if waiting[f] and waiting[f] not in answered]
+                done = snapshot()
+                break
+        wait(left, patience, FIRST_COMPLETED)
     if guests:  # what others have said is written nowhere but in his own record
         log.info("%.1fs (plan %.1fs) among others, at=%s, %d lost", time.monotonic() - t0, planned, took, len(lost))
     else:
