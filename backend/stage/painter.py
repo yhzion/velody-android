@@ -59,21 +59,21 @@ MODELS = {
 }
 
 
-def painter(path: str, body: dict | None = None) -> dict | None:
+def painter(path: str, body: dict | None = None, patience: float = 15) -> dict | None:
     req = urllib.request.Request(PAINTER + path, data=json.dumps(body).encode() if body else None,
                                  headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=15) as r:
+    with urllib.request.urlopen(req, timeout=patience) as r:
         answer = r.read()
     return json.loads(answer) if answer else None
 
 
-def order(graph: dict, front: bool) -> str:
-    return painter("/prompt", {"front": front, "prompt": {**MODELS, **graph}})["prompt_id"]
+def order(graph: dict, front: bool, patience: float = 15) -> str:
+    return painter("/prompt", {"front": front, "prompt": {**MODELS, **graph}}, patience)["prompt_id"]
 
 
-def result(pid: str) -> dict | None:
+def result(pid: str, patience: float = 15) -> dict | None:
     """The outputs of a job of the painter, or None while it is not finished."""
-    if not (done := painter(f"/history/{pid}").get(pid)):
+    if not (done := painter(f"/history/{pid}", patience=patience).get(pid)):
         return None
     if done["status"]["status_str"] != "success":
         raise RuntimeError(str(done["status"]["messages"][-1])[:300])
@@ -81,9 +81,9 @@ def result(pid: str) -> dict | None:
 
 
 def develop(pid: str, limit: float) -> dict:
-    t0 = time.monotonic()
-    while (outputs := result(pid)) is None:
-        if time.monotonic() - t0 > limit:
+    end = time.monotonic() + limit
+    while (outputs := result(pid, min(15.0, max(0.1, end - time.monotonic())))) is None:
+        if time.monotonic() > end:
             raise TimeoutError("painter")
         time.sleep(0.04)
     return outputs
@@ -195,6 +195,49 @@ def lift(im: Image.Image) -> Image.Image:
     return out.crop(out.getchannel("A").point(lambda a: 255 * (a > 12)).getbbox())
 
 
+CUT_S = 4.0  # seconds a true photo may take to lose its background; after that it is shown as it is
+# The general BiRefNet (Comfy-Org/BiRefNet @ 884af709, background_removal/birefnet.safetensors). The scissors of the painted things are made
+# for thin structures and cut the flat middle out of a printed package (measured 2026-12-26).
+CUTTER = "birefnet.safetensors"
+
+
+def cut(photo: str, patience: float = CUT_S) -> str:
+    """The key of a true photo with its background taken away and nothing else changed: no pixel of the thing is painted anew. The photo's
+    own key when there is nothing to take away or the painter cannot do it, for the photo as it is beats none."""
+    key = named("cut-real", photo)
+    if (MATERIALS / key).is_file():
+        return key
+    shown, raw, part = PAINTER_INPUT / f"{time.time_ns()}-{photo}", None, MATERIALS / f"{key}.{time.time_ns()}.part"
+    try:
+        with Image.open(MATERIALS / photo) as im:
+            if im.has_transparency_data and im.convert("RGBA").getchannel("A").getextrema()[0] == 0:
+                return photo  # whoever published it has cut it out already
+        shutil.copyfile(MATERIALS / photo, shown)
+        graph = {"source": node("LoadImage", image=shown.name),
+                 "shears": node("LoadBackgroundRemovalModel", bg_removal_name=CUTTER),
+                 "thing": node("RemoveBackground", bg_removal_model=["shears", 0], image=["source", 0], resolution=1024),
+                 "rest": node("InvertMask", mask=["thing", 0]),
+                 "alone": node("JoinImageWithAlpha", image=["source", 0], alpha=["rest", 0]),
+                 "out": node("SaveImage", images=["alone", 0], filename_prefix=f"{key}-{time.time_ns()}")}
+        raw = PAINTED / develop(order(graph, front=True, patience=patience), patience)["out"]["images"][0]["filename"]
+        with Image.open(raw) as im:
+            alpha = im.getchannel("A")
+            share = alpha.point(lambda a: 255 * (a > 128)).histogram()[255] / (im.width * im.height)
+            if not 0.03 < share < 0.97:  # no thing was found, or nothing around it
+                return photo
+            im.crop(alpha.point(lambda a: 255 * (a > 12)).getbbox()).save(part, "WEBP", quality=90, exact=True)  # with the photo under it, for whoever has it changed (edit)
+        part.replace(MATERIALS / key)
+        return key
+    except Exception as why:  # noqa: BLE001  the painter is away or busy
+        log.warning("%s keeps its background: %s", photo, str(why)[:160])
+        return photo
+    finally:
+        shown.unlink(missing_ok=True)
+        part.unlink(missing_ok=True)
+        if raw:
+            raw.unlink(missing_ok=True)
+
+
 def ask(key: str, *work, by=None) -> str:
     if (key not in painting or painting[key].done()) and not (MATERIALS / key).is_file():
         painting[key] = painters.submit(by or paint, key, *work)
@@ -224,11 +267,14 @@ def edit(key: str, instruction: str) -> str:
 # ------------------------------------------------------------------ cues
 
 
-def order_pictures(cue: str) -> str:
-    """Starts the work behind every described or changed picture and leaves its key in the cue; the stage waits for the file."""
+def order_pictures(cue: str, paint: bool = True, change: bool = True) -> str:
+    """Starts the work behind every described or changed picture and leaves its key in the cue; the stage waits for the file.
+    Without `paint` a described picture is left out; without `change` nothing is changed or redrawn either: what is there stays as it is."""
     def one(m: re.Match) -> str:
         tag = m[0]
         said = {k.lower(): html.unescape(v).strip() for k, v in re.findall(r'\sdata-([\w-]+)="([^"]*)"', tag)}
+        if not change or not paint and said.get("picture"):
+            return re.sub(r'\sdata-(?:picture|edit|world|artwork|motion|cut|as|parts)\b(?!-)(?:="[^"]*")?', "", tag)
         cut = bool(re.search(r'\sdata-cut\b(?!-)', tag))
         if said.get("picture"):
             shape = said.get("shape")

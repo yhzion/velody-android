@@ -43,6 +43,76 @@ for (let all = 1; all <= 9; all += 1) for (let kinds = 1; kinds <= all; kinds +=
         self.assertEqual(done.returncode, 0, done.stderr[-600:])
 
 
+class CornerTest(unittest.TestCase):
+    """The top right corner holds the sign of the archive (#kept). Nothing else may be laid on it (#313)."""
+
+    def run_node(self, script: str):
+        done = subprocess.run([NODE, "--input-type=module", "-"], input=script, capture_output=True, text=True, cwd=WEB, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr[-600:])
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_the_pills_end_before_the_sign_of_the_archive(self):
+        """In the app "송출" has moved to the settings and its sign is gone: the row ran to the edge of the screen, under the archive."""
+        self.run_node("""
+import assert from 'node:assert/strict';
+const box = (left, width, top = 44, height = 40) => ({ left, right: left + width, top, bottom: top + height, width, height });
+const boxes = {};
+const element = (id) => ({ style: {}, hidden: id === 'question', append() {}, getBoundingClientRect: () => boxes[id] ?? box(0, 0, 0, 0) });
+const elements = {};
+globalThis.document = { getElementById: (id) => (elements[id] ??= element(id)), createElement: () => element(), body: { classList: { contains: () => false } } };
+globalThis.ResizeObserver = class { observe() {} };
+globalThis.addEventListener = () => {};
+const { Queue } = await import('./queue.js');
+for (const [W, H] of [[821, 1088], [751, 475]]) {
+  Object.assign(globalThis, { innerWidth: W, innerHeight: H });
+  Object.assign(boxes, { queue: box(150, W - 156, 40, 44), sign: box(6, 100), kept: box(W - 50, 44) });
+  const queue = Object.assign(new Queue(), { pills: [{}], fit() {} });
+  const end = () => W - parseInt(queue.row.style.right, 10);
+  delete boxes.onair;
+  queue.place();
+  assert.ok(end() <= boxes.kept.left, `${W}x${H}: without "송출" the row ends at ${end()}, the archive begins at ${boxes.kept.left}`);
+  boxes.onair = box(W - 150, 100);
+  queue.place();
+  assert.ok(end() <= boxes.onair.left, `${W}x${H}: the row ends at ${end()}, "송출" begins at ${boxes.onair.left}`);
+}
+""")
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_a_pill_that_can_be_pressed_is_a_button_and_says_what_it_does(self):
+        """2026-12-27: "누르기 결정 6건" stood on his screen, and pressing it did nothing."""
+        self.run_node("""
+import assert from 'node:assert/strict';
+class Element {
+  constructor(tag) { Object.assign(this, { tag, style: {}, dataset: {}, children: [], heard: {}, classList: { toggle() {} } }); }
+  append(...more) { this.children.push(...more); }
+  replaceChildren(...now) { this.children = now; this.drawn = (this.drawn ?? 0) + 1; }
+  setAttribute() {}
+  addEventListener(kind, f) { this.heard[kind] = f; }
+  getBoundingClientRect() { return { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }; }
+}
+const elements = {};
+globalThis.document = { getElementById: (id) => (elements[id] ??= new Element(id)), createElement: (tag) => new Element(tag), createElementNS: (ns, tag) => new Element(tag) };
+globalThis.ResizeObserver = class { observe() {} };
+globalThis.addEventListener = () => {};
+const { Queue } = await import('./queue.js');
+const jobs = [{ id: 'dev-inbox', t: '결정해야 할 것 6건', s: 'ask', p: false, do: 'dev_list' }, { id: 'j1', t: '항공권', s: 'run', p: false }];
+const sent = [];
+const queue = Object.assign(new Queue({ send: (m) => sent.push(m) }), { place() {} });
+queue.take(jobs);
+const [inbox, job] = queue.pills;
+assert.deepEqual([inbox.tag, job.tag], ['button', 'span']);
+inbox.heard.click();
+assert.deepEqual(sent, [{ type: 'support', do: 'dev_list', value: '0' }]);
+const words = (e) => (typeof e === 'string' ? e : (e.textContent ?? '') + e.children.map(words).join(''));
+assert.equal(words(inbox), '결정해야 할 것 6건', 'its own words say what it is for');
+queue.take(structuredClone(jobs));
+assert.equal(queue.row.drawn, 1, 'told the same again it draws nothing anew: a finger may lie on it');
+const watched = Object.assign(new Queue(), { place() {} });
+watched.take(jobs);
+assert.equal(watched.pills[0].tag, 'span', 'on a big screen nobody can press it');
+""")
+
+
 class TopRowTest(unittest.TestCase):
     """How the row of the pills and a song share the top of the screen: the two functions of stage.js that decide it, run in node with the rest of the page faked."""
 

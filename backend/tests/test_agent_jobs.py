@@ -113,6 +113,56 @@ class AgentJobsTest(JobsCase):
         (back,) = self.restarted()
         self.assertEqual(sorted(agent_jobs.outcomes(back)), ["done", "not done", "unsure"])
 
+    def test_the_documents_it_has_placed_are_known_after_it_ends(self):
+        job = agent_jobs.start("비교표 만들어 줘", "부탁")
+        for number, kind, name in ((1, "place", "a"), (2, "place", "b"), (3, "move", "c"), (4, "place", "a")):
+            (job.acts_dir / str(number)).mkdir(parents=True)
+            (job.acts_dir / str(number) / "act.json").write_text(json.dumps({"id": "a", "kind": kind, "files": [{"to": f"/home/him/Documents/{name}.md"}]}))
+        agent_jobs.settle(job, 1, False, "저장하지 못했다")
+        agent_jobs.settle(job, 4, True, "놓았다")
+        agent_jobs.settle(job, 4, True, "놓았다")
+        agent_jobs.settle(job, 2, False, "보스가 거절했다. 하지 않았다")
+        agent_jobs.settle(job, 3, True, "옮겼다")
+        (back,) = self.restarted()
+        self.assertEqual(back.files, ["/home/him/Documents/a.md"])
+        self.assertEqual(back.places, {"/home/him/Documents/a.md": "done", "/home/him/Documents/b.md": "declined"})
+        self.assertFalse(agent_jobs.placement_problem(back))
+
+    def test_unanswered_save_preserves_the_summary(self):
+        job = agent_jobs.start("보고서 요약", "부탁")
+        folder = job.acts_dir / "1"
+        folder.mkdir(parents=True)
+        (folder / "act.json").write_text(json.dumps({"kind": "place", "files": [{"to": "report.md"}]}))
+        agent_jobs.taken_up(job, 1)
+        agent_jobs.settle(job, 1, False, actions.NO_PRESS)
+        self.left(job, "저장하지 않았어요. 매출이 늘었어요.")
+        self.assertEqual((agent_jobs.look(job).state, job.files, job.result), ("done", [], "저장하지 않았어요. 매출이 늘었어요."))
+
+    def test_private_save_failure_and_late_outcome_keep_no_paths(self):
+        job = agent_jobs.start("초안", "부탁", private=True)
+        for n, kind in ((1, "place"), (2, "mail")):
+            folder = job.acts_dir / str(n)
+            folder.mkdir(parents=True)
+            (folder / "act.json").write_text(json.dumps({"kind": kind, "files": [{"to": "/private/draft.md"}]}))
+        agent_jobs.settle(job, 1, False, "저장 실패")
+        agent_jobs.spend(job, 2)
+        self.left(job, "저장했어요.")
+        self.assertEqual(agent_jobs.look(job).state, "failed")
+        self.assertFalse(job.acts_dir.exists())
+        agent_jobs.settle(job, 2, True, "보냈다")
+        self.assertEqual(job.came["2"], "done")
+        self.assertNotIn("draft.md", (job.folder / "job.json").read_text())
+
+    def test_retrying_the_same_document_under_another_name(self):
+        job = agent_jobs.start("저장", "부탁")
+        for n, name in ((1, "a"), (2, "b")):
+            folder = job.acts_dir / str(n)
+            folder.mkdir(parents=True)
+            (folder / "act.json").write_text(json.dumps({"kind": "place", "files": [{"to": name, "sha": "same"}]}))
+            agent_jobs.settle(job, n, n == 2, "이름 경합" if n == 1 else "놓았다")
+        self.left(job, "다른 이름으로 저장했어요.")
+        self.assertEqual((agent_jobs.look(job).state, job.files), ("done", ["b"]))
+
     def private(self):
         job = agent_jobs.start("새 메일 알려 줘", "부탁 " + PRIVATE, private=True)
         self.left(job, out=PRIVATE)
@@ -333,6 +383,41 @@ class HandOverTest(JobsCase, ActionsCase):
         patch.start()
         self.addCleanup(patch.stop)
 
+    def test_document_save_and_report_agree_after_the_phone_reconnects(self):
+        home = Path(self.tmp.name)
+        source = home / "draft.md"
+        source.write_text("# 보고서\n\n완성본")
+        db = home / "memory.db"
+        store = memory.Memory(db)
+        a = self.make(memory=store, agent=agent_jobs)
+        a.roles.text = "문서에 저장했어요."
+
+        async def story(name, conflicted):
+            path = home / "Documents/벨로디" / name
+            job = agent_jobs.start("보고서 저장해 줘", "부탁", device="fold")
+            folder = job.acts_dir / "1"
+            act = agent_acts.freeze("place", {"files": [{"from": "/work/draft.md", "to": str(path)}]}, {"work": home}, folder)
+            if conflicted:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("다른 작업이 만든 파일")
+            await a._do(job, 1, act, folder)
+            self.left(job, out="문서에 저장했어요.")
+            a.phones.clear()
+            await a.follow(job, "m0")
+            self.assertFalse(job.told)
+            phone = self.phone(a)
+            await a._catch_up(phone)
+            restored = memory.Memory(db)
+            task = next(row for row in restored.kept()["tasks"] if row["id"] == job.id)
+            return path, task, restored.kept_file(job.id, 0), phone.reports
+
+        with mock.patch.object(agent_acts, "HOME", home), mock.patch.object(agent_acts.agent_reach, "HOME", home):
+            path, task, link, reports = run(story("완성.md", False))
+            self.assertEqual((path.read_text(), task["state"], link, reports), (source.read_text(), "done", str(path), ["문서에 저장했어요."]))
+            path, task, link, reports = run(story("경합.md", True))
+            self.assertEqual((path.read_text(), task["state"], task["result"], link, reports),
+                             ("다른 작업이 만든 파일", "failed", "문서를 저장하지 못했어요.", "", ["문서를 저장하지 못했어요."]))
+
     def test_his_words_are_kept_while_something_runs_and_the_job_goes_next(self):
         """2026-12-25 07:44: his correction of a schedule was refused while other work was on. It is kept: the job waits, and begins once that is over."""
         means.allow("mail", True)
@@ -476,6 +561,89 @@ class EntrustedTest(ActionsCase):
 
         self.assertEqual([self.proposed(does) for does in (presses, refuses, says_yes, says_yes_and_presses_no, says_no)], [(["mail"], [True]), ([], [False]), ([], []), ([], [False]), ([], [False])])
         self.assertEqual(self.proposed(presses_too_late)[0], [], "a stopped job does nothing any more")
+
+    CHOICE = {"kind": "choose", "question": "어느 계약서를 보낼까요?", "options": ["2025년 계약서", "2026년 계약서"]}
+
+    def test_what_only_he_can_decide_is_chosen_by_a_button_and_told_to_the_job(self):
+        async def picks(a, session, agent):
+            self.assertEqual(session.questions, [("맡긴 일에서 여쭤요. 어느 계약서를 보낼까요?", ["2025년 계약서", "2026년 계약서"])])
+            a.roles.plan = {"template": "approve", "action": {"target": "pending"}, "say": "네."}
+            await self.say(a, session, "응")
+            self.assertEqual(agent.settled, [], "which one is not said by a yes")
+            await self.press(session, "2번 고르기")
+            self.assertEqual(agent.settled, [(1, True, "보스가 고른 것: 2026년 계약서")])
+            self.assertEqual(agent.jobs[0].came, {}, "a choice changes nothing by itself")
+
+        async def says_no(a, session, agent):
+            a.roles.plan = {"template": "reject", "action": {"target": "pending"}, "say": "네."}
+            await self.say(a, session, "아니 하지 마")
+            session.finish(None)
+            await asyncio.sleep(0.05)
+            self.assertEqual(agent.settled, [(1, False, "보스가 고르지 않았다. 하지 않았다")])
+
+        for does in (picks, says_no):
+            self.assertEqual(self.proposed(does, self.CHOICE)[0], [], "nothing is done outside")
+
+    def test_the_spoken_word_allows_what_was_asked_and_picks_nothing(self):
+        def by_word(act):
+            seen = []
+
+            async def looks(a, session, agent):
+                seen.append((actions.by_word(a.live_offers(session)["action"]["again"]), session.by_word))
+                session.finish(None)
+
+            self.proposed(looks, act)
+            return seen[0]
+
+        self.assertEqual(by_word(self.MAIL), (True, True))
+        self.assertEqual(by_word(self.CHOICE), (False, False), "it would have been the first of them, whatever that is")
+
+    def test_a_choice_may_be_said_as_it_was_read_to_him(self):
+        for words in ("2번", "두 번째 걸로 해 줘", "2026년 계약서"):
+            async def says(a, session, agent):
+                a.roles.plan = {"template": "agent", "action": {"order": "2026년 계약서 보내 줘"}, "say": "네, 볼게요."}
+                await self.say(a, session, words)
+                await asyncio.sleep(0.05)
+                self.assertEqual(agent.settled, [(1, True, "보스가 고른 것: 2026년 계약서")], words)
+                self.assertEqual(len(agent.jobs), 1, "it begins no other job")
+
+            with self.subTest(words):
+                self.assertEqual(self.proposed(says, self.CHOICE)[0], [], "nothing is done outside")
+
+        async def hears_herself(a, session, agent):
+            """She reads "2번, 2026년 계약서" aloud, and the microphone gives it back."""
+            a.roles.plan = {"template": "chat", "say": "네."}
+            with mock.patch.object(type(session), "velody_spoke_around", lambda self, at: True):
+                for words in ("2번", "2026년 계약서", "2번 2026년 계약서"):
+                    a.live_offers(session)["action"]["again"].read = False  # she is at it
+                    await self.say(a, session, words)
+                    await asyncio.sleep(0.02)
+                    self.assertEqual((agent.settled, len(agent.jobs)), ([], 1), words)
+
+        self.proposed(hears_herself, self.CHOICE)
+
+        async def answers_at_once(a, session, agent):
+            a.live_offers(session)["action"]["again"].read = True
+            with mock.patch.object(type(session), "velody_spoke_around", lambda self, at: True):  # within a second of her last word
+                await self.say(a, session, "2번")
+                await asyncio.sleep(0.02)
+            self.assertEqual(agent.settled, [(1, True, "보스가 고른 것: 2026년 계약서")])
+
+        self.proposed(answers_at_once, self.CHOICE)
+
+        async def says_another_number(a, session, agent):
+            a.roles.plan = {"template": "chat", "say": "네."}
+            await self.say(a, session, "3번")
+            self.assertEqual(agent.settled, [], "there is no third")
+
+        self.proposed(says_another_number, self.CHOICE)
+
+        async def says_a_number(a, session, agent):
+            a.roles.plan = {"template": "chat", "say": "네."}
+            await self.say(a, session, "1번")
+            self.assertEqual(agent.settled, [], "what changes something outside has its button alone")
+
+        self.assertEqual(self.proposed(says_a_number)[0], [])
 
     def test_the_screen_is_told_what_came_of_it_and_never_what_it_was(self):
         """1.2.0 told the screen only that the job was over, and after his no it read that the entry had been added."""

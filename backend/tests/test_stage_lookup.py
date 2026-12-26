@@ -280,6 +280,13 @@ class LookUpTest(Staged):
         self.patch("DEADLINE", 0.0)
         self.assertIn("encyclopedia", self.look_up())
 
+    def test_a_photo_gets_the_time_to_lose_its_background(self) -> None:
+        self.plan = {"see": {"ko": "남산서울타워", "en": "N Seoul Tower"}}
+        self.patch("DEADLINE", 0.0)
+        self.patch("LEAST", 0.0)
+        self.patch("photos", lambda ko, en: time.sleep(0.2) or [{**PHOTO, "kind": "photo"}])
+        self.assertEqual([m["key"] for m in self.look_up()["materials"]], [PHOTO["key"]])
+
     def test_a_wish_for_a_song_is_passed_on(self) -> None:
         self.plan = {"song": "비 오는 날의 발라드"}
         self.assertEqual(self.look_up()["song"], "비 오는 날의 발라드")

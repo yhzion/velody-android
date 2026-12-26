@@ -47,6 +47,7 @@ import speech
 import support
 from handover import Handed, Said, Sentence, Stretch
 import side_talk
+import access
 from protocol import CONNECTING, FEATURES, GATEWAY_PORT, SERVER_VERSION, TAP_IDLE_SECONDS, Pressed, msg
 from side_talk import WAIT_FRAMES, SideTalk
 
@@ -2114,9 +2115,12 @@ class PhoneSession:
                 self.ear.set_floor(data.get("mic_noise"))
                 if "aecho" in data and self._aecho_declared:  # only until the phone has reported what it really has
                     self.aecho = bool(data["aecho"])
+                if self.deps.on_control is not None:
+                    if mode == "idle":
+                        await self.deps.on_control(self, {"type": "cancel"})
+                    elif mode != self.mode and data.get("reason") != "mute":
+                        await self.deps.on_control(self, data)
                 await self.set_mode(mode, str(data.get("reason") or "phone"))
-                if mode == "idle" and self.deps.on_control is not None:
-                    await self.deps.on_control(self, {"type": "cancel"})
         elif kind == "release":
             if self.turn.held and self.silent:
                 self.support.flush(held=True)
@@ -2217,7 +2221,9 @@ class Gateway:
         elif path != "/v1/voice":
             return connection.respond(404, "not found\n")
         params = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
-        if not secrets.compare_digest(params.get("token", ""), self.token):
+        # A browser always says which page asks, the app never does: no page gets in by the address of the phone it is open on.
+        named = "Origin" not in request.headers and access.trusted((connection.remote_address or ("",))[0])
+        if not (named or secrets.compare_digest(params.get("token", ""), self.token)):
             return connection.respond(401, "bad token\n")
         return None
 
@@ -2353,6 +2359,7 @@ def main() -> None:
     if os.environ.get("VELODY_DEBUG_LOG") == "1":
         logging.getLogger().setLevel(logging.DEBUG)  # protocol-level traces of the phone and Haru sockets
         logging.getLogger("websockets.server").addFilter(no_code)
+    access.load()
     gateway = Gateway(make_deps(), load_token())
     port = int(os.environ.get("VELODY_GATEWAY_PORT", GATEWAY_PORT))
     asyncio.run(gateway.serve(port=port))

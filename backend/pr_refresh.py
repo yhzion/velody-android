@@ -1,0 +1,128 @@
+"""Brings ``main`` into the branch of an open pull request when nothing but the version number and the change log collide.
+
+Every change of the app raises the version and writes on top of ``CHANGELOG.md``, so applying one leaves every other open
+pull request in conflict. That needs no model: main's files are taken, the branch gets the next version and its own entries
+go on top. Anything else that collides is left to the implementer, and nothing is pushed.
+
+    python3 backend/pr_refresh.py BRANCH [BRANCH ...]
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+import tempfile
+from datetime import date
+from pathlib import Path
+
+LOG = "CHANGELOG.md"
+VERSIONED = {"gradle.properties": ("VELODY_VERSION_NAME", "VELODY_VERSION_CODE"), "backend/protocol.py": ("SERVER_VERSION",)}
+_HUNK = re.compile(r"^<<<<<<< [^\n]*\n(.*?)^(?:\|\|\|\|\|\|\| [^\n]*\n.*?^)?=======\n(.*?)^>>>>>>> [^\n]*\n", re.M | re.S)
+_SECTION = re.compile(r"^(?=## \[)", re.M)
+
+
+class Unfit(Exception):
+    """More collides than this can settle."""
+
+
+def _git(where, *args: str, check: bool = True) -> str:
+    done = subprocess.run(["git", "-C", str(where), *args], capture_output=True, text=True, timeout=300)
+    if check and done.returncode:
+        raise Unfit(f"git {args[0]}: {(done.stderr or done.stdout).strip()[-200:]}")
+    return done.stdout
+
+
+def _main_side(text: str, keys: tuple[str, ...]) -> str:
+    """``text`` with main's side of every conflict, provided that nothing but version lines stands in them."""
+    def take(hunk: re.Match) -> str:
+        for line in (hunk[1] + hunk[2]).splitlines():
+            if line.strip() and not line.startswith(keys):
+                raise Unfit(f"more than the version collides: {line.strip()[:80]}")
+        return hunk[2]
+
+    return _HUNK.sub(take, text)
+
+
+def _sections(text: str) -> dict[str, str]:
+    """Heading to body, of each version of a change log."""
+    return {part.split("\n", 1)[0].split(" - ")[0]: part.split("\n", 1)[1] for part in _SECTION.split(text)[1:] if "\n" in part}
+
+
+def change_log(base: str, ours: str, main: str, version: str, day: str) -> str:
+    """main's log with what the branch wrote since ``base`` under ``version`` on top."""
+    before, said = _sections(base), set(main.splitlines())
+    new: dict[str, list[str]] = {}  # "### Changed" to the entries under it
+    for heading, body in _sections(ours).items():
+        old = set(before.get(heading, "").splitlines())
+        kind = "### Changed"
+        for line in body.splitlines():
+            if line.startswith("### "):
+                kind = line.strip()
+            elif line.strip() and line not in old and line not in said:
+                new.setdefault(kind, []).append(line)
+    if not new:
+        return main
+    entry = f"## [{version}] - {day}\n\n" + "".join(f"{kind}\n\n" + "\n".join(lines) + "\n\n" for kind, lines in new.items())
+    first = re.search(r"^## \[\d", main, re.M)
+    at = first.start() if first else len(main)
+    return main[:at] + entry + main[at:]
+
+
+def _next(main_properties: str) -> tuple[str, int]:
+    name = re.search(r"^VELODY_VERSION_NAME=(\d+)\.(\d+)\.(\d+)", main_properties, re.M)
+    code = re.search(r"^VELODY_VERSION_CODE=(\d+)", main_properties, re.M)
+    if not name or not code:
+        raise Unfit("main has no version")
+    return f"{name[1]}.{name[2]}.{int(name[3]) + 1}", int(code[1]) + 1
+
+
+def _resolve(tree: Path, branch_head: str, day: str) -> str:
+    colliding = set(_git(tree, "diff", "--name-only", "--diff-filter=U").split())
+    if other := colliding - {LOG, *VERSIONED}:
+        raise Unfit("code collides: " + ", ".join(sorted(other)))
+    version, code = _next(_git(tree, "show", "origin/main:gradle.properties"))
+    lines = {"VELODY_VERSION_NAME": f"VELODY_VERSION_NAME={version}", "VELODY_VERSION_CODE": f"VELODY_VERSION_CODE={code}",
+             "SERVER_VERSION": f'SERVER_VERSION = "{version}"'}
+    for name, keys in VERSIONED.items():
+        path = tree / name
+        text = _main_side(path.read_text(encoding="utf-8"), keys)
+        for key in keys:
+            text = re.sub(rf"^{key}\b.*$", lines[key], text, flags=re.M)
+        path.write_text(text, encoding="utf-8")
+    base = _git(tree, "merge-base", branch_head, "origin/main").strip()
+    log = change_log(_git(tree, "show", f"{base}:{LOG}"), _git(tree, "show", f"{branch_head}:{LOG}"), _git(tree, "show", f"origin/main:{LOG}"), version, day)
+    (tree / LOG).write_text(log, encoding="utf-8")
+    _git(tree, "add", LOG, *VERSIONED)
+    return version
+
+
+def refresh(checkout, branch: str, day: str | None = None) -> str | None:
+    """Merges main into ``branch`` on the remote, in a worktree of its own that is thrown away; returns the commit that is its head now,
+    or None when main is in it already. ``Unfit`` when more collides: then nothing has changed."""
+    _git(checkout, "fetch", "-q", "origin", "main", branch)
+    if _git(checkout, "merge-base", f"origin/{branch}", "origin/main") == _git(checkout, "rev-parse", "origin/main"):
+        return None
+    with tempfile.TemporaryDirectory(prefix="velody-refresh-") as folder:
+        tree = Path(folder) / "tree"
+        _git(checkout, "worktree", "add", "-q", "--detach", str(tree), f"origin/{branch}")
+        try:
+            head = _git(tree, "rev-parse", "HEAD").strip()
+            _git(tree, "merge", "--no-commit", "--no-ff", "origin/main", check=False)
+            version = _resolve(tree, head, day or date.today().isoformat())
+            _git(tree, "commit", "-q", "-m", f"Merge main: Velody {version}")
+            _git(tree, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+            return _git(tree, "rev-parse", "HEAD").strip()
+        finally:
+            _git(checkout, "worktree", "remove", "--force", str(tree), check=False)
+
+
+if __name__ == "__main__":
+    here, failed = Path(__file__).resolve().parents[1], False
+    for branch in sys.argv[1:]:
+        try:
+            print(f"{branch}: {refresh(here, branch) or 'has main already'}", flush=True)
+        except Unfit as why:
+            failed = True
+            print(f"{branch}: LEFT, {why}", flush=True)
+    sys.exit(failed)

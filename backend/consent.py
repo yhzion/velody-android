@@ -204,24 +204,42 @@ def known_chart(words: str) -> bool:
         word.isdigit() or word in _HOW or word in _OF_CHARTS or _PARTICLE_RE.sub("", word) in _OF_CHARTS for word in found[:-1])
 
 
-_SEARCHES = r"(?:조사|검색|알아[보봐내볼]|찾아)"
-_SEARCH_TAIL_RE = re.compile(rf"(?:(?:^|\s)(?:깊이|자세히|꼼꼼히|한번|한\s번|좀|더))*(?:^|\s){_SEARCHES}[가-힣]*(?:\s(?:{_SEARCHES}|봐|보고|정리|요약)[가-힣]*)*"
+_SEARCHES = r"(?:조사|검색|조회(?!\s?수)|알아[보봐내볼]|찾아)"  # how often a film was seen ("조회수") is a thing, and no request
+_ASKS_FOR = rf"(?:{_SEARCHES}|알려)"  # to be told is to have it looked up, too
+_SEARCH_TAIL_RE = re.compile(rf"(?:(?:^|\s)(?:깊이|자세히|꼼꼼히|한번|한\s번|좀|더))*(?:^|\s){_ASKS_FOR}[가-힣]*(?:\s(?:{_ASKS_FOR}|봐|보고|정리|요약)[가-힣]*)*"
                              r"(?:\s(?:줘|줄래|주세요|달라고))?[\s.!]*$")
 
 
 def searched(words: str, order: str) -> str:
     """The thing to be looked up, when he has told her to look something up and the order is nothing but that; "" otherwise."""
     tail = _SEARCH_TAIL_RE.search(order)
-    if tail is None or not re.search(_SEARCHES, words) or re.search(r"지\s?(?:마|말)|말고|필요\s?없", words):
+    if tail is None or not re.search(_ASKS_FOR, words) or re.search(r"지\s?(?:마|말)|말고|필요\s?없", words):
         return ""
     thing = order[:tail.start()].strip(" ,.")
     return thing if thing and only_a_thing(thing) else ""
 
 
+# A tab that is told something, not one that is only spoken of ("탭 디자인", "탭에서", "탭에 대해").
+_TELLS_TAB_RE = re.compile(r"(?:탭|세션)(?:에게|한테|에다|에(?![가-힣])(?!\s*(?:대해|관해)))|(?:라|다|자|냐)고\s*(?:좀\s*)?(?:해|하|전|말해|시켜|부탁)")
+_FIRST_RE = re.compile(f"(?![년간분])[{''.join(map(chr, range(0xAC04, 0xD7A4, 28)))}]\\s?(?:뒤|다음|후)에?(?=\\s|$)|(?<![년일달주칠간분])\\s(?:뒤|후)에?(?=\\s|$)|[가-힣]{{2}}후(?=\\s|$)")  # "끈 뒤", "종료 후": something is done first (the syllables end in ㄴ)
+_ABOUT_RE = re.compile(r"에\s?(?:대|관)해서?(?=\s|$)")  # "세션 만료에 대해": no "해" that bids anything
+
+
+def looks_up(words: str, order: str) -> bool:
+    """Whether he asks only to find something out and to be told, and the mind wrote no more than that. It changes nothing, so it needs
+    no question, and no tab has to do it: the agent in its box reads the tabs, too."""
+    for said in (words, order):
+        said = said.rstrip(" .!?")
+        tail = _SEARCH_TAIL_RE.search(said)
+        if tail is None or _TELLS_TAB_RE.search(said) or _FIRST_RE.search(said[:tail.start()]) or not only_a_thing(_ABOUT_RE.sub("", said[:tail.start()]).strip(" ,.")):
+            return False
+    return True
+
+
 def only_a_thing(order: str) -> bool:
     """Whether nothing in it could be meant as something to be done. Names may end like verbs do ("루꼴라", "바다")."""
     words = _glued(_WORD_RE.findall(order.lower()))
-    return _PLAIN_RE.fullmatch(order) is not None and not _acts(words, _RUNS + _BUILDS + _REMOVES, False) and not any(re.search(r"(?:고|(?<!대해)(?<!관해)서|줘|해|[려켜춰쳐겨져워꺼])$", w) for w in words)
+    return _PLAIN_RE.fullmatch(order) is not None and not _acts(words, _RUNS + _BUILDS + _REMOVES, False) and not any(re.search(r"(?:고|(?<!대해)(?<!관해)(?<!에)서|줘|해|[려켜춰쳐겨져워꺼])$", w) for w in words)
 
 
 def harmless(kind: str, order: str) -> bool:
@@ -269,6 +287,14 @@ def asks(words: str) -> bool:
 def wonders(words: str) -> bool:
     """Whether he asks something, or whether he may do it, with or without a question mark."""
     return asks(words) or _WONDERS_RE.search(words) is not None
+
+
+_HELD_BACK_RE = re.compile(r"(?:지\s?마(?:라|세요|요)?|필요\s?없(?:어요?|는데|겠다)|[줘래]\s*말고|수\s?있(?:어|나|니|어요|나요)|모르겠(?:어요?|네|다))[\s.,!?]*$")
+
+
+def held_back(words: str) -> bool:
+    """Whether he takes a wish back or weighs it, in any part of what he says: "하지 마", "근데 괜찮을까", "할 수 있어"."""
+    return words.rstrip(" .,!?").endswith("말고") or any(wonders(part) or _HELD_BACK_RE.search(part) for part in [words, *parts(words)])
 
 
 _MORE_RE = re.compile(r"[\s,.]+(?:그리고|또)\s")
@@ -515,8 +541,10 @@ def own_search(words: str, order: str, turns: list = (), hers: bool = True) -> s
     else:
         # Of hers the end, as far as he has heard it: that is what he answers.
         heard = [" ".join(phrases.sentences(getattr(line, "heard", line))[-2:]) for who, line in turns[-2:] if who != "user"]
-        # What was to be done to something is no thing to look up: only a question, or what was to be found before.
-        line = next((line for line in [*before, *heard] if names_object(line) and (asks(line) or re.search(_SEARCHES, line)) and "'" not in line), "")
+        # What was to be done to something is no thing to look up: only a question, what was to be found before, or what speaks of
+        # the very thing the mind names (news she has just told).
+        line = next((line for line in [*before, *heard] if names_object(line) and "'" not in line
+                     and (asks(line) or re.search(_SEARCHES, line) or len(about & {word[:2] for word in _telling(line)}) > 1)), "")
     return f"{line.rstrip(' .,!?')}. {own}" if line else ""
 
 
