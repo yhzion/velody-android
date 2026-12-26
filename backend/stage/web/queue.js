@@ -40,7 +40,7 @@ export class Queue {
     this.moreText = el('span');
     this.more = el('span', 'q-pill q-more', this.moreText);
     const resize = new ResizeObserver(() => this.place());
-    for (const id of ['sign', 'onair', 'cards']) {
+    for (const id of ['sign', 'onair']) {
       const neighbor = document.getElementById(id);
       if (neighbor) resize.observe(neighbor);
     }
@@ -56,24 +56,18 @@ export class Queue {
     this.place();
   }
 
-  /** Give the signs their room when they share a row; in landscape leave room for the cards too. */
+  /** Give the signs their room when they share a row: the one of conversation support at the left, "송출" and the archive at the right. */
   place() {
     const row = this.row;
     if (!this.pills.length) return;
-    const W = innerWidth;
     const top = row.getBoundingClientRect().top;
-    const sign = document.getElementById('sign')?.getBoundingClientRect();
-    const air = document.getElementById('onair')?.getBoundingClientRect();
-    let left = sign && sign.bottom > top ? sign.right + 14 : 6;
-    let right = air && air.bottom > top ? W - air.left + 8 : 6;
-    if (W > innerHeight) {
-      const band = document.getElementById('cards').getBoundingClientRect();
-      if (band.height && band.left < W / 2) left = Math.max(left, band.right + 8);
-      else if (band.height) right = Math.max(right, W - band.left + 8);
-      const card = document.getElementById('question');
-      if (!card.hidden && document.body.classList.contains('asked-side')) right = Math.max(right, W - card.getBoundingClientRect().left + 8);
-    }
-    Object.assign(row.style, { left: `${Math.round(left)}px`, right: `${Math.round(right)}px` });
+    const beside = (id) => {
+      const at = document.getElementById(id)?.getBoundingClientRect();
+      return at?.width && at.bottom > top ? at : null; // none on a big screen, none when hidden, none above a row of its own
+    };
+    const sign = beside('sign');
+    const right = Math.max(6, ...['onair', 'kept'].map(beside).map((at) => (at ? innerWidth - at.left + 8 : 0)));
+    Object.assign(row.style, { left: `${Math.round(sign ? sign.right + 14 : 6)}px`, right: `${Math.round(right)}px` });
     this.fit();
   }
 

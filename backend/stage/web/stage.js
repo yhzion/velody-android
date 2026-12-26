@@ -2799,7 +2799,7 @@ function ask(m) {
  *  away from Velody and out of the screen's safe area. Pure: `questionPlace(w, h, cardW, cardH, app)`. */
 function questionPlace(w, h, cardW, cardH, app) {
   const lift = app ? 120 : 92; // the app's own mode switch, or the page's follow-ups
-  if (w > h) return { side: true, x: w - cardW - 12, y: Math.max(52, Math.round((h - cardH) / 2)), w: cardW, h: cardH, lift: 0 }; // under the strip of the clock and the gear
+  if (w > h) return { side: true, x: w - cardW - 12, y: Math.max(84, Math.round((h - cardH) / 2)), w: cardW, h: cardH, lift: 0 }; // under the two rows at the top: the app's clock and gear, and the signs
   return { side: false, x: Math.round((w - cardW) / 2), y: h - lift - cardH, w: cardW, h: cardH, lift };
 }
 /** The room a waiting question has. Portrait: a strip above the gesture area that never covers Velody's body and is
@@ -2807,7 +2807,7 @@ function questionPlace(w, h, cardW, cardH, app) {
 function questionRoom(w, h, app) {
   const lift = app ? 120 : 92; // the app's own mode switch, or the page's follow-ups
   const orbBottom = h * 0.46 + Math.min(w, h) * 0.13; // her body, not her touch area
-  if (w > h) return { lift: 0, maxHeight: h - 52 - 8 }; // under the strip of the clock and the gear
+  if (w > h) return { lift: 0, maxHeight: h - 84 - 8 }; // under the two rows at the top
   return { lift, maxHeight: Math.max(0, Math.min(h * 0.25, h - lift - 8 - orbBottom)) };
 }
 /** The caption's letters are made to fit the room they have (26 % of the height alone, a row above the follow-ups otherwise). */
@@ -2843,7 +2843,6 @@ function place() {
   } else {
     placedHeight = -1;
   }
-  subTasks.place(); // on a wide screen the column of the question comes first
   refold(); // what stands on the screen takes the safe area that is left
 }
 /** Whether the card has more below than it shows: a fade and a small "더 보기" say so until he has scrolled to the end. */
@@ -3109,7 +3108,7 @@ function takeIn(msg) {
     records.sign.inert = document.body.classList.contains('scenery') && !records.now.on;
   }
   else if (msg.type === 'queue') subTasks.take(msg.jobs);
-  else if (msg.type === 'card') { cards.take(msg); subTasks.place(); }
+  else if (msg.type === 'card') cards.take(msg);
   else if (msg.type === 'records') records.take(msg);
   else if (msg.type === 'archive') archive.take(msg);
   else if (msg.type === 'clear') {
