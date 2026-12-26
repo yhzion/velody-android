@@ -33,15 +33,19 @@ android {
     }
     buildTypes {
         debug {
+            val port = providers.gradleProperty("castPort").orNull?.toInt() ?: 8122
+            require(port in 1..65535)
+            buildConfigField("int", "CAST_PORT", port.toString())
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
         }
         release {
+            buildConfigField("int", "CAST_PORT", "8122")
             isMinifyEnabled = false
             signingConfig = signingConfigs.findByName("release")
         }
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     testOptions { unitTests { isIncludeAndroidResources = true } }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

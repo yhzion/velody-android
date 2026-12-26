@@ -36,6 +36,10 @@ data class StageAddress(private val base: HttpUrl, private val device: String, p
         .build()
 
     val url: String = page.toString()
+    val cast: String = base.newBuilder().port(io.github.yhzion.velody.BuildConfig.CAST_PORT).encodedPath("/cast")
+        .addQueryParameter("device", device)
+        .addQueryParameter("token", token)
+        .build().toString()
 
     /** Whether [url] is the page's own address: a page that goes there wants to begin anew, with the files the server has now. */
     fun isPage(url: String): Boolean = url.toHttpUrlOrNull() == page

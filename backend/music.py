@@ -1060,6 +1060,9 @@ _DURATION_META_RE = re.compile(r"\s-\s*\d{1,2}:\d{2}\s*$")
 _RESULT_HEADER_RE = re.compile(r"\s-\s(?:지니|Genie|멜론|Melon|벅스|Bugs|FLO)(?:\s|$)", re.IGNORECASE)
 _MZ_TAG_RE = re.compile(r"</?\s*MZ\s*>|\[/?\s*MZ\s*\]", re.IGNORECASE)
 WEB_LINES = 4  # fewer are a snippet, not the words of a song
+_BRACKET_RE = re.compile(r"[(\[]([^()\[\]]+)[)\]]")
+_BESIDE_RE = re.compile(r"\b(?:english|japanese|korean|chinese|translation|romanized|romanisation|colou?r|coded|ver(?:sion)?|remix|instrumental|karaoke|speed|slowed)\b"
+                        r"|번역|발음|리믹스|노래방", re.IGNORECASE)  # what stands in brackets beside a song's name, and is no name
 
 
 def _is_lyrics_boilerplate(line: str) -> bool:
@@ -1136,6 +1139,7 @@ def _read_lyrics(title: str, artist: str, reference: str) -> list[str]:
 # ------------------------------------------------------------------ the lyrics of a song: who has them, and who agrees
 
 LYRIC_NAMES = 6  # so many ways to call a song are tried
+OTHER_NAMES = 2  # so many other names of a song, as the web's pages give them, is the store asked under
 SOURCES_S = 4.0  # what has not answered by then is not waited for, if there are lyrics already
 OTHERS_S = 15.0  # the same for the look-up of other lyrics, while the song is playing
 AGREE = 0.7  # of their text two versions of the same words have in common, however they break their lines; other songs below 0.1
@@ -1324,13 +1328,55 @@ def _store(title: str, artist: str, duration_ms: int, fetch) -> list[Version]:
     return found
 
 
-def _web(title: str, artist: str, search, read) -> list[Version]:
+def _otherwise(page: str, names: set[str], artist: str) -> list[str]:
+    """What else the song is called, as the titles of the web's pages write it: "체포하겠어 (You’re Under Arrest)" has it in brackets right
+    beside the song's own name. Nothing else in brackets: not a language or "lyrics", nor the singer's other name, which stands right
+    after the singer: "ILLIT (아일릿) '체포하겠어 (You’re Under Arrest)’", "Red Velvet (레드벨벳) (レッドベルベット) Psycho (사이코)"."""
+    singer = _called(artist)
+    rows = [row.strip() for row in page.splitlines() if row.strip()]
+    out: dict[str, str] = {}
+    for n, title in enumerate(rows[:-1]):
+        if not rows[n + 1].startswith("http"):  # the title of a page has its address after it
+            continue
+        band = re.split(r"\s+[-–—]\s+", title, maxsplit=1)[0]
+        theirs = singer | (_called(band) if band != title and not _run_of(_tokens(band), names) else set())
+        groups = list(_BRACKET_RE.finditer(title))
+        for k, m in enumerate(groups):
+            first = k
+            while first and not _tokens(title[groups[first - 1].end(): groups[first].start()]):  # brackets that follow one another
+                first -= 1
+            before = title[groups[first - 1].end() if first else 0: m.start()]  # with the brackets the song's own name may stand in
+            after = title[m.end(): groups[k + 1].start() if k + 1 < len(groups) else len(title)]
+            if not any(_run_of(_tokens(part), names) for part in (before, after)):  # only right beside the song's own name
+                continue
+            other = _NOISE_RE.sub(" ", m[1]).strip(" -–—|:,.!?#'\"“”‘’")
+            if not _tokens(other) or _BESIDE_RE.search(other) or any(_run_of(_tokens(other), known) for known in (names, theirs)):
+                continue
+            head = _tokens(title[: groups[first].start()])
+            named = any(_run_of(_tokens(g[1]), names) for g in groups[first: k + 1])  # brackets that hold the song's own name are its names
+            if not named and any((run := _run_of(head[-j:], singer)) and run.stop == j for j in range(1, min(len(head), 4) + 1)):
+                continue  # the singer's other name: it stands right after the singer
+            out.setdefault("".join(_tokens(other)), other)
+    return list(out.values())[:OTHER_NAMES]
+
+
+def _web(title: str, artist: str, search, read, fetch=None, duration_ms: int = 0) -> list[Version]:
+    """What the web has. With `fetch`, too what the store has under another name the web's pages give the song: one that has "체포하겠어" only
+    as "You’re Under Arrest" is asked under that (2026-12-26)."""
     name, by = _web_lyric_identity(title, artist)
     page = _search_reference(name, by, search)
-    texts = _lyrics_from_reference(page, set().union(*(_called(called) for called, _ in _lyric_candidates(title, artist))))
+    names = set().union(*(_called(called) for called, _ in _lyric_candidates(title, artist)))
+    texts = _lyrics_from_reference(page, names)
     if not texts and page and (lines := read(name, by, page)):  # a model reads them: that takes seconds
         texts = [lines]
-    return [Version("the web", 0.0, [{"text": line} for line in lines]) for lines in texts]
+    found = [Version("the web", 0.0, [{"text": line} for line in lines]) for lines in texts]
+    if others := _otherwise(page, names, by) if fetch else []:
+        pool = ThreadPoolExecutor(len(others), "lyrics")
+        waiting = {pool.submit(_store, other, by, duration_ms, fetch) for other in others}
+        wait(waiting, SOURCES_S if found else None)  # what the web has is not held back for long by a store that does not answer
+        pool.shutdown(wait=False, cancel_futures=True)
+        found += [version for one in waiting if one.done() and one.exception() is None for version in one.result()]
+    return found
 
 
 def _video(track_id: str, runner, fetch) -> list[Version]:
@@ -1354,18 +1400,21 @@ def _video(track_id: str, runner, fetch) -> list[Version]:
 
 def lyrics(title: str, artist: str, duration_ms: int, fetch=None, *, search=None, read=None) -> Lyrics | None:
     """The words of a song as {"text"} and, where they are known, their times as {"t_ms"}; what speaks for them is in their `check`.
-    The web is asked only for what LRCLIB does not have: its search has a small quota."""
+    The web is asked only for what LRCLIB does not have: its search has a small quota. Its pages may tell under what other name
+    LRCLIB has the song after all."""
     if fetch is None:
         fetch, search = _lyrics_fetch, search or _search_lyrics
     best = _agreed(_store(title, artist, duration_ms, fetch))
     if not best and search:
-        best = _agreed(_web(title, artist, search, read or _read_lyrics))
+        best = _agreed(_web(title, artist, search, read or _read_lyrics, fetch, duration_ms))
     return best[0] if best else None
 
 
-def other_lyrics(track: dict, wrong: list[list[dict]], fetch=None, *, search=None, read=None, runner=None) -> tuple[list[Lyrics], list[str]]:
+def other_lyrics(track: dict, wrong: list[list[dict]], fetch=None, *, search=None, read=None, runner=None,
+                 doubted: list[list[dict]] = ()) -> tuple[list[Lyrics], list[str]]:
     """For a recording of which `wrong` is not what is sung: what the video says itself, and what is known under its own name and the
-    song's. And which sources could not be asked, so that it is worth trying again."""
+    song's. And which sources could not be asked, so that it is worth trying again. `doubted`: words of one hand that the ear refused only
+    by its stricter bar (align.py ORDER); of these, what two hands have written alike comes too, for the ear to hear by theirs (AGREED)."""
     video = track["video"]
     if fetch is None:
         fetch, search = _lyrics_fetch, search or _search_lyrics
@@ -1374,7 +1423,7 @@ def other_lyrics(track: dict, wrong: list[list[dict]], fetch=None, *, search=Non
     asked = {"the video": [pool.submit(_video, track["id"], runner, fetch)],
              "LRCLIB": [pool.submit(_store, title, artist, track.get("duration_ms", 0), fetch) for title, artist in names]}
     if search:
-        asked["the web"] = [pool.submit(_web, video["title"], video["channel"], search, read or _read_lyrics)]
+        asked["the web"] = [pool.submit(_web, video["title"], video["channel"], search, read or _read_lyrics, fetch, track.get("duration_ms", 0))]
     wait([one for some in asked.values() for one in some], OTHERS_S)
     pool.shutdown(wait=False, cancel_futures=True)
     silent = [name for name, some in asked.items() if any(not one.done() or one.exception() for one in some)]
@@ -1382,7 +1431,14 @@ def other_lyrics(track: dict, wrong: list[list[dict]], fetch=None, *, search=Non
         silent.append("the web")
     found = [version for some in asked.values() for one in some if one.done() and not one.exception() for version in one.result()]
     known = [Version("", 0.0, lines) for lines in wrong if lines]
-    others = [lines for lines in _agreed(found) if not any(_agreement(Version("", 0.0, lines), old) >= AGREE for old in known)]
+    doubted = [Version("", 0.0, lines) for lines in doubted if lines]
+
+    def welcome(lines: Lyrics) -> bool:
+        mine = Version("", 0.0, lines)
+        return not any(_agreement(mine, old) >= AGREE for old in known) and (
+            lines.check["confirmed"] or not any(_agreement(mine, old) >= AGREE for old in doubted))
+
+    others = [lines for lines in _agreed(found) if welcome(lines)]
     others.sort(key=lambda lines: not {"the video", "its subtitles"} & {by.partition(" x")[0] for by in lines.check["by"]})
     return others, silent
 

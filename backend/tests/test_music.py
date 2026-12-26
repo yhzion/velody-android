@@ -606,6 +606,70 @@ class SourcesTest(unittest.TestCase):
         page = '## "You\'re Under Arrest (체포하겠어)" 가사\n\n**"You\'re Under Arrest (체포하겠어)"**\n_[Romanized:]_\n' + self.KOREAN
         self.assertEqual([line["text"] for line in lyrics("체포하겠어", "", 60000, fetch=lambda url: [], search=lambda query: page)], self.KOREAN.splitlines())
 
+    def test_a_song_that_the_store_knows_under_another_name_is_asked_under_it(self) -> None:
+        """2026-12-26, 체포하겠어: the store has it only as "You’re Under Arrest" and was never asked under that. All that was found was one hand's
+        28 lines, which the ear refused by 1.16 against the 1.20 one hand needs."""
+        other = "다른 손이 적은 줄 하나\n둘째 줄은 다르다\n셋째 줄도 다르다\n넷째 줄도 다르다"
+        page = (f"ILLIT – 체포하겠어 (You’re Under Arrest) Lyrics | Genius Lyrics\nhttps://genius.com/Illit-youre-under-arrest-lyrics\n### 가사\n{other}\n\n"
+                f"ILLIT (아일릿) - 체포하겠어 [가사/Lyrics]\nhttps://www.youtube.com/watch?v=bSavDIXZPJg\n{other}\n\n"
+                "곡 정보>멜론\nhttps://www.melon.com/song/detail.htm?songId=603709840\n## 곡 정보\n**곡명** 체포하겠어")
+        asked = []
+
+        entries = [found(self.synced(text), duration=length) for text, length in
+                   ((self.KOREAN.replace("맞잖아", "맞잖아요"), 181.5), (self.KOREAN, 181), (self.KOREAN.replace("졌잖아", "줬잖아"), 182))]  # three hands
+
+        def fetch(url):
+            q = parse_qs(urlparse(url).query)
+            asked.append(q.get("track_name", q.get("q"))[0])
+            return entries if q.get("track_name", [""])[0] == "You’re Under Arrest" else []
+
+        got = lyrics("체포하겠어", "ILLIT", 182000, fetch=fetch, search=lambda query: page)
+        self.assertEqual(([line["text"] for line in got], got[0]["t_ms"], got.check["by"]), (self.KOREAN.splitlines(), 10000, ["LRCLIB x3"]))
+        self.assertEqual(sorted(set(asked)), sorted(["체포하겠어", "You’re Under Arrest", "체포하겠어 ILLIT", "You’re Under Arrest ILLIT"]))
+
+    def test_nothing_else_in_brackets_is_taken_for_the_songs_other_name(self) -> None:
+        """Nor the singer's other name, nor a language, nor "lyrics"."""
+        for page, song, by in (("RESCENE (리센느) - LOVE ATTACK(러브어택) [가사 | Lyrics] - YouTube\nhttps://www.youtube.com/watch?v=abc123\n### 가사\n"
+                                "Feeling love attack!\n\nRESCENE - Love Attack (Color Coded Lyrics) (English Translation)\nhttps://a.b/2\n### 가사\nFeeling love attack!",
+                                "LOVE ATTACK(러브어택)", "슬랴+"),
+                               ("ILLIT - \"You're Under Arrest (체포하겠어)\" 가사 | Lyrics at AZLyrics.com\nhttps://a.b/3\n### 가사\n다른 줄", "체포하겠어", "ILLIT"),
+                               ("Red Velvet (레드벨벳) (レッドベルベット) Psycho (사이코)\nhttps://a.b/4\n### 가사\n다른 줄", "Psycho (사이코)", "Red Velvet")):
+            self.assertEqual(music._otherwise(page, music._called(song), by), [])
+        titles = ("ILLIT – 체포하겠어 (You’re Under Arrest) Lyrics | Genius Lyrics", "ILLIT (아일릿) '체포하겠어 (You’re Under Arrest)’ Official MV",
+                  "ILLIT – (체포하겠어) (You’re Under Arrest) Lyrics", "체포하겠어 lyrics (Youre Under Arrest) – ILLIT | Plyric",
+                  "ILLIT (아일릿) - 체포하겠어 (You’re Under Arrest) [Color Coded Lyrics]")
+        self.assertEqual(music._otherwise("\n\n".join(f"{title}\nhttps://a.b/{n}\n### 가사\n첫 줄" for n, title in enumerate(titles)), music._called("체포하겠어"), "ILLIT"),
+                         ["You’re Under Arrest"])
+
+    def test_the_webs_words_are_not_held_back_by_a_store_that_hangs_under_another_name(self) -> None:
+        over = threading.Event()
+        self.addCleanup(over.set)
+        page = f"ILLIT – 체포하겠어 (You’re Under Arrest) Lyrics | Genius Lyrics\nhttps://genius.com/x\n### 가사\n{self.KOREAN}"
+
+        def fetch(url):
+            if parse_qs(urlparse(url).query).get("track_name", [""])[0] == "You’re Under Arrest":
+                over.wait(5)
+            return []
+
+        with mock.patch.object(music, "SOURCES_S", 0.1):
+            began = time.monotonic()
+            got = lyrics("체포하겠어", "ILLIT", 60000, fetch=fetch, search=lambda query: page)
+        self.assertEqual([line["text"] for line in got], self.KOREAN.splitlines())
+        self.assertLess(time.monotonic() - began, 3)
+
+    def test_where_the_web_has_nothing_the_store_is_waited_for(self) -> None:
+        page = "ILLIT – 체포하겠어 (You’re Under Arrest) Lyrics | Genius Lyrics\nhttps://genius.com/x\nnothing is written here"
+
+        def fetch(url):
+            if parse_qs(urlparse(url).query).get("track_name", [""])[0] == "You’re Under Arrest":
+                time.sleep(0.3)  # longer than the wait that holds back words the web already has
+                return [found(self.synced(self.KOREAN))]
+            return []
+
+        with mock.patch.object(music, "SOURCES_S", 0.1):
+            got = lyrics("체포하겠어", "ILLIT", 60000, fetch=fetch, search=lambda query: page)
+        self.assertEqual([line["text"] for line in got], self.KOREAN.splitlines())
+
 
 class OtherLyricsTest(unittest.TestCase):
     TRACK = {"id": "mL_ixGah8Bw", "title": "Alfie", "artist": "ILLIT", "duration_ms": 160000,
@@ -646,6 +710,25 @@ class OtherLyricsTest(unittest.TestCase):
             got, silent = music.other_lyrics(self.TRACK, [], lambda url: found(plain="run\naway") if "/api/get" in url else [],
                                              search=lambda query: "", runner=mock.Mock(side_effect=OSError))
         self.assertEqual((got, silent), ([[{"text": "run"}, {"text": "away"}]], ["the video", "the web"]))
+
+    def test_the_same_words_come_back_only_when_the_ear_doubted_them_and_two_hands_wrote_them(self) -> None:
+        """2026-12-26, 체포하겠어: one hand's words were refused by 1.16 against 1.20, and when the web later had them twice they were thrown away as
+        the refused ones. What the ear refused outright stays away, whoever writes it."""
+        wrong = [{"text": line["text"]} for line in self.WRONG]
+        alike = "\n".join([*(line["text"] for line in self.WRONG[:-1]), self.WRONG[-1]["text"] + "이"])
+
+        def store(hands: int):
+            def fetch(url):
+                q = parse_qs(urlparse(url).query)
+                if (q.get("track_name", [""])[0], q.get("artist_name", [""])[0]) != ("Alfie", "ILLIT"):
+                    return []
+                return [found(plain="\n".join(line["text"] for line in self.WRONG))] + ([found(plain=alike)] if hands == 2 else [])
+            return fetch
+
+        for refused, doubted, hands, welcome in (([wrong], [], 2, False), ([], [wrong], 1, False), ([], [wrong], 2, True), ([wrong], [wrong], 2, False)):
+            with self.subTest(refused=bool(refused), doubted=bool(doubted), hands=hands):
+                got, silent = music.other_lyrics(self.TRACK, refused, store(hands), search=lambda query: "", runner=lambda args: json.dumps({}), doubted=doubted)
+                self.assertEqual(([lines.check["confirmed"] for lines in got], silent), ([True] if welcome else [], []))
 
 
 def video(title: str, channel: str) -> dict:

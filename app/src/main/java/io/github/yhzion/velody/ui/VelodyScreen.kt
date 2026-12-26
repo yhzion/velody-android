@@ -243,12 +243,19 @@ fun VelodyRoot(
             val ui by controller.part {
                 it.copy(micLevel = 0f, voiceLevel = 0f, micWave = NO_WAVE, voiceWave = NO_WAVE, music = MusicState())
             }
+            val caster = (LocalActivity.current as? io.github.yhzion.velody.MainActivity)?.caster
             SettingsSheet(
                 ui = ui,
                 controller = controller,
                 onRequestPermissions = onRequestPermissions,
-                broadcast = stage.broadcast,
-                onBroadcast = stage::broadcastTo,
+                broadcast = if (android.os.Build.VERSION.SDK_INT >= 37 && caster != null) {
+                    caster.broadcast(address != null && stage.ready)
+                } else stage.broadcast,
+                onBroadcast = { on ->
+                    if (android.os.Build.VERSION.SDK_INT >= 37 && caster != null) {
+                        caster.toggle(on, address)
+                    } else stage.broadcastTo(on)
+                },
                 onDismiss = { showSettings = false },
             )
         }

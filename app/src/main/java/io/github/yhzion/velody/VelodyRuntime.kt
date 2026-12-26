@@ -14,7 +14,10 @@ object VelodyRuntime {
     fun controller(context: Context): VoiceControllerApi {
         instance?.let { return it }
         return synchronized(this) {
-            instance ?: VoiceController(context.applicationContext).also { instance = it }
+            instance ?: run {
+                runCatching { io.github.yhzion.velody.cast.PhoneVolume(context.applicationContext).restore() }
+                VoiceController(context.applicationContext).also { instance = it }
+            }
         }
     }
 }
