@@ -415,7 +415,7 @@ class FakeDevLoop:
     def __init__(self, stage="awaiting_approval"):
         self.decisions = []
         self.task = SimpleNamespace(id="t1", stage=stage, version="1.0.8", request="노래 카드 없애 줘", error="",
-                                    summary="NowPlayingStrip 삭제. PR #51", test_result="", updated_ts=time.time())
+                                    summary="NowPlayingStrip 삭제. PR #51", test_result="", updated_ts=time.time(), twins=[], issue_number=1, pr_number=51)
 
     def active(self):
         return [] if self.task.stage in ("released", "failed") else [self.task]
@@ -427,7 +427,16 @@ class FakeDevLoop:
         task.stage = "released"
         return task
 
-    def start(self, request, title):
+    def open_tasks(self, prs):
+        return []
+
+    def all(self):
+        return [self.task]
+
+    def broken(self, pr):
+        return ""
+
+    def start(self, request, title, after=""):
         self.task.request = request
         return self.task
 

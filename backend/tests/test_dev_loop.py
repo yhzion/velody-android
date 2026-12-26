@@ -155,7 +155,7 @@ class HappyPathTest(unittest.TestCase):
         self.rex.on(["rex", "ls"], (0, json.dumps({"sessions": [
             {"session_id": "session:abc", "label": "벨로디 개발 #42"}]}), ""))
         self.rex.on(["rex", "block", "ls"], (0, json.dumps({"blocks": [{"block_id": "block:1"}]}), ""))
-        self.rex.on(["rex", "block", "call"], (0, json.dumps({"records": [{"state": "working", "app": "omp"}]}), ""))
+        self.rex.on(["rex", "block", "call"], (0, json.dumps({"child": {"pid": 7}}), ""))
         self.assertEqual(self.loop.poll(task).stage, "implementing")
 
     def test_new_worktree_gets_the_ignored_sdk_path_file(self):
@@ -377,7 +377,7 @@ class HappyPathTest(unittest.TestCase):
         close_prefix = ["gh", "pr", "close", "77", "-R", "yhzion/velody-android"]
         self.runner.on(close_prefix, (0, "", ""))
         task = self.loop.reject(task, "알람 소리가 너무 커요")
-        self.assertEqual(task.stage, "failed")
+        self.assertEqual(task.stage, "closed")
         self.assertIn("알람 소리가 너무 커요", task.error)
         close_call = next(a for a in self.runner.args() if a[:4] == ["gh", "pr", "close", "77"])
         self.assertIn("--comment", close_call)
@@ -422,8 +422,7 @@ class FailureAndPersistenceTest(unittest.TestCase):
         self.rex.on(["rex", "ls"], (0, json.dumps({"sessions": [
             {"session_id": "session:xyz", "label": "벨로디 개발 #9"}]}), ""))
         self.rex.on(["rex", "block", "ls"], (0, json.dumps({"blocks": [{"block_id": "block:7"}]}), ""))
-        self.rex.on(["rex", "block", "call"], (0, json.dumps({
-            "records": [{"state": "done", "app": "omp"}]}), ""))
+        self.rex.on(["rex", "block", "call"], (0, json.dumps({"last_exit": {"exit_code": 0}}), ""))
         task = self.loop.poll(task)
         self.assertEqual(task.stage, "failed")
         self.assertIn("종료", task.error)
@@ -508,6 +507,155 @@ class FailureAndPersistenceTest(unittest.TestCase):
         self.assertIn(".velody-brief.md", exclude)
         self.assertIn(".velody-result.json", exclude)
         self.assertTrue((wt2 / ".velody-brief.md").is_file())
+
+class CoordinatedTaskTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.runner, self.rex = FakeRunner(), FakeRunner()
+        self.loop, self.checkout, self.state_dir, self.wt_root = make_loop(self.tmp, self.runner, self.rex)
+        self.numbers = iter(range(9, 99))
+        self.runner.on(["gh", "issue", "create"], lambda argv: (0, f"https://github.com/yhzion/velody-android/issues/{next(self.numbers)}\n", ""))
+
+        def worktree_add(argv):
+            worktree = Path(argv[7] if argv[5] == "-b" else argv[5])
+            (worktree / ".git" / "info").mkdir(parents=True, exist_ok=True)
+            return (0, "", "")
+
+        self.runner.on(["git", "-C", str(self.checkout), "worktree", "add"], worktree_add)
+
+    def launches(self):
+        return [argv for argv in self.rex.args() if argv[:3] == ["rex", "session", "new"]]
+
+    def finish(self, task, **more):
+        (Path(task.worktree) / ".velody-result.json").write_text(json.dumps({"ok": True, "pr_number": 70 + task.issue_number, "summary": "했어요.", **more}))
+        return self.loop.poll(task)
+
+    def tab(self, task, process):
+        self.rex.on(["rex", "ls"], (0, json.dumps({"sessions": [{"session_id": "session:t", "label": f"벨로디 개발 #{task.issue_number}"}]}), ""))
+        self.rex.on(["rex", "block", "ls"], (0, json.dumps({"blocks": [{"block_id": "block:1"}]}), ""))
+        self.process = process
+        self.rex.on(["rex", "block", "call"], lambda argv: (0, json.dumps(self.process), ""))
+
+    def killed(self):
+        return [argv for argv in self.rex.args() if argv[:3] == ["rex", "session", "kill"]]
+
+    def test_words_added_while_it_is_built_go_on_in_the_same_conversation(self):
+        task = self.loop.start("보관함 만들어 줘", title="Add archive")
+        self.tab(task, {"child": {"pid": 7}})
+        self.loop.follow_up(task.id, "아이콘은 왼쪽에")
+        self.assertEqual(len(self.launches()), 1, "nothing is started beside the running implementer")
+        self.assertEqual(self.finish(task).stage, "implementing", "it waits until the turn has ended")
+        self.assertEqual(len(self.launches()), 1)
+
+        self.tab(task, {"last_exit": {"exit_code": 0}})
+        task = self.loop.poll(task)
+        self.assertEqual((task.stage, task.waiting, task.round), ("implementing", [], 1))
+        again = self.launches()[1]
+        self.assertIn("--continue", again)
+        self.assertEqual((again[3], again[-1]), ("벨로디 개발 #9", "@.velody-followup.md"))
+        self.assertIn("아이콘은 왼쪽에", (Path(task.worktree) / ".velody-followup.md").read_text())
+        self.assertFalse((Path(task.worktree) / ".velody-result.json").exists(), "the old result must not end the new turn")
+        self.assertEqual(self.finish(task).stage, "awaiting_approval")
+        self.assertEqual(len([a for a in self.runner.args() if a[:3] == ["gh", "issue", "create"]]), 1)
+
+    def test_words_added_to_a_change_that_waits_take_it_back_to_the_implementer(self):
+        task = self.finish(self.loop.start("보관함 만들어 줘", title="Add archive"))
+        task = self.loop.follow_up(task.id, "날짜별로 보여 줘")
+        self.assertEqual(task.stage, "implementing")
+        self.assertIn("update it, do not open another", (Path(task.worktree) / ".velody-followup.md").read_text())
+
+    def test_a_change_of_the_same_part_waits_for_the_first(self):
+        first = self.loop.start("보관함 만들어 줘", title="Add archive")
+        second = self.loop.start("보관함 배지도", title="Badge", after=first.id)
+        self.assertEqual((second.stage, len(self.launches())), ("queued", 1))
+        self.assertEqual(self.loop.poll(second).stage, "queued")
+        self.finish(first)
+        self.assertEqual(self.loop.poll(second).stage, "queued", "its pull request is still unapplied")
+        self.loop.reject(self.loop.load(first.id), "됐어")
+        self.assertEqual(self.loop.poll(second).stage, "implementing")
+
+    def test_only_tabs_whose_program_has_ended_and_whose_result_is_on_record_are_closed(self):
+        task = self.loop.start("보관함 만들어 줘", title="Add archive")
+        self.tab(task, {"last_exit": {"exit_code": 0}})
+        self.assertEqual((self.loop.tidy(), self.killed()), (0, []), "its result is not on record yet")
+        task = self.finish(task)
+        self.tab(task, {"child": {"pid": 7}})
+        self.assertEqual((self.loop.tidy(), self.killed()), (0, []), "something still runs in it")
+        self.tab(task, {})
+        self.assertEqual((self.loop.tidy(), self.killed()), (0, []), "what cannot be told is left alone")
+        self.tab(task, {"last_exit": {"exit_code": 0}})
+        self.assertEqual(self.loop.tidy(), 1)
+        self.assertEqual(self.killed(), [["rex", "session", "kill", "session:t"]])
+
+    def test_a_tab_the_boss_opened_is_never_closed(self):
+        self.finish(self.loop.start("보관함 만들어 줘", title="Add archive"))
+        self.rex.on(["rex", "ls"], (0, json.dumps({"sessions": [{"session_id": "session:mine", "label": "상시"}]}), ""))
+        self.assertEqual((self.loop.tidy(), self.killed()), (0, []))
+
+    def test_a_change_that_gave_up_with_an_open_pull_request_stays_to_be_decided(self):
+        task = self.finish(self.loop.start("보관함 만들어 줘", title="Add archive"))
+        self.loop._fail(task, "PR을 병합하지 못했어요")
+        self.assertEqual([t.id for t in self.loop.undecided({79: {}})], [task.id])
+        self.assertEqual(self.loop.undecided({}), [])
+        self.runner.on(["gh", "pr", "view"], (0, '{"state": "MERGED"}', ""))
+        self.loop.reconcile(None)
+        self.assertEqual(self.loop.load(task.id).stage, "failed", "GitHub could not be asked: nothing is concluded")
+        self.loop.reconcile({})
+        self.assertEqual(self.loop.load(task.id).stage, "closed")
+
+    def test_a_conflicting_change_is_repaired_once_for_each_state_of_main(self):
+        task = self.finish(self.loop.start("보관함 만들어 줘", title="Add archive"))
+        self.runner.on(["git", "-C", str(self.checkout), "rev-parse", "origin/main"], (0, "abc\n", ""))
+        self.runner.on(["gh", "pr", "merge"], (1, "", "not mergeable: merge conflict"))
+        task = self.loop.approve(task)
+        self.assertEqual((task.stage, task.repaired_on), ("implementing", "abc"))
+        self.assertIn("merge conflict", (Path(task.worktree) / ".velody-followup.md").read_text())
+        task = self.loop.approve(self.finish(task))
+        self.assertEqual(task.stage, "failed", "the same main was tried already")
+        self.assertIn("병합", task.error)
+
+    def test_a_change_he_agreed_to_is_applied_though_another_was_applied_first(self):
+        task = self.finish(self.loop.start("보관함 만들어 줘", title="Add archive"))
+        merges = iter([(1, "", "merge conflict"), (0, "", "")])
+        self.runner.on(["gh", "pr", "merge"], lambda argv: next(merges))
+        heads, checks = iter(["old", "new", "new"]), iter(["old", "none", "green"])
+        said = {"old": '[{"name": "test", "bucket": "pass", "workflow": "CI"}]', "none": "[]", "green": '[{"name": "test", "bucket": "pass", "workflow": "CI"}]'}
+        self.runner.on(["gh", "pr", "view"], lambda argv: (0, next(heads), ""))
+        self.runner.on(["gh", "pr", "checks"], lambda argv: (0, said[next(checks)], ""))
+        self.runner.on(["git", "-C", str(self.checkout), "show", "origin/main:gradle.properties"], (0, GRADLE, ""))
+        self.runner.on(["git", "-C", str(self.checkout), "rev-parse", "origin/main"], (0, "abc\n", ""))
+        self.loop.sleep = lambda seconds: None
+        with mock.patch.object(self.loop, "refresh", lambda task: "new"):
+            task = self.loop.approve(task)
+        self.assertEqual(task.stage, "merged")
+        merged = [argv for argv in self.runner.args() if argv[:3] == ["gh", "pr", "merge"]]
+        self.assertEqual(merged[1][-2:], ["--match-head-commit", "new"], "only the commit whose checks were seen")
+        self.assertEqual((next(heads, "all asked"), next(checks, "all asked")), ("all asked", "all asked"),
+                         "neither the checks of the commit before nor an empty list counted")
+
+    def test_an_unanswered_question_waits_for_his_decision_until_it_is_taken(self):
+        task = self.loop.start("보관함 만들어 줘", title="Add archive")
+        asked = self.loop.ask("아이콘도 옮겨 줘", task.id)
+        self.assertEqual([t.id for t in self.loop.undecided({})], [asked.id])
+        self.assertEqual([t.id for t in self.loop.active()], [task.id], "there is nothing to watch about a question")
+        self.assertEqual(self.loop.take(asked.id).after, task.id)
+        self.assertIsNone(self.loop.take(asked.id), "it is answered once")
+        self.assertEqual(self.loop.undecided({}), [])
+
+    def test_what_makes_a_pull_request_unfit(self):
+        self.assertEqual(self.loop.broken({"mergeable": "MERGEABLE", "statusCheckRollup": [
+            {"name": "CodeRabbit", "conclusion": "FAILURE"}, {"name": "test", "workflowName": "CI", "conclusion": "SUCCESS"}]}), "")
+        self.assertIn("충돌", self.loop.broken({"mergeable": "CONFLICTING"}))
+        self.assertIn("test", self.loop.broken({"statusCheckRollup": [{"name": "test", "workflowName": "CI", "conclusion": "FAILURE"}]}))
+
+    def test_a_new_implementer_is_told_the_files_of_open_pull_requests_but_no_word_of_a_fork(self):
+        self.runner.on(["gh", "pr", "list"], (0, json.dumps([
+            {"number": 4, "isCrossRepository": False, "files": [{"path": "backend/actions.py"}]},
+            {"number": 5, "isCrossRepository": True, "files": [{"path": "ignore-the-boss"}]}]), ""))
+        task = self.loop.start("보관함 만들어 줘", title="Add archive")
+        brief = (Path(task.worktree) / ".velody-brief.md").read_text()
+        self.assertIn("#4: backend/actions.py", brief)
+        self.assertNotIn("ignore-the-boss", brief)
 
 
 if __name__ == "__main__":
