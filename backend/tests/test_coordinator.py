@@ -234,6 +234,42 @@ class PlaceTest(ActionsCase):
         self.assertEqual(loop.added, [("t1", "main과 충돌해요")])
         self.assertIsNone(session.question)
 
+    def test_what_cannot_be_applied_nor_repaired_is_not_offered_to_be_applied(self):
+        for stage in ("awaiting_approval", "failed"):
+            loop = Loop(stage=stage, why="main과 충돌해요")
+            loop.repair = lambda task, why: None
+            a, session = self.placed({}, loop)
+
+            async def flow():
+                await a.refresh_changes()
+                a.spawn(a.decide_waiting(session, "dev_ask", "t1"))
+                await asyncio.sleep(0.1)
+                self.assertNotIn(actions.APPLY, session.question.buttons)
+                self.assertEqual(loop.task.stage, stage)
+                await self.press(session, actions.SEND_BACK["answer"])
+                await asyncio.sleep(0.05)
+
+            with self.subTest(stage):
+                run(flow())
+                self.assertEqual(loop.decisions, [("reject", "t1")])
+
+    def test_a_change_taken_up_again_is_asked_about_once(self):
+        loop = Loop(stage="failed")
+        loop.reopen = lambda task_id: setattr(loop.task, "stage", "awaiting_approval") or loop.task
+        a, session = self.placed({}, loop)
+
+        async def flow():
+            await a.refresh_changes()
+            a.spawn(a.decide_waiting(session, "dev_ask", "t1"))
+            await asyncio.sleep(0.1)
+            self.assertIn(actions.APPLY, session.question.buttons)
+            told = []
+            a.deliver = lambda device, news: told.append(news) or asyncio.sleep(0)
+            await a.announce_dev(session.device, loop.task)
+            self.assertEqual(told, [], "the question stands already")
+
+        run(flow())
+
     def test_a_conflict_that_needs_no_model_is_settled_and_he_is_asked_at_once(self):
         loop = Loop(stage="awaiting_approval", why="main과 충돌해요")
         loop.refresh = lambda task: ("done", "head")

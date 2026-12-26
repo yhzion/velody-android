@@ -158,6 +158,7 @@ LISTEN = {"label": "이대로 듣기", "answer": "이대로 틀어 줘"}
 OTHERS = {"label": "다른 곡으로", "answer": "다른 곡으로 골라 줘"}
 APPLY = {"label": "바로 적용", "answer": "이 변경을 적용하기"}
 SEND_BACK = {"label": "돌려보내기", "answer": "이 변경을 돌려보내기"}
+KEEP = {"label": "그대로 두기", "answer": "이 변경을 그대로 두기"}
 UPDATE = {"label": "지금 업데이트", "answer": "새 버전을 지금 받기"}
 LATER = {"label": "나중에", "answer": "업데이트를 나중에 하기"}
 JOIN = {"label": "더하기", "answer": "하던 작업에 더하기"}
@@ -3197,17 +3198,19 @@ class Actions:
                 else:
                     self._tell_change(device, task.request, {"state": f"{why}. 다시 손보고 있고 끝나면 적용할지 묻는다"}, "다시 손보고 나서 여쭐게요.")
                 return
-            self._tell_change(device, task.request, {"state": f"{why}. 고쳐 보았지만 풀리지 않았다"}, "아직 적용할 수 없어요.")
-        if task.stage == "failed":
+        elif task.stage == "failed":
             if (task := await asyncio.to_thread(self.devloop.reopen, task.id)) is None:
                 return
             self._forget_dev(task.id)
-        question = self.dev_question(task)
+            self._dev_announced.add((task.id, task.stage))  # the question below tells him
+        question = self.unfit_question(task) if why else self.dev_question(task)
 
         async def ask(phone, shown: asyncio.Event) -> bool:
-            if await self.waiting_change(task.id) is None:
+            await self.refresh_changes()
+            if all(t.id != task.id for t in self.decisions()):
                 return False  # he has decided it in the meantime
-            self.offer(phone, "dev", task_id=task.id, version=task.version, request=task.request, question=question.text, again=question)
+            if not why:
+                self.offer(phone, "dev", task_id=task.id, version=task.version, request=task.request, question=question.text, again=question)
             return await self._ask(phone, shown, None, question)
 
         async def news(phone) -> None:
@@ -3297,6 +3300,15 @@ class Actions:
         settle = partial(self.settle_dev, task=task, closes=tuple(t.id for t in same))
         return Question(f"'{phrases.spoken(task.request)[:40]}' 바꾼 것을 {does}", [APPLY, SEND_BACK], [partial(settle, approved=True), partial(settle, approved=False)],
                         waits="dev", kind="change", told=phrases.spoken(task.request)[:40], button=True)
+
+    def unfit_question(self, task) -> Question:
+        """For a change that nothing has made fit to be applied: that is not offered to him, only to be rid of it."""
+        async def send_back(session, *, proof) -> None:
+            await self.decide_dev(session, task, False, proof=proof)
+            await tell_about(self, session, task.request, {"state": "보스가 돌려보내서 적용하지 않는다"}, "한 문장만.")
+
+        name = phrases.spoken(task.request)[:40]
+        return Question(f"'{name}' 바꾼 것은 지금은 적용할 수 없어요. 돌려보낼까요?", [SEND_BACK, KEEP], [send_back, None], kind="change", told=name, button=True)
 
     async def announce_dev(self, device: str, task) -> None:
         """What the boss sees and hears when his request reaches a stage that matters to him."""

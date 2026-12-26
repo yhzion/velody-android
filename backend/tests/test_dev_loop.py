@@ -526,6 +526,7 @@ class CoordinatedTaskTest(unittest.TestCase):
             return (0, "", "")
 
         self.runner.on(["git", "-C", str(self.checkout), "worktree", "add"], worktree_add)
+        self.rex.on(["rex", "ls"], (0, '{"sessions": []}', ""))
 
     def launches(self):
         return [argv for argv in self.rex.args() if argv[:3] == ["rex", "session", "new"]]
@@ -562,6 +563,29 @@ class CoordinatedTaskTest(unittest.TestCase):
         self.assertEqual(self.finish(task).stage, "awaiting_approval")
         self.assertEqual(len([a for a in self.runner.args() if a[:3] == ["gh", "issue", "create"]]), 1)
 
+    def test_no_second_implementer_starts_while_rex_does_not_say_whether_the_first_has_ended(self):
+        for command in (["rex", "ls"], ["rex", "block", "ls"], ["rex", "block", "call"]):
+            with self.subTest(command):
+                task = self.loop.start("보관함 만들어 줘", title="Add archive")
+                self.tab(task, {"child": {"name": "omp"}})
+                task = self.finish(task)
+                self.rex.on(command, (3, "", "no answer"))
+                before = len(self.launches())
+                self.loop.follow_up(task.id, "날짜별로 보여 줘")
+                task = self.loop.poll(task)
+                self.assertEqual((task.stage, task.waiting, len(self.launches())), ("implementing", ["날짜별로 보여 줘"], before))
+                self.assertIsNone(self.loop.repair(self.finish(task), "main과 충돌해요"))
+                self.tab(task, {"last_exit": {"exit_code": 0}})
+                self.assertEqual((self.loop.poll(task).waiting, len(self.launches())), ([], before + 1), "it goes on as soon as Rex answers")
+
+    def test_words_kept_while_rex_was_away_are_handed_over_though_the_tab_and_its_result_are_gone(self):
+        task = self.finish(self.loop.start("보관함 만들어 줘", title="Add archive"))
+        (Path(task.worktree) / ".velody-result.json").unlink()
+        self.rex.on(["rex", "ls"], (3, "", "no answer"))
+        self.loop.follow_up(task.id, "날짜별로 보여 줘")
+        self.rex.on(["rex", "ls"], (0, '{"sessions": []}', ""))
+        self.assertEqual((self.loop.poll(task).waiting, len(self.launches())), ([], 2))
+
     def test_words_added_to_a_change_that_waits_take_it_back_to_the_implementer(self):
         task = self.finish(self.loop.start("보관함 만들어 줘", title="Add archive"))
         task = self.loop.follow_up(task.id, "날짜별로 보여 줘")
@@ -587,6 +611,10 @@ class CoordinatedTaskTest(unittest.TestCase):
         self.assertEqual((self.loop.tidy(), self.killed()), (0, []), "something still runs in it")
         self.tab(task, {})
         self.assertEqual((self.loop.tidy(), self.killed()), (0, []), "what cannot be told is left alone")
+        self.tab(task, {"last_exit": {"exit_code": 0}, "foreground": {"name": "omp"}})
+        self.assertEqual((self.loop.tidy(), self.killed()), (0, []), "something was started in it again")
+        self.rex.on(["rex", "block", "ls"], (0, '{"blocks": []}', ""))
+        self.assertEqual((self.loop.tidy(), self.killed()), (0, []), "nothing is known of a tab without a block")
         self.tab(task, {"last_exit": {"exit_code": 0}})
         self.assertEqual(self.loop.tidy(), 1)
         self.assertEqual(self.killed(), [["rex", "session", "kill", "session:t"]])
@@ -638,7 +666,7 @@ class CoordinatedTaskTest(unittest.TestCase):
         self.merging((1, "", "merge conflict"), (0, "", ""))
         heads = iter([None, "new"])
         self.loop.merge_main = lambda checkout, branch: next(heads)
-        views = iter(["seen", "seen", "seen", "seen", "new", "new"])  # GitHub shows the old commit for a moment
+        views = iter(["seen"] * 5 + ["new"])  # GitHub shows the old commit for a moment
         self.runner.on(["gh", "pr", "view"], lambda argv: (0, json.dumps({"state": "OPEN", "headRefOid": next(views, "new")}), ""))
         self.assertEqual(self.loop.approve(task).stage, "merged")
         self.assertEqual([argv[-1] for argv in self.merged()], ["seen", "new"], "only a commit whose checks were seen")
@@ -648,6 +676,19 @@ class CoordinatedTaskTest(unittest.TestCase):
         task = self.ready()
         self.merging((0, "", ""), checks="[]")
         self.assertEqual((self.loop.approve(task).stage, self.merged()), ("failed", []))
+
+    def test_a_merge_that_went_through_though_gh_failed_is_no_failure(self):
+        task = self.finish(self.loop.start("보관함 만들어 줘", title="Add archive"))
+        self.runner.on(["gh", "pr", "checks"], (0, '[{"name": "test", "bucket": "pass", "workflow": "CI"}]', ""))
+        self.runner.on(["git", "-C", str(self.checkout), "show"], (0, GRADLE, ""))
+        self.runner.on(["git", "-C", str(self.checkout), "rev-parse"], (0, "abc\n", ""))
+
+        def merge(argv):
+            self.runner.on(["gh", "pr", "view"], (0, '{"state": "MERGED", "headRefOid": "seen"}', ""))
+            return (1, "", "connection reset")
+
+        self.runner.on(["gh", "pr", "merge"], merge)
+        self.assertEqual((self.loop.approve(task).stage, len(self.launches())), ("merged", 1))
 
     def test_only_the_twins_his_question_named_are_closed(self):
         task, named, found_later = self.ready(), self.ready("같은 일"), self.ready("또 같은 일")

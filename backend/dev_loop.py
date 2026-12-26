@@ -386,9 +386,9 @@ class DevLoop:
             task.waiting.append(words)
             task.repairs = 0
             if task.stage in UNDECIDED:
-                if not self._implementer_state(task):
+                if self._over(task):
                     return self.resume(task)
-                task.stage = "implementing"  # its result is there and its program is about to end: ``poll`` goes on then
+                task.stage = "implementing"  # its program is about to end, or Rex does not answer: ``poll`` goes on then
             self._save(task)
             return task
 
@@ -426,7 +426,7 @@ class DevLoop:
             return None
 
     def _processes(self, session_id: str) -> list[dict] | None:
-        """What Rex says of the process of every block of a tab; None when that cannot be told."""
+        """What Rex says of the process of every block of a tab; None when that cannot be told, also when it names no block."""
         code, out, err = self.rex(["rex", "block", "ls", "-s", session_id, "--json"])
         if code != 0:
             return None
@@ -439,14 +439,14 @@ class DevLoop:
                 found.append(json.loads(out))
         except ValueError:
             return None
-        return found
+        return found or None
 
     def _exited(self, session_id: str) -> bool | None:
         """Whether no program at all runs in the tab, his own included; None when that cannot be told."""
         processes = self._processes(session_id)
         if processes is None:
             return None
-        if any(process.get("child") for process in processes):
+        if any(process.get("child") or process.get("foreground") for process in processes):
             return False
         return True if all(process.get("last_exit") for process in processes) else None
 
@@ -573,7 +573,7 @@ class DevLoop:
         with self._lock:
             now = self.load(task.id)
             if (code != 0 or not head or now is None or now.stage != task.stage or now.stage not in (*UNDECIDED, "applying")
-                    or now.repaired_on == head or now.repairs >= MOST_REPAIRS or self._implementer_state(now)):
+                    or now.repaired_on == head or now.repairs >= MOST_REPAIRS or not self._over(now)):
                 return None
             now.repaired_on = head
             now.repairs += 1
@@ -590,6 +590,12 @@ class DevLoop:
         settled = tabs and all(tab is not None and all(process.get("child") or process.get("last_exit") for process in tab) for tab in tabs)
         return False if settled else None
 
+    def _over(self, task: DevTask) -> bool:
+        """Whether its next turn may begin: its tab is gone, or its implementer has ended there. Not while Rex does not say so: two of them
+        must never work in one worktree."""
+        tabs = self._tabs()
+        return tabs is not None and (all(s.get("label") != self._label(task) for s in tabs) or self._implementer_state(task) is False)
+
     def poll(self, task: DevTask) -> DevTask:
         with self._lock:
             task = self.load(task.id) or task
@@ -599,7 +605,7 @@ class DevLoop:
                 return task
             result_path = Path(task.worktree) / ".velody-result.json"
             if result_path.is_file():
-                if task.waiting and self._implementer_state(task):
+                if task.waiting and not self._over(task):
                     return task  # it goes on as soon as this turn has ended
                 try:
                     data = json.loads(result_path.read_text(encoding="utf-8"))
@@ -628,8 +634,10 @@ class DevLoop:
                 reason = str(data.get("error") or data.get("summary") or "구현에 실패했어요.")
                 return self._fail(task, f"구현에 실패했어요: {reason}")
 
+            if task.waiting:
+                return self.resume(task) if self._over(task) else task
             if self._implementer_state(task) is False:
-                return self.resume(task) if task.waiting else self._fail(task, "구현 에이전트가 결과 파일 없이 종료했어요.")
+                return self._fail(task, "구현 에이전트가 결과 파일 없이 종료했어요.")
             return task
 
     def _ci_checks(self, task: DevTask) -> tuple[list[dict] | None, str]:
@@ -712,7 +720,7 @@ class DevLoop:
                 ["gh", "pr", "merge", str(task.pr_number), "--squash", "--delete-branch", "-R", self.repo, "--match-head-commit", head],
                 cwd=str(self.checkout), timeout=180,
             )
-            if merged := code == 0:
+            if merged := code == 0 or self._pr(task)[0] == "MERGED":  # the line may break after GitHub has done it
                 break
             why = f"PR을 병합하지 못했어요: {_detail(code, out, err)}"
             outcome, said = self.refresh(task)
