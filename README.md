@@ -183,6 +183,7 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 | `backend/agent_jobs.py`, `agent_system_prompt.md`, `agent_private_prompt.md` | 보스의 비서 에이전트: 일마다 따로 도는 실행, 할 일의 규칙 |
 | `backend/agent_box.py`, `agent_inside.py`, `agent_tools.mjs` | 에이전트가 일하는 닫힌 상자(bubblewrap)와 거기서 밖으로 나가는 하나뿐인 길. 메일이나 일정을 읽는 일은 다른 일과 겹치지 않게 혼자 돌린다 |
 | `backend/agent_reach.py`, `agent_acts.py` | 상자 밖에서 볼 수 있는 것, 상자가 제안하면 게이트웨이가 굳혀 두고 버튼을 받은 뒤 대신 하는 일 |
+| `backend/agent_explain.py` | 여쭐 것에 명령이나 코드가 있으면 그대로 보여 주지 않고 하는 일을 말로 풀기. 풀지 못하면 여쭙지 않는다 |
 | `backend/means.py` | 에이전트가 쓸 수 있는 것의 목록(하나 더하려면 여기에 적기), 보스가 허용한 것 |
 | `backend/private_read.py`, `google_read.py` | 메일과 일정을 읽는 일이 청할 수 있는 것. 구글과 회사 계정에 같은 뜻으로 묻고, 어느 계정의 것인지 적는다 |
 | `backend/calendars.py`, `mails.py` | 두 계정의 일정과 메일을 바꾸는 일: 버튼을 받은 제안만 실행하고, 읽은 적 있는 항목만 가리킨다 |
