@@ -22,6 +22,21 @@ Server-side dependencies (not bundled in the APK):
   no video, picture or movement of a choreography is part of this repository.
 - Haru (higurashi-ai) model and runtime — see the model card for its license.
 
+Queue service (`backend/queue`):
+
+- tokio 1.55.0 — MIT License.
+- axum 0.8.9 — MIT License.
+- rusqlite 0.44.0 — MIT License. Bundled SQLite 3.55.0 is public domain.
+- serde 1.0.230 — MIT OR Apache-2.0.
+- serde_json 1.0.157 — MIT OR Apache-2.0.
+- tracing 0.1.45 — MIT License.
+- tracing-subscriber 0.3.24 — MIT License.
+- thiserror 2.0.24 — MIT OR Apache-2.0.
+- hmac 0.13.0 — MIT OR Apache-2.0.
+- sha2 0.11.3 — MIT OR Apache-2.0.
+- hyper 1.13.1 — MIT License.
+- hyper-util 0.1.22 — MIT License.
+
 Motion data (in `backend/stage/web/dance/recorded.json`, converted by `tools/dance/cmu.py`):
 
 - CMU Graphics Lab Motion Capture Database, http://mocap.cs.cmu.edu. Its FAQ says: "The motion capture data may be copied,

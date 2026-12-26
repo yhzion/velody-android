@@ -1,0 +1,20 @@
+[package]
+name = "velody-queue"
+version = "0.1.0"
+edition = "2024"
+description = "The velody job queue service."
+license = "MIT"
+
+[dependencies]
+tokio = { version = "=1.55.0", default-features = false, features = ["macros", "rt-multi-thread", "net", "signal", "time", "sync", "io-util"] }
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
+hyper = { version = "=1.13.1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "=0.1.22", default-features = false, features = ["service", "tokio"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+tracing = "=0.1.45"
+tracing-subscriber = { version = "=0.3.24", features = ["env-filter", "fmt"] }
+thiserror = "=2.0.24"
+hmac = "=0.13.0"
+sha2 = "=0.11.3"
