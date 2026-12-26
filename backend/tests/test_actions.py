@@ -3144,7 +3144,8 @@ class AgainTest(ActionsCase):
 
     def test_when_youtube_refuses_this_computer_that_is_what_he_hears(self):
         for why, heard in ((real_music.SignInRequired("yt-dlp failed (1): ERROR: [youtube] vid1aaaa: Sign in to confirm you’re not a bot"), "유튜브가 이 컴퓨터에 노래를 주지 않고 있어서 받아 올 수 없다"),
-                           (real_music.SignInRequired("yt-dlp failed (1): Sign in to confirm you’re not a bot", signed=True), "로그인한 쿠키로도 받아 오지 못했다")):
+                           (real_music.SignInRequired("yt-dlp failed (1): Sign in to confirm you’re not a bot", signed="file"), "로그인한 쿠키로도 받아 오지 못했다"),
+                           (real_music.SignInRequired("yt-dlp failed (1): Sign in to confirm you’re not a bot", signed="browser"), "브라우저에서 유튜브에 로그인해야 한다")):
             a, session = self.playing()
             with mock.patch.object(a, "play", mock.AsyncMock(side_effect=why)):
                 run(self.say(a, session, "다시 틀어 줘"))
@@ -3230,7 +3231,8 @@ class ClearWishTest(ActionsCase):
         """2026-12-25: "Feliz Navidad" could not be had because YouTube refused this computer for two hours. He heard that she got stuck
         while fetching it, and told her to fetch songs with yt-dlp, which is what she does."""
         for why, heard in ((real_music.SignInRequired("yt-dlp failed (1): ERROR: Sign in to confirm you’re not a bot"), "유튜브가 이 컴퓨터에 노래를 주지 않고 있어서 받아 올 수 없다"),
-                           (real_music.SignInRequired("yt-dlp failed (1): ERROR: Sign in to confirm you’re not a bot", signed=True), "유튜브가 이 컴퓨터에 노래를 주지 않고 있고, 로그인한 쿠키로도 받아 오지 못했다")):
+                           (real_music.SignInRequired("yt-dlp failed (1): ERROR: Sign in to confirm you’re not a bot", signed="file"), "유튜브가 이 컴퓨터에 노래를 주지 않고 있고, 로그인한 쿠키로도 받아 오지 못했다"),
+                           (real_music.SignInRequired("yt-dlp failed (1): ERROR: Sign in to confirm you’re not a bot", signed="browser"), "브라우저의 유튜브 쿠키로도 받아 오지 못했다")):
             class Refused(FakeMusic):
                 def prepare(self, track_id, why=why):
                     raise why

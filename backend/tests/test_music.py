@@ -241,7 +241,7 @@ class RefusedTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.cache, self.cookies = Path(folder.name) / "music", Path(folder.name) / "youtube-cookies.txt"
-        patch = mock.patch.multiple(music, COOKIE_FILE=self.cookies, _refused_at=float("-inf"))
+        patch = mock.patch.multiple(music, COOKIE_FILE=self.cookies, COOKIE_BROWSER="", _refused_at=float("-inf"))  # no browser of this computer unless a test gives one
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -257,7 +257,7 @@ class RefusedTest(unittest.TestCase):
 
     @staticmethod
     def signed(args: list[str]) -> bool:
-        return "--cookies" in args
+        return "--cookies" in args or "--cookies-from-browser" in args
 
     def after(self, seconds: float):
         """The clock, `seconds` from now."""
@@ -309,16 +309,37 @@ class RefusedTest(unittest.TestCase):
         ytdlp = self.ytdlp(lambda args: False, calls)
         with self.assertLogs("velody.music", "WARNING"), self.assertRaises(music.SignInRequired) as refused:
             prepare("vid0aaaa", cache_dir=self.cache, runner=ytdlp)
-        self.assertTrue(refused.exception.signed)
+        self.assertEqual(refused.exception.signed, "file")
         with self.assertRaises(music.SignInRequired) as refused:
             prepare("vid1aaaa", cache_dir=self.cache, runner=ytdlp)
-        self.assertTrue(refused.exception.signed)
+        self.assertEqual(refused.exception.signed, "file")
         self.assertEqual([self.signed(args) for args in calls], [False, True, True], "a song after a refusal is not asked as anybody again")
+
+    def test_without_a_cookie_file_the_cookies_of_the_browser_sign_in(self) -> None:
+        calls: list[list[str]] = []
+        with mock.patch.object(music, "COOKIE_BROWSER", "firefox:default"), self.assertLogs("velody.music", "WARNING"):
+            self.assertTrue(prepare("vid0aaaa", cache_dir=self.cache, runner=self.ytdlp(self.signed, calls)).exists())
+        self.assertEqual([self.signed(args) for args in calls], [False, True])
+        self.assertEqual(calls[1][calls[1].index("--cookies-from-browser") + 1], "firefox:default")
+        self.assertNotIn("--cookies", calls[1], "yt-dlp writes the browser's cookies into a file it is given")
+
+    def test_a_cookie_file_he_has_exported_goes_before_the_browser(self) -> None:
+        self.cookies.write_text("# Netscape HTTP Cookie File\n")
+        calls: list[list[str]] = []
+        with mock.patch.object(music, "COOKIE_BROWSER", "firefox"), self.assertLogs("velody.music", "WARNING"):
+            prepare("vid0aaaa", cache_dir=self.cache, runner=self.ytdlp(self.signed, calls))
+        self.assertIn("--cookies", calls[1])
+        self.assertNotIn("--cookies-from-browser", calls[1])
+
+    def test_a_browser_that_does_not_sign_in_is_told_of(self) -> None:
+        with mock.patch.object(music, "COOKIE_BROWSER", "firefox"), self.assertLogs("velody.music", "WARNING"), self.assertRaises(music.SignInRequired) as refused:
+            prepare("vid0aaaa", cache_dir=self.cache, runner=self.ytdlp(lambda args: False, []))
+        self.assertEqual(refused.exception.signed, "browser")
 
     def test_a_night_of_learning_never_signs_in(self) -> None:
         self.cookies.write_text("# Netscape HTTP Cookie File\n")
         calls: list[list[str]] = []
-        with self.assertRaises(music.SignInRequired):
+        with mock.patch.object(music, "COOKIE_BROWSER", "firefox"), self.assertRaises(music.SignInRequired):
             prepare("vid0aaaa", cache_dir=self.cache, runner=self.ytdlp(self.signed, calls), sign_in=False)
         self.assertEqual([self.signed(args) for args in calls], [False])
 

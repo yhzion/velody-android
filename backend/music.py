@@ -27,6 +27,9 @@ from urllib.parse import urlencode
 
 DEFAULT_CACHE_DIR = Path.home() / ".local/share/velody/music"
 COOKIE_FILE = Path(os.environ.get("VELODY_YOUTUBE_COOKIES", Path.home() / ".config" / "velody" / "youtube-cookies.txt"))  # his YouTube sign-in, when he has exported it (README)
+# Without such a file, the browser of this computer whose YouTube cookies yt-dlp reads itself, written as for its --cookies-from-browser.
+# Chrome's keyring is named: in a service there is no desktop to tell it by, and most cookies stay locked. Empty: none.
+COOKIE_BROWSER = os.environ.get("VELODY_YOUTUBE_BROWSER", "chrome+gnomekeyring" if (Path.home() / ".config" / "google-chrome").is_dir() else "")
 CACHE_CAP_BYTES = 2 * 1024**3
 USER_AGENT = "velody/1.0"
 TIMEOUT_S = 120
@@ -47,9 +50,9 @@ class MusicError(RuntimeError):
 
 class SignInRequired(MusicError):
     """YouTube would not give this computer the song as anybody: it asks him to sign in ("Sign in to confirm you're not a bot"). `signed`:
-    it would not as him either, with the cookies in ``COOKIE_FILE``."""
+    it would not as him either, with the cookies of the "file" (``COOKIE_FILE``) or of the "browser" (``COOKIE_BROWSER``)."""
 
-    def __init__(self, why: str, signed: bool = False):
+    def __init__(self, why: str, signed: str = ""):
         super().__init__(why)
         self.signed = signed
 
@@ -254,9 +257,10 @@ def _help() -> None:
             download(ytdlp, track_id, pattern)
 
     def signed(track_id: str, pattern: str) -> None:
-        """The long way, as the account whose cookies are in ``COOKIE_FILE``: for a computer that YouTube refuses as anybody. A new yt-dlp
+        """The long way, as the account whose cookies ``_signing_in`` names: for a computer that YouTube refuses as anybody. A new yt-dlp
         for every song, so that cookies he has renewed are his from the next song on."""
-        download(solved(cookiefile=str(COOKIE_FILE)), track_id, pattern)
+        how = yt_dlp.parse_options(_signing_in()).ydl_opts
+        download(solved(cookiefile=how["cookiefile"], cookiesfrombrowser=how["cookiesfrombrowser"]), track_id, pattern)
 
     def download(ytdlp: yt_dlp.YoutubeDL, track_id: str, pattern: str) -> None:
         ytdlp.params["outtmpl"] = {**ytdlp.params["outtmpl"], "default": pattern}
@@ -757,13 +761,19 @@ def here(track_id: str, cache_dir: str | Path = DEFAULT_CACHE_DIR) -> bool:
     return (Path(cache_dir) / f"{track_id}.m4a").exists()
 
 
-def _fetch_recording(track_id: str, pattern: str, runner, signed: bool) -> None:
-    """One try with yt-dlp: by the helper, and by its command line when it cannot. `signed`: as the account whose cookies are in
-    ``COOKIE_FILE``. What YouTube has refused is not asked for a second way."""
-    cookies = ["--cookies", str(COOKIE_FILE)] if signed else []
+def _signing_in() -> list[str]:
+    """What tells yt-dlp to ask as him: the cookie file when he has exported one, else the browser's cookies; nothing without either."""
+    if COOKIE_FILE.exists():
+        return ["--cookies", str(COOKIE_FILE)]
+    return ["--cookies-from-browser", COOKIE_BROWSER] if COOKIE_BROWSER else []
+
+
+def _fetch_recording(track_id: str, pattern: str, runner, cookies: list[str]) -> None:
+    """One try with yt-dlp: by the helper, and by its command line when it cannot. `cookies`: ``_signing_in``, to ask as him; empty, as
+    anybody. What YouTube has refused is not asked for a second way."""
     if runner is None:
         try:
-            if why := _helper.ask("sign in" if signed else "fetch", track_id, pattern):
+            if why := _helper.ask("sign in" if cookies else "fetch", track_id, pattern):
                 log.info("fetch of %s took the long way: %s", track_id, why)
             return
         except SignInRequired:
@@ -775,8 +785,8 @@ def _fetch_recording(track_id: str, pattern: str, runner, signed: bool) -> None:
 
 def prepare(track_id: str, cache_dir: str | Path = DEFAULT_CACHE_DIR, runner=None, sign_in: bool = True) -> Path:
     """The recording, fetched with yt-dlp when it is not in the cache. Where YouTube refuses this computer as anybody (``SignInRequired``)
-    and he has put his YouTube cookies in ``COOKIE_FILE``, the song is asked for signed in, and for ``REFUSED_S`` so are the next ones.
-    ``sign_in`` False: as anybody only, as for a night of learning, which asks for so much that it must not be as him."""
+    and there are YouTube cookies to sign in with (``_signing_in``), the song is asked for signed in, and for ``REFUSED_S`` so are the next
+    ones. ``sign_in`` False: as anybody only, as for a night of learning, which asks for so much that it must not be as him."""
     if not isinstance(track_id, str) or not _TRACK_ID_RE.fullmatch(track_id):
         raise ValueError(f"invalid track id: {track_id!r}")
     cache = Path(cache_dir)
@@ -787,17 +797,18 @@ def prepare(track_id: str, cache_dir: str | Path = DEFAULT_CACHE_DIR, runner=Non
         _trim_cache(cache, keep=target)
         return target
     pattern = str(cache / f"{track_id}.%(ext)s")
-    cookies = sign_in and COOKIE_FILE.exists()
-    ways = [cookies and refused()]  # as anybody, unless YouTube has just refused this computer; then as him
+    cookies = _signing_in() if sign_in else []
+    ways = [cookies if refused() else []]  # as anybody, unless YouTube has just refused this computer; then as him
     if cookies and not ways[0]:
-        ways.append(True)
-    for signed in ways:
+        ways.append(cookies)
+    for way in ways:
         try:
-            _fetch_recording(track_id, pattern, runner, signed)
+            _fetch_recording(track_id, pattern, runner, way)
             break
         except SignInRequired as why:
-            if signed:
-                raise SignInRequired(f"{why} (signed in with {COOKIE_FILE.name})", signed=True) from None
+            if way:
+                signed, named = ("browser", COOKIE_BROWSER) if way[0] == "--cookies-from-browser" else ("file", COOKIE_FILE.name)
+                raise SignInRequired(f"{why} (signed in with the cookies of {named})", signed=signed) from None
             if not cookies:
                 raise
             log.warning("YouTube refuses this computer as anybody: %s is asked for signed in", track_id)

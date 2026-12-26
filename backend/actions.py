@@ -294,6 +294,8 @@ def song_name(track: dict) -> str:
 def youtube_refusal(refused: SignInRequired) -> str:
     """Why YouTube gave him no song, as the mind hears it. It is not that she is stuck: told so on 2026-12-25, he answered "YT DLP를 통해서
     가져와 줘", which is how songs are fetched."""
+    if refused.signed == "browser":
+        return "유튜브가 이 컴퓨터에 노래를 주지 않고 있고, 이 컴퓨터 브라우저의 유튜브 쿠키로도 받아 오지 못했다. 그 브라우저에서 유튜브에 로그인해야 한다"
     if refused.signed:
         return "유튜브가 이 컴퓨터에 노래를 주지 않고 있고, 로그인한 쿠키로도 받아 오지 못했다. 쿠키 파일을 새로 내보내야 한다"
     return "유튜브가 이 컴퓨터에 노래를 주지 않고 있어서 받아 올 수 없다. 전에는 두 시간쯤 지나 풀렸다"
