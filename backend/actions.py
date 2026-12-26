@@ -34,11 +34,12 @@ import growth
 import handover
 import means
 import phrases
+import podcast
 import protocol
 import roles as role_pool
 import side_talk
 import speech
-from memory import is_secret
+from memory import is_secret, period
 from music import _NOISE_RE, _called, _named_alike, SignInRequired
 import teaching
 from answer import NO_MODEL, Answer, Question, Ready, Refused, Turn, as_facts, history, merged, tell_about, told_about
@@ -57,11 +58,13 @@ ORDER_CHARS = 120  # an order longer than this is no short question
 # What a button may ask for by itself. The model that writes the buttons reads web pages, so whatever changes something or reaches
 # the agent has to be said aloud, unless the gateway itself put that choice on the screen.
 TOUCHABLE = {"none", "chat", "recall", "research", "explain", "weather", "schedule", "time", "rex_status", "music", "song", "screen", "clear", "unable"}
-PRIVATE = {"schedule", "rex_status", "agent", "job", "allow", "dev", "memory", "approve", "reject"}  # not before other people, who hear the answer and may be the ones who ask
+PRIVATE = {"schedule", "rex_status", "agent", "job", "allow", "dev", "memory", "archive", "approve", "reject"}  # not before other people, who hear the answer and may be the ones who ask
 REDONE = {"recall", "research", "explain", "weather", "schedule", "time", "rex_status", "music", "screen", "agent"}  # done again when he corrects a word of it; the rest cannot be taken back
 ORDERS = {"agent", "job", "allow", "dev", "memory", "approve", "reject"}  # not given up when the boss says something else instead
 LOOKUP_S = 25.0  # what is found later is on the screen, but no news for the voice any more
 JOB_LOOK_S = 0.5
+ARCHIVE_SHOWN, ARCHIVE_LINE = 8, 200  # of the archive so many of the newest talks and jobs are read and drawn, each so many characters long
+NO_PERIOD = "언제의 것인지 알 수 없다. 오늘, 어제, 이번 주처럼 말해 달라고 한다"
 JOB_NEWS_S = 12 * 3600.0  # what came of a job is told whenever he is back within this time
 JOB_ASKS_S = 20 * 60.0  # so long a job waits for his button when he is away
 JOBS_IN_VIEW = 5
@@ -386,6 +389,7 @@ class Actions:
         self._handed: dict[int, list] = {}  # the jobs handed over while a button he pressed is carried out (``_settled``), by phone: he may have to hear that one waits
         self._shown: dict[str, str] = {}  # the last answer he asked for on each phone's screen
         self._skies: dict[tuple, tuple[float, asyncio.Future]] = {}
+        self._making: set[str] = set()  # the phones for which a podcast is being made
         self._line: dict[str, list[tuple[Question | None, Callable]]] = {}  # what is to be settled with him, one after the other
         self._asker: dict[str, asyncio.Task] = {}
         self._kept: dict[str, Any] = {}  # the session whose turn is kept from a reply until what follows it has been said
@@ -831,6 +835,8 @@ class Actions:
         turn.others = [other for other in session.context.get("working", []) if other is not turn and other is not turn.redoes and not other.answered]
         tracks = session.context.get("playlist", {}).get("tracks", [])
         playing = next((song_name(t) for t in tracks if t["id"] == session.context.get("now_playing")), "")
+        if not playing and (episode := self.state.get("episode")) and episode["id"] == session.context.get("now_playing"):
+            playing = f"팟캐스트 {episode['title']}"
         waiting = []
         offers = self.live_offers(session)
         if (offer := offers.get("action")) and not (turn.redoes and any(offer.get("again") is asked for asked in turn.redoes.asked)):
@@ -917,7 +923,7 @@ class Actions:
         if turn.moment:
             if data:
                 self.stage.facts(turn.moment, data, private=self.confides(session))
-        elif screen or turn.template not in ("music", "song", "clear", "approve", "reject", "agent", "job", "allow", "dev"):
+        elif screen or turn.template not in ("music", "song", "clear", "approve", "reject", "agent", "job", "allow", "dev", "archive"):
             self.show(session, str(not self.confides(session) and screen.get("ask") or turn.ask)[:300], data=data or (None if turn.template == "chat" else {"answer": said}),
                       optional=not screen, private=self.confides(session))
 
@@ -952,9 +958,9 @@ class Actions:
         """One of the facts the mind asked for. Whatever goes wrong is a fact too: she says so instead of guessing. He may not have
         finished his sentence: what a tool changes or draws waits for that (``handover.sentence_over``, ``Turn.draws``)."""
         tools = {"weather": self.find_weather, "calendar": self.find_schedule, "look_up": self.find_out, "tabs": self.find_tabs, "songs": self.find_songs,
-                 "memory": self.find_memories}
+                 "memory": self.find_memories, "archive": self.find_archive}
         args = fact.get("args") if isinstance(fact.get("args"), dict) else {}
-        if session.has_guests() and fact.get("tool") in ("tabs", "memory", "calendar"):
+        if session.has_guests() and fact.get("tool") in ("tabs", "memory", "archive", "calendar"):
             return {"failed": "다른 사람들이 있는 데서는 보스의 일을 말하지 않는다"}
         tool = tools.get(str(fact.get("tool")))
         if tool is None:
@@ -1118,6 +1124,24 @@ class Actions:
             known["said_then"] = said
         return known
 
+    async def look_in_archive(self, args: dict) -> tuple[str, dict]:
+        """What is kept of the period and the subject he named, and what that is called. ``ValueError`` for a period that is not known."""
+        since, until, label = period(str(args.get("when") or ""), date.today())
+        about = str(args.get("about") or "").strip()[:80]
+        return f"{label} {about}".strip(), await asyncio.to_thread(self.deps.memory.archive, since, until, about)
+
+    async def find_archive(self, session, turn: Turn, args: dict) -> dict:
+        if self.deps.memory is None:
+            return {"failed": "보관함을 볼 수 없다"}
+        try:
+            label, found = await self.look_in_archive(args)
+        except ValueError:
+            return {"failed": NO_PERIOD}
+        shown = {"period": label, "talk_count": len(found["talks"]), "task_count": len(found["tasks"]),
+                 **{kind: [{key: value[:ARCHIVE_LINE] for key, value in row.items()} for row in found[kind][-ARCHIVE_SHOWN:]] for kind in ("talks", "tasks")}}
+        turn.draws.append(lambda: self.show(session, turn.ask, data={"archive": shown}, private=True))
+        return shown
+
     async def find_songs(self, session, turn: Turn, args: dict) -> dict:
         """Songs that exist and can be played. A list he named and nobody has read out yet is looked up first."""
         query = str(not self.confides(session) and args.get("query") or turn.ask)[:200]
@@ -1228,7 +1252,7 @@ class Actions:
     async def check(self, session, turn: Turn, raw: Any) -> Ready | Question:
         checks = {"music": self.check_music, "song": self.check_song, "clear": self.check_clear, "memory": self.check_memory,
                   "research": self.check_agent, "agent": self.check_agent, "job": self.check_job, "allow": self.check_allow, "dev": self.check_dev,
-                  "approve": self.check_decision, "reject": self.check_decision}
+                  "approve": self.check_decision, "reject": self.check_decision, "archive": self.check_archive}
         if not isinstance(raw, dict):
             raise Refused("action의 모양이 틀려서 할 수 없었다")
         if turn.template in ("research", *side_talk.WORKS) and not turn.touched and not session.side.vouches(turn.said or turn.heard):
@@ -1236,6 +1260,73 @@ class Actions:
         if turn.taking is not None:
             await turn.taking  # else the older one is still at the same work
         return await checks[turn.template](session, turn, raw)
+
+    async def check_archive(self, session, turn: Turn, raw: dict) -> Ready:
+        """A podcast of what is kept: a new one, which takes a while, or the last one once more."""
+        do = raw.get("do")
+        if do not in ("podcast", "again"):
+            raise Refused("보관함으로 무엇을 할지 틀리게 적혀서 할 수 없었다")
+        if turn.overheard:
+            raise Refused("노래에서 나온 말일 수 있어서 팟캐스트를 만들거나 틀지 않았다")
+        if do == "again":
+            episode = self.state.get("episode")
+            if not episode or not (MEDIA_DIR / f"{episode['id']}.m4a").is_file():
+                raise Refused("다시 틀 수 있는 팟캐스트가 없다. 새로 만들 수 있다고 알려 준다")
+            return Ready(partial(self.air, track=episode), after_words=True)
+        if self.deps.memory is None:
+            raise Refused("지금은 보관함을 볼 수 없다")
+        if session.device in self._making:
+            raise Refused("팟캐스트를 이미 만들고 있다. 다 되면 재생된다고 알려 준다")
+        try:
+            label, found = await self.look_in_archive(raw)
+        except ValueError:
+            raise Refused(NO_PERIOD) from None
+        if not found["talks"] and not found["tasks"]:
+            raise Refused(f"{label} 보관함에는 팟캐스트로 만들 것이 없다")
+
+        async def make(phone) -> None:
+            self._making.add(phone.device)
+            self.spawn(self._make_episode(phone.device, turn.ask, label, found))
+
+        return Ready(make)
+
+    async def _make_episode(self, device: str, ask: str, label: str, found: dict) -> None:
+        """Writes and speaks an episode, which takes a minute or two, and plays it when it is there."""
+        try:
+            track = await asyncio.to_thread(podcast.make, self.roles, label, found, MEDIA_DIR)
+        except Exception:
+            log.exception("no podcast could be made")
+            track = None
+        finally:
+            self._making.discard(device)
+        if track is not None:
+            self.state["episode"] = track
+            save_state(self.state)
+
+        async def tell(session) -> None:
+            await self.alone(session)
+            session = self.phone(session)
+            if track is None:
+                await tell_about(self, session, ask, {"failed": "팟캐스트를 만들다가 막혔다. 다시 말하면 한 번 더 해 본다"}, plain=NO_MODEL)
+            elif await tell_about(self, session, ask, {"state": f"팟캐스트 '{track['title']}'이 다 됐고 이 말이 끝나면 바로 재생된다"}, keep=False):
+                await self.air(session, track)
+            else:
+                await self.deliver(device, tell)
+
+        await self.deliver(device, tell)
+
+    async def air(self, session, track: dict) -> None:
+        """Plays an episode of his podcast. It is no song: nothing performs it, and nothing follows it."""
+        self.silence(session)
+        item = {**{key: track[key] for key in ("id", "title", "artist", "duration_ms")}, "url": f"{MEDIA_BASE}{track['id']}.m4a"}
+
+        async def start(phone):
+            await phone.music_requested()
+            return await phone.send_json(protocol.msg("music", action="play", track=item, tracks=[item]))
+
+        await self.hand(session, start)
+        session.context["now_playing"] = item["id"]
+        self.show(session, track["title"], data={"podcast": {"title": track["title"], "topics": track["topics"]}}, private=True)
 
     def tab_names(self) -> list[str]:
         """The tabs there are now, each as "label / title"."""
@@ -2026,6 +2117,7 @@ class Actions:
 
     async def follow(self, job, moment: str = "") -> None:
         """Stay with a job until it ends, also with one from before a restart: do outside what it proposes, and tell what came of it."""
+        await self.file_task(job)
         taken, waiting, shown = set(), bool(moment) and not job.launched, None  # ``waiting``: the screen says it waits for its turn, until it begins
         while (await asyncio.to_thread(self.agent.look, job)).state == "working":
             for number in [n for n in job.acts if n not in taken]:
@@ -2040,8 +2132,20 @@ class Actions:
                 self._queue(job.device)
             await asyncio.sleep(JOB_LOOK_S)
         self._queue(job.device)
+        await self.file_task(job)
         if not job.told:
             await self.deliver(job.device, partial(self._job_news, job=job, moment=moment), JOB_NEWS_S)
+
+    async def file_task(self, job) -> None:
+        """Keeps a job, as it stands, in his archive. Of one that has read his mail, calendar or files only his order is kept, not what came of it."""
+        if self.deps.memory is None:
+            return
+        state = "replaced" if job.id in self._replaced else job.state
+        result = job.result if state == "done" and not job.private and not self.holds_his(job) else ""
+        try:
+            await asyncio.to_thread(self.deps.memory.keep_task, job.id, job.order, state, job.at, job.ended, result)
+        except Exception:
+            log.exception("job %s was not kept in the archive", job.id)
 
     def _queue(self, *devices: str) -> None:
         """The screen of each of these phones is told anew what sub-tasks of his agent wait or run on it (``queue_of``): it shows them as pills."""
