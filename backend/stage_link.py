@@ -24,6 +24,7 @@ STAGE_URL = os.environ.get("VELODY_STAGE_WS", "ws://127.0.0.1:8122/control")
 FRESH_S = 5.0  # how long a message waits for the line to come back
 RETRY_S = 1.0
 KEPT_LOOKUPS = 64
+MAX_OUTBOX = 128
 
 
 class StageLink:
@@ -199,7 +200,16 @@ class StageLink:
     # ------------------------------------------------------------ the line
 
     def _send(self, message: dict) -> None:
-        self._outbox.append((time.monotonic(), message))
+        now = time.monotonic()
+        if not self.connected and message["type"] in ("perform", "clear", "queue", "support", "outside"):
+            obsolete = {message["type"]} if message["type"] != "clear" else set()
+            if message["type"] == "clear" and not message.get("song"):
+                obsolete.update(("perform", "prepare"))
+            self._outbox = deque((at, old) for at, old in self._outbox
+                                 if old.get("device") != message.get("device") or old["type"] not in obsolete)
+        while self._outbox and (now - self._outbox[0][0] >= FRESH_S or len(self._outbox) >= MAX_OUTBOX):
+            self._settle(self._outbox.popleft()[1].get("id"), None)
+        self._outbox.append((now, message))
         self._wake.set()
 
     def _settle(self, moment: str, data: dict | None) -> None:
@@ -249,12 +259,14 @@ class StageLink:
         while True:
             self._wake.clear()
             while self._outbox:
-                asked, message = self._outbox[0]
-                if time.monotonic() - asked <= FRESH_S:
+                entry = self._outbox[0]
+                asked, message = entry
+                if time.monotonic() - asked < FRESH_S:
                     await ws.send(json.dumps(message, ensure_ascii=False))
                 else:
                     self._settle(message.get("id"), None)
-                self._outbox.popleft()
+                if self._outbox and self._outbox[0] is entry:
+                    self._outbox.popleft()
             await self._wake.wait()
 
     async def _read(self, ws) -> None:
