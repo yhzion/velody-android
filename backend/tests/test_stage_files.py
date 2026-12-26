@@ -4,6 +4,8 @@ from concurrent.futures import Future
 from types import SimpleNamespace
 from unittest import mock
 
+from websockets.asyncio.client import connect
+from websockets.asyncio.server import serve
 from websockets.datastructures import Headers
 from websockets.http11 import Request
 from websockets.server import ServerProtocol
@@ -158,6 +160,17 @@ class FilesTest(StageTest):
     def test_this_machine_needs_no_token(self) -> None:
         self.assertIsNone(self.get("/ws?device=fold"))
         self.assertIsNone(self.get("/control"))
+
+
+class CompressionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_the_screen_of_a_phone_is_not_deflated_but_the_pages_are_as_before(self) -> None:
+        self.addCleanup(director.SESSIONS.clear)
+        async with serve(director.ws_handler, "127.0.0.1", 0, process_request=director.process_request) as server:
+            port = server.sockets[0].getsockname()[1]
+            for path, extensions in (("/cast?watch=fold", 0), ("/cast?device=fold", 0), ("/cast?device=fold&tool=1", 0), ("/ws?device=fold", 1)):
+                with self.subTest(path):
+                    async with connect(f"ws://127.0.0.1:{port}{path}") as ws:  # offers permessage-deflate by itself
+                        self.assertEqual(len(ws.protocol.extensions), extensions)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,10 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from websockets.asyncio.client import connect
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "stage"))
 import cast  # noqa: E402
@@ -16,10 +20,14 @@ def packet(kind: int, at: int, body: bytes = b"x") -> bytes:
 class Link:
     """A socket: what is put into `says` comes from the other end, `got` is what it was sent: bytes as they are, text as what it says."""
 
-    def __init__(self, stuck: bool = False):
-        self.says, self.got, self.gate, self.closed_with = asyncio.Queue(), [], asyncio.Event(), None
+    def __init__(self, stuck: bool = False, dead: bool = False):
+        self.says, self.got, self.gate, self.closed_with, self.dead, self.aborted = asyncio.Queue(), [], asyncio.Event(), None, dead, False
+        self.transport = SimpleNamespace(abort=self.abort)
         if not stuck:
             self.gate.set()
+
+    def abort(self) -> None:
+        self.aborted = True
 
     async def send(self, m) -> None:
         await self.gate.wait()  # a window that takes nothing holds its sender here
@@ -30,6 +38,8 @@ class Link:
 
     async def close(self, code: int = 1000, reason: str = "") -> None:
         self.closed_with = code
+        if self.dead:  # a socket whose other end is gone: the closing handshake is never answered
+            await asyncio.Event().wait()
         await self.says.put(None)
 
     def __aiter__(self):
@@ -60,8 +70,8 @@ class Casting(unittest.IsolatedAsyncioTestCase):
     async def changed(self, there: bool) -> None:
         self.there.append(there)
 
-    async def sender(self, tool: bool = False) -> Link:
-        link = Link()
+    async def sender(self, tool: bool = False, dead: bool = False) -> Link:
+        link = Link(dead=dead)
         self.tasks.append(asyncio.create_task(self.relay.send_side(link, tool)))
         await asyncio.sleep(0.02)
         return link
@@ -210,6 +220,102 @@ class Casting(unittest.IsolatedAsyncioTestCase):
         await self.say(app, packet(2, 5))
         self.assertEqual([m for m in big.got if isinstance(m, bytes)], [packet(2, 5)])
         self.assertEqual([m["on"] for m in app.news("wanted")], [False, True])
+
+
+    async def test_a_sender_that_returns_does_not_wait_for_the_dead_one_to_close(self):
+        with mock.patch.object(cast, "CLOSE_S", 0.05):
+            for tool in (False, True):
+                relay = self.relay = cast.Cast(self.changed)
+                old, big = await self.sender(tool, dead=True), await self.receiver()
+                new = await self.sender(tool)
+                self.assertEqual([m["on"] for m in new.news("wanted")], [True])  # at once, not when the old one has answered
+                await self.say(new, packet(2, 1))
+                self.assertEqual([m for m in big.got if isinstance(m, bytes)], [packet(2, 1)])
+                self.assertEqual(old.closed_with, 1000)
+                await asyncio.sleep(0.1)
+                self.assertTrue(old.aborted)
+                self.assertIs(relay.tool if tool else relay.app, relay.active)
+
+    async def test_a_tool_that_comes_while_the_old_one_is_closing_keeps_what_it_sent(self):
+        with mock.patch.object(cast, "CLOSE_S", 0.05):
+            app, big = await self.sender(dead=True), await self.receiver()
+            await self.sender()
+            tool = await self.sender(tool=True)
+            await self.say(tool, packet(1, 0))
+            await asyncio.sleep(0.1)
+            self.assertEqual([m for m in (await self.receiver()).got if isinstance(m, bytes)], [packet(1, 0)])
+
+    async def test_receivers_that_stay_are_told_that_the_quiet_of_a_sender_that_goes_is_over(self):
+        app, big = await self.sender(), await self.receiver()
+        await self.say(app, {"type": "quiet", "on": True, "at": 7})
+        tool = await self.sender(tool=True)
+        self.assertEqual(big.news("quiet"), [{"type": "quiet", "on": True, "at": 7}, {"type": "quiet", "on": False, "at": 7}])
+        self.assertEqual((await self.receiver()).news("quiet"), [])
+        await self.say(tool, {"type": "quiet", "on": True, "at": 9})
+        await self.close(tool)
+        self.assertEqual(big.news("quiet")[-1], {"type": "quiet", "on": False, "at": 9})
+        await self.say(app, {"type": "quiet", "on": False, "at": 11})
+        await self.close(app)
+        self.assertEqual(big.news("quiet")[-1], {"type": "quiet", "on": False, "at": 11})
+        self.assertEqual(len(big.news("quiet")), 5)  # a quiet that was already over is not ended again
+
+    async def test_a_receiver_that_returns_after_the_last_one_left_begins_with_what_is_live(self):
+        app, big = await self.sender(), await self.receiver()
+        for p in (packet(1, 0), packet(4, 0), packet(2, 1), packet(3, 2), packet(5, 2), {"type": "state", "on": True}, {"type": "quiet", "on": True, "at": 3}):
+            await self.say(app, p)
+        await self.close(big)
+        await self.say(app, packet(2, 3))  # still on its way when the phone is told to hold
+        await self.say(app, packet(5, 3))
+        back = await self.receiver()
+        self.assertEqual(back.got, [{"type": "state", "on": True}, {"type": "quiet", "on": True, "at": 3}, packet(1, 0), packet(4, 0)])
+        await self.say(app, packet(2, 20))
+        await self.say(app, packet(3, 21))
+        self.assertEqual([m for m in back.got if isinstance(m, bytes)][2:], [packet(2, 20), packet(3, 21)])
+        self.assertEqual([m for m in (await self.receiver()).got if isinstance(m, bytes)], [packet(1, 0), packet(4, 0), packet(2, 20), packet(3, 21)])
+
+    async def test_a_whole_picture_that_would_overfill_the_line_is_where_the_receiver_begins_again(self):
+        app, slow = await self.sender(), await self.receiver(stuck=True)
+        await self.say(app, packet(1, 0))
+        await self.say(app, packet(4, 0))
+        for i in range(2):
+            await self.say(app, packet(3, i, bytes(1_000_000)))
+        await self.say(app, packet(2, 9, bytes(1_100_000)))
+        await self.say(app, packet(3, 10))
+        slow.free()
+        await asyncio.sleep(0.05)
+        kinds = [m[0] for m in slow.got if isinstance(m, bytes)]
+        self.assertEqual(kinds[-4:], [1, 4, 2, 3])
+        self.assertEqual(slow.pictures()[-2], packet(2, 9, bytes(1_100_000)))
+
+    async def test_long_texts_are_not_handed_on_and_a_waiting_receiver_keeps_only_the_newest_state_and_quiet(self):
+        app, slow = await self.sender(), await self.receiver(stuck=True)
+        await self.say(app, packet(3, 0))  # on its way, so that every text below is waiting
+        await self.say(app, {"type": "state", "on": True})
+        await self.say(app, {"type": "quiet", "on": True, "at": 1})
+        await self.say(app, {"type": "state", "on": False, "pad": "x" * 5000})
+        await self.say(app, {"type": "state", "on": False})
+        await self.say(app, {"type": "quiet", "on": False, "at": 2})
+        await self.say(slow, {"type": "hears", "on": True, "pad": "x" * 5000})
+        slow.free()
+        await asyncio.sleep(0.05)
+        self.assertEqual([m for m in slow.got if isinstance(m, dict)], [{"type": "state", "on": False}, {"type": "quiet", "on": False, "at": 2}])
+        self.assertEqual([m for m in app.got if m["type"] == "hears"], [])
+
+    async def test_a_waiting_receiver_keeps_few_answers_of_the_clock(self):
+        app, slow = await self.sender(), await self.receiver(stuck=True)
+        await self.say(app, packet(3, 0))
+        for i in range(100):
+            await app.says.put(json.dumps({"type": "clock", "id": i, "at": i}))
+        slow.free()
+        await asyncio.sleep(0.05)
+        self.assertEqual([m["id"] for m in slow.news("clock")], list(range(100 - cast.CLOCKS, 100)))
+
+
+class Compression(unittest.IsolatedAsyncioTestCase):
+    async def test_the_relay_alone_does_not_deflate_what_a_client_offers_it(self):
+        async with cast.server(0) as server:
+            async with connect(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/cast?watch=fold") as ws:  # offers permessage-deflate by itself
+                self.assertEqual(ws.protocol.extensions, [])
 
 
 class Standalone(unittest.IsolatedAsyncioTestCase):

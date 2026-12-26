@@ -1141,7 +1141,11 @@ async def process_request(connection, request):
     path = urlsplit(request.path).path
     if path == "/" and (there := beside_the_phone(request)):
         return Response(302, "Found", Headers([("Location", there), ("Cache-Control", "no-store"), ("Content-Length", "0")]), b"")
-    if path in ("/ws", "/control", "/cast"):
+    if path == "/cast":  # pictures and sound are packed already, and the loop is shared with every page
+        with contextlib.suppress(KeyError):
+            del request.headers["Sec-WebSocket-Extensions"]
+        return None
+    if path in ("/ws", "/control"):
         return None
     if path == "/cover":
         found = await cover(parse_qs(urlsplit(request.path).query)), "private, max-age=3600"

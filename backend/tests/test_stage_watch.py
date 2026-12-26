@@ -38,6 +38,22 @@ HELLO = {"type": "hello", "w": 412, "h": 915, "dpr": 3, "have": {"rest": 1}, "mo
 OFF = {**HELLO, "onair": False}
 
 
+class CastLink(Link):
+    """What a cast socket sends is binary or text, and so is what comes."""
+
+    async def send(self, line) -> None:
+        self.got.append(line if isinstance(line, bytes) else json.loads(line))
+
+    async def __anext__(self):
+        m = await self.says.get()
+        if m is None:
+            raise StopAsyncIteration
+        return m if isinstance(m, bytes) else json.dumps(m)
+
+    def kinds(self) -> list[str]:
+        return [m["type"] for m in self.got if isinstance(m, dict)]
+
+
 class Watching(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         director.SESSIONS.clear()
@@ -225,8 +241,22 @@ class Watching(unittest.IsolatedAsyncioTestCase):
     async def test_the_switch_reads_on_air_while_the_slides_receive(self) -> None:
         await self.receive(self.big)
         self.assertEqual(self.phone.got[-1], {"type": "watched", "on": True})
+        self.assertEqual((self.s.cast.wanted, self.s.watchers, self.big.got), (True, set(), []))  # it is the cast that receives, no page that looks on
         await self.tell(self.big, None)
         self.assertEqual(self.phone.got[-1], {"type": "watched", "on": False})
+        self.assertFalse(self.s.cast.wanted)
+
+    async def test_the_three_addresses_of_a_cast_lead_to_the_app_the_tool_and_the_slides(self) -> None:
+        app, tool, slides = CastLink(), CastLink(), CastLink()
+        await self.receive(app, "/cast?device=fold")
+        await self.receive(tool, "/cast?device=fold&tool=1")
+        await self.receive(slides, "/cast?watch=fold")
+        self.assertEqual([m["on"] for m in app.got if isinstance(m, dict)][-1], False)
+        self.assertEqual([m["on"] for m in tool.got if isinstance(m, dict)][-1], True)
+        await self.tell(app, b"\x02" + bytes(8) + b"app")
+        await self.tell(tool, b"\x02" + bytes(8) + b"tool")
+        self.assertEqual(slides.got, [b"\x02" + bytes(8) + b"tool"])
+        self.assertEqual((self.s.cast.app is not None, self.s.cast.tool is not None), (True, True))
 
     async def test_a_page_that_comes_while_the_slides_receive_is_told_so(self) -> None:
         await self.receive(self.big)

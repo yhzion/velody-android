@@ -2,7 +2,11 @@
 
 The phone (or a backup tool beside it) sends binary messages, a kind of one byte, a time of eight, then the content, and a few short
 texts. The relay keeps no recording: only what a receiver that comes late needs to begin, the settings and the last whole picture
-with what follows it. It is run alone with `python3 cast.py --port 18122`, which is how it is tried out without the stage.
+with what follows it, and that only while somebody receives. It is run alone with `python3 cast.py --port 18122`, which is how it
+is tried out without the stage.
+
+Whoever sends says its `state` and its `quiet` after it has connected and whenever `wanted` turns true: when the sender that counts
+changes, the relay tells the receivers that what the one before it said is over (`state` and `quiet` off), and it knows no more.
 """
 from __future__ import annotations
 
@@ -23,6 +27,9 @@ VIDEO, WHOLE, PART, TUNE, SOUND = 1, 2, 3, 4, 5  # the kinds: video settings, a 
 HEAD = 9  # kind and time
 LATE = 3_000_000  # a receiver that has this much waiting is too slow for the pictures: it begins anew with the next whole one
 SLOW_S = 3  # a phone that takes a short text for so long is gone
+CLOSE_S = 2  # a socket that was replaced has this long to say goodbye, then it is cut
+TEXT = 4096  # a text that is longer is none of the phone's or the slides' (the real ones are a few dozen bytes)
+CLOCKS = 16  # of the answers of the clock, a waiting receiver keeps this many; of `state` and `quiet` the newest
 ASKED = ("hears", "key", "clock")  # what a receiver may tell the phone
 ANSWERED = ("state", "quiet", "clock")  # what the phone may tell the receivers
 
@@ -48,13 +55,20 @@ class Receiver:
         self.ws, self.line, self.weight, self.lost = ws, deque(), 0, False  # lost: pictures are dropped until a new beginning
         self.more = asyncio.Event()
 
-    def put(self, m: str | bytes) -> None:
-        self.line.append(m)
-        self.weight += len(m) if isinstance(m, bytes) else 0
+    def put(self, m: str | bytes, key: str = "") -> None:
+        """A text is a (kind, text) in the line, of which only the newest few stay, in the order of their last words."""
+        if isinstance(m, bytes):
+            self.weight += len(m)
+            self.line.append(m)
+        else:
+            same = [x for x in self.line if isinstance(x, tuple) and x[0] == key]
+            for old in same[: max(0, len(same) + 1 - (CLOCKS if key == "clock" else 1))]:
+                self.line.remove(old)
+            self.line.append((key, m))
         self.more.set()
 
     def drop_pictures(self) -> None:
-        self.line = deque(m for m in self.line if isinstance(m, str))  # what is said stays: it is small, and it is about now
+        self.line = deque(m for m in self.line if not isinstance(m, bytes))  # what is said stays: it is small, and it is about now
         self.weight, self.lost = 0, True
 
     async def run(self) -> None:
@@ -65,7 +79,7 @@ class Receiver:
                     await self.more.wait()
                 m = self.line.popleft()
                 self.weight -= len(m) if isinstance(m, bytes) else 0
-                await self.ws.send(m)
+                await self.ws.send(m if isinstance(m, bytes) else m[1])
 
 
 class Cast:
@@ -82,6 +96,8 @@ class Cast:
         self.tune: bytes | None = None
         self.tail: list[bytes] = []  # the last whole picture and all of it that follows
         self.weight = 0
+        self.idle = False  # the last receiver has gone: what is on its way from the phone is not kept
+        self.closing: set[asyncio.Task] = set()
 
     @property
     def wanted(self) -> bool:
@@ -104,10 +120,12 @@ class Cast:
     async def _switch(self, before: Sender | None) -> None:
         """Another sender counts now, or none: what the one before it had said is no more."""
         if self.active is not before:
-            was = self.sending
+            state, quiet = self.sending, self.quiet
             self._forget()
-            if was and json.loads(was).get("on"):
-                self._tell_receivers(json.dumps({"type": "state", "on": False}))
+            if state and json.loads(state).get("on"):
+                self._tell_receivers(json.dumps({"type": "state", "on": False}), "state")
+            if quiet and (said := json.loads(quiet)).get("on"):  # whatever the state was: the sound is with the phone now
+                self._tell_receivers(json.dumps({"type": "quiet", "on": False, "at": said.get("at", 0)}), "quiet")
         await self._tell_wanted()
 
     async def send_side(self, ws, tool: bool) -> None:
@@ -118,8 +136,9 @@ class Cast:
             self.tool = me
         else:
             self.app = me
-        if older:
-            await older.ws.close(1000, "replaced")
+        if older:  # it is told so on the side: a socket that is half dead answers late, and the new one waits for nobody
+            self.closing.add(task := asyncio.create_task(self._dismiss(older)))
+            task.add_done_callback(self.closing.discard)
         await self._switch(before)
         log.info("%s sends", "tool" if tool else "app")
         try:
@@ -134,6 +153,15 @@ class Cast:
                 self.app = None
             await self._switch(before)
 
+    async def _dismiss(self, older: Sender) -> None:
+        try:
+            async with asyncio.timeout(CLOSE_S):
+                await older.ws.close(1000, "replaced")
+        except TimeoutError:
+            older.ws.transport.abort()
+        except ConnectionClosed:
+            pass
+
     def _take(self, raw: str | bytes) -> None:
         if isinstance(raw, bytes):
             if len(raw) >= HEAD and VIDEO <= raw[0] <= SOUND:
@@ -141,15 +169,15 @@ class Cast:
                 self._tell_receivers(raw)
             return
         try:
-            m = json.loads(raw)
+            m = json.loads(raw) if len(raw) <= TEXT else None
         except ValueError:
             return
-        if isinstance(m, dict) and m.get("type") in ANSWERED:
-            if m["type"] == "state":
+        if isinstance(m, dict) and (kind := m.get("type")) in ANSWERED:
+            if kind == "state":
                 self.sending = raw
-            elif m["type"] == "quiet":
+            elif kind == "quiet":
                 self.quiet = raw
-            self._tell_receivers(raw)
+            self._tell_receivers(raw, kind)
 
     def _keep(self, m: bytes) -> None:
         """What a receiver that comes late is given."""
@@ -158,6 +186,8 @@ class Cast:
             self.tune = m
         elif kind == VIDEO:  # a new size ends the pictures of the old one
             self.video, self.tail, self.weight = m, [], 0
+        elif self.idle:
+            return
         elif kind == WHOLE:
             self.tail, self.weight = [m], len(m)
         elif self.tail:  # what follows a whole picture
@@ -166,18 +196,19 @@ class Cast:
             if self.weight > LATE:  # the phone gives no whole picture: none is better than a pile that never ends
                 self.tail, self.weight = [], 0
 
-    def _tell_receivers(self, m: str | bytes) -> None:
+    def _tell_receivers(self, m: str | bytes, key: str = "") -> None:
         begins = isinstance(m, bytes) and m[0] in (VIDEO, WHOLE)
         for r in self.receivers:
-            if r.lost and not begins and isinstance(m, bytes):
+            if isinstance(m, bytes) and r.lost and not begins:
                 continue
-            if r.lost and begins:  # it begins anew, with the settings that it has not got
+            if begins and (r.lost or r.weight + len(m) > LATE):  # it begins anew, with the settings that it has not got
+                r.drop_pictures()
                 r.lost = False
                 for settings in ((m, self.tune) if m[0] == VIDEO else (self.video, self.tune, m)):
                     if settings:
                         r.put(settings)
-            else:
-                r.put(m)
+                continue
+            r.put(m, key)
             if r.weight > LATE:
                 r.drop_pictures()
 
@@ -186,7 +217,8 @@ class Cast:
         me, first = Receiver(ws), not self.receivers
         for m in (self.sending, self.quiet, self.video, self.tune, *self.tail):
             if m:
-                me.put(m)
+                me.put(m, "state" if m is self.sending else "quiet" if m is self.quiet else "")
+        self.idle = False
         self.receivers.append(me)
         pump = asyncio.create_task(me.run())
         log.info("%d receive", len(self.receivers))
@@ -205,11 +237,12 @@ class Cast:
                 await self.active.send(json.dumps({"type": "hears", "on": False, "delayMs": 0}))
             await self._tell_wanted()
             if not self.receivers:
+                self.tail, self.weight, self.idle = [], 0, True  # the phone holds now: what it has sent before is old when somebody comes
                 await self.changed(False)
 
     async def _ask(self, me: Receiver, raw: str) -> None:
         try:
-            m = json.loads(raw)
+            m = json.loads(raw) if len(raw) <= TEXT else None
         except ValueError:
             return
         if isinstance(m, dict) and (kind := m.get("type")) in ASKED and self.active and (kind != "hears" or self.receivers[-1] is me):
@@ -241,8 +274,13 @@ async def link(ws) -> None:
         await ws.close(1008, "whose?")
 
 
+def server(port: int):
+    """No compression: pictures and sound are packed already, and the loop is shared."""
+    return serve(link, "127.0.0.1", port, max_size=2**22, compression=None)
+
+
 async def main(port: int) -> None:
-    async with serve(link, "127.0.0.1", port, max_size=2**22):
+    async with server(port):
         log.info("cast alone on 127.0.0.1:%d", port)
         await asyncio.Future()
 
