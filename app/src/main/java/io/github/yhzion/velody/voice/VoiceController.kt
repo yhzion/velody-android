@@ -272,7 +272,21 @@ class VoiceController(
         if (powered) heSings = on
     }
 
-    override fun onAir(on: Boolean) = audio.soundElsewhere(on)
+    private var watched = false
+    private var sharing = false
+
+    override fun onAir(on: Boolean) {
+        watched = on
+        audio.soundElsewhere(watched || sharing)
+    }
+
+    fun sharing(on: Boolean, delayMs: Long?) {
+        audio.castDelayMs = delayMs
+        if (sharing != on) {
+            sharing = on
+            audio.soundElsewhere(watched || sharing)
+        }
+    }
 
     override fun requestModels() = askModels(WireCodec.models())
 

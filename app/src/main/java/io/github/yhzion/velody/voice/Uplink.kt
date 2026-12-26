@@ -4,7 +4,7 @@ package io.github.yhzion.velody.voice
  * When Velody's own voice sounds in the room. The phone cannot say when a Bluetooth loudspeaker really plays a sample, so
  * this is the widest span it can take: half the track's buffer at the earliest, all of it plus [tailMs] at the latest.
  */
-internal class HerVoice(private val bufferMs: Long, private val tailMs: Long = TAIL_MS) {
+internal class HerVoice(private val bufferMs: Long, private val tailMs: () -> Long = { TAIL_MS }) {
     private var from = 0L
     private var until = 0L
 
@@ -13,7 +13,7 @@ internal class HerVoice(private val bufferMs: Long, private val tailMs: Long = T
     fun played(now: Long) {
         val begins = now + bufferMs / 2
         if (begins > until) from = begins
-        until = now + bufferMs + tailMs
+        until = now + bufferMs + tailMs()
     }
 
     /** Whether any of what the microphone recorded from [start] to [end] can hold her voice. */
@@ -25,7 +25,7 @@ internal class HerVoice(private val bufferMs: Long, private val tailMs: Long = T
         const val TAIL_MS = 500L
 
         /** A computer that plays the phone's sound: the line to it, what it keeps in hand (up to 400 ms) and the room's echo. */
-        const val ELSEWHERE_TAIL_MS = 800L
+        fun elsewhereTail(delayMs: Long?) = (delayMs ?: 500L) + 400L
 
         /** Quieter than this she says nothing. */
         const val VOICED_RMS = 0.004f

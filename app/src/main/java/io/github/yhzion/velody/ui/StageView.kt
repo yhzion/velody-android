@@ -159,6 +159,13 @@ class StageState {
                     broadcast = null
                     idle = false
                     ready = true
+                    if (android.os.Build.VERSION.SDK_INT >= 37) {
+                        (context as? io.github.yhzion.velody.MainActivity)?.let { activity ->
+                            activity.caster?.pageOpened(activity, address) { on ->
+                                if (ready) page?.tell("window.velody?.broadcast?.($on)")
+                            }
+                        }
+                    }
                     current.tell("window.velody?.standby?.()") // this app has its own controls; the page answers with how things stand
                     arrived.complete(true)
                 }
