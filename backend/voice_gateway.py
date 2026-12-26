@@ -46,6 +46,7 @@ import speech
 import support
 from handover import Handed, Said, Sentence, Stretch
 import side_talk
+import access
 from protocol import CONNECTING, FEATURES, GATEWAY_PORT, SERVER_VERSION, TAP_IDLE_SECONDS, Pressed, msg
 from side_talk import WAIT_FRAMES, SideTalk
 
@@ -2202,7 +2203,9 @@ class Gateway:
         elif path != "/v1/voice":
             return connection.respond(404, "not found\n")
         params = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
-        if not secrets.compare_digest(params.get("token", ""), self.token):
+        # A browser always says which page asks, the app never does: no page gets in by the address of the phone it is open on.
+        named = "Origin" not in request.headers and access.trusted((connection.remote_address or ("",))[0])
+        if not (named or secrets.compare_digest(params.get("token", ""), self.token)):
             return connection.respond(401, "bad token\n")
         return None
 
@@ -2338,6 +2341,7 @@ def main() -> None:
     if os.environ.get("VELODY_DEBUG_LOG") == "1":
         logging.getLogger().setLevel(logging.DEBUG)  # protocol-level traces of the phone and Haru sockets
         logging.getLogger("websockets.server").addFilter(no_code)
+    access.load()
     gateway = Gateway(make_deps(), load_token())
     port = int(os.environ.get("VELODY_GATEWAY_PORT", GATEWAY_PORT))
     asyncio.run(gateway.serve(port=port))

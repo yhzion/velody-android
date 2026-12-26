@@ -13,6 +13,7 @@ import functools
 import gzip
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import mimetypes
@@ -31,6 +32,7 @@ from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Response
 
 sys.path.append(str(Path(__file__).resolve().parent.parent))  # model_choice is shared with the gateway
+import access
 
 import cast
 import painter
@@ -1078,14 +1080,40 @@ def token_of(request) -> str:
     return right if hmac.compare_digest(given.encode(), right.encode()) else ""
 
 
+def named_pass() -> str:
+    """What the phone he has named shows for the files of a page, once it has opened the page itself. It is worth nothing at any other
+    address, and gives nothing away of the token."""
+    try:
+        return hmac.new(TOKEN_FILE.read_bytes().strip(), b"the phone he has named", "sha256").hexdigest()
+    except FileNotFoundError:
+        return ""
+
+
+def has_pass(request) -> bool:
+    shown = SimpleCookie(request.headers.get("Cookie", "")).get("velody-named")
+    return shown is not None and bool(right := named_pass()) and hmac.compare_digest(shown.value.encode(), right.encode())
+
+
+def by_address(host: str) -> bool:
+    """Whether the server was called by an address. A name may be anybody's, who lets it lead here once his page is open
+    (DNS rebinding): to the browser that page and this server are then one."""
+    try:
+        return bool(ipaddress.ip_address(urlsplit(f"//{host}").hostname or ""))
+    except ValueError:
+        return False
+
+
 def welcome(connection, request) -> bool:
-    """This machine itself needs no token. A tunnel or proxy that ends here gives itself away by the name it was called by, a
-    foreign page in a browser here by its Origin. The gateway's line is for this machine alone, and for no page at all."""
-    host, origin = request.headers.get("Host", ""), request.headers.get("Origin")
+    """This machine itself needs no token, and neither does the phone he has named (``access``) when it calls the server by its
+    address. A tunnel or proxy that ends here gives itself away by the name it was called by, a foreign page in a browser by
+    its Origin. Of a picture it wants to show the browser does not say whose page that is, but keeps back the cookie of this one
+    (SameSite). The gateway's line is for this machine alone, and for no page at all."""
+    host, origin, path = request.headers.get("Host", ""), request.headers.get("Origin"), urlsplit(request.path).path
     here = connection.remote_address[0] in LOOPBACK and urlsplit(f"//{host}").hostname in (*LOOPBACK, "localhost")
-    if urlsplit(request.path).path == "/control":
+    if path == "/control":
         return here and origin is None
-    return (origin is None or urlsplit(origin).netloc == host) and (here or bool(token_of(request)))
+    named = access.trusted(connection.remote_address[0]) and by_address(host) and (path in ("/", "/ws", "/cast") or has_pass(request))
+    return (origin is None or urlsplit(origin).netloc == host) and (here or named or bool(token_of(request)))
 
 
 def locate(path: str) -> tuple[Path, str] | None:
@@ -1186,8 +1214,10 @@ async def process_request(connection, request):
         headers["Referrer-Policy"] = "no-referrer"
     elif f.suffix == ".html":
         headers["Content-Security-Policy"] = policy(f, stat.st_mtime_ns)
-    if path == "/" and (token := token_of(request)):  # the page's own files, pictures and sockets come without it in their address
-        headers["Set-Cookie"] = f"velody={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000"
+    if path == "/":  # the page's own files, pictures and sockets come without it in their address
+        kept = f"velody={token}" if (token := token_of(request)) else f"velody-named={named_pass()}" if access.trusted(connection.remote_address[0]) else ""
+        if kept:
+            headers["Set-Cookie"] = f"{kept}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000"
     if request.headers.get("If-None-Match") == tag and f.suffix != ".m3u8":
         return Response(304, "Not Modified", headers, b"")
     if f.suffix in (".js", ".css", ".html", ".json", ".svg") and "gzip" in request.headers.get("Accept-Encoding", ""):
@@ -1210,6 +1240,7 @@ async def process_request(connection, request):
 async def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     logging.getLogger("websockets").setLevel(logging.CRITICAL)  # every file served counts as a failed socket there
+    access.load()
     async with serve(ws_handler, "0.0.0.0", PORT, process_request=process_request, max_size=2**22, open_timeout=240):
         log.info("stage on :%d", PORT)
         painter.warm()

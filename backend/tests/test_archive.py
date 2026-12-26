@@ -45,7 +45,7 @@ class PeriodTest(unittest.TestCase):
     def test_no_period_is_everything_and_an_unknown_one_is_not(self):
         since, until, label = memory_mod.period("", self.TODAY)
         self.assertEqual((since, label), (0.0, "전체"))
-        self.assertGreater(until, time.time())
+        self.assertEqual(until, at(2026, 12, 27), "today is in it to its end")
         with self.assertRaises(ValueError):
             memory_mod.period("언젠가", self.TODAY)
 
