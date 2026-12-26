@@ -1,0 +1,8 @@
+{
+  "type": "hello",
+  "app_version": "1.2.33",
+  "mode": "tap",
+  "wake": false,
+  "location": null,
+  "aecho": true
+}

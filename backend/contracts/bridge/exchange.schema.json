@@ -1,0 +1,178 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Bridge exchange",
+  "$defs": {
+    "health": {
+      "type": "object",
+      "required": [
+        "request",
+        "response"
+      ],
+      "properties": {
+        "request": {
+          "type": "object",
+          "required": [
+            "method",
+            "path"
+          ],
+          "properties": {
+            "method": {
+              "const": "GET"
+            },
+            "path": {
+              "const": "/health"
+            },
+            "headers": {
+              "type": "object",
+              "description": "Absent when the request carries no headers; the bridge ignores them for this route."
+            },
+            "body": {
+              "description": "Absent when the request carries no body; the bridge reads no body for this route."
+            }
+          },
+          "additionalProperties": false
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "status",
+            "body"
+          ],
+          "properties": {
+            "status": {
+              "const": 200
+            },
+            "headers": {
+              "type": "object",
+              "description": "Absent when the response carries no headers; the caller ignores them."
+            },
+            "body": {
+              "type": "object",
+              "required": [
+                "ok",
+                "rex",
+                "llm",
+                "llm_model",
+                "voice",
+                "tts",
+                "haru",
+                "gateway"
+              ],
+              "properties": {
+                "ok": {
+                  "const": true
+                },
+                "rex": {
+                  "type": "boolean"
+                },
+                "llm": {
+                  "type": "boolean"
+                },
+                "llm_model": {
+                  "type": "string"
+                },
+                "voice": {
+                  "type": "boolean"
+                },
+                "tts": {
+                  "type": "boolean"
+                },
+                "haru": {
+                  "type": "boolean"
+                },
+                "gateway": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "not_found": {
+      "type": "object",
+      "required": [
+        "request",
+        "response"
+      ],
+      "properties": {
+        "request": {
+          "type": "object",
+          "required": [
+            "method",
+            "path"
+          ],
+          "properties": {
+            "method": {
+              "enum": [
+                "GET",
+                "POST"
+              ]
+            },
+            "path": {
+              "type": "string"
+            },
+            "query": {
+              "type": "object",
+              "description": "Absent when the request carries no query; the bridge ignores it for this route."
+            },
+            "headers": {
+              "type": "object",
+              "description": "Absent when the request carries no headers; the bridge ignores them for this route."
+            },
+            "body": {
+              "description": "Absent when the request carries no body; the bridge ignores it for this route."
+            }
+          },
+          "additionalProperties": false
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "status",
+            "body"
+          ],
+          "properties": {
+            "status": {
+              "const": 404
+            },
+            "headers": {
+              "type": "object",
+              "description": "Absent when the response carries no headers; the caller ignores them."
+            },
+            "body": {
+              "type": "object",
+              "required": [
+                "ok",
+                "error"
+              ],
+              "properties": {
+                "ok": {
+                  "const": false
+                },
+                "error": {
+                  "const": "not found"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/health"
+    },
+    {
+      "$ref": "#/$defs/not_found"
+    }
+  ],
+  "unevaluatedProperties": false
+}

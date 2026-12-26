@@ -1,0 +1,13 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/health"
+  },
+  "response": {
+    "status": 503,
+    "body": {
+      "ok": false,
+      "error": "not found"
+    }
+  }
+}

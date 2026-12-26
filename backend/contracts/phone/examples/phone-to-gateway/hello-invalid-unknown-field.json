@@ -1,0 +1,10 @@
+{
+  "type": "hello",
+  "device": "test-phone",
+  "app_version": "1.2.33",
+  "mode": "tap",
+  "wake": false,
+  "location": null,
+  "aecho": true,
+  "extra": 1
+}
