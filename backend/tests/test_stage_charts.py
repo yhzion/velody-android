@@ -10,6 +10,7 @@ from test_stage_walls import HELLO, SessionCase
 
 import charts
 import cues
+import painter
 import streams
 
 DAYS = [{"day": "오늘", "date": "2026-12-25", "sky": "맑음", "high": 4, "low": -6, "rain_chance": 0}, {"day": "내일", "date": "2026-12-26", "sky": "맑음", "high": -6, "low": -12, "rain_chance": 30},
@@ -143,6 +144,33 @@ class AnswerTest(SessionCase):
         a, _ = self.answer("내일 뭐 입을까?", {"weather": SKY}, speak)
         self.assertIn("data-chart", a.now["main"])
         self.assertNotIn(line, "".join(a.now.values()))
+
+
+class RetrievedTest(SessionCase):
+    """What was looked up is shown as it was found; a painter is for what nobody can photograph."""
+
+    PHOTO = {"key": "cut-abc.webp", "kind": "photo", "of": "치타", "source": "Wikipedia"}
+    FOUND = {"web": {"facts": [{"what": "최고 속도", "value": "시속 110km", "source": "위키", "at": ""}]}, "materials": [PHOTO]}
+    answer = AnswerTest.answer
+
+    def speak(self, who):
+        yield {"light": '<cue id="scene" op="scene" lead="0 0 1 .3" main="0 .4 1 .4"></cue><cue op="hand" id="main">a cheetah running</cue>',
+               "open": '<cue id="lead">빨라요</cue>'}.get(who.id.split("-")[-1], '<cue id="main"><figure data-picture="a cheetah, studio light"></figure></cue>'
+                                                       '<cue id="thing"><figure data-material="cut-abc.webp"></figure><figure data-picture="a savanna"></figure></cue>')
+
+    def test_the_photo_is_the_great_picture_and_nothing_is_painted_of_it(self) -> None:
+        with mock.patch.object(painter, "picture") as painted:
+            a, asked = self.answer("치타 얼마나 빨라?", self.FOUND, self.speak)
+        self.assertIn('data-material="cut-abc.webp"', a.now["thing"])
+        self.assertNotIn("main", a.now)
+        painted.assert_not_called()
+        self.assertNotIn("data-picture", "".join(a.now.values()))
+
+    def test_an_idea_may_still_be_painted(self) -> None:
+        with mock.patch.object(painter, "picture", return_value="pic-idea.webp") as painted:
+            a, _ = self.answer("엔트로피가 뭐야?", {"설명": "흩어지는 정도"}, self.speak)
+        painted.assert_called()
+        self.assertIn('data-material="pic-idea.webp"', a.now["main"])
 
 
 class MatterTest(unittest.TestCase):

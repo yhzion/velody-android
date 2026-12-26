@@ -45,6 +45,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
 from websockets.sync.client import connect
 
 import model_choice
+import painter
 from common import DATA, MATERIALS, WEB
 from models import API_KEY, CHAT_URL, EFFORT, provider
 
@@ -921,6 +922,12 @@ def keep_photo(photo: dict) -> str | None:
     return None
 
 
+def brought(photo: dict, whole: bool) -> str | None:
+    """The photo as it goes on the screen: without its background, unless that is part of what is shown."""
+    key = keep_photo(photo)
+    return key if whole or not key else painter.cut_out(MATERIALS / key)
+
+
 def twins(one: Image.Image, other: Image.Image) -> bool:
     """Whether two pictures are the same one, though framed, cut, sized or toned differently."""
     prints = []
@@ -978,16 +985,19 @@ def photos(name_en: str, name_ko: str = "", n: int = 3) -> list[dict]:
                    "Choose only pictures in which this very thing, in the usual meaning of its name, is whole, uncropped, alone, large and clear, as it really looks. "
                    "Captions tell who a person is and what a product is called. Leave out everything else, even if that leaves one picture: other things or brands "
                    "of the same name, other versions, parts and inside views, maps, plans, collages, screenshots, watermarks or lettering over the picture, "
-                   f'souvenirs, sketches and outlines, fan drawings when a real or official picture is there. Answer with JSON only: {{"best": [up to {n + 2} numbers, best first]}}, '
-                   'or {"best": []} if none is right.', sheet([s for _, s in shown], 4, 256), 4)
+                   f'souvenirs, sketches and outlines, fan drawings when a real or official picture is there. Under "whole" name those of them whose surroundings are part of what '
+                   'is wanted: a painting or other flat artwork, a landscape, view or room, a screen, poster or logo. '
+                   f'Answer with JSON only: {{"best": [up to {n + 2} numbers, best first], "whole": [numbers]}}, or {{"best": []}} if none is right.', sheet([s for _, s in shown], 4, 256), 4)
         best: list[tuple[dict, Image.Image]] = []
+        whole: list[bool] = []
         for i in said["best"][:n + 2]:
             if isinstance(i, int) and 0 < i <= len(shown) and not any(twins(shown[i - 1][1], other) for _, other in best):
                 best.append(shown[i - 1])
+                whole.append(i in (said.get("whole") or ()))
         if not best:
             return []
         t3 = time.monotonic()
-        coming = [helpers.submit(keep_photo, p) for p, _ in best]
+        coming = [helpers.submit(brought, p, as_it_is) for (p, _), as_it_is in zip(best, whole)]
     except Exception as exc:  # noqa: BLE001  unseen pictures are not shown
         log.warning("nobody could look at the photos of %s: %s", name_en, repr(exc)[:160])
         return []

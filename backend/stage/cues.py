@@ -46,15 +46,15 @@ class CueParser:
                 return out
 
 
-def clean(cue: str) -> str | None:
-    """The cue without anything that runs, with its pictures and 3D things already being made."""
+def clean(cue: str, paints: bool = True) -> str | None:
+    """The cue without anything that runs, with its pictures and 3D things already being made (`paints`: see painter.order_pictures)."""
     if len(cue) > MAX_CUE:
         return None
     # a space in place of what is taken out, so that the pieces around it cannot join into something new
     cue = TAG.sub(lambda tag: ATTR.sub(lambda a: " " if a[1].lower().startswith("on") else a[0], tag[0]), SCRIPT.sub(" ", cue))
     if not TAG.match(cue):  # a script began inside its own tag
         return None
-    return vectors.order_drawings(painter.order_pictures(cue))
+    return vectors.order_drawings(painter.order_pictures(cue, paints))
 
 
 def attr(cue: str, name: str) -> str | None:

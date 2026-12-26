@@ -1,7 +1,10 @@
 import subprocess
 import sys
 import unittest
+from pathlib import Path
 from unittest import mock
+
+from PIL import Image
 
 from test_stage_sandbox import StageTest, common, cues, painter
 
@@ -96,6 +99,68 @@ class OrderPicturesTest(StageTest):
             self.assertNotEqual(keys[shape, False], keys[shape, True])
             self.assertLess(painter.CUT_SHAPES[shape][0] * painter.CUT_SHAPES[shape][1],
                             painter.SHAPES[shape][0] * painter.SHAPES[shape][1])
+
+
+class CutOutTest(StageTest):
+    """A looked-up photo keeps its own pixels and loses its background."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.painted = common.DATA / "painter-out"
+        self.shown = common.DATA / "painter-in"
+        for folder in (self.painted, self.shown):
+            folder.mkdir(exist_ok=True)
+        self.mask = Image.new("L", (600, 500), 0)
+        self.mask.paste(255, (100, 50, 400, 450))
+        self.orders: list[dict] = []
+        for name, value in (("PAINTED", self.painted), ("PAINTER_INPUT", self.shown), ("order", self.order), ("develop", self.develop)):
+            patch = mock.patch.object(painter, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def order(self, graph: dict, front: bool) -> str:
+        self.orders.append(graph)
+        return "1"
+
+    def develop(self, pid: str, limit: float) -> dict:
+        self.mask.save(self.painted / "mask.png")
+        return {"out": {"images": [{"filename": "mask.png"}]}}
+
+    def photo(self, name: str, image: Image.Image | None = None) -> Path:
+        f = common.MATERIALS / name
+        (image or Image.new("RGB", (600, 500), (200, 40, 30))).save(f)
+        self.addCleanup(f.unlink, missing_ok=True)
+        self.addCleanup((common.MATERIALS / f"cut-{f.stem}.webp").unlink, missing_ok=True)
+        return f
+
+    def test_the_background_goes_and_the_thing_stays_as_it_is(self) -> None:
+        key = painter.cut_out(self.photo("aaaa.jpg"))
+        self.assertEqual(key, "cut-aaaa.webp")
+        with Image.open(common.MATERIALS / key) as cut:
+            self.assertEqual(cut.size, (300, 400))  # trimmed to the thing
+            r, g, b, a = cut.convert("RGBA").getpixel((150, 200))
+        self.assertEqual(a, 255)
+        self.assertLess(abs(r - 200) + abs(g - 40) + abs(b - 30), 15)  # its own colours, not painted anew
+        self.assertEqual(list(self.shown.iterdir()), [])
+        self.assertEqual(painter.cut_out(common.MATERIALS / "aaaa.jpg"), key)
+        self.assertEqual(len(self.orders), 1)
+
+    def test_a_photo_of_which_nothing_or_everything_would_stay_is_shown_whole(self) -> None:
+        for name, level in (("view.jpg", 0), ("full.jpg", 255)):
+            with self.subTest(name):
+                self.mask = Image.new("L", (600, 500), level)
+                self.assertEqual(painter.cut_out(self.photo(name)), name)
+
+    def test_a_photo_that_is_cut_out_already_is_left_alone(self) -> None:
+        clear = Image.new("RGBA", (600, 500), (0, 0, 0, 0))
+        clear.paste((9, 9, 9, 255), (100, 100, 300, 300))
+        self.assertEqual(painter.cut_out(self.photo("free.png", clear)), "free.png")
+        self.assertEqual(self.orders, [])
+
+    def test_without_the_painter_the_photo_is_shown_as_it_came(self) -> None:
+        with mock.patch.object(painter, "order", side_effect=OSError("no painter")):
+            self.assertEqual(painter.cut_out(self.photo("bbbb.jpg")), "bbbb.jpg")
+        self.assertEqual(list(self.shown.iterdir()), [])
 
 
 class DepthTest(StageTest):

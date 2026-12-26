@@ -300,6 +300,15 @@ class PhotoTest(FinderTest):
         self.put("fetch", lambda url, *_: encoded(self.shots[url]))
         self.answers = {"Wanted": {"best": [1, 2, 3, 4]}, "watermark over": {"marked": []}}
         self.asked = self.put("ask", mock.Mock(side_effect=lambda q, *_: next(a for k, a in self.answers.items() if k in q)))
+        patch = mock.patch.object(finder.painter, "cut_out", side_effect=lambda photo: f"cut-{photo.stem}.webp")
+        self.cut = patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_pictures_come_without_their_background_unless_it_belongs_to_them(self) -> None:
+        self.answers["Wanted"] = {"best": [1, 2], "whole": [2]}
+        cut, whole = (p["key"] for p in finder.photos("Cheetah", "치타"))
+        self.assertRegex(cut, r"^cut-\w+\.webp$")
+        self.assertRegex(whole, r"^\w+\.jpg$")
 
     def test_every_picture_shown_once(self) -> None:
         self.shots["https://photos.example/1.jpg"] = self.shots["https://photos.example/0.jpg"].resize((900, 700))

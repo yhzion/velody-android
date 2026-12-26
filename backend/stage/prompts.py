@@ -78,7 +78,9 @@ A "solid" is the thing itself in three dimensions. He turns it with his finger a
 the heart of the screen; no photo or video takes its place. Its poster stands there at once. Inside its figure <span data-at="x y z">word</span> points at a
 part of it (x right, y up, z towards him; the thing fills a ball of radius 1) and stays on that part while it turns.
 A picture painted for you in a second: <figure data-picture="subject, style, light, viewpoint, in English" data-shape="tall|wide|square"></figure>,
-for worlds, matter and moods that vectors cannot carry; no subjects made of writing, words belong in HTML above it. With data-cut it is
+only to explain a concept or something abstract, which nobody can photograph. A real thing (a person, animal, place, dish, product, work or
+event) is never painted: it is its looked-up photo, shown as it was found, mostly standing free without its background; and where something
+was looked up as a material, nothing is painted at all. No subjects made of writing, words belong in HTML above it. With data-cut it is
 one single thing without ground or shadow, to be layered and moved. Pictures that belong together carry the same
 data-world="technique, palette, light", word for word. <figure data-material="key on the screen" data-edit="what changes"></figure> is
 the same picture, changed, lying exactly over the old one. With data-as="vector" data-parts="fox, pine tree", asked for as a flat
@@ -219,7 +221,9 @@ def _said(ask: str, data: dict) -> str:
     waiting = data.get("pending")
     coming = f"\nStill being looked up and with you in a moment, so claim nothing about it: {_json(waiting)}" if waiting else ""
     true = {k: v for k, v in data.items() if k != "pending"}
-    return f'He said: "{ask}"\nIt is {time.strftime("%A %d %B %Y, %H:%M")}.\nTrue: {_json(true)}{coming}'
+    found = "\nWhat was looked up is shown as it is, among the materials: paint no picture (no data-picture); draw what else belongs to it yourself." \
+        if data.get("materials") else ""
+    return f'He said: "{ask}"\nIt is {time.strftime("%A %d %B %Y, %H:%M")}.\nTrue: {_json(true)}{coming}{found}'
 
 
 def _choices(choices: list[dict], where: str = "") -> str:
@@ -245,7 +249,7 @@ AT_ONCE = "He is waiting in front of the screen, so begin with the first cue."
 COMPOSITION = """the composition of the answer, bold and made for this subject alone: lead is the
 place of its words, large; main of its one great picture; aside of something small that belongs to it."""
 
-NAMES = """<cue op="hand" id="main">...</cue>: for a painter, in at most 18 English words, the one great picture of this answer: the thing, its matter
+NAMES = """<cue op="hand" id="main">...</cue>: for whoever draws it, in at most 18 English words, the one great picture of this answer: the thing, its matter
 and light, its one movement; never a chart, a scale or an instrument.
 <cue op="hand" id="velody">...</cue>: in at most 12, what you hold, do or have on your head in it; never clothes, hair, glasses or anything that measures."""
 

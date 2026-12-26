@@ -23,6 +23,9 @@
 .k-source { flex: none; margin: 8px 0 0; font: 400 12px/1.4 var(--ui); color: var(--k-quiet); }
 .k-photo { margin: 0; border-radius: 12px; overflow: hidden; background: #fff; }
 .k-photo img { display: block; width: 100%; height: 100%; object-fit: cover; }
+/* one that stands free, its background taken off (painter.cut_out): all of it, on the card itself */
+.k-photo:has(img[src*="/cut-"]) { background: none; }
+.k-photo img[src*="/cut-"] { object-fit: contain; }
 .k-beside { display: grid; grid-template-columns: 116px 1fr; gap: 14px; align-items: start; }
 .k-beside .k-photo { height: 116px; }
 .k-beside .k-text { margin-top: 0; }

@@ -36,10 +36,11 @@ class SolidScreenTest(SessionCase):
         a = self.drawn("뮤를 3D로 보여줘", {**WEB, "pending": ["뮤 3D 모델"]}, late=[PHOTO, SOLID])
         self.assertIn(SOLID["key"], a.now.get("thing", ""))
 
-    def test_other_questions_are_drawn_as_before(self) -> None:
+    def test_beside_other_facts_the_photo_stands_and_no_model(self) -> None:
         for ask in ("뮤 키가 얼마야?", "3D 프린터 가격 알려줘"):
             a = self.drawn(ask, {**WEB, "materials": [PHOTO, SOLID]})
-            self.assertNotIn("thing", a.now, ask)
+            self.assertIn(PHOTO["key"], a.now.get("thing", ""), ask)
+            self.assertNotIn(SOLID["key"], "".join(a.now.values()), ask)
 
 
 if __name__ == "__main__":

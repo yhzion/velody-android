@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 import urllib.request
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -27,6 +28,8 @@ SURVEYOR = [str(Path.home() / "llms/comfyui/.venv/bin/python"), str(Path(__file_
 SHAPES = {"tall": (800, 1280), "wide": (1280, 800), "square": (1024, 1024)}
 CUT_SHAPES = {"tall": (400, 640), "wide": (640, 400), "square": (512, 512)}
 PICTURE_AREA = 800 * 1280
+CUT_S = 3.0  # a background is gone in 0.2 s (measured 2026-12-26); longer than this, the painter is busy
+LEAST_STAYS, MOST_STAYS = 0.03, 0.97  # the share of a photo that is the thing; outside of this nothing is cut
 
 # What the image model needs to hear every time, so that nobody who describes a picture has to know it.
 WHOLE = ", rich in detail, filling the whole frame from edge to edge, purely visual, without any lettering, captions or logos"
@@ -195,6 +198,49 @@ def lift(im: Image.Image) -> Image.Image:
     return out.crop(out.getchannel("A").point(lambda a: 255 * (a > 12)).getbbox())
 
 
+def cut_out(photo: Path) -> str:
+    """The name of this looked-up photo without its background, in its own pixels, kept beside it. The photo's own name when nothing or all
+    of it would stay, when it stands free already, or when it cannot be done: then it is shown as it came."""
+    name = f"cut-{photo.stem}.webp"
+    cut = photo.with_name(name)
+    if cut.is_file():
+        return name
+    t0 = time.monotonic()
+    shown = PAINTER_INPUT / f"cut-{threading.get_ident()}-{photo.name}"
+    part = cut.with_name(f"{name}.{threading.get_ident()}.part")
+    try:
+        with Image.open(photo) as im:
+            image = ImageOps.exif_transpose(im).convert("RGBA")
+        if image.getchannel("A").getextrema()[0] < 128:
+            return photo.name
+        shutil.copyfile(photo, shown)
+        graph = {"source": node("LoadImage", image=shown.name),
+                 "thing": node("RemoveBackground", bg_removal_model=["scissors", 0], image=["source", 0], resolution=1024),
+                 "mask": node("MaskToImage", mask=["thing", 0]),
+                 "out": node("SaveImage", images=["mask", 0], filename_prefix=f"{photo.stem}-mask-{time.time_ns()}")}
+        raw = PAINTED / develop(order(graph, front=True), CUT_S)["out"]["images"][0]["filename"]
+        try:
+            with Image.open(raw) as im:
+                mask = im.convert("L").resize(image.size)
+        finally:
+            raw.unlink(missing_ok=True)
+        solid = mask.point(lambda a: 255 * (a > 127))
+        stays = solid.histogram()[255] / (image.width * image.height)
+        if not LEAST_STAYS < stays < MOST_STAYS:  # a view has no one thing in it, and a close-up no background
+            return photo.name
+        image.putalpha(mask)
+        image.crop(mask.point(lambda a: 255 * (a > 12)).getbbox()).save(part, "WEBP", quality=90)
+        part.replace(cut)
+    except Exception as why:  # noqa: BLE001  the painter is away or busy, or the file is not what it seems
+        log.warning("%s keeps its background: %s", photo.name, repr(why)[:120])
+        return photo.name
+    finally:
+        shown.unlink(missing_ok=True)
+        part.unlink(missing_ok=True)
+    log.info("cut out %s in %.1fs, %.0f%% stays", photo.name, time.monotonic() - t0, stays * 100)
+    return name
+
+
 def ask(key: str, *work, by=None) -> str:
     if (key not in painting or painting[key].done()) and not (MATERIALS / key).is_file():
         painting[key] = painters.submit(by or paint, key, *work)
@@ -224,12 +270,15 @@ def edit(key: str, instruction: str) -> str:
 # ------------------------------------------------------------------ cues
 
 
-def order_pictures(cue: str) -> str:
-    """Starts the work behind every described or changed picture and leaves its key in the cue; the stage waits for the file."""
+def order_pictures(cue: str, paints: bool = True) -> str:
+    """Starts the work behind every described or changed picture and leaves its key in the cue; the stage waits for the file.
+    `paints` False: what was looked up stands there as it is, and a described picture is left out."""
     def one(m: re.Match) -> str:
         tag = m[0]
         said = {k.lower(): html.unescape(v).strip() for k, v in re.findall(r'\sdata-([\w-]+)="([^"]*)"', tag)}
         cut = bool(re.search(r'\sdata-cut\b(?!-)', tag))
+        if said.get("picture") and not paints:
+            return re.sub(r'\sdata-(?:picture|world|artwork|motion|cut)\b(?!-)(?:="[^"]*")?', "", tag)
         if said.get("picture"):
             shape = said.get("shape")
             key = picture(said["picture"], shape if shape in SHAPES else "tall", said.get("world"), cut,

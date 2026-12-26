@@ -62,6 +62,7 @@ class Stream:
         self.rank, self.limit = rank, limit
         self.eager = False  # he waits for its first word
         self.hurried = False  # and it is short: worth a place before others at the provider
+        self.paints = lambda: True  # asked cue by cue: whether a described picture may be painted
         self.cues: list[str] = []
         self.nexts: list[dict] = []
         self.subs: list[asyncio.Queue] = []
@@ -110,7 +111,7 @@ class Stream:
                     self.first_word = time.monotonic() - self.started
                 self.chars += len(text)
                 for raw in parser.feed(text):
-                    cue = clean(raw)
+                    cue = clean(raw, self.paints())
                     if cue is None:
                         continue
                     if attr(cue, "op") == "next":
@@ -292,13 +293,13 @@ class Answer(Stream):
             self._name("world", "full", world + (" Soft light and matter alone: no lines, waves or bands, because a chart stands in front of it." if self.chart else ""))
 
     def _main(self) -> str:
-        """What the greatest part is: what he has to choose from, the thing itself if he asked about nothing else, or a picture."""
+        """What the greatest part is: what he has to choose from, the thing itself as it was found, or a picture."""
         self._choose()
         if self.choices:
             return "choices"
         if prompts.the_map(self.data):
             return "world"
-        only = self.in_3d or self.thing and self.thing["kind"] == "video" or self.data.keys() <= ABOUT_IT  # with a price or a sky, it is only one of the parts
+        only = self.in_3d or self.thing and self.thing["kind"] == "video" or not (self.chart or prompts.entries(self.data))  # a chart or a list he asked for is greater
         return "thing" if only and (self.thing or any(self.in_3d or is_look(p) for p in self.data.get("pending") or ())) else "main"
 
     async def _settle(self):
@@ -364,7 +365,8 @@ class Answer(Stream):
         return (self.host or self).scene
 
     def _choose(self):
-        self.thing = min((m for m in self.data.get("materials") or () if m["kind"] in KINDS),
+        kinds = KINDS if self.in_3d or self.data.keys() <= ABOUT_IT else ("video", "photo")  # beside other facts a model to turn is not what he asked
+        self.thing = min((m for m in self.data.get("materials") or () if m["kind"] in kinds),
                          key=lambda m: (self.in_3d and m["kind"] != "solid", KINDS.index(m["kind"])), default=None)
 
     def _lay_ground(self):
@@ -534,6 +536,7 @@ class Answer(Stream):
     def _child(self, name: str, user: str, rank: int | None = None) -> Stream:
         s = Stream(f"{self.id}-{name}", self.model, user, self.situation, rank=self.rank if rank is None else rank)
         s.stop = self.stop
+        s.paints = lambda: not (self.data.get("materials") or any(map(is_look, self.data.get("pending") or ())))  # it is shown as it was found
         s.eager = name in ("light", "open") and s.rank != AHEAD
         s.hurried = s.eager
         return s
