@@ -18,6 +18,7 @@ import finder
 import lookup
 import models
 import support_store
+from memory import Memory
 
 log = logging.getLogger("cards")
 
@@ -51,6 +52,11 @@ Decide at once and answer without thinking it over: the first character of your 
 @functools.cache
 def store() -> support_store.Store:
     return support_store.Store()
+
+
+@functools.cache
+def his_archive() -> Memory:
+    return Memory()
 
 
 def _words(value, most: int) -> str:
@@ -364,7 +370,7 @@ class Table:
     # ------------------------------------------------------- from the page
 
     async def touched(self, page, msg: dict) -> None:
-        """What he does with a card, with the mode, or with the records."""
+        """What he does with a card, with the mode, with the records, or with his archive."""
         do, value = str(msg.get("do") or ""), str(msg.get("value") or "")
         if msg["type"] == "card":
             if do != "kept":
@@ -375,8 +381,17 @@ class Table:
                 await asyncio.to_thread(store().outcome, str(msg.get("id")), do)
         elif msg["type"] == "support":
             await self.session.tell({"type": "support", "device": self.session.device, "do": do, "value": value})
+        elif msg["type"] == "archive":
+            await self.session._pass_on(page, {"type": "archive", "do": do, "value": value, **await asyncio.to_thread(self.archive, do, value)})
         else:
             await self.session._pass_on(page, {"type": "records", "do": do, "value": value, **await asyncio.to_thread(self.records, do, value, msg)})
+
+    def archive(self, do: str, value: str) -> dict:
+        """His archive, for the page. Only its opening takes what is new in it as seen."""
+        kept = his_archive()
+        since = {"since": kept.look(self.session.device)} if do == "show" else {}
+        found = kept.kept(value) if do in ("show", "list") else {}
+        return {**since, "fresh": kept.fresh(self.session.device), **found}
 
     def records(self, do: str, value: str, msg: dict) -> dict:
         """What was said around him, for the page. Only what this phone has heard."""

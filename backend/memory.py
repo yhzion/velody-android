@@ -32,6 +32,7 @@ TASK_STATES = {"working": "하는 중", "done": "끝났다", "failed": "끝내�
 ANSWERED_S = 180  # an answer so long after his words belongs to something else
 ARCHIVE_ROWS = 2000  # of the newest turns or tasks of a period so many are looked at
 ARCHIVE_WORDS = {"대화", "얘기", "이야기", "내용", "저장", "보관", "보관함", "팟캐스트", "맡긴", "일들"}  # they name the archive itself, and nothing in it
+PAGE_ROWS = 60  # of each kind so many stand on the page of the archive
 _WEEKDAYS = "월화수목금토일"
 
 FACT_LABELS = {
@@ -229,6 +230,16 @@ def period(when: str, today: date) -> tuple[float, float, str]:
 def _day_and_time(ts: float) -> str:
     return f"{datetime.fromtimestamp(ts):%m-%d %H:%M}"
 
+def _talks(turns: list) -> list[list]:
+    """[id, time, his words, hers] of every exchange in ``turns`` (the newest first), the oldest first."""
+    talks: list[list] = []
+    for row in reversed(turns):
+        if row["role"] == "user":
+            talks.append([row["id"], row["ts"], row["text"], ""])
+        elif talks and row["ts"] - talks[-1][1] < ANSWERED_S:
+            talks[-1][3] = f"{talks[-1][3]} {row['text']}".lstrip()
+    return talks
+
 
 class Memory:
     def __init__(self, db_path: str | os.PathLike[str] | None = None, llm: Callable | None = None) -> None:
@@ -308,6 +319,7 @@ class Memory:
                     state TEXT NOT NULL,
                     result TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS looked (device TEXT PRIMARY KEY, ts REAL NOT NULL);
                 """
             )
 
@@ -711,25 +723,53 @@ class Memory:
 
         with self._connect() as conn:
             turns = conn.execute(
-                "SELECT ts, role, text FROM turns WHERE role != 'system' AND ts >= ? AND ts < ? ORDER BY id DESC LIMIT ?",
+                "SELECT id, ts, role, text FROM turns WHERE role != 'system' AND ts >= ? AND ts < ? ORDER BY id DESC LIMIT ?",
                 (since, until, ARCHIVE_ROWS),
             ).fetchall()
             tasks = conn.execute(
                 "SELECT ts, order_text, state, result FROM tasks WHERE state != 'replaced' AND ts >= ? AND ts < ? ORDER BY ts DESC LIMIT ?",
                 (since, until, ARCHIVE_ROWS),
             ).fetchall()
-        talks: list[list] = []
-        for row in reversed(turns):
-            if row["role"] == "user":
-                talks.append([row["ts"], row["text"], ""])
-            elif talks and row["ts"] - talks[-1][0] < ANSWERED_S:
-                talks[-1][2] = f"{talks[-1][2]} {row['text']}".lstrip()
         return {
-            "talks": [{"at": _day_and_time(ts), "boss": boss, "velody": velody} for ts, boss, velody in talks
+            "talks": [{"at": _day_and_time(ts), "boss": boss, "velody": velody} for _, ts, boss, velody in _talks(turns)
                       if meant(boss, velody) and not is_secret(boss) and not is_secret(velody)],
             "tasks": [{"at": _day_and_time(row["ts"]), "order": row["order_text"], "state": TASK_STATES.get(row["state"], row["state"]), "result": row["result"]}
                       for row in reversed(tasks) if meant(row["order_text"], row["result"])],
         }
+
+    # -- the archive on the page -----------------------------------------
+
+    def kept(self, words: str = "", limit: int = PAGE_ROWS) -> dict:
+        """His archive for the page, the latest first: the work he has handed over and what was said. With ``words``, what holds all of them, however old."""
+        wanted = words.lower().split()
+
+        def holds(*texts: str) -> bool:
+            text = " ".join(texts).lower()
+            return all(word in text for word in wanted)
+
+        looked_at = -1 if wanted else ARCHIVE_ROWS  # -1: all of them
+        with self._connect() as conn:
+            tasks = conn.execute("SELECT job, MAX(ts, ended) AS at, order_text, state, result FROM tasks WHERE state != 'replaced' ORDER BY at DESC LIMIT ?", (looked_at,)).fetchall()
+            turns = conn.execute("SELECT id, ts, role, text FROM turns WHERE role != 'system' ORDER BY id DESC LIMIT ?", (looked_at,)).fetchall()
+        return {
+            "tasks": [{"id": row["job"], "at": row["at"], "order": row["order_text"], "state": row["state"], "result": row["result"]}
+                      for row in tasks if holds(row["order_text"], row["result"])][:limit],
+            "talks": [{"id": turn, "at": ts, "boss": boss, "velody": velody} for turn, ts, boss, velody in reversed(_talks(turns))
+                      if holds(boss, velody) and not is_secret(boss) and not is_secret(velody)][:limit],
+        }
+
+    def fresh(self, device: str) -> int:
+        """How much work has come to an end since this phone last opened the archive. What he stopped himself is no news to him."""
+        with self._connect() as conn:
+            return conn.execute("SELECT COUNT(*) FROM tasks WHERE state IN ('done', 'failed') AND ended > COALESCE((SELECT ts FROM looked WHERE device = ?), 0)",
+                                (device,)).fetchone()[0]
+
+    def look(self, device: str) -> float:
+        """This phone opens the archive now. Returns when it did before; 0: never."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT ts FROM looked WHERE device = ?", (device,)).fetchone()
+            conn.execute("INSERT INTO looked VALUES (?, ?) ON CONFLICT(device) DO UPDATE SET ts = excluded.ts", (device, time.time()))
+        return row["ts"] if row else 0.0
 
     # -- export / forget -------------------------------------------------
 

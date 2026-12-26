@@ -15,6 +15,7 @@ import { Take } from './take.js';
 import { Cards } from './cards.js';
 import { Queue } from './queue.js';
 import { Records } from './records.js';
+import { Archive } from './archive.js';
 import { Player } from './player.js';
 import { Outside } from './outside.js';
 
@@ -2717,10 +2718,10 @@ function light(x, y) {
 
 let press = null;
 addEventListener('pointerdown', (e) => {
-  if (e.target.closest('#sheet, #gear, #question, #cards, #sign, #onair, #support, #player')) return;
+  if (e.target.closest('#sheet, #gear, #question, #cards, #sign, #onair, #support, #player, #kept, #archive')) return;
   const say = e.target.closest('button[data-say]');
   const thing = e.target.closest('#dock button, [data-material]');
-  const find = resting() && base.placeExpr?.startsWith('perch ') && !song.id && !question && !say && !e.target.closest('button, a, input, #dock, #records, #queue');
+  const find = resting() && base.placeExpr?.startsWith('perch ') && !song.id && !question && !say && !e.target.closest('button, a, input, #dock, #records, #queue, #archive');
   const { x, y, r } = base.pos;
   const her = !song.id && !say && !thing && Math.hypot(e.clientX - x, e.clientY - y) < Math.max(r * 1.15, 34);
   press = { id: e.pointerId, x: e.clientX, y: e.clientY, her, free: !say && !thing && !her, find: find ? moment : null };
@@ -2899,7 +2900,7 @@ const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get(
 // The page lives as long as the app. When the server comes back with other files, the page makes room for its successor as
 // soon as nobody would notice: no song, nobody speaking, no question waiting, nothing on the screen that he may be reading, now or
 // when he comes back.
-const FILES = ['./', 'stage.js', 'player.js', 'player.css', 'lesson.js', 'pace.js', 'velody.js', 'liquid.js', 'body.js', 'face.js', 'score.js', 'tailor.js', 'wardrobe.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js', 'letters.js', 'type.js', 'ink.js', 'field.js', 'signs.js', 'core.js', 'core.wasm', 'tumble.js', 'spell.js', 'take.js', 'way.js', 'blocking.js', 'obstacles.js', 'encore.js', 'ensemble.js', 'spectacle.js', 'singalong.js', 'singer.js', 'verses.js', 'space.js', 'matter.webp', 'forms.js', 'bake.js', 'cards.js', 'cards.css', 'records.js', 'queue.js', 'fit.js'];
+const FILES = ['./', 'stage.js', 'player.js', 'player.css', 'lesson.js', 'pace.js', 'velody.js', 'liquid.js', 'body.js', 'face.js', 'score.js', 'tailor.js', 'wardrobe.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js', 'letters.js', 'type.js', 'ink.js', 'field.js', 'signs.js', 'core.js', 'core.wasm', 'tumble.js', 'spell.js', 'take.js', 'way.js', 'blocking.js', 'obstacles.js', 'encore.js', 'ensemble.js', 'spectacle.js', 'singalong.js', 'singer.js', 'verses.js', 'space.js', 'matter.webp', 'forms.js', 'bake.js', 'cards.js', 'cards.css', 'records.js', 'archive.js', 'queue.js', 'fit.js'];
 const versions = () => Promise.all(FILES.map((f) => fetch(f, { cache: 'no-cache' }).then((r) => (r.ok ? r.headers.get('etag') : null)))).then((v) => (v.includes(null) ? null : v.join()), () => null);
 let version = versions();
 let outgrown = 0;
@@ -2927,6 +2928,7 @@ function connect(anew = false) {
     }
     greeted = true;
     greet();
+    send({ type: 'archive', do: 'count' });
     if (level.state !== 'idle') send({ type: 'signal', voice: level.state });
   };
   ws.onmessage = (e) => handle(JSON.parse(e.data));
@@ -2940,6 +2942,8 @@ function connect(anew = false) {
 // Conversation support lies above all of it.
 const records = new Records({ send });
 if (WATCH) records.sign.remove(); // a control of the phone's: from a big screen nothing could be done with it, and it would not know the state
+const archive = new Archive({ send });
+if (WATCH) archive.sign.remove();
 const cards = new Cards({ send, open: (record) => records.open(record) });
 const subTasks = new Queue({ change: () => measure() }); // the sub-tasks of his agent that wait or run, as pills; what is drawn from now on leaves their row free
 
@@ -2954,10 +2958,11 @@ function dimControls(hidden) {
   const dim = hidden && atRest;
   document.body.classList.toggle('scenery', dim);
   records.sign.inert = dim && !records.now.on;
+  archive.sign.inert = dim && !archive.fresh;
   dock.inert = dim;
 }
 function reportStandby() {
-  const free = !song.id && !media.data && !video && !question && !records.isOpen && !pending.size && !cards.cards.size &&
+  const free = !song.id && !media.data && !video && !question && !records.isOpen && !archive.isOpen && !pending.size && !cards.cards.size &&
     !subTasks.pills.length && !heard.letters.length && !lesson && (level.state === 'idle' || (records.now.on && level.state === 'listening')) &&
     (streams.size ? streams.size === 1 && streams.has('rest') : !cues.size && !queue.length);
   if (free === atRest) return;
@@ -3106,6 +3111,7 @@ function takeIn(msg) {
   else if (msg.type === 'queue') subTasks.take(msg.jobs);
   else if (msg.type === 'card') { cards.take(msg); subTasks.place(); }
   else if (msg.type === 'records') records.take(msg);
+  else if (msg.type === 'archive') archive.take(msg);
   else if (msg.type === 'clear') {
     screenId = msg.id ?? screenId;
     rest();
@@ -3198,7 +3204,7 @@ window.velody = {
   /** The back gesture: true when the page had something to go back from. */
   back() {
     const sheet = byId('sheet');
-    if (records.back()) return true;
+    if (archive.back() || records.back()) return true;
     if (transport?.back()) return true;
     if (sheet.classList.contains('open')) sheet.classList.remove('open');
     else if (resting()) return false; // there is nothing behind it

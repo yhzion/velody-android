@@ -882,7 +882,7 @@ async def page_link(ws, device: str, app: bool = False):
                 await s.arrive(ws, msg)
                 if s.neighbourhood or s.sky_task:
                     s.refresh_sky()
-            elif kind in ("support", "card", "records"):
+            elif kind in ("support", "card", "records", "archive"):
                 s.spawn(s.table.touched(ws, msg))
             elif kind == "open":  # a page of its own (no app): the key of a predicted follow-up is its question
                 s.spawn(s.ask({"look_up": True, **msg}))
