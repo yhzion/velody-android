@@ -70,7 +70,7 @@ MERGING_S = 2.0  # words not handed over so long after they were recognised neve
 FOLLOWS = "follows after"
 THE_ROUTER, NO_TALK, A_YES = "the router", "no side talk lately", "a yes or a no"
 THE_EAR = "the ear"
-WORKS = ("agent", "job", "allow", "dev", "song")  # what the router may not take for his by itself
+WORKS = ("agent", "job", "allow", "dev", "song", "archive")  # what the router may not take for his by itself
 LOOKED_UP = ("research", "recall", "explain", "unable")  # ... and these only when they ask for something by their form
 WISH_RE = re.compile(r"(?:번역|글자|글씨|자막|가사|배경|그림|화면|색).*(?:좋겠|싶|빼|없애|바꿔|바꾸|줄여|키워|크게|작게|밝|어둡|어두|안보|안나|보여(?:줘|달|줄)|너무(?:커|크|작|많|진|흐)|커졌|커서|작아|(?:해|으로|만)써?(?:줘|달)|치워|지워|초기화|가리|가려)"
                      r"|(?:니가|네가|너|벨로디)(?:가|좀|앞에?서?|자꾸|다)*(?:가리|가려|비켜)|앞[에을]서?(?:좀|다|자꾸)*(?:가리|가려|치워)|^(?:다시|그냥|화면)*(?:원래대로|처음(?:처럼|대로))(?:다시|좀)*(?:해|돌려|바꿔|보여)?(?:놔|줘|줄래)?$")  # said of a song's screen
