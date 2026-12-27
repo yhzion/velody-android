@@ -10,6 +10,7 @@ use velody_queue::auth::{NONCE_CAPACITY, NonceCache, derive_key};
 use velody_queue::config::{Config, Settings};
 use velody_queue::db;
 use velody_queue::helpers;
+use velody_queue::restore;
 use velody_queue::sched::{self, Runner};
 use velody_queue::server::{AppState, DRAIN_BOUND, PRE_AUTH_WAIT, serve};
 
@@ -64,14 +65,25 @@ fn install_signals(stopping: Arc<AtomicBool>, shutdown: Arc<Notify>) -> Result<(
 /// database, and of the configuration only a test's (`VELODY_QUEUE_TEST_CONFIG`).
 fn main() {
     let mut args = std::env::args_os().skip(1);
-    if let Some(mode) = args.next()
-        && let Some(mode @ ("claim" | "exit-record")) = mode.to_str()
-    {
-        let Some(folder) = args.next() else {
-            eprintln!("usage: velody-queue {mode} <attempt folder>");
-            std::process::exit(2);
-        };
-        std::process::exit(helpers::run(mode, folder.as_ref()));
+    if let Some(mode) = args.next() {
+        match mode.to_str() {
+            Some(mode @ ("claim" | "exit-record")) => {
+                let Some(folder) = args.next() else {
+                    eprintln!("usage: velody-queue {mode} <attempt folder>");
+                    std::process::exit(2);
+                };
+                std::process::exit(helpers::run(mode, folder.as_ref()));
+            }
+            Some("restore") => {
+                let arg = args.next();
+                if args.next().is_some() {
+                    eprintln!("usage: velody-queue restore backups/<file>.db");
+                    std::process::exit(2);
+                }
+                std::process::exit(restore::run(arg.as_deref()));
+            }
+            _ => {}
+        }
     }
     let runtime = tokio::runtime::Runtime::new().unwrap_or_else(|err| {
         eprintln!("runtime cannot start: {err}");

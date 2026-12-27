@@ -157,6 +157,10 @@ pub struct Times {
     pub stray_every: Duration,
     /// How long a degraded service waits before it tries to write again (4.6).
     pub disk_recheck: Duration,
+    /// How often the sweep and prune run (9.4).
+    pub sweep_every: Duration,
+    /// How often the daily copy is checked (10).
+    pub backup_check: Duration,
 }
 
 /// What makes a helper of a unit fail on purpose (tests only).
@@ -177,6 +181,8 @@ struct TestTimes {
     timeout_stop: Option<u64>,
     stray_every: Option<f64>,
     disk_recheck: Option<f64>,
+    sweep_every: Option<f64>,
+    backup_check: Option<f64>,
 }
 
 /// The file `VELODY_QUEUE_TEST_CONFIG` names.
@@ -321,6 +327,8 @@ impl Settings {
                 timeout_stop: times.timeout_stop.unwrap_or(10),
                 stray_every: seconds(times.stray_every, 300),
                 disk_recheck: seconds(times.disk_recheck, 60),
+                sweep_every: seconds(times.sweep_every, 300),
+                backup_check: seconds(times.backup_check, 3_600),
             },
             test_config,
         })

@@ -55,6 +55,8 @@ async fn start_serve(
             timeout_stop: 10,
             stray_every: Duration::from_secs(300),
             disk_recheck: Duration::from_secs(60),
+            sweep_every: Duration::from_secs(300),
+            backup_check: Duration::from_secs(3600),
         },
         prepare_full: false,
         test_config: None,

@@ -40,8 +40,12 @@ pub enum DbError {
     Locked,
     #[error("path {0} is a symbolic link")]
     Symlink(PathBuf),
+    #[error("restore-in-progress stands in {0}: a restore is not finished; run restore again")]
+    Marker(PathBuf),
     #[error("no free name for a backup in {0}")]
     NoBackupName(PathBuf),
+    #[error("the copy was refused: {0}")]
+    CopyRefused(&'static str),
     #[error(transparent)]
     Store(#[from] store::Error),
 }
@@ -246,6 +250,7 @@ fn open_inner(db_path: &Path, backups_dir: &Path, create: bool) -> Result<Connec
     }
     let mut conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
+    conn.execute_batch("PRAGMA secure_delete = ON;")?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     if len > 0 {
         version = one(&conn, "PRAGMA user_version")?;
@@ -281,21 +286,34 @@ fn open_inner(db_path: &Path, backups_dir: &Path, create: bool) -> Result<Connec
 /// and take `queue.lock`.
 pub fn prepare_storage(data_dir: &Path) -> Result<Storage, DbError> {
     let (backups_dir, work_dir) = (data_dir.join("backups"), data_dir.join("work"));
-    let (lock_path, db_path) = (data_dir.join("queue.lock"), data_dir.join("queue.db"));
+    let db_path = data_dir.join("queue.db");
     reject_symlinks(ENTRIES.map(|entry| data_dir.join(entry)))?;
+    if !data_dir.exists() {
+        ensure_dir(data_dir)?;
+    }
+    let lock = take_lock(data_dir)?;
+    if fs::symlink_metadata(data_dir.join(crate::restore::MARKER)).is_ok() {
+        return Err(DbError::Marker(data_dir.to_owned()));
+    }
     ensure_dir(data_dir)?;
     ensure_dir(&backups_dir)?;
     ensure_dir(&work_dir)?;
-    let lock = open_private(&lock_path, true)?;
-    lock.try_lock().map_err(|err| match err {
-        std::fs::TryLockError::WouldBlock => DbError::Locked,
-        std::fs::TryLockError::Error(err) => DbError::Io(lock_path.to_owned(), err),
-    })?;
     Ok(Storage {
         db_path,
         backups_dir,
         _lock: lock,
     })
+}
+
+/// The one writer's lock on `queue.lock`; the folder must already exist.
+pub(crate) fn take_lock(data_dir: &Path) -> Result<File, DbError> {
+    let lock_path = data_dir.join("queue.lock");
+    let lock = open_private(&lock_path, true)?;
+    lock.try_lock().map_err(|err| match err {
+        std::fs::TryLockError::WouldBlock => DbError::Locked,
+        std::fs::TryLockError::Error(err) => DbError::Io(lock_path, err),
+    })?;
+    Ok(lock)
 }
 
 /// A read-write connection with the pragmas of design 10. The busy timeout is set first,
@@ -309,7 +327,8 @@ pub fn open(path: &Path) -> Result<Connection, DbError> {
 
 fn apply_pragmas(conn: &Connection) -> Result<(), DbError> {
     conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
+        "PRAGMA secure_delete = ON;
+         PRAGMA journal_mode = WAL;
          PRAGMA synchronous = FULL;
          PRAGMA foreign_keys = ON;
          PRAGMA wal_autocheckpoint = 1000;
@@ -327,7 +346,7 @@ fn one<T: rusqlite::types::FromSql>(conn: &Connection, sql: &str) -> Result<T, D
 /// (design 10): 1 makes `meta`, 2 makes the seven tables of section 10, the
 /// `jobs_terminal` trigger of section 2, and seeds `order_no` and `gap_seq` where they
 /// are absent. Rows a version 1 file holds in `meta` are kept.
-fn migrate(conn: &mut Connection) -> Result<(), DbError> {
+pub(crate) fn migrate(conn: &mut Connection) -> Result<(), DbError> {
     let version = one::<i64>(conn, "PRAGMA user_version")?;
     if version < 1 {
         let tx = conn.transaction()?;
@@ -369,6 +388,10 @@ CREATE TABLE slots (resource TEXT PRIMARY KEY, job TEXT NOT NULL REFERENCES jobs
 CREATE TABLE news (seq INTEGER PRIMARY KEY AUTOINCREMENT, job TEXT NOT NULL REFERENCES jobs(id), state TEXT NOT NULL,
   at TEXT NOT NULL, applied TEXT NOT NULL, told INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE stray_limits (unit TEXT PRIMARY KEY, invocation TEXT NOT NULL, due_at TEXT NOT NULL);
+CREATE INDEX news_at ON news(at);
+CREATE INDEX news_job ON news(job);
+CREATE INDEX order_keys_job ON order_keys(job);
+CREATE INDEX slots_job ON slots(job);
 CREATE TRIGGER jobs_terminal BEFORE UPDATE ON jobs WHEN OLD.state IN ('succeeded','failed','cancelled','declined','unanswered','expired','replaced','unknown') AND NEW.state <> OLD.state BEGIN SELECT RAISE(ABORT, 'terminal'); END;
 INSERT OR IGNORE INTO meta VALUES ('order_no', '0');
 INSERT OR IGNORE INTO meta VALUES ('gap_seq', '0');
@@ -387,45 +410,7 @@ fn write_boot_id(conn: &Connection) -> Result<(), DbError> {
 /// The backup before a migration: `VACUUM INTO` a private `.part`, synced, then renamed to
 /// a name that is free and the folder synced. A leftover `.part` is discarded first.
 fn backup_before_migration(conn: &Connection, backups_dir: &Path) -> Result<(), DbError> {
-    for entry in fs::read_dir(backups_dir).at(backups_dir)?.flatten() {
-        let path = entry.path();
-        if path.extension().is_some_and(|ext| ext == "part") {
-            let _ = fs::remove_file(&path);
-        }
-    }
-    let stamp: String = one(conn, "SELECT strftime('%Y%m%d-%H%M%S', 'now')")?;
-    let stem = format!("pre-migration-{stamp}");
-    let part = backups_dir.join(format!("{stem}.db.part"));
-    let name = |n: usize| {
-        backups_dir.join(if n == 0 {
-            format!("{stem}.db")
-        } else {
-            format!("{stem}-{n}.db")
-        })
-    };
-    let copied = (|| -> Result<(), DbError> {
-        drop(open_private(&part, true)?);
-        conn.execute(
-            &format!(
-                "VACUUM INTO '{}'",
-                part.display().to_string().replace('\'', "''")
-            ),
-            [],
-        )?;
-        open_private(&part, false)?.sync_all().at(&part)?;
-        let dest = (0..1000)
-            .map(name)
-            .find(|dest| dest.try_exists().is_ok_and(|exists| !exists))
-            .ok_or_else(|| DbError::NoBackupName(backups_dir.to_owned()))?;
-        fs::rename(&part, &dest).at(&part)?;
-        let dir = File::open(backups_dir).at(backups_dir)?;
-        dir.sync_all().at(backups_dir)?;
-        Ok(())
-    })();
-    if copied.is_err() {
-        let _ = fs::remove_file(&part);
-    }
-    copied
+    crate::backup::pre_migration(conn, backups_dir)
 }
 
 impl Database {
@@ -465,7 +450,7 @@ fn ensure_dir(path: &Path) -> Result<(), DbError> {
 
 /// Open a file without following a symlink and make it 0600; with `create` a missing file
 /// is made empty.
-fn open_private(path: &Path, create: bool) -> Result<File, DbError> {
+pub(crate) fn open_private(path: &Path, create: bool) -> Result<File, DbError> {
     let mut options = OpenOptions::new();
     options.read(true).write(create).create(create);
     options.mode(0o600).custom_flags(O_NOFOLLOW);
