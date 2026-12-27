@@ -1,7 +1,6 @@
 """His company calendar (``company_calendar.py``): what is read of it, and that it is drawn while mail and every other calendar stay shut in.
 Every entry here is made up. No calendar, no agent and no model is asked."""
 
-import asyncio
 import logging
 import os
 import subprocess
@@ -24,6 +23,7 @@ import company_calendar as cc
 import means
 import memory
 from test_actions import ActionsCase, FakeAgent, FakeMemory, FakeRoles, fact, run
+from waits import settled
 
 ADDRESS = "https://outlook.office365.com/owa/calendar/made-up/s3cr3t-part/calendar.ics"
 DAY = date(2027, 1, 13)  # a Wednesday
@@ -368,7 +368,7 @@ class ScheduleTest(ActionsCase):
 
         async def flow():
             await self.say(a, session, "시아의 스노우맨 틀어 줘")
-            await asyncio.sleep(0.2)
+            await settled(0.2)
 
         run(flow())
         self.assertEqual([m["track"]["id"] for m in session.of("music") if m["action"] == "play"], ["snow1aaa"])
@@ -399,7 +399,7 @@ class ScheduleTest(ActionsCase):
 
         async def flow():
             await self.say(a, session, "구글 캘린더 일정 알려 줘")
-            await asyncio.sleep(0.1)
+            await settled(0.1)
 
         a = self.make(order, diary=Diary(), agent=FakeAgent(PRIVATE), memory=None)
         a.roles.text = PRIVATE

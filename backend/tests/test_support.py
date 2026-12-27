@@ -19,6 +19,7 @@ import support
 from support import Support
 from support_store import Store
 from test_voice_gateway import FakeHaru, GatewayCase, tone
+from waits import settled
 
 
 class Screen:
@@ -442,7 +443,7 @@ class CardsTest(Room):
             await session.support.heard("아침 회의에서 나온 이야기입니다. 예산을 이렇게 나누고 다음 주에 다시 모여서 정하기로 했으니까 그때까지 각자 준비해 주시기 바랍니다", long_ago)
             await session.support.heard("점심 먹으러 갑시다", time.time())
             await until(lambda: any(role == "notes" for role, *_ in self.model.asked))
-            await asyncio.sleep(0.1)
+            await settled(0.1)
 
         self.room(script)
         later, earlier = self.store.records("test")
@@ -465,6 +466,7 @@ class LogTest(Room):
 
     def logged(self, script, **more):
         with self.assertLogs("velody.support", "INFO") as logs:
+            self.said = logs.output
             self.room(script, **more)
         return "\n".join(logs.output)
 
@@ -478,8 +480,7 @@ class LogTest(Room):
                 await until(lambda: len(self.model.asked) == count)
             await self.speak(ws, 1.2, quiet=1.0)
             await session.support.touched("off", "")
-            await until(lambda: not session.support.record and any(role == "notes" for role, *_ in self.model.asked))
-            await asyncio.sleep(0.1)
+            await until(lambda: not session.support.record and any("summary of record" in line for line in self.said), 20)
 
         log = self.logged(script, on=False, heard=["노바엣지 제안서를 다시 검토해 보도록 합시다 예산은 삼백만 원입니다", "노바엣지 담당은 김 대리가 맡기로 합시다",
                                                     "그러면 다음 주 금요일까지 정리해서 다시 모이는 것으로 합시다", "뚝 뚝 뚝"])
@@ -497,7 +498,7 @@ class LogTest(Room):
         async def script(ws, session):
             await session.support.heard("담당은 그분이 맡아서 다음 주까지 정리하기로 합시다", time.time())
             await until(lambda: len(self.model.asked) == 1)
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             await session.support.heard("이게 뭐야?", time.time())
             await until(lambda: self.screen.cards)
 
@@ -523,7 +524,7 @@ class LogTest(Room):
             await until(lambda: self.model.asked)
             await session.support.touched("off", "")
             go.set()
-            await asyncio.sleep(0.3)
+            await settled(0.3)
 
         log = self.logged(script)
         self.assertIn("1 looks (0 failed), 0 cards", log)
@@ -536,9 +537,9 @@ class LogTest(Room):
             session.support._view = mock.Mock(side_effect=OSError("view down"))
             await session.support.heard("래그를 쓰면 검색이 먼저 돌아야 하니까 느립니다", time.time())
             await until(lambda: session.support._view.called)
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             await session.support.touched("off", "")
-            await asyncio.sleep(0.3)
+            await settled(0.3)
 
         self.assertIn("1 looks (1 failed)", self.logged(script))
 
@@ -743,7 +744,7 @@ class GrowthTest(unittest.TestCase):
             talks = [True]
             with mock.patch.object(actions, "datetime", mock.Mock(now=lambda: mock.Mock(hour=10))):
                 asking = asyncio.ensure_future(a.offer_repairs(0.01))
-                await asyncio.sleep(0.08)
+                await settled(0.08)
                 self.assertEqual(cards, [], "not while he talks")
                 talks[0] = False
                 await until(lambda: cards)
