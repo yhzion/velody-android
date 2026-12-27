@@ -130,3 +130,18 @@ guards = ["test:test_coordinator.PlaceTest.test_work_is_read_only_and_tracks_the
 file = "backend/actions.py"
 old = """"s": "run", "p": False, "do": "dev_work"})"""
 new = """"s": "run", "p": False})"""
+
+[[incident]]
+fixed = "1.2.45"
+says = "예전 크기로 남고 벨로디가"
+cause = "a picture over the whole stage was fitted once, as words are, into a wrapper of a fixed size; when the screen turned only the rest was laid out anew, and she was not asked to give way to what lay there then"
+kind = "layout"
+guards = ["test:test_stage_rotation.RotationTest.test_full_photo_does_not_use_fixed_size_text_fit", "test:test_stage_rotation.RotationTest.test_rotation_checks_occupied_places_after_layout"]
+[[incident.replant]]
+file = "backend/stage/web/stage.js"
+old = "    const world = b.full && this.backdrop;"
+new = "    const world = false;"
+[[incident.replant]]
+file = "backend/stage/web/stage.js"
+old = "    } else if (v === base && cues.size) giveWay();"
+new = "    } else if (v === base && false) giveWay();"
