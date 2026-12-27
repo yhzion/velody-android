@@ -244,8 +244,8 @@ kind = "order"
 guards = ["test:test_actions.SongTest.test_clearing_the_screen_in_the_same_breath_does_not_lose_the_song"]
 [incident.replant]
 file = "backend/actions.py"
-old = '''            if not turn.sings:  # the song he asked for in the same breath has the screen already, and would be lost with it'''
-new = '''            if True:  # the song he asked for in the same breath has the screen already, and would be lost with it'''
+old = '''            if turn.sings:  # the song he asked for in the same breath has the screen already, and would be lost with it'''
+new = '''            if False:  # the song he asked for in the same breath has the screen already, and would be lost with it'''
 
 [[incident]]
 fixed = "1.1.3"
