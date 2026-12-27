@@ -1,4 +1,6 @@
-// node tools/stage/icon.mjs [preview directory] — requires Playwright and Chromium.
+// Paints the launcher layers and docs/design/icon.png from docs/design/icon.svg; with a directory, writes them there with a sheet of sizes.
+//   NODE_PATH=<node_modules with playwright> CHROMIUM_PATH=<chrome> node tools/stage/icon.mjs [preview directory]
+// The themed icon, drawable/ic_velody_mono.xml, holds the same outline and is changed by hand.
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
