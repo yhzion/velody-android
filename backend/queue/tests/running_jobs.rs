@@ -368,6 +368,31 @@ fn an_idle_listing_failure_does_not_postpone_the_next_scan() {
     until(|| room.actions().starts_with("stop "));
 }
 
+#[test]
+fn store_drive_run_never_copies_a_degraded_database() {
+    let room = Room::new();
+    let con = Connection::open(room.path("home/queue.db")).unwrap();
+    con.execute_batch(
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         INSERT INTO meta VALUES ('order_no', '0');
+         INSERT INTO meta VALUES ('gap_seq', '0');
+         PRAGMA user_version = 2;",
+    )
+    .unwrap();
+    drop(con);
+    let svc = room.driver(true);
+    let opened = svc.read();
+    assert_eq!(opened["opened"], "degraded");
+    std::thread::sleep(Duration::from_millis(300));
+    let names: Vec<_> = fs::read_dir(room.path("home/backups"))
+        .map(|it| it.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    assert!(
+        names.is_empty(),
+        "a degraded database was copied: {names:?}"
+    );
+}
+
 fn fault_library(room: &Room) -> PathBuf {
     room.write(
         "fault.c",

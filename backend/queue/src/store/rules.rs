@@ -801,7 +801,7 @@ fn user_retry(f: &Facts, others: &mut Others, now: Now) -> Result<Retried, &'sta
     }
     let applied =
         heard_applied(f).is_some() || f.effects.iter().any(|e| e.state == EffectState::Applied);
-    let restored = f.job.restored && !f.effects.is_empty();
+    let restored = f.job.restored && f.job.kind != "podcast";
     if others.rival.is_some() || applied || restored {
         return Err("retry_conflict");
     }

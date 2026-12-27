@@ -18,8 +18,8 @@ use tracing::{error, warn};
 
 use crate::backup;
 use crate::sched::Runner;
-use crate::store::Error;
 use crate::store::rules::Now;
+use crate::store::{Error, reads};
 
 const DAY: u64 = 86_400;
 const WEEK: u64 = 7 * DAY;
@@ -29,6 +29,7 @@ struct JobRow {
     id: String,
     state: String,
     revision: i64,
+    current_attempt: i64,
     strict: bool,
     ended_at: Option<String>,
     told_at: Option<String>,
@@ -65,10 +66,17 @@ pub(crate) fn upkeep(run: Arc<Runner>) {
     let mut next_sweep = Instant::now() + times.sweep_every;
     let mut checkpoint_due = false;
     while !run.stopping() {
+        if paused(&run) {
+            std::thread::sleep(Duration::from_millis(200));
+            continue;
+        }
         let now = Instant::now();
         if now >= next_backup {
-            if !run.degraded()
-                && let Err(e) = backup::check(run.db_path(), run.backups_dir())
+            let degrades = run.degrades();
+            if run.backup_allowed()
+                && let Err(e) = backup::check(run.db_path(), run.backups_dir(), || {
+                    run.backup_allowed() && run.degrades() == degrades
+                })
             {
                 error!("the daily backup failed, the next check tries again: {e}");
             }
@@ -79,8 +87,8 @@ pub(crate) fn upkeep(run: Arc<Runner>) {
             if prune(&run) {
                 checkpoint_due = true;
             }
-            if checkpoint_due {
-                match checkpoint(run.db_path()) {
+            if checkpoint_due && !run.stopping() && !run.degraded() {
+                match checkpoint(&run) {
                     Ok(true) => checkpoint_due = false,
                     Ok(false) => {
                         warn!("the truncating checkpoint is busy; the next sweep tries again")
@@ -102,97 +110,189 @@ pub(crate) fn upkeep(run: Arc<Runner>) {
     }
 }
 
-/// 9.4: delete news older than a day and jobs ended over a week ago, told, that no
-/// `retry_of` names; children first; advance `gap_seq` to the greatest removed sequence
-/// in the same transaction. True when something was deleted (so the WAL is truncated).
-fn prune(run: &Runner) -> bool {
-    let now = Now::take().0;
-    let news_cutoff = Now(now.saturating_sub(DAY)).text();
-    let job_cutoff = Now(now.saturating_sub(WEEK)).text();
-    let answer = run.with_maintenance(|conn| {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut top: i64 = tx.query_row(
-            "SELECT coalesce(max(seq), 0) FROM news WHERE at <= ?1",
-            [&news_cutoff],
-            |r| r.get(0),
-        )?;
-        let news_removed = tx.execute("DELETE FROM news WHERE at <= ?1", [&news_cutoff])?;
-        let ids: Vec<String> = {
-            let sql = "SELECT j.id FROM jobs j
-                WHERE j.state IN ('succeeded','failed','cancelled','declined','unanswered',
-                    'expired','replaced','unknown')
-                AND j.ended_at IS NOT NULL AND j.ended_at <= ?1
-                AND j.told_at IS NOT NULL
-                AND NOT EXISTS (SELECT 1 FROM jobs r WHERE r.retry_of = j.id)";
-            let mut stmt = tx.prepare(sql)?;
-            let rows = stmt.query_map([&job_cutoff], |r| r.get(0))?;
-            rows.collect::<rusqlite::Result<_>>()?
-        };
-        for id in &ids {
-            let job_top: i64 = tx.query_row(
-                "SELECT coalesce(max(seq), 0) FROM news WHERE job = ?1",
-                [id],
-                |r| r.get(0),
-            )?;
-            top = top.max(job_top);
-            for sql in [
-                "DELETE FROM news WHERE job = ?1",
-                "DELETE FROM effects WHERE job = ?1",
-                "DELETE FROM attempts WHERE job = ?1",
-                "DELETE FROM slots WHERE job = ?1",
-                "DELETE FROM order_keys WHERE job = ?1",
-                "DELETE FROM jobs WHERE id = ?1",
-            ] {
-                tx.execute(sql, [id])?;
-            }
-        }
-        if top > 0 {
-            let prior: Option<String> = tx
-                .query_row("SELECT value FROM meta WHERE key = 'gap_seq'", [], |r| {
-                    r.get(0)
-                })
-                .optional()?;
-            let prior = match prior {
-                Some(text) => text
-                    .parse::<i64>()
-                    .map_err(|_| Error::Corrupt("meta.gap_seq is no number".into()))?,
-                None => 0,
-            };
-            if top > prior {
-                tx.execute(
-                    "INSERT INTO meta (key, value) VALUES ('gap_seq', ?1)
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    [top.to_string()],
-                )?;
-            }
-        }
-        tx.commit()?;
-        Ok(news_removed > 0 || !ids.is_empty())
-    });
-    match answer {
-        Ok(deleted) => {
-            if deleted {
-                run.tell();
-            }
-            deleted
-        }
-        Err(Error::Refused("stopping") | Error::Degraded(_)) => false,
+/// 9.4: no sweep, prune or copy while a restored file waits for its first snapshot.
+fn paused(run: &Runner) -> bool {
+    match run.with_maintenance(|conn| reads::restore_pending(conn)) {
+        Ok(pending) => pending,
+        Err(Error::Refused("stopping") | Error::Degraded(_)) => true,
         Err(e) => {
-            error!("pruning failed, the next sweep tries again: {e}");
-            false
+            warn!("the restore gate cannot be read: {e}");
+            true
         }
     }
 }
 
-/// The one truncating checkpoint after a prune. A separate connection with no wait: a
-/// busy answer leaves the obligation for the next sweep and never degrades the service.
-fn checkpoint(db_path: &Path) -> Result<bool, String> {
+/// 9.4: delete news older than a day and jobs ended over a week ago, told, that no
+/// `retry_of` names; children first; advance `gap_seq` to the greatest removed sequence
+/// in each transaction. At most 1,000 news and 200 jobs in one transaction; stop when
+/// stopping or degraded. True when something was deleted (so the WAL is truncated).
+const NEWS_BATCH: i64 = 1_000;
+const JOB_BATCH: i64 = 200;
+
+fn prune_batches(run: &Runner) -> (bool, usize) {
+    let now = Now::take().0;
+    let news_cutoff = Now(now.saturating_sub(DAY)).text();
+    let job_cutoff = Now(now.saturating_sub(WEEK)).text();
+    let mut deleted = false;
+    let mut batches = 0usize;
+    loop {
+        if run.stopping() || run.degraded() {
+            break;
+        }
+        let answer = run.with_maintenance(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut top = 0i64;
+            let mut any = false;
+            let mut news_top: Option<i64> = None;
+            {
+                let mut stmt = tx.prepare(
+                    "DELETE FROM news WHERE seq IN
+                     (SELECT seq FROM news WHERE at <= ?1 LIMIT ?2) RETURNING seq",
+                )?;
+                let mut rows = stmt.query(rusqlite::params![&news_cutoff, NEWS_BATCH])?;
+                while let Some(row) = rows.next()? {
+                    let seq: i64 = row.get(0)?;
+                    news_top = Some(news_top.map_or(seq, |t: i64| t.max(seq)));
+                }
+            }
+            if let Some(t) = news_top {
+                top = top.max(t);
+                any = true;
+            }
+            let ids: Vec<String> = {
+                let sql = "SELECT j.id FROM jobs j
+                    WHERE j.state IN ('succeeded','failed','cancelled','declined','unanswered',
+                        'expired','replaced','unknown')
+                    AND j.ended_at IS NOT NULL AND j.ended_at <= ?1
+                    AND j.told_at IS NOT NULL
+                    AND NOT EXISTS (SELECT 1 FROM jobs r WHERE r.retry_of = j.id)
+                    ORDER BY j.id LIMIT ?2";
+                let mut stmt = tx.prepare(sql)?;
+                let rows =
+                    stmt.query_map(rusqlite::params![&job_cutoff, JOB_BATCH], |r| r.get(0))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            for id in &ids {
+                let job_top: Option<i64> =
+                    tx.query_row("SELECT max(seq) FROM news WHERE job = ?1", [id], |r| {
+                        r.get(0)
+                    })?;
+                if let Some(t) = job_top {
+                    top = top.max(t);
+                }
+                for sql in [
+                    "DELETE FROM news WHERE job = ?1",
+                    "DELETE FROM effects WHERE job = ?1",
+                    "DELETE FROM attempts WHERE job = ?1",
+                    "DELETE FROM slots WHERE job = ?1",
+                    "DELETE FROM order_keys WHERE job = ?1",
+                    "DELETE FROM jobs WHERE id = ?1",
+                ] {
+                    tx.execute(sql, [id])?;
+                }
+                any = true;
+            }
+            if top > 0 {
+                let prior: Option<String> = tx
+                    .query_row("SELECT value FROM meta WHERE key = 'gap_seq'", [], |r| {
+                        r.get(0)
+                    })
+                    .optional()?;
+                let prior = match prior {
+                    Some(text) => text
+                        .parse::<i64>()
+                        .map_err(|_| Error::Corrupt("meta.gap_seq is no number".into()))?,
+                    None => 0,
+                };
+                if top > prior {
+                    tx.execute(
+                        "INSERT INTO meta (key, value) VALUES ('gap_seq', ?1)
+                         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        [top.to_string()],
+                    )?;
+                }
+            }
+            tx.commit()?;
+            Ok(any)
+        });
+        match answer {
+            Ok(true) => {
+                deleted = true;
+                batches += 1;
+                if batches.is_multiple_of(10) && !run.stopping() && !run.degraded() {
+                    let _ = passive_checkpoint(run);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Ok(false) => break,
+            Err(Error::Refused("stopping") | Error::Degraded(_)) => break,
+            Err(e) => {
+                error!("pruning failed, the next sweep tries again: {e}");
+                break;
+            }
+        }
+    }
+    if deleted {
+        run.tell();
+    }
+    (deleted, batches)
+}
+
+fn prune(run: &Runner) -> bool {
+    prune_batches(run).0
+}
+
+/// A passive checkpoint on a separate connection between prune batches: keeps the WAL
+/// from reaching the auto-checkpoint threshold inside a batch commit, never holding the
+/// writer lock and never waiting.
+fn passive_checkpoint(run: &Runner) -> Result<bool, String> {
+    let db_path = run.db_path();
+    if !fs::symlink_metadata(db_path).is_ok_and(|m| m.file_type().is_file()) {
+        return Err("database path is not a regular file".into());
+    }
     let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
     conn.busy_timeout(Duration::ZERO)
         .map_err(|e| e.to_string())?;
     let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
     conn.execute_batch("PRAGMA secure_delete = ON;")
         .map_err(|e| e.to_string())?;
+    let (busy, _, _): (i64, i64, i64) = conn
+        .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(busy == 0)
+}
+
+/// The one truncating checkpoint after a prune. Never on a degraded or stopping database
+/// and never on a link; a separate connection with no wait: a busy answer leaves the
+/// obligation for the next sweep and never degrades the service.
+fn checkpoint(run: &Runner) -> Result<bool, String> {
+    let degrades = run.degrades();
+    if run.stopping() || run.degraded() {
+        return Err("the database is stopping or degraded".into());
+    }
+    let db_path = run.db_path();
+    if !fs::symlink_metadata(db_path).is_ok_and(|m| m.file_type().is_file()) {
+        return Err("database path is not a regular file".into());
+    }
+    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    conn.busy_timeout(Duration::ZERO)
+        .map_err(|e| e.to_string())?;
+    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
+    conn.execute_batch("PRAGMA secure_delete = ON;")
+        .map_err(|e| e.to_string())?;
+    if run.stopping() || run.degraded() || run.degrades() != degrades {
+        return Err("the database became degraded or stopping".into());
+    }
+    let (_, _, _): (i64, i64, i64) = conn
+        .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .map_err(|e| e.to_string())?;
+    if run.stopping() || run.degraded() || run.degrades() != degrades {
+        return Err("the database became degraded or stopping".into());
+    }
     let (busy, _, _): (i64, i64, i64) = conn
         .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
@@ -223,8 +323,8 @@ fn aside_stamp(name: &str) -> Option<u64> {
     if rest.len() < 17 {
         return None;
     }
-    let stamp = backup::parse_stamp(&rest[..15])?;
-    let tail = rest[15..].strip_prefix('-')?;
+    let stamp = backup::parse_stamp(rest.get(..15)?)?;
+    let tail = rest.get(15..)?.strip_prefix('-')?;
     (tail.bytes().all(|b| b.is_ascii_digit()) && !tail.is_empty()).then_some(stamp)
 }
 
@@ -239,7 +339,7 @@ fn mark_lost(run: &Runner, ids: &[String]) -> bool {
         for id in ids {
             tx.execute(
                 "UPDATE jobs SET result_state = 'lost'
-                 WHERE id = ?1 AND result_state = 'strict'",
+                 WHERE id = ?1 AND result_state = 'strict' AND told_at IS NULL",
                 [id],
             )?;
         }
@@ -257,22 +357,22 @@ fn mark_lost(run: &Runner, ids: &[String]) -> bool {
 }
 
 /// 9.4: the sweep repeats every due file deletion and never follows a link.
-fn sweep(run: &Runner) {
+pub(crate) fn sweep(run: &Runner) {
     let now = Now::take().0;
     let read = run.with_maintenance(|conn| {
         let jobs: Vec<JobRow> = {
-            let sql =
-                "SELECT id, state, revision, strict, ended_at, told_at, result_state FROM jobs";
+            let sql = "SELECT id, state, revision, current_attempt, strict, ended_at, told_at, result_state FROM jobs";
             let mut stmt = conn.prepare(sql)?;
             let rows = stmt.query_map([], |r| {
                 Ok(JobRow {
                     id: r.get(0)?,
                     state: r.get(1)?,
                     revision: r.get(2)?,
-                    strict: r.get::<_, i64>(3)? != 0,
-                    ended_at: r.get(4)?,
-                    told_at: r.get(5)?,
-                    result_state: r.get(6)?,
+                    current_attempt: r.get(3)?,
+                    strict: r.get::<_, i64>(4)? != 0,
+                    ended_at: r.get(5)?,
+                    told_at: r.get(6)?,
+                    result_state: r.get(7)?,
                 })
             })?;
             rows.collect::<rusqlite::Result<_>>()?
@@ -315,6 +415,8 @@ fn sweep(run: &Runner) {
         })
         .map(|a| (a.job.clone(), a.n))
         .collect();
+    let named_attempts: HashSet<(String, i64)> =
+        attempts.iter().map(|a| (a.job.clone(), a.n)).collect();
 
     // Strict payload and result on the runtime folder.
     let runtime = &run.settings.runtime;
@@ -377,10 +479,10 @@ fn sweep(run: &Runner) {
         .filter(|j| is_terminal(&j.state) && !open_attempts.contains(&j.id))
         .map(|j| j.id.as_str())
         .collect();
-    let live: HashMap<&str, i64> = jobs
+    let live: HashMap<&str, (i64, i64)> = jobs
         .iter()
         .filter(|j| !ended.contains(j.id.as_str()))
-        .map(|j| (j.id.as_str(), j.revision))
+        .map(|j| (j.id.as_str(), (j.revision, j.current_attempt)))
         .collect();
     if fs::symlink_metadata(&work).is_ok_and(|m| m.file_type().is_dir())
         && let Ok(entries) = fs::read_dir(&work)
@@ -396,7 +498,10 @@ fn sweep(run: &Runner) {
                 }
                 continue;
             }
-            let Some(&revision) = live.get(name.as_str()) else {
+            let Some(&(revision, current_attempt)) = live.get(name.as_str()) else {
+                if let Err(e) = remove_tree(&path) {
+                    warn!("{name}: the orphan work folder stays: {e}");
+                }
                 continue;
             };
             if !entry.file_type().is_ok_and(|t| t.is_dir()) {
@@ -410,9 +515,11 @@ fn sweep(run: &Runner) {
                     continue;
                 };
                 let remove = if let Some(rest) = child_name.strip_prefix('a') {
-                    rest.parse::<i64>()
-                        .ok()
-                        .is_some_and(|n| old_attempts.contains(&(name.clone(), n)))
+                    rest.parse::<i64>().ok().is_some_and(|n| {
+                        old_attempts.contains(&(name.clone(), n))
+                            || (n <= current_attempt
+                                && !named_attempts.contains(&(name.clone(), n)))
+                    })
                 } else if let Some(rest) = child_name
                     .strip_prefix("script-")
                     .and_then(|s| s.strip_suffix(".json"))
@@ -462,6 +569,7 @@ mod tests {
             "aside-20260101-000000-0-1",
             "aside-",
             "queue-20260101-000000-0",
+            "aside-20260101-1가나다-0",
         ] {
             assert_eq!(aside_stamp(bad), None, "{bad}");
         }
@@ -479,5 +587,118 @@ mod tests {
         remove_tree(&tree).unwrap();
         assert!(fs::symlink_metadata(&tree).is_err());
         assert_eq!(fs::read_to_string(target.join("keep")).unwrap(), "made up");
+    }
+
+    #[test]
+    fn prune_runs_in_bounded_batches_with_indexes() {
+        let (run, _home) = crate::sched::test_runner("keep-prune");
+        run.with(|conn| {
+            conn.execute_batch(
+                "INSERT INTO jobs (id,seq,order_no,kind,strict,request,title,device,match_key,replaces,state,version,revision,admitted_at,never_ran,current_attempt,result_state)
+                 VALUES ('q-live',1,1,'podcast',0,'{}','T','d','m','[]','queued',1,1,'2020-01-01T00:00:00Z',0,0,'ordinary');
+                 WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<500)
+                 INSERT INTO jobs (id,seq,order_no,kind,strict,request,title,device,match_key,replaces,state,version,revision,admitted_at,ended_at,told_at,never_ran,current_attempt,result_state)
+                 SELECT 'q-old-'||x, 1000+x, 1000+x, 'podcast', 0, '{}', 'T', 'd', 'm', '[]', 'succeeded', 1, 1, '2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z', 0, 0, 'ordinary' FROM c;
+                 WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<2500)
+                 INSERT INTO news (job,state,at,applied) SELECT 'q-live','queued','2020-01-01T00:00:00Z','[]' FROM c;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let (deleted, batches) = prune_batches(&run);
+        assert!(deleted);
+        assert!(batches >= 3, "prune ran in {batches} batches");
+        let (news, old, live, gap, indexes) = run
+            .with(|conn| {
+                let news: i64 = conn.query_row("SELECT count(*) FROM news", [], |r| r.get(0))?;
+                let old: i64 = conn.query_row("SELECT count(*) FROM jobs WHERE id LIKE 'q-old-%'", [], |r| r.get(0))?;
+                let live: i64 = conn.query_row("SELECT count(*) FROM jobs WHERE id='q-live'", [], |r| r.get(0))?;
+                let gap: i64 = conn.query_row("SELECT CAST(value AS INTEGER) FROM meta WHERE key='gap_seq'", [], |r| r.get(0))?;
+                let indexes: i64 = conn.query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('news_at','news_job','order_keys_job','slots_job')",
+                    [], |r| r.get(0))?;
+                Ok((news, old, live, gap, indexes))
+            })
+            .unwrap();
+        assert_eq!((news, old, live), (0, 0, 1));
+        assert_eq!(gap, 2500);
+        assert_eq!(indexes, 4);
+    }
+
+    #[test]
+    fn sweep_removes_unnamed_live_attempts_and_orphan_folders() {
+        let (run, home) = crate::sched::test_runner("keep-sweep");
+        let job = crate::sched::test_job(&run, "sweep", 0);
+        run.with(|conn| {
+            conn.execute(
+                "INSERT INTO attempts (job,n,kind,unit,boot_id,revision,dispatched_at,outcome) VALUES
+                 (?1,1,'work','u','b',2,'2020-01-01T00:00:00Z',NULL),
+                 (?1,4,'work','u','b',1,'2020-01-01T00:00:00Z','success')",
+                [&job],
+            )?;
+            conn.execute("UPDATE jobs SET revision=2, current_attempt=2 WHERE id=?1", [&job])?;
+            Ok(())
+        })
+        .unwrap();
+        let work = home.join("work").join(&job);
+        for n in 1..=4 {
+            fs::create_dir_all(work.join(format!("a{n}"))).unwrap();
+        }
+        let orphan = home.join("work/q-orphan/a1");
+        fs::create_dir_all(&orphan).unwrap();
+        sweep(&run);
+        assert!(work.join("a1").is_dir(), "a named attempt stays");
+        assert!(
+            !work.join("a2").exists(),
+            "an unnamed attempt at or below the high-water goes"
+        );
+        assert!(
+            work.join("a3").is_dir(),
+            "an attempt above the high-water stays"
+        );
+        assert!(!work.join("a4").exists(), "an old revision attempt goes");
+        assert!(
+            !home.join("work/q-orphan").exists(),
+            "an orphan job folder goes"
+        );
+    }
+
+    #[test]
+    fn checkpoint_never_touches_a_degraded_or_stopped_database() {
+        let (run, home) = crate::sched::test_runner("keep-checkpoint");
+        let _job = crate::sched::test_job(&run, "cp", 0);
+        let wal = home.join("queue.db-wal");
+        let before = fs::read(&wal).unwrap();
+        assert!(!before.is_empty());
+        run.with(|_| Err::<(), _>(Error::DiskFull)).unwrap_err();
+        assert!(run.degraded());
+        assert!(checkpoint(&run).is_err());
+        assert_eq!(fs::read(&wal).unwrap(), before);
+
+        let (run2, home2) = crate::sched::test_runner("keep-checkpoint-stop");
+        let _job = crate::sched::test_job(&run2, "cp", 0);
+        let wal2 = home2.join("queue.db-wal");
+        let before2 = fs::read(&wal2).unwrap();
+        run2.close();
+        assert!(checkpoint(&run2).is_err());
+        assert_eq!(fs::read(&wal2).unwrap(), before2);
+    }
+
+    #[test]
+    fn upkeep_is_paused_while_restore_reconciliation_stands() {
+        let (run, _home) = crate::sched::test_runner("keep-paused");
+        assert!(!paused(&run));
+        run.with(|conn| {
+            conn.execute_batch("INSERT INTO meta VALUES ('restore_pending', '1');")?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(paused(&run));
+        run.with(|conn| {
+            conn.execute_batch("DELETE FROM meta WHERE key = 'restore_pending';")?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!paused(&run));
     }
 }

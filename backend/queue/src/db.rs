@@ -40,8 +40,12 @@ pub enum DbError {
     Locked,
     #[error("path {0} is a symbolic link")]
     Symlink(PathBuf),
+    #[error("restore-in-progress stands in {0}: a restore is not finished; run restore again")]
+    Marker(PathBuf),
     #[error("no free name for a backup in {0}")]
     NoBackupName(PathBuf),
+    #[error("the copy was refused: {0}")]
+    CopyRefused(&'static str),
     #[error(transparent)]
     Store(#[from] store::Error),
 }
@@ -282,21 +286,34 @@ fn open_inner(db_path: &Path, backups_dir: &Path, create: bool) -> Result<Connec
 /// and take `queue.lock`.
 pub fn prepare_storage(data_dir: &Path) -> Result<Storage, DbError> {
     let (backups_dir, work_dir) = (data_dir.join("backups"), data_dir.join("work"));
-    let (lock_path, db_path) = (data_dir.join("queue.lock"), data_dir.join("queue.db"));
+    let db_path = data_dir.join("queue.db");
     reject_symlinks(ENTRIES.map(|entry| data_dir.join(entry)))?;
+    if !data_dir.exists() {
+        ensure_dir(data_dir)?;
+    }
+    let lock = take_lock(data_dir)?;
+    if fs::symlink_metadata(data_dir.join(crate::restore::MARKER)).is_ok() {
+        return Err(DbError::Marker(data_dir.to_owned()));
+    }
     ensure_dir(data_dir)?;
     ensure_dir(&backups_dir)?;
     ensure_dir(&work_dir)?;
-    let lock = open_private(&lock_path, true)?;
-    lock.try_lock().map_err(|err| match err {
-        std::fs::TryLockError::WouldBlock => DbError::Locked,
-        std::fs::TryLockError::Error(err) => DbError::Io(lock_path.to_owned(), err),
-    })?;
     Ok(Storage {
         db_path,
         backups_dir,
         _lock: lock,
     })
+}
+
+/// The one writer's lock on `queue.lock`; the folder must already exist.
+pub(crate) fn take_lock(data_dir: &Path) -> Result<File, DbError> {
+    let lock_path = data_dir.join("queue.lock");
+    let lock = open_private(&lock_path, true)?;
+    lock.try_lock().map_err(|err| match err {
+        std::fs::TryLockError::WouldBlock => DbError::Locked,
+        std::fs::TryLockError::Error(err) => DbError::Io(lock_path, err),
+    })?;
+    Ok(lock)
 }
 
 /// A read-write connection with the pragmas of design 10. The busy timeout is set first,
@@ -329,7 +346,7 @@ fn one<T: rusqlite::types::FromSql>(conn: &Connection, sql: &str) -> Result<T, D
 /// (design 10): 1 makes `meta`, 2 makes the seven tables of section 10, the
 /// `jobs_terminal` trigger of section 2, and seeds `order_no` and `gap_seq` where they
 /// are absent. Rows a version 1 file holds in `meta` are kept.
-fn migrate(conn: &mut Connection) -> Result<(), DbError> {
+pub(crate) fn migrate(conn: &mut Connection) -> Result<(), DbError> {
     let version = one::<i64>(conn, "PRAGMA user_version")?;
     if version < 1 {
         let tx = conn.transaction()?;
@@ -371,6 +388,10 @@ CREATE TABLE slots (resource TEXT PRIMARY KEY, job TEXT NOT NULL REFERENCES jobs
 CREATE TABLE news (seq INTEGER PRIMARY KEY AUTOINCREMENT, job TEXT NOT NULL REFERENCES jobs(id), state TEXT NOT NULL,
   at TEXT NOT NULL, applied TEXT NOT NULL, told INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE stray_limits (unit TEXT PRIMARY KEY, invocation TEXT NOT NULL, due_at TEXT NOT NULL);
+CREATE INDEX news_at ON news(at);
+CREATE INDEX news_job ON news(job);
+CREATE INDEX order_keys_job ON order_keys(job);
+CREATE INDEX slots_job ON slots(job);
 CREATE TRIGGER jobs_terminal BEFORE UPDATE ON jobs WHEN OLD.state IN ('succeeded','failed','cancelled','declined','unanswered','expired','replaced','unknown') AND NEW.state <> OLD.state BEGIN SELECT RAISE(ABORT, 'terminal'); END;
 INSERT OR IGNORE INTO meta VALUES ('order_no', '0');
 INSERT OR IGNORE INTO meta VALUES ('gap_seq', '0');

@@ -7,9 +7,9 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags};
 
 use crate::db::{self, DbError};
@@ -17,6 +17,26 @@ use crate::helpers;
 use crate::store::rules::Now;
 
 const DAY: u64 = 86_400;
+/// One copy at a time: scratch, name choice, publication and retention see one folder.
+static COPY_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_copy() -> MutexGuard<'static, ()> {
+    COPY_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The backups folder must be a real directory, never a link swapped in later.
+fn real_dir(folder: &Path) -> Result<(), DbError> {
+    if fs::symlink_metadata(folder).is_ok_and(|m| m.file_type().is_dir()) {
+        return Ok(());
+    }
+    Err(DbError::Io(
+        folder.to_owned(),
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "backups is not a real directory",
+        ),
+    ))
+}
 
 /// One backup file of the folder, by the stamp in its name.
 struct Copy {
@@ -101,11 +121,11 @@ fn parse_copy(name: &str, prefix: &str) -> Option<Copy> {
     if body.len() < 15 {
         return None;
     }
-    let stamp = parse_stamp(&body[..15])?;
+    let stamp = parse_stamp(body.get(..15)?)?;
     let suffix = if body.len() == 15 {
         0
     } else {
-        let rest = body[15..].strip_prefix('-')?;
+        let rest = body.get(15..)?.strip_prefix('-')?;
         if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
@@ -137,6 +157,9 @@ fn list(folder: &Path, prefix: &str) -> io::Result<Vec<Copy>> {
 
 /// A `.part` and any sidecars SQLite left beside it are scratch, never a backup.
 fn discard_parts(folder: &Path) {
+    if !fs::symlink_metadata(folder).is_ok_and(|m| m.file_type().is_dir()) {
+        return;
+    }
     let Ok(entries) = fs::read_dir(folder) else {
         return;
     };
@@ -154,19 +177,32 @@ fn discard_parts(folder: &Path) {
 }
 
 /// Keep the newest seven daily and three pre-migration copies, counted apart; a copy
-/// older than the count goes by its filename stamp, never by mtime.
-fn keep(folder: &Path) {
+/// older than the count goes by its filename stamp, never by mtime. A stamp in the
+/// future is kept apart and never pushes out a current copy.
+fn keep(folder: &Path, now: u64) {
+    if !fs::symlink_metadata(folder).is_ok_and(|m| m.file_type().is_dir()) {
+        tracing::warn!("the backups folder is not a real directory; retention is skipped");
+        return;
+    }
     for (prefix, count) in [("queue-", 7), ("pre-migration-", 3)] {
-        let mut copies = match list(folder, prefix) {
+        let copies = match list(folder, prefix) {
             Ok(copies) => copies,
             Err(e) => {
                 tracing::warn!("the backups folder cannot be listed: {e}");
                 continue;
             }
         };
-        copies.sort_by_key(|c| (c.stamp, c.suffix));
-        let remove = copies.len().saturating_sub(count);
-        for copy in copies.into_iter().take(remove) {
+        let (mut current, mut future): (Vec<Copy>, Vec<Copy>) =
+            copies.into_iter().partition(|c| c.stamp <= now);
+        current.sort_by_key(|c| (c.stamp, c.suffix));
+        future.sort_by_key(|c| (c.stamp, c.suffix));
+        let old = current.len().saturating_sub(count);
+        let old_future = future.len().saturating_sub(count);
+        for copy in current
+            .into_iter()
+            .take(old)
+            .chain(future.into_iter().take(old_future))
+        {
             let path = folder.join(&copy.name);
             if let Err(e) = fs::remove_file(&path)
                 && e.kind() != io::ErrorKind::NotFound
@@ -200,33 +236,44 @@ fn free_name(folder: &Path, stem: &str) -> Result<String, DbError> {
     Err(DbError::NoBackupName(folder.to_owned()))
 }
 
-/// `VACUUM INTO` a private `.part`, fsync its data, rename to an unused name, fsync the
-/// folder (crash entries 56 and 57). A failed copy leaves no final name and no scratch.
-fn publish(conn: &Connection, folder: &Path, stem: &str) -> Result<PathBuf, DbError> {
+/// `VACUUM INTO` a private empty `.part`, check it, fsync its data, rename to an unused
+/// name and fsync the folder (crash entries 56 and 57). A copy is named only when the
+/// database was well before and after; a failed copy leaves no final name and no scratch.
+fn publish(
+    conn: &Connection,
+    folder: &Path,
+    stem: &str,
+    well: &dyn Fn() -> bool,
+) -> Result<PathBuf, DbError> {
+    if !well() {
+        return Err(DbError::CopyRefused("the database is degraded or stopping"));
+    }
+    real_dir(folder)?;
     let name = free_name(folder, stem)?;
     let final_path = folder.join(&name);
     let part = folder.join(format!("{name}.part"));
     let copied = (|| -> Result<(), DbError> {
         drop(helpers::create_private(&part).map_err(|e| DbError::Io(part.clone(), e))?);
-        let mut dest = Connection::open(&part)?;
-        dest.execute_batch("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;")?;
-        {
-            let backup = Backup::new(conn, &mut dest)?;
-            loop {
-                match backup.step(-1)? {
-                    StepResult::Done => break,
-                    StepResult::More => {}
-                    StepResult::Busy | StepResult::Locked => {
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                    _ => {}
-                }
-            }
+        let part_text = part.to_str().ok_or_else(|| {
+            DbError::Io(
+                part.clone(),
+                io::Error::new(io::ErrorKind::InvalidInput, "backup path is not UTF-8"),
+            )
+        })?;
+        conn.execute("VACUUM INTO ?1", [part_text])?;
+        let check_conn = Connection::open_with_flags(&part, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let check: String = check_conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+        drop(check_conn);
+        if check != "ok" {
+            return Err(DbError::Corrupt(format!("backup quick_check says {check}")));
         }
-        drop(dest);
         db::open_private(&part, false)?
             .sync_all()
             .map_err(|e| DbError::Io(part.clone(), e))?;
+        if !well() {
+            return Err(DbError::CopyRefused("the database is degraded or stopping"));
+        }
+        real_dir(folder)?;
         fs::rename(&part, &final_path).map_err(|e| DbError::Io(part.clone(), e))?;
         helpers::sync_dir(folder).map_err(|e| DbError::Io(folder.to_owned(), e))?;
         Ok(())
@@ -245,8 +292,18 @@ fn publish(conn: &Connection, folder: &Path, stem: &str) -> Result<PathBuf, DbEr
 
 /// The daily check (10): copy when there is no daily file or the newest UTC stamp not in
 /// the future is over 24 hours old. The source is a read-only connection of its own, so
-/// the writer's lock is never held while the copy runs.
-pub fn check(db_path: &Path, backups_dir: &Path) -> Result<Option<PathBuf>, DbError> {
+/// the writer's lock is never held while the copy runs. A `.part` left by a stop is
+/// thrown away at the next start (and at the next check).
+pub fn check(
+    db_path: &Path,
+    backups_dir: &Path,
+    well: impl Fn() -> bool,
+) -> Result<Option<PathBuf>, DbError> {
+    let _guard = lock_copy();
+    real_dir(backups_dir)?;
+    if !well() {
+        return Ok(None);
+    }
     let now = Now::take().0;
     discard_parts(backups_dir);
     let daily = list(backups_dir, "queue-").map_err(|e| DbError::Io(backups_dir.to_owned(), e))?;
@@ -262,19 +319,21 @@ pub fn check(db_path: &Path, backups_dir: &Path) -> Result<Option<PathBuf>, DbEr
     conn.busy_timeout(Duration::from_millis(1000))?;
     conn.execute_batch("PRAGMA secure_delete = ON;")?;
     let stem = format!("queue-{}", stamp_text(now));
-    let path = publish(&conn, backups_dir, &stem)?;
+    let path = publish(&conn, backups_dir, &stem, &well)?;
     drop(conn);
-    keep(backups_dir);
+    keep(backups_dir, now);
     Ok(Some(path))
 }
 
 /// The backup before a migration (10): its own name, the same publication and retention.
 pub(crate) fn pre_migration(conn: &Connection, backups_dir: &Path) -> Result<(), DbError> {
-    discard_parts(backups_dir);
+    let _guard = lock_copy();
+    real_dir(backups_dir)?;
     let now = Now::take().0;
+    discard_parts(backups_dir);
     let stem = format!("pre-migration-{}", stamp_text(now));
-    publish(conn, backups_dir, &stem)?;
-    keep(backups_dir);
+    publish(conn, backups_dir, &stem, &|| true)?;
+    keep(backups_dir, now);
     Ok(())
 }
 
@@ -336,5 +395,78 @@ mod tests {
         fs::write(folder.join("queue-20260101-000000.db"), "").unwrap();
         let name = free_name(&folder, "queue-20260101-000000").unwrap();
         assert_eq!(name, "queue-20260101-000000-1.db");
+    }
+
+    #[test]
+    fn a_copy_is_vacuum_into_rollback_mode_without_sidecars() {
+        let folder = helpers::test_folder("backup-vacuum");
+        let storage = db::prepare_storage(&folder).unwrap();
+        let database = db::open_database(&storage.db_path, &storage.backups_dir).unwrap();
+        drop(database);
+        let path = check(&storage.db_path, &storage.backups_dir, || true)
+            .unwrap()
+            .unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(
+            (bytes[18], bytes[19]),
+            (1, 1),
+            "the copy must be rollback mode"
+        );
+        let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let check_text: String = conn
+            .query_row("PRAGMA quick_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(check_text, "ok");
+        drop(conn);
+        for suffix in ["-wal", "-shm"] {
+            let mut beside = path.as_os_str().to_owned();
+            beside.push(suffix);
+            assert!(fs::symlink_metadata(PathBuf::from(beside)).is_err());
+        }
+    }
+
+    #[test]
+    fn an_unwell_or_corrupt_source_is_never_named() {
+        use std::io::{Seek, SeekFrom, Write};
+        let folder = helpers::test_folder("backup-corrupt");
+        let storage = db::prepare_storage(&folder).unwrap();
+        let database = db::open_database(&storage.db_path, &storage.backups_dir).unwrap();
+        drop(database);
+        assert!(
+            check(&storage.db_path, &storage.backups_dir, || false)
+                .unwrap()
+                .is_none()
+        );
+        assert!(fs::read_dir(&storage.backups_dir).unwrap().next().is_none());
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&storage.db_path)
+            .unwrap();
+        file.seek(SeekFrom::Start(2 * 4096)).unwrap();
+        file.write_all(&vec![0xFF; 4096]).unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        assert!(check(&storage.db_path, &storage.backups_dir, || true).is_err());
+        assert!(fs::read_dir(&storage.backups_dir).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn future_copies_never_evict_the_newest_current_copy() {
+        let folder = helpers::test_folder("backup-future");
+        let now = 1_700_000_000u64;
+        for i in 1..=7 {
+            fs::write(folder.join(format!("queue-2030010{i}-000000.db")), "").unwrap();
+        }
+        let current = format!("queue-{}.db", stamp_text(now));
+        fs::write(folder.join(&current), "").unwrap();
+        keep(&folder, now);
+        assert!(folder.join(&current).exists());
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 8);
+    }
+
+    #[test]
+    fn a_non_ascii_name_is_not_a_copy() {
+        assert!(parse_copy("queue-20260101-1가나다.db", "queue-").is_none());
     }
 }

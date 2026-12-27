@@ -131,9 +131,6 @@ fn main() {
     };
     let db = Arc::new(Mutex::new(database));
     let service = settings.map(|settings| {
-        if let Err(e) = velody_queue::backup::check(&storage.db_path, &storage.backups_dir) {
-            eprintln!("the daily backup failed, the next check tries again: {e}");
-        }
         serve(settings, &storage, &db).unwrap_or_else(|e| {
             eprintln!("the scheduler cannot start: {e}");
             exit(2);

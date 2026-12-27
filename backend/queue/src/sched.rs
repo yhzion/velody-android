@@ -168,6 +168,14 @@ impl Runner {
         self.database().ready().is_none()
     }
 
+    pub(crate) fn degrades(&self) -> u64 {
+        self.degrades.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn backup_allowed(&self) -> bool {
+        !self.stopping() && !self.degraded()
+    }
+
     pub(crate) fn db_path(&self) -> &std::path::Path {
         &self.db_path
     }

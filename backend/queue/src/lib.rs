@@ -9,6 +9,7 @@ pub mod helpers;
 mod http;
 mod keep;
 mod launch;
+pub mod restore;
 pub mod sched;
 pub mod server;
 mod settle;
