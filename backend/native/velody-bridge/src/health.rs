@@ -1,4 +1,5 @@
-//! `/health`: rex and the five dependencies asked one after the other, in today's order and within today's time, and the model of the moment. What today's handler cannot take closes the line (`None`) and the service goes on.
+//! `/health` asks rex and the five HTTP dependencies in today's order and reads the current model between LLM and voice.
+//! A failed probe is false; where today's handler raises instead, `None` closes the line without an answer.
 
 use http_body_util::{BodyExt, Empty};
 use hyper::body::{Bytes, Incoming};
@@ -10,17 +11,28 @@ use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use serde_json::Value;
 use std::io;
+use std::net::{IpAddr, ToSocketAddrs};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::AsyncRead;
-use tokio::{net::TcpStream, process::Command, time::timeout};
+use tokio::{
+    net::TcpStream,
+    process::{Child, Command},
+    sync::Semaphore,
+    time::timeout,
+};
+
+use crate::blocking;
 
 const BUNKER: &str = "datamaker/bunker-flash";
 const PROBE_LIMIT: Duration = Duration::from_secs(2);
 const REX_LIMIT: Duration = Duration::from_secs(8);
 const REDIRECTS: [u16; 5] = [301, 302, 303, 307, 308];
+static MODEL_IO: Semaphore = Semaphore::const_new(32);
+static REX_START: Semaphore = Semaphore::const_new(32);
+static DNS: Semaphore = Semaphore::const_new(32);
 
 pub struct Config {
     pub rex: PathBuf,
@@ -34,7 +46,7 @@ pub struct Config {
 }
 
 impl Config {
-    /// Read once at start, as today's module does when it is imported.
+    /// Read startup settings once, as today's module does at import. Read the model file separately on each request.
     pub fn from_env() -> Self {
         let setting = |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.to_owned());
         let home = std::env::home_dir().unwrap_or_default();
@@ -52,54 +64,63 @@ impl Config {
     }
 }
 
-/// The answer of `/health`, in today's order; `None` is today's exception: the line closes and the service goes on.
+/// Keep today's field order and JSON text. `None` is today's exception: close this line and keep serving.
 pub async fn body(config: &Config) -> Option<String> {
     let rex = rex(&config.rex).await;
     let llm = probe(&config.llm).await;
-    let model = model(&config.models)?;
+    let models = config.models.clone();
+    let model = blocking(&MODEL_IO, move || model(&models).map(|value| python(&value))).ok()?.await.ok()??;
     let voice = voice(&config.voice).await?;
     let tts = probe(&config.tts).await;
     let haru = probe(&config.haru).await;
     let gateway = probe(&config.gateway).await;
     Some(format!(
-        "{{\"ok\": true, \"rex\": {rex}, \"llm\": {llm}, \"llm_model\": {}, \"voice\": {voice}, \"tts\": {tts}, \"haru\": {haru}, \"gateway\": {gateway}}}",
-        python(&model)
+        "{{\"ok\": true, \"rex\": {rex}, \"llm\": {llm}, \"llm_model\": {model}, \"voice\": {voice}, \"tts\": {tts}, \"haru\": {haru}, \"gateway\": {gateway}}}"
     ))
 }
 
-/// `rex ls --json` with `NO_COLOR=1`, both pipes read at once: false unless it ends well within 8 s. A group still running then is killed whole, and rex itself is waited for, so that no zombie of it stays.
+/// Run `rex ls --json` with `NO_COLOR=1`: both pipes must close and rex must exit successfully within the same 8 s.
 async fn rex(path: &Path) -> bool {
-    let Ok(mut child) = Command::new(path)
-        .args(["ls", "--json"])
-        .env("NO_COLOR", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()
-    else {
-        return false;
-    };
-    // Both pipes are read until they close, apart from the wait: a full one never holds rex.
-    child.stdout.take().map(drain);
-    child.stderr.take().map(drain);
-    match timeout(REX_LIMIT, child.wait()).await {
-        Ok(Ok(status)) => status.success(),
-        _ => {
-            if let Some(group) = child.id().map(|pid| Pid::from_raw(pid as i32)) {
-                killpg(group, Signal::SIGKILL).ok();
-                child.wait().await.ok();
-            }
-            false
+    let path = path.to_owned();
+    timeout(REX_LIMIT, async {
+        let mut child = blocking(&REX_START, move || {
+            Command::new(path)
+                .args(["ls", "--json"])
+                .env("NO_COLOR", "1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .process_group(0)
+                .kill_on_drop(true)
+                .spawn()
+                .map(Rex)
+        })?
+        .await
+        .map_err(io::Error::other)??;
+        // Leave the leader unreaped until both pipes close so its group ID cannot be reused before cleanup.
+        tokio::try_join!(drain(child.0.stdout.take()), drain(child.0.stderr.take()))?;
+        child.0.wait().await
+    })
+    .await
+    .is_ok_and(|status| status.is_ok_and(|status| status.success()))
+}
+
+struct Rex(Child);
+impl Drop for Rex {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0.id() {
+            killpg(Pid::from_raw(pid as i32), Signal::SIGKILL).ok();
         }
+        // Tokio's Child kills on drop and reaps; the two pipes belonged only to the timed future.
     }
 }
 
-fn drain(mut pipe: impl AsyncRead + Unpin + Send + 'static) -> tokio::task::JoinHandle<Option<u64>> {
-    tokio::spawn(async move { tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await.ok() })
+async fn drain(pipe: Option<impl AsyncRead + Unpin>) -> io::Result<u64> {
+    let mut pipe = pipe.ok_or_else(|| io::Error::other("missing rex pipe"))?;
+    tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await
 }
 
-/// 2xx within 2 s, redirects followed, as `urlopen` decides it; any error is false.
+/// A final 2xx within 2 s is success; errors and timeouts are false.
 async fn probe(address: &str) -> bool {
     timeout(PROBE_LIMIT, fetch(address)).await.ok().flatten().is_some_and(|answer| answer.status().is_success())
 }
@@ -120,11 +141,11 @@ async fn voice(address: &str) -> Option<bool> {
     }
 }
 
-/// One GET, with up to ten redirects followed as `urlopen` follows them; `None` when nobody answers.
+/// Follow up to ten redirects on a GET. `None` means there was no usable answer.
 async fn fetch(address: &str) -> Option<Response<Incoming>> {
     let mut url = address.parse::<Uri>().ok()?;
     for _ in 0..=10 {
-        let stream = TcpStream::connect((url.host()?, url.port_u16().unwrap_or(80))).await.ok()?;
+        let stream = connect(url.host()?, url.port_u16().unwrap_or(80)).await?;
         let (mut ask, line) = http1::Builder::new().handshake(TokioIo::new(stream)).await.ok()?;
         tokio::spawn(line);
         let request = Request::builder()
@@ -147,7 +168,18 @@ async fn fetch(address: &str) -> Option<Response<Incoming>> {
     None
 }
 
-/// Where a redirect points: an address of its own, a path from the root, or a path next to the one asked.
+async fn connect(host: &str, port: u16) -> Option<TcpStream> {
+    let host = host.trim_matches(['[', ']']);
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return TcpStream::connect((ip, port)).await.ok();
+    }
+    let host = host.to_owned();
+    let addrs =
+        blocking(&DNS, move || (host.as_str(), port).to_socket_addrs().map(|addrs| addrs.collect::<Vec<_>>())).ok()?.await.ok()?.ok()?;
+    TcpStream::connect(addrs.as_slice()).await.ok()
+}
+
+/// Resolve the redirect forms we handle: an absolute HTTP URL, a root path, or a sibling path.
 fn joined(base: &Uri, place: &str) -> Option<Uri> {
     if place.contains("://") {
         return place.parse().ok().filter(|url: &Uri| url.scheme().is_some_and(|scheme| scheme == "http"));
@@ -184,28 +216,20 @@ fn truthy(value: Option<&Value>) -> bool {
 fn python(value: &Value) -> String {
     let mut out = String::new();
     let (mut text, mut escaped) = (false, false);
-    for c in serde_json::to_string(value).unwrap_or_default().chars() {
-        if text {
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                text = false;
-            }
-        } else if c == '"' {
-            text = true;
-        } else if c == ',' || c == ':' {
-            out.push(c);
-            out.push(' ');
-            continue;
-        }
+    for c in value.to_string().chars() {
         out.push(c);
+        if !text && matches!(c, ',' | ':') {
+            out.push(' ');
+        }
+        if c == '"' && !escaped {
+            text = !text;
+        }
+        escaped = text && c == '\\' && !escaped;
     }
     out
 }
 
-/// The first executable of that name on `PATH`, as `shutil.which` takes it.
+/// Find the first regular file with an execute bit on `PATH`, as a stand-in for today's `shutil.which` lookup.
 fn which(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|folder| folder.join(name))

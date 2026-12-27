@@ -1,5 +1,8 @@
 """The bridge as the phone meets it: the Rust program, started as its unit starts it, in a home of its own, asked over HTTP."""
 import json
+import os
+import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -50,25 +53,27 @@ class Dependency(BaseHTTPRequestHandler):
 
 
 class ServerBridgeTest(unittest.TestCase):
-    def start(self, env, pre="") -> subprocess.Popen:
-        """A bridge of its own on the port the env names, started as its unit starts it; waits until it answers."""
-        process = subprocess.Popen(["/bin/bash", "-c", f'{pre}exec "$0" "$@"', str(RUN), "velody-bridge"], env=env,
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    def start(self, env, pre="", *, command=None, stdout=subprocess.PIPE, stderr=subprocess.PIPE) -> subprocess.Popen:
+        """A bridge of its own on the port the env names; waits until it answers."""
+        command = command or [str(RUN), "velody-bridge"]
+        process = subprocess.Popen(["/bin/bash", "-c", f'{pre}exec "$0" "$@"', *command], env=env,
+                                   stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, text=True)
         self.addCleanup(self.end, process)
         deadline = time.monotonic() + 15
         while True:
             try:
-                urllib.request.urlopen(f"http://127.0.0.1:{env['VELODY_PORT']}/nothing", timeout=2)
-                self.fail("/nothing is not an answer")
+                with urllib.request.urlopen(f"http://127.0.0.1:{env['VELODY_PORT']}/nothing", timeout=0.5):
+                    self.fail("/nothing is not an answer")
             except urllib.error.HTTPError:
                 return process
             except OSError:
                 if process.poll() is not None or time.monotonic() > deadline:
-                    self.fail(f"the bridge did not start: {process.communicate()[1][-800:]}")
+                    self.fail(f"the bridge did not start (exit {process.poll()})")
                 time.sleep(0.05)
 
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
         home = Path(self.tmp.name)
         music = home / ".local/share/velody/music"
         music.mkdir(parents=True)
@@ -90,15 +95,28 @@ class ServerBridgeTest(unittest.TestCase):
                     "VELODY_TTS_URL": f"{dependency_base}/tts", "VELODY_HARU_HEALTH": f"{dependency_base}/haru/health",
                     "VELODY_GATEWAY_HEALTH": f"{dependency_base}/gateway"}
         self.dependency_base = dependency_base
-        self.process = self.start(self.env)
+        self.command = [os.environ["BRIDGE_TEST_BIN"]] if "BRIDGE_TEST_BIN" in os.environ else None
+        self.process = self.start(self.env, command=self.command)
 
-    def end(self, process=None) -> None:
-        process = process or self.process
+    def another(self, **kwargs):
+        port = free_port()
+        env = {**self.env, "VELODY_PORT": str(port), **kwargs.pop("extra_env", {})}
+        return port, self.start(env, command=self.command, **kwargs)
+
+    def request(self, port, path, timeout=2):
+        caller = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+        self.addCleanup(caller.close)
+        caller.sendall(f"GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n".encode())
+        return caller
+
+    @staticmethod
+    def end(process) -> None:
         if process.poll() is None:
             process.kill()
         process.wait()
-        if process is self.process:
-            self.tmp.cleanup()
+        for pipe in (process.stdout, process.stderr):
+            if pipe is not None:
+                pipe.close()
 
     def get(self, path, headers=None):
         return urllib.request.urlopen(urllib.request.Request(self.base + path, headers=headers or {}))
@@ -126,7 +144,7 @@ class ServerBridgeTest(unittest.TestCase):
         for path in ("/stall/voice", "/break/voice"):
             with self.subTest(path=path):
                 port = free_port()
-                self.start({**self.env, "VELODY_PORT": str(port), "VELODY_VOICE_HEALTH": f"{self.dependency_base}{path}"})
+                self.start({**self.env, "VELODY_PORT": str(port), "VELODY_VOICE_HEALTH": f"{self.dependency_base}{path}"}, command=self.command)
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=30) as r:
                     self.assertEqual(r.status, 200)
                     self.assertFalse(json.loads(r.read().decode("utf-8"))["voice"])
@@ -138,6 +156,21 @@ class ServerBridgeTest(unittest.TestCase):
                 self.assertEqual(r.status, 206)
                 self.assertEqual(r.headers["Content-Range"], "bytes 0-63/64")
                 self.assertEqual(r.read(), bytes(range(64)))
+
+    def test_ranges_match_the_bridge_wire_contract(self):
+        for value, start, end in (
+            ("bytes=2-6", 2, 6), ("bytes=10-", 10, 63), ("bytes=-999", 0, 63), ("bytes=0-1,3-4", 0, 1),
+            ("bytes=", 0, 63), ("bytes=2--6", 2, 63), ("bytes=007-010", 7, 10), ("bytes=64-", 64, 63),
+            ("bytes=30-20", 30, 20), ("bytes=99999999999999999999-", (1 << 64) - 1, 63),
+        ):
+            with self.subTest(value=value), self.get("/media/AbCdEfGh1234", {"Range": value}) as response:
+                self.assertEqual(response.status, 206)
+                self.assertEqual(response.headers["Content-Range"], f"bytes {start}-{end}/64")
+                self.assertEqual(response.read(), bytes(range(64))[min(start, 64):end + 1])
+        (Path(self.tmp.name) / ".local/share/velody/music/Empty01.m4a").touch()
+        with self.get("/media/Empty01", {"Range": "bytes=5-9"}) as response:
+            self.assertEqual(response.headers["Content-Range"], "bytes 5--1/0")
+            self.assertEqual(response.read(), b"")
 
     def test_a_song_over_one_chunk_comes_whole(self) -> None:
         song = bytes(range(256)) * 600  # 153,600 bytes: three chunks of the bridge
@@ -181,34 +214,166 @@ class ServerBridgeTest(unittest.TestCase):
 
     def test_a_failed_accept_never_ends_the_service(self) -> None:
         # Few file handles and more callers than that (decided 9): they go, and the next one is answered.
-        port = free_port()
-        limited = self.start({**self.env, "VELODY_PORT": str(port)}, pre="ulimit -n 32; ")
-        base = f"http://127.0.0.1:{port}"
+        port, limited = self.another(pre="ulimit -n 32; ")
+        self.exhaust_handles(port)
+        self.assert_answers(port)
+        limited.kill()
+        lines = [line for line in limited.communicate()[1].splitlines() if "accept failed" in line]
+        self.assertGreaterEqual(len(lines), 1, "nothing in the log about the failed accept")
+        self.assertLessEqual(len(lines), 2, lines)
+
+    def exhaust_handles(self, port):
         callers = []
         for _ in range(100):
             try:
-                callers.append(socket.create_connection(("127.0.0.1", port), timeout=2))
+                caller = socket.create_connection(("127.0.0.1", port), timeout=0.2)
+                self.addCleanup(caller.close)
+                callers.append(caller)
             except OSError:
                 pass
         time.sleep(0.4)
         for caller in callers:
             caller.close()
-        deadline = time.monotonic() + 10
-        while True:
-            try:
-                urllib.request.urlopen(base + "/nothing", timeout=2)
-                self.fail("/nothing is not an answer")
-            except urllib.error.HTTPError as ctx:
-                self.assertEqual(ctx.code, 404)
-                break
-            except OSError:
-                if time.monotonic() > deadline:
-                    self.fail(f"the service ended after {len(callers)} callers with 32 handles: the port refuses")
-                time.sleep(0.1)
-        limited.kill()
-        lines = [line for line in limited.communicate()[1].splitlines() if "accept failed" in line]
-        self.assertGreaterEqual(len(lines), 1, "nothing in the log about the failed accept")
-        self.assertLessEqual(len(lines), 2, lines)
+
+    def assert_answers(self, port):
+        with self.request(port, "/nothing") as caller:
+            self.assertTrue(caller.recv(1024).startswith(b"HTTP/1.1 404"))
+
+    def test_accept_recovers_with_broken_or_full_stderr(self):
+        for full in (False, True):
+            with self.subTest(full=full):
+                reader, writer = os.pipe()
+                try:
+                    if full:
+                        os.set_blocking(writer, False)
+                        with self.assertRaises(BlockingIOError):
+                            while True:
+                                os.write(writer, b"x" * 4096)
+                        os.set_blocking(writer, True)
+                    else:
+                        os.close(reader)
+                    port, _ = self.another(pre="ulimit -n 32; ", stderr=writer)
+                    self.exhaust_handles(port)
+                    self.assert_answers(port)
+                finally:
+                    os.close(writer)
+                    if full:
+                        os.close(reader)
+
+    def test_full_stdout_does_not_stop_startup(self):
+        reader, writer = os.pipe()
+        try:
+            os.set_blocking(writer, False)
+            with self.assertRaises(BlockingIOError):
+                while True:
+                    os.write(writer, b"x" * 4096)
+            os.set_blocking(writer, True)
+            port, bridge = self.another(stdout=writer)
+            self.assert_answers(port)
+            bridge.send_signal(signal.SIGINT)
+            self.assertEqual(bridge.wait(timeout=2), 0)
+        finally:
+            os.close(writer)
+            os.close(reader)
+
+    def test_rex_waits_for_both_pipes_and_releases_them_on_timeout(self):
+        home = Path(self.tmp.name)
+        hold = home / "hold"
+        os.mkfifo(hold)
+        release = os.open(hold, os.O_RDWR | os.O_NONBLOCK)
+        rex = home / "bin/rex"
+        rex.write_text('#!/bin/sh\nsetsid timeout 20 sh -c \'read line < "$HOME/hold"\' &\nexit 0\n')
+        fds = Path(f"/proc/{self.process.pid}/fd")
+        before = len(list(fds.iterdir()))
+        try:
+            start = time.monotonic()
+            with urllib.request.urlopen(self.base + "/health", timeout=12) as response:
+                self.assertFalse(json.load(response)["rex"])
+            self.assertGreaterEqual(time.monotonic() - start, 7.9)
+            self.assertLessEqual(len(list(fds.iterdir())), before + 1)  # the response socket may still be closing
+        finally:
+            os.write(release, b"stop\n")
+            os.close(release)
+
+    def test_stuck_model_leaves_other_routes_and_shutdown_working(self):
+        model = Path(self.tmp.name) / ".config/velody/models.json"
+        model.parent.mkdir(parents=True)
+        os.mkfifo(model)
+        with os.fdopen(os.open(model, os.O_RDWR | os.O_NONBLOCK), "rb"):
+            port, bridge = self.another(extra_env={"TOKIO_WORKER_THREADS": "1"})
+            with self.request(port, "/health"):
+                fds = Path(f"/proc/{bridge.pid}/fd")
+                deadline = time.monotonic() + 4
+                while model not in {fd.resolve() for fd in fds.iterdir()}:
+                    self.assertLess(time.monotonic(), deadline, "model was not opened")
+                    time.sleep(0.01)
+                self.assert_answers(port)
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/media/AbCdEfGh1234", timeout=2) as response:
+                    self.assertEqual(response.read(), bytes(range(64)))
+                bridge.send_signal(signal.SIGINT)
+                self.assertEqual(bridge.wait(timeout=2), 0)
+
+    def test_opened_cache_entry_must_still_be_a_file(self):
+        # Replace just the open(), after the real lookup succeeded; no timing race or FUSE mount needed.
+        compiler = shutil.which("cc")
+        if compiler is None:
+            self.fail("this Linux regression needs cc to interpose open64")
+        home = Path(self.tmp.name)
+        lib = home / "swap.so"
+        subprocess.run([compiler, "-shared", "-fPIC", "-o", str(lib), "-x", "c", "-", "-ldl"], check=True, text=True, input=r'''
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+int open64(const char *path, int flags, ...) {
+    int (*real)(const char *, int, ...) = dlsym(RTLD_NEXT, "open64");
+    if (strstr(path, "/AbCdEfGh1234.m4a")) path = getenv("SWAP_TARGET");
+    int mode = 0;
+    if (flags & O_CREAT) {
+        va_list args;
+        va_start(args, flags);
+        mode = va_arg(args, int);
+        va_end(args);
+    }
+    return real(path, flags, mode);
+}
+''')
+        fifo = home / "song.fifo"
+        os.mkfifo(fifo)
+        for replacement in (home, fifo):
+            with self.subTest(replacement=replacement.name):
+                port, _ = self.another(extra_env={"LD_PRELOAD": str(lib), "SWAP_TARGET": str(replacement)})
+                with self.request(port, "/media/AbCdEfGh1234") as caller:
+                    self.assertEqual(caller.recv(1024), b"")
+
+    def test_empty_host_and_large_header(self):
+        port, _ = self.another(extra_env={"VELODY_HOST": ""})
+        self.assert_answers(port)
+        with socket.create_connection(("127.0.0.1", port), timeout=2) as caller:
+            caller.sendall(b"GET /nothing HTTP/1.1\r\nHost: localhost\r\nX-Large: " + b"x" * 65536 + b"\r\n\r\n")
+            first = caller.recv(1024)
+            self.assertTrue(first.startswith((b"HTTP/1.1 431", b"HTTP/1.1 400")), first)
+
+    def test_ipv6_dependency(self):
+        class IPv6Dependency(ThreadingHTTPServer):
+            address_family = socket.AF_INET6
+
+        dep = IPv6Dependency(("::1", 0), Dependency)
+        threading.Thread(target=dep.serve_forever, daemon=True).start()
+        self.addCleanup(dep.server_close)
+        self.addCleanup(dep.shutdown)
+        port, _ = self.another(extra_env={"VELODY_LLM_HEALTH": f"http://[::1]:{dep.server_port}/healthz"})
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as response:
+            self.assertTrue(json.load(response)["llm"])
+
+    def test_launcher_refuses_invalid_names(self):
+        for name in ("", ".", ".hidden", "dir/name", "../velody-bridge"):
+            with self.subTest(name=name):
+                result = subprocess.run([RUN, name], env=self.env, capture_output=True, text=True, timeout=2)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("invalid program name", result.stderr)
 
 if __name__ == "__main__":
     unittest.main()

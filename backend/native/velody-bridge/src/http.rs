@@ -1,10 +1,9 @@
-//! hyper reads the requests: a head waits at most 10 s, one answer, the line closed. What hyper refuses, it may refuse (decided 1);
-//! what the service cannot take closes the line without an answer, as today's exception does.
+//! Hyper reads the requests: at most 10 s for a head, one answer, then the line closes.
+//! If a handler cannot answer, it returns an error and closes the line, as today's exception does.
 
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
-use hyper::body::Body;
-use hyper::body::{Bytes, Incoming};
+use hyper::body::{Body, Bytes, Incoming};
 use hyper::header::{CONTENT_TYPE, RANGE};
 use hyper::http::{Method, Request, Response, StatusCode};
 use hyper::server::conn::http1;
@@ -16,7 +15,7 @@ use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Instant, sleep};
 
-use crate::{health, media};
+use crate::{Log, health, log_line, media};
 
 pub const NOT_FOUND: &[u8] = b"{\"ok\": false, \"error\": \"not found\"}";
 const NOT_IMPLEMENTED: &[u8] = b"not implemented\n";
@@ -28,7 +27,7 @@ const ACCEPT_LOG_EVERY: Duration = Duration::from_secs(1);
 
 pub type Answer = BoxBody<Bytes, io::Error>;
 
-pub async fn serve(listener: TcpListener, config: Arc<health::Config>) {
+pub async fn serve(listener: TcpListener, config: Arc<health::Config>, log: Log) {
     let mut logged: Option<Instant> = None;
     loop {
         match listener.accept().await {
@@ -36,9 +35,13 @@ pub async fn serve(listener: TcpListener, config: Arc<health::Config>) {
                 tokio::spawn(line(stream, Arc::clone(&config)));
             }
             Err(error) => {
-                // A failed `accept` never ends the service, whatever systemd sees: a pause of 100 ms, a line at most a second, then on.
+                // A dead listener cannot recover; transient errors (including EMFILE) retry.
+                use nix::libc::{EBADF, EINVAL, ENOTSOCK};
+                if matches!(error.raw_os_error(), Some(EBADF | EINVAL | ENOTSOCK)) {
+                    return;
+                }
                 if logged.is_none_or(|at| at.elapsed() >= ACCEPT_LOG_EVERY) {
-                    eprintln!("velody-bridge: accept failed: {error}; going on");
+                    log_line(&log, true, format!("velody-bridge: accept failed: {error}; going on"));
                     logged = Some(Instant::now());
                 }
                 sleep(ACCEPT_RETRY).await;
@@ -47,12 +50,14 @@ pub async fn serve(listener: TcpListener, config: Arc<health::Config>) {
     }
 }
 
-/// One caller: a head waits at most 10 s, a half-closed caller still gets its answer, the line closes after it.
+/// One caller, one request head of at most 64 KiB. A caller who half-closes can still read its answer.
 async fn line(stream: TcpStream, config: Arc<health::Config>) {
     let service = service_fn(move |request| answer(request, Arc::clone(&config)));
     http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(IDLE)
+        .max_buf_size(64 * 1024)
+        .max_header_size(64 * 1024)
         .keep_alive(false)
         .half_close(true)
         .auto_date_header(false)
@@ -61,8 +66,8 @@ async fn line(stream: TcpStream, config: Arc<health::Config>) {
         .ok();
 }
 
-/// The one place that turns a request into an answer: what today's `do_GET` and `do_POST` do, and 501 for any other method. Leading slashes
-/// are one, as CPython takes them (`gh-87389`): `//health` is `/health`. An address in the target is the 404, as today.
+/// Keep today's GET and POST routes and 501 for other methods. A target with its own scheme gets the 404 on GET.
+/// Treat leading slashes as one, as CPython does (`gh-87389`): `//health` is `/health`.
 async fn answer(request: Request<Incoming>, config: Arc<health::Config>) -> Result<Response<Answer>, io::Error> {
     let (parts, body) = request.into_parts();
     if parts.method == Method::POST {

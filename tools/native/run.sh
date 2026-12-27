@@ -6,6 +6,10 @@ if [[ $# -eq 0 ]]; then
   echo 'usage: tools/native/run.sh PROGRAM [ARG ...]' >&2
   exit 2
 fi
+if [[ -z "$1" || "$1" == .* || "$1" == */* ]]; then
+  echo 'tools/native/run.sh: invalid program name' >&2
+  exit 1
+fi
 here="$(cd "$(dirname "$(realpath -- "$0")")/../.." && pwd)"
 # The loader alone computes the source ID from the workspace inputs and the member sources: the folder named by its first 16 characters holds the programs.
 id="$(python3 "$here/backend/velody_native.py")"

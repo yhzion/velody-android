@@ -1,47 +1,83 @@
-//! A cached song: found by its id, sent from the one file opened by name, as `Range` asks, in chunks, with no limit of time.
+//! A cached song: find it by id, then stream the requested span from the one file opened by name, with no time limit on playback.
 
 use http_body_util::BodyExt;
 use hyper::body::{Body, Bytes, Frame};
 use hyper::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, HeaderValue};
 use hyper::http::{Response, StatusCode};
-use std::io;
-use std::path::{Path, PathBuf};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Seek, Take};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 use std::pin::Pin;
-use std::task::{Context, Poll, ready};
-use tokio::fs::File;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, ReadBuf};
+use std::task::{Context, Poll};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 
+use crate::blocking;
 use crate::http::{self, Answer, NOT_FOUND};
 
 const CHUNK: usize = 64 * 1024;
+// At most 256 media jobs at once, from lookup through close, including paused streams and stuck I/O.
+// With no slot, the request closes without an answer rather than queueing another blocking job.
+static MEDIA_IO: Semaphore = Semaphore::const_new(256);
 
-/// `/media/<id>[.<ext>]`: the id rule, then the first file of the folder named `<id>.<anything>`, as `glob` lists it.
+/// `/media/<id>[.<ext>]`: 404 if the id finds no file; if a file then fails to open, close the line as today's exception does.
 pub async fn send(rest: &str, range: Option<&[u8]>, music: &Path) -> Result<Response<Answer>, io::Error> {
-    // A value that is no UTF-8 names no range today, so the whole file goes out as to any other.
-    let range = range.map(|value| String::from_utf8_lossy(value).into_owned()).filter(|value| !value.is_empty());
-    let Some(target) = id(rest).and_then(|id| find(music, id)) else {
-        return http::head(StatusCode::NOT_FOUND, "application/json", http::full(NOT_FOUND));
-    };
-    // Today holds the bytes before it answers; a file gone since then closes the line, as its exception does.
-    let Ok(mut file) = File::open(&target).await else { return Err(io::Error::other("the line closes")) };
-    let Ok(size) = file.metadata().await.map(|kind| kind.len()) else { return Err(io::Error::other("the line closes")) };
-    let (start, end) = span(size, range.as_deref().unwrap_or(""));
-    let length = length(start, end);
-    if length > 0 {
-        file.seek(io::SeekFrom::Start(start)).await?;
-    }
-    let code = if range.is_some() { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK };
-    let mut response = http::head(code, kind(&target), Song(file.take(length), None).boxed())?;
+    let Some(id) = id(rest) else { return missing() };
+    let prefix = format!("{id}.");
+    let music = music.to_owned();
+    let ranged = range.is_some_and(|value| !value.is_empty());
+    // A nonempty Range still selects 206 even when its value names no usable span.
+    let range = range.map(String::from_utf8_lossy).unwrap_or_default().into_owned();
+    let (send_head, head) = oneshot::channel();
+    let (send_body, body) = mpsc::channel(1);
+    blocking(&MEDIA_IO, move || match open(&music, &prefix, &range) {
+        Ok(Some((kind, file, size, start, end))) => {
+            if send_head.send(Ok(Some((kind, file.limit(), size, start, end)))).is_ok() {
+                stream(file, send_body);
+            }
+        }
+        other => {
+            send_head.send(other.map(|_| None)).ok();
+        }
+    })?;
+    let Some((kind, length, size, start, end)) = head.await.map_err(io::Error::other)?? else { return missing() };
+    let code = if ranged { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK };
+    let mut response = http::head(code, kind, Song(body).boxed())?;
     let headers = response.headers_mut();
     headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    if range.is_some() {
+    if ranged {
         headers.insert(CONTENT_RANGE, header(&format!("bytes {start}-{end}/{size}"))?);
     }
     headers.insert(CONTENT_LENGTH, header(&length.to_string())?);
     Ok(response)
 }
 
-/// The id is what follows `/media/`, with an extension split off at the first dot: 6 to 20 of `[A-Za-z0-9_-]`, never a podcast.
+type Opened = (&'static str, Take<File>, u64, u64, i128);
+
+/// Take the first regular file named `<id>.<anything>` in directory iteration order, as today's `glob` lists it.
+/// If the directory cannot be read, there is no match. Once opened, use the handle for size, seek, and reads.
+fn open(music: &Path, prefix: &str, range: &str) -> io::Result<Option<Opened>> {
+    let Ok(entries) = std::fs::read_dir(music) else { return Ok(None) };
+    let target = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(prefix.as_bytes())) && path.is_file());
+    let Some(target) = target else { return Ok(None) };
+    // The name may have changed since lookup: do not wait for a FIFO writer or serve a directory.
+    let mut file = OpenOptions::new().read(true).custom_flags(nix::libc::O_NONBLOCK | nix::libc::O_NOCTTY).open(&target)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::other("the opened cache entry is not a file"));
+    }
+    let size = meta.len();
+    let (start, end) = span(size, range);
+    if start > 0 && (start as i128) <= end {
+        file.seek(io::SeekFrom::Start(start))?;
+    }
+    Ok(Some((kind(&target), file.take(length(start, end)), size, start, end)))
+}
+
+/// The id ends at the first `?` or `.` after `/media/`: 6 to 20 of `[A-Za-z0-9_-]`, never a `velody-pod-` id.
 fn id(rest: &str) -> Option<&str> {
     let id = rest.split(['?', '.']).next().unwrap_or(rest);
     let fits = (6..=20).contains(&id.len())
@@ -50,22 +86,18 @@ fn id(rest: &str) -> Option<&str> {
     fits.then_some(id)
 }
 
-/// The first entry of the folder whose name begins with `<id>.` and is a file; a folder that is not there has nothing.
-fn find(music: &Path, id: &str) -> Option<PathBuf> {
-    std::fs::read_dir(music).ok()?.flatten().map(|entry| entry.path()).find(|path| {
-        path.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(format!("{id}.").as_bytes())) && path.is_file()
-    })
+fn missing() -> io::Result<Response<Answer>> {
+    http::head(StatusCode::NOT_FOUND, "application/json", http::full(NOT_FOUND))
 }
 
-/// `mimetypes` for the names the cache gives: `audio/mpeg` for an mp3, `audio/mp4` for the rest.
+/// Keep the cache's content types: `audio/mpeg` for an mp3, `audio/mp4` otherwise.
 fn kind(path: &Path) -> &'static str {
     let mp3 = path.file_name().is_some_and(|name| name.as_encoded_bytes().to_ascii_lowercase().ends_with(b".mp3"));
     if mp3 { "audio/mpeg" } else { "audio/mp4" }
 }
 
-/// Today's `bytes=(\d*)-(\d*)` from the start of the `Range` value, with Python's whole numbers: the first digits, then a `-`, then digits;
-/// a `-` not at once, or both empty, names no range and the whole file goes out. The end is before the first byte of an empty file, as
-/// `size - 1` says there. A number too large for u64 is one past every file (decided 3).
+/// Match today's `bytes=(\d*)-(\d*)` at the start of the value. Without an immediate dash, or with both sides empty,
+/// send the whole file. Huge numbers saturate, and an empty file ends at -1.
 fn span(size: u64, value: &str) -> (u64, i128) {
     let end = (size as i128).saturating_sub(1);
     let (first, rest) = digits(value.strip_prefix("bytes=").unwrap_or(""));
@@ -80,7 +112,7 @@ fn span(size: u64, value: &str) -> (u64, i128) {
     (number(first), end)
 }
 
-/// What goes out: from `start` through `end`, nothing when `end` is before `start` (today prints a negative length there).
+/// Send `start` through `end` inclusive, or nothing when the end is before the start. The wire length is never negative.
 fn length(start: u64, end: i128) -> u64 {
     end.saturating_sub(start as i128).saturating_add(1).max(0) as u64
 }
@@ -97,25 +129,36 @@ fn number(text: &str) -> u64 {
     text.parse().unwrap_or(u64::MAX)
 }
 
-/// The song as a body: the file read in chunks of 64 KiB, never whole, into a buffer kept between polls; a caller who goes away drops it.
-struct Song(tokio::io::Take<File>, Option<Vec<u8>>);
+type Chunk = io::Result<Frame<Bytes>>;
+/// Pass 64 KiB chunks through a one-slot channel, so a slow caller cannot make us buffer the whole song.
+struct Song(mpsc::Receiver<Chunk>);
 
 impl Body for Song {
     type Data = Bytes;
     type Error = io::Error;
-    fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
-        let Song(file, chunk) = self.get_mut();
-        let mut filled = ReadBuf::new(chunk.get_or_insert_with(|| vec![0u8; CHUNK]));
-        let read = ready!(Pin::new(file).poll_read(cx, &mut filled)).map(|()| filled.filled().len());
-        Poll::Ready(match read {
-            Ok(0) => None,
-            Ok(n) => {
-                let mut bytes = std::mem::take(chunk).unwrap_or_default();
-                bytes.truncate(n);
-                Some(Ok(Frame::data(Bytes::from(bytes))))
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Chunk>> {
+        self.0.poll_recv(cx)
+    }
+}
+
+// One blocking thread owns the file from open through close, since any of those operations can wait.
+// It stays with the song through playback pauses, waiting for channel space instead of reading ahead.
+// Dropping the response wakes a blocked send; a stuck syscall keeps its slot until it returns.
+fn stream(mut file: Take<File>, send: mpsc::Sender<Chunk>) {
+    while file.limit() > 0 && !send.is_closed() {
+        let mut chunk = vec![0; CHUNK.min(usize::try_from(file.limit()).unwrap_or(usize::MAX))];
+        let n = match file.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(error) => {
+                send.blocking_send(Err(error)).ok();
+                break;
             }
-            Err(error) => Some(Err(error)),
-        })
+        };
+        chunk.truncate(n);
+        if send.blocking_send(Ok(Frame::data(Bytes::from(chunk)))).is_err() {
+            break;
+        }
     }
 }
 

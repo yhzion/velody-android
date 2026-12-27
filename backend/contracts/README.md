@@ -30,13 +30,13 @@ PCM16 little-endian, mono, 24 kHz, both ways: phone to gateway (`backend/protoco
 
 ## An older side with a newer one
 
-Who lags stands in `lines.json`. The phone on `phone` is updated by hand and says its version in `hello` (`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:47` (`WireCodec.hello`)), which nothing reads. The gateway on `stage-control` and the client on `bridge` lag because a roll restarts the bridge, then the stage, then the gateway (`deploy/roll.py:29` (`ORDER`)). The page on `stage-page` loads new files only when nobody would notice (`backend/stage/web/stage.js:2908-2912` (`compare`)).
+Who lags stands in `lines.json`. The phone on `phone` is updated by hand and says its version in `hello` (`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:47` (`WireCodec.hello`)), which nothing reads. The gateway on `stage-control` and the client on `bridge` lag because a roll restarts the bridge, then the stage, then the gateway (`deploy/roll.py:30` (`ORDER`)). The page on `stage-page` loads new files only when nobody would notice (`backend/stage/web/stage.js:2908-2912` (`compare`)).
 
 Free: a new `type` or route; a new optional field; a new field the sender always sends, where the older side receives. Breaking: a `type`, field or route gone or renamed; a field's type changed; a new value of a closed set (the app shows IDLE for a value it does not know: `app/src/main/java/io/github/yhzion/velody/voice/Contract.kt:16-22` (`VoiceState.of`)); a changed meaning; a field the receiver now requires, where the older side sends. Nothing is gated today: `app_version` is described at `backend/protocol.py:13` (`protocol`) and nothing reads it. A gated change needs code and a test of its own.
 
 ## Limits
 
-The largest message of each line: 8121 is 4 MiB (`backend/voice_gateway.py:2262-2263` (`Gateway.serve`)); 8122 is 4 MiB (`backend/stage/director.py:1254-1258` (`main`)); the gateway's client on `/control` takes 16 MiB (`backend/stage_link.py:222-226` (`StageLink._run`)); the bridge reads no POST body above 1 MiB (`backend/server.py:124-126` (`Handler.do_POST`)). A valid example stays under the limit of its line.
+The largest message of each line: 8121 is 4 MiB (`backend/voice_gateway.py:2262-2263` (`Gateway.serve`)); 8122 is 4 MiB (`backend/stage/director.py:1254-1258` (`main`)); the gateway's client on `/control` takes 16 MiB (`backend/stage_link.py:222-226` (`StageLink._run`)); the bridge reads no POST body above 1 MiB (`backend/native/velody-bridge/src/http.rs`, `answer`). A valid example stays under the limit of its line.
 
 ## Examples
 
@@ -54,7 +54,7 @@ Python: `python3 backend/contracts/check.py examples`, `python3 backend/contract
 
 ## Play
 
-`play/` holds conversations that are played to a server at an address, the same to the Python server and to the one that shall replace it: `python3 backend/contracts/play ADDRESS LINE FILE --token T`. They ask for what a schema cannot say: order, answers, what a returning line is told. `backend/tests/test_contract_play.py` plays them all to the Python servers. `play/README.md` has the form and what a server must be started with.
+`play/` holds conversations that are played to a server at an address, the same to the current server and to the one that shall replace it: `python3 backend/contracts/play ADDRESS LINE FILE --token T`. They ask for what a schema cannot say: order, answers, what a returning line is told. `backend/tests/test_contract_play.py` plays them to the Python gateway and stage and the Rust bridge. `play/README.md` has the form and what a server must be started with.
 
 ## How to change
 
