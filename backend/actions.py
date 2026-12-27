@@ -213,8 +213,16 @@ def first_asks(say: str) -> bool:
     return any(sentence.endswith("?") for sentence in phrases.sentences(say))
 
 
-PRESS = "화면의 버튼을 눌러 주세요."
+PRESS = "화면의 버튼을 누르거나, 제 이름을 부르고 승인이라고 해 주세요."
+TOUCH_ONLY = "화면의 버튼을 눌러 주세요."  # where the word does not count: over a song, or when the first button is no yes
 PICK = "번호로 말씀하시거나 화면의 버튼을 눌러 주세요."
+
+
+def by_word(question: Question) -> bool:
+    """Whether ``consent.APPROVAL`` presses its first button: a question of the code's own whose first button is the yes to it. Where he picks one of several
+    things, or the first button sends something back, the word says nothing; so it is with any button that is not known here."""
+    first = question.buttons[0]["answer"]
+    return (question.button or bool(question.kind)) and not question.counted and (first.startswith("네, ") or first in (b["answer"] for b in (ALLOW, APPLY, UPDATE, JOIN)))
 
 
 def pressed_for(proof: Any) -> None:
@@ -1846,7 +1854,8 @@ class Actions:
         if question.waits == "action":
             del session.context["offers"]["action"]
         if on_screen and (question.button or turn.unsure):  # how to decide it, once
-            hint, silent = PRESS, question.hint == PRESS
+            hint = PICK if question.counted else PRESS if by_word(question) and not turn.sounded else TOUCH_ONLY
+            silent = question.hint in (PICK, PRESS, TOUCH_ONLY)
         else:  # said once more, and then it only stays
             hint, silent = "", question.repeated and on_screen
         again = dataclasses.replace(question, hint=hint, repeated=question.repeated or not hint, heard=question.text if silent else "", voice=None, read=False, readings=0 if hint else question.readings,
@@ -2032,7 +2041,7 @@ class Actions:
                     if phone.mode == "idle":
                         await question.voice.done()
                         phone = self.phone(phone)
-                asking = asyncio.ensure_future(phone.ask(question.text, question.buttons, left))
+                asking = asyncio.ensure_future(phone.ask(question.text, question.buttons, left, by_word=by_word(question)))
                 await asyncio.sleep(0)  # now the question waits, and has its id
                 shown.set()
                 question.shown_as, appeared = getattr(phone.question, "id", None), appeared or time.monotonic()
@@ -2082,7 +2091,7 @@ class Actions:
                     if not question.read and consent.agrees(reply):  # a yes to something else: she reads on, and his yes after it counts
                         if question.readings >= READINGS and not phone.clip_playing and not pointed:  # she does not read it a third time, and what he has not heard he can only press
                             pointed = True
-                            self.spawn(self.tell(phone, PRESS, passing=True))
+                            self.spawn(self.tell(phone, PRESS if by_word(question) else TOUCH_ONLY, passing=True))
                         continue
                 if reading is not None:
                     reading.cancel()
