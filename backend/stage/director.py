@@ -4,6 +4,7 @@ The gateway tells it over /control what to answer; every phone page listens on /
 and goes on it: its Session keeps what is on the board, so that a page that returns finds the screen as it was. Requests that
 come close together share the screen, each in a room of its own; a later one transforms all of it.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -17,10 +18,12 @@ import ipaddress
 import json
 import logging
 import mimetypes
+import os
 import re
 import sys
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from html import escape
 from http.cookies import SimpleCookie
 from pathlib import Path
@@ -61,13 +64,16 @@ PAGE_S = 8  # a phone that is just opening its page has a screen by then
 TOUCHED_CHARS = 120  # a question that a big screen passes on is no longer than this
 LINE_S = 3  # a socket that takes nothing for so long belongs to nobody any more
 START = int(time.time())  # numbers begin here, so that a page never takes what a new server says for what it already has
-PICTURED = re.compile(r'data-material="(cut-(?:real-)?[0-9a-f]{12}\.webp|[0-9a-f]{12}\.(?:jpg|png|webp)|3d-[0-9a-f]{12}\.glb)"')  # a cut-out, a photograph or a thing in 3D; painted scenes and maps are no things
+PICTURED = re.compile(
+    r'data-material="(cut-(?:real-)?[0-9a-f]{12}\.webp|[0-9a-f]{12}\.(?:jpg|png|webp)|3d-[0-9a-f]{12}\.glb)"'
+)  # a cut-out, a photograph or a thing in 3D; painted scenes and maps are no things
 
 
 def _chosen(slot: str) -> str:
     if DEFAULT_MODEL:
         return DEFAULT_MODEL
     import model_choice
+
     return model_choice.current()[slot]
 
 
@@ -93,6 +99,7 @@ def known(data: dict) -> bool:
 @functools.cache
 def store():
     import foresight
+
     return foresight.Store()
 
 
@@ -103,8 +110,10 @@ def says(cue: str) -> bool:
 
 def _large(name: str, text: str, size: float, place: str, shade: float = 1.0) -> str:
     """A few words to be read from some way off."""
-    return (f'<cue id="{name}" layer="text" place="{place}" align="center middle"><p style="margin:0;text-align:center;text-wrap:balance;word-break:keep-all;opacity:{shade};'
-            f'font:700 {size}em/1.25 \'Gowun Dodum\',\'Noto Sans KR\'">{escape(text[:40])}</p></cue>')
+    return (
+        f'<cue id="{name}" layer="text" place="{place}" align="center middle"><p style="margin:0;text-align:center;text-wrap:balance;word-break:keep-all;opacity:{shade};'
+        f"font:700 {size}em/1.25 'Gowun Dodum','Noto Sans KR'\">{escape(text[:40])}</p></cue>"
+    )
 
 
 def on_screen(board: dict[tuple, dict]) -> list[str]:
@@ -350,7 +359,9 @@ class Session:
             self.resting = True
             self.keep_question()
             self.show_watchers({"type": "clear"}, *self.board.values())  # a big screen must not keep what the phone has given up
-        cleared = self.resting and have.keys() - {"rest"} and not any(msg["type"] == "cue" for msg in self.board.values())  # while it was away, and nothing has come since that its past could give way to
+        cleared = (
+            self.resting and have.keys() - {"rest"} and not any(msg["type"] == "cue" for msg in self.board.values())
+        )  # while it was away, and nothing has come since that its past could give way to
         if self.board or cleared:
             async with self.line:
                 if have and hello.get("moment") != self.moment:  # what it shows is the past of the present screen
@@ -385,6 +396,7 @@ class Session:
 
     def world(self):
         import foresight
+
         return store().world(self.hello, foresight.region(self.nearby()))
 
     def outside(self, where: dict | None) -> None:
@@ -404,13 +416,20 @@ class Session:
 
     async def _sky(self) -> None:
         import foresight
+
         while self.watched():
             here = self.nearby()
             weather = await foresight.forecast(here, store()) if here else {}
             if not self.watched() or here is not self.nearby():
                 return
-            sky = {"type": "outside", "effect": foresight.effect(weather) if weather else "", "wind": weather.get("wind_speed_10m", 0),
-                   "rise": weather.get("sunrise"), "set": weather.get("sunset"), "ttl": min(600, max(0, self.outside_until - time.monotonic()))}
+            sky = {
+                "type": "outside",
+                "effect": foresight.effect(weather) if weather else "",
+                "wind": weather.get("wind_speed_10m", 0),
+                "rise": weather.get("sunrise"),
+                "set": weather.get("sunset"),
+                "ttl": min(600, max(0, self.outside_until - time.monotonic())),
+            }
             await self._pass_on(self.pages[-1], sky)
             if not self.watched() or here is not self.nearby():
                 return
@@ -502,6 +521,7 @@ class Session:
                     return await self.tell({"type": "lesson", "id": req.get("id"), "failed": "no page is open"})
                 if req.get("look_up"):
                     from lookup import look_up
+
                     data = await asyncio.to_thread(look_up, ask, screen_model(), self.data, self.location, self.said, bool(req.get("guests")))
                     await self.tell({"type": "facts", "id": req.get("id"), "data": data, "empty": not known(data)})
                     if data.get("song"):
@@ -514,8 +534,7 @@ class Session:
         shown = on_screen(self.board)  # before anything of it leaves
         model = req.get("model") or screen_model()
         self.n += 1
-        a = Answer(f"q{self.n}", model, ask, req.get("data"), self.hello, choices=req.get("choices"), optional=bool(req.get("optional")),
-                   past=self.past)
+        a = Answer(f"q{self.n}", model, ask, req.get("data"), self.hello, choices=req.get("choices"), optional=bool(req.get("optional")), past=self.past)
         # guard: no-bound: the cues of one answer, which goes with it
         a.req, a.begun, a.held, a.private = req.get("id") or a.id, False, deque(), bool(req.get("private"))
         a.guests = bool(req.get("guests"))
@@ -554,6 +573,7 @@ class Session:
     async def teach(self, ask: str, req: dict):
         """Prepares a lesson. What he asks meanwhile is answered on the same screen; the lesson waits until the voice begins it."""
         from lookup import look_up
+
         self.n += 1
         model = req.get("model") or screen_model()
         lecture = self.lectures[req.get("id") or ""] = lesson.Lecture(self, f"q{self.n}", req.get("id") or "")
@@ -564,12 +584,14 @@ class Session:
         async def look() -> dict:
             self.data, self.said = await asyncio.to_thread(look_up, ask, model, before, where, said), ask
             return self.data
+
         await lecture.prepare(ask, req, look)
 
     async def _look(self, a: Answer, first: asyncio.Future, shown: list[str]):
         """Looks up what is true. The drawing begins with the first facts that are there. The voice gets all of them at once, but
         waits for no picture: that appears on the screen by itself."""
         from lookup import look_up_stream
+
         begin = None
         told = False
         found: dict = {}
@@ -646,6 +668,7 @@ class Session:
         """One cue of an answer; before words that are bodies go the shapes of their letters."""
         if 'layer="letters"' in cue:
             import type_direction
+
             cue, shapes = await asyncio.to_thread(type_direction.ready, cue)
             if shapes:
                 await self.send(shapes)
@@ -704,8 +727,7 @@ class Session:
             a.room = room
             if a is new:
                 continue
-            a.change("The screen is now shared with other answers and your room has become much smaller. Say the same in it, "
-                     "with fewer and larger things.")
+            a.change("The screen is now shared with other answers and your room has become much smaller. Say the same in it, with fewer and larger things.")
             for cue in list(a.now.values()):
                 if a.begun:
                     op = "velody" if attr(cue, "op") == "velody" else "patch"
@@ -756,8 +778,10 @@ class Session:
         if "thought" in req:
             if self.speaks_in != req.get("id"):
                 return  # something else has taken the screen meanwhile
-            cues = [f'<cue op="patch" id="velody" place="{"0.36 0.04 0.28 0.32" if wide else "0.3 0.6 0.4 0.26"}" mood="happy"></cue>',
-                    _large("lead", str(req["thought"]), 2.6, "0.08 0.4 0.84 0.4" if wide else "0.07 0.14 0.86 0.42")]
+            cues = [
+                f'<cue op="patch" id="velody" place="{"0.36 0.04 0.28 0.32" if wide else "0.3 0.6 0.4 0.26"}" mood="happy"></cue>',
+                _large("lead", str(req["thought"]), 2.6, "0.08 0.4 0.84 0.4" if wide else "0.07 0.14 0.86 0.42"),
+            ]
         else:
             self.leave()
             self.n += 1
@@ -765,8 +789,11 @@ class Session:
             self.data, self.said, self.past = {}, "", ""  # they see the screen: nothing they ask goes on from what he had asked before
             now = await self.send({"type": "moment"})
             await self.send({"type": "stream", "id": f"q{self.n}", "state": "start", "model": ""}, now)
-            cues = [lesson.SCENE, f'<cue op="velody" id="velody" place="{"0.3 0.06 0.4 0.6" if wide else "0.18 0.16 0.64 0.42"}" mood="talk" palette="#ffd479 #ff9fb2 #8ec5ff" shape="0.3"></cue>',
-                    _large("lead", str(req.get("to") or ""), 1.7, "0.08 0.7 0.84 0.16" if wide else "0.07 0.64 0.86 0.14")]
+            cues = [
+                lesson.SCENE,
+                f'<cue op="velody" id="velody" place="{"0.3 0.06 0.4 0.6" if wide else "0.18 0.16 0.64 0.42"}" mood="talk" palette="#ffd479 #ff9fb2 #8ec5ff" shape="0.3"></cue>',
+                _large("lead", str(req.get("to") or ""), 1.7, "0.08 0.7 0.84 0.16" if wide else "0.07 0.64 0.86 0.14"),
+            ]
             if occasion := str(req.get("occasion") or ""):
                 cues.append(_large("occasion", occasion, 1.0, "0.08 0.87 0.84 0.08" if wide else "0.07 0.79 0.86 0.07", 0.8))
         for cue in cues:
@@ -784,6 +811,7 @@ class Session:
             except Exception:
                 await self.tell({"type": "song", "device": self.device, "track": None})
                 raise
+
         if self.making:
             self.making.cancel()
         self.making = self.spawn(sing())
@@ -798,6 +826,7 @@ class Session:
 
     def perform(self, track: dict):
         import performance
+
         if not track.pop("anew", False) and performance.performs(self, track["id"]):  # her own new song, which began as soon as it was recorded, or one that goes on
             return
         if self.making:
@@ -843,6 +872,7 @@ def session(device: str) -> Session:
 
 # ------------------------------------------------------------------ what is ready before he asks
 
+
 def present() -> list[Session]:
     """The devices, the one that was used last first."""
     return sorted((s for s in SESSIONS.values() if s.hello), key=lambda s: (bool(s.pages), s.at), reverse=True)
@@ -852,6 +882,7 @@ async def produce(ask: str, hello: dict) -> Answer | None:
     if in_3d(ask):  # making a thing takes a good part of a card: only when he asks for it
         return None
     from lookup import look_up
+
     s = next((s for s in present() if s.hello is hello and s.watched()), None)
     if not s:
         return None
@@ -864,6 +895,7 @@ async def produce(ask: str, hello: dict) -> Answer | None:
     async def announce():
         await a.done.wait()
         await s.tell({"type": "next", "device": s.device, "asks": [p.ask for p in store().ready if p.stream.done.is_set()]})
+
     s.spawn(announce())
     return a
 
@@ -884,14 +916,17 @@ async def inner_life():
 
 # ------------------------------------------------------------------ the two sockets
 
+
 def how_it_went(m: dict) -> str:
     """One line about how smoothly a song ran on the phone, as its page counted it."""
     slow = "; ".join(f"{gap} ms ({str(what)[:90] or 'no script of the page'}, page busy {busy} ms)" for gap, what, busy in m.get("worst", [])[:6])
     steps = ", ".join(f"{k}: {share} %" for k, share in enumerate(m.get("at", [])) if share)
-    return (f'"{str(m.get("song"))[:60]}" {m.get("w")}x{m.get("h")}@{m.get("dpr")}: {m.get("frames")} frames of {m.get("beat")} ms, {m.get("late")} late '
-            f'({m.get("own")} because the page was busy), {m.get("over33")} over 33 ms, p99 {m.get("p99")} ms; time at each step of 0 (all) to 6 (least): {steps}; '
-            f'{m.get("slow", 0)} % drawn at half the pace of a hot phone; {m.get("drops")} times down, {m.get("rises")} times up, step {m.get("step")} at the end, heat {m.get("heat")}; '
-            f'mostly without {", ".join(map(str, m.get("without", []))) or "nothing"}; slowest: {slow or "none"}')
+    return (
+        f'"{str(m.get("song"))[:60]}" {m.get("w")}x{m.get("h")}@{m.get("dpr")}: {m.get("frames")} frames of {m.get("beat")} ms, {m.get("late")} late '
+        f"({m.get('own')} because the page was busy), {m.get('over33')} over 33 ms, p99 {m.get('p99')} ms; time at each step of 0 (all) to 6 (least): {steps}; "
+        f"{m.get('slow', 0)} % drawn at half the pace of a hot phone; {m.get('drops')} times down, {m.get('rises')} times up, step {m.get('step')} at the end, heat {m.get('heat')}; "
+        f"mostly without {', '.join(map(str, m.get('without', []))) or 'nothing'}; slowest: {slow or 'none'}"
+    )
 
 
 async def page_link(ws, device: str, app: bool = False):
@@ -937,6 +972,7 @@ async def page_link(ws, device: str, app: bool = False):
                 await s.clear()
             elif kind == "clock":
                 import performance
+
                 performance.clock(s, msg)
             elif kind == "pace":
                 log.info("pace %s: %s", device, how_it_went(msg))
@@ -957,6 +993,7 @@ async def watch_link(ws, device: str):
         with contextlib.suppress(ConnectionClosed):
             while True:
                 await ws.send(await news.get())
+
     sender = asyncio.create_task(pass_on())
     await s.watch(news, True)
     log.info("%s is watched, by %d now", device, len(s.watchers))
@@ -1024,27 +1061,33 @@ async def control_link(ws):
                 session(device).perform(msg["track"])
             elif kind == "prepare":
                 import performance
+
                 s = session(device)
                 s.spawn(performance.prepare(s.hello, msg["track"], song_model()))
             elif kind == "scout":
                 import point_dance
+
                 for track in msg["tracks"]:
                     if not await asyncio.to_thread(point_dance.known, track):
                         point_dance.scout(track, learning=False)
             elif kind == "dance":
                 import point_dance
+
                 await ws.send(json.dumps({"type": "facts", "id": msg["id"], "data": {"dance": await asyncio.to_thread(point_dance.asked_for, msg["track"])}}))
             elif kind == "lyrics":
                 import performance
+
                 asyncio.get_running_loop().call_soon(performance.late_lyrics, msg["track"])  # after a song that was sent just before
             elif kind == "wish":
                 import performance
+
                 await ws.send(json.dumps({"type": "facts", "id": msg["id"], "data": {"cannot": performance.wish(session(device), msg["wish"])}}, ensure_ascii=False))
             elif kind == "clear":
                 s = session(device)
                 if s.making and s.making is not s.play:
                     s.making.cancel()
                 import performance
+
                 if msg.get("anew"):
                     performance.start_anew(s)
                 if not msg.get("song"):
@@ -1083,8 +1126,7 @@ mimetypes.add_type("application/vnd.apple.mpegurl", ".m3u8")
 mimetypes.add_type("video/mp2t", ".ts")
 LASTING = "public, max-age=31536000, immutable"  # the name says what is in it
 FRESH = "no-cache"  # may be kept, but is asked for every time
-SHUT_IN = ("sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; "
-           "font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
+SHUT_IN = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
 
 
 @functools.lru_cache(4)
@@ -1092,9 +1134,11 @@ def policy(page: Path, changed: int) -> str:
     """What a page written by a model may do, whatever slips through: nothing foreign is loaded and nothing foreign runs."""
     own = re.search(r'<script type="importmap">(.*?)</script>', page.read_text(), re.S)
     known = f"'sha256-{base64.b64encode(hashlib.sha256(own[1].encode()).digest()).decode()}' " if own else ""
-    return (f"default-src 'none'; script-src 'self' {known}'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
-            "media-src 'self'; font-src 'self'; connect-src 'self' data: blob:; worker-src 'self' blob:; frame-src 'self' https://www.youtube.com; "
-            "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+    return (
+        f"default-src 'none'; script-src 'self' {known}'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+        "media-src 'self'; font-src 'self'; connect-src 'self' data: blob:; worker-src 'self' blob:; frame-src 'self' https://www.youtube.com; "
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    )
 
 
 def token_of(request) -> str:
@@ -1148,13 +1192,37 @@ def locate(path: str) -> tuple[Path, str] | None:
     """The file behind a path and how long a phone may keep it, or None outside the served folders."""
     if path == "/":
         path = "/index.html"
+    if path.startswith("/media/tiles/"):
+        name = path.removeprefix("/media/tiles/")
+        return (TILES / name, LASTING) if re.fullmatch(r"tile-[\w-]+\.webp", name) else None
     for prefix, root, keep in (("/songs/", SONGS, FRESH), ("/media/", DATA, LASTING), ("/fonts/", DATA / "fonts", FRESH), ("/", WEB, FRESH)):
         if path.startswith(prefix):
-            f = (root / path[len(prefix):]).resolve()
-            if TILES.resolve() in f.parents and (f.parent != TILES.resolve() or not f.name.startswith('tile-') or f.suffix != '.webp'):
+            f = (root / path[len(prefix) :]).resolve()
+            if (DATA / "tiles").resolve() in f.parents:
                 return None
             return (f, LASTING if path.startswith("/fonts/files/") else keep) if root.resolve() in f.parents else None
     return None
+
+
+_tile_reads = ThreadPoolExecutor(max_workers=4, thread_name_prefix="tile-read")
+_tile_pending = set()
+_tile_timeout = 3
+
+
+async def timed_tile(path):
+    _tile_pending.difference_update(job for job in tuple(_tile_pending) if job.done())
+    if len(_tile_pending) >= 4:
+        raise TimeoutError("surface readers busy")
+    job = _tile_reads.submit(read_tile, path)
+    _tile_pending.add(job)
+    return await asyncio.wait_for(asyncio.wrap_future(job), _tile_timeout)
+
+
+def read_tile(path):
+    from tile_index import opened_tile
+
+    with opened_tile(path) as stream:
+        return os.fstat(stream.fileno()), stream.read()
 
 
 @functools.lru_cache(64)
@@ -1166,11 +1234,11 @@ async def being_made(f: Path):
     """A picture, drawing or 3D thing that is still being made is worth waiting for."""
     job = painter.job(f) or vectors.job(f) or solids.job(f)
     if job:
-        shared = f.parent == TILES.resolve()
+        shared = f.parent == TILES
         try:
             work = asyncio.wrap_future(job)
             # Shared tiles outlive a viewer leaving the scene. Only their own callback retires the job.
-            await asyncio.wait_for(asyncio.shield(work) if shared else work, 200)
+            await asyncio.wait_for(asyncio.shield(work) if shared else work, 3 if shared else 200)
         except Exception as exc:  # noqa: BLE001 - the page does without it
             log.warning("%s was not made: %s", f.name, str(exc)[:200])
             if not shared and painter.painting.get(f.name) is job:
@@ -1233,17 +1301,29 @@ async def process_request(connection, request):
     if found is None:
         return connection.respond(403, "forbidden\n")
     f, keep = found
-    if f.parent == TILES.resolve() or MATERIALS.resolve() in f.parents:
-        await being_made(f)
-    if not f.is_file():
+    if f is None:
         return connection.respond(404, "not found\n")
-    stat = f.stat()
+    tile = path.startswith("/media/tiles/")
+    if tile or MATERIALS.resolve() in f.parents:
+        await being_made(f)
+    if tile:
+        try:
+            stat, tile_bytes = await timed_tile(f)
+        except FileNotFoundError:
+            return connection.respond(404, "not found\n")
+        except OSError:
+            return connection.respond(503, "surface storage unavailable\n")
+    else:
+        if not f.is_file():
+            return connection.respond(404, "not found\n")
+        stat = f.stat()
     tag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
     private_paper = paper.SHOWN.resolve() in f.parents
     if private_paper and not token_of(request):
         return connection.respond(403, "forbidden\n")
-    headers = Headers([("Content-Type", mimetypes.guess_type(f.name)[0] or "application/octet-stream"), ("Cache-Control", "no-store" if private_paper else keep),
-                       ("ETag", tag), ("Accept-Ranges", "bytes")])
+    headers = Headers(
+        [("Content-Type", mimetypes.guess_type(f.name)[0] or "application/octet-stream"), ("Cache-Control", "no-store" if private_paper else keep), ("ETag", tag), ("Accept-Ranges", "bytes")]
+    )
     if private_paper:
         headers["Content-Security-Policy"] = SHUT_IN
         headers["Referrer-Policy"] = "no-referrer"
@@ -1262,7 +1342,7 @@ async def process_request(connection, request):
         headers["Content-Encoding"] = "gzip"
         headers["Vary"] = "Accept-Encoding"
     else:
-        body = await asyncio.to_thread(f.read_bytes) if episode else f.read_bytes()
+        body = tile_bytes if tile else await asyncio.to_thread(f.read_bytes) if episode else f.read_bytes()
     if f.suffix == ".m3u8" and (token := token_of(request)):  # a player asks for the parts without the token of the list
         body = re.sub(rb"(?m)^([^#\s]+)$", rb"\1?token=" + token.encode(), body)
     m = re.fullmatch(r"bytes=(\d{1,15})-(\d{0,15})", request.headers.get("Range", ""))

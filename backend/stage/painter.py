@@ -1,4 +1,5 @@
 """Pictures painted on demand, cut out and changed, by the resident image model."""
+
 from __future__ import annotations
 
 import hashlib
@@ -17,7 +18,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageOps
 
-from common import DATA, MATERIALS, TILES
+from common import DATA, MATERIALS, TILES, texture_directory
 
 log = logging.getLogger("painter")
 PAINTER = "http://127.0.0.1:8188"
@@ -30,13 +31,14 @@ PICTURE_AREA = 800 * 1280
 
 # What the image model needs to hear every time, so that nobody who describes a picture has to know it.
 WHOLE = ", rich in detail, filling the whole frame from edge to edge, purely visual, without any lettering, captions or logos"
-ALONE = (", one single subject, whole and uncropped with free space around it, isolated on a seamless plain mid-grey background,"
-         " even light, no cast shadow, no ground")
+ALONE = ", one single subject, whole and uncropped with free space around it, isolated on a seamless plain mid-grey background, even light, no cast shadow, no ground"
 SAME = " Everything else stays exactly in place: the same composition, the same camera."
 
 # With pieces of a release before his eyes. They steer him only together with the words for their look, and those have to come first.
-RELEASE = ("{look}. Another picture of the same release as the reference pictures: the same artwork, graphic treatment, film, colours, light and material, but"
-           " another subject and another composition: {words}. Purely visual, no lettering, no logo, nobody from the reference pictures")
+RELEASE = (
+    "{look}. Another picture of the same release as the reference pictures: the same artwork, graphic treatment, film, colours, light and material, but"
+    " another subject and another composition: {words}. Purely visual, no lettering, no logo, nobody from the reference pictures"
+)
 EDGES = ". The image fills the whole frame from edge to edge, no paper border, no margin, no lettering, no logo"
 ARTWORK = DATA / "heard"  # where song_concept.py keeps them
 
@@ -60,8 +62,7 @@ MODELS = {
 
 
 def painter(path: str, body: dict | None = None, patience: float = 15) -> dict | None:
-    req = urllib.request.Request(PAINTER + path, data=json.dumps(body).encode() if body else None,
-                                 headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(PAINTER + path, data=json.dumps(body).encode() if body else None, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=patience) as r:
         answer = r.read()
     return json.loads(answer) if answer else None
@@ -135,16 +136,21 @@ def paint(key: str, prompt: str, size: tuple[int, int] | None, source: str | Non
         size = sized(MATERIALS / source, PICTURE_AREA)
         shown.append(PAINTER_INPUT / f"edit-{key}")
         shutil.copyfile(MATERIALS / source, shown[0])
-        graph |= {"source": node("LoadImage", image=shown[0].name),
-                  "fitted": node("ImageScale", image=["source", 0], upscale_method="lanczos", width=size[0], height=size[1], crop="disabled"),
-                  "seen": node("VAEEncode", pixels=["fitted", 0], vae=["lens", 0]),
-                  "guide": node("ReferenceLatent", conditioning=guide, latent=["seen", 0])}
+        graph |= {
+            "source": node("LoadImage", image=shown[0].name),
+            "fitted": node("ImageScale", image=["source", 0], upscale_method="lanczos", width=size[0], height=size[1], crop="disabled"),
+            "seen": node("VAEEncode", pixels=["fitted", 0], vae=["lens", 0]),
+            "guide": node("ReferenceLatent", conditioning=guide, latent=["seen", 0]),
+        }
         guide = ["guide", 0]
     for n, name in enumerate(artwork):
         shown.append(PAINTER_INPUT / f"like{n}-{key}{Path(name).suffix}")
         shutil.copyfile(ARTWORK / name, shown[-1])
-        graph |= {f"piece{n}": node("LoadImage", image=shown[-1].name), f"seen{n}": node("VAEEncode", pixels=[f"piece{n}", 0], vae=["lens", 0]),
-                  f"guide{n}": node("ReferenceLatent", conditioning=guide, latent=[f"seen{n}", 0])}
+        graph |= {
+            f"piece{n}": node("LoadImage", image=shown[-1].name),
+            f"seen{n}": node("VAEEncode", pixels=[f"piece{n}", 0], vae=["lens", 0]),
+            f"guide{n}": node("ReferenceLatent", conditioning=guide, latent=[f"seen{n}", 0]),
+        }
         guide = [f"guide{n}", 0]
     w, h = size
     graph |= {
@@ -154,14 +160,16 @@ def paint(key: str, prompt: str, size: tuple[int, int] | None, source: str | Non
         "sampler": node("KSamplerSelect", sampler_name="euler"),
         "noise": node("RandomNoise", noise_seed=seed(key)),
         "guider": node("CFGGuider", model=["klein", 0], positive=guide, negative=["none", 0], cfg=1.0),
-        "run": node("SamplerCustomAdvanced", noise=["noise", 0], guider=["guider", 0], sampler=["sampler", 0], sigmas=["steps", 0],
-                    latent_image=["canvas", 0]),
-        "picture": node("VAEDecode", samples=["run", 0], vae=["lens", 0])}
+        "run": node("SamplerCustomAdvanced", noise=["noise", 0], guider=["guider", 0], sampler=["sampler", 0], sigmas=["steps", 0], latent_image=["canvas", 0]),
+        "picture": node("VAEDecode", samples=["run", 0], vae=["lens", 0]),
+    }
     result = ["picture", 0]
     if cut:
-        graph |= {"thing": node("RemoveBackground", bg_removal_model=["scissors", 0], image=result, resolution=1024),
-                  "rest": node("InvertMask", mask=["thing", 0]),
-                  "alone": node("JoinImageWithAlpha", image=result, alpha=["rest", 0])}
+        graph |= {
+            "thing": node("RemoveBackground", bg_removal_model=["scissors", 0], image=result, resolution=1024),
+            "rest": node("InvertMask", mask=["thing", 0]),
+            "alone": node("JoinImageWithAlpha", image=result, alpha=["rest", 0]),
+        }
         result = ["alone", 0]
     # SaveImage can otherwise return the name of a temporary PNG removed by an earlier order.
     graph["out"] = node("SaveImage", images=result, filename_prefix=f"{key}-{time.time_ns()}")
@@ -170,19 +178,40 @@ def paint(key: str, prompt: str, size: tuple[int, int] | None, source: str | Non
     finally:
         for f in shown:
             f.unlink(missing_ok=True)
-    folder = TILES if tile else MATERIALS
-    part = folder / f"{key}.part"
     try:
         with Image.open(raw) as im:
             image = lift(im) if cut else im.convert("RGB")
             if work := tile or finish:
                 image = work(image)
-            image.save(part, "WEBP", quality=92 if tile else 88)
-        part.replace(folder / key)
+            if tile:
+                publish_tile(key, image)
+            else:
+                part = MATERIALS / f"{key}.part"
+                try:
+                    image.save(part, "WEBP", quality=88)
+                    part.replace(MATERIALS / key)
+                finally:
+                    part.unlink(missing_ok=True)
     finally:
-        part.unlink(missing_ok=True)
         raw.unlink(missing_ok=True)
     log.info("painted %s in %.1fs: %s", key, time.monotonic() - t0, prompt[:80])
+
+
+def publish_tile(key: str, image: Image.Image) -> None:
+    if Path(key).name != key or not key.startswith("tile-") or not key.endswith(".webp"):
+        raise ValueError("invalid tile key")
+    part = f".{key}.{time.time_ns()}.part"
+    with texture_directory(TILES) as folder:
+        fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                image.save(stream, "WEBP", quality=92)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(part, key, src_dir_fd=folder, dst_dir_fd=folder)
+        except BaseException:
+            os.unlink(part, dir_fd=folder)
+            raise
 
 
 def lift(im: Image.Image) -> Image.Image:
@@ -213,12 +242,14 @@ def cut(photo: str, patience: float = CUT_S) -> str:
             if im.has_transparency_data and im.convert("RGBA").getchannel("A").getextrema()[0] == 0:
                 return photo  # whoever published it has cut it out already
         shutil.copyfile(MATERIALS / photo, shown)
-        graph = {"source": node("LoadImage", image=shown.name),
-                 "shears": node("LoadBackgroundRemovalModel", bg_removal_name=CUTTER),
-                 "thing": node("RemoveBackground", bg_removal_model=["shears", 0], image=["source", 0], resolution=1024),
-                 "rest": node("InvertMask", mask=["thing", 0]),
-                 "alone": node("JoinImageWithAlpha", image=["source", 0], alpha=["rest", 0]),
-                 "out": node("SaveImage", images=["alone", 0], filename_prefix=f"{key}-{time.time_ns()}")}
+        graph = {
+            "source": node("LoadImage", image=shown.name),
+            "shears": node("LoadBackgroundRemovalModel", bg_removal_name=CUTTER),
+            "thing": node("RemoveBackground", bg_removal_model=["shears", 0], image=["source", 0], resolution=1024),
+            "rest": node("InvertMask", mask=["thing", 0]),
+            "alone": node("JoinImageWithAlpha", image=["source", 0], alpha=["rest", 0]),
+            "out": node("SaveImage", images=["alone", 0], filename_prefix=f"{key}-{time.time_ns()}"),
+        }
         raw = PAINTED / develop(order(graph, front=True, patience=patience), patience)["out"]["images"][0]["filename"]
         with Image.open(raw) as im:
             alpha = im.getchannel("A")
@@ -270,22 +301,23 @@ def edit(key: str, instruction: str) -> str:
 def order_pictures(cue: str, paint: bool = True, change: bool = True) -> str:
     """Starts the work behind every described or changed picture and leaves its key in the cue; the stage waits for the file.
     Without `paint` a described picture is left out; without `change` nothing is changed or redrawn either: what is there stays as it is."""
+
     def one(m: re.Match) -> str:
         tag = m[0]
         said = {k.lower(): html.unescape(v).strip() for k, v in re.findall(r'\sdata-([\w-]+)="([^"]*)"', tag)}
         if not change or not paint and said.get("picture"):
             return re.sub(r'\sdata-(?:picture|edit|world|artwork|motion|cut|as|parts)\b(?!-)(?:="[^"]*")?', "", tag)
-        cut = bool(re.search(r'\sdata-cut\b(?!-)', tag))
+        cut = bool(re.search(r"\sdata-cut\b(?!-)", tag))
         if said.get("picture"):
             shape = said.get("shape")
-            key = picture(said["picture"], shape if shape in SHAPES else "tall", said.get("world"), cut,
-                          tuple(re.findall(r"[0-9a-f]{12}-(?:art\d|tone)\.png", said.get("artwork", ""))))
+            key = picture(said["picture"], shape if shape in SHAPES else "tall", said.get("world"), cut, tuple(re.findall(r"[0-9a-f]{12}-(?:art\d|tone)\.png", said.get("artwork", ""))))
         elif said.get("edit") and re.fullmatch(r"[\w-]+\.(webp|jpe?g|png)", said.get("material", "")):
             cut, key = False, edit(said["material"], said["edit"])
         else:
             return tag if "motion" not in said else re.sub(r'\sdata-motion\b(?!-)(?:="[^"]*")?', "", tag)
         tag = re.sub(r'\sdata-(?:picture|edit|material|world|artwork|motion|cut)\b(?!-)(?:="[^"]*")?', "", tag)
         return tag[:7] + f' data-material="{key}"' + tag[7:]
+
     return FIGURE.sub(one, cue)
 
 
@@ -299,8 +331,9 @@ def survey(key: str, source: str) -> None:
         painting[source].result(60)
     t0 = time.monotonic()
     if surveying is None or surveying.poll() is not None:
-        surveying = subprocess.Popen(SURVEYOR, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-                                     env={**os.environ, "CUDA_VISIBLE_DEVICES": "", "HF_HUB_OFFLINE": "1"})
+        surveying = subprocess.Popen(
+            SURVEYOR, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env={**os.environ, "CUDA_VISIBLE_DEVICES": "", "HF_HUB_OFFLINE": "1"}
+        )
     surveying.stdin.write(json.dumps([str(MATERIALS / source), str(MATERIALS / key)]) + "\n")
     surveying.stdin.flush()
     if (said := surveying.stdout.readline()) != "\n":
