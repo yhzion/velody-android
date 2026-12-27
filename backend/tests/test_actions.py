@@ -94,9 +94,10 @@ class FakeSession:
     def steer(self, text):
         self.steered = getattr(self, "steered", []) + [text]
 
-    async def ask(self, text, buttons, ttl_s=180.0):
+    async def ask(self, text, buttons, ttl_s=180.0, by_word=False):
         """``PhoneSession.ask`` as the actions see it; the real one is used in test_gateway_faults.py."""
         self.finish(None)
+        self.by_word = by_word
         question = self.question = SimpleNamespace(id=f"q{len(self.questions)}", text=text, buttons=buttons, future=asyncio.get_running_loop().create_future())
         self.questions.append((text, [b["label"] for b in buttons]))
         await self.hold_haru()
@@ -1251,7 +1252,7 @@ class QuestionTest(ActionsCase):
         a = self.make({"template": "chat", "say": "어느 쪽으로 할까요?", "question": self.QUESTION, **plan})
         session = self.phone(a)
 
-        async def ask(text, buttons, ttl_s=180.0):
+        async def ask(text, buttons, ttl_s=180.0, by_word=False):
             session.questions.append((text, [b["label"] for b in buttons]))
             a.roles.plan = {"template": "chat", "say": "차가 좋겠네요."}
             return reply
@@ -1273,7 +1274,7 @@ class QuestionTest(ActionsCase):
             a, session = self.asked(reply)
             asks = session.ask
 
-            async def ask(text, buttons, ttl_s=180.0):
+            async def ask(text, buttons, ttl_s=180.0, by_word=False):
                 session.held, session.haru = False, object()
                 return await asks(text, buttons, ttl_s)
 
@@ -1305,7 +1306,7 @@ class QuestionTest(ActionsCase):
         a, session = self.asked("차로 해 줘")
         asks = session.ask
 
-        async def ask(*args):
+        async def ask(*args, **kwargs):
             reply = await asks(*args)
             a.roles.plan = {"template": "none"}
             return reply
@@ -1318,7 +1319,7 @@ class QuestionTest(ActionsCase):
         a, session = self.asked(None)
         replies = ["저쪽 테이블에 놔 주세요", "차로 해 줘"]
 
-        async def ask(text, buttons, ttl_s=180.0):
+        async def ask(text, buttons, ttl_s=180.0, by_word=False):
             session.questions.append(text)
             reply = replies.pop(0)
             a.roles.plan = {"template": "none"} if replies else {"template": "chat", "say": "차가 좋겠네요."}
@@ -1332,7 +1333,7 @@ class QuestionTest(ActionsCase):
         a, session = self.asked("저쪽 테이블에 놔 주세요")
         asks = session.ask
 
-        async def ask(*args):
+        async def ask(*args, **kwargs):
             reply = await asks(*args)
             a.roles.plan = {"template": "none"}
             await asyncio.sleep(0.05)
@@ -3669,10 +3670,11 @@ class ButtonOnlyTest(ActionsCase):
 
         run(flow())
 
-    def test_only_a_touch_makes_a_press_and_only_one_place_uses_it(self):
+    def test_only_a_touch_or_the_spoken_word_makes_a_press_and_only_one_place_uses_it(self):
         product = {path.name: path.read_text() for path in Path(actions.__file__).parent.glob("*.py")}
         made = [(name, line.strip()) for name, text in product.items() for line in text.splitlines() if re.search(r"(?<!class )\bPressed\(", line)]
-        self.assertEqual(made, [("voice_gateway.py", "await self.end_question(Pressed(answer, question.id))")])
+        self.assertEqual(made, [("voice_gateway.py", "await self.end_question(Pressed(answer, question.id))"),
+                                ("voice_gateway.py", 'await self.end_question(Pressed(self.question.buttons[0]["answer"], self.question.id))')])
         on_answer = product["voice_gateway.py"].split("async def on_answer", 1)[1].split("async def ", 1)[0]
         self.assertLess(on_answer.index('data.get("id") != question.id'), on_answer.index("Pressed("))
         self.assertLess(on_answer.index("answer not in {button"), on_answer.index("Pressed("))

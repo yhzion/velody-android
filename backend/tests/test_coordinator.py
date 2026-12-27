@@ -309,6 +309,12 @@ class PlaceTest(ActionsCase):
                     run(flow())
                     self.assertEqual((loop.decisions, read), (decided, []), "no button of it is read as his words")
 
+    def test_the_spoken_word_is_a_yes_and_never_sends_a_change_back(self):
+        """"벨로디, 승인" presses the first button: of "돌려보낼까요?" that would have been the end of the change."""
+        a, session = self.placed({}, Loop(stage="awaiting_approval"))
+        self.assertTrue(actions.by_word(a.dev_question(a.devloop.task)))
+        self.assertFalse(actions.by_word(a.unfit_question(a.devloop.task)))
+
     def test_a_change_taken_up_again_is_asked_about_once(self):
         loop = Loop(stage="failed")
         loop.reopen = lambda task_id: setattr(loop.task, "stage", "awaiting_approval") or loop.task

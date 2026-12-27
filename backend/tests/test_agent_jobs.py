@@ -584,6 +584,20 @@ class EntrustedTest(ActionsCase):
         for does in (picks, says_no):
             self.assertEqual(self.proposed(does, self.CHOICE)[0], [], "nothing is done outside")
 
+    def test_the_spoken_word_allows_what_was_asked_and_picks_nothing(self):
+        def by_word(act):
+            seen = []
+
+            async def looks(a, session, agent):
+                seen.append((actions.by_word(a.live_offers(session)["action"]["again"]), session.by_word))
+                session.finish(None)
+
+            self.proposed(looks, act)
+            return seen[0]
+
+        self.assertEqual(by_word(self.MAIL), (True, True))
+        self.assertEqual(by_word(self.CHOICE), (False, False), "it would have been the first of them, whatever that is")
+
     def test_a_choice_may_be_said_as_it_was_read_to_him(self):
         for words in ("2번", "두 번째 걸로 해 줘", "2026년 계약서"):
             async def says(a, session, agent):
