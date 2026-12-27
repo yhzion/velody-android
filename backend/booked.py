@@ -19,6 +19,7 @@ TICK_S = 5.0  # so often it is looked at what is due
 _WEEKDAYS = "월화수목금토일"
 _GROUPS = {"매일": range(7), "평일": range(5), "주말": (5, 6)}
 _LOOK_DAYS = 400  # further off than this nothing repeats
+_HOURS = {"time", "until", "every"}  # these say at what hours it is done, not on which days
 _GARBLED = "예약 시각이 틀리게 적혀서 예약하지 못했다. 언제 할지 다시 묻는다"
 NO_TIME = "몇 시에 할지 보스의 말에 없다. 몇 시인지 묻는다"
 PAST = "그 시각은 이미 지났다. 언제로 할지 묻는다"
@@ -80,6 +81,8 @@ def read(raw: Any, now: datetime) -> dict:
     if later and every and clock is None and until is not None:  # "5분 뒤부터 6시까지": the hours begin then
         start = now + timedelta(minutes=later)
         clock = start.hour * 60 + start.minute
+        if 0 < clock - until < 720:  # the end is just before the beginning: it is past, and no night of nearly a day is meant
+            raise ValueError(PAST)
     repeats = bool(weekdays or monthdays)
     if not repeats and first is None and last is None and clock is None and until is None:
         if (wait := later or every) is None:
@@ -104,6 +107,19 @@ def read(raw: Any, now: datetime) -> dict:
     if next_after(spec, now.timestamp()) is None:
         raise ValueError(PAST)
     return spec
+
+
+def moved(spec: dict, old: dict, new: Any, now: datetime) -> tuple[Any, dict]:
+    """``(when, spec)`` of a booking of time ``spec``, written as ``old``, that he moves to ``new``. Where ``new`` names hours only, its days stay, and
+    whether it repeats."""
+    said = {key: value for key, value in new.items() if value not in (None, "")} if isinstance(new, dict) else {}
+    if not said or not said.keys() <= _HOURS:
+        return new, read(new, now)
+    if "anchor" in spec and "time" in said and "until" not in said:  # an interval without end goes on from the new time
+        every = _minutes(said.get("every")) or spec["every"]
+        return {"every": every}, {"anchor": read({"time": said["time"]}, now)["once"], "every": every, "first": True}
+    when = {**{key: value for key, value in old.items() if key != "in"}, **said}
+    return when, read(when, now)
 
 
 def next_after(spec: dict, after: float) -> float | None:

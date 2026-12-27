@@ -2382,24 +2382,25 @@ class Actions:
 
             return Ready(cancel, settled=True)
         entry, now = entries[0], datetime.now()
-        spec = self._spec(raw, entry["remind"], now)
+        when, spec = self._timed(entry["remind"], partial(booked.moved, entry["spec"], entry["when"], raw.get("when"), now))
 
         async def move(phone) -> None:
-            entry.update(spec=spec, next=booked.next_after(spec, now.timestamp()))
+            entry.update(spec=spec, when=when, next=booked.next_after(spec, now.timestamp()))
             save_state(self.state)
             turn.say = f"네, 이제 {self._booked_words(spec, entry['remind'], now)}."
 
         return Ready(move, settled=True)
 
     @staticmethod
-    def _spec(raw: dict, remind: bool, now: datetime) -> dict:
+    def _timed(remind: bool, read: Callable[[], tuple[Any, dict]]) -> tuple[Any, dict]:
+        """``(when, spec)`` as ``read`` gives them, when so it may be booked."""
         try:
-            spec = booked.read(raw.get("when"), now)
+            when, spec = read()
         except ValueError as exc:
             raise Refused(str(exc)) from None
         if not remind and 0 < spec.get("every", 0) < booked.MIN_EVERY:
             raise Refused(f"맡긴 일은 {booked.MIN_EVERY}분보다 자주 되풀이하지 않는다. 간격을 늘려 달라고 한다")
-        return spec
+        return when, spec
 
     @staticmethod
     def _booked_words(spec: dict, remind: bool, now: datetime) -> str:
@@ -2413,7 +2414,7 @@ class Actions:
             raise Refused("무엇을 예약하라는 것인지 적히지 않아서 할 수 없었다")
         if not remind and self.agent is None:
             raise Refused("지금은 일을 맡을 수 없다")
-        spec = self._spec(raw, remind, now)
+        when, spec = self._timed(remind, lambda: (raw.get("when"), booked.read(raw.get("when"), now)))
         if len(self.state.get("booked", [])) >= booked.MOST:
             raise Refused("예약이 너무 많아서 더 하지 못했다. 하나를 취소하면 할 수 있다")
         order = order.strip()
@@ -2427,10 +2428,11 @@ class Actions:
         if not (what := phrases.spoken(order).rstrip(" .!")):
             raise Refused("무엇을 예약하라는 것인지 적히지 않아서 할 수 없었다")
         entry = {"id": secrets.token_hex(3), "what": what, "order": told or what, "remind": remind, "tab": tab, "device": session.device,
-                 "spec": spec, "next": booked.next_after(spec, now.timestamp())}
+                 "spec": spec, "when": when, "next": booked.next_after(spec, now.timestamp())}
 
         async def book(phone, agreed: bool = False) -> None:
-            self.state["booked"] = [*self.state.get("booked", []), {**entry, "agreed": agreed}]
+            due = max(entry["next"], datetime.now().timestamp())  # his yes may come after that time: then it is done at once, and not lost
+            self.state["booked"] = [*self.state.get("booked", []), {**entry, "next": due, "agreed": agreed}]
             save_state(self.state)
             turn.say = f"네, {self._booked_words(spec, remind, now)}."
 
@@ -2481,8 +2483,9 @@ class Actions:
             save_state(self.state)
             if missed:
                 log.info("booked %s was missed by %.0f s", entry["id"], now - due)
-                if following is None:
-                    self._tell_booked(entry["device"], f"{booked.moment(due, datetime.now())}에 예약하신 '{entry['what'][:40]}' 일은 제때 하지 못했어요.")
+                clock = datetime.now()
+                then = "" if following is None else f" 다음은 {booked.moment(following, clock)}에 {'알려 드릴게요' if remind else '할게요'}."
+                self._tell_booked(entry["device"], f"{booked.moment(due, clock)}에 예약하신 '{entry['what'][:40]}' 일은 제때 하지 못했어요.{then}")
             elif agent is None:
                 self.spawn(self._remind(entry, due))
             elif working:

@@ -5,6 +5,8 @@ import sys
 import unittest
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -89,6 +91,14 @@ class WhenTest(unittest.TestCase):
                     {"every": 0}, {"in": -1}, "내일", {"date": "2026-02-30", "time": "09:00"}):
             with self.assertRaises(ValueError, msg=raw):
                 booked.read(raw, NOW)
+
+    def test_hours_that_would_begin_after_their_end_are_not_stretched_over_the_night(self):
+        for raw in ({"in": 5, "every": 60, "until": "10:30"}, {"in": 30, "every": 60, "until": "11:00"}, {"in": 5, "every": 60, "until": "10:30", "days": ["매일"]}):
+            with self.assertRaises(ValueError, msg=raw):
+                booked.read(raw, NOW)
+        late = datetime(2026, 12, 27, 23)
+        self.assertEqual(runs({"in": 5, "every": 60, "until": "02:00"}, 10, late),
+                         [datetime(2026, 12, 27, 23, 5), datetime(2026, 12, 28, 0, 5), datetime(2026, 12, 28, 1, 5)])
 
     def test_how_she_says_it(self):
         for raw, said in (({"in": 30}, "30분 뒤에"), ({"time": "15:00"}, "오늘 오후 3시에"), ({"date": "2026-12-28", "time": "09:30"}, "내일 오전 9시 30분에"),
@@ -184,10 +194,16 @@ class BookedTest(ActionsCase):
         self.assertEqual((a.agent.jobs, a.state["booked"]), ([], []))
         self.assertIn("제때 하지 못했어요", session.reports[-1])
 
-        a, session = self.book(SERVER, plan("서버 상태 확인해 줘", days=["매일"], time="09:00"))
-        first = a.state["booked"][0]["next"]
-        self.due(a, late=booked.LATE_S + 60)
-        self.assertEqual((a.agent.jobs, a.state["booked"][0]["next"], len(session.reports)), ([], first + 86400, 1))
+    def test_a_missed_run_of_what_repeats_is_told_too(self):
+        for planned, words, late, then in ((plan("서버 상태 확인해 줘", days=["매일"], time="09:00"), SERVER, booked.LATE_S, "할게요"),
+                                           (plan("약 먹기", remind=True, days=["매일"], time="09:00"), "매일 9시에 약 먹으라고 알려 줘", actions.JOB_NEWS_S, "알려 드릴게요")):
+            a, session = self.book(words, planned)
+            first = a.state["booked"][-1]["next"]
+            a.state["booked"] = a.state["booked"][-1:]
+            self.due(a, late=late + 60)
+            self.assertEqual((a.agent.jobs, a.state["booked"][0]["next"]), ([], first + 86400), words)
+            self.assertIn("제때 하지 못했어요. 다음은", session.reports[-1], words)
+            self.assertTrue(session.reports[-1].endswith(f"{then}."), session.reports[-1])
 
     def test_he_sees_what_is_booked_and_cancels_it(self):
         a, session = self.book(SERVER, plan("서버 상태 확인해 줘", days=["매일"], time="09:00"))
@@ -239,6 +255,48 @@ class BookedTest(ActionsCase):
     def test_the_confirmation_names_the_first_time_of_an_interval(self):
         _, session = self.book("5분 뒤에 1시간마다 물 마시라고 알려 줘", plan("물 마시기", remind=True, **{"in": 5, "every": 60}))
         self.assertEqual(session.reports, ["네, 5분 뒤부터 1시간마다 알려 드릴게요."])
+
+    def move(self, booked_as: dict, to: dict, words: str = SERVER):
+        actions.STATE_FILE.unlink(missing_ok=True)  # nothing is booked yet
+        a, session = self.book(words, plan("서버 상태 확인해 줘", **booked_as))
+        self.assertEqual(len(a.state.get("booked", [])), 1, booked_as)
+        a.roles.plan = {"template": "later", "action": {"do": "move", "number": 1, "when": to}, "say": "바꿨어요."}
+        run(self.say(a, session, "서버 확인 예약 바꿔 줘"))
+        return a, session
+
+    def test_a_move_that_names_the_hour_only_keeps_the_days_and_the_repeating(self):
+        daily, window = {"days": ["매일"], "time": "09:00"}, {"date": "2026-12-30", "time": "09:00", "until": "18:00", "every": 60}
+        for old, new, said in ((daily, {"time": "10:00"}, "매일 오전 10시에"),
+                               ({"date": "2026-12-30", "time": "09:00"}, {"time": "10:00"}, "12월 30일 오전 10시에"),
+                               (window, {"every": 120}, "12월 30일 오전 9시부터 오후 6시까지 2시간마다"),
+                               (window, {"time": "10:00", "until": None}, "12월 30일 오전 10시부터 오후 6시까지 1시간마다"),
+                               ({"every": 30}, {"time": "16:00"}, "오늘 오후 4시부터 30분마다"),
+                               ({"in": 60}, {"time": "16:00"}, "오늘 오후 4시에"),
+                               (daily, {"date": "2026-12-28", "time": "10:00"}, "내일 오전 10시에")):
+            _, session = self.move(old, new)
+            self.assertEqual(session.reports[-1], f"네, 이제 {said} 해 두고 알려 드릴게요.", (old, new))
+
+    def test_an_interval_that_is_moved_stays_without_end(self):
+        a, session = self.move({"every": 30}, {"time": "16:00"})
+        a.roles.plan["action"]["when"] = {"time": "17:00"}
+        run(self.say(a, session, "서버 확인 예약 5시로 바꿔 줘"))
+        self.assertEqual(booked.next_after(a.state["booked"][0]["spec"], at(2027, 1, 10, 17, 10)), at(2027, 1, 10, 17, 30))
+
+    def test_a_yes_after_the_time_has_passed_does_the_work_at_once(self):
+        for when, left in (({"date": None, "time": "15:00"}, []), ({"days": ["매일"], "time": "15:00"}, [at(2026, 12, 28, 15)])):
+            actions.STATE_FILE.unlink(missing_ok=True)
+            a = self.make(plan("배송 조회해 줘", **when), agent=FakeAgent("됐어요"))
+            session = self.phone(a)
+
+            async def flow():
+                await self.say(a, session, "그거 3시에 해 줘")
+                with mock.patch.object(actions, "datetime", SimpleNamespace(now=lambda: datetime(2026, 12, 27, 16))):
+                    await self.press(session, actions.YES["answer"])
+                    await a.run_due()
+                    await asyncio.sleep(0.05)
+
+            run(flow())
+            self.assertEqual((a.agent.orders(), [entry["next"] for entry in a.state["booked"]]), (["배송 조회해 줘"], left), when)
 
     def test_a_time_he_has_not_given_books_nothing(self):
         a, session = self.book("서버 상태 확인하는 거 예약해 줘", plan("서버 상태 확인해 줘", days=["매일"]))
