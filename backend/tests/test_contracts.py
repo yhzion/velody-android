@@ -26,6 +26,7 @@ check = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(check)
 
 K = "app/src/main/java/io/github/yhzion/velody"
+# A new file of backend/stage/ that speaks to a page or to the gateway is added here.
 STAGE_FILES = ["backend/stage/director.py", "backend/stage/cards.py",
                "backend/stage/lesson.py", "backend/stage/performance.py"]
 
@@ -33,16 +34,11 @@ STAGE_FILES = ["backend/stage/director.py", "backend/stage/cards.py",
 SCANS = {
     "phone-to-gateway": [(K + "/voice/WireCodec.kt", r'put\("type", "([A-Za-z_]+)"', 1)],
     "gateway-to-phone": [
-        ("backend/voice_gateway.py", r"\bmsg\(\"([a-z_]+)", 1),
-        ("backend/actions.py", r"\bmsg\(\"([a-z_]+)", 1),
-        ("backend/speech.py", r"\bmsg\(\"([a-z_]+)", 1),
-        ("backend/connectors.py", r'\bmsg\("([a-z_]+)', 1),
+        ("backend/*.py", r"\bmsg\(\"([a-z_]+)", 1),
         ("backend/connectors.py", r'return "([a-z_]+)",', 1),
     ],
     "gateway-to-stage": [
-        (f, r'_(?:send|to_stage)\(\{"type": "([a-z_]+)', 1)
-        for f in ("backend/stage_link.py", "backend/voice_gateway.py",
-                  "backend/actions.py", "backend/support.py")
+        ("backend/*.py", r'_(?:send|to_stage)\(\{"type": "([a-z_]+)', 1),
     ],
     "stage-to-gateway": [
         (f, r'(?:tell|ws\.send\(json\.dumps)\(\{"type": "([a-z_]+)', 1)

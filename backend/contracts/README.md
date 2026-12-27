@@ -58,12 +58,15 @@ Python: `python3 backend/contracts/check.py examples`, `python3 backend/contract
 
 ## How to change
 
-1. Change the schema and its examples, keeping every valid example under the limit of its line.
-2. Run `python3 backend/contracts/check.py examples` and `python3 backend/contracts/check.py lint`.
+1. Read the shape where the code builds the message and where the other side reads it. Change the schema and its examples, keeping every valid example under the limit of its line. A new `type` also takes a valid and an invalid example and its row in the README of its line.
+2. Run `python3 backend/contracts/check.py examples` and `python3 backend/contracts/check.py lint`. `refused` is the right answer for an `-invalid` example; only `FAIL` is a failure.
 3. Run the Rust tool: `cargo run --locked --quiet --manifest-path backend/contracts/checker/Cargo.toml -- examples`, and compare its lines with the Python `examples` lines by `diff`.
-4. Bring the last release into a directory with `rm -rf /tmp/released && mkdir -p /tmp/released && git archive <tag> backend/contracts | tar -x --strip-components=2 -C /tmp/released`, then run `python3 backend/contracts/check.py compat /tmp/released` against it; NEW defaults to the directory of the tool.
-5. Until a release carries this directory, `rules/compat/released` stands for the last release; from the first such release, use that tag.
-6. Name a breaking or gated change as such in the request that brings it, with the `compat` result.
+4. Run `python3 backend/tests/run.py test_contracts test_contract_play` and the tests of what you changed: every message that a test makes the servers send is judged too, in any test file.
+5. A message that the product sends is never excused: it gets its `$def`. Where a test makes up a message and leaves fields out, complete the test's message. `backend/tests/contract_excused.json` is only for a test that needs a broken message.
+6. The tests find by themselves what any file directly in `backend/` sends. A new file in `backend/stage/` that speaks to a page or to the gateway is added to `STAGE_FILES` in `backend/tests/test_contracts.py` and to `PLACES` in `backend/tests/contract_messages.py`.
+7. Bring the last release into a directory with `rm -rf /tmp/released && mkdir -p /tmp/released && git archive <tag> backend/contracts | tar -x --strip-components=2 -C /tmp/released`, then run `python3 backend/contracts/check.py compat /tmp/released` against it; NEW defaults to the directory of the tool.
+8. Until a release carries this directory, `rules/compat/released` stands for the last release; from the first such release, use that tag.
+9. Name a breaking or gated change as such in the request that brings it, with the `compat` result.
 
 ## Choice
 
