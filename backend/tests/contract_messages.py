@@ -14,27 +14,27 @@ judged and its value is not. A message with a ``**spread`` loosens its ``$def``
 of required and branch choice as well. A dict that a local name holds is
 followed to the narrow call that takes it, and the calls in the head of a
 compound statement (``if await session.send_json(...) is False:``) are read
-like any other.
-
-``Session.send`` fills ``id`` on ``moment`` and ``clear`` and ``seq`` on
-``cue`` itself; those keys count as written there.
+like any other. ``Session.send`` fills ``id`` on ``moment`` and ``clear`` and
+``seq`` on ``cue`` itself; those keys count as written there.
 
 What this cannot see: a type or a field that only a run knows (``msg(kind,
 **fields)``), anything behind a ``**spread``, a condition whose field is
-written dynamically, and dicts that reach a narrow place through anything but
-a local name. The runtime watch (``contract_watch``) judges those wherever a
-test drives the builder.
+written dynamically, and dicts that reach a narrow place through anything
+but a local name; the runtime watch (``contract_watch``) judges those.
 
 The page's JavaScript is read as text, the text of the file and not its lines,
 so that a literal set over several of them is read all the same: every
 ``send({ type: 'x', ... })``, ``tell({ type: 'x', ... })`` and
-``JSON.stringify({ type: 'x', ... })`` is judged on the keys it names -- a key
-the ``$def`` does not have, and, unless it spreads, a required key that is
-missing. A key written bare (``{ type: 'x', a }``) counts. Their values are
-expressions, so no value is judged. Kotlin is not read this way: its keys sit
-in ``.put(...)`` chains over several lines and behind conditions
-(``WireCodec.kt``), so a simple reader cannot pair them; what the app sends is
-held to the text scan only.
+``JSON.stringify({ type: 'x', ... })`` is judged as a Python message is: a key
+the ``$def`` does not have and, unless it spreads, a required key that is
+missing, a refusal; a key of an object the message carries is not a key of the
+message, and a key written bare (``{ type: 'x', a }``) counts. A value written
+out as a constant (``action: 'resume'``, ``on: true``, a number) is judged
+against the ``const``, ``enum`` and ``type`` of its field; any other
+expression only a run knows, so it takes any value. Kotlin is not read this
+way: its keys sit in ``.put(...)`` chains over several lines and behind
+conditions (``WireCodec.kt``), so a simple reader cannot pair them; what the
+app sends is held to the text scan only.
 """
 import ast
 import copy
@@ -55,9 +55,9 @@ BY_FIRST_ARG = "by first argument"  # _pass_on: a page when its first argument s
 # the page's JavaScript, read as text
 PAGE_TO_STAGE = "stage-page/page-to-stage"
 PAGE_TO_APP = "page-app/page-to-app"
-JS_CALL = re.compile(r"\b(send|tell|JSON\.stringify)\(\{\s*type:\s*'([A-Za-z_]+)'([^}]*)")
-JS_KEY = re.compile(r"(?:^|[{,\s])([A-Za-z_][A-Za-z0-9_]*)\s*:")
-JS_SHORT = re.compile(r"[{,]\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?=[,}]|$)")
+JS_CALL = re.compile(r"\b(send|tell|JSON\.stringify)\(\{\s*type:\s*'([A-Za-z_]+)'")
+JS_ENTRY = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)", re.DOTALL)
+JS_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 PLACES = {
     "voice_gateway.py": {"msg": PHONE, "_to_stage": TO_STAGE},
@@ -65,21 +65,72 @@ PLACES = {
     "speech.py": {"msg": PHONE},
     "connectors.py": {"msg": PHONE},
     "stage_link.py": {"_send": TO_STAGE},
-    "stage/director.py": {"send": TO_PAGE, "tell": TO_GATEWAY, "_tell_watchers": TO_PAGE,
-                          "show_watchers": TO_PAGE, "_pass_on": BY_FIRST_ARG,
-                          "ws.send": TO_GATEWAY},
+    "stage/director.py": {"send": TO_PAGE, "tell": TO_GATEWAY, "_tell_watchers": TO_PAGE, "show_watchers": TO_PAGE,
+                          "_pass_on": BY_FIRST_ARG, "ws.send": TO_GATEWAY},
     "stage/cards.py": {"send": TO_PAGE, "tell": TO_GATEWAY, "_pass_on": BY_FIRST_ARG},
     "stage/lesson.py": {"send": TO_PAGE, "tell": TO_GATEWAY},
     "stage/performance.py": {"send": TO_PAGE, "tell": TO_GATEWAY, "_send": TO_PAGE,
                              "_pass_on": BY_FIRST_ARG},
 }
 
-# keys that a narrow place fills in itself, per source and direction and type:
-# Session.send stamps the screen number on moment and clear, and the order of a cue.
+# keys a narrow place fills in itself: Session.send stamps the screen number on moment and clear, and a cue's order.
 FILLED = {(rel, TO_PAGE): {"moment": ["id"], "clear": ["id"], "cue": ["seq"]}
           for rel in ("stage/director.py", "stage/lesson.py", "stage/performance.py")}
 
-CHANGES = "change the contract per backend/contracts/README.md"
+
+def _changes(name):
+    """What a refusal says leads on: the file of the schema and "How to change" in the README."""
+    return f'see backend/contracts/{name}.schema.json and "How to change" in backend/contracts/README.md'
+
+
+def _js_constant(text):
+    """The JSON value of a constant written out, else None: anything else only a run knows."""
+    t = text.strip()
+    if t in ("true", "false", "null") or re.fullmatch(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", t):
+        return json.loads(t)
+    m = re.fullmatch(r"'([^'\\\n]*)'|\"([^\"\\\n]*)\"", t)
+    return None if m is None else (m[1] if m[1] is not None else m[2])
+
+
+def _written(text, start):
+    """The keys of an object literal with the text of each value; `None` where the key stands
+    bare. Strings and nestings are counted: a key of what it carries is not a key of the message."""
+    written, spread, buf, depth, quote = {}, False, [], 1, ""
+
+    def take():
+        nonlocal spread
+        entry = "".join(buf).strip(); buf.clear()
+        if entry.startswith("..."):
+            spread = True
+        elif (m := JS_ENTRY.fullmatch(entry)):
+            written[m[1]] = m[2]
+        elif JS_NAME.fullmatch(entry):
+            written[entry] = None
+
+    i = start
+    while i < len(text):
+        c = text[i]
+        if quote:
+            buf.append(c)
+            if c == "\\" and i + 1 < len(text):
+                buf.append(text[i + 1]); i += 1
+            elif c == quote:
+                quote = ""
+        elif c in "'\"":
+            quote = c; buf.append(c)
+        elif c in "{[":
+            depth += 1; buf.append(c)
+        elif c == "}" and depth == 1:
+            break
+        elif c in "}]":
+            depth -= 1; buf.append(c)
+        elif c == "," and depth == 1:
+            take()
+        else:
+            buf.append(c)
+        i += 1
+    take()
+    return written, spread
 
 
 def _constant(node):
@@ -122,9 +173,7 @@ def _schemas(root):
 
 
 def _instance(msg, fills):
-    """The message as it stands: the values written out. A key whose value is only known at
-    run time stands with a placeholder, and in the set it returns; so does a key the narrow
-    place stamps itself."""
+    """The message as it stands: the values written out; a key only a run knows, or one the place stamps, is None and relaxed."""
     instance, relaxed = {}, set()
     for key, node in msg.keys.items():
         value = _constant(node)
@@ -140,8 +189,7 @@ def _instance(msg, fills):
 
 
 def _drop_required(node):
-    """Every required list and every branch choice of a schema, for a message that spreads:
-    what it does not write may come, and which shape it takes is only known at run time."""
+    """Every required list and branch choice gone, for a message that spreads."""
     if isinstance(node, dict):
         node.pop("required", None)
         node.pop("oneOf", None)
@@ -153,9 +201,7 @@ def _drop_required(node):
 
 
 def _relax(node, keys):
-    """The keys whose value only a run knows take any value and leave every required list,
-    in a branch and in a condition alike: their presence is all that is judged. The walk
-    stays out of nested fields: a key of the message is not a key of what it carries."""
+    """A relaxed key takes any value and leaves every required list; the walk stays out of properties and items."""
     if isinstance(node, dict):
         known = node.get("properties")
         if isinstance(known, dict):
@@ -175,8 +221,7 @@ _VALIDATORS = {}
 
 
 def _validator(schemas, name, kind, relaxed, spread):
-    """The one validator of a $def; a relaxed key takes any value and leaves every required
-    list, and a message that spreads loosens its $def of required and branch choice as well."""
+    """The one validator of a $def; a relaxed key takes any value, a spread loosens required and branch choice."""
     key = (name, kind, frozenset(relaxed), spread)
     if key not in _VALIDATORS:
         schema = copy.deepcopy(schemas[name])
@@ -196,17 +241,11 @@ def _line(name, kind, place, error):
         what = "the $def has no such key -- write the key the contract names"
     else:
         what = check.one_line(error.message)
-    return f"{name} {kind} at {place}: refused at {path}: {what} -- " + CHANGES
+    return f"{name} {kind} at {place}: refused at {path}: {what} -- {_changes(name)}"
 
 
-def _judge(defs, schemas, name, kind, msg, place, spread, fills):
-    """The lines about one message that its $def does not take, one per refusal path.
-    The values written out are judged as they stand; the keys whose value is only known at
-    run time are relaxed out of every required list, and jsonschema judges the rest."""
-    if (name, kind) not in defs:
-        return [f"{name} {kind} at {place}: refused at /type: the schema has no $def for {kind} -- "
-                f"add the $def per backend/contracts/README.md, or remove the sender"]
-    instance, relaxed = _instance(msg, fills)
+def _lines(schemas, name, kind, instance, relaxed, spread, place):
+    """The lines about one message that its $def does not take, one per refusal path."""
     lines, told = [], set()
     for error in _validator(schemas, name, kind, relaxed, spread).iter_errors(instance):
         path = check.first_reason([error])
@@ -216,13 +255,32 @@ def _judge(defs, schemas, name, kind, msg, place, spread, fills):
     return lines
 
 
+def _judge(defs, schemas, name, kind, msg, place, spread, fills):
+    """The lines about one message that its $def does not take."""
+    if (name, kind) not in defs:
+        return [f"{name} {kind} at {place}: refused at /type: the schema has no $def for {kind}; add the $def or remove the sender -- {_changes(name)}"]
+    instance, relaxed = _instance(msg, fills)
+    return _lines(schemas, name, kind, instance, relaxed, spread, place)
+
+
+def _judge_js(defs, schemas, name, kind, written, spread, place):
+    """The lines about one page message that its $def does not take."""
+    if (name, kind) not in defs:
+        return [f"{name} {kind} at {place}: refused at /type: the schema has no $def for {kind}; add the $def or remove the sender -- {_changes(name)}"]
+    instance, relaxed = {"type": kind}, set()
+    for key, value in written.items():
+        value = _js_constant(value) if value is not None else None
+        if value is None:  # a bare key, an expression, or null: only its presence is judged
+            relaxed.add(key)
+        instance[key] = value
+    return _lines(schemas, name, kind, instance, relaxed, spread, place)
+
+
 class Read:
-    """What reading the sources found: a refusal line per message a contract does not take,
-    and per direction how many messages were read."""
+    """A refusal line per message a contract does not take, and per direction how many were read."""
 
     def __init__(self):
-        self.refusals = []
-        self.counts = {}
+        self.refusals, self.counts = [], {}
 
     def seen(self, name):
         self.counts[name] = self.counts.get(name, 0) + 1
@@ -232,9 +290,7 @@ class _Field:
     """A dict or a msg call written in the source: the type it names, its keys, whether it spreads."""
 
     def __init__(self, kind, keys, spread):
-        self.type = kind
-        self.keys = keys
-        self.spread = spread
+        self.type, self.keys, self.spread = kind, keys, spread
 
 
 def _typed_dict(node):
@@ -258,20 +314,9 @@ def _calls_of(node):
     return out
 
 
-def _calls_of_head(heads):
-    """The calls in the head parts of a compound statement: its test, its iterable, its with-items."""
-    out = []
-    for head in heads:
-        out += _calls_of(head)
-    return out
-
-
 class _Reader:
     def __init__(self, root, defs, schemas):
-        self.root = Path(root)
-        self.defs = defs
-        self.schemas = schemas
-        self.out = Read()
+        self.root, self.defs, self.schemas, self.out = Path(root), defs, schemas, Read()
 
     def read(self):
         for rel in PLACES:
@@ -281,38 +326,17 @@ class _Reader:
         return self.out
 
     def _web(self):
-        """The page's messages written down in JavaScript, held against their contracts.
-        The text of the file is read, not its lines: a literal may be set over several of them."""
+        """The page's JavaScript messages, held against their contracts; the file's text is read, not its lines."""
         for path in sorted((self.root / "backend" / "stage" / "web").glob("*.js")):
             text = path.read_text(errors="replace")
             for m in JS_CALL.finditer(text):
-                call, kind, rest = m.groups()
+                call, kind = m.group(1), m.group(2)
                 no = text.count("\n", 0, m.start()) + 1
                 name = PAGE_TO_APP if call == "tell" else PAGE_TO_STAGE
-                place = f"backend/stage/web/{path.name}:{no}"
-                rest = rest.strip()
-                written = (set(JS_KEY.findall(rest)) | set(JS_SHORT.findall(rest))) - {"type"}
-                spread = "..." in rest
+                written, spread = _written(text, m.end())
                 self.out.seen(name)
-                defs = {d: body for (n, d), body in self.defs.items() if n == name}
-                if kind not in defs:
-                    self.out.refusals.append(
-                        f"{name} {kind} at {place}: refused at /type: the schema has no $def for {kind} -- "
-                        f"add the $def per backend/contracts/README.md, or remove the sender")
-                    continue
-                body = defs[kind]
-                props = set(body.get("properties") or {})
-                for key in sorted(written - props - {"type"}):
-                    self.out.refusals.append(
-                        f"{name} {kind} at {place}: refused at /{key}: the $def has no such key -- "
-                        f"write the key the contract names, or {CHANGES}")
-                if not spread:
-                    missing = [k for k in body.get("required", []) if k != "type" and k not in written]
-                    if missing:
-                        self.out.refusals.append(
-                            f"{name} {kind} at {place}: refused at /{', /'.join(missing)}: the $def requires "
-                            f"{'it' if len(missing) == 1 else 'these'} -- write "
-                            f"{'it' if len(missing) == 1 else 'them'} here, or {CHANGES}")
+                self.out.refusals += _judge_js(self.defs, self.schemas, name, kind, written, spread,
+                                               f"backend/stage/web/{path.name}:{no}")
 
     def _functions(self, node, rel):
         """Functions at any depth, each once, with the statements of its own scope."""
@@ -336,22 +360,20 @@ class _Reader:
                 blocks = [st.body, st.orelse, st.finalbody] + [h.body for h in st.handlers]
                 heads = [h.type for h in st.handlers if h.type is not None]
             elif isinstance(st, (ast.With, ast.AsyncWith)):
-                blocks = [st.body]
-                heads = [item.context_expr for item in st.items]
+                blocks = [st.body]; heads = [item.context_expr for item in st.items]
             elif isinstance(st, (ast.If, ast.While)):
-                blocks = [st.body, st.orelse]
-                heads = [st.test]
+                blocks = [st.body, st.orelse]; heads = [st.test]
             elif isinstance(st, (ast.For, ast.AsyncFor)):
-                blocks = [st.body, st.orelse]
-                heads = [st.iter]
+                blocks = [st.body, st.orelse]; heads = [st.iter]
             elif isinstance(st, ast.Match):
                 blocks = [case.body for case in st.cases]
                 heads = [st.subject] + [case.guard for case in st.cases if case.guard is not None]
             else:
                 blocks = heads = None
             if blocks:
-                for call in _calls_of_head(heads):  # a narrow call in the head is judged too
-                    self._call(call, held, rel)
+                for head in heads:  # a narrow call in the head is judged too
+                    for call in _calls_of(head):
+                        self._call(call, held, rel)
                 for block in blocks:  # what a name holds flows into the blocks below it
                     if block:
                         self._body(block, held, rel)
@@ -362,8 +384,8 @@ class _Reader:
     def _call(self, call, held, rel):
         table = PLACES[rel]
         func = call.func
-        receiver = ast.unparse(func.value) if isinstance(func, ast.Attribute) else ""
-        if isinstance(func, ast.Attribute) and func.attr == "send" and receiver == "ws" and "ws.send" in table:
+        if isinstance(func, ast.Attribute) and func.attr == "send" and "ws.send" in table \
+                and ast.unparse(func.value) == "ws":
             self._dict_args(call, table["ws.send"], held, rel)
             return
         name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
@@ -402,10 +424,8 @@ class _Reader:
                     and ast.unparse(arg.func.value) == "json":
                 arg = arg.args[0]  # ws.send(json.dumps({...})): the dict is what the message is
             field = None
-            if isinstance(arg, ast.Dict):
-                kind = _typed_dict(arg)
-                if kind is not None:
-                    field = self._literal_field(arg)
+            if isinstance(arg, ast.Dict) and (kind := _typed_dict(arg)) is not None:
+                field = self._literal_field(arg)
             elif isinstance(arg, ast.Name) and isinstance(held.get(arg.id), _Field):
                 field = held[arg.id]
             if field is not None:

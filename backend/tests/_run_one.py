@@ -1,13 +1,12 @@
 """Run one test file, with the contract watch put on after the file loads.
 
     python3 -m tests._run_one test_music        (from backend/)
-    python3 backend/tests/_run_one.py test_music  (from anywhere)
 
-The test module is imported first: it sets its environment and imports
-the product code. Only then is contract_watch imported, which installs
-the wrappers on the modules already in place. unittest runs as before;
-afterwards, unexcused refusals fail the file, and excuses that matched
-nothing in this file are printed as a hint.
+The test module is imported first: it sets its environment and imports the
+product code; only then is contract_watch imported, which installs the
+wrappers on the modules already in place. After unittest, unexcused refusals
+fail the file, and excuses that matched nothing in this file are printed
+as a hint.
 """
 import importlib
 import importlib.util
@@ -49,10 +48,12 @@ def main(argv):
     result = unittest.TextTestRunner(verbosity=1).run(suite)
     ok = result.wasSuccessful()
     for direction, name, path_, place in contract_watch.REFUSALS:
-        print(f"CONTRACT {direction} {name} at {place}: refused at {path_} -- "
-              "change the contract per backend/contracts/README.md or fix the code at "
-              f"{place}; if a test made it up, complete it or add a line to "
-              "backend/tests/contract_excused.json (test, direction, type, path, reason)", file=sys.stderr)
+        if direction == "watch/error":
+            print(f"CONTRACT {direction} {name} at {place}: the watch itself broke; the server went on", file=sys.stderr)
+        else:
+            print(f"CONTRACT {direction} {name} at {place}: refused at {path_} -- {contract_watch.see(direction)}, "
+                  f"or fix the code at {place}; if a test made it up, complete it or add a line to "
+                  "backend/tests/contract_excused.json (test, direction, type, path, reason)", file=sys.stderr)
         ok = False
     for i, entry in enumerate(contract_watch.EXCUSES):
         if entry.get("test") == stem and i not in contract_watch.USED_EXCUSES:

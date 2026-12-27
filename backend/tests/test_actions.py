@@ -2939,6 +2939,25 @@ class MusicTest(ActionsCase):
             run(flow())
         self.assertEqual(a.state["played"][0]["video"], {"title": "처음 MV", "channel": "가 채널"}, "the radio has it the next time")
 
+    def test_the_radio_still_queues_a_track_stored_before_duration_ms_was_kept(self):
+        """2026-12-25: tracks kept in the state before the gateway stored ``duration_ms`` have no
+        ``duration_ms``, and the radio builds its queue message out of them as they stand
+        (test_a_song_of_the_radio, beside the whole one)."""
+        a, session = self.make(), FakeSession()
+        folder = Path(self.tmp.name)
+        (folder / "likely22.m4a").write_bytes(b"local fixture")
+        a.state["played"] = [{"id": "likely22", "artist": "가", "title": "옛 노래"}]  # kept before duration_ms was stored
+
+        async def flow():
+            await a.play(session, [track(id="first111", title="처음")], "처음")
+            await a.on_control(session, {"type": "playback", "track_id": "first111", "remaining": 0, "playing": True})
+            await asyncio.gather(*a._background)
+            queued = [m for m in session.of("music") if m["action"] == "queue"]
+            self.assertEqual([t["id"] for t in queued[0]["tracks"]], ["likely22"])
+
+        with mock.patch.object(actions, "MEDIA_DIR", folder):
+            run(flow())
+
     def test_a_song_that_is_still_being_made_ready_is_staged_when_it_is(self):
         a, session = self.make(), FakeSession()
         folder = Path(self.tmp.name)

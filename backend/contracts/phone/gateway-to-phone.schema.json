@@ -314,7 +314,6 @@
           ],
           "required": [
             "artist",
-            "duration_ms",
             "id",
             "title",
             "url"
@@ -324,6 +323,7 @@
               "type": "string"
             },
             "duration_ms": {
+              "description": "Absent from songs kept before the gateway stored it, which the radio queues again; the phone reads 0.",
               "type": "integer"
             },
             "id": {
@@ -441,7 +441,6 @@
             "type": "object",
             "required": [
               "artist",
-              "duration_ms",
               "id",
               "title"
             ],
@@ -450,6 +449,7 @@
                 "type": "string"
               },
               "duration_ms": {
+                "description": "Absent from songs kept before the gateway stored it, which the radio queues again; the phone reads 0.",
                 "type": "integer"
               },
               "id": {

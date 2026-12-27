@@ -1,11 +1,9 @@
 """The contract watch. Importing this module puts it on: every later call
 through a narrow place is held against the $def of its type, and a refusal
-is recorded, not raised.
-
-``backend/tests/_run_one.py`` imports the test module first (tests set
-their environment there), then imports this module, then runs unittest.
-No product code changes: wrappers only, installed on the classes and
-modules already imported (or imported here, after the test module).
+is recorded, not raised. No product code changes: wrappers only, installed
+on the classes and modules already imported (or imported here, after the
+test module, which ``_run_one.py`` imports first, so that tests set their
+environment before the wrappers go on).
 
 A refusal is excused only by a line in ``contract_excused.json`` naming
 this test file, direction, type and refusal path. An excuse that matched
@@ -74,17 +72,11 @@ def _excused(line, direction, name, path):
 
 def _paths(errors):
     """Every refusal path of one message, in the order of their kind, none twice."""
-    out = []
-    for error in errors:
-        path = check.first_reason([error])
-        if path not in out:
-            out.append(path)
-    return out
+    return list(dict.fromkeys(check.first_reason([e]) for e in errors))
 
 
 def judge(line, direction, place, inst):
-    """Hold one built message against the $def of its type. Every refusal path is kept,
-    and each is excused by itself. Record, never raise."""
+    """Hold one built message against the $def of its type; every refusal path kept, record, never raise."""
     if not isinstance(inst, dict):
         _record(line, direction, place, inst, "/type")
         return
@@ -106,8 +98,9 @@ def judge(line, direction, place, inst):
         _record(line, direction, place, inst, path)
 
 
-def _record(line, direction, place, inst, path):
-    name = inst.get("type") if isinstance(inst, dict) else "?"
+def _record(line, direction, place, inst, path, name=None):
+    if name is None:
+        name = inst.get("type") if isinstance(inst, dict) else "?"
     if not isinstance(name, str):
         name = "?"
     if _excused(line, direction, name, path):
@@ -117,8 +110,14 @@ def _record(line, direction, place, inst, path):
         REFUSALS.append(row)
 
 
+def see(name):
+    """What a refusal says leads on: the file of the schema and "How to change" in the README."""
+    return f'see backend/contracts/{name}.schema.json and "How to change" in backend/contracts/README.md'
+
+
 def _judge_exchange(self, code, obj):
-    """Handler._send: judge the JSON exchange against its $def by method, path, status."""
+    """Handler._send: judge the JSON exchange against its $def by method, path, status; the server goes on whatever the watch does."""
+    name = None
     try:
         method, path = self.command, self.path
         if method == "GET" and path == "/health" and code == 200:
@@ -129,22 +128,15 @@ def _judge_exchange(self, code, obj):
             name = "post-404"
         else:
             return  # media exchanges go out through media_route, not _send
-        inst = {
-            "request": {"headers": dict(self.headers), "method": method, "path": path},
-            "response": {
-                "body": obj,
-                "headers": {
-                    "Content-Type": "application/json; charset=utf-8",
-                    "Content-Length": str(len(json.dumps(obj, ensure_ascii=False).encode("utf-8"))),
-                    "Connection": "close",
-                },
-                "status": code,
-            },
-        }
-        for path in _paths(_validator("bridge", "exchange", name).iter_errors(inst)):
-            _record("bridge", "exchange", "Handler._send", inst, path)
-    except Exception:
-        pass  # the watch never breaks the server it watches
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        inst = {"request": {"headers": dict(self.headers), "method": method, "path": path},
+                "response": {"body": obj, "status": code,
+                             "headers": {"Content-Type": "application/json; charset=utf-8",
+                                         "Content-Length": str(len(body)), "Connection": "close"}}}
+        for p in _paths(_validator("bridge", "exchange", name).iter_errors(inst)):
+            _record("bridge", "exchange", "Handler._send", inst, p, name)
+    except Exception as error:
+        _record("watch", "error", f"Handler._send ({check.one_line(error)})", None, "/watch", "contract_watch")
 
 
 def install():

@@ -12,7 +12,7 @@ The schemas in this directory decide what each side may send. When prose differs
 | bridge | 8120, HTTP | `bridge/exchange.schema.json` | Bridge: `backend/server.py`; caller: the client | client |
 | page-app | inside the app, `window.velody` and `velodyNative` | `page-app/page-to-app.schema.json`, `page-app/app-to-page.schema.json` | Page: `backend/stage/web/stage.js`; app: `app/src/main/java/io/github/yhzion/velody/ui/StageLink.kt` | app |
 
-The README of each line says who may open it, in what order messages come, who sends and reads each one, what happens when it breaks, and where the two ends differ today.
+The README of each line says who may open it, in what order messages come, who sends and reads each one, what happens when it breaks, and where the two ends differ today. The cast (`backend/stage/cast.py`) relays the phone's screen and sound to the stage app on its own line; it has no contract yet (#359).
 
 ## Form
 

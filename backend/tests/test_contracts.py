@@ -9,6 +9,7 @@ runs is judged by contract_watch, put on by _run_one.
 """
 import importlib.util
 import re
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -159,6 +160,19 @@ class MessagesTest(unittest.TestCase):
         for refusal in report.refusals:
             print(refusal)  # whole, whatever the test summary does with long lines
         self.assertEqual([], bad)
+
+
+class CheckerTest(unittest.TestCase):
+    """check.py itself, run as "How to change" in the README asks: lint, examples, and compat with the last release."""
+
+    def test_lint_examples_and_compat(self):
+        released = str(ROOT / "backend/contracts/rules/compat/released")
+        for args in (["lint"], ["examples"], ["compat", released]):
+            with self.subTest(mode=args[0]):
+                said = subprocess.run([sys.executable, str(ROOT / "backend/contracts/check.py"), *args],
+                                      capture_output=True, text=True, cwd=ROOT).stdout
+                bad = [line for line in said.splitlines() if line.startswith("FAIL")]
+                self.assertEqual([], bad, f"check.py {' '.join(args)} failed:\n{said}")
 
 
 if __name__ == "__main__":
