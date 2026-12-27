@@ -246,6 +246,16 @@ class FilesTest(StageTest):
         self.assertIsNone(self.get("/ws?device=fold"))
         self.assertIsNone(self.get("/control"))
 
+    def test_only_this_machine_is_told_whether_the_phones_screen_is_on_the_slides(self):
+        """deploy/roll.py asks before it restarts the stage."""
+        self.assertEqual(self.get("/casting", PHONE, Cookie=f"velody={TOKEN}").status_code, 403)
+        self.assertEqual(self.get("/casting", Origin="http://127.0.0.1:8122").status_code, 403)
+        for sends, receives, there in ((True, True, True), (True, False, False), (False, True, False)):
+            one = director.cast.Cast(None)
+            one.app, one.receivers = object() if sends else None, [object()] if receives else []
+            with self.subTest(sends=sends, receives=receives), mock.patch.dict(director.cast.CASTS, {"p": one}, clear=True):
+                self.assertEqual(json.loads(self.get("/casting").body), {"casting": there})
+
 
 class NamedPhoneTest(StageTest):
     """The phone he has named in trusted-nets gets in by its address; PHONE is any other device of his tailnet."""

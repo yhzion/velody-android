@@ -11,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("roll", ROOT / "deploy/roll.py")
 roll = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(roll)
-STARTS = {name: roll.runs(file.read_text()) for name, file in roll.units(ROOT).items()}
+UNITS = roll.units(ROOT)
+STARTS = {name: roll.runs(file.read_text()) for name, file in UNITS.items()}
 
 
 class Clock:
@@ -64,14 +65,15 @@ class RollTest(unittest.TestCase):
             done.append(" ".join(argv))
             if argv[:2] == ("git", "rev-parse"):
                 return "old" if argv[2] == "main" else "new"
-            return {"git branch": branch, "git diff": "backend/actions.py"}.get(" ".join(argv[:2]), "")
+            return {"git branch": branch, "git diff": "backend/actions.py", "git rev-list": "new" if argv[-1] == "old..new" else ""}.get(" ".join(argv[:2]), "")
 
         def restart(service):
             done.append(f"restart {service}")
             if service == falls:
                 raise RuntimeError(f"{service} does not come back")
 
-        with mock.patch.multiple(roll, run=run, restart=restart, active=active, look_at=lambda target: None, wait_for_quiet=lambda hours, busy, then: not busy() and then(), busy=lambda: False, in_the_way=lambda new: ([], []), units=lambda root: {}, put_units=lambda *a: None):
+        with mock.patch.multiple(roll, run=run, restart=restart, switched_on=active, look_at=lambda target: None, wait_for_quiet=lambda hours, busy, then=lambda: True: not busy() and then(), busy=lambda: False, in_the_way=lambda new: ([], []), units=lambda root: UNITS, put_units=lambda *a: None,
+                                 casting=lambda: False, TICK_S=0, started=lambda service: 100, moves=lambda: [(50, "old")]):
             return roll.roll("origin/main", 1, False), done
 
     def test_the_new_version_runs(self):
@@ -126,7 +128,8 @@ class SomebodyWorksThereTest(unittest.TestCase):
             meanwhile(self.clock.t)
 
         wait = roll.wait_for_quiet
-        with mock.patch.multiple(roll, LIVE=self.live, look_at=lambda target: None, put_units=lambda *a: None, wait_for_quiet=lambda hours, busy, then: wait(hours, busy, self.clock, sleep, then)):
+        with mock.patch.multiple(roll, LIVE=self.live, look_at=lambda target: None, put_units=lambda *a: None, switched_on=lambda service: False,
+                                 wait_for_quiet=lambda hours, busy, then: wait(hours, busy, self.clock, sleep, then)):
             return roll.roll("origin/main", 0.1, False)
 
     def test_it_moves_the_folder_when_the_work_is_gone(self):
@@ -318,6 +321,184 @@ class SomebodyWorksThereTest(unittest.TestCase):
         self.clock.t = 0.0
         self.assertTrue(self.go()["ok"])
         self.assertEqual((self.git("rev-parse", "HEAD"), self.git("status", "--porcelain"), self.clock.t), (self.new, "", 0.0))
+
+
+class WhatReallyRunsTest(unittest.TestCase):
+    """The folder is a real repository, with git's own record of when it moved; the services are made up. No real one is asked or restarted."""
+
+    T0 = 1_700_000_000
+    BOTH = ["velody-stage", "velody-gateway"]
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        alone = mock.patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        alone.start()
+        self.addCleanup(alone.stop)
+        self.origin, self.live = Path(folder.name) / "origin", Path(folder.name) / "live"
+        self.git(0, "init", "-q", "-b", "main", str(self.origin), at=folder.name)
+        unit = "[Service]\nExecStart=/usr/bin/python3 %h/yhzion/velody-android/{}\n"
+        self.one = self.commit({"backend/actions.py": "1", "backend/stage/web/stage.js": "1", "tools/systemd/velody-gateway.service": unit.format("backend/voice_gateway.py"),
+                                "tools/systemd/velody-stage.service": unit.format("backend/stage/director.py")})
+        self.git(0, "clone", "-q", str(self.origin), str(self.live), at=folder.name)
+        self.since = dict.fromkeys(self.BOTH, self.T0 + 100)
+        self.done, self.busy, self.cast, self.heads = [], [], [], []  # heads: where the folder was while the screen was on the slides
+        self.meanwhile = lambda service: None  # what happens while it is restarted
+
+    def git(self, second, *argv, at=None):
+        when = {"GIT_COMMITTER_DATE": f"@{self.T0 + second} +0000", "GIT_AUTHOR_DATE": f"@{self.T0 + second} +0000"}
+        return subprocess.run(("git", *argv), cwd=at or self.live, check=True, capture_output=True, text=True, env={**os.environ, **when}).stdout.strip()
+
+    def commit(self, files):
+        for name, text in files.items():
+            (self.origin / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.origin / name).write_text(text)
+        self.git(0, "add", ".", at=self.origin)
+        self.git(0, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x", at=self.origin)
+        return self.git(0, "rev-parse", "HEAD", at=self.origin)
+
+    def head(self):
+        return self.git(0, "rev-parse", "HEAD")
+
+    def go(self, to="origin/main", falls=""):
+        clock, wait, real = Clock(), roll.wait_for_quiet, roll.run
+
+        def run(*argv, **more):
+            if argv[0] == "systemctl":
+                self.done.append(argv[-1])
+                return ""
+            return real(*argv, **more)
+
+        def restart(service):
+            self.done.append(service)
+            self.meanwhile(service)
+            if service == falls:
+                raise RuntimeError(f"{service} does not come back")
+
+        def asked(answers):
+            return bool(answers) and answers.pop(0)
+
+        with mock.patch.multiple(roll, LIVE=self.live, run=run, restart=restart, switched_on=lambda s: s in self.since, started=lambda s: self.since[s], look_at=lambda target: None, TICK_S=0,
+                                 put_units=lambda *a: None, busy=lambda: asked(self.busy), casting=lambda: asked(self.cast) and not self.heads.append(self.head()),
+                                 wait_for_quiet=lambda hours, busy, then=lambda: True: wait(hours, busy, clock, clock.sleep, then)):
+            told = roll.roll(to, 0.1, False)
+        self.waited = clock.t
+        return told
+
+    def test_after_a_pull_by_hand_those_are_restarted_whose_files_differ(self):
+        for files, whom in (({"backend/stage/web/stage.js": "2"}, ["velody-stage"]), ({"backend/actions.py": "2"}, self.BOTH)):
+            with self.subTest(whom):
+                self.commit(files)
+                self.git(200, "pull", "-q")
+                told = self.go()
+                self.assertEqual((told["ok"], told["services"], told["from"], self.done), (True, whom, self.one, whom))
+                self.done.clear()
+
+    def test_nothing_is_restarted_that_runs_the_new_version(self):
+        self.commit({"backend/actions.py": "2"})
+        self.git(200, "pull", "-q")
+        self.since = dict.fromkeys(self.BOTH, self.T0 + 300)
+        self.assertEqual((self.go()["services"], self.done), ([], []))
+
+    def test_one_that_was_started_at_another_version_meanwhile_is_seen(self):
+        two = self.commit({"backend/actions.py": "2"})
+        self.git(200, "pull", "-q")
+        self.since["velody-gateway"] = self.T0 + 300
+        told = self.go()
+        self.assertEqual((told["services"], told["from"]), (["velody-stage"], two))
+
+    def test_where_nobody_can_tell_it_is_restarted(self):
+        two = self.commit({"backend/actions.py": "2"})
+        self.git(200, "pull", "-q")
+        for why, start in (("older than the record", self.T0 - 5), ("not told", 0), ("in the second of the move", self.T0 + 200), ("the folder moved while it was loading", self.T0 + 195)):
+            with self.subTest(why):
+                self.since = {"velody-gateway": self.T0 + 300, "velody-stage": start}
+                self.assertEqual((self.go()["services"], self.head()), (["velody-stage"], two))
+
+    def test_the_way_back_leads_to_what_ran_and_not_to_what_was_pulled(self):
+        two = self.commit({"backend/actions.py": "2"})
+        self.git(200, "pull", "-q")
+        three = self.commit({"backend/actions.py": "3"})
+        told = self.go(falls="velody-gateway")
+        self.assertEqual((told["ok"], told["from"], told["to"], self.head()), (False, self.one, three, self.one), two)
+        self.assertEqual(self.done, self.BOTH + self.BOTH)
+
+    def test_a_folder_that_was_pulled_further_comes_to_the_release(self):
+        two = self.commit({"backend/actions.py": "2"})
+        self.commit({"backend/actions.py": "3"})
+        self.git(200, "pull", "-q")
+        self.assertEqual((self.go(to=two)["services"], self.head()), (self.BOTH, two))
+
+    def test_a_late_roll_does_not_bring_an_older_version_back(self):
+        two = self.commit({"backend/actions.py": "2"})
+        three = self.commit({"backend/actions.py": "3"})
+        self.git(200, "pull", "-q")
+        self.since = dict.fromkeys(self.BOTH, self.T0 + 300)
+        self.assertEqual((self.go(to=two)["services"], self.head(), self.done), ([], three, []))
+
+    def test_a_late_roll_still_brings_the_others_to_what_runs(self):
+        two = self.commit({"backend/actions.py": "2"})
+        three = self.commit({"backend/actions.py": "3"})
+        self.git(200, "pull", "-q")
+        self.since["velody-gateway"] = self.T0 + 300
+        told = self.go(to=two)
+        self.assertEqual((told["services"], told["to"], self.head(), self.done), (["velody-stage"], three, three, ["velody-stage"]))
+
+    def test_the_way_back_holds_though_somebody_works_in_the_folder(self):
+        self.commit({"backend/actions.py": "2", "backend/stage/web/stage.js": "2", "backend/added.py": "2"})
+        self.meanwhile = lambda service: (self.live / "backend/actions.py").write_text("mine")
+        told = self.go(falls="velody-gateway")
+        self.assertEqual((told["ok"], told["problem"], self.head(), self.done), (False, "velody-gateway does not come back", self.one, self.BOTH + self.BOTH))
+        self.assertEqual([(self.live / name).read_text() for name in ("backend/actions.py", "backend/stage/web/stage.js")], ["mine", "1"])
+        self.assertEqual(self.git(0, "status", "--porcelain"), "M backend/actions.py")
+
+    def test_staged_work_can_be_had_again_after_the_way_back(self):
+        self.commit({"backend/actions.py": "2"})
+
+        def meanwhile(service):
+            (self.live / "backend/actions.py").write_text("staged")
+            self.git(0, "add", "backend/actions.py")
+            (self.live / "backend/actions.py").write_text("later")
+
+        self.meanwhile = meanwhile
+        self.go(falls="velody-stage")
+        self.assertEqual((self.head(), (self.live / "backend/actions.py").read_text(), self.git(0, "show", "stash@{0}^2:backend/actions.py")), (self.one, "later", "staged"))
+
+    def test_what_somebody_tried_on_a_branch_is_never_gone_back_to(self):
+        self.git(110, "checkout", "-q", "-b", "fix/x")
+        (self.live / "backend/actions.py").write_text("mine")
+        self.git(110, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "x")
+        self.since["velody-gateway"] = self.T0 + 150
+        self.git(200, "checkout", "-q", "main")
+        self.commit({"backend/actions.py": "2"})
+        told = self.go(falls="velody-gateway")
+        self.assertEqual((told["ok"], told["from"], self.head(), self.git(0, "branch", "--show-current")), (False, self.one, self.one, "main"))
+
+    def test_work_in_a_folder_that_was_pulled_further_is_waited_for(self):
+        two = self.commit({"backend/actions.py": "2"})
+        self.commit({"backend/actions.py": "3"})
+        self.git(200, "pull", "-q")
+        (self.live / "backend/actions.py").write_text("mine")
+        with self.assertRaisesRegex(RuntimeError, "in the way: backend/actions.py"):
+            self.go(to=two)
+        self.assertEqual(((self.live / "backend/actions.py").read_text(), self.done), ("mine", []))
+
+    def test_a_cast_that_begins_after_the_folder_has_moved_is_not_cut(self):
+        self.commit({"backend/stage/web/stage.js": "2"})
+        self.cast = [False] * 11 + [True] * 30  # quiet for twenty seconds, then it begins
+        self.assertEqual((self.go()["services"], self.done, self.cast), (["velody-stage"], ["velody-stage"], []))
+
+    def test_it_waits_while_the_phones_screen_is_on_the_slides(self):
+        self.commit({"backend/stage/web/stage.js": "2"})
+        self.cast = [True] * 30
+        self.assertEqual(self.go()["services"], ["velody-stage"])
+        self.assertGreaterEqual(self.waited, 60 + roll.QUIET_S)
+        self.assertEqual(set(self.heads), {self.one}, "the page's files are read from the folder: it does not move either")
+
+    def test_a_stage_that_does_not_know_the_question_holds_nothing_up(self):
+        for answer, there in ((b'{"casting": true}', True), (b'{"casting": false}', False), (b"not found", False), (OSError(), False)):
+            with self.subTest(answer), mock.patch.object(roll, "fetch", side_effect=[answer]):
+                self.assertEqual(roll.casting(), there)
 
 
 if __name__ == "__main__":

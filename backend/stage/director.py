@@ -1182,7 +1182,7 @@ def welcome(connection, request) -> bool:
     (SameSite). The gateway's line is for this machine alone, and for no page at all."""
     host, origin, path = request.headers.get("Host", ""), request.headers.get("Origin"), urlsplit(request.path).path
     here = connection.remote_address[0] in LOOPBACK and urlsplit(f"//{host}").hostname in (*LOOPBACK, "localhost")
-    if path == "/control":
+    if path in ("/control", "/casting"):
         return here and origin is None
     named = access.trusted(connection.remote_address[0]) and by_address(host) and (path in ("/", "/ws", "/cast", "/eyes") or has_pass(request))
     return (origin is None or urlsplit(origin).netloc == host) and (here or named or bool(token_of(request)))
@@ -1285,6 +1285,8 @@ async def process_request(connection, request):
         return None
     if path in ("/ws", "/control"):
         return None
+    if path == "/casting":  # deploy/roll.py asks before it restarts the stage
+        return connection.respond(200, json.dumps({"casting": cast.under_way()}) + "\n")
     if path.startswith("/ofm/"):
         try:
             body, headers = await asyncio.to_thread(basemap.get, path.removeprefix("/ofm/"), "gzip" in request.headers.get("Accept-Encoding", ""))

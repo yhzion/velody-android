@@ -4,7 +4,12 @@
 
 It looks at the new code first, in a folder of its own. Then it waits until nobody talks, listens or waits for anything, moves the checkout the services run from, and restarts
 only those whose files have changed, one after another; the phone is back on its line within some seconds and conversation support goes on where it was. When one of them does
-not come back, all of it returns to the version before. The gateway starts this apart from itself (``dev_loop.py``), because it is restarted here, too.
+not come back, all of it returns to the version before. The gateway starts this apart from itself (``dev_loop.py``), because it is restarted here, too. While the phone's screen
+is on the slides, the stage is not restarted.
+
+What a service runs is not what lies in the folder: somebody may have pulled there since. It is the version the folder had when the service was started, which git's record of
+the folder (``git reflog``) and systemd tell together. Where they cannot tell, the service is restarted.
+
 
 It never merges branches, tags or releases anything, and it leaves the checkout alone when somebody works in it: while the folder is on another branch, has commits that
 origin/main does not have, or has uncommitted work (staged, untracked or ignored by git) where the new version writes, it waits for that, too. Work that is exactly what the
@@ -29,11 +34,14 @@ UNITS = Path.home() / ".config/systemd/user"
 STATE = Path.home() / ".local/state/velody"
 GATEWAY, STAGE, SENSES, EARS = "http://127.0.0.1:8121/health", "http://127.0.0.1:8122/", "http://127.0.0.1:8131/health", "http://127.0.0.1:8130/"
 SOLIDS = "http://127.0.0.1:8189/system_stats"
+CASTING = "http://127.0.0.1:8122/casting"
 EYES = "http://127.0.0.1:8132/health"
 ORDER = ("velody-senses", "velody-stt", "velody-images", "velody-vectors", "velody-solids", "velody-eyes", "velody-songs", "velody-bridge", "velody-stage", "velody-gateway")  # who is needed comes first
 DOORS = {"velody-gateway": GATEWAY, "velody-stage": STAGE, "velody-senses": SENSES, "velody-stt": EARS, "velody-solids": SOLIDS, "velody-eyes": EYES}
 QUIET_S = 20  # nobody has wanted anything for so long
 COMES_BACK_S, STAYS_S = 90, 6
+LOADS_S = 30  # a service has read its files by then
+TICK_S = 1  # the record of the folder counts in seconds: a start has to lie in a later one than the move before it
 LOOK = "import sys; sys.path[:0] = ['backend/stage', 'backend']; import voice_gateway, actions, director"
 
 
@@ -71,6 +79,14 @@ def busy() -> bool:
         return False  # a gateway that is down disturbs nobody
 
 
+def casting() -> bool:
+    """Whether the phone's screen is on the slides: a stage that starts anew would cut it off."""
+    try:
+        return bool(json.loads(fetch(CASTING)).get("casting"))
+    except (OSError, ValueError):
+        return False  # an older stage does not know the question, and one that is down shows nothing
+
+
 def wait_for_quiet(hours: float, busy=busy, now=time.monotonic, sleep=time.sleep, then=lambda: True) -> bool:
     """``then`` is done in a quiet moment; when it says False, somebody came in between, and the waiting goes on within the same ``hours``."""
     end, quiet_since = now() + hours * 3600, None
@@ -91,6 +107,30 @@ def active(service: str) -> bool:
     return run("systemctl", "--user", "is-active", service, check=False) == "active"
 
 
+def switched_on(service: str) -> bool:
+    """Also when it is between two starts, because it fell over."""
+    return run("systemctl", "--user", "is-active", service, check=False) in ("active", "activating")
+
+
+def started(service: str) -> int:
+    """When it was started, in seconds since 1970, 0 when nobody can tell."""
+    said = run("systemctl", "--user", "show", service, "-p", "ExecMainStartTimestamp", "--value", "--timestamp=unix", check=False)
+    return int(said[1:]) if re.fullmatch(r"@\d+", said) else 0
+
+
+def moves() -> list[tuple[int, str]]:
+    """When the folder came to which commit, the newest first."""
+    said = run("git", "reflog", "show", "HEAD", "--date=unix", "--format=%H %gd", cwd=LIVE, check=False)
+    return [(int(found[2]), found[1]) for line in said.splitlines() if (found := re.fullmatch(r"(\w+) HEAD@\{(\d+)\}", line))]
+
+
+def loaded(record: list[tuple[int, str]], start: int) -> str:
+    """The commit a service has in its memory that was started then, "" when nobody can tell: the folder moved while it read its files, or the record begins later."""
+    if any(start <= at <= start + LOADS_S for at, _ in record):
+        return ""
+    return next((commit for at, commit in record if at < start), "")
+
+
 def restarts(service: str) -> str:
     return run("systemctl", "--user", "show", service, "-p", "NRestarts", "--value", check=False)
 
@@ -107,6 +147,7 @@ def answers(url: str) -> bool:
 
 def restart(service: str) -> None:
     """Returns when the service answers and has not fallen over again."""
+    time.sleep(TICK_S)
     run("systemctl", "--user", "restart", service)
     end = time.monotonic() + COMES_BACK_S
     while not (active(service) and (service not in DOORS or answers(DOORS[service]))):
@@ -169,7 +210,7 @@ def in_the_way(new: str) -> tuple[list[str], list[str]]:
     def above(file: str) -> list[str]:
         return [str(folder) for folder in PurePosixPath(file).parents][:-1]  # the last one is the checkout itself
 
-    if not (written := differ(f"HEAD...{new}")):
+    if not (written := differ("HEAD", new)):
         return [], []
     folders = {folder for file in written for folder in above(file)}
     blocking = {folder for folder in folders if (LIVE / folder).is_symlink() or (LIVE / folder).is_file()}
@@ -197,16 +238,45 @@ def what_holds(new: str) -> str:
     return ""
 
 
+def bring(new: str) -> None:
+    """The folder comes to ``new``, also when somebody has pulled more than that: what he pulled is in origin/main (``what_holds``)."""
+    further = run("git", "rev-list", "-n1", f"{new}..HEAD", cwd=LIVE)
+    run("git", *(("reset", "--keep") if further else ("merge", "--ff-only", "--no-overwrite-ignore")), new, cwd=LIVE)
+
+
+def go_back(back: str, new: str) -> None:
+    """The folder comes back to what ran. What somebody has begun in it meanwhile stays as it is, and holds nothing up: a service is down."""
+    try:
+        run("git", "reset", "--keep", back, cwd=LIVE)
+    except RuntimeError:
+        me = ("-c", "user.name=roll.py", "-c", "user.email=roll@localhost")
+        if kept := run("git", *me, "stash", "create", cwd=LIVE):  # what is staged, too, can be had again from `git stash list`
+            run("git", *me, "stash", "store", "-m", "roll.py: work that lay here when it went back", kept, cwd=LIVE)
+        theirs = set(paths("git", "diff", "--name-only", "--no-renames", "-z", "HEAD"))
+        run("git", "reset", "-q", back, cwd=LIVE)
+        for file in set(paths("git", "diff", "--name-only", "--no-renames", "-z", back, new)) - theirs:
+            if run("git", "ls-tree", back, "--", file, cwd=LIVE):
+                run("git", "checkout", "-q", back, "--", file, cwd=LIVE)
+            else:
+                (LIVE / file).unlink(missing_ok=True)
+
+
 def roll(to: str, hours: float, dry: bool) -> dict:
     run("git", "fetch", "origin", "main", "--tags", cwd=LIVE)
     old, new = (run("git", "rev-parse", name, cwd=LIVE) for name in ("main", f"{to}^{{commit}}"))  # main, not HEAD: somebody may have the folder elsewhere for now
-    told = {"from": old, "to": new, "services": [], "ok": True, "problem": ""}
-    if old == new and not what_holds(new):
-        return told
-    changed = paths("git", "diff", "--name-only", "--no-renames", "-z", old, new)
-    look_at(new)
     starts = {name: runs(file.read_text()) for name, file in units(LIVE).items()}
-    told["services"] = [service for service in touched(changed, starts) if active(service)]
+    record, since = moves(), {service: started(service) for service in ORDER if service in starts and switched_on(service)}
+    has = {service: loaded(record, at) for service, at in since.items()}  # the version each of them runs
+    ours = [(since[s], has[s]) for s in ("velody-stage", "velody-gateway") if has.get(s) and not run("git", "rev-list", "-n1", has[s], "^origin/main", cwd=LIVE)]
+    back = max(ours, default=(0, old))[1]  # what ran last, whatever lies in the folder; never what somebody tried on a branch of his own
+    if not run("git", "rev-list", "-n1", f"{back}..{new}", cwd=LIVE):
+        new = back  # a newer one runs already: this one comes late, and the others are to have what runs
+    told = {"from": back, "to": new, "services": [], "ok": True, "problem": ""}
+    changed = {commit: paths("git", "diff", "--name-only", "--no-renames", "-z", commit, new) for commit in {old, back, *has.values()} - {""}}
+    told["services"] = [service for service, commit in has.items() if not commit or service in touched(changed[commit], starts)]
+    if old == new and not told["services"] and not what_holds(new):
+        return told
+    look_at(new)
     if dry:
         return told
 
@@ -219,12 +289,15 @@ def roll(to: str, hours: float, dry: bool) -> dict:
             print(f"waiting: {held}", file=sys.stderr, flush=True)
         return bool(held)
 
+    def disturbs() -> bool:
+        return bool(told["services"]) and busy() or "velody-stage" in told["services"] and casting()
+
     def move() -> bool:
         """False when somebody came in between: that is waited for like any other."""
         try:
             if same := in_the_way(new)[1]:
                 run("git", "update-index", "--add", "--remove", "--", *same, cwd=LIVE)  # noted as what it is to be: the merge then has nothing to write over
-            run("git", "merge", "--ff-only", "--no-overwrite-ignore", new, cwd=LIVE)
+            bring(new)
         except RuntimeError:
             if not hold():
                 raise
@@ -232,17 +305,20 @@ def roll(to: str, hours: float, dry: bool) -> dict:
         return True
 
     if hold() or told["services"] or not move():
-        if not wait_for_quiet(hours, lambda: hold() or bool(told["services"]) and busy(), then=move):
+        if not wait_for_quiet(hours, lambda: hold() or disturbs(), then=move):
             raise RuntimeError(held or "it was never quiet long enough")
-    done = []
+    done, files = [], sorted({file for some in changed.values() for file in some})
     try:
-        put_units(LIVE, changed)
+        put_units(LIVE, files)
         for service in told["services"]:
+            if service == "velody-stage" and casting() and not wait_for_quiet(hours, casting):  # it began since
+                raise RuntimeError("the phone's screen was on the slides all the time")
             done.append(service)
             restart(service)
-    except RuntimeError as exc:
-        run("git", "reset", "--keep", old, cwd=LIVE)  # keeps what somebody may have begun meanwhile, and refuses when it cannot
-        put_units(LIVE, changed)
+    except (RuntimeError, subprocess.SubprocessError, OSError) as exc:
+        go_back(back, new)
+        put_units(LIVE, files)
+        time.sleep(TICK_S)
         for service in done:
             run("systemctl", "--user", "restart", service, check=False)
         return {**told, "ok": False, "problem": str(exc)}
