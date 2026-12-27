@@ -14,6 +14,7 @@ expect_used = "deny"
 panic = "deny"
 indexing_slicing = "deny"
 arithmetic_side_effects = "deny"
+let_underscore_future = "deny" # a child probe's pipe drains must be awaited, not detached
 
 [profile.release]
 strip = true
