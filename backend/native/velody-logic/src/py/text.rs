@@ -2,6 +2,7 @@
 //! Whitespace is Python's `str.isspace`: Unicode whitespace plus U+001C..U+001F,
 //! which Rust's `is_whitespace` misses.
 
+use super::chars;
 use unicode_normalization::UnicodeNormalization;
 
 #[derive(Debug)]
@@ -18,9 +19,22 @@ pub fn is_space(c: char) -> bool {
     c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
 }
 
+fn within(runs: &[(u32, u32)], c: char) -> bool {
+    let c = u32::from(c);
+    let after = runs.partition_point(|&(first, _)| first <= c);
+    after.checked_sub(1).and_then(|at| runs.get(at)).is_some_and(|&(_, last)| c <= last)
+}
+
+/// `unicodedata.decimal`: a run of the table holds the digits 0 to 9, once or several times.
+pub fn decimal_digit(c: char) -> Option<u32> {
+    let c = u32::from(c);
+    let after = chars::DECIMAL.partition_point(|&(first, _)| first <= c);
+    let &(first, last) = chars::DECIMAL.get(after.checked_sub(1)?)?;
+    (c <= last).then(|| (c - first) % 10)
 }
 
 pub fn is_digit(c: char) -> bool {
+    within(chars::DIGIT, c)
 }
 
 pub fn strip(s: &str) -> &str {
@@ -106,6 +120,11 @@ pub fn splitlines(s: &str) -> Vec<String> {
 
 pub fn lower(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
+    for (at, c) in s.char_indices() {
+        if c == 'Σ' {
+            let (before, after) = (&s[..at], &s[at + c.len_utf8()..]);
+            let ends = letter_first(before.chars().rev()) && !letter_first(after.chars());
+            out.push(if ends { 'ς' } else { 'σ' });
         } else {
             out.extend(c.to_lowercase());
         }
@@ -113,24 +132,36 @@ pub fn lower(s: &str) -> String {
     out
 }
 
+/// Whether the first character that counts for a sigma is a letter with a case.
+fn letter_first(mut chars: impl Iterator<Item = char>) -> bool {
+    chars.find(|&c| !within(chars::PASSED_OVER, c)).is_some_and(|c| within(chars::CASED, c))
 }
 
 pub fn upper(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
+        if within(chars::NO_UPPER, c) {
+            out.push(c);
+        } else {
+            out.extend(c.to_uppercase());
         }
     }
     out
 }
+
 pub fn casefold(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
+        match chars::FOLDED.binary_search_by_key(&u32::from(c), |&(c, _)| c) {
+            Ok(at) => out.push_str(chars::FOLDED[at].1),
+            Err(_) => out.extend(c.to_lowercase()),
         }
     }
     out
 }
 
 pub fn isdecimal(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| within(chars::DECIMAL, c))
 }
 pub fn isascii(s: &str) -> bool {
     s.is_ascii()
@@ -139,10 +170,13 @@ pub fn isspace(s: &str) -> bool {
     !s.is_empty() && s.chars().all(is_space)
 }
 pub fn isalpha(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| within(chars::ALPHA, c))
 }
 pub fn isalnum(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| within(chars::ALNUM, c))
 }
 pub fn isprintable(s: &str) -> bool {
+    s.chars().all(|c| within(chars::PRINTABLE, c))
 }
 
 pub fn partition(s: &str, sep: &str) -> Result<(String, String, String), TextError> {
@@ -274,6 +308,7 @@ pub fn repr_str(s: &str) -> String {
                 out.push('\\');
                 out.push(c);
             }
+            c if !within(chars::PRINTABLE, c) => {
                 let v = c as u32;
                 if v < 0x100 {
                     out.push_str(&format!(r"\x{v:02x}"));

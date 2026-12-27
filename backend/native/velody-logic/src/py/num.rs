@@ -278,6 +278,8 @@ pub fn comma_general(x: f64, n: usize) -> String {
 }
 
 pub fn int_of(s: &str) -> Result<i128, NumError> {
+    // Not `strip`: `int` and `float` do not pass over U+001C to U+001F.
+    let trimmed = s.trim_matches(char::is_whitespace);
     if trimmed.is_empty() {
         return Err(NumError::Value);
     }
@@ -301,6 +303,7 @@ pub fn int_of(s: &str) -> Result<i128, NumError> {
             i += 1;
             continue;
         }
+        match super::text::decimal_digit(c) {
             Some(d) => {
                 value = value.checked_mul(10).and_then(|v| v.checked_add(d as i128)).ok_or(NumError::Overflow)?;
                 any_digit = true;
@@ -317,6 +320,7 @@ pub fn int_of(s: &str) -> Result<i128, NumError> {
 }
 
 pub fn float_of(s: &str) -> Result<f64, NumError> {
+    let trimmed = s.trim_matches(char::is_whitespace);
     if trimmed.is_empty() {
         return Err(NumError::Value);
     }
@@ -350,12 +354,14 @@ pub fn float_of(s: &str) -> Result<f64, NumError> {
     while i < cs.len() {
         let c = cs[i];
         if c == '_' {
+            if !prev_digit || i + 1 >= cs.len() || super::text::decimal_digit(cs[i + 1]).is_none() {
                 return Err(NumError::Value);
             }
             prev_digit = false;
             i += 1;
             continue;
         }
+        if let Some(d) = super::text::decimal_digit(c) {
             norm.push(char::from_digit(d, 10).unwrap_or('0'));
             any_digit = true;
             prev_digit = true;
