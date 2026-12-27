@@ -7,6 +7,7 @@
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -16,15 +17,15 @@ use axum::response::Response;
 use hyper::body::Frame;
 use serde::Serialize;
 use tokio::sync::OwnedSemaphorePermit;
-use tokio::sync::broadcast::Receiver;
 use tokio::sync::mpsc::{self, error::TrySendError};
+use tokio::sync::watch::Receiver;
 use tokio::time::Instant;
 use tracing::warn;
 
 use crate::sched::Runner;
 use crate::store::{Error, reads};
 
-use super::{AppState, Failure, Reply, decimal, json, storage};
+use super::{AppState, Failure, Reply, decimal, json, require_snapshot, storage};
 
 /// 9.4: four streams, and at most 256 queued events per reader.
 pub(crate) const MAX_STREAMS: usize = 4;
@@ -68,9 +69,17 @@ pub(super) fn get(app: &AppState, query: Option<&str>) -> Reply {
         .clone()
         .try_acquire_owned()
         .map_err(|_| Failure::new(503, "too_many_streams", "four streams are open"))?;
-    let after = match storage(app, None, |conn| reads::gone(conn, cursor))? {
-        Ok(after) => after,
-        Err(list) => {
+    // Under the lock, with the gate (9.4): where the reader starts, and the number of the
+    // degrading the stream begins under (4.6).
+    let (era, after) = match storage(app, None, |conn| {
+        require_snapshot(app)?;
+        Ok((
+            app.runner.degrades.load(Ordering::Relaxed),
+            reads::gone(conn, cursor)?,
+        ))
+    })? {
+        (era, Ok(after)) => (era, after),
+        (_, Err(list)) => {
             return Ok(json(
                 410,
                 Gone {
@@ -83,10 +92,8 @@ pub(super) fn get(app: &AppState, query: Option<&str>) -> Reply {
     };
     let (tx, rx) = mpsc::channel(MAX_QUEUED);
     let runner = Arc::clone(&app.runner);
-    // Subscribed here, before the first read of the task: a commit made in between is
-    // seen either way.
     let woke = runner.news.subscribe();
-    tokio::spawn(read(runner, woke, tx, after, place));
+    tokio::spawn(read(runner, woke, tx, era, after, place));
     let mut response = Response::new(Body::new(Frames(rx)));
     response.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -103,25 +110,36 @@ pub(super) fn get(app: &AppState, query: Option<&str>) -> Reply {
 /// the stream must end. The place goes with the task.
 async fn read(
     run: Arc<Runner>,
-    mut woke: Receiver<()>,
+    mut woke: Receiver<u64>,
     tx: mpsc::Sender<Bytes>,
+    era: u64,
     mut sent: i64,
     _place: OwnedSemaphorePermit,
 ) {
     let mut beat = Instant::now() + BEAT;
     loop {
+        // Marked as seen before the file is read: a wake that comes during the read is kept.
+        woke.borrow_and_update();
         // What the queue has room for, at most 256: a reader holds no more than that. The
-        // lock is taken on a thread of the blocking pool and never over an await.
+        // lock is taken on a thread of the blocking pool and never over an await; the
+        // number of the degrading is read under it, as the rows are.
         let limit = tx.capacity().clamp(1, MAX_QUEUED) as i64;
         let reading = tokio::task::spawn_blocking({
             let run = Arc::clone(&run);
-            move || run.with(|conn| reads::news(conn, sent, limit))
+            move || {
+                run.with(|conn| {
+                    Ok((
+                        run.degrades.load(Ordering::Relaxed),
+                        reads::news(conn, sent, limit)?,
+                    ))
+                })
+            }
         });
         let rows = match reading.await {
-            Ok(Ok(Some(rows))) => rows,
-            // Stopping, degraded or overtaken by pruning: the reader comes back by the
-            // handshake.
-            Ok(Ok(None)) | Ok(Err(Error::Refused("stopping") | Error::Degraded(_))) => {
+            Ok(Ok((now, Some(rows)))) if now == era => rows,
+            // Degraded since the stream began, also when the database is back (4.6);
+            // stopping or overtaken by pruning: the reader comes back by the handshake.
+            Ok(Ok(_)) | Ok(Err(Error::Refused("stopping") | Error::Degraded(_))) => {
                 return bye(&tx);
             }
             Ok(Err(e)) => {
@@ -133,8 +151,6 @@ async fn read(
         if rows.is_empty() {
             tokio::select! {
                 biased;
-                // Lagged is a wake too: the file is the truth.
-                _ = woke.recv() => {}
                 // The socket is gone: the place goes back at once, not at the next beat.
                 _ = tx.closed() => return,
                 _ = tokio::time::sleep_until(beat) => {
@@ -147,6 +163,8 @@ async fn read(
                         return;
                     }
                 }
+                // A wake says "look" (9.4): many that came are one, and the file is the truth.
+                _ = woke.changed() => {}
             }
         } else {
             for row in rows {

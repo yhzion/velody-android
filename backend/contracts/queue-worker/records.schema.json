@@ -19,7 +19,7 @@
     },
     "title": {
      "type": "string",
-     "maxLength": 16
+     "maxLength": 60
     },
     "artist": {
      "type": "string"

@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import quote, urlencode
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 import websockets
 from jsonschema import Draft202012Validator
@@ -371,12 +371,19 @@ def bridge(document, address, known):
 def queue(document, address, known, token):
     """A conversation of the signed line `queue` (docs/job-queue.md 9.1): every `send` carries the time, a fresh
     nonce and the signature over method, path with query, time, nonce and body hash; every answer to a signed
-    call its `X-Velody-Proof`. `stream: true` keeps the answer open and `frames` asks for its `data:` frames
+    call its `X-Velody-Proof`, and every answer is held to `queue/exchange.schema.json` as a bridge's is (of an
+    open stream, each line of it). `stream: true` keeps the answer open and `frames` asks for its `data:` frames
     in order; `drop` cuts the stream; `restart` goes on when a line comes in on stdin."""
     key = hmac.new(token.strip().encode(), b"velody-queue-key-v1", hashlib.sha256).digest()
+    schema = validator("queue/exchange")
 
     def proof(nonce):
         return hmac.new(key, ("velody-queue-answer-v1\n" + nonce).encode(), hashlib.sha256).hexdigest()
+
+    def hold(request, got, at):
+        """The exchange of one answer against the contract; `got` is what a `$def` sees of the answer."""
+        if next(iter(schema.iter_errors({"request": request, "response": got})), None):
+            raise Failed(f"{at}: expected an answer of the contract; got {said(got)}")
 
     stream, send, got = None, None, None
     for n, step in enumerate(document["steps"], 1):
@@ -411,8 +418,13 @@ def queue(document, address, known, token):
                 sign["X-Velody-Time"] = t
             send["headers"] = {**send["headers"], **sign}
             send["body"] = data
+            parts = urlsplit(send["path"])
+            request = {"method": send["method"], "path": parts.path, "headers": send["headers"], "body": body if body is not None else {},
+                       "query": {k: v[0] for k, v in parse_qs(parts.query, keep_blank_values=True).items()}}
+            at = f"step {n}"
             if send.get("stream"):
-                stream = QueueStream(address, send)
+                stream = QueueStream(address, send, check=lambda answer, text, request=request, at=at: hold(
+                    request, {"status": answer.status, "headers": answer.head, "body": text}, at))
                 got = {"status": stream.status, "headers": stream.headers, "body": stream.body}
                 if stream.status == 200 and stream.headers.get("x-velody-proof") != proof(nonce):
                     raise Failed(f"step {n}: the stream's headers carry no proof")
@@ -422,6 +434,7 @@ def queue(document, address, known, token):
                     raise Failed(f"step {n}: got {got}")
                 if signed and got["headers"].get("X-Velody-Proof") != proof(nonce):
                     raise Failed(f"step {n}: no proof on {got['status']} to {send['method']} {send['path']}")
+                hold(request, got, at)
             continue
         if not isinstance(send, dict):
             raise Broken(f"step {n}: nothing was sent before it")
@@ -462,9 +475,10 @@ def queue(document, address, known, token):
 class QueueStream:
     """The answer to a signed `stream: true` send. `getresponse()` returns when the head is there, the
     socket's timeout bounds every read and `readline()` gives the lines of the chunked body as they come.
-    Kept here is only the reading of `data:`, `: beat` and `: bye` lines."""
+    Kept here is only the reading of `data:`, `: beat` and `: bye` lines. `check(answer, text)`, if given,
+    holds a refused stream's whole body and every line of an open one to the contract."""
 
-    def __init__(self, address, request):
+    def __init__(self, address, request, check=None):
         host, port = address.rsplit(":", 1)
         self.conn = http.client.HTTPConnection(host, int(port), timeout=10)
         self.conn.connect()  # the socket is taken before the request: http.client lets go of it the moment the answer says `Connection: close`
@@ -475,6 +489,8 @@ class QueueStream:
         self.status = response.status
         self.lines = response
         self.headers = {k.lower(): v.lower() for k, v in response.getheaders()}
+        self.head = {"-".join(p.capitalize() for p in k.split("-")): v for k, v in response.getheaders()}
+        self.check = check
         if self.status == 200:
             self.body = b""
         else:  # a refused stream is an ordinary answer: read it whole, give the line back
@@ -484,6 +500,8 @@ class QueueStream:
             except ValueError:
                 self.body = raw.decode("latin-1", "replace")
             self.cut()
+            if self.check:
+                self.check(self, self.body)
 
     def next(self, timeout):
         """('data', obj) | ('beat', None) | ('bye', None) | ('eof' | 'timeout' | 'bad', None)."""
@@ -498,6 +516,8 @@ class QueueStream:
                 return "eof", None
             if not line:
                 return "eof", None
+            if line.strip() and self.check:
+                self.check(self, line.decode("latin-1").rstrip("\r\n"))
             if line.startswith(b"data:"):
                 try:
                     return "data", json.loads(line[5:].strip())

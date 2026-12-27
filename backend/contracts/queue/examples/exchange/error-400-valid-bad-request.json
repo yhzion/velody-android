@@ -1,0 +1,22 @@
+{
+ "request": {
+  "method": "POST",
+  "path": "/v1/jobs",
+  "query": {},
+  "headers": {
+   "Idempotency-Key": "k-made-up",
+   "Transfer-Encoding": "chunked"
+  },
+  "body": "a chunked body whose last chunk is cut"
+ },
+ "response": {
+  "status": 400,
+  "headers": {
+   "Content-Type": "application/json"
+  },
+  "body": {
+   "error": "bad_request",
+   "message": "request framing is malformed"
+  }
+ }
+}

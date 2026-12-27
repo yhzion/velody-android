@@ -149,7 +149,8 @@
         "error": {
          "enum": [
           "degraded",
-          "stopping"
+          "stopping",
+          "busy"
          ]
         },
         "message": {
@@ -162,7 +163,7 @@
           "database_corrupt",
           "disk_full"
          ],
-         "description": "present only with degraded (4.6); absent with stopping"
+         "description": "present only with degraded (4.6); absent with stopping and busy"
         }
        },
        "additionalProperties": false
@@ -368,7 +369,6 @@
        "type": "object",
        "required": [
         "after",
-        "episode",
         "order_no"
        ],
        "properties": {
@@ -909,7 +909,9 @@
         "state": {
          "enum": [
           "cancelled",
-          "cancelling"
+          "cancelling",
+          "uncertain",
+          "succeeded"
          ]
         }
        },
@@ -1162,8 +1164,20 @@
         "state": {
          "enum": [
           "queued",
+          "starting",
+          "running",
+          "awaiting_user",
+          "retry_wait",
+          "cancelling",
+          "uncertain",
+          "succeeded",
           "failed",
-          "uncertain"
+          "cancelled",
+          "declined",
+          "unanswered",
+          "expired",
+          "replaced",
+          "unknown"
          ]
         },
         "effect": {
@@ -1341,11 +1355,21 @@
         },
         "state": {
          "enum": [
-          "unknown",
-          "failed",
-          "succeeded",
+          "queued",
+          "starting",
+          "running",
           "awaiting_user",
-          "cancelled"
+          "retry_wait",
+          "cancelling",
+          "uncertain",
+          "succeeded",
+          "failed",
+          "cancelled",
+          "declined",
+          "unanswered",
+          "expired",
+          "replaced",
+          "unknown"
          ]
         },
         "already": {
@@ -1510,7 +1534,18 @@
       },
       "body": {
        "type": "string",
-       "pattern": "^data: .*$"
+       "description": "one line of the stream (9.4): a `data:` frame, `: beat` every 3 s, or `: bye`, the last frame where it can be written",
+       "anyOf": [
+        {
+         "pattern": "^data: \\{.*\\}$"
+        },
+        {
+         "const": ": beat"
+        },
+        {
+         "const": ": bye"
+        }
+       ]
       }
      },
      "additionalProperties": false
@@ -1543,13 +1578,11 @@
       },
       "query": {
        "type": "object",
-       "required": [
-        "after"
-       ],
        "properties": {
         "after": {
          "type": "string",
-         "pattern": "^[0-9]+$"
+         "pattern": "^[0-9]+$",
+         "description": "may be left out: a missing cursor is gone (9.4); one that is no number is 422 invalid"
         }
        },
        "additionalProperties": false
@@ -1736,10 +1769,9 @@
       "headers": {
        "type": "object",
        "required": [
-        "Content-Type",
-        "X-Velody-Proof"
+        "Content-Type"
        ],
-       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection). `X-Velody-Proof` comes with `bad_json`, after the signature was accepted (9.1), and not with `bad_request`, answered before it"
       },
       "body": {
        "type": "object",
@@ -2156,10 +2188,9 @@
       "headers": {
        "type": "object",
        "required": [
-        "Content-Type",
-        "X-Velody-Proof"
+        "Content-Type"
        ],
-       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection). No `X-Velody-Proof`: the body is waited for before the signature is looked at (9.1)"
       },
       "body": {
        "type": "object",
@@ -2262,7 +2293,8 @@
           "hash_mismatch",
           "contradiction",
           "not_uncertain",
-          "not_terminal"
+          "not_terminal",
+          "stale"
          ]
         },
         "message": {
@@ -2668,7 +2700,11 @@
       },
       "path": {
        "type": "string",
-       "pattern": "^/v1/[jn].*$"
+       "pattern": "^/v1/.*$",
+       "description": "any path of the interface while degraded or busy (4.6); health has its own $def",
+       "not": {
+        "const": "/v1/health"
+       }
       },
       "query": {
        "type": "object"
