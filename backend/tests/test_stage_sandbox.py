@@ -4,6 +4,7 @@ The other test_stage_* files take their modules and their base class from here, 
 files or services of the workstation the tests happen to run on.
 """
 import atexit
+import importlib
 import logging
 import os
 import shutil
@@ -15,6 +16,8 @@ import unittest
 import urllib.error
 from pathlib import Path
 from unittest import mock
+
+import apart  # noqa: F401 (whoever has bound the stage to the live data already gets no further)
 
 STAGE = Path(__file__).resolve().parents[1] / "stage"
 HOME = Path(tempfile.mkdtemp(prefix="velody-stage-"))
@@ -31,9 +34,19 @@ with mock.patch.dict(os.environ, ALONE):
     import cues  # noqa: F401 (imported here so that it binds to the empty home)
     import director  # noqa: F401 (imported here so that it binds to the empty home)
     import lookup  # noqa: F401 (imported here so that it binds to the empty home)
-    import model_choice  # noqa: F401 (imported here so that it binds to the empty home)
+    import model_choice
     import painter  # noqa: F401 (imported here so that it binds to the empty home)
     import song_concept
+
+
+# No model and no painter answers. Until 2026-12-27 whatever was not stood in for asked the real ones, and so did work on a thread of its own that outlived its test:
+# models at his expense, and test pictures among the real ones.
+SERVICES = {"model_choice": ("BASE_URL", "CHAT_URL"), "models": ("CHAT_URL",), "painter": ("PAINTER",), "solids": ("URL",), "vectors": ("SERVICE",), "songs": ("SINGER",),
+            "eyes": ("EYES_URL",), "dance_judge": ("URL",)}
+with mock.patch.dict(os.environ, ALONE):
+    for _port, (_module, _names) in enumerate(SERVICES.items(), 1):  # nobody listens there, and a test can still tell one service from another
+        for _name in _names:
+            setattr(importlib.import_module(_module), _name, f"http://127.0.0.1:{_port}")
 
 
 class StageTest(unittest.TestCase):

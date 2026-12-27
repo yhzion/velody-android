@@ -1,6 +1,7 @@
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -50,6 +51,21 @@ class RefreshTest(unittest.TestCase):
         files(self.work, "1.2.4", 4, "## [1.2.4] - 2026-12-03\n\n### Changed\n\n- 메인의 것\n\n", main_work)
         self.commit("main", "main")
 
+    def ledgers(self, base, branch, main):
+        """The same file of the ledger at the start, on the branch and on main."""
+        path = self.work / "guards/incidents/h.toml"
+        path.parent.mkdir(parents=True)
+        path.write_text(base)
+        self.commit("main", "ledger")
+        git(self.work, "checkout", "-qb", "change")
+        files(self.work, "1.2.4", 4, "## [1.2.4] - 2026-12-02\n\n### Fixed\n\n- 가지의 것\n\n")
+        path.write_text(branch)
+        self.commit("change", "branch")
+        git(self.work, "checkout", "-q", "main")
+        files(self.work, "1.2.4", 4, "## [1.2.4] - 2026-12-03\n\n### Fixed\n\n- 메인의 것\n\n")
+        path.write_text(main)
+        self.commit("main", "main")
+
     def shown(self, path):
         return git(self.work, "show", f"origin/change:{path}")
 
@@ -67,6 +83,28 @@ class RefreshTest(unittest.TestCase):
         self.assertLess(log.index("- 가지의 것"), log.index("- 메인의 것"))
         self.assertEqual(log.count("- 가지의 것"), 1)
         git(self.work, "merge-base", "--is-ancestor", "origin/main", "origin/change")
+
+    def test_what_it_added_to_the_ledger_of_failures_gets_the_new_version_too(self):
+        def entry(version, says):
+            return f'[[incident]]\nfixed = "{version}"\nsays = "{says}"\n[incident.replant]\nold = "x"\n'
+
+        first, ours, theirs = entry("1.2.3", "처음"), entry("1.2.4", "가지의 것"), entry("1.2.4", "메인의 것")
+        for name, base, branch, main in (("both at the end", first, f"{first}\n{ours}", f"{first}\n{theirs}"), ("no collision", first + "\n# a\n# b\n# c\n" + first.replace("처음", "둘째"),
+                                          f"{ours}\n" + first + "\n# a\n# b\n# c\n" + first.replace("처음", "둘째"), first + "\n# a\n# b\n# c\n" + first.replace("처음", "둘째") + f"\n{theirs}")):
+            with self.subTest(name):
+                if name != "both at the end":
+                    self.setUp()
+                self.ledgers(base, branch, main)
+                pr_refresh.refresh(self.work, "change", "2026-12-04")
+                git(self.work, "fetch", "-q", "origin")
+                found = {one["says"]: one["fixed"] for one in tomllib.loads(self.shown("guards/incidents/h.toml"))["incident"]}
+                self.assertEqual((found["가지의 것"], found["메인의 것"], found["처음"]), ("1.2.5", "1.2.4", "1.2.3"))
+
+    def test_an_older_entry_that_both_have_changed_is_left_to_the_implementer(self):
+        first = '[[incident]]\nfixed = "1.2.3"\nsays = "처음"\n'
+        self.ledgers(first, first.replace("처음", "가지"), first.replace("처음", "메인"))
+        with self.assertRaisesRegex(pr_refresh.Unfit, "older entries"):
+            pr_refresh.refresh(self.work, "change")
 
     def test_code_that_collides_is_left_alone_and_nothing_is_pushed(self):
         self.two_changes("a = 1\n", "a = 2\n")

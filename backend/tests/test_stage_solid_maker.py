@@ -43,7 +43,7 @@ class Maker:
 
     def __call__(self, request, timeout=None):
         url = urlsplit(getattr(request, "full_url", request))
-        if self.down or url.port != 8189:
+        if self.down or f"{url.scheme}://{url.netloc}" != solids.URL:
             raise urllib.error.URLError("nobody there")
         body = json.loads(request.data) if getattr(request, "data", None) else None
         if url.path == "/system_stats":

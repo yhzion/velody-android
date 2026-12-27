@@ -30,7 +30,8 @@ def tile(url: str, *_, **__) -> bytes:
 class PaintTest(StageTest):
     def setUp(self) -> None:
         super().setUp()
-        self.addCleanup(lambda: [f.unlink() for f in common.MATERIALS.iterdir()])
+        there = set(common.MATERIALS.iterdir())
+        self.addCleanup(lambda: [f.unlink() for f in set(common.MATERIALS.iterdir()) - there])
 
     def test_the_place_is_in_the_middle_and_marked(self) -> None:
         with mock.patch.object(maps, "fetch", side_effect=tile):
