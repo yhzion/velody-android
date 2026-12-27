@@ -1,0 +1,14 @@
+[package]
+name = "velody-pil"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "What Pillow 13 does to a picture, byte for byte. Apart from velody-logic, for it brings the C code of JPEG and WebP."
+
+[dependencies]
+png = "=0.18.1"
+turbojpeg = { version = "=1.6.0", default-features = false, features = ["cmake"] }
+libwebp-sys = { version = "=0.14.5", default-features = false }
+
+[lints]
+workspace = true

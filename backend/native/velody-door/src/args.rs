@@ -12,6 +12,11 @@ pub enum Answer {
     #[allow(dead_code, reason = "the first part with objects of its own takes this away")]
     After(Value, Map<String, Value>),
     Raises(&'static str),
+    /// An exception class of our own, with its words.
+    #[allow(dead_code, reason = "the first part with an exception of its own takes this away")]
+    Says(&'static str, String),
+    /// `raises` in the language of the cases: `["Wrong", "the words"]`.
+    RaisesTagged(Value),
     NotAsked(String),
 }
 
@@ -21,6 +26,8 @@ impl Answer {
             Answer::Got(value) => json!({"got": value}),
             Answer::After(value, after) => json!({"got": value, "after": after}),
             Answer::Raises(name) => json!({"raises": name}),
+            Answer::Says(name, text) => json!({"raises": name, "text": text}),
+            Answer::RaisesTagged(value) => json!({"raises": value}),
             Answer::NotAsked(why) => json!({"not_asked": why}),
         }
     }
@@ -37,6 +44,13 @@ impl Args {
     pub fn from_line(line: &Value) -> Args {
         let args = line.get("args").and_then(Value::as_array).into_iter().flatten().map(plain).collect();
         let named = line.get("kwargs").and_then(Value::as_object).into_iter().flatten().map(|(k, v)| (k.clone(), plain(v))).collect();
+        Args { positional: args, named }
+    }
+
+    /// The arguments as they stand in the line, for a part that tells an `$int` from a `$float`.
+    pub fn tagged(line: &Value) -> Args {
+        let args = line.get("args").and_then(Value::as_array).cloned().unwrap_or_default();
+        let named = line.get("kwargs").and_then(Value::as_object).cloned().unwrap_or_default();
         Args { positional: args, named }
     }
 

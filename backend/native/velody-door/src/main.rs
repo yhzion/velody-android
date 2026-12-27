@@ -1,5 +1,7 @@
 mod args;
+mod figures;
 mod phrases;
+mod pil;
 mod py;
 
 use args::{Answer, Args};
@@ -19,7 +21,9 @@ fn main() -> ExitCode {
             Ok(case) => {
                 let call = case.get("call").and_then(serde_json::Value::as_str).unwrap_or("");
                 match call.split_once('.') {
+                    Some(("figures", name)) => figures::call(name, &Args::tagged(&case)),
                     Some(("phrases", name)) => phrases::call(name, &Args::from_line(&case)),
+                    Some(("pil", name)) => pil::call(name, &Args::from_line(&case)),
                     Some(("py", name)) => py::call(name, &Args::from_line(&case)),
                     Some((part, _)) => Answer::NotAsked(format!("unknown part: {part}")),
                     None => Answer::NotAsked("no part in call".to_owned()),
