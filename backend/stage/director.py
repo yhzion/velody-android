@@ -1301,6 +1301,8 @@ async def process_request(connection, request):
     if found is None:
         return connection.respond(403, "forbidden\n")
     f, keep = found
+    if f is None:
+        return connection.respond(404, "not found\n")
     tile = path.startswith("/media/tiles/")
     if tile or MATERIALS.resolve() in f.parents:
         await being_made(f)
