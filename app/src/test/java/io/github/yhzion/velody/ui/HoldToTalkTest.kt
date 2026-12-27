@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsOff
@@ -53,6 +54,7 @@ import io.github.yhzion.velody.voice.Connection
 import io.github.yhzion.velody.voice.Mode
 import io.github.yhzion.velody.voice.PreviewVoiceController
 import io.github.yhzion.velody.voice.UiState
+import io.github.yhzion.velody.voice.VoiceMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -310,6 +312,20 @@ class HoldToTalkTest {
     }
 
     @Test
+    fun theVoiceButtonSaysItsModeAndWhatATouchDoesWithoutOpeningTheMicrophone() {
+        wholeScreen()
+        val speaker = compose.onNodeWithContentDescription("벨로디 목소리")
+        for ((told, next) in listOf("상시" to "헤드셋만으로 바꾸기", "헤드셋만" to "뮤트로 바꾸기", "뮤트" to "상시로 바꾸기", "상시" to "헤드셋만으로 바꾸기")) {
+            val node = speaker.fetchSemanticsNode().config
+            assertTrue(node[SemanticsProperties.StateDescription].startsWith("$told."))
+            assertEquals(next, node[SemanticsActions.OnClick].label)
+            speaker.performClick()
+            pass(100)
+        }
+        assertTrue(done.isEmpty())
+    }
+
+    @Test
     fun theScreenTalksOnlyWhileItIsMutedAndTheButtonChangesThat() {
         wholeScreen()
         val button = compose.onNodeWithContentDescription("마이크")
@@ -515,10 +531,66 @@ class HoldToTalkPictureTest {
         assertEquals(listOf(0f, 0f, 0f, 0f), corners(null))
     }
 
+    @Test
+    fun theHeadphonesAreBlueOnlyWhileSheIsHeard() {
+        val without = UiState(connection = Connection.ONLINE, voiceMode = VoiceMode.HEADSET, heardNow = false)
+        val controller = PreviewVoiceController(without)
+        compose.setContent { VelodyRoot(controller, false, {}, {}) }
+        pass(500)
+        val speaker = compose.onNodeWithContentDescription("벨로디 목소리")
+        val box = speaker.fetchSemanticsNode().boundsInRoot
+        // The middle of the left ear pad.
+        fun blue() = picture().channels((box.center.x - 6.5f * density).toInt(), (box.top + 32 * density).toInt()).let { (red, _, blue) -> blue - red }
+        fun told() = speaker.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+        assertTrue("plain ink: ${blue()}", blue() in -10..10)
+        assertEquals("헤드셋만. 헤드셋이 연결되어 있지 않아서 지금은 글로 보여요", told())
+        controller.set(without.copy(heardNow = true))
+        pass(500)
+        assertTrue("blue: ${blue()}", blue() > 60)
+        assertEquals("헤드셋만. 블루투스 헤드셋에서만 들려요", told())
+    }
+
     private fun labels(text: String): List<TextLayoutResult> =
         compose.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().map { node ->
             mutableListOf<TextLayoutResult>().also { node.config[SemanticsActions.GetTextLayoutResult].action!!(it) }.single()
         }
+
+    @Test
+    fun theTwoSwitchesFitBetweenTheDockButtonsAndTheThreeModesDifferInShape() {
+        val controller = PreviewVoiceController(UiState(connection = Connection.ONLINE))
+        compose.setContent { VelodyRoot(controller, false, {}, {}) }
+        pass(500)
+        val mic = compose.onNodeWithContentDescription("마이크").fetchSemanticsNode().boundsInRoot
+        val speaker = compose.onNodeWithContentDescription("벨로디 목소리")
+        val box = speaker.fetchSemanticsNode().boundsInRoot
+        val half = 23 * density
+        fun icon() = picture().let { shot ->
+            // What is drawn, not how bright or of which colour it is.
+            (-12..12).flatMap { dy ->
+                (-12..12).map { dx -> shot.light((box.center.x + dx * density).toInt(), (box.top + 4 * density + half + dy * density).toInt()) > 110 }
+            }
+        }
+        assertTrue(mic.right <= box.left + 1)
+        assertTrue(mic.left >= picture().width / 2f - 52 * density - 1)
+        assertTrue(box.right <= picture().width / 2f + 52 * density + 1)
+        val icons = mutableListOf(icon())
+        repeat(2) {
+            speaker.performTouchInput { down(center); up() }
+            pass(500)
+            icons.add(icon())
+        }
+        for ((a, b) in listOf(0 to 1, 1 to 2, 0 to 2)) {
+            val changed = icons[a].indices.count { icons[a][it] != icons[b][it] }
+            assertTrue("modes $a and $b look alike: $changed", changed > 20)
+        }
+        for (word in listOf("뮤트", "상시", "헤드셋만")) { // from the mode the two touches have left it in
+            val label = labels(word).single()
+            val needed = label.multiParagraph.intrinsics.maxIntrinsicWidth
+            assertTrue("all of $word can be read", needed <= label.size.width)
+            speaker.performClick()
+            pass(100)
+        }
+    }
 
     @Test
     fun theMuteButtonFitsBetweenThePagesButtonsWithLargeTextTooAndIsWrittenInThePagesInk() {

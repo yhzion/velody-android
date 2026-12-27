@@ -2,8 +2,16 @@ package io.github.yhzion.velody.voice
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothA2dp
+import android.bluetooth.BluetoothHeadset
+import android.bluetooth.BluetoothHearingAid
+import android.bluetooth.BluetoothLeAudio
 import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
@@ -19,7 +27,10 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import java.util.concurrent.TimeUnit
@@ -316,6 +327,9 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         /** An audio session began or ended, or its sound moved: what is really in use now. */
         fun onAudioInUse(now: AudioInUse) {}
 
+        /** She is heard from now on, or no longer is. Called on any of the audio threads. */
+        fun onHeardNow(heard: Boolean) {}
+
         fun onCapture(samples: ShortArray)
         fun onLevels(micLevel: Float, micWave: FloatArray, voiceLevel: Float, voiceWave: FloatArray)
     }
@@ -359,6 +373,198 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
 
     @Volatile
     private var audioTrack: AudioTrack? = null
+
+    /** A look at where she plays and what follows from it are one step, for the playback thread and for [ears]. */
+    private val voice = Any()
+
+    @Volatile
+    private var voiceMode = VoiceMode.ALWAYS
+
+    /** Whether she is heard now, by [sheIsHeard]. */
+    @Volatile
+    var heardNow = true
+        private set
+
+    /** The gain [audioTrack] has taken; NaN before it has taken one. */
+    private var trackGain = Float.NaN
+
+    /** Until then Android is not believed about where she plays: it tells that a headset goes before the sound has moved. */
+    private var doubtUntil = 0L
+
+    /** The routed device that was asked about last, so that its class is not asked again for every block. */
+    private var routedTo: SoundDevice? = null
+
+    /** Where a headset's going is heard of at once: [thread] may be half a second into opening a stream. */
+    internal val ears = Handler(HandlerThread("velody-headset").apply { start() }.looper)
+
+    /** A song or a video that the phone itself plays. */
+    private var ownSound = false
+
+    /** Asked on the screen's own thread: nothing here calls the audio system. */
+    fun setVoiceMode(mode: VoiceMode) {
+        val before: VoiceMode
+        synchronized(voice) {
+            before = voiceMode
+            if (mode == before) return
+            voiceMode = mode
+            report(sheIsHeard(mode, elsewhere, null))
+        }
+        // What is queued may be on its way to the phone's own speaker.
+        if (mode == VoiceMode.HEADSET) ears.post {
+            synchronized(voice) { if (voiceMode == VoiceMode.HEADSET) hush() }
+            judgeIdle()
+        }
+        thread.run {
+            synchronized(voice) { setGain(gainFor(heardNow)) }
+            audioTrack?.let(::bound)
+            // Without a headset the two kinds of mode take different devices of the phone (see [quietDevice]).
+            if (mode == VoiceMode.HEADSET || before == VoiceMode.HEADSET) routeAnew()
+        }
+    }
+
+    fun setOwnSound(on: Boolean) = thread.run {
+        if (on == ownSound) return@run
+        ownSound = on
+        if (voiceMode == VoiceMode.HEADSET) routeAnew()
+    }
+
+    private fun routeAnew() {
+        if (call.on) call.outputChanged() else decideRoute()
+    }
+
+    /** Under [voice]. [output]: the device [audioTrack] plays on, as far as that is known. */
+    private fun judge(output: SoundDevice?): Boolean {
+        val now = sheIsHeard(voiceMode, elsewhere, output)
+        if (!now && heardNow && voiceMode == VoiceMode.HEADSET) hush()
+        setGain(gainFor(now))
+        report(now)
+        return now
+    }
+
+    /** Under [voice]. */
+    private fun report(now: Boolean) {
+        if (now == heardNow) return
+        heardNow = now
+        Log.i(TAG, "her voice is ${if (now) "heard" else "not heard"} ($voiceMode)")
+        listener?.onHeardNow(now)
+        thread.handler.post { if (sessionActive) tellAudioInUse() }
+    }
+
+    /** What is queued of hers is dropped. What the mixer has taken already plays out: that cannot be called back. Under [voice]. */
+    private fun hush() {
+        setGain(0f)
+        try {
+            audioTrack?.run {
+                pause()
+                flush()
+            }
+        } catch (_: IllegalStateException) {
+        }
+    }
+
+    private fun gainFor(heard: Boolean) = if (heard && !debugMute) 1f else 0f
+
+    /** Under [voice]. A gain is remembered only once the track has taken it, so a call that failed is made again. */
+    private fun setGain(gain: Float) {
+        if (gain == trackGain) return
+        try {
+            if (audioTrack?.setVolume(gain) == AudioTrack.SUCCESS) trackGain = gain
+        } catch (_: IllegalStateException) {
+        }
+    }
+
+    /** Under [voice]. Whether what is written to [track] now is heard. */
+    private fun look(track: AudioTrack): Boolean =
+        judge(if (voiceMode != VoiceMode.HEADSET || SystemClock.elapsedRealtime() < doubtUntil) null else playsOn(track))
+
+    /** The device [track] plays on; null also without the permission to ask what it is: then it counts as no headset. */
+    private fun playsOn(track: AudioTrack): SoundDevice? {
+        val info = track.routedDevice ?: return null
+        if (!mayAskBluetooth()) return null
+        return routedTo?.takeIf { it.info?.id == info.id && it.type == info.type && it.info.address == info.address }
+            ?: soundDevice(info).also { routedTo = it }
+    }
+
+    private fun mayAskBluetooth() = Build.VERSION.SDK_INT < 31 ||
+        ContextCompat.checkSelfPermission(appContext, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+
+    fun lookForHeadset() {
+        ears.post(::judgeIdle)
+    }
+
+    /**
+     * With no track to say where she plays, a connected headset decides what the screen shows. No sound follows from it:
+     * a track starts silent and is looked at before every write. On [ears].
+     */
+    private fun judgeIdle() {
+        synchronized(voice) {
+            if (voiceMode != VoiceMode.HEADSET || audioTrack != null || SystemClock.elapsedRealtime() < doubtUntil) return
+            val connected = if (mayAskBluetooth()) outputDevices().filter { it.type in BLUETOOTH_OUTPUTS } else emptyList()
+            judge(connected.map(::soundDevice).firstOrNull { sheIsHeard(VoiceMode.HEADSET, elsewhere, it) })
+        }
+    }
+
+    /** The headset may be going: gain, pause and flush come here and now, not behind [thread]'s queue. */
+    private fun headsetGoes(sign: String) {
+        synchronized(voice) {
+            if (voiceMode != VoiceMode.HEADSET) return
+            doubtUntil = SystemClock.elapsedRealtime() + DOUBT_MS
+            Log.i(TAG, "headset going: $sign")
+            hush()
+            judge(null)
+        }
+        ears.postDelayed(::judgeIdle, DOUBT_MS) // it may have been another one that went
+    }
+
+    private val headsets = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+            val back = addedDevices.any {
+                it.isSink && it.type in BLUETOOTH_OUTPUTS && sheIsHeard(VoiceMode.HEADSET, false, soundDevice(it))
+            }
+            if (!back) return
+            synchronized(voice) { doubtUntil = 0 }
+            judgeIdle()
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+            if (removedDevices.any { it.isSink && it.type in BLUETOOTH_OUTPUTS }) headsetGoes("device removed")
+        }
+    }
+
+    private val moved = AudioRouting.OnRoutingChangedListener { of ->
+        synchronized(voice) {
+            val track = audioTrack
+            if (voiceMode == VoiceMode.HEADSET && track != null && of === track) {
+                look(track)
+                bound(track) // another output may have enlarged the buffer
+            }
+        }
+    }
+
+    private val news = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val state = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
+            val going = when (intent.action) {
+                AudioManager.ACTION_AUDIO_BECOMING_NOISY -> true
+                // The sound link also ends when Velody leaves the call audio mode itself.
+                BluetoothHeadset.ACTION_AUDIO_STATE_CHANGED -> callModeSet && state == BluetoothHeadset.STATE_AUDIO_DISCONNECTED &&
+                        intent.getIntExtra(BluetoothProfile.EXTRA_PREVIOUS_STATE, -1) == BluetoothHeadset.STATE_AUDIO_CONNECTED
+                else -> state == BluetoothProfile.STATE_DISCONNECTING || state == BluetoothProfile.STATE_DISCONNECTED
+            }
+            if (going) headsetGoes(intent.action.orEmpty().substringAfterLast('.'))
+        }
+    }
+
+    /** With a headset only, little is queued: what is queued when it goes is played somewhere else. */
+    private fun bound(track: AudioTrack) {
+        try {
+            val frames = if (voiceMode == VoiceMode.HEADSET) HEADSET_QUEUE_FRAMES else track.bufferCapacityInFrames
+            if (track.bufferSizeInFrames != frames) Log.d(TAG, "voice buffer ${track.setBufferSizeInFrames(frames)} frames")
+        } catch (_: IllegalStateException) {
+        }
+    }
+
+    val audibleVoiceLevel: Float get() = if (heardNow) voiceLevel else 0f
 
     @Volatile
     var micLevel: Float = 0f
@@ -427,6 +633,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     /** How the open conversation hears and speaks; null while none is open. */
     @Volatile
     private var route: RouteChoice? = null
+    @Volatile
     private var callModeSet = false
 
     /** Whether the session that is running can go on with [next]: both kinds of call audio share their audio objects. */
@@ -477,9 +684,16 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
             // two seconds later and takes the music's sound down to a call's. What he wears is only listened to.
             chooseRoute(emptyList(), music).takeIf { it.route == AudioRoute.HEADPHONES }?.let { choice = it }
         }
+        if (choice.route == AudioRoute.PHONE) quietDevice(calls)?.let { choice = choice.copy(device = soundDevice(it)) }
         nextRoute = choice.route
         return choice
     }
+    /**
+     * With a headset only and none there, the earpiece: a sound of hers that slipped through is near nobody else. Not
+     * while the phone plays a song or a video, which would go there too.
+     */
+    private fun quietDevice(devices: List<AudioDeviceInfo>): AudioDeviceInfo? =
+        if (voiceMode != VoiceMode.HEADSET || ownSound) null else devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
 
     /** A computer in the room takes all sound of the phone and plays it. */
     @Volatile
@@ -490,7 +704,9 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     fun soundElsewhere(on: Boolean) = thread.run {
         if (elsewhere == on) return@run
         elsewhere = on
-        if (call.on) call.outputChanged() else decideRoute()
+        routeAnew()
+        synchronized(voice) { audioTrack?.let(::look) }
+        lookForHeadset()
     }
 
     /** He opened this conversation with a touch for one request and has the phone in his hand. */
@@ -514,7 +730,8 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         val heard = microphones.heard
         val mic = heard?.record?.routedDevice?.type ?: heard?.device ?: microphoneOf(planned)
         val output = audioTrack?.routedDevice?.type ?: planned ?: bluetoothMusic()?.type ?: AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-        val now = AudioInUse(cancelsEcho, deviceName(mic), deviceName(output), sessionActive && route?.inCar == true)
+        // While she is not heard nothing of hers can come back, neither through the phone nor in a car.
+        val now = AudioInUse(cancelsEcho || sessionActive && !heardNow, deviceName(mic), deviceName(output), sessionActive && heardNow && route?.inCar == true)
         if (now == toldAudio && !always) return
         toldAudio = now
         Log.i(TAG, "audio in use: microphone ${now.mic}, sound ${now.output}, route ${route?.route}${if (now.inCar) " in a car" else ""}, echo cancelled ${now.cancelsEcho}")
@@ -741,11 +958,11 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     /** Whether the conversation ([mode]) keeps Velody's own voice out of the microphone: with the call audio mode's
      * echo canceller, fed by the voice track, or because she is heard in headphones only. A Bluetooth loudspeaker
      * has neither. The gateway is told this in `hello`; what the session really has follows once it is open. */
-    fun echoReference(mode: CaptureMode): Boolean = mode != CaptureMode.OFF && when (nextRoute) {
+    fun echoReference(mode: CaptureMode): Boolean = mode != CaptureMode.OFF && (!heardNow || when (nextRoute) {
         null, AudioRoute.LOUDSPEAKER -> false
         AudioRoute.HEADPHONES -> true
         AudioRoute.HEADSET, AudioRoute.PHONE -> !debugNoAec && cancellerAvailable
-    }
+    })
 
     /** What `hello` declares: the reference a conversation would have, whichever mode the phone is in now. The gateway
      * may open the conversation itself (a report), so the mode of this moment must not decide it. */
@@ -821,12 +1038,18 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
                 .setBufferSizeInBytes(maxOf(minTrack, AudioMath.SAMPLE_RATE * 2 * 2 / 5))
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
-            audioTrack = track
             herVoice = HerVoice(track.bufferSizeInFrames * 1000L / AudioMath.SAMPLE_RATE) {
                 if (elsewhere) HerVoice.elsewhereTail(castDelayMs) else HerVoice.TAIL_MS
             }
+            synchronized(voice) {
+                audioTrack = track
+                trackGain = Float.NaN // a new track has taken none yet
+                // Where it plays is not known yet: with a headset only it starts silent.
+                setGain(if (voiceMode == VoiceMode.HEADSET) 0f else gainFor(heardNow))
+            }
+            bound(track)
             track.addOnRoutingChangedListener(routing, thread.handler)
-            if (debugMute) track.setVolume(0f)
+            track.addOnRoutingChangedListener(moved, ears)
             track.play()
             // The loop goes on only while it is the session's own thread: it is named before it starts.
             Thread({ audioThread("velody-playback") { playbackLoop() } }, "velody-playback").also { playbackThread = it }.start()
@@ -968,12 +1191,13 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
             if (audioManager.communicationDevice?.type == device.type) return
             communicationDeviceSet = trySetCommunicationDevice(device)
             if (!communicationDeviceSet && target.route == AudioRoute.HEADSET) {
-                val speaker = audioManager.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-                speaker?.let { communicationDeviceSet = trySetCommunicationDevice(it) }
-                route = RouteChoice(AudioRoute.PHONE, speaker?.let(::soundDevice)) // nobody waits for the headset's microphone
+                val devices = audioManager.availableCommunicationDevices
+                val own = quietDevice(devices) ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                own?.let { communicationDeviceSet = trySetCommunicationDevice(it) }
+                route = RouteChoice(AudioRoute.PHONE, own?.let(::soundDevice)) // nobody waits for the headset's microphone
             }
         } else {
-            val speaker = target.route == AudioRoute.PHONE
+            val speaker = target.route == AudioRoute.PHONE && target.device?.type != AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
             @Suppress("DEPRECATION")
             if (audioManager.isSpeakerphoneOn != speaker) {
                 audioManager.isSpeakerphoneOn = speaker
@@ -1038,12 +1262,13 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         }
         joinThread(playbackThread)
         playbackThread = null
+        synchronized(voice) { audioTrack = null } // the signs of [ears] leave it alone from here on
+        lookForHeadset()
         try {
             track?.stop()
             track?.release()
         } catch (_: Exception) {
         }
-        audioTrack = null
         uplink = null
         herVoice = null
         call.leave()
@@ -1193,6 +1418,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
 
     private fun playbackLoop() {
         val out = ShortArray(AudioMath.SAMPLE_RATE * 2 / 50) // 40 ms writes
+        val quiet = ShortArray(out.size)
         val self = Thread.currentThread()
         val active = { sessionActive && playbackThread === self }
         try {
@@ -1218,13 +1444,37 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
                 emitLevels()
                 debugPlaybackTap?.invoke(out, n)
                 try {
-                    audioTrack?.write(out, 0, n)
+                    writeVoice(out, quiet, n, active)
                 } catch (_: Exception) {
                 }
-                if (rms > HerVoice.VOICED_RMS) herVoice?.played(System.nanoTime() / 1_000_000)
+                if (heardNow && rms > HerVoice.VOICED_RMS) herVoice?.played(System.nanoTime() / 1_000_000)
             }
         } catch (e: Exception) {
             Log.e(TAG, "playback loop failed", e)
+        }
+    }
+
+    /**
+     * Her voice goes to the track, or as much silence while she is not heard: the track stays routed and keeps the pace,
+     * and nothing of hers is left in it for later. With a headset only, where it plays is looked at before every write.
+     */
+    private fun writeVoice(samples: ShortArray, quiet: ShortArray, count: Int, active: () -> Boolean) {
+        val track = audioTrack ?: return
+        if (voiceMode != VoiceMode.HEADSET) {
+            synchronized(voice) { setGain(gainFor(heardNow)) } // or a volume that failed stays as it was
+            if (track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play() // the headset mode had stopped it
+            track.write(if (heardNow) samples else quiet, 0, count)
+            return
+        }
+        var at = 0
+        while (at < count && active()) {
+            val wrote = synchronized(voice) {
+                if (track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play() // or it does not say where it plays
+                track.write(if (look(track)) samples else quiet, at, count - at, AudioTrack.WRITE_NON_BLOCKING)
+            }
+            if (wrote < 0) return
+            at += wrote
+            if (at < count) Thread.sleep(FULL_WAIT_MS)
         }
     }
 
@@ -1233,6 +1483,18 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     }
 
     init {
+        ears.post {
+            audioManager.registerAudioDeviceCallback(headsets, ears)
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY).apply {
+                addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
+                addAction(BluetoothHeadset.ACTION_AUDIO_STATE_CHANGED)
+                addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+                addAction(BluetoothHearingAid.ACTION_CONNECTION_STATE_CHANGED)
+                if (Build.VERSION.SDK_INT >= 33) addAction(BluetoothLeAudio.ACTION_LE_AUDIO_CONNECTION_STATE_CHANGED)
+            }
+            // Exported: the Bluetooth app sends these, and it does not run as the system. Nobody else may.
+            ContextCompat.registerReceiver(appContext, news, filter, null, ears, ContextCompat.RECEIVER_EXPORTED)
+        }
         thread.run {
             cancellerAvailable = AcousticEchoCanceler.isAvailable()
             decideRoute()
@@ -1259,6 +1521,18 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
 
         /** After so much sound the log says how long it took: a hole in it would show. */
         private const val HEARD_LOG_SAMPLES = AudioMath.SAMPLE_RATE * 3L
+
+        /** About 60 ms of her voice. */
+        private const val HEADSET_QUEUE_FRAMES = AudioMath.SAMPLE_RATE * 60 / 1000
+
+        /** How long a full track is left before it is looked at and written to again. */
+        private const val FULL_WAIT_MS = 5L
+
+        /** Android holds the sound where it was for up to a second after it has told that the headset goes. */
+        private const val DOUBT_MS = 2_000L
+
+        private val BLUETOOTH_OUTPUTS =
+            BLUETOOTH_MUSIC_TYPES + AudioDeviceInfo.TYPE_BLUETOOTH_SCO + AudioDeviceInfo.TYPE_HEARING_AID
 
         private val MUSIC_ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
