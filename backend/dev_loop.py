@@ -73,7 +73,6 @@ class DevTask:
     after: str = ""  # the task this one waits for, when both change the same thing
     twins: list[str] = field(default_factory=list)  # other tasks that want the same: closed when this one is applied
     closes: list[str] = field(default_factory=list)  # those of its twins that the question he said yes to has named
-    fresh: str = ""  # the head of its pull request after main was brought in: its checks have only just begun
     repaired_on: str = ""  # the main commit its pull request was last repaired against
     repairs: int = 0
     round: int = 0  # turns begun after the first
@@ -594,11 +593,6 @@ class DevLoop:
             return "unfit", str(why)
         if not head:
             return "current", ""
-        task.fresh = head
-        with self._lock:
-            if (kept := self.load(task.id)) is not None:
-                kept.fresh = head
-                self._save(kept, news=False)
         return "done", head
 
     def repair(self, task: DevTask, why: str) -> DevTask | None:
@@ -786,30 +780,22 @@ class DevLoop:
 
     def _wait_for_ci(self, task: DevTask, head: str) -> str | None:
         """Wait for every GitHub Actions check of the commit ``head`` to pass; return a Korean failure reason or None. They take a moment to appear
-        after a push: until then neither those of the commit before it nor none at all count."""
-        patience = self.ci_timeout * 6 if head == task.fresh else self.ci_timeout  # just begun, and one runner: it may stand behind others
-        deadline = self.now() + patience
+        after a push: until then neither those of the commit before it nor none at all count. Checks that are waiting or at work are waited for however
+        long that takes, as one runner has many before it (GitHub itself ends what has waited for a day); only its silence about them has a limit."""
+        deadline = self.now() + self.ci_timeout
         while True:
             checks, detail = self._ci_checks(task) if self._pr(task)[1] == head else (None, "")
-            pending_names: list[str] = []
             if checks:
                 failed = [c for c in checks if str(c.get("bucket") or "").lower() in ("fail", "cancel")]
                 if failed:
                     names = ", ".join(str(c.get("name") or "?") for c in failed)
                     return f"CI 검사가 실패했어요: {names}"
-                pending = [c for c in checks if str(c.get("bucket") or "").lower() not in ("pass", "skipping")]
-                if not pending:
+                if all(str(c.get("bucket") or "").lower() in ("pass", "skipping") for c in checks):
                     return None
-                pending_names = [str(c.get("name") or "?") for c in pending]
-            if self.now() >= deadline:
-                minutes = int(patience // 60)
-                reason = f"CI 검사가 {minutes}분 안에 통과하지 못했어요"
-                if pending_names:
-                    reason += ": " + ", ".join(pending_names)
-                elif detail:
-                    reason += f": {detail}"
-                return reason
-            self.sleep(min(self.ci_poll_interval, max(0.0, deadline - self.now())))
+                deadline = self.now() + self.ci_timeout
+            elif self.now() >= deadline:
+                return f"CI 검사가 어떻게 됐는지 GitHub에서 {int(self.ci_timeout // 60)}분 동안 알 수 없었어요" + (f": {detail}" if detail else "")
+            self.sleep(self.ci_poll_interval)
 
     # -- approve / release -------------------------------------------------
 
