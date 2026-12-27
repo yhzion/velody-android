@@ -1,0 +1,11 @@
+{
+ "effects": [
+  {
+   "n": 1,
+   "payload_hash": "abababababababababababababababababababababababababababababababab",
+   "receiver": "file_task",
+   "keyed": true
+  }
+ ],
+ "extra": 1
+}

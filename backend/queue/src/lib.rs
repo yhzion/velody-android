@@ -1,0 +1,22 @@
+#![forbid(unsafe_code)]
+
+pub mod auth;
+pub mod config;
+pub mod db;
+pub mod degraded;
+pub mod helpers;
+mod http;
+mod launch;
+pub mod sched;
+pub mod server;
+mod settle;
+mod stop;
+pub mod store;
+mod strays;
+
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod test_support;
+#[cfg(test)]
+#[path = "../tests/support/watch.rs"]
+mod test_watch;

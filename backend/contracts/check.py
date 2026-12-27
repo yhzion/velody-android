@@ -68,9 +68,9 @@ def load_lines(root):
         for d in sorted(ds):
             s = ds[d]
             if not isinstance(s, dict): reasons.append(f"{line}/{d} is not an object"); continue
-            if s.get("kind") not in ("messages", "exchange") or not isinstance(s.get("from"), str) \
+            if s.get("kind") not in ("messages", "exchange", "files") or not isinstance(s.get("from"), str) \
                     or not isinstance(s.get("to"), str):
-                reasons.append(f"{line}/{d} kind must be messages or exchange and from and to must be names")
+                reasons.append(f"{line}/{d} kind must be messages, exchange or files and from and to must be names")
             else: ends.update((s["from"], s["to"]))
             dirs.append((line, d, {**s, "older": spec.get("older")}))
         if not isinstance(older := spec.get("older"), str) or older not in ends:

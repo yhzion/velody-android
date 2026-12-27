@@ -1,0 +1,187 @@
+use crate::auth::{NonceCache, authenticate, credentials, proof_hex};
+use crate::http::{self, Failure, limits};
+use crate::sched::Runner;
+use axum::body::Body;
+use axum::http::{HeaderValue, Request, header};
+use axum::response::{IntoResponse, Response};
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use std::convert::Infallible;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
+use tokio::task::JoinSet;
+use tokio::time::Instant;
+
+/// One budget for the first request, before a signature can be verified.
+pub const PRE_AUTH_WAIT: Duration = Duration::from_millis(1500);
+const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
+/// After a signal the end waits this long for the connections that are open.
+pub const DRAIN_BOUND: Duration = Duration::from_secs(9);
+/// After a failed `accept`: the pause before the next try, and the least time between two
+/// lines about it.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+const ACCEPT_LOG_EVERY: Duration = Duration::from_secs(60);
+
+#[derive(Clone)]
+pub struct AppState {
+    pub key: [u8; 32],
+    pub port: u16,
+    pub nonces: Arc<Mutex<NonceCache>>,
+    pub runner: Arc<Runner>,
+}
+
+impl AppState {
+    pub(crate) fn wake(&self) {
+        self.runner.wake();
+    }
+}
+
+fn unsigned(error: Failure) -> Response {
+    let mut response = error.into_response();
+    response
+        .headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    response
+}
+
+/// Outside the router: only transport limits and the signature see the raw request.
+async fn handle(
+    app: AppState,
+    permit: Arc<OwnedSemaphorePermit>,
+    first_deadline: Option<Instant>,
+    req: Request<hyper::body::Incoming>,
+) -> Response {
+    let (parts, body) = req.into_parts();
+    let target = parts.uri.to_string();
+    if let Err(error) = limits::headers(&parts, &target) {
+        return unsigned(error);
+    }
+    let Some(credentials) = credentials(&parts.headers) else {
+        return unsigned(limits::BAD_TOKEN);
+    };
+    let bytes = match limits::body(Body::new(body), first_deadline).await {
+        Ok(bytes) => bytes,
+        Err(error) => return unsigned(error),
+    };
+    if parts.uri.scheme().is_some() || parts.uri.authority().is_some() {
+        return unsigned(limits::BAD_TOKEN);
+    }
+    let Some(nonce) = authenticate(
+        &app.key,
+        &app.nonces,
+        parts.method.as_str(),
+        &target,
+        credentials,
+        &bytes,
+    ) else {
+        return unsigned(limits::BAD_TOKEN);
+    };
+    let proof = proof_hex(&app.key, &nonce);
+    let runner = Arc::clone(&app.runner);
+    let mut hosts = parts.headers.get_all(header::HOST).iter();
+    let host = hosts.next().and_then(|v| v.to_str().ok());
+    let mut response = if hosts.next().is_some()
+        || !["127.0.0.1", "localhost"]
+            .into_iter()
+            .any(|name| host == Some(format!("{name}:{}", app.port).as_str()))
+    {
+        Failure::new(403, "bad_host", "unexpected host").into_response()
+    } else if parts.headers.contains_key(header::ORIGIN) {
+        Failure::new(403, "bad_origin", "origin header is not allowed").into_response()
+    } else {
+        // Once started, SQLite work and its post-commit wake run together even if the
+        // caller has hung up. A busy database does not park an async executor thread.
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            http::dispatch(&app, parts, bytes)
+        })
+        .await
+        .unwrap_or_else(|_| http::INTERNAL.into_response())
+    };
+    if runner.stopping() {
+        response
+            .headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    }
+    if let Ok(value) = HeaderValue::from_str(&proof) {
+        response.headers_mut().insert("x-velody-proof", value);
+    }
+    response
+}
+
+/// The accept loop of our own. A permit is taken before `accept`, so never more than
+/// `MAX_CONNECTIONS` sockets are held; each connection is a task of the set, and finished
+/// tasks are taken out here. After the signal connections are still accepted, so that an
+/// authenticated call gets `503 stopping`, until the set is empty or `drain_bound` passed.
+pub async fn serve(
+    listener: TcpListener,
+    state: AppState,
+    shutdown: Arc<Notify>,
+    pre_auth_wait: Duration,
+    drain_bound: Duration,
+) {
+    let permits = Arc::new(Semaphore::new(limits::MAX_CONNECTIONS));
+    let mut set: JoinSet<()> = JoinSet::new();
+    let mut permit = None::<OwnedSemaphorePermit>;
+    let (mut deadline, mut next_log) = (None, None);
+    loop {
+        if deadline.is_some_and(|at| set.is_empty() || Instant::now() >= at) {
+            break;
+        }
+        tokio::select! {
+            biased;
+            _ = shutdown.notified(), if deadline.is_none() => {
+                deadline = Some(Instant::now() + drain_bound);
+                // The streams look, see that the service stops, and end with `: bye` (9.6).
+                state.wake();
+            }
+            _ = set.join_next(), if !set.is_empty() => {}
+            _ = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {}
+            acquired = permits.clone().acquire_owned(), if permit.is_none() => permit = acquired.ok(),
+            accepted = listener.accept(), if permit.is_some() => match accepted {
+                Ok((stream, _)) => {
+                    let permit = Arc::new(permit.take().expect("a permit was taken before accept"));
+                    let app = state.clone();
+                    let until = Instant::now() + pre_auth_wait;
+                    set.spawn(async move {
+                        let first_head = AtomicBool::new(false);
+                        let service = service_fn(|req| {
+                            let first = !first_head.swap(true, Ordering::Relaxed);
+                            let call = handle(app.clone(), Arc::clone(&permit), first.then_some(until), req);
+                            async { Ok::<_, Infallible>(call.await) }
+                        });
+                        let conn = hyper::server::conn::http1::Builder::new()
+                            .timer(TokioTimer::new())
+                            .header_read_timeout(HEADER_TIMEOUT)
+                            // Let the application return its size error for a parsed 8 KiB head.
+                            .max_buf_size(32 * 1024)
+                            .serve_connection(TokioIo::new(limits::wire::Wire::new(stream)), service);
+                        tokio::pin!(conn);
+                        tokio::select! {
+                            biased;
+                            _ = tokio::time::sleep_until(until) => {
+                                // Once parsed, the first body uses the same deadline. Later
+                                // requests only get here on an authenticated connection.
+                                if first_head.load(Ordering::Relaxed) {
+                                    let _ = conn.await;
+                                }
+                            }
+                            _ = &mut conn => {}
+                        }
+                    });
+                }
+                Err(err) => {
+                    if next_log.is_none_or(|at| Instant::now() >= at) {
+                        tracing::warn!("accept failed: {err}; trying again every {ACCEPT_RETRY:?}");
+                        next_log = Some(Instant::now() + ACCEPT_LOG_EVERY);
+                    }
+                    tokio::time::sleep(ACCEPT_RETRY).await;
+                }
+            },
+        }
+    }
+    set.abort_all();
+}

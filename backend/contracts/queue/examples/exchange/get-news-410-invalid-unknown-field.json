@@ -1,0 +1,25 @@
+{
+ "request": {
+  "method": "GET",
+  "path": "/v1/news",
+  "query": {
+   "after": "1"
+  },
+  "headers": {},
+  "body": {}
+ },
+ "response": {
+  "status": 410,
+  "headers": {
+   "Content-Type": "application/json",
+   "X-Velody-Proof": "abababababababababababababababababababababababababababababababab"
+  },
+  "body": {
+   "error": "gone",
+   "message": "these news are gone; take the snapshot",
+   "latest_seq": 0,
+   "jobs": []
+  }
+ },
+ "extra": 1
+}

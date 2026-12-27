@@ -99,6 +99,23 @@ jobs:
         shell: bash
         run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --no-daemon --console=plain
 
+      - name: Queue service
+        shell: bash
+        working-directory: backend/queue
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          start=$(date +%s)
+          cargo fmt --check
+          cargo clippy --locked -- -D warnings
+          cargo test --locked
+          cargo build --locked --bins
+          cd ..
+          CONTRACT_PLAY_NO_SKIP=1 python3 tests/run.py test_contract_play
+          echo "Queue service took $(($(date +%s) - start))s"
+
   # Every past failure is put back and has to be stopped again: only where the guards themselves have changed, and on request.
   prove:
     needs: guards

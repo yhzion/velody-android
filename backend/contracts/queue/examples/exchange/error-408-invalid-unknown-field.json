@@ -1,0 +1,23 @@
+{
+ "request": {
+  "method": "POST",
+  "path": "/v1/jobs",
+  "query": {},
+  "headers": {
+   "Idempotency-Key": "k-made-up"
+  },
+  "body": {}
+ },
+ "response": {
+  "status": 408,
+  "headers": {
+   "Content-Type": "application/json",
+   "X-Velody-Proof": "abababababababababababababababababababababababababababababababab"
+  },
+  "body": {
+   "error": "body_timeout",
+   "message": "body took too long"
+  }
+ },
+ "extra": 1
+}

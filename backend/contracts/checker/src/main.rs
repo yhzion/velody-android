@@ -70,8 +70,11 @@ fn load_lines(root: &Path) -> Result<Vec<(String, String)>, Vec<String>> {
                 continue;
             };
             let (from, to) = (dspec.get("from").and_then(Value::as_str), dspec.get("to").and_then(Value::as_str));
-            if !matches!(dspec.get("kind").and_then(Value::as_str), Some("messages" | "exchange")) || from.is_none() || to.is_none() {
-                reasons.push(format!("{line}/{d} kind must be messages or exchange and from and to must be names"));
+            if !matches!(dspec.get("kind").and_then(Value::as_str), Some("messages" | "exchange" | "files"))
+                || from.is_none()
+                || to.is_none()
+            {
+                reasons.push(format!("{line}/{d} kind must be messages, exchange or files and from and to must be names"));
             }
             if let (Some(from), Some(to)) = (from, to) {
                 ends.extend([from.to_string(), to.to_string()]);

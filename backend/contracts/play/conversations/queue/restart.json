@@ -1,0 +1,140 @@
+{
+ "guards": "After kill -9 the key is still in the file: the order sent again with it names the same job (section 5, entries 1 and 2).",
+ "line": "queue",
+ "steps": [
+  {
+   "send": {
+    "method": "GET",
+    "path": "/v1/jobs?order_no=0&after=0&episode="
+   }
+  },
+  {
+   "expect": {
+    "status": 200
+   }
+  },
+  {
+   "send": {
+    "method": "POST",
+    "path": "/v1/jobs",
+    "headers": {
+     "Idempotency-Key": "k-restart"
+    },
+    "body": {
+     "kind": "podcast",
+     "request": {
+      "since": "2026-12-21",
+      "until": "2026-12-27",
+      "about": "gardening",
+      "label": "this week"
+     },
+     "title": "Garden podcast",
+     "device": "demo-phone",
+     "gpu": 0,
+     "match_key": "podcast-restart",
+     "replaces": []
+    }
+   }
+  },
+  {
+   "expect": {
+    "status": 201
+   },
+   "save": {
+    "id": "body.id"
+   }
+  },
+  {
+   "restart": true
+  },
+  {
+   "send": {
+    "method": "POST",
+    "path": "/v1/jobs",
+    "headers": {
+     "Idempotency-Key": "k-restart"
+    },
+    "body": {
+     "kind": "podcast",
+     "request": {
+      "since": "2026-12-21",
+      "until": "2026-12-27",
+      "about": "gardening",
+      "label": "this week"
+     },
+     "title": "Garden podcast",
+     "device": "demo-phone",
+     "gpu": 0,
+     "match_key": "podcast-restart",
+     "replaces": []
+    }
+   }
+  },
+  {
+   "expect": {
+    "status": 503,
+    "body": {
+     "error": "snapshot_required"
+    }
+   }
+  },
+  {
+   "send": {
+    "method": "GET",
+    "path": "/v1/jobs?order_no=0&after=0&episode="
+   }
+  },
+  {
+   "expect": {
+    "status": 200
+   }
+  },
+  {
+   "send": {
+    "method": "POST",
+    "path": "/v1/jobs",
+    "headers": {
+     "Idempotency-Key": "k-restart"
+    },
+    "body": {
+     "kind": "podcast",
+     "request": {
+      "since": "2026-12-21",
+      "until": "2026-12-27",
+      "about": "gardening",
+      "label": "this week"
+     },
+     "title": "Garden podcast",
+     "device": "demo-phone",
+     "gpu": 0,
+     "match_key": "podcast-restart",
+     "replaces": []
+    }
+   }
+  },
+  {
+   "expect": {
+    "status": 200,
+    "body": {
+     "id": "${id}",
+     "merged": false
+    }
+   }
+  },
+  {
+   "send": {
+    "method": "GET",
+    "path": "/v1/jobs/${id}"
+   }
+  },
+  {
+   "expect": {
+    "status": 200,
+    "body": {
+     "id": "${id}",
+     "state": "queued"
+    }
+   }
+  }
+ ]
+}
