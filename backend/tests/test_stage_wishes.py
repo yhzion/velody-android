@@ -162,7 +162,7 @@ class LooksTest(WishCase):
             await until(self.described)
             self.assertNotIn("파란 바다", self.described()[-1])
             performance.wish(session, {"text": "배경은 파란 바다로"})
-            await until(lambda: "배경은 파란 바다로" in self.described()[-1])
+            await until(lambda: "파란 바다" in self.described()[-1])
             self.assertIn("배경은 파란 바다로", self.described()[-1])
         self.play(story)
 
