@@ -55,6 +55,7 @@ SURE, UNSURE = 0.75, 0.45
 WITHIN_S = 7.0
 LOOK_TOKENS = 500
 LOOKED_UP = ("answer", "term", "person", "thing", "number", "song")  # a model that chooses quickly is sure of false things: these never stand on its word alone
+MODEL_KINDS = ("answer", "term", "person", "thing", "number", "point", "song", "order", "unclear")  # the kinds of card that the model is told of
 
 _MODE = r"(?:대화|회의|예배|조용히)\s*(?:지원|도우미|기록)\s*(?:모드)?"
 _OFF = re.compile(_MODE + r"\s*(?:를|을|는|은|좀)?\s*(?:이제\s*)?(?:꺼|끄|끝|종료|중지|그만|멈춰|나가|해제)")
@@ -505,32 +506,33 @@ class Support:
         return max(self._looked_at + LOOK_S, ready) - self.now()
 
     async def _look(self, new: list[str], asked: str) -> None:
+        tally = self._tally  # of the time in which this look began
+        tally["looks"] += 1
         try:
             view = await asyncio.to_thread(self._view, new)
             if asked and self.session.deps.recall is not None and (before := await self.session.deps.recall(asked, 4)):
                 view = f"earlier: {json.dumps(before, ensure_ascii=False)[:3000]}\n{view}"
-            self._tally["looks"] += 1
             began = time.monotonic()
             answer = parsed(await self.ask("support", LOOK + (ASKED if asked else ""), view, LOOK_TOKENS, WITHIN_S))
         except Exception as exc:  # noqa: BLE001
-            self._tally["failed"] += 1
+            tally["failed"] += 1
             log.warning("session %s support: nobody could look: %s", self.session.id, exc)
             if asked:
                 await self.show({"kind": "note", "title": "답하지 못했어요", "text": "지금은 언어 모델에 닿지 않아요. 말씀은 기록해 두었어요."})
             return
-        if not self.on:
-            return
         sure, situation, card = answer.get("sure"), str(answer.get("situation") or ""), answer.get("card")
         sure = float(sure) if isinstance(sure, (int, float)) else 0.0
-        found = "an answer that cannot be read" if not answer else f"card of kind {str(card.get('kind'))[:12]}" if isinstance(card, dict) else "no card"
-        log.info("session %s support: looked at %d new line(s)%s in %.1f s: %s (situation %s %.2f)", self.session.id, len(new), ", one of them for her" if asked else "",
-                 time.monotonic() - began, found, situation if situation in SITUATIONS else "unknown", sure)
+        found = "an answer that cannot be read" if not answer else f"card of kind {kind_named(card)}" if isinstance(card, dict) else "no card"
+        log.info("session %s support: looked at %d new line(s)%s in %.1f s: %s (situation %s %.2f)%s", self.session.id, len(new), ", one of them for her" if asked else "",
+                 time.monotonic() - began, found, situation if situation in SITUATIONS else "unknown", sure, "" if self.on else "; nothing comes of it, the mode is off")
+        if not self.on:
+            return
         await self._guessed(situation, sure)
         if asked:
             await self.show(self._shaped(card if isinstance(card, dict) else {"kind": "unclear"}, asked), asked=True)
         elif isinstance(card, dict):
             if why := self._held_back(card):
-                log.info("session %s support: card of kind %.12s held back: %s", self.session.id, card.get("kind"), why)
+                log.info("session %s support: card of kind %s held back: %s", self.session.id, kind_named(card), why)
             else:
                 await self.show(self._shaped(card, ""))
 
@@ -568,6 +570,8 @@ class Support:
     @staticmethod
     def _shaped(card: dict, asked: str) -> dict:
         kind = str(card.get("kind") or "answer")
+        if kind not in MODEL_KINDS:
+            kind = "answer"
         if kind == "order":
             order = phrases.without_call(asked).strip()
             return {"kind": "order", "title": "대화 지원 중이에요", "text": "지금은 소리 없이 카드로만 답해요. 끄고 바로 해 드릴까요?",
@@ -664,6 +668,12 @@ class Support:
             return said[0]
         whole = "\n\n".join(f"Part {n}:\n{json.dumps(part, ensure_ascii=False)}" for n, part in enumerate(said, 1))
         return notes_of(parsed(await self.ask("notes", NOTES + "\nWhat you get now are the minutes of the parts of one occasion. Make one out of them.", about + whole, 2400, 90.0)))
+
+
+def kind_named(card: dict) -> str:
+    """The kind of the model's card, for the log: one that it has made up may be a word that was said."""
+    kind = card.get("kind")
+    return kind if kind in MODEL_KINDS else "unknown"
 
 
 def notes_of(raw: dict) -> dict:

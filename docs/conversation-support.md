@@ -53,10 +53,10 @@ journalctl --user -u velody-gateway -u velody-stage --since today -o cat | grep 
 | `sound from the microphone arrives` | 마이크 소리가 서버에 들어옵니다 |
 | `of sound understood in` / `not written down (…)` | 말을 글로 옮겼습니다. 버렸으면 괄호에 이유가 나옵니다 |
 | `line written` | 기록에 한 줄을 적었습니다 |
-| `looked at … new line(s)` | 언어 모델이 카드를 골랐습니다. 고른 종류와 알아차린 자리가 나옵니다 |
+| `looked at … new line(s)` | 언어 모델이 카드를 골랐습니다. 고른 종류와 알아차린 자리가 나옵니다. 그 사이에 모드를 끄면 `nothing comes of it`이 붙습니다 |
 | `card of kind … held back: …` | 고른 카드를 내지 않은 이유입니다 |
 | `card <종류> <번호>` | 카드를 화면 서버로 보냈습니다 |
-| `card <번호> … laid as …` | 화면 서버가 카드를 화면에 올렸습니다. 열린 화면이 없으면 `no page is open`입니다 |
+| `card <번호> … laid as …: sent to the page` | 화면 서버가 카드를 열린 화면에 보냈습니다. 화면이 받지 못하면 `the page did not take it`, 열린 화면이 없으면 `no page is open`입니다 |
 | `conversation support off after …` | 끌 때까지의 소리 길이, 적은 줄, 버린 말, 고른 횟수와 실패, 카드 수를 한 줄로 셉니다 |
 
 ## 어떤 자리인지 아는 방법

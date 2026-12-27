@@ -494,6 +494,57 @@ class LogTest(Room):
         for word in ("노바엣지", "예산", "김 대리", "금요일", "뚝"):
             self.assertNotIn(word, log)
 
+    def test_a_kind_the_model_makes_up_is_not_written_into_the_log(self):
+        self.model.cues = [cue(kind="김 대리", term="김 대리"), cue(kind="김 대리", term="김 대리")]
+
+        async def script(ws, session):
+            await session.support.heard("담당은 그분이 맡아서 다음 주까지 정리하기로 합시다", time.time())
+            await until(lambda: len(self.model.asked) == 1)
+            await asyncio.sleep(0.2)
+            await session.support.heard("이게 뭐야?", time.time())
+            await until(lambda: self.screen.cards)
+
+        log = self.logged(script)
+        self.assertIn("looked at 1 new line(s) in", log)
+        self.assertIn("card of kind unknown held back", log)
+        self.assertNotIn("김 대리", log)
+        self.assertEqual(self.screen.kinds(), ["answer"])
+
+    def test_a_look_that_ends_after_the_mode_is_off_is_still_told(self):
+        go = asyncio.Event()
+
+        class Slow(Model):
+            async def __call__(model, *asked):
+                answer = await super().__call__(*asked)
+                await go.wait()
+                return answer
+
+        self.model = Slow(cue())
+
+        async def script(ws, session):
+            await session.support.heard("래그를 쓰면 검색이 먼저 돌아야 하니까 느립니다", time.time())
+            await until(lambda: self.model.asked)
+            await session.support.touched("off", "")
+            go.set()
+            await asyncio.sleep(0.3)
+
+        log = self.logged(script)
+        self.assertIn("1 looks (0 failed), 0 cards", log)
+        self.assertIn("looked at 1 new line(s)", log)
+        self.assertIn("nothing comes of it, the mode is off", log)
+        self.assertEqual(self.screen.cards, [])
+
+    def test_a_look_that_fails_before_the_model_is_asked_counts_as_a_look(self):
+        async def script(ws, session):
+            session.support._view = mock.Mock(side_effect=OSError("view down"))
+            await session.support.heard("래그를 쓰면 검색이 먼저 돌아야 하니까 느립니다", time.time())
+            await until(lambda: session.support._view.called)
+            await asyncio.sleep(0.2)
+            await session.support.touched("off", "")
+            await asyncio.sleep(0.3)
+
+        self.assertIn("1 looks (1 failed)", self.logged(script))
+
     def test_a_mode_that_stays_on_is_told_when_the_phone_leaves_and_comes_back(self):
         async def script(ws, session):
             await self.speak(ws, 1.2, quiet=1.0)

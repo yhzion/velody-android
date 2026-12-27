@@ -86,6 +86,7 @@ class Phone:
 
     async def _pass_on(self, page, msg):
         page.got.append(json.loads(json.dumps(msg)))
+        return True
 
     async def tell(self, msg):
         self.told.append(msg)
@@ -126,14 +127,26 @@ class TableTest(unittest.IsolatedAsyncioTestCase):
     def kept(self):
         return self.store.record(self.record)["cards"]
 
-    async def test_the_log_tells_whether_a_card_reached_a_page_and_names_no_word_of_it(self):
-        form = {"form": "word", "title": "비밀 이야기", "text": ""}
+    async def test_the_log_tells_whether_a_card_was_sent_to_a_page_and_names_no_word_of_it(self):
+        import director
+
+        class Line:
+            gone = False
+
+            async def send(line, raw):
+                if line.gone:
+                    raise director.ConnectionClosed(None, None)
+
+        line, form = Line(), {"form": "word", "title": "비밀 이야기", "text": ""}
+        self.phone._pass_on, self.phone.pages = director.Session._pass_on, [line]
         with self.assertLogs("cards", "INFO") as logs:
             await self.table.lay({"id": "c1", "kind": "term"}, form, True)
-            self.phone.pages.clear()
+            line.gone = True
             await self.table.lay({"id": "c2", "kind": "point"}, form, False)
+            self.phone.pages.clear()
+            await self.table.lay({"id": "c3", "kind": "point"}, form, False)
         self.assertEqual([record.getMessage() for record in logs.records],
-                         ["card c1 term laid as word, still looked up: a page is open", "card c2 point laid as word: no page is open"])
+                         ["card c1 term laid as word, still looked up: sent to the page", "card c2 point laid as word: the page did not take it", "card c3 point laid as word: no page is open"])
 
     async def test_what_nobody_has_asked_for_comes_when_it_is_confirmed(self):
         got = await self.put(self.card(text="찾은 글로 답해요."), facts={"web": ["RAG"]}, form={"source": "RAG", "form": "facts", "title": "RAG", "facts": [["뜻", "검색증강생성"]]})

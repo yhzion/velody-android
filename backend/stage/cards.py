@@ -259,9 +259,9 @@ class Table:
         self.jobs: list[dict] | None = None
         self.live: dict[str, tuple[dict, float]] = {}  # id -> what the page was told, and when
 
-    async def send(self, msg: dict) -> None:
-        if self.session.pages:
-            await self.session._pass_on(self.session.pages[-1], msg)
+    async def send(self, msg: dict) -> bool:
+        """Whether a page has taken it."""
+        return bool(self.session.pages) and await self.session._pass_on(self.session.pages[-1], msg)
     def support(self, state: dict) -> None:
         self.state = state
         self.session.spawn(self.send({"type": "support", "state": state}))
@@ -296,8 +296,10 @@ class Table:
         self.live[card["id"]] = (msg, time.monotonic())
         while len(self.live) > 6:
             del self.live[next(iter(self.live))]
-        log.info("card %s %s laid as %s%s: %s", card["id"], card["kind"], form["form"], ", still looked up" if pending else "", "a page is open" if self.session.pages else "no page is open")
-        await self.send({**msg, "age": 0})
+        there = bool(self.session.pages)
+        sent = await self.send({**msg, "age": 0})
+        log.info("card %s %s laid as %s%s: %s", card["id"], card["kind"], form["form"], ", still looked up" if pending else "",
+                 "sent to the page" if sent else "the page did not take it" if there else "no page is open")
 
     async def away(self, id: str | None = None, kind: str = "") -> None:
         """Takes a card off, all of them, or all of one kind."""
