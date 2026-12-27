@@ -159,6 +159,28 @@ new = """    if files := []:"""
 
 [[incident]]
 fixed = "1.2.49"
+says = "새 버전 번호를 고장 기록에는"
+cause = "bringing main into a pull request gave its lines of the changelog the next version, and left its entries in guards/incidents under the old one: the ledger found neither"
+kind = "release"
+guards = ["test:test_pr_refresh.RefreshTest.test_what_it_added_to_the_ledger_of_failures_gets_the_new_version_too"]
+[incident.replant]
+file = "backend/pr_refresh.py"
+old = """f'fixed = "{version}"', part"""
+new = """f'fixed = "{was}"', part"""
+
+[[incident]]
+fixed = "1.2.49"
+says = "시험이 벨로디의 그림을 지우거나"
+cause = "test modules that had bound the stage to the real home came before the sandbox in one process, and a test that clears up behind itself emptied the live pictures"
+kind = "outside"
+guards = ["test:test_apart.ApartTest.test_nothing_can_be_changed_in_the_live_data", "test:test_apart.ApartTest.test_no_live_service_is_there_and_one_of_the_tests_own_is"]
+[incident.replant]
+file = "backend/tests/apart.py"
+old = """    raise kind(f"apart.py: a test {what}")"""
+new = """    return None"""
+
+[[incident]]
+fixed = "1.2.50"
 says = "그 노래가 화면을 쓰느라 치우지 않았는데도"
 cause = "the clearing was left out for a song asked in the same breath, and the words the mind had written for it were still spoken"
 kind = "silent"

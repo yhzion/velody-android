@@ -39,6 +39,7 @@ def of_file(name: str) -> list[list[unittest.TestCase]]:
 def part(name: str, nth: int, parts: int) -> int:
     """In a process of its own: every ``parts``-th class of the file, from the ``nth``. Together the parts are the whole file."""
     sys.path[:0] = [str(HERE), str(HERE.parent)]
+    import apart  # before any test is loaded: from here on the live server's data and services are out of reach
     mine = [test for tests in of_file(name)[nth::parts] for test in tests]
     import contract_watch  # it is put on by its import, and only now: the tests set their environment while they load
     contract_watch.TEST = name
@@ -52,9 +53,12 @@ def part(name: str, nth: int, parts: int) -> int:
     for nth_excuse, entry in enumerate(contract_watch.EXCUSES):
         if entry.get("test") == name and nth_excuse not in contract_watch.USED_EXCUSES:
             print(f"UNUSED EXCUSE {entry}", file=sys.stderr)
+    for row in dict.fromkeys(apart.REACHED):
+        print(f"REACHED THE LIVE SERVER: {row}. Give the test a home and a service of its own (test_stage_sandbox)", file=sys.stderr)
+        apart.SAID.append(row)
     for test, why in result.skipped:
         print(f"LEFT OUT {test.id()}: {why}", file=sys.stderr)
-    return not contract_watch.INSTALLED or bool(contract_watch.REFUSALS) or not result.wasSuccessful()
+    return not contract_watch.INSTALLED or bool(contract_watch.REFUSALS or apart.REACHED) or not result.wasSuccessful()
 
 
 def parts_of(file: Path) -> int:

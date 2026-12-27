@@ -1,8 +1,8 @@
-"""Brings ``main`` into the branch of an open pull request when nothing but the version number and the change log collide.
+"""Brings ``main`` into the branch of an open pull request when nothing but the version number, the change log and the ledger of failures collide.
 
 Every change of the app raises the version and writes on top of ``CHANGELOG.md``, so applying one leaves every other open
 pull request in conflict. That needs no model: main's files are taken, the branch gets the next version and its own entries
-go on top. Anything else that collides is left to the implementer, and nothing is pushed.
+go on top; what it has added to ``guards/incidents`` goes to the end there, under the new version. Anything else that collides is left to the implementer, and nothing is pushed.
 
     python3 backend/pr_refresh.py BRANCH [BRANCH ...]
 """
@@ -20,6 +20,8 @@ LOG = "CHANGELOG.md"
 VERSIONED = {"gradle.properties": ("VELODY_VERSION_NAME", "VELODY_VERSION_CODE"), "backend/protocol.py": ("SERVER_VERSION",)}
 _HUNK = re.compile(r"^<<<<<<< [^\n]*\n(.*?)^(?:\|\|\|\|\|\|\| [^\n]*\n.*?^)?=======\n(.*?)^>>>>>>> [^\n]*\n", re.M | re.S)
 _SECTION = re.compile(r"^(?=## \[)", re.M)
+INCIDENTS = "guards/incidents"
+_ENTRY = re.compile(r"^(?=\[\[incident\]\]$)", re.M)
 
 
 class Unfit(Exception):
@@ -69,6 +71,20 @@ def change_log(base: str, ours: str, main: str, version: str, day: str) -> str:
     return main[:at] + entry + main[at:]
 
 
+def ledger(base: str, ours: str, main: str, merged: str | None, was: str, version: str) -> str:
+    """A file of the ledger with the entries the branch has added under ``version`` instead of ``was``. ``merged``: what git made of it, None when it collides."""
+    old, now = ([part.strip() for part in _ENTRY.split(text)] for text in (base, ours))
+    added = [part for part in now if part and part not in old and part not in main]
+    new = [re.sub(rf'^fixed = "{re.escape(was)}"$', f'fixed = "{version}"', part, flags=re.M) for part in added]
+    if merged is None:
+        if set(old) - {""} - set(now):
+            raise Unfit("older entries of the ledger collide")
+        return "\n\n".join(part for part in (main.strip("\n"), *new) if part) + "\n"
+    for before, after in zip(added, new, strict=True):
+        merged = merged.replace(before, after)
+    return merged
+
+
 def _next(main_properties: str) -> tuple[str, int]:
     name = re.search(r"^VELODY_VERSION_NAME=(\d+)\.(\d+)\.(\d+)", main_properties, re.M)
     code = re.search(r"^VELODY_VERSION_CODE=(\d+)", main_properties, re.M)
@@ -79,7 +95,9 @@ def _next(main_properties: str) -> tuple[str, int]:
 
 def _resolve(tree: Path, branch_head: str, day: str) -> str:
     colliding = set(_git(tree, "diff", "--name-only", "--diff-filter=U").split())
-    if other := colliding - {LOG, *VERSIONED}:
+    base = _git(tree, "merge-base", branch_head, "origin/main").strip()
+    ledgers = _git(tree, "diff", "--name-only", "--diff-filter=AM", base, branch_head, "--", INCIDENTS).split()
+    if other := colliding - {LOG, *VERSIONED, *ledgers}:
         raise Unfit("code collides: " + ", ".join(sorted(other)))
     version, code = _next(_git(tree, "show", "origin/main:gradle.properties"))
     lines = {"VELODY_VERSION_NAME": f"VELODY_VERSION_NAME={version}", "VELODY_VERSION_CODE": f"VELODY_VERSION_CODE={code}",
@@ -90,10 +108,14 @@ def _resolve(tree: Path, branch_head: str, day: str) -> str:
         for key in keys:
             text = re.sub(rf"^{key}\b.*$", lines[key], text, flags=re.M)
         path.write_text(text, encoding="utf-8")
-    base = _git(tree, "merge-base", branch_head, "origin/main").strip()
+    was = re.search(r"^VELODY_VERSION_NAME=(\S+)", _git(tree, "show", f"{branch_head}:gradle.properties"), re.M)
+    for name in ledgers:
+        then, ours, main = (_git(tree, "show", f"{at}:{name}", check=False) for at in (base, branch_head, "origin/main"))
+        text = ledger(then, ours, main, None if name in colliding else (tree / name).read_text(encoding="utf-8"), was[1] if was else "", version)
+        (tree / name).write_text(text, encoding="utf-8")
     log = change_log(_git(tree, "show", f"{base}:{LOG}"), _git(tree, "show", f"{branch_head}:{LOG}"), _git(tree, "show", f"origin/main:{LOG}"), version, day)
     (tree / LOG).write_text(log, encoding="utf-8")
-    _git(tree, "add", LOG, *VERSIONED)
+    _git(tree, "add", LOG, *VERSIONED, *ledgers)
     return version
 
 
