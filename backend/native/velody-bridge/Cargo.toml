@@ -12,6 +12,7 @@ tokio = { version = "=1.55.0", default-features = false, features = ["rt-multi-t
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 http-body-util = "=0.1.5"
 nix = { version = "=0.30.1", default-features = false, features = ["signal"] }
+velody-logic = { path = "../velody-logic", features = ["line"] }
 
 [lints]
 workspace = true

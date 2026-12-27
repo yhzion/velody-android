@@ -3,7 +3,6 @@
 mod health;
 mod http;
 mod media;
-mod sys;
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -16,6 +15,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
+use velody_logic::sys;
 
 type Log = mpsc::SyncSender<(bool, String)>;
 

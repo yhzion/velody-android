@@ -48,7 +48,7 @@ pub(crate) struct Config {
 impl Config {
     /// Read startup settings once, as today's module does at import. Read the model file separately on each request.
     pub(crate) fn from_env() -> Self {
-        let setting = |name: &str, default: &str| crate::sys::env_var(name).unwrap_or_else(|_| default.to_owned());
+        let setting = |name: &str, default: &str| velody_logic::sys::env_var(name).unwrap_or_else(|_| default.to_owned());
         let home = std::env::home_dir().unwrap_or_default();
         let tts = setting("VELODY_TTS_URL", "http://127.0.0.1:18765").trim_end_matches('/').to_owned();
         Config {
@@ -92,7 +92,7 @@ async fn rex(path: &Path) -> bool {
                 .stderr(Stdio::piped())
                 .process_group(0)
                 .kill_on_drop(true);
-            crate::sys::tokio_spawn(&mut call).map(Rex)
+            velody_logic::sys::tokio_spawn(&mut call).map(Rex)
         })?
         .await
         .map_err(io::Error::other)??;
@@ -165,7 +165,7 @@ async fn fetch(address: &str) -> Option<Fetched> {
     for _ in 0..=10 {
         let stream = connect(url.host()?, url.port_u16().unwrap_or(80)).await?;
         let (mut ask, line) = http1::Builder::new().handshake(TokioIo::new(stream)).await.ok()?;
-        let task = crate::sys::task(line);
+        let task = velody_logic::sys::task(line);
         let request = Request::builder()
             .uri(url.path_and_query().map_or("/", |target| target.as_str()))
             .header(HOST, url.authority()?.as_str())

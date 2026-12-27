@@ -2,7 +2,11 @@
 pub mod consent;
 pub mod cues;
 pub mod figures;
+#[cfg(feature = "line")]
+pub mod line;
 pub mod memory;
 pub mod phrases;
 pub mod py;
 pub mod roles;
+#[cfg(feature = "line")]
+pub mod sys;
