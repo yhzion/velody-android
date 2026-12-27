@@ -1,6 +1,7 @@
 """The way he is on: what she says at which turn, when he has left it or arrived, and how a request starts and ends it."""
 import asyncio
 import math
+import threading
 import unittest
 from unittest import mock
 from urllib.error import URLError
@@ -246,6 +247,58 @@ class NavigateTest(Navigating):
                 self.assertEqual((a.navigator.trips, a.stage.shown(), self.told(session)), ({}, [], []))
                 self.assertEqual(session.reports, [a.roles.refusal])
 
+    def test_no_way_from_where_he_was_some_other_time(self):
+        async def day():
+            a = self.make(PLAN, stage=Stage())
+            a.state["location"] = {"lat": 35.0, "lon": 129.0, "ts": 0}  # kept from another day; this phone has not said yet
+            session = self.phone(a)
+            await self.say(a, session, "서울역까지 안내해 줘")
+            self.assertEqual((a.navigator.trips, a.stage.shown(), self.destination.call_count), ({}, [], 0))
+            self.assertEqual(session.reports, [a.roles.refusal])
+        asyncio.run(day())
+
+    def held_back(self, name: str) -> threading.Event:
+        """The place ``name`` is not found before the event is set."""
+        gate = threading.Event()
+
+        def find(to, nearest, here):
+            if to == name:
+                gate.wait(5)
+            return {**GOAL, "name": to}
+
+        self.destination.side_effect = find
+        return gate
+
+    def test_the_place_he_asked_for_last_is_the_way_even_when_an_earlier_one_is_found_later(self):
+        async def day():
+            gate = self.held_back("부산역")
+            a = self.make({**PLAN, "action": {"to": "부산역"}}, stage=Stage())
+            session = self.phone(a, location=HERE)
+            session.context["can_follow"] = True
+            first = asyncio.create_task(self.say(a, session, "부산역까지 안내해 줘"))
+            await asyncio.sleep(0.1)
+            a.roles.plan = PLAN
+            await self.say(a, session, "아니 서울역까지 안내해 줘")
+            gate.set()
+            await first
+            await asyncio.sleep(0.1)
+            self.assertEqual(a.navigator.trips["fold"].goal["name"], "서울역")
+            self.assertEqual(session.reports, ["서울역까지 1.5킬로미터, 차로 약 3분 걸리는 길로 안내할게요."])
+        asyncio.run(day())
+
+    def test_ending_the_way_also_ends_the_one_that_is_still_looked_for(self):
+        async def day():
+            gate = self.held_back("서울역")
+            a = self.make(stage=Stage())
+            session = self.phone(a, location=HERE)
+            first = asyncio.create_task(a.navigator.start(session, "서울역", False, ""))
+            await asyncio.sleep(0.05)
+            self.assertTrue(a.navigator.stop("fold"))
+            gate.set()
+            self.assertEqual((await first, a.navigator.trips, a.stage.shown()), ("", {}, []))
+            self.assertFalse(a.navigator.stop("fold"))
+        asyncio.run(day())
+
     def test_a_phone_that_cannot_follow_is_told_so(self):
         async def day():
             a = self.make(PLAN, stage=Stage())
@@ -338,6 +391,29 @@ class ModeTest(Navigating):
             self.assertEqual(self.walked(), [False])
         asyncio.run(day())
 
+    def far(self, metres: int) -> dict:
+        """The router answers with a straight way of ``metres``; returns its goal."""
+        self.fetch.return_value = navigation.parse_route(osrm([("depart", "straight", "", metres, (0, 0)), ("arrive", None, "", 0, (metres, 0))],
+                                                              [(0, 0), (metres, 0)]))
+        return {"name": "서울역", "lat": at(metres)[0], "lon": at(metres)[1]}
+
+    def test_a_crawl_on_a_way_by_car_is_not_taken_for_walking(self):
+        for speed, metres in ((2.0, 5000), (2.0, 2000), (1.5, 10000)):
+            async def day():
+                a, session = await self.going(goal=self.far(metres))
+                await self.move(a, session, speed, 40)
+                self.assertEqual(self.walked()[-1], False)
+                self.assertFalse(a.navigator.trips["fold"].walk)
+            with self.subTest(speed=speed, metres=metres):
+                asyncio.run(day())
+
+    def test_walking_on_a_way_a_man_can_walk_changes_it_to_the_path(self):
+        async def day():
+            a, session = await self.going(goal=self.far(2000))
+            await self.move(a, session, 1.3, 40)
+            self.assertEqual(self.walked(), [False, True])
+        asyncio.run(day())
+
     def test_getting_out_of_the_car_and_walking_on_changes_the_way_to_the_path(self):
         async def day():
             a, session = await self.going(car=True)
@@ -354,6 +430,58 @@ class ModeTest(Navigating):
             await asyncio.sleep(0.1)
             await self.move(a, session, 15.0, 8, car=True)
             self.assertEqual(self.walked(), [False, True])
+        asyncio.run(day())
+
+
+class SwitchTest(Navigating):
+    """The switch on the screen, touched while a new way is still looked for."""
+
+    def held_back(self, walk: bool) -> threading.Event:
+        """A way on foot (``walk``) or by car is not found before the event is set, once the first way is there."""
+        gate, route = threading.Event(), navigation.parse_route(CORNER)
+
+        def find(start, end, on_foot):
+            if on_foot == walk and self.fetch.call_count > 1:
+                gate.wait(5)
+            return route
+
+        self.fetch.side_effect = find
+        return gate
+
+    async def touch(self, a, session, *ways):
+        for way in ways:
+            a.on_support(session.device, {"do": "nav_mode", "value": way})
+            await asyncio.sleep(0.05)
+
+    def ends(self, a, session, walk: bool):
+        routes = [m["route"]["walk"] for m in a.stage.shown() if "route" in m]
+        self.assertEqual((a.navigator.trips["fold"].walk, routes[-1]), (walk, walk))
+        self.assertFalse([words for words in session.reports[1:] if ("걷는 길" if not walk else "자동차 길") in words])
+
+    def test_the_last_touch_counts(self):
+        for ways, walk in ((("walk", "drive"), False), (("walk", "drive", "walk"), True)):
+            async def day():
+                gate = self.held_back(walk=True)
+                a, session = await self.began()
+                await self.touch(a, session, *ways)
+                gate.set()
+                await asyncio.sleep(0.1)
+                self.ends(a, session, walk)
+            with self.subTest(ways=ways):
+                asyncio.run(day())
+
+    def test_a_touch_while_a_way_left_is_found_anew_counts(self):
+        async def day():
+            gate = self.held_back(walk=False)
+            a, session = await self.began()
+            for north in (200, 250, 300):
+                await a.on_control(session, {"type": "location", "lat": at(north, -200)[0], "lon": at(north, -200)[1], "accuracy": 8.0})
+            await asyncio.sleep(0.05)
+            await self.touch(a, session, "walk")
+            gate.set()
+            await asyncio.sleep(0.1)
+            self.ends(a, session, True)
+            self.assertEqual(self.fetch.call_args.args[0], at(300, -200))
         asyncio.run(day())
 
 

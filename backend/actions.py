@@ -1699,6 +1699,7 @@ class Actions:
             try:
                 mode = "walk" if raw.get("walk") is True else "drive" if raw.get("drive") is True else ""
                 turn.say = await self.navigator.start(phone, to.strip()[:ORDER_CHARS], raw.get("nearest") is True, mode)
+                turn.quiet = not turn.say
             except navigation.NoWay as exc:
                 raise Refused(str(exc)) from exc
 

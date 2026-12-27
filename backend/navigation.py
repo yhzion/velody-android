@@ -37,6 +37,7 @@ AGAIN_S = 10.0  # not sooner is a way found anew once more
 NEAR_M = 1200.0  # without a sign of a car, a place this close is walked to
 MOVING_S = 30.0  # for so long does a speed tell how he is going
 DRIVES_MS, WALKS_MS = 4.0, 2.2  # from the first on he is driven; up to the second a man walks
+STROLL_MS, WALKABLE_M = 1.8, 3000.0  # never in a car: up to this pace, and with no more than this left, it is not taken for a crawl of traffic
 SURE_DRIVES, SURE_LEFT, SURE_WALKS = 4, 10, 30  # fixes in a row: fast on a way on foot, slow out of the car, walking on a way by car without one
 
 
@@ -357,6 +358,7 @@ class Trip:
     top: float = 0.0  # the fastest he has been on it
     streak: int = 0  # fixes in a row that tell of the other way of going
     here: tuple[float, float] | None = None
+    choice: bool | None = None  # on foot or by car, as the switch on the screen was last touched
 
     def other_way(self, speed: float | None, car: bool) -> bool:
         """Whether he has changed between car and feet (``auto``), as this fix and those before it tell."""
@@ -373,8 +375,8 @@ class Trip:
         if self.had_car:  # out of the car, and no longer rolling
             self.streak = self.streak + 1 if speed is not None and speed <= WALKS_MS + 0.3 else 0
             return self.streak >= SURE_LEFT
-        self.streak = self.streak + 1 if speed is not None and 0.6 <= speed <= WALKS_MS else 0  # a car that stands does not walk
-        return self.top < DRIVES_MS and self.streak >= SURE_WALKS
+        self.streak = self.streak + 1 if speed is not None and 0.6 <= speed <= STROLL_MS else 0  # a car that stands does not walk
+        return self.top < DRIVES_MS and self.guide.route.length - self.guide.along <= WALKABLE_M and self.streak >= SURE_WALKS
 
 
 class Navigator:
@@ -385,10 +387,16 @@ class Navigator:
         self.trips: dict[str, Trip] = {}
         self._speeds: dict[str, tuple[float, float]] = {}  # device -> when, and how fast it was
         self._cars: set[str] = set()  # the phones that are connected to a car, as their last fix told
+        self._asked: dict[str, object] = {}  # device -> the request whose way is looked for now; a later one, or an end, takes it away
 
     async def start(self, session, to: str, nearest: bool, mode: str) -> str:
-        """Guide him to ``to`` and return what she says of it. ``mode``: "walk" or "drive" as he said it, "" to tell it. Raises ``NoWay``."""
-        here = self.actions.location(session)
+        """Guide him to ``to`` and return what she says of it; "" when he has asked for another way or ended it while this one was looked
+        for. ``mode``: "walk" or "drive" as he said it, "" to tell it. Raises ``NoWay``."""
+        here = session.location  # where this phone says it is: what is kept of another day is no place to set out from
+        if not here or here.get("lat") is None:
+            raise NoWay("지금 계신 곳을 아직 받지 못해서 안내를 시작하지 못했다. 잠시 뒤 다시 말해 달라고 한다")
+        device = session.device
+        asked = self._asked[device] = object()
         try:
             goal = await asyncio.to_thread(destination, to, nearest, here)
             walk = mode == "walk" or not mode and not self._drives(session, here, goal)
@@ -399,10 +407,16 @@ class Navigator:
         except Exception as exc:
             log.warning("no way: %r", exc)
             raise NoWay("길 찾기 서비스가 대답하지 않아 안내를 시작하지 못했다") from exc
-        device = session.device
+        else:
+            if self._asked.get(device) is not asked:
+                return ""
+        finally:
+            if self._asked.get(device) is asked:
+                del self._asked[device]
         if old := self.trips.get(device):
             old.said += 1
-        trip = self.trips[device] = Trip(device, goal, walk, Guide(route, walk), auto=not mode, had_car=self._in_car(session))
+        trip = self.trips[device] = Trip(device, goal, walk, Guide(route, walk), auto=not mode, had_car=self._in_car(session),
+                                         here=(here["lat"], here["lon"]))
         self._draw(trip)
         self._follow(device, True)
         way = f"{goal['name']}까지 {spoken_distance(route.length)}, {'걸어서' if walk else '차로'} 약 {spoken_duration(route.seconds)} 걸리는 길"
@@ -422,17 +436,20 @@ class Navigator:
         """He has said by the switch on the screen how he goes."""
         if (trip := self.trips.get(device)) is None or mode not in ("walk", "drive"):
             return
-        trip.auto = False
-        here = trip.here
-        if here is None and (session := self.actions.phones.get(device)) and (spot := self.actions.location(session)):
-            here = spot["lat"], spot["lon"]
-        if (mode == "walk") != trip.walk and here and not trip.rerouting:
-            trip.rerouting = True
-            self.actions.spawn(self._reroute(trip, here, mode == "walk", "걷는 길로 바꿨어요." if mode == "walk" else "자동차 길로 바꿨어요."))
+        trip.auto, trip.choice = False, mode == "walk"
+        self._as_chosen(trip)
+
+    def _as_chosen(self, trip: Trip) -> None:
+        """Finds the way anew when the switch was last touched for the other way of going; while one is looked for, that follows it."""
+        if trip.choice in (None, trip.walk) or trip.rerouting:
+            return
+        trip.rerouting = True
+        self.actions.spawn(self._reroute(trip, trip.here, trip.choice, "걷는 길로 바꿨어요." if trip.choice else "자동차 길로 바꿨어요."))
 
     def stop(self, device: str) -> bool:
+        looked_for = self._asked.pop(device, None) is not None
         if (trip := self.trips.pop(device, None)) is None:
-            return False
+            return looked_for
         trip.said += 1
         self.actions.stage.navigation(device, {"off": True})
         self._follow(device, False)
@@ -510,17 +527,23 @@ class Navigator:
             self.actions.spawn(self.actions.send(session, protocol.msg("navigation", on=on)))
 
     async def _reroute(self, trip: Trip, here: tuple[float, float], walk: bool, words: str) -> None:
+        route = None
         try:
             route = await asyncio.to_thread(fetch, here, (trip.goal["lat"], trip.goal["lon"]), walk)
         except Exception as exc:  # the old way stays on the screen, and is left again if he is still away from it
             log.warning("no new way: %r", exc)
-            return
         finally:
             trip.rerouting, trip.rerouted = False, time.monotonic()
-        if self.trips.get(trip.device) is trip:
-            trip.walk, trip.guide = walk, Guide(route, walk)
-            self._draw(trip)
-            self._say(trip, words)
+        if self.trips.get(trip.device) is not trip:
+            return
+        if trip.choice is not None and trip.choice != walk:  # the switch was touched for the other way meanwhile: this one is not wanted
+            return self._as_chosen(trip)
+        if route is None:
+            trip.choice = None  # it cannot be had now: the way he is on is still found anew when he leaves it
+            return
+        trip.walk, trip.guide = walk, Guide(route, walk)
+        self._draw(trip)
+        self._say(trip, words)
 
     def _say(self, trip: Trip, words: str) -> None:
         trip.said += 1

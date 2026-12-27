@@ -157,11 +157,11 @@
         "navigation": {
           "type": "boolean",
           "const": true,
-          "description": "Absent from apps before 1.2.41; the gateway then shows the route without following."
+          "description": "Absent from apps before 1.2.42; the gateway then shows the route without following."
         },
         "navigating": {
           "type": "boolean",
-          "description": "Absent from apps before 1.2.41; true: the app still follows a way, and is told to stop when the gateway knows none."
+          "description": "Absent from apps before 1.2.42; true: the app still follows a way, and is told to stop when the gateway knows none."
         }
       },
       "additionalProperties": false
@@ -191,7 +191,7 @@
         },
         "speed": {
           "type": "number",
-          "description": "Absent when the fix has no speed, and from apps before 1.2.41; m/s."
+          "description": "Absent when the fix has no speed, and from apps before 1.2.42; m/s."
         },
         "heading": {
           "type": "number",
@@ -254,7 +254,7 @@
           },
           "speed": {
             "type": "number",
-            "description": "Absent when the fix has no speed, and from apps before 1.2.41; m/s."
+            "description": "Absent when the fix has no speed, and from apps before 1.2.42; m/s."
           },
           "heading": {
             "type": "number",
