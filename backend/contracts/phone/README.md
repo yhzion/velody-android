@@ -118,7 +118,7 @@ about these:
 - `models.current`: prose open map `{role id: model id}`
   (`backend/protocol.py:54` (`module`)); the schema requires all fourteen role
   ids, as `answer_models` returns `model_choice.current()` built from them
-  (`backend/actions.py:3695` (`answer_models`)).
+  (`backend/actions.py:3696` (`answer_models`)).
 - `connectors.items[].state`, `connectors.items[].reads[].id`: prose closes
   `state` to `on|off|unknown` but leaves `reads[].id` open as `str`
   (`backend/protocol.py:55` (`module`)); the schema closes `reads[].id` to
@@ -156,7 +156,7 @@ The conversations in `play/` hold a server to these.
 - A `hello` whose `mode` is `tap` or `continuous` takes the line into that mode, and that is told by `mode` when it differs from the present one: a phone that lost its line goes on where it was (`backend/voice_gateway.py:2111-2113` (`on_control`)).
 - A `hello` carries a `location` with `lat`, `lon` and `accuracy` when the phone has its location on (`app/src/main/java/io/github/yhzion/velody/voice/VoiceController.kt:449`), and is taken with it as without (`backend/voice_gateway.py:2105-2106` (`on_control`)). Its `device` is any text: the maker and model of the phone, with capitals and spaces (`app/src/main/java/io/github/yhzion/velody/voice/VoiceController.kt:640`).
 - A `set_mode` with a `mode` the gateway does not know changes nothing and ends nothing (`backend/voice_gateway.py:2114-2116` (`on_control`)).
-- A `set_model` that is refused is answered by `models` with `error` saying why (`backend/actions.py:3690` (`answer_models`)). `error` of a `models` asked for alone is not fixed.
+- A `set_model` that is refused is answered by `models` with `error` saying why (`backend/actions.py:3691` (`answer_models`)). `error` of a `models` asked for alone is not fixed.
 - A phone may open a new line while the gateway still holds the old one, as it does when the old one is not known to be dead. The new one is served (`backend/voice_gateway.py:2253` (`handler`)), and the newest line of a device is the phone (`backend/actions.py:521-522` (`phone_arrived`)), also after the old line has closed: a closed line takes only itself away (`backend/voice_gateway.py:2258-2260` (`handler`)).
 - What a phone has reported is kept for its next line: the same report there, soon after, brings no songs a second time, which the phone would add to its list twice (`backend/actions.py:523-525` (`phone_arrived`), `backend/actions.py:2989` (`continue_local`)).
 - A phone plays its list by itself and reports it by `playback`. When reports say `remaining` 0 at one song and then at another, the newest line of the device may get `music` `queue` with songs played before: it does when the report names a playlist that has the song, and there are songs played before whose files are there (`backend/actions.py:2981-3024` (`continue_local`, `_radio`)). The list and what was played are kept in `state.json` over a restart (`backend/actions.py:3042` (`keep_playlist`), `backend/actions.py:3111-3113` (`on_playback`)).
