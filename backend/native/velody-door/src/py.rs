@@ -2,6 +2,7 @@ use crate::args::{Answer, Args, NotAsked};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
+use velody_logic::py::diff;
 use velody_logic::py::num::{self, NumError};
 use velody_logic::py::re::{Flags, Match, Re};
 use velody_logic::py::text::{self, TextError};
@@ -339,7 +340,8 @@ pub(crate) fn call(name: &str, args: &Args) -> Answer {
         "ratio" => ok((|| {
             let a = args.text(0, "a")?;
             let b = args.text(1, "b")?;
-            Ok(float_got(text::ratio(&a, &b)))
+            let autojunk = args.read(2, "autojunk", Some(true))?;
+            Ok(float_got(diff::ratio(&a, &b, autojunk)))
         })()),
         other => Answer::NotAsked(format!("unknown py call: {other}")),
     }

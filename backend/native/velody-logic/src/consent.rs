@@ -1,6 +1,6 @@
 //! The patterns of `backend/consent.py`, matched with `crate::py::re`.
 
-use crate::py::{re::Flags, re::Re, re::ReError, text};
+use crate::py::{diff, re::Flags, re::Re, re::ReError, text};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -751,7 +751,7 @@ fn sound(word: &str) -> Result<std::borrow::Cow<'_, str>> {
 pub fn _sounds_like(word: &str, words: &[String]) -> Result<bool> {
     let word = sound(word)?;
     for other in words {
-        if text::ratio(&word, &sound(other)?) >= 0.65 {
+        if diff::ratio(&word, &sound(other)?, true) >= 0.65 {
             return Ok(true);
         }
     }
@@ -1016,9 +1016,10 @@ impl Patterns {
             if a != b
                 && (text::len_chars(a) != text::len_chars(b)
                     || !full(regex!("[가-힣]+"), &format!("{a}{b}"))?
-                    || text::ratio(
+                    || diff::ratio(
                         &text::normalize("NFD", a).map_err(|_form| Wrong::Value)?,
                         &text::normalize("NFD", b).map_err(|_form| Wrong::Value)?,
+                        true,
                     ) < 0.65)
             {
                 return Ok(his.to_owned());
