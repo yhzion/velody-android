@@ -134,7 +134,6 @@ pub fn apply(
 ) -> Result<Answer, Error> {
     transaction(conn, |tx| {
         let job = fenced(tx, id, expect_version)?;
-        let now = Now::take();
         let mut others = rows::others(tx, &job, &event)?;
         if matches!(event, Event::Start { .. }) {
             others.prefix = prefix.as_str().to_owned();
@@ -145,6 +144,7 @@ pub fn apply(
             Event::Told { episode, .. } => episode.as_ref().map(|e| (e.id.clone(), e.order_no)),
             _ => None,
         };
+        let now = Now::take();
         let reply = rules::decide(&mut after, &mut others, event, now).map_err(Error::Refused)?;
         let mut answer = Answer {
             ok: true,

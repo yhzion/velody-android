@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use tracing::warn;
 
-use crate::launch::attempt_folder;
-use crate::sched::{Runner, fits};
+use crate::launch::{REVOKED, attempt_folder};
+use crate::sched::Runner;
 use crate::settle::{self, Unit, unit_stopped};
 use crate::stop;
-use crate::store::rules::Now;
+use crate::store::rules::{Now, fits};
 use crate::store::{self, reads};
 
 const ALL: [&str; 4] = ["gpu0", "gpu1", "cpu1", "cpu2"];
@@ -26,8 +26,8 @@ pub(crate) struct Watch {
     /// When the units were last looked at, and whether a stray was there then.
     looked: Option<Instant>,
     present: bool,
-    /// When this process last sent a stop or a kill to a stray.
-    sent: HashMap<String, Instant>,
+    /// The invocation and time of the last accepted stop or kill of each stray.
+    sent: HashMap<String, (String, Instant)>,
 }
 
 impl Watch {
@@ -50,6 +50,8 @@ struct Listed {
 struct Stray {
     unit: String,
     invocation: String,
+    folder: PathBuf,
+    fenced: bool,
     blocks: &'static [&'static str],
 }
 
@@ -98,13 +100,12 @@ fn to_send(since: Option<Duration>, overdue: bool, period: Duration) -> Option<S
 /// The strays that are there now. `None`: it cannot be told.
 async fn look(run: &Arc<Runner>) -> Option<Vec<Stray>> {
     let prefix = run.settings.prefix.as_str();
-    let pattern = format!("{prefix}-*");
     let list = [
         "list-units",
         "--all",
         "--no-legend",
         "--output=json",
-        &pattern,
+        "--type=service",
     ];
     let listing = stop::systemctl(&list).await?;
     let listed: Vec<Listed> = serde_json::from_slice(&listing)
@@ -135,11 +136,10 @@ async fn look(run: &Arc<Runner>) -> Option<Vec<Stray>> {
         .collect();
     let shown = settle::show(&asked).await;
     let mut strays = Vec::new();
-    for (unit, job, n, _) in others {
+    for (unit, job, n, folder) in others {
         // One that did not answer is not one that is not there.
         let state = shown.get(unit)?;
-        let (Unit::Up { invocation } | Unit::Down { invocation, .. }) = state else {
-            // `not-found`, or it works elsewhere: not ours.
+        let Some(invocation) = state.invocation() else {
             continue;
         };
         if unit_stopped(Some(state), false) {
@@ -148,7 +148,9 @@ async fn look(run: &Arc<Runner>) -> Option<Vec<Stray>> {
         let holder = run.with_logged(|conn| reads::holder(conn, job, n))?;
         strays.push(Stray {
             unit: unit.to_owned(),
-            invocation: invocation.clone(),
+            invocation: invocation.to_owned(),
+            fenced: matches!(settle::claim_of(&folder), Ok(Some(claim)) if claim == REVOKED),
+            folder,
             blocks: blocks(holder),
         });
     }
@@ -158,47 +160,74 @@ async fn look(run: &Arc<Runner>) -> Option<Vec<Stray>> {
 /// Commits the limit of a stray and then, when it is time, sends by the unit's full name.
 async fn stop_one(run: &Arc<Runner>, stray: &Stray) {
     let unit = stray.unit.as_str();
-    let now = Now::take();
-    let limit = |conn: &mut _| store::limit_stray(conn, unit, &stray.invocation, &now.text());
+    let limit =
+        |conn: &mut _| store::limit_stray(conn, unit, &stray.invocation, &Now::take().text());
     let Some(due) = run.with_logged(limit) else {
         return;
     };
     let period = run.settings.times.stop_escalate;
-    let overdue = due < Now(now.0.saturating_sub(period)).text();
-    let since = run.strays().sent.get(unit).map(Instant::elapsed);
+    let overdue = due < Now(Now::take().0.saturating_sub(period)).text();
+    // Its revoked claim will normally stop the late unit without our help.
+    if stray.fenced && !overdue {
+        return;
+    }
+    let since = run
+        .strays()
+        .sent
+        .get(unit)
+        .and_then(|(invocation, at)| (invocation == &stray.invocation).then(|| at.elapsed()));
     let Some(send) = to_send(since, overdue, Duration::from_secs(period)) else {
         return;
     };
     if run.stopping() || run.degraded() {
         return;
     }
+    let shown = settle::show(&[(unit, stray.folder.clone())]).await;
+    let state = shown.get(unit);
+    if stray.invocation.is_empty()
+        || state.and_then(Unit::invocation) != Some(stray.invocation.as_str())
+        || unit_stopped(state, false)
+    {
+        return;
+    }
+    // systemctl acts by name, not invocation: replacement between this answer and the
+    // send is still possible because systemd offers no conditional stop or kill here.
+    if run.stopping() || run.degraded() {
+        return;
+    }
     warn!("{unit} is a stray: {send:?}");
-    run.strays().sent.insert(unit.to_owned(), Instant::now());
     let args: &[&str] = match send {
         Send::Stop => &["--no-block", "stop", unit],
         Send::Kill => &["kill", "-s", "KILL", "--kill-who=all", unit],
     };
-    stop::systemctl(args).await;
+    if stop::systemctl(args).await.is_some() {
+        run.strays()
+            .sent
+            .insert(unit.to_owned(), (stray.invocation.clone(), Instant::now()));
+    }
 }
 
 /// 4.4: the resources no start may take; `None` blocks all of them, the listing is not to
 /// be had. `wanted`: a start waits for the answer.
-pub(crate) async fn check(run: &Arc<Runner>, wanted: bool) -> Option<Vec<&'static str>> {
+pub(crate) async fn blocked_resources(
+    run: &Arc<Runner>,
+    wanted: bool,
+) -> Option<Vec<&'static str>> {
     if run.stopping() || run.degraded() {
         return None;
     }
     {
-        let mut watch = run.strays();
+        let watch = run.strays();
         let every = run.settings.times.stray_every;
         if !wanted && !watch.present && watch.looked.is_some_and(|at| at.elapsed() < every) {
             return Some(Vec::new());
         }
-        watch.looked = Some(Instant::now());
     }
     let strays = look(run).await?;
     let units: Vec<&str> = strays.iter().map(|s| s.unit.as_str()).collect();
     {
         let mut watch = run.strays();
+        watch.looked = Some(Instant::now());
         watch.present = !strays.is_empty();
         watch.sent.retain(|unit, _| units.contains(&unit.as_str()));
     }

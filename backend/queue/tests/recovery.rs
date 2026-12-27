@@ -86,7 +86,7 @@ fn disk_full_recovers_when_space_returns_with_short_interval() {
         dir.join("runtime"),
         Duration::from_millis(50),
         Arc::default(),
-        || {},
+        || Ok(()),
     );
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     loop {
@@ -100,6 +100,15 @@ fn disk_full_recovers_when_space_returns_with_short_interval() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn a_database_read_error_does_not_restart_as_disk_full() {
+    use rusqlite::ffi;
+    use velody_queue::store::Error;
+    let failure = |code| Error::from(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None));
+    assert!(matches!(failure(ffi::SQLITE_IOERR_READ), Error::Corrupt(_)));
+    assert!(matches!(failure(ffi::SQLITE_IOERR_WRITE), Error::DiskFull));
 }
 
 /// A rollback journal left by a sudden end in the middle of a write is played back by the

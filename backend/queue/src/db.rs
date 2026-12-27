@@ -6,12 +6,12 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use crate::store;
+use crate::{degraded, helpers::ENOSPC};
 
 pub const SCHEMA_VERSION: i64 = 2;
 pub const BUSY_TIMEOUT_MS: i64 = 5_000;
 pub(crate) const O_NOFOLLOW: i32 = 0o400_000;
-const ENOSPC: i32 = 28;
-const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
+pub(crate) const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 /// The entries of the data dir that must not be symbolic links.
 const ENTRIES: [&str; 6] = [
     "backups",
@@ -127,7 +127,13 @@ pub enum Fault {
 }
 
 pub fn fault(err: &SqlError) -> Fault {
-    use rusqlite::ErrorCode;
+    use rusqlite::{ErrorCode, ffi};
+    if matches!(err, SqlError::SqliteFailure(e, _) if matches!(e.extended_code.get(),
+        ffi::SQLITE_IOERR_READ | ffi::SQLITE_IOERR_SHORT_READ | ffi::SQLITE_IOERR_IN_PAGE))
+    {
+        // A failed read of the database is not evidence that more space will help.
+        return Fault::Corrupt;
+    }
     match err.sqlite_error_code() {
         Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => Fault::Busy,
         Some(ErrorCode::DiskFull | ErrorCode::SystemIoFailure) => Fault::DiskFull,
@@ -138,15 +144,28 @@ pub fn fault(err: &SqlError) -> Fault {
 
 /// The one place an opening error is sorted: a full disk or a corrupt database keeps the
 /// service up, degraded; anything else ends the start.
-fn degrade(err: DbError) -> Result<Database, DbError> {
+fn degrade(db_path: &Path, err: DbError) -> Result<Database, DbError> {
+    use rusqlite::ErrorCode::{CannotOpen, ReadOnly};
     let reason = match &err {
         DbError::Corrupt(_) | DbError::Store(store::Error::Corrupt(_)) => {
             DegradedReason::DatabaseCorrupt
         }
         DbError::Store(store::Error::DiskFull) => DegradedReason::DiskFull,
-        DbError::Sqlite(sql) => match fault(sql) {
+        DbError::Sqlite(sql) | DbError::Store(store::Error::Sqlite(sql)) => match fault(sql) {
             Fault::DiskFull => DegradedReason::DiskFull,
             Fault::Corrupt => DegradedReason::DatabaseCorrupt,
+            // SQLite retries a failed WAL/SHM create read-only and can lose ENOSPC.
+            // Only an ENOSPC write in the same directory distinguishes it from rights.
+            Fault::Other
+                if matches!(sql.sqlite_error_code(), Some(CannotOpen | ReadOnly))
+                    && degraded::probe(
+                        db_path.parent().unwrap_or(Path::new(".")),
+                        "probe-open",
+                    )
+                    .is_err_and(|e| e.raw_os_error() == Some(ENOSPC)) =>
+            {
+                DegradedReason::DiskFull
+            }
             Fault::Busy | Fault::Other => return Err(err),
         },
         DbError::Io(_, err) if err.raw_os_error() == Some(ENOSPC) => DegradedReason::DiskFull,
@@ -161,7 +180,7 @@ fn degrade(err: DbError) -> Result<Database, DbError> {
 pub fn open_database(db_path: &Path, backups_dir: &Path) -> Result<Database, DbError> {
     open_inner(db_path, backups_dir)
         .map(Database::Ready)
-        .or_else(degrade)
+        .or_else(|err| degrade(db_path, err))
 }
 
 /// Open the database with one connection. The first 100 bytes of the file are looked at
@@ -174,7 +193,17 @@ fn open_inner(db_path: &Path, backups_dir: &Path) -> Result<Connection, DbError>
     for path in DATABASE_FILES.map(|suffix| beside(db_path, suffix)) {
         correct_mode(&path)?;
     }
-    let len = fs::metadata(db_path).map_or(0, |md| md.len());
+    let len = match fs::metadata(db_path) {
+        Ok(meta) if meta.is_file() => meta.len(),
+        Ok(_) => {
+            return Err(DbError::Io(
+                db_path.to_owned(),
+                std::io::Error::other("not a file"),
+            ));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => return Err(DbError::Io(db_path.to_owned(), e)),
+    };
     let mut version = 0;
     if len > 0 {
         // The first 100 bytes of the file, read before anything is opened: too short, or

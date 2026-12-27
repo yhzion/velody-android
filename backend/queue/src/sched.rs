@@ -1,5 +1,5 @@
 //! The scheduler (design 4.5, 6.2): one task that owns nothing that outlives a pass. A pass
-//! raises what is due, finishes committed dispatches, settles, stops, looks for strays and
+//! finishes committed dispatches, settles, stops, raises deadlines, looks for strays and
 //! starts; between two passes it sleeps until it is woken or the tick comes. While the
 //! database is degraded a pass does nothing (4.6).
 //!
@@ -22,13 +22,11 @@ use tokio::sync::Notify;
 use tracing::{error, warn};
 
 use crate::config::Settings;
-use crate::db::{Database, DegradedReason, Storage};
+use crate::db::{BOOT_ID, Database, DegradedReason, Storage};
 use crate::store::reads::{Queued, Timed, Unsettled};
-use crate::store::rules::Now;
+use crate::store::rules::{Now, fits};
 use crate::store::{self, Answer, Error, Event, State, reads};
 use crate::{degraded, launch, settle, stop, strays};
-
-const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 
 /// The job and number of an attempt.
 type Key = (String, i64);
@@ -164,7 +162,7 @@ impl Runner {
     /// One transaction or a few. Nothing is written once the service stops (9.6), nor while
     /// the database is degraded (4.6); a full or corrupt database found here degrades it. A
     /// panic inside rolls the open transaction back.
-    pub(crate) fn with<T>(
+    pub fn with<T>(
         &self,
         work: impl FnOnce(&mut Connection) -> Result<T, Error>,
     ) -> Result<T, Error> {
@@ -232,10 +230,27 @@ impl Runner {
     }
 }
 
-pub async fn run(run: Arc<Runner>) {
+/// Start listening before either door serves. After a full disk, lay the socket again
+/// before resuming, even if the old socket was unlinked while we were degraded.
+pub fn serve(run: Arc<Runner>) {
+    let mut listener = degraded::listen(&run)
+        .inspect_err(|e| {
+            degraded::on_write_error(&run, e);
+            error!("no socket in the runtime folder, records are found by the tick: {e}");
+        })
+        .ok();
+    let handle = tokio::runtime::Handle::current();
     let back = {
         let run = Arc::clone(&run);
-        move || run.wake()
+        move || {
+            let _runtime = handle.enter();
+            let next = degraded::listen(&run)?;
+            if let Some(old) = listener.replace(next) {
+                old.abort();
+            }
+            run.wake();
+            Ok(())
+        }
     };
     let watcher = degraded::watch(
         Arc::clone(&run.db),
@@ -246,11 +261,12 @@ pub async fn run(run: Arc<Runner>) {
         Arc::clone(&run.stopping),
         back,
     );
-    // `run` is called once for a runner.
+    // `serve` is called once for a runner.
     let _ = run.watcher.set(watcher);
-    if let Err(e) = degraded::listen(&run) {
-        error!("no socket in the runtime folder, records are found by the tick: {e}");
-    }
+    tokio::spawn(passes(run));
+}
+
+async fn passes(run: Arc<Runner>) {
     while !run.stopping() {
         // A task of its own: a panic ends this pass, not the loop.
         if let Err(e) = tokio::spawn(pass(Arc::clone(&run))).await {
@@ -308,26 +324,14 @@ fn due(job: &Timed, now: &str) -> Option<Event> {
 /// Raises every due time, each at the version it was read at: the door writes nothing in
 /// between.
 fn raise_due(run: &Runner) {
-    let now = Now::take().text();
     run.with_logged(|conn| {
         for job in reads::timed(conn)? {
-            if let Some(event) = due(&job, &now) {
+            if let Some(event) = due(&job, &Now::take().text()) {
                 store::apply(conn, &run.settings.prefix, &job.id, job.version, event)?;
             }
         }
         Ok(())
     });
-}
-
-/// The resources an attempt fits (6.2, 6.3): an effect's a CPU slot, work its GPU or, without
-/// one, a CPU slot; none for a GPU there is not.
-pub(crate) fn fits(effect: bool, gpu: Option<i64>) -> &'static [&'static str] {
-    match (effect, gpu) {
-        (false, Some(0)) => &["gpu0"],
-        (false, Some(1)) => &["gpu1"],
-        (false, Some(_)) => &[],
-        _ => &["cpu1", "cpu2"],
-    }
 }
 
 /// The resource the queued job would start on now: none past its age, none taken by a slot
@@ -346,16 +350,16 @@ fn free(job: &Queued, taken: &[String], blocked: &[&str], now: &str) -> Option<&
 async fn start(run: &Arc<Runner>) {
     if run.settings.worker_dir.is_none() {
         LazyLock::force(&run.warn_no_workers);
-        strays::check(run, false).await;
+        strays::blocked_resources(run, false).await;
         return;
     }
-    let now = Now::take().text();
     let read = || run.with_logged(|conn| Ok((reads::queued(conn)?, reads::taken(conn)?)));
     let wanted = read().is_some_and(|(queued, taken)| {
+        let now = Now::take().text();
         let mut queued = queued.iter();
         queued.any(|job| free(job, &taken, &[], &now).is_some())
     });
-    let Some(blocked) = strays::check(run, wanted).await else {
+    let Some(blocked) = strays::blocked_resources(run, wanted).await else {
         return;
     };
     if !wanted {
@@ -366,7 +370,7 @@ async fn start(run: &Arc<Runner>) {
         return;
     };
     for job in queued {
-        let Some(resource) = free(&job, &taken, &blocked, &now) else {
+        let Some(resource) = free(&job, &taken, &blocked, &Now::take().text()) else {
             continue;
         };
         let event = Event::Start {
@@ -380,7 +384,9 @@ async fn start(run: &Arc<Runner>) {
                 }
             }
             Err(
-                Error::Refused("held" | "phase_limit" | "not_applicable" | "stopping")
+                Error::Refused(
+                    "held" | "phase_limit" | "age_deadline" | "not_applicable" | "stopping",
+                )
                 | Error::Degraded(_),
             ) => {}
             Err(e) => error!("start of {}: {e}", job.id),

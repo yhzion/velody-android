@@ -19,8 +19,9 @@ use crate::launch::{self, REVOKED, Step, attempt_folder};
 use crate::sched::Runner;
 use crate::stop;
 use crate::store::reads::{self, Unsettled};
+use crate::store::rules::valid_proposal;
 use crate::store::table::{Exit, JsonText, Proposed, Receipt, ReceiptState, Report, Source};
-use crate::store::{Error, Event, State};
+use crate::store::{Event, State};
 use crate::{degraded, helpers};
 
 const CGROUPS: &str = "/sys/fs/cgroup";
@@ -41,10 +42,22 @@ pub(crate) enum Unit {
     },
 }
 
+impl Unit {
+    pub(crate) fn invocation(&self) -> Option<&str> {
+        match self {
+            Self::Absent => None,
+            Self::Up { invocation } | Self::Down { invocation, .. } => Some(invocation),
+        }
+    }
+}
+
 /// The blocks of `systemctl show` for the units asked, each with its attempt folder. A unit
 /// without a whole block has not answered. 4.4: a loaded one that works in another folder
 /// is not ours, so for the attempt it is absent.
 fn read_shown(text: &str, ours: &[(&str, PathBuf)]) -> HashMap<String, Unit> {
+    if !text.ends_with('\n') {
+        return HashMap::new();
+    }
     let block = |block: &str| {
         let line = |name: &str| {
             block
@@ -54,18 +67,21 @@ fn read_shown(text: &str, ours: &[(&str, PathBuf)]) -> HashMap<String, Unit> {
         let id = line("Id")?;
         let name = id.strip_suffix(".service").unwrap_or(id);
         let (_, folder) = ours.iter().find(|(unit, _)| *unit == name)?;
+        let directory = line("WorkingDirectory")?;
+        let cgroup = line("ControlGroup")?;
+        let invocation = line("InvocationID")?;
         let unit = match (line("LoadState")?, line("ActiveState")?) {
             ("not-found", _) => Unit::Absent,
-            _ if Path::new(line("WorkingDirectory")?) != folder => {
+            _ if Path::new(directory) != folder => {
                 warn!("{name} works in another folder: it is not ours and is left alone");
                 Unit::Absent
             }
             (_, "inactive" | "failed") => Unit::Down {
-                cgroup: line("ControlGroup")?.to_owned(),
-                invocation: line("InvocationID")?.to_owned(),
+                cgroup: cgroup.to_owned(),
+                invocation: invocation.to_owned(),
             },
             _ => Unit::Up {
-                invocation: line("InvocationID")?.to_owned(),
+                invocation: invocation.to_owned(),
             },
         };
         Some((name.to_owned(), unit))
@@ -76,12 +92,16 @@ fn read_shown(text: &str, ours: &[(&str, PathBuf)]) -> HashMap<String, Unit> {
 /// One question for all the units named; no answer leaves all of them out.
 pub(crate) async fn show(ours: &[(&str, PathBuf)]) -> HashMap<String, Unit> {
     let properties = "Id,LoadState,ActiveState,ControlGroup,WorkingDirectory,InvocationID";
-    let mut args = vec!["show", "-p", properties];
+    let mut args = vec!["show", "--all", "-p", properties];
     args.extend(ours.iter().map(|(unit, _)| *unit));
-    let answer = stop::systemctl(&args).await;
-    answer.map_or_else(HashMap::new, |text| {
-        read_shown(&String::from_utf8_lossy(&text), ours)
-    })
+    stop::systemctl(&args)
+        .await
+        .and_then(|text| {
+            std::str::from_utf8(&text)
+                .ok()
+                .map(|text| read_shown(text, ours))
+        })
+        .unwrap_or_default()
 }
 
 /// Whether the cgroup or one below it holds a process; one that is gone holds none.
@@ -191,7 +211,7 @@ fn close(
         // A claim that cannot be read stays unknown; the launch has said so in the log.
         return Ok(Some(Closed::Ran(claim_of(&folder).unwrap_or_default())));
     }
-    match launch::found(&folder, open, flight) {
+    match launch::folder_step(&folder, open, flight) {
         Step::Launch | Step::Leave => return Ok(None),
         Step::Fence => fence(home, job, n)?,
         Step::Settle => {}
@@ -428,11 +448,11 @@ fn classify(case: Case, revoked: bool, records: Records) -> Event {
         }
         // Exit 0 alone is never success: there is a proposal, or a result that is valid.
         Meaning::Done => match records.proposal {
-            Some(Some(effects)) => {
+            Some(Some(effects)) if valid_proposal(&effects) => {
                 report.effects = Some(effects);
                 Event::ExitProposal(report)
             }
-            Some(None) => {
+            Some(_) => {
                 report.code = code(Code::BadProposal);
                 Event::ExitFatal(report)
             }
@@ -448,22 +468,36 @@ fn classify(case: Case, revoked: bool, records: Records) -> Event {
 /// Reads the records and commits what they say; a record that cannot be read commits nothing.
 async fn commit(run: &Arc<Runner>, item: &Unsettled, revoked: bool) {
     let folder = attempt_folder(&run.settings.home, &item.job, item.n);
-    let records = match tokio::task::spawn_blocking(move || read_records(&folder)).await {
-        Ok(Ok(records)) => records,
+    let read = move || {
+        let records = read_records(&folder)?;
+        // A marked call may have failed to claim because its write ran out of space,
+        // even if the helper's datagram never reached us. The fence is ours, not its claim.
+        let probe = if revoked {
+            folder.join("launching").try_exists()?
+        } else {
+            records.exit.is_none()
+        };
+        Ok::<_, io::Error>((records, probe))
+    };
+    let (records, probe) = match tokio::task::spawn_blocking(read).await {
+        Ok(Ok(found)) => found,
         Ok(Err(e)) => return warn!("{} a{}: a record cannot be read: {e}", item.job, item.n),
         Err(e) => return warn!("{} a{}: reading failed: {e}", item.job, item.n),
     };
     // 4.2: before an attempt that ran is settled without its record, both filesystems are
     // probed: a full one may be why it is missing.
-    if !revoked && records.exit.is_none() {
+    if probe {
         let probing = Arc::clone(run);
         let probe = move || {
-            degraded::probe_both(&probing.settings.home, &probing.settings.runtime).inspect_err(
-                |e| {
-                    let cause = format!("disk_full: a write does not take: {e}");
-                    probing.degrade(DegradedReason::DiskFull, &cause);
-                },
+            degraded::probe_both(
+                &probing.settings.home,
+                &probing.settings.runtime,
+                "probe-settle",
             )
+            .inspect_err(|e| {
+                let cause = format!("disk_full: a write does not take: {e}");
+                probing.degrade(DegradedReason::DiskFull, &cause);
+            })
         };
         match tokio::task::spawn_blocking(probe).await {
             Ok(Ok(())) => {}
@@ -477,24 +511,7 @@ async fn commit(run: &Arc<Runner>, item: &Unsettled, revoked: bool) {
         strict: item.strict,
         effect: item.effect_n.map(|n| (n, item.keyed == Some(1))),
     };
-    let event = classify(case, revoked, records);
-    // The store checks a proposal's numbers, hashes and receivers; a refused one keeps
-    // what the attempt left.
-    let refused = match &event {
-        Event::ExitProposal(r) => Some(Report {
-            attempt: r.attempt,
-            exit: r.exit.clone(),
-            result: r.result.clone(),
-            code: Some(Code::BadProposal.to_string()),
-            ..Report::default()
-        }),
-        _ => None,
-    };
-    let mut answer = run.raise(&item.job, event);
-    if let (Err(Error::Refused("bad_proposal")), Some(report)) = (&answer, refused) {
-        answer = run.raise(&item.job, Event::ExitFatal(report));
-    }
-    match answer {
+    match run.raise(&item.job, classify(case, revoked, records)) {
         // The slot is free and the job may be queued again: the next pass looks.
         Ok(answer) if answer.changed => run.wake(),
         Ok(_) => {}
@@ -508,7 +525,7 @@ pub(crate) async fn settle(run: &Arc<Runner>, items: &[Unsettled]) -> HashMap<St
     let found: Vec<_> = items
         .iter()
         .map(|i| {
-            let open = launch::open(run, i);
+            let open = launch::may_launch(run, i);
             let (held, flight) = (i.claim.clone(), run.flight(&i.job, i.n));
             (i.job.clone(), i.n, held, has_run(i), open, flight)
         })
@@ -694,7 +711,7 @@ mod tests {
         let ours = [("a", PathBuf::from("/a")), ("b", PathBuf::from("/b"))];
         let shown = read_shown(
             "Id=a.service\nLoadState=loaded\nActiveState=deactivating\nWorkingDirectory=/a\n\
-             InvocationID=i\n\nId=b.service\n",
+             ControlGroup=\nInvocationID=i\n\nId=b.service\n",
             &ours,
         );
         assert_eq!(shown.get("a"), Some(&up));
@@ -702,10 +719,30 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_answers_prove_nothing_even_for_foreign_and_missing_units() {
+        let ours = [("vqt-a", PathBuf::from("/our/attempt"))];
+        let complete = "Id=vqt-a.service\nLoadState=loaded\nActiveState=active\nControlGroup=/cg\nInvocationID=i\nWorkingDirectory=/foreign\n";
+        assert_eq!(read_shown(complete, &ours)["vqt-a"], Unit::Absent);
+        assert!(read_shown(complete.trim_end(), &ours).is_empty());
+        for field in complete.lines() {
+            assert!(
+                read_shown(&complete.replace(&format!("{field}\n"), ""), &ours).is_empty(),
+                "{field}"
+            );
+        }
+        let absent = "Id=vqt-a.service\nLoadState=not-found\nActiveState=inactive\nWorkingDirectory=\nInvocationID=\n";
+        assert!(
+            read_shown(absent, &ours).is_empty(),
+            "missing empty ControlGroup"
+        );
+    }
+
+    #[test]
     fn a_unit_that_is_not_there_or_is_down_is_told_apart() {
         let ours = [("a", PathBuf::from("/a")), ("b", PathBuf::from("/b"))];
         let shown = read_shown(
-            "Id=a.service\nLoadState=not-found\nActiveState=inactive\n\n\
+            "Id=a.service\nLoadState=not-found\nActiveState=inactive\nWorkingDirectory=\n\
+             ControlGroup=\nInvocationID=\n\n\
              Id=b.service\nLoadState=loaded\nActiveState=failed\nWorkingDirectory=/b\n\
              ControlGroup=/made-up\nInvocationID=i\n",
             &ours,
@@ -868,6 +905,18 @@ mod tests {
         fs::remove_dir_all(home).unwrap();
     }
 
+    #[test]
+    fn an_invalid_proposal_is_fatal_before_the_store_is_called() {
+        let records = Records {
+            proposal: Some(Some(Vec::new())),
+            ..ran(exit("success", "exited", "0"))
+        };
+        assert_eq!(
+            told(classify(WORK, false, records)),
+            ("exit_fatal", Some("bad_proposal".into()))
+        );
+    }
+
     #[tokio::test]
     async fn a_missing_record_settles_nothing_on_a_filesystem_that_takes_no_write() {
         let (run, home) = crate::sched::test_runner("noroom");
@@ -876,6 +925,35 @@ mod tests {
         commit(&run, &item, false).await;
         assert!(run.degraded(), "nothing was settled");
         fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn fenced_mark_waits_for_writes_on_both_filesystems() {
+        for on_runtime in [false, true] {
+            let (run, home) = crate::sched::test_runner("marked-full");
+            let (item, folder) = started(&run, "a", 0);
+            fs::write(folder.join("launching"), "launching\n").unwrap();
+            fence(&home, &item.job, item.n).unwrap();
+            let blocked = if on_runtime {
+                run.settings.runtime.clone()
+            } else {
+                home.join("probe-settle")
+            };
+            if on_runtime {
+                fs::write(&blocked, "not a folder").unwrap();
+            } else {
+                fs::create_dir(&blocked).unwrap();
+            }
+            commit(&run, &item, true).await;
+            assert!(
+                run.degraded(),
+                "marked attempt settled without a write on {blocked:?}"
+            );
+            let conn = crate::db::open(&home.join("queue.db")).unwrap();
+            assert_eq!(reads::unsettled(&conn).unwrap()[0].n, item.n);
+            assert_eq!(reads::taken(&conn).unwrap(), ["gpu0"]);
+            fs::remove_dir_all(home).unwrap();
+        }
     }
 
     #[tokio::test]
@@ -1115,9 +1193,10 @@ mod tests {
             ("b", PathBuf::from("/q/work/j/a2")),
         ];
         let shown = read_shown(
-            "Id=a.service\nLoadState=loaded\nActiveState=active\nWorkingDirectory=/elsewhere\n\n\
+            "Id=a.service\nLoadState=loaded\nActiveState=active\nWorkingDirectory=/elsewhere\n\
+             ControlGroup=\nInvocationID=j\n\n\
              Id=b.service\nLoadState=loaded\nActiveState=active\nWorkingDirectory=/q//work/j/a2\n\
-             InvocationID=i\n",
+             ControlGroup=\nInvocationID=i\n",
             &ours,
         );
         assert_eq!(shown.get("a"), Some(&Unit::Absent));
@@ -1135,7 +1214,7 @@ mod tests {
         fs::create_dir(&folder).unwrap();
         let claim = folder.join("claim");
         symlink(top.join("nowhere"), &claim).unwrap();
-        assert_eq!(launch::found(&folder, true, None), Step::Settle);
+        assert_eq!(launch::folder_step(&folder, true, None), Step::Settle);
         assert!(claim_of(&folder).is_err(), "unreadable, not open");
         fs::remove_file(&claim).unwrap();
         fs::create_dir(&claim).unwrap();

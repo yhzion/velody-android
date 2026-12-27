@@ -7,7 +7,7 @@
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::exit;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Barrier, Mutex, PoisonError};
 
 use rusqlite::Connection;
@@ -64,22 +64,21 @@ fn serve(
 ) -> std::io::Result<(Runtime, Arc<Runner>)> {
     let runtime = Builder::new_multi_thread().enable_all().build()?;
     let stopping = Arc::new(AtomicBool::new(false));
-    let runner = Runner::new(settings, storage, Arc::clone(db), Arc::clone(&stopping))?;
+    let runner = Runner::new(settings, storage, Arc::clone(db), stopping)?;
     let guard = runtime.enter();
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
+    sched::serve(Arc::clone(&runner));
     drop(guard);
-    let db = Arc::clone(db);
+    let closing = Arc::clone(&runner);
     runtime.spawn(async move {
         tokio::select! {
             _ = terminate.recv() => {}
             _ = interrupt.recv() => {}
         }
-        stopping.store(true, Ordering::SeqCst);
-        let _held = lock(&db);
+        closing.close();
         exit(0);
     });
-    runtime.spawn(sched::run(Arc::clone(&runner)));
     Ok((runtime, runner))
 }
 
@@ -112,14 +111,15 @@ fn main() {
             exit(e.exit_code());
         });
     let startup = match &mut database {
-        Database::Ready(conn) => store::startup(conn).unwrap_or_else(|e| {
-            eprintln!("startup of {db_path}: {e}");
-            exit(2);
-        }),
+        Database::Ready(conn) => {
+            let startup = store::startup(conn).unwrap_or_else(|e| {
+                eprintln!("startup of {db_path}: {e}");
+                exit(2);
+            });
+            json!({"opened": "ready", "startup": startup})
+        }
         Database::Degraded { reason, cause } => {
-            print_line(&json!({"opened": "degraded", "reason": reason.as_str(), "cause": cause}));
-            lines().for_each(|_| print_line(&refuse("degraded")));
-            return;
+            json!({"opened": "degraded", "reason": reason.as_str(), "cause": cause})
         }
     };
     let db = Arc::new(Mutex::new(database));
@@ -129,7 +129,7 @@ fn main() {
             exit(2);
         })
     });
-    print_line(&json!({"opened": "ready", "startup": startup}));
+    print_line(&startup);
     eprintln!("serving {db_path}");
     let runner = service.as_ref().map(|(_, runner)| &**runner);
     for line in lines() {
@@ -163,27 +163,36 @@ fn command(
     };
     let args = v.get_mut("args").map(Value::take).unwrap_or_default();
     let text = |name: &str| v[name].as_str().unwrap_or_default();
-    let answer = match text("cmd") {
-        "flood" if runner.is_none() => flood(db, prefix, &v),
-        "race" if runner.is_none() => race(db, &v),
-        "admit" => match v["key"].as_str() {
-            Some(key) => ready(db, |conn| admit(conn, key, v.get("order"))),
-            None => refuse("bad_args"),
-        },
-        "apply" if runner.is_some() && !GATEWAY.contains(&text("event")) => refuse("bad_command"),
+    match text("cmd") {
+        "flood" if runner.is_none() => return flood(db, prefix, &v),
+        "race" if runner.is_none() => return race(db, &v),
+        _ => {}
+    }
+    let work = |conn: &mut Connection| match text("cmd") {
+        "admit" => {
+            let key = v["key"].as_str().ok_or(store::Error::Refused("bad_args"))?;
+            admit(conn, key, v.get("order")).map(|a| json!(a))
+        }
+        "apply" if runner.is_some() && !GATEWAY.contains(&text("event")) => {
+            Err(store::Error::Refused("bad_command"))
+        }
         "apply" => {
             let (id, version) = (text("id"), v["v"].as_i64().unwrap_or_default());
-            ready(db, |conn| match Event::read(text("event"), args) {
-                Ok(event) => wrap(store::apply(conn, prefix, id, version, event)),
-                Err("bad_args") => refuse(store::refuse_args(conn, id, version).code()),
-                Err(code) => refuse(code),
-            })
+            let event = Event::read(text("event"), args).map_err(|code| match code {
+                "bad_args" => store::refuse_args(conn, id, version),
+                _ => store::Error::Refused(code),
+            })?;
+            store::apply(conn, prefix, id, version, event).map(|a| json!(a))
         }
-        "get" => ready(db, |conn| wrap(store::get(conn, text("id")))),
-        "list" => ready(db, |conn| wrap(store::list(conn))),
-        "counters" => ready(db, |conn| ok(wrap(store::counters(conn)))),
-        "startup" => ready(db, |conn| ok(wrap(store::startup(conn)))),
-        _ => refuse("bad_command"),
+        "get" => store::get(conn, text("id")),
+        "list" => store::list(conn),
+        "counters" => store::counters(conn).map(|c| ok(json!(c))),
+        "startup" => store::startup(conn).map(ok),
+        _ => Err(store::Error::Refused("bad_command")),
+    };
+    let answer = match runner {
+        Some(runner) => wrap(runner.with(work)),
+        None => ready(db, |conn| wrap(work(conn))),
     };
     // A job may wait now, or a cancellation is committed: the loop looks again.
     if let Some(runner) = runner
@@ -203,9 +212,13 @@ fn ok(mut answer: Value) -> Value {
     answer
 }
 
-fn admit(conn: &mut Connection, key: &str, order: Option<&Value>) -> Value {
+fn admit(
+    conn: &mut Connection,
+    key: &str,
+    order: Option<&Value>,
+) -> Result<store::Admitted, store::Error> {
     let body = order.map_or_else(|| Submission::read(&json!({})), Submission::read);
-    wrap(store::admit(conn, key, body))
+    store::admit(conn, key, body)
 }
 
 /// Several writers through the one connection, as the service does; one line per job
@@ -288,7 +301,7 @@ fn race(db: &Mutex<Database>, spec: &Value) -> Value {
             let barrier = &barrier;
             s.spawn(move || {
                 barrier.wait();
-                ready(db, |conn| admit(conn, key, body))
+                ready(db, |conn| wrap(admit(conn, key, body)))
             })
         });
         racers.map(|r| r.join().unwrap_or_else(|_| refuse("error")))

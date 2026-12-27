@@ -721,9 +721,26 @@ fn resolve(f: &mut Facts, n: i64, answer: ResolveAnswer, now: Now) -> Result<boo
     Ok(false)
 }
 
+/// The resources an attempt fits (6.2, 6.3); effects always use CPU slots.
+pub(crate) fn fits(effect: bool, gpu: Option<i64>) -> &'static [&'static str] {
+    match (effect, gpu) {
+        (false, Some(0)) => &["gpu0"],
+        (false, Some(1)) => &["gpu1"],
+        (false, Some(_)) => &[],
+        _ => &["cpu1", "cpu2"],
+    }
+}
+
 /// `start` (6.2, 6.1, section 1): the attempt, the effect's dispatch and the slot.
 fn start(f: &mut Facts, others: &Others, resource: String, now: Now) -> Result<i64, &'static str> {
     let job = &f.job;
+    if job
+        .age_deadline
+        .as_deref()
+        .is_some_and(|at| at <= now.text().as_str())
+    {
+        return Err("age_deadline");
+    }
     let mut active = others.active_keys.iter();
     if active.any(|key| *key == job.match_key || job.replaces.contains(key)) {
         return Err("held");
@@ -734,11 +751,7 @@ fn start(f: &mut Facts, others: &Others, resource: String, now: Now) -> Result<i
     // The lowest approved effect, else the dispatched one again (section 7).
     let effect_n = lowest(&f.effects, EffectState::Approved)
         .or_else(|| lowest(&f.effects, EffectState::Dispatched));
-    let fits = match (effect_n, job.gpu) {
-        (None, Some(gpu)) => matches!((gpu, resource.as_str()), (0, "gpu0") | (1, "gpu1")),
-        _ => matches!(resource.as_str(), "cpu1" | "cpu2"),
-    };
-    if !fits {
+    if !fits(effect_n.is_some(), job.gpu).contains(&resource.as_str()) {
         return Err("wrong_resource");
     }
     if counted(f, effect_n) >= MAX_ATTEMPTS {
@@ -821,12 +834,10 @@ fn user_retry(f: &Facts, others: &mut Others, now: Now) -> Result<Retried, &'sta
     Ok(Retried::New(Box::new(retry)))
 }
 
-/// A proposal is a work attempt's, numbered from 1, with a SHA-256 for each (section 7).
-fn valid_proposal(f: &Facts, effect_n: Option<i64>, rows: &[Proposed]) -> bool {
+/// A proposal is numbered from 1, with a SHA-256 and a named receiver for each (7).
+pub(crate) fn valid_proposal(rows: &[Proposed]) -> bool {
     let hash = |h: &str| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit());
-    effect_n.is_none()
-        && f.effects.is_empty()
-        && !rows.is_empty()
+    !rows.is_empty()
         && (1..)
             .zip(rows)
             .all(|(n, e)| e.n == n && hash(&e.payload_hash) && !e.receiver.trim().is_empty())
@@ -860,7 +871,10 @@ fn settle(
         return Err("bad_args");
     }
     let proposed = report.effects.unwrap_or_default();
-    if outcome == Outcome::Proposal && !cancelling && !valid_proposal(f, effect_n, &proposed) {
+    if outcome == Outcome::Proposal
+        && !cancelling
+        && (effect_n.is_some() || !f.effects.is_empty() || !valid_proposal(&proposed))
+    {
         return Err("bad_proposal");
     }
     if outcome == Outcome::Unknown && report.effect != effect_n {
@@ -884,6 +898,9 @@ fn settle(
     f.slot = None;
     let never = outcome == Outcome::NeverRan;
     f.job.never_ran = if never { f.job.never_ran + 1 } else { 0 };
+    if !never {
+        f.job.age_deadline = None;
+    }
     let failed = if cancelling {
         State::Cancelled
     } else {

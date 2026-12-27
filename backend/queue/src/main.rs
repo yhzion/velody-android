@@ -117,7 +117,7 @@ async fn service() -> db::Storage {
         Arc::clone(&stopping),
     )
     .unwrap_or_else(|err| fail(2, "the boot id cannot be read", err));
-    tokio::spawn(sched::run(Arc::clone(&runner)));
+    sched::serve(Arc::clone(&runner));
     let state = AppState {
         key: derive_key(&config.token),
         port: config.port,

@@ -50,7 +50,7 @@ fn next_step(open: bool, claimed: bool, marked: bool, flight: Option<bool>) -> S
 
 /// [`next_step`] of what the folder shows. Anything at a name counts, a dangling link too,
 /// and so does a name we cannot look at.
-pub(crate) fn found(folder: &Path, open: bool, flight: Option<bool>) -> Step {
+pub(crate) fn folder_step(folder: &Path, open: bool, flight: Option<bool>) -> Step {
     let there = |name| {
         let looked = fs::symlink_metadata(folder.join(name));
         !matches!(looked, Err(e) if e.kind() == io::ErrorKind::NotFound)
@@ -59,7 +59,7 @@ pub(crate) fn found(folder: &Path, open: bool, flight: Option<bool>) -> Step {
 }
 
 /// `starting`, of this boot and with a backend: only then can the call still be made.
-pub(crate) fn open(run: &Runner, item: &Unsettled) -> bool {
+pub(crate) fn may_launch(run: &Runner, item: &Unsettled) -> bool {
     run.settings.worker_dir.is_some()
         && item.state == State::Starting
         && item.boot_id == run.boot_id
@@ -67,9 +67,9 @@ pub(crate) fn open(run: &Runner, item: &Unsettled) -> bool {
 
 /// 4.5 step 3: the committed dispatches no task has had are launched.
 pub(crate) fn finish(run: &Arc<Runner>, items: &[Unsettled]) {
-    for item in items.iter().filter(|item| open(run, item)) {
+    for item in items.iter().filter(|item| may_launch(run, item)) {
         let folder = attempt_folder(&run.settings.home, &item.job, item.n);
-        if found(&folder, true, run.flight(&item.job, item.n)) == Step::Launch {
+        if folder_step(&folder, true, run.flight(&item.job, item.n)) == Step::Launch {
             begin(run, &item.job, item.n);
         }
     }
@@ -223,6 +223,9 @@ fn unit_command(settings: &Settings, unit: &Prepared) -> Command {
         let gpu = gpu.to_string();
         set("CUDA_VISIBLE_DEVICES", gpu.as_ref());
         set("VELODY_PODCAST_GPU", gpu.as_ref());
+    } else {
+        set("CUDA_VISIBLE_DEVICES", OsStr::new(""));
+        call.args(["-p", "UnsetEnvironment=VELODY_PODCAST_GPU"]);
     }
     call.arg(&settings.python).arg(worker).arg(folder);
     call.stdin(Stdio::null())
@@ -294,26 +297,34 @@ async fn launch(run: Arc<Runner>, _flight: Flight, job: String, n: i64) {
     // Step 4: the one call. At the limit the client is killed, never the unit.
     let mut call = unit_command(&run.settings, &prepared);
     let answer = tokio::time::timeout(run.settings.times.launch_limit, call.status()).await;
-    run.report(&job, heard(answer.ok(), &prepared.folder, &job, n));
+    if let Some(event) = heard(answer.ok(), &prepared.folder, &job, n) {
+        run.report(&job, event);
+    }
 }
 
 /// The event of what `systemd-run` said; `None`: nothing within the limit. Its yes is exit
 /// 0, which it answers only after `ExecStartPre`, so the claim is there to be committed
 /// with it; `launch_ok` all the same when it cannot be read.
-fn heard(answer: Option<io::Result<ExitStatus>>, folder: &Path, job: &str, n: i64) -> Event {
+fn heard(
+    answer: Option<io::Result<ExitStatus>>,
+    folder: &Path,
+    job: &str,
+    n: i64,
+) -> Option<Event> {
     if !matches!(&answer, Some(Ok(status)) if status.success()) {
         warn!("{job} a{n}: systemd-run did not say yes: {answer:?}");
-        return Event::LaunchUnconfirmed { attempt: n };
+        // Dropping the flight wakes settlement; an unconfirmed launch writes nothing.
+        return None;
     }
     let claim = settle::claim_of(folder);
     if !matches!(claim, Ok(Some(_))) {
         warn!("{job} a{n}: systemd-run said yes, and no claim can be read: {claim:?}");
     }
-    Event::LaunchOk {
+    Some(Event::LaunchOk {
         attempt: n,
         claim: claim.ok().flatten(),
         answered: true,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -339,11 +350,11 @@ mod tests {
         let folder = helpers::test_folder("answer");
         let status = |raw| Some(Ok(ExitStatus::from_raw(raw)));
         let yes = || match heard(status(0), &folder, "q", 1) {
-            Event::LaunchOk {
+            Some(Event::LaunchOk {
                 claim,
                 answered: true,
                 ..
-            } => claim,
+            }) => claim,
             other => panic!("{other:?}"),
         };
         assert_eq!(yes(), None, "launch_ok all the same");
@@ -352,13 +363,53 @@ mod tests {
         // Exit 1, a signal, no start and no answer are no yes, whatever lies there.
         let failed = Some(Err(io::Error::other("made up")));
         for answer in [status(0x100), status(9), failed, None] {
-            let event = heard(answer, &folder, "q", 1);
-            assert!(
-                matches!(event, Event::LaunchUnconfirmed { attempt: 1 }),
-                "{event:?}"
-            );
+            assert!(heard(answer, &folder, "q", 1).is_none());
         }
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn only_gpu_work_exposes_a_gpu_to_its_worker() {
+        let (run, home) = crate::sched::test_runner("worker-gpu");
+        for (gpu, effect_n, cuda) in [
+            (Some(1), None, "1"),
+            (Some(1), Some(1), ""),
+            (None, None, ""),
+        ] {
+            let prepared = Prepared {
+                folder: home.clone(),
+                tmp: home.clone(),
+                worker: home.join("made_up.py"),
+                order: Dispatch {
+                    kind: "made_up".into(),
+                    strict: true,
+                    request: json!({}),
+                    title: String::new(),
+                    revision: 1,
+                    gpu,
+                    unit: "vqt-made-up".into(),
+                    effect_n,
+                    receiver_key: None,
+                    payload_hash: None,
+                },
+            };
+            let call = unit_command(&run.settings, &prepared);
+            let args: Vec<_> = call
+                .as_std()
+                .get_args()
+                .map(|a| a.to_str().unwrap())
+                .collect();
+            assert!(args.contains(&format!("--setenv=CUDA_VISIBLE_DEVICES={cuda}").as_str()));
+            assert_eq!(
+                args.contains(&"--setenv=VELODY_PODCAST_GPU=1"),
+                !cuda.is_empty()
+            );
+            assert_eq!(
+                args.contains(&"UnsetEnvironment=VELODY_PODCAST_GPU"),
+                cuda.is_empty()
+            );
+        }
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

@@ -201,6 +201,40 @@ fn a_resource_that_is_no_slot_of_the_class_is_refused() {
 }
 
 #[test]
+fn the_store_refuses_a_start_at_or_past_its_age_deadline() {
+    for now in [Now(3_600), Now(3_601)] {
+        let mut f = facts("podcast", Some(0));
+        let event = Event::Start {
+            resource: "gpu0".into(),
+        };
+        assert_eq!(
+            decide(&mut f, &mut Others::default(), event, now).unwrap_err(),
+            "age_deadline"
+        );
+        assert_eq!(f.job.state, State::Queued);
+        assert!(f.slot.is_none() && f.attempts.is_empty());
+    }
+}
+
+#[test]
+fn only_a_counted_attempt_ends_the_queue_age_clock() {
+    let mut f = facts("podcast", Some(0));
+    let deadline = f.job.age_deadline.clone();
+    run(&mut f, "start", json!({"resource": "gpu0"}));
+    run(&mut f, "never_ran", json!({"attempt": 1}));
+    assert_eq!(f.job.age_deadline, deadline);
+    run(&mut f, "retry_due", json!({}));
+    run(&mut f, "start", json!({"resource": "gpu0"}));
+    run(&mut f, "exit_retryable", json!({"attempt": 2}));
+    assert_eq!(f.job.state, State::RetryWait);
+    assert_eq!(f.job.age_deadline, None);
+    assert!(
+        sending(1).job.age_deadline.is_some(),
+        "approval starts a new clock"
+    );
+}
+
+#[test]
 fn a_proposal_is_a_work_attempts_with_hashes_and_at_least_one_effect() {
     let mut f = facts("podcast", Some(0));
     run(&mut f, "start", json!({"resource": "gpu0"}));

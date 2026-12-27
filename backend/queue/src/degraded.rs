@@ -21,7 +21,7 @@ use crate::sched::Runner;
 
 /// The socket in the runtime folder: any datagram wakes the loop, `disk_full` degrades
 /// first. Without it, and after a failed receive, the tick still finds every record.
-pub(crate) fn listen(run: &Arc<Runner>) -> io::Result<()> {
+pub(crate) fn listen(run: &Arc<Runner>) -> io::Result<tokio::task::JoinHandle<()>> {
     let runtime = &run.settings.runtime;
     helpers::make_dir(runtime)?;
     let path = runtime.join(helpers::SOCKET);
@@ -32,7 +32,7 @@ pub(crate) fn listen(run: &Arc<Runner>) -> io::Result<()> {
     let socket = UnixDatagram::bind(&path)?;
     fs::set_permissions(&path, Permissions::from_mode(0o600))?;
     let run = Arc::clone(run);
-    tokio::spawn(async move {
+    Ok(tokio::spawn(async move {
         let mut message = [0; 64];
         loop {
             match socket.recv(&mut message).await {
@@ -44,8 +44,7 @@ pub(crate) fn listen(run: &Arc<Runner>) -> io::Result<()> {
             }
             run.wake();
         }
-    });
-    Ok(())
+    }))
 }
 
 /// An error of a write of ours: a full disk degrades the service, whatever was written.
@@ -58,34 +57,35 @@ pub(crate) fn on_write_error(run: &Runner, e: &io::Error) {
 /// A block written and synced in `folder`, the folder synced, and the file gone again. A
 /// folder that is gone is made; one that is there is not mended: one that takes no write
 /// fails.
-fn probe(folder: &Path) -> io::Result<()> {
+pub(crate) fn probe(folder: &Path, name: &str) -> io::Result<()> {
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(folder)?;
-    let path = folder.join("probe");
+    // A settle may already be probing when the recovery thread wakes.
+    let path = folder.join(name);
     match fs::remove_file(&path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => {}
     }
     let mut file = helpers::create_private(&path)?;
     let written = file.write_all(&[0; 4096]).and_then(|()| file.sync_all());
-    fs::remove_file(&path)?;
+    let removed = fs::remove_file(&path);
     written?;
+    removed?;
     helpers::sync_dir(folder)
 }
 
 /// Both filesystems, the persistent and the runtime one (4.6).
-pub(crate) fn probe_both(home: &Path, runtime: &Path) -> io::Result<()> {
-    probe(home)?;
-    probe(runtime)
+pub(crate) fn probe_both(home: &Path, runtime: &Path, name: &str) -> io::Result<()> {
+    probe(home, name)?;
+    probe(runtime, name)
 }
 
 /// The one way back, a thread of its own: while the database is degraded, says why every
 /// `interval`; after a full disk, once both filesystems took a write and its fsync, the
-/// whole opening runs again and a good connection makes it `Ready`; then `back`. A corrupt
-/// database is left alone. The thread sleeps while the database is ready: whoever degrades
-/// it unparks the thread.
+/// whole opening runs again. Restore the socket (`back`) before exposing `Ready`. A
+/// corrupt database is left alone. Whoever degrades a ready database unparks the thread.
 pub fn watch(
     database: Arc<Mutex<Database>>,
     db_path: PathBuf,
@@ -93,7 +93,7 @@ pub fn watch(
     runtime: PathBuf,
     interval: Duration,
     stopping: Arc<AtomicBool>,
-    back: impl Fn() + Send + 'static,
+    mut back: impl FnMut() -> io::Result<()> + Send + 'static,
 ) -> Thread {
     let run = move || {
         let lock = || database.lock().unwrap_or_else(PoisonError::into_inner);
@@ -120,7 +120,7 @@ pub fn watch(
             if reason != DegradedReason::DiskFull {
                 continue;
             }
-            if let Err(e) = probe_both(home, &runtime) {
+            if let Err(e) = probe_both(home, &runtime, "probe-recovery") {
                 error!("still degraded (disk_full): a write does not take: {e}");
                 continue;
             }
@@ -130,10 +130,19 @@ pub fn watch(
             match open_database(&db_path, &backups_dir) {
                 Ok(found) => {
                     let ready = matches!(found, Database::Ready(_));
-                    *lock() = found;
+                    let mut db = lock();
+                    if stopping.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    if ready && let Err(e) = back() {
+                        error!(
+                            "still degraded (disk_full): the runtime socket cannot be laid: {e}"
+                        );
+                        continue;
+                    }
+                    *db = found;
                     if ready {
                         info!("database {path} is open again; serving");
-                        back();
                     }
                 }
                 Err(e) => error!("opening {path} failed: {e}; degraded, next try in {interval:?}"),
@@ -173,19 +182,19 @@ mod tests {
     fn a_folder_that_takes_no_write_fails_the_probe_and_is_not_mended() {
         let home = helpers::test_folder("probe-home");
         let runtime = helpers::test_folder("probe-runtime");
-        assert!(probe_both(&home, &runtime).is_ok());
+        assert!(probe_both(&home, &runtime, "probe-test").is_ok());
         assert_eq!(fs::read_dir(&runtime).unwrap().count(), 0, "nothing stays");
         fs::set_permissions(&runtime, Permissions::from_mode(0o500)).unwrap();
-        assert!(probe_both(&home, &runtime).is_err());
-        assert!(probe_both(&runtime, &home).is_err());
+        assert!(probe_both(&home, &runtime, "probe-test").is_err());
+        assert!(probe_both(&runtime, &home, "probe-test").is_err());
         let mode = fs::metadata(&runtime).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o500);
         fs::set_permissions(&runtime, Permissions::from_mode(0o700)).unwrap();
         // A folder that is gone is made again; a file in its place takes nothing.
-        assert!(probe_both(&home, &runtime.join("gone")).is_ok());
+        assert!(probe_both(&home, &runtime.join("gone"), "probe-test").is_ok());
         let file = home.join("file");
         fs::write(&file, "").unwrap();
-        assert!(probe_both(&home, &file).is_err());
+        assert!(probe_both(&home, &file, "probe-test").is_err());
         fs::remove_dir_all(&home).unwrap();
         fs::remove_dir_all(&runtime).unwrap();
     }
