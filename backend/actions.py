@@ -3387,6 +3387,7 @@ class Actions:
         return [t for t in self._changes if t.stage in ("implementing", "reviewing", "queued", "applying")]
 
     def _show_work(self, device: str) -> None:
+        assert self.stage is not None  # it is where he has pressed
         work = self._work()
         if not work:
             self._work_open.discard(device)
