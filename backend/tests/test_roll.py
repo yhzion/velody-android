@@ -1,3 +1,4 @@
+import http.client
 import importlib.util
 import os
 import shutil
@@ -483,10 +484,41 @@ class WhatReallyRunsTest(unittest.TestCase):
             self.go(to=two)
         self.assertEqual(((self.live / "backend/actions.py").read_text(), self.done), ("mine", []))
 
-    def test_a_cast_that_begins_after_the_folder_has_moved_is_not_cut(self):
-        self.commit({"backend/stage/web/stage.js": "2"})
-        self.cast = [False] * 11 + [True] * 30  # quiet for twenty seconds, then it begins
-        self.assertEqual((self.go()["services"], self.done, self.cast), (["velody-stage"], ["velody-stage"], []))
+    def test_the_stage_is_restarted_first_so_that_no_cast_begins_before_it(self):
+        """What is asked before the move is soon out of date: other services take a minute to come back."""
+        self.commit({"tools/systemd/velody-senses.service": "[Service]\nExecStart=/usr/bin/python3 %h/yhzion/velody-android/backend/senses.py\n", "backend/senses.py": "1"})
+        self.git(50, "pull", "-q")
+        self.since["velody-senses"] = self.T0 + 100
+        self.commit({"backend/senses.py": "2", "backend/actions.py": "2"})
+        self.assertEqual(self.go()["services"], ["velody-senses", *self.BOTH])
+        self.assertEqual(self.done, ["velody-stage", "velody-senses", "velody-gateway"])
+
+    def test_the_way_back_spares_what_git_does_not_know(self):
+        """The new version has no such file any more; somebody makes one there while the services restart."""
+        page = "backend/stage/web/stage.js"
+        for name, make, kept in (("a file", lambda at: at.write_text("mine"), lambda at: at.read_text()), ("a folder", lambda at: (at.mkdir(), (at / "x").write_text("mine")), lambda at: (at / "x").read_text())):
+            for ignored in (False, True):
+                with self.subTest(name, ignored=ignored):
+                    self.setUp()
+                    if ignored:
+                        (self.live / ".git/info/exclude").write_text("stage.js\n")
+                    self.git(0, "rm", "-q", page, at=self.origin)
+                    self.commit({"backend/actions.py": "2"})
+
+                    def meanwhile(service, make=make):
+                        if service == "velody-gateway" and not (self.live / page).exists():
+                            (self.live / page).parent.mkdir(parents=True, exist_ok=True)
+                            make(self.live / page)
+
+                    self.meanwhile = meanwhile
+                    told = self.go(falls="velody-gateway")
+                    self.assertEqual((told["ok"], self.head(), (self.live / "backend/actions.py").read_text(), kept(self.live / page)), (False, self.one, "1", "mine"))
+
+    def test_a_stage_that_dies_while_it_answers_is_no_reason_to_give_up(self):
+        answer = mock.MagicMock()
+        answer.__enter__.return_value.read.side_effect = http.client.IncompleteRead(b"{")
+        with mock.patch("urllib.request.urlopen", return_value=answer):
+            self.assertEqual((roll.casting(), roll.busy(), roll.answers("http://127.0.0.1:9/")), (False, False, False))
 
     def test_it_waits_while_the_phones_screen_is_on_the_slides(self):
         self.commit({"backend/stage/web/stage.js": "2"})

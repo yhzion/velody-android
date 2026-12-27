@@ -18,7 +18,9 @@ new version has holds nothing up. ``--wait`` is all the time there is, however o
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
+import http.client
 import json
 import os
 import re
@@ -68,8 +70,11 @@ def touched(changed: list[str], starts: dict[str, str]) -> list[str]:
 
 
 def fetch(url: str) -> bytes:
-    with urllib.request.urlopen(url, timeout=5) as answer:
-        return answer.read()
+    try:
+        with urllib.request.urlopen(url, timeout=5) as answer:
+            return answer.read()
+    except http.client.HTTPException as exc:  # it died while it spoke
+        raise OSError(repr(exc)) from exc
 
 
 def busy() -> bool:
@@ -245,20 +250,23 @@ def bring(new: str) -> None:
 
 
 def go_back(back: str, new: str) -> None:
-    """The folder comes back to what ran. What somebody has begun in it meanwhile stays as it is, and holds nothing up: a service is down."""
-    try:
-        run("git", "reset", "--keep", back, cwd=LIVE)
-    except RuntimeError:
-        me = ("-c", "user.name=roll.py", "-c", "user.email=roll@localhost")
-        if kept := run("git", *me, "stash", "create", cwd=LIVE):  # what is staged, too, can be had again from `git stash list`
-            run("git", *me, "stash", "store", "-m", "roll.py: work that lay here when it went back", kept, cwd=LIVE)
-        theirs = set(paths("git", "diff", "--name-only", "--no-renames", "-z", "HEAD"))
-        run("git", "reset", "-q", back, cwd=LIVE)
-        for file in set(paths("git", "diff", "--name-only", "--no-renames", "-z", back, new)) - theirs:
-            if run("git", "ls-tree", back, "--", file, cwd=LIVE):
-                run("git", "checkout", "-q", back, "--", file, cwd=LIVE)
-            else:
-                (LIVE / file).unlink(missing_ok=True)
+    """The folder comes back to what ran. What somebody has begun in it meanwhile, known to git or not, stays as it is, and holds nothing up: a service is down."""
+    if not in_the_way(back)[0]:
+        with contextlib.suppress(RuntimeError):  # he has come just now
+            run("git", "reset", "--keep", back, cwd=LIVE)
+            return
+    theirs = in_the_way(back)[0]
+    me = ("-c", "user.name=roll.py", "-c", "user.email=roll@localhost")
+    if kept := run("git", *me, "stash", "create", cwd=LIVE):  # what is staged, too, can be had again from `git stash list`
+        run("git", *me, "stash", "store", "-m", "roll.py: work that lay here when it went back", kept, cwd=LIVE)
+    run("git", "reset", "-q", back, cwd=LIVE)
+    for file in paths("git", "diff", "--name-only", "--no-renames", "-z", back, new):
+        if any(f"{file}/".startswith(f"{his}/") or his.startswith(f"{file}/") for his in theirs):
+            continue
+        if run("git", "ls-tree", back, "--", file, cwd=LIVE):
+            run("git", "checkout", "-q", back, "--", file, cwd=LIVE)
+        else:
+            (LIVE / file).unlink(missing_ok=True)
 
 
 def roll(to: str, hours: float, dry: bool) -> dict:
@@ -310,9 +318,7 @@ def roll(to: str, hours: float, dry: bool) -> dict:
     done, files = [], sorted({file for some in changed.values() for file in some})
     try:
         put_units(LIVE, files)
-        for service in told["services"]:
-            if service == "velody-stage" and casting() and not wait_for_quiet(hours, casting):  # it began since
-                raise RuntimeError("the phone's screen was on the slides all the time")
+        for service in sorted(told["services"], key=lambda service: service != "velody-stage"):  # it is the first: nobody can begin to cast between the wait and its restart
             done.append(service)
             restart(service)
     except (RuntimeError, subprocess.SubprocessError, OSError) as exc:
