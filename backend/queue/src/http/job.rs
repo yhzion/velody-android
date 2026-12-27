@@ -150,8 +150,8 @@ fn approve(app: &AppState, id: &str, n: i64, hash: &str) -> Reply<Answer> {
             if v != show.version {
                 return Ok(None);
             }
-            Ok(Some(payload.and_then(|payload| {
-                apply(
+            let answer = match payload {
+                Ok(payload) => apply(
                     conn,
                     app,
                     id,
@@ -161,9 +161,10 @@ fn approve(app: &AppState, id: &str, n: i64, hash: &str) -> Reply<Answer> {
                         payload_hash: hash.into(),
                         payload,
                     },
-                )
-                .map_err(|e| super::storage_error(e, conn, Some(id)))
-            })))
+                )?,
+                Err(failure) => return Ok(Some(Err(failure))),
+            };
+            Ok(Some(Ok(answer)))
         })?;
         if let Some(answer) = answer {
             return answer;

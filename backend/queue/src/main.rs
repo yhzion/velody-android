@@ -1,13 +1,14 @@
 #![forbid(unsafe_code)]
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::Notify;
 use velody_queue::auth::{NONCE_CAPACITY, NonceCache, derive_key};
 use velody_queue::config::{Config, Settings};
-use velody_queue::db::{self, RECOVERY_INTERVAL};
+use velody_queue::db;
 use velody_queue::helpers;
 use velody_queue::sched::{self, Runner};
 use velody_queue::server::{AppState, DRAIN_BOUND, HEADER_TIMEOUT, serve};
@@ -72,11 +73,17 @@ fn main() {
         };
         std::process::exit(helpers::run(mode, folder.as_ref()));
     }
-    service();
+    let runtime = tokio::runtime::Runtime::new().unwrap_or_else(|err| {
+        eprintln!("runtime cannot start: {err}");
+        std::process::exit(2);
+    });
+    let storage = runtime.block_on(service());
+    // Drop outstanding launch and systemctl futures, but never wait for their units.
+    runtime.shutdown_timeout(Duration::from_millis(500));
+    drop(storage);
 }
 
-#[tokio::main]
-async fn service() {
+async fn service() -> db::Storage {
     init_logging();
     let stopping = Arc::new(AtomicBool::new(false));
     let shutdown = Arc::new(Notify::new());
@@ -100,33 +107,26 @@ async fn service() {
             )
         }),
     ));
-    db::watch_degraded(
-        Arc::clone(&database),
-        storage.db_path.clone(),
-        storage.backups_dir.clone(),
-        RECOVERY_INTERVAL,
-    );
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", config.port))
         .await
         .unwrap_or_else(|err| fail(4, format!("bind 127.0.0.1:{} failed", config.port), err));
-    let has_workers = settings.worker_dir.is_some();
-    let runner = Runner::new(settings, Arc::clone(&database), Arc::clone(&stopping))
-        .unwrap_or_else(|err| fail(2, "the boot id cannot be read", err));
-    // Without a worker backend this instance serves the store, not systemd.
-    if has_workers {
-        tokio::spawn(sched::run(Arc::clone(&runner)));
-    }
+    let runner = Runner::new(
+        settings,
+        &storage,
+        Arc::clone(&database),
+        Arc::clone(&stopping),
+    )
+    .unwrap_or_else(|err| fail(2, "the boot id cannot be read", err));
+    tokio::spawn(sched::run(Arc::clone(&runner)));
     let state = AppState {
         key: derive_key(&config.token),
         port: config.port,
         nonces: Arc::new(Mutex::new(NonceCache::new(NONCE_CAPACITY))),
-        stopping,
-        db: Arc::clone(&database),
-        runner,
+        runner: Arc::clone(&runner),
     };
     tracing::info!("serving 127.0.0.1:{} from {dir}", config.port);
     serve(listener, state, shutdown, HEADER_TIMEOUT, DRAIN_BOUND).await;
     // 9.6: an open transaction ends first, and none begins after it.
-    let _held = database.lock().unwrap_or_else(PoisonError::into_inner);
-    std::process::exit(0);
+    runner.close();
+    storage
 }

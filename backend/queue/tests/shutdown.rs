@@ -9,7 +9,7 @@ use velody_queue::auth::{
     NONCE_CAPACITY, NonceCache, compute_signature, derive_key, hex_encode, proof_hex, signed_text,
 };
 use velody_queue::config::{Settings, Times, UnitPrefix};
-use velody_queue::db::open_database;
+use velody_queue::db::{open_database, prepare_storage};
 use velody_queue::sched::Runner;
 use velody_queue::server::{AppState, serve};
 
@@ -36,8 +36,8 @@ async fn start_serve(
             .expect("time")
             .as_nanos()
     ));
-    std::fs::create_dir_all(&dir).expect("test dir");
-    let db = open_database(&dir.join("queue.db"), &dir).expect("db connection");
+    let storage = prepare_storage(&dir).expect("test storage");
+    let db = open_database(&storage.db_path, &storage.backups_dir).expect("db connection");
     let stopping = Arc::new(AtomicBool::new(false));
     let shutdown = Arc::new(Notify::new());
     let db = Arc::new(Mutex::new(db));
@@ -57,16 +57,17 @@ async fn start_serve(
             stop_escalate: 30,
             runtime_max: 1800,
             timeout_stop: 10,
+            stray_every: Duration::from_secs(300),
+            disk_recheck: Duration::from_secs(60),
         },
+        prepare_full: false,
         test_config: None,
     };
-    let runner = Runner::new(settings, Arc::clone(&db), Arc::clone(&stopping)).expect("runner");
+    let runner = Runner::new(settings, &storage, db, Arc::clone(&stopping)).expect("runner");
     let state = AppState {
         key: derive_key(TOKEN),
         port,
         nonces: Arc::new(Mutex::new(NonceCache::new(NONCE_CAPACITY))),
-        stopping: Arc::clone(&stopping),
-        db,
         runner,
     };
     let handle = tokio::spawn(serve(

@@ -1,5 +1,4 @@
 use crate::auth::{NonceCache, authenticate, credentials, proof_hex};
-use crate::db::Database;
 use crate::http::{self, Failure, limits};
 use crate::sched::Runner;
 use axum::body::Body;
@@ -19,7 +18,7 @@ use tokio::time::Instant;
 /// How long a request head may take to arrive, the idle time before it included.
 pub const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
 /// After a signal the end waits this long for the connections that are open.
-pub const DRAIN_BOUND: Duration = Duration::from_secs(10);
+pub const DRAIN_BOUND: Duration = Duration::from_secs(9);
 /// After a failed `accept`: the pause before the next try, and the least time between two
 /// lines about it.
 const ACCEPT_RETRY: Duration = Duration::from_millis(100);
@@ -30,8 +29,6 @@ pub struct AppState {
     pub key: [u8; 32],
     pub port: u16,
     pub nonces: Arc<Mutex<NonceCache>>,
-    pub stopping: Arc<AtomicBool>,
-    pub db: Arc<Mutex<Database>>,
     pub runner: Arc<Runner>,
 }
 
@@ -85,6 +82,7 @@ async fn handle(
         return unsigned(limits::BAD_TOKEN);
     };
     let proof = proof_hex(&app.key, &nonce);
+    let runner = Arc::clone(&app.runner);
     let mut hosts = parts.headers.get_all(header::HOST).iter();
     let host = hosts.next().and_then(|v| v.to_str().ok());
     let mut response = if hosts.next().is_some()
@@ -107,6 +105,11 @@ async fn handle(
             Failure::new(500, "internal", "the operation could not be completed").into_response()
         })
     };
+    if runner.stopping() {
+        response
+            .headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    }
     if let Ok(value) = HeaderValue::from_str(&proof) {
         response.headers_mut().insert("x-velody-proof", value);
     }
@@ -188,7 +191,7 @@ mod tests {
         let reader = Connection::open(&path).expect("reader");
         reader.busy_timeout(Duration::ZERO).expect("no wait");
         let err = crate::store::counters(&reader).expect_err("the lock is held");
-        let response = http::storage_error(err, &reader, None).into_response();
+        let response = http::storage_error(err).into_response();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         let body = axum::body::to_bytes(response.into_body(), 1024)
             .await

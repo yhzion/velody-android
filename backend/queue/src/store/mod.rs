@@ -16,7 +16,7 @@ pub use admission::{Admitted, Submission, admit};
 pub use reads::{Counters, check, counters, get, list, startup};
 pub use table::{Event, State};
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 
 use crate::config::UnitPrefix;
@@ -37,6 +37,8 @@ pub enum Error {
     DiskFull,
     #[error("the database is corrupt: {0}")]
     Corrupt(String),
+    #[error("database unavailable: {0:?}")]
+    Degraded(db::DegradedReason),
     #[error("sqlite error: {0}")]
     Sqlite(rusqlite::Error),
 }
@@ -49,7 +51,7 @@ impl Error {
             Error::NotFound => "not_found",
             Error::Busy => "busy",
             Error::DiskFull => "disk_full",
-            Error::Corrupt(_) => "degraded",
+            Error::Corrupt(_) | Error::Degraded(_) => "degraded",
             Error::Sqlite(_) => "error",
         }
     }
@@ -174,4 +176,33 @@ pub fn apply(
         }
         Ok(answer)
     })
+}
+
+// The two writes that are the scheduler's own and no event of a job (4.4).
+
+/// The committed cleanup limit of a stray, keyed by unit and invocation: one of the same
+/// invocation stands, any other is set anew to `now`. Returns the limit that holds.
+pub fn limit_stray(
+    conn: &mut Connection,
+    unit: &str,
+    invocation: &str,
+    now: &str,
+) -> Result<String, Error> {
+    transaction(conn, |tx| {
+        let sql = "SELECT due_at FROM stray_limits WHERE unit = ?1 AND invocation = ?2";
+        let held = tx.query_row(sql, [unit, invocation], |r| r.get(0));
+        if let Some(due) = held.optional()? {
+            return Ok(due);
+        }
+        let sql = "INSERT OR REPLACE INTO stray_limits VALUES (?1, ?2, ?3)";
+        tx.execute(sql, [unit, invocation, now])?;
+        Ok(now.to_owned())
+    })
+}
+
+/// Drops the limits of every unit but these.
+pub fn keep_strays(conn: &mut Connection, units: &[&str]) -> Result<(), Error> {
+    let sql = "DELETE FROM stray_limits WHERE unit NOT IN (SELECT value FROM json_each(?1))";
+    conn.execute(sql, [serde_json::json!(units).to_string()])?;
+    Ok(())
 }

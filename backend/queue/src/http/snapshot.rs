@@ -36,5 +36,6 @@ pub(super) fn get(app: &AppState, gate: &AtomicBool, query: Option<&str>) -> Rep
         gate.store(true, Ordering::Release);
         Ok(answer)
     })?;
+    app.wake();
     Ok(json(200, answer))
 }

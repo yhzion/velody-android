@@ -7,7 +7,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
 
 use serde_json::json;
@@ -15,11 +15,11 @@ use tokio::process::Command;
 use tracing::warn;
 
 use crate::config::Settings;
-use crate::helpers;
 use crate::sched::{Flight, Runner};
 use crate::settle;
 use crate::store::reads::{self, Dispatch, Unsettled};
 use crate::store::{Event, State};
+use crate::{degraded, helpers};
 
 /// The job folder's marker; also its content, which no invocation id reads so.
 pub(crate) const REVOKED: &str = "revoked";
@@ -58,9 +58,11 @@ pub(crate) fn found(folder: &Path, open: bool, flight: Option<bool>) -> Step {
     next_step(open, there("claim"), there("launching"), flight)
 }
 
-/// `starting` and of this boot: the only attempt whose call may still be made.
+/// `starting`, of this boot and with a backend: only then can the call still be made.
 pub(crate) fn open(run: &Runner, item: &Unsettled) -> bool {
-    item.state == State::Starting && item.boot_id == run.boot_id
+    run.settings.worker_dir.is_some()
+        && item.state == State::Starting
+        && item.boot_id == run.boot_id
 }
 
 /// 4.5 step 3: the committed dispatches no task has had are launched.
@@ -129,6 +131,9 @@ fn prepare(settings: &Settings, job: &str, n: i64, order: Dispatch) -> io::Resul
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no worker for the kind"))?;
 
     let (job_folder, folder) = make_folders(&settings.home, job, n)?;
+    if settings.prepare_full {
+        return Err(io::Error::from_raw_os_error(helpers::ENOSPC));
+    }
 
     let (tmp, payload, result) = if order.strict {
         let runtime = settings.runtime.join(job);
@@ -234,7 +239,11 @@ async fn launch(run: Arc<Runner>, _flight: Flight, job: String, n: i64) {
     };
     let prepared = {
         let (run, job) = (Arc::clone(&run), job.clone());
-        tokio::task::spawn_blocking(move || prepare(&run.settings, &job, n, order)).await
+        tokio::task::spawn_blocking(move || {
+            prepare(&run.settings, &job, n, order)
+                .inspect_err(|e| degraded::on_write_error(&run, e))
+        })
+        .await
     };
     let prepared = match prepared {
         Ok(Ok(prepared)) => prepared,
@@ -246,44 +255,56 @@ async fn launch(run: Arc<Runner>, _flight: Flight, job: String, n: i64) {
     // is seen here, one committed after it finds a mark. The fsync follows without the lock.
     let name = prepared.folder.join("launching");
     let marked = run.with_logged(|conn| {
-        let wanted = reads::starting(conn, &job, n)?;
-        Ok(wanted.then(|| helpers::create_private(&name)))
+        if !reads::starting(conn, &job, n)? {
+            return Ok(None);
+        }
+        match helpers::create_private(&name) {
+            Err(e) if e.raw_os_error() == Some(helpers::ENOSPC) => {
+                Err(crate::store::Error::DiskFull)
+            }
+            result => Ok(Some(result)),
+        }
     });
     let mut mark = match marked.flatten() {
         Some(Ok(mark)) => mark,
-        Some(Err(e)) => return warn!("{job} a{n}: no launch mark: {e}"),
+        Some(Err(e)) => {
+            return warn!("{job} a{n}: no launch mark: {e}");
+        }
         None => return,
     };
     let folder = prepared.folder.clone();
+    let sync_run = Arc::clone(&run);
     let durable = tokio::task::spawn_blocking(move || {
-        mark.write_all(b"launching\n")?;
-        mark.sync_all()?;
-        helpers::sync_dir(&folder)
+        let mut sync = || {
+            mark.write_all(b"launching\n")?;
+            mark.sync_all()?;
+            helpers::sync_dir(&folder)
+        };
+        sync().inspect_err(|e| degraded::on_write_error(&sync_run, e))
     })
     .await;
     if !matches!(durable, Ok(Ok(()))) {
         return warn!("{job} a{n}: the launch mark could not be synced; nothing is called");
     }
-    if run.stopping() {
+    // 4.6, 9.6: nothing starts once degraded or stopping.
+    if run.stopping() || run.degraded() {
         return;
     }
 
     // Step 4: the one call. At the limit the client is killed, never the unit.
     let mut call = unit_command(&run.settings, &prepared);
     let answer = tokio::time::timeout(run.settings.times.launch_limit, call.status()).await;
-    let event = match answer {
-        Ok(Ok(status)) if status.success() => answered(&prepared.folder, &job, n),
-        other => {
-            warn!("{job} a{n}: systemd-run did not say yes: {other:?}");
-            Event::LaunchUnconfirmed { attempt: n }
-        }
-    };
-    run.report(&job, event);
+    run.report(&job, heard(answer.ok(), &prepared.folder, &job, n));
 }
 
-/// The event of `systemd-run`'s yes. It answers 0 only after `ExecStartPre`, so the claim
-/// is there to be committed with it; `launch_ok` all the same when it cannot be read.
-fn answered(folder: &Path, job: &str, n: i64) -> Event {
+/// The event of what `systemd-run` said; `None`: nothing within the limit. Its yes is exit
+/// 0, which it answers only after `ExecStartPre`, so the claim is there to be committed
+/// with it; `launch_ok` all the same when it cannot be read.
+fn heard(answer: Option<io::Result<ExitStatus>>, folder: &Path, job: &str, n: i64) -> Event {
+    if !matches!(&answer, Some(Ok(status)) if status.success()) {
+        warn!("{job} a{n}: systemd-run did not say yes: {answer:?}");
+        return Event::LaunchUnconfirmed { attempt: n };
+    }
     let claim = settle::claim_of(folder);
     if !matches!(claim, Ok(Some(_))) {
         warn!("{job} a{n}: systemd-run said yes, and no claim can be read: {claim:?}");
@@ -297,6 +318,8 @@ fn answered(folder: &Path, job: &str, n: i64) -> Event {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::process::ExitStatusExt;
+
     use super::*;
 
     #[test]
@@ -312,9 +335,10 @@ mod tests {
     }
 
     #[test]
-    fn the_answer_brings_the_claim_it_waited_for() {
+    fn only_the_yes_of_systemd_run_is_launch_ok_and_it_brings_the_claim() {
         let folder = helpers::test_folder("answer");
-        let yes = || match answered(&folder, "q", 1) {
+        let status = |raw| Some(Ok(ExitStatus::from_raw(raw)));
+        let yes = || match heard(status(0), &folder, "q", 1) {
             Event::LaunchOk {
                 claim,
                 answered: true,
@@ -325,6 +349,44 @@ mod tests {
         assert_eq!(yes(), None, "launch_ok all the same");
         fs::write(folder.join("claim"), "inv-made-up").unwrap();
         assert_eq!(yes().as_deref(), Some("inv-made-up"));
+        // Exit 1, a signal, no start and no answer are no yes, whatever lies there.
+        let failed = Some(Err(io::Error::other("made up")));
+        for answer in [status(0x100), status(9), failed, None] {
+            let event = heard(answer, &folder, "q", 1);
+            assert!(
+                matches!(event, Event::LaunchUnconfirmed { attempt: 1 }),
+                "{event:?}"
+            );
+        }
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_kind_that_is_no_plain_word_names_no_worker() {
+        let (run, home) = crate::sched::test_runner("kind");
+        let workers = home.join("workers");
+        fs::create_dir_all(&workers).unwrap();
+        let order = |kind: &str| Dispatch {
+            kind: kind.into(),
+            strict: false,
+            request: json!({}),
+            title: String::new(),
+            revision: 1,
+            gpu: None,
+            unit: "vqt-unit-q-a1".into(),
+            effect_n: None,
+            receiver_key: None,
+            payload_hash: None,
+        };
+        let long = "a".repeat(33);
+        for file in ["plain_1.py", "../outside.py", &format!("{long}.py")] {
+            fs::write(workers.join(file), "").unwrap();
+        }
+        assert!(prepare(&run.settings, "q", 1, order("plain_1")).is_ok());
+        for kind in ["../outside", &long] {
+            let refused = prepare(&run.settings, "q", 2, order(kind));
+            assert!(refused.is_err(), "{kind}");
+        }
+        fs::remove_dir_all(&home).unwrap();
     }
 }

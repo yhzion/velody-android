@@ -35,6 +35,7 @@ pub fn check(conn: &Connection, version: i64) -> Result<(), Error> {
         return Ok(());
     }
     counters(conn)?;
+    restore_pending(conn)?;
     rows::all::<Job>(conn, "SELECT * FROM jobs", [])?;
     rows::all::<Attempt>(conn, "SELECT * FROM attempts", [])?;
     rows::all::<Effect>(conn, "SELECT * FROM effects", [])?;
@@ -164,13 +165,9 @@ pub fn snapshot(
         if let Some(id) = episode {
             adopt_episode(tx, id, order_no + 1, Now::take(), true)?;
         }
-        match meta(tx, "restore_pending")?.as_deref() {
-            Some("1") => {
-                meta_set(tx, "gap_seq", c.gap_seq.max(latest_seq))?;
-                meta_set(tx, "restore_pending", 0)?;
-            }
-            None | Some("0") => {}
-            _ => return Err(Error::Corrupt("invalid restore flag".into())),
+        if restore_pending(tx)? {
+            meta_set(tx, "gap_seq", c.gap_seq.max(latest_seq))?;
+            meta_set(tx, "restore_pending", 0)?;
         }
         let sql = "SELECT id, seq, order_no, kind, state, title, device, strict FROM jobs
             WHERE told_at IS NULL OR state IN ('queued','retry_wait','starting','running','cancelling','awaiting_user','uncertain') ORDER BY seq";
@@ -191,6 +188,15 @@ fn meta(conn: &Connection, key: &str) -> Result<Option<String>, Error> {
     Ok(conn
         .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
         .optional()?)
+}
+
+/// Restored jobs wait for the snapshot that reconciles their counters (4.5 step 6).
+pub(crate) fn restore_pending(conn: &Connection) -> Result<bool, Error> {
+    match meta(conn, "restore_pending")?.as_deref() {
+        Some("1") => Ok(true),
+        None | Some("0") => Ok(false),
+        _ => Err(Error::Corrupt("invalid restore flag".into())),
+    }
 }
 
 fn meta_set(conn: &Connection, key: &str, value: impl ToString) -> Result<(), Error> {
@@ -455,6 +461,7 @@ pub fn version(conn: &Connection, job: &str) -> Result<i64, Error> {
 pub struct Queued {
     pub id: String,
     pub gpu: Option<i64>,
+    pub age_deadline: Option<String>,
     /// An approved or dispatched effect waits: the attempt is that effect's, on a CPU slot.
     #[serde(deserialize_with = "flag")]
     pub effect: bool,
@@ -462,8 +469,8 @@ pub struct Queued {
 
 /// The `queued` jobs in `seq` order.
 pub fn queued(conn: &Connection) -> Result<Vec<Queued>, Error> {
-    let sql = "SELECT id, gpu, EXISTS (SELECT 1 FROM effects e WHERE e.job = jobs.id
-        AND e.state IN ('approved', 'dispatched')) AS effect
+    let sql = "SELECT id, gpu, age_deadline, EXISTS (SELECT 1 FROM effects e
+        WHERE e.job = jobs.id AND e.state IN ('approved', 'dispatched')) AS effect
         FROM jobs WHERE state = 'queued' ORDER BY seq";
     rows::all(conn, sql, [])
 }
@@ -475,15 +482,36 @@ pub fn taken(conn: &Connection) -> Result<Vec<String>, Error> {
     Ok(taken.collect::<rusqlite::Result<_>>()?)
 }
 
-/// The `retry_wait` jobs whose stored time has come.
-pub fn retries_due(conn: &Connection, now: &str) -> Result<Vec<String>, Error> {
-    let sql = "SELECT id FROM jobs WHERE state = 'retry_wait' AND retry_at <= ?1 ORDER BY seq";
-    let mut statement = conn.prepare(sql)?;
-    let due = statement.query_map([now], |r| r.get(0))?;
-    Ok(due.collect::<rusqlite::Result<_>>()?)
+/// A job that a stored time can move (6.1), at the version that was read: a merge or an
+/// approval that comes in between is not undone.
+#[derive(Debug, Deserialize)]
+pub struct Timed {
+    pub id: String,
+    pub version: i64,
+    pub state: State,
+    pub age_deadline: Option<String>,
+    pub approval_deadline: Option<String>,
+    pub uncertain_deadline: Option<String>,
+    pub retry_at: Option<String>,
 }
 
-/// Some stored time is pending: a retry or an escalation.
+pub fn timed(conn: &Connection) -> Result<Vec<Timed>, Error> {
+    let sql = "SELECT id, version, state, age_deadline, approval_deadline, uncertain_deadline,
+        retry_at FROM jobs
+        WHERE state IN ('queued', 'retry_wait', 'awaiting_user', 'uncertain') ORDER BY seq";
+    rows::all(conn, sql, [])
+}
+
+/// The GPU of the job and whether the attempt is an effect's: what its unit holds (4.4).
+/// `None`: there is no such attempt, so it is not known.
+pub fn holder(conn: &Connection, job: &str, n: i64) -> Result<Option<(Option<i64>, bool)>, Error> {
+    let sql = "SELECT j.gpu, a.effect_n IS NOT NULL FROM attempts a
+        JOIN jobs j ON j.id = a.job WHERE a.job = ?1 AND a.n = ?2";
+    let holder = conn.query_row(sql, params![job, n], |r| Ok((r.get(0)?, r.get(1)?)));
+    Ok(holder.optional()?)
+}
+
+/// A retry or an escalation is pending: the loop looks every second.
 pub fn awaits_time(conn: &Connection) -> Result<bool, Error> {
     let sql = "SELECT 1 FROM jobs WHERE state IN ('retry_wait', 'cancelling')";
     Ok(conn.prepare(sql)?.exists([])?)
@@ -493,4 +521,51 @@ pub fn awaits_time(conn: &Connection) -> Result<bool, Error> {
 pub fn open(conn: &Connection, job: &str, n: i64) -> Result<bool, Error> {
     let sql = "SELECT 1 FROM attempts WHERE job = ?1 AND n = ?2 AND outcome IS NULL";
     Ok(conn.prepare(sql)?.exists(params![job, n])?)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::config::UnitPrefix;
+    use crate::store::{Event, Submission, admit, apply};
+
+    #[test]
+    fn the_reads_say_what_one_started_job_holds() {
+        let folder = crate::helpers::test_folder("reads");
+        let db = crate::db::open_database(&folder.join("queue.db"), &folder);
+        let Ok(crate::db::Database::Ready(mut conn)) = db else {
+            panic!("no database");
+        };
+        assert_eq!(taken(&conn).unwrap(), Vec::<String>::new());
+        assert!(!awaits_time(&conn).unwrap());
+        let order = json!({"kind": "podcast", "match_key": "made-up", "gpu": 1});
+        let job = admit(&mut conn, "key-1", Submission::read(&order));
+        let job = job.unwrap().id;
+        assert_eq!(list(&conn).unwrap()["jobs"][0]["id"], job.as_str());
+        assert_eq!(startup(&conn).unwrap()["to_settle"], json!([]));
+        assert!(!starting(&conn, &job, 1).unwrap(), "only queued");
+        assert_eq!(holder(&conn, &job, 1).unwrap(), None);
+
+        let prefix = UnitPrefix::parse("vqt-reads").unwrap();
+        let resource = "gpu1".into();
+        let event = Event::Start { resource };
+        apply(&mut conn, &prefix, &job, 1, event).unwrap();
+        assert_eq!(taken(&conn).unwrap(), ["gpu1"]);
+        assert!(starting(&conn, &job, 1).unwrap());
+        assert!(!starting(&conn, &job, 2).unwrap(), "another number");
+        assert_eq!(startup(&conn).unwrap()["to_settle"][0]["id"], job.as_str());
+        assert_eq!(holder(&conn, &job, 1).unwrap(), Some((Some(1), false)));
+        assert!(open(&conn, &job, 1).unwrap());
+        assert!(!open(&conn, &job, 2).unwrap());
+
+        apply(&mut conn, &prefix, &job, 2, Event::Cancel {}).unwrap();
+        assert!(
+            !starting(&conn, &job, 1).unwrap(),
+            "cancelled before the mark"
+        );
+        assert!(awaits_time(&conn).unwrap(), "an escalation is pending");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 }

@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tokio::runtime::{Builder, Runtime};
 use tokio::signal::unix::{SignalKind, signal};
 use velody_queue::config::{ConfigError, Settings, UnitPrefix};
-use velody_queue::db::{self, Database};
+use velody_queue::db::{self, Database, Storage};
 use velody_queue::sched::{self, Runner};
 use velody_queue::store::{self, Event, Submission, table::Report};
 
@@ -57,10 +57,14 @@ const GATEWAY: [&str; 11] = [
 
 /// The service of `--run`: the scheduler beside the door, and `SIGTERM` as in the service:
 /// an open transaction ends, none begins after it, no unit is stopped (9.6).
-fn serve(settings: Settings, db: &Arc<Mutex<Database>>) -> std::io::Result<(Runtime, Arc<Runner>)> {
+fn serve(
+    settings: Settings,
+    storage: &Storage,
+    db: &Arc<Mutex<Database>>,
+) -> std::io::Result<(Runtime, Arc<Runner>)> {
     let runtime = Builder::new_multi_thread().enable_all().build()?;
     let stopping = Arc::new(AtomicBool::new(false));
-    let runner = Runner::new(settings, Arc::clone(db), Arc::clone(&stopping))?;
+    let runner = Runner::new(settings, storage, Arc::clone(db), Arc::clone(&stopping))?;
     let guard = runtime.enter();
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -120,7 +124,7 @@ fn main() {
     };
     let db = Arc::new(Mutex::new(database));
     let service = settings.map(|settings| {
-        serve(settings, &db).unwrap_or_else(|e| {
+        serve(settings, &storage, &db).unwrap_or_else(|e| {
             eprintln!("the scheduler cannot start: {e}");
             exit(2);
         })
