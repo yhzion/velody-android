@@ -227,6 +227,7 @@ def first_asks(say: str) -> bool:
 PRESS = "화면의 버튼을 누르거나, 제 이름을 부르고 승인이라고 해 주세요."
 TOUCH_ONLY = "화면의 버튼을 눌러 주세요."  # where the word does not count: over a song, or when the first button is no yes
 PICK = "번호로 말씀하시거나 화면의 버튼을 눌러 주세요."
+CLEARED = "처음 화면으로 들어갈게요."
 
 
 def by_word(question: Question) -> bool:
@@ -1712,6 +1713,7 @@ class Actions:
             self.navigator.stop(phone.device)
             if not turn.sings:  # the song he asked for in the same breath has the screen already, and would be lost with it
                 self.clear_stage(phone, anew=True, song=phone.music_playing)
+                turn.say = CLEARED  # in his words, whatever the mind wrote
 
         return Ready(clear)
 

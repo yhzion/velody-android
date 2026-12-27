@@ -2228,7 +2228,7 @@ class OverMusicTest(ActionsCase):
     def test_a_line_of_the_song_is_still_dropped_and_ends_nothing_after_it(self):
         a, session = self.playing([{"template": "memory"}, {"action": {"remember": "나를 기억해"}, "say": "기억할게요."}, {"template": "clear"}, {"action": {"do": "clear"}, "say": "화면 치웠어요."}])
         run(self.say(a, session, "나를 기억해 줘 화면 치워 줘"))
-        self.assertEqual((a.deps.memory.recorded, session.reports), ([], ["화면 치웠어요."]))
+        self.assertEqual((a.deps.memory.recorded, session.reports), ([], ["처음 화면으로 들어갈게요."]))
 
     def test_a_bare_stop_stops_the_music_whatever_the_mind_calls_it(self):
         for template in ("chat", "none"):
@@ -2509,11 +2509,13 @@ class ActionTableTest(ActionsCase):
         self.assertEqual(a.stage.of("facts"), [("m1", {"state": "끝났다. 이번에 바꾸거나 보낸 것은 없다", "result": "테스트가 다 통과했어요"})])
 
     def test_clearing_the_screen(self):
-        a = self.make({"template": "clear", "action": {"do": "clear"}})
+        a = self.make({"template": "clear", "action": {"do": "clear"}, "say": "화면 치웠어요."})
         for playing in (False, True):
             a.stage.sent.clear()
-            run(self.say(a, self.phone(a, music_playing=playing, called=True), "화면 좀 치워줘"))
+            session = self.phone(a, music_playing=playing, called=True)
+            run(self.say(a, session, "화면 좀 치워줘"))
             self.assertEqual(a.stage.of("clear"), [("fold", {"anew": True, "song": playing})])
+            self.assertEqual(session.reports, ["처음 화면으로 들어갈게요."])
 
 
 SNOW = [{"title": "Snowman", "artist": "Sia"}, {"title": "겨울잠", "artist": "아이유"}, {"title": "없는노래", "artist": "Nobody"}]
